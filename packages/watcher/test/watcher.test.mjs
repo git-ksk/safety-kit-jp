@@ -131,6 +131,11 @@ test("interval floor respects upstream rate limits", () => {
   assert.equal(resolveIntervalSec(60).ok, true);
   assert.equal(resolveIntervalSec(59).ok, false);
   assert.equal(resolveIntervalSec(Number.NaN).ok, false);
+  // Upper bound: huge values would overflow setTimeout into ~1ms polling.
+  assert.equal(resolveIntervalSec(86_400).ok, true);
+  assert.equal(resolveIntervalSec(86_401).ok, false);
+  assert.equal(resolveIntervalSec(999_999_999).ok, false);
+  assert.equal(resolveIntervalSec(Number.POSITIVE_INFINITY).ok, false);
 });
 
 test("formatEventMessage carries source, times and disclaimer", () => {

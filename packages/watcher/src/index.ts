@@ -54,6 +54,14 @@ export const DEFAULT_INTERVAL_SEC = 300;
  * (feed + bulletin + quakes), so 60s keeps us far below both limits.
  */
 export const MIN_INTERVAL_SEC = 60;
+/**
+ * Maximum polling interval (24 hours). Without a cap, a huge value
+ * overflows setTimeout (2^31-1 ms) and Node fires it after ~1ms,
+ * turning the watcher into a full-speed poller against the JMA/P2P
+ * APIs. Anything above a day is a configuration error for a
+ * disaster watcher, so it is rejected (fail-closed).
+ */
+export const MAX_INTERVAL_SEC = 86_400;
 /** Seen-quake keys retained in state (newest first). */
 export const MAX_SEEN_QUAKES = 200;
 
@@ -309,7 +317,7 @@ export async function saveStateFile(
   return ok(undefined, { name: "", url: "", retrievedAt: new Date().toISOString() });
 }
 
-/** Validate a polling interval, applying the default and the floor. */
+/** Validate a polling interval, applying the default and bounds. */
 export function resolveIntervalSec(intervalSec?: number): Result<number> {
   const value = intervalSec ?? DEFAULT_INTERVAL_SEC;
   if (!Number.isFinite(value) || value < MIN_INTERVAL_SEC) {
@@ -317,6 +325,13 @@ export function resolveIntervalSec(intervalSec?: number): Result<number> {
       "invalid-input",
       `interval must be at least ${MIN_INTERVAL_SEC} seconds ` +
       `(P2P地震情報 rate limit / JMA feed courtesy), got ${intervalSec}`,
+    );
+  }
+  if (value > MAX_INTERVAL_SEC) {
+    return err(
+      "invalid-input",
+      `interval must be at most ${MAX_INTERVAL_SEC} seconds (24 hours); ` +
+      `larger values overflow setTimeout into ~1ms polling, got ${intervalSec}`,
     );
   }
   return ok(value, { name: "", url: "", retrievedAt: new Date().toISOString() });
@@ -458,7 +473,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
 export interface WatchLoopOptions extends Omit<PollOptions, "prev"> {
   /** State file path; loaded once at start, saved after each good cycle. */
   statePath?: string;
-  /** Polling interval in seconds (default 300, minimum 60). */
+  /** Polling interval in seconds (default 300, range 60-86400). */
   intervalSec?: number;
   /** Stop after this many cycles (mainly for tests). */
   maxCycles?: number;

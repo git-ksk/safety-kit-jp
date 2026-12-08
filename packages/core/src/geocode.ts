@@ -40,12 +40,16 @@ export interface GeocodeCandidate {
  * - "exact": exactly one candidate whose normalized title equals the
  *   normalized query (see normalizeAddressForMatch).
  * - "normalized-match": no exact title, but exactly one candidate
- *   whose normalized title is a suffix of the query or vice versa
- *   (e.g. the query omitted the prefecture, or added 番地 details
- *   beyond the matched title).
- * - "single": the search returned exactly one candidate. Its title
- *   may differ from the query (e.g. 高島2丁目16-1 matched as
- *   高島二丁目１６番), so callers should still show the matched title.
+ *   in a safe containment relation with the query: either the query
+ *   adds only 番地-level detail beyond the matched title (e.g.
+ *   高島2丁目16-1 vs 高島）, or the title adds only the prefecture
+ *   the query omitted (e.g. 横浜市西区高島 vs 神奈川県横浜市西区高島）.
+ *   A city-level title contained in a detailed query is NOT enough:
+ *   its coordinate can be kilometers from the intended address.
+ * - "single": the search returned exactly one candidate AND it is
+ *   in the safe containment relation above. A lone unrelated
+ *   candidate is "ambiguous", never auto-adopted. Callers should
+ *   still show the matched title.
  * - "ambiguous": multiple plausible candidates and no unique match.
  *   Callers must NOT pick one silently; show the candidates and ask
  *   for a more specific address.
@@ -118,9 +122,38 @@ export function normalizeAddressForMatch(value: string): string {
 }
 
 /**
+ * Remainder allowed when the query extends beyond the matched
+ * title: only 番地-level detail (丁目/番地/番/号 and hyphenated
+ * numbers, e.g. "2丁目16-1", "-1", "16番地3"). If the remainder
+ * contains place names （西区高島...), the title matched at a coarser
+ * level than the query (city/ward) and its coordinate may be
+ * kilometers away, so it must not be auto-selected.
+ */
+const ADDRESS_DETAIL_REMAINDER =
+  /^(\d+丁目)?\d*(番地|番|号)?(-\d+(番地|番|号)?)*$/;
+
+/** Remainder allowed when the title extends beyond the query: only
+ * the prefecture the query omitted. */
+const PREFECTURE_ONLY = /^(北海道|東京都|大阪府|京都府|.{2,3}県)$/;
+
+function isSafeContainment(q: string, t: string): boolean {
+  if (t.length === 0 || q.length === 0) return false;
+  if (q.startsWith(t)) {
+    const rest = q.slice(t.length);
+    return /\d/.test(rest) && ADDRESS_DETAIL_REMAINDER.test(rest);
+  }
+  if (t.endsWith(q)) {
+    return PREFECTURE_ONLY.test(t.slice(0, t.length - q.length));
+  }
+  return false;
+}
+
+/**
  * Decide whether one candidate may be picked automatically for a
- * query. Fail-closed: anything short of a unique exact/normalized
- * match (or a single returned candidate) is "ambiguous".
+ * query. Fail-closed: anything short of a unique exact match or a
+ * unique safe-containment match (see isSafeContainment) is
+ * "ambiguous" — including a lone unrelated candidate and a
+ * city-level title contained in a detailed query.
  */
 export function selectGeocodeCandidate(
   query: string,
@@ -132,15 +165,13 @@ export function selectGeocodeCandidate(
   );
   if (exact.length === 1) return { kind: "exact", candidate: exact[0] };
   if (exact.length > 1) return { kind: "ambiguous", candidates };
-  if (candidates.length === 1) {
-    return { kind: "single", candidate: candidates[0] };
-  }
-  const containment = candidates.filter((c) => {
-    const t = normalizeAddressForMatch(c.title);
-    return t.length > 0 && (t.endsWith(q) || q.startsWith(t));
-  });
+  const containment = candidates.filter((c) =>
+    isSafeContainment(q, normalizeAddressForMatch(c.title)),
+  );
   if (containment.length === 1) {
-    return { kind: "normalized-match", candidate: containment[0] };
+    return candidates.length === 1
+      ? { kind: "single", candidate: containment[0] }
+      : { kind: "normalized-match", candidate: containment[0] };
   }
   return { kind: "ambiguous", candidates };
 }

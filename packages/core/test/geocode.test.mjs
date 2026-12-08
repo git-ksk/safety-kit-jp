@@ -109,6 +109,29 @@ test("selectGeocodeCandidate: single candidate and unique suffix match", () => {
   assert.equal(suffix.candidate.title, "神奈川県横浜市西区高島");
 });
 
+test("selectGeocodeCandidate: coarse title inside detailed query is ambiguous", () => {
+  // City-level title contained in a detailed query: auto-adopting it
+  // would run hazard checks kilometers from the intended address.
+  const cityOnly = selectGeocodeCandidate("神奈川県横浜市西区高島2丁目16-1", [
+    cand("神奈川県横浜市", 35.45, 139.63),
+    cand("青森県上北郡横浜町", 41.08, 141.24),
+  ]);
+  assert.equal(cityOnly.kind, "ambiguous");
+  // Same when it is the only candidate returned.
+  const loneCity = selectGeocodeCandidate("神奈川県横浜市西区高島2丁目16-1", [
+    cand("神奈川県横浜市", 35.45, 139.63),
+  ]);
+  assert.equal(loneCity.kind, "ambiguous");
+});
+
+test("selectGeocodeCandidate: lone unrelated candidate is ambiguous", () => {
+  const sel = selectGeocodeCandidate("神奈川県横浜市西区高島2丁目16-1", [
+    cand("青森県上北郡横浜町", 41.08, 141.24),
+  ]);
+  assert.equal(sel.kind, "ambiguous");
+  assert.equal(sel.candidates.length, 1);
+});
+
 test("selectGeocodeCandidate: duplicate exact titles at different coords are ambiguous", () => {
   const sel = selectGeocodeCandidate("横浜", [
     cand("横浜", 35.45, 139.63),
