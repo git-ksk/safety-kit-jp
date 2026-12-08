@@ -55,3 +55,61 @@ test("invalid coordinates fail closed", () => {
   assert.equal(res.ok, false);
   assert.equal(res.error.kind, "invalid-input");
 });
+
+const petSource = {
+  name: "テスト市公式ページ",
+  url: "https://example.invalid/pet",
+  retrievedAt: "2026-12-09",
+};
+const petStatusRecords = [
+  { commonId: "E1", name: "近い津波避難場所", status: "allowed", source: petSource },
+  { commonId: "S1", name: "中間の指定避難所", status: "not-allowed", source: petSource },
+];
+
+test("pet status is explicit on every hit; unknown is not guessed", () => {
+  const res = searchShelters({
+    lat: 35.4657, lon: 139.6223, records, petStatusRecords,
+  });
+  assert.equal(res.ok, true);
+  const byName = Object.fromEntries(res.data.hits.map((h) => [h.name, h.pet.status]));
+  assert.deepEqual(byName, {
+    "近い津波避難場所": "allowed",
+    "遠い洪水避難場所": "unknown",
+    "中間の指定避難所": "not-allowed",
+  });
+  assert.deepEqual(res.data.petCoverage, { records: 2, allowed: 1, notAllowed: 1 });
+});
+
+test("petAccompanied returns only sourced-allowed; unknown excluded", () => {
+  const res = searchShelters({
+    lat: 35.4657, lon: 139.6223, records, petStatusRecords,
+    petAccompanied: true,
+  });
+  assert.equal(res.ok, true);
+  assert.deepEqual(res.data.hits.map((h) => h.name), ["近い津波避難場所"]);
+  assert.equal(res.data.hits[0].pet.source.name, "テスト市公式ページ");
+});
+
+test("without overlay records every hit is unknown and pet filter is empty", () => {
+  const all = searchShelters({ lat: 35.4657, lon: 139.6223, records });
+  assert.ok(all.data.hits.every((h) => h.pet.status === "unknown"));
+  const filtered = searchShelters({
+    lat: 35.4657, lon: 139.6223, records, petAccompanied: true,
+  });
+  assert.equal(filtered.data.hits.length, 0);
+});
+
+test("bundled seed: Matsudo pet-accompanied shelters are findable offline", () => {
+  const res = searchShelters({
+    lat: 35.798, lon: 139.932, prefectures: ["千葉県"],
+    petAccompanied: true, radiusKm: 5, limit: 10,
+  });
+  assert.equal(res.ok, true);
+  const names = res.data.hits.map((h) => h.name).sort();
+  assert.deepEqual(new Set(names), new Set(["小金原体育館", "和名ケ谷スポーツセンター"]));
+  for (const h of res.data.hits) {
+    assert.equal(h.pet.status, "allowed");
+    assert.match(h.pet.source.url, /city\.matsudo\.chiba\.jp/);
+    assert.match(h.pet.note, /風水害時/);
+  }
+});

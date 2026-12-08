@@ -58,6 +58,7 @@ const HAZARD_STATUS_LABELS: Record<HazardStatus, string> = {
 
 /** Flags that take no value (watch subcommand). */
 const BOOLEAN_FLAGS = new Set([
+  "pet",
   "once",
   "dry-run",
   "notify-initial",
@@ -89,7 +90,7 @@ function usage(): void {
   console.log(`safety-kit-jp — 日本の防災データ基盤 (offline-first)
 
 使い方:
-  safety-kit-jp shelters (--lat <緯度> --lon <経度> | --address <住所>) [--type <災害種別>] [--limit <件数>] [--radius <km>]
+  safety-kit-jp shelters (--lat <緯度> --lon <経度> | --address <住所>) [--type <災害種別>] [--pet] [--limit <件数>] [--radius <km>]
   safety-kit-jp warnings [--area <地域名またはコード>] [--limit <件数>] [--lang ja|easy|en]
   safety-kit-jp quakes [--min-scale <震度>] [--limit <件数>]
   safety-kit-jp hazard (--lat <緯度> --lon <経度> | --address <住所>) [--layers <レイヤー,レイヤー>] [--zoom <2-17>]
@@ -122,6 +123,12 @@ seismic は今後30年間に震度5弱/5強/6弱/6強以上となる確率（250
 メッシュの代表値、2024年版・全ての地震、--case 省略時は平均ケース）
 を表示します。確率が低いことは安全を意味しません。データが無い地点
 では確率不明と表示し、0%とは表示しません。
+
+--pet は、公式出典でペット同行可と確認できた避難所だけを表示します。
+ペット同行可否の全国統一データはなく、収録は出典のある分だけのため
+（現在はごく一部）、表示されない避難所が同行不可とは限りません。
+各避難所の可否は不明なものが大半で、その場合は「不明」と表示します。
+最新の可否は各市町村にご確認ください。
 
 --lang は警報・注意報の表示言語です（ja=日本語（既定）/ easy=やさしい
 日本語 / en=英語）。辞書変換のためオフラインで決定的に変換され、辞書に
@@ -219,10 +226,12 @@ async function main(): Promise<number> {
       console.error(`不明な災害種別: ${type} (${DISASTER_TYPES.join(" | ")})`);
       return 2;
     }
+    const petOnly = opts.has("pet");
     const res = searchShelters({
       lat,
       lon,
       disasterType: type,
+      petAccompanied: petOnly ? true : undefined,
       limit: opts.has("limit") ? Number(opts.get("limit")) : undefined,
       radiusKm: opts.has("radius") ? Number(opts.get("radius")) : undefined,
     });
@@ -230,21 +239,31 @@ async function main(): Promise<number> {
       console.error(`エラー (${res.error.kind}): ${res.error.message}`);
       return 1;
     }
-    const { hits, manifest } = res.data;
+    const { hits, manifest, petCoverage } = res.data;
     console.log(
-      `近くの避難場所・避難所 (${lat}, ${lon})${type ? ` / ${DISASTER_LABELS[type]}対応` : ""}: ${hits.length}件`,
+      `近くの避難場所・避難所 (${lat}, ${lon})${type ? ` / ${DISASTER_LABELS[type]}対応` : ""}${petOnly ? " / ペット同行可（出典あり）" : ""}: ${hits.length}件`,
     );
     for (const h of hits) {
       const kindLabel = h.kind === "emergency" ? "指定緊急避難場所" : "指定避難所";
       const types = h.disasterTypes.map((t) => DISASTER_LABELS[t]).join("・");
+      const petLabel =
+        h.pet.status === "unknown"
+          ? "ペット同行: 不明（未確認）"
+          : `ペット同行: ${h.pet.status === "allowed" ? "可" : "不可"}` +
+            `（出典: ${h.pet.source?.name}、確認日: ${h.pet.source?.retrievedAt}）` +
+            (h.pet.note ? ` ※${h.pet.note}` : "");
       console.log(
         `- ${h.distanceKm.toFixed(2)}km ${h.name} [${kindLabel}] ${h.address}` +
-          (types ? ` (対応: ${types})` : ""),
+          (types ? ` (対応: ${types})` : "") +
+          ` [${petLabel}]`,
       );
     }
     console.log(`出典: ${manifest.source.attribution}`);
     console.log(`データ取得日: ${manifest.retrievedAt}`);
-    console.log("※ 最新の指定状況は各市町村にご確認ください。");
+    console.log(
+      `※ ペット同行可否の収録は公式出典のある${petCoverage.records}件のみです。` +
+        "不明・未表示は同行不可を意味しません。最新の指定・可否は各市町村にご確認ください。",
+    );
     return 0;
   }
 

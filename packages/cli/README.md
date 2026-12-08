@@ -33,6 +33,10 @@ safety-kit-jp shelters --lat 35.4657 --lon 139.6223
 # 津波対応の指定緊急避難場所だけ、半径3km以内、最大5件
 safety-kit-jp shelters --lat 35.4657 --lon 139.6223 --type tsunami --radius 3 --limit 5
 
+# 公式出典でペット同行可と確認できた避難所だけ（収録は現在2件のみ。
+# 不明・未表示は同行不可を意味しない。各結果に可否・出典・確認日を表示）
+safety-kit-jp shelters --lat 35.798 --lon 139.932 --pet --radius 5
+
 # 現在発表中の警報・注意報（神奈川県で絞り込み）
 safety-kit-jp warnings --area 神奈川
 

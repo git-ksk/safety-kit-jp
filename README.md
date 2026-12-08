@@ -30,7 +30,7 @@ timestamps, and never fabricates data on failure.
 | --- | --- |
 | `@safety-kit-jp/core` | 共通型、気象庁警報クライアント、P2P地震情報クライアント、座標ハザード判定、住所ジオコーディング、標高取得、地震ハザード確率取得 |
 | `@safety-kit-jp/data` | 同梱避難所データ（都道府県別JSON）＋更新スクリプト |
-| `@safety-kit-jp/shelters` | オフライン避難所検索（距離順・災害種別フィルタ） |
+| `@safety-kit-jp/shelters` | オフライン避難所検索（距離順・災害種別フィルタ・ペット同行可否フィルタ） |
 | `@safety-kit-jp/cli` | コマンドラインインターフェース |
 | `@safety-kit-jp/mcp` | MCPアダプタ（避難所検索・警報・地震・ハザード判定・住所ジオコーディング・標高取得・地震ハザード確率をMCPツールとして公開） |
 | `@safety-kit-jp/watcher` | プッシュ中継ウォッチャー（警報・地震の新着をポーリング検出し ntfy / Discord / macOS通知へ中継） |
@@ -52,6 +52,10 @@ node packages/cli/dist/index.js shelters --lat 35.4657 --lon 139.6223
 
 # 津波対応の指定緊急避難場所だけ
 node packages/cli/dist/index.js shelters --lat 35.4657 --lon 139.6223 --type tsunami
+
+# 公式出典でペット同行可と確認できた避難所だけ（--pet。全国統一データが
+# なく収録は出典のある分のみ＝現在2件。不明・未表示は同行不可ではない）
+node packages/cli/dist/index.js shelters --lat 35.798 --lon 139.932 --pet --radius 5
 
 # 現在発表中の警報・注意報（神奈川県で絞り込み）
 node packages/cli/dist/index.js warnings --area 神奈川

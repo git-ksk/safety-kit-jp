@@ -109,7 +109,11 @@ export const TOOLS = [
     description:
       "座標の近くにある指定緊急避難場所・指定避難所を距離順に検索する（同梱データでオフライン動作）。" +
       "disasterType を指定すると、その災害種別に指定された指定緊急避難場所のみを返す" +
-      "（指定避難所は災害種別ごとに指定されていないため除外される）。出典：国土地理院。",
+      "（指定避難所は災害種別ごとに指定されていないため除外される）。" +
+      "各結果には pet（ペット同行可否: allowed / not-allowed / unknown、出典・確認日付き）が付く。" +
+      "petAccompanied=true は公式出典で同行可と確認できた避難所のみを返す。" +
+      "全国統一データはなく収録はごく一部のため、unknown・未表示は同行不可を意味しない。" +
+      "出典：国土地理院（避難所）・各自治体公式情報（ペット可否）。",
     inputSchema: {
       type: "object",
       properties: {
@@ -124,6 +128,12 @@ export const TOOLS = [
         },
         limit: { type: "integer", minimum: 1, maximum: 100, default: 10 },
         radiusKm: { type: "number", exclusiveMinimum: 0, description: "検索半径（km）" },
+        petAccompanied: {
+          type: "boolean",
+          description:
+            "true で公式出典によりペット同行可と確認できた避難所のみ返す。" +
+            "可否不明（大半）と同行不可は除外される。不明は不可ではない",
+        },
         prefectures: {
           type: "array",
           items: { type: "string" },
@@ -410,6 +420,7 @@ async function callTool(
   if (name === "search_shelters") {
     const checked = checkArgs(rawArgs, [
       "lat", "lon", "disasterType", "limit", "radiusKm", "prefectures",
+      "petAccompanied",
     ]);
     if ("error" in checked) return toolError("invalid-input", checked.error);
     const args = checked.args;
@@ -437,6 +448,13 @@ async function callTool(
       }
       disasterType = args.disasterType as DisasterType;
     }
+    let petAccompanied: boolean | undefined;
+    if (args.petAccompanied !== undefined) {
+      if (typeof args.petAccompanied !== "boolean") {
+        return toolError("invalid-input", "petAccompanied must be a boolean");
+      }
+      petAccompanied = args.petAccompanied;
+    }
     let prefectures: string[] | undefined;
     if (args.prefectures !== undefined) {
       if (
@@ -456,6 +474,7 @@ async function callTool(
         lat: lat.value!,
         lon: lon.value!,
         disasterType,
+        petAccompanied,
         limit: limit.value,
         radiusKm: radiusKm.value,
         prefectures,

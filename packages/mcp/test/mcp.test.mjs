@@ -184,6 +184,7 @@ test("invalid arguments fail closed as tool errors, never fabricated data", asyn
     { name: "search_shelters", arguments: { lon: 139 } },
     { name: "search_shelters", arguments: { lat: 35, lon: 139, disasterType: "meteor" } },
     { name: "search_shelters", arguments: { lat: 35, lon: 139, radiusKm: 0 } },
+    { name: "search_shelters", arguments: { lat: 35, lon: 139, petAccompanied: "yes" } },
     { name: "search_shelters", arguments: { lat: 35, lon: 139, surprise: true } },
     { name: "get_quakes", arguments: { minScale: 35 } },
     { name: "get_warnings", arguments: { limit: 0 } },

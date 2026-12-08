@@ -84,3 +84,167 @@ export function loadPrefectureRows(
     return err("io", `failed to read ${path}: ${(e as Error).message}`);
   }
 }
+
+/**
+ * Pet-accompaniment （ペット同行避難） overlay.
+ *
+ * There is no official unified national dataset of per-shelter pet
+ * acceptance (checked 2026-12-09): the GSI shelter CSVs bundled here have
+ * no pet field, the Ministry of the Environment guideline
+ * （人とペットの災害対策ガイドライン） is guidance, not data, and the
+ * Digital Agency GIF data model defines a ペットの同行避難可否 field but
+ * no populated national dataset was found. Acceptance is decided and
+ * published municipality by municipality, so this overlay
+ * (data/pet-status.json) collects sourced records one by one.
+ *
+ * Fail-closed rules:
+ * - Only "allowed" / "not-allowed" records backed by an official source
+ *   (name + URL + retrieval date) are stored. "unknown" is never stored;
+ *   it is the derived status of every shelter with no matching record.
+ *   Unknown must never be presented as allowed OR as not-allowed.
+ * - Matching prefers the 全国共通避難所・避難場所ID (commonId). Without
+ *   it, a record matches only on exact name + coordinates within 0.5 km.
+ * - If matching records disagree, the status is "unknown", not a guess.
+ * - A malformed overlay file is an error, never silently treated as
+ *   "no data" (a missing file, e.g. a custom dataDir, is empty/unknown).
+ */
+export type PetAccompanimentStatus = "allowed" | "not-allowed" | "unknown";
+
+export interface PetStatusSource {
+  /** Official source name, e.g. 松戸市「風水害時の避難所開設基準について」 */
+  name: string;
+  url: string;
+  /** Date the source page/document was last updated, if stated (YYYY-MM-DD) */
+  updatedAt?: string;
+  /** Date we verified the record against the source (YYYY-MM-DD) */
+  retrievedAt: string;
+}
+
+export interface PetStatusRecord {
+  /** 全国共通避難所・避難場所ID of the bundled shelter row (preferred key) */
+  commonId?: string;
+  /** Facility name as in the bundled dataset */
+  name: string;
+  prefecture?: string;
+  municipality?: string;
+  lat?: number;
+  lon?: number;
+  status: "allowed" | "not-allowed";
+  /** Scope/conditions exactly as the source states them （風水害時のみ等） */
+  note?: string;
+  source: PetStatusSource;
+}
+
+export interface PetStatusOverlay {
+  version: 1;
+  records: PetStatusRecord[];
+}
+
+export interface PetAccompaniment {
+  status: PetAccompanimentStatus;
+  /** Present only when status is sourced (allowed / not-allowed) */
+  source?: PetStatusSource;
+  note?: string;
+}
+
+const PET_UNKNOWN: PetAccompaniment = { status: "unknown" };
+
+function isNonEmptyString(v: unknown): v is string {
+  return typeof v === "string" && v.trim().length > 0;
+}
+
+/** Validate a parsed pet-status.json. Any defect is a parse error. */
+export function parsePetStatusOverlay(parsed: unknown): Result<PetStatusOverlay> {
+  const bad = (msg: string) => err<PetStatusOverlay>("parse", `pet-status.json: ${msg}`);
+  if (typeof parsed !== "object" || parsed === null) return bad("not an object");
+  const o = parsed as Record<string, unknown>;
+  if (o.version !== 1) return bad(`unsupported version: ${String(o.version)}`);
+  if (!Array.isArray(o.records)) return bad("records must be an array");
+  const seenCommonIds = new Set<string>();
+  for (const [i, raw] of o.records.entries()) {
+    const at = `records[${i}]`;
+    if (typeof raw !== "object" || raw === null) return bad(`${at} is not an object`);
+    const r = raw as Record<string, unknown>;
+    if (!isNonEmptyString(r.name)) return bad(`${at}.name must be a non-empty string`);
+    if (r.status !== "allowed" && r.status !== "not-allowed") {
+      return bad(`${at}.status must be "allowed" or "not-allowed" (unknown is derived, never stored)`);
+    }
+    const hasId = isNonEmptyString(r.commonId);
+    const hasCoords =
+      typeof r.lat === "number" && Number.isFinite(r.lat) && r.lat >= -90 && r.lat <= 90 &&
+      typeof r.lon === "number" && Number.isFinite(r.lon) && r.lon >= -180 && r.lon <= 180;
+    if (!hasId && !hasCoords) {
+      return bad(`${at} needs a commonId or valid lat/lon to match a shelter`);
+    }
+    if (hasId) {
+      if (seenCommonIds.has(r.commonId as string)) {
+        return bad(`duplicate commonId: ${r.commonId as string}`);
+      }
+      seenCommonIds.add(r.commonId as string);
+    }
+    const src = r.source as Record<string, unknown> | undefined;
+    if (
+      typeof src !== "object" || src === null ||
+      !isNonEmptyString(src.name) ||
+      !isNonEmptyString(src.url) || !/^https?:\/\//.test(src.url) ||
+      !isNonEmptyString(src.retrievedAt) ||
+      Number.isNaN(Date.parse(src.retrievedAt))
+    ) {
+      return bad(`${at}.source needs name, http(s) url and a valid retrievedAt date`);
+    }
+  }
+  return ok(
+    { version: 1, records: o.records as PetStatusRecord[] },
+    { name: "ペット同行可否オーバーレイ", url: "pet-status.json", retrievedAt: "" },
+  );
+}
+
+export function loadPetStatus(
+  dataDir: string = getDataDir(),
+): Result<PetStatusOverlay> {
+  const path = join(dataDir, "pet-status.json");
+  if (!existsSync(path)) {
+    // No overlay bundled (e.g. custom dataDir): every shelter is unknown.
+    return ok(
+      { version: 1, records: [] },
+      { name: "ペット同行可否オーバーレイ（未収録）", url: path, retrievedAt: "" },
+    );
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(path, "utf8"));
+  } catch (e) {
+    return err("parse", `failed to parse ${path}: ${(e as Error).message}`);
+  }
+  const res = parsePetStatusOverlay(parsed);
+  if (!res.ok) return res;
+  return ok(res.data, { ...res.source, url: path });
+}
+
+/**
+ * Resolve one shelter's pet-accompaniment status from overlay records.
+ * No match, or disagreeing matches, yields explicit "unknown".
+ */
+export function petStatusForShelter(
+  shelter: { commonId: string; name: string; lat: number; lon: number },
+  records: PetStatusRecord[],
+): PetAccompaniment {
+  let matches = shelter.commonId
+    ? records.filter((r) => r.commonId === shelter.commonId)
+    : [];
+  if (matches.length === 0) {
+    matches = records.filter((r) => {
+      if (r.commonId || r.name !== shelter.name) return false;
+      if (typeof r.lat !== "number" || typeof r.lon !== "number") return false;
+      const dKm = Math.hypot(
+        (r.lat - shelter.lat) * 111.0,
+        (r.lon - shelter.lon) * 91.0,
+      );
+      return dKm <= 0.5;
+    });
+  }
+  if (matches.length === 0) return PET_UNKNOWN;
+  if (new Set(matches.map((m) => m.status)).size > 1) return PET_UNKNOWN;
+  const m = matches[0];
+  return { status: m.status, source: m.source, note: m.note };
+}

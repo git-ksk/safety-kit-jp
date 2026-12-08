@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "description": "ペット同行避難可否オーバーレイ。公式出典のあるレコードのみ収録し、不明は収録しない（マッチしない避難所は unknown）。追加方法は packages/data/README.md 参照。Coverage is intentionally sparse: only sourced records, never guessed.",
+  "records": [
+    {
+      "commonId": "E1220700048111",
+      "name": "小金原体育館",
+      "prefecture": "千葉県",
+      "municipality": "松戸市",
+      "lat": 35.819106,
+      "lon": 139.946141,
+      "status": "allowed",
+      "note": "風水害時の避難所開設基準でペット同行避難所として開設する施設（受入場所：地下駐車場）。ペットはケージ等に入れ、避難者と同じスペースでは生活できない。開設は状況により判断される。",
+      "source": {
+        "name": "松戸市「風水害時の避難所開設基準について」",
+        "url": "https://www.city.matsudo.chiba.jp/kurashi/anzen_anshin/sonae/hinanbasho/saigai_hinanjo.html",
+        "updatedAt": "2026-06-26",
+        "retrievedAt": "2026-12-09"
+      }
+    },
+    {
+      "commonId": "E1220700121111",
+      "name": "和名ケ谷スポーツセンター",
+      "prefecture": "千葉県",
+      "municipality": "松戸市",
+      "lat": 35.776907,
+      "lon": 139.918974,
+      "status": "allowed",
+      "note": "風水害時の避難所開設基準でペット同行避難所として開設する施設（受入場所：体育室下1階駐車場、公式表記「和名ヶ谷スポーツセンター」）。ペットはケージ等に入れ、避難者と同じスペースでは生活できない。開設は状況により判断される。",
+      "source": {
+        "name": "松戸市「風水害時の避難所開設基準について」",
+        "url": "https://www.city.matsudo.chiba.jp/kurashi/anzen_anshin/sonae/hinanbasho/saigai_hinanjo.html",
+        "updatedAt": "2026-06-26",
+        "retrievedAt": "2026-12-09"
+      }
+    }
+  ]
+}
