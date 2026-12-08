@@ -95,16 +95,48 @@ export interface ShelterRecord {
 
 export type FetchFn = typeof fetch;
 
+/**
+ * Default per-request timeout. Disaster data is only useful while fresh,
+ * and a hung upstream must never hang the caller: every fetch in this
+ * package aborts after this long unless the caller overrides timeoutMs.
+ */
+export const DEFAULT_FETCH_TIMEOUT_MS = 10_000;
+
+/** Validate a caller-supplied timeoutMs, applying the default. */
+export function resolveTimeoutMs(timeoutMs?: number): Result<number> {
+  const value = timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+  if (!Number.isFinite(value) || value <= 0) {
+    return err(
+      "invalid-input",
+      `timeoutMs must be a positive finite number, got ${timeoutMs}`,
+    );
+  }
+  return ok(value, { name: "", url: "", retrievedAt: new Date().toISOString() });
+}
+
+/** True when an error came from AbortSignal.timeout firing. */
+export function isTimeoutError(e: unknown): boolean {
+  const name = (e as { name?: unknown } | null)?.name;
+  return name === "TimeoutError" || name === "AbortError";
+}
+
 export async function fetchText(
   url: string,
   fetchFn: FetchFn,
+  timeoutMs?: number,
 ): Promise<Result<string>> {
+  const timeout = resolveTimeoutMs(timeoutMs);
+  if (!timeout.ok) return timeout;
   let res: Response;
   try {
     res = await fetchFn(url, {
       headers: { "user-agent": "safety-kit-jp/0.1 (+https://github.com/)" },
+      signal: AbortSignal.timeout(timeout.data),
     });
   } catch (e) {
+    if (isTimeoutError(e)) {
+      return err("network", `timed out after ${timeout.data}ms fetching ${url}`);
+    }
     return err("network", `failed to fetch ${url}: ${(e as Error).message}`);
   }
   if (!res.ok) {
@@ -118,6 +150,12 @@ export async function fetchText(
       retrievedAt: new Date().toISOString(),
     });
   } catch (e) {
+    if (isTimeoutError(e)) {
+      return err(
+        "network",
+        `timed out after ${timeout.data}ms reading body of ${url}`,
+      );
+    }
     return err("network", `failed to read body of ${url}: ${(e as Error).message}`);
   }
 }

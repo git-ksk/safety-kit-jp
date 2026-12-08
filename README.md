@@ -1,5 +1,6 @@
 # safety-kit-jp
 
+[![CI](https://github.com/git-ksk/safety-kit-jp/actions/workflows/ci.yml/badge.svg)](https://github.com/git-ksk/safety-kit-jp/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Node.js >=20](https://img.shields.io/badge/Node.js-%3E%3D20-339933.svg)](https://nodejs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178c6.svg)](https://www.typescriptlang.org/)
@@ -31,7 +32,7 @@ timestamps, and never fabricates data on failure.
 | `@safety-kit-jp/data` | 同梱避難所データ（都道府県別JSON）＋更新スクリプト |
 | `@safety-kit-jp/shelters` | オフライン避難所検索（距離順・災害種別フィルタ） |
 | `@safety-kit-jp/cli` | コマンドラインインターフェース |
-| `@safety-kit-jp/mcp` | MCPアダプタ（避難所検索・警報・地震をMCPツールとして公開） |
+| `@safety-kit-jp/mcp` | MCPアダプタ（避難所検索・警報・地震・ハザード判定をMCPツールとして公開） |
 
 データ更新とコード更新のリリースサイクルを分離するため、データは
 `@safety-kit-jp/data` に分離しています。
@@ -56,6 +57,10 @@ node packages/cli/dist/index.js warnings --area 神奈川
 
 # 最近の地震（震度3以上）
 node packages/cli/dist/index.js quakes --min-scale 3
+
+# 座標のハザード判定（洪水・津波・高潮・土砂災害の公表レイヤーに着色があるか）
+# 着色なし・タイルなしは安全を意味しません
+node packages/cli/dist/index.js hazard --lat 35.4657 --lon 139.6223
 ```
 
 災害種別: `flood`（洪水）`landslide`（崖崩れ・土石流・地滑り）
@@ -105,7 +110,7 @@ type Result<T> =
 
 ## 使い方（MCP）
 
-AIエージェントから避難所検索・警報・地震を引けるMCPサーバー（stdio、
+AIエージェントから避難所検索・警報・地震・ハザード判定を引けるMCPサーバー（stdio、
 依存追加なし）です。詳細は `packages/mcp/README.md` を参照してください。
 
 ```json
@@ -119,7 +124,8 @@ AIエージェントから避難所検索・警報・地震を引けるMCPサー
 }
 ```
 
-ツール: `search_shelters`（オフライン）/ `get_warnings` / `get_quakes`。
+ツール: `search_shelters`（オフライン）/ `get_warnings` / `get_quakes` /
+`get_hazard`（着色なし・タイルなしは安全を意味しません）。
 すべての結果に出典・時刻と免責表示が含まれ、取得失敗時は
 データをでっち上げずエラーとして返します（fail-closed）。
 

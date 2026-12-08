@@ -1,10 +1,15 @@
 import {
   DISASTER_TYPES,
+  HAZARD_LAYERS,
+  getHazardAt,
   getQuakes,
   getWarnings,
   type DisasterType,
+  type GetHazardOptions,
   type GetQuakesOptions,
   type GetWarningsOptions,
+  type HazardAtPoint,
+  type HazardLayerId,
   type Quake,
   type Result,
   type WarningsData,
@@ -56,9 +61,20 @@ export interface McpDeps {
   searchShelters: (options: SearchSheltersOptions) => Result<ShelterSearchData>;
   getWarnings: (options: GetWarningsOptions) => Promise<Result<WarningsData>>;
   getQuakes: (options: GetQuakesOptions) => Promise<Result<Quake[]>>;
+  getHazardAt: (options: GetHazardOptions) => Promise<Result<HazardAtPoint>>;
 }
 
-export const defaultDeps: McpDeps = { searchShelters, getWarnings, getQuakes };
+export const defaultDeps: McpDeps = {
+  searchShelters,
+  getWarnings,
+  getQuakes,
+  getHazardAt,
+};
+
+/** Hazard layer ids accepted by get_hazard, in core's layer order. */
+export const HAZARD_LAYER_IDS: readonly HazardLayerId[] = HAZARD_LAYERS.map(
+  (l) => l.id,
+);
 
 export const TOOLS = [
   {
@@ -119,6 +135,50 @@ export const TOOLS = [
         minScale: { type: "integer", enum: [...QUAKE_SCALES] },
         limit: { type: "integer", minimum: 1, maximum: 100, default: 10 },
       },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  {
+    name: "get_hazard",
+    description:
+      "座標が、国土地理院ハザードマップポータルの公表レイヤー（洪水浸水想定・津波浸水想定・" +
+      "高潮浸水想定・土砂災害警戒区域3種）で着色されているかを判定する（要ネットワーク）。" +
+      "status は colored=着色あり / not-colored=タイルはあるが着色なし / no-tile=タイルなし（不明）/ " +
+      "error=取得失敗（不明）。not-colored と no-tile は安全を意味しない（掲載範囲は自治体により異なる）。" +
+      "凡例色は解釈せず生RGBAを返す。結果の disclaimer を必ず併記し、市町村のハザードマップ確認を促すこと。" +
+      "出典：ハザードマップポータルサイト（国土地理院）。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        lat: {
+          type: "number",
+          minimum: -85.05112878,
+          maximum: 85.05112878,
+          description: "緯度",
+        },
+        lon: { type: "number", minimum: -180, maximum: 180, description: "経度" },
+        layers: {
+          type: "array",
+          items: { type: "string", enum: [...HAZARD_LAYER_IDS] },
+          minItems: 1,
+          uniqueItems: true,
+          description:
+            "判定するレイヤー。省略時は全6レイヤー: flood-l2=洪水浸水想定（想定最大規模） " +
+            "tsunami=津波浸水想定 storm-surge-l2=高潮浸水想定 " +
+            "landslide-debris-flow=土砂災害警戒区域（土石流） " +
+            "landslide-steep-slope=土砂災害警戒区域（急傾斜地の崩壊） " +
+            "landslide-landslide=土砂災害警戒区域（地すべり）",
+        },
+        zoom: {
+          type: "integer",
+          minimum: 2,
+          maximum: 17,
+          default: 17,
+          description: "タイルのズームレベル（公式配信範囲 2-17）",
+        },
+      },
+      required: ["lat", "lon"],
       additionalProperties: false,
     },
     annotations: { readOnlyHint: true, openWorldHint: true },
@@ -317,6 +377,51 @@ async function callTool(
     if ("error" in limit) return toolError("invalid-input", limit.error);
     return resultToTool(
       await deps.getQuakes({ minScale: minScale.value, limit: limit.value }),
+    );
+  }
+
+  if (name === "get_hazard") {
+    const checked = checkArgs(rawArgs, ["lat", "lon", "layers", "zoom"]);
+    if ("error" in checked) return toolError("invalid-input", checked.error);
+    const args = checked.args;
+    const lat = numArg(args, "lat", {
+      required: true,
+      min: -85.05112878,
+      max: 85.05112878,
+    });
+    if ("error" in lat) return toolError("invalid-input", lat.error);
+    const lon = numArg(args, "lon", { required: true, min: -180, max: 180 });
+    if ("error" in lon) return toolError("invalid-input", lon.error);
+    const zoom = numArg(args, "zoom", { integer: true, min: 2, max: 17 });
+    if ("error" in zoom) return toolError("invalid-input", zoom.error);
+    let layers: HazardLayerId[] | undefined;
+    if (args.layers !== undefined) {
+      if (
+        !Array.isArray(args.layers) ||
+        args.layers.length === 0 ||
+        !args.layers.every(
+          (l) =>
+            typeof l === "string" &&
+            (HAZARD_LAYER_IDS as readonly string[]).includes(l),
+        )
+      ) {
+        return toolError(
+          "invalid-input",
+          `layers must be a non-empty array of: ${HAZARD_LAYER_IDS.join(", ")}`,
+        );
+      }
+      if (new Set(args.layers).size !== args.layers.length) {
+        return toolError("invalid-input", "layers must not contain duplicates");
+      }
+      layers = args.layers as HazardLayerId[];
+    }
+    return resultToTool(
+      await deps.getHazardAt({
+        lat: lat.value!,
+        lon: lon.value!,
+        layers,
+        zoom: zoom.value,
+      }),
     );
   }
 

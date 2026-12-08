@@ -1,5 +1,12 @@
 import { inflateSync } from "node:zlib";
-import { err, ok, type FetchFn, type Result } from "./types.js";
+import {
+  err,
+  isTimeoutError,
+  ok,
+  resolveTimeoutMs,
+  type FetchFn,
+  type Result,
+} from "./types.js";
 
 /**
  * Hazard lookup at a coordinate, from the raster tiles published as open
@@ -328,6 +335,8 @@ export interface GetHazardOptions {
   layers?: HazardLayerId[];
   zoom?: number;
   fetchFn?: FetchFn;
+  /** Per-tile-request timeout in ms (default DEFAULT_FETCH_TIMEOUT_MS) */
+  timeoutMs?: number;
 }
 
 export async function getHazardAt(
@@ -342,6 +351,8 @@ export async function getHazardAt(
   if (selected.length === 0) {
     return err("invalid-input", "no known hazard layers selected");
   }
+  const timeout = resolveTimeoutMs(options.timeoutMs);
+  if (!timeout.ok) return timeout;
   const fetchFn = options.fetchFn ?? fetch;
   const layers = await Promise.all(
     selected.map(async (layer): Promise<HazardLayerResult> => {
@@ -354,9 +365,16 @@ export async function getHazardAt(
       try {
         res = await fetchFn(tileUrl, {
           headers: { "user-agent": "safety-kit-jp/0.1 (+https://github.com/)" },
+          signal: AbortSignal.timeout(timeout.data),
         });
       } catch (e) {
-        return { ...base, status: "error", error: `network: ${(e as Error).message}` };
+        return {
+          ...base,
+          status: "error",
+          error: isTimeoutError(e)
+            ? `timed out after ${timeout.data}ms`
+            : `network: ${(e as Error).message}`,
+        };
       }
       if (res.status === 404) {
         // No tile served: coverage gap or no hazard area in tile — unknown.
@@ -369,7 +387,13 @@ export async function getHazardAt(
       try {
         bytes = new Uint8Array(await res.arrayBuffer());
       } catch (e) {
-        return { ...base, status: "error", error: `network: ${(e as Error).message}` };
+        return {
+          ...base,
+          status: "error",
+          error: isTimeoutError(e)
+            ? `timed out after ${timeout.data}ms reading tile body`
+            : `network: ${(e as Error).message}`,
+        };
       }
       const pixel = pngPixelAt(bytes, tile.pixelX, tile.pixelY);
       if (!pixel.ok) {

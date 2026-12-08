@@ -1,12 +1,14 @@
 # @safety-kit-jp/cli
 
 safety-kit-jp のコマンドラインインターフェースです。避難所検索
-（オフライン）、気象庁の警報・注意報、最近の地震、同梱データの更新を
+（オフライン）、気象庁の警報・注意報、最近の地震、座標のハザード判定、
+同梱データの更新を
 ターミナルから実行できます。出力には出典と取得・発表時刻、免責表示が
 含まれます。
 
 Command-line interface for safety-kit-jp: offline shelter search, JMA
-warnings, recent earthquakes, and bundled-data updates.
+warnings, recent earthquakes, coordinate hazard lookup, and bundled-data
+updates.
 
 ## インストール
 
@@ -36,12 +38,21 @@ safety-kit-jp warnings --area 神奈川
 # 最近の地震（震度3以上）
 safety-kit-jp quakes --min-scale 30 --limit 5
 
+# 座標のハザード判定（公表レイヤーの着色。着色なし・タイルなしは安全を意味しない）
+safety-kit-jp hazard --lat 35.4657 --lon 139.6223
+safety-kit-jp hazard --lat 35.4657 --lon 139.6223 --layers flood-l2,tsunami
+
 # 国土地理院から最新データを取得して同梱データを更新
 safety-kit-jp update-data
 ```
 
 災害種別（`--type`）は `flood` / `landslide` / `storm-surge` /
 `earthquake` / `tsunami` / `fire` / `inland-flood` / `volcano` です。
+ハザードレイヤー（`--layers`、カンマ区切り、省略時は全6種）は `flood-l2` /
+`tsunami` / `storm-surge-l2` / `landslide-debris-flow` /
+`landslide-steep-slope` / `landslide-landslide` です。`hazard` の
+「着色なし」「タイルなし」は安全を意味しません。最新の詳細は各市町村の
+ハザードマップをご確認ください。
 取得に失敗した場合は推測で補わず、エラー種別とメッセージを表示して
 終了します（fail-closed）。
 

@@ -1,0 +1,100 @@
+name: Data update
+
+# Weekly check for updates to the official GSI shelter datasets.
+# Schedule is in UTC: Sunday 18:00 UTC = Monday 03:00 JST.
+# Scheduled workflows only run from the default branch, so this takes
+# effect once it reaches main on GitHub. Use workflow_dispatch to run
+# it manually.
+on:
+  schedule:
+    - cron: "0 18 * * 0"
+  workflow_dispatch:
+
+# This workflow needs to push a branch and open a PR, unlike CI which
+# is read-only. Permissions are scoped to this workflow only.
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: data-update
+  cancel-in-progress: false
+
+jobs:
+  update-data:
+    name: check GSI shelter data and open PR on change
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Credentials are needed to push the data-update branch.
+          persist-credentials: true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Download and convert latest GSI data
+        run: npm run update-data
+
+      - name: Check for data changes
+        id: diff
+        run: |
+          if [ -z "$(git status --porcelain -- packages/data/data)" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "No GSI data changes; nothing to do." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "GSI data changed:" >> "$GITHUB_STEP_SUMMARY"
+            git diff --stat -- packages/data/data >> "$GITHUB_STEP_SUMMARY" || true
+          fi
+
+      - name: Build and test with updated data
+        if: steps.diff.outputs.changed == 'true'
+        run: |
+          npm run build
+          npm test
+
+      - name: Open data update PR
+        if: steps.diff.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          existing="$(gh pr list --state open --search "data-update in:title" --json url --jq '.[0].url // empty')"
+          if [ -n "$existing" ]; then
+            echo "An open data-update PR already exists, skipping: $existing" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          stamp="$(TZ=Asia/Tokyo date +%Y%m%d-%H%M)"
+          today="$(TZ=Asia/Tokyo date +%Y-%m-%d)"
+          branch="auto/data-update-$stamp"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          git add packages/data/data
+          git commit -m "data: update GSI shelter data ($today)"
+          git push origin "$branch"
+          emergency="$(jq -r .counts.emergency packages/data/data/manifest.json)"
+          shelter="$(jq -r .counts.shelter packages/data/data/manifest.json)"
+          retrieved="$(jq -r .retrievedAt packages/data/data/manifest.json)"
+          cat > /tmp/pr-body.md <<EOF
+          Automated weekly check found updated GSI shelter data.
+
+          - 指定緊急避難場所 (emergency): $emergency
+          - 指定避難所 (shelter): $shelter
+          - Retrieved at: $retrieved
+          - Source: 国土地理院 指定緊急避難場所・指定避難所データ (see packages/data/data/manifest.json for URLs and attribution)
+          - Build and tests passed in the data-update workflow before this PR was opened.
+
+          Note: PRs opened with GITHUB_TOKEN do not trigger the CI workflow automatically. Please confirm the diff and merge manually; do not merge if counts look implausible.
+          EOF
+          gh pr create --base main --head "$branch" \
+            --title "data-update: GSI shelter data $today" \
+            --body-file /tmp/pr-body.md
