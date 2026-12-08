@@ -29,8 +29,8 @@ import {
  *   - "error"       fetch/parse failed for that layer (unknown)
  * Callers must present "not-colored"/"no-tile" as "no published hazard
  * coloring found", and direct users to their municipal hazard map.
- * Legend interpretation: for the flood layer only, an exact legend-color
- * match is additionally reported as an inundation-depth band (see
+ * Legend interpretation: for the flood and tsunami layers, an exact
+ * legend-color match is additionally reported as an inundation-depth band (see
  * inundationDepthBandForPixel). The raw RGBA is always returned too, and
  * any color that does not match the official legend exactly is left
  * uninterpreted rather than guessed.
@@ -158,48 +158,63 @@ export interface InundationDepthBand {
 }
 
 /**
- * Official flood legend palette (verified 2026-12-08 against the legend
- * image on the open-data page, img/shinsui_legend3.png, and the MLIT
- * flood-map manual's standard/detailed color tables; sampled live tiles
- * carry these exact opaque RGB values).
+ * Official inundation-depth legend palette, shared by the flood and
+ * tsunami layers (verified 2026-12-08 against the legend image on the
+ * open-data page, img/shinsui_legend3.png, the MLIT flood-map manual's
+ * standard/detailed color tables, and the portal's legend note
+ * https://disaportal.gsi.go.jp/hazardmap/faq/legend.pdf, which states
+ * flood is shown in 6 bands and tsunami in 8 bands; sampled live tiles
+ * carry these exact opaque RGB values — 35 tsunami tiles sampled
+ * 2026-12-08 contained only the 8 colors below).
  *
- * Municipalities publish either the standard 6-band legend or the
+ * Flood municipalities publish either the standard 6-band legend or the
  * detailed 8-band legend, and two colors mean different bands in each:
  *   247,245,169 = "<0.5m" (standard) or "0.3-0.5m" (detailed)
  *   255,216,192 = "0.5-3m" (standard) or "1-3m" (detailed)
- * The tile alone cannot tell which legend a municipality used, so those
- * colors are reported with the wider band that is true under both
- * legends. The two detailed-only colors (255,255,179 and 248,225,166)
- * exist only in the detailed legend, so their narrower bands are exact.
+ * The flood tile alone cannot tell which legend a municipality used, so
+ * those colors are reported with the wider band that is true under both
+ * legends. The tsunami layer is always the 8-band legend, so the same
+ * two colors have exact narrower bands there.
  */
-const FLOOD_DEPTH_BANDS: readonly {
+const band = (
+  labelJa: string,
+  minMeters: number,
+  maxMeters: number | null,
+): InundationDepthBand => ({ labelJa, minMeters, maxMeters });
+
+const DEPTH_BANDS: readonly {
   rgb: readonly [number, number, number];
-  band: InundationDepthBand;
+  flood: InundationDepthBand;
+  tsunami: InundationDepthBand;
 }[] = [
-  { rgb: [255, 255, 179], band: { labelJa: "0.3m未満", minMeters: 0, maxMeters: 0.3 } },
-  { rgb: [247, 245, 169], band: { labelJa: "0.5m未満", minMeters: 0, maxMeters: 0.5 } },
-  { rgb: [248, 225, 166], band: { labelJa: "0.5m以上1.0m未満", minMeters: 0.5, maxMeters: 1 } },
-  { rgb: [255, 216, 192], band: { labelJa: "0.5m以上3.0m未満", minMeters: 0.5, maxMeters: 3 } },
-  { rgb: [255, 183, 183], band: { labelJa: "3.0m以上5.0m未満", minMeters: 3, maxMeters: 5 } },
-  { rgb: [255, 145, 145], band: { labelJa: "5.0m以上10.0m未満", minMeters: 5, maxMeters: 10 } },
-  { rgb: [242, 133, 201], band: { labelJa: "10.0m以上20.0m未満", minMeters: 10, maxMeters: 20 } },
-  { rgb: [220, 122, 220], band: { labelJa: "20.0m以上", minMeters: 20, maxMeters: null } },
+  { rgb: [255, 255, 179], flood: band("0.3m未満", 0, 0.3), tsunami: band("0.3m未満", 0, 0.3) },
+  { rgb: [247, 245, 169], flood: band("0.5m未満", 0, 0.5), tsunami: band("0.3m以上0.5m未満", 0.3, 0.5) },
+  { rgb: [248, 225, 166], flood: band("0.5m以上1.0m未満", 0.5, 1), tsunami: band("0.5m以上1.0m未満", 0.5, 1) },
+  { rgb: [255, 216, 192], flood: band("0.5m以上3.0m未満", 0.5, 3), tsunami: band("1.0m以上3.0m未満", 1, 3) },
+  { rgb: [255, 183, 183], flood: band("3.0m以上5.0m未満", 3, 5), tsunami: band("3.0m以上5.0m未満", 3, 5) },
+  { rgb: [255, 145, 145], flood: band("5.0m以上10.0m未満", 5, 10), tsunami: band("5.0m以上10.0m未満", 5, 10) },
+  { rgb: [242, 133, 201], flood: band("10.0m以上20.0m未満", 10, 20), tsunami: band("10.0m以上20.0m未満", 10, 20) },
+  { rgb: [220, 122, 220], flood: band("20.0m以上", 20, null), tsunami: band("20.0m以上", 20, null) },
 ];
 
 /**
  * Interpret a tile pixel as an inundation-depth band, or return undefined
- * when interpretation would be a guess: non-flood layers (their legends
- * are not verified yet), semi-transparent/anti-aliased edge pixels, and
- * any color outside the official palette.
+ * when interpretation would be a guess: layers other than flood/tsunami
+ * (storm-surge and landslide legends are not verified yet),
+ * semi-transparent/anti-aliased edge pixels, and any color outside the
+ * official palette.
  */
 export function inundationDepthBandForPixel(
   layer: HazardLayerId,
   rgba: Rgba,
 ): InundationDepthBand | undefined {
-  if (layer !== "flood-l2" || rgba.a !== 255) return undefined;
-  return FLOOD_DEPTH_BANDS.find(
+  if ((layer !== "flood-l2" && layer !== "tsunami") || rgba.a !== 255) {
+    return undefined;
+  }
+  const entry = DEPTH_BANDS.find(
     (e) => e.rgb[0] === rgba.r && e.rgb[1] === rgba.g && e.rgb[2] === rgba.b,
-  )?.band;
+  );
+  return layer === "flood-l2" ? entry?.flood : entry?.tsunami;
 }
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
@@ -374,8 +389,8 @@ export interface HazardLayerResult {
   rgba?: Rgba;
   /**
    * Present only when the pixel exactly matches a verified legend color
-   * (currently the flood layer). Absence means "not interpreted", never
-   * "shallow" or "safe".
+   * (currently the flood and tsunami layers). Absence means
+   * "not interpreted", never "shallow" or "safe".
    */
   depthBand?: InundationDepthBand;
   tileUrl: string;
