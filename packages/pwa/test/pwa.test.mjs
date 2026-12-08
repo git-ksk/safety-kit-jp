@@ -12,6 +12,7 @@ import {
   PREFECTURES,
   SHELL_CACHE,
   SHELL_FILES,
+  cacheBustingUrl,
   formatDistance,
   haversineKm,
   isOwnCacheName,
@@ -21,6 +22,7 @@ import {
   refreshPlan,
   searchRecords,
   staleOwnCacheNames,
+  validatePrefectureAgainstManifest,
 } from "../public/logic.js";
 
 const packageDir = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -73,6 +75,77 @@ test("parsePrefectureData fails closed on structure, counts skipped rows", () =>
   });
   assert.equal(parsed.records.length, 3);
   assert.equal(parsed.skipped, 1);
+});
+
+test("parsePrefectureData rejects empty data instead of overwriting saved shelters", () => {
+  // Well-formed but empty: every prefecture has designated shelters,
+  // so this is corruption, not "no shelters". It must throw so the
+  // caller keeps the previously saved copy.
+  assert.throws(() =>
+    parsePrefectureData({ prefecture: "神奈川県", code: "14", rows: [] }),
+  );
+  // All rows malformed is the same failure.
+  assert.throws(() =>
+    parsePrefectureData({
+      prefecture: "神奈川県",
+      code: "14",
+      rows: [[9, "壊れた行", "", 0, 0, 0, "", ""]],
+    }),
+  );
+});
+
+test("validatePrefectureAgainstManifest cross-checks counts before replacing saved data", () => {
+  const manifest = { prefectureCounts: { "神奈川県": 4 } };
+  const parsed = parsePrefectureData({
+    prefecture: "神奈川県",
+    code: "14",
+    rows: [...rows, [9, "壊れた行", "", 0, 0, 0, "", ""]],
+  });
+  // records (3) + skipped (1) === manifest count (4): ok.
+  assert.equal(
+    validatePrefectureAgainstManifest(
+      manifest,
+      "神奈川県",
+      parsed.records,
+      parsed.skipped,
+    ),
+    4,
+  );
+  // Truncated/partial data (count mismatch) must not replace saved data.
+  assert.throws(() =>
+    validatePrefectureAgainstManifest(manifest, "神奈川県", parsed.records, 0),
+  );
+  assert.throws(() =>
+    validatePrefectureAgainstManifest(manifest, "神奈川県", [], 0),
+  );
+  // Missing manifest count cannot be verified: fail closed.
+  assert.throws(() =>
+    validatePrefectureAgainstManifest({}, "神奈川県", parsed.records, 1),
+  );
+  assert.throws(() =>
+    validatePrefectureAgainstManifest(null, "神奈川県", parsed.records, 1),
+  );
+  assert.throws(() =>
+    validatePrefectureAgainstManifest(
+      { prefectureCounts: { "神奈川県": 0 } },
+      "神奈川県",
+      [],
+      0,
+    ),
+  );
+});
+
+test("cacheBustingUrl makes refresh fetches miss even an old service worker cache", () => {
+  assert.equal(
+    cacheBustingUrl("data/14.json", "abc"),
+    "data/14.json?safety-kit-refresh=abc",
+  );
+  assert.equal(
+    cacheBustingUrl("index.html?x=1", "a b"),
+    "index.html?x=1&safety-kit-refresh=a%20b",
+  );
+  assert.throws(() => cacheBustingUrl("data/14.json", ""));
+  assert.throws(() => cacheBustingUrl("", "abc"));
 });
 
 test("searchRecords sorts nearest first and respects limit/radius", () => {
@@ -212,6 +285,13 @@ test("forced refresh bypasses caches, validates before replacing saved data", ()
 
   const app = readPublic("app.js");
   assert.ok(app.includes('cache: "reload"'), "refresh re-fetches bypassing caches");
+  // Cache-busting URLs too: an old service worker that predates the
+  // reload bypass must not answer a refresh from its stale cache and
+  // have it rewritten as "updated".
+  assert.ok(app.includes("cacheBustingUrl(url, refreshToken)"));
+  // A pending new service worker is disclosed, not claimed as latest.
+  assert.ok(app.includes("registration.waiting"));
+  assert.ok(app.includes("再読み込みすると有効になります"));
   assert.ok(app.includes("オフラインのため更新できません"), "offline is honest");
   assert.ok(app.includes("保存済みのデータは変更していません"), "failure keeps saved data");
   // Validation must happen before any cache write in the refresh path.
@@ -223,6 +303,11 @@ test("forced refresh bypasses caches, validates before replacing saved data", ()
   assert.ok(
     refresh.indexOf("manifest?.source?.attribution") < refresh.indexOf("caches.open"),
     "manifest is checked before caches are touched",
+  );
+  assert.ok(
+    refresh.indexOf("validatePrefectureAgainstManifest") <
+      refresh.indexOf("caches.open"),
+    "count cross-check happens before caches are touched",
   );
   // Same for the normal load path: a corrupt response must not
   // overwrite the good on-device copy.

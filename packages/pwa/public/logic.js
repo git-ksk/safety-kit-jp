@@ -133,6 +133,15 @@ export function parsePrefectureData(parsed) {
     if (record) records.push(record);
     else skipped += 1;
   }
+  if (records.length === 0) {
+    // Every prefecture has designated shelters, so an empty (or
+    // all-malformed) file is corrupt, not "no shelters". Throwing here
+    // keeps callers from replacing the good on-device copy with an
+    // empty dataset that silently returns zero hits offline.
+    throw new Error(
+      "避難所データが空です（件数0のため破損と判断し、保存済みデータは置き換えません）",
+    );
+  }
   return { prefecture: parsed.prefecture, code: parsed.code, records, skipped };
 }
 
@@ -214,6 +223,59 @@ export function isOwnCacheName(name) {
 export function staleOwnCacheNames(names, keep = [SHELL_CACHE, DATA_CACHE]) {
   if (!Array.isArray(names)) return [];
   return names.filter((name) => isOwnCacheName(name) && !keep.includes(name));
+}
+
+/**
+ * Cross-check a freshly fetched prefecture file against the manifest
+ * fetched with it: the manifest's per-prefecture count must exist and
+ * equal records + skipped (every row in the file). A mismatch means
+ * the manifest and the data file come from different generations (or
+ * one is corrupt/truncated), so the caller must keep the previously
+ * saved copy instead of replacing it. Throws on any mismatch;
+ * returns the expected count on success.
+ */
+export function validatePrefectureAgainstManifest(
+  manifest,
+  prefectureName,
+  records,
+  skipped,
+) {
+  const expected = manifest?.prefectureCounts?.[prefectureName];
+  if (!Number.isInteger(expected) || expected <= 0) {
+    throw new Error(
+      `manifest.json に${prefectureName}の件数がありません（検証できないため保存済みデータは置き換えません）`,
+    );
+  }
+  const total = (Array.isArray(records) ? records.length : 0) + (skipped ?? 0);
+  if (total !== expected) {
+    throw new Error(
+      `避難所データの件数が manifest と一致しません（manifest: ${expected}件 / 取得データ: ${total}件）。保存済みデータは置き換えません`,
+    );
+  }
+  return expected;
+}
+
+/**
+ * Cache-busting URL for forced-refresh fetches. cache:"reload" alone
+ * is not enough: if an OLD service worker (from before the reload
+ * bypass existed) still controls the page, it can answer the refresh
+ * fetch from its stale cache, and the page would validate and rewrite
+ * that stale copy while claiming "updated". A unique query string
+ * misses every cache keyed by URL (Cache Storage matching ignores
+ * nothing by default), so even an old worker must go to the network.
+ * The response is still stored under the canonical URL by the caller.
+ * Throws on an empty token instead of silently returning a
+ * cacheable URL.
+ */
+export function cacheBustingUrl(url, token) {
+  if (typeof url !== "string" || url === "") {
+    throw new Error(`URLが不正です: ${url}`);
+  }
+  if (typeof token !== "string" || token === "") {
+    throw new Error("キャッシュ回避用トークンが空です");
+  }
+  const sep = url.includes("?") ? "&" : "?";
+  return `${url}${sep}safety-kit-refresh=${encodeURIComponent(token)}`;
 }
 
 /**

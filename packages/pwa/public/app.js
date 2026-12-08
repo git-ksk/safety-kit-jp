@@ -15,11 +15,13 @@ import {
   DISASTER_TYPES,
   PREFECTURES,
   SHELL_CACHE,
+  cacheBustingUrl,
   formatDistance,
   parseCoordinateInput,
   parsePrefectureData,
   refreshPlan,
   searchRecords,
+  validatePrefectureAgainstManifest,
 } from "./logic.js";
 const PREF_KEY = "safety-kit-jp:prefecture";
 const TYPE_KEY = "safety-kit-jp:disaster-type";
@@ -174,14 +176,32 @@ async function onForceRefresh() {
     if ("serviceWorker" in navigator) {
       try {
         const registration = await navigator.serviceWorker.getRegistration();
-        if (registration) await registration.update();
+        if (registration) {
+          await registration.update();
+          if (registration.waiting || registration.installing) {
+            // A new service worker is pending: this page is still
+            // controlled by the old one. The cache-busting URLs below
+            // keep the data refresh honest, but the app shell itself
+            // only takes over after a reload — say so instead of
+            // claiming everything is latest.
+            swNote =
+              "（アプリ本体の新しい版が待機中です。ページを再読み込みすると有効になります）";
+          }
+        }
       } catch {
         swNote = "（Service Workerの更新確認は失敗しました）";
       }
     }
     const plan = refreshPlan(pref.code);
+    // Unique query per refresh: even if an old service worker that
+    // predates the cache:"reload" bypass still controls this page, it
+    // cannot answer these from its stale cache (see cacheBustingUrl).
+    // Responses are stored below under their canonical URLs.
+    const refreshToken = Date.now().toString(36);
     const fetchFresh = async (url) => {
-      const res = await fetch(url, { cache: "reload" });
+      const res = await fetch(cacheBustingUrl(url, refreshToken), {
+        cache: "reload",
+      });
       if (!res.ok) throw new Error(`${url} の取得に失敗しました（HTTP ${res.status}）`);
       return res;
     };
@@ -207,6 +227,11 @@ async function onForceRefresh() {
         `データの都道府県（${prefecture}）が選択（${pref.name}）と一致しません`,
       );
     }
+    // Count cross-check against the manifest fetched with the data:
+    // an empty/truncated/mismatched-generation file must never
+    // replace the good saved copy (parsePrefectureData already
+    // rejects zero records; this catches partial corruption too).
+    validatePrefectureAgainstManifest(manifest, pref.name, records, skipped);
     // All validated: now replace the on-device caches.
     let saved = false;
     if ("caches" in window) {
