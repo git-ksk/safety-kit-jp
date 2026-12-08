@@ -9,10 +9,21 @@ import {
 } from "../dist/index.js";
 
 // A fetch that never answers on its own; only the abort signal ends it,
-// exactly like a hung upstream server with the real fetch.
+// exactly like a hung upstream server with the real fetch. The keep-alive
+// timer mimics the socket handle real fetch holds: AbortSignal.timeout's
+// own timer does not keep the event loop alive, so without it Node 20/22
+// drain the loop and cancel the test before the timeout can fire.
 function hangingFetch(url, init) {
   return new Promise((_, reject) => {
-    init.signal.addEventListener("abort", () => reject(init.signal.reason));
+    const keepAlive = setTimeout(() => {}, 60_000);
+    init.signal.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(keepAlive);
+        reject(init.signal.reason);
+      },
+      { once: true },
+    );
   });
 }
 
