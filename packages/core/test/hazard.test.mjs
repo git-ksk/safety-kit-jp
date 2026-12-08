@@ -1,0 +1,153 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  getHazardAt,
+  pngPixelAt,
+  tilePixelForLatLon,
+} from "../dist/index.js";
+
+// 2x2 RGBA PNG: (255,0,0,255) (0,0,0,0) / (0,128,255,128) (10,20,30,40)
+const PNG_2X2 = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFklEQVR4nGP4z8AARCDQ8L+BS0ROAwArtQRi/cq2HgAAAABJRU5ErkJggg==",
+  "base64",
+);
+// 2x1 RGBA PNG with Sub filter: (100,0,0,255) (110,5,0,255)
+const PNG_SUB = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAEUlEQVR4nGNMYWD4z8XKwAAACGQBdIZW5wgAAAAASUVORK5CYII=",
+  "base64",
+);
+
+test("tilePixelForLatLon matches known tile for Yokohama station z17", () => {
+  const res = tilePixelForLatLon(35.4657, 139.6223, 17);
+  assert.equal(res.ok, true);
+  assert.deepEqual(res.data, {
+    zoom: 17,
+    tileX: 116370,
+    tileY: 51709,
+    pixelX: 237,
+    pixelY: 192,
+  });
+});
+
+test("tilePixelForLatLon rejects out-of-range input", () => {
+  assert.equal(tilePixelForLatLon(91, 139).ok, false);
+  assert.equal(tilePixelForLatLon(35, 181).ok, false);
+  assert.equal(tilePixelForLatLon(35, 139, 18).ok, false);
+  assert.equal(tilePixelForLatLon(Number.NaN, 139).ok, false);
+});
+
+test("pngPixelAt reads RGBA pixels including transparency", () => {
+  assert.deepEqual(pngPixelAt(PNG_2X2, 0, 0).data, { r: 255, g: 0, b: 0, a: 255 });
+  assert.deepEqual(pngPixelAt(PNG_2X2, 1, 0).data, { r: 0, g: 0, b: 0, a: 0 });
+  assert.deepEqual(pngPixelAt(PNG_2X2, 0, 1).data, { r: 0, g: 128, b: 255, a: 128 });
+  assert.deepEqual(pngPixelAt(PNG_2X2, 1, 1).data, { r: 10, g: 20, b: 30, a: 40 });
+});
+
+test("pngPixelAt undoes Sub filter", () => {
+  assert.deepEqual(pngPixelAt(PNG_SUB, 1, 0).data, { r: 110, g: 5, b: 0, a: 255 });
+});
+
+test("pngPixelAt fails closed on garbage and out-of-bounds pixel", () => {
+  assert.equal(pngPixelAt(new Uint8Array([1, 2, 3]), 0, 0).ok, false);
+  assert.equal(pngPixelAt(PNG_2X2, 5, 0).ok, false);
+});
+
+// Tile-sized fixture for getHazardAt tests, built with node:zlib.
+import { deflateSync } from "node:zlib";
+
+function makeTilePng(rgba) {
+  // 256x256 RGBA, every pixel = rgba, filter 0.
+  const stride = 256 * 4;
+  const raw = Buffer.alloc(256 * (stride + 1));
+  for (let y = 0; y < 256; y++) {
+    const rowStart = y * (stride + 1);
+    raw[rowStart] = 0;
+    for (let x = 0; x < 256; x++) {
+      raw.set(rgba, rowStart + 1 + x * 4);
+    }
+  }
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+    // CRC is not verified by the decoder; write zeros.
+    return Buffer.concat([len, body, Buffer.alloc(4)]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(256, 0);
+  ihdr.writeUInt32BE(256, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // RGBA
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", ihdr),
+    chunk("IDAT", deflateSync(raw)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+test("getHazardAt reports colored / not-colored / no-tile per layer", async () => {
+  const colored = makeTilePng([255, 0, 0, 200]);
+  const clear = makeTilePng([0, 0, 0, 0]);
+  const res = await getHazardAt({
+    lat: 35.4657,
+    lon: 139.6223,
+    layers: ["flood-l2", "tsunami", "landslide-debris-flow"],
+    fetchFn: async (url) => {
+      if (url.includes("01_flood")) return new Response(colored);
+      if (url.includes("04_tsunami")) return new Response(clear);
+      return new Response("not found", { status: 404 });
+    },
+  });
+  assert.equal(res.ok, true);
+  const byId = Object.fromEntries(res.data.layers.map((l) => [l.layer, l]));
+  assert.equal(byId["flood-l2"].status, "colored");
+  assert.deepEqual(byId["flood-l2"].rgba, { r: 255, g: 0, b: 0, a: 200 });
+  assert.match(byId["flood-l2"].tileUrl, /\/17\/116370\/51709\.png$/);
+  assert.equal(byId["tsunami"].status, "not-colored");
+  // 404 must be "no-tile" (unknown), never reported as safe/not-colored.
+  assert.equal(byId["landslide-debris-flow"].status, "no-tile");
+  assert.match(res.data.disclaimer, /安全を意味しません/);
+  assert.equal(res.source.name, "ハザードマップポータルサイト（国土地理院）");
+  assert.ok(res.source.retrievedAt);
+});
+
+test("getHazardAt keeps per-layer errors without fabricating results", async () => {
+  const res = await getHazardAt({
+    lat: 35.4657,
+    lon: 139.6223,
+    layers: ["flood-l2", "tsunami"],
+    fetchFn: async (url) => {
+      if (url.includes("01_flood")) return new Response("err", { status: 503 });
+      return new Response("not found", { status: 404 });
+    },
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.data.layers[0].status, "error");
+  assert.match(res.data.layers[0].error, /503/);
+  assert.equal(res.data.layers[1].status, "no-tile");
+});
+
+test("getHazardAt fails closed when every layer errors or input is invalid", async () => {
+  const offline = await getHazardAt({
+    lat: 35.4657,
+    lon: 139.6223,
+    fetchFn: async () => {
+      throw new Error("offline");
+    },
+  });
+  assert.equal(offline.ok, false);
+
+  let called = false;
+  const invalid = await getHazardAt({
+    lat: 999,
+    lon: 139.6223,
+    fetchFn: async () => {
+      called = true;
+      return new Response("x");
+    },
+  });
+  assert.equal(invalid.ok, false);
+  assert.equal(invalid.error.kind, "invalid-input");
+  assert.equal(called, false);
+});

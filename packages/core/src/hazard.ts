@@ -1,0 +1,405 @@
+import { inflateSync } from "node:zlib";
+import { err, ok, type FetchFn, type Result } from "./types.js";
+
+/**
+ * Hazard lookup at a coordinate, from the raster tiles published as open
+ * data by the Hazard Map Portal （ハザードマップポータルサイト, GSI).
+ * Tile URL templates below are copied from the official open-data page:
+ * https://disaportal.gsi.go.jp/hazardmap/copyright/opendata.html
+ * (verified 2026-12-08; zoom levels 2-17 for every layer used here).
+ *
+ * How it works: convert lat/lon to a slippy-map tile + pixel, fetch that
+ * one PNG tile per layer, and read the pixel. A non-transparent pixel
+ * means the point is inside a colored hazard area on that layer.
+ *
+ * Fail-closed semantics (important): coverage is partial — some
+ * prefectures/municipalities do not publish data for some layers, and a
+ * missing tile (HTTP 404) cannot be distinguished from "no hazard area
+ * in this tile". Therefore this module NEVER reports a point as "safe":
+ *   - "colored"     the pixel is painted on the published layer
+ *   - "not-colored" a tile exists but the pixel is transparent
+ *   - "no-tile"     no tile was served (unknown, not "safe")
+ *   - "error"       fetch/parse failed for that layer (unknown)
+ * Callers must present "not-colored"/"no-tile" as "no published hazard
+ * coloring found", and direct users to their municipal hazard map.
+ * Legend interpretation (e.g. pixel color -> inundation depth) is not
+ * done yet; the raw RGBA is returned so nothing is guessed.
+ */
+
+export const HAZARD_OPENDATA_URL =
+  "https://disaportal.gsi.go.jp/hazardmap/copyright/opendata.html";
+
+export const HAZARD_DISCLAIMER =
+  "出典：ハザードマップポータルサイト（国土地理院）。" +
+  "掲載範囲は都道府県・市町村により異なり、着色なし・タイルなしは安全を意味しません。" +
+  "最新の詳細は各市町村のハザードマップをご確認ください。";
+
+export type HazardLayerId =
+  | "flood-l2"
+  | "tsunami"
+  | "storm-surge-l2"
+  | "landslide-debris-flow"
+  | "landslide-steep-slope"
+  | "landslide-landslide";
+
+export interface HazardLayer {
+  id: HazardLayerId;
+  /** Official dataset name as listed on the open-data page */
+  labelJa: string;
+  urlTemplate: string;
+}
+
+export const HAZARD_LAYERS: readonly HazardLayer[] = [
+  {
+    id: "flood-l2",
+    labelJa: "洪水浸水想定区域（想定最大規模）",
+    urlTemplate:
+      "https://disaportaldata.gsi.go.jp/raster/01_flood_l2_shinsuishin_data/{z}/{x}/{y}.png",
+  },
+  {
+    id: "tsunami",
+    labelJa: "津波浸水想定",
+    urlTemplate:
+      "https://disaportaldata.gsi.go.jp/raster/04_tsunami_newlegend_data/{z}/{x}/{y}.png",
+  },
+  {
+    id: "storm-surge-l2",
+    labelJa: "高潮浸水想定区域",
+    urlTemplate:
+      "https://disaportaldata.gsi.go.jp/raster/03_hightide_l2_shinsuishin_data/{z}/{x}/{y}.png",
+  },
+  {
+    id: "landslide-debris-flow",
+    labelJa: "土砂災害警戒区域（土石流）",
+    urlTemplate:
+      "https://disaportaldata.gsi.go.jp/raster/05_dosekiryukeikaikuiki/{z}/{x}/{y}.png",
+  },
+  {
+    id: "landslide-steep-slope",
+    labelJa: "土砂災害警戒区域（急傾斜地の崩壊）",
+    urlTemplate:
+      "https://disaportaldata.gsi.go.jp/raster/05_kyukeishakeikaikuiki/{z}/{x}/{y}.png",
+  },
+  {
+    id: "landslide-landslide",
+    labelJa: "土砂災害警戒区域（地すべり）",
+    urlTemplate:
+      "https://disaportaldata.gsi.go.jp/raster/05_jisuberikeikaikuiki/{z}/{x}/{y}.png",
+  },
+] as const;
+
+export interface TilePixel {
+  zoom: number;
+  tileX: number;
+  tileY: number;
+  /** Pixel coordinates inside the 256x256 tile */
+  pixelX: number;
+  pixelY: number;
+}
+
+/** Slippy-map tile + pixel for a coordinate. Zoom is clamped by validation, not silently. */
+export function tilePixelForLatLon(
+  lat: number,
+  lon: number,
+  zoom = 17,
+): Result<TilePixel> {
+  if (!Number.isFinite(lat) || lat < -85.05112878 || lat > 85.05112878) {
+    return err("invalid-input", `latitude out of range: ${lat}`);
+  }
+  if (!Number.isFinite(lon) || lon < -180 || lon > 180) {
+    return err("invalid-input", `longitude out of range: ${lon}`);
+  }
+  if (!Number.isInteger(zoom) || zoom < 2 || zoom > 17) {
+    return err("invalid-input", `zoom must be an integer in 2..17: ${zoom}`);
+  }
+  const n = 2 ** zoom;
+  const xFloat = ((lon + 180) / 360) * n;
+  const latRad = (lat * Math.PI) / 180;
+  const yFloat =
+    ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n;
+  const tileX = Math.min(Math.floor(xFloat), n - 1);
+  const tileY = Math.min(Math.max(Math.floor(yFloat), 0), n - 1);
+  return ok(
+    {
+      zoom,
+      tileX,
+      tileY,
+      pixelX: Math.min(Math.floor((xFloat - tileX) * 256), 255),
+      pixelY: Math.min(Math.floor((yFloat - tileY) * 256), 255),
+    },
+    { name: "", url: "", retrievedAt: new Date().toISOString() },
+  );
+}
+
+export interface Rgba {
+  r: number;
+  g: number;
+  b: number;
+  a: number;
+}
+
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const CHANNELS: Record<number, number> = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
+
+/**
+ * Read one pixel from an 8-bit, non-interlaced PNG (the format the portal
+ * serves: 256x256 RGBA, verified 2026-12-08). Supports color types
+ * 0/2/3/4/6 at bit depth 8; anything else fails closed with a parse error
+ * instead of guessing. Exported for tests.
+ */
+export function pngPixelAt(
+  bytes: Uint8Array,
+  pixelX: number,
+  pixelY: number,
+): Result<Rgba> {
+  const fail = (message: string): Result<Rgba> => err("parse", message);
+  if (bytes.length < 8 || PNG_SIGNATURE.some((b, i) => bytes[i] !== b)) {
+    return fail("not a PNG (bad signature)");
+  }
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = -1;
+  let interlace = 0;
+  let palette: Uint8Array | undefined;
+  let trns: Uint8Array | undefined;
+  const idat: Uint8Array[] = [];
+  let offset = 8;
+  while (offset + 8 <= bytes.length) {
+    const length =
+      ((bytes[offset] << 24) |
+        (bytes[offset + 1] << 16) |
+        (bytes[offset + 2] << 8) |
+        bytes[offset + 3]) >>>
+      0;
+    const type = String.fromCharCode(
+      bytes[offset + 4],
+      bytes[offset + 5],
+      bytes[offset + 6],
+      bytes[offset + 7],
+    );
+    const dataStart = offset + 8;
+    if (dataStart + length > bytes.length) {
+      return fail(`truncated PNG chunk ${type}`);
+    }
+    const data = bytes.subarray(dataStart, dataStart + length);
+    if (type === "IHDR") {
+      width = ((data[0] << 24) | (data[1] << 16) | (data[2] << 8) | data[3]) >>> 0;
+      height = ((data[4] << 24) | (data[5] << 16) | (data[6] << 8) | data[7]) >>> 0;
+      bitDepth = data[8];
+      colorType = data[9];
+      interlace = data[12];
+    } else if (type === "PLTE") {
+      palette = data;
+    } else if (type === "tRNS") {
+      trns = data;
+    } else if (type === "IDAT") {
+      idat.push(data);
+    } else if (type === "IEND") {
+      break;
+    }
+    offset = dataStart + length + 4; // skip CRC (not verified)
+  }
+  const channels = CHANNELS[colorType];
+  if (!width || !height || channels === undefined) {
+    return fail(`unsupported PNG color type: ${colorType}`);
+  }
+  if (bitDepth !== 8 || interlace !== 0) {
+    return fail(
+      `unsupported PNG encoding: bitDepth=${bitDepth} interlace=${interlace}`,
+    );
+  }
+  if (pixelX < 0 || pixelX >= width || pixelY < 0 || pixelY >= height) {
+    return err(
+      "invalid-input",
+      `pixel (${pixelX},${pixelY}) outside ${width}x${height} tile`,
+    );
+  }
+  if (idat.length === 0) return fail("PNG has no IDAT chunk");
+  let raw: Buffer;
+  try {
+    raw = inflateSync(Buffer.concat(idat.map((c) => Buffer.from(c))));
+  } catch (e) {
+    return fail(`failed to inflate PNG data: ${(e as Error).message}`);
+  }
+  const stride = width * channels;
+  if (raw.length < height * (stride + 1)) {
+    return fail("PNG pixel data shorter than IHDR dimensions");
+  }
+  // Undo per-scanline filters, keeping only the previous row.
+  let prev = new Uint8Array(stride);
+  let row = new Uint8Array(stride);
+  for (let y = 0; y <= pixelY; y++) {
+    const filter = raw[y * (stride + 1)];
+    const line = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1));
+    row = new Uint8Array(stride);
+    for (let i = 0; i < stride; i++) {
+      const left = i >= channels ? row[i - channels] : 0;
+      const up = prev[i];
+      const upLeft = i >= channels ? prev[i - channels] : 0;
+      let predictor: number;
+      switch (filter) {
+        case 0:
+          predictor = 0;
+          break;
+        case 1:
+          predictor = left;
+          break;
+        case 2:
+          predictor = up;
+          break;
+        case 3:
+          predictor = Math.floor((left + up) / 2);
+          break;
+        case 4: {
+          const p = left + up - upLeft;
+          const pa = Math.abs(p - left);
+          const pb = Math.abs(p - up);
+          const pc = Math.abs(p - upLeft);
+          predictor = pa <= pb && pa <= pc ? left : pb <= pc ? up : upLeft;
+          break;
+        }
+        default:
+          return fail(`unsupported PNG scanline filter: ${filter}`);
+      }
+      row[i] = (line[i] + predictor) & 0xff;
+    }
+    prev = row;
+  }
+  const i = pixelX * channels;
+  let rgba: Rgba;
+  switch (colorType) {
+    case 6:
+      rgba = { r: row[i], g: row[i + 1], b: row[i + 2], a: row[i + 3] };
+      break;
+    case 2:
+      rgba = { r: row[i], g: row[i + 1], b: row[i + 2], a: 255 };
+      break;
+    case 4:
+      rgba = { r: row[i], g: row[i], b: row[i], a: row[i + 1] };
+      break;
+    case 0:
+      rgba = { r: row[i], g: row[i], b: row[i], a: 255 };
+      break;
+    case 3: {
+      const idx = row[i];
+      if (!palette || idx * 3 + 2 >= palette.length) {
+        return fail(`palette index ${idx} out of range`);
+      }
+      rgba = {
+        r: palette[idx * 3],
+        g: palette[idx * 3 + 1],
+        b: palette[idx * 3 + 2],
+        a: trns && idx < trns.length ? trns[idx] : 255,
+      };
+      break;
+    }
+    default:
+      return fail(`unsupported PNG color type: ${colorType}`);
+  }
+  return ok(rgba, { name: "", url: "", retrievedAt: new Date().toISOString() });
+}
+
+export type HazardStatus = "colored" | "not-colored" | "no-tile" | "error";
+
+export interface HazardLayerResult {
+  layer: HazardLayerId;
+  labelJa: string;
+  status: HazardStatus;
+  /** Present when a tile was read; raw legend color, not interpreted */
+  rgba?: Rgba;
+  tileUrl: string;
+  /** Present when status is "error" */
+  error?: string;
+}
+
+export interface HazardAtPoint {
+  lat: number;
+  lon: number;
+  tile: TilePixel;
+  layers: HazardLayerResult[];
+  disclaimer: string;
+}
+
+export interface GetHazardOptions {
+  lat: number;
+  lon: number;
+  /** Subset of layers to check; defaults to all HAZARD_LAYERS */
+  layers?: HazardLayerId[];
+  zoom?: number;
+  fetchFn?: FetchFn;
+}
+
+export async function getHazardAt(
+  options: GetHazardOptions,
+): Promise<Result<HazardAtPoint>> {
+  const tileRes = tilePixelForLatLon(options.lat, options.lon, options.zoom ?? 17);
+  if (!tileRes.ok) return tileRes;
+  const tile = tileRes.data;
+  const selected = options.layers
+    ? HAZARD_LAYERS.filter((l) => options.layers!.includes(l.id))
+    : HAZARD_LAYERS;
+  if (selected.length === 0) {
+    return err("invalid-input", "no known hazard layers selected");
+  }
+  const fetchFn = options.fetchFn ?? fetch;
+  const layers = await Promise.all(
+    selected.map(async (layer): Promise<HazardLayerResult> => {
+      const tileUrl = layer.urlTemplate
+        .replace("{z}", String(tile.zoom))
+        .replace("{x}", String(tile.tileX))
+        .replace("{y}", String(tile.tileY));
+      const base = { layer: layer.id, labelJa: layer.labelJa, tileUrl };
+      let res: Response;
+      try {
+        res = await fetchFn(tileUrl, {
+          headers: { "user-agent": "safety-kit-jp/0.1 (+https://github.com/)" },
+        });
+      } catch (e) {
+        return { ...base, status: "error", error: `network: ${(e as Error).message}` };
+      }
+      if (res.status === 404) {
+        // No tile served: coverage gap or no hazard area in tile — unknown.
+        return { ...base, status: "no-tile" };
+      }
+      if (!res.ok) {
+        return { ...base, status: "error", error: `HTTP ${res.status}` };
+      }
+      let bytes: Uint8Array;
+      try {
+        bytes = new Uint8Array(await res.arrayBuffer());
+      } catch (e) {
+        return { ...base, status: "error", error: `network: ${(e as Error).message}` };
+      }
+      const pixel = pngPixelAt(bytes, tile.pixelX, tile.pixelY);
+      if (!pixel.ok) {
+        return { ...base, status: "error", error: pixel.error.message };
+      }
+      return {
+        ...base,
+        status: pixel.data.a > 0 ? "colored" : "not-colored",
+        rgba: pixel.data,
+      };
+    }),
+  );
+  if (layers.every((l) => l.status === "error")) {
+    return err(
+      "network",
+      `all hazard layers failed: ${layers.map((l) => `${l.layer}: ${l.error}`).join("; ")}`,
+    );
+  }
+  return ok(
+    {
+      lat: options.lat,
+      lon: options.lon,
+      tile,
+      layers,
+      disclaimer: HAZARD_DISCLAIMER,
+    },
+    {
+      name: "ハザードマップポータルサイト（国土地理院）",
+      url: HAZARD_OPENDATA_URL,
+      retrievedAt: new Date().toISOString(),
+    },
+  );
+}

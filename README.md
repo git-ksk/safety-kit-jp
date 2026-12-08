@@ -23,7 +23,7 @@ timestamps, and never fabricates data on failure.
 
 | パッケージ | 内容 |
 | --- | --- |
-| `@safety-kit-jp/core` | 共通型、気象庁警報クライアント、P2P地震情報クライアント |
+| `@safety-kit-jp/core` | 共通型、気象庁警報クライアント、P2P地震情報クライアント、座標ハザード判定 |
 | `@safety-kit-jp/data` | 同梱避難所データ（都道府県別JSON）＋更新スクリプト |
 | `@safety-kit-jp/shelters` | オフライン避難所検索（距離順・災害種別フィルタ） |
 | `@safety-kit-jp/cli` | コマンドラインインターフェース |
@@ -63,7 +63,7 @@ node packages/cli/dist/index.js quakes --min-scale 3
 ## 使い方（ライブラリ）
 
 ```ts
-import { getWarnings, getQuakes } from "@safety-kit-jp/core";
+import { getWarnings, getQuakes, getHazardAt } from "@safety-kit-jp/core";
 import { searchShelters } from "@safety-kit-jp/shelters";
 
 const shelters = searchShelters({ lat: 35.4657, lon: 139.6223, disasterType: "tsunami" });
@@ -72,6 +72,14 @@ if (shelters.ok) {
     console.log(h.distanceKm, h.name, h.address);
   }
   console.log(shelters.source); // 出典とデータ取得日
+}
+
+// 座標のハザード判定（洪水・津波・高潮・土砂災害の公表レイヤーに着色があるか）
+const hazard = await getHazardAt({ lat: 35.4657, lon: 139.6223 });
+if (hazard.ok) {
+  for (const l of hazard.data.layers) console.log(l.labelJa, l.status);
+  // status: colored / not-colored / no-tile / error。
+  // 着色なし・タイルなしは「安全」ではない（掲載範囲が都道府県・市町村で異なる）。
 }
 
 const warnings = await getWarnings({ area: "神奈川" });
@@ -119,6 +127,10 @@ AIエージェントから避難所検索・警報・地震を引けるMCPサー
   同梱データの取得日・件数は `packages/data/data/manifest.json` を参照。
 - **警報・注意報**: 気象庁 防災情報XML（PULL型）
   https://www.data.jma.go.jp/developer/xml/feed/regular.xml
+- **ハザード判定**: ハザードマップポータルサイト（国土地理院）オープンデータ配信タイル
+  https://disaportal.gsi.go.jp/hazardmap/copyright/opendata.html
+  出典：ハザードマップポータルサイト。掲載範囲は都道府県・市町村により異なり、
+  着色なし・タイルなしは安全を意味しません。最新の詳細は各市町村のハザードマップを確認してください。
 - **地震**: P2P地震情報 API https://api.p2pquake.net/v2/jma/quake
   （レート制限: 1分10リクエスト。本ツールは1回の呼び出しで1リクエストのみ）
 
