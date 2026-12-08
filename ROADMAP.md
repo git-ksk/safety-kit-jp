@@ -40,7 +40,7 @@
 - [ ] npm公開準備（優先度: 中）— npm org `@safety-kit-jp` の作成、provenance付き公開、バージョニング方針の決定
 - [x] User-Agent URL修正（優先度: 中）— hazard.tsのUAが https://github.com/ で途切れている。リポジトリURL https://github.com/git-ksk/safety-kit-jp を明記する（完了: 2026-12-09、core `types.ts` に共通定数 `USER_AGENT` を定義し、`fetchText` 経由の warnings/quakes/geocode と hazard タイル取得の両方で使用。data の update-data スクリプトも同じリポジトリURL付きUAに統一。UAが途切れないことを回帰テストで固定）
 - [x] ハザードタイルキャッシュ（優先度: 中）— 同じタイルの再取得を避けるキャッシュ層。相手サーバー負荷の軽減とオフライン優先の整合（完了: 2026-12-09、core `HazardTileCache`＝レイヤー+zoom+x/yキーのメモリ内LRU。既定はプロセス共通キャッシュ最大256タイル・TTL24時間でMCPサーバー等の長寿命プロセスが再利用し、`getHazardAt` の `tileCache` オプションで注入・`false`で無効化可。キャッシュ対象は正常に読めたタイルと404（no-tile）のみ、エラー・解析失敗はキャッシュせず再試行。古いタイルを返す可能性をREADMEに明記し、各レイヤーの `tileFetchedAt`/`tileFromCache` と `source.retrievedAt`＝最古タイル取得時刻で鮮度を保持）
-- [ ] ドキュメントサイト（優先度: 低）— APIリファレンスと利用例、データ出典・免責の明記を含むサイトを公開する
+- [x] ドキュメントサイト（優先度: 低）— APIリファレンスと利用例、データ出典・免責の明記を含むサイトを公開する（完了: 2026-12-09、`docs/` に依存ゼロの静的サイト（概要・API・CLI・MCP・ウォッチャー/PWA・データ出典・免責の7ページ、外部CDN・フォント・解析なし、`.nojekyll` 付きで GitHub Pages 配信可能）。記載した関数・フラグ・ツールはコードと照合済み。内部リンク・出典・免責文字列のテストを `npm test` に追加。GitHub Pages の有効化自体はリポジトリ所有者の操作のため未実施で、手順を README に明記）
 
   - 進捗 2026-12-08: core に `getHazardAt` を実装（公式オープンデータ配信タイルの座標ピクセル判定。洪水L2・津波・高潮L2・土砂3種。着色なし/タイルなしは「安全」と断定しない fail-closed 設計、凡例色は生RGBAのまま返す）。残り: 凡例色→浸水深等の解釈、住所ジオコーディング
   - 進捗 2026-12-08（その2）: CLI `hazard` サブコマンド（`--lat/--lon/--layers/--zoom`）と MCP `get_hazard` ツールで公開。どちらも出典・取得時刻と「着色なし・タイルなしは安全を意味しない」免責を保持し、未知レイヤー等の不正入力は fail-closed に拒否。凡例色の解釈と住所ジオコーディングは未了のため本項目は未チェックのまま

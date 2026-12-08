@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>概要 | safety-kit-jp</title>
+<meta name="description" content="safety-kit-jp: 日本の防災データを扱うオフライン優先・fail-closedな開発者向け基盤のドキュメント">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><div class="wrap"><p class="brand"><a href="index.html">safety-kit-jp</a></p>
+<nav aria-label="ドキュメント"><a href="index.html" aria-current="page">概要</a><a href="api.html">API</a><a href="cli.html">CLI</a><a href="mcp.html">MCP</a><a href="guides.html">ウォッチャー / PWA</a><a href="sources.html">データ出典</a><a href="disclaimer.html">免責事項</a></nav></div></header>
+<main class="wrap">
+
+<h1>safety-kit-jp</h1>
+<p>日本の防災データを開発者が組み込める形にした、オフライン優先の基盤です。指定緊急避難場所・指定避難所データは同梱されているため通信なしで検索でき、気象庁の警報・注意報、最近の地震、座標に対するハザード判定・標高・地震ハザード確率も取得できます。</p>
+<div class="callout"><strong>注意：</strong>本ツールは公式の緊急速報の代替ではありません。避難所データは最新でない場合や未掲載の場合があります。最新の指定状況は各市町村にご確認ください。</div>
+<h2>設計原則</h2>
+<ul>
+<li><strong>オフライン優先</strong>：避難所検索は同梱データ（指定緊急避難場所 115,990件・指定避難所 83,428件、2026-12-08取得）で通信なしに動作します。</li>
+<li><strong>fail-closed</strong>：取得・解析に失敗したら推測でデータを補わず、エラーを返します。「データが無い」ことは「安全」「0m」「0%」「同行不可」のいずれも意味しません。</li>
+<li><strong>出典・時刻の併記</strong>：すべての結果に出典（<code>source</code>：出典名・URL・取得／発表時刻）が付きます。表示側でも併記してください。</li>
+<li><strong>相手サーバーへの配慮</strong>：取得は原則1回1リクエスト、既定10秒タイムアウト、ハザードタイルはキャッシュして再取得を避けます。</li>
+</ul>
+<h2>はじめ方</h2>
+<p>npmには未公開です。リポジトリをクローンしてモノレポとして利用してください（Node.js 20以上）。</p>
+<pre><code>git clone https://github.com/git-ksk/safety-kit-jp.git
+cd safety-kit-jp
+npm install
+npm run build
+npm test
+
+# 横浜駅近くの避難場所・避難所（オフラインで動作）
+node packages/cli/dist/index.js shelters --lat 35.4657 --lon 139.6223</code></pre>
+<h2>パッケージ構成</h2>
+<table><tr><th>パッケージ</th><th>内容</th></tr>
+<tr><td><code>@safety-kit-jp/core</code></td><td>共通型、気象庁警報・P2P地震クライアント、ハザード判定、住所ジオコーディング、標高、地震ハザード確率、警報の多言語変換</td></tr>
+<tr><td><code>@safety-kit-jp/data</code></td><td>同梱避難所データ（都道府県別JSON）＋更新スクリプト＋ペット同行可否オーバーレイ</td></tr>
+<tr><td><code>@safety-kit-jp/shelters</code></td><td>オフライン避難所検索（距離順・災害種別／半径／ペット同行フィルタ）</td></tr>
+<tr><td><code>@safety-kit-jp/cli</code></td><td>コマンドラインインターフェース（<a href="cli.html">CLIリファレンス</a>）</td></tr>
+<tr><td><code>@safety-kit-jp/mcp</code></td><td>MCPアダプタ（stdio、7ツール。<a href="mcp.html">MCPリファレンス</a>）</td></tr>
+<tr><td><code>@safety-kit-jp/watcher</code></td><td>警報・地震の新着をポーリング検出し ntfy / Discord / macOS通知へ中継</td></tr>
+<tr><td><code>@safety-kit-jp/pwa</code></td><td>オフラインPWA（端末に避難所データを保存して検索できるWebアプリ）</td></tr>
+</table>
+<p>データ更新とコード更新のリリースサイクルを分離するため、データは <code>@safety-kit-jp/data</code> に分離しています。</p>
+<h2>アーキテクチャ</h2>
+<img class="arch" src="architecture.svg" alt="safety-kit-jp アーキテクチャ図">
+<h2>ドキュメント</h2>
+<ul>
+<li><a href="api.html">APIリファレンス</a>（ライブラリ関数と利用例）</li>
+<li><a href="cli.html">CLIリファレンス</a>（全サブコマンドとフラグ）</li>
+<li><a href="mcp.html">MCPリファレンス</a>（7ツールと設定例）</li>
+<li><a href="guides.html">ウォッチャー / PWA ガイド</a></li>
+<li><a href="sources.html">データ出典</a>と<a href="disclaimer.html">免責事項</a></li>
+</ul>
+
+</main>
+<footer><div class="wrap">
+<p>出典：国土地理院 指定緊急避難場所・指定避難所データ／ハザードマップポータルサイト、気象庁 防災情報XML、P2P地震情報、防災科学技術研究所 J-SHIS。詳細は<a href="sources.html">データ出典</a>を参照してください。</p>
+<p>本ツールは公式の緊急速報（緊急地震速報・Jアラート等）の代替ではありません。緊急時は自治体・気象庁・報道機関の公式情報を確認してください。<a href="disclaimer.html">免責事項</a></p>
+<p>MIT License（同梱データの利用条件はデータ出典の各規約に従います）</p>
+</div></footer>
+</body>
+</html>

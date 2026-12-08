@@ -41,6 +41,25 @@ timestamps, and never fabricates data on failure.
 
 ![safety-kit-jp アーキテクチャ](docs/architecture.svg)
 
+## ドキュメントサイト
+
+依存ゼロの静的サイトを [`docs/`](docs/index.html) に用意しています
+（概要・[API](docs/api.html)・[CLI](docs/cli.html)・[MCP](docs/mcp.html)・
+[ウォッチャー / PWA](docs/guides.html)・[データ出典](docs/sources.html)・
+[免責事項](docs/disclaimer.html)。外部CDN・フォント・解析なし）。
+ローカルでは次のように確認できます。
+
+```bash
+python3 -m http.server 8080 --directory docs
+# ブラウザで http://localhost:8080/ を開く
+```
+
+GitHub Pages での公開はリポジトリ所有者の操作が必要です（未有効化）。
+有効化する場合は GitHub のリポジトリで **Settings → Pages →
+Build and deployment** の Source に **Deploy from a branch** を選び、
+Branch に `main` と `/docs` を指定して Save してください
+（`.nojekyll` 済みのため Jekyll 処理なしでそのまま配信されます）。
+
 ## 使い方（CLI）
 
 ```bash

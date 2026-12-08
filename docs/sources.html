@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>データ出典 | safety-kit-jp</title>
+<meta name="description" content="safety-kit-jp: 日本の防災データを扱うオフライン優先・fail-closedな開発者向け基盤のドキュメント">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><div class="wrap"><p class="brand"><a href="index.html">safety-kit-jp</a></p>
+<nav aria-label="ドキュメント"><a href="index.html">概要</a><a href="api.html">API</a><a href="cli.html">CLI</a><a href="mcp.html">MCP</a><a href="guides.html">ウォッチャー / PWA</a><a href="sources.html" aria-current="page">データ出典</a><a href="disclaimer.html">免責事項</a></nav></div></header>
+<main class="wrap">
+
+<h1>データ出典</h1>
+<p>各データの出典と利用上の注意です。表示側では出典と取得・発表時刻を併記してください。</p>
+<table><tr><th>データ</th><th>出典</th><th>注意</th></tr>
+<tr><td>避難所（同梱）</td><td>出典：国土地理院 指定緊急避難場所・指定避難所データをもとに safety-kit-jp が加工して作成（<a href="https://hinanmap.gsi.go.jp/hinanjocp/hinanbasho/koukaidate.html">公開ページ</a>）</td><td>国土地理院コンテンツ利用規約に基づき、出典および編集・加工した旨を明記して利用しています。同梱は指定緊急避難場所 115,990件・指定避難所 83,428件（2026-12-08取得）。市町村が登録し公開に同意した分のみで、最新でない場合や未掲載の場合があります</td></tr>
+<tr><td>ペット同行可否</td><td>各自治体の公式情報（レコードごとに出典名・URL・確認日を保持）</td><td>全国統一データはなく、出典のある分のみ収録（現在2件）。不明・未表示は同行不可を意味しません</td></tr>
+<tr><td>警報・注意報</td><td>出典：気象庁 防災情報XML（PULL型）</td><td>やさしい日本語／英語は辞書変換で、地域名は未翻訳。行動の目安は一般的な注意であり公式の避難指示ではありません</td></tr>
+<tr><td>地震</td><td>出典：P2P地震情報 API</td><td>レート制限は1分10リクエスト。本ツールは1回の呼び出しで1リクエストのみ行います</td></tr>
+<tr><td>ハザード判定</td><td>出典：ハザードマップポータルサイト（国土地理院）オープンデータ配信タイル</td><td>掲載範囲は都道府県・市町村により異なり、着色なし・タイルなしは安全を意味しません。タイルは最大24時間キャッシュされる場合があります</td></tr>
+<tr><td>住所ジオコーディング</td><td>出典：国土地理院 住所検索（地理院地図）</td><td><strong>公式に公開されたAPIではなく</strong>、予告なく変更・停止する場合があります（実験的な外部依存）。候補が曖昧な場合は勝手に選ばず候補を提示します</td></tr>
+<tr><td>標高</td><td>出典：国土地理院（標高API・試験公開、PDL1.0）</td><td>試験公開のため予告なく変更・停止する場合があります。データが無い地点は標高不明（0mではない）。1地点1リクエストとし大量取得は避けてください</td></tr>
+<tr><td>地震ハザード確率</td><td>出典：防災科学技術研究所 J-SHIS（地震ハザードステーション）</td><td>2024年版（Y2024）・全ての地震（TTL_MTTL）・平均ケースAVR（最大ケースMAXも指定可）。値は250mメッシュの代表値で、確率が低いことは安全を意味しません。データが無い地点は確率不明（0%ではない）。<strong>J-SHISのデータ自体は同梱・再配布せず</strong>、利用者の環境からAPIを呼んで出典付きで表示するだけです</td></tr>
+</table>
+<p>コードのライセンスはMITです（同梱データの利用条件は上記の各規約に従います）。</p>
+
+</main>
+<footer><div class="wrap">
+<p>出典：国土地理院 指定緊急避難場所・指定避難所データ／ハザードマップポータルサイト、気象庁 防災情報XML、P2P地震情報、防災科学技術研究所 J-SHIS。詳細は<a href="sources.html">データ出典</a>を参照してください。</p>
+<p>本ツールは公式の緊急速報（緊急地震速報・Jアラート等）の代替ではありません。緊急時は自治体・気象庁・報道機関の公式情報を確認してください。<a href="disclaimer.html">免責事項</a></p>
+<p>MIT License（同梱データの利用条件はデータ出典の各規約に従います）</p>
+</div></footer>
+</body>
+</html>
