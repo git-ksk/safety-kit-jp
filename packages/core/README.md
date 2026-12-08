@@ -1,0 +1,71 @@
+# @safety-kit-jp/core
+
+safety-kit-jp の共通型とデータ取得クライアントです。気象庁の警報・注意報、
+P2P地震情報の最近の地震、座標に対するハザード判定（国土地理院
+ハザードマップポータルの公式タイル）を提供します。すべての取得は
+fail-closed な `Result<T>` 型で返り、成功時には出典（`source`：出典名・
+URL・取得/発表時刻）が必ず含まれます。失敗時にデータをでっち上げることは
+ありません。
+
+Shared types and data clients for safety-kit-jp: JMA warnings, recent
+earthquakes (P2P地震情報), and coordinate hazard lookup via official
+GSI hazard-map tiles. Every fetch returns a fail-closed `Result<T>` with
+source attribution and timestamps.
+
+## インストール
+
+npm には未公開です。モノレポの一部として利用してください
+（[リポジトリの README](../../README.md) 参照）。
+
+```bash
+npm install
+npm run build
+```
+
+## 使い方
+
+```ts
+import { getWarnings, getQuakes, getHazardAt } from "@safety-kit-jp/core";
+
+// 現在発表中の警報・注意報（地域名の部分一致またはコード前方一致で絞り込み）
+const warnings = await getWarnings({ area: "神奈川" });
+if (warnings.ok) {
+  for (const w of warnings.data.warnings) console.log(w.areaName, w.kind);
+  console.log("出典:", warnings.source.name, warnings.source.retrievedAt);
+} else {
+  console.error(warnings.error.kind, warnings.error.message);
+}
+
+// 最近の地震（震度3以上。minScale: 10=震度1, 30=震度3, 45=震度5弱）
+const quakes = await getQuakes({ minScale: 30, limit: 5 });
+
+// 座標のハザード判定（洪水・津波・高潮・土砂災害の公表レイヤーに着色があるか）
+const hazard = await getHazardAt({ lat: 35.4657, lon: 139.6223 });
+if (hazard.ok) {
+  for (const l of hazard.data.layers) console.log(l.labelJa, l.status);
+}
+```
+
+`getHazardAt` の `status` は `colored`（着色あり）/ `not-colored`
+（着色なし）/ `no-tile`（タイルなし＝掲載範囲外など）/ `error` の
+いずれかです。掲載範囲は都道府県・市町村により異なるため、
+「着色なし・タイルなし」は安全を意味しません。
+
+## データ源と出典
+
+- 警報・注意報：気象庁防災情報XML（PULL型フィード）
+- 地震：P2P地震情報 API（https://api.p2pquake.net/）
+- ハザード判定：ハザードマップポータルサイト（国土地理院）
+  オープンデータ配信タイル
+
+詳細と利用条件はリポジトリの README「データ源と出典」を参照してください。
+
+## ⚠️ 注意 / Disclaimer
+
+本ツールは公式の緊急速報（緊急地震速報・Jアラート等）の代替では
+ありません。緊急時は自治体・気象庁・報道機関の公式情報を確認して
+ください。表示側では出典と取得・発表時刻を併記してください。
+
+## ライセンス
+
+MIT

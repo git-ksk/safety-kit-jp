@@ -1,0 +1,68 @@
+# @safety-kit-jp/shelters
+
+同梱データ（[`@safety-kit-jp/data`](../data/README.md)）を使った
+オフライン避難所検索です。ネットワークアクセスは一切なく、座標から
+近い順に指定緊急避難場所・指定避難所を返します。結果には出典と
+データ取得日が含まれます（fail-closed）。
+
+Offline shelter search over the bundled GSI dataset: nearest designated
+evacuation sites / shelters for a coordinate, with disaster-type
+filtering. No network access.
+
+## インストール
+
+npm には未公開です。モノレポの一部として利用してください
+（[リポジトリの README](../../README.md) 参照）。
+
+```bash
+npm install
+npm run build
+```
+
+## 使い方
+
+```ts
+import { searchShelters } from "@safety-kit-jp/shelters";
+
+// 横浜駅近くの避難場所・避難所（距離順、オフラインで動作）
+const res = searchShelters({ lat: 35.4657, lon: 139.6223, limit: 5 });
+if (res.ok) {
+  for (const h of res.data.hits) {
+    console.log(`${h.distanceKm.toFixed(2)}km`, h.name, h.address);
+  }
+  console.log("出典:", res.source.name, res.source.retrievedAt);
+}
+
+// 津波対応の指定緊急避難場所だけ、半径3km以内
+const tsunami = searchShelters({
+  lat: 35.4657,
+  lon: 139.6223,
+  disasterType: "tsunami",
+  radiusKm: 3,
+});
+```
+
+災害種別（`disasterType`）は `flood`（洪水）/ `landslide`
+（崖崩れ・土石流・地滑り）/ `storm-surge`（高潮）/ `earthquake`（地震）/
+`tsunami`（津波）/ `fire`（大規模な火事）/ `inland-flood`（内水氾濫）/
+`volcano`（火山現象）です。
+
+災害種別で絞り込むと、その種別に指定された指定緊急避難場所だけが
+返ります。指定避難所は災害種別ごとに指定されていないため除外されます
+（通常の避難所が津波等に対して安全とは限らないためです）。
+
+## データ源と出典
+
+出典：国土地理院 指定緊急避難場所・指定避難所データをもとに
+safety-kit-jp が加工して作成。詳細は
+[`@safety-kit-jp/data`](../data/README.md) を参照してください。
+
+## ⚠️ 注意 / Disclaimer
+
+本ツールは公式の緊急速報の代替ではありません。避難所データは最新で
+ない場合や未掲載の場合があります。最新の指定状況は各市町村に
+ご確認ください。表示側では出典とデータ取得日を併記してください。
+
+## ライセンス
+
+MIT（同梱データの利用条件はデータパッケージの README を参照）

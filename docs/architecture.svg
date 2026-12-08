@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="440" viewBox="0 0 960 440" role="img" aria-label="safety-kit-jp アーキテクチャ図">
+  <rect x="0" y="0" width="960" height="440" rx="16" fill="#f7fafc"/>
+  <text x="480" y="42" text-anchor="middle" font-family="'Hiragino Sans','Noto Sans JP',sans-serif" font-size="22" font-weight="bold" fill="#1a365d">safety-kit-jp アーキテクチャ</text>
+  <text x="480" y="66" text-anchor="middle" font-family="'Hiragino Sans','Noto Sans JP',sans-serif" font-size="13" fill="#4a5568">オフライン優先・fail-closed（失敗時は推測せずエラーを返す）・出典と時刻を必ず添える</text>
+
+  <!-- column headers -->
+  <text x="150" y="100" text-anchor="middle" font-family="'Hiragino Sans','Noto Sans JP',sans-serif" font-size="14" font-weight="bold" fill="#2c5282">公式データ源</text>
+  <text x="480" y="100" text-anchor="middle" font-family="'Hiragino Sans','Noto Sans JP',sans-serif" font-size="14" font-weight="bold" fill="#276749">パッケージ</text>
+  <text x="810" y="100" text-anchor="middle" font-family="'Hiragino Sans','Noto Sans JP',sans-serif" font-size="14" font-weight="bold" fill="#6b46c1">出口</text>
+
+  <!-- data sources -->
+  <g font-family="'Hiragino Sans','Noto Sans JP',sans-serif">
+    <rect x="40" y="116" width="220" height="64" rx="10" fill="#ebf4ff" stroke="#90cdf4" stroke-width="1.5"/>
+    <text x="150" y="143" text-anchor="middle" font-size="15" font-weight="bold" fill="#2a4365">気象庁</text>
+    <text x="150" y="165" text-anchor="middle" font-size="12" fill="#2c5282">防災情報XML（警報・注意報）</text>
+
+    <rect x="40" y="196" width="220" height="64" rx="10" fill="#ebf4ff" stroke="#90cdf4" stroke-width="1.5"/>
+    <text x="150" y="223" text-anchor="middle" font-size="15" font-weight="bold" fill="#2a4365">P2P地震情報</text>
+    <text x="150" y="245" text-anchor="middle" font-size="12" fill="#2c5282">最近の地震 API</text>
+
+    <rect x="40" y="276" width="220" height="84" rx="10" fill="#ebf4ff" stroke="#90cdf4" stroke-width="1.5"/>
+    <text x="150" y="303" text-anchor="middle" font-size="15" font-weight="bold" fill="#2a4365">国土地理院</text>
+    <text x="150" y="325" text-anchor="middle" font-size="12" fill="#2c5282">指定緊急避難場所・指定避難所</text>
+    <text x="150" y="345" text-anchor="middle" font-size="12" fill="#2c5282">ハザードマップ配信タイル</text>
+  </g>
+
+  <!-- packages -->
+  <g font-family="'Hiragino Sans','Noto Sans JP',sans-serif">
+    <rect x="370" y="116" width="220" height="84" rx="10" fill="#f0fff4" stroke="#9ae6b4" stroke-width="1.5"/>
+    <text x="480" y="143" text-anchor="middle" font-size="15" font-weight="bold" fill="#22543d">@safety-kit-jp/core</text>
+    <text x="480" y="165" text-anchor="middle" font-size="12" fill="#276749">共通型 Result&lt;T&gt;・警報・地震</text>
+    <text x="480" y="185" text-anchor="middle" font-size="12" fill="#276749">座標ハザード判定</text>
+
+    <rect x="370" y="216" width="220" height="64" rx="10" fill="#f0fff4" stroke="#9ae6b4" stroke-width="1.5"/>
+    <text x="480" y="243" text-anchor="middle" font-size="15" font-weight="bold" fill="#22543d">@safety-kit-jp/data</text>
+    <text x="480" y="265" text-anchor="middle" font-size="12" fill="#276749">避難所データ同梱（約20万件）</text>
+
+    <rect x="370" y="296" width="220" height="64" rx="10" fill="#f0fff4" stroke="#9ae6b4" stroke-width="1.5"/>
+    <text x="480" y="323" text-anchor="middle" font-size="15" font-weight="bold" fill="#22543d">@safety-kit-jp/shelters</text>
+    <text x="480" y="345" text-anchor="middle" font-size="12" fill="#276749">オフライン避難所検索</text>
+  </g>
+
+  <!-- exits -->
+  <g font-family="'Hiragino Sans','Noto Sans JP',sans-serif">
+    <rect x="700" y="116" width="220" height="64" rx="10" fill="#faf5ff" stroke="#d6bcfa" stroke-width="1.5"/>
+    <text x="810" y="143" text-anchor="middle" font-size="15" font-weight="bold" fill="#44337a">@safety-kit-jp/cli</text>
+    <text x="810" y="165" text-anchor="middle" font-size="12" fill="#553c9a">ターミナルから検索・取得</text>
+
+    <rect x="700" y="196" width="220" height="64" rx="10" fill="#faf5ff" stroke="#d6bcfa" stroke-width="1.5"/>
+    <text x="810" y="223" text-anchor="middle" font-size="15" font-weight="bold" fill="#44337a">@safety-kit-jp/mcp</text>
+    <text x="810" y="245" text-anchor="middle" font-size="12" fill="#553c9a">AIエージェント向けMCPツール</text>
+
+    <rect x="700" y="276" width="220" height="64" rx="10" fill="#faf5ff" stroke="#d6bcfa" stroke-width="1.5"/>
+    <text x="810" y="303" text-anchor="middle" font-size="15" font-weight="bold" fill="#44337a">あなたのアプリ</text>
+    <text x="810" y="325" text-anchor="middle" font-size="12" fill="#553c9a">ライブラリとして組み込み</text>
+  </g>
+
+  <!-- arrows -->
+  <g stroke="#718096" stroke-width="2" fill="none" marker-end="url(#arrow)">
+    <path d="M260 148 L362 148"/>
+    <path d="M260 228 L362 168"/>
+    <path d="M260 300 L362 248"/>
+    <path d="M260 330 L362 190"/>
+    <path d="M480 280 L480 288"/>
+    <path d="M590 148 L692 148"/>
+    <path d="M590 178 L692 228"/>
+    <path d="M590 328 L692 248"/>
+    <path d="M590 200 L692 300"/>
+  </g>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0 L8 4 L0 8 z" fill="#718096"/>
+    </marker>
+  </defs>
+
+  <text x="480" y="408" text-anchor="middle" font-family="'Hiragino Sans','Noto Sans JP',sans-serif" font-size="12" fill="#718096">避難所検索は同梱データで通信なしに動作。警報・地震・ハザード判定は公式データ源へ取得し、出典と取得時刻を添えて返す。</text>
+</svg>

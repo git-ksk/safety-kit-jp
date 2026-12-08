@@ -1,5 +1,9 @@
 # safety-kit-jp
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Node.js >=20](https://img.shields.io/badge/Node.js-%3E%3D20-339933.svg)](https://nodejs.org/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178c6.svg)](https://www.typescriptlang.org/)
+
 Offline-first developer toolkit for Japanese disaster-prevention data:
 designated evacuation sites / shelters (bundled, works offline), JMA
 weather warnings, and recent earthquakes. Fail-closed by design: every
@@ -31,6 +35,8 @@ timestamps, and never fabricates data on failure.
 
 データ更新とコード更新のリリースサイクルを分離するため、データは
 `@safety-kit-jp/data` に分離しています。
+
+![safety-kit-jp アーキテクチャ](docs/architecture.svg)
 
 ## 使い方（CLI）
 
