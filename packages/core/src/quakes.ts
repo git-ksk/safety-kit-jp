@@ -84,6 +84,8 @@ export interface GetQuakesOptions {
   minScale?: number;
   limit?: number;
   fetchFn?: FetchFn;
+  /** Per-request timeout in ms (default DEFAULT_FETCH_TIMEOUT_MS) */
+  timeoutMs?: number;
 }
 
 export async function getQuakes(
@@ -92,7 +94,7 @@ export async function getQuakes(
   const fetchFn = options.fetchFn ?? fetch;
   const limit = Math.min(Math.max(options.limit ?? 10, 1), 100);
   const url = `${P2P_QUAKE_URL}?limit=${limit}`;
-  const res = await fetchText(url, fetchFn);
+  const res = await fetchText(url, fetchFn, options.timeoutMs);
   if (!res.ok) return res;
   const parsed = parseQuakes(res.data, url);
   if (!parsed.ok) return parsed;

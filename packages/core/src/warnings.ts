@@ -152,6 +152,8 @@ export interface GetWarningsOptions {
   area?: string;
   fetchFn?: FetchFn;
   feedUrl?: string;
+  /** Per-request timeout in ms (default DEFAULT_FETCH_TIMEOUT_MS) */
+  timeoutMs?: number;
 }
 
 /**
@@ -164,7 +166,7 @@ export async function getWarnings(
   const fetchFn = options.fetchFn ?? fetch;
   const feedUrl = options.feedUrl ?? JMA_FEED_URL;
 
-  const feedRes = await fetchText(feedUrl, fetchFn);
+  const feedRes = await fetchText(feedUrl, fetchFn, options.timeoutMs);
   if (!feedRes.ok) return feedRes;
   const feed = parseFeed(feedRes.data);
   if (!feed.ok) return feed;
@@ -179,7 +181,7 @@ export async function getWarnings(
     );
   }
 
-  const bulletinRes = await fetchText(entry.link, fetchFn);
+  const bulletinRes = await fetchText(entry.link, fetchFn, options.timeoutMs);
   if (!bulletinRes.ok) return bulletinRes;
   const parsed = parseWarningBulletin(bulletinRes.data, entry.link);
   if (!parsed.ok) return parsed;
