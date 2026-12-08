@@ -6,14 +6,18 @@ import {
   DISASTER_TYPES,
   GSI_ELEVATION_URL,
   HAZARD_LAYERS,
+  JSHIS_CASE_LABELS_JA,
+  JSHIS_PSHM_API_BASE,
   geocodeAddress,
   getElevation,
   getHazardAt,
   getQuakes,
+  getSeismicHazard,
   getWarnings,
   type DisasterType,
   type HazardLayerId,
   type HazardStatus,
+  type JshisCase,
 } from "@safety-kit-jp/core";
 import { searchShelters } from "@safety-kit-jp/shelters";
 
@@ -59,6 +63,7 @@ function usage(): void {
   safety-kit-jp quakes [--min-scale <震度>] [--limit <件数>]
   safety-kit-jp hazard (--lat <緯度> --lon <経度> | --address <住所>) [--layers <レイヤー,レイヤー>] [--zoom <2-17>]
   safety-kit-jp elevation (--lat <緯度> --lon <経度> | --address <住所>)
+  safety-kit-jp seismic (--lat <緯度> --lon <経度> | --address <住所>) [--case AVR|MAX]
   safety-kit-jp update-data
 
 ハザードレイヤー (--layers): ${HAZARD_LAYERS.map((l) => l.id).join(" | ")}
@@ -76,7 +81,13 @@ function usage(): void {
 候補が複数あり一意に決まらない場合は勝手に選ばず、候補を表示して終了します
 （都道府県から詳しく指定してください）。--lat/--lon 指定時は住所検索の
 通信をしません（shelters はオフライン、hazard はタイル取得のみ、
-elevation は国土地理院・標高API（試験公開）への1リクエストのみ）。
+elevation は国土地理院・標高API（試験公開）への1リクエストのみ、
+seismic は防災科学技術研究所J-SHISへの1リクエストのみ）。
+
+seismic は今後30年間に震度5弱/5強/6弱/6強以上となる確率（250m
+メッシュの代表値、2024年版・全ての地震、--case 省略時は平均ケース）
+を表示します。確率が低いことは安全を意味しません。データが無い地点
+では確率不明と表示し、0%とは表示しません。
 
 注意: 本ツールは公式の緊急速報の代替ではありません。避難所データは
 最新でない場合があります。最新の指定状況は各市町村にご確認ください。`);
@@ -315,6 +326,60 @@ async function main(): Promise<number> {
       "※ 標高は地盤面の値で、建物の高さや浸水時の安全を保証するものではありません。" +
         "津波・洪水時は自治体のハザードマップと避難情報を確認してください。",
     );
+    console.log(`出典: ${res.source.name} ${res.source.url}`);
+    console.log(`取得時刻: ${res.source.retrievedAt}`);
+    return 0;
+  }
+
+  if (cmd === "seismic") {
+    const coords = await resolveCoords(opts);
+    if ("error" in coords) {
+      console.error(coords.error);
+      return coords.code;
+    }
+    const { lat, lon } = coords;
+    let probabilityCase: JshisCase | undefined;
+    if (opts.has("case")) {
+      const v = opts.get("case");
+      if (v !== "AVR" && v !== "MAX") {
+        console.error(
+          `不明な確率ケース: ${v} (AVR=平均ケース | MAX=最大ケース)`,
+        );
+        return 2;
+      }
+      probabilityCase = v;
+    }
+    const res = await getSeismicHazard({ lat, lon }, { case: probabilityCase });
+    if (!res.ok) {
+      if (res.error.kind === "not-found") {
+        // Explicit no-data: unknown, never 0%.
+        console.error(
+          `座標 (${lat}, ${lon}) の地震ハザードデータがありません（提供範囲外など）。` +
+            `確率は不明であり、0%ではありません。`,
+        );
+        console.error(
+          `出典: 防災科学技術研究所 J-SHIS（地震ハザードステーション） ${JSHIS_PSHM_API_BASE}`,
+        );
+        return 1;
+      }
+      console.error(`エラー (${res.error.kind}): ${res.error.message}`);
+      return 1;
+    }
+    const d = res.data;
+    console.log(
+      `座標 (${lat}, ${lon}) の地震ハザード確率（今後30年間、250mメッシュ ${d.meshcode} の代表値）:`,
+    );
+    console.log(
+      `地図版: ${d.version} / 確率ケース: ${d.case}（${JSHIS_CASE_LABELS_JA[d.case]}）` +
+        ` / 対象地震: ${d.eqcode}${d.eqcodeLabelJa ? `（${d.eqcodeLabelJa}）` : ""}`,
+    );
+    for (const p of d.probabilities) {
+      const percent = (p.fraction * 100)
+        .toFixed(4)
+        .replace(/\.?0+$/, "");
+      console.log(`- ${p.labelJa}となる確率: ${percent}%`);
+    }
+    console.log(`※ ${d.disclaimer}`);
     console.log(`出典: ${res.source.name} ${res.source.url}`);
     console.log(`取得時刻: ${res.source.retrievedAt}`);
     return 0;

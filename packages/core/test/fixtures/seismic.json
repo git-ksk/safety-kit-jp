@@ -1,0 +1,34 @@
+{
+  "type": "FeatureCollection",
+  "crs": { "type": "name", "properties": { "name": "urn:ogc:def:crs:EPSG:4326" } },
+  "status": "Success",
+  "features": [
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[[139.62187, 35.46458], [139.62187, 35.46667], [139.625, 35.46667], [139.625, 35.46458], [139.62187, 35.46458]]]
+      },
+      "properties": {
+        "meshcode": "5339145944",
+        "T30_I45_PS": "0.900000",
+        "T30_I50_PS": "0.800000",
+        "T30_I55_PS": "0.500000",
+        "T30_I60_PS": "0.100000",
+        "T30_P03_SI": "6.3"
+      }
+    }
+  ],
+  "metaData": {
+    "meshcode": "5339145944",
+    "eqcode": "TTL_MTTL",
+    "version": "Y2024",
+    "case": "AVR",
+    "attr": [
+      { "name": "T30_I45_PS", "unit": "" },
+      { "name": "T30_I50_PS", "unit": "" },
+      { "name": "T30_I55_PS", "unit": "" },
+      { "name": "T30_I60_PS", "unit": "" }
+    ]
+  }
+}

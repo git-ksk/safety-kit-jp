@@ -5,6 +5,7 @@ import {
   getElevation,
   getHazardAt,
   getQuakes,
+  getSeismicHazard,
   getWarnings,
   type DisasterType,
   type ElevationData,
@@ -13,10 +14,14 @@ import {
   type GeocodeData,
   type GetHazardOptions,
   type GetQuakesOptions,
+  type GetSeismicHazardOptions,
   type GetWarningsOptions,
   type HazardAtPoint,
   type HazardLayerId,
+  type JshisCase,
   type Quake,
+  type SeismicHazardData,
+  type SeismicHazardPoint,
   type Result,
   type WarningsData,
 } from "@safety-kit-jp/core";
@@ -73,6 +78,10 @@ export interface McpDeps {
     options?: GeocodeAddressOptions,
   ) => Promise<Result<GeocodeData>>;
   getElevation: (point: ElevationPoint) => Promise<Result<ElevationData>>;
+  getSeismicHazard: (
+    point: SeismicHazardPoint,
+    options?: GetSeismicHazardOptions,
+  ) => Promise<Result<SeismicHazardData>>;
 }
 
 export const defaultDeps: McpDeps = {
@@ -82,6 +91,7 @@ export const defaultDeps: McpDeps = {
   getHazardAt,
   geocodeAddress,
   getElevation,
+  getSeismicHazard,
 };
 
 /** Hazard layer ids accepted by get_hazard, in core's layer order. */
@@ -209,7 +219,7 @@ export const TOOLS = [
       "結果は候補リスト（title / lat / lon / addressCode）と selection を返す:" +
       "exact・normalized-match・single のときだけ selection.candidate を使ってよく、" +
       "ambiguous のときは勝手に選ばず候補をユーザーに示して住所の詳細化を求めること。" +
-      "座標が決まったら search_shelters / get_hazard / get_elevation に lat / lon として渡す。" +
+      "座標が決まったら search_shelters / get_hazard / get_elevation / get_seismic_hazard に lat / lon として渡す。" +
       "出典：国土地理院 住所検索（地理院地図）。",
     inputSchema: {
       type: "object",
@@ -243,6 +253,47 @@ export const TOOLS = [
       properties: {
         lat: { type: "number", minimum: -90, maximum: 90, description: "緯度" },
         lon: { type: "number", minimum: -180, maximum: 180, description: "経度" },
+      },
+      required: ["lat", "lon"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  {
+    name: "get_seismic_hazard",
+    description:
+      "座標を含む250mメッシュについて、今後30年間に震度5弱以上/5強以上/6弱以上/6強以上となる" +
+      "確率を取得する（防災科学技術研究所 J-SHIS 地震ハザード情報提供API、要ネットワーク）。" +
+      "地図版は2024年版（Y2024）、対象地震は全ての地震（TTL_MTTL）で、case は AVR=平均ケース（既定）/" +
+      "MAX=最大ケース。結果は meshcode・version・case・eqcode と、4震度区分の probabilities" +
+      "（attr / labelJa / fraction=0-1の割合 / percent=%）を返す。確率は250mメッシュの代表値で" +
+      "地点そのものの値ではなく、確率が低いことは安全を意味しない（disclaimer を必ず併記すること）。" +
+      "データが無い地点（海上など）では isError の not-found になり、確率は不明であって 0% ではない" +
+      "（0%と表示・推測しないこと）。住所から引く場合は先に geocode_address で座標を決める。" +
+      "J-SHISデータは同梱・再配布せず呼び出し時に取得して出典付きで表示するものなので、" +
+      "過度な負荷を避けるため1地点1リクエストとし、大量の座標を連続取得しないこと。" +
+      "出典：防災科学技術研究所 J-SHIS（地震ハザードステーション）。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        lat: {
+          type: "number",
+          minimum: 20,
+          maximum: 47,
+          description: "緯度（J-SHIS position の指定可能範囲 20-47）",
+        },
+        lon: {
+          type: "number",
+          minimum: 122,
+          maximum: 154,
+          description: "経度（J-SHIS position の指定可能範囲 122-154）",
+        },
+        case: {
+          type: "string",
+          enum: ["AVR", "MAX"],
+          default: "AVR",
+          description: "確率ケース: AVR=平均ケース MAX=最大ケース",
+        },
       },
       required: ["lat", "lon"],
       additionalProperties: false,
@@ -514,6 +565,32 @@ async function callTool(
     if ("error" in lon) return toolError("invalid-input", lon.error);
     return resultToTool(
       await deps.getElevation({ lat: lat.value!, lon: lon.value! }),
+    );
+  }
+
+  if (name === "get_seismic_hazard") {
+    const checked = checkArgs(rawArgs, ["lat", "lon", "case"]);
+    if ("error" in checked) return toolError("invalid-input", checked.error);
+    const args = checked.args;
+    const lat = numArg(args, "lat", { required: true, min: 20, max: 47 });
+    if ("error" in lat) return toolError("invalid-input", lat.error);
+    const lon = numArg(args, "lon", { required: true, min: 122, max: 154 });
+    if ("error" in lon) return toolError("invalid-input", lon.error);
+    let probabilityCase: JshisCase | undefined;
+    if (args.case !== undefined) {
+      if (args.case !== "AVR" && args.case !== "MAX") {
+        return toolError(
+          "invalid-input",
+          'case must be "AVR" （平均ケース） or "MAX" （最大ケース）',
+        );
+      }
+      probabilityCase = args.case;
+    }
+    return resultToTool(
+      await deps.getSeismicHazard(
+        { lat: lat.value!, lon: lon.value! },
+        { case: probabilityCase },
+      ),
     );
   }
 

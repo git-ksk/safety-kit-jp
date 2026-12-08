@@ -28,11 +28,11 @@ timestamps, and never fabricates data on failure.
 
 | パッケージ | 内容 |
 | --- | --- |
-| `@safety-kit-jp/core` | 共通型、気象庁警報クライアント、P2P地震情報クライアント、座標ハザード判定、住所ジオコーディング、標高取得 |
+| `@safety-kit-jp/core` | 共通型、気象庁警報クライアント、P2P地震情報クライアント、座標ハザード判定、住所ジオコーディング、標高取得、地震ハザード確率取得 |
 | `@safety-kit-jp/data` | 同梱避難所データ（都道府県別JSON）＋更新スクリプト |
 | `@safety-kit-jp/shelters` | オフライン避難所検索（距離順・災害種別フィルタ） |
 | `@safety-kit-jp/cli` | コマンドラインインターフェース |
-| `@safety-kit-jp/mcp` | MCPアダプタ（避難所検索・警報・地震・ハザード判定・住所ジオコーディング・標高取得をMCPツールとして公開） |
+| `@safety-kit-jp/mcp` | MCPアダプタ（避難所検索・警報・地震・ハザード判定・住所ジオコーディング・標高取得・地震ハザード確率をMCPツールとして公開） |
 
 データ更新とコード更新のリリースサイクルを分離するため、データは
 `@safety-kit-jp/data` に分離しています。
@@ -70,6 +70,13 @@ node packages/cli/dist/index.js hazard --address 神奈川県横浜市西区高�
 # 海上などデータが無い地点は「不明」と表示し、0mとは表示しません
 node packages/cli/dist/index.js elevation --lat 35.4657 --lon 139.6223
 node packages/cli/dist/index.js elevation --address 神奈川県横浜市西区高島2丁目
+
+# 座標・住所の地震ハザード確率（今後30年間に震度5弱/5強/6弱/6強以上と
+# なる確率。防災科学技術研究所J-SHIS、250mメッシュの代表値）
+# 確率が低いことは安全を意味しません。データが無い地点は「不明」と
+# 表示し、0%とは表示しません。--case MAX で最大ケース（既定は平均）
+node packages/cli/dist/index.js seismic --lat 35.4657 --lon 139.6223
+node packages/cli/dist/index.js seismic --address 神奈川県横浜市西区高島2丁目
 ```
 
 災害種別: `flood`（洪水）`landslide`（崖崩れ・土石流・地滑り）
@@ -83,7 +90,7 @@ node packages/cli/dist/index.js elevation --address 神奈川県横浜市西区�
 ## 使い方（ライブラリ）
 
 ```ts
-import { getWarnings, getQuakes, getHazardAt, geocodeAddress, getElevation } from "@safety-kit-jp/core";
+import { getWarnings, getQuakes, getHazardAt, geocodeAddress, getElevation, getSeismicHazard } from "@safety-kit-jp/core";
 import { searchShelters } from "@safety-kit-jp/shelters";
 
 const shelters = searchShelters({ lat: 35.4657, lon: 139.6223, disasterType: "tsunami" });
@@ -117,6 +124,18 @@ if (elevation.ok) {
   console.log(elevation.source); // 出典：国土地理院と取得時刻
 }
 
+// 地震ハザード確率（防災科学技術研究所J-SHIS）。今後30年間の震度
+// 超過確率が250mメッシュ代表値で返る。データが無い地点は not-found
+// エラー（確率不明であり、0%ではない）。確率が低い＝安全ではない
+const seismic = await getSeismicHazard({ lat: 35.4657, lon: 139.6223 });
+if (seismic.ok) {
+  for (const p of seismic.data.probabilities) {
+    console.log(p.labelJa, p.percent); // 例: "震度6強以上" 17.6602
+  }
+  console.log(seismic.data.meshcode, seismic.data.version, seismic.data.case);
+  console.log(seismic.source); // 出典：防災科研J-SHISと取得時刻
+}
+
 const warnings = await getWarnings({ area: "神奈川" });
 if (!warnings.ok) {
   // fail-closed: データをでっち上げず、エラーとして扱う
@@ -134,7 +153,7 @@ type Result<T> =
 
 ## 使い方（MCP）
 
-AIエージェントから避難所検索・警報・地震・ハザード判定・住所ジオコーディング・標高取得を引けるMCPサーバー（stdio、
+AIエージェントから避難所検索・警報・地震・ハザード判定・住所ジオコーディング・標高取得・地震ハザード確率を引けるMCPサーバー（stdio、
 依存追加なし）です。詳細は `packages/mcp/README.md` を参照してください。
 
 ```json
@@ -151,7 +170,9 @@ AIエージェントから避難所検索・警報・地震・ハザード判定
 ツール: `search_shelters`（オフライン）/ `get_warnings` / `get_quakes` /
 `get_hazard`（着色なし・タイルなしは安全を意味しません）/
 `geocode_address`（住所→座標候補。`ambiguous` のときは勝手に選ばない）/
-`get_elevation`（座標の標高。データが無い地点は不明であり0mではない）。
+`get_elevation`（座標の標高。データが無い地点は不明であり0mではない）/
+`get_seismic_hazard`（30年震度超過確率。250mメッシュ代表値で、確率が
+低いことは安全を意味せず、データが無い地点は不明であり0%ではない）。
 すべての結果に出典・時刻と免責表示が含まれ、取得失敗時は
 データをでっち上げずエラーとして返します（fail-closed）。
 
@@ -185,6 +206,18 @@ AIエージェントから避難所検索・警報・地震・ハザード判定
   ありません）。過度な負荷を避けるため1地点1リクエストとし、大量の
   座標を連続取得しないでください。標高は地盤面の値で、浸水時の安全を
   保証するものではありません。
+- **地震ハザード確率**: 防災科学技術研究所 J-SHIS（地震ハザード
+  ステーション）地震ハザード情報提供API
+  https://www.j-shis.bosai.go.jp/api-pshm-meshinfo
+  出典：防災科学技術研究所 J-SHIS。今後30年間に震度5弱/5強/6弱/6強
+  以上となる確率を、2024年版（Y2024）・全ての地震（TTL_MTTL）・
+  平均ケース（AVR、最大ケースMAXも指定可）で取得します。値は250m
+  メッシュの代表値で地点そのものの値ではなく、確率が低いことは
+  安全を意味しません。海上などデータが無い地点では確率不明
+  （`not-found`）として扱います（0%ではありません）。**J-SHISの
+  データ自体は同梱・再配布せず**、利用者の環境からAPIを呼んで出典
+  付きで表示するだけです。過度な負荷を避けるため1地点1リクエスト
+  とし、大量の座標を連続取得しないでください。
 - **地震**: P2P地震情報 API https://api.p2pquake.net/v2/jma/quake
   （レート制限: 1分10リクエスト。本ツールは1回の呼び出しで1リクエストのみ）
 

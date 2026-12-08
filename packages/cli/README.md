@@ -2,7 +2,8 @@
 
 safety-kit-jp のコマンドラインインターフェースです。避難所検索
 （オフライン）、気象庁の警報・注意報、最近の地震、座標・住所のハザード判定、
-座標・住所の標高取得、同梱データの更新を
+座標・住所の標高取得、座標・住所の地震ハザード確率取得、
+同梱データの更新を
 ターミナルから実行できます。出力には出典と取得・発表時刻、免責表示が
 含まれます。
 
@@ -46,10 +47,16 @@ safety-kit-jp hazard --lat 35.4657 --lon 139.6223 --layers flood-l2,tsunami
 # 海上などデータが無い地点は「不明」と表示し、0mとは表示しない
 safety-kit-jp elevation --lat 35.4657 --lon 139.6223
 
-# 住所から（shelters / hazard / elevation 共通。--lat/--lon とは併用不可）
+# 座標の地震ハザード確率（今後30年間の震度超過確率。防災科研J-SHIS、
+# 250mメッシュ代表値。確率が低いことは安全を意味しない）
+safety-kit-jp seismic --lat 35.4657 --lon 139.6223
+safety-kit-jp seismic --lat 35.4657 --lon 139.6223 --case MAX
+
+# 住所から（shelters / hazard / elevation / seismic 共通。--lat/--lon とは併用不可）
 safety-kit-jp shelters --address 神奈川県横浜市西区高島2丁目
 safety-kit-jp hazard --address 神奈川県横浜市西区高島2丁目
 safety-kit-jp elevation --address 神奈川県横浜市西区高島2丁目
+safety-kit-jp seismic --address 神奈川県横浜市西区高島2丁目
 
 # 国土地理院から最新データを取得して同梱データを更新
 safety-kit-jp update-data
@@ -82,6 +89,14 @@ safety-kit-jp update-data
 ため予告なく変更・停止する場合があります。海上など標高データが無い
 地点では標高不明と表示して終了コード1で終了し、0mとは表示しません。
 標高は地盤面の値で浸水時の安全を保証するものではありません。
+
+`seismic` は防災科学技術研究所J-SHIS（地震ハザードステーション）から、
+今後30年間に震度5弱/5強/6弱/6強以上となる確率（2024年版・全ての
+地震、既定は平均ケース、`--case MAX` で最大ケース）を250mメッシュ
+代表値で表示します。確率が低いことは安全を意味しません。海上など
+データが無い地点では確率不明と表示して終了コード1で終了し、0%とは
+表示しません。J-SHISのデータ自体は同梱・再配布せず、実行時に取得
+して出典付きで表示するだけです。
 
 ## ⚠️ 注意 / Disclaimer
 

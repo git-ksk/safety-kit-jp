@@ -3,7 +3,8 @@
 safety-kit-jp の共通型とデータ取得クライアントです。気象庁の警報・注意報、
 P2P地震情報の最近の地震、座標に対するハザード判定（国土地理院
 ハザードマップポータルの公式タイル）、住所ジオコーディング、
-座標の標高取得（国土地理院・標高API）を提供します。すべての取得は
+座標の標高取得（国土地理院・標高API）、地震ハザード確率取得
+（防災科学技術研究所J-SHIS）を提供します。すべての取得は
 fail-closed な `Result<T>` 型で返り、成功時には出典（`source`：出典名・
 URL・取得/発表時刻）が必ず含まれます。失敗時にデータをでっち上げることは
 ありません。
@@ -26,7 +27,7 @@ npm run build
 ## 使い方
 
 ```ts
-import { getWarnings, getQuakes, getHazardAt, geocodeAddress, getElevation } from "@safety-kit-jp/core";
+import { getWarnings, getQuakes, getHazardAt, geocodeAddress, getElevation, getSeismicHazard } from "@safety-kit-jp/core";
 
 // 現在発表中の警報・注意報（地域名の部分一致またはコード前方一致で絞り込み）
 const warnings = await getWarnings({ area: "神奈川" });
@@ -62,6 +63,19 @@ if (elevation.ok) {
   console.log(elevation.data.elevationMeters, elevation.data.hsrc);
   console.log("出典:", elevation.source.name, elevation.source.retrievedAt);
 }
+
+// 地震ハザード確率（防災科学技術研究所J-SHIS）。今後30年間に震度
+// 5弱/5強/6弱/6強以上となる確率（fraction と percent）が250m
+// メッシュ代表値で返る。データが無い地点は not-found エラー
+// （確率不明であり、0%ではない）。確率が低い＝安全ではない
+const seismic = await getSeismicHazard({ lat: 35.4657, lon: 139.6223 });
+if (seismic.ok) {
+  for (const p of seismic.data.probabilities) {
+    console.log(p.labelJa, p.percent);
+  }
+  console.log(seismic.data.meshcode, seismic.data.version, seismic.data.case);
+  console.log("出典:", seismic.source.name, seismic.source.retrievedAt);
+}
 ```
 
 `getHazardAt` の `status` は `colored`（着色あり）/ `not-colored`
@@ -93,6 +107,8 @@ LRUキャッシュ、最大256タイル・TTL 24時間）。同じタイル内�
   https://msearch.gsi.go.jp/address-search/AddressSearch
 - 標高：国土地理院 標高API（試験公開、PDL1.0、出典：国土地理院）
   https://cyberjapandata.gsi.go.jp/development/elevation_s.html
+- 地震ハザード確率：防災科学技術研究所 J-SHIS 地震ハザード情報提供API
+  https://www.j-shis.bosai.go.jp/api-pshm-meshinfo
 
 住所ジオコーディングは国土地理院の住所検索（地理院地図）を使います。
 **この検索は公式に公開されたAPIではなく**、地理院地図向けのもので
@@ -106,6 +122,15 @@ LRUキャッシュ、最大256タイル・TTL 24時間）。同じタイル内�
 `getElevation` は標高不明（`not-found`）を返します（0mでは
 ありません）。過度な負荷を避けるため1地点1リクエストとし、大量の
 座標を連続取得しないでください。
+
+地震ハザード確率は2024年版（Y2024）・全ての地震（TTL_MTTL）・
+平均ケース（AVR、最大ケースMAXも指定可）の30年震度超過確率です。
+値は250mメッシュの代表値で、確率が低いことは安全を意味しません。
+海上などデータが無い地点では `getSeismicHazard` は確率不明
+（`not-found`）を返します（0%ではありません）。J-SHISのデータ自体は
+同梱・再配布せず、呼び出し時に利用者の環境から取得して出典付きで
+表示するだけです。1地点1リクエストとし、大量の座標を連続取得
+しないでください。
 
 詳細と利用条件はリポジトリの README「データ源と出典」を参照してください。
 

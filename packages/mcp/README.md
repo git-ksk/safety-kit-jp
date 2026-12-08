@@ -2,7 +2,8 @@
 
 MCP (Model Context Protocol) stdio adapter for safety-kit-jp. Exposes
 offline shelter search, JMA warnings, recent earthquakes, coordinate
-hazard lookup, address geocoding, and elevation lookup as MCP tools
+hazard lookup, address geocoding, elevation lookup, and seismic
+hazard probability lookup as MCP tools
 so AI agents can query them directly. Dependency-free: the small JSON-RPC
 subset MCP needs (`initialize`, `ping`, `tools/list`, `tools/call`) is
 implemented directly, keeping the offline-first property intact.
@@ -17,8 +18,9 @@ implemented directly, keeping the offline-first property intact.
 | `get_warnings` | 気象庁の現在発表中の警報・注意報（`area` / `limit`） | 必要 |
 | `get_quakes` | 最近の地震（`minScale` / `limit`） | 必要 |
 | `get_hazard` | 座標のハザード判定（`lat` / `lon` / `layers` / `zoom`）。`not-colored`・`no-tile` は安全を意味しない | 必要 |
-| `geocode_address` | 住所→座標候補（`address`）。候補リストと `selection` を返し、`ambiguous` では勝手に選ばない。決まった座標を `search_shelters` / `get_hazard` / `get_elevation` に渡す | 必要 |
+| `geocode_address` | 住所→座標候補（`address`）。候補リストと `selection` を返し、`ambiguous` では勝手に選ばない。決まった座標を `search_shelters` / `get_hazard` / `get_elevation` / `get_seismic_hazard` に渡す | 必要 |
 | `get_elevation` | 座標の標高（`lat` / `lon`）。`elevationMeters` と `hsrc`（DEMのデータ源）を返す。海上などデータが無い地点は `not-found` エラーで、標高不明（0mではない） | 必要 |
+| `get_seismic_hazard` | 座標の地震ハザード確率（`lat` / `lon` / `case`）。今後30年間の震度5弱/5強/6弱/6強以上の超過確率を250mメッシュ代表値で返す。確率が低いことは安全を意味せず、データが無い地点は `not-found` エラーで確率不明（0%ではない） | 必要 |
 
 住所ジオコーディングは国土地理院の住所検索（地理院地図）を使います。
 **この検索は公式に公開されたAPIではなく**、地理院地図向けのもので
@@ -31,6 +33,15 @@ implemented directly, keeping the offline-first property intact.
 使います。試験公開のため予告なく変更・停止する場合があり、失敗時は
 標高をでっち上げずエラーになります。標高は地盤面の値で浸水時の安全を
 保証しません。過度な負荷を避けるため1地点1リクエストです。
+
+地震ハザード確率取得は防災科学技術研究所J-SHIS（地震ハザード
+ステーション、出典：防災科学技術研究所 J-SHIS）を使います。2024年版・
+全ての地震（TTL_MTTL）・平均ケース（`case: "MAX"` で最大ケース）の
+30年震度超過確率で、値は250mメッシュの代表値です。確率が低いことは
+安全を意味せず、データが無い地点は確率不明（0%ではない）として
+エラーになります。J-SHISのデータ自体は同梱・再配布せず、呼び出し時に
+取得して出典付きで返すだけです。過度な負荷を避けるため1地点
+1リクエストです。
 
 すべての結果には出典（`source`：出典名・URL・取得/発表時刻）と免責表示が
 含まれます。取得失敗時はデータをでっち上げず `isError: true` でエラー種別と
