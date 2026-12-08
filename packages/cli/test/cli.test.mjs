@@ -1,22 +1,110 @@
-// CLI argument validation tests. All cases are invalid-input paths
-// that must exit 2 before any network access, plus one offline
-// shelters search and --help. Run against the built dist (npm test
+// CLI tests: argument validation, output content, and exit codes
+// across every subcommand. Run against the built dist (npm test
 // builds first).
+//
+// Exit-code convention under test (from packages/cli/src/index.ts):
+//   0  success (including "no results" and --help)
+//   1  runtime failure: upstream fetch/parse error, explicit
+//      no-data (not-found), corrupt watch state, undelivered watch
+//      notifications
+//   2  usage error: unknown subcommand/flag, invalid values,
+//      ambiguous --address candidates
+//
+// Everything runs OFFLINE. shelters uses the bundled data directly.
+// Network subcommands (warnings / quakes / hazard / elevation /
+// seismic / watch / --address geocoding) run with
+// fixtures/mock-fetch.mjs preloaded via `node --import`, which
+// replaces globalThis.fetch — the seam every core/watcher client
+// already defaults to — with synthetic responses and throws on any
+// unrecognized URL, so no test can reach the real network. The stub
+// can also log requests, which lets validation tests prove invalid
+// input is rejected before any fetch happens.
+//
+// Deliberate exclusions (documented, not silently skipped):
+//   - `update-data` success path: it spawns the data package script,
+//     which fetches the real GSI CSVs and rewrites the bundled
+//     dataset. The fetch stub does not propagate into that child
+//     process, and running it would mutate package data, so only
+//     its argument validation is covered here.
+//   - `watch` without --once: the polling loop runs until SIGINT;
+//     --once exercises the same poll/diff/notify path for one cycle.
+//   - `watch --macos`: would post a real macOS notification via
+//     osascript; sink behavior itself is covered in watcher tests.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const cli = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "index.js");
+const here = dirname(fileURLToPath(import.meta.url));
+const cli = join(here, "..", "dist", "index.js");
+const mockFetch = join(here, "fixtures", "mock-fetch.mjs");
 
-function run(args) {
-  const r = spawnSync(process.execPath, [cli, ...args], {
-    encoding: "utf8",
-    timeout: 30_000,
-  });
-  return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+const YOKOHAMA = ["--lat", "35.4657", "--lon", "139.6223"];
+const ISO_TIME = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/;
+
+/**
+ * Run the CLI in a child process.
+ * options.scenario: when set, preload the offline fetch stub with
+ *   that SKJ_CLI_TEST_SCENARIO (see fixtures/mock-fetch.mjs).
+ * options.env: extra environment (sink URL env vars are cleared by
+ *   default so a developer's shell cannot leak real notification
+ *   targets into tests).
+ * Returns {status, stdout, stderr, requests} where requests is the
+ * stub's request log ([{method, url}]; empty without a scenario).
+ */
+function run(args, options = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "skj-cli-test-"));
+  const requestLog = join(dir, "requests.jsonl");
+  const env = {
+    ...process.env,
+    SAFETY_KIT_JP_NTFY_URL: "",
+    SAFETY_KIT_JP_DISCORD_WEBHOOK_URL: "",
+    ...options.env,
+  };
+  const nodeArgs = [];
+  if (options.scenario) {
+    nodeArgs.push("--import", mockFetch);
+    env.SKJ_CLI_TEST_SCENARIO = options.scenario;
+    env.SKJ_CLI_TEST_REQUEST_LOG = requestLog;
+  }
+  try {
+    const r = spawnSync(process.execPath, [...nodeArgs, cli, ...args], {
+      encoding: "utf8",
+      timeout: 30_000,
+      env,
+    });
+    assert.equal(r.error, undefined, `spawn failed: ${r.error}`);
+    const requests = existsSync(requestLog)
+      ? readFileSync(requestLog, "utf8")
+          .trim()
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => JSON.parse(line))
+      : [];
+    return {
+      status: r.status,
+      stdout: r.stdout ?? "",
+      stderr: r.stderr ?? "",
+      requests,
+    };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
+
+/** Temp dir for watch state files, removed after the test. */
+function stateDir(t) {
+  const dir = mkdtempSync(join(tmpdir(), "skj-cli-watch-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return join(dir, "watch-state.json");
+}
+
+// ------------------------------------------------------------------
+// Argument validation (pre-existing coverage)
+// ------------------------------------------------------------------
 
 test("unknown flag is rejected", () => {
   const r = run(["shelters", "--lat", "35.4", "--lon", "139.6", "--bogus", "1"]);
@@ -83,4 +171,650 @@ test("--help prints usage and exits 0", () => {
   const r = run(["--help"]);
   assert.equal(r.status, 0);
   assert.match(r.stdout, /使い方:/);
+});
+
+// ------------------------------------------------------------------
+// Usage / help / unknown subcommand
+// ------------------------------------------------------------------
+
+test("no subcommand prints usage to stdout and exits 0", () => {
+  const r = run([]);
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /使い方:/);
+  assert.equal(r.stderr, "");
+});
+
+test("unknown subcommand prints usage and exits 2", () => {
+  const r = run(["bogus-command"]);
+  assert.equal(r.status, 2);
+  assert.match(r.stdout, /使い方:/);
+});
+
+test("-h and per-subcommand --help exit 0 and list every subcommand", () => {
+  for (const args of [["-h"], ["shelters", "--help"], ["watch", "--help"]]) {
+    const r = run(args);
+    assert.equal(r.status, 0, args.join(" "));
+    for (const cmd of [
+      "shelters",
+      "warnings",
+      "quakes",
+      "hazard",
+      "elevation",
+      "seismic",
+      "watch",
+      "update-data",
+    ]) {
+      assert.match(r.stdout, new RegExp(`safety-kit-jp ${cmd}\\b`), cmd);
+    }
+    // The general disclaimer is part of the help surface.
+    assert.match(r.stdout, /公式の緊急速報の代替ではありません/);
+  }
+});
+
+test("flag without a subcommand is a usage error, even with --help", () => {
+  for (const args of [["--lat", "35.4"], ["--help", "--bogus", "1"], ["--"]]) {
+    const r = run(args);
+    assert.equal(r.status, 2, args.join(" "));
+    assert.notEqual(r.stderr, "");
+  }
+});
+
+// ------------------------------------------------------------------
+// Validation across subcommands: exit 2 before any fetch
+// ------------------------------------------------------------------
+
+test("invalid inputs for every subcommand exit 2 with zero fetches", () => {
+  const cases = [
+    // shelters
+    [["shelters", ...YOKOHAMA, "--type", "bogus"], /不明な災害種別: bogus/],
+    [["shelters", "--lat", "35.4657"], /--lat と --lon、または --address が必要です/],
+    [["shelters", ...YOKOHAMA, "--address", "横浜市"], /併用できません/],
+    [["shelters", "--address="], /--address には住所が必要です/],
+    [["shelters", ...YOKOHAMA, "--limit", "1.5"], /不明な数値: --limit 1\.5/],
+    [["shelters", ...YOKOHAMA, "--radius", "0"], /不明な数値: --radius 0/],
+    // warnings
+    [["warnings", "--lang", "xx"], /不明な言語: xx/],
+    [["warnings", "--limit", "-3"], /不明な数値: --limit -3/],
+    // quakes
+    [["quakes", "--min-scale", "0"], /不明な数値: --min-scale 0/],
+    [["quakes", "--min-scale=-1"], /不明な数値: --min-scale -1/],
+    // hazard
+    [["hazard", ...YOKOHAMA, "--layers", "bogus"], /不明なハザードレイヤー: bogus/],
+    [["hazard", ...YOKOHAMA, "--layers="], /不明なハザードレイヤー: \(空\)/],
+    [["hazard", ...YOKOHAMA, "--layers", "flood-l2,bogus"], /不明なハザードレイヤー: bogus/],
+    [["hazard", "--zoom", "1", ...YOKOHAMA], /不明な数値: --zoom 1/],
+    // elevation / seismic coordinate and case validation
+    [["elevation"], /--lat と --lon、または --address が必要です/],
+    [["elevation", "--lat", "35.4", "--lon", "181"], /--lon 181/],
+    [["seismic", ...YOKOHAMA, "--case", "avr"], /不明な確率ケース: avr/],
+    [["seismic", ...YOKOHAMA, "--case", "BOGUS"], /不明な確率ケース: BOGUS/],
+    // watch: interval bounds, lang, sink URLs
+    [["watch", "--once", "--interval", "30"], /interval must be at least 60/],
+    [["watch", "--once", "--interval", "86401"], /interval must be at most 86400/],
+    [["watch", "--once", "--lang", "xx"], /不明な言語: xx/],
+    [["watch", "--once", "--ntfy", "secret-topic"], /ntfy topic URL is not a valid URL/],
+    [
+      ["watch", "--once", "--discord", "ftp://example.invalid/hook"],
+      /Discord webhook URL must be an http\(s\) URL/,
+    ],
+    // update-data takes no flags or positionals (success path excluded,
+    // see file header)
+    [["update-data", "--bogus=1"], /update-data では使えないフラグです: --bogus/],
+    [["update-data", "extra"], /不明な引数: extra/],
+  ];
+  for (const [args, pattern] of cases) {
+    const r = run(args, { scenario: "ok" });
+    assert.equal(r.status, 2, `${args.join(" ")} -> ${r.status} ${r.stderr}`);
+    assert.match(r.stderr, pattern, args.join(" "));
+    assert.deepEqual(r.requests, [], `fetch before validation: ${args.join(" ")}`);
+  }
+});
+
+test("watch sink URL from the environment is validated and never echoed", () => {
+  const r = run(["watch", "--once", "--dry-run"], {
+    scenario: "ok",
+    env: { SAFETY_KIT_JP_NTFY_URL: "secret-topic" },
+  });
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /ntfy topic URL is not a valid URL/);
+  assert.doesNotMatch(r.stdout + r.stderr, /secret-topic/);
+  assert.deepEqual(r.requests, []);
+});
+
+// ------------------------------------------------------------------
+// shelters (offline, bundled data)
+// ------------------------------------------------------------------
+
+test("shelters prints nearest hits in distance order with attribution", () => {
+  const r = run(["shelters", ...YOKOHAMA, "--limit", "3"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /近くの避難場所・避難所 \(35\.4657, 139\.6223\): 3件/);
+  const hits = r.stdout.split("\n").filter((l) => l.startsWith("- "));
+  assert.equal(hits.length, 3);
+  const distances = hits.map((l) => Number(l.match(/^- ([\d.]+)km /)[1]));
+  assert.deepEqual(distances, [...distances].sort((a, b) => a - b));
+  for (const hit of hits) {
+    assert.match(hit, /\[(指定緊急避難場所|指定避難所)\]/);
+    // Unknown pet status is labeled unknown, never implied not-allowed.
+    assert.match(hit, /ペット同行: (不明（未確認）|可|不可)/);
+  }
+  assert.match(r.stdout, /出典: .*国土地理院/);
+  assert.match(r.stdout, new RegExp(`データ取得日: ${ISO_TIME.source}`));
+  assert.match(r.stdout, /不明・未表示は同行不可を意味しません/);
+  assert.match(r.stdout, /各市町村にご確認ください/);
+});
+
+test("shelters --type filters to emergency sites for that disaster", () => {
+  const r = run(["shelters", ...YOKOHAMA, "--type", "tsunami", "--limit", "2"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /\/ 津波対応: 2件/);
+  const hits = r.stdout.split("\n").filter((l) => l.startsWith("- "));
+  assert.equal(hits.length, 2);
+  for (const hit of hits) {
+    assert.match(hit, /\[指定緊急避難場所\]/);
+    assert.match(hit, /\(対応: [^)]*津波/);
+  }
+});
+
+test("shelters --pet shows only sourced pet-allowed sites", () => {
+  const r = run(["shelters", ...YOKOHAMA, "--pet", "--limit", "5"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /ペット同行可（出典あり）: \d+件/);
+  const hits = r.stdout.split("\n").filter((l) => l.startsWith("- "));
+  assert.ok(hits.length >= 1, "seed pet-allowed records should be found");
+  for (const hit of hits) {
+    assert.match(hit, /ペット同行: 可（出典: .+、確認日: \d{4}-\d{2}-\d{2}）/);
+    assert.doesNotMatch(hit, /不明（未確認）/);
+  }
+  assert.match(r.stdout, /公式出典のある\d+件のみ/);
+});
+
+test("shelters with a tiny radius reports 0 hits, still exit 0 with source", () => {
+  const r = run(["shelters", ...YOKOHAMA, "--radius", "0.001"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /: 0件/);
+  assert.doesNotMatch(r.stdout, /^- /m);
+  assert.match(r.stdout, /出典: .*国土地理院/);
+});
+
+// ------------------------------------------------------------------
+// --address geocoding (mocked GSI address search)
+// ------------------------------------------------------------------
+
+test("--address exact match prints the matched title, source, and time", () => {
+  const address = "神奈川県横浜市西区高島二丁目16番";
+  const r = run(["shelters", "--address", address, "--limit", "1"], {
+    scenario: "ok",
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, new RegExp(`住所「${address}」→「${address}」`));
+  assert.match(r.stdout, /判定: exact/);
+  assert.match(r.stdout, /出典: 国土地理院 住所検索/);
+  assert.match(r.stdout, new RegExp(`取得時刻: ${ISO_TIME.source}`));
+  assert.match(r.stdout, /近くの避難場所・避難所 \(35\.4657, 139\.6223\): 1件/);
+  assert.equal(r.requests.length, 1);
+  assert.match(r.requests[0].url, /msearch\.gsi\.go\.jp/);
+  assert.equal(new URL(r.requests[0].url).searchParams.get("q"), address);
+});
+
+test("ambiguous --address exits 2 listing candidates, never picks one", () => {
+  const r = run(["shelters", "--address", "曖昧な横浜"], { scenario: "ok" });
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /候補が複数あり一意に決まりません/);
+  assert.match(r.stderr, /勝手に選ばないため終了します/);
+  assert.match(r.stderr, /神奈川県横浜市西区高島二丁目16番/);
+  assert.match(r.stderr, /青森県上北郡横浜町/);
+  assert.match(r.stderr, /出典: 国土地理院 住所検索/);
+  assert.match(r.stderr, new RegExp(`取得時刻: ${ISO_TIME.source}`));
+  assert.doesNotMatch(r.stdout, /近くの避難場所/);
+});
+
+test("--address with no candidate exits 1 (not-found), no fabricated coords", () => {
+  const r = run(["elevation", "--address", "存在しない住所"], {
+    scenario: "ok",
+  });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /エラー \(not-found\)/);
+  assert.doesNotMatch(r.stdout, /標高:/);
+});
+
+// ------------------------------------------------------------------
+// warnings (mocked JMA feed + bulletin)
+// ------------------------------------------------------------------
+
+test("warnings prints bulletin items with source and retrieval time", () => {
+  const r = run(["warnings"], { scenario: "ok" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /気象警報・注意報（Ｒ０６）（集約通報） \(発表: 2026-12-09T08:30:00\+09:00\)/);
+  assert.match(r.stdout, /- 神奈川県: 大雨警報 \(発表\)/);
+  assert.match(r.stdout, /- 神奈川県: 強風注意報 \(継続\)/);
+  assert.match(r.stdout, /- 東京都: 洪水警報 \(継続\)/);
+  // "発表警報・注意報はなし" areas are not listed as warnings.
+  assert.doesNotMatch(r.stdout, /上川地方/);
+  assert.match(r.stdout, /出典: 気象庁 https:\/\/www\.data\.jma\.go\.jp\//);
+  assert.match(r.stdout, new RegExp(`取得時刻: ${ISO_TIME.source}`));
+  // Exactly one feed fetch + one bulletin fetch.
+  assert.equal(r.requests.length, 2);
+  assert.match(r.requests[0].url, /regular\.xml$/);
+  assert.match(r.requests[1].url, /VPWS50/);
+});
+
+test("warnings --area filters by name and by area-code prefix; --limit truncates", () => {
+  const byName = run(["warnings", "--area", "神奈川"], { scenario: "ok" });
+  assert.equal(byName.status, 0, byName.stderr);
+  assert.match(byName.stdout, /神奈川県: 大雨警報/);
+  assert.doesNotMatch(byName.stdout, /東京都:/);
+
+  const byCode = run(["warnings", "--area", "14"], { scenario: "ok" });
+  assert.equal(byCode.status, 0, byCode.stderr);
+  assert.match(byCode.stdout, /神奈川県: 強風注意報/);
+  assert.doesNotMatch(byCode.stdout, /東京都:/);
+
+  const limited = run(["warnings", "--limit", "2"], { scenario: "ok" });
+  assert.equal(limited.status, 0, limited.stderr);
+  assert.equal(limited.stdout.split("\n").filter((l) => l.startsWith("- ")).length, 2);
+  assert.match(limited.stdout, /…ほか 2件 \(--limit で表示件数を変更\)/);
+});
+
+test("warnings with no matching items reports none, exit 0, source kept", () => {
+  for (const [args, scenario] of [
+    [["warnings"], "warnings-empty"],
+    [["warnings", "--area", "沖縄県"], "ok"],
+  ]) {
+    const r = run(args, { scenario });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /該当する警報・注意報はありません。/);
+    assert.match(r.stdout, /出典: 気象庁/);
+  }
+});
+
+test("warnings --lang en localizes, orders by severity, marks untranslated", () => {
+  const r = run(["warnings", "--lang", "en"], { scenario: "ok" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /JMA warnings\/advisories \(reported: 2026-12-09T08:30:00\+09:00\)/);
+  assert.match(r.stdout, /Heavy rain warning \(大雨警報\) in 神奈川県 \(issued\)/);
+  assert.match(r.stdout, /General guidance \(not an official instruction\):/);
+  // Unknown phenomenon: original Japanese + marker, never guessed.
+  assert.match(r.stdout, /謎現象警報 \[untranslated — original Japanese shown\]/);
+  // Severity order: warnings, then advisories, then unknown last.
+  const order = ["大雨警報", "洪水警報", "強風注意報", "謎現象警報"].map((s) =>
+    r.stdout.indexOf(s),
+  );
+  assert.ok(order.every((i) => i >= 0));
+  assert.deepEqual(order, [...order].sort((a, b) => a - b));
+  assert.match(r.stdout, /not a substitute for official emergency alerts/);
+  assert.match(r.stdout, /Source: 気象庁/);
+  assert.match(r.stdout, new RegExp(`Retrieved: ${ISO_TIME.source}`));
+});
+
+test("warnings --lang easy localizes with easy-Japanese disclaimer", () => {
+  const r = run(["warnings", "--lang", "easy", "--limit", "1"], {
+    scenario: "ok",
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /気象庁のお知らせ（発表: /);
+  assert.match(r.stdout, /とても強い雨/);
+  assert.match(r.stdout, /…ほか 3件/);
+  assert.match(r.stdout, /公式の知らせの代わりではありません/);
+  assert.match(r.stdout, /出典: 気象庁/);
+});
+
+test("warnings upstream failure exits 1 with the error kind", () => {
+  const http = run(["warnings"], { scenario: "http-error" });
+  assert.equal(http.status, 1);
+  assert.match(http.stderr, /エラー \(http\): HTTP 503/);
+
+  const network = run(["warnings"], { scenario: "network-error" });
+  assert.equal(network.status, 1);
+  assert.match(network.stderr, /エラー \(network\)/);
+});
+
+// ------------------------------------------------------------------
+// quakes (mocked P2P地震情報)
+// ------------------------------------------------------------------
+
+test("quakes prints scale labels, magnitude, depth, source, and time", () => {
+  const r = run(["quakes"], { scenario: "ok" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /最近の地震: 3件/);
+  assert.match(r.stdout, /- 2026\/12\/09 07:50:00 震度5弱 神奈川県東部 M4\.2 深さ30km/);
+  assert.match(r.stdout, /震度1 茨城県南部/);
+  assert.match(r.stdout, /出典: P2P地震情報 https:\/\/api\.p2pquake\.net\//);
+  assert.match(r.stdout, new RegExp(`取得時刻: ${ISO_TIME.source}`));
+  assert.equal(r.requests.length, 1);
+  assert.equal(new URL(r.requests[0].url).searchParams.get("limit"), "10");
+});
+
+test("quakes --min-scale accepts 震度 and P2P scale values; --limit reaches the API", () => {
+  // --min-scale 4 means 震度4 (scale 40): only the 震度5弱 quake remains.
+  const byShindo = run(["quakes", "--min-scale", "4"], { scenario: "ok" });
+  assert.equal(byShindo.status, 0, byShindo.stderr);
+  assert.match(byShindo.stdout, /最近の地震: 1件/);
+  assert.match(byShindo.stdout, /震度5弱/);
+
+  // --min-scale 45 is already a P2P scale value (震度5弱).
+  const byScale = run(["quakes", "--min-scale", "45"], { scenario: "ok" });
+  assert.match(byScale.stdout, /最近の地震: 1件/);
+
+  const none = run(["quakes", "--min-scale", "5"], { scenario: "ok" });
+  assert.equal(none.status, 0, none.stderr);
+  assert.match(none.stdout, /最近の地震: 0件/);
+  assert.match(none.stdout, /出典: P2P地震情報/);
+
+  const limited = run(["quakes", "--limit", "2"], { scenario: "ok" });
+  assert.match(limited.stdout, /最近の地震: 2件/);
+  assert.equal(new URL(limited.requests[0].url).searchParams.get("limit"), "2");
+});
+
+test("quakes upstream failure exits 1", () => {
+  const r = run(["quakes"], { scenario: "network-error" });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /エラー \(network\)/);
+  assert.doesNotMatch(r.stdout, /最近の地震/);
+});
+
+// ------------------------------------------------------------------
+// hazard (mocked GSI hazard tiles)
+// ------------------------------------------------------------------
+
+test("hazard reports colored / not-colored / no-tile per layer, never 'safe'", () => {
+  const r = run(["hazard", ...YOKOHAMA], { scenario: "ok" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /座標 \(35\.4657, 139\.6223\) のハザード判定/);
+  const layers = r.stdout.split("\n").filter((l) => l.startsWith("- "));
+  assert.equal(layers.length, 6);
+  assert.match(r.stdout, /洪水浸水想定区域（想定最大規模）: 着色あり/);
+  assert.match(r.stdout, /RGBA\(255,0,0,200\)/);
+  assert.match(r.stdout, /津波浸水想定: 着色なし（安全を意味しません）/);
+  assert.match(r.stdout, /タイルなし（不明・安全を意味しません）/);
+  assert.match(r.stdout, /着色なし・タイルなしは安全を意味しません/);
+  assert.match(r.stdout, /出典: ハザードマップポータルサイト（国土地理院）/);
+  assert.match(r.stdout, new RegExp(`取得時刻: ${ISO_TIME.source}`));
+  assert.equal(r.requests.length, 6);
+  for (const req of r.requests) assert.match(req.url, /\/17\/\d+\/\d+\.png$/);
+});
+
+test("hazard --layers/--zoom fetch only the requested tiles, deduplicated", () => {
+  const r = run(
+    ["hazard", ...YOKOHAMA, "--layers", "flood-l2, tsunami, flood-l2", "--zoom", "14"],
+    { scenario: "ok" },
+  );
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.split("\n").filter((l) => l.startsWith("- ")).length, 2);
+  assert.equal(r.requests.length, 2);
+  for (const req of r.requests) assert.match(req.url, /\/14\/\d+\/\d+\.png$/);
+});
+
+test("hazard with every tile failing exits 1 instead of reporting unknown as safe", () => {
+  const r = run(["hazard", ...YOKOHAMA, "--layers", "flood-l2,tsunami"], {
+    scenario: "hazard-all-error",
+  });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /エラー \(network\): all hazard layers failed/);
+  assert.doesNotMatch(r.stdout, /着色なし/);
+});
+
+// ------------------------------------------------------------------
+// elevation (mocked GSI elevation API)
+// ------------------------------------------------------------------
+
+test("elevation prints meters, hsrc, disclaimer, source, and time", () => {
+  const r = run(["elevation", ...YOKOHAMA], { scenario: "ok" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /座標 \(35\.4657, 139\.6223\) の標高: 3\.6m（海抜）/);
+  assert.match(r.stdout, /データ源（hsrc）: 1m（レーザ）/);
+  assert.match(r.stdout, /安全を保証するものではありません/);
+  assert.match(r.stdout, /出典: 国土地理院（標高API・試験公開）/);
+  assert.match(r.stdout, new RegExp(`取得時刻: ${ISO_TIME.source}`));
+  assert.equal(r.requests.length, 1);
+  const url = new URL(r.requests[0].url);
+  assert.equal(url.searchParams.get("lat"), "35.4657");
+  assert.equal(url.searchParams.get("lon"), "139.6223");
+});
+
+test("elevation no-data (sea) exits 1 as unknown, never 0m, with source", () => {
+  const r = run(["elevation", "--lat", "30", "--lon", "145"], {
+    scenario: "ok",
+  });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /標高データがありません/);
+  assert.match(r.stderr, /標高は不明であり、0mではありません/);
+  assert.match(r.stderr, /出典: 国土地理院（標高API・試験公開）/);
+  assert.doesNotMatch(r.stdout, /標高: 0/);
+});
+
+test("elevation upstream failure exits 1", () => {
+  const r = run(["elevation", ...YOKOHAMA], { scenario: "http-error" });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /エラー \(http\): HTTP 503/);
+});
+
+// ------------------------------------------------------------------
+// seismic (mocked J-SHIS)
+// ------------------------------------------------------------------
+
+test("seismic prints 30-year probabilities with disclaimer, source, and time", () => {
+  const r = run(["seismic", ...YOKOHAMA], { scenario: "ok" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /地震ハザード確率（今後30年間、250mメッシュ 5339145944 の代表値）/);
+  assert.match(r.stdout, /地図版: Y2024 \/ 確率ケース: AVR（平均ケース） \/ 対象地震: TTL_MTTL（全ての地震）/);
+  assert.match(r.stdout, /- 震度5弱以上となる確率: 90%/);
+  assert.match(r.stdout, /- 震度5強以上となる確率: 80%/);
+  assert.match(r.stdout, /- 震度6弱以上となる確率: 50%/);
+  assert.match(r.stdout, /- 震度6強以上となる確率: 10%/);
+  assert.match(r.stdout, /確率が低いことは安全を意味しません/);
+  assert.match(r.stdout, /出典: 防災科学技術研究所 J-SHIS/);
+  assert.match(r.stdout, new RegExp(`取得時刻: ${ISO_TIME.source}`));
+  assert.equal(r.requests.length, 1);
+  assert.match(
+    r.requests[0].url,
+    /\/pshm\/Y2024\/AVR\/TTL_MTTL\/meshinfo\.geojson\?position=139\.6223,35\.4657/,
+  );
+});
+
+test("seismic --case MAX reaches the API and is labeled 最大ケース", () => {
+  const r = run(["seismic", ...YOKOHAMA, "--case", "MAX"], { scenario: "ok" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /確率ケース: MAX（最大ケース）/);
+  assert.match(r.requests[0].url, /\/pshm\/Y2024\/MAX\/TTL_MTTL\//);
+});
+
+test("seismic no-data exits 1 as unknown, never 0%, with source", () => {
+  const r = run(["seismic", "--lat", "30", "--lon", "145"], {
+    scenario: "ok",
+  });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /地震ハザードデータがありません/);
+  assert.match(r.stderr, /確率は不明であり、0%ではありません/);
+  assert.match(r.stderr, /出典: 防災科学技術研究所 J-SHIS/);
+  assert.doesNotMatch(r.stdout, /となる確率: 0%/);
+});
+
+test("seismic outside the J-SHIS range fails closed before any fetch", () => {
+  // Coordinate range is enforced by core (invalid-input), which the
+  // CLI surfaces as a runtime error (1), not a usage error (2).
+  const r = run(["seismic", "--lat", "50", "--lon", "139.6"], {
+    scenario: "ok",
+  });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /エラー \(invalid-input\)/);
+  assert.deepEqual(r.requests, []);
+});
+
+// ------------------------------------------------------------------
+// watch --once (mocked warnings/quakes, temp state file)
+// ------------------------------------------------------------------
+
+test("watch --once --dry-run baselines without writing state or notifying", (t) => {
+  const state = stateDir(t);
+  const r = run(["watch", "--once", "--dry-run", "--state", state], {
+    scenario: "ok",
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(
+    r.stdout,
+    /\[watch\] 警報・注意報 4件 \/ 地震 3件 \/ 通知イベント 0件（初回ベースライン）（dry-run: 送信・状態更新なし）/,
+  );
+  assert.match(r.stdout, new RegExp(`状態ファイル: ${state.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+  assert.equal(existsSync(state), false);
+  // One feed + one bulletin + one quake-window fetch (limit=100).
+  assert.equal(r.requests.length, 3);
+  const quakeReq = r.requests.find((q) => q.url.includes("p2pquake"));
+  assert.equal(new URL(quakeReq.url).searchParams.get("limit"), "100");
+});
+
+test("watch --once persists baseline, then diffs new/cleared/quake events", (t) => {
+  const state = stateDir(t);
+  const args = ["watch", "--once", "--state", state];
+
+  const first = run(args, { scenario: "ok" });
+  assert.equal(first.status, 0, first.stderr);
+  assert.match(first.stdout, /通知イベント 0件（初回ベースライン）/);
+  assert.doesNotMatch(first.stdout, /警報・注意報: 神奈川県/);
+  const saved = JSON.parse(readFileSync(state, "utf8"));
+  assert.equal(saved.version, 1);
+  assert.equal(Object.keys(saved.warnings).length, 4);
+  assert.equal(saved.quakes.length, 3);
+
+  const second = run(args, { scenario: "ok" });
+  assert.equal(second.status, 0, second.stderr);
+  assert.match(second.stdout, /通知イベント 0件/);
+  assert.doesNotMatch(second.stdout, /初回ベースライン/);
+
+  // ok-v2: 千葉県 波浪警報 issued, 東京都 洪水警報 cleared, new 震度5強 quake.
+  const third = run(args, { scenario: "ok-v2" });
+  assert.equal(third.status, 0, third.stderr);
+  assert.match(third.stdout, /警報・注意報 4件 \/ 地震 4件 \/ 通知イベント 3件/);
+  assert.match(third.stdout, /警報・注意報: 千葉県: 波浪警報/);
+  assert.match(third.stdout, /解除: 東京都: 洪水警報/);
+  assert.match(third.stdout, /地震: 震度5強 東京湾/);
+  // Every relayed notification carries source, retrieval time, disclaimer.
+  assert.match(third.stdout, /出典: 気象庁/);
+  assert.match(third.stdout, /出典: P2P地震情報/);
+  assert.match(third.stdout, new RegExp(`取得時刻: ${ISO_TIME.source}`));
+  assert.match(third.stdout, /公式の緊急速報の代替ではありません/);
+});
+
+test("watch --once --dry-run --notify-initial shows events, sends nothing", (t) => {
+  const state = stateDir(t);
+  const r = run(
+    [
+      "watch",
+      "--once",
+      "--dry-run",
+      "--notify-initial",
+      "--ntfy",
+      "https://example.invalid/secret-topic",
+      "--state",
+      state,
+    ],
+    { scenario: "ok" },
+  );
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /通知イベント 7件/);
+  assert.match(r.stdout, /\(dry-run\) would notify:/);
+  assert.match(r.stdout, /警報・注意報: 神奈川県: 大雨警報/);
+  assert.equal(existsSync(state), false);
+  // Dry-run must not POST to the sink, and the sink URL is never logged.
+  assert.deepEqual(
+    r.requests.filter((q) => q.method === "POST"),
+    [],
+  );
+  assert.doesNotMatch(r.stdout + r.stderr, /secret-topic/);
+});
+
+test("watch --once --area/--min-scale filters counts and events", (t) => {
+  const state = stateDir(t);
+  const r = run(
+    [
+      "watch",
+      "--once",
+      "--dry-run",
+      "--notify-initial",
+      "--area",
+      "神奈川",
+      "--min-scale",
+      "4",
+      "--state",
+      state,
+    ],
+    { scenario: "ok" },
+  );
+  assert.equal(r.status, 0, r.stderr);
+  // 2 神奈川県 warnings; only the 震度5弱 quake is >= 震度4.
+  assert.match(r.stdout, /警報・注意報 2件 \/ 地震 1件 \/ 通知イベント 3件/);
+});
+
+test("watch --once fetch failure exits 1 and leaves state untouched", (t) => {
+  const state = stateDir(t);
+  const missing = run(["watch", "--once", "--state", state], {
+    scenario: "http-error",
+  });
+  assert.equal(missing.status, 1);
+  assert.match(missing.stdout, /warnings fetch failed \(http\)/);
+  assert.match(missing.stdout, /skipping cycle, state unchanged/);
+  assert.equal(existsSync(state), false);
+
+  // With an existing baseline, a failed cycle must not overwrite it.
+  const ok = run(["watch", "--once", "--state", state], { scenario: "ok" });
+  assert.equal(ok.status, 0, ok.stderr);
+  const before = readFileSync(state, "utf8");
+  const failed = run(["watch", "--once", "--state", state], {
+    scenario: "network-error",
+  });
+  assert.equal(failed.status, 1);
+  assert.equal(readFileSync(state, "utf8"), before);
+});
+
+test("watch --once with a corrupt state file exits 1 before fetching", (t) => {
+  const state = stateDir(t);
+  writeFileSync(state, "not json\n");
+  const r = run(["watch", "--once", "--state", state], { scenario: "ok" });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /エラー \(parse\): state file is not valid JSON/);
+  // Corrupt state is never silently reset to a fresh baseline.
+  assert.equal(readFileSync(state, "utf8"), "not json\n");
+  assert.deepEqual(r.requests, []);
+});
+
+test("watch sink failure exits 1, queues pending without leaking the URL, then retries", (t) => {
+  const state = stateDir(t);
+  const args = [
+    "watch",
+    "--once",
+    "--notify-initial",
+    "--ntfy",
+    "https://example.invalid/secret-topic",
+    "--state",
+    state,
+  ];
+  const failed = run(args, { scenario: "sink-error" });
+  assert.equal(failed.status, 1);
+  assert.match(failed.stdout, /通知イベント 7件 \/ 未達通知 7件（次回再送）/);
+  assert.doesNotMatch(failed.stdout + failed.stderr, /secret-topic|example\.invalid/);
+  const saved = JSON.parse(readFileSync(state, "utf8"));
+  assert.equal(saved.pending.length, 7);
+  assert.ok(saved.pending.every((p) => p.sink === "ntfy"));
+  assert.doesNotMatch(JSON.stringify(saved), /secret-topic|example\.invalid/);
+
+  // Next cycle with a healthy sink: pending notifications are
+  // redelivered (7 POSTs), the queue drains, exit returns to 0.
+  const retryArgs = [
+    "watch",
+    "--once",
+    "--ntfy",
+    "https://example.invalid/secret-topic",
+    "--state",
+    state,
+  ];
+  const retried = run(retryArgs, { scenario: "ok" });
+  assert.equal(retried.status, 0, retried.stderr);
+  assert.match(retried.stdout, /通知イベント 0件/);
+  assert.doesNotMatch(retried.stdout, /未達通知/);
+  assert.equal(
+    retried.requests.filter((q) => q.method === "POST").length,
+    7,
+  );
+  const after = JSON.parse(readFileSync(state, "utf8"));
+  assert.equal(after.pending, undefined);
 });

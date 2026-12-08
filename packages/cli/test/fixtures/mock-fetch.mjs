@@ -1,0 +1,290 @@
+// Offline fetch stub for CLI tests, loaded into the CLI process with
+// `node --import <this file> dist/index.js ...`.
+//
+// Why a preload instead of a production seam: every core/watcher
+// client defaults to the global `fetch` at call time
+// (`options.fetchFn ?? fetch`), and the CLI deliberately exposes no
+// fetch-injection flag. Replacing globalThis.fetch before the CLI
+// module loads therefore exercises the real CLI surface (argument
+// parsing, formatting, exit codes) end to end with zero network and
+// zero production-code changes.
+//
+// Any URL this stub does not recognize throws, so a test can never
+// silently reach the real network: an unexpected endpoint fails the
+// command closed (network error) instead of leaking a request.
+//
+// Scenario selection via SKJ_CLI_TEST_SCENARIO:
+//   ok               synthetic success responses for every endpoint
+//   ok-v2            like ok, but warnings/quakes changed (watch diff)
+//   warnings-empty   bulletin with only "発表警報・注意報はなし"
+//   hazard-all-error every hazard tile returns HTTP 503
+//   http-error       every fetch returns HTTP 503
+//   network-error    every fetch throws
+//   sink-error       like ok, but notification POSTs return HTTP 500
+//
+// Endpoint-specific no-data is keyed by input, mirroring the real
+// services: elevation/seismic at (30, 145) (open sea) return their
+// explicit no-data responses, and geocoding returns [] for a query
+// containing 存在しない and two unrelated candidates for a query
+// containing 曖昧 (ambiguous), otherwise one exact-match candidate.
+//
+// If SKJ_CLI_TEST_REQUEST_LOG names a file, each request is appended
+// as one JSON line ({method, url}) so tests can assert that invalid
+// input is rejected before any fetch, and that flags reach the
+// upstream URL. Only ever point this at a temp file in tests: sink
+// URLs are credentials in real use.
+import { appendFileSync } from "node:fs";
+import { deflateSync } from "node:zlib";
+
+const scenario = process.env.SKJ_CLI_TEST_SCENARIO ?? "ok";
+const requestLog = process.env.SKJ_CLI_TEST_REQUEST_LOG;
+
+function logRequest(method, url) {
+  if (requestLog) {
+    appendFileSync(requestLog, `${JSON.stringify({ method, url })}\n`);
+  }
+}
+
+// --- JMA warnings ---------------------------------------------------
+
+const WARNING_ITEMS = [
+  { kind: "大雨警報", code: "03", status: "発表", area: "神奈川県", areaCode: "140000" },
+  { kind: "強風注意報", code: "15", status: "継続", area: "神奈川県", areaCode: "140000" },
+  { kind: "洪水警報", code: "04", status: "継続", area: "東京都", areaCode: "130000" },
+  // Unknown phenomenon: must stay untranslated (marker, no guidance)
+  // in easy/en output instead of being guessed at.
+  { kind: "謎現象警報", code: "99", status: "発表", area: "千葉県", areaCode: "120000" },
+];
+
+// ok-v2: 東京都 洪水警報 cleared, 千葉県 波浪警報 newly issued.
+const WARNING_ITEMS_V2 = [
+  WARNING_ITEMS[0],
+  WARNING_ITEMS[1],
+  WARNING_ITEMS[3],
+  { kind: "波浪警報", code: "08", status: "発表", area: "千葉県", areaCode: "120000" },
+];
+
+function bulletinXml(items) {
+  const itemXml = items
+    .map(
+      (w) => `<Item><Kind><Name>${w.kind}</Name><Code>${w.code}</Code>` +
+        `<Status>${w.status}</Status>` +
+        `<DateTime type="発表時刻">2026-12-09T08:00:00+09:00</DateTime></Kind>` +
+        `<Area><Name>${w.area}</Name><Code>${w.areaCode}</Code></Area></Item>`,
+    )
+    .join("");
+  const noneXml =
+    `<Item><Kind><Status>発表警報・注意報はなし</Status></Kind>` +
+    `<Area><Name>上川地方</Name><Code>012010</Code></Area></Item>`;
+  return (
+    `<?xml version="1.0" encoding="UTF-8"?>` +
+    `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title></Control>` +
+    `<Head><Title>警戒・注意事項集約定時通報</Title>` +
+    `<ReportDateTime>2026-12-09T08:30:00+09:00</ReportDateTime></Head>` +
+    `<Body><Warning type="気象警報・注意報（府県予報区等）">` +
+    `${itemXml}${noneXml}</Warning></Body></Report>`
+  );
+}
+
+const FEED_XML =
+  `<?xml version="1.0" encoding="UTF-8"?>` +
+  `<feed xmlns="http://www.w3.org/2005/Atom">` +
+  // An unrelated entry first: the CLI must pick the 集約通報 bulletin.
+  `<entry><title>震度速報</title><updated>2026-12-09T08:00:00+09:00</updated>` +
+  `<link href="https://www.data.jma.go.jp/developer/xml/data/test_VXSE51.xml"/></entry>` +
+  `<entry><title>気象警報・注意報（Ｒ０６）（集約通報）</title>` +
+  `<updated>2026-12-09T08:30:00+09:00</updated>` +
+  `<link href="https://www.data.jma.go.jp/developer/xml/data/test_VPWS50.xml"/></entry>` +
+  `</feed>`;
+
+// --- P2P quakes -----------------------------------------------------
+
+function quake(time, maxScale, name, magnitude, depth) {
+  return {
+    code: 551,
+    earthquake: {
+      domesticTsunami: "None",
+      hypocenter: { depth, latitude: 35.4, longitude: 139.6, magnitude, name },
+      maxScale,
+      time,
+    },
+  };
+}
+
+const QUAKES = [
+  quake("2026/12/09 07:50:00", 45, "神奈川県東部", 4.2, 30),
+  quake("2026/12/09 06:10:00", 30, "千葉県北西部", 3.1, 60),
+  quake("2026/12/09 01:05:00", 10, "茨城県南部", 2.4, 40),
+];
+
+const QUAKES_V2 = [
+  quake("2026/12/09 09:15:00", 50, "東京湾", 4.8, 20),
+  ...QUAKES,
+];
+
+// --- Hazard tiles ---------------------------------------------------
+
+// Uniform-color 256x256 RGBA PNG (filter 0). CRCs are zeroed; the
+// decoder under test does not verify them (same approach as
+// packages/core/test/hazard.test.mjs).
+function makeTilePng(rgba) {
+  const width = 256;
+  const height = 256;
+  const stride = width * 4;
+  const raw = Buffer.alloc(height * (stride + 1));
+  for (let y = 0; y < height; y++) {
+    const rowStart = y * (stride + 1);
+    raw[rowStart] = 0;
+    for (let x = 0; x < width; x++) raw.set(rgba, rowStart + 1 + x * 4);
+  }
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    return Buffer.concat([
+      len,
+      Buffer.from(type, "ascii"),
+      data,
+      Buffer.alloc(4),
+    ]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // RGBA
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", ihdr),
+    chunk("IDAT", deflateSync(raw)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+// --- Fetch stub -----------------------------------------------------
+
+globalThis.fetch = async (input, init = {}) => {
+  const url = String(input);
+  const method = init.method ?? "GET";
+  logRequest(method, url);
+
+  if (scenario === "network-error") {
+    throw new Error("offline (CLI test stub)");
+  }
+  if (scenario === "http-error") {
+    return new Response("service unavailable (CLI test stub)", { status: 503 });
+  }
+
+  const u = new URL(url);
+
+  // Notification sinks (ntfy / Discord): tests only ever pass
+  // example.invalid URLs. Success unless the scenario says otherwise.
+  if (method === "POST" && u.hostname.endsWith(".invalid")) {
+    return scenario === "sink-error"
+      ? new Response("sink error (CLI test stub)", { status: 500 })
+      : new Response("ok", { status: 200 });
+  }
+
+  // JMA feed + bulletin.
+  if (u.hostname === "www.data.jma.go.jp" && u.pathname.endsWith("/regular.xml")) {
+    return new Response(FEED_XML, { status: 200 });
+  }
+  if (u.hostname === "www.data.jma.go.jp" && u.pathname.endsWith("test_VPWS50.xml")) {
+    const items =
+      scenario === "warnings-empty"
+        ? []
+        : scenario === "ok-v2"
+          ? WARNING_ITEMS_V2
+          : WARNING_ITEMS;
+    return new Response(bulletinXml(items), { status: 200 });
+  }
+
+  // P2P地震情報. Honor ?limit= like the real API.
+  if (u.hostname === "api.p2pquake.net") {
+    const limit = Number(u.searchParams.get("limit") ?? "10");
+    const all = scenario === "ok-v2" ? QUAKES_V2 : QUAKES;
+    return Response.json(all.slice(0, limit));
+  }
+
+  // GSI address search (geocoding). See header for query keying.
+  if (u.hostname === "msearch.gsi.go.jp") {
+    const q = u.searchParams.get("q") ?? "";
+    if (q.includes("存在しない")) return Response.json([]);
+    const feature = (title, lon, lat) => ({
+      type: "Feature",
+      geometry: { type: "Point", coordinates: [lon, lat] },
+      properties: { addressCode: "", title },
+    });
+    if (q.includes("曖昧")) {
+      return Response.json([
+        feature("神奈川県横浜市西区高島二丁目16番", 139.623001, 35.465988),
+        feature("青森県上北郡横浜町", 141.247498, 41.083328),
+      ]);
+    }
+    // Exact-title candidate at Yokohama station coordinates.
+    return Response.json([feature(q, 139.6223, 35.4657)]);
+  }
+
+  // GSI elevation API. (30, 145) is open sea: explicit no-data.
+  if (u.hostname === "cyberjapandata2.gsi.go.jp") {
+    const lat = Number(u.searchParams.get("lat"));
+    const lon = Number(u.searchParams.get("lon"));
+    if (lat === 30 && lon === 145) {
+      return Response.json({ elevation: "-----", hsrc: "-----" });
+    }
+    return Response.json({ elevation: 3.6, hsrc: "1m（レーザ）" });
+  }
+
+  // J-SHIS seismic hazard. metaData must echo the requested
+  // version/case/eqcode from the URL path, or core refuses the data.
+  if (u.hostname === "www.j-shis.bosai.go.jp") {
+    const position = u.searchParams.get("position") ?? "";
+    if (position === "145,30") {
+      return Response.json(
+        {
+          type: "FeatureCollection",
+          status: "Error",
+          error: { code: "NOT_FOUND", message: "No data is found for the query" },
+          features: [{ geometry: { coordinates: [[]] } }],
+        },
+        { status: 404 },
+      );
+    }
+    const parts = u.pathname.split("/").filter(Boolean);
+    // .../pshm/<version>/<case>/<eqcode>/meshinfo.geojson
+    const [version, probabilityCase, eqcode] = parts.slice(-4, -1);
+    return Response.json({
+      type: "FeatureCollection",
+      status: "Success",
+      features: [
+        {
+          type: "Feature",
+          geometry: { type: "Polygon", coordinates: [] },
+          properties: {
+            meshcode: "5339145944",
+            T30_I45_PS: "0.900000",
+            T30_I50_PS: "0.800000",
+            T30_I55_PS: "0.500000",
+            T30_I60_PS: "0.100000",
+          },
+        },
+      ],
+      metaData: { meshcode: "5339145944", version, case: probabilityCase, eqcode },
+    });
+  }
+
+  // Hazard-map tiles: flood colored, tsunami clear, the rest no-tile.
+  if (u.hostname === "disaportaldata.gsi.go.jp") {
+    if (scenario === "hazard-all-error") {
+      return new Response("tile error (CLI test stub)", { status: 503 });
+    }
+    if (u.pathname.includes("01_flood")) {
+      return new Response(makeTilePng([255, 0, 0, 200]), { status: 200 });
+    }
+    if (u.pathname.includes("04_tsunami")) {
+      return new Response(makeTilePng([0, 0, 0, 0]), { status: 200 });
+    }
+    return new Response("not found", { status: 404 });
+  }
+
+  throw new Error(`unexpected fetch in CLI test (offline stub): ${method} ${url}`);
+};
