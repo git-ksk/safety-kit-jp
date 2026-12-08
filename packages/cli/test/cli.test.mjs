@@ -23,9 +23,10 @@
 // Deliberate exclusions (documented, not silently skipped):
 //   - `update-data` success path: it spawns the data package script,
 //     which fetches the real GSI CSVs and rewrites the bundled
-//     dataset. The fetch stub does not propagate into that child
-//     process, and running it would mutate package data, so only
-//     its argument validation is covered here.
+//     dataset, so a successful run is not covered. Its resolution /
+//     spawn path is covered offline below: NODE_OPTIONS propagates
+//     the fetch stub into the spawned script, whose first download
+//     then fails closed before any bundled data is rewritten.
 //   - `watch` without --once: the polling loop runs until SIGINT;
 //     --once exercises the same poll/diff/notify path for one cycle.
 //   - `watch --macos`: would post a real macOS notification via
@@ -914,4 +915,49 @@ test("watch --once --area typo fails the cycle, state untouched, source shown", 
   assert.match(r.stdout, /公式の緊急速報.*代替ではありません/);
   assert.match(r.stdout, /skipping cycle, state unchanged/);
   assert.equal(existsSync(state), false);
+});
+
+// ------------------------------------------------------------------
+// update-data: package resolution regression
+// ------------------------------------------------------------------
+
+test("update-data resolves the data package script and spawns it (offline failure)", () => {
+  // Regression: the CLI locates the updater via
+  // require.resolve("@safety-kit-jp/data/package.json"), but the data
+  // package's exports map did not expose ./package.json, so the
+  // command died with ERR_PACKAGE_PATH_NOT_EXPORTED before spawning
+  // anything. NODE_OPTIONS (inherited by the spawned script, unlike
+  // the --import flag run() passes to the CLI itself) preloads the
+  // offline fetch stub into that child too; with the network-error
+  // scenario its first GSI download throws, so the script fails
+  // closed with attribution and never rewrites the bundled data.
+  const manifest = join(here, "..", "..", "data", "data", "manifest.json");
+  const before = readFileSync(manifest, "utf8");
+  const r = run(["update-data"], {
+    scenario: "network-error",
+    env: { NODE_OPTIONS: `--import ${mockFetch}` },
+  });
+  assert.equal(r.status, 1, `${r.stdout}\n${r.stderr}`);
+  assert.doesNotMatch(r.stdout + r.stderr, /ERR_PACKAGE_PATH_NOT_EXPORTED/);
+  // The updater script actually started: it announced the download
+  // and the stub intercepted exactly that one request.
+  assert.match(
+    r.stdout,
+    /downloading https:\/\/hinanmap\.gsi\.go\.jp\/hinanjocp\/defaultFtpData\/csv\/mergeFromCity_2\.csv/,
+  );
+  assert.deepEqual(r.requests, [
+    {
+      method: "GET",
+      url: "https://hinanmap.gsi.go.jp/hinanjocp/defaultFtpData/csv/mergeFromCity_2.csv",
+    },
+  ]);
+  assert.match(r.stderr, /update-data failed: offline \(CLI test stub\)/);
+  assert.match(
+    r.stderr,
+    /出典: 国土地理院 指定緊急避難場所・指定避難所データ https:\/\/hinanmap\.gsi\.go\.jp\//,
+  );
+  assert.match(r.stderr, new RegExp(`取得試行時刻: ${ISO_TIME.source}`));
+  assert.match(r.stderr, /公式の緊急速報.*代替ではありません/);
+  // Fail-closed: bundled data untouched by the failed run.
+  assert.equal(readFileSync(manifest, "utf8"), before);
 });
