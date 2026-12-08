@@ -1,0 +1,117 @@
+# safety-kit-jp
+
+Offline-first developer toolkit for Japanese disaster-prevention data:
+designated evacuation sites / shelters (bundled, works offline), JMA
+weather warnings, and recent earthquakes. Fail-closed by design: every
+fetch returns a discriminated result with source attribution and
+timestamps, and never fabricates data on failure.
+
+日本の防災データを開発者が組み込める形にした、オフライン優先の基盤です。
+指定緊急避難場所・指定避難所データは同梱されているため通信なしで検索でき、
+気象庁の警報・注意報と最近の地震情報も取得できます。
+
+## ⚠️ 注意 / Disclaimer
+
+- 本ツールは公式の緊急速報（緊急地震速報・Jアラート等）の代替ではありません。
+  緊急時は自治体・気象庁・報道機関の公式情報を確認してください。
+- 避難所データは市町村が登録し公開に同意した分のみで、最新でない場合や
+  未掲載の場合があります。最新の指定状況は必ず各市町村にご確認ください。
+- 取得に失敗した場合、本ツールは推測でデータを補わずエラーを返します
+  （fail-closed）。表示側では出典と取得・発表時刻を併記してください。
+
+## パッケージ構成
+
+| パッケージ | 内容 |
+| --- | --- |
+| `@safety-kit-jp/core` | 共通型、気象庁警報クライアント、P2P地震情報クライアント |
+| `@safety-kit-jp/data` | 同梱避難所データ（都道府県別JSON）＋更新スクリプト |
+| `@safety-kit-jp/shelters` | オフライン避難所検索（距離順・災害種別フィルタ） |
+| `@safety-kit-jp/cli` | コマンドラインインターフェース |
+
+データ更新とコード更新のリリースサイクルを分離するため、データは
+`@safety-kit-jp/data` に分離しています。
+
+## 使い方（CLI）
+
+```bash
+npm install
+npm run build
+npm run update-data   # 国土地理院から最新データを取得して同梱データを更新
+
+# 横浜駅近くの避難場所・避難所（オフラインで動作）
+node packages/cli/dist/index.js shelters --lat 35.4657 --lon 139.6223
+
+# 津波対応の指定緊急避難場所だけ
+node packages/cli/dist/index.js shelters --lat 35.4657 --lon 139.6223 --type tsunami
+
+# 現在発表中の警報・注意報（神奈川県で絞り込み）
+node packages/cli/dist/index.js warnings --area 神奈川
+
+# 最近の地震（震度3以上）
+node packages/cli/dist/index.js quakes --min-scale 3
+```
+
+災害種別: `flood`（洪水）`landslide`（崖崩れ・土石流・地滑り）
+`storm-surge`（高潮）`earthquake`（地震）`tsunami`（津波）
+`fire`（大規模な火事）`inland-flood`（内水氾濫）`volcano`（火山現象）
+
+> `--type` 指定時は、その災害種別に指定された指定緊急避難場所のみを返します。
+> 指定避難所は災害種別ごとに指定されていないため除外されます
+> （津波時に通常の避難所へ向かうのは危険なため）。
+
+## 使い方（ライブラリ）
+
+```ts
+import { getWarnings, getQuakes } from "@safety-kit-jp/core";
+import { searchShelters } from "@safety-kit-jp/shelters";
+
+const shelters = searchShelters({ lat: 35.4657, lon: 139.6223, disasterType: "tsunami" });
+if (shelters.ok) {
+  for (const h of shelters.data.hits) {
+    console.log(h.distanceKm, h.name, h.address);
+  }
+  console.log(shelters.source); // 出典とデータ取得日
+}
+
+const warnings = await getWarnings({ area: "神奈川" });
+if (!warnings.ok) {
+  // fail-closed: データをでっち上げず、エラーとして扱う
+  console.error(warnings.error);
+}
+```
+
+すべての取得APIは次の判別共用体を返します。
+
+```ts
+type Result<T> =
+  | { ok: true; data: T; source: { name: string; url: string; retrievedAt: string; publishedAt?: string } }
+  | { ok: false; error: { kind: string; message: string } };
+```
+
+## データ源と出典
+
+- **避難所**: 国土地理院「指定緊急避難場所・指定避難所データ」
+  （https://hinanmap.gsi.go.jp/hinanjocp/hinanbasho/koukaidate.html）。
+  出典：国土地理院 指定緊急避難場所・指定避難所データをもとに
+  safety-kit-jp が加工して作成。国土地理院コンテンツ利用規約に基づき、
+  出典および編集・加工した旨を明記して利用しています。
+  同梱データの取得日・件数は `packages/data/data/manifest.json` を参照。
+- **警報・注意報**: 気象庁 防災情報XML（PULL型）
+  https://www.data.jma.go.jp/developer/xml/feed/regular.xml
+- **地震**: P2P地震情報 API https://api.p2pquake.net/v2/jma/quake
+  （レート制限: 1分10リクエスト。本ツールは1回の呼び出しで1リクエストのみ）
+
+## 開発
+
+```bash
+npm install
+npm run build
+npm test          # オフラインで実行可能（フィクスチャ使用）
+npm run update-data
+```
+
+今後の計画は [ROADMAP.md](./ROADMAP.md) を参照してください。
+
+## ライセンス
+
+MIT（同梱データの利用条件は上記「データ源と出典」を参照）

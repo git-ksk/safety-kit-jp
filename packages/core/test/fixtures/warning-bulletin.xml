@@ -1,0 +1,115 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Test fixture: excerpt (trimmed) of a real JMA bulletin fetched 2026-12-08 from https://www.data.jma.go.jp/developer/xml/data/20261208113052_0_VPWS50_010000.xml (気象警報・注意報（Ｒ０６）（集約通報）). Headline/Body items truncated for size; structure unchanged. -->
+<Report xmlns="http://xml.kishou.go.jp/jmaxml1/" xmlns:jmx_add="http://xml.kishou.go.jp/jmaxml1/addition1/" xmlns:jmx="http://xml.kishou.go.jp/jmaxml1/">
+<Control>
+<Title>気象警報・注意報（Ｒ０６）（集約通報）</Title>
+<DateTime>2026-12-08T11:30:51Z</DateTime>
+<Status>通常</Status>
+<EditorialOffice>気象庁本庁</EditorialOffice>
+<PublishingOffice>気象庁</PublishingOffice>
+</Control>
+<Head xmlns="http://xml.kishou.go.jp/jmaxml1/informationBasis1/">
+<Title>警戒・注意事項集約定時通報</Title>
+<ReportDateTime>2026-12-08T20:30:00+09:00</ReportDateTime>
+<TargetDateTime>2026-12-08T20:30:00+09:00</TargetDateTime>
+<EventID/>
+<InfoType>発表</InfoType>
+<Serial/>
+<InfoKind>気象警報・注意報</InfoKind>
+<InfoKindVersion>1.5_0</InfoKindVersion>
+<Headline>
+<Text/>
+<Information type="気象警報・注意報（府県予報区等）">
+<Item>
+<Kind>
+<Name>風雪注意報</Name>
+<Code>13</Code>
+</Kind>
+<Areas codeType="気象情報／府県予報区・細分区域等">
+<Area>
+<Name>宗谷地方</Name>
+<Code>011000</Code>
+</Area>
+</Areas>
+</Item>
+<Item>
+<Kind>
+<Name>波浪注意報</Name>
+<Code>16</Code>
+</Kind>
+<Areas codeType="気象情報／府県予報区・細分区域等">
+<Area>
+<Name>日高地方</Name>
+<Code>015020</Code>
+</Area>
+</Areas>
+</Item>
+<Item>
+<Kind>
+<Name>着雪注意報</Name>
+<Code>26</Code>
+</Kind>
+<Areas codeType="気象情報／府県予報区・細分区域等">
+<Area>
+<Name>石狩地方</Name>
+<Code>016010</Code>
+</Area>
+</Areas>
+</Item>
+</Information>
+</Headline>
+</Head>
+<Body xmlns="http://xml.kishou.go.jp/jmaxml1/body/meteorology1/" xmlns:jmx_eb="http://xml.kishou.go.jp/jmaxml1/elementBasis1/">
+<Warning type="気象警報・注意報（府県予報区等）">
+<Item>
+<Kind>
+<Name>風雪注意報</Name>
+<Code>13</Code>
+<Status>継続</Status>
+<LastKind>
+<Name>風雪注意報</Name>
+<Code>13</Code>
+</LastKind>
+<DateTime type="発表時刻">2026-12-08T20:30:00+09:00</DateTime>
+</Kind>
+<Area>
+<Name>宗谷地方</Name>
+<Code>011000</Code>
+</Area>
+<ChangeStatus>変化無</ChangeStatus>
+<FullStatus>一部</FullStatus>
+<EditingMark>0</EditingMark>
+</Item>
+<Item>
+<Kind>
+<Status>発表警報・注意報はなし</Status>
+<DateTime type="発表時刻">2026-12-07T10:06:00+09:00</DateTime>
+</Kind>
+<Area>
+<Name>上川地方</Name>
+<Code>012010</Code>
+</Area>
+</Item>
+<Item>
+<Kind>
+<Status>発表警報・注意報はなし</Status>
+<DateTime type="発表時刻">2026-12-07T10:06:00+09:00</DateTime>
+</Kind>
+<Area>
+<Name>留萌地方</Name>
+<Code>012020</Code>
+</Area>
+</Item>
+<Item>
+<Kind>
+<Status>発表警報・注意報はなし</Status>
+<DateTime type="発表時刻">2026-12-07T09:45:00+09:00</DateTime>
+</Kind>
+<Area>
+<Name>網走・北見・紋別地方</Name>
+<Code>013000</Code>
+</Area>
+</Item>
+</Warning>
+</Body>
+</Report>

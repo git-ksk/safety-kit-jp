@@ -1,0 +1,165 @@
+#!/usr/bin/env node
+import { spawnSync } from "node:child_process";
+import { dirname, join } from "node:path";
+import { createRequire } from "node:module";
+import {
+  DISASTER_TYPES,
+  getQuakes,
+  getWarnings,
+  type DisasterType,
+} from "@safety-kit-jp/core";
+import { searchShelters } from "@safety-kit-jp/shelters";
+
+const DISASTER_LABELS: Record<DisasterType, string> = {
+  flood: "洪水",
+  landslide: "崖崩れ・土石流・地滑り",
+  "storm-surge": "高潮",
+  earthquake: "地震",
+  tsunami: "津波",
+  fire: "大規模な火事",
+  "inland-flood": "内水氾濫",
+  volcano: "火山現象",
+};
+
+function parseArgs(argv: string[]): { cmd?: string; opts: Map<string, string> } {
+  const opts = new Map<string, string>();
+  let cmd: string | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith("--")) {
+      opts.set(a.slice(2), argv[i + 1] ?? "");
+      i++;
+    } else if (!cmd) {
+      cmd = a;
+    }
+  }
+  return { cmd, opts };
+}
+
+function usage(): void {
+  console.log(`safety-kit-jp — 日本の防災データ基盤 (offline-first)
+
+使い方:
+  safety-kit-jp shelters --lat <緯度> --lon <経度> [--type <災害種別>] [--limit <件数>] [--radius <km>]
+  safety-kit-jp warnings [--area <地域名またはコード>] [--limit <件数>]
+  safety-kit-jp quakes [--min-scale <震度>] [--limit <件数>]
+  safety-kit-jp update-data
+
+災害種別 (--type): ${DISASTER_TYPES.join(" | ")}
+  flood=洪水 landslide=土砂災害 storm-surge=高潮 earthquake=地震
+  tsunami=津波 fire=大規模な火事 inland-flood=内水氾濫 volcano=火山現象
+
+注意: 本ツールは公式の緊急速報の代替ではありません。避難所データは
+最新でない場合があります。最新の指定状況は各市町村にご確認ください。`);
+}
+
+async function main(): Promise<number> {
+  const { cmd, opts } = parseArgs(process.argv.slice(2));
+
+  if (cmd === "shelters") {
+    const lat = Number(opts.get("lat"));
+    const lon = Number(opts.get("lon"));
+    const type = opts.get("type") as DisasterType | undefined;
+    if (type && !DISASTER_TYPES.includes(type)) {
+      console.error(`不明な災害種別: ${type} (${DISASTER_TYPES.join(" | ")})`);
+      return 2;
+    }
+    const res = searchShelters({
+      lat,
+      lon,
+      disasterType: type,
+      limit: opts.has("limit") ? Number(opts.get("limit")) : undefined,
+      radiusKm: opts.has("radius") ? Number(opts.get("radius")) : undefined,
+    });
+    if (!res.ok) {
+      console.error(`エラー (${res.error.kind}): ${res.error.message}`);
+      return 1;
+    }
+    const { hits, manifest } = res.data;
+    console.log(
+      `近くの避難場所・避難所 (${lat}, ${lon})${type ? ` / ${DISASTER_LABELS[type]}対応` : ""}: ${hits.length}件`,
+    );
+    for (const h of hits) {
+      const kindLabel = h.kind === "emergency" ? "指定緊急避難場所" : "指定避難所";
+      const types = h.disasterTypes.map((t) => DISASTER_LABELS[t]).join("・");
+      console.log(
+        `- ${h.distanceKm.toFixed(2)}km ${h.name} [${kindLabel}] ${h.address}` +
+          (types ? ` (対応: ${types})` : ""),
+      );
+    }
+    console.log(`出典: ${manifest.source.attribution}`);
+    console.log(`データ取得日: ${manifest.retrievedAt}`);
+    console.log("※ 最新の指定状況は各市町村にご確認ください。");
+    return 0;
+  }
+
+  if (cmd === "warnings") {
+    const res = await getWarnings({ area: opts.get("area") || undefined });
+    if (!res.ok) {
+      console.error(`エラー (${res.error.kind}): ${res.error.message}`);
+      return 1;
+    }
+    const limit = opts.has("limit") ? Number(opts.get("limit")) : 50;
+    const list = res.data.warnings.slice(0, limit);
+    console.log(`${res.data.title} (発表: ${res.data.reportDateTime ?? "不明"})`);
+    if (list.length === 0) {
+      console.log("該当する警報・注意報はありません。");
+    }
+    for (const w of list) {
+      console.log(`- ${w.areaName}: ${w.kindName}${w.status ? ` (${w.status})` : ""}`);
+    }
+    if (res.data.warnings.length > list.length) {
+      console.log(`…ほか ${res.data.warnings.length - list.length}件 (--limit で表示件数を変更)`);
+    }
+    console.log(`出典: ${res.source.name} ${res.source.url}`);
+    console.log(`取得時刻: ${res.source.retrievedAt}`);
+    return 0;
+  }
+
+  if (cmd === "quakes") {
+    let minScale: number | undefined;
+    if (opts.has("min-scale")) {
+      const v = Number(opts.get("min-scale"));
+      // Accept 震度 (1-7) or P2P scale value (>=10).
+      minScale = v >= 10 ? v : v * 10;
+    }
+    const res = await getQuakes({
+      minScale,
+      limit: opts.has("limit") ? Number(opts.get("limit")) : 10,
+    });
+    if (!res.ok) {
+      console.error(`エラー (${res.error.kind}): ${res.error.message}`);
+      return 1;
+    }
+    console.log(`最近の地震: ${res.data.length}件`);
+    for (const q of res.data) {
+      console.log(
+        `- ${q.time} ${q.maxScaleLabel} ${q.hypocenterName ?? ""}` +
+          (q.magnitude !== undefined ? ` M${q.magnitude}` : "") +
+          (q.depthKm !== undefined ? ` 深さ${q.depthKm}km` : ""),
+      );
+    }
+    console.log(`出典: ${res.source.name} ${res.source.url}`);
+    console.log(`取得時刻: ${res.source.retrievedAt}`);
+    return 0;
+  }
+
+  if (cmd === "update-data") {
+    const require = createRequire(import.meta.url);
+    const dataPkgJson = require.resolve("@safety-kit-jp/data/package.json");
+    const script = join(dirname(dataPkgJson), "scripts", "update-data.mjs");
+    const r = spawnSync(process.execPath, [script], { stdio: "inherit" });
+    return r.status ?? 1;
+  }
+
+  usage();
+  return cmd ? 2 : 0;
+}
+
+main().then(
+  (code) => process.exit(code),
+  (e) => {
+    console.error(e);
+    process.exit(1);
+  },
+);

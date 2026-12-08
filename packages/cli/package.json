@@ -1,0 +1,28 @@
+{
+  "name": "@safety-kit-jp/cli",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@safety-kit-jp/core": "0.1.0",
+    "@safety-kit-jp/data": "0.1.0",
+    "@safety-kit-jp/shelters": "0.1.0"
+  },
+  "bin": {
+    "safety-kit-jp": "dist/index.js"
+  }
+}
