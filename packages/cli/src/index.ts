@@ -66,24 +66,147 @@ const BOOLEAN_FLAGS = new Set([
   "stdout",
 ]);
 
-function parseArgs(argv: string[]): { cmd?: string; opts: Map<string, string> } {
+/** Flags accepted by each subcommand; anything else is rejected. */
+const COMMAND_FLAGS: Record<string, readonly string[]> = {
+  shelters: ["lat", "lon", "address", "type", "pet", "limit", "radius"],
+  warnings: ["area", "limit", "lang"],
+  quakes: ["min-scale", "limit"],
+  hazard: ["lat", "lon", "address", "layers", "zoom"],
+  elevation: ["lat", "lon", "address"],
+  seismic: ["lat", "lon", "address", "case"],
+  watch: [
+    "once",
+    "interval",
+    "area",
+    "min-scale",
+    "lang",
+    "state",
+    "notify-initial",
+    "dry-run",
+    "stdout",
+    "ntfy",
+    "discord",
+    "macos",
+  ],
+  "update-data": [],
+};
+
+interface ParsedArgs {
+  cmd?: string;
+  opts: Map<string, string>;
+  error?: string;
+}
+
+/**
+ * Parse argv strictly (fail-closed): unknown flags, flags not valid
+ * for the subcommand, missing values, values that look like another
+ * flag, `--flag=value` on boolean flags, and extra positional
+ * arguments are all errors instead of being silently ignored or
+ * misparsed (e.g. `--lat --lon 139` used to set lat="--lon").
+ */
+function parseArgs(argv: string[]): ParsedArgs {
   const opts = new Map<string, string>();
   let cmd: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a.startsWith("--")) {
-      const name = a.slice(2);
+    if (a === "--help" || a === "-h") {
+      opts.set("help", "true");
+    } else if (a.startsWith("--")) {
+      const eq = a.indexOf("=");
+      const name = eq === -1 ? a.slice(2) : a.slice(2, eq);
+      if (!name) return { cmd, opts, error: `不明なフラグ: ${a}` };
       if (BOOLEAN_FLAGS.has(name)) {
+        if (eq !== -1) {
+          return { cmd, opts, error: `--${name} は値を取りません: ${a}` };
+        }
         opts.set(name, "true");
+      } else if (eq !== -1) {
+        opts.set(name, a.slice(eq + 1));
       } else {
-        opts.set(name, argv[i + 1] ?? "");
+        const next = argv[i + 1];
+        if (next === undefined || next.startsWith("--")) {
+          return { cmd, opts, error: `--${name} には値が必要です` };
+        }
+        opts.set(name, next);
         i++;
       }
     } else if (!cmd) {
       cmd = a;
+    } else {
+      return { cmd, opts, error: `不明な引数: ${a}` };
+    }
+  }
+  if (cmd !== undefined && cmd in COMMAND_FLAGS) {
+    const allowed = new Set([...COMMAND_FLAGS[cmd], "help"]);
+    for (const name of opts.keys()) {
+      if (!allowed.has(name)) {
+        return {
+          cmd,
+          opts,
+          error: `${cmd} では使えないフラグです: --${name}`,
+        };
+      }
+    }
+  } else if (cmd === undefined) {
+    for (const name of opts.keys()) {
+      if (name !== "help") {
+        return { cmd, opts, error: `サブコマンドが必要です: --${name}` };
+      }
     }
   }
   return { cmd, opts };
+}
+
+type NumOpt =
+  | { ok: true; value: number | undefined }
+  | { ok: false; error: string };
+
+/**
+ * Parse a numeric flag strictly: empty, non-numeric, NaN/Infinity,
+ * non-integer (when `integer`), and out-of-range values are errors
+ * instead of flowing downstream as NaN/0 (Number("") === 0 and
+ * slice(0, NaN) silently yields an empty list).
+ */
+function numOpt(
+  opts: Map<string, string>,
+  name: string,
+  rules: { integer?: boolean; min?: number; max?: number; exclusiveMin?: boolean } = {},
+): NumOpt {
+  const raw = opts.get(name);
+  if (raw === undefined) return { ok: true, value: undefined };
+  const value = raw.trim() === "" ? NaN : Number(raw);
+  const range =
+    rules.min !== undefined && rules.max !== undefined
+      ? `${rules.min}〜${rules.max}`
+      : rules.min !== undefined
+        ? `${rules.exclusiveMin ? ">" : ">="} ${rules.min}`
+        : rules.max !== undefined
+          ? `<= ${rules.max}`
+          : undefined;
+  if (
+    !Number.isFinite(value) ||
+    (rules.integer && !Number.isInteger(value)) ||
+    (rules.min !== undefined &&
+      (rules.exclusiveMin ? value <= rules.min : value < rules.min)) ||
+    (rules.max !== undefined && value > rules.max)
+  ) {
+    return {
+      ok: false,
+      error:
+        `不明な数値: --${name} ${raw}` +
+        (rules.integer ? "（整数で指定してください）" : "") +
+        (range ? `（範囲: ${range}）` : ""),
+    };
+  }
+  return { ok: true, value };
+}
+
+/** Parse --min-scale (震度 1-7 or P2P scale value >=10). */
+function minScaleOpt(opts: Map<string, string>): NumOpt {
+  const parsed = numOpt(opts, "min-scale", { min: 0, exclusiveMin: true });
+  if (!parsed.ok || parsed.value === undefined) return parsed;
+  const v = parsed.value;
+  return { ok: true, value: v >= 10 ? v : v * 10 };
 }
 
 function usage(): void {
@@ -172,6 +295,9 @@ async function resolveCoords(
     return { error: "--address と --lat/--lon は併用できません", code: 2 };
   }
   if (address !== undefined) {
+    if (address.trim() === "") {
+      return { error: "--address には住所が必要です", code: 2 };
+    }
     const res = await geocodeAddress(address);
     if (!res.ok) {
       return { error: `エラー (${res.error.kind}): ${res.error.message}`, code: 1 };
@@ -202,7 +328,11 @@ async function resolveCoords(
   if (!opts.has("lat") || !opts.has("lon")) {
     return { error: "--lat と --lon、または --address が必要です", code: 2 };
   }
-  return { lat: Number(opts.get("lat")), lon: Number(opts.get("lon")) };
+  const lat = numOpt(opts, "lat", { min: -90, max: 90 });
+  if (!lat.ok) return { error: lat.error, code: 2 };
+  const lon = numOpt(opts, "lon", { min: -180, max: 180 });
+  if (!lon.ok) return { error: lon.error, code: 2 };
+  return { lat: lat.value as number, lon: lon.value as number };
 }
 
 /** Parse --lang (ja|easy|en, default ja); undefined means invalid. */
@@ -212,28 +342,46 @@ function langOpt(opts: Map<string, string>): WarningLocale | undefined {
 }
 
 async function main(): Promise<number> {
-  const { cmd, opts } = parseArgs(process.argv.slice(2));
+  const { cmd, opts, error: parseError } = parseArgs(process.argv.slice(2));
+  if (parseError) {
+    console.error(parseError);
+    return 2;
+  }
+  if (opts.has("help")) {
+    usage();
+    return 0;
+  }
 
   if (cmd === "shelters") {
+    const type = opts.get("type") as DisasterType | undefined;
+    if (type && !DISASTER_TYPES.includes(type)) {
+      console.error(`不明な災害種別: ${type} (${DISASTER_TYPES.join(" | ")})`);
+      return 2;
+    }
+    const limit = numOpt(opts, "limit", { integer: true, min: 1 });
+    if (!limit.ok) {
+      console.error(limit.error);
+      return 2;
+    }
+    const radius = numOpt(opts, "radius", { min: 0, exclusiveMin: true });
+    if (!radius.ok) {
+      console.error(radius.error);
+      return 2;
+    }
     const coords = await resolveCoords(opts);
     if ("error" in coords) {
       console.error(coords.error);
       return coords.code;
     }
     const { lat, lon } = coords;
-    const type = opts.get("type") as DisasterType | undefined;
-    if (type && !DISASTER_TYPES.includes(type)) {
-      console.error(`不明な災害種別: ${type} (${DISASTER_TYPES.join(" | ")})`);
-      return 2;
-    }
     const petOnly = opts.has("pet");
     const res = searchShelters({
       lat,
       lon,
       disasterType: type,
       petAccompanied: petOnly ? true : undefined,
-      limit: opts.has("limit") ? Number(opts.get("limit")) : undefined,
-      radiusKm: opts.has("radius") ? Number(opts.get("radius")) : undefined,
+      limit: limit.value,
+      radiusKm: radius.value,
     });
     if (!res.ok) {
       console.error(`エラー (${res.error.kind}): ${res.error.message}`);
@@ -273,12 +421,17 @@ async function main(): Promise<number> {
       console.error(`不明な言語: ${opts.get("lang")} (ja | easy=やさしい日本語 | en)`);
       return 2;
     }
+    const limitOpt = numOpt(opts, "limit", { integer: true, min: 1 });
+    if (!limitOpt.ok) {
+      console.error(limitOpt.error);
+      return 2;
+    }
     const res = await getWarnings({ area: opts.get("area") || undefined });
     if (!res.ok) {
       console.error(`エラー (${res.error.kind}): ${res.error.message}`);
       return 1;
     }
-    const limit = opts.has("limit") ? Number(opts.get("limit")) : 50;
+    const limit = limitOpt.value ?? 50;
     if (lang !== "ja") {
       // Localized view: severity order （特別警報 first), dictionary
       // conversion, untranslated kinds keep the original Japanese
@@ -337,15 +490,19 @@ async function main(): Promise<number> {
   }
 
   if (cmd === "quakes") {
-    let minScale: number | undefined;
-    if (opts.has("min-scale")) {
-      const v = Number(opts.get("min-scale"));
-      // Accept 震度 (1-7) or P2P scale value (>=10).
-      minScale = v >= 10 ? v : v * 10;
+    const minScale = minScaleOpt(opts);
+    if (!minScale.ok) {
+      console.error(minScale.error);
+      return 2;
+    }
+    const limit = numOpt(opts, "limit", { integer: true, min: 1 });
+    if (!limit.ok) {
+      console.error(limit.error);
+      return 2;
     }
     const res = await getQuakes({
-      minScale,
-      limit: opts.has("limit") ? Number(opts.get("limit")) : 10,
+      minScale: minScale.value,
+      limit: limit.value ?? 10,
     });
     if (!res.ok) {
       console.error(`エラー (${res.error.kind}): ${res.error.message}`);
@@ -365,12 +522,11 @@ async function main(): Promise<number> {
   }
 
   if (cmd === "hazard") {
-    const coords = await resolveCoords(opts);
-    if ("error" in coords) {
-      console.error(coords.error);
-      return coords.code;
+    const zoom = numOpt(opts, "zoom", { integer: true, min: 2, max: 17 });
+    if (!zoom.ok) {
+      console.error(zoom.error);
+      return 2;
     }
-    const { lat, lon } = coords;
     let layers: HazardLayerId[] | undefined;
     if (opts.has("layers")) {
       const known = HAZARD_LAYERS.map((l) => l.id) as readonly string[];
@@ -387,11 +543,17 @@ async function main(): Promise<number> {
       }
       layers = [...new Set(requested)] as HazardLayerId[];
     }
+    const coords = await resolveCoords(opts);
+    if ("error" in coords) {
+      console.error(coords.error);
+      return coords.code;
+    }
+    const { lat, lon } = coords;
     const res = await getHazardAt({
       lat,
       lon,
       layers,
-      zoom: opts.has("zoom") ? Number(opts.get("zoom")) : undefined,
+      zoom: zoom.value,
     });
     if (!res.ok) {
       console.error(`エラー (${res.error.kind}): ${res.error.message}`);
@@ -535,22 +697,25 @@ async function main(): Promise<number> {
       sinks.unshift(createStdoutSink());
     }
 
-    const interval = resolveIntervalSec(
-      opts.has("interval") ? Number(opts.get("interval")) : undefined,
-    );
+    const intervalOpt = numOpt(opts, "interval", {
+      min: 0,
+      exclusiveMin: true,
+    });
+    if (!intervalOpt.ok) {
+      console.error(intervalOpt.error);
+      return 2;
+    }
+    const interval = resolveIntervalSec(intervalOpt.value);
     if (!interval.ok) {
       console.error(`エラー (${interval.error.kind}): ${interval.error.message}`);
       return 2;
     }
-    let minScale: number | undefined;
-    if (opts.has("min-scale")) {
-      const v = Number(opts.get("min-scale"));
-      if (!Number.isFinite(v) || v <= 0) {
-        console.error(`不明な震度: ${opts.get("min-scale")}`);
-        return 2;
-      }
-      minScale = v >= 10 ? v : v * 10;
+    const minScaleParsed = minScaleOpt(opts);
+    if (!minScaleParsed.ok) {
+      console.error(minScaleParsed.error);
+      return 2;
     }
+    const minScale = minScaleParsed.value;
     const lang = langOpt(opts);
     if (!lang) {
       console.error(`不明な言語: ${opts.get("lang")} (ja | easy=やさしい日本語 | en)`);
