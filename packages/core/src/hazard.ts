@@ -4,6 +4,7 @@ import {
   isTimeoutError,
   ok,
   resolveTimeoutMs,
+  USER_AGENT,
   type FetchFn,
   type Result,
 } from "./types.js";
@@ -543,7 +544,7 @@ export async function getHazardAt(
       let res: Response;
       try {
         res = await fetchFn(tileUrl, {
-          headers: { "user-agent": "safety-kit-jp/0.1 (+https://github.com/)" },
+          headers: { "user-agent": USER_AGENT },
           signal: AbortSignal.timeout(timeout.data),
         });
       } catch (e) {

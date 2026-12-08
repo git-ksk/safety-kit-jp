@@ -4,10 +4,13 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  fetchText,
+  getHazardAt,
   getQuakes,
   getWarnings,
   parseQuakes,
   parseWarningBulletin,
+  USER_AGENT,
 } from "../dist/index.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -64,4 +67,31 @@ test("getQuakes fails closed on HTTP error", async () => {
   });
   assert.equal(res.ok, false);
   assert.equal(res.error.kind, "http");
+});
+
+test("outbound fetches identify the project in User-Agent", async () => {
+  assert.equal(
+    USER_AGENT,
+    "safety-kit-jp/0.1 (+https://github.com/git-ksk/safety-kit-jp)",
+  );
+  // fetchText backs warnings / quakes / geocode.
+  const seen = [];
+  const capture = async (url, init) => {
+    seen.push(init.headers["user-agent"]);
+    return new Response("ok", { status: 200 });
+  };
+  const text = await fetchText("https://example.invalid/", capture);
+  assert.equal(text.ok, true);
+  // Hazard tile fetch does not go through fetchText; it must agree.
+  const hazard = await getHazardAt({
+    lat: 35.4657,
+    lon: 139.6223,
+    layers: ["flood-l2"],
+    fetchFn: async (url, init) => {
+      seen.push(init.headers["user-agent"]);
+      return new Response("not found", { status: 404 });
+    },
+  });
+  assert.equal(hazard.ok, true);
+  assert.deepEqual(seen, [USER_AGENT, USER_AGENT]);
 });

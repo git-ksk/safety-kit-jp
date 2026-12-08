@@ -38,7 +38,7 @@
 - [ ] やさしい日本語・多言語の警報変換（優先度: 中）— 警報文をやさしい日本語と英語に変換して配信できる形にする。外国人住民・高齢者向け
 - [ ] オフラインPWA（優先度: 中）— 同梱避難所データを端末に持ち、通信が落ちても検索できるWebアプリ。オフライン優先の看板を一般ユーザー向けに届ける
 - [ ] npm公開準備（優先度: 中）— npm org `@safety-kit-jp` の作成、provenance付き公開、バージョニング方針の決定
-- [ ] User-Agent URL修正（優先度: 中）— hazard.tsのUAが https://github.com/ で途切れている。リポジトリURL https://github.com/git-ksk/safety-kit-jp を明記する
+- [x] User-Agent URL修正（優先度: 中）— hazard.tsのUAが https://github.com/ で途切れている。リポジトリURL https://github.com/git-ksk/safety-kit-jp を明記する（完了: 2026-12-09、core `types.ts` に共通定数 `USER_AGENT` を定義し、`fetchText` 経由の warnings/quakes/geocode と hazard タイル取得の両方で使用。data の update-data スクリプトも同じリポジトリURL付きUAに統一。UAが途切れないことを回帰テストで固定）
 - [ ] ハザードタイルキャッシュ（優先度: 中）— 同じタイルの再取得を避けるキャッシュ層。相手サーバー負荷の軽減とオフライン優先の整合
 - [ ] ドキュメントサイト（優先度: 低）— APIリファレンスと利用例、データ出典・免責の明記を含むサイトを公開する
 
