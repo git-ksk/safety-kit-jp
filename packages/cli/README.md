@@ -2,7 +2,7 @@
 
 safety-kit-jp のコマンドラインインターフェースです。避難所検索
 （オフライン）、気象庁の警報・注意報、最近の地震、座標・住所のハザード判定、
-同梱データの更新を
+座標・住所の標高取得、同梱データの更新を
 ターミナルから実行できます。出力には出典と取得・発表時刻、免責表示が
 含まれます。
 
@@ -42,9 +42,14 @@ safety-kit-jp quakes --min-scale 30 --limit 5
 safety-kit-jp hazard --lat 35.4657 --lon 139.6223
 safety-kit-jp hazard --lat 35.4657 --lon 139.6223 --layers flood-l2,tsunami
 
-# 住所から（shelters / hazard 共通。--lat/--lon とは併用不可）
+# 座標の標高（海抜。国土地理院・標高API、試験公開）
+# 海上などデータが無い地点は「不明」と表示し、0mとは表示しない
+safety-kit-jp elevation --lat 35.4657 --lon 139.6223
+
+# 住所から（shelters / hazard / elevation 共通。--lat/--lon とは併用不可）
 safety-kit-jp shelters --address 神奈川県横浜市西区高島2丁目
 safety-kit-jp hazard --address 神奈川県横浜市西区高島2丁目
+safety-kit-jp elevation --address 神奈川県横浜市西区高島2丁目
 
 # 国土地理院から最新データを取得して同梱データを更新
 safety-kit-jp update-data
@@ -71,6 +76,12 @@ safety-kit-jp update-data
 使い、複数候補で曖昧な場合は候補一覧を表示して終了コード2で終了します
 （都道府県から詳しく指定してください）。`--lat/--lon` 指定時は住所検索の
 通信は行いません。
+
+`elevation` は国土地理院・標高API（試験公開、PDL1.0、出典：国土地理院）
+から標高とデータ源（`hsrc`: 1m（レーザ）等）を表示します。試験公開の
+ため予告なく変更・停止する場合があります。海上など標高データが無い
+地点では標高不明と表示して終了コード1で終了し、0mとは表示しません。
+標高は地盤面の値で浸水時の安全を保証するものではありません。
 
 ## ⚠️ 注意 / Disclaimer
 

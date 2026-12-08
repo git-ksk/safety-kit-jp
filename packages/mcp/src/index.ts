@@ -2,10 +2,13 @@ import {
   DISASTER_TYPES,
   HAZARD_LAYERS,
   geocodeAddress,
+  getElevation,
   getHazardAt,
   getQuakes,
   getWarnings,
   type DisasterType,
+  type ElevationData,
+  type ElevationPoint,
   type GeocodeAddressOptions,
   type GeocodeData,
   type GetHazardOptions,
@@ -69,6 +72,7 @@ export interface McpDeps {
     address: string,
     options?: GeocodeAddressOptions,
   ) => Promise<Result<GeocodeData>>;
+  getElevation: (point: ElevationPoint) => Promise<Result<ElevationData>>;
 }
 
 export const defaultDeps: McpDeps = {
@@ -77,6 +81,7 @@ export const defaultDeps: McpDeps = {
   getQuakes,
   getHazardAt,
   geocodeAddress,
+  getElevation,
 };
 
 /** Hazard layer ids accepted by get_hazard, in core's layer order. */
@@ -204,7 +209,7 @@ export const TOOLS = [
       "結果は候補リスト（title / lat / lon / addressCode）と selection を返す:" +
       "exact・normalized-match・single のときだけ selection.candidate を使ってよく、" +
       "ambiguous のときは勝手に選ばず候補をユーザーに示して住所の詳細化を求めること。" +
-      "座標が決まったら search_shelters / get_hazard に lat / lon として渡す。" +
+      "座標が決まったら search_shelters / get_hazard / get_elevation に lat / lon として渡す。" +
       "出典：国土地理院 住所検索（地理院地図）。",
     inputSchema: {
       type: "object",
@@ -217,6 +222,29 @@ export const TOOLS = [
         },
       },
       required: ["address"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  {
+    name: "get_elevation",
+    description:
+      "座標の標高（海抜、メートル）を取得する（国土地理院・標高API、要ネットワーク）。" +
+      "このAPIは試験公開で予告なく変更・停止する場合があり、失敗時は標高をでっち上げずエラーになる。" +
+      "結果は elevationMeters と hsrc（DEMのデータ源: 1m（レーザ）/ 5m（レーザ）/ 5m（写真測量）/ " +
+      "5m（写真測量5C）/ 10m）を返す。海上など標高データが無い地点では isError の not-found になり、" +
+      "標高は不明であって 0m ではない（0mと表示・推測しないこと）。" +
+      "標高は地盤面の値で浸水時の安全を保証しない。津波・洪水の文脈では get_hazard や自治体の" +
+      "ハザードマップ確認と併せて使うこと。住所から引く場合は先に geocode_address で座標を決める。" +
+      "過度な負荷を避けるため1地点1リクエストとし、大量の座標を連続取得しないこと。" +
+      "出典：国土地理院（標高API・試験公開、PDL1.0）。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        lat: { type: "number", minimum: -90, maximum: 90, description: "緯度" },
+        lon: { type: "number", minimum: -180, maximum: 180, description: "経度" },
+      },
+      required: ["lat", "lon"],
       additionalProperties: false,
     },
     annotations: { readOnlyHint: true, openWorldHint: true },
@@ -474,6 +502,19 @@ async function callTool(
       return toolError("invalid-input", "address must be at most 200 characters");
     }
     return resultToTool(await deps.geocodeAddress(address));
+  }
+
+  if (name === "get_elevation") {
+    const checked = checkArgs(rawArgs, ["lat", "lon"]);
+    if ("error" in checked) return toolError("invalid-input", checked.error);
+    const args = checked.args;
+    const lat = numArg(args, "lat", { required: true, min: -90, max: 90 });
+    if ("error" in lat) return toolError("invalid-input", lat.error);
+    const lon = numArg(args, "lon", { required: true, min: -180, max: 180 });
+    if ("error" in lon) return toolError("invalid-input", lon.error);
+    return resultToTool(
+      await deps.getElevation({ lat: lat.value!, lon: lon.value! }),
+    );
   }
 
   return { rpcErrorMessage: `unknown tool: ${String(name)}` };

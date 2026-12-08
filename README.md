@@ -28,11 +28,11 @@ timestamps, and never fabricates data on failure.
 
 | パッケージ | 内容 |
 | --- | --- |
-| `@safety-kit-jp/core` | 共通型、気象庁警報クライアント、P2P地震情報クライアント、座標ハザード判定、住所ジオコーディング |
+| `@safety-kit-jp/core` | 共通型、気象庁警報クライアント、P2P地震情報クライアント、座標ハザード判定、住所ジオコーディング、標高取得 |
 | `@safety-kit-jp/data` | 同梱避難所データ（都道府県別JSON）＋更新スクリプト |
 | `@safety-kit-jp/shelters` | オフライン避難所検索（距離順・災害種別フィルタ） |
 | `@safety-kit-jp/cli` | コマンドラインインターフェース |
-| `@safety-kit-jp/mcp` | MCPアダプタ（避難所検索・警報・地震・ハザード判定・住所ジオコーディングをMCPツールとして公開） |
+| `@safety-kit-jp/mcp` | MCPアダプタ（避難所検索・警報・地震・ハザード判定・住所ジオコーディング・標高取得をMCPツールとして公開） |
 
 データ更新とコード更新のリリースサイクルを分離するため、データは
 `@safety-kit-jp/data` に分離しています。
@@ -65,6 +65,11 @@ node packages/cli/dist/index.js hazard --lat 35.4657 --lon 139.6223
 # 住所から避難所検索・ハザード判定（候補が曖昧な場合は候補を表示して終了）
 node packages/cli/dist/index.js shelters --address 神奈川県横浜市西区高島2丁目
 node packages/cli/dist/index.js hazard --address 神奈川県横浜市西区高島2丁目
+
+# 座標・住所の標高（海抜。国土地理院・標高API、試験公開）
+# 海上などデータが無い地点は「不明」と表示し、0mとは表示しません
+node packages/cli/dist/index.js elevation --lat 35.4657 --lon 139.6223
+node packages/cli/dist/index.js elevation --address 神奈川県横浜市西区高島2丁目
 ```
 
 災害種別: `flood`（洪水）`landslide`（崖崩れ・土石流・地滑り）
@@ -78,7 +83,7 @@ node packages/cli/dist/index.js hazard --address 神奈川県横浜市西区高�
 ## 使い方（ライブラリ）
 
 ```ts
-import { getWarnings, getQuakes, getHazardAt, geocodeAddress } from "@safety-kit-jp/core";
+import { getWarnings, getQuakes, getHazardAt, geocodeAddress, getElevation } from "@safety-kit-jp/core";
 import { searchShelters } from "@safety-kit-jp/shelters";
 
 const shelters = searchShelters({ lat: 35.4657, lon: 139.6223, disasterType: "tsunami" });
@@ -104,6 +109,14 @@ if (geo.ok && geo.data.selection.kind !== "ambiguous") {
   console.log(geo.data.selection.candidate); // { title, lat, lon }
 }
 
+// 標高取得（国土地理院・標高API、試験公開）。海上などデータが無い
+// 地点は not-found エラー（標高不明であり、0mではない）
+const elevation = await getElevation({ lat: 35.4657, lon: 139.6223 });
+if (elevation.ok) {
+  console.log(elevation.data.elevationMeters, elevation.data.hsrc); // 例: 3.6 "1m（レーザ）"
+  console.log(elevation.source); // 出典：国土地理院と取得時刻
+}
+
 const warnings = await getWarnings({ area: "神奈川" });
 if (!warnings.ok) {
   // fail-closed: データをでっち上げず、エラーとして扱う
@@ -121,7 +134,7 @@ type Result<T> =
 
 ## 使い方（MCP）
 
-AIエージェントから避難所検索・警報・地震・ハザード判定・住所ジオコーディングを引けるMCPサーバー（stdio、
+AIエージェントから避難所検索・警報・地震・ハザード判定・住所ジオコーディング・標高取得を引けるMCPサーバー（stdio、
 依存追加なし）です。詳細は `packages/mcp/README.md` を参照してください。
 
 ```json
@@ -137,7 +150,8 @@ AIエージェントから避難所検索・警報・地震・ハザード判定
 
 ツール: `search_shelters`（オフライン）/ `get_warnings` / `get_quakes` /
 `get_hazard`（着色なし・タイルなしは安全を意味しません）/
-`geocode_address`（住所→座標候補。`ambiguous` のときは勝手に選ばない）。
+`geocode_address`（住所→座標候補。`ambiguous` のときは勝手に選ばない）/
+`get_elevation`（座標の標高。データが無い地点は不明であり0mではない）。
 すべての結果に出典・時刻と免責表示が含まれ、取得失敗時は
 データをでっち上げずエラーとして返します（fail-closed）。
 
@@ -163,6 +177,14 @@ AIエージェントから避難所検索・警報・地震・ハザード判定
   座標をでっち上げずエラーになります。検索はあいまいで無関係な候補も
   混ざるため、候補が複数あり一意に決まらない場合は勝手に選ばず候補を
   提示します。
+- **標高**: 国土地理院 標高API（試験公開）
+  https://cyberjapandata.gsi.go.jp/development/elevation_s.html
+  出典：国土地理院（PDL1.0）。試験公開のため予告なく変更・停止する
+  場合があります。海上など標高データが無い地点では API が `-----` を
+  返し、本ツールは標高不明（`not-found`）として扱います（0mでは
+  ありません）。過度な負荷を避けるため1地点1リクエストとし、大量の
+  座標を連続取得しないでください。標高は地盤面の値で、浸水時の安全を
+  保証するものではありません。
 - **地震**: P2P地震情報 API https://api.p2pquake.net/v2/jma/quake
   （レート制限: 1分10リクエスト。本ツールは1回の呼び出しで1リクエストのみ）
 

@@ -4,8 +4,10 @@ import { dirname, join } from "node:path";
 import { createRequire } from "node:module";
 import {
   DISASTER_TYPES,
+  GSI_ELEVATION_URL,
   HAZARD_LAYERS,
   geocodeAddress,
+  getElevation,
   getHazardAt,
   getQuakes,
   getWarnings,
@@ -56,6 +58,7 @@ function usage(): void {
   safety-kit-jp warnings [--area <地域名またはコード>] [--limit <件数>]
   safety-kit-jp quakes [--min-scale <震度>] [--limit <件数>]
   safety-kit-jp hazard (--lat <緯度> --lon <経度> | --address <住所>) [--layers <レイヤー,レイヤー>] [--zoom <2-17>]
+  safety-kit-jp elevation (--lat <緯度> --lon <経度> | --address <住所>)
   safety-kit-jp update-data
 
 ハザードレイヤー (--layers): ${HAZARD_LAYERS.map((l) => l.id).join(" | ")}
@@ -71,8 +74,9 @@ function usage(): void {
 --address は国土地理院の住所検索（地理院地図）で座標に変換します。この
 検索は公式に公開されたAPIではなく、予告なく変更・停止する場合があります。
 候補が複数あり一意に決まらない場合は勝手に選ばず、候補を表示して終了します
-（都道府県から詳しく指定してください）。--lat/--lon 指定時は通信しません
-（shelters はオフライン、hazard はタイル取得のみ）。
+（都道府県から詳しく指定してください）。--lat/--lon 指定時は住所検索の
+通信をしません（shelters はオフライン、hazard はタイル取得のみ、
+elevation は国土地理院・標高API（試験公開）への1リクエストのみ）。
 
 注意: 本ツールは公式の緊急速報の代替ではありません。避難所データは
 最新でない場合があります。最新の指定状況は各市町村にご確認ください。`);
@@ -277,6 +281,40 @@ async function main(): Promise<number> {
       );
     }
     console.log(res.data.disclaimer);
+    console.log(`出典: ${res.source.name} ${res.source.url}`);
+    console.log(`取得時刻: ${res.source.retrievedAt}`);
+    return 0;
+  }
+
+  if (cmd === "elevation") {
+    const coords = await resolveCoords(opts);
+    if ("error" in coords) {
+      console.error(coords.error);
+      return coords.code;
+    }
+    const { lat, lon } = coords;
+    const res = await getElevation({ lat, lon });
+    if (!res.ok) {
+      if (res.error.kind === "not-found") {
+        // Explicit no-data (e.g. at sea): unknown, never 0m.
+        console.error(
+          `座標 (${lat}, ${lon}) の標高データがありません（海上または提供範囲外）。` +
+            `標高は不明であり、0mではありません。`,
+        );
+        console.error(`出典: 国土地理院（標高API・試験公開） ${GSI_ELEVATION_URL}`);
+        return 1;
+      }
+      console.error(`エラー (${res.error.kind}): ${res.error.message}`);
+      return 1;
+    }
+    console.log(
+      `座標 (${lat}, ${lon}) の標高: ${res.data.elevationMeters}m（海抜）`,
+    );
+    console.log(`データ源（hsrc）: ${res.data.hsrc}`);
+    console.log(
+      "※ 標高は地盤面の値で、建物の高さや浸水時の安全を保証するものではありません。" +
+        "津波・洪水時は自治体のハザードマップと避難情報を確認してください。",
+    );
     console.log(`出典: ${res.source.name} ${res.source.url}`);
     console.log(`取得時刻: ${res.source.retrievedAt}`);
     return 0;
