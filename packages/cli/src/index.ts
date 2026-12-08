@@ -4,9 +4,13 @@ import { dirname, join } from "node:path";
 import { createRequire } from "node:module";
 import {
   DISASTER_TYPES,
+  HAZARD_LAYERS,
+  getHazardAt,
   getQuakes,
   getWarnings,
   type DisasterType,
+  type HazardLayerId,
+  type HazardStatus,
 } from "@safety-kit-jp/core";
 import { searchShelters } from "@safety-kit-jp/shelters";
 
@@ -19,6 +23,13 @@ const DISASTER_LABELS: Record<DisasterType, string> = {
   fire: "大規模な火事",
   "inland-flood": "内水氾濫",
   volcano: "火山現象",
+};
+
+const HAZARD_STATUS_LABELS: Record<HazardStatus, string> = {
+  colored: "着色あり（公表レイヤー上の該当区域）",
+  "not-colored": "着色なし（安全を意味しません）",
+  "no-tile": "タイルなし（不明・安全を意味しません）",
+  error: "取得エラー（不明・安全を意味しません）",
 };
 
 function parseArgs(argv: string[]): { cmd?: string; opts: Map<string, string> } {
@@ -43,7 +54,14 @@ function usage(): void {
   safety-kit-jp shelters --lat <緯度> --lon <経度> [--type <災害種別>] [--limit <件数>] [--radius <km>]
   safety-kit-jp warnings [--area <地域名またはコード>] [--limit <件数>]
   safety-kit-jp quakes [--min-scale <震度>] [--limit <件数>]
+  safety-kit-jp hazard --lat <緯度> --lon <経度> [--layers <レイヤー,レイヤー>] [--zoom <2-17>]
   safety-kit-jp update-data
+
+ハザードレイヤー (--layers): ${HAZARD_LAYERS.map((l) => l.id).join(" | ")}
+  flood-l2=洪水浸水想定（想定最大規模） tsunami=津波浸水想定
+  storm-surge-l2=高潮浸水想定 landslide-debris-flow=土砂災害警戒区域（土石流）
+  landslide-steep-slope=土砂災害警戒区域（急傾斜地の崩壊）
+  landslide-landslide=土砂災害警戒区域（地すべり）
 
 災害種別 (--type): ${DISASTER_TYPES.join(" | ")}
   flood=洪水 landslide=土砂災害 storm-surge=高潮 earthquake=地震
@@ -139,6 +157,53 @@ async function main(): Promise<number> {
           (q.depthKm !== undefined ? ` 深さ${q.depthKm}km` : ""),
       );
     }
+    console.log(`出典: ${res.source.name} ${res.source.url}`);
+    console.log(`取得時刻: ${res.source.retrievedAt}`);
+    return 0;
+  }
+
+  if (cmd === "hazard") {
+    if (!opts.has("lat") || !opts.has("lon")) {
+      console.error("hazard には --lat と --lon が必要です");
+      return 2;
+    }
+    const lat = Number(opts.get("lat"));
+    const lon = Number(opts.get("lon"));
+    let layers: HazardLayerId[] | undefined;
+    if (opts.has("layers")) {
+      const known = HAZARD_LAYERS.map((l) => l.id) as readonly string[];
+      const requested = (opts.get("layers") ?? "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+      const unknown = requested.filter((s) => !known.includes(s));
+      if (requested.length === 0 || unknown.length > 0) {
+        console.error(
+          `不明なハザードレイヤー: ${unknown.join(", ") || "(空)"} (${known.join(" | ")})`,
+        );
+        return 2;
+      }
+      layers = [...new Set(requested)] as HazardLayerId[];
+    }
+    const res = await getHazardAt({
+      lat,
+      lon,
+      layers,
+      zoom: opts.has("zoom") ? Number(opts.get("zoom")) : undefined,
+    });
+    if (!res.ok) {
+      console.error(`エラー (${res.error.kind}): ${res.error.message}`);
+      return 1;
+    }
+    console.log(`座標 (${lat}, ${lon}) のハザード判定（公表レイヤーの着色）:`);
+    for (const l of res.data.layers) {
+      const rgba = l.rgba
+        ? ` RGBA(${l.rgba.r},${l.rgba.g},${l.rgba.b},${l.rgba.a})`
+        : "";
+      const error = l.error ? ` (${l.error})` : "";
+      console.log(`- ${l.labelJa}: ${HAZARD_STATUS_LABELS[l.status]}${rgba}${error}`);
+    }
+    console.log(res.data.disclaimer);
     console.log(`出典: ${res.source.name} ${res.source.url}`);
     console.log(`取得時刻: ${res.source.retrievedAt}`);
     return 0;

@@ -1,7 +1,8 @@
 # @safety-kit-jp/mcp
 
 MCP (Model Context Protocol) stdio adapter for safety-kit-jp. Exposes
-offline shelter search, JMA warnings, and recent earthquakes as MCP tools
+offline shelter search, JMA warnings, recent earthquakes, and coordinate
+hazard lookup as MCP tools
 so AI agents can query them directly. Dependency-free: the small JSON-RPC
 subset MCP needs (`initialize`, `ping`, `tools/list`, `tools/call`) is
 implemented directly, keeping the offline-first property intact.
@@ -15,6 +16,7 @@ implemented directly, keeping the offline-first property intact.
 | `search_shelters` | 座標近くの指定緊急避難場所・指定避難所を距離順に検索（`disasterType` / `limit` / `radiusKm` / `prefectures`） | 不要（同梱データ） |
 | `get_warnings` | 気象庁の現在発表中の警報・注意報（`area` / `limit`） | 必要 |
 | `get_quakes` | 最近の地震（`minScale` / `limit`） | 必要 |
+| `get_hazard` | 座標のハザード判定（`lat` / `lon` / `layers` / `zoom`）。`not-colored`・`no-tile` は安全を意味しない | 必要 |
 
 すべての結果には出典（`source`：出典名・URL・取得/発表時刻）と免責表示が
 含まれます。取得失敗時はデータをでっち上げず `isError: true` でエラー種別と

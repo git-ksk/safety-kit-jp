@@ -37,6 +37,21 @@ const deps = {
     ok: false,
     error: { kind: "network", message: "offline in test" },
   }),
+  getHazardAt: async (opts) => ({
+    ok: true,
+    data: {
+      lat: opts.lat,
+      lon: opts.lon,
+      requestedLayers: opts.layers ?? null,
+      requestedZoom: opts.zoom ?? null,
+      layers: [
+        { layer: "flood-l2", labelJa: "洪水浸水想定区域（想定最大規模）", status: "not-colored" },
+        { layer: "tsunami", labelJa: "津波浸水想定", status: "no-tile" },
+      ],
+      disclaimer: "着色なし・タイルなしは安全を意味しません。",
+    },
+    source,
+  }),
 };
 
 const req = (id, method, params) => ({ jsonrpc: "2.0", id, method, params });
@@ -62,17 +77,17 @@ test("notifications are not answered; ping and unknown methods behave", async ()
   assert.equal(invalid.error.code, -32600);
 });
 
-test("tools/list exposes the three read-only tools with strict schemas", async () => {
+test("tools/list exposes the four read-only tools with strict schemas", async () => {
   const res = await handleMessage(req(6, "tools/list"), deps);
   assert.deepEqual(
     res.result.tools.map((t) => t.name),
-    ["search_shelters", "get_warnings", "get_quakes"],
+    ["search_shelters", "get_warnings", "get_quakes", "get_hazard"],
   );
   for (const tool of res.result.tools) {
     assert.equal(tool.inputSchema.additionalProperties, false);
     assert.equal(tool.annotations.readOnlyHint, true);
   }
-  assert.equal(TOOLS.length, 3);
+  assert.equal(TOOLS.length, 4);
 });
 
 test("search_shelters returns structured data with source and disclaimer", async () => {
@@ -100,6 +115,13 @@ test("invalid arguments fail closed as tool errors, never fabricated data", asyn
     { name: "search_shelters", arguments: { lat: 35, lon: 139, surprise: true } },
     { name: "get_quakes", arguments: { minScale: 35 } },
     { name: "get_warnings", arguments: { limit: 0 } },
+    { name: "get_hazard", arguments: { lat: 999, lon: 0 } },
+    { name: "get_hazard", arguments: { lon: 139 } },
+    { name: "get_hazard", arguments: { lat: 35, lon: 139, layers: [] } },
+    { name: "get_hazard", arguments: { lat: 35, lon: 139, layers: ["meteor"] } },
+    { name: "get_hazard", arguments: { lat: 35, lon: 139, layers: ["tsunami", "tsunami"] } },
+    { name: "get_hazard", arguments: { lat: 35, lon: 139, zoom: 18 } },
+    { name: "get_hazard", arguments: { lat: 35, lon: 139, surprise: true } },
   ];
   for (const params of cases) {
     const res = await handleMessage(req(8, "tools/call", params), deps);
@@ -133,6 +155,25 @@ test("upstream failure is a tool error with the original kind/message", async ()
   });
 });
 
+test("get_hazard passes layers/zoom through and keeps the not-safe disclaimer", async () => {
+  const res = await handleMessage(
+    req(12, "tools/call", {
+      name: "get_hazard",
+      arguments: { lat: 35.4657, lon: 139.6223, layers: ["flood-l2", "tsunami"], zoom: 15 },
+    }),
+    deps,
+  );
+  assert.equal(res.result.isError, false);
+  assert.equal(res.result.structuredContent.ok, true);
+  assert.deepEqual(res.result.structuredContent.data.requestedLayers, ["flood-l2", "tsunami"]);
+  assert.equal(res.result.structuredContent.data.requestedZoom, 15);
+  assert.ok(
+    res.result.structuredContent.data.disclaimer.includes("安全を意味しません"),
+  );
+  assert.equal(res.result.structuredContent.source.name, "テスト出典");
+  assert.equal(res.result.structuredContent.disclaimer, DISCLAIMER);
+});
+
 test("unknown tool is a protocol error", async () => {
   const res = await handleMessage(
     req(11, "tools/call", { name: "launch_missiles", arguments: {} }),
@@ -159,7 +200,7 @@ test("stdio server answers initialize/tools/list and an offline shelter search",
   const lines = proc.stdout.trim().split("\n").map((l) => JSON.parse(l));
   assert.equal(lines.length, 3); // notification produced no response
   assert.equal(lines[0].result.serverInfo.name, "safety-kit-jp");
-  assert.equal(lines[1].result.tools.length, 3);
+  assert.equal(lines[1].result.tools.length, 4);
   assert.equal(lines[2].result.isError, false);
   assert.equal(lines[2].result.structuredContent.data.hits.length, 1);
   assert.ok(lines[2].result.structuredContent.source.name.includes("国土地理院"));
