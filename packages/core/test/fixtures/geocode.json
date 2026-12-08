@@ -1,0 +1,22 @@
+[
+  {
+    "type": "Feature",
+    "geometry": { "type": "Point", "coordinates": [139.623001, 35.465988] },
+    "properties": { "addressCode": "", "title": "神奈川県横浜市西区高島二丁目１６番" }
+  },
+  {
+    "type": "Feature",
+    "geometry": { "type": "Point", "coordinates": [141.247498, 41.083328] },
+    "properties": { "addressCode": "02407", "title": "青森県上北郡横浜町" }
+  },
+  {
+    "type": "Feature",
+    "geometry": { "type": "Point", "coordinates": [139.623001, 35.465988] },
+    "properties": { "addressCode": "", "title": "神奈川県横浜市西区高島二丁目１６番" }
+  },
+  {
+    "type": "Feature",
+    "geometry": { "type": "Point", "coordinates": ["east", null] },
+    "properties": { "addressCode": "", "title": "壊れた候補" }
+  }
+]

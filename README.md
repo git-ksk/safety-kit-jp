@@ -28,11 +28,11 @@ timestamps, and never fabricates data on failure.
 
 | パッケージ | 内容 |
 | --- | --- |
-| `@safety-kit-jp/core` | 共通型、気象庁警報クライアント、P2P地震情報クライアント、座標ハザード判定 |
+| `@safety-kit-jp/core` | 共通型、気象庁警報クライアント、P2P地震情報クライアント、座標ハザード判定、住所ジオコーディング |
 | `@safety-kit-jp/data` | 同梱避難所データ（都道府県別JSON）＋更新スクリプト |
 | `@safety-kit-jp/shelters` | オフライン避難所検索（距離順・災害種別フィルタ） |
 | `@safety-kit-jp/cli` | コマンドラインインターフェース |
-| `@safety-kit-jp/mcp` | MCPアダプタ（避難所検索・警報・地震・ハザード判定をMCPツールとして公開） |
+| `@safety-kit-jp/mcp` | MCPアダプタ（避難所検索・警報・地震・ハザード判定・住所ジオコーディングをMCPツールとして公開） |
 
 データ更新とコード更新のリリースサイクルを分離するため、データは
 `@safety-kit-jp/data` に分離しています。
@@ -61,6 +61,10 @@ node packages/cli/dist/index.js quakes --min-scale 3
 # 座標のハザード判定（洪水・津波・高潮・土砂災害の公表レイヤーに着色があるか）
 # 着色なし・タイルなしは安全を意味しません
 node packages/cli/dist/index.js hazard --lat 35.4657 --lon 139.6223
+
+# 住所から避難所検索・ハザード判定（候補が曖昧な場合は候補を表示して終了）
+node packages/cli/dist/index.js shelters --address 神奈川県横浜市西区高島2丁目
+node packages/cli/dist/index.js hazard --address 神奈川県横浜市西区高島2丁目
 ```
 
 災害種別: `flood`（洪水）`landslide`（崖崩れ・土石流・地滑り）
@@ -74,7 +78,7 @@ node packages/cli/dist/index.js hazard --lat 35.4657 --lon 139.6223
 ## 使い方（ライブラリ）
 
 ```ts
-import { getWarnings, getQuakes, getHazardAt } from "@safety-kit-jp/core";
+import { getWarnings, getQuakes, getHazardAt, geocodeAddress } from "@safety-kit-jp/core";
 import { searchShelters } from "@safety-kit-jp/shelters";
 
 const shelters = searchShelters({ lat: 35.4657, lon: 139.6223, disasterType: "tsunami" });
@@ -91,6 +95,13 @@ if (hazard.ok) {
   for (const l of hazard.data.layers) console.log(l.labelJa, l.status);
   // status: colored / not-colored / no-tile / error。
   // 着色なし・タイルなしは「安全」ではない（掲載範囲が都道府県・市町村で異なる）。
+}
+
+// 住所ジオコーディング: 候補リスト＋selection。ambiguous のときは
+// 勝手に選ばず候補を提示すること（下記「データ源と出典」の注意参照）
+const geo = await geocodeAddress("神奈川県横浜市西区高島2丁目");
+if (geo.ok && geo.data.selection.kind !== "ambiguous") {
+  console.log(geo.data.selection.candidate); // { title, lat, lon }
 }
 
 const warnings = await getWarnings({ area: "神奈川" });
@@ -110,7 +121,7 @@ type Result<T> =
 
 ## 使い方（MCP）
 
-AIエージェントから避難所検索・警報・地震・ハザード判定を引けるMCPサーバー（stdio、
+AIエージェントから避難所検索・警報・地震・ハザード判定・住所ジオコーディングを引けるMCPサーバー（stdio、
 依存追加なし）です。詳細は `packages/mcp/README.md` を参照してください。
 
 ```json
@@ -125,7 +136,8 @@ AIエージェントから避難所検索・警報・地震・ハザード判定
 ```
 
 ツール: `search_shelters`（オフライン）/ `get_warnings` / `get_quakes` /
-`get_hazard`（着色なし・タイルなしは安全を意味しません）。
+`get_hazard`（着色なし・タイルなしは安全を意味しません）/
+`geocode_address`（住所→座標候補。`ambiguous` のときは勝手に選ばない）。
 すべての結果に出典・時刻と免責表示が含まれ、取得失敗時は
 データをでっち上げずエラーとして返します（fail-closed）。
 
@@ -143,6 +155,14 @@ AIエージェントから避難所検索・警報・地震・ハザード判定
   https://disaportal.gsi.go.jp/hazardmap/copyright/opendata.html
   出典：ハザードマップポータルサイト。掲載範囲は都道府県・市町村により異なり、
   着色なし・タイルなしは安全を意味しません。最新の詳細は各市町村のハザードマップを確認してください。
+- **住所ジオコーディング**: 国土地理院 住所検索（地理院地図）
+  https://msearch.gsi.go.jp/address-search/AddressSearch
+  住所ジオコーディングは国土地理院の住所検索（地理院地図）を使います。
+  **この検索は公式に公開されたAPIではなく**、地理院地図向けのもので
+  予告なく変更・停止する場合があります（実験的な外部依存）。失敗時は
+  座標をでっち上げずエラーになります。検索はあいまいで無関係な候補も
+  混ざるため、候補が複数あり一意に決まらない場合は勝手に選ばず候補を
+  提示します。
 - **地震**: P2P地震情報 API https://api.p2pquake.net/v2/jma/quake
   （レート制限: 1分10リクエスト。本ツールは1回の呼び出しで1リクエストのみ）
 

@@ -1,10 +1,13 @@
 import {
   DISASTER_TYPES,
   HAZARD_LAYERS,
+  geocodeAddress,
   getHazardAt,
   getQuakes,
   getWarnings,
   type DisasterType,
+  type GeocodeAddressOptions,
+  type GeocodeData,
   type GetHazardOptions,
   type GetQuakesOptions,
   type GetWarningsOptions,
@@ -62,6 +65,10 @@ export interface McpDeps {
   getWarnings: (options: GetWarningsOptions) => Promise<Result<WarningsData>>;
   getQuakes: (options: GetQuakesOptions) => Promise<Result<Quake[]>>;
   getHazardAt: (options: GetHazardOptions) => Promise<Result<HazardAtPoint>>;
+  geocodeAddress: (
+    address: string,
+    options?: GeocodeAddressOptions,
+  ) => Promise<Result<GeocodeData>>;
 }
 
 export const defaultDeps: McpDeps = {
@@ -69,6 +76,7 @@ export const defaultDeps: McpDeps = {
   getWarnings,
   getQuakes,
   getHazardAt,
+  geocodeAddress,
 };
 
 /** Hazard layer ids accepted by get_hazard, in core's layer order. */
@@ -182,6 +190,32 @@ export const TOOLS = [
         },
       },
       required: ["lat", "lon"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  {
+    name: "geocode_address",
+    description:
+      "住所を座標候補に変換する（国土地理院の住所検索、要ネットワーク）。" +
+      "注意: この検索は地理院地図向けで、公式に公開されたAPIではない。予告なく変更・停止する場合があり、" +
+      "失敗時は座標をでっち上げずエラーになる。検索はあいまいで無関係な候補も混ざり、先頭候補が正しいとは限らない。" +
+      "結果は候補リスト（title / lat / lon / addressCode）と selection を返す:" +
+      "exact・normalized-match・single のときだけ selection.candidate を使ってよく、" +
+      "ambiguous のときは勝手に選ばず候補をユーザーに示して住所の詳細化を求めること。" +
+      "座標が決まったら search_shelters / get_hazard に lat / lon として渡す。" +
+      "出典：国土地理院 住所検索（地理院地図）。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        address: {
+          type: "string",
+          minLength: 1,
+          maxLength: 200,
+          description: "住所（例: 神奈川県横浜市西区高島2丁目）。都道府県から書くと候補が絞れる",
+        },
+      },
+      required: ["address"],
       additionalProperties: false,
     },
     annotations: { readOnlyHint: true, openWorldHint: true },
@@ -426,6 +460,19 @@ async function callTool(
         zoom: zoom.value,
       }),
     );
+  }
+
+  if (name === "geocode_address") {
+    const checked = checkArgs(rawArgs, ["address"]);
+    if ("error" in checked) return toolError("invalid-input", checked.error);
+    const address = checked.args.address;
+    if (typeof address !== "string" || address.trim().length === 0) {
+      return toolError("invalid-input", "address must be a non-empty string");
+    }
+    if (address.trim().length > 200) {
+      return toolError("invalid-input", "address must be at most 200 characters");
+    }
+    return resultToTool(await deps.geocodeAddress(address));
   }
 
   return { rpcErrorMessage: `unknown tool: ${String(name)}` };

@@ -52,6 +52,29 @@ const deps = {
     },
     source,
   }),
+  geocodeAddress: async (address) => {
+    if (address.includes("横浜駅")) {
+      const candidates = [
+        { title: "青森県横浜", lat: 41.083328, lon: 141.247498 },
+        { title: "神奈川県横浜市", lat: 35.450336, lon: 139.634216 },
+      ];
+      return {
+        ok: true,
+        data: { query: address, candidates, selection: { kind: "ambiguous", candidates } },
+        source,
+      };
+    }
+    const candidate = { title: "神奈川県横浜市西区高島", lat: 35.46199, lon: 139.625412 };
+    return {
+      ok: true,
+      data: {
+        query: address,
+        candidates: [candidate],
+        selection: { kind: "exact", candidate },
+      },
+      source,
+    };
+  },
 };
 
 const req = (id, method, params) => ({ jsonrpc: "2.0", id, method, params });
@@ -77,17 +100,17 @@ test("notifications are not answered; ping and unknown methods behave", async ()
   assert.equal(invalid.error.code, -32600);
 });
 
-test("tools/list exposes the four read-only tools with strict schemas", async () => {
+test("tools/list exposes the five read-only tools with strict schemas", async () => {
   const res = await handleMessage(req(6, "tools/list"), deps);
   assert.deepEqual(
     res.result.tools.map((t) => t.name),
-    ["search_shelters", "get_warnings", "get_quakes", "get_hazard"],
+    ["search_shelters", "get_warnings", "get_quakes", "get_hazard", "geocode_address"],
   );
   for (const tool of res.result.tools) {
     assert.equal(tool.inputSchema.additionalProperties, false);
     assert.equal(tool.annotations.readOnlyHint, true);
   }
-  assert.equal(TOOLS.length, 4);
+  assert.equal(TOOLS.length, 5);
 });
 
 test("search_shelters returns structured data with source and disclaimer", async () => {
@@ -122,6 +145,10 @@ test("invalid arguments fail closed as tool errors, never fabricated data", asyn
     { name: "get_hazard", arguments: { lat: 35, lon: 139, layers: ["tsunami", "tsunami"] } },
     { name: "get_hazard", arguments: { lat: 35, lon: 139, zoom: 18 } },
     { name: "get_hazard", arguments: { lat: 35, lon: 139, surprise: true } },
+    { name: "geocode_address", arguments: {} },
+    { name: "geocode_address", arguments: { address: "  " } },
+    { name: "geocode_address", arguments: { address: 123 } },
+    { name: "geocode_address", arguments: { address: "横浜市", surprise: true } },
   ];
   for (const params of cases) {
     const res = await handleMessage(req(8, "tools/call", params), deps);
@@ -174,6 +201,41 @@ test("get_hazard passes layers/zoom through and keeps the not-safe disclaimer", 
   assert.equal(res.result.structuredContent.disclaimer, DISCLAIMER);
 });
 
+test("geocode_address returns candidates and selection with source and disclaimer", async () => {
+  const res = await handleMessage(
+    req(13, "tools/call", {
+      name: "geocode_address",
+      arguments: { address: "神奈川県横浜市西区高島" },
+    }),
+    deps,
+  );
+  assert.equal(res.result.isError, false);
+  assert.equal(res.result.structuredContent.data.selection.kind, "exact");
+  assert.equal(
+    res.result.structuredContent.data.selection.candidate.title,
+    "神奈川県横浜市西区高島",
+  );
+  assert.equal(res.result.structuredContent.source.name, "テスト出典");
+  assert.equal(res.result.structuredContent.disclaimer, DISCLAIMER);
+  const tool = TOOLS.find((t) => t.name === "geocode_address");
+  assert.match(tool.description, /公式に公開されたAPIではない/);
+  assert.match(tool.description, /ambiguous/);
+});
+
+test("geocode_address ambiguous selection is surfaced, never silently picked", async () => {
+  const res = await handleMessage(
+    req(14, "tools/call", {
+      name: "geocode_address",
+      arguments: { address: "横浜駅" },
+    }),
+    deps,
+  );
+  assert.equal(res.result.isError, false);
+  assert.equal(res.result.structuredContent.data.selection.kind, "ambiguous");
+  assert.equal(res.result.structuredContent.data.selection.candidate, undefined);
+  assert.equal(res.result.structuredContent.data.candidates.length, 2);
+});
+
 test("unknown tool is a protocol error", async () => {
   const res = await handleMessage(
     req(11, "tools/call", { name: "launch_missiles", arguments: {} }),
@@ -200,7 +262,7 @@ test("stdio server answers initialize/tools/list and an offline shelter search",
   const lines = proc.stdout.trim().split("\n").map((l) => JSON.parse(l));
   assert.equal(lines.length, 3); // notification produced no response
   assert.equal(lines[0].result.serverInfo.name, "safety-kit-jp");
-  assert.equal(lines[1].result.tools.length, 4);
+  assert.equal(lines[1].result.tools.length, 5);
   assert.equal(lines[2].result.isError, false);
   assert.equal(lines[2].result.structuredContent.data.hits.length, 1);
   assert.ok(lines[2].result.structuredContent.source.name.includes("国土地理院"));

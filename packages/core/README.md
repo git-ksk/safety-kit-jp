@@ -2,7 +2,7 @@
 
 safety-kit-jp の共通型とデータ取得クライアントです。気象庁の警報・注意報、
 P2P地震情報の最近の地震、座標に対するハザード判定（国土地理院
-ハザードマップポータルの公式タイル）を提供します。すべての取得は
+ハザードマップポータルの公式タイル）、住所ジオコーディングを提供します。すべての取得は
 fail-closed な `Result<T>` 型で返り、成功時には出典（`source`：出典名・
 URL・取得/発表時刻）が必ず含まれます。失敗時にデータをでっち上げることは
 ありません。
@@ -25,7 +25,7 @@ npm run build
 ## 使い方
 
 ```ts
-import { getWarnings, getQuakes, getHazardAt } from "@safety-kit-jp/core";
+import { getWarnings, getQuakes, getHazardAt, geocodeAddress } from "@safety-kit-jp/core";
 
 // 現在発表中の警報・注意報（地域名の部分一致またはコード前方一致で絞り込み）
 const warnings = await getWarnings({ area: "神奈川" });
@@ -45,6 +45,13 @@ if (hazard.ok) {
   for (const l of hazard.data.layers)
   console.log(l.labelJa, l.status, l.depthBand?.labelJa ?? l.zone?.labelJa ?? "");
 }
+// 住所ジオコーディング（候補リスト＋selection が返る。ambiguous の
+// ときは勝手に選ばず、候補を提示して住所の詳細化を求めること）
+const geo = await geocodeAddress("神奈川県横浜市西区高島2丁目");
+if (geo.ok && geo.data.selection.kind !== "ambiguous") {
+  const { lat, lon, title } = geo.data.selection.candidate;
+  console.log(title, lat, lon);
+}
 ```
 
 `getHazardAt` の `status` は `colored`（着色あり）/ `not-colored`
@@ -58,6 +65,15 @@ if (hazard.ok) {
 - 地震：P2P地震情報 API（https://api.p2pquake.net/）
 - ハザード判定：ハザードマップポータルサイト（国土地理院）
   オープンデータ配信タイル
+- 住所ジオコーディング：国土地理院 住所検索（地理院地図）
+  https://msearch.gsi.go.jp/address-search/AddressSearch
+
+住所ジオコーディングは国土地理院の住所検索（地理院地図）を使います。
+**この検索は公式に公開されたAPIではなく**、地理院地図向けのもので
+予告なく変更・停止する場合があります（実験的な外部依存）。失敗時は
+座標をでっち上げずエラーになります。検索はあいまいで無関係な候補も
+混ざるため、候補が複数あり一意に決まらない場合は勝手に選ばず候補を
+提示します。
 
 詳細と利用条件はリポジトリの README「データ源と出典」を参照してください。
 

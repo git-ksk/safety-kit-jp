@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import {
   DISASTER_TYPES,
   HAZARD_LAYERS,
+  geocodeAddress,
   getHazardAt,
   getQuakes,
   getWarnings,
@@ -51,10 +52,10 @@ function usage(): void {
   console.log(`safety-kit-jp — 日本の防災データ基盤 (offline-first)
 
 使い方:
-  safety-kit-jp shelters --lat <緯度> --lon <経度> [--type <災害種別>] [--limit <件数>] [--radius <km>]
+  safety-kit-jp shelters (--lat <緯度> --lon <経度> | --address <住所>) [--type <災害種別>] [--limit <件数>] [--radius <km>]
   safety-kit-jp warnings [--area <地域名またはコード>] [--limit <件数>]
   safety-kit-jp quakes [--min-scale <震度>] [--limit <件数>]
-  safety-kit-jp hazard --lat <緯度> --lon <経度> [--layers <レイヤー,レイヤー>] [--zoom <2-17>]
+  safety-kit-jp hazard (--lat <緯度> --lon <経度> | --address <住所>) [--layers <レイヤー,レイヤー>] [--zoom <2-17>]
   safety-kit-jp update-data
 
 ハザードレイヤー (--layers): ${HAZARD_LAYERS.map((l) => l.id).join(" | ")}
@@ -67,16 +68,82 @@ function usage(): void {
   flood=洪水 landslide=土砂災害 storm-surge=高潮 earthquake=地震
   tsunami=津波 fire=大規模な火事 inland-flood=内水氾濫 volcano=火山現象
 
+--address は国土地理院の住所検索（地理院地図）で座標に変換します。この
+検索は公式に公開されたAPIではなく、予告なく変更・停止する場合があります。
+候補が複数あり一意に決まらない場合は勝手に選ばず、候補を表示して終了します
+（都道府県から詳しく指定してください）。--lat/--lon 指定時は通信しません
+（shelters はオフライン、hazard はタイル取得のみ）。
+
 注意: 本ツールは公式の緊急速報の代替ではありません。避難所データは
 最新でない場合があります。最新の指定状況は各市町村にご確認ください。`);
+}
+
+type ResolvedCoords =
+  | { lat: number; lon: number }
+  | { error: string; code: number };
+
+/**
+ * Resolve --lat/--lon or --address to coordinates.
+ *
+ * --address uses GSI address search (unofficial endpoint; see core
+ * geocode.ts). A coordinate is used only when core's selection is
+ * unambiguous (exact / normalized-match / single candidate) and the
+ * matched title is always printed; ambiguous candidates are listed
+ * and the command exits asking for a more specific address instead
+ * of silently picking the first hit.
+ */
+async function resolveCoords(
+  opts: Map<string, string>,
+): Promise<ResolvedCoords> {
+  const address = opts.get("address");
+  const hasLatLon = opts.has("lat") || opts.has("lon");
+  if (address !== undefined && hasLatLon) {
+    return { error: "--address と --lat/--lon は併用できません", code: 2 };
+  }
+  if (address !== undefined) {
+    const res = await geocodeAddress(address);
+    if (!res.ok) {
+      return { error: `エラー (${res.error.kind}): ${res.error.message}`, code: 1 };
+    }
+    const { selection } = res.data;
+    if (selection.kind === "ambiguous") {
+      const lines = selection.candidates.map(
+        (c) => `  - ${c.title} (${c.lat}, ${c.lon})`,
+      );
+      return {
+        error:
+          `住所「${res.data.query}」の候補が複数あり一意に決まりません。` +
+          `勝手に選ばないため終了します。都道府県から詳しく指定するか、--lat/--lon を使ってください:\n` +
+          lines.join("\n") +
+          `\n出典: ${res.source.name} ${res.source.url} / 取得時刻: ${res.source.retrievedAt}`,
+        code: 2,
+      };
+    }
+    const c = selection.candidate;
+    console.log(
+      `住所「${res.data.query}」→「${c.title}」(${c.lat}, ${c.lon})` +
+        ` [候補${res.data.candidates.length}件中、判定: ${selection.kind}]`,
+    );
+    console.log(`出典: ${res.source.name} ${res.source.url}`);
+    console.log(`取得時刻: ${res.source.retrievedAt}`);
+    return { lat: c.lat, lon: c.lon };
+  }
+  if (!opts.has("lat") || !opts.has("lon")) {
+    return { error: "--lat と --lon、または --address が必要です", code: 2 };
+  }
+  return { lat: Number(opts.get("lat")), lon: Number(opts.get("lon")) };
 }
 
 async function main(): Promise<number> {
   const { cmd, opts } = parseArgs(process.argv.slice(2));
 
   if (cmd === "shelters") {
-    const lat = Number(opts.get("lat"));
-    const lon = Number(opts.get("lon"));
+    const coords = await resolveCoords(opts);
+    if ("error" in coords) {
+      console.error(coords.error);
+      return coords.code;
+    }
+    const { lat, lon } = coords;
     const type = opts.get("type") as DisasterType | undefined;
     if (type && !DISASTER_TYPES.includes(type)) {
       console.error(`不明な災害種別: ${type} (${DISASTER_TYPES.join(" | ")})`);
@@ -163,12 +230,12 @@ async function main(): Promise<number> {
   }
 
   if (cmd === "hazard") {
-    if (!opts.has("lat") || !opts.has("lon")) {
-      console.error("hazard には --lat と --lon が必要です");
-      return 2;
+    const coords = await resolveCoords(opts);
+    if ("error" in coords) {
+      console.error(coords.error);
+      return coords.code;
     }
-    const lat = Number(opts.get("lat"));
-    const lon = Number(opts.get("lon"));
+    const { lat, lon } = coords;
     let layers: HazardLayerId[] | undefined;
     if (opts.has("layers")) {
       const known = HAZARD_LAYERS.map((l) => l.id) as readonly string[];

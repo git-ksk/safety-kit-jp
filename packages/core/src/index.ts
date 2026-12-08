@@ -2,3 +2,4 @@ export * from "./types.js";
 export * from "./warnings.js";
 export * from "./quakes.js";
 export * from "./hazard.js";
+export * from "./geocode.js";
