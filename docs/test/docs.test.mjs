@@ -81,10 +81,30 @@ test("docs: sources and disclaimer pages keep the fail-closed caveats", () => {
     "PDL1.0",
     "同梱・再配布せず",
     "1分10リクエスト",
-    "115,990",
-    "83,428",
   ]) {
     assert.ok(sources.includes(s), `sources.html: missing ${s}`);
+  }
+  // Shelter counts in docs are rounded （約X.X万件） and derived from
+  // the data manifest, so the weekly data auto-update does not break
+  // this test on small count changes. Exact counts live in the
+  // manifest, not hard-coded here.
+  const manifest = JSON.parse(
+    readFileSync(
+      join(docsDir, "..", "packages", "data", "data", "manifest.json"),
+      "utf8",
+    ),
+  );
+  const rounded = (n) => `約${(n / 10_000).toFixed(1)}万件`;
+  for (const page of ["sources.html", "index.html"]) {
+    const html = read(page);
+    assert.ok(
+      html.includes(rounded(manifest.counts.emergency)),
+      `${page}: emergency count ${rounded(manifest.counts.emergency)} (from manifest) missing`,
+    );
+    assert.ok(
+      html.includes(rounded(manifest.counts.shelter)),
+      `${page}: shelter count ${rounded(manifest.counts.shelter)} (from manifest) missing`,
+    );
   }
   const disclaimer = read("disclaimer.html");
   for (const s of ["安全を意味しません", "0mではありません", "0%ではありません", "同行不可を意味しません"]) {
