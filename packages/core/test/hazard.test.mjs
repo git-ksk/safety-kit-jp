@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   getHazardAt,
+  inundationDepthBandForPixel,
   pngPixelAt,
   tilePixelForLatLon,
 } from "../dist/index.js";
@@ -150,4 +151,68 @@ test("getHazardAt fails closed when every layer errors or input is invalid", asy
   assert.equal(invalid.ok, false);
   assert.equal(invalid.error.kind, "invalid-input");
   assert.equal(called, false);
+});
+
+test("inundationDepthBandForPixel maps exact flood legend colors", () => {
+  const band = (r, g, b, a = 255) =>
+    inundationDepthBandForPixel("flood-l2", { r, g, b, a });
+  assert.deepEqual(band(255, 255, 179), {
+    labelJa: "0.3m未満",
+    minMeters: 0,
+    maxMeters: 0.3,
+  });
+  // Ambiguous between standard/detailed legends: wider true band wins.
+  assert.equal(band(247, 245, 169).labelJa, "0.5m未満");
+  assert.equal(band(255, 216, 192).labelJa, "0.5m以上3.0m未満");
+  assert.equal(band(248, 225, 166).labelJa, "0.5m以上1.0m未満");
+  assert.equal(band(255, 183, 183).labelJa, "3.0m以上5.0m未満");
+  assert.equal(band(255, 145, 145).labelJa, "5.0m以上10.0m未満");
+  assert.equal(band(242, 133, 201).labelJa, "10.0m以上20.0m未満");
+  assert.deepEqual(band(220, 122, 220), {
+    labelJa: "20.0m以上",
+    minMeters: 20,
+    maxMeters: null,
+  });
+});
+
+test("inundationDepthBandForPixel fails closed on unverified input", () => {
+  // Unknown / anti-aliased colors are not guessed.
+  assert.equal(
+    inundationDepthBandForPixel("flood-l2", { r: 255, g: 0, b: 0, a: 255 }),
+    undefined,
+  );
+  assert.equal(
+    inundationDepthBandForPixel("flood-l2", { r: 254, g: 183, b: 183, a: 255 }),
+    undefined,
+  );
+  // Semi-transparent pixels (tile edges) are not interpreted.
+  assert.equal(
+    inundationDepthBandForPixel("flood-l2", { r: 255, g: 183, b: 183, a: 128 }),
+    undefined,
+  );
+  // Other layers share the palette but their legends are unverified.
+  for (const layer of ["tsunami", "storm-surge-l2", "landslide-steep-slope"]) {
+    assert.equal(
+      inundationDepthBandForPixel(layer, { r: 255, g: 183, b: 183, a: 255 }),
+      undefined,
+    );
+  }
+});
+
+test("getHazardAt attaches depthBand only for exact legend colors", async () => {
+  const legend = makeTilePng([255, 183, 183, 255]);
+  const unknown = makeTilePng([255, 0, 0, 200]);
+  const res = await getHazardAt({
+    lat: 35.4657,
+    lon: 139.6223,
+    layers: ["flood-l2", "tsunami"],
+    fetchFn: async (url) =>
+      new Response(url.includes("01_flood") ? legend : unknown),
+  });
+  assert.equal(res.ok, true);
+  const byId = Object.fromEntries(res.data.layers.map((l) => [l.layer, l]));
+  assert.equal(byId["flood-l2"].status, "colored");
+  assert.equal(byId["flood-l2"].depthBand.labelJa, "3.0m以上5.0m未満");
+  assert.equal(byId["tsunami"].status, "colored");
+  assert.equal(byId["tsunami"].depthBand, undefined);
 });

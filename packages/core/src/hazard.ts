@@ -29,8 +29,11 @@ import {
  *   - "error"       fetch/parse failed for that layer (unknown)
  * Callers must present "not-colored"/"no-tile" as "no published hazard
  * coloring found", and direct users to their municipal hazard map.
- * Legend interpretation (e.g. pixel color -> inundation depth) is not
- * done yet; the raw RGBA is returned so nothing is guessed.
+ * Legend interpretation: for the flood layer only, an exact legend-color
+ * match is additionally reported as an inundation-depth band (see
+ * inundationDepthBandForPixel). The raw RGBA is always returned too, and
+ * any color that does not match the official legend exactly is left
+ * uninterpreted rather than guessed.
  */
 
 export const HAZARD_OPENDATA_URL =
@@ -143,6 +146,60 @@ export interface Rgba {
   g: number;
   b: number;
   a: number;
+}
+
+/** Inundation-depth band read from a legend color. maxMeters is exclusive. */
+export interface InundationDepthBand {
+  /** e.g. "0.5m未満", "3.0m以上5.0m未満", "20.0m以上" */
+  labelJa: string;
+  minMeters: number;
+  /** Exclusive upper bound, or null for the open-ended top band */
+  maxMeters: number | null;
+}
+
+/**
+ * Official flood legend palette (verified 2026-12-08 against the legend
+ * image on the open-data page, img/shinsui_legend3.png, and the MLIT
+ * flood-map manual's standard/detailed color tables; sampled live tiles
+ * carry these exact opaque RGB values).
+ *
+ * Municipalities publish either the standard 6-band legend or the
+ * detailed 8-band legend, and two colors mean different bands in each:
+ *   247,245,169 = "<0.5m" (standard) or "0.3-0.5m" (detailed)
+ *   255,216,192 = "0.5-3m" (standard) or "1-3m" (detailed)
+ * The tile alone cannot tell which legend a municipality used, so those
+ * colors are reported with the wider band that is true under both
+ * legends. The two detailed-only colors (255,255,179 and 248,225,166)
+ * exist only in the detailed legend, so their narrower bands are exact.
+ */
+const FLOOD_DEPTH_BANDS: readonly {
+  rgb: readonly [number, number, number];
+  band: InundationDepthBand;
+}[] = [
+  { rgb: [255, 255, 179], band: { labelJa: "0.3m未満", minMeters: 0, maxMeters: 0.3 } },
+  { rgb: [247, 245, 169], band: { labelJa: "0.5m未満", minMeters: 0, maxMeters: 0.5 } },
+  { rgb: [248, 225, 166], band: { labelJa: "0.5m以上1.0m未満", minMeters: 0.5, maxMeters: 1 } },
+  { rgb: [255, 216, 192], band: { labelJa: "0.5m以上3.0m未満", minMeters: 0.5, maxMeters: 3 } },
+  { rgb: [255, 183, 183], band: { labelJa: "3.0m以上5.0m未満", minMeters: 3, maxMeters: 5 } },
+  { rgb: [255, 145, 145], band: { labelJa: "5.0m以上10.0m未満", minMeters: 5, maxMeters: 10 } },
+  { rgb: [242, 133, 201], band: { labelJa: "10.0m以上20.0m未満", minMeters: 10, maxMeters: 20 } },
+  { rgb: [220, 122, 220], band: { labelJa: "20.0m以上", minMeters: 20, maxMeters: null } },
+];
+
+/**
+ * Interpret a tile pixel as an inundation-depth band, or return undefined
+ * when interpretation would be a guess: non-flood layers (their legends
+ * are not verified yet), semi-transparent/anti-aliased edge pixels, and
+ * any color outside the official palette.
+ */
+export function inundationDepthBandForPixel(
+  layer: HazardLayerId,
+  rgba: Rgba,
+): InundationDepthBand | undefined {
+  if (layer !== "flood-l2" || rgba.a !== 255) return undefined;
+  return FLOOD_DEPTH_BANDS.find(
+    (e) => e.rgb[0] === rgba.r && e.rgb[1] === rgba.g && e.rgb[2] === rgba.b,
+  )?.band;
 }
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
@@ -313,8 +370,14 @@ export interface HazardLayerResult {
   layer: HazardLayerId;
   labelJa: string;
   status: HazardStatus;
-  /** Present when a tile was read; raw legend color, not interpreted */
+  /** Present when a tile was read; raw legend color */
   rgba?: Rgba;
+  /**
+   * Present only when the pixel exactly matches a verified legend color
+   * (currently the flood layer). Absence means "not interpreted", never
+   * "shallow" or "safe".
+   */
+  depthBand?: InundationDepthBand;
   tileUrl: string;
   /** Present when status is "error" */
   error?: string;
@@ -399,10 +462,15 @@ export async function getHazardAt(
       if (!pixel.ok) {
         return { ...base, status: "error", error: pixel.error.message };
       }
+      const depthBand =
+        pixel.data.a > 0
+          ? inundationDepthBandForPixel(layer.id, pixel.data)
+          : undefined;
       return {
         ...base,
         status: pixel.data.a > 0 ? "colored" : "not-colored",
         rgba: pixel.data,
+        ...(depthBand ? { depthBand } : {}),
       };
     }),
   );

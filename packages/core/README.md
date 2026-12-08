@@ -42,7 +42,8 @@ const quakes = await getQuakes({ minScale: 30, limit: 5 });
 // 座標のハザード判定（洪水・津波・高潮・土砂災害の公表レイヤーに着色があるか）
 const hazard = await getHazardAt({ lat: 35.4657, lon: 139.6223 });
 if (hazard.ok) {
-  for (const l of hazard.data.layers) console.log(l.labelJa, l.status);
+  for (const l of hazard.data.layers)
+  console.log(l.labelJa, l.status, l.depthBand?.labelJa ?? "");
 }
 ```
 

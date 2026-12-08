@@ -201,7 +201,12 @@ async function main(): Promise<number> {
         ? ` RGBA(${l.rgba.r},${l.rgba.g},${l.rgba.b},${l.rgba.a})`
         : "";
       const error = l.error ? ` (${l.error})` : "";
-      console.log(`- ${l.labelJa}: ${HAZARD_STATUS_LABELS[l.status]}${rgba}${error}`);
+      const depth = l.depthBand
+        ? ` 想定浸水深の目安: ${l.depthBand.labelJa}`
+        : "";
+      console.log(
+        `- ${l.labelJa}: ${HAZARD_STATUS_LABELS[l.status]}${depth}${rgba}${error}`,
+      );
     }
     console.log(res.data.disclaimer);
     console.log(`出典: ${res.source.name} ${res.source.url}`);
