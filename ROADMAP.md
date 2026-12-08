@@ -28,7 +28,7 @@
 
 ## バックログ
 - [x] CI（GitHub Actions）（優先度: 高）— PRとmainへのpushでbuild+testを自動実行する。Actions権限は読み取り専用のまま、サードパーティActionはSHAピン留めする（完了: 2026-12-08、Node 20/22マトリクス、permissions: contents: read、checkout/setup-nodeをSHAピン留め、READMEにCIバッジ追加。実CIの初回実行は次回push/PR時）
-- [ ] データ自動更新CI（優先度: 高）— 国土地理院データの更新を定期チェックし、差分があればPRを自動作成する。データ鮮度の維持を仕組み化する
+- [x] データ自動更新CI（優先度: 高）— 国土地理院データの更新を定期チェックし、差分があればPRを自動作成する。データ鮮度の維持を仕組み化する（完了: 2026-12-08、`.github/workflows/data-update.yml` が毎週月曜03:00 JSTに実行+手動実行可。update-dataを冪等化し実データ差分がある時だけbuild+test後にPR作成、件数の大幅減少時はfail-closedで中止。GITHUB_TOKENで作ったPRはCIが自動起動しないためマージ前に目視確認が必要。scheduleはmain到達後に有効、初回実実行は次回push/PR後）
 - [ ] ハザード判定（優先度: 高）— 住所・座標から浸水想定・土砂災害・津波のリスクを判定する。国土地理院ハザードマップデータを利用し、平時（引っ越し・物件探し）に使える出口を作る
 - [ ] fetchタイムアウト（優先度: 高）— hazard/warnings/quakesのfetchにAbortSignal.timeoutを設定し、応答しないサーバーで無限待ちしないようにする
 - [ ] プッシュ中継ウォッチャー（優先度: 中）— 警報・地震の新着をポーリングで検出し、ntfy / Discord / macOS通知へ中継する。MCPのプル型では届かない「気づかせる」を補う

@@ -17,7 +17,7 @@
  *     8 earthquake 地震 / 16 tsunami 津波 / 32 fire 大規模な火事
  *     64 inland-flood 内水氾濫 / 128 volcano 火山現象
  */
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -152,6 +152,53 @@ function convert(csvText, kind, expectedDisasterCols) {
   return { byPref, total: rows.length - 1, skipped };
 }
 
+/** Manifest copy without the retrieval timestamp, for change detection. */
+export function stripRetrievedAt(manifest) {
+  if (!manifest) return null;
+  const { retrievedAt, ...rest } = manifest;
+  return rest;
+}
+
+/**
+ * True when two manifests describe the same data. retrievedAt is ignored
+ * so re-running the updater against unchanged upstream data is a no-op
+ * instead of producing a timestamp-only diff every time.
+ */
+export function manifestsEqualIgnoringRetrievedAt(a, b) {
+  if (!a || !b) return false;
+  return (
+    JSON.stringify(stripRetrievedAt(a)) ===
+    JSON.stringify(stripRetrievedAt(b))
+  );
+}
+
+/**
+ * True when the freshly converted data is identical to what is already
+ * bundled: same per-prefecture file contents and same manifest (ignoring
+ * retrievedAt). Used by the scheduled data-update workflow so it only
+ * opens a PR when the official data actually changed.
+ */
+export function isDataUnchanged({
+  existingManifest,
+  nextManifest,
+  existingFiles,
+  nextFiles,
+}) {
+  if (!manifestsEqualIgnoringRetrievedAt(existingManifest, nextManifest)) {
+    return false;
+  }
+  if (existingFiles.length !== nextFiles.length) return false;
+  return existingFiles.every((content, i) => content === nextFiles[i]);
+}
+
+async function readIfExists(path) {
+  try {
+    return await readFile(path, "utf8");
+  } catch {
+    return null;
+  }
+}
+
 async function main() {
   const here = dirname(fileURLToPath(import.meta.url));
   const dataDir = join(here, "..", "data");
@@ -165,7 +212,38 @@ async function main() {
   const emergency = convert(emergencyCsv, 0, true);
   const shelter = convert(shelterCsv, 1, false);
 
+  const counts = {
+    emergency: [...emergency.byPref.values()].reduce((a, r) => a + r.length, 0),
+    shelter: [...shelter.byPref.values()].reduce((a, r) => a + r.length, 0),
+    skippedEmergency: emergency.skipped,
+    skippedShelter: shelter.skipped,
+  };
+
+  // Fail closed: never replace bundled data with an empty or drastically
+  // shrunken dataset, which would indicate an upstream format change or a
+  // partial download rather than a real change.
+  if (counts.emergency === 0 || counts.shelter === 0) {
+    throw new Error(
+      `refusing to write empty dataset (emergency=${counts.emergency} shelter=${counts.shelter})`,
+    );
+  }
+  const existingManifestText = await readIfExists(join(dataDir, "manifest.json"));
+  const existingManifest = existingManifestText
+    ? JSON.parse(existingManifestText)
+    : null;
+  if (existingManifest?.counts) {
+    for (const key of ["emergency", "shelter"]) {
+      const before = existingManifest.counts[key];
+      if (typeof before === "number" && before > 0 && counts[key] < before / 2) {
+        throw new Error(
+          `refusing to write dataset: ${key} count dropped from ${before} to ${counts[key]} (>50% drop)`,
+        );
+      }
+    }
+  }
+
   const prefectureCounts = {};
+  const nextFiles = [];
   let totalBytes = 0;
   for (let i = 0; i < PREFECTURES.length; i++) {
     const pref = PREFECTURES[i];
@@ -177,7 +255,7 @@ async function main() {
     prefectureCounts[pref] = rows.length;
     const json = JSON.stringify({ prefecture: pref, code, rows });
     totalBytes += Buffer.byteLength(json);
-    await writeFile(join(dataDir, `${code}.json`), json);
+    nextFiles.push(json);
   }
 
   const manifest = {
@@ -192,12 +270,7 @@ async function main() {
         "国土地理院コンテンツ利用規約に基づき、出典を明記して利用。編集・加工した旨も明記すること。",
     },
     retrievedAt: new Date().toISOString(),
-    counts: {
-      emergency: [...emergency.byPref.values()].reduce((a, r) => a + r.length, 0),
-      shelter: [...shelter.byPref.values()].reduce((a, r) => a + r.length, 0),
-      skippedEmergency: emergency.skipped,
-      skippedShelter: shelter.skipped,
-    },
+    counts,
     prefectureCounts,
     rowFormat:
       "[kind(0=指定緊急避難場所,1=指定避難所), name, address, lat, lon, disasterMask, municipality, commonId]",
@@ -205,15 +278,47 @@ async function main() {
       "flood","landslide","storm-surge","earthquake","tsunami","fire","inland-flood","volcano",
     ],
   };
+
+  const existingFiles = [];
+  for (let i = 0; i < PREFECTURES.length; i++) {
+    const code = String(i + 1).padStart(2, "0");
+    existingFiles.push(await readIfExists(join(dataDir, `${code}.json`)));
+  }
+
+  if (
+    isDataUnchanged({
+      existingManifest,
+      nextManifest: manifest,
+      existingFiles,
+      nextFiles,
+    })
+  ) {
+    console.log(
+      `no changes: emergency=${counts.emergency} shelter=${counts.shelter} ` +
+        `(bundled data already matches upstream; retrievedAt left as ${existingManifest.retrievedAt})`,
+    );
+    return;
+  }
+
+  for (let i = 0; i < PREFECTURES.length; i++) {
+    const code = String(i + 1).padStart(2, "0");
+    await writeFile(join(dataDir, `${code}.json`), nextFiles[i]);
+  }
   await writeFile(join(dataDir, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
 
   console.log(
-    `done: emergency=${manifest.counts.emergency} shelter=${manifest.counts.shelter} ` +
+    `done: emergency=${counts.emergency} shelter=${counts.shelter} ` +
       `skipped=${emergency.skipped + shelter.skipped} dataBytes=${totalBytes}`,
   );
 }
 
-main().catch((e) => {
-  console.error(`update-data failed: ${e.message}`);
-  process.exit(1);
-});
+// Only run when invoked directly, so tests can import the helpers above
+// without triggering a download.
+const isMain =
+  process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
+if (isMain) {
+  main().catch((e) => {
+    console.error(`update-data failed: ${e.message}`);
+    process.exit(1);
+  });
+}
