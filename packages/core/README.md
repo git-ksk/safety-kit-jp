@@ -43,7 +43,7 @@ const quakes = await getQuakes({ minScale: 30, limit: 5 });
 const hazard = await getHazardAt({ lat: 35.4657, lon: 139.6223 });
 if (hazard.ok) {
   for (const l of hazard.data.layers)
-  console.log(l.labelJa, l.status, l.depthBand?.labelJa ?? "");
+  console.log(l.labelJa, l.status, l.depthBand?.labelJa ?? l.zone?.labelJa ?? "");
 }
 ```
 

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   getHazardAt,
   inundationDepthBandForPixel,
+  landslideZoneForPixel,
   pngPixelAt,
   tilePixelForLatLon,
 } from "../dist/index.js";
@@ -217,8 +218,12 @@ test("inundationDepthBandForPixel fails closed on unverified input", () => {
     inundationDepthBandForPixel("flood-l2", { r: 255, g: 183, b: 183, a: 128 }),
     undefined,
   );
-  // Storm-surge/landslide legends are unverified, so no interpretation.
-  for (const layer of ["storm-surge-l2", "landslide-steep-slope"]) {
+  // Landslide layers encode zone kinds, not depth.
+  for (const layer of [
+    "landslide-debris-flow",
+    "landslide-steep-slope",
+    "landslide-landslide",
+  ]) {
     assert.equal(
       inundationDepthBandForPixel(layer, { r: 255, g: 183, b: 183, a: 255 }),
       undefined,
@@ -226,29 +231,142 @@ test("inundationDepthBandForPixel fails closed on unverified input", () => {
   }
 });
 
-test("getHazardAt attaches depthBand only for exact legend colors", async () => {
+test("inundationDepthBandForPixel maps exact storm-surge legend colors (wide bands)", () => {
+  const band = (r, g, b, a = 255) =>
+    inundationDepthBandForPixel("storm-surge-l2", { r, g, b, a });
+  assert.equal(band(255, 255, 179).labelJa, "0.3m未満");
+  // Prefectures publish detailed/standard/other legends, so colors whose
+  // meaning differs are reported with the wider band true under all.
+  assert.equal(band(247, 245, 169).labelJa, "0.5m未満");
+  assert.equal(band(248, 225, 166).labelJa, "0.5m以上1.0m未満");
+  assert.equal(band(255, 216, 192).labelJa, "0.5m以上3.0m未満");
+  assert.equal(band(255, 183, 183).labelJa, "3.0m以上5.0m未満");
+  assert.equal(band(255, 145, 145).labelJa, "5.0m以上10.0m未満");
+  assert.equal(band(242, 133, 201).labelJa, "10.0m以上20.0m未満");
+  assert.deepEqual(band(220, 122, 220), {
+    labelJa: "20.0m以上",
+    minMeters: 20,
+    maxMeters: null,
+  });
+  assert.equal(band(255, 183, 183, 128), undefined);
+});
+
+test("landslideZoneForPixel maps exact legend colors per layer", () => {
+  const zone = (layer, r, g, b, a = 255) =>
+    landslideZoneForPixel(layer, { r, g, b, a });
+  assert.deepEqual(zone("landslide-debris-flow", 165, 0, 33), {
+    labelJa: "土砂災害特別警戒区域（指定済）",
+    kind: "special-warning",
+    designation: "designated",
+  });
+  assert.equal(
+    zone("landslide-debris-flow", 183, 51, 77).labelJa,
+    "土砂災害特別警戒区域（指定予定）",
+  );
+  assert.equal(
+    zone("landslide-debris-flow", 230, 200, 50).labelJa,
+    "土砂災害警戒区域（指定済）",
+  );
+  assert.equal(
+    zone("landslide-debris-flow", 235, 211, 91).labelJa,
+    "土砂災害警戒区域（指定予定）",
+  );
+  assert.equal(
+    zone("landslide-steep-slope", 250, 40, 0).kind,
+    "special-warning",
+  );
+  assert.equal(zone("landslide-steep-slope", 251, 83, 51).designation, "planned");
+  assert.equal(zone("landslide-steep-slope", 250, 230, 0).kind, "warning");
+  assert.equal(zone("landslide-steep-slope", 251, 235, 51).designation, "planned");
+  assert.equal(
+    zone("landslide-landslide", 180, 0, 40).kind,
+    "special-warning",
+  );
+  assert.equal(zone("landslide-landslide", 195, 51, 83).designation, "planned");
+  assert.deepEqual(zone("landslide-landslide", 255, 153, 0), {
+    labelJa: "土砂災害警戒区域（指定済）",
+    kind: "warning",
+    designation: "designated",
+  });
+  assert.equal(zone("landslide-landslide", 255, 173, 51).designation, "planned");
+});
+
+test("landslideZoneForPixel fails closed on unverified input", () => {
+  // Planned-zone dotted outline: does not say which zone kind it bounds.
+  assert.equal(
+    landslideZoneForPixel("landslide-steep-slope", { r: 0, g: 0, b: 139, a: 255 }),
+    undefined,
+  );
+  // Anti-aliased / near-miss colors are not guessed.
+  assert.equal(
+    landslideZoneForPixel("landslide-debris-flow", { r: 230, g: 199, b: 50, a: 255 }),
+    undefined,
+  );
+  // Semi-transparent pixels are not interpreted.
+  assert.equal(
+    landslideZoneForPixel("landslide-debris-flow", { r: 230, g: 200, b: 50, a: 128 }),
+    undefined,
+  );
+  // Palettes differ per layer: another layer's color is not read here.
+  assert.equal(
+    landslideZoneForPixel("landslide-steep-slope", { r: 230, g: 200, b: 50, a: 255 }),
+    undefined,
+  );
+  // Non-landslide layers have no zone interpretation.
+  for (const layer of ["flood-l2", "tsunami", "storm-surge-l2"]) {
+    assert.equal(
+      landslideZoneForPixel(layer, { r: 250, g: 40, b: 0, a: 255 }),
+      undefined,
+    );
+  }
+});
+
+test("getHazardAt attaches depthBand/zone only for exact legend colors", async () => {
   const legend = makeTilePng([255, 183, 183, 255]);
   const tsunamiLegend = makeTilePng([247, 245, 169, 255]);
+  const stormLegend = makeTilePng([255, 216, 192, 255]);
+  const zoneLegend = makeTilePng([250, 40, 0, 255]);
   const unknown = makeTilePng([255, 0, 0, 200]);
   const res = await getHazardAt({
     lat: 35.4657,
     lon: 139.6223,
-    layers: ["flood-l2", "tsunami", "storm-surge-l2"],
+    layers: [
+      "flood-l2",
+      "tsunami",
+      "storm-surge-l2",
+      "landslide-steep-slope",
+      "landslide-debris-flow",
+    ],
     fetchFn: async (url) =>
       new Response(
         url.includes("01_flood")
           ? legend
           : url.includes("04_tsunami")
             ? tsunamiLegend
-            : unknown,
+            : url.includes("03_hightide")
+              ? stormLegend
+              : url.includes("05_kyukeisha")
+                ? zoneLegend
+                : unknown,
       ),
   });
   assert.equal(res.ok, true);
   const byId = Object.fromEntries(res.data.layers.map((l) => [l.layer, l]));
   assert.equal(byId["flood-l2"].status, "colored");
   assert.equal(byId["flood-l2"].depthBand.labelJa, "3.0m以上5.0m未満");
+  assert.equal(byId["flood-l2"].zone, undefined);
   assert.equal(byId["tsunami"].status, "colored");
   assert.equal(byId["tsunami"].depthBand.labelJa, "0.3m以上0.5m未満");
   assert.equal(byId["storm-surge-l2"].status, "colored");
-  assert.equal(byId["storm-surge-l2"].depthBand, undefined);
+  // Wide band: prefectural storm-surge legends differ.
+  assert.equal(byId["storm-surge-l2"].depthBand.labelJa, "0.5m以上3.0m未満");
+  assert.equal(byId["landslide-steep-slope"].status, "colored");
+  assert.equal(
+    byId["landslide-steep-slope"].zone.labelJa,
+    "土砂災害特別警戒区域（指定済）",
+  );
+  assert.equal(byId["landslide-steep-slope"].depthBand, undefined);
+  assert.equal(byId["landslide-debris-flow"].status, "colored");
+  assert.equal(byId["landslide-debris-flow"].zone, undefined);
+  assert.equal(byId["landslide-debris-flow"].depthBand, undefined);
 });

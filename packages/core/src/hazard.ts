@@ -29,10 +29,12 @@ import {
  *   - "error"       fetch/parse failed for that layer (unknown)
  * Callers must present "not-colored"/"no-tile" as "no published hazard
  * coloring found", and direct users to their municipal hazard map.
- * Legend interpretation: for the flood and tsunami layers, an exact
- * legend-color match is additionally reported as an inundation-depth band (see
- * inundationDepthBandForPixel). The raw RGBA is always returned too, and
- * any color that does not match the official legend exactly is left
+ * Legend interpretation: for the flood, tsunami and storm-surge layers,
+ * an exact legend-color match is additionally reported as an
+ * inundation-depth band (see inundationDepthBandForPixel); for the
+ * landslide layers it is reported as a warning-zone kind (see
+ * landslideZoneForPixel). The raw RGBA is always returned too, and any
+ * color that does not match the official legend exactly is left
  * uninterpreted rather than guessed.
  */
 
@@ -158,23 +160,30 @@ export interface InundationDepthBand {
 }
 
 /**
- * Official inundation-depth legend palette, shared by the flood and
- * tsunami layers (verified 2026-12-08 against the legend image on the
- * open-data page, img/shinsui_legend3.png, the MLIT flood-map manual's
+ * Official inundation-depth legend palette, shared by the flood, tsunami
+ * and storm-surge layers (verified 2026-12-08/09 against the legend image
+ * on the open-data page, img/shinsui_legend3.png — the same image the
+ * page lists for all three layers — the MLIT flood-map manual's
  * standard/detailed color tables, and the portal's legend note
  * https://disaportal.gsi.go.jp/hazardmap/faq/legend.pdf, which states
  * flood is shown in 6 bands and tsunami in 8 bands; sampled live tiles
  * carry these exact opaque RGB values — 35 tsunami tiles sampled
- * 2026-12-08 contained only the 8 colors below).
+ * 2026-12-08 and 35 storm-surge tiles sampled 2026-12-09 contained only
+ * the 8 colors below, plus transparency).
  *
  * Flood municipalities publish either the standard 6-band legend or the
  * detailed 8-band legend, and two colors mean different bands in each:
  *   247,245,169 = "<0.5m" (standard) or "0.3-0.5m" (detailed)
  *   255,216,192 = "0.5-3m" (standard) or "1-3m" (detailed)
- * The flood tile alone cannot tell which legend a municipality used, so
- * those colors are reported with the wider band that is true under both
- * legends. The tsunami layer is always the 8-band legend, so the same
- * two colors have exact narrower bands there.
+ * The tile alone cannot tell which legend was used, so those colors are
+ * reported with the wider band that is true under both legends.
+ * Storm-surge prefectures likewise differ (verified 2026-12-09: e.g.
+ * Fukuoka/Oita/Aomori/Hiroshima publish the detailed 8 bands, Osaka the
+ * standard bands, Tokyo a 5-band variant; Osaka-area portal tiles carry
+ * no detailed-only colors while Tokyo/Fukuoka-area tiles do), so
+ * storm-surge uses the same wider bands as flood. The tsunami layer is
+ * always the 8-band legend, so the same two colors have exact narrower
+ * bands there.
  */
 const band = (
   labelJa: string,
@@ -184,23 +193,23 @@ const band = (
 
 const DEPTH_BANDS: readonly {
   rgb: readonly [number, number, number];
-  flood: InundationDepthBand;
-  tsunami: InundationDepthBand;
+  wide: InundationDepthBand;
+  detailed: InundationDepthBand;
 }[] = [
-  { rgb: [255, 255, 179], flood: band("0.3m未満", 0, 0.3), tsunami: band("0.3m未満", 0, 0.3) },
-  { rgb: [247, 245, 169], flood: band("0.5m未満", 0, 0.5), tsunami: band("0.3m以上0.5m未満", 0.3, 0.5) },
-  { rgb: [248, 225, 166], flood: band("0.5m以上1.0m未満", 0.5, 1), tsunami: band("0.5m以上1.0m未満", 0.5, 1) },
-  { rgb: [255, 216, 192], flood: band("0.5m以上3.0m未満", 0.5, 3), tsunami: band("1.0m以上3.0m未満", 1, 3) },
-  { rgb: [255, 183, 183], flood: band("3.0m以上5.0m未満", 3, 5), tsunami: band("3.0m以上5.0m未満", 3, 5) },
-  { rgb: [255, 145, 145], flood: band("5.0m以上10.0m未満", 5, 10), tsunami: band("5.0m以上10.0m未満", 5, 10) },
-  { rgb: [242, 133, 201], flood: band("10.0m以上20.0m未満", 10, 20), tsunami: band("10.0m以上20.0m未満", 10, 20) },
-  { rgb: [220, 122, 220], flood: band("20.0m以上", 20, null), tsunami: band("20.0m以上", 20, null) },
+  { rgb: [255, 255, 179], wide: band("0.3m未満", 0, 0.3), detailed: band("0.3m未満", 0, 0.3) },
+  { rgb: [247, 245, 169], wide: band("0.5m未満", 0, 0.5), detailed: band("0.3m以上0.5m未満", 0.3, 0.5) },
+  { rgb: [248, 225, 166], wide: band("0.5m以上1.0m未満", 0.5, 1), detailed: band("0.5m以上1.0m未満", 0.5, 1) },
+  { rgb: [255, 216, 192], wide: band("0.5m以上3.0m未満", 0.5, 3), detailed: band("1.0m以上3.0m未満", 1, 3) },
+  { rgb: [255, 183, 183], wide: band("3.0m以上5.0m未満", 3, 5), detailed: band("3.0m以上5.0m未満", 3, 5) },
+  { rgb: [255, 145, 145], wide: band("5.0m以上10.0m未満", 5, 10), detailed: band("5.0m以上10.0m未満", 5, 10) },
+  { rgb: [242, 133, 201], wide: band("10.0m以上20.0m未満", 10, 20), detailed: band("10.0m以上20.0m未満", 10, 20) },
+  { rgb: [220, 122, 220], wide: band("20.0m以上", 20, null), detailed: band("20.0m以上", 20, null) },
 ];
 
 /**
  * Interpret a tile pixel as an inundation-depth band, or return undefined
- * when interpretation would be a guess: layers other than flood/tsunami
- * (storm-surge and landslide legends are not verified yet),
+ * when interpretation would be a guess: landslide layers (they encode
+ * zone kinds, not depth — see landslideZoneForPixel),
  * semi-transparent/anti-aliased edge pixels, and any color outside the
  * official palette.
  */
@@ -208,13 +217,99 @@ export function inundationDepthBandForPixel(
   layer: HazardLayerId,
   rgba: Rgba,
 ): InundationDepthBand | undefined {
-  if ((layer !== "flood-l2" && layer !== "tsunami") || rgba.a !== 255) {
+  if (
+    (layer !== "flood-l2" && layer !== "tsunami" && layer !== "storm-surge-l2") ||
+    rgba.a !== 255
+  ) {
     return undefined;
   }
   const entry = DEPTH_BANDS.find(
     (e) => e.rgb[0] === rgba.r && e.rgb[1] === rgba.g && e.rgb[2] === rgba.b,
   );
-  return layer === "flood-l2" ? entry?.flood : entry?.tsunami;
+  return layer === "tsunami" ? entry?.detailed : entry?.wide;
+}
+
+/** Landslide warning-zone kind read from a legend color. */
+export interface LandslideZone {
+  /** e.g. "土砂災害特別警戒区域（指定済）", "土砂災害警戒区域（指定予定）" */
+  labelJa: string;
+  kind: "warning" | "special-warning";
+  designation: "designated" | "planned";
+}
+
+/**
+ * Official landslide legend palettes, one per layer (verified
+ * 2026-12-09 against the legend images on the open-data page,
+ * img/keikai_dosekiryu.png / keikai_kyukeisya.png / keikai_jisuberi.png:
+ * rows are 特別警戒区域 (special warning) and 警戒区域 (warning),
+ * columns are 指定済 (designated) and 指定予定 (planned, also shown
+ * with a dotted outline — the page notes "点線で囲まれた区域は、警戒区域
+ * もしくは特別警戒区域として指定予定"). Sampled live tiles
+ * (2026-12-09, z14/z12) carry the designated colors below as their
+ * dominant opaque colors, and the steep-slope planned colors occur in
+ * tiles too; the landslide (地すべり) special-warning colors were not
+ * found in the sampled tiles but are defined by the official legend,
+ * so an exact match is still interpreted. The dotted outline itself
+ * (sampled as opaque 0,0,139) does not say which zone kind it bounds,
+ * so outline pixels are left uninterpreted, as are the many
+ * anti-aliased edge colors these layers contain.
+ */
+const LANDSLIDE_ZONES: Partial<
+  Record<
+    HazardLayerId,
+    readonly {
+      rgb: readonly [number, number, number];
+      kind: LandslideZone["kind"];
+      designation: LandslideZone["designation"];
+    }[]
+  >
+> = {
+  "landslide-debris-flow": [
+    { rgb: [165, 0, 33], kind: "special-warning", designation: "designated" },
+    { rgb: [183, 51, 77], kind: "special-warning", designation: "planned" },
+    { rgb: [230, 200, 50], kind: "warning", designation: "designated" },
+    { rgb: [235, 211, 91], kind: "warning", designation: "planned" },
+  ],
+  "landslide-steep-slope": [
+    { rgb: [250, 40, 0], kind: "special-warning", designation: "designated" },
+    { rgb: [251, 83, 51], kind: "special-warning", designation: "planned" },
+    { rgb: [250, 230, 0], kind: "warning", designation: "designated" },
+    { rgb: [251, 235, 51], kind: "warning", designation: "planned" },
+  ],
+  "landslide-landslide": [
+    { rgb: [180, 0, 40], kind: "special-warning", designation: "designated" },
+    { rgb: [195, 51, 83], kind: "special-warning", designation: "planned" },
+    { rgb: [255, 153, 0], kind: "warning", designation: "designated" },
+    { rgb: [255, 173, 51], kind: "warning", designation: "planned" },
+  ],
+};
+
+/**
+ * Interpret a tile pixel as a landslide warning-zone kind, or return
+ * undefined when interpretation would be a guess: non-landslide layers,
+ * semi-transparent/anti-aliased edge pixels, the planned-zone dotted
+ * outline, and any color outside that layer's official legend palette
+ * (palettes differ per layer, so another layer's color is not read).
+ */
+export function landslideZoneForPixel(
+  layer: HazardLayerId,
+  rgba: Rgba,
+): LandslideZone | undefined {
+  if (rgba.a !== 255) return undefined;
+  const entry = LANDSLIDE_ZONES[layer]?.find(
+    (e) => e.rgb[0] === rgba.r && e.rgb[1] === rgba.g && e.rgb[2] === rgba.b,
+  );
+  if (!entry) return undefined;
+  const kindJa =
+    entry.kind === "special-warning"
+      ? "土砂災害特別警戒区域"
+      : "土砂災害警戒区域";
+  const designationJa = entry.designation === "designated" ? "指定済" : "指定予定";
+  return {
+    labelJa: `${kindJa}（${designationJa}）`,
+    kind: entry.kind,
+    designation: entry.designation,
+  };
 }
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
@@ -389,10 +484,16 @@ export interface HazardLayerResult {
   rgba?: Rgba;
   /**
    * Present only when the pixel exactly matches a verified legend color
-   * (currently the flood and tsunami layers). Absence means
+   * (flood, tsunami and storm-surge layers). Absence means
    * "not interpreted", never "shallow" or "safe".
    */
   depthBand?: InundationDepthBand;
+  /**
+   * Present only when the pixel exactly matches a verified legend color
+   * (landslide layers). Absence means "not interpreted", never
+   * "outside every warning zone" or "safe".
+   */
+  zone?: LandslideZone;
   tileUrl: string;
   /** Present when status is "error" */
   error?: string;
@@ -481,11 +582,16 @@ export async function getHazardAt(
         pixel.data.a > 0
           ? inundationDepthBandForPixel(layer.id, pixel.data)
           : undefined;
+      const zone =
+        pixel.data.a > 0
+          ? landslideZoneForPixel(layer.id, pixel.data)
+          : undefined;
       return {
         ...base,
         status: pixel.data.a > 0 ? "colored" : "not-colored",
         rgba: pixel.data,
         ...(depthBand ? { depthBand } : {}),
+        ...(zone ? { zone } : {}),
       };
     }),
   );
