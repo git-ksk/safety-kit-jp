@@ -3,8 +3,8 @@
 safety-kit-jp のコマンドラインインターフェースです。避難所検索
 （オフライン）、気象庁の警報・注意報、最近の地震、座標・住所のハザード判定、
 座標・住所の標高取得、座標・住所の地震ハザード確率取得、
-同梱データの更新を
-ターミナルから実行できます。出力には出典と取得・発表時刻、免責表示が
+同梱データの更新、警報・地震の新着を中継する
+ウォッチャーをターミナルから実行できます。出力には出典と取得・発表時刻、免責表示が
 含まれます。
 
 Command-line interface for safety-kit-jp: offline shelter search, JMA
@@ -57,6 +57,12 @@ safety-kit-jp shelters --address 神奈川県横浜市西区高島2丁目
 safety-kit-jp hazard --address 神奈川県横浜市西区高島2丁目
 safety-kit-jp elevation --address 神奈川県横浜市西区高島2丁目
 safety-kit-jp seismic --address 神奈川県横浜市西区高島2丁目
+
+# 警報・地震の新着をポーリング検出して中継（詳細は watcher のREADME）
+# 初回はベースライン保存のみ。--once は cron / launchd 用
+safety-kit-jp watch --once --area 神奈川
+safety-kit-jp watch --once --dry-run --notify-initial  # 送信せず内容だけ表示
+SAFETY_KIT_JP_NTFY_URL=https://ntfy.sh/<your-topic> safety-kit-jp watch --area 神奈川 --macos
 
 # 国土地理院から最新データを取得して同梱データを更新
 safety-kit-jp update-data

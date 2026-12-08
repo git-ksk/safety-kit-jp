@@ -33,6 +33,7 @@ timestamps, and never fabricates data on failure.
 | `@safety-kit-jp/shelters` | オフライン避難所検索（距離順・災害種別フィルタ） |
 | `@safety-kit-jp/cli` | コマンドラインインターフェース |
 | `@safety-kit-jp/mcp` | MCPアダプタ（避難所検索・警報・地震・ハザード判定・住所ジオコーディング・標高取得・地震ハザード確率をMCPツールとして公開） |
+| `@safety-kit-jp/watcher` | プッシュ中継ウォッチャー（警報・地震の新着をポーリング検出し ntfy / Discord / macOS通知へ中継） |
 
 データ更新とコード更新のリリースサイクルを分離するため、データは
 `@safety-kit-jp/data` に分離しています。
@@ -77,6 +78,13 @@ node packages/cli/dist/index.js elevation --address 神奈川県横浜市西区�
 # 表示し、0%とは表示しません。--case MAX で最大ケース（既定は平均）
 node packages/cli/dist/index.js seismic --lat 35.4657 --lon 139.6223
 node packages/cli/dist/index.js seismic --address 神奈川県横浜市西区高島2丁目
+
+# 警報・地震の新着をポーリング検出して中継（プッシュ中継ウォッチャー）
+# 初回はベースライン保存のみ。--once は cron / launchd 用、
+# --dry-run は送信・状態更新なしで内容だけ表示
+node packages/cli/dist/index.js watch --once --area 神奈川
+SAFETY_KIT_JP_NTFY_URL=https://ntfy.sh/<your-topic> \
+  node packages/cli/dist/index.js watch --area 神奈川 --macos
 ```
 
 災害種別: `flood`（洪水）`landslide`（崖崩れ・土石流・地滑り）
@@ -175,6 +183,19 @@ AIエージェントから避難所検索・警報・地震・ハザード判定
 低いことは安全を意味せず、データが無い地点は不明であり0%ではない）。
 すべての結果に出典・時刻と免責表示が含まれ、取得失敗時は
 データをでっち上げずエラーとして返します（fail-closed）。
+
+## 使い方（ウォッチャー）
+
+CLI / MCP のプル型では「気づかせる」ことができないため、警報・地震の
+新着（新規発表・解除・新しい地震）をポーリングで検出し、ntfy /
+Discord / macOS通知へ中継する `@safety-kit-jp/watcher` を用意しています
+（CLI の `watch` サブコマンド）。既定5分間隔・最小60秒（P2P地震情報の
+レート制限と気象庁フィードへの配慮）、状態ファイルで差分を取り、
+初回はベースラインとして通知しません。取得に失敗したサイクルは
+状態を変えずにスキップします（fail-closed）。通知先URLはCLI引数か
+環境変数からだけ受け取り、保存・ログ出力しません。cron / launchd の
+設定例を含む詳細は `packages/watcher/README.md` を参照してください。
+ポーリングの分だけ遅れるため、公式の緊急速報の代替ではありません。
 
 ## データ源と出典
 

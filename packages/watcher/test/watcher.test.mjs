@@ -1,0 +1,360 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  createDiscordSink,
+  createMacOsSink,
+  createNtfySink,
+  createStdoutSink,
+  diffState,
+  formatEventMessage,
+  loadStateFile,
+  parseState,
+  pollOnce,
+  resolveIntervalSec,
+  saveStateFile,
+  serializeState,
+  snapshotState,
+  watchLoop,
+} from "../dist/index.js";
+
+// All tests are offline: fetchers and sink fetches are injected mocks.
+
+const warnSource = {
+  name: "気象庁",
+  url: "https://example.invalid/bulletin.xml",
+  retrievedAt: "2026-12-09T00:00:00.000Z",
+  publishedAt: "2026-12-09T00:00:00+09:00",
+};
+const quakeSource = {
+  name: "P2P地震情報",
+  url: "https://api.p2pquake.net/v2/jma/quake?limit=10",
+  retrievedAt: "2026-12-09T00:00:00.000Z",
+};
+const sources = { warnings: warnSource, quakes: quakeSource };
+
+const heavyRain = {
+  kindName: "大雨警報",
+  kindCode: "03",
+  status: "発表",
+  areaName: "神奈川県",
+  areaCode: "140000",
+  announcedAt: "2026-12-09T00:00:00+09:00",
+};
+const strongWind = {
+  kindName: "強風注意報",
+  kindCode: "15",
+  status: "継続",
+  areaName: "神奈川県",
+  areaCode: "140000",
+};
+const quake1 = {
+  time: "2026-12-09 00:01:00",
+  hypocenterName: "神奈川県東部",
+  magnitude: 4.2,
+  depthKm: 30,
+  lat: 35.4,
+  lon: 139.6,
+  maxScale: 30,
+  maxScaleLabel: "震度3",
+};
+const quake2 = { ...quake1, time: "2026-12-09 01:02:00", maxScale: 40, maxScaleLabel: "震度4" };
+
+test("diff: first run is a silent baseline unless notifyInitial", () => {
+  assert.deepEqual(diffState(null, [heavyRain], [quake1], sources), []);
+  const events = diffState(null, [heavyRain], [quake1], sources, {
+    notifyInitial: true,
+  });
+  assert.deepEqual(events.map((e) => e.kind), ["warning-new", "quake-new"]);
+});
+
+test("diff: new warning, cleared warning, new quake, no change", () => {
+  const prev = snapshotState([heavyRain], [quake1]);
+
+  // No change (status 発表 -> 継続 is not a new event).
+  const continued = { ...heavyRain, status: "継続" };
+  assert.deepEqual(diffState(prev, [continued], [quake1], sources), []);
+
+  // New warning appears alongside the existing one.
+  let events = diffState(prev, [heavyRain, strongWind], [quake1], sources);
+  assert.deepEqual(events.map((e) => e.kind), ["warning-new"]);
+  assert.match(events[0].title, /強風注意報/);
+
+  // Warning clears.
+  events = diffState(prev, [], [quake1], sources);
+  assert.deepEqual(events.map((e) => e.kind), ["warning-cleared"]);
+  assert.match(events[0].title, /解除/);
+  assert.match(events[0].title, /大雨警報/);
+
+  // New quake; a revised report of the known quake does not re-notify.
+  const revised = { ...quake1, magnitude: 4.4, maxScale: 40, maxScaleLabel: "震度4" };
+  events = diffState(prev, [heavyRain], [quake2, revised], sources);
+  assert.deepEqual(events.map((e) => e.kind), ["quake-new"]);
+  assert.match(events[0].title, /震度4/);
+});
+
+test("state persistence round-trip and fail-closed parsing", async () => {
+  const state = snapshotState([heavyRain, strongWind], [quake1, quake2]);
+  const parsed = parseState(serializeState(state));
+  assert.equal(parsed.ok, true);
+  assert.deepEqual(parsed.data, state);
+
+  assert.equal(parseState("not json").ok, false);
+  assert.equal(parseState('{"version":2}').ok, false);
+  assert.equal(
+    parseState('{"version":1,"updatedAt":"x","warnings":{"k":{"kindName":1}},"quakes":[]}').ok,
+    false,
+  );
+
+  const dir = await mkdtemp(join(tmpdir(), "skj-watcher-"));
+  const path = join(dir, "nested", "state.json");
+  // Missing file = first run, not an error.
+  const missing = await loadStateFile(path);
+  assert.equal(missing.ok, true);
+  assert.equal(missing.data, null);
+
+  assert.equal((await saveStateFile(path, state)).ok, true);
+  const loaded = await loadStateFile(path);
+  assert.equal(loaded.ok, true);
+  assert.deepEqual(loaded.data, state);
+  assert.match(await readFile(path, "utf8"), /大雨警報/);
+
+  // Corrupt file must error, never silently reset to a baseline.
+  await writeFile(path, "{broken", "utf8");
+  assert.equal((await loadStateFile(path)).ok, false);
+});
+
+test("interval floor respects upstream rate limits", () => {
+  assert.equal(resolveIntervalSec(undefined).data, 300);
+  assert.equal(resolveIntervalSec(60).ok, true);
+  assert.equal(resolveIntervalSec(59).ok, false);
+  assert.equal(resolveIntervalSec(Number.NaN).ok, false);
+});
+
+test("formatEventMessage carries source, times and disclaimer", () => {
+  const [event] = diffState(null, [heavyRain], [], sources, { notifyInitial: true });
+  const message = formatEventMessage(event);
+  assert.match(message, /大雨警報/);
+  assert.match(message, /出典: 気象庁 https:\/\/example\.invalid\/bulletin\.xml/);
+  assert.match(message, /取得時刻: 2026-12-09T00:00:00\.000Z/);
+  assert.match(message, /発表・発生時刻: 2026-12-09T00:00:00\+09:00/);
+  assert.match(message, /公式の緊急速報の代替ではありません/);
+});
+
+function recordingFetch(calls, status = 200) {
+  return async (url, init) => {
+    calls.push({ url, init });
+    return new Response("ok", { status });
+  };
+}
+
+test("ntfy sink posts plain-text message to the topic URL", async () => {
+  const calls = [];
+  const sinkRes = createNtfySink("https://ntfy.example.invalid/my-topic", {
+    fetchFn: recordingFetch(calls),
+  });
+  assert.equal(sinkRes.ok, true);
+  const [event] = diffState(null, [], [quake1], sources, { notifyInitial: true });
+  assert.equal((await sinkRes.data.send(event)).ok, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "https://ntfy.example.invalid/my-topic");
+  assert.equal(calls[0].init.method, "POST");
+  assert.match(calls[0].init.body, /震度3/);
+  assert.match(calls[0].init.body, /出典: P2P地震情報/);
+  assert.match(calls[0].init.headers["user-agent"], /safety-kit-jp/);
+});
+
+test("discord sink posts JSON content and truncates to the limit", async () => {
+  const calls = [];
+  const sinkRes = createDiscordSink("https://discord.example.invalid/webhook/secret", {
+    fetchFn: recordingFetch(calls),
+  });
+  assert.equal(sinkRes.ok, true);
+  const [event] = diffState(null, [heavyRain], [], sources, { notifyInitial: true });
+  const long = { ...event, body: "あ".repeat(5000) };
+  assert.equal((await sinkRes.data.send(long)).ok, true);
+  const payload = JSON.parse(calls[0].init.body);
+  assert.ok(payload.content.length <= 2000);
+  assert.match(payload.content, /大雨警報/);
+});
+
+test("sink failures are values and never leak the target URL", async () => {
+  const secretUrl = "https://discord.example.invalid/webhook/SECRET-TOKEN";
+  const httpFail = createDiscordSink(secretUrl, {
+    fetchFn: recordingFetch([], 500),
+  }).data;
+  const [event] = diffState(null, [], [quake1], sources, { notifyInitial: true });
+  const res = await httpFail.send(event);
+  assert.equal(res.ok, false);
+  assert.match(res.error, /HTTP 500/);
+  assert.doesNotMatch(res.error, /SECRET-TOKEN/);
+
+  const netFail = createNtfySink("https://ntfy.example.invalid/SECRET-TOPIC", {
+    fetchFn: async () => {
+      throw new Error("offline");
+    },
+  }).data;
+  const res2 = await netFail.send(event);
+  assert.equal(res2.ok, false);
+  assert.doesNotMatch(res2.error, /SECRET-TOPIC/);
+
+  // Invalid targets are rejected at construction, fail-closed.
+  assert.equal(createNtfySink("not-a-url").ok, false);
+  assert.equal(createDiscordSink("ftp://example.invalid/x").ok, false);
+});
+
+test("macOS sink passes title/body as argv, not interpolated script", async () => {
+  const calls = [];
+  const sink = createMacOsSink(async (command, args) => {
+    calls.push({ command, args });
+    return { code: 0, stderr: "" };
+  });
+  const [event] = diffState(null, [heavyRain], [], sources, { notifyInitial: true });
+  assert.equal((await sink.send(event)).ok, true);
+  assert.equal(calls[0].command, "osascript");
+  assert.match(calls[0].args[1], /display notification \(item 2 of argv\)/);
+  assert.equal(calls[0].args[2], event.title);
+  assert.match(calls[0].args[3], /大雨警報/);
+  assert.doesNotMatch(calls[0].args[1], /大雨警報/);
+
+  const failing = createMacOsSink(async () => ({ code: 1, stderr: "nope" }));
+  assert.equal((await failing.send(event)).ok, false);
+});
+
+const okWarnings = (warnings) => async () => ({
+  ok: true,
+  data: { title: "気象警報・注意報", warnings },
+  source: warnSource,
+});
+const okQuakes = (quakes) => async () => ({ ok: true, data: quakes, source: quakeSource });
+
+test("pollOnce: baseline, then events dispatched to sinks", async () => {
+  const printed = [];
+  const sinks = [createStdoutSink((line) => printed.push(line))];
+
+  const first = await pollOnce({
+    prev: null,
+    sinks,
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([quake1]),
+    log: () => {},
+  });
+  assert.equal(first.status, "ok");
+  assert.equal(first.baseline, true);
+  assert.equal(first.events.length, 0);
+  assert.equal(printed.length, 0);
+  assert.ok(first.nextState);
+
+  const second = await pollOnce({
+    prev: first.nextState,
+    sinks,
+    fetchWarnings: okWarnings([heavyRain, strongWind]),
+    fetchQuakes: okQuakes([quake2, quake1]),
+    log: () => {},
+  });
+  assert.deepEqual(second.events.map((e) => e.kind), ["warning-new", "quake-new"]);
+  assert.equal(printed.length, 2);
+  assert.match(printed[0], /強風注意報/);
+});
+
+test("pollOnce: fetch failure skips cycle and keeps state (fail-closed)", async () => {
+  const prev = snapshotState([heavyRain], [quake1]);
+  const outcome = await pollOnce({
+    prev,
+    sinks: [createStdoutSink(() => assert.fail("must not notify"))],
+    fetchWarnings: async () => ({
+      ok: false,
+      error: { kind: "network", message: "offline" },
+    }),
+    fetchQuakes: okQuakes([]),
+    log: () => {},
+  });
+  assert.equal(outcome.status, "fetch-failed");
+  assert.equal(outcome.events.length, 0);
+  assert.equal(outcome.nextState, prev);
+  assert.match(outcome.errors[0], /warnings fetch failed/);
+});
+
+test("pollOnce: sink failure is reported, other sinks still receive", async () => {
+  const printed = [];
+  const broken = {
+    name: "broken",
+    send: async () => ({ ok: false, error: "boom" }),
+  };
+  const outcome = await pollOnce({
+    prev: snapshotState([], []),
+    sinks: [broken, createStdoutSink((line) => printed.push(line))],
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    log: () => {},
+  });
+  assert.equal(outcome.status, "ok");
+  assert.equal(outcome.sinkFailures.length, 1);
+  assert.equal(outcome.sinkFailures[0].sink, "broken");
+  assert.equal(printed.length, 1);
+  // State advances so healthy sinks are not re-notified next cycle.
+  assert.ok(outcome.nextState.warnings["140000|03"]);
+});
+
+test("pollOnce: dry-run logs events, calls no sink, keeps state", async () => {
+  const logs = [];
+  const prev = snapshotState([], []);
+  const outcome = await pollOnce({
+    prev,
+    sinks: [createStdoutSink(() => assert.fail("dry-run must not send"))],
+    dryRun: true,
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([quake1]),
+    log: (line) => logs.push(line),
+  });
+  assert.equal(outcome.events.length, 2);
+  assert.equal(outcome.nextState, prev);
+  assert.match(logs.join("\n"), /dry-run.*would notify/s);
+});
+
+test("watchLoop: persists state across cycles, rejects bad interval/state", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "skj-watcher-loop-"));
+  const statePath = join(dir, "state.json");
+  let warnings = [heavyRain];
+  const printed = [];
+  const res = await watchLoop({
+    statePath,
+    intervalSec: 60,
+    maxCycles: 2,
+    sinks: [createStdoutSink((line) => printed.push(line))],
+    fetchWarnings: async () => okWarnings(warnings)(),
+    fetchQuakes: okQuakes([quake1]),
+    sleep: async () => {
+      warnings = []; // warning clears before cycle 2
+    },
+    log: () => {},
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.data.cycles, 2);
+  // Cycle 1 baseline (silent), cycle 2 cleared event.
+  assert.equal(printed.length, 1);
+  assert.match(printed[0], /解除/);
+  const saved = await loadStateFile(statePath);
+  assert.deepEqual(Object.keys(saved.data.warnings), []);
+
+  const badInterval = await watchLoop({
+    intervalSec: 10,
+    sinks: [],
+    fetchWarnings: okWarnings([]),
+    fetchQuakes: okQuakes([]),
+    log: () => {},
+  });
+  assert.equal(badInterval.ok, false);
+
+  await writeFile(statePath, "{broken", "utf8");
+  const badState = await watchLoop({
+    statePath,
+    sinks: [],
+    fetchWarnings: okWarnings([]),
+    fetchQuakes: okQuakes([]),
+    log: () => {},
+  });
+  assert.equal(badState.ok, false);
+});

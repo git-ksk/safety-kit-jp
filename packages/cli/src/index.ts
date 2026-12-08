@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { createRequire } from "node:module";
 import {
@@ -20,6 +21,18 @@ import {
   type JshisCase,
 } from "@safety-kit-jp/core";
 import { searchShelters } from "@safety-kit-jp/shelters";
+import {
+  createDiscordSink,
+  createMacOsSink,
+  createNtfySink,
+  createStdoutSink,
+  loadStateFile,
+  pollOnce,
+  resolveIntervalSec,
+  saveStateFile,
+  watchLoop,
+  type NotificationSink,
+} from "@safety-kit-jp/watcher";
 
 const DISASTER_LABELS: Record<DisasterType, string> = {
   flood: "洪水",
@@ -39,14 +52,28 @@ const HAZARD_STATUS_LABELS: Record<HazardStatus, string> = {
   error: "取得エラー（不明・安全を意味しません）",
 };
 
+/** Flags that take no value (watch subcommand). */
+const BOOLEAN_FLAGS = new Set([
+  "once",
+  "dry-run",
+  "notify-initial",
+  "macos",
+  "stdout",
+]);
+
 function parseArgs(argv: string[]): { cmd?: string; opts: Map<string, string> } {
   const opts = new Map<string, string>();
   let cmd: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a.startsWith("--")) {
-      opts.set(a.slice(2), argv[i + 1] ?? "");
-      i++;
+      const name = a.slice(2);
+      if (BOOLEAN_FLAGS.has(name)) {
+        opts.set(name, "true");
+      } else {
+        opts.set(name, argv[i + 1] ?? "");
+        i++;
+      }
     } else if (!cmd) {
       cmd = a;
     }
@@ -64,6 +91,9 @@ function usage(): void {
   safety-kit-jp hazard (--lat <緯度> --lon <経度> | --address <住所>) [--layers <レイヤー,レイヤー>] [--zoom <2-17>]
   safety-kit-jp elevation (--lat <緯度> --lon <経度> | --address <住所>)
   safety-kit-jp seismic (--lat <緯度> --lon <経度> | --address <住所>) [--case AVR|MAX]
+  safety-kit-jp watch [--once] [--interval <秒>] [--area <地域>] [--min-scale <震度>]
+                      [--state <パス>] [--notify-initial] [--dry-run]
+                      [--stdout] [--ntfy <URL>] [--discord <URL>] [--macos]
   safety-kit-jp update-data
 
 ハザードレイヤー (--layers): ${HAZARD_LAYERS.map((l) => l.id).join(" | ")}
@@ -88,6 +118,15 @@ seismic は今後30年間に震度5弱/5強/6弱/6強以上となる確率（250
 メッシュの代表値、2024年版・全ての地震、--case 省略時は平均ケース）
 を表示します。確率が低いことは安全を意味しません。データが無い地点
 では確率不明と表示し、0%とは表示しません。
+
+watch は警報・地震の新着をポーリングで検出し、ntfy / Discord /
+macOS通知へ中継します（既定は標準出力、5分間隔・最小60秒）。
+初回はベースラインとして状態を保存するだけで通知しません
+（--notify-initial で通知）。--once は cron / launchd 用に1回だけ
+実行します。--dry-run は送信も状態更新もせず内容だけ表示します。
+通知先URLは環境変数 SAFETY_KIT_JP_NTFY_URL /
+SAFETY_KIT_JP_DISCORD_WEBHOOK_URL でも指定できます。状態ファイルの
+既定は ~/.safety-kit-jp/watch-state.json です。
 
 注意: 本ツールは公式の緊急速報の代替ではありません。避難所データは
 最新でない場合があります。最新の指定状況は各市町村にご確認ください。`);
@@ -382,6 +421,112 @@ async function main(): Promise<number> {
     console.log(`※ ${d.disclaimer}`);
     console.log(`出典: ${res.source.name} ${res.source.url}`);
     console.log(`取得時刻: ${res.source.retrievedAt}`);
+    return 0;
+  }
+
+  if (cmd === "watch") {
+    // Push-relay watcher (@safety-kit-jp/watcher): poll warnings/quakes,
+    // diff against the state file, relay new/cleared events to sinks.
+    // Notification target URLs are credentials: CLI args / env only,
+    // never logged, never written to the state file.
+    const sinks: NotificationSink[] = [];
+    const ntfyUrl = opts.get("ntfy") || process.env.SAFETY_KIT_JP_NTFY_URL;
+    if (ntfyUrl) {
+      const sink = createNtfySink(ntfyUrl);
+      if (!sink.ok) {
+        console.error(`エラー (${sink.error.kind}): ${sink.error.message}`);
+        return 2;
+      }
+      sinks.push(sink.data);
+    }
+    const discordUrl =
+      opts.get("discord") || process.env.SAFETY_KIT_JP_DISCORD_WEBHOOK_URL;
+    if (discordUrl) {
+      const sink = createDiscordSink(discordUrl);
+      if (!sink.ok) {
+        console.error(`エラー (${sink.error.kind}): ${sink.error.message}`);
+        return 2;
+      }
+      sinks.push(sink.data);
+    }
+    if (opts.has("macos")) sinks.push(createMacOsSink());
+    if (opts.has("stdout") || sinks.length === 0) {
+      sinks.unshift(createStdoutSink());
+    }
+
+    const interval = resolveIntervalSec(
+      opts.has("interval") ? Number(opts.get("interval")) : undefined,
+    );
+    if (!interval.ok) {
+      console.error(`エラー (${interval.error.kind}): ${interval.error.message}`);
+      return 2;
+    }
+    let minScale: number | undefined;
+    if (opts.has("min-scale")) {
+      const v = Number(opts.get("min-scale"));
+      if (!Number.isFinite(v) || v <= 0) {
+        console.error(`不明な震度: ${opts.get("min-scale")}`);
+        return 2;
+      }
+      minScale = v >= 10 ? v : v * 10;
+    }
+    const statePath =
+      opts.get("state") || join(homedir(), ".safety-kit-jp", "watch-state.json");
+    const common = {
+      sinks,
+      area: opts.get("area") || undefined,
+      minScale,
+      notifyInitial: opts.has("notify-initial"),
+      dryRun: opts.has("dry-run"),
+    };
+
+    if (opts.has("once")) {
+      const loaded = await loadStateFile(statePath);
+      if (!loaded.ok) {
+        console.error(`エラー (${loaded.error.kind}): ${loaded.error.message}`);
+        return 1;
+      }
+      const outcome = await pollOnce({ ...common, prev: loaded.data });
+      if (outcome.status !== "ok") return 1;
+      console.log(
+        `[watch] 警報・注意報 ${outcome.warningsCount}件 / 地震 ${outcome.quakesCount}件 / ` +
+          `通知イベント ${outcome.events.length}件` +
+          `${outcome.baseline ? "（初回ベースライン）" : ""}` +
+          `${common.dryRun ? "（dry-run: 送信・状態更新なし）" : ""}`,
+      );
+      console.log(`状態ファイル: ${statePath}`);
+      if (!common.dryRun && outcome.nextState) {
+        const saved = await saveStateFile(statePath, outcome.nextState);
+        if (!saved.ok) {
+          console.error(`エラー (${saved.error.kind}): ${saved.error.message}`);
+          return 1;
+        }
+      }
+      return outcome.sinkFailures.length > 0 ? 1 : 0;
+    }
+
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    process.on("SIGINT", stop);
+    process.on("SIGTERM", stop);
+    console.log(
+      `[watch] ポーリング開始: ${interval.data}秒間隔` +
+        `${common.area ? ` / 地域: ${common.area}` : ""}` +
+        ` / 通知先: ${sinks.map((s) => s.name).join(", ")}` +
+        `${common.dryRun ? "（dry-run）" : ""}（Ctrl+Cで停止）`,
+    );
+    console.log(`状態ファイル: ${statePath}`);
+    const res = await watchLoop({
+      ...common,
+      statePath,
+      intervalSec: interval.data,
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      console.error(`エラー (${res.error.kind}): ${res.error.message}`);
+      return res.error.kind === "invalid-input" ? 2 : 1;
+    }
+    console.log(`[watch] 停止しました（${res.data.cycles}サイクル）`);
     return 0;
   }
 

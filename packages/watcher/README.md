@@ -1,0 +1,160 @@
+# @safety-kit-jp/watcher
+
+警報・地震の新着をポーリングで検出し、ntfy / Discord / macOS通知へ
+中継するプッシュ中継ウォッチャーです。CLI / MCP は「聞かれたら答える」
+プル型ですが、ウォッチャーは「気づかせる」ための出口です。
+
+Push-relay watcher for safety-kit-jp: polls JMA warnings and P2P
+quakes, diffs against persisted state, and relays new/cleared events
+to stdout, ntfy, Discord, or macOS notifications.
+
+core（取得クライアント、副作用なし）とは別パッケージにしています。
+ウォッチャーは状態ファイル・タイマー・通知先という副作用と認証情報を
+持つため、`@safety-kit-jp/mcp` と同じく core の上のアダプタとして
+分離し、クライアントだけ欲しい利用者に中継機構を背負わせません。
+
+## 使い方（CLI）
+
+```bash
+npm install
+npm run build
+
+# 1回だけ確認（cron / launchd 向け）。初回はベースラインとして
+# 状態を保存するだけで通知しません
+node packages/cli/dist/index.js watch --once --area 神奈川
+
+# 送信せず、通知されるはずの内容だけ表示（状態も進めません）
+node packages/cli/dist/index.js watch --once --dry-run --notify-initial
+
+# 常駐ポーリング（既定5分間隔、最小60秒）+ ntfy へ中継
+SAFETY_KIT_JP_NTFY_URL=https://ntfy.sh/<your-topic> \
+  node packages/cli/dist/index.js watch --area 神奈川
+
+# Discord webhook + macOS通知
+SAFETY_KIT_JP_DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/... \
+  node packages/cli/dist/index.js watch --macos --min-scale 3
+```
+
+オプション:
+
+| オプション | 内容 |
+| --- | --- |
+| `--once` | 1サイクルだけ実行して終了（cron / launchd 用） |
+| `--interval <秒>` | ポーリング間隔。既定300秒、最小60秒（P2P地震情報のレート制限 10req/分と気象庁フィードへの配慮） |
+| `--area <地域>` | 警報・注意報を地域名（部分一致）/地域コード（前方一致）で絞り込み |
+| `--min-scale <震度>` | 地震の最小震度（`3` または P2P scale値 `30`） |
+| `--state <パス>` | 状態ファイル。既定 `~/.safety-kit-jp/watch-state.json` |
+| `--notify-initial` | 初回（ベースライン）でも現在発表中の警報・最近の地震を通知 |
+| `--dry-run` | 通知を送らず内容だけ表示。状態ファイルも更新しない |
+| `--stdout` | 標準出力へ通知（通知先未指定時の既定） |
+| `--ntfy <URL>` | ntfy トピックURLへ送信（環境変数 `SAFETY_KIT_JP_NTFY_URL` でも可） |
+| `--discord <URL>` | Discord webhook URLへ送信（環境変数 `SAFETY_KIT_JP_DISCORD_WEBHOOK_URL` でも可） |
+| `--macos` | macOS通知（osascript）。明示指定時のみ |
+
+通知先URLは事実上の認証情報です。リポジトリや状態ファイルには保存されず、
+CLI引数か環境変数からだけ受け取り、エラーメッセージやログにも出しません。
+環境変数の方がシェル履歴に残りにくいため推奨します。
+
+終了コード（`--once` 時）: `0`=正常、`1`=取得失敗または通知先への
+送信失敗、`2`=使い方の誤り。常駐モードでは取得失敗のサイクルを
+スキップして継続します。
+
+## 仕組みと fail-closed な振る舞い
+
+- 1サイクルで気象庁フィード+集約通報と P2P地震情報を取得し、前回
+  スナップショット（状態ファイル）と差分を取ります。新規発表・解除・
+  新しい地震だけを通知します。警報の「発表→継続」や、同じ地震の
+  改訂報告（マグニチュード修正など）では再通知しません。
+- 初回はベースラインとして状態を保存するだけで通知しません
+  （`--notify-initial` で通知もできます）。
+- どちらかの取得に失敗したら、そのサイクル全体をスキップして状態を
+  変えません。片方だけ進めると、欠けたデータから「解除」を
+  でっち上げる恐れがあるためです。
+- 状態ファイルが壊れている場合は、ベースライン扱いで通知を
+  洪水させず、エラーで終了します。
+- 通知先の送信失敗はログと終了コードで知らせますが、他の通知先への
+  送信は止めません。状態は進めるため、壊れた通知先のせいで正常な
+  通知先へ毎サイクル再送されることはありません（その分、失敗した
+  通知は再送されません）。
+- すべての通知に出典・発表/発生時刻・取得時刻と、公式緊急速報の
+  代替ではない旨の短い免責が含まれます。
+
+## cron / launchd 例
+
+cron（5分ごと、`--once`）:
+
+```cron
+*/5 * * * * SAFETY_KIT_JP_NTFY_URL=https://ntfy.sh/<your-topic> /usr/local/bin/node /path/to/safety-kit-jp/packages/cli/dist/index.js watch --once --area 神奈川 >> ~/safety-kit-jp-watch.log 2>&1
+```
+
+launchd（`~/Library/LaunchAgents/jp.safety-kit.watch.plist`、常駐）:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>jp.safety-kit.watch</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/node</string>
+    <string>/path/to/safety-kit-jp/packages/cli/dist/index.js</string>
+    <string>watch</string>
+    <string>--area</string><string>神奈川</string>
+    <string>--macos</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>SAFETY_KIT_JP_NTFY_URL</key>
+    <string>https://ntfy.sh/&lt;your-topic&gt;</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>/tmp/safety-kit-jp-watch.log</string>
+  <key>StandardErrorPath</key><string>/tmp/safety-kit-jp-watch.log</string>
+</dict>
+</plist>
+```
+
+```bash
+launchctl load ~/Library/LaunchAgents/jp.safety-kit.watch.plist
+```
+
+## ライブラリとして
+
+```ts
+import {
+  createNtfySink,
+  createStdoutSink,
+  watchLoop,
+} from "@safety-kit-jp/watcher";
+
+const ntfy = createNtfySink(process.env.SAFETY_KIT_JP_NTFY_URL!);
+if (!ntfy.ok) throw new Error(ntfy.error.message);
+
+const controller = new AbortController();
+process.on("SIGINT", () => controller.abort());
+await watchLoop({
+  statePath: "~/.safety-kit-jp/watch-state.json", // 実際のパスに展開すること
+  intervalSec: 300,
+  area: "神奈川",
+  sinks: [createStdoutSink(), ntfy.data],
+  signal: controller.signal,
+});
+```
+
+`pollOnce`（1サイクル）、`diffState`（差分）、`loadStateFile` /
+`saveStateFile`（状態の永続化）も公開しています。取得関数と通知先の
+fetch は注入できるため、テストはネットワークなしで実行できます。
+
+## ⚠️ 注意 / Disclaimer
+
+本ツールは公式の緊急速報（緊急地震速報・Jアラート等）の代替では
+ありません。ポーリング間隔の分だけ遅れますし、取得に失敗した
+サイクルでは何も届きません。緊急時は自治体・気象庁・報道機関の
+公式情報を確認してください。データ源: 気象庁 防災情報XML、
+P2P地震情報 API（レート制限 1分10リクエスト）。
+
+## ライセンス
+
+MIT
