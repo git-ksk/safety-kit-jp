@@ -743,6 +743,7 @@ async function main(): Promise<number> {
       console.log(
         `[watch] 警報・注意報 ${outcome.warningsCount}件 / 地震 ${outcome.quakesCount}件 / ` +
           `通知イベント ${outcome.events.length}件` +
+          `${outcome.pendingNotifications ? ` / 未達通知 ${outcome.pendingNotifications}件（次回再送）` : ""}` +
           `${outcome.baseline ? "（初回ベースライン）" : ""}` +
           `${common.dryRun ? "（dry-run: 送信・状態更新なし）" : ""}`,
       );
@@ -754,7 +755,12 @@ async function main(): Promise<number> {
           return 1;
         }
       }
-      return outcome.sinkFailures.length > 0 ? 1 : 0;
+      // Undelivered (queued-for-retry) notifications also fail the
+      // run so cron monitoring notices; dry-run sends nothing.
+      return !common.dryRun &&
+        (outcome.sinkFailures.length > 0 || outcome.pendingNotifications > 0)
+        ? 1
+        : 0;
     }
 
     const controller = new AbortController();

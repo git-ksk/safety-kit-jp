@@ -33,11 +33,14 @@ export * from "./sinks.js";
  * failed could fabricate "cleared" events from missing data.
  * - A corrupt/unreadable state file aborts instead of being treated as
  * a first run, which would flood sinks with "new" events.
- * - Sink failures are logged and reported, never thrown, and do not
- * block other sinks. State still advances after a sink failure (the
- * failure is surfaced via the outcome / CLI exit code) so a broken
- * destination cannot cause the healthy sinks to be re-notified every
- * cycle.
+ * - Sink failures are logged and reported, never thrown (a sink that
+ * throws is caught and treated as a failure value), and do not block
+ * other sinks. The snapshot still advances after a sink failure so a
+ * broken destination cannot cause the healthy sinks to be re-notified
+ * every cycle; instead the failed (sink, event) pair is kept in the
+ * state's pending outbox and retried on later cycles, oldest first,
+ * until it is delivered, exhausts MAX_PENDING_ATTEMPTS, or goes stale
+ * (MAX_PENDING_AGE_MS). Giving up is always logged, never silent.
  *
  * Why a separate package instead of a core module: core is fetch
  * clients with no side effects; the watcher owns state files, timers,
@@ -64,6 +67,25 @@ export const MIN_INTERVAL_SEC = 60;
 export const MAX_INTERVAL_SEC = 86_400;
 /** Seen-quake keys retained in state (newest first). */
 export const MAX_SEEN_QUAKES = 200;
+/**
+ * Pending (undelivered) notifications retained in state. Bounds state
+ * growth when a sink stays broken; overflow drops the oldest entries
+ * and logs each drop.
+ */
+export const MAX_PENDING_NOTIFICATIONS = 100;
+/**
+ * Delivery attempts per pending notification, including the first
+ * failed send. At the default 5-minute interval this retries for
+ * about an hour (covers e.g. Discord rate limiting) before giving up
+ * with a log line.
+ */
+export const MAX_PENDING_ATTEMPTS = 12;
+/**
+ * Pending notifications older than this are dropped as stale: a
+ * disaster notice delivered a week late is misleading, and this also
+ * bounds entries whose sink was removed from the configuration.
+ */
+export const MAX_PENDING_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 export interface WarningSnapshotEntry {
   kindName: string;
@@ -74,6 +96,24 @@ export interface WarningSnapshotEntry {
   announcedAt?: string;
 }
 
+/**
+ * One undelivered notification in the state's outbox: the event plus
+ * the name of the sink that failed to receive it. The sink is matched
+ * by name on retry, so credentials (webhook/topic URLs) are never
+ * stored in state. Entries are retried oldest first.
+ */
+export interface PendingNotification {
+  /** Name of the sink that must receive this event, e.g. "discord". */
+  sink: string;
+  event: WatchEvent;
+  /** Delivery attempts so far, including the first failed send. */
+  attempts: number;
+  /** ISO 8601 time of the first failed send (staleness bound). */
+  firstFailedAt: string;
+  /** Most recent failure message (never contains the sink URL). */
+  lastError: string;
+}
+
 export interface WatchState {
   version: 1;
   /** ISO 8601 time this snapshot was taken. */
@@ -82,6 +122,12 @@ export interface WatchState {
   warnings: Record<string, WarningSnapshotEntry>;
   /** Seen quake keys (quakeKey()), newest first, capped. */
   quakes: string[];
+  /**
+   * Undelivered notifications awaiting retry (see PendingNotification).
+   * Omitted when empty; absent in state files written before the
+   * outbox existed, which load as an empty outbox.
+   */
+  pending?: PendingNotification[];
 }
 
 /**
@@ -275,6 +321,43 @@ export function parseState(text: string): Result<WatchState> {
       return err("parse", `state file warning entry ${key} is malformed`);
     }
   }
+  if (s.pending !== undefined) {
+    if (!Array.isArray(s.pending)) {
+      return err("parse", "state file pending outbox is not an array");
+    }
+    const kinds = new Set(["warning-new", "warning-cleared", "quake-new"]);
+    for (const [i, p] of s.pending.entries()) {
+      const entry = p as Partial<PendingNotification> | null;
+      const event = entry?.event as Partial<WatchEvent> | undefined;
+      const source = event?.source as Partial<SourceInfo> | undefined;
+      if (
+        !entry ||
+        typeof entry !== "object" ||
+        typeof entry.sink !== "string" ||
+        entry.sink === "" ||
+        !Number.isInteger(entry.attempts) ||
+        (entry.attempts as number) < 1 ||
+        typeof entry.firstFailedAt !== "string" ||
+        !Number.isFinite(Date.parse(entry.firstFailedAt)) ||
+        typeof entry.lastError !== "string" ||
+        !event ||
+        typeof event !== "object" ||
+        !kinds.has(event.kind as string) ||
+        typeof event.key !== "string" ||
+        typeof event.title !== "string" ||
+        typeof event.body !== "string" ||
+        (event.occurredAt !== undefined && typeof event.occurredAt !== "string") ||
+        (event.locale !== undefined &&
+          !["ja", "easy", "en"].includes(event.locale)) ||
+        !source ||
+        typeof source.name !== "string" ||
+        typeof source.url !== "string" ||
+        typeof source.retrievedAt !== "string"
+      ) {
+        return err("parse", `state file pending entry ${i} is malformed`);
+      }
+    }
+  }
   return ok(s as WatchState, {
     name: "",
     url: "",
@@ -377,6 +460,13 @@ export interface PollOutcome {
   baseline: boolean;
   events: WatchEvent[];
   sinkFailures: SinkFailure[];
+  /**
+   * Undelivered notifications still queued for retry after this cycle
+   * (in nextState.pending). On dry-run this is the carried-over count.
+   */
+  pendingNotifications: number;
+  /** Pending notifications given up on this cycle (always logged). */
+  droppedNotifications: number;
   /** Fetch error messages when status is "fetch-failed". */
   errors: string[];
   /**
@@ -420,6 +510,8 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       baseline: options.prev === null,
       events: [],
       sinkFailures: [],
+      pendingNotifications: options.prev?.pending?.length ?? 0,
+      droppedNotifications: 0,
       errors,
       nextState: options.prev,
       warningsCount: 0,
@@ -428,9 +520,10 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   }
 
   const warnings = warningsRes.data.warnings;
+  const now = options.now?.() ?? new Date();
   // Merge previously seen quake keys so a quake that ages out of the
   // fetched window is not "new" again if it reappears; cap the list.
-  const fresh = snapshotState(warnings, quakesRes.data, options.now?.() ?? new Date());
+  const fresh = snapshotState(warnings, quakesRes.data, now);
   if (options.prev) {
     fresh.quakes = [...new Set([...fresh.quakes, ...options.prev.quakes])].slice(
       0,
@@ -444,18 +537,134 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   }, { notifyInitial: options.notifyInitial, lang: options.lang });
 
   const sinkFailures: SinkFailure[] = [];
+  let droppedNotifications = 0;
+  const pending: PendingNotification[] = [];
+
+  // A sink must return failures as values, but a buggy/custom sink may
+  // throw or return nothing; neither may crash the loop or block the
+  // other sinks, so normalize everything to an error string or null.
+  const trySend = async (
+    sink: NotificationSink,
+    event: WatchEvent,
+  ): Promise<string | null> => {
+    try {
+      const result = (await sink.send(event)) as
+        | { ok?: unknown; error?: unknown }
+        | undefined;
+      if (result?.ok === true) return null;
+      return typeof result?.error === "string"
+        ? result.error
+        : "sink returned no result";
+    } catch (e) {
+      return `sink threw: ${(e as Error)?.message ?? String(e)}`;
+    }
+  };
+
+  // Retry the outbox first (oldest first) so a recovered sink receives
+  // events in the order they happened, before this cycle's new events.
+  const carried = options.prev?.pending ?? [];
+  if (options.dryRun) {
+    if (carried.length > 0) {
+      log(`[watch] (dry-run) would retry ${carried.length} pending notification(s)`);
+    }
+    pending.push(...carried);
+  } else {
+    let unconfigured = 0;
+    for (const entry of carried) {
+      const ageMs = now.getTime() - Date.parse(entry.firstFailedAt);
+      if (!Number.isFinite(ageMs) || ageMs > MAX_PENDING_AGE_MS) {
+        droppedNotifications++;
+        log(
+          `[watch] dropping stale pending notification for sink ${entry.sink} ` +
+          `"${entry.event.title}" (first failed ${entry.firstFailedAt})`,
+        );
+        continue;
+      }
+      const sink = options.sinks.find((s) => s.name === entry.sink);
+      if (!sink) {
+        // Sink removed from the configuration: keep the entry (it may
+        // come back) until the staleness bound drops it.
+        unconfigured++;
+        pending.push(entry);
+        continue;
+      }
+      const error = await trySend(sink, entry.event);
+      if (error === null) {
+        log(
+          `[watch] pending notification delivered to sink ${entry.sink} ` +
+          `on attempt ${entry.attempts + 1}: "${entry.event.title}"`,
+        );
+        continue;
+      }
+      const attempts = entry.attempts + 1;
+      sinkFailures.push({ sink: entry.sink, eventTitle: entry.event.title, error });
+      if (attempts >= MAX_PENDING_ATTEMPTS) {
+        droppedNotifications++;
+        log(
+          `[watch] giving up on notification to sink ${entry.sink} ` +
+          `"${entry.event.title}" after ${attempts} attempts: ${error}`,
+        );
+      } else {
+        pending.push({ ...entry, attempts, lastError: error });
+        log(
+          `[watch] sink ${entry.sink} retry ${attempts}/${MAX_PENDING_ATTEMPTS} ` +
+          `failed for "${entry.event.title}": ${error}; will retry next cycle`,
+        );
+      }
+    }
+    if (unconfigured > 0) {
+      log(
+        `[watch] ${unconfigured} pending notification(s) kept: ` +
+        `their sink is not configured this run`,
+      );
+    }
+  }
+
   for (const event of events) {
     if (options.dryRun) {
       log(`[watch] (dry-run) would notify:\n${formatEventMessage(event)}`);
       continue;
     }
     for (const sink of options.sinks) {
-      const result = await sink.send(event);
-      if (!result.ok) {
-        sinkFailures.push({ sink: sink.name, eventTitle: event.title, error: result.error });
-        log(`[watch] sink ${sink.name} failed for "${event.title}": ${result.error}`);
+      const error = await trySend(sink, event);
+      if (error === null) continue;
+      sinkFailures.push({ sink: sink.name, eventTitle: event.title, error });
+      // The same notification may already be queued (e.g. a warning
+      // cleared and re-issued); do not queue a second copy.
+      const duplicate = pending.some(
+        (entry) =>
+          entry.sink === sink.name &&
+          entry.event.kind === event.kind &&
+          entry.event.key === event.key &&
+          entry.event.occurredAt === event.occurredAt &&
+          entry.event.title === event.title,
+      );
+      if (!duplicate) {
+        pending.push({
+          sink: sink.name,
+          event,
+          attempts: 1,
+          firstFailedAt: now.toISOString(),
+          lastError: error,
+        });
       }
+      log(
+        `[watch] sink ${sink.name} failed for "${event.title}": ${error}; ` +
+        `queued for retry next cycle`,
+      );
     }
+  }
+
+  if (!options.dryRun) {
+    while (pending.length > MAX_PENDING_NOTIFICATIONS) {
+      const dropped = pending.shift() as PendingNotification;
+      droppedNotifications++;
+      log(
+        `[watch] pending queue full (${MAX_PENDING_NOTIFICATIONS}); dropping ` +
+        `oldest notification for sink ${dropped.sink} "${dropped.event.title}"`,
+      );
+    }
+    if (pending.length > 0) fresh.pending = pending;
   }
 
   return {
@@ -463,6 +672,8 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     baseline: options.prev === null,
     events,
     sinkFailures,
+    pendingNotifications: options.dryRun ? carried.length : pending.length,
+    droppedNotifications,
     errors: [],
     nextState: options.dryRun ? options.prev : fresh,
     warningsCount: warnings.length,
@@ -530,6 +741,8 @@ export async function watchLoop(
       log(
         `[watch] cycle ${cycles}: warnings=${outcome.warningsCount} ` +
         `quakes=${outcome.quakesCount} events=${outcome.events.length}` +
+        `${outcome.pendingNotifications ? ` pending=${outcome.pendingNotifications}` : ""}` +
+        `${outcome.droppedNotifications ? ` dropped=${outcome.droppedNotifications}` : ""}` +
         `${outcome.baseline ? " (baseline)" : ""}` +
         `${options.dryRun ? " (dry-run)" : ""}`,
       );

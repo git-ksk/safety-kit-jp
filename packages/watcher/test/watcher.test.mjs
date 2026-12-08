@@ -11,6 +11,7 @@ import {
   diffState,
   formatEventMessage,
   loadStateFile,
+  MAX_PENDING_ATTEMPTS,
   parseState,
   pollOnce,
   resolveIntervalSec,
@@ -402,4 +403,169 @@ test("diff: lang easy/en localizes warning events, ja stays default", () => {
   assert.equal(ja[0].title, "警報・注意報: 神奈川県: 大雨警報");
   assert.equal(ja[0].locale, undefined);
   assert.match(formatEventMessage(ja[0]), /出典: 気象庁/);
+});
+
+const pendingEntry = (over = {}) => {
+  const [event] = diffState(null, [heavyRain], [], sources, {
+    notifyInitial: true,
+  });
+  return {
+    sink: "flaky",
+    event,
+    attempts: 1,
+    firstFailedAt: "2026-12-09T00:00:00.000Z",
+    lastError: "HTTP 429",
+    ...over,
+  };
+};
+const at = (iso) => () => new Date(iso);
+
+test("pollOnce: failed notification is queued and retried only to the failed sink", async () => {
+  let down = true;
+  const delivered = [];
+  const printed = [];
+  const flaky = {
+    name: "flaky",
+    send: async (event) => {
+      if (down) return { ok: false, error: "HTTP 429" };
+      delivered.push(event.title);
+      return { ok: true };
+    },
+  };
+  const sinks = [flaky, createStdoutSink((line) => printed.push(line))];
+
+  const first = await pollOnce({
+    prev: snapshotState([], []),
+    sinks,
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    log: () => {},
+  });
+  assert.equal(first.sinkFailures.length, 1);
+  assert.equal(first.pendingNotifications, 1);
+  assert.equal(first.nextState.pending.length, 1);
+  assert.equal(first.nextState.pending[0].sink, "flaky");
+  assert.equal(first.nextState.pending[0].attempts, 1);
+  assert.equal(printed.length, 1);
+  // The outbox survives a state round-trip; pre-outbox state (no
+  // pending field) still parses as an empty outbox.
+  const parsed = parseState(serializeState(first.nextState));
+  assert.equal(parsed.ok, true);
+  assert.deepEqual(parsed.data.pending, first.nextState.pending);
+  assert.equal(parseState(serializeState(snapshotState([], []))).ok, true);
+
+  down = false;
+  const second = await pollOnce({
+    prev: first.nextState,
+    sinks,
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    log: () => {},
+  });
+  // No new diff events, the queued one is delivered, and the healthy
+  // sink is not re-notified.
+  assert.equal(second.events.length, 0);
+  assert.equal(delivered.length, 1);
+  assert.match(delivered[0], /大雨警報/);
+  assert.equal(printed.length, 1);
+  assert.equal(second.pendingNotifications, 0);
+  assert.equal(second.nextState.pending, undefined);
+});
+
+test("pollOnce: a throwing sink is a failure value, other sinks survive", async () => {
+  const printed = [];
+  const throwing = {
+    name: "throwing",
+    send: async () => {
+      throw new Error("kaboom");
+    },
+  };
+  const outcome = await pollOnce({
+    prev: snapshotState([], []),
+    sinks: [throwing, createStdoutSink((line) => printed.push(line))],
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    log: () => {},
+  });
+  assert.equal(outcome.status, "ok");
+  assert.equal(outcome.sinkFailures.length, 1);
+  assert.match(outcome.sinkFailures[0].error, /sink threw: kaboom/);
+  assert.equal(printed.length, 1);
+  assert.equal(outcome.pendingNotifications, 1);
+});
+
+test("pollOnce: pending gives up after max attempts, stale and unconfigured handling", async () => {
+  const failing = {
+    name: "flaky",
+    send: async () => ({ ok: false, error: "still down" }),
+  };
+  const prevWith = (entry) => ({
+    ...snapshotState([heavyRain], []),
+    pending: [entry],
+  });
+
+  // Last allowed attempt fails: dropped, counted, logged via outcome.
+  const gaveUp = await pollOnce({
+    prev: prevWith(pendingEntry({ attempts: MAX_PENDING_ATTEMPTS - 1 })),
+    sinks: [failing],
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    now: at("2026-12-09T01:00:00.000Z"),
+    log: () => {},
+  });
+  assert.equal(gaveUp.droppedNotifications, 1);
+  assert.equal(gaveUp.pendingNotifications, 0);
+  assert.equal(gaveUp.sinkFailures.length, 1);
+  assert.equal(gaveUp.nextState.pending, undefined);
+
+  // Sink not configured this run: kept for a later run, no failure.
+  const printed = [];
+  const kept = await pollOnce({
+    prev: prevWith(pendingEntry()),
+    sinks: [createStdoutSink((line) => printed.push(line))],
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    now: at("2026-12-09T01:00:00.000Z"),
+    log: () => {},
+  });
+  assert.equal(kept.pendingNotifications, 1);
+  assert.equal(kept.sinkFailures.length, 0);
+  assert.equal(printed.length, 0);
+
+  // Older than the staleness bound: dropped even if the sink is back.
+  const stale = await pollOnce({
+    prev: prevWith(pendingEntry({ firstFailedAt: "2026-12-01T00:00:00.000Z" })),
+    sinks: [{ name: "flaky", send: async () => ({ ok: true }) }],
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    now: at("2026-12-09T01:00:00.000Z"),
+    log: () => {},
+  });
+  assert.equal(stale.droppedNotifications, 1);
+  assert.equal(stale.pendingNotifications, 0);
+
+  // Malformed outbox entries are a corrupt state file, fail-closed.
+  const malformed = (pending) =>
+    parseState(
+      JSON.stringify({ ...snapshotState([], []), pending }),
+    ).ok;
+  assert.equal(malformed([{ sink: "flaky" }]), false);
+  assert.equal(malformed([pendingEntry({ attempts: 0 })]), false);
+  assert.equal(malformed([pendingEntry({ firstFailedAt: "not-a-date" })]), false);
+  assert.equal(malformed("nope"), false);
+  assert.equal(malformed([pendingEntry()]), true);
+});
+
+test("pollOnce: dry-run does not retry pending notifications", async () => {
+  const prev = { ...snapshotState([heavyRain], []), pending: [pendingEntry()] };
+  const outcome = await pollOnce({
+    prev,
+    sinks: [{ name: "flaky", send: async () => assert.fail("dry-run must not send") }],
+    dryRun: true,
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    log: () => {},
+  });
+  assert.equal(outcome.pendingNotifications, 1);
+  assert.equal(outcome.nextState, prev);
 });
