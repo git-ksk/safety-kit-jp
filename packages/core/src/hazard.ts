@@ -368,6 +368,7 @@ export function pngPixelAt(
   let palette: Uint8Array | undefined;
   let trns: Uint8Array | undefined;
   const idat: Uint8Array[] = [];
+  let seenIhdr = false;
   let offset = 8;
   while (offset + 8 <= bytes.length) {
     const length =
@@ -387,7 +388,19 @@ export function pngPixelAt(
       return fail(`truncated PNG chunk ${type}`);
     }
     const data = bytes.subarray(dataStart, dataStart + length);
+    if (offset === 8 && type !== "IHDR") {
+      // PNG requires IHDR first; anything else is not a tile this
+      // decoder can trust, so fail closed rather than scanning.
+      return fail(`PNG first chunk is not IHDR: ${type}`);
+    }
     if (type === "IHDR") {
+      // Exactly one IHDR, of exactly 13 bytes. A second IHDR must not
+      // override the dimensions hazardTilePixelAt already validated
+      // from the first one (double-IHDR bypass), and a longer/shorter
+      // IHDR is not a well-formed header.
+      if (seenIhdr) return fail("PNG has multiple IHDR chunks");
+      if (length !== 13) return fail(`invalid IHDR length: ${length}`);
+      seenIhdr = true;
       width = ((data[0] << 24) | (data[1] << 16) | (data[2] << 8) | data[3]) >>> 0;
       height = ((data[4] << 24) | (data[5] << 16) | (data[6] << 8) | data[7]) >>> 0;
       bitDepth = data[8];
@@ -556,7 +569,7 @@ export function hazardTilePixelAt(
   const ihdrLength =
     ((bytes[8] << 24) | (bytes[9] << 16) | (bytes[10] << 8) | bytes[11]) >>> 0;
   const ihdrType = String.fromCharCode(bytes[12], bytes[13], bytes[14], bytes[15]);
-  if (ihdrType !== "IHDR" || ihdrLength < 13) {
+  if (ihdrType !== "IHDR" || ihdrLength !== 13) {
     return fail(`PNG first chunk is not a valid IHDR: ${ihdrType}`);
   }
   if (8 + 8 + ihdrLength > bytes.length) {

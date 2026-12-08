@@ -199,6 +199,19 @@ export function parseWarningBulletin(
     }
   }
 
+  if (areas.length === 0) {
+    // A real aggregated bulletin always names every forecast area,
+    // including all-clear ones. Zero areas means a corrupt/truncated
+    // bulletin; reporting it as "no warnings" would fabricate an
+    // all-clear (and the watcher would emit false 解除 notices).
+    return err(
+      "parse",
+      "JMA bulletin named no forecast areas (empty or corrupt bulletin); " +
+        "refusing to report it as no warnings",
+      source,
+    );
+  }
+
   return ok(
     { title, reportDateTime, headlineText, warnings, areas },
     { ...source, publishedAt: reportDateTime },

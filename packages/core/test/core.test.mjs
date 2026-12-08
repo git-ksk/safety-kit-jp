@@ -119,6 +119,33 @@ test("parseWarningBulletin keeps no-warning areas in areas, disclaimer attached"
   assert.ok(bad.source.retrievedAt);
 });
 
+test("parseWarningBulletin fails closed when the bulletin names no areas", () => {
+  // A corrupt/truncated bulletin whose Warning block names zero
+  // forecast areas must not read as a successful all-clear: the
+  // watcher would fabricate 解除 notices for every active warning.
+  const emptyBlock =
+    `<?xml version="1.0" encoding="UTF-8"?>` +
+    `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title></Control>` +
+    `<Head><ReportDateTime>2026-12-09T08:30:00+09:00</ReportDateTime></Head>` +
+    `<Body><Warning type="気象警報・注意報（府県予報区等）"></Warning></Body></Report>`;
+  const res = parseWarningBulletin(emptyBlock, "https://example.invalid/b.xml");
+  assert.equal(res.ok, false);
+  assert.equal(res.error.kind, "parse");
+  assert.equal(res.disclaimer, GENERAL_DISCLAIMER);
+  assert.equal(res.source.name, "気象庁");
+  // Items without any Area name are just as corrupt.
+  const noAreaNames =
+    `<?xml version="1.0" encoding="UTF-8"?>` +
+    `<Report><Head><ReportDateTime>2026-12-09T08:30:00+09:00</ReportDateTime></Head>` +
+    `<Body><Warning type="気象警報・注意報（府県予報区等）">` +
+    `<Item><Kind><Status>発表警報・注意報はなし</Status></Kind></Item>` +
+    `</Warning></Body></Report>`;
+  assert.equal(
+    parseWarningBulletin(noAreaNames, "https://example.invalid/b.xml").ok,
+    false,
+  );
+});
+
 const FEED_XML =
   `<?xml version="1.0" encoding="UTF-8"?>` +
   `<feed xmlns="http://www.w3.org/2005/Atom">` +

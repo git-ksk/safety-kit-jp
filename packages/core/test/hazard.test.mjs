@@ -610,6 +610,56 @@ test("hazardTilePixelAt validates tile dimensions before reading a pixel", () =>
   assert.equal(pngPixelAt(PNG_2X2, 0, 0).ok, true);
 });
 
+test("double IHDR cannot bypass tile dimension validation", () => {
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    return Buffer.concat([
+      len,
+      Buffer.from(type, "ascii"),
+      data,
+      Buffer.alloc(4), // CRC not verified by the decoder
+    ]);
+  };
+  const ihdr = (width, height, extra = 0) => {
+    const data = Buffer.alloc(13 + extra);
+    data.writeUInt32BE(width, 0);
+    data.writeUInt32BE(height, 4);
+    data[8] = 8;
+    data[9] = 6;
+    return chunk("IHDR", data);
+  };
+  const tile = makeTilePng([255, 0, 0, 200]); // valid 256x256
+  const sigAndFirstIhdr = 8 + 4 + 4 + 13 + 4;
+  // A second IHDR declaring 512x512 inserted after the validated
+  // 256x256 header must not override the dimensions the pixel read
+  // uses. Both decoders fail closed.
+  const doubleIhdr = Buffer.concat([
+    tile.subarray(0, sigAndFirstIhdr),
+    ihdr(512, 512),
+    tile.subarray(sigAndFirstIhdr),
+  ]);
+  assert.equal(hazardTilePixelAt(doubleIhdr, 0, 0).ok, false);
+  assert.equal(pngPixelAt(doubleIhdr, 0, 0).ok, false);
+  // IHDR must be the first chunk and exactly 13 bytes.
+  const notFirst = Buffer.concat([
+    tile.subarray(0, 8),
+    chunk("tEXt", Buffer.from("k\0v")),
+    tile.subarray(8),
+  ]);
+  assert.equal(hazardTilePixelAt(notFirst, 0, 0).ok, false);
+  assert.equal(pngPixelAt(notFirst, 0, 0).ok, false);
+  const longIhdr = Buffer.concat([
+    tile.subarray(0, 8),
+    ihdr(256, 256, 1),
+    tile.subarray(sigAndFirstIhdr),
+  ]);
+  assert.equal(hazardTilePixelAt(longIhdr, 0, 0).ok, false);
+  assert.equal(pngPixelAt(longIhdr, 0, 0).ok, false);
+  // The untouched tile still reads fine.
+  assert.equal(hazardTilePixelAt(tile, 0, 0).ok, true);
+});
+
 test("getHazardAt fails closed per layer on wrong-dimension tiles and does not cache them", async () => {
   const cache = new HazardTileCache();
   const clear = makeTilePng([0, 0, 0, 0]);
