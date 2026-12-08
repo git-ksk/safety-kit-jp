@@ -1,18 +1,42 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { createRequire } from "node:module";
 import {
   DISASTER_TYPES,
+  GSI_ELEVATION_URL,
   HAZARD_LAYERS,
+  JSHIS_CASE_LABELS_JA,
+  JSHIS_PSHM_API_BASE,
+  LOCALIZED_WARNINGS_DISCLAIMER,
+  formatWarnings,
+  geocodeAddress,
+  getElevation,
   getHazardAt,
   getQuakes,
+  getSeismicHazard,
   getWarnings,
+  isWarningLocale,
   type DisasterType,
   type HazardLayerId,
   type HazardStatus,
+  type JshisCase,
+  type WarningLocale,
 } from "@safety-kit-jp/core";
 import { searchShelters } from "@safety-kit-jp/shelters";
+import {
+  createDiscordSink,
+  createMacOsSink,
+  createNtfySink,
+  createStdoutSink,
+  loadStateFile,
+  pollOnce,
+  resolveIntervalSec,
+  saveStateFile,
+  watchLoop,
+  type NotificationSink,
+} from "@safety-kit-jp/watcher";
 
 const DISASTER_LABELS: Record<DisasterType, string> = {
   flood: "洪水",
@@ -32,29 +56,172 @@ const HAZARD_STATUS_LABELS: Record<HazardStatus, string> = {
   error: "取得エラー（不明・安全を意味しません）",
 };
 
-function parseArgs(argv: string[]): { cmd?: string; opts: Map<string, string> } {
+/** Flags that take no value (watch subcommand). */
+const BOOLEAN_FLAGS = new Set([
+  "pet",
+  "once",
+  "dry-run",
+  "notify-initial",
+  "macos",
+  "stdout",
+]);
+
+/** Flags accepted by each subcommand; anything else is rejected. */
+const COMMAND_FLAGS: Record<string, readonly string[]> = {
+  shelters: ["lat", "lon", "address", "type", "pet", "limit", "radius"],
+  warnings: ["area", "limit", "lang"],
+  quakes: ["min-scale", "limit"],
+  hazard: ["lat", "lon", "address", "layers", "zoom"],
+  elevation: ["lat", "lon", "address"],
+  seismic: ["lat", "lon", "address", "case"],
+  watch: [
+    "once",
+    "interval",
+    "area",
+    "min-scale",
+    "lang",
+    "state",
+    "notify-initial",
+    "dry-run",
+    "stdout",
+    "ntfy",
+    "discord",
+    "macos",
+  ],
+  "update-data": [],
+};
+
+interface ParsedArgs {
+  cmd?: string;
+  opts: Map<string, string>;
+  error?: string;
+}
+
+/**
+ * Parse argv strictly (fail-closed): unknown flags, flags not valid
+ * for the subcommand, missing values, values that look like another
+ * flag, `--flag=value` on boolean flags, and extra positional
+ * arguments are all errors instead of being silently ignored or
+ * misparsed (e.g. `--lat --lon 139` used to set lat="--lon").
+ */
+function parseArgs(argv: string[]): ParsedArgs {
   const opts = new Map<string, string>();
   let cmd: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a.startsWith("--")) {
-      opts.set(a.slice(2), argv[i + 1] ?? "");
-      i++;
+    if (a === "--help" || a === "-h") {
+      opts.set("help", "true");
+    } else if (a.startsWith("--")) {
+      const eq = a.indexOf("=");
+      const name = eq === -1 ? a.slice(2) : a.slice(2, eq);
+      if (!name) return { cmd, opts, error: `不明なフラグ: ${a}` };
+      if (BOOLEAN_FLAGS.has(name)) {
+        if (eq !== -1) {
+          return { cmd, opts, error: `--${name} は値を取りません: ${a}` };
+        }
+        opts.set(name, "true");
+      } else if (eq !== -1) {
+        opts.set(name, a.slice(eq + 1));
+      } else {
+        const next = argv[i + 1];
+        if (next === undefined || next.startsWith("--")) {
+          return { cmd, opts, error: `--${name} には値が必要です` };
+        }
+        opts.set(name, next);
+        i++;
+      }
     } else if (!cmd) {
       cmd = a;
+    } else {
+      return { cmd, opts, error: `不明な引数: ${a}` };
+    }
+  }
+  if (cmd !== undefined && cmd in COMMAND_FLAGS) {
+    const allowed = new Set([...COMMAND_FLAGS[cmd], "help"]);
+    for (const name of opts.keys()) {
+      if (!allowed.has(name)) {
+        return {
+          cmd,
+          opts,
+          error: `${cmd} では使えないフラグです: --${name}`,
+        };
+      }
+    }
+  } else if (cmd === undefined) {
+    for (const name of opts.keys()) {
+      if (name !== "help") {
+        return { cmd, opts, error: `サブコマンドが必要です: --${name}` };
+      }
     }
   }
   return { cmd, opts };
+}
+
+type NumOpt =
+  | { ok: true; value: number | undefined }
+  | { ok: false; error: string };
+
+/**
+ * Parse a numeric flag strictly: empty, non-numeric, NaN/Infinity,
+ * non-integer (when `integer`), and out-of-range values are errors
+ * instead of flowing downstream as NaN/0 (Number("") === 0 and
+ * slice(0, NaN) silently yields an empty list).
+ */
+function numOpt(
+  opts: Map<string, string>,
+  name: string,
+  rules: { integer?: boolean; min?: number; max?: number; exclusiveMin?: boolean } = {},
+): NumOpt {
+  const raw = opts.get(name);
+  if (raw === undefined) return { ok: true, value: undefined };
+  const value = raw.trim() === "" ? NaN : Number(raw);
+  const range =
+    rules.min !== undefined && rules.max !== undefined
+      ? `${rules.min}〜${rules.max}`
+      : rules.min !== undefined
+        ? `${rules.exclusiveMin ? ">" : ">="} ${rules.min}`
+        : rules.max !== undefined
+          ? `<= ${rules.max}`
+          : undefined;
+  if (
+    !Number.isFinite(value) ||
+    (rules.integer && !Number.isInteger(value)) ||
+    (rules.min !== undefined &&
+      (rules.exclusiveMin ? value <= rules.min : value < rules.min)) ||
+    (rules.max !== undefined && value > rules.max)
+  ) {
+    return {
+      ok: false,
+      error:
+        `不明な数値: --${name} ${raw}` +
+        (rules.integer ? "（整数で指定してください）" : "") +
+        (range ? `（範囲: ${range}）` : ""),
+    };
+  }
+  return { ok: true, value };
+}
+
+/** Parse --min-scale (震度 1-7 or P2P scale value >=10). */
+function minScaleOpt(opts: Map<string, string>): NumOpt {
+  const parsed = numOpt(opts, "min-scale", { min: 0, exclusiveMin: true });
+  if (!parsed.ok || parsed.value === undefined) return parsed;
+  const v = parsed.value;
+  return { ok: true, value: v >= 10 ? v : v * 10 };
 }
 
 function usage(): void {
   console.log(`safety-kit-jp — 日本の防災データ基盤 (offline-first)
 
 使い方:
-  safety-kit-jp shelters --lat <緯度> --lon <経度> [--type <災害種別>] [--limit <件数>] [--radius <km>]
-  safety-kit-jp warnings [--area <地域名またはコード>] [--limit <件数>]
+  safety-kit-jp shelters (--lat <緯度> --lon <経度> | --address <住所>) [--type <災害種別>] [--pet] [--limit <件数>] [--radius <km>]
+  safety-kit-jp warnings [--area <地域名またはコード>] [--limit <件数>] [--lang ja|easy|en]
   safety-kit-jp quakes [--min-scale <震度>] [--limit <件数>]
-  safety-kit-jp hazard --lat <緯度> --lon <経度> [--layers <レイヤー,レイヤー>] [--zoom <2-17>]
+  safety-kit-jp hazard (--lat <緯度> --lon <経度> | --address <住所>) [--layers <レイヤー,レイヤー>] [--zoom <2-17>]
+  safety-kit-jp elevation (--lat <緯度> --lon <経度> | --address <住所>)
+  safety-kit-jp seismic (--lat <緯度> --lon <経度> | --address <住所>) [--case AVR|MAX]
+  safety-kit-jp watch [--once] [--interval <秒>] [--area <地域>] [--min-scale <震度>] [--lang ja|easy|en]
+                      [--state <パス>] [--notify-initial] [--dry-run]
+                      [--stdout] [--ntfy <URL>] [--discord <URL>] [--macos]
   safety-kit-jp update-data
 
 ハザードレイヤー (--layers): ${HAZARD_LAYERS.map((l) => l.id).join(" | ")}
@@ -67,57 +234,245 @@ function usage(): void {
   flood=洪水 landslide=土砂災害 storm-surge=高潮 earthquake=地震
   tsunami=津波 fire=大規模な火事 inland-flood=内水氾濫 volcano=火山現象
 
+--address は国土地理院の住所検索（地理院地図）で座標に変換します。この
+検索は公式に公開されたAPIではなく、予告なく変更・停止する場合があります。
+候補が複数あり一意に決まらない場合は勝手に選ばず、候補を表示して終了します
+（都道府県から詳しく指定してください）。--lat/--lon 指定時は住所検索の
+通信をしません（shelters はオフライン、hazard はタイル取得のみ、
+elevation は国土地理院・標高API（試験公開）への1リクエストのみ、
+seismic は防災科学技術研究所J-SHISへの1リクエストのみ）。
+
+seismic は今後30年間に震度5弱/5強/6弱/6強以上となる確率（250m
+メッシュの代表値、2024年版・全ての地震、--case 省略時は平均ケース）
+を表示します。確率が低いことは安全を意味しません。データが無い地点
+では確率不明と表示し、0%とは表示しません。
+
+--pet は、公式出典でペット同行可と確認できた避難所だけを表示します。
+ペット同行可否の全国統一データはなく、収録は出典のある分だけのため
+（現在はごく一部）、表示されない避難所が同行不可とは限りません。
+各避難所の可否は不明なものが大半で、その場合は「不明」と表示します。
+最新の可否は各市町村にご確認ください。
+
+--lang は警報・注意報の表示言語です（ja=日本語（既定）/ easy=やさしい
+日本語 / en=英語）。辞書変換のためオフラインで決定的に変換され、辞書に
+ない警報名は推測せず元の日本語に未翻訳マーカーを付けて表示します。
+地域名は固有名詞のため翻訳しません。行動の目安は一般的な注意であり、
+公式の避難指示ではありません。watch の地震通知は日本語のままです。
+
+watch は警報・地震の新着をポーリングで検出し、ntfy / Discord /
+macOS通知へ中継します（既定は標準出力、5分間隔・最小60秒）。
+初回はベースラインとして状態を保存するだけで通知しません
+（--notify-initial で通知）。--once は cron / launchd 用に1回だけ
+実行します。--dry-run は送信も状態更新もせず内容だけ表示します。
+通知先URLは環境変数 SAFETY_KIT_JP_NTFY_URL /
+SAFETY_KIT_JP_DISCORD_WEBHOOK_URL でも指定できます。状態ファイルの
+既定は ~/.safety-kit-jp/watch-state.json です。
+
 注意: 本ツールは公式の緊急速報の代替ではありません。避難所データは
 最新でない場合があります。最新の指定状況は各市町村にご確認ください。`);
 }
 
+type ResolvedCoords =
+  | { lat: number; lon: number }
+  | { error: string; code: number };
+
+/**
+ * Resolve --lat/--lon or --address to coordinates.
+ *
+ * --address uses GSI address search (unofficial endpoint; see core
+ * geocode.ts). A coordinate is used only when core's selection is
+ * unambiguous (exact / normalized-match / single candidate) and the
+ * matched title is always printed; ambiguous candidates are listed
+ * and the command exits asking for a more specific address instead
+ * of silently picking the first hit.
+ */
+async function resolveCoords(
+  opts: Map<string, string>,
+): Promise<ResolvedCoords> {
+  const address = opts.get("address");
+  const hasLatLon = opts.has("lat") || opts.has("lon");
+  if (address !== undefined && hasLatLon) {
+    return { error: "--address と --lat/--lon は併用できません", code: 2 };
+  }
+  if (address !== undefined) {
+    if (address.trim() === "") {
+      return { error: "--address には住所が必要です", code: 2 };
+    }
+    const res = await geocodeAddress(address);
+    if (!res.ok) {
+      return { error: `エラー (${res.error.kind}): ${res.error.message}`, code: 1 };
+    }
+    const { selection } = res.data;
+    if (selection.kind === "ambiguous") {
+      const lines = selection.candidates.map(
+        (c) => `  - ${c.title} (${c.lat}, ${c.lon})`,
+      );
+      return {
+        error:
+          `住所「${res.data.query}」の候補が複数あり一意に決まりません。` +
+          `勝手に選ばないため終了します。都道府県から詳しく指定するか、--lat/--lon を使ってください:\n` +
+          lines.join("\n") +
+          `\n出典: ${res.source.name} ${res.source.url} / 取得時刻: ${res.source.retrievedAt}`,
+        code: 2,
+      };
+    }
+    const c = selection.candidate;
+    console.log(
+      `住所「${res.data.query}」→「${c.title}」(${c.lat}, ${c.lon})` +
+        ` [候補${res.data.candidates.length}件中、判定: ${selection.kind}]`,
+    );
+    console.log(`出典: ${res.source.name} ${res.source.url}`);
+    console.log(`取得時刻: ${res.source.retrievedAt}`);
+    return { lat: c.lat, lon: c.lon };
+  }
+  if (!opts.has("lat") || !opts.has("lon")) {
+    return { error: "--lat と --lon、または --address が必要です", code: 2 };
+  }
+  const lat = numOpt(opts, "lat", { min: -90, max: 90 });
+  if (!lat.ok) return { error: lat.error, code: 2 };
+  const lon = numOpt(opts, "lon", { min: -180, max: 180 });
+  if (!lon.ok) return { error: lon.error, code: 2 };
+  return { lat: lat.value as number, lon: lon.value as number };
+}
+
+/** Parse --lang (ja|easy|en, default ja); undefined means invalid. */
+function langOpt(opts: Map<string, string>): WarningLocale | undefined {
+  const v = opts.get("lang") ?? "ja";
+  return isWarningLocale(v) ? v : undefined;
+}
+
 async function main(): Promise<number> {
-  const { cmd, opts } = parseArgs(process.argv.slice(2));
+  const { cmd, opts, error: parseError } = parseArgs(process.argv.slice(2));
+  if (parseError) {
+    console.error(parseError);
+    return 2;
+  }
+  if (opts.has("help")) {
+    usage();
+    return 0;
+  }
 
   if (cmd === "shelters") {
-    const lat = Number(opts.get("lat"));
-    const lon = Number(opts.get("lon"));
     const type = opts.get("type") as DisasterType | undefined;
     if (type && !DISASTER_TYPES.includes(type)) {
       console.error(`不明な災害種別: ${type} (${DISASTER_TYPES.join(" | ")})`);
       return 2;
     }
+    const limit = numOpt(opts, "limit", { integer: true, min: 1 });
+    if (!limit.ok) {
+      console.error(limit.error);
+      return 2;
+    }
+    const radius = numOpt(opts, "radius", { min: 0, exclusiveMin: true });
+    if (!radius.ok) {
+      console.error(radius.error);
+      return 2;
+    }
+    const coords = await resolveCoords(opts);
+    if ("error" in coords) {
+      console.error(coords.error);
+      return coords.code;
+    }
+    const { lat, lon } = coords;
+    const petOnly = opts.has("pet");
     const res = searchShelters({
       lat,
       lon,
       disasterType: type,
-      limit: opts.has("limit") ? Number(opts.get("limit")) : undefined,
-      radiusKm: opts.has("radius") ? Number(opts.get("radius")) : undefined,
+      petAccompanied: petOnly ? true : undefined,
+      limit: limit.value,
+      radiusKm: radius.value,
     });
     if (!res.ok) {
       console.error(`エラー (${res.error.kind}): ${res.error.message}`);
       return 1;
     }
-    const { hits, manifest } = res.data;
+    const { hits, manifest, petCoverage } = res.data;
     console.log(
-      `近くの避難場所・避難所 (${lat}, ${lon})${type ? ` / ${DISASTER_LABELS[type]}対応` : ""}: ${hits.length}件`,
+      `近くの避難場所・避難所 (${lat}, ${lon})${type ? ` / ${DISASTER_LABELS[type]}対応` : ""}${petOnly ? " / ペット同行可（出典あり）" : ""}: ${hits.length}件`,
     );
     for (const h of hits) {
       const kindLabel = h.kind === "emergency" ? "指定緊急避難場所" : "指定避難所";
       const types = h.disasterTypes.map((t) => DISASTER_LABELS[t]).join("・");
+      const petLabel =
+        h.pet.status === "unknown"
+          ? "ペット同行: 不明（未確認）"
+          : `ペット同行: ${h.pet.status === "allowed" ? "可" : "不可"}` +
+            `（出典: ${h.pet.source?.name}、確認日: ${h.pet.source?.retrievedAt}）` +
+            (h.pet.note ? ` ※${h.pet.note}` : "");
       console.log(
         `- ${h.distanceKm.toFixed(2)}km ${h.name} [${kindLabel}] ${h.address}` +
-          (types ? ` (対応: ${types})` : ""),
+          (types ? ` (対応: ${types})` : "") +
+          ` [${petLabel}]`,
       );
     }
     console.log(`出典: ${manifest.source.attribution}`);
     console.log(`データ取得日: ${manifest.retrievedAt}`);
-    console.log("※ 最新の指定状況は各市町村にご確認ください。");
+    console.log(
+      `※ ペット同行可否の収録は公式出典のある${petCoverage.records}件のみです。` +
+        "不明・未表示は同行不可を意味しません。最新の指定・可否は各市町村にご確認ください。",
+    );
     return 0;
   }
 
   if (cmd === "warnings") {
+    const lang = langOpt(opts);
+    if (!lang) {
+      console.error(`不明な言語: ${opts.get("lang")} (ja | easy=やさしい日本語 | en)`);
+      return 2;
+    }
+    const limitOpt = numOpt(opts, "limit", { integer: true, min: 1 });
+    if (!limitOpt.ok) {
+      console.error(limitOpt.error);
+      return 2;
+    }
     const res = await getWarnings({ area: opts.get("area") || undefined });
     if (!res.ok) {
       console.error(`エラー (${res.error.kind}): ${res.error.message}`);
       return 1;
     }
-    const limit = opts.has("limit") ? Number(opts.get("limit")) : 50;
+    const limit = limitOpt.value ?? 50;
+    if (lang !== "ja") {
+      // Localized view: severity order （特別警報 first), dictionary
+      // conversion, untranslated kinds keep the original Japanese
+      // with an explicit marker. Default ja output below is unchanged.
+      const localized = formatWarnings(res.data.warnings, lang).slice(0, limit);
+      console.log(
+        lang === "en"
+          ? `JMA warnings/advisories (reported: ${res.data.reportDateTime ?? "unknown"})`
+          : `気象庁のお知らせ（発表: ${res.data.reportDateTime ?? "不明"}）`,
+      );
+      if (localized.length === 0) {
+        console.log(
+          lang === "en"
+            ? "No matching warnings or advisories."
+            : "該当する警報・注意報はありません。",
+        );
+      }
+      for (const w of localized) {
+        console.log(`- ${w.headline}`);
+        if (w.guidance) console.log(`  ${w.guidance}`);
+      }
+      if (res.data.warnings.length > localized.length) {
+        console.log(
+          lang === "en"
+            ? `...and ${res.data.warnings.length - localized.length} more (use --limit)`
+            : `…ほか ${res.data.warnings.length - localized.length}件 (--limit で表示件数を変更)`,
+        );
+      }
+      console.log(LOCALIZED_WARNINGS_DISCLAIMER[lang]);
+      console.log(
+        lang === "en"
+          ? `Source: ${res.source.name} ${res.source.url}`
+          : `出典: ${res.source.name} ${res.source.url}`,
+      );
+      console.log(
+        lang === "en"
+          ? `Retrieved: ${res.source.retrievedAt}`
+          : `取得時刻: ${res.source.retrievedAt}`,
+      );
+      return 0;
+    }
     const list = res.data.warnings.slice(0, limit);
     console.log(`${res.data.title} (発表: ${res.data.reportDateTime ?? "不明"})`);
     if (list.length === 0) {
@@ -135,15 +490,19 @@ async function main(): Promise<number> {
   }
 
   if (cmd === "quakes") {
-    let minScale: number | undefined;
-    if (opts.has("min-scale")) {
-      const v = Number(opts.get("min-scale"));
-      // Accept 震度 (1-7) or P2P scale value (>=10).
-      minScale = v >= 10 ? v : v * 10;
+    const minScale = minScaleOpt(opts);
+    if (!minScale.ok) {
+      console.error(minScale.error);
+      return 2;
+    }
+    const limit = numOpt(opts, "limit", { integer: true, min: 1 });
+    if (!limit.ok) {
+      console.error(limit.error);
+      return 2;
     }
     const res = await getQuakes({
-      minScale,
-      limit: opts.has("limit") ? Number(opts.get("limit")) : 10,
+      minScale: minScale.value,
+      limit: limit.value ?? 10,
     });
     if (!res.ok) {
       console.error(`エラー (${res.error.kind}): ${res.error.message}`);
@@ -163,12 +522,11 @@ async function main(): Promise<number> {
   }
 
   if (cmd === "hazard") {
-    if (!opts.has("lat") || !opts.has("lon")) {
-      console.error("hazard には --lat と --lon が必要です");
+    const zoom = numOpt(opts, "zoom", { integer: true, min: 2, max: 17 });
+    if (!zoom.ok) {
+      console.error(zoom.error);
       return 2;
     }
-    const lat = Number(opts.get("lat"));
-    const lon = Number(opts.get("lon"));
     let layers: HazardLayerId[] | undefined;
     if (opts.has("layers")) {
       const known = HAZARD_LAYERS.map((l) => l.id) as readonly string[];
@@ -185,11 +543,17 @@ async function main(): Promise<number> {
       }
       layers = [...new Set(requested)] as HazardLayerId[];
     }
+    const coords = await resolveCoords(opts);
+    if ("error" in coords) {
+      console.error(coords.error);
+      return coords.code;
+    }
+    const { lat, lon } = coords;
     const res = await getHazardAt({
       lat,
       lon,
       layers,
-      zoom: opts.has("zoom") ? Number(opts.get("zoom")) : undefined,
+      zoom: zoom.value,
     });
     if (!res.ok) {
       console.error(`エラー (${res.error.kind}): ${res.error.message}`);
@@ -201,11 +565,220 @@ async function main(): Promise<number> {
         ? ` RGBA(${l.rgba.r},${l.rgba.g},${l.rgba.b},${l.rgba.a})`
         : "";
       const error = l.error ? ` (${l.error})` : "";
-      console.log(`- ${l.labelJa}: ${HAZARD_STATUS_LABELS[l.status]}${rgba}${error}`);
+      const depth = l.depthBand
+        ? ` 想定浸水深の目安: ${l.depthBand.labelJa}`
+        : "";
+      const zone = l.zone ? ` 区域区分: ${l.zone.labelJa}` : "";
+      console.log(
+        `- ${l.labelJa}: ${HAZARD_STATUS_LABELS[l.status]}${depth}${zone}${rgba}${error}`,
+      );
     }
     console.log(res.data.disclaimer);
     console.log(`出典: ${res.source.name} ${res.source.url}`);
     console.log(`取得時刻: ${res.source.retrievedAt}`);
+    return 0;
+  }
+
+  if (cmd === "elevation") {
+    const coords = await resolveCoords(opts);
+    if ("error" in coords) {
+      console.error(coords.error);
+      return coords.code;
+    }
+    const { lat, lon } = coords;
+    const res = await getElevation({ lat, lon });
+    if (!res.ok) {
+      if (res.error.kind === "not-found") {
+        // Explicit no-data (e.g. at sea): unknown, never 0m.
+        console.error(
+          `座標 (${lat}, ${lon}) の標高データがありません（海上または提供範囲外）。` +
+            `標高は不明であり、0mではありません。`,
+        );
+        console.error(`出典: 国土地理院（標高API・試験公開） ${GSI_ELEVATION_URL}`);
+        return 1;
+      }
+      console.error(`エラー (${res.error.kind}): ${res.error.message}`);
+      return 1;
+    }
+    console.log(
+      `座標 (${lat}, ${lon}) の標高: ${res.data.elevationMeters}m（海抜）`,
+    );
+    console.log(`データ源（hsrc）: ${res.data.hsrc}`);
+    console.log(
+      "※ 標高は地盤面の値で、建物の高さや浸水時の安全を保証するものではありません。" +
+        "津波・洪水時は自治体のハザードマップと避難情報を確認してください。",
+    );
+    console.log(`出典: ${res.source.name} ${res.source.url}`);
+    console.log(`取得時刻: ${res.source.retrievedAt}`);
+    return 0;
+  }
+
+  if (cmd === "seismic") {
+    const coords = await resolveCoords(opts);
+    if ("error" in coords) {
+      console.error(coords.error);
+      return coords.code;
+    }
+    const { lat, lon } = coords;
+    let probabilityCase: JshisCase | undefined;
+    if (opts.has("case")) {
+      const v = opts.get("case");
+      if (v !== "AVR" && v !== "MAX") {
+        console.error(
+          `不明な確率ケース: ${v} (AVR=平均ケース | MAX=最大ケース)`,
+        );
+        return 2;
+      }
+      probabilityCase = v;
+    }
+    const res = await getSeismicHazard({ lat, lon }, { case: probabilityCase });
+    if (!res.ok) {
+      if (res.error.kind === "not-found") {
+        // Explicit no-data: unknown, never 0%.
+        console.error(
+          `座標 (${lat}, ${lon}) の地震ハザードデータがありません（提供範囲外など）。` +
+            `確率は不明であり、0%ではありません。`,
+        );
+        console.error(
+          `出典: 防災科学技術研究所 J-SHIS（地震ハザードステーション） ${JSHIS_PSHM_API_BASE}`,
+        );
+        return 1;
+      }
+      console.error(`エラー (${res.error.kind}): ${res.error.message}`);
+      return 1;
+    }
+    const d = res.data;
+    console.log(
+      `座標 (${lat}, ${lon}) の地震ハザード確率（今後30年間、250mメッシュ ${d.meshcode} の代表値）:`,
+    );
+    console.log(
+      `地図版: ${d.version} / 確率ケース: ${d.case}（${JSHIS_CASE_LABELS_JA[d.case]}）` +
+        ` / 対象地震: ${d.eqcode}${d.eqcodeLabelJa ? `（${d.eqcodeLabelJa}）` : ""}`,
+    );
+    for (const p of d.probabilities) {
+      const percent = (p.fraction * 100)
+        .toFixed(4)
+        .replace(/\.?0+$/, "");
+      console.log(`- ${p.labelJa}となる確率: ${percent}%`);
+    }
+    console.log(`※ ${d.disclaimer}`);
+    console.log(`出典: ${res.source.name} ${res.source.url}`);
+    console.log(`取得時刻: ${res.source.retrievedAt}`);
+    return 0;
+  }
+
+  if (cmd === "watch") {
+    // Push-relay watcher (@safety-kit-jp/watcher): poll warnings/quakes,
+    // diff against the state file, relay new/cleared events to sinks.
+    // Notification target URLs are credentials: CLI args / env only,
+    // never logged, never written to the state file.
+    const sinks: NotificationSink[] = [];
+    const ntfyUrl = opts.get("ntfy") || process.env.SAFETY_KIT_JP_NTFY_URL;
+    if (ntfyUrl) {
+      const sink = createNtfySink(ntfyUrl);
+      if (!sink.ok) {
+        console.error(`エラー (${sink.error.kind}): ${sink.error.message}`);
+        return 2;
+      }
+      sinks.push(sink.data);
+    }
+    const discordUrl =
+      opts.get("discord") || process.env.SAFETY_KIT_JP_DISCORD_WEBHOOK_URL;
+    if (discordUrl) {
+      const sink = createDiscordSink(discordUrl);
+      if (!sink.ok) {
+        console.error(`エラー (${sink.error.kind}): ${sink.error.message}`);
+        return 2;
+      }
+      sinks.push(sink.data);
+    }
+    if (opts.has("macos")) sinks.push(createMacOsSink());
+    if (opts.has("stdout") || sinks.length === 0) {
+      sinks.unshift(createStdoutSink());
+    }
+
+    const intervalOpt = numOpt(opts, "interval", {
+      min: 0,
+      exclusiveMin: true,
+    });
+    if (!intervalOpt.ok) {
+      console.error(intervalOpt.error);
+      return 2;
+    }
+    const interval = resolveIntervalSec(intervalOpt.value);
+    if (!interval.ok) {
+      console.error(`エラー (${interval.error.kind}): ${interval.error.message}`);
+      return 2;
+    }
+    const minScaleParsed = minScaleOpt(opts);
+    if (!minScaleParsed.ok) {
+      console.error(minScaleParsed.error);
+      return 2;
+    }
+    const minScale = minScaleParsed.value;
+    const lang = langOpt(opts);
+    if (!lang) {
+      console.error(`不明な言語: ${opts.get("lang")} (ja | easy=やさしい日本語 | en)`);
+      return 2;
+    }
+    const statePath =
+      opts.get("state") || join(homedir(), ".safety-kit-jp", "watch-state.json");
+    const common = {
+      sinks,
+      lang,
+      area: opts.get("area") || undefined,
+      minScale,
+      notifyInitial: opts.has("notify-initial"),
+      dryRun: opts.has("dry-run"),
+    };
+
+    if (opts.has("once")) {
+      const loaded = await loadStateFile(statePath);
+      if (!loaded.ok) {
+        console.error(`エラー (${loaded.error.kind}): ${loaded.error.message}`);
+        return 1;
+      }
+      const outcome = await pollOnce({ ...common, prev: loaded.data });
+      if (outcome.status !== "ok") return 1;
+      console.log(
+        `[watch] 警報・注意報 ${outcome.warningsCount}件 / 地震 ${outcome.quakesCount}件 / ` +
+          `通知イベント ${outcome.events.length}件` +
+          `${outcome.baseline ? "（初回ベースライン）" : ""}` +
+          `${common.dryRun ? "（dry-run: 送信・状態更新なし）" : ""}`,
+      );
+      console.log(`状態ファイル: ${statePath}`);
+      if (!common.dryRun && outcome.nextState) {
+        const saved = await saveStateFile(statePath, outcome.nextState);
+        if (!saved.ok) {
+          console.error(`エラー (${saved.error.kind}): ${saved.error.message}`);
+          return 1;
+        }
+      }
+      return outcome.sinkFailures.length > 0 ? 1 : 0;
+    }
+
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    process.on("SIGINT", stop);
+    process.on("SIGTERM", stop);
+    console.log(
+      `[watch] ポーリング開始: ${interval.data}秒間隔` +
+        `${common.area ? ` / 地域: ${common.area}` : ""}` +
+        ` / 通知先: ${sinks.map((s) => s.name).join(", ")}` +
+        `${common.dryRun ? "（dry-run）" : ""}（Ctrl+Cで停止）`,
+    );
+    console.log(`状態ファイル: ${statePath}`);
+    const res = await watchLoop({
+      ...common,
+      statePath,
+      intervalSec: interval.data,
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      console.error(`エラー (${res.error.kind}): ${res.error.message}`);
+      return res.error.kind === "invalid-input" ? 2 : 1;
+    }
+    console.log(`[watch] 停止しました（${res.data.cycles}サイクル）`);
     return 0;
   }
 

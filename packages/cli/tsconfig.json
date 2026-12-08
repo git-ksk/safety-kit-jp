@@ -16,6 +16,9 @@
     },
     {
       "path": "../shelters"
+    },
+    {
+      "path": "../watcher"
     }
   ]
 }

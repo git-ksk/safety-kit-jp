@@ -1,0 +1,37 @@
+{
+  "background_color": "#ffffff",
+  "description": "同梱の指定緊急避難場所・指定避難所データを端末に保存し、通信が落ちても近くの避難場所を検索できるオフラインPWA",
+  "display": "standalone",
+  "icons": [
+    {
+      "purpose": "any",
+      "sizes": "192x192",
+      "src": "icons/icon-192.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "any",
+      "sizes": "512x512",
+      "src": "icons/icon-512.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "maskable",
+      "sizes": "512x512",
+      "src": "icons/icon-512.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "any",
+      "sizes": "any",
+      "src": "icons/icon.svg",
+      "type": "image/svg+xml"
+    }
+  ],
+  "lang": "ja",
+  "name": "避難場所検索（オフライン） | safety-kit-jp",
+  "scope": ".",
+  "short_name": "避難場所検索",
+  "start_url": ".",
+  "theme_color": "#0b6e4f"
+}

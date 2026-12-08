@@ -1,9 +1,10 @@
 # @safety-kit-jp/cli
 
 safety-kit-jp のコマンドラインインターフェースです。避難所検索
-（オフライン）、気象庁の警報・注意報、最近の地震、座標のハザード判定、
-同梱データの更新を
-ターミナルから実行できます。出力には出典と取得・発表時刻、免責表示が
+（オフライン）、気象庁の警報・注意報、最近の地震、座標・住所のハザード判定、
+座標・住所の標高取得、座標・住所の地震ハザード確率取得、
+同梱データの更新、警報・地震の新着を中継する
+ウォッチャーをターミナルから実行できます。出力には出典と取得・発表時刻、免責表示が
 含まれます。
 
 Command-line interface for safety-kit-jp: offline shelter search, JMA
@@ -32,8 +33,18 @@ safety-kit-jp shelters --lat 35.4657 --lon 139.6223
 # 津波対応の指定緊急避難場所だけ、半径3km以内、最大5件
 safety-kit-jp shelters --lat 35.4657 --lon 139.6223 --type tsunami --radius 3 --limit 5
 
+# 公式出典でペット同行可と確認できた避難所だけ（収録は現在2件のみ。
+# 不明・未表示は同行不可を意味しない。各結果に可否・出典・確認日を表示）
+safety-kit-jp shelters --lat 35.798 --lon 139.932 --pet --radius 5
+
 # 現在発表中の警報・注意報（神奈川県で絞り込み）
 safety-kit-jp warnings --area 神奈川
+
+# やさしい日本語 / 英語（--lang ja|easy|en、既定 ja は従来表示のまま。
+# easy/en は重大度順（特別警報が先）で、辞書にない警報名は元の日本語＋
+# 未翻訳マーカー。watch でも --lang が使えますが地震通知は日本語のまま）
+safety-kit-jp warnings --area 神奈川 --lang easy
+safety-kit-jp warnings --area 神奈川 --lang en
 
 # 最近の地震（震度3以上）
 safety-kit-jp quakes --min-scale 30 --limit 5
@@ -41,6 +52,27 @@ safety-kit-jp quakes --min-scale 30 --limit 5
 # 座標のハザード判定（公表レイヤーの着色。着色なし・タイルなしは安全を意味しない）
 safety-kit-jp hazard --lat 35.4657 --lon 139.6223
 safety-kit-jp hazard --lat 35.4657 --lon 139.6223 --layers flood-l2,tsunami
+
+# 座標の標高（海抜。国土地理院・標高API、試験公開）
+# 海上などデータが無い地点は「不明」と表示し、0mとは表示しない
+safety-kit-jp elevation --lat 35.4657 --lon 139.6223
+
+# 座標の地震ハザード確率（今後30年間の震度超過確率。防災科研J-SHIS、
+# 250mメッシュ代表値。確率が低いことは安全を意味しない）
+safety-kit-jp seismic --lat 35.4657 --lon 139.6223
+safety-kit-jp seismic --lat 35.4657 --lon 139.6223 --case MAX
+
+# 住所から（shelters / hazard / elevation / seismic 共通。--lat/--lon とは併用不可）
+safety-kit-jp shelters --address 神奈川県横浜市西区高島2丁目
+safety-kit-jp hazard --address 神奈川県横浜市西区高島2丁目
+safety-kit-jp elevation --address 神奈川県横浜市西区高島2丁目
+safety-kit-jp seismic --address 神奈川県横浜市西区高島2丁目
+
+# 警報・地震の新着をポーリング検出して中継（詳細は watcher のREADME）
+# 初回はベースライン保存のみ。--once は cron / launchd 用
+safety-kit-jp watch --once --area 神奈川
+safety-kit-jp watch --once --dry-run --notify-initial  # 送信せず内容だけ表示
+SAFETY_KIT_JP_NTFY_URL=https://ntfy.sh/<your-topic> safety-kit-jp watch --area 神奈川 --macos
 
 # 国土地理院から最新データを取得して同梱データを更新
 safety-kit-jp update-data
@@ -55,6 +87,32 @@ safety-kit-jp update-data
 ハザードマップをご確認ください。
 取得に失敗した場合は推測で補わず、エラー種別とメッセージを表示して
 終了します（fail-closed）。
+
+`--address` は住所を座標に変換してから検索・判定します。変換先の
+候補タイトルと座標、出典・取得時刻を必ず表示します。住所ジオコーディングは国土地理院の住所検索（地理院地図）を使います。
+**この検索は公式に公開されたAPIではなく**、地理院地図向けのもので
+予告なく変更・停止する場合があります（実験的な外部依存）。失敗時は
+座標をでっち上げずエラーになります。検索はあいまいで無関係な候補も
+混ざるため、候補が複数あり一意に決まらない場合は勝手に選ばず候補を
+提示します。
+候補が一意に決まる場合（完全一致・正規化一致・候補1件のみ）だけ座標を
+使い、複数候補で曖昧な場合は候補一覧を表示して終了コード2で終了します
+（都道府県から詳しく指定してください）。`--lat/--lon` 指定時は住所検索の
+通信は行いません。
+
+`elevation` は国土地理院・標高API（試験公開、PDL1.0、出典：国土地理院）
+から標高とデータ源（`hsrc`: 1m（レーザ）等）を表示します。試験公開の
+ため予告なく変更・停止する場合があります。海上など標高データが無い
+地点では標高不明と表示して終了コード1で終了し、0mとは表示しません。
+標高は地盤面の値で浸水時の安全を保証するものではありません。
+
+`seismic` は防災科学技術研究所J-SHIS（地震ハザードステーション）から、
+今後30年間に震度5弱/5強/6弱/6強以上となる確率（2024年版・全ての
+地震、既定は平均ケース、`--case MAX` で最大ケース）を250mメッシュ
+代表値で表示します。確率が低いことは安全を意味しません。海上など
+データが無い地点では確率不明と表示して終了コード1で終了し、0%とは
+表示しません。J-SHISのデータ自体は同梱・再配布せず、実行時に取得
+して出典付きで表示するだけです。
 
 ## ⚠️ 注意 / Disclaimer
 

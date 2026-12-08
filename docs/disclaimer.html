@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>免責事項 | safety-kit-jp</title>
+<meta name="description" content="safety-kit-jp: 日本の防災データを扱うオフライン優先・fail-closedな開発者向け基盤のドキュメント">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><div class="wrap"><p class="brand"><a href="index.html">safety-kit-jp</a></p>
+<nav aria-label="ドキュメント"><a href="index.html">概要</a><a href="api.html">API</a><a href="cli.html">CLI</a><a href="mcp.html">MCP</a><a href="guides.html">ウォッチャー / PWA</a><a href="sources.html">データ出典</a><a href="disclaimer.html" aria-current="page">免責事項</a></nav></div></header>
+<main class="wrap">
+
+<h1>免責事項</h1>
+<div class="callout">本ツールは公式の緊急速報（緊急地震速報・Jアラート等）の代替ではありません。緊急時は自治体・気象庁・報道機関の公式情報を確認してください。</div>
+<ul>
+<li>避難所データは市町村が登録し公開に同意した分のみで、最新でない場合や未掲載の場合があります。表示された場所の開設状況・安全性は保証しません。最新の指定状況は必ず各市町村にご確認ください。</li>
+<li>取得に失敗した場合、本ツールは推測でデータを補わずエラーを返します（fail-closed）。表示側では出典と取得・発表時刻を併記してください。</li>
+<li>ハザード判定で着色なし・タイルなしは<strong>安全を意味しません</strong>。掲載範囲は都道府県・市町村により異なります。最新の詳細は各市町村のハザードマップを確認してください。浸水深・区域区分の解釈が無いことは、浅い・区域外・安全を意味しません。</li>
+<li>標高は地盤面の値で、浸水時の安全を保証するものではありません。標高データが無い地点は不明であり、0mではありません。</li>
+<li>地震ハザード確率は250mメッシュの代表値で地点そのものの値ではなく、確率が低いことは安全を意味しません。データが無い地点は確率不明であり、0%ではありません。</li>
+<li>ペット同行可否は公式出典のある分のみ収録しており（現在2件）、不明・未表示は同行不可を意味しません。最新の可否は各市町村にご確認ください。</li>
+<li>住所検索は公式に公開されたAPIではなく、標高APIは試験公開です。いずれも予告なく変更・停止する場合があり、失敗時は値をでっち上げずエラーになります。</li>
+<li>ウォッチャーはポーリング間隔の分だけ遅れますし、取得に失敗したサイクルでは何も届きません。</li>
+<li>PWAの検索対象は選択した1都道府県のみで、保存していない都道府県はオフラインでは読み込めません。平時に使う都道府県を読み込んでおく必要があります。</li>
+<li>やさしい日本語／英語の警報変換は辞書変換であり、行動の目安は一般的な注意です。公式の避難指示ではありません。</li>
+</ul>
+<p>データの出典は<a href="sources.html">データ出典</a>を参照してください。</p>
+
+</main>
+<footer><div class="wrap">
+<p>出典：国土地理院 指定緊急避難場所・指定避難所データ／ハザードマップポータルサイト、気象庁 防災情報XML、P2P地震情報、防災科学技術研究所 J-SHIS。詳細は<a href="sources.html">データ出典</a>を参照してください。</p>
+<p>本ツールは公式の緊急速報（緊急地震速報・Jアラート等）の代替ではありません。緊急時は自治体・気象庁・報道機関の公式情報を確認してください。<a href="disclaimer.html">免責事項</a></p>
+<p>MIT License（同梱データの利用条件はデータ出典の各規約に従います）</p>
+</div></footer>
+</body>
+</html>

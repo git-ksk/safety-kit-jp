@@ -56,6 +56,7 @@ test("getHazardAt reports per-layer timeouts and fails closed", async () => {
     lat: 35.4657,
     lon: 139.6223,
     layers: ["flood-l2"],
+    tileCache: false,
     fetchFn: hangingFetch,
     timeoutMs: 20,
   });

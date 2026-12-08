@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>APIリファレンス | safety-kit-jp</title>
+<meta name="description" content="safety-kit-jp: 日本の防災データを扱うオフライン優先・fail-closedな開発者向け基盤のドキュメント">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><div class="wrap"><p class="brand"><a href="index.html">safety-kit-jp</a></p>
+<nav aria-label="ドキュメント"><a href="index.html">概要</a><a href="api.html" aria-current="page">API</a><a href="cli.html">CLI</a><a href="mcp.html">MCP</a><a href="guides.html">ウォッチャー / PWA</a><a href="sources.html">データ出典</a><a href="disclaimer.html">免責事項</a></nav></div></header>
+<main class="wrap">
+
+<h1>APIリファレンス</h1>
+<p>npmには未公開のため、クローンしたモノレポ内でワークスペースとして利用します。取得系APIはすべて判別共用体の <code>Result&lt;T&gt;</code> を返します（fail-closed）。</p>
+<pre><code>type Result&lt;T&gt; =
+  | { ok: true; data: T; source: { name: string; url: string; retrievedAt: string; publishedAt?: string } }
+  | { ok: false; error: { kind: string; message: string } };</code></pre>
+<p>成功時は <code>source</code>（出典名・URL・取得時刻、発表時刻がある場合は <code>publishedAt</code>）を表示側でも併記してください。失敗時はデータをでっち上げずエラーとして扱ってください。ネットワーク取得の既定タイムアウトは10秒で、多くの関数で <code>timeoutMs</code> オプションにより変更できます。不正な入力・タイムアウト値もエラーになります。</p>
+<h2>@safety-kit-jp/core</h2>
+<table><tr><th>関数</th><th>内容</th><th>通信</th></tr>
+<tr><td><code>getWarnings(options?)</code></td><td>気象庁が現在発表中の警報・注意報。<code>area</code> で地域名（部分一致）／地域コード（前方一致）で絞り込み</td><td>要</td></tr>
+<tr><td><code>getQuakes(options?)</code></td><td>最近の地震（P2P地震情報）。<code>minScale</code>（10=震度1、30=震度3、45=震度5弱…）、<code>limit</code>（既定10、最大100）。1回の呼び出しで1リクエスト</td><td>要</td></tr>
+<tr><td><code>getHazardAt({lat, lon, layers?, zoom?, tileCache?})</code></td><td>座標がハザードマップ公表レイヤー（洪水・津波・高潮・土砂3種の全6種）で着色されているか判定。<code>status</code> は colored / not-colored / no-tile / error。公式凡例色に完全一致した場合のみ <code>depthBand</code>（浸水深区分）／<code>zone</code>（土砂の区域区分）も返す</td><td>要</td></tr>
+<tr><td><code>geocodeAddress(address, options?)</code></td><td>住所→座標候補リスト＋<code>selection</code>。一意に決まる場合（exact / normalized-match / single）だけ座標を採用し、<code>ambiguous</code> のときは勝手に選ばない</td><td>要</td></tr>
+<tr><td><code>getElevation({lat, lon}, options?)</code></td><td>座標の標高（<code>elevationMeters</code> とDEMデータ源 <code>hsrc</code>）。データが無い地点は <code>not-found</code> エラー（標高不明であり0mではない）</td><td>要</td></tr>
+<tr><td><code>getSeismicHazard({lat, lon}, options?)</code></td><td>今後30年間に震度5弱／5強／6弱／6強以上となる確率（250mメッシュ代表値、<code>fraction</code> と <code>percent</code>）。<code>case</code> は AVR（平均、既定）／MAX（最大）。データが無い地点は <code>not-found</code>（確率不明であり0%ではない）</td><td>要</td></tr>
+<tr><td><code>localizeWarning(warning, locale)</code> / <code>formatWarnings(warnings, locale)</code></td><td>警報名をやさしい日本語（<code>easy</code>）／英語（<code>en</code>）へ辞書変換（オフライン・決定的）。<code>formatWarnings</code> は重大度順。辞書にない警報名は推測せず元の日本語＋未翻訳マーカー。地域名は固有名詞のため未翻訳で、行動の目安は一般的な注意であり公式の避難指示ではない</td><td>不要</td></tr>
+</table>
+<div class="callout">ハザード判定で着色なし（not-colored）・タイルなし（no-tile）は<strong>安全を意味しません</strong>。掲載範囲は都道府県・市町村により異なります。各市町村のハザードマップを確認してください。</div>
+<h3>ハザードタイルキャッシュ</h3>
+<p><code>HazardTileCache</code> はレイヤー＋zoom＋タイル座標をキーとするメモリ内LRUキャッシュです。既定はプロセス共通で最大256タイル・TTL 24時間のため、長寿命プロセスでは古いタイルを返す場合があります（各レイヤーの <code>tileFetchedAt</code> / <code>tileFromCache</code> で鮮度を確認できます）。<code>getHazardAt</code> の <code>tileCache</code> オプションに自前のキャッシュを注入でき、<code>false</code> で無効化して常に取得し直せます。エラー・解析失敗はキャッシュされません。</p>
+<h3>利用例</h3>
+<pre><code>import { getWarnings, getHazardAt, geocodeAddress, getElevation, getSeismicHazard } from "@safety-kit-jp/core";
+
+const warnings = await getWarnings({ area: "神奈川" });
+if (!warnings.ok) console.error(warnings.error); // fail-closed
+
+const hazard = await getHazardAt({ lat: 35.4657, lon: 139.6223 });
+if (hazard.ok) for (const l of hazard.data.layers) console.log(l.labelJa, l.status);
+
+const geo = await geocodeAddress("神奈川県横浜市西区高島2丁目");
+if (geo.ok &amp;&amp; geo.data.selection.kind !== "ambiguous") {
+  console.log(geo.data.selection.candidate); // { title, lat, lon }
+}
+
+const elevation = await getElevation({ lat: 35.4657, lon: 139.6223 });
+if (elevation.ok) console.log(elevation.data.elevationMeters, elevation.data.hsrc, elevation.source);
+
+const seismic = await getSeismicHazard({ lat: 35.4657, lon: 139.6223 });
+if (seismic.ok) for (const p of seismic.data.probabilities) console.log(p.labelJa, p.percent);</code></pre>
+<h2>@safety-kit-jp/shelters</h2>
+<p><code>searchShelters({lat, lon, disasterType?, petAccompanied?, limit?, radiusKm?, prefectures?})</code> は同梱データでオフライン検索し、近い順に結果を返します。各ヒットには <code>distanceKm</code> と <code>pet</code>（ペット同行可否 <code>allowed</code> / <code>not-allowed</code> / <code>unknown</code>、出典・確認日付き）が付きます。</p>
+<ul>
+<li><code>disasterType</code>（flood / landslide / storm-surge / earthquake / tsunami / fire / inland-flood / volcano）を指定すると、その種別に指定された<strong>指定緊急避難場所のみ</strong>を返します。指定避難所は災害種別ごとに指定されていないため除外されます。</li>
+<li><code>petAccompanied: true</code> は公式出典で同行可と確認できた避難所のみを返します。収録は現在2件のみで、不明（大半）・未表示は同行不可を意味しません。</li>
+<li><code>prefectures</code> で検索対象の都道府県名／コードを絞れます（省略時は全国）。</li>
+</ul>
+<pre><code>import { searchShelters } from "@safety-kit-jp/shelters";
+const res = searchShelters({ lat: 35.4657, lon: 139.6223, disasterType: "tsunami" });
+if (res.ok) {
+  for (const h of res.data.hits) console.log(h.distanceKm, h.name, h.address, h.pet.status);
+  console.log(res.source); // 出典とデータ取得日
+}</code></pre>
+<h2>@safety-kit-jp/data</h2>
+<ul>
+<li><code>loadManifest()</code>：同梱データの出典・取得日・件数などのマニフェスト。</li>
+<li><code>loadPrefectureRows(code)</code>：都道府県別JSONの行データ。</li>
+<li><code>PREFECTURES</code>：都道府県コードと名前の一覧。</li>
+<li><code>loadPetStatus()</code> / <code>petStatusForShelter(...)</code>：出典付きペット同行可否オーバーレイ（出典名・URL・確認日が必須で、欠けると読み込みエラー）。</li>
+</ul>
+<h2>@safety-kit-jp/watcher</h2>
+<p><code>pollOnce</code>（1サイクル）、<code>watchLoop</code>（常駐ポーリング）、<code>diffState</code>（差分）、<code>loadStateFile</code> / <code>saveStateFile</code>（状態の永続化）、通知先ファクトリ <code>createStdoutSink</code> / <code>createNtfySink</code> / <code>createDiscordSink</code> / <code>createMacOsSink</code> を公開しています。使い方は<a href="guides.html">ウォッチャー / PWA ガイド</a>を参照してください。</p>
+
+</main>
+<footer><div class="wrap">
+<p>出典：国土地理院 指定緊急避難場所・指定避難所データ／ハザードマップポータルサイト、気象庁 防災情報XML、P2P地震情報、防災科学技術研究所 J-SHIS。詳細は<a href="sources.html">データ出典</a>を参照してください。</p>
+<p>本ツールは公式の緊急速報（緊急地震速報・Jアラート等）の代替ではありません。緊急時は自治体・気象庁・報道機関の公式情報を確認してください。<a href="disclaimer.html">免責事項</a></p>
+<p>MIT License（同梱データの利用条件はデータ出典の各規約に従います）</p>
+</div></footer>
+</body>
+</html>

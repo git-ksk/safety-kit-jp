@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="同梱の指定緊急避難場所・指定避難所データを端末に保存し、通信が落ちても近くの避難場所を検索できるオフラインPWA（safety-kit-jp）">
+  <meta name="theme-color" content="#0b6e4f">
+  <title>避難場所検索（オフライン） | safety-kit-jp</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>避難場所検索（オフライン対応）</h1>
+    <p class="lead">
+      近くの指定緊急避難場所・指定避難所を検索します。一度読み込んだ都道府県の
+      データはこの端末に保存され、通信が落ちても検索できます。
+      現在地は端末の外に送信されません（解析・広告・外部送信なし）。
+    </p>
+    <p id="net-status" class="net-status" role="status">接続状態を確認中…</p>
+  </header>
+
+  <main>
+    <section aria-labelledby="search-heading">
+      <h2 id="search-heading">検索</h2>
+
+      <label for="prefecture">都道府県（検索するデータ）</label>
+      <select id="prefecture"></select>
+      <p class="note">
+        検索対象は選択した都道府県のデータだけです。県境の近くでは、隣の
+        都道府県にある避難場所は表示されません。必要に応じて都道府県を
+        切り替えて検索してください。
+      </p>
+      <button id="load-data" type="button">この都道府県のデータを読み込む（端末に保存）</button>
+      <p id="data-status" class="status" role="status">データはまだ読み込まれていません。</p>
+
+      <label for="disaster-type">災害種別（任意）</label>
+      <select id="disaster-type">
+        <option value="">指定なし（指定緊急避難場所・指定避難所の両方）</option>
+      </select>
+      <p class="note">
+        災害種別を指定すると、その災害種別に指定された指定緊急避難場所だけを
+        表示します。指定避難所は災害種別ごとに指定されていないため除外されます
+        （例: 津波のときに通常の避難所へ向かうのは危険なため）。
+      </p>
+
+      <div class="coords">
+        <div>
+          <label for="lat">緯度</label>
+          <input id="lat" inputmode="decimal" autocomplete="off" placeholder="例: 35.4657">
+        </div>
+        <div>
+          <label for="lon">経度</label>
+          <input id="lon" inputmode="decimal" autocomplete="off" placeholder="例: 139.6223">
+        </div>
+      </div>
+      <button id="geolocate" type="button">現在地を取得する</button>
+      <p id="geo-status" class="status" role="status"></p>
+
+      <label for="limit">表示件数</label>
+      <select id="limit">
+        <option value="10">10件</option>
+        <option value="20" selected>20件</option>
+        <option value="50">50件</option>
+      </select>
+
+      <button id="search" type="button" class="primary">近くの避難場所を検索</button>
+      <p id="search-status" class="status" role="status"></p>
+    </section>
+
+    <section aria-labelledby="results-heading">
+      <h2 id="results-heading">検索結果</h2>
+      <p id="results-summary" class="status">まだ検索していません。</p>
+      <ol id="results" class="results"></ol>
+    </section>
+
+    <section aria-labelledby="offline-heading">
+      <h2 id="offline-heading">オフラインで使うには</h2>
+      <ol>
+        <li>通信できるうちにこのページを開き、使う都道府県を選んで「データを読み込む」を押してください（データが端末に保存されます）。</li>
+        <li>ブラウザの「ホーム画面に追加」でアプリとして保存できます。</li>
+        <li>通信が落ちても、保存済みの都道府県は検索できます。保存していない都道府県はオフラインでは読み込めません。</li>
+      </ol>
+    </section>
+  </main>
+
+  <footer>
+    <h2>出典・データ日付・免責</h2>
+    <p id="attribution">
+      出典：国土地理院 指定緊急避難場所・指定避難所データ
+      （<a href="https://hinanmap.gsi.go.jp/hinanjocp/hinanbasho/koukaidate.html" rel="noopener">公開ページ</a>）
+      をもとに safety-kit-jp が加工して作成。国土地理院コンテンツ利用規約に基づき、
+      出典および編集・加工した旨を明記して利用しています。
+    </p>
+    <p id="data-date">同梱データの取得日: 読み込み中…</p>
+    <p>
+      ⚠️ 本アプリは公式の緊急速報（緊急地震速報・Jアラート等）の代替ではありません。
+      緊急時は自治体・気象庁・報道機関の公式情報を確認してください。
+      避難所データは市町村が登録し公開に同意した分のみで、最新でない場合や
+      未掲載の場合があります。表示された場所が現在開設されているか、安全かどうかは
+      保証しません。最新の指定・開設状況は必ず各市町村にご確認ください。
+      検索結果が0件でも、安全な場所が無い・安全である、という意味ではありません。
+    </p>
+  </footer>
+
+  <noscript>
+    <p>このアプリはJavaScriptが必要です。JavaScriptを有効にしてください。</p>
+  </noscript>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

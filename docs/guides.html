@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ウォッチャー / PWA ガイド | safety-kit-jp</title>
+<meta name="description" content="safety-kit-jp: 日本の防災データを扱うオフライン優先・fail-closedな開発者向け基盤のドキュメント">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><div class="wrap"><p class="brand"><a href="index.html">safety-kit-jp</a></p>
+<nav aria-label="ドキュメント"><a href="index.html">概要</a><a href="api.html">API</a><a href="cli.html">CLI</a><a href="mcp.html">MCP</a><a href="guides.html" aria-current="page">ウォッチャー / PWA</a><a href="sources.html">データ出典</a><a href="disclaimer.html">免責事項</a></nav></div></header>
+<main class="wrap">
+
+<h1>ウォッチャー / PWA ガイド</h1>
+<h2>プッシュ中継ウォッチャー</h2>
+<p>CLI / MCP のプル型では「気づかせる」ことができないため、警報・地震の新着（新規発表・解除・新しい地震）をポーリングで検出し、ntfy / Discord / macOS通知へ中継します（CLI の <code>watch</code> サブコマンド）。ポーリングの分だけ遅れるため、公式の緊急速報の代替ではありません。</p>
+<pre><code># 1回だけ確認（cron / launchd 向け）。初回はベースライン保存のみで通知しない
+node packages/cli/dist/index.js watch --once --area 神奈川
+
+# 送信せず内容だけ表示（状態も進めない）
+node packages/cli/dist/index.js watch --once --dry-run --notify-initial
+
+# 常駐ポーリング（既定5分・最小60秒）+ ntfy
+SAFETY_KIT_JP_NTFY_URL=https://ntfy.sh/&lt;your-topic&gt; \
+  node packages/cli/dist/index.js watch --area 神奈川
+
+# Discord webhook + macOS通知、警報はやさしい日本語で
+SAFETY_KIT_JP_DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/... \
+  node packages/cli/dist/index.js watch --macos --min-scale 3 --lang easy</code></pre>
+<ul>
+<li>状態ファイル（既定 <code>~/.safety-kit-jp/watch-state.json</code>）との差分で、新規発表・解除・新しい地震だけを通知します。継続中の警報や同じ地震の改訂報告では再通知しません。</li>
+<li>取得に失敗したサイクルは状態を変えずにスキップします（fail-closed）。状態ファイルが壊れている場合は通知を洪水させずエラーで終了します。</li>
+<li>通知先URLは事実上の認証情報です。CLI引数か環境変数からだけ受け取り、保存・ログ出力しません（環境変数を推奨）。</li>
+<li><code>--once</code> の終了コード：0=正常、1=取得失敗または通知送信失敗、2=使い方の誤り。</li>
+<li>地震通知は現状日本語のままです（<code>--lang</code> は警報・注意報のみ）。</li>
+</ul>
+<p>cron 例（5分ごと）：</p>
+<pre><code>*/5 * * * * SAFETY_KIT_JP_NTFY_URL=https://ntfy.sh/&lt;your-topic&gt; /usr/local/bin/node /path/to/safety-kit-jp/packages/cli/dist/index.js watch --once --area 神奈川 &gt;&gt; ~/safety-kit-jp-watch.log 2&gt;&amp;1</code></pre>
+<p>launchd の設定例は <code>packages/watcher/README.md</code> を参照してください。</p>
+<h2>オフラインPWA</h2>
+<p>同梱避難所データを端末に持ち、通信が落ちても近くの指定緊急避難場所・指定避難所を検索できる一般ユーザー向けWebアプリです。依存ゼロのバニラHTML/CSS/JSで、現在地や手入力座標は端末の外に送信されません（解析・広告・外部送信・ジオコーディングなし）。</p>
+<pre><code>npm install
+npm run build:pwa   # packages/pwa/dist/ にアプリ＋全都道府県データを組み立てる
+python3 -m http.server 8080 --directory packages/pwa/dist
+# ブラウザで http://localhost:8080/ を開く（任意の静的ホスティングでも可）</code></pre>
+<ol>
+<li>通信できるうちにページを開き、使う都道府県を選んでデータを読み込む（端末に保存される）。</li>
+<li>ブラウザの「ホーム画面に追加」でアプリとして保存できる。</li>
+<li>通信が落ちても、保存済みの都道府県は検索できる。</li>
+</ol>
+<ul>
+<li>アプリシェルはService Workerがプリキャッシュし、都道府県データ（47ファイル合計約24MB）は読み込んだ県だけが端末に保存されます。Service Workerの登録にはHTTPS（またはlocalhost）が必要です。</li>
+<li>検索対象は選択した1都道府県のみで、県境の近くでは隣県の避難場所は表示されません。</li>
+<li>災害種別を指定した場合はその種別に指定された指定緊急避難場所のみを表示します（<code>@safety-kit-jp/shelters</code> と同じ意味論）。</li>
+<li>記憶するのは選択した都道府県と災害種別だけで、座標は保存しません。</li>
+<li>ペット同行可否は現時点ではPWAに表示していません。</li>
+<li>出典・データ取得日・免責は画面に常時表示されます。</li>
+</ul>
+
+</main>
+<footer><div class="wrap">
+<p>出典：国土地理院 指定緊急避難場所・指定避難所データ／ハザードマップポータルサイト、気象庁 防災情報XML、P2P地震情報、防災科学技術研究所 J-SHIS。詳細は<a href="sources.html">データ出典</a>を参照してください。</p>
+<p>本ツールは公式の緊急速報（緊急地震速報・Jアラート等）の代替ではありません。緊急時は自治体・気象庁・報道機関の公式情報を確認してください。<a href="disclaimer.html">免責事項</a></p>
+<p>MIT License（同梱データの利用条件はデータ出典の各規約に従います）</p>
+</div></footer>
+</body>
+</html>

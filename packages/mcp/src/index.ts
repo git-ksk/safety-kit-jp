@@ -1,17 +1,32 @@
 import {
   DISASTER_TYPES,
   HAZARD_LAYERS,
+  WARNING_LOCALES,
+  formatWarnings,
+  geocodeAddress,
+  getElevation,
   getHazardAt,
   getQuakes,
+  getSeismicHazard,
   getWarnings,
+  isWarningLocale,
   type DisasterType,
+  type ElevationData,
+  type ElevationPoint,
+  type GeocodeAddressOptions,
+  type GeocodeData,
   type GetHazardOptions,
   type GetQuakesOptions,
+  type GetSeismicHazardOptions,
   type GetWarningsOptions,
   type HazardAtPoint,
   type HazardLayerId,
+  type JshisCase,
   type Quake,
+  type SeismicHazardData,
+  type SeismicHazardPoint,
   type Result,
+  type WarningLocale,
   type WarningsData,
 } from "@safety-kit-jp/core";
 import {
@@ -62,6 +77,15 @@ export interface McpDeps {
   getWarnings: (options: GetWarningsOptions) => Promise<Result<WarningsData>>;
   getQuakes: (options: GetQuakesOptions) => Promise<Result<Quake[]>>;
   getHazardAt: (options: GetHazardOptions) => Promise<Result<HazardAtPoint>>;
+  geocodeAddress: (
+    address: string,
+    options?: GeocodeAddressOptions,
+  ) => Promise<Result<GeocodeData>>;
+  getElevation: (point: ElevationPoint) => Promise<Result<ElevationData>>;
+  getSeismicHazard: (
+    point: SeismicHazardPoint,
+    options?: GetSeismicHazardOptions,
+  ) => Promise<Result<SeismicHazardData>>;
 }
 
 export const defaultDeps: McpDeps = {
@@ -69,6 +93,9 @@ export const defaultDeps: McpDeps = {
   getWarnings,
   getQuakes,
   getHazardAt,
+  geocodeAddress,
+  getElevation,
+  getSeismicHazard,
 };
 
 /** Hazard layer ids accepted by get_hazard, in core's layer order. */
@@ -82,7 +109,11 @@ export const TOOLS = [
     description:
       "座標の近くにある指定緊急避難場所・指定避難所を距離順に検索する（同梱データでオフライン動作）。" +
       "disasterType を指定すると、その災害種別に指定された指定緊急避難場所のみを返す" +
-      "（指定避難所は災害種別ごとに指定されていないため除外される）。出典：国土地理院。",
+      "（指定避難所は災害種別ごとに指定されていないため除外される）。" +
+      "各結果には pet（ペット同行可否: allowed / not-allowed / unknown、出典・確認日付き）が付く。" +
+      "petAccompanied=true は公式出典で同行可と確認できた避難所のみを返す。" +
+      "全国統一データはなく収録はごく一部のため、unknown・未表示は同行不可を意味しない。" +
+      "出典：国土地理院（避難所）・各自治体公式情報（ペット可否）。",
     inputSchema: {
       type: "object",
       properties: {
@@ -97,6 +128,12 @@ export const TOOLS = [
         },
         limit: { type: "integer", minimum: 1, maximum: 100, default: 10 },
         radiusKm: { type: "number", exclusiveMinimum: 0, description: "検索半径（km）" },
+        petAccompanied: {
+          type: "boolean",
+          description:
+            "true で公式出典によりペット同行可と確認できた避難所のみ返す。" +
+            "可否不明（大半）と同行不可は除外される。不明は不可ではない",
+        },
         prefectures: {
           type: "array",
           items: { type: "string" },
@@ -112,12 +149,21 @@ export const TOOLS = [
     name: "get_warnings",
     description:
       "気象庁が現在発表中の気象警報・注意報を取得する（防災情報XML、要ネットワーク）。" +
-      "area で地域名（例: 神奈川）または地域コード前方一致で絞り込める。出典：気象庁。",
+      "area で地域名（例: 神奈川）または地域コード前方一致で絞り込める。" +
+      "lang（ja/easy=やさしい日本語/en）を指定すると辞書変換した localizedWarnings も返す" +
+      "（重大度順、辞書にない警報名は元の日本語＋未翻訳マーカーで推測しない。" +
+      "地域名は固有名詞のため未翻訳。guidance は一般的な注意で公式の避難指示ではない）。出典：気象庁。",
     inputSchema: {
       type: "object",
       properties: {
         area: { type: "string", description: "地域名の部分一致または地域コードの前方一致" },
         limit: { type: "integer", minimum: 1, maximum: 1000, default: 200 },
+        lang: {
+          type: "string",
+          enum: [...WARNING_LOCALES],
+          description:
+            "localizedWarnings の言語: ja=日本語 easy=やさしい日本語 en=英語（省略時は付けない）",
+        },
       },
       additionalProperties: false,
     },
@@ -146,7 +192,11 @@ export const TOOLS = [
       "高潮浸水想定・土砂災害警戒区域3種）で着色されているかを判定する（要ネットワーク）。" +
       "status は colored=着色あり / not-colored=タイルはあるが着色なし / no-tile=タイルなし（不明）/ " +
       "error=取得失敗（不明）。not-colored と no-tile は安全を意味しない（掲載範囲は自治体により異なる）。" +
-      "凡例色は解釈せず生RGBAを返す。結果の disclaimer を必ず併記し、市町村のハザードマップ確認を促すこと。" +
+      "洪水・津波・高潮レイヤーは公式凡例色に完全一致した場合のみ depthBand（想定浸水深の区分）も返し、" +
+      "土砂災害3レイヤーは完全一致した場合のみ zone（土砂災害警戒区域／特別警戒区域・指定済／指定予定の区分）も返す" +
+      "（生RGBAも併記。depthBand / zone が無いことは浅い・区域外・安全を意味しない）。" +
+      "タイルはプロセス内に最大24時間キャッシュされるため古い場合がある。各レイヤーの tileFetchedAt / tileFromCache で鮮度を確認すること。" +
+      "結果の disclaimer を必ず併記し、市町村のハザードマップ確認を促すこと。" +
       "出典：ハザードマップポータルサイト（国土地理院）。",
     inputSchema: {
       type: "object",
@@ -176,6 +226,96 @@ export const TOOLS = [
           maximum: 17,
           default: 17,
           description: "タイルのズームレベル（公式配信範囲 2-17）",
+        },
+      },
+      required: ["lat", "lon"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  {
+    name: "geocode_address",
+    description:
+      "住所を座標候補に変換する（国土地理院の住所検索、要ネットワーク）。" +
+      "注意: この検索は地理院地図向けで、公式に公開されたAPIではない。予告なく変更・停止する場合があり、" +
+      "失敗時は座標をでっち上げずエラーになる。検索はあいまいで無関係な候補も混ざり、先頭候補が正しいとは限らない。" +
+      "結果は候補リスト（title / lat / lon / addressCode）と selection を返す:" +
+      "exact・normalized-match・single のときだけ selection.candidate を使ってよく、" +
+      "ambiguous のときは勝手に選ばず候補をユーザーに示して住所の詳細化を求めること。" +
+      "座標が決まったら search_shelters / get_hazard / get_elevation / get_seismic_hazard に lat / lon として渡す。" +
+      "出典：国土地理院 住所検索（地理院地図）。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        address: {
+          type: "string",
+          minLength: 1,
+          maxLength: 200,
+          description: "住所（例: 神奈川県横浜市西区高島2丁目）。都道府県から書くと候補が絞れる",
+        },
+      },
+      required: ["address"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  {
+    name: "get_elevation",
+    description:
+      "座標の標高（海抜、メートル）を取得する（国土地理院・標高API、要ネットワーク）。" +
+      "このAPIは試験公開で予告なく変更・停止する場合があり、失敗時は標高をでっち上げずエラーになる。" +
+      "結果は elevationMeters と hsrc（DEMのデータ源: 1m（レーザ）/ 5m（レーザ）/ 5m（写真測量）/ " +
+      "5m（写真測量5C）/ 10m）を返す。海上など標高データが無い地点では isError の not-found になり、" +
+      "標高は不明であって 0m ではない（0mと表示・推測しないこと）。" +
+      "標高は地盤面の値で浸水時の安全を保証しない。津波・洪水の文脈では get_hazard や自治体の" +
+      "ハザードマップ確認と併せて使うこと。住所から引く場合は先に geocode_address で座標を決める。" +
+      "過度な負荷を避けるため1地点1リクエストとし、大量の座標を連続取得しないこと。" +
+      "出典：国土地理院（標高API・試験公開、PDL1.0）。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        lat: { type: "number", minimum: -90, maximum: 90, description: "緯度" },
+        lon: { type: "number", minimum: -180, maximum: 180, description: "経度" },
+      },
+      required: ["lat", "lon"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  {
+    name: "get_seismic_hazard",
+    description:
+      "座標を含む250mメッシュについて、今後30年間に震度5弱以上/5強以上/6弱以上/6強以上となる" +
+      "確率を取得する（防災科学技術研究所 J-SHIS 地震ハザード情報提供API、要ネットワーク）。" +
+      "地図版は2024年版（Y2024）、対象地震は全ての地震（TTL_MTTL）で、case は AVR=平均ケース（既定）/" +
+      "MAX=最大ケース。結果は meshcode・version・case・eqcode と、4震度区分の probabilities" +
+      "（attr / labelJa / fraction=0-1の割合 / percent=%）を返す。確率は250mメッシュの代表値で" +
+      "地点そのものの値ではなく、確率が低いことは安全を意味しない（disclaimer を必ず併記すること）。" +
+      "データが無い地点（海上など）では isError の not-found になり、確率は不明であって 0% ではない" +
+      "（0%と表示・推測しないこと）。住所から引く場合は先に geocode_address で座標を決める。" +
+      "J-SHISデータは同梱・再配布せず呼び出し時に取得して出典付きで表示するものなので、" +
+      "過度な負荷を避けるため1地点1リクエストとし、大量の座標を連続取得しないこと。" +
+      "出典：防災科学技術研究所 J-SHIS（地震ハザードステーション）。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        lat: {
+          type: "number",
+          minimum: 20,
+          maximum: 47,
+          description: "緯度（J-SHIS position の指定可能範囲 20-47）",
+        },
+        lon: {
+          type: "number",
+          minimum: 122,
+          maximum: 154,
+          description: "経度（J-SHIS position の指定可能範囲 122-154）",
+        },
+        case: {
+          type: "string",
+          enum: ["AVR", "MAX"],
+          default: "AVR",
+          description: "確率ケース: AVR=平均ケース MAX=最大ケース",
         },
       },
       required: ["lat", "lon"],
@@ -280,6 +420,7 @@ async function callTool(
   if (name === "search_shelters") {
     const checked = checkArgs(rawArgs, [
       "lat", "lon", "disasterType", "limit", "radiusKm", "prefectures",
+      "petAccompanied",
     ]);
     if ("error" in checked) return toolError("invalid-input", checked.error);
     const args = checked.args;
@@ -307,6 +448,13 @@ async function callTool(
       }
       disasterType = args.disasterType as DisasterType;
     }
+    let petAccompanied: boolean | undefined;
+    if (args.petAccompanied !== undefined) {
+      if (typeof args.petAccompanied !== "boolean") {
+        return toolError("invalid-input", "petAccompanied must be a boolean");
+      }
+      petAccompanied = args.petAccompanied;
+    }
     let prefectures: string[] | undefined;
     if (args.prefectures !== undefined) {
       if (
@@ -326,6 +474,7 @@ async function callTool(
         lat: lat.value!,
         lon: lon.value!,
         disasterType,
+        petAccompanied,
         limit: limit.value,
         radiusKm: radiusKm.value,
         prefectures,
@@ -334,11 +483,18 @@ async function callTool(
   }
 
   if (name === "get_warnings") {
-    const checked = checkArgs(rawArgs, ["area", "limit"]);
+    const checked = checkArgs(rawArgs, ["area", "limit", "lang"]);
     if ("error" in checked) return toolError("invalid-input", checked.error);
     const args = checked.args;
     if (args.area !== undefined && (typeof args.area !== "string" || !args.area)) {
       return toolError("invalid-input", "area must be a non-empty string");
+    }
+    let lang: WarningLocale | undefined;
+    if (args.lang !== undefined) {
+      if (!isWarningLocale(args.lang)) {
+        return toolError("invalid-input", "lang must be one of ja | easy | en");
+      }
+      lang = args.lang;
     }
     const limit = numArg(args, "limit", { integer: true, min: 1, max: 1000 });
     if ("error" in limit) return toolError("invalid-input", limit.error);
@@ -353,6 +509,17 @@ async function callTool(
         warnings: res.data.warnings.slice(0, max),
         totalCount,
         truncated: totalCount > max,
+        ...(lang
+          ? {
+              locale: lang,
+              // Severity order （特別警報 first); original `warnings`
+              // above keeps source order and wording unchanged.
+              localizedWarnings: formatWarnings(res.data.warnings, lang).slice(
+                0,
+                max,
+              ),
+            }
+          : {}),
       },
       source: res.source,
     });
@@ -422,6 +589,58 @@ async function callTool(
         layers,
         zoom: zoom.value,
       }),
+    );
+  }
+
+  if (name === "geocode_address") {
+    const checked = checkArgs(rawArgs, ["address"]);
+    if ("error" in checked) return toolError("invalid-input", checked.error);
+    const address = checked.args.address;
+    if (typeof address !== "string" || address.trim().length === 0) {
+      return toolError("invalid-input", "address must be a non-empty string");
+    }
+    if (address.trim().length > 200) {
+      return toolError("invalid-input", "address must be at most 200 characters");
+    }
+    return resultToTool(await deps.geocodeAddress(address));
+  }
+
+  if (name === "get_elevation") {
+    const checked = checkArgs(rawArgs, ["lat", "lon"]);
+    if ("error" in checked) return toolError("invalid-input", checked.error);
+    const args = checked.args;
+    const lat = numArg(args, "lat", { required: true, min: -90, max: 90 });
+    if ("error" in lat) return toolError("invalid-input", lat.error);
+    const lon = numArg(args, "lon", { required: true, min: -180, max: 180 });
+    if ("error" in lon) return toolError("invalid-input", lon.error);
+    return resultToTool(
+      await deps.getElevation({ lat: lat.value!, lon: lon.value! }),
+    );
+  }
+
+  if (name === "get_seismic_hazard") {
+    const checked = checkArgs(rawArgs, ["lat", "lon", "case"]);
+    if ("error" in checked) return toolError("invalid-input", checked.error);
+    const args = checked.args;
+    const lat = numArg(args, "lat", { required: true, min: 20, max: 47 });
+    if ("error" in lat) return toolError("invalid-input", lat.error);
+    const lon = numArg(args, "lon", { required: true, min: 122, max: 154 });
+    if ("error" in lon) return toolError("invalid-input", lon.error);
+    let probabilityCase: JshisCase | undefined;
+    if (args.case !== undefined) {
+      if (args.case !== "AVR" && args.case !== "MAX") {
+        return toolError(
+          "invalid-input",
+          'case must be "AVR" （平均ケース） or "MAX" （最大ケース）',
+        );
+      }
+      probabilityCase = args.case;
+    }
+    return resultToTool(
+      await deps.getSeismicHazard(
+        { lat: lat.value!, lon: lon.value! },
+        { case: probabilityCase },
+      ),
     );
   }
 

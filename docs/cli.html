@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CLIリファレンス | safety-kit-jp</title>
+<meta name="description" content="safety-kit-jp: 日本の防災データを扱うオフライン優先・fail-closedな開発者向け基盤のドキュメント">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><div class="wrap"><p class="brand"><a href="index.html">safety-kit-jp</a></p>
+<nav aria-label="ドキュメント"><a href="index.html">概要</a><a href="api.html">API</a><a href="cli.html" aria-current="page">CLI</a><a href="mcp.html">MCP</a><a href="guides.html">ウォッチャー / PWA</a><a href="sources.html">データ出典</a><a href="disclaimer.html">免責事項</a></nav></div></header>
+<main class="wrap">
+
+<h1>CLIリファレンス</h1>
+<p>npmには未公開です。クローン後にビルドして実行します。</p>
+<pre><code>npm install &amp;&amp; npm run build
+node packages/cli/dist/index.js --help</code></pre>
+<table><tr><th>サブコマンド</th><th>使い方</th><th>通信</th></tr>
+<tr><td><code>shelters</code></td><td><code>(--lat &lt;緯度&gt; --lon &lt;経度&gt; | --address &lt;住所&gt;) [--type &lt;災害種別&gt;] [--pet] [--limit &lt;件数&gt;] [--radius &lt;km&gt;]</code></td><td>座標指定時は不要</td></tr>
+<tr><td><code>warnings</code></td><td><code>[--area &lt;地域名またはコード&gt;] [--limit &lt;件数&gt;] [--lang ja|easy|en]</code></td><td>要</td></tr>
+<tr><td><code>quakes</code></td><td><code>[--min-scale &lt;震度&gt;] [--limit &lt;件数&gt;]</code></td><td>要</td></tr>
+<tr><td><code>hazard</code></td><td><code>(--lat &lt;緯度&gt; --lon &lt;経度&gt; | --address &lt;住所&gt;) [--layers &lt;レイヤー,レイヤー&gt;] [--zoom &lt;2-17&gt;]</code></td><td>要（タイル）</td></tr>
+<tr><td><code>elevation</code></td><td><code>(--lat &lt;緯度&gt; --lon &lt;経度&gt; | --address &lt;住所&gt;)</code></td><td>要</td></tr>
+<tr><td><code>seismic</code></td><td><code>(--lat &lt;緯度&gt; --lon &lt;経度&gt; | --address &lt;住所&gt;) [--case AVR|MAX]</code></td><td>要</td></tr>
+<tr><td><code>watch</code></td><td><code>[--once] [--interval &lt;秒&gt;] [--area &lt;地域&gt;] [--min-scale &lt;震度&gt;] [--lang ja|easy|en] [--state &lt;パス&gt;] [--notify-initial] [--dry-run] [--stdout] [--ntfy &lt;URL&gt;] [--discord &lt;URL&gt;] [--macos]</code></td><td>要</td></tr>
+<tr><td><code>update-data</code></td><td>国土地理院から最新データを取得して同梱データを更新</td><td>要</td></tr>
+</table>
+<h2>例</h2>
+<pre><code># 津波対応の指定緊急避難場所だけ（オフライン）
+node packages/cli/dist/index.js shelters --lat 35.4657 --lon 139.6223 --type tsunami
+
+# 公式出典でペット同行可と確認できた避難所だけ（収録は現在2件。不明は不可ではない）
+node packages/cli/dist/index.js shelters --lat 35.798 --lon 139.932 --pet --radius 5
+
+# 警報・注意報（やさしい日本語 / 英語。辞書にない警報名は元の日本語＋未翻訳マーカー）
+node packages/cli/dist/index.js warnings --area 神奈川 --lang easy
+node packages/cli/dist/index.js warnings --area 神奈川 --lang en
+
+# 最近の地震（震度3以上）
+node packages/cli/dist/index.js quakes --min-scale 3
+
+# ハザード判定・標高・地震ハザード確率（住所指定も可）
+node packages/cli/dist/index.js hazard --address 神奈川県横浜市西区高島2丁目
+node packages/cli/dist/index.js elevation --lat 35.4657 --lon 139.6223
+node packages/cli/dist/index.js seismic --lat 35.4657 --lon 139.6223</code></pre>
+<h2>値の意味</h2>
+<p>災害種別（<code>--type</code>）：<code>flood</code>=洪水、<code>landslide</code>=土砂災害、<code>storm-surge</code>=高潮、<code>earthquake</code>=地震、<code>tsunami</code>=津波、<code>fire</code>=大規模な火事、<code>inland-flood</code>=内水氾濫、<code>volcano</code>=火山現象。指定時はその種別に指定された指定緊急避難場所のみを返します。</p>
+<p>ハザードレイヤー（<code>--layers</code>）：<code>flood-l2</code>=洪水浸水想定（想定最大規模）、<code>tsunami</code>=津波浸水想定、<code>storm-surge-l2</code>=高潮浸水想定、<code>landslide-debris-flow</code>=土砂災害警戒区域（土石流）、<code>landslide-steep-slope</code>=同（急傾斜地の崩壊）、<code>landslide-landslide</code>=同（地すべり）。着色なし・タイルなしは安全を意味しません。</p>
+<h2>--address について</h2>
+<p>国土地理院の住所検索（地理院地図）で座標に変換します。この検索は公式に公開されたAPIではなく、予告なく変更・停止する場合があります（実験的な外部依存）。候補が複数あり一意に決まらない場合は勝手に選ばず、候補を表示して終了コード2で終了します（都道府県から詳しく指定してください）。<code>--lat/--lon</code> とは併用できません。座標指定時は住所検索の通信をしません。</p>
+<h2>watch について</h2>
+<p>既定5分間隔・最小60秒でポーリングし、新規発表・解除・新しい地震だけを通知します。初回はベースライン保存のみ（<code>--notify-initial</code> で通知）。<code>--once</code> は cron / launchd 用、<code>--dry-run</code> は送信も状態更新もせず内容だけ表示します。通知先URLは環境変数 <code>SAFETY_KIT_JP_NTFY_URL</code> / <code>SAFETY_KIT_JP_DISCORD_WEBHOOK_URL</code> でも指定でき、保存・ログ出力されません。状態ファイルの既定は <code>~/.safety-kit-jp/watch-state.json</code> です。詳細は<a href="guides.html">ウォッチャー / PWA ガイド</a>を参照してください。</p>
+
+</main>
+<footer><div class="wrap">
+<p>出典：国土地理院 指定緊急避難場所・指定避難所データ／ハザードマップポータルサイト、気象庁 防災情報XML、P2P地震情報、防災科学技術研究所 J-SHIS。詳細は<a href="sources.html">データ出典</a>を参照してください。</p>
+<p>本ツールは公式の緊急速報（緊急地震速報・Jアラート等）の代替ではありません。緊急時は自治体・気象庁・報道機関の公式情報を確認してください。<a href="disclaimer.html">免責事項</a></p>
+<p>MIT License（同梱データの利用条件はデータ出典の各規約に従います）</p>
+</div></footer>
+</body>
+</html>

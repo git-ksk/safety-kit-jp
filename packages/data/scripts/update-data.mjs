@@ -91,7 +91,10 @@ export function parseCsv(text) {
 
 async function downloadCsv(url) {
   const res = await fetch(url, {
-    headers: { "user-agent": "safety-kit-jp/0.1 data updater" },
+    headers: {
+      "user-agent":
+        "safety-kit-jp/0.1 data updater (+https://github.com/git-ksk/safety-kit-jp)",
+    },
   });
   if (!res.ok) throw new Error(`HTTP ${res.status} downloading ${url}`);
   return await res.text();

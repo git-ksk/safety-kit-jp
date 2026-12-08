@@ -102,6 +102,15 @@ export type FetchFn = typeof fetch;
  */
 export const DEFAULT_FETCH_TIMEOUT_MS = 10_000;
 
+/**
+ * User-Agent sent on every outbound fetch, so upstream operators
+ * (JMA, GSI, P2P地震情報) can identify this client and reach the
+ * project. Keep the repository URL complete — a truncated URL
+ * identifies nobody.
+ */
+export const USER_AGENT =
+  "safety-kit-jp/0.1 (+https://github.com/git-ksk/safety-kit-jp)";
+
 /** Validate a caller-supplied timeoutMs, applying the default. */
 export function resolveTimeoutMs(timeoutMs?: number): Result<number> {
   const value = timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
@@ -130,7 +139,7 @@ export async function fetchText(
   let res: Response;
   try {
     res = await fetchFn(url, {
-      headers: { "user-agent": "safety-kit-jp/0.1 (+https://github.com/)" },
+      headers: { "user-agent": USER_AGENT },
       signal: AbortSignal.timeout(timeout.data),
     });
   } catch (e) {

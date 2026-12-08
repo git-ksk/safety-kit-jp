@@ -11,8 +11,18 @@ import {
   PREFECTURES,
   getDataDir,
   loadManifest,
+  loadPetStatus,
   loadPrefectureRows,
+  petStatusForShelter,
   type DataManifest,
+  type PetAccompaniment,
+  type PetStatusRecord,
+} from "@safety-kit-jp/data";
+
+export type {
+  PetAccompaniment,
+  PetAccompanimentStatus,
+  PetStatusRecord,
 } from "@safety-kit-jp/data";
 
 /**
@@ -27,17 +37,33 @@ import {
 
 export interface ShelterHit extends ShelterRecord {
   distanceKm: number;
+  /**
+   * Pet-accompaniment （ペット同行） status from the sourced overlay in
+   * @safety-kit-jp/data. "unknown" means no official record was found —
+   * it is neither allowed nor not-allowed and must be shown as unknown.
+   */
+  pet: PetAccompaniment;
 }
 
 export interface ShelterSearchData {
   hits: ShelterHit[];
   manifest: DataManifest;
+  /** How many sourced pet-status records the overlay currently holds. */
+  petCoverage: { records: number; allowed: number; notAllowed: number };
 }
 
 export interface SearchSheltersOptions {
   lat: number;
   lon: number;
   disasterType?: DisasterType;
+  /**
+   * true: return only shelters with a sourced "allowed" pet-accompaniment
+   * record. Shelters whose status is unknown (the vast majority — there
+   * is no official unified dataset) and sourced "not-allowed" shelters
+   * are excluded. Unknown does NOT mean not-allowed; check the
+   * municipality. Omit/false applies no pet filter.
+   */
+  petAccompanied?: boolean;
   limit?: number;
   radiusKm?: number;
   /** Limit search to these prefecture names/codes (default: all, cached) */
@@ -46,6 +72,8 @@ export interface SearchSheltersOptions {
   dataDir?: string;
   /** Inject records directly (tests); bypasses bundled data */
   records?: ShelterRecord[];
+  /** Inject pet-status overlay records directly (tests) */
+  petStatusRecords?: PetStatusRecord[];
 }
 
 export function haversineKm(
@@ -135,6 +163,20 @@ export function searchShelters(
     ? DISASTER_TYPE_BIT[options.disasterType]
     : 0;
 
+  // Pet overlay: injected records win; injected shelter records without
+  // an overlay stay all-unknown; otherwise load the bundled overlay.
+  // A malformed overlay fails the search instead of guessing statuses.
+  let petRecords: PetStatusRecord[];
+  if (options.petStatusRecords) {
+    petRecords = options.petStatusRecords;
+  } else if (options.records) {
+    petRecords = [];
+  } else {
+    const petRes = loadPetStatus(dataDir);
+    if (!petRes.ok) return petRes;
+    petRecords = petRes.data.records;
+  }
+
   const hits: ShelterHit[] = [];
   for (const r of records) {
     if (options.disasterType) {
@@ -149,12 +191,22 @@ export function searchShelters(
     if (options.radiusKm !== undefined && distanceKm > options.radiusKm) {
       continue;
     }
-    hits.push({ ...r, distanceKm });
+    const pet = petStatusForShelter(r, petRecords);
+    if (options.petAccompanied && pet.status !== "allowed") continue;
+    hits.push({ ...r, distanceKm, pet });
   }
   hits.sort((a, b) => a.distanceKm - b.distanceKm);
 
   return ok(
-    { hits: hits.slice(0, limit), manifest },
+    {
+      hits: hits.slice(0, limit),
+      manifest,
+      petCoverage: {
+        records: petRecords.length,
+        allowed: petRecords.filter((r) => r.status === "allowed").length,
+        notAllowed: petRecords.filter((r) => r.status === "not-allowed").length,
+      },
+    },
     {
       name: manifest.source?.name ?? "国土地理院 指定緊急避難場所・指定避難所データ",
       url: manifest.source?.publicPageUrl ?? dataDir,

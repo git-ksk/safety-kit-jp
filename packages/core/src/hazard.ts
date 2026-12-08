@@ -4,6 +4,7 @@ import {
   isTimeoutError,
   ok,
   resolveTimeoutMs,
+  USER_AGENT,
   type FetchFn,
   type Result,
 } from "./types.js";
@@ -29,8 +30,17 @@ import {
  *   - "error"       fetch/parse failed for that layer (unknown)
  * Callers must present "not-colored"/"no-tile" as "no published hazard
  * coloring found", and direct users to their municipal hazard map.
- * Legend interpretation (e.g. pixel color -> inundation depth) is not
- * done yet; the raw RGBA is returned so nothing is guessed.
+ * Legend interpretation: for the flood, tsunami and storm-surge layers,
+ * an exact legend-color match is additionally reported as an
+ * inundation-depth band (see inundationDepthBandForPixel); for the
+ * landslide layers it is reported as a warning-zone kind (see
+ * landslideZoneForPixel). The raw RGBA is always returned too, and any
+ * color that does not match the official legend exactly is left
+ * uninterpreted rather than guessed.
+ *
+ * Tiles are cached in memory (see HazardTileCache): repeated lookups
+ * in the same tile do not re-fetch from the portal. A cached tile may
+ * be stale, so each layer result reports when its tile was fetched.
  */
 
 export const HAZARD_OPENDATA_URL =
@@ -143,6 +153,168 @@ export interface Rgba {
   g: number;
   b: number;
   a: number;
+}
+
+/** Inundation-depth band read from a legend color. maxMeters is exclusive. */
+export interface InundationDepthBand {
+  /** e.g. "0.5m未満", "3.0m以上5.0m未満", "20.0m以上" */
+  labelJa: string;
+  minMeters: number;
+  /** Exclusive upper bound, or null for the open-ended top band */
+  maxMeters: number | null;
+}
+
+/**
+ * Official inundation-depth legend palette, shared by the flood, tsunami
+ * and storm-surge layers (verified 2026-12-08/09 against the legend image
+ * on the open-data page, img/shinsui_legend3.png — the same image the
+ * page lists for all three layers — the MLIT flood-map manual's
+ * standard/detailed color tables, and the portal's legend note
+ * https://disaportal.gsi.go.jp/hazardmap/faq/legend.pdf, which states
+ * flood is shown in 6 bands and tsunami in 8 bands; sampled live tiles
+ * carry these exact opaque RGB values — 35 tsunami tiles sampled
+ * 2026-12-08 and 35 storm-surge tiles sampled 2026-12-09 contained only
+ * the 8 colors below, plus transparency).
+ *
+ * Flood municipalities publish either the standard 6-band legend or the
+ * detailed 8-band legend, and two colors mean different bands in each:
+ *   247,245,169 = "<0.5m" (standard) or "0.3-0.5m" (detailed)
+ *   255,216,192 = "0.5-3m" (standard) or "1-3m" (detailed)
+ * The tile alone cannot tell which legend was used, so those colors are
+ * reported with the wider band that is true under both legends.
+ * Storm-surge prefectures likewise differ (verified 2026-12-09: e.g.
+ * Fukuoka/Oita/Aomori/Hiroshima publish the detailed 8 bands, Osaka the
+ * standard bands, Tokyo a 5-band variant; Osaka-area portal tiles carry
+ * no detailed-only colors while Tokyo/Fukuoka-area tiles do), so
+ * storm-surge uses the same wider bands as flood. The tsunami layer is
+ * always the 8-band legend, so the same two colors have exact narrower
+ * bands there.
+ */
+const band = (
+  labelJa: string,
+  minMeters: number,
+  maxMeters: number | null,
+): InundationDepthBand => ({ labelJa, minMeters, maxMeters });
+
+const DEPTH_BANDS: readonly {
+  rgb: readonly [number, number, number];
+  wide: InundationDepthBand;
+  detailed: InundationDepthBand;
+}[] = [
+  { rgb: [255, 255, 179], wide: band("0.3m未満", 0, 0.3), detailed: band("0.3m未満", 0, 0.3) },
+  { rgb: [247, 245, 169], wide: band("0.5m未満", 0, 0.5), detailed: band("0.3m以上0.5m未満", 0.3, 0.5) },
+  { rgb: [248, 225, 166], wide: band("0.5m以上1.0m未満", 0.5, 1), detailed: band("0.5m以上1.0m未満", 0.5, 1) },
+  { rgb: [255, 216, 192], wide: band("0.5m以上3.0m未満", 0.5, 3), detailed: band("1.0m以上3.0m未満", 1, 3) },
+  { rgb: [255, 183, 183], wide: band("3.0m以上5.0m未満", 3, 5), detailed: band("3.0m以上5.0m未満", 3, 5) },
+  { rgb: [255, 145, 145], wide: band("5.0m以上10.0m未満", 5, 10), detailed: band("5.0m以上10.0m未満", 5, 10) },
+  { rgb: [242, 133, 201], wide: band("10.0m以上20.0m未満", 10, 20), detailed: band("10.0m以上20.0m未満", 10, 20) },
+  { rgb: [220, 122, 220], wide: band("20.0m以上", 20, null), detailed: band("20.0m以上", 20, null) },
+];
+
+/**
+ * Interpret a tile pixel as an inundation-depth band, or return undefined
+ * when interpretation would be a guess: landslide layers (they encode
+ * zone kinds, not depth — see landslideZoneForPixel),
+ * semi-transparent/anti-aliased edge pixels, and any color outside the
+ * official palette.
+ */
+export function inundationDepthBandForPixel(
+  layer: HazardLayerId,
+  rgba: Rgba,
+): InundationDepthBand | undefined {
+  if (
+    (layer !== "flood-l2" && layer !== "tsunami" && layer !== "storm-surge-l2") ||
+    rgba.a !== 255
+  ) {
+    return undefined;
+  }
+  const entry = DEPTH_BANDS.find(
+    (e) => e.rgb[0] === rgba.r && e.rgb[1] === rgba.g && e.rgb[2] === rgba.b,
+  );
+  return layer === "tsunami" ? entry?.detailed : entry?.wide;
+}
+
+/** Landslide warning-zone kind read from a legend color. */
+export interface LandslideZone {
+  /** e.g. "土砂災害特別警戒区域（指定済）", "土砂災害警戒区域（指定予定）" */
+  labelJa: string;
+  kind: "warning" | "special-warning";
+  designation: "designated" | "planned";
+}
+
+/**
+ * Official landslide legend palettes, one per layer (verified
+ * 2026-12-09 against the legend images on the open-data page,
+ * img/keikai_dosekiryu.png / keikai_kyukeisya.png / keikai_jisuberi.png:
+ * rows are 特別警戒区域 (special warning) and 警戒区域 (warning),
+ * columns are 指定済 (designated) and 指定予定 (planned, also shown
+ * with a dotted outline — the page notes "点線で囲まれた区域は、警戒区域
+ * もしくは特別警戒区域として指定予定"). Sampled live tiles
+ * (2026-12-09, z14/z12) carry the designated colors below as their
+ * dominant opaque colors, and the steep-slope planned colors occur in
+ * tiles too; the landslide (地すべり) special-warning colors were not
+ * found in the sampled tiles but are defined by the official legend,
+ * so an exact match is still interpreted. The dotted outline itself
+ * (sampled as opaque 0,0,139) does not say which zone kind it bounds,
+ * so outline pixels are left uninterpreted, as are the many
+ * anti-aliased edge colors these layers contain.
+ */
+const LANDSLIDE_ZONES: Partial<
+  Record<
+    HazardLayerId,
+    readonly {
+      rgb: readonly [number, number, number];
+      kind: LandslideZone["kind"];
+      designation: LandslideZone["designation"];
+    }[]
+  >
+> = {
+  "landslide-debris-flow": [
+    { rgb: [165, 0, 33], kind: "special-warning", designation: "designated" },
+    { rgb: [183, 51, 77], kind: "special-warning", designation: "planned" },
+    { rgb: [230, 200, 50], kind: "warning", designation: "designated" },
+    { rgb: [235, 211, 91], kind: "warning", designation: "planned" },
+  ],
+  "landslide-steep-slope": [
+    { rgb: [250, 40, 0], kind: "special-warning", designation: "designated" },
+    { rgb: [251, 83, 51], kind: "special-warning", designation: "planned" },
+    { rgb: [250, 230, 0], kind: "warning", designation: "designated" },
+    { rgb: [251, 235, 51], kind: "warning", designation: "planned" },
+  ],
+  "landslide-landslide": [
+    { rgb: [180, 0, 40], kind: "special-warning", designation: "designated" },
+    { rgb: [195, 51, 83], kind: "special-warning", designation: "planned" },
+    { rgb: [255, 153, 0], kind: "warning", designation: "designated" },
+    { rgb: [255, 173, 51], kind: "warning", designation: "planned" },
+  ],
+};
+
+/**
+ * Interpret a tile pixel as a landslide warning-zone kind, or return
+ * undefined when interpretation would be a guess: non-landslide layers,
+ * semi-transparent/anti-aliased edge pixels, the planned-zone dotted
+ * outline, and any color outside that layer's official legend palette
+ * (palettes differ per layer, so another layer's color is not read).
+ */
+export function landslideZoneForPixel(
+  layer: HazardLayerId,
+  rgba: Rgba,
+): LandslideZone | undefined {
+  if (rgba.a !== 255) return undefined;
+  const entry = LANDSLIDE_ZONES[layer]?.find(
+    (e) => e.rgb[0] === rgba.r && e.rgb[1] === rgba.g && e.rgb[2] === rgba.b,
+  );
+  if (!entry) return undefined;
+  const kindJa =
+    entry.kind === "special-warning"
+      ? "土砂災害特別警戒区域"
+      : "土砂災害警戒区域";
+  const designationJa = entry.designation === "designated" ? "指定済" : "指定予定";
+  return {
+    labelJa: `${kindJa}（${designationJa}）`,
+    kind: entry.kind,
+    designation: entry.designation,
+  };
 }
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
@@ -313,9 +485,29 @@ export interface HazardLayerResult {
   layer: HazardLayerId;
   labelJa: string;
   status: HazardStatus;
-  /** Present when a tile was read; raw legend color, not interpreted */
+  /** Present when a tile was read; raw legend color */
   rgba?: Rgba;
+  /**
+   * Present only when the pixel exactly matches a verified legend color
+   * (flood, tsunami and storm-surge layers). Absence means
+   * "not interpreted", never "shallow" or "safe".
+   */
+  depthBand?: InundationDepthBand;
+  /**
+   * Present only when the pixel exactly matches a verified legend color
+   * (landslide layers). Absence means "not interpreted", never
+   * "outside every warning zone" or "safe".
+   */
+  zone?: LandslideZone;
   tileUrl: string;
+  /**
+   * ISO 8601 time the tile behind this result was fetched from the
+   * portal. Present unless status is "error". With caching this can be
+   * older than the call itself — show it when freshness matters.
+   */
+  tileFetchedAt?: string;
+  /** True when the tile came from the cache instead of a fresh fetch */
+  tileFromCache?: boolean;
   /** Present when status is "error" */
   error?: string;
 }
@@ -328,6 +520,138 @@ export interface HazardAtPoint {
   disclaimer: string;
 }
 
+/**
+ * In-memory LRU cache for hazard tiles, keyed by layer + zoom + tile x/y
+ * (the tile URL without the host). It exists to avoid re-fetching the
+ * same tile from the GSI portal on repeated nearby lookups — less load
+ * on the upstream server, and consistent with the offline-first design.
+ *
+ * What is cached: a successfully read tile (HTTP 200 whose PNG parsed)
+ * and a 404 "no-tile" answer. A 404 is a definitive answer for that
+ * tile URL at fetch time, and caching it only preserves the fail-closed
+ * "unknown" status — it never turns into "safe". What is NOT cached:
+ * network errors, timeouts, non-404 HTTP errors, and unparseable tile
+ * bodies, so a transient failure is retried on the next call.
+ *
+ * Staleness: a cached tile can be older than the portal's current tile
+ * (hazard layers are revised when municipalities republish). Entries
+ * expire after ttlMs (default 24 hours; null disables expiry), and
+ * every layer result carries tileFetchedAt / tileFromCache so callers
+ * can show how old the tile actually is.
+ */
+export const DEFAULT_HAZARD_TILE_CACHE_MAX_ENTRIES = 256;
+export const DEFAULT_HAZARD_TILE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+
+export interface HazardTileCacheOptions {
+  /** Maximum tiles held; least-recently-used entries are evicted (default 256) */
+  maxEntries?: number;
+  /** Entry lifetime in ms (default 24h); null = never expire */
+  ttlMs?: number | null;
+  /** Clock in epoch ms, injectable for tests (default Date.now) */
+  now?: () => number;
+}
+
+export type HazardTileCacheEntry =
+  | { kind: "tile"; bytes: Uint8Array; fetchedAtMs: number }
+  | { kind: "no-tile"; fetchedAtMs: number };
+
+export class HazardTileCache {
+  private readonly entries = new Map<string, HazardTileCacheEntry>();
+  private readonly maxEntries: number;
+  private readonly ttlMs: number | null;
+  private readonly nowFn: () => number;
+
+  constructor(options: HazardTileCacheOptions = {}) {
+    const maxEntries =
+      options.maxEntries ?? DEFAULT_HAZARD_TILE_CACHE_MAX_ENTRIES;
+    if (!Number.isInteger(maxEntries) || maxEntries <= 0) {
+      throw new RangeError(
+        `maxEntries must be a positive integer, got ${options.maxEntries}`,
+      );
+    }
+    const ttlMs =
+      options.ttlMs === undefined
+        ? DEFAULT_HAZARD_TILE_CACHE_TTL_MS
+        : options.ttlMs;
+    if (ttlMs !== null && (!Number.isFinite(ttlMs) || ttlMs <= 0)) {
+      throw new RangeError(
+        `ttlMs must be a positive finite number or null, got ${options.ttlMs}`,
+      );
+    }
+    if (options.now !== undefined && typeof options.now !== "function") {
+      throw new TypeError("now must be a function returning epoch ms");
+    }
+    this.maxEntries = maxEntries;
+    this.ttlMs = ttlMs;
+    this.nowFn = options.now ?? Date.now;
+  }
+
+  get size(): number {
+    return this.entries.size;
+  }
+
+  clear(): void {
+    this.entries.clear();
+  }
+
+  /** Current time per the cache clock; falls back to Date.now if it misbehaves. */
+  nowMs(): number {
+    const t = this.nowFn();
+    return Number.isFinite(t) ? t : Date.now();
+  }
+
+  /** Look up a tile, promoting it to most-recently-used. Expired entries miss. */
+  get(key: string): HazardTileCacheEntry | undefined {
+    const entry = this.entries.get(key);
+    if (!entry) return undefined;
+    if (
+      this.ttlMs !== null &&
+      this.nowMs() - entry.fetchedAtMs >= this.ttlMs
+    ) {
+      this.entries.delete(key);
+      return undefined;
+    }
+    this.entries.delete(key);
+    this.entries.set(key, entry);
+    // Hand out a copy so callers cannot mutate the cached tile bytes.
+    return entry.kind === "tile"
+      ? { ...entry, bytes: entry.bytes.slice() }
+      : entry;
+  }
+
+  set(key: string, entry: HazardTileCacheEntry): void {
+    if (!Number.isFinite(entry.fetchedAtMs)) return;
+    this.entries.delete(key);
+    this.entries.set(
+      key,
+      entry.kind === "tile"
+        ? { ...entry, bytes: entry.bytes.slice() }
+        : entry,
+    );
+    while (this.entries.size > this.maxEntries) {
+      const oldest = this.entries.keys().next().value;
+      if (oldest === undefined) break;
+      this.entries.delete(oldest);
+    }
+  }
+
+  delete(key: string): void {
+    this.entries.delete(key);
+  }
+}
+
+/**
+ * Process-wide default cache used when getHazardAt is called without a
+ * tileCache option, so long-running processes (e.g. the MCP server)
+ * reuse tiles across calls. One-shot CLI runs simply start empty.
+ */
+const defaultTileCache = new HazardTileCache();
+
+/** Drop every tile from the process-wide default cache. */
+export function clearDefaultHazardTileCache(): void {
+  defaultTileCache.clear();
+}
+
 export interface GetHazardOptions {
   lat: number;
   lon: number;
@@ -337,6 +661,13 @@ export interface GetHazardOptions {
   fetchFn?: FetchFn;
   /** Per-tile-request timeout in ms (default DEFAULT_FETCH_TIMEOUT_MS) */
   timeoutMs?: number;
+  /**
+   * Tile cache: omit for the process-wide default cache (256 tiles,
+   * 24h TTL), pass a HazardTileCache to inject your own (size/TTL/clock),
+   * or false to always fetch fresh tiles. Cached tiles may be stale;
+   * see tileFetchedAt on each layer result.
+   */
+  tileCache?: HazardTileCache | false;
 }
 
 export async function getHazardAt(
@@ -353,6 +684,20 @@ export async function getHazardAt(
   }
   const timeout = resolveTimeoutMs(options.timeoutMs);
   if (!timeout.ok) return timeout;
+  if (
+    options.tileCache !== undefined &&
+    options.tileCache !== false &&
+    !(options.tileCache instanceof HazardTileCache)
+  ) {
+    return err(
+      "invalid-input",
+      "tileCache must be a HazardTileCache instance or false",
+    );
+  }
+  const cache =
+    options.tileCache === false
+      ? undefined
+      : (options.tileCache ?? defaultTileCache);
   const fetchFn = options.fetchFn ?? fetch;
   const layers = await Promise.all(
     selected.map(async (layer): Promise<HazardLayerResult> => {
@@ -361,10 +706,52 @@ export async function getHazardAt(
         .replace("{x}", String(tile.tileX))
         .replace("{y}", String(tile.tileY));
       const base = { layer: layer.id, labelJa: layer.labelJa, tileUrl };
+      const cacheKey = `${layer.id}/${tile.zoom}/${tile.tileX}/${tile.tileY}`;
+      const fromEntry = (
+        entry: HazardTileCacheEntry,
+        fromCache: boolean,
+      ): HazardLayerResult => {
+        const tileFetchedAt = new Date(entry.fetchedAtMs).toISOString();
+        if (entry.kind === "no-tile") {
+          // No tile served: coverage gap or no hazard area in tile — unknown.
+          return {
+            ...base,
+            status: "no-tile",
+            tileFetchedAt,
+            tileFromCache: fromCache,
+          };
+        }
+        const pixel = pngPixelAt(entry.bytes, tile.pixelX, tile.pixelY);
+        if (!pixel.ok) {
+          // A cached tile that no longer parses must not be served again;
+          // evict it so the next call refetches. This call fails closed.
+          if (fromCache) cache?.delete(cacheKey);
+          return { ...base, status: "error", error: pixel.error.message };
+        }
+        const depthBand =
+          pixel.data.a > 0
+            ? inundationDepthBandForPixel(layer.id, pixel.data)
+            : undefined;
+        const zone =
+          pixel.data.a > 0
+            ? landslideZoneForPixel(layer.id, pixel.data)
+            : undefined;
+        return {
+          ...base,
+          status: pixel.data.a > 0 ? "colored" : "not-colored",
+          rgba: pixel.data,
+          ...(depthBand ? { depthBand } : {}),
+          ...(zone ? { zone } : {}),
+          tileFetchedAt,
+          tileFromCache: fromCache,
+        };
+      };
+      const cached = cache?.get(cacheKey);
+      if (cached) return fromEntry(cached, true);
       let res: Response;
       try {
         res = await fetchFn(tileUrl, {
-          headers: { "user-agent": "safety-kit-jp/0.1 (+https://github.com/)" },
+          headers: { "user-agent": USER_AGENT },
           signal: AbortSignal.timeout(timeout.data),
         });
       } catch (e) {
@@ -376,9 +763,11 @@ export async function getHazardAt(
             : `network: ${(e as Error).message}`,
         };
       }
+      const fetchedAtMs = cache ? cache.nowMs() : Date.now();
       if (res.status === 404) {
-        // No tile served: coverage gap or no hazard area in tile — unknown.
-        return { ...base, status: "no-tile" };
+        const entry: HazardTileCacheEntry = { kind: "no-tile", fetchedAtMs };
+        cache?.set(cacheKey, entry);
+        return fromEntry(entry, false);
       }
       if (!res.ok) {
         return { ...base, status: "error", error: `HTTP ${res.status}` };
@@ -395,15 +784,16 @@ export async function getHazardAt(
             : `network: ${(e as Error).message}`,
         };
       }
-      const pixel = pngPixelAt(bytes, tile.pixelX, tile.pixelY);
-      if (!pixel.ok) {
-        return { ...base, status: "error", error: pixel.error.message };
-      }
-      return {
-        ...base,
-        status: pixel.data.a > 0 ? "colored" : "not-colored",
-        rgba: pixel.data,
+      const entry: HazardTileCacheEntry = {
+        kind: "tile",
+        bytes,
+        fetchedAtMs: cache ? cache.nowMs() : Date.now(),
       };
+      const result = fromEntry(entry, false);
+      // Cache only tiles that actually parsed; errors are never cached,
+      // so the next call retries instead of replaying a failure.
+      if (result.status !== "error") cache?.set(cacheKey, entry);
+      return result;
     }),
   );
   if (layers.every((l) => l.status === "error")) {
@@ -412,6 +802,12 @@ export async function getHazardAt(
       `all hazard layers failed: ${layers.map((l) => `${l.layer}: ${l.error}`).join("; ")}`,
     );
   }
+  // Freshness is bounded by the oldest tile actually used, which may
+  // come from the cache; do not claim the data was retrieved just now.
+  const tileFetchedAts = layers
+    .map((l) => l.tileFetchedAt)
+    .filter((t): t is string => t !== undefined)
+    .sort();
   return ok(
     {
       lat: options.lat,
@@ -423,7 +819,7 @@ export async function getHazardAt(
     {
       name: "ハザードマップポータルサイト（国土地理院）",
       url: HAZARD_OPENDATA_URL,
-      retrievedAt: new Date().toISOString(),
+      retrievedAt: tileFetchedAts[0] ?? new Date().toISOString(),
     },
   );
 }

@@ -1,0 +1,6 @@
+{
+  "type": "FeatureCollection",
+  "status": "Error",
+  "error": { "code": "NOT_FOUND", "message": "No data is found for the query" },
+  "features": [{ "geometry": { "coordinates": [[]] } }]
+}

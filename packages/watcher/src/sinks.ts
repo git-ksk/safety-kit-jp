@@ -1,0 +1,275 @@
+import { spawn } from "node:child_process";
+import {
+  LOCALIZED_WARNINGS_DISCLAIMER,
+  err,
+  ok,
+  resolveTimeoutMs,
+  USER_AGENT,
+  type FetchFn,
+  type Result,
+  type SourceInfo,
+  type WarningLocale,
+} from "@safety-kit-jp/core";
+
+/**
+ * Notification sinks for the push-relay watcher.
+ *
+ * A sink receives one formatted event at a time. Sink failures are
+ * returned as values (never thrown) so one broken destination cannot
+ * crash the polling loop or block the other sinks.
+ *
+ * Notification targets (ntfy topic URL, Discord webhook URL) are
+ * credentials in practice: they come only from the caller (CLI args /
+ * environment), are never stored in state, and are never included in
+ * error messages or logs produced here.
+ */
+
+export type WatchEventKind = "warning-new" | "warning-cleared" | "quake-new";
+
+export interface WatchEvent {
+  kind: WatchEventKind;
+  /** Stable identity of the underlying warning/quake (see watcher keys). */
+  key: string;
+  title: string;
+  body: string;
+  /** Source attribution + retrieval/publication timestamps. */
+  source: SourceInfo;
+  /** ISO 8601 announcement/occurrence time, if known. */
+  occurredAt?: string;
+  /**
+   * Language of title/body (default "ja"). Set for warning events
+   * when the watcher runs with --lang easy|en; quake events are
+   * currently always Japanese. Controls the labels/disclaimer in
+   * formatEventMessage. Source names are proper nouns and are not
+   * translated.
+   */
+  locale?: WarningLocale;
+}
+
+/** Short-form disclaimer appended to every relayed message. */
+export const SHORT_DISCLAIMER =
+  "※公式の緊急速報の代替ではありません。自治体・気象庁の公式情報を確認してください。";
+
+/** Format one event as a plain-text notification message. */
+export function formatEventMessage(event: WatchEvent): string {
+  const locale = event.locale ?? "ja";
+  const labels = {
+    ja: { time: "発表・発生時刻", source: "出典", retrieved: "取得時刻" },
+    easy: { time: "知らせの時刻", source: "出どころ", retrieved: "取った時刻" },
+    en: { time: "Announced/occurred", source: "Source", retrieved: "Retrieved" },
+  }[locale];
+  const lines = [event.title, event.body];
+  if (event.occurredAt) lines.push(`${labels.time}: ${event.occurredAt}`);
+  lines.push(`${labels.source}: ${event.source.name} ${event.source.url}`);
+  lines.push(`${labels.retrieved}: ${event.source.retrievedAt}`);
+  lines.push(
+    locale === "ja" ? SHORT_DISCLAIMER : LOCALIZED_WARNINGS_DISCLAIMER[locale],
+  );
+  return lines.join("\n");
+}
+
+export type SinkResult = { ok: true } | { ok: false; error: string };
+
+export interface NotificationSink {
+  /** Short sink name for logs, e.g. "stdout" / "ntfy" / "discord" / "macos". */
+  name: string;
+  send(event: WatchEvent): Promise<SinkResult>;
+}
+
+function sinkOk(): SinkResult {
+  return { ok: true };
+}
+
+function sinkErr(error: string): SinkResult {
+  return { ok: false, error };
+}
+
+/** stdout sink (the default): prints the formatted message. */
+export function createStdoutSink(
+  write: (line: string) => void = (line) => console.log(line),
+): NotificationSink {
+  return {
+    name: "stdout",
+    async send(event) {
+      write(formatEventMessage(event));
+      return sinkOk();
+    },
+  };
+}
+
+function parseHttpUrl(
+  value: string,
+  label: string,
+): Result<URL> {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return err("invalid-input", `${label} is not a valid URL`);
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") {
+    return err("invalid-input", `${label} must be an http(s) URL`);
+  }
+  return ok(url, { name: "", url: "", retrievedAt: new Date().toISOString() });
+}
+
+export interface HttpSinkOptions {
+  fetchFn?: FetchFn;
+  /** Per-request timeout in ms (default DEFAULT_FETCH_TIMEOUT_MS). */
+  timeoutMs?: number;
+}
+
+async function postToSink(
+  label: string,
+  url: URL,
+  init: { headers: Record<string, string>; body: string },
+  options: HttpSinkOptions,
+): Promise<SinkResult> {
+  const timeout = resolveTimeoutMs(options.timeoutMs);
+  if (!timeout.ok) return sinkErr(timeout.error.message);
+  const fetchFn = options.fetchFn ?? fetch;
+  let res: Response;
+  try {
+    res = await fetchFn(url.toString(), {
+      method: "POST",
+      headers: { "user-agent": USER_AGENT, ...init.headers },
+      body: init.body,
+      signal: AbortSignal.timeout(timeout.data),
+    });
+  } catch (e) {
+    // Deliberately no URL here: the target URL is a credential.
+    return sinkErr(`${label} request failed: ${(e as Error).message}`);
+  }
+  if (!res.ok) {
+    return sinkErr(`${label} request failed: HTTP ${res.status}`);
+  }
+  return sinkOk();
+}
+
+/**
+ * ntfy sink: POSTs the message as plain text to a topic URL such as
+ * https://ntfy.sh/<topic> (or a self-hosted equivalent). The topic
+ * name acts as a shared secret — pass it via CLI arg / env only.
+ */
+export function createNtfySink(
+  topicUrl: string,
+  options: HttpSinkOptions = {},
+): Result<NotificationSink> {
+  const parsed = parseHttpUrl(topicUrl, "ntfy topic URL");
+  if (!parsed.ok) return parsed;
+  const url = parsed.data;
+  return ok(
+    {
+      name: "ntfy",
+      async send(event) {
+        return postToSink(
+          "ntfy",
+          url,
+          {
+            headers: {
+              "content-type": "text/plain; charset=utf-8",
+              // ASCII only: HTTP headers cannot carry the Japanese title.
+              title: "safety-kit-jp",
+              tags: "warning",
+            },
+            body: formatEventMessage(event),
+          },
+          options,
+        );
+      },
+    },
+    { name: "", url: "", retrievedAt: new Date().toISOString() },
+  );
+}
+
+/** Discord message content limit. */
+export const DISCORD_CONTENT_LIMIT = 2000;
+
+/**
+ * Discord sink: POSTs { content } to a channel webhook URL.
+ * The webhook URL is a credential — pass it via CLI arg / env only.
+ */
+export function createDiscordSink(
+  webhookUrl: string,
+  options: HttpSinkOptions = {},
+): Result<NotificationSink> {
+  const parsed = parseHttpUrl(webhookUrl, "Discord webhook URL");
+  if (!parsed.ok) return parsed;
+  const url = parsed.data;
+  return ok(
+    {
+      name: "discord",
+      async send(event) {
+        const message = formatEventMessage(event);
+        const content =
+          message.length > DISCORD_CONTENT_LIMIT
+            ? `${message.slice(0, DISCORD_CONTENT_LIMIT - 1)}…`
+            : message;
+        return postToSink(
+          "Discord webhook",
+          url,
+          {
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ content }),
+          },
+          options,
+        );
+      },
+    },
+    { name: "", url: "", retrievedAt: new Date().toISOString() },
+  );
+}
+
+/** Runs an external command; resolves with its exit code. Injectable for tests. */
+export type CommandRunner = (
+  command: string,
+  args: string[],
+) => Promise<{ code: number | null; stderr: string }>;
+
+const defaultRunner: CommandRunner = (command, args) =>
+  new Promise((resolve) => {
+    const child = spawn(command, args, { stdio: ["ignore", "ignore", "pipe"] });
+    let stderr = "";
+    child.stderr.on("data", (chunk) => {
+      stderr += String(chunk);
+    });
+    child.on("error", (e) => resolve({ code: null, stderr: e.message }));
+    child.on("close", (code) => resolve({ code, stderr }));
+  });
+
+/**
+ * macOS notification sink via osascript. Only use when explicitly
+ * selected; on non-macOS hosts osascript is missing and send() fails
+ * closed with an error value instead of throwing.
+ *
+ * Title/body are passed as argv (never interpolated into the script),
+ * so warning text cannot inject AppleScript.
+ */
+export function createMacOsSink(
+  runner: CommandRunner = defaultRunner,
+): NotificationSink {
+  return {
+    name: "macos",
+    async send(event) {
+      const script =
+        "on run argv\n" +
+        "display notification (item 2 of argv) with title (item 1 of argv)\n" +
+        "end run";
+      const body = `${event.body}\n${SHORT_DISCLAIMER}`;
+      let result: { code: number | null; stderr: string };
+      try {
+        result = await runner("osascript", ["-e", script, event.title, body]);
+      } catch (e) {
+        return sinkErr(`macOS notification failed: ${(e as Error).message}`);
+      }
+      if (result.code !== 0) {
+        const detail = result.stderr.trim();
+        return sinkErr(
+          `macOS notification failed: osascript exited with ${result.code}` +
+            (detail ? `: ${detail}` : ""),
+        );
+      }
+      return sinkOk();
+    },
+  };
+}

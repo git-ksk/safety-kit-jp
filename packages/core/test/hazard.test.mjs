@@ -1,7 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  clearDefaultHazardTileCache,
   getHazardAt,
+  HazardTileCache,
+  inundationDepthBandForPixel,
+  landslideZoneForPixel,
   pngPixelAt,
   tilePixelForLatLon,
 } from "../dist/index.js";
@@ -93,6 +97,7 @@ test("getHazardAt reports colored / not-colored / no-tile per layer", async () =
     lat: 35.4657,
     lon: 139.6223,
     layers: ["flood-l2", "tsunami", "landslide-debris-flow"],
+    tileCache: false,
     fetchFn: async (url) => {
       if (url.includes("01_flood")) return new Response(colored);
       if (url.includes("04_tsunami")) return new Response(clear);
@@ -117,6 +122,7 @@ test("getHazardAt keeps per-layer errors without fabricating results", async () 
     lat: 35.4657,
     lon: 139.6223,
     layers: ["flood-l2", "tsunami"],
+    tileCache: false,
     fetchFn: async (url) => {
       if (url.includes("01_flood")) return new Response("err", { status: 503 });
       return new Response("not found", { status: 404 });
@@ -132,6 +138,7 @@ test("getHazardAt fails closed when every layer errors or input is invalid", asy
   const offline = await getHazardAt({
     lat: 35.4657,
     lon: 139.6223,
+    tileCache: false,
     fetchFn: async () => {
       throw new Error("offline");
     },
@@ -149,5 +156,414 @@ test("getHazardAt fails closed when every layer errors or input is invalid", asy
   });
   assert.equal(invalid.ok, false);
   assert.equal(invalid.error.kind, "invalid-input");
+  assert.equal(called, false);
+});
+
+test("inundationDepthBandForPixel maps exact flood legend colors", () => {
+  const band = (r, g, b, a = 255) =>
+    inundationDepthBandForPixel("flood-l2", { r, g, b, a });
+  assert.deepEqual(band(255, 255, 179), {
+    labelJa: "0.3m未満",
+    minMeters: 0,
+    maxMeters: 0.3,
+  });
+  // Ambiguous between standard/detailed legends: wider true band wins.
+  assert.equal(band(247, 245, 169).labelJa, "0.5m未満");
+  assert.equal(band(255, 216, 192).labelJa, "0.5m以上3.0m未満");
+  assert.equal(band(248, 225, 166).labelJa, "0.5m以上1.0m未満");
+  assert.equal(band(255, 183, 183).labelJa, "3.0m以上5.0m未満");
+  assert.equal(band(255, 145, 145).labelJa, "5.0m以上10.0m未満");
+  assert.equal(band(242, 133, 201).labelJa, "10.0m以上20.0m未満");
+  assert.deepEqual(band(220, 122, 220), {
+    labelJa: "20.0m以上",
+    minMeters: 20,
+    maxMeters: null,
+  });
+});
+
+test("inundationDepthBandForPixel maps exact tsunami legend colors (8 bands)", () => {
+  const band = (r, g, b, a = 255) =>
+    inundationDepthBandForPixel("tsunami", { r, g, b, a });
+  assert.equal(band(255, 255, 179).labelJa, "0.3m未満");
+  // Tsunami is always the 8-band legend, so colors that are ambiguous
+  // on the flood layer have exact narrower bands here.
+  assert.deepEqual(band(247, 245, 169), {
+    labelJa: "0.3m以上0.5m未満",
+    minMeters: 0.3,
+    maxMeters: 0.5,
+  });
+  assert.equal(band(248, 225, 166).labelJa, "0.5m以上1.0m未満");
+  assert.deepEqual(band(255, 216, 192), {
+    labelJa: "1.0m以上3.0m未満",
+    minMeters: 1,
+    maxMeters: 3,
+  });
+  assert.equal(band(255, 183, 183).labelJa, "3.0m以上5.0m未満");
+  assert.equal(band(255, 145, 145).labelJa, "5.0m以上10.0m未満");
+  assert.equal(band(242, 133, 201).labelJa, "10.0m以上20.0m未満");
+  assert.deepEqual(band(220, 122, 220), {
+    labelJa: "20.0m以上",
+    minMeters: 20,
+    maxMeters: null,
+  });
+});
+
+test("inundationDepthBandForPixel fails closed on unverified input", () => {
+  // Unknown / anti-aliased colors are not guessed.
+  assert.equal(
+    inundationDepthBandForPixel("flood-l2", { r: 255, g: 0, b: 0, a: 255 }),
+    undefined,
+  );
+  assert.equal(
+    inundationDepthBandForPixel("flood-l2", { r: 254, g: 183, b: 183, a: 255 }),
+    undefined,
+  );
+  // Semi-transparent pixels (tile edges) are not interpreted.
+  assert.equal(
+    inundationDepthBandForPixel("flood-l2", { r: 255, g: 183, b: 183, a: 128 }),
+    undefined,
+  );
+  // Landslide layers encode zone kinds, not depth.
+  for (const layer of [
+    "landslide-debris-flow",
+    "landslide-steep-slope",
+    "landslide-landslide",
+  ]) {
+    assert.equal(
+      inundationDepthBandForPixel(layer, { r: 255, g: 183, b: 183, a: 255 }),
+      undefined,
+    );
+  }
+});
+
+test("inundationDepthBandForPixel maps exact storm-surge legend colors (wide bands)", () => {
+  const band = (r, g, b, a = 255) =>
+    inundationDepthBandForPixel("storm-surge-l2", { r, g, b, a });
+  assert.equal(band(255, 255, 179).labelJa, "0.3m未満");
+  // Prefectures publish detailed/standard/other legends, so colors whose
+  // meaning differs are reported with the wider band true under all.
+  assert.equal(band(247, 245, 169).labelJa, "0.5m未満");
+  assert.equal(band(248, 225, 166).labelJa, "0.5m以上1.0m未満");
+  assert.equal(band(255, 216, 192).labelJa, "0.5m以上3.0m未満");
+  assert.equal(band(255, 183, 183).labelJa, "3.0m以上5.0m未満");
+  assert.equal(band(255, 145, 145).labelJa, "5.0m以上10.0m未満");
+  assert.equal(band(242, 133, 201).labelJa, "10.0m以上20.0m未満");
+  assert.deepEqual(band(220, 122, 220), {
+    labelJa: "20.0m以上",
+    minMeters: 20,
+    maxMeters: null,
+  });
+  assert.equal(band(255, 183, 183, 128), undefined);
+});
+
+test("landslideZoneForPixel maps exact legend colors per layer", () => {
+  const zone = (layer, r, g, b, a = 255) =>
+    landslideZoneForPixel(layer, { r, g, b, a });
+  assert.deepEqual(zone("landslide-debris-flow", 165, 0, 33), {
+    labelJa: "土砂災害特別警戒区域（指定済）",
+    kind: "special-warning",
+    designation: "designated",
+  });
+  assert.equal(
+    zone("landslide-debris-flow", 183, 51, 77).labelJa,
+    "土砂災害特別警戒区域（指定予定）",
+  );
+  assert.equal(
+    zone("landslide-debris-flow", 230, 200, 50).labelJa,
+    "土砂災害警戒区域（指定済）",
+  );
+  assert.equal(
+    zone("landslide-debris-flow", 235, 211, 91).labelJa,
+    "土砂災害警戒区域（指定予定）",
+  );
+  assert.equal(
+    zone("landslide-steep-slope", 250, 40, 0).kind,
+    "special-warning",
+  );
+  assert.equal(zone("landslide-steep-slope", 251, 83, 51).designation, "planned");
+  assert.equal(zone("landslide-steep-slope", 250, 230, 0).kind, "warning");
+  assert.equal(zone("landslide-steep-slope", 251, 235, 51).designation, "planned");
+  assert.equal(
+    zone("landslide-landslide", 180, 0, 40).kind,
+    "special-warning",
+  );
+  assert.equal(zone("landslide-landslide", 195, 51, 83).designation, "planned");
+  assert.deepEqual(zone("landslide-landslide", 255, 153, 0), {
+    labelJa: "土砂災害警戒区域（指定済）",
+    kind: "warning",
+    designation: "designated",
+  });
+  assert.equal(zone("landslide-landslide", 255, 173, 51).designation, "planned");
+});
+
+test("landslideZoneForPixel fails closed on unverified input", () => {
+  // Planned-zone dotted outline: does not say which zone kind it bounds.
+  assert.equal(
+    landslideZoneForPixel("landslide-steep-slope", { r: 0, g: 0, b: 139, a: 255 }),
+    undefined,
+  );
+  // Anti-aliased / near-miss colors are not guessed.
+  assert.equal(
+    landslideZoneForPixel("landslide-debris-flow", { r: 230, g: 199, b: 50, a: 255 }),
+    undefined,
+  );
+  // Semi-transparent pixels are not interpreted.
+  assert.equal(
+    landslideZoneForPixel("landslide-debris-flow", { r: 230, g: 200, b: 50, a: 128 }),
+    undefined,
+  );
+  // Palettes differ per layer: another layer's color is not read here.
+  assert.equal(
+    landslideZoneForPixel("landslide-steep-slope", { r: 230, g: 200, b: 50, a: 255 }),
+    undefined,
+  );
+  // Non-landslide layers have no zone interpretation.
+  for (const layer of ["flood-l2", "tsunami", "storm-surge-l2"]) {
+    assert.equal(
+      landslideZoneForPixel(layer, { r: 250, g: 40, b: 0, a: 255 }),
+      undefined,
+    );
+  }
+});
+
+test("getHazardAt attaches depthBand/zone only for exact legend colors", async () => {
+  const legend = makeTilePng([255, 183, 183, 255]);
+  const tsunamiLegend = makeTilePng([247, 245, 169, 255]);
+  const stormLegend = makeTilePng([255, 216, 192, 255]);
+  const zoneLegend = makeTilePng([250, 40, 0, 255]);
+  const unknown = makeTilePng([255, 0, 0, 200]);
+  const res = await getHazardAt({
+    lat: 35.4657,
+    lon: 139.6223,
+    layers: [
+      "flood-l2",
+      "tsunami",
+      "storm-surge-l2",
+      "landslide-steep-slope",
+      "landslide-debris-flow",
+    ],
+    tileCache: false,
+    fetchFn: async (url) =>
+      new Response(
+        url.includes("01_flood")
+          ? legend
+          : url.includes("04_tsunami")
+            ? tsunamiLegend
+            : url.includes("03_hightide")
+              ? stormLegend
+              : url.includes("05_kyukeisha")
+                ? zoneLegend
+                : unknown,
+      ),
+  });
+  assert.equal(res.ok, true);
+  const byId = Object.fromEntries(res.data.layers.map((l) => [l.layer, l]));
+  assert.equal(byId["flood-l2"].status, "colored");
+  assert.equal(byId["flood-l2"].depthBand.labelJa, "3.0m以上5.0m未満");
+  assert.equal(byId["flood-l2"].zone, undefined);
+  assert.equal(byId["tsunami"].status, "colored");
+  assert.equal(byId["tsunami"].depthBand.labelJa, "0.3m以上0.5m未満");
+  assert.equal(byId["storm-surge-l2"].status, "colored");
+  // Wide band: prefectural storm-surge legends differ.
+  assert.equal(byId["storm-surge-l2"].depthBand.labelJa, "0.5m以上3.0m未満");
+  assert.equal(byId["landslide-steep-slope"].status, "colored");
+  assert.equal(
+    byId["landslide-steep-slope"].zone.labelJa,
+    "土砂災害特別警戒区域（指定済）",
+  );
+  assert.equal(byId["landslide-steep-slope"].depthBand, undefined);
+  assert.equal(byId["landslide-debris-flow"].status, "colored");
+  assert.equal(byId["landslide-debris-flow"].zone, undefined);
+  assert.equal(byId["landslide-debris-flow"].depthBand, undefined);
+});
+
+
+// --- Hazard tile cache ---------------------------------------------------
+// The tests above pass tileCache: false because each mocks a different
+// tile for the same coordinate; the tests below exercise the cache.
+
+test("getHazardAt caches tiles: second call in same tile does not refetch", async () => {
+  const tile = makeTilePng([255, 183, 183, 255]);
+  let calls = 0;
+  const fetchFn = async () => {
+    calls++;
+    return new Response(tile);
+  };
+  const cache = new HazardTileCache({ now: () => 1_700_000_000_000 });
+  const first = await getHazardAt({
+    lat: 35.4657,
+    lon: 139.6223,
+    layers: ["flood-l2"],
+    tileCache: cache,
+    fetchFn,
+  });
+  // A nearby point in the same z17 tile reuses the cached tile.
+  const second = await getHazardAt({
+    lat: 35.4658,
+    lon: 139.6224,
+    layers: ["flood-l2"],
+    tileCache: cache,
+    fetchFn,
+  });
+  assert.equal(calls, 1);
+  assert.equal(first.data.layers[0].tileFromCache, false);
+  assert.equal(second.data.layers[0].tileFromCache, true);
+  assert.equal(second.data.layers[0].status, "colored");
+  assert.equal(second.data.layers[0].depthBand.labelJa, "3.0m以上5.0m未満");
+  const fetchedAt = new Date(1_700_000_000_000).toISOString();
+  assert.equal(first.data.layers[0].tileFetchedAt, fetchedAt);
+  assert.equal(second.data.layers[0].tileFetchedAt, fetchedAt);
+  // Source freshness reflects the tile fetch time, not the call time.
+  assert.equal(second.source.retrievedAt, fetchedAt);
+  assert.equal(cache.size, 1);
+});
+
+test("getHazardAt caches 404 no-tile but never caches errors", async () => {
+  let calls = 0;
+  const noTileCache = new HazardTileCache();
+  const noTileFetch = async () => {
+    calls++;
+    return new Response("not found", { status: 404 });
+  };
+  const opts = {
+    lat: 35.4657,
+    lon: 139.6223,
+    layers: ["flood-l2"],
+    tileCache: noTileCache,
+    fetchFn: noTileFetch,
+  };
+  assert.equal((await getHazardAt(opts)).data.layers[0].status, "no-tile");
+  const again = await getHazardAt(opts);
+  assert.equal(again.data.layers[0].status, "no-tile");
+  assert.equal(again.data.layers[0].tileFromCache, true);
+  assert.equal(calls, 1);
+
+  // HTTP error and unparseable body are retried, not replayed from cache.
+  const tile = makeTilePng([255, 0, 0, 200]);
+  const responses = [
+    () => new Response("err", { status: 503 }),
+    () => new Response(new Uint8Array([1, 2, 3])),
+    () => new Response(tile),
+  ];
+  let errorCalls = 0;
+  const errorOpts = {
+    lat: 35.4657,
+    lon: 139.6223,
+    layers: ["flood-l2"],
+    tileCache: new HazardTileCache(),
+    fetchFn: async () => responses[errorCalls++](),
+  };
+  assert.equal((await getHazardAt(errorOpts)).ok, false);
+  assert.equal((await getHazardAt(errorOpts)).ok, false);
+  const recovered = await getHazardAt(errorOpts);
+  assert.equal(recovered.ok, true);
+  assert.equal(recovered.data.layers[0].status, "colored");
+  assert.equal(errorCalls, 3);
+  // The successful tile is cached now.
+  await getHazardAt(errorOpts);
+  assert.equal(errorCalls, 3);
+});
+
+test("HazardTileCache evicts least-recently-used tiles beyond maxEntries", async () => {
+  const tile = makeTilePng([0, 0, 0, 0]);
+  const callsByUrl = new Map();
+  const fetchFn = async (url) => {
+    callsByUrl.set(url, (callsByUrl.get(url) ?? 0) + 1);
+    return new Response(tile);
+  };
+  const cache = new HazardTileCache({ maxEntries: 2, ttlMs: null });
+  // z14 tiles are ~0.022 degrees of longitude wide; 0.03 steps change tile.
+  const at = (lon) =>
+    getHazardAt({
+      lat: 35.4657,
+      lon,
+      zoom: 14,
+      layers: ["flood-l2"],
+      tileCache: cache,
+      fetchFn,
+    });
+  await at(139.6223); // tile A
+  await at(139.6523); // tile B
+  await at(139.6223); // A hit, B becomes least recently used
+  await at(139.6823); // tile C evicts B
+  assert.equal(cache.size, 2);
+  await at(139.6523); // B was evicted: refetch
+  const counts = [...callsByUrl.values()].sort();
+  assert.deepEqual(counts, [1, 1, 2]);
+});
+
+test("HazardTileCache entries expire after ttlMs", async () => {
+  const tile = makeTilePng([0, 0, 0, 0]);
+  let calls = 0;
+  let now = 1_700_000_000_000;
+  const cache = new HazardTileCache({ ttlMs: 1000, now: () => now });
+  const opts = {
+    lat: 35.4657,
+    lon: 139.6223,
+    layers: ["flood-l2"],
+    tileCache: cache,
+    fetchFn: async () => {
+      calls++;
+      return new Response(tile);
+    },
+  };
+  await getHazardAt(opts);
+  now += 999;
+  await getHazardAt(opts);
+  assert.equal(calls, 1);
+  now += 1; // exactly ttlMs old: expired
+  const refetched = await getHazardAt(opts);
+  assert.equal(calls, 2);
+  assert.equal(refetched.data.layers[0].tileFromCache, false);
+  assert.equal(
+    refetched.data.layers[0].tileFetchedAt,
+    new Date(now).toISOString(),
+  );
+});
+
+test("tileCache: false always fetches; default cache is shared and clearable", async () => {
+  const tile = makeTilePng([0, 0, 0, 0]);
+  let calls = 0;
+  const fetchFn = async () => {
+    calls++;
+    return new Response(tile);
+  };
+  const base = { lat: 35.4657, lon: 139.6223, layers: ["flood-l2"], fetchFn };
+  await getHazardAt({ ...base, tileCache: false });
+  await getHazardAt({ ...base, tileCache: false });
+  assert.equal(calls, 2);
+
+  clearDefaultHazardTileCache();
+  try {
+    await getHazardAt(base);
+    const hit = await getHazardAt(base);
+    assert.equal(calls, 3);
+    assert.equal(hit.data.layers[0].tileFromCache, true);
+    clearDefaultHazardTileCache();
+    await getHazardAt(base);
+    assert.equal(calls, 4);
+  } finally {
+    clearDefaultHazardTileCache();
+  }
+});
+
+test("HazardTileCache and tileCache option reject invalid values", async () => {
+  assert.throws(() => new HazardTileCache({ maxEntries: 0 }), RangeError);
+  assert.throws(() => new HazardTileCache({ maxEntries: 1.5 }), RangeError);
+  assert.throws(() => new HazardTileCache({ ttlMs: 0 }), RangeError);
+  assert.throws(() => new HazardTileCache({ ttlMs: Number.NaN }), RangeError);
+  let called = false;
+  const res = await getHazardAt({
+    lat: 35.4657,
+    lon: 139.6223,
+    layers: ["flood-l2"],
+    tileCache: {},
+    fetchFn: async () => {
+      called = true;
+      return new Response("x");
+    },
+  });
+  assert.equal(res.ok, false);
+  assert.equal(res.error.kind, "invalid-input");
   assert.equal(called, false);
 });

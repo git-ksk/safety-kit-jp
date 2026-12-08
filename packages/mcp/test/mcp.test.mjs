@@ -52,6 +52,78 @@ const deps = {
     },
     source,
   }),
+  geocodeAddress: async (address) => {
+    if (address.includes("横浜駅")) {
+      const candidates = [
+        { title: "青森県横浜", lat: 41.083328, lon: 141.247498 },
+        { title: "神奈川県横浜市", lat: 35.450336, lon: 139.634216 },
+      ];
+      return {
+        ok: true,
+        data: { query: address, candidates, selection: { kind: "ambiguous", candidates } },
+        source,
+      };
+    }
+    const candidate = { title: "神奈川県横浜市西区高島", lat: 35.46199, lon: 139.625412 };
+    return {
+      ok: true,
+      data: {
+        query: address,
+        candidates: [candidate],
+        selection: { kind: "exact", candidate },
+      },
+      source,
+    };
+  },
+  getElevation: async ({ lat, lon }) => {
+    if (lat === 35.4 && lon === 139.8) {
+      return {
+        ok: false,
+        error: {
+          kind: "not-found",
+          message: 'no elevation data: GSI returned "-----"; elevation is unknown, not 0m',
+        },
+      };
+    }
+    return {
+      ok: true,
+      data: { lat, lon, elevationMeters: 3.6, hsrc: "1m（レーザ）" },
+      source,
+    };
+  },
+  getSeismicHazard: async ({ lat, lon }, options) => {
+    if (lat === 30.0 && lon === 145.0) {
+      return {
+        ok: false,
+        error: {
+          kind: "not-found",
+          message: "no J-SHIS seismic hazard data: NOT_FOUND; probability is unknown, not 0%",
+        },
+      };
+    }
+    return {
+      ok: true,
+      data: {
+        lat,
+        lon,
+        meshcode: "5339145944",
+        version: "Y2024",
+        case: options?.case ?? "AVR",
+        eqcode: "TTL_MTTL",
+        eqcodeLabelJa: "全ての地震",
+        meshSizeMeters: 250,
+        probabilities: [
+          { attr: "T30_I45_PS", labelJa: "震度5弱以上", fraction: 0.9, percent: 90 },
+          { attr: "T30_I50_PS", labelJa: "震度5強以上", fraction: 0.8, percent: 80 },
+          { attr: "T30_I55_PS", labelJa: "震度6弱以上", fraction: 0.5, percent: 50 },
+          { attr: "T30_I60_PS", labelJa: "震度6強以上", fraction: 0.1, percent: 10 },
+        ],
+        disclaimer:
+          "確率は250mメッシュの代表値です。確率が低いことは安全を意味しません。",
+      },
+      source,
+    };
+  },
 };
 
 const req = (id, method, params) => ({ jsonrpc: "2.0", id, method, params });
@@ -77,17 +149,17 @@ test("notifications are not answered; ping and unknown methods behave", async ()
   assert.equal(invalid.error.code, -32600);
 });
 
-test("tools/list exposes the four read-only tools with strict schemas", async () => {
+test("tools/list exposes the seven read-only tools with strict schemas", async () => {
   const res = await handleMessage(req(6, "tools/list"), deps);
   assert.deepEqual(
     res.result.tools.map((t) => t.name),
-    ["search_shelters", "get_warnings", "get_quakes", "get_hazard"],
+    ["search_shelters", "get_warnings", "get_quakes", "get_hazard", "geocode_address", "get_elevation", "get_seismic_hazard"],
   );
   for (const tool of res.result.tools) {
     assert.equal(tool.inputSchema.additionalProperties, false);
     assert.equal(tool.annotations.readOnlyHint, true);
   }
-  assert.equal(TOOLS.length, 4);
+  assert.equal(TOOLS.length, 7);
 });
 
 test("search_shelters returns structured data with source and disclaimer", async () => {
@@ -112,6 +184,7 @@ test("invalid arguments fail closed as tool errors, never fabricated data", asyn
     { name: "search_shelters", arguments: { lon: 139 } },
     { name: "search_shelters", arguments: { lat: 35, lon: 139, disasterType: "meteor" } },
     { name: "search_shelters", arguments: { lat: 35, lon: 139, radiusKm: 0 } },
+    { name: "search_shelters", arguments: { lat: 35, lon: 139, petAccompanied: "yes" } },
     { name: "search_shelters", arguments: { lat: 35, lon: 139, surprise: true } },
     { name: "get_quakes", arguments: { minScale: 35 } },
     { name: "get_warnings", arguments: { limit: 0 } },
@@ -122,6 +195,18 @@ test("invalid arguments fail closed as tool errors, never fabricated data", asyn
     { name: "get_hazard", arguments: { lat: 35, lon: 139, layers: ["tsunami", "tsunami"] } },
     { name: "get_hazard", arguments: { lat: 35, lon: 139, zoom: 18 } },
     { name: "get_hazard", arguments: { lat: 35, lon: 139, surprise: true } },
+    { name: "geocode_address", arguments: {} },
+    { name: "geocode_address", arguments: { address: "  " } },
+    { name: "geocode_address", arguments: { address: 123 } },
+    { name: "geocode_address", arguments: { address: "横浜市", surprise: true } },
+    { name: "get_elevation", arguments: { lat: 999, lon: 0 } },
+    { name: "get_elevation", arguments: { lon: 139 } },
+    { name: "get_elevation", arguments: { lat: 35, lon: 139, surprise: true } },
+    { name: "get_seismic_hazard", arguments: { lat: 10, lon: 139 } },
+    { name: "get_seismic_hazard", arguments: { lat: 35, lon: 100 } },
+    { name: "get_seismic_hazard", arguments: { lon: 139 } },
+    { name: "get_seismic_hazard", arguments: { lat: 35, lon: 139, case: "MIN" } },
+    { name: "get_seismic_hazard", arguments: { lat: 35, lon: 139, surprise: true } },
   ];
   for (const params of cases) {
     const res = await handleMessage(req(8, "tools/call", params), deps);
@@ -174,6 +259,114 @@ test("get_hazard passes layers/zoom through and keeps the not-safe disclaimer", 
   assert.equal(res.result.structuredContent.disclaimer, DISCLAIMER);
 });
 
+test("geocode_address returns candidates and selection with source and disclaimer", async () => {
+  const res = await handleMessage(
+    req(13, "tools/call", {
+      name: "geocode_address",
+      arguments: { address: "神奈川県横浜市西区高島" },
+    }),
+    deps,
+  );
+  assert.equal(res.result.isError, false);
+  assert.equal(res.result.structuredContent.data.selection.kind, "exact");
+  assert.equal(
+    res.result.structuredContent.data.selection.candidate.title,
+    "神奈川県横浜市西区高島",
+  );
+  assert.equal(res.result.structuredContent.source.name, "テスト出典");
+  assert.equal(res.result.structuredContent.disclaimer, DISCLAIMER);
+  const tool = TOOLS.find((t) => t.name === "geocode_address");
+  assert.match(tool.description, /公式に公開されたAPIではない/);
+  assert.match(tool.description, /ambiguous/);
+});
+
+test("geocode_address ambiguous selection is surfaced, never silently picked", async () => {
+  const res = await handleMessage(
+    req(14, "tools/call", {
+      name: "geocode_address",
+      arguments: { address: "横浜駅" },
+    }),
+    deps,
+  );
+  assert.equal(res.result.isError, false);
+  assert.equal(res.result.structuredContent.data.selection.kind, "ambiguous");
+  assert.equal(res.result.structuredContent.data.selection.candidate, undefined);
+  assert.equal(res.result.structuredContent.data.candidates.length, 2);
+});
+
+test("get_elevation returns elevation and hsrc with source and disclaimer", async () => {
+  const res = await handleMessage(
+    req(15, "tools/call", {
+      name: "get_elevation",
+      arguments: { lat: 35.4657, lon: 139.6223 },
+    }),
+    deps,
+  );
+  assert.equal(res.result.isError, false);
+  assert.equal(res.result.structuredContent.data.elevationMeters, 3.6);
+  assert.equal(res.result.structuredContent.data.hsrc, "1m（レーザ）");
+  assert.equal(res.result.structuredContent.source.name, "テスト出典");
+  assert.equal(res.result.structuredContent.disclaimer, DISCLAIMER);
+  const tool = TOOLS.find((t) => t.name === "get_elevation");
+  assert.match(tool.description, /試験公開/);
+  assert.match(tool.description, /0m ではない/);
+  assert.match(tool.description, /出典：国土地理院/);
+});
+
+test("get_elevation no-data (sea) is a not-found tool error, never 0m", async () => {
+  const res = await handleMessage(
+    req(16, "tools/call", {
+      name: "get_elevation",
+      arguments: { lat: 35.4, lon: 139.8 },
+    }),
+    deps,
+  );
+  assert.equal(res.result.isError, true);
+  assert.equal(res.result.structuredContent.ok, false);
+  assert.equal(res.result.structuredContent.error.kind, "not-found");
+  assert.equal(res.result.structuredContent.data, undefined);
+});
+
+test("get_seismic_hazard returns 30-year probabilities with source and disclaimer", async () => {
+  const res = await handleMessage(
+    req(17, "tools/call", {
+      name: "get_seismic_hazard",
+      arguments: { lat: 35.4657, lon: 139.6223, case: "MAX" },
+    }),
+    deps,
+  );
+  assert.equal(res.result.isError, false);
+  const data = res.result.structuredContent.data;
+  assert.equal(data.meshcode, "5339145944");
+  assert.equal(data.version, "Y2024");
+  assert.equal(data.case, "MAX");
+  assert.equal(data.eqcode, "TTL_MTTL");
+  assert.equal(data.probabilities.length, 4);
+  assert.equal(data.probabilities[0].percent, 90);
+  assert.ok(data.disclaimer.includes("安全を意味しません"));
+  assert.equal(res.result.structuredContent.source.name, "テスト出典");
+  assert.equal(res.result.structuredContent.disclaimer, DISCLAIMER);
+  const tool = TOOLS.find((t) => t.name === "get_seismic_hazard");
+  assert.match(tool.description, /250mメッシュの代表値/);
+  assert.match(tool.description, /安全を意味しない/);
+  assert.match(tool.description, /0% ではない/);
+  assert.match(tool.description, /出典：防災科学技術研究所 J-SHIS/);
+});
+
+test("get_seismic_hazard no-data is a not-found tool error, never 0%", async () => {
+  const res = await handleMessage(
+    req(18, "tools/call", {
+      name: "get_seismic_hazard",
+      arguments: { lat: 30.0, lon: 145.0 },
+    }),
+    deps,
+  );
+  assert.equal(res.result.isError, true);
+  assert.equal(res.result.structuredContent.ok, false);
+  assert.equal(res.result.structuredContent.error.kind, "not-found");
+  assert.equal(res.result.structuredContent.data, undefined);
+});
+
 test("unknown tool is a protocol error", async () => {
   const res = await handleMessage(
     req(11, "tools/call", { name: "launch_missiles", arguments: {} }),
@@ -200,8 +393,52 @@ test("stdio server answers initialize/tools/list and an offline shelter search",
   const lines = proc.stdout.trim().split("\n").map((l) => JSON.parse(l));
   assert.equal(lines.length, 3); // notification produced no response
   assert.equal(lines[0].result.serverInfo.name, "safety-kit-jp");
-  assert.equal(lines[1].result.tools.length, 4);
+  assert.equal(lines[1].result.tools.length, 7);
   assert.equal(lines[2].result.isError, false);
   assert.equal(lines[2].result.structuredContent.data.hits.length, 1);
   assert.ok(lines[2].result.structuredContent.source.name.includes("国土地理院"));
+});
+
+test("get_warnings lang adds localizedWarnings, originals unchanged", async () => {
+  const res = await handleMessage(
+    req(20, "tools/call", {
+      name: "get_warnings",
+      arguments: { area: "神奈川", lang: "en" },
+    }),
+    deps,
+  );
+  assert.equal(res.result.isError, false);
+  const data = res.result.structuredContent.data;
+  assert.equal(data.locale, "en");
+  assert.equal(data.warnings[0].kindName, "大雨警報");
+  assert.equal(data.localizedWarnings.length, 3);
+  // Severity order: the warning precedes the advisories.
+  assert.match(data.localizedWarnings[0].kindName, /^Heavy rain warning/);
+  assert.equal(data.localizedWarnings[0].translated, true);
+  assert.match(data.localizedWarnings[0].guidance, /not an official instruction/);
+
+  const easy = await handleMessage(
+    req(21, "tools/call", {
+      name: "get_warnings",
+      arguments: { lang: "easy", limit: 1 },
+    }),
+    deps,
+  );
+  assert.match(
+    easy.result.structuredContent.data.localizedWarnings[0].kindName,
+    /とても強い雨/,
+  );
+
+  // Without lang, no localized field is added; bad lang fails closed.
+  const plain = await handleMessage(
+    req(22, "tools/call", { name: "get_warnings", arguments: {} }),
+    deps,
+  );
+  assert.equal(plain.result.structuredContent.data.localizedWarnings, undefined);
+  const bad = await handleMessage(
+    req(23, "tools/call", { name: "get_warnings", arguments: { lang: "fr" } }),
+    deps,
+  );
+  assert.equal(bad.result.isError, true);
+  assert.equal(bad.result.structuredContent.error.kind, "invalid-input");
 });

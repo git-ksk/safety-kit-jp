@@ -1,0 +1,163 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  ELEVATION_HSRC_KNOWN,
+  GSI_ELEVATION_URL,
+  getElevation,
+  parseElevationResponse,
+} from "../dist/index.js";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const fixture = (name) => readFileSync(join(here, "fixtures", name), "utf8");
+
+// Fixtures: shape of real GSI elevation API responses verified
+// 2026-12-09 (横浜駅付近 3.6m / 1m（レーザ）, 東京湾の海上は
+// "-----" / "-----"). No live network in tests.
+
+test("parseElevationResponse returns elevation, hsrc, and GSI attribution", () => {
+  const res = parseElevationResponse(
+    fixture("elevation.json"),
+    35.4657,
+    139.6223,
+    GSI_ELEVATION_URL,
+  );
+  assert.equal(res.ok, true);
+  assert.equal(res.data.lat, 35.4657);
+  assert.equal(res.data.lon, 139.6223);
+  assert.equal(res.data.elevationMeters, 3.6);
+  assert.equal(res.data.hsrc, "1m（レーザ）");
+  assert.ok(ELEVATION_HSRC_KNOWN.includes(res.data.hsrc));
+  assert.match(res.source.name, /国土地理院/);
+  assert.equal(res.source.url, GSI_ELEVATION_URL);
+  assert.ok(res.source.retrievedAt);
+});
+
+test('parseElevationResponse: "-----" is explicit not-found, never 0m', () => {
+  const res = parseElevationResponse(
+    fixture("elevation-no-data.json"),
+    35.4,
+    139.8,
+    GSI_ELEVATION_URL,
+  );
+  assert.equal(res.ok, false);
+  assert.equal(res.error.kind, "not-found");
+  assert.match(res.error.message, /unknown, not 0m/);
+  assert.equal(res.data, undefined);
+});
+
+test("parseElevationResponse fails closed on malformed or inconsistent payloads", () => {
+  const bad = [
+    "not json",
+    "[]",
+    "{}",
+    '{"elevation":"3.6","hsrc":"1m（レーザ）"}', // string elevation is not coerced
+    '{"elevation":null,"hsrc":"1m（レーザ）"}',
+    '{"elevation":3.6}', // hsrc missing: provenance unknown
+    '{"elevation":3.6,"hsrc":""}',
+    '{"elevation":"-----","hsrc":"1m（レーザ）"}', // inconsistent halves
+    '{"elevation":3.6,"hsrc":"-----"}',
+  ];
+  for (const json of bad) {
+    const res = parseElevationResponse(json, 35.4657, 139.6223, GSI_ELEVATION_URL);
+    assert.equal(res.ok, false, json);
+    assert.equal(res.error.kind, "parse", json);
+  }
+});
+
+test("parseElevationResponse preserves negative elevation and unknown hsrc as-is", () => {
+  const res = parseElevationResponse(
+    '{"elevation":-2.5,"hsrc":"将来の新区分"}',
+    35.7,
+    139.8,
+    GSI_ELEVATION_URL,
+  );
+  assert.equal(res.ok, true);
+  assert.equal(res.data.elevationMeters, -2.5);
+  assert.equal(res.data.hsrc, "将来の新区分");
+});
+
+test("getElevation builds the official URL and returns source attribution", async () => {
+  let seenUrl;
+  let seenInit;
+  const res = await getElevation(
+    { lat: 35.4657, lon: 139.6223 },
+    {
+      fetchFn: async (url, init) => {
+        seenUrl = url;
+        seenInit = init;
+        return new Response(fixture("elevation.json"), { status: 200 });
+      },
+    },
+  );
+  assert.equal(
+    seenUrl,
+    `${GSI_ELEVATION_URL}?lon=139.6223&lat=35.4657&outtype=JSON`,
+  );
+  assert.match(seenInit.headers["user-agent"], /safety-kit-jp/);
+  assert.equal(res.ok, true);
+  assert.equal(res.data.elevationMeters, 3.6);
+  // Source URL must not echo the queried coordinate back.
+  assert.equal(res.source.url, GSI_ELEVATION_URL);
+});
+
+test("getElevation validates input without fetching", async () => {
+  let calls = 0;
+  const fetchFn = async () => {
+    calls++;
+    return new Response(fixture("elevation.json"));
+  };
+  const badPoints = [
+    { lat: 91, lon: 139 },
+    { lat: -91, lon: 139 },
+    { lat: 35, lon: 181 },
+    { lat: 35, lon: -181 },
+    { lat: NaN, lon: 139 },
+    { lat: 35, lon: Infinity },
+    { lat: "35.4657", lon: 139.6223 },
+    {},
+    undefined,
+  ];
+  for (const point of badPoints) {
+    const res = await getElevation(point, { fetchFn });
+    assert.equal(res.ok, false, JSON.stringify(point));
+    assert.equal(res.error.kind, "invalid-input", JSON.stringify(point));
+  }
+  const badTimeout = await getElevation(
+    { lat: 35.4657, lon: 139.6223 },
+    { fetchFn, timeoutMs: 0 },
+  );
+  assert.equal(badTimeout.ok, false);
+  assert.equal(badTimeout.error.kind, "invalid-input");
+  assert.equal(calls, 0);
+});
+
+test("getElevation fails closed on network, HTTP, and no-data responses", async () => {
+  const net = await getElevation(
+    { lat: 35.4657, lon: 139.6223 },
+    {
+      fetchFn: async () => {
+        throw new Error("offline");
+      },
+    },
+  );
+  assert.equal(net.ok, false);
+  assert.equal(net.error.kind, "network");
+  const http = await getElevation(
+    { lat: 35.4657, lon: 139.6223 },
+    { fetchFn: async () => new Response("nope", { status: 503 }) },
+  );
+  assert.equal(http.ok, false);
+  assert.equal(http.error.kind, "http");
+  const sea = await getElevation(
+    { lat: 35.4, lon: 139.8 },
+    {
+      fetchFn: async () =>
+        new Response(fixture("elevation-no-data.json"), { status: 200 }),
+    },
+  );
+  assert.equal(sea.ok, false);
+  assert.equal(sea.error.kind, "not-found");
+});

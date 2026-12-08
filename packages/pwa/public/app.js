@@ -1,0 +1,295 @@
+/**
+ * safety-kit-jp offline PWA — UI wiring.
+ *
+ * Privacy: coordinates (geolocation or manual input) never leave the
+ * device. There is no analytics, no geocoding, and no external request:
+ * the only fetches are same-origin static files (data/manifest.json and
+ * data/<prefecture code>.json), which the service worker / Cache Storage
+ * keep on the device for offline search. Only the chosen prefecture and
+ * disaster type are remembered (localStorage); coordinates are not.
+ */
+import {
+  DISASTER_TYPES,
+  PREFECTURES,
+  formatDistance,
+  parseCoordinateInput,
+  parsePrefectureData,
+  searchRecords,
+} from "./logic.js";
+
+// Keep in sync with DATA_CACHE in service-worker.js (a test asserts this).
+const DATA_CACHE = "safety-kit-jp-data-v1";
+const PREF_KEY = "safety-kit-jp:prefecture";
+const TYPE_KEY = "safety-kit-jp:disaster-type";
+
+const els = {
+  prefecture: document.getElementById("prefecture"),
+  disasterType: document.getElementById("disaster-type"),
+  lat: document.getElementById("lat"),
+  lon: document.getElementById("lon"),
+  limit: document.getElementById("limit"),
+  loadData: document.getElementById("load-data"),
+  geolocate: document.getElementById("geolocate"),
+  search: document.getElementById("search"),
+  netStatus: document.getElementById("net-status"),
+  dataStatus: document.getElementById("data-status"),
+  geoStatus: document.getElementById("geo-status"),
+  searchStatus: document.getElementById("search-status"),
+  resultsSummary: document.getElementById("results-summary"),
+  results: document.getElementById("results"),
+  attribution: document.getElementById("attribution"),
+  dataDate: document.getElementById("data-date"),
+};
+
+/** Currently loaded prefecture dataset: { code, prefecture, records, skipped } */
+let loaded = null;
+
+function setStatus(el, text, isError = false) {
+  el.textContent = text;
+  el.classList.toggle("error", isError);
+}
+
+function selectedPrefecture() {
+  return PREFECTURES.find((p) => p.code === els.prefecture.value) ?? PREFECTURES[0];
+}
+
+function updateNetStatus() {
+  setStatus(
+    els.netStatus,
+    navigator.onLine
+      ? "オンラインです。使う都道府県のデータを今のうちに読み込んでおくと、オフラインでも検索できます。"
+      : "オフラインです。端末に保存済みの都道府県データで検索できます。",
+  );
+}
+
+async function loadManifest() {
+  try {
+    const res = await fetch("data/manifest.json");
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const manifest = await res.json();
+    if (manifest?.source?.attribution) {
+      els.attribution.textContent = manifest.source.attribution;
+    }
+    const retrievedAt = manifest?.retrievedAt;
+    const counts = manifest?.counts;
+    const dateText =
+      typeof retrievedAt === "string" && retrievedAt !== ""
+        ? retrievedAt.slice(0, 10)
+        : "不明（manifestに取得日がありません）";
+    const countsText =
+      counts && Number.isInteger(counts.emergency) && Number.isInteger(counts.shelter)
+        ? `（指定緊急避難場所 ${counts.emergency.toLocaleString("ja-JP")}件 / 指定避難所 ${counts.shelter.toLocaleString("ja-JP")}件）`
+        : "";
+    els.dataDate.textContent = `同梱データの取得日: ${dateText}${countsText}`;
+  } catch {
+    // Fail-closed: keep the static attribution in the HTML and say the
+    // date is unknown instead of inventing one.
+    els.dataDate.textContent =
+      "同梱データの取得日: 不明（manifest.json を読み込めませんでした。オフラインで未保存の可能性があります）";
+  }
+}
+
+/**
+ * Fetch one prefecture file and store it in Cache Storage explicitly, so
+ * offline availability does not depend on whether the service worker was
+ * already controlling this first visit. Returns true when the data is
+ * saved on-device.
+ */
+async function fetchAndCachePrefecture(code) {
+  const url = `data/${code}.json`;
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`データ取得に失敗しました（HTTP ${res.status}）`);
+  let saved = false;
+  if ("caches" in window) {
+    try {
+      const cache = await caches.open(DATA_CACHE);
+      await cache.put(url, res.clone());
+      saved = true;
+    } catch {
+      saved = false; // e.g. quota / private mode — disclosed to the user
+    }
+  }
+  return { parsed: await res.json(), saved };
+}
+
+async function loadPrefectureData() {
+  const pref = selectedPrefecture();
+  if (loaded?.code === pref.code) return loaded;
+  setStatus(els.dataStatus, `${pref.name}のデータを読み込んでいます…`);
+  const { parsed, saved } = await fetchAndCachePrefecture(pref.code);
+  const { prefecture, records, skipped } = parsePrefectureData(parsed);
+  if (prefecture !== pref.name) {
+    throw new Error(
+      `データの都道府県（${prefecture}）が選択（${pref.name}）と一致しません。検索を中止しました。`,
+    );
+  }
+  loaded = { code: pref.code, prefecture, records, skipped };
+  const skippedNote = skipped > 0 ? `（形式不正のため除外した行: ${skipped}件）` : "";
+  setStatus(
+    els.dataStatus,
+    saved
+      ? `${pref.name}: ${records.length.toLocaleString("ja-JP")}件を読み込み、端末に保存しました。オフラインでも検索できます。${skippedNote}`
+      : `${pref.name}: ${records.length.toLocaleString("ja-JP")}件を読み込みましたが、端末への保存に失敗しました。オフラインでは使えない可能性があります。${skippedNote}`,
+    !saved,
+  );
+  return loaded;
+}
+
+function renderResults(hits, prefName, disasterTypeId) {
+  els.results.replaceChildren();
+  const typeLabel = DISASTER_TYPES.find((t) => t.id === disasterTypeId)?.label;
+  const scope = typeLabel
+    ? `${prefName}・${typeLabel}に指定された指定緊急避難場所`
+    : `${prefName}の指定緊急避難場所・指定避難所`;
+  if (hits.length === 0) {
+    setStatus(
+      els.resultsSummary,
+      `${scope}で条件に合う場所は見つかりませんでした。安全な場所が無いという意味ではありません。災害種別や都道府県を変えて検索し、自治体の公式情報も確認してください。`,
+      true,
+    );
+    return;
+  }
+  setStatus(
+    els.resultsSummary,
+    `${scope}から近い順に${hits.length}件を表示しています（直線距離。実際の避難経路・開設状況は自治体の公式情報を確認してください）。`,
+  );
+  for (const hit of hits) {
+    const li = document.createElement("li");
+
+    const title = document.createElement("p");
+    title.className = "result-title";
+    const badge = document.createElement("span");
+    badge.className = `badge ${hit.kind}`;
+    badge.textContent = hit.kindLabel;
+    title.append(badge, document.createTextNode(` ${hit.name}`));
+
+    const meta = document.createElement("p");
+    meta.className = "result-meta";
+    const types =
+      hit.kind === "emergency" && hit.disasterTypes.length > 0
+        ? `指定災害種別: ${hit.disasterTypes.map((t) => t.label).join("、")} / `
+        : "";
+    meta.textContent =
+      `${formatDistance(hit.distanceKm)} / ${hit.address || "住所不明"}` +
+      `${hit.municipality ? `（${hit.municipality}）` : ""} / ${types}` +
+      `座標 ${hit.lat.toFixed(6)}, ${hit.lon.toFixed(6)}`;
+
+    li.append(title, meta);
+    els.results.append(li);
+  }
+}
+
+async function onSearch() {
+  setStatus(els.searchStatus, "");
+  const coords = parseCoordinateInput(els.lat.value, els.lon.value);
+  if (!coords) {
+    setStatus(
+      els.searchStatus,
+      "緯度・経度を正しく入力してください（「現在地を取得する」でも入力できます）。座標は端末の外に送信されません。",
+      true,
+    );
+    return;
+  }
+  try {
+    const data = await loadPrefectureData();
+    const hits = searchRecords(data.records, {
+      lat: coords.lat,
+      lon: coords.lon,
+      disasterType: els.disasterType.value || undefined,
+      limit: Number(els.limit.value),
+    });
+    renderResults(hits, data.prefecture, els.disasterType.value);
+  } catch (e) {
+    setStatus(
+      els.searchStatus,
+      `検索できませんでした: ${e.message}。オフラインの場合は、その都道府県のデータが端末に保存されているか確認してください。`,
+      true,
+    );
+  }
+}
+
+function onGeolocate() {
+  if (!("geolocation" in navigator)) {
+    setStatus(els.geoStatus, "このブラウザは現在地取得に対応していません。緯度・経度を手入力してください。", true);
+    return;
+  }
+  setStatus(els.geoStatus, "現在地を取得しています…（端末の外には送信されません）");
+  navigator.geolocation.getCurrentPosition(
+    (position) => {
+      els.lat.value = position.coords.latitude.toFixed(6);
+      els.lon.value = position.coords.longitude.toFixed(6);
+      const accuracy = Number.isFinite(position.coords.accuracy)
+        ? `（精度 約${Math.round(position.coords.accuracy)}m）`
+        : "";
+      setStatus(els.geoStatus, `現在地を入力しました${accuracy}。都道府県が合っているか確認して検索してください。`);
+    },
+    (error) => {
+      const reasons = {
+        1: "位置情報の許可がありません。ブラウザの設定で許可するか、緯度・経度を手入力してください。",
+        2: "現在地を取得できませんでした。緯度・経度を手入力してください。",
+        3: "現在地取得がタイムアウトしました。もう一度試すか、緯度・経度を手入力してください。",
+      };
+      setStatus(els.geoStatus, reasons[error.code] ?? "現在地を取得できませんでした。緯度・経度を手入力してください。", true);
+    },
+    { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 },
+  );
+}
+
+function init() {
+  for (const pref of PREFECTURES) {
+    const option = document.createElement("option");
+    option.value = pref.code;
+    option.textContent = pref.name;
+    els.prefecture.append(option);
+  }
+  for (const type of DISASTER_TYPES) {
+    const option = document.createElement("option");
+    option.value = type.id;
+    option.textContent = `${type.label}に指定された指定緊急避難場所のみ`;
+    els.disasterType.append(option);
+  }
+
+  // Remember only the prefecture / disaster-type choice, never coordinates.
+  try {
+    const savedPref = localStorage.getItem(PREF_KEY);
+    if (PREFECTURES.some((p) => p.code === savedPref)) els.prefecture.value = savedPref;
+    const savedType = localStorage.getItem(TYPE_KEY);
+    if (DISASTER_TYPES.some((t) => t.id === savedType)) els.disasterType.value = savedType;
+  } catch {
+    // Storage unavailable (private mode etc.) — the app still works.
+  }
+
+  els.prefecture.addEventListener("change", () => {
+    try { localStorage.setItem(PREF_KEY, els.prefecture.value); } catch { /* ignore */ }
+    if (loaded && loaded.code !== els.prefecture.value) {
+      setStatus(els.dataStatus, `${selectedPrefecture().name}のデータはまだ読み込まれていません。`);
+    }
+  });
+  els.disasterType.addEventListener("change", () => {
+    try { localStorage.setItem(TYPE_KEY, els.disasterType.value); } catch { /* ignore */ }
+  });
+  els.loadData.addEventListener("click", () => {
+    loadPrefectureData().catch((e) =>
+      setStatus(els.dataStatus, `データを読み込めませんでした: ${e.message}`, true),
+    );
+  });
+  els.geolocate.addEventListener("click", onGeolocate);
+  els.search.addEventListener("click", onSearch);
+
+  window.addEventListener("online", updateNetStatus);
+  window.addEventListener("offline", updateNetStatus);
+  updateNetStatus();
+  loadManifest();
+
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("service-worker.js").catch(() => {
+      setStatus(
+        els.netStatus,
+        "オフライン用Service Workerを登録できませんでした（HTTPSまたはlocalhostで開いてください）。オンライン検索は使えます。",
+        true,
+      );
+    });
+  }
+}
+
+init();
