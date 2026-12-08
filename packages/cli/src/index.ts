@@ -9,16 +9,20 @@ import {
   HAZARD_LAYERS,
   JSHIS_CASE_LABELS_JA,
   JSHIS_PSHM_API_BASE,
+  LOCALIZED_WARNINGS_DISCLAIMER,
+  formatWarnings,
   geocodeAddress,
   getElevation,
   getHazardAt,
   getQuakes,
   getSeismicHazard,
   getWarnings,
+  isWarningLocale,
   type DisasterType,
   type HazardLayerId,
   type HazardStatus,
   type JshisCase,
+  type WarningLocale,
 } from "@safety-kit-jp/core";
 import { searchShelters } from "@safety-kit-jp/shelters";
 import {
@@ -86,12 +90,12 @@ function usage(): void {
 
 使い方:
   safety-kit-jp shelters (--lat <緯度> --lon <経度> | --address <住所>) [--type <災害種別>] [--limit <件数>] [--radius <km>]
-  safety-kit-jp warnings [--area <地域名またはコード>] [--limit <件数>]
+  safety-kit-jp warnings [--area <地域名またはコード>] [--limit <件数>] [--lang ja|easy|en]
   safety-kit-jp quakes [--min-scale <震度>] [--limit <件数>]
   safety-kit-jp hazard (--lat <緯度> --lon <経度> | --address <住所>) [--layers <レイヤー,レイヤー>] [--zoom <2-17>]
   safety-kit-jp elevation (--lat <緯度> --lon <経度> | --address <住所>)
   safety-kit-jp seismic (--lat <緯度> --lon <経度> | --address <住所>) [--case AVR|MAX]
-  safety-kit-jp watch [--once] [--interval <秒>] [--area <地域>] [--min-scale <震度>]
+  safety-kit-jp watch [--once] [--interval <秒>] [--area <地域>] [--min-scale <震度>] [--lang ja|easy|en]
                       [--state <パス>] [--notify-initial] [--dry-run]
                       [--stdout] [--ntfy <URL>] [--discord <URL>] [--macos]
   safety-kit-jp update-data
@@ -118,6 +122,12 @@ seismic は今後30年間に震度5弱/5強/6弱/6強以上となる確率（250
 メッシュの代表値、2024年版・全ての地震、--case 省略時は平均ケース）
 を表示します。確率が低いことは安全を意味しません。データが無い地点
 では確率不明と表示し、0%とは表示しません。
+
+--lang は警報・注意報の表示言語です（ja=日本語（既定）/ easy=やさしい
+日本語 / en=英語）。辞書変換のためオフラインで決定的に変換され、辞書に
+ない警報名は推測せず元の日本語に未翻訳マーカーを付けて表示します。
+地域名は固有名詞のため翻訳しません。行動の目安は一般的な注意であり、
+公式の避難指示ではありません。watch の地震通知は日本語のままです。
 
 watch は警報・地震の新着をポーリングで検出し、ntfy / Discord /
 macOS通知へ中継します（既定は標準出力、5分間隔・最小60秒）。
@@ -188,6 +198,12 @@ async function resolveCoords(
   return { lat: Number(opts.get("lat")), lon: Number(opts.get("lon")) };
 }
 
+/** Parse --lang (ja|easy|en, default ja); undefined means invalid. */
+function langOpt(opts: Map<string, string>): WarningLocale | undefined {
+  const v = opts.get("lang") ?? "ja";
+  return isWarningLocale(v) ? v : undefined;
+}
+
 async function main(): Promise<number> {
   const { cmd, opts } = parseArgs(process.argv.slice(2));
 
@@ -233,12 +249,58 @@ async function main(): Promise<number> {
   }
 
   if (cmd === "warnings") {
+    const lang = langOpt(opts);
+    if (!lang) {
+      console.error(`不明な言語: ${opts.get("lang")} (ja | easy=やさしい日本語 | en)`);
+      return 2;
+    }
     const res = await getWarnings({ area: opts.get("area") || undefined });
     if (!res.ok) {
       console.error(`エラー (${res.error.kind}): ${res.error.message}`);
       return 1;
     }
     const limit = opts.has("limit") ? Number(opts.get("limit")) : 50;
+    if (lang !== "ja") {
+      // Localized view: severity order （特別警報 first), dictionary
+      // conversion, untranslated kinds keep the original Japanese
+      // with an explicit marker. Default ja output below is unchanged.
+      const localized = formatWarnings(res.data.warnings, lang).slice(0, limit);
+      console.log(
+        lang === "en"
+          ? `JMA warnings/advisories (reported: ${res.data.reportDateTime ?? "unknown"})`
+          : `気象庁のお知らせ（発表: ${res.data.reportDateTime ?? "不明"}）`,
+      );
+      if (localized.length === 0) {
+        console.log(
+          lang === "en"
+            ? "No matching warnings or advisories."
+            : "該当する警報・注意報はありません。",
+        );
+      }
+      for (const w of localized) {
+        console.log(`- ${w.headline}`);
+        if (w.guidance) console.log(`  ${w.guidance}`);
+      }
+      if (res.data.warnings.length > localized.length) {
+        console.log(
+          lang === "en"
+            ? `...and ${res.data.warnings.length - localized.length} more (use --limit)`
+            : `…ほか ${res.data.warnings.length - localized.length}件 (--limit で表示件数を変更)`,
+        );
+      }
+      console.log(LOCALIZED_WARNINGS_DISCLAIMER[lang]);
+      console.log(
+        lang === "en"
+          ? `Source: ${res.source.name} ${res.source.url}`
+          : `出典: ${res.source.name} ${res.source.url}`,
+      );
+      console.log(
+        lang === "en"
+          ? `Retrieved: ${res.source.retrievedAt}`
+          : `取得時刻: ${res.source.retrievedAt}`,
+      );
+      return 0;
+    }
     const list = res.data.warnings.slice(0, limit);
     console.log(`${res.data.title} (発表: ${res.data.reportDateTime ?? "不明"})`);
     if (list.length === 0) {
@@ -470,10 +532,16 @@ async function main(): Promise<number> {
       }
       minScale = v >= 10 ? v : v * 10;
     }
+    const lang = langOpt(opts);
+    if (!lang) {
+      console.error(`不明な言語: ${opts.get("lang")} (ja | easy=やさしい日本語 | en)`);
+      return 2;
+    }
     const statePath =
       opts.get("state") || join(homedir(), ".safety-kit-jp", "watch-state.json");
     const common = {
       sinks,
+      lang,
       area: opts.get("area") || undefined,
       minScale,
       notifyInitial: opts.has("notify-initial"),

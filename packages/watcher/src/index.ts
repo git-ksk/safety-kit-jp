@@ -4,11 +4,13 @@ import {
   err,
   getQuakes,
   getWarnings,
+  localizeWarning,
   ok,
   type Quake,
   type Result,
   type SourceInfo,
   type WarningItem,
+  type WarningLocale,
   type WarningsData,
 } from "@safety-kit-jp/core";
 import {
@@ -123,8 +125,36 @@ function warningEvent(
   key: string,
   w: WarningSnapshotEntry,
   source: SourceInfo,
+  locale: WarningLocale = "ja",
 ): WatchEvent {
   const cleared = kind === "warning-cleared";
+  if (locale !== "ja") {
+    // Dictionary localization (core i18n): unknown kinds keep the
+    // original Japanese with an explicit untranslated marker and no
+    // fabricated guidance.
+    const localized = localizeWarning(w, locale);
+    const checkOfficial =
+      locale === "en"
+        ? "Please check official information."
+        : "公式の知らせを確認してください。";
+    return {
+      kind,
+      key,
+      title: cleared
+        ? locale === "en"
+          ? `Lifted: ${localized.headline}`
+          : `終わりました: ${localized.headline}`
+        : localized.headline,
+      body: cleared
+        ? locale === "en"
+          ? `The ${localized.kindName} for ${w.areaName} is no longer in effect (it was active at the previous check).`
+          : `${w.areaName}の${localized.kindName}は終わりました（前回は出ていました）。`
+        : (localized.guidance ?? checkOfficial),
+      source,
+      occurredAt: w.announcedAt,
+      locale,
+    };
+  }
   return {
     kind,
     key,
@@ -164,15 +194,16 @@ export function diffState(
   warnings: WarningItem[],
   quakes: Quake[],
   sources: { warnings: SourceInfo; quakes: SourceInfo ;},
-  options: { notifyInitial?: boolean ;} = {},
+  options: { notifyInitial?: boolean; lang?: WarningLocale } = {},
 ): WatchEvent[] {
+  const lang = options.lang ?? "ja";
   const events: WatchEvent[] = [];
   const currentWarnings = new Map(warnings.map((w) => [warningKey(w), w]));
 
   if (prev === null) {
     if (!options.notifyInitial) return [];
     for (const [key, w] of currentWarnings) {
-      events.push(warningEvent("warning-new", key, w, sources.warnings));
+      events.push(warningEvent("warning-new", key, w, sources.warnings, lang));
     }
     for (const q of quakes) events.push(quakeEvent(q, sources.quakes));
     return events;
@@ -180,12 +211,12 @@ export function diffState(
 
   for (const [key, w] of currentWarnings) {
     if (!(key in prev.warnings)) {
-      events.push(warningEvent("warning-new", key, w, sources.warnings));
+      events.push(warningEvent("warning-new", key, w, sources.warnings, lang));
     }
   }
   for (const [key, w] of Object.entries(prev.warnings)) {
     if (!currentWarnings.has(key)) {
-      events.push(warningEvent("warning-cleared", key, w, sources.warnings));
+      events.push(warningEvent("warning-cleared", key, w, sources.warnings, lang));
     }
   }
   const seen = new Set(prev.quakes);
@@ -303,6 +334,13 @@ export interface PollOptions {
   quakeLimit?: number;
   /** Notify about everything already active on the first run. */
   notifyInitial?: boolean;
+  /**
+   * Notification language for warning events: "ja" (default),
+   * "easy" （やさしい日本語）, or "en". Dictionary-based; unknown
+   * kinds keep the original Japanese with an untranslated marker.
+   * Quake events are currently always Japanese.
+   */
+  lang?: WarningLocale;
   /** Format and log events but do not call sinks or advance state. */
   dryRun?: boolean;
   log?: (line: string) => void;
@@ -388,7 +426,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   const events = diffState(options.prev, warnings, quakesRes.data, {
     warnings: warningsRes.source,
     quakes: quakesRes.source,
-  }, { notifyInitial: options.notifyInitial });
+  }, { notifyInitial: options.notifyInitial, lang: options.lang });
 
   const sinkFailures: SinkFailure[] = [];
   for (const event of events) {

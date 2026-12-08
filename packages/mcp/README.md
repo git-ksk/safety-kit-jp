@@ -15,7 +15,7 @@ implemented directly, keeping the offline-first property intact.
 | ツール | 内容 | ネットワーク |
 | --- | --- | --- |
 | `search_shelters` | 座標近くの指定緊急避難場所・指定避難所を距離順に検索（`disasterType` / `limit` / `radiusKm` / `prefectures`） | 不要（同梱データ） |
-| `get_warnings` | 気象庁の現在発表中の警報・注意報（`area` / `limit`） | 必要 |
+| `get_warnings` | 気象庁の現在発表中の警報・注意報（`area` / `limit` / `lang`）。`lang`（`ja` / `easy`=やさしい日本語 / `en`）指定時は辞書変換した `localizedWarnings`（重大度順、辞書にない警報名は元の日本語＋未翻訳マーカー、地域名は未翻訳）も返す | 必要 |
 | `get_quakes` | 最近の地震（`minScale` / `limit`） | 必要 |
 | `get_hazard` | 座標のハザード判定（`lat` / `lon` / `layers` / `zoom`）。`not-colored`・`no-tile` は安全を意味しない | 必要 |
 | `geocode_address` | 住所→座標候補（`address`）。候補リストと `selection` を返し、`ambiguous` では勝手に選ばない。決まった座標を `search_shelters` / `get_hazard` / `get_elevation` / `get_seismic_hazard` に渡す | 必要 |

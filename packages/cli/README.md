@@ -36,6 +36,12 @@ safety-kit-jp shelters --lat 35.4657 --lon 139.6223 --type tsunami --radius 3 --
 # 現在発表中の警報・注意報（神奈川県で絞り込み）
 safety-kit-jp warnings --area 神奈川
 
+# やさしい日本語 / 英語（--lang ja|easy|en、既定 ja は従来表示のまま。
+# easy/en は重大度順（特別警報が先）で、辞書にない警報名は元の日本語＋
+# 未翻訳マーカー。watch でも --lang が使えますが地震通知は日本語のまま）
+safety-kit-jp warnings --area 神奈川 --lang easy
+safety-kit-jp warnings --area 神奈川 --lang en
+
 # 最近の地震（震度3以上）
 safety-kit-jp quakes --min-scale 30 --limit 5
 

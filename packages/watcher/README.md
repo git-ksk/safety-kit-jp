@@ -50,6 +50,7 @@ SAFETY_KIT_JP_DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/... \
 | `--ntfy <URL>` | ntfy トピックURLへ送信（環境変数 `SAFETY_KIT_JP_NTFY_URL` でも可） |
 | `--discord <URL>` | Discord webhook URLへ送信（環境変数 `SAFETY_KIT_JP_DISCORD_WEBHOOK_URL` でも可） |
 | `--macos` | macOS通知（osascript）。明示指定時のみ |
+| `--lang <ja\|easy\|en>` | 警報・注意報通知の言語（既定 `ja`、`easy`=やさしい日本語）。辞書変換で、辞書にない警報名は元の日本語＋未翻訳マーカー。地震通知は現状日本語のまま（多言語化は今後の課題）。地域名・出典名は固有名詞のため未翻訳 |
 
 通知先URLは事実上の認証情報です。リポジトリや状態ファイルには保存されず、
 CLI引数か環境変数からだけ受け取り、エラーメッセージやログにも出しません。

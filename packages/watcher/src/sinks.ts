@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import {
+  LOCALIZED_WARNINGS_DISCLAIMER,
   err,
   ok,
   resolveTimeoutMs,
@@ -7,6 +8,7 @@ import {
   type FetchFn,
   type Result,
   type SourceInfo,
+  type WarningLocale,
 } from "@safety-kit-jp/core";
 
 /**
@@ -34,6 +36,14 @@ export interface WatchEvent {
   source: SourceInfo;
   /** ISO 8601 announcement/occurrence time, if known. */
   occurredAt?: string;
+  /**
+   * Language of title/body (default "ja"). Set for warning events
+   * when the watcher runs with --lang easy|en; quake events are
+   * currently always Japanese. Controls the labels/disclaimer in
+   * formatEventMessage. Source names are proper nouns and are not
+   * translated.
+   */
+  locale?: WarningLocale;
 }
 
 /** Short-form disclaimer appended to every relayed message. */
@@ -42,11 +52,19 @@ export const SHORT_DISCLAIMER =
 
 /** Format one event as a plain-text notification message. */
 export function formatEventMessage(event: WatchEvent): string {
+  const locale = event.locale ?? "ja";
+  const labels = {
+    ja: { time: "発表・発生時刻", source: "出典", retrieved: "取得時刻" },
+    easy: { time: "知らせの時刻", source: "出どころ", retrieved: "取った時刻" },
+    en: { time: "Announced/occurred", source: "Source", retrieved: "Retrieved" },
+  }[locale];
   const lines = [event.title, event.body];
-  if (event.occurredAt) lines.push(`発表・発生時刻: ${event.occurredAt}`);
-  lines.push(`出典: ${event.source.name} ${event.source.url}`);
-  lines.push(`取得時刻: ${event.source.retrievedAt}`);
-  lines.push(SHORT_DISCLAIMER);
+  if (event.occurredAt) lines.push(`${labels.time}: ${event.occurredAt}`);
+  lines.push(`${labels.source}: ${event.source.name} ${event.source.url}`);
+  lines.push(`${labels.retrieved}: ${event.source.retrievedAt}`);
+  lines.push(
+    locale === "ja" ? SHORT_DISCLAIMER : LOCALIZED_WARNINGS_DISCLAIMER[locale],
+  );
   return lines.join("\n");
 }
 

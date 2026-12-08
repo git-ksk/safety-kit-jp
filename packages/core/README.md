@@ -4,7 +4,9 @@ safety-kit-jp の共通型とデータ取得クライアントです。気象庁
 P2P地震情報の最近の地震、座標に対するハザード判定（国土地理院
 ハザードマップポータルの公式タイル）、住所ジオコーディング、
 座標の標高取得（国土地理院・標高API）、地震ハザード確率取得
-（防災科学技術研究所J-SHIS）を提供します。すべての取得は
+（防災科学技術研究所J-SHIS）、警報・注意報のやさしい日本語／英語への
+辞書変換（`localizeWarning` / `formatWarnings`、オフライン・決定的で
+外部翻訳APIは使いません）を提供します。すべての取得は
 fail-closed な `Result<T>` 型で返り、成功時には出典（`source`：出典名・
 URL・取得/発表時刻）が必ず含まれます。失敗時にデータをでっち上げることは
 ありません。
@@ -27,7 +29,7 @@ npm run build
 ## 使い方
 
 ```ts
-import { getWarnings, getQuakes, getHazardAt, geocodeAddress, getElevation, getSeismicHazard } from "@safety-kit-jp/core";
+import { getWarnings, getQuakes, getHazardAt, geocodeAddress, getElevation, getSeismicHazard, formatWarnings } from "@safety-kit-jp/core";
 
 // 現在発表中の警報・注意報（地域名の部分一致またはコード前方一致で絞り込み）
 const warnings = await getWarnings({ area: "神奈川" });
@@ -36,6 +38,19 @@ if (warnings.ok) {
   console.log("出典:", warnings.source.name, warnings.source.retrievedAt);
 } else {
   console.error(warnings.error.kind, warnings.error.message);
+}
+
+// 警報・注意報のやさしい日本語（"easy"）/ 英語（"en"）変換。
+// 対象は気象庁の標準的な警報体系（現象20種 × 特別警報/警報/注意報＋
+// 土砂災害警戒情報・津波警報等）。辞書にない警報名は推測せず元の
+// 日本語＋未翻訳マーカー（translated: false、guidance なし）で返る。
+// 地域名は固有名詞のため未翻訳。guidance は一般的な注意であり公式の
+// 避難指示ではない。formatWarnings は重大度順（特別警報が先、同順位は
+// 入力順を保持）に並べ替える
+if (warnings.ok) {
+  for (const w of formatWarnings(warnings.data.warnings, "easy")) {
+    console.log(w.headline, w.guidance ?? "");
+  }
 }
 
 // 最近の地震（震度3以上。minScale: 10=震度1, 30=震度3, 45=震度5弱）

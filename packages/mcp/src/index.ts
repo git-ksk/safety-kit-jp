@@ -1,12 +1,15 @@
 import {
   DISASTER_TYPES,
   HAZARD_LAYERS,
+  WARNING_LOCALES,
+  formatWarnings,
   geocodeAddress,
   getElevation,
   getHazardAt,
   getQuakes,
   getSeismicHazard,
   getWarnings,
+  isWarningLocale,
   type DisasterType,
   type ElevationData,
   type ElevationPoint,
@@ -23,6 +26,7 @@ import {
   type SeismicHazardData,
   type SeismicHazardPoint,
   type Result,
+  type WarningLocale,
   type WarningsData,
 } from "@safety-kit-jp/core";
 import {
@@ -135,12 +139,21 @@ export const TOOLS = [
     name: "get_warnings",
     description:
       "気象庁が現在発表中の気象警報・注意報を取得する（防災情報XML、要ネットワーク）。" +
-      "area で地域名（例: 神奈川）または地域コード前方一致で絞り込める。出典：気象庁。",
+      "area で地域名（例: 神奈川）または地域コード前方一致で絞り込める。" +
+      "lang（ja/easy=やさしい日本語/en）を指定すると辞書変換した localizedWarnings も返す" +
+      "（重大度順、辞書にない警報名は元の日本語＋未翻訳マーカーで推測しない。" +
+      "地域名は固有名詞のため未翻訳。guidance は一般的な注意で公式の避難指示ではない）。出典：気象庁。",
     inputSchema: {
       type: "object",
       properties: {
         area: { type: "string", description: "地域名の部分一致または地域コードの前方一致" },
         limit: { type: "integer", minimum: 1, maximum: 1000, default: 200 },
+        lang: {
+          type: "string",
+          enum: [...WARNING_LOCALES],
+          description:
+            "localizedWarnings の言語: ja=日本語 easy=やさしい日本語 en=英語（省略時は付けない）",
+        },
       },
       additionalProperties: false,
     },
@@ -451,11 +464,18 @@ async function callTool(
   }
 
   if (name === "get_warnings") {
-    const checked = checkArgs(rawArgs, ["area", "limit"]);
+    const checked = checkArgs(rawArgs, ["area", "limit", "lang"]);
     if ("error" in checked) return toolError("invalid-input", checked.error);
     const args = checked.args;
     if (args.area !== undefined && (typeof args.area !== "string" || !args.area)) {
       return toolError("invalid-input", "area must be a non-empty string");
+    }
+    let lang: WarningLocale | undefined;
+    if (args.lang !== undefined) {
+      if (!isWarningLocale(args.lang)) {
+        return toolError("invalid-input", "lang must be one of ja | easy | en");
+      }
+      lang = args.lang;
     }
     const limit = numArg(args, "limit", { integer: true, min: 1, max: 1000 });
     if ("error" in limit) return toolError("invalid-input", limit.error);
@@ -470,6 +490,17 @@ async function callTool(
         warnings: res.data.warnings.slice(0, max),
         totalCount,
         truncated: totalCount > max,
+        ...(lang
+          ? {
+              locale: lang,
+              // Severity order （特別警報 first); original `warnings`
+              // above keeps source order and wording unchanged.
+              localizedWarnings: formatWarnings(res.data.warnings, lang).slice(
+                0,
+                max,
+              ),
+            }
+          : {}),
       },
       source: res.source,
     });

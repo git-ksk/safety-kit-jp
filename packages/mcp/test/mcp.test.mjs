@@ -397,3 +397,47 @@ test("stdio server answers initialize/tools/list and an offline shelter search",
   assert.equal(lines[2].result.structuredContent.data.hits.length, 1);
   assert.ok(lines[2].result.structuredContent.source.name.includes("国土地理院"));
 });
+
+test("get_warnings lang adds localizedWarnings, originals unchanged", async () => {
+  const res = await handleMessage(
+    req(20, "tools/call", {
+      name: "get_warnings",
+      arguments: { area: "神奈川", lang: "en" },
+    }),
+    deps,
+  );
+  assert.equal(res.result.isError, false);
+  const data = res.result.structuredContent.data;
+  assert.equal(data.locale, "en");
+  assert.equal(data.warnings[0].kindName, "大雨警報");
+  assert.equal(data.localizedWarnings.length, 3);
+  // Severity order: the warning precedes the advisories.
+  assert.match(data.localizedWarnings[0].kindName, /^Heavy rain warning/);
+  assert.equal(data.localizedWarnings[0].translated, true);
+  assert.match(data.localizedWarnings[0].guidance, /not an official instruction/);
+
+  const easy = await handleMessage(
+    req(21, "tools/call", {
+      name: "get_warnings",
+      arguments: { lang: "easy", limit: 1 },
+    }),
+    deps,
+  );
+  assert.match(
+    easy.result.structuredContent.data.localizedWarnings[0].kindName,
+    /とても強い雨/,
+  );
+
+  // Without lang, no localized field is added; bad lang fails closed.
+  const plain = await handleMessage(
+    req(22, "tools/call", { name: "get_warnings", arguments: {} }),
+    deps,
+  );
+  assert.equal(plain.result.structuredContent.data.localizedWarnings, undefined);
+  const bad = await handleMessage(
+    req(23, "tools/call", { name: "get_warnings", arguments: { lang: "fr" } }),
+    deps,
+  );
+  assert.equal(bad.result.isError, true);
+  assert.equal(bad.result.structuredContent.error.kind, "invalid-input");
+});

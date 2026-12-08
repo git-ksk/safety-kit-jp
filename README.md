@@ -56,6 +56,12 @@ node packages/cli/dist/index.js shelters --lat 35.4657 --lon 139.6223 --type tsu
 # 現在発表中の警報・注意報（神奈川県で絞り込み）
 node packages/cli/dist/index.js warnings --area 神奈川
 
+# やさしい日本語 / 英語で表示（辞書変換・オフライン。辞書にない警報名は
+# 推測せず元の日本語に未翻訳マーカーを付けて表示。地域名は固有名詞のため
+# 未翻訳。行動の目安は一般的な注意で、公式の避難指示ではありません）
+node packages/cli/dist/index.js warnings --area 神奈川 --lang easy
+node packages/cli/dist/index.js warnings --area 神奈川 --lang en
+
 # 最近の地震（震度3以上）
 node packages/cli/dist/index.js quakes --min-scale 3
 

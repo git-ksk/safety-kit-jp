@@ -358,3 +358,43 @@ test("watchLoop: persists state across cycles, rejects bad interval/state", asyn
   });
   assert.equal(badState.ok, false);
 });
+
+test("diff: lang easy/en localizes warning events, ja stays default", () => {
+  const en = diffState(null, [heavyRain], [], sources, {
+    notifyInitial: true,
+    lang: "en",
+  });
+  assert.equal(en.length, 1);
+  assert.match(en[0].title, /Heavy rain warning \(大雨警報\) in 神奈川県/);
+  assert.match(en[0].body, /not an official instruction/);
+  assert.equal(en[0].locale, "en");
+  const msg = formatEventMessage(en[0]);
+  assert.match(msg, /Source: 気象庁/);
+  assert.match(msg, /not a substitute for official emergency alerts/);
+
+  const easy = diffState(null, [heavyRain], [], sources, {
+    notifyInitial: true,
+    lang: "easy",
+  });
+  assert.match(easy[0].title, /とても強い雨/);
+  assert.match(formatEventMessage(easy[0]), /出どころ: 気象庁/);
+
+  // Cleared events localize too; unknown kinds keep the original
+  // Japanese with an untranslated marker (fail-closed).
+  const prev = snapshotState([heavyRain], []);
+  const cleared = diffState(prev, [], [], sources, { lang: "en" });
+  assert.match(cleared[0].title, /^Lifted: /);
+  const unknown = { ...heavyRain, kindName: "火山噴火警報", kindCode: "99" };
+  const un = diffState(null, [unknown], [], sources, {
+    notifyInitial: true,
+    lang: "en",
+  });
+  assert.match(un[0].title, /火山噴火警報 \[untranslated/);
+  assert.equal(un[0].body, "Please check official information.");
+
+  // Default (no lang) is unchanged Japanese with no locale field.
+  const ja = diffState(null, [heavyRain], [], sources, { notifyInitial: true });
+  assert.equal(ja[0].title, "警報・注意報: 神奈川県: 大雨警報");
+  assert.equal(ja[0].locale, undefined);
+  assert.match(formatEventMessage(ja[0]), /出典: 気象庁/);
+});
