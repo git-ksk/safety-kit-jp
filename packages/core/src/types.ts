@@ -5,14 +5,40 @@
  * On failure we return { ok: false, error } and never fabricate data.
  * On success we always carry source attribution + timestamps so callers
  * can show how fresh the data is.
+ *
+ * Attribution/disclaimer rule (unified across CLI, MCP and library
+ * output paths): every Result carries `disclaimer` (GENERAL_DISCLAIMER),
+ * and every Result that involved a data source carries `source` — on
+ * success with the retrieval/publication timestamps, and on failure
+ * with the source that was attempted and `retrievedAt` set to the
+ * attempt time, so an error can never be mistaken for fresh data or
+ * an all-clear. Pure usage errors (invalid input rejected before any
+ * data was fetched/read) carry the disclaimer but no source.
  */
+
+/**
+ * General disclaimer attached to every Result and printed by every
+ * CLI/MCP output path that presents disaster data (success, empty
+ * result, or error). Domain-specific disclaimers (hazard coloring,
+ * seismic probability, localized warnings) come in addition to this.
+ */
+export const GENERAL_DISCLAIMER =
+  "本ツールは公式の緊急速報（緊急地震速報・Jアラート等）の代替ではありません。" +
+  "緊急時は自治体・気象庁・報道機関の公式情報を確認してください。" +
+  "避難所データは最新でない場合や未掲載の場合があります。" +
+  "最新の指定状況は各市町村にご確認ください。出典と取得・発表時刻を併記してください。";
 
 export interface SourceInfo {
   /** Human-readable source name, e.g. "気象庁" */
   name: string;
   /** URL the data came from */
   url: string;
-  /** ISO 8601 timestamp of when we retrieved the data */
+  /**
+   * ISO 8601 timestamp of when we retrieved the data. On an error
+   * Result this is the time the retrieval was attempted (the data
+   * itself was NOT obtained); presenters must label it as such
+   * (e.g. 取得試行時刻), never as a successful retrieval.
+   */
   retrievedAt: string;
   /** ISO 8601 timestamp of when the source published the data, if known */
   publishedAt?: string;
@@ -24,15 +50,59 @@ export interface FetchError {
 }
 
 export type Result<T> =
-  | { ok: true; data: T; source: SourceInfo }
-  | { ok: false; error: FetchError };
+  | { ok: true; data: T; source: SourceInfo; disclaimer: string }
+  | {
+      ok: false;
+      error: FetchError;
+      /** Source that was attempted, when a data source was involved. */
+      source?: SourceInfo;
+      disclaimer: string;
+    };
 
 export function ok<T>(data: T, source: SourceInfo): Result<T> {
-  return { ok: true, data, source };
+  return { ok: true, data, source, disclaimer: GENERAL_DISCLAIMER };
 }
 
-export function err<T>(kind: FetchError["kind"], message: string): Result<T> {
-  return { ok: false, error: { kind, message } };
+export function err<T>(
+  kind: FetchError["kind"],
+  message: string,
+  source?: SourceInfo,
+): Result<T> {
+  return {
+    ok: false,
+    error: { kind, message },
+    ...(source ? { source } : {}),
+    disclaimer: GENERAL_DISCLAIMER,
+  };
+}
+
+/**
+ * Attach source attribution to an error Result that does not carry a
+ * usable one yet (e.g. a fetchText failure, which knows the URL but
+ * not the human-readable source name). The attempt timestamp already
+ * on the error is preserved; `name`/`url` come from the caller, who
+ * knows the attribution and the query-free base URL (user input such
+ * as an address or coordinate must not be echoed in a source URL).
+ * Success results and errors that already carry a named source are
+ * returned unchanged.
+ */
+export function withErrorSource<T>(
+  res: Result<T>,
+  name: string,
+  url: string,
+): Result<T> {
+  if (res.ok || res.source?.name) return res;
+  return {
+    ...res,
+    source: {
+      name,
+      url,
+      retrievedAt: res.source?.retrievedAt || new Date().toISOString(),
+      ...(res.source?.publishedAt
+        ? { publishedAt: res.source.publishedAt }
+        : {}),
+    },
+  };
 }
 
 /**
@@ -136,6 +206,11 @@ export async function fetchText(
 ): Promise<Result<string>> {
   const timeout = resolveTimeoutMs(timeoutMs);
   if (!timeout.ok) return timeout;
+  // Attempt time: carried on error results so presenters can show
+  // when retrieval was tried. The source name is filled in by the
+  // caller via withErrorSource (fetchText only knows the URL).
+  const attemptedAt = new Date().toISOString();
+  const attemptSource = { name: "", url, retrievedAt: attemptedAt };
   let res: Response;
   try {
     res = await fetchFn(url, {
@@ -144,12 +219,20 @@ export async function fetchText(
     });
   } catch (e) {
     if (isTimeoutError(e)) {
-      return err("network", `timed out after ${timeout.data}ms fetching ${url}`);
+      return err(
+        "network",
+        `timed out after ${timeout.data}ms fetching ${url}`,
+        attemptSource,
+      );
     }
-    return err("network", `failed to fetch ${url}: ${(e as Error).message}`);
+    return err(
+      "network",
+      `failed to fetch ${url}: ${(e as Error).message}`,
+      attemptSource,
+    );
   }
   if (!res.ok) {
-    return err("http", `HTTP ${res.status} fetching ${url}`);
+    return err("http", `HTTP ${res.status} fetching ${url}`, attemptSource);
   }
   try {
     const text = await res.text();
@@ -163,8 +246,13 @@ export async function fetchText(
       return err(
         "network",
         `timed out after ${timeout.data}ms reading body of ${url}`,
+        attemptSource,
       );
     }
-    return err("network", `failed to read body of ${url}: ${(e as Error).message}`);
+    return err(
+      "network",
+      `failed to read body of ${url}: ${(e as Error).message}`,
+      attemptSource,
+    );
   }
 }

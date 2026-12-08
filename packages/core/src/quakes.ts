@@ -1,4 +1,12 @@
-import { err, fetchText, ok, type FetchFn, type Result } from "./types.js";
+import {
+  err,
+  fetchText,
+  ok,
+  withErrorSource,
+  type FetchFn,
+  type Result,
+  type SourceInfo,
+} from "./types.js";
 
 /**
  * Recent earthquakes via the P2P地震情報 API.
@@ -41,14 +49,23 @@ export function scaleLabel(scale: number): string {
 
 /** Parse the P2P地震情報 quake response JSON. Exported for tests. */
 export function parseQuakes(jsonText: string, sourceUrl: string): Result<Quake[]> {
+  const source: SourceInfo = {
+    name: "P2P地震情報",
+    url: sourceUrl,
+    retrievedAt: new Date().toISOString(),
+  };
   let doc: unknown;
   try {
     doc = JSON.parse(jsonText);
   } catch (e) {
-    return err("parse", `failed to parse P2P quake JSON: ${(e as Error).message}`);
+    return err(
+      "parse",
+      `failed to parse P2P quake JSON: ${(e as Error).message}`,
+      source,
+    );
   }
   if (!Array.isArray(doc)) {
-    return err("parse", "P2P quake response was not an array");
+    return err("parse", "P2P quake response was not an array", source);
   }
   const quakes: Quake[] = [];
   for (const item of doc as any[]) {
@@ -72,11 +89,7 @@ export function parseQuakes(jsonText: string, sourceUrl: string): Result<Quake[]
       tsunami: eq.domesticTsunami,
     });
   }
-  return ok(quakes, {
-    name: "P2P地震情報",
-    url: sourceUrl,
-    retrievedAt: new Date().toISOString(),
-  });
+  return ok(quakes, source);
 }
 
 export interface GetQuakesOptions {
@@ -95,7 +108,7 @@ export async function getQuakes(
   const limit = Math.min(Math.max(options.limit ?? 10, 1), 100);
   const url = `${P2P_QUAKE_URL}?limit=${limit}`;
   const res = await fetchText(url, fetchFn, options.timeoutMs);
-  if (!res.ok) return res;
+  if (!res.ok) return withErrorSource(res, "P2P地震情報", url);
   const parsed = parseQuakes(res.data, url);
   if (!parsed.ok) return parsed;
   if (options.minScale !== undefined) {

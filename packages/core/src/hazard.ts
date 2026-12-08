@@ -51,6 +51,8 @@ import {
 export const HAZARD_OPENDATA_URL =
   "https://disaportal.gsi.go.jp/hazardmap/copyright/opendata.html";
 
+export const HAZARD_SOURCE_NAME = "ハザードマップポータルサイト（国土地理院）";
+
 export const HAZARD_DISCLAIMER =
   "出典：ハザードマップポータルサイト（国土地理院）。" +
   "掲載範囲は都道府県・市町村により異なり、着色なし・タイルなしは安全を意味しません。" +
@@ -902,6 +904,11 @@ export async function getHazardAt(
     return err(
       "network",
       `all hazard layers failed: ${layers.map((l) => `${l.layer}: ${l.error}`).join("; ")}`,
+      {
+        name: HAZARD_SOURCE_NAME,
+        url: HAZARD_OPENDATA_URL,
+        retrievedAt: new Date().toISOString(),
+      },
     );
   }
   // Freshness is bounded by the oldest tile actually used, which may
@@ -919,7 +926,7 @@ export async function getHazardAt(
       disclaimer: HAZARD_DISCLAIMER,
     },
     {
-      name: "ハザードマップポータルサイト（国土地理院）",
+      name: HAZARD_SOURCE_NAME,
       url: HAZARD_OPENDATA_URL,
       retrievedAt: tileFetchedAts[0] ?? new Date().toISOString(),
     },

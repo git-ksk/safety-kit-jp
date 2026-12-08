@@ -28,6 +28,23 @@ const EMERGENCY_CSV_URL =
 const PUBLIC_PAGE_URL =
   "https://hinanmap.gsi.go.jp/hinanjocp/hinanbasho/koukaidate.html";
 
+// Same general disclaimer as core GENERAL_DISCLAIMER. Duplicated
+// because this script runs standalone (no build step / core dist
+// dependency); keep the two in sync.
+const GENERAL_DISCLAIMER =
+  "本ツールは公式の緊急速報（緊急地震速報・Jアラート等）の代替ではありません。" +
+  "緊急時は自治体・気象庁・報道機関の公式情報を確認してください。" +
+  "避難所データは最新でない場合や未掲載の場合があります。" +
+  "最新の指定状況は各市町村にご確認ください。出典と取得・発表時刻を併記してください。";
+
+function printFooter(retrievedAt, attempted = false) {
+  console.log(
+    `出典: 国土地理院 指定緊急避難場所・指定避難所データ ${PUBLIC_PAGE_URL}`,
+  );
+  console.log(`${attempted ? "取得試行時刻" : "データ取得日"}: ${retrievedAt}`);
+  console.log(`※ ${GENERAL_DISCLAIMER}`);
+}
+
 const PREFECTURES = [
   "北海道","青森県","岩手県","宮城県","秋田県","山形県","福島県","茨城県","栃木県","群馬県",
   "埼玉県","千葉県","東京都","神奈川県","新潟県","富山県","石川県","福井県","山梨県","長野県",
@@ -300,6 +317,7 @@ async function main() {
       `no changes: emergency=${counts.emergency} shelter=${counts.shelter} ` +
         `(bundled data already matches upstream; retrievedAt left as ${existingManifest.retrievedAt})`,
     );
+    printFooter(existingManifest.retrievedAt);
     return;
   }
 
@@ -313,6 +331,7 @@ async function main() {
     `done: emergency=${counts.emergency} shelter=${counts.shelter} ` +
       `skipped=${emergency.skipped + shelter.skipped} dataBytes=${totalBytes}`,
   );
+  printFooter(manifest.retrievedAt);
 }
 
 // Only run when invoked directly, so tests can import the helpers above
@@ -322,6 +341,13 @@ const isMain =
 if (isMain) {
   main().catch((e) => {
     console.error(`update-data failed: ${e.message}`);
+    // Error path carries the same attribution as success: the source
+    // that was attempted, the attempt time, and the disclaimer.
+    console.error(
+      `出典: 国土地理院 指定緊急避難場所・指定避難所データ ${PUBLIC_PAGE_URL}`,
+    );
+    console.error(`取得試行時刻: ${new Date().toISOString()}`);
+    console.error(`※ ${GENERAL_DISCLAIMER}`);
     process.exit(1);
   });
 }

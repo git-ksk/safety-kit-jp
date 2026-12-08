@@ -1,5 +1,13 @@
 import { XMLParser } from "fast-xml-parser";
-import { err, fetchText, ok, type FetchFn, type Result } from "./types.js";
+import {
+  err,
+  fetchText,
+  ok,
+  withErrorSource,
+  type FetchFn,
+  type Result,
+  type SourceInfo,
+} from "./types.js";
 
 /**
  * JMA (気象庁) weather warnings via the PULL-type 防災情報XML feed.
@@ -25,12 +33,37 @@ export interface WarningItem {
   announcedAt?: string;
 }
 
+/** One forecast area （府県予報区等） named in the bulletin. */
+export interface WarningArea {
+  name: string;
+  code?: string;
+}
+
 export interface WarningsData {
   title: string;
   /** ISO 8601 report time from the bulletin head */
   reportDateTime?: string;
   headlineText?: string;
   warnings: WarningItem[];
+  /**
+   * Every forecast area named in the bulletin, including areas whose
+   * only entry is "発表警報・注意報はなし" (no warnings). This is the
+   * area master the bulletin itself carries: it lets callers tell
+   * "known area, no warnings" apart from "unknown area" (a typo must
+   * never look like an all-clear). No area list is fabricated here.
+   */
+  areas: WarningArea[];
+  /**
+   * Present when an `area` filter was applied: the query and the
+   * bulletin areas it matched. An unknown area is an error Result,
+   * never an empty success, so matchedAreas is non-empty here.
+   */
+  areaFilter?: { query: string; matchedAreas: WarningArea[] };
+}
+
+/** True when an area query matches a bulletin area (name substring or code prefix). */
+export function warningAreaMatches(area: WarningArea, query: string): boolean {
+  return area.name.includes(query) || (area.code ?? "").startsWith(query);
 }
 
 interface FeedEntry {
@@ -60,15 +93,24 @@ function text(v: unknown): string | undefined {
 
 /** Parse the Atom feed and return its entries. Exported for tests. */
 export function parseFeed(xml: string): Result<FeedEntry[]> {
+  const source: SourceInfo = {
+    name: "気象庁",
+    url: JMA_FEED_URL,
+    retrievedAt: new Date().toISOString(),
+  };
   let doc: any;
   try {
     doc = parser.parse(xml);
   } catch (e) {
-    return err("parse", `failed to parse JMA feed XML: ${(e as Error).message}`);
+    return err(
+      "parse",
+      `failed to parse JMA feed XML: ${(e as Error).message}`,
+      source,
+    );
   }
   const entries = asArray(doc?.feed?.entry);
   if (entries.length === 0) {
-    return err("parse", "JMA feed contained no entries");
+    return err("parse", "JMA feed contained no entries", source);
   }
   const out: FeedEntry[] = [];
   for (const e of entries) {
@@ -78,32 +120,41 @@ export function parseFeed(xml: string): Result<FeedEntry[]> {
       out.push({ title, updated: text(e?.updated), link });
     }
   }
-  if (out.length === 0) return err("parse", "JMA feed entries had no links");
-  return ok(out, {
-    name: "気象庁",
-    url: JMA_FEED_URL,
-    retrievedAt: new Date().toISOString(),
-  });
+  if (out.length === 0)
+    return err("parse", "JMA feed entries had no links", source);
+  return ok(out, source);
 }
 
 /**
  * Parse one 気象警報・注意報 bulletin XML into warning items.
  * Uses Body/Warning[@type="気象警報・注意報（府県予報区等）"] items and
- * drops "発表警報・注意報はなし" (no warning) entries.
+ * drops "発表警報・注意報はなし" (no warning) entries from `warnings`,
+ * but keeps every named area (including no-warning areas) in `areas`
+ * so an unknown-area filter can be told apart from an all-clear.
  * Exported for tests.
  */
 export function parseWarningBulletin(
   xml: string,
   sourceUrl: string,
 ): Result<WarningsData> {
+  const source: SourceInfo = {
+    name: "気象庁",
+    url: sourceUrl,
+    retrievedAt: new Date().toISOString(),
+  };
   let doc: any;
   try {
     doc = parser.parse(xml);
   } catch (e) {
-    return err("parse", `failed to parse JMA bulletin XML: ${(e as Error).message}`);
+    return err(
+      "parse",
+      `failed to parse JMA bulletin XML: ${(e as Error).message}`,
+      source,
+    );
   }
   const report = doc?.Report;
-  if (!report) return err("parse", "JMA bulletin had no Report element");
+  if (!report)
+    return err("parse", "JMA bulletin had no Report element", source);
 
   const title =
     text(report?.Control?.Title) ?? text(report?.Head?.Title) ?? "気象警報・注意報";
@@ -115,15 +166,27 @@ export function parseWarningBulletin(
     warningBlocks.find(
       (b: any) => b?.["@_type"] === "気象警報・注意報（府県予報区等）",
     ) ?? warningBlocks[0];
-  if (!block) return err("parse", "JMA bulletin had no Warning block");
+  if (!block)
+    return err("parse", "JMA bulletin had no Warning block", source);
 
   const warnings: WarningItem[] = [];
+  const areas: WarningArea[] = [];
+  const seenAreas = new Set<string>();
   for (const item of asArray(block.Item)) {
+    const itemAreaName = text(item?.Area?.Name);
+    if (itemAreaName) {
+      const code = text(item?.Area?.Code);
+      const key = `${itemAreaName}\0${code ?? ""}`;
+      if (!seenAreas.has(key)) {
+        seenAreas.add(key);
+        areas.push({ name: itemAreaName, ...(code ? { code } : {}) });
+      }
+    }
     // Kind may repeat when several warnings apply to one area.
     for (const kind of asArray(item?.Kind)) {
       const kindName = text(kind?.Name);
       if (!kindName) continue; // "発表警報・注意報はなし" has no Name
-      const areaName = text(item?.Area?.Name);
+      const areaName = itemAreaName;
       if (!areaName) continue;
       warnings.push({
         kindName,
@@ -137,13 +200,8 @@ export function parseWarningBulletin(
   }
 
   return ok(
-    { title, reportDateTime, headlineText, warnings },
-    {
-      name: "気象庁",
-      url: sourceUrl,
-      retrievedAt: new Date().toISOString(),
-      publishedAt: reportDateTime,
-    },
+    { title, reportDateTime, headlineText, warnings, areas },
+    { ...source, publishedAt: reportDateTime },
   );
 }
 
@@ -158,16 +216,24 @@ export interface GetWarningsOptions {
 
 /**
  * Fetch currently-active JMA warnings/advisories.
- * Fail-closed: any network/parse problem returns { ok: false }.
+ * Fail-closed: any network/parse problem returns { ok: false }, and
+ * an `area` filter that matches no area named in the bulletin is an
+ * error too — a typo'd area must never read as "no warnings".
+ * A known area with no warnings is a success with an empty list and
+ * `areaFilter.matchedAreas` naming the area(s) that were checked.
  */
 export async function getWarnings(
   options: GetWarningsOptions = {},
 ): Promise<Result<WarningsData>> {
+  const areaQuery = options.area?.trim();
+  if (options.area !== undefined && !areaQuery) {
+    return err("invalid-input", "area must be a non-empty string");
+  }
   const fetchFn = options.fetchFn ?? fetch;
   const feedUrl = options.feedUrl ?? JMA_FEED_URL;
 
   const feedRes = await fetchText(feedUrl, fetchFn, options.timeoutMs);
-  if (!feedRes.ok) return feedRes;
+  if (!feedRes.ok) return withErrorSource(feedRes, "気象庁", feedUrl);
   const feed = parseFeed(feedRes.data);
   if (!feed.ok) return feed;
 
@@ -178,19 +244,42 @@ export async function getWarnings(
     return err(
       "not-found",
       "no 気象警報・注意報（集約通報） bulletin found in JMA feed",
+      {
+        name: "気象庁",
+        url: feedUrl,
+        retrievedAt: new Date().toISOString(),
+      },
     );
   }
 
   const bulletinRes = await fetchText(entry.link, fetchFn, options.timeoutMs);
-  if (!bulletinRes.ok) return bulletinRes;
+  if (!bulletinRes.ok) return withErrorSource(bulletinRes, "気象庁", entry.link);
   const parsed = parseWarningBulletin(bulletinRes.data, entry.link);
   if (!parsed.ok) return parsed;
 
-  if (options.area) {
-    const q = options.area;
-    parsed.data.warnings = parsed.data.warnings.filter(
-      (w) => w.areaName.includes(q) || (w.areaCode ?? "").startsWith(q),
+  if (areaQuery) {
+    const matchedAreas = parsed.data.areas.filter((a) =>
+      warningAreaMatches(a, areaQuery),
     );
+    if (matchedAreas.length === 0) {
+      // Unknown area (typo, or a name the bulletin does not use):
+      // fail closed instead of returning an empty list that reads
+      // as an all-clear for a place that was never checked.
+      return err(
+        "not-found",
+        `unknown warning area: 「${areaQuery}」に一致する予報区が気象庁の` +
+          `集約通報にありません（地域名の誤りか、予報区名と異なる表記の` +
+          `可能性があります）。警報がないことを意味しません。` +
+          `地域名（例: 神奈川県）または地域コードの前方一致で指定してください`,
+        parsed.source,
+      );
+    }
+    parsed.data.warnings = parsed.data.warnings.filter(
+      (w) =>
+        w.areaName.includes(areaQuery) ||
+        (w.areaCode ?? "").startsWith(areaQuery),
+    );
+    parsed.data.areaFilter = { query: areaQuery, matchedAreas };
   }
   return parsed;
 }

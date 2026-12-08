@@ -21,7 +21,20 @@ const deps = {
     },
     source,
   }),
-  getWarnings: async (opts) => ({
+  getWarnings: async (opts) => {
+    if (opts.area === "存在しない地域") {
+      return {
+        ok: false,
+        error: {
+          kind: "not-found",
+          message:
+            "unknown warning area: 「存在しない地域」に一致する予報区がありません。警報がないことを意味しません",
+        },
+        source,
+        disclaimer: DISCLAIMER,
+      };
+    }
+    return {
     ok: true,
     data: {
       title: "気象警報・注意報",
@@ -32,10 +45,13 @@ const deps = {
       ],
     },
     source,
-  }),
+    };
+  },
   getQuakes: async () => ({
     ok: false,
     error: { kind: "network", message: "offline in test" },
+    source,
+    disclaimer: DISCLAIMER,
   }),
   getHazardAt: async (opts) => ({
     ok: true,
@@ -238,6 +254,29 @@ test("upstream failure is a tool error with the original kind/message", async ()
     kind: "network",
     message: "offline in test",
   });
+  // Error results carry attribution + disclaimer too, not just success.
+  assert.deepEqual(res.result.structuredContent.source, source);
+  assert.equal(res.result.structuredContent.disclaimer, DISCLAIMER);
+});
+
+test("get_warnings unknown area is a tool error with source and disclaimer", async () => {
+  const res = await handleMessage(
+    req(11, "tools/call", {
+      name: "get_warnings",
+      arguments: { area: "存在しない地域" },
+    }),
+    deps,
+  );
+  assert.equal(res.result.isError, true);
+  assert.equal(res.result.structuredContent.ok, false);
+  assert.equal(res.result.structuredContent.error.kind, "not-found");
+  assert.match(
+    res.result.structuredContent.error.message,
+    /unknown warning area/,
+  );
+  assert.deepEqual(res.result.structuredContent.source, source);
+  assert.equal(res.result.structuredContent.disclaimer, DISCLAIMER);
+  assert.equal(res.result.structuredContent.data, undefined);
 });
 
 test("get_hazard passes layers/zoom through and keeps the not-safe disclaimer", async () => {

@@ -1,4 +1,12 @@
-import { err, fetchText, ok, type FetchFn, type Result } from "./types.js";
+import {
+  err,
+  fetchText,
+  ok,
+  withErrorSource,
+  type FetchFn,
+  type Result,
+  type SourceInfo,
+} from "./types.js";
 
 /**
  * Elevation lookup via the GSI (国土地理院) elevation API:
@@ -25,6 +33,8 @@ import { err, fetchText, ok, type FetchFn, type Result } from "./types.js";
 
 export const GSI_ELEVATION_URL =
   "https://cyberjapandata2.gsi.go.jp/general/dem/scripts/getelevation.php";
+
+export const GSI_ELEVATION_SOURCE_NAME = "国土地理院（標高API・試験公開）";
 
 /**
  * `hsrc` values documented by GSI: the DEM mesh / survey method the
@@ -69,54 +79,56 @@ export function parseElevationResponse(
   lon: number,
   sourceUrl: string,
 ): Result<ElevationData> {
+  const source: SourceInfo = {
+    name: GSI_ELEVATION_SOURCE_NAME,
+    // Base endpoint only: the queried coordinate is user input and
+    // is deliberately not echoed back inside the source URL.
+    url: sourceUrl,
+    retrievedAt: new Date().toISOString(),
+  };
+  const fail = (
+    kind: "parse" | "not-found",
+    message: string,
+  ): Result<ElevationData> => err(kind, message, source);
   let doc: unknown;
   try {
     doc = JSON.parse(jsonText);
   } catch (e) {
-    return err(
+    return fail(
       "parse",
       `failed to parse GSI elevation JSON: ${(e as Error).message}`,
     );
   }
   if (typeof doc !== "object" || doc === null || Array.isArray(doc)) {
-    return err("parse", "GSI elevation response was not an object");
+    return fail("parse", "GSI elevation response was not an object");
   }
   const { elevation, hsrc } = doc as { elevation?: unknown; hsrc?: unknown };
   if (elevation === NO_DATA && hsrc === NO_DATA) {
-    return err(
+    return fail(
       "not-found",
       `no elevation data for (${lat}, ${lon}): GSI returned "${NO_DATA}" ` +
         `(sea or outside coverage); elevation is unknown, not 0m`,
     );
   }
   if (elevation === NO_DATA || hsrc === NO_DATA) {
-    return err(
+    return fail(
       "parse",
       `GSI elevation response was inconsistent (elevation=${JSON.stringify(elevation)}, hsrc=${JSON.stringify(hsrc)})`,
     );
   }
   if (typeof elevation !== "number" || !Number.isFinite(elevation)) {
-    return err(
+    return fail(
       "parse",
       `GSI elevation response had no finite numeric elevation: ${JSON.stringify(elevation)}`,
     );
   }
   if (typeof hsrc !== "string" || hsrc.trim().length === 0) {
-    return err(
+    return fail(
       "parse",
       `GSI elevation response had no hsrc: ${JSON.stringify(hsrc)}`,
     );
   }
-  return ok(
-    { lat, lon, elevationMeters: elevation, hsrc: hsrc.trim() },
-    {
-      name: "国土地理院（標高API・試験公開）",
-      // Base endpoint only: the queried coordinate is user input and
-      // is deliberately not echoed back inside the source URL.
-      url: sourceUrl,
-      retrievedAt: new Date().toISOString(),
-    },
-  );
+  return ok({ lat, lon, elevationMeters: elevation, hsrc: hsrc.trim() }, source);
 }
 
 export interface GetElevationOptions {
@@ -149,6 +161,7 @@ export async function getElevation(
   const fetchFn = options.fetchFn ?? fetch;
   const url = `${GSI_ELEVATION_URL}?lon=${lon}&lat=${lat}&outtype=JSON`;
   const res = await fetchText(url, fetchFn, options.timeoutMs);
-  if (!res.ok) return res;
+  if (!res.ok)
+    return withErrorSource(res, GSI_ELEVATION_SOURCE_NAME, GSI_ELEVATION_URL);
   return parseElevationResponse(res.data, lat, lon, GSI_ELEVATION_URL);
 }

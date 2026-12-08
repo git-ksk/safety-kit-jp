@@ -2,6 +2,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import {
   err,
+  GENERAL_DISCLAIMER,
   getQuakes,
   getWarnings,
   localizeWarning,
@@ -618,6 +619,12 @@ export interface PollOutcome {
   /** Fetch error messages when status is "fetch-failed". */
   errors: string[];
   /**
+   * Source attribution + retrieval timestamps for this cycle's
+   * warnings/quakes fetches (success cycles only), so presenters
+   * can show the same footer as every other output path.
+   */
+  sources?: { warnings: SourceInfo; quakes: SourceInfo };
+  /**
   * State to persist. On fetch failure this is the untouched previous
   * state; on dry-run it is also the previous state (nothing consumed).
   */
@@ -682,14 +689,26 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   ]);
 
   const errors: string[] = [];
+  // Error paths carry the same attribution as success paths: which
+  // source was attempted and when, so a failed cycle can never be
+  // read as "no warnings / no quakes".
+  const attempted = (res: Result<unknown>): string =>
+    !res.ok && res.source?.name
+      ? ` [出典: ${res.source.name} ${res.source.url} / 取得試行時刻: ${res.source.retrievedAt}]`
+      : "";
   if (!warningsRes.ok) {
-    errors.push(`warnings fetch failed (${warningsRes.error.kind}): ${warningsRes.error.message}`);
+    errors.push(
+      `warnings fetch failed (${warningsRes.error.kind}): ${warningsRes.error.message}${attempted(warningsRes)}`,
+    );
   }
   if (!quakesRes.ok) {
-    errors.push(`quakes fetch failed (${quakesRes.error.kind}): ${quakesRes.error.message}`);
+    errors.push(
+      `quakes fetch failed (${quakesRes.error.kind}): ${quakesRes.error.message}${attempted(quakesRes)}`,
+    );
   }
   if (!warningsRes.ok || !quakesRes.ok) {
     for (const e of errors) log(`[watch] ${e}; skipping cycle, state unchanged`);
+    log(`[watch] ※${GENERAL_DISCLAIMER}`);
     return {
       status: "fetch-failed",
       baseline: options.prev === null,
@@ -947,6 +966,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     quakeWindowGap,
     errors: [],
     nextState: options.dryRun ? options.prev : fresh,
+    sources: { warnings: warningsRes.source, quakes: quakesRes.source },
     warningsCount: warnings.length,
     quakesCount: quakes.length,
   };

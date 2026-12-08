@@ -5,7 +5,9 @@ import {
   resolveTimeoutMs,
   USER_AGENT,
   type FetchFn,
+  type FetchError,
   type Result,
+  type SourceInfo,
 } from "./types.js";
 
 /**
@@ -168,7 +170,9 @@ export const SEISMIC_HAZARD_DISCLAIMER =
   "確率が低いことは安全を意味しません（想定外の地震・モデルや地図版の更新で変わります）。" +
   "防災の判断には自治体のハザードマップと最新の公式情報を確認してください。";
 
-const SOURCE_NAME = "防災科学技術研究所 J-SHIS（地震ハザードステーション）";
+export const JSHIS_SOURCE_NAME =
+  "防災科学技術研究所 J-SHIS（地震ハザードステーション）";
+const SOURCE_NAME = JSHIS_SOURCE_NAME;
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -220,20 +224,31 @@ export function parseSeismicHazardResponse(
   sourceUrl: string,
   httpStatus = 200,
 ): Result<SeismicHazardData> {
+  const source: SourceInfo = {
+    name: SOURCE_NAME,
+    // Endpoint without the queried coordinate: user input is
+    // deliberately not echoed back inside the source URL.
+    url: sourceUrl,
+    retrievedAt: new Date().toISOString(),
+  };
+  const fail = (
+    kind: FetchError["kind"],
+    message: string,
+  ): Result<SeismicHazardData> => err(kind, message, source);
   let doc: unknown;
   try {
     doc = JSON.parse(jsonText);
   } catch (e) {
     if (httpStatus !== 200) {
-      return err("http", `HTTP ${httpStatus} fetching J-SHIS meshinfo`);
+      return fail("http", `HTTP ${httpStatus} fetching J-SHIS meshinfo`);
     }
-    return err(
+    return fail(
       "parse",
       `failed to parse J-SHIS meshinfo JSON: ${(e as Error).message}`,
     );
   }
   if (!isRecord(doc)) {
-    return err("parse", "J-SHIS meshinfo response was not an object");
+    return fail("parse", "J-SHIS meshinfo response was not an object");
   }
 
   if (doc.status === "Error") {
@@ -242,22 +257,22 @@ export function parseSeismicHazardResponse(
     const message =
       typeof error.message === "string" ? error.message : "(no message)";
     if (code === "NOT_FOUND") {
-      return err(
+      return fail(
         "not-found",
         `no J-SHIS seismic hazard data for (${lat}, ${lon}): ` +
           `${code}: ${message}; probability is unknown, not 0%`,
       );
     }
-    return err(
+    return fail(
       "http",
       `J-SHIS meshinfo error (HTTP ${httpStatus}) ${code}: ${message}`,
     );
   }
   if (httpStatus !== 200) {
-    return err("http", `HTTP ${httpStatus} fetching J-SHIS meshinfo`);
+    return fail("http", `HTTP ${httpStatus} fetching J-SHIS meshinfo`);
   }
   if (doc.status !== "Success") {
-    return err(
+    return fail(
       "parse",
       `J-SHIS meshinfo status was not "Success": ${JSON.stringify(doc.status)}`,
     );
@@ -265,7 +280,7 @@ export function parseSeismicHazardResponse(
 
   const features = doc.features;
   if (!Array.isArray(features) || features.length === 0) {
-    return err(
+    return fail(
       "not-found",
       `no J-SHIS seismic hazard data for (${lat}, ${lon}): ` +
         `response had no features; probability is unknown, not 0%`,
@@ -274,7 +289,7 @@ export function parseSeismicHazardResponse(
   const feature = features[0];
   const properties = isRecord(feature) ? feature.properties : undefined;
   if (!isRecord(properties)) {
-    return err(
+    return fail(
       "not-found",
       `no J-SHIS seismic hazard data for (${lat}, ${lon}): ` +
         `feature had no properties; probability is unknown, not 0%`,
@@ -282,16 +297,16 @@ export function parseSeismicHazardResponse(
   }
   const meshcode = properties.meshcode;
   if (typeof meshcode !== "string" || meshcode.trim().length === 0) {
-    return err("parse", "J-SHIS meshinfo properties had no meshcode");
+    return fail("parse", "J-SHIS meshinfo properties had no meshcode");
   }
 
   const meta = doc.metaData;
   if (!isRecord(meta)) {
-    return err("parse", "J-SHIS meshinfo response had no metaData");
+    return fail("parse", "J-SHIS meshinfo response had no metaData");
   }
   for (const key of ["version", "case", "eqcode"] as const) {
     if (meta[key] !== expected[key]) {
-      return err(
+      return fail(
         "parse",
         `J-SHIS metaData.${key} was ${JSON.stringify(meta[key])}, ` +
           `expected ${JSON.stringify(expected[key])}; refusing mismatched data`,
@@ -299,7 +314,7 @@ export function parseSeismicHazardResponse(
     }
   }
   if (meta.meshcode !== undefined && meta.meshcode !== meshcode) {
-    return err(
+    return fail(
       "parse",
       `J-SHIS metaData.meshcode ${JSON.stringify(meta.meshcode)} ` +
         `did not match properties.meshcode ${JSON.stringify(meshcode)}`,
@@ -310,7 +325,7 @@ export function parseSeismicHazardResponse(
   for (const band of SEISMIC_INTENSITY_BANDS) {
     const fraction = parseProbability(properties[band.attr]);
     if (fraction === undefined) {
-      return err(
+      return fail(
         "parse",
         `J-SHIS attribute ${band.attr} was not a 0-1 fraction: ` +
           JSON.stringify(properties[band.attr]),
@@ -318,7 +333,7 @@ export function parseSeismicHazardResponse(
     }
     const prev = probabilities[probabilities.length - 1];
     if (prev && fraction > prev.fraction + 1e-9) {
-      return err(
+      return fail(
         "parse",
         `J-SHIS probabilities increased with intensity ` +
           `(${prev.attr}=${prev.fraction} < ${band.attr}=${fraction}); ` +
@@ -349,13 +364,7 @@ export function parseSeismicHazardResponse(
       probabilities,
       disclaimer: SEISMIC_HAZARD_DISCLAIMER,
     },
-    {
-      name: SOURCE_NAME,
-      // Endpoint without the queried coordinate: user input is
-      // deliberately not echoed back inside the source URL.
-      url: sourceUrl,
-      retrievedAt: new Date().toISOString(),
-    },
+    source,
   );
 }
 
@@ -446,6 +455,11 @@ export async function getSeismicHazard(
   // No `attr`: it accepts a single attribute only, and omitting it
   // returns all attributes in one request (see module header).
   const url = `${sourceUrl}?position=${lon},${lat}&epsg=4326`;
+  const attemptSource: SourceInfo = {
+    name: SOURCE_NAME,
+    url: sourceUrl,
+    retrievedAt: new Date().toISOString(),
+  };
   const fetchFn = options.fetchFn ?? fetch;
   let res: Response;
   try {
@@ -458,11 +472,13 @@ export async function getSeismicHazard(
       return err(
         "network",
         `timed out after ${timeout.data}ms fetching J-SHIS meshinfo`,
+        attemptSource,
       );
     }
     return err(
       "network",
       `failed to fetch J-SHIS meshinfo: ${(e as Error).message}`,
+      attemptSource,
     );
   }
   let text: string;
@@ -476,11 +492,13 @@ export async function getSeismicHazard(
       return err(
         "network",
         `timed out after ${timeout.data}ms reading body of J-SHIS meshinfo`,
+        attemptSource,
       );
     }
     return err(
       "network",
       `failed to read body of J-SHIS meshinfo: ${(e as Error).message}`,
+      attemptSource,
     );
   }
   return parseSeismicHazardResponse(
