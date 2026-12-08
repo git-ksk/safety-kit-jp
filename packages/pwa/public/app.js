@@ -3,22 +3,24 @@
  *
  * Privacy: coordinates (geolocation or manual input) never leave the
  * device. There is no analytics, no geocoding, and no external request:
- * the only fetches are same-origin static files (data/manifest.json and
- * data/<prefecture code>.json), which the service worker / Cache Storage
+ * the only fetches are same-origin static files (the app shell,
+ * data/manifest.json and data/<prefecture code>.json; the forced-
+ * refresh button re-fetches exactly those), which the service worker /
+ * Cache Storage
  * keep on the device for offline search. Only the chosen prefecture and
  * disaster type are remembered (localStorage); coordinates are not.
  */
 import {
+  DATA_CACHE,
   DISASTER_TYPES,
   PREFECTURES,
+  SHELL_CACHE,
   formatDistance,
   parseCoordinateInput,
   parsePrefectureData,
+  refreshPlan,
   searchRecords,
 } from "./logic.js";
-
-// Keep in sync with DATA_CACHE in service-worker.js (a test asserts this).
-const DATA_CACHE = "safety-kit-jp-data-v1";
 const PREF_KEY = "safety-kit-jp:prefecture";
 const TYPE_KEY = "safety-kit-jp:disaster-type";
 
@@ -29,6 +31,8 @@ const els = {
   lon: document.getElementById("lon"),
   limit: document.getElementById("limit"),
   loadData: document.getElementById("load-data"),
+  refreshData: document.getElementById("refresh-data"),
+  refreshStatus: document.getElementById("refresh-status"),
   geolocate: document.getElementById("geolocate"),
   search: document.getElementById("search"),
   netStatus: document.getElementById("net-status"),
@@ -62,25 +66,28 @@ function updateNetStatus() {
   );
 }
 
+function applyManifest(manifest) {
+  if (manifest?.source?.attribution) {
+    els.attribution.textContent = manifest.source.attribution;
+  }
+  const retrievedAt = manifest?.retrievedAt;
+  const counts = manifest?.counts;
+  const dateText =
+    typeof retrievedAt === "string" && retrievedAt !== ""
+      ? retrievedAt.slice(0, 10)
+      : "不明（manifestに取得日がありません）";
+  const countsText =
+    counts && Number.isInteger(counts.emergency) && Number.isInteger(counts.shelter)
+      ? `（指定緊急避難場所 ${counts.emergency.toLocaleString("ja-JP")}件 / 指定避難所 ${counts.shelter.toLocaleString("ja-JP")}件）`
+      : "";
+  els.dataDate.textContent = `同梱データの取得日: ${dateText}${countsText}`;
+}
+
 async function loadManifest() {
   try {
     const res = await fetch("data/manifest.json");
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const manifest = await res.json();
-    if (manifest?.source?.attribution) {
-      els.attribution.textContent = manifest.source.attribution;
-    }
-    const retrievedAt = manifest?.retrievedAt;
-    const counts = manifest?.counts;
-    const dateText =
-      typeof retrievedAt === "string" && retrievedAt !== ""
-        ? retrievedAt.slice(0, 10)
-        : "不明（manifestに取得日がありません）";
-    const countsText =
-      counts && Number.isInteger(counts.emergency) && Number.isInteger(counts.shelter)
-        ? `（指定緊急避難場所 ${counts.emergency.toLocaleString("ja-JP")}件 / 指定避難所 ${counts.shelter.toLocaleString("ja-JP")}件）`
-        : "";
-    els.dataDate.textContent = `同梱データの取得日: ${dateText}${countsText}`;
+    applyManifest(await res.json());
   } catch {
     // Fail-closed: keep the static attribution in the HTML and say the
     // date is unknown instead of inventing one.
@@ -90,49 +97,156 @@ async function loadManifest() {
 }
 
 /**
- * Fetch one prefecture file and store it in Cache Storage explicitly, so
- * offline availability does not depend on whether the service worker was
- * already controlling this first visit. Returns true when the data is
- * saved on-device.
+ * Fetch one prefecture file, validate it, and only then store it in
+ * Cache Storage explicitly, so offline availability does not depend on
+ * whether the service worker was already controlling this first visit
+ * — and so a corrupt/mismatched response can never overwrite the good
+ * copy already saved on the device. Returns { data, saved }.
  */
-async function fetchAndCachePrefecture(code) {
-  const url = `data/${code}.json`;
+async function fetchAndCachePrefecture(pref) {
+  const url = `data/${pref.code}.json`;
   const res = await fetch(url);
   if (!res.ok) throw new Error(`データ取得に失敗しました（HTTP ${res.status}）`);
+  const forCache = res.clone();
+  const { prefecture, records, skipped } = parsePrefectureData(await res.json());
+  if (prefecture !== pref.name) {
+    throw new Error(
+      `データの都道府県（${prefecture}）が選択（${pref.name}）と一致しません。検索を中止しました。`,
+    );
+  }
   let saved = false;
   if ("caches" in window) {
     try {
       const cache = await caches.open(DATA_CACHE);
-      await cache.put(url, res.clone());
+      await cache.put(url, forCache);
       saved = true;
     } catch {
       saved = false; // e.g. quota / private mode — disclosed to the user
     }
   }
-  return { parsed: await res.json(), saved };
+  return { data: { code: pref.code, prefecture, records, skipped }, saved };
 }
 
 async function loadPrefectureData() {
   const pref = selectedPrefecture();
   if (loaded?.code === pref.code) return loaded;
   setStatus(els.dataStatus, `${pref.name}のデータを読み込んでいます…`);
-  const { parsed, saved } = await fetchAndCachePrefecture(pref.code);
-  const { prefecture, records, skipped } = parsePrefectureData(parsed);
-  if (prefecture !== pref.name) {
-    throw new Error(
-      `データの都道府県（${prefecture}）が選択（${pref.name}）と一致しません。検索を中止しました。`,
-    );
-  }
-  loaded = { code: pref.code, prefecture, records, skipped };
-  const skippedNote = skipped > 0 ? `（形式不正のため除外した行: ${skipped}件）` : "";
+  const { data, saved } = await fetchAndCachePrefecture(pref);
+  loaded = data;
+  const skippedNote = data.skipped > 0 ? `（形式不正のため除外した行: ${data.skipped}件）` : "";
   setStatus(
     els.dataStatus,
     saved
-      ? `${pref.name}: ${records.length.toLocaleString("ja-JP")}件を読み込み、端末に保存しました。オフラインでも検索できます。${skippedNote}`
-      : `${pref.name}: ${records.length.toLocaleString("ja-JP")}件を読み込みましたが、端末への保存に失敗しました。オフラインでは使えない可能性があります。${skippedNote}`,
+      ? `${pref.name}: ${data.records.length.toLocaleString("ja-JP")}件を読み込み、端末に保存しました。オフラインでも検索できます。${skippedNote}`
+      : `${pref.name}: ${data.records.length.toLocaleString("ja-JP")}件を読み込みましたが、端末への保存に失敗しました。オフラインでは使えない可能性があります。${skippedNote}`,
     !saved,
   );
   return loaded;
+}
+
+/**
+ * Explicit forced refresh. Normal visits use stale-while-revalidate,
+ * so an update only takes effect from the next visit; this button
+ * re-fetches the app shell, the data manifest, and the selected
+ * prefecture's data with cache:"reload" (the service worker lets
+ * those go straight to the network), validates everything, and only
+ * then replaces the on-device caches. Any failure — offline, HTTP
+ * error, corrupt or mismatched data — leaves the saved copy and the
+ * currently loaded data untouched and is reported as a failure.
+ * Other prefectures cached on the device are not refreshed here.
+ */
+async function onForceRefresh() {
+  if (!navigator.onLine) {
+    setStatus(
+      els.refreshStatus,
+      "オフラインのため更新できません。端末に保存済みのデータはそのまま使えます。通信できる場所で再度お試しください。",
+      true,
+    );
+    return;
+  }
+  const pref = selectedPrefecture();
+  els.refreshData.disabled = true;
+  setStatus(els.refreshStatus, `${pref.name}のデータとアプリを最新版に更新しています…`);
+  try {
+    // Best-effort service-worker update check; a failure here does not
+    // block refreshing the data, but it is disclosed.
+    let swNote = "";
+    if ("serviceWorker" in navigator) {
+      try {
+        const registration = await navigator.serviceWorker.getRegistration();
+        if (registration) await registration.update();
+      } catch {
+        swNote = "（Service Workerの更新確認は失敗しました）";
+      }
+    }
+    const plan = refreshPlan(pref.code);
+    const fetchFresh = async (url) => {
+      const res = await fetch(url, { cache: "reload" });
+      if (!res.ok) throw new Error(`${url} の取得に失敗しました（HTTP ${res.status}）`);
+      return res;
+    };
+    // Fetch and validate everything before touching any cache.
+    const shellResponses = [];
+    for (const file of plan.shell) shellResponses.push([file, await fetchFresh(file)]);
+    const manifestRes = await fetchFresh(plan.manifest);
+    const manifest = await manifestRes.clone().json();
+    if (
+      typeof manifest?.source?.attribution !== "string" ||
+      manifest.source.attribution === "" ||
+      typeof manifest?.retrievedAt !== "string" ||
+      manifest.retrievedAt === ""
+    ) {
+      throw new Error("manifest.json に出典または取得日がありません");
+    }
+    const prefRes = await fetchFresh(plan.prefecture);
+    const { prefecture, records, skipped } = parsePrefectureData(
+      await prefRes.clone().json(),
+    );
+    if (prefecture !== pref.name) {
+      throw new Error(
+        `データの都道府県（${prefecture}）が選択（${pref.name}）と一致しません`,
+      );
+    }
+    // All validated: now replace the on-device caches.
+    let saved = false;
+    if ("caches" in window) {
+      try {
+        const shellCache = await caches.open(SHELL_CACHE);
+        for (const [file, res] of shellResponses) await shellCache.put(file, res);
+        const dataCache = await caches.open(DATA_CACHE);
+        await dataCache.put(plan.manifest, manifestRes);
+        await dataCache.put(plan.prefecture, prefRes);
+        saved = true;
+      } catch {
+        saved = false; // disclosed below; in-memory data is still new
+      }
+    }
+    loaded = { code: pref.code, prefecture, records, skipped };
+    applyManifest(manifest);
+    els.results.replaceChildren();
+    setStatus(els.resultsSummary, "データを更新しました。検索し直してください。");
+    const when = new Date().toLocaleString("ja-JP");
+    const skippedNote = skipped > 0 ? `（形式不正のため除外した行: ${skipped}件）` : "";
+    setStatus(
+      els.dataStatus,
+      `${pref.name}: ${records.length.toLocaleString("ja-JP")}件（${when}に更新）${skippedNote}`,
+    );
+    setStatus(
+      els.refreshStatus,
+      saved
+        ? `最新データに更新し、端末の保存も置き換えました（${when}）。アプリ本体の更新は次回開いたときから有効です。他の都道府県の保存済みデータは更新されていません。${swNote}`
+        : `最新データを取得しましたが、端末への保存に失敗しました（${when}）。オフラインでは古い保存データが使われる可能性があります。${swNote}`,
+      !saved,
+    );
+  } catch (e) {
+    setStatus(
+      els.refreshStatus,
+      `更新できませんでした: ${e.message}。端末に保存済みのデータは変更していません。`,
+      true,
+    );
+  } finally {
+    els.refreshData.disabled = false;
+  }
 }
 
 function renderResults(hits, prefName, disasterTypeId) {
@@ -273,6 +387,7 @@ function init() {
       setStatus(els.dataStatus, `データを読み込めませんでした: ${e.message}`, true),
     );
   });
+  els.refreshData.addEventListener("click", onForceRefresh);
   els.geolocate.addEventListener("click", onGeolocate);
   els.search.addEventListener("click", onSearch);
 

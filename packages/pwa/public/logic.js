@@ -177,6 +177,63 @@ export function searchRecords(records, options) {
   return hits.slice(0, limit);
 }
 
+/**
+ * Cache Storage naming. Every cache this app creates starts with
+ * CACHE_PREFIX, and cleanup must only ever delete names with that
+ * prefix: Cache Storage is shared per origin, so deleting every cache
+ * would wipe other apps hosted on the same origin. service-worker.js
+ * duplicates these constants (it is a classic script and cannot import
+ * this module); a test asserts the two stay in sync.
+ */
+export const CACHE_PREFIX = "safety-kit-jp-";
+export const SHELL_CACHE = "safety-kit-jp-shell-v2";
+export const DATA_CACHE = "safety-kit-jp-data-v1";
+
+/** App-shell files precached by the service worker (never data files). */
+export const SHELL_FILES = [
+  "./",
+  "index.html",
+  "app.js",
+  "logic.js",
+  "style.css",
+  "manifest.webmanifest",
+  "icons/icon.svg",
+  "icons/icon-192.png",
+  "icons/icon-512.png",
+];
+
+export function isOwnCacheName(name) {
+  return typeof name === "string" && name.startsWith(CACHE_PREFIX);
+}
+
+/**
+ * Cache names that activation cleanup may delete: this app's own
+ * (prefix-matched) caches other than the current shell/data caches.
+ * Other apps' caches on the same origin are never returned.
+ */
+export function staleOwnCacheNames(names, keep = [SHELL_CACHE, DATA_CACHE]) {
+  if (!Array.isArray(names)) return [];
+  return names.filter((name) => isOwnCacheName(name) && !keep.includes(name));
+}
+
+/**
+ * What an explicit forced refresh re-fetches: the whole app shell, the
+ * data manifest (attribution + retrievedAt), and the selected
+ * prefecture's data file. Other prefectures already cached on-device
+ * are intentionally not refreshed (they update when selected and
+ * refreshed, or via stale-while-revalidate on a later visit).
+ * Throws on an unknown prefecture code instead of guessing a URL.
+ */
+export function refreshPlan(prefectureCode) {
+  const pref = PREFECTURES.find((p) => p.code === prefectureCode);
+  if (!pref) throw new Error(`不明な都道府県コードです: ${prefectureCode}`);
+  return {
+    shell: [...SHELL_FILES],
+    manifest: "data/manifest.json",
+    prefecture: `data/${pref.code}.json`,
+  };
+}
+
 /** Human-readable distance: metres under 1 km, else km with 1 decimal. */
 export function formatDistance(distanceKm) {
   if (!Number.isFinite(distanceKm) || distanceKm < 0) return "距離不明";
