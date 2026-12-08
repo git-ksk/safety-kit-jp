@@ -37,6 +37,10 @@ import {
  * landslideZoneForPixel). The raw RGBA is always returned too, and any
  * color that does not match the official legend exactly is left
  * uninterpreted rather than guessed.
+ *
+ * Tiles are cached in memory (see HazardTileCache): repeated lookups
+ * in the same tile do not re-fetch from the portal. A cached tile may
+ * be stale, so each layer result reports when its tile was fetched.
  */
 
 export const HAZARD_OPENDATA_URL =
@@ -496,6 +500,14 @@ export interface HazardLayerResult {
    */
   zone?: LandslideZone;
   tileUrl: string;
+  /**
+   * ISO 8601 time the tile behind this result was fetched from the
+   * portal. Present unless status is "error". With caching this can be
+   * older than the call itself — show it when freshness matters.
+   */
+  tileFetchedAt?: string;
+  /** True when the tile came from the cache instead of a fresh fetch */
+  tileFromCache?: boolean;
   /** Present when status is "error" */
   error?: string;
 }
@@ -508,6 +520,138 @@ export interface HazardAtPoint {
   disclaimer: string;
 }
 
+/**
+ * In-memory LRU cache for hazard tiles, keyed by layer + zoom + tile x/y
+ * (the tile URL without the host). It exists to avoid re-fetching the
+ * same tile from the GSI portal on repeated nearby lookups — less load
+ * on the upstream server, and consistent with the offline-first design.
+ *
+ * What is cached: a successfully read tile (HTTP 200 whose PNG parsed)
+ * and a 404 "no-tile" answer. A 404 is a definitive answer for that
+ * tile URL at fetch time, and caching it only preserves the fail-closed
+ * "unknown" status — it never turns into "safe". What is NOT cached:
+ * network errors, timeouts, non-404 HTTP errors, and unparseable tile
+ * bodies, so a transient failure is retried on the next call.
+ *
+ * Staleness: a cached tile can be older than the portal's current tile
+ * (hazard layers are revised when municipalities republish). Entries
+ * expire after ttlMs (default 24 hours; null disables expiry), and
+ * every layer result carries tileFetchedAt / tileFromCache so callers
+ * can show how old the tile actually is.
+ */
+export const DEFAULT_HAZARD_TILE_CACHE_MAX_ENTRIES = 256;
+export const DEFAULT_HAZARD_TILE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+
+export interface HazardTileCacheOptions {
+  /** Maximum tiles held; least-recently-used entries are evicted (default 256) */
+  maxEntries?: number;
+  /** Entry lifetime in ms (default 24h); null = never expire */
+  ttlMs?: number | null;
+  /** Clock in epoch ms, injectable for tests (default Date.now) */
+  now?: () => number;
+}
+
+export type HazardTileCacheEntry =
+  | { kind: "tile"; bytes: Uint8Array; fetchedAtMs: number }
+  | { kind: "no-tile"; fetchedAtMs: number };
+
+export class HazardTileCache {
+  private readonly entries = new Map<string, HazardTileCacheEntry>();
+  private readonly maxEntries: number;
+  private readonly ttlMs: number | null;
+  private readonly nowFn: () => number;
+
+  constructor(options: HazardTileCacheOptions = {}) {
+    const maxEntries =
+      options.maxEntries ?? DEFAULT_HAZARD_TILE_CACHE_MAX_ENTRIES;
+    if (!Number.isInteger(maxEntries) || maxEntries <= 0) {
+      throw new RangeError(
+        `maxEntries must be a positive integer, got ${options.maxEntries}`,
+      );
+    }
+    const ttlMs =
+      options.ttlMs === undefined
+        ? DEFAULT_HAZARD_TILE_CACHE_TTL_MS
+        : options.ttlMs;
+    if (ttlMs !== null && (!Number.isFinite(ttlMs) || ttlMs <= 0)) {
+      throw new RangeError(
+        `ttlMs must be a positive finite number or null, got ${options.ttlMs}`,
+      );
+    }
+    if (options.now !== undefined && typeof options.now !== "function") {
+      throw new TypeError("now must be a function returning epoch ms");
+    }
+    this.maxEntries = maxEntries;
+    this.ttlMs = ttlMs;
+    this.nowFn = options.now ?? Date.now;
+  }
+
+  get size(): number {
+    return this.entries.size;
+  }
+
+  clear(): void {
+    this.entries.clear();
+  }
+
+  /** Current time per the cache clock; falls back to Date.now if it misbehaves. */
+  nowMs(): number {
+    const t = this.nowFn();
+    return Number.isFinite(t) ? t : Date.now();
+  }
+
+  /** Look up a tile, promoting it to most-recently-used. Expired entries miss. */
+  get(key: string): HazardTileCacheEntry | undefined {
+    const entry = this.entries.get(key);
+    if (!entry) return undefined;
+    if (
+      this.ttlMs !== null &&
+      this.nowMs() - entry.fetchedAtMs >= this.ttlMs
+    ) {
+      this.entries.delete(key);
+      return undefined;
+    }
+    this.entries.delete(key);
+    this.entries.set(key, entry);
+    // Hand out a copy so callers cannot mutate the cached tile bytes.
+    return entry.kind === "tile"
+      ? { ...entry, bytes: entry.bytes.slice() }
+      : entry;
+  }
+
+  set(key: string, entry: HazardTileCacheEntry): void {
+    if (!Number.isFinite(entry.fetchedAtMs)) return;
+    this.entries.delete(key);
+    this.entries.set(
+      key,
+      entry.kind === "tile"
+        ? { ...entry, bytes: entry.bytes.slice() }
+        : entry,
+    );
+    while (this.entries.size > this.maxEntries) {
+      const oldest = this.entries.keys().next().value;
+      if (oldest === undefined) break;
+      this.entries.delete(oldest);
+    }
+  }
+
+  delete(key: string): void {
+    this.entries.delete(key);
+  }
+}
+
+/**
+ * Process-wide default cache used when getHazardAt is called without a
+ * tileCache option, so long-running processes (e.g. the MCP server)
+ * reuse tiles across calls. One-shot CLI runs simply start empty.
+ */
+const defaultTileCache = new HazardTileCache();
+
+/** Drop every tile from the process-wide default cache. */
+export function clearDefaultHazardTileCache(): void {
+  defaultTileCache.clear();
+}
+
 export interface GetHazardOptions {
   lat: number;
   lon: number;
@@ -517,6 +661,13 @@ export interface GetHazardOptions {
   fetchFn?: FetchFn;
   /** Per-tile-request timeout in ms (default DEFAULT_FETCH_TIMEOUT_MS) */
   timeoutMs?: number;
+  /**
+   * Tile cache: omit for the process-wide default cache (256 tiles,
+   * 24h TTL), pass a HazardTileCache to inject your own (size/TTL/clock),
+   * or false to always fetch fresh tiles. Cached tiles may be stale;
+   * see tileFetchedAt on each layer result.
+   */
+  tileCache?: HazardTileCache | false;
 }
 
 export async function getHazardAt(
@@ -533,6 +684,20 @@ export async function getHazardAt(
   }
   const timeout = resolveTimeoutMs(options.timeoutMs);
   if (!timeout.ok) return timeout;
+  if (
+    options.tileCache !== undefined &&
+    options.tileCache !== false &&
+    !(options.tileCache instanceof HazardTileCache)
+  ) {
+    return err(
+      "invalid-input",
+      "tileCache must be a HazardTileCache instance or false",
+    );
+  }
+  const cache =
+    options.tileCache === false
+      ? undefined
+      : (options.tileCache ?? defaultTileCache);
   const fetchFn = options.fetchFn ?? fetch;
   const layers = await Promise.all(
     selected.map(async (layer): Promise<HazardLayerResult> => {
@@ -541,6 +706,48 @@ export async function getHazardAt(
         .replace("{x}", String(tile.tileX))
         .replace("{y}", String(tile.tileY));
       const base = { layer: layer.id, labelJa: layer.labelJa, tileUrl };
+      const cacheKey = `${layer.id}/${tile.zoom}/${tile.tileX}/${tile.tileY}`;
+      const fromEntry = (
+        entry: HazardTileCacheEntry,
+        fromCache: boolean,
+      ): HazardLayerResult => {
+        const tileFetchedAt = new Date(entry.fetchedAtMs).toISOString();
+        if (entry.kind === "no-tile") {
+          // No tile served: coverage gap or no hazard area in tile — unknown.
+          return {
+            ...base,
+            status: "no-tile",
+            tileFetchedAt,
+            tileFromCache: fromCache,
+          };
+        }
+        const pixel = pngPixelAt(entry.bytes, tile.pixelX, tile.pixelY);
+        if (!pixel.ok) {
+          // A cached tile that no longer parses must not be served again;
+          // evict it so the next call refetches. This call fails closed.
+          if (fromCache) cache?.delete(cacheKey);
+          return { ...base, status: "error", error: pixel.error.message };
+        }
+        const depthBand =
+          pixel.data.a > 0
+            ? inundationDepthBandForPixel(layer.id, pixel.data)
+            : undefined;
+        const zone =
+          pixel.data.a > 0
+            ? landslideZoneForPixel(layer.id, pixel.data)
+            : undefined;
+        return {
+          ...base,
+          status: pixel.data.a > 0 ? "colored" : "not-colored",
+          rgba: pixel.data,
+          ...(depthBand ? { depthBand } : {}),
+          ...(zone ? { zone } : {}),
+          tileFetchedAt,
+          tileFromCache: fromCache,
+        };
+      };
+      const cached = cache?.get(cacheKey);
+      if (cached) return fromEntry(cached, true);
       let res: Response;
       try {
         res = await fetchFn(tileUrl, {
@@ -556,9 +763,11 @@ export async function getHazardAt(
             : `network: ${(e as Error).message}`,
         };
       }
+      const fetchedAtMs = cache ? cache.nowMs() : Date.now();
       if (res.status === 404) {
-        // No tile served: coverage gap or no hazard area in tile — unknown.
-        return { ...base, status: "no-tile" };
+        const entry: HazardTileCacheEntry = { kind: "no-tile", fetchedAtMs };
+        cache?.set(cacheKey, entry);
+        return fromEntry(entry, false);
       }
       if (!res.ok) {
         return { ...base, status: "error", error: `HTTP ${res.status}` };
@@ -575,25 +784,16 @@ export async function getHazardAt(
             : `network: ${(e as Error).message}`,
         };
       }
-      const pixel = pngPixelAt(bytes, tile.pixelX, tile.pixelY);
-      if (!pixel.ok) {
-        return { ...base, status: "error", error: pixel.error.message };
-      }
-      const depthBand =
-        pixel.data.a > 0
-          ? inundationDepthBandForPixel(layer.id, pixel.data)
-          : undefined;
-      const zone =
-        pixel.data.a > 0
-          ? landslideZoneForPixel(layer.id, pixel.data)
-          : undefined;
-      return {
-        ...base,
-        status: pixel.data.a > 0 ? "colored" : "not-colored",
-        rgba: pixel.data,
-        ...(depthBand ? { depthBand } : {}),
-        ...(zone ? { zone } : {}),
+      const entry: HazardTileCacheEntry = {
+        kind: "tile",
+        bytes,
+        fetchedAtMs: cache ? cache.nowMs() : Date.now(),
       };
+      const result = fromEntry(entry, false);
+      // Cache only tiles that actually parsed; errors are never cached,
+      // so the next call retries instead of replaying a failure.
+      if (result.status !== "error") cache?.set(cacheKey, entry);
+      return result;
     }),
   );
   if (layers.every((l) => l.status === "error")) {
@@ -602,6 +802,12 @@ export async function getHazardAt(
       `all hazard layers failed: ${layers.map((l) => `${l.layer}: ${l.error}`).join("; ")}`,
     );
   }
+  // Freshness is bounded by the oldest tile actually used, which may
+  // come from the cache; do not claim the data was retrieved just now.
+  const tileFetchedAts = layers
+    .map((l) => l.tileFetchedAt)
+    .filter((t): t is string => t !== undefined)
+    .sort();
   return ok(
     {
       lat: options.lat,
@@ -613,7 +819,7 @@ export async function getHazardAt(
     {
       name: "ハザードマップポータルサイト（国土地理院）",
       url: HAZARD_OPENDATA_URL,
-      retrievedAt: new Date().toISOString(),
+      retrievedAt: tileFetchedAts[0] ?? new Date().toISOString(),
     },
   );
 }

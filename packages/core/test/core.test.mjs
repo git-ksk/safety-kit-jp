@@ -87,6 +87,7 @@ test("outbound fetches identify the project in User-Agent", async () => {
     lat: 35.4657,
     lon: 139.6223,
     layers: ["flood-l2"],
+    tileCache: false,
     fetchFn: async (url, init) => {
       seen.push(init.headers["user-agent"]);
       return new Response("not found", { status: 404 });

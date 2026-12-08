@@ -39,7 +39,7 @@
 - [ ] オフラインPWA（優先度: 中）— 同梱避難所データを端末に持ち、通信が落ちても検索できるWebアプリ。オフライン優先の看板を一般ユーザー向けに届ける
 - [ ] npm公開準備（優先度: 中）— npm org `@safety-kit-jp` の作成、provenance付き公開、バージョニング方針の決定
 - [x] User-Agent URL修正（優先度: 中）— hazard.tsのUAが https://github.com/ で途切れている。リポジトリURL https://github.com/git-ksk/safety-kit-jp を明記する（完了: 2026-12-09、core `types.ts` に共通定数 `USER_AGENT` を定義し、`fetchText` 経由の warnings/quakes/geocode と hazard タイル取得の両方で使用。data の update-data スクリプトも同じリポジトリURL付きUAに統一。UAが途切れないことを回帰テストで固定）
-- [ ] ハザードタイルキャッシュ（優先度: 中）— 同じタイルの再取得を避けるキャッシュ層。相手サーバー負荷の軽減とオフライン優先の整合
+- [x] ハザードタイルキャッシュ（優先度: 中）— 同じタイルの再取得を避けるキャッシュ層。相手サーバー負荷の軽減とオフライン優先の整合（完了: 2026-12-09、core `HazardTileCache`＝レイヤー+zoom+x/yキーのメモリ内LRU。既定はプロセス共通キャッシュ最大256タイル・TTL24時間でMCPサーバー等の長寿命プロセスが再利用し、`getHazardAt` の `tileCache` オプションで注入・`false`で無効化可。キャッシュ対象は正常に読めたタイルと404（no-tile）のみ、エラー・解析失敗はキャッシュせず再試行。古いタイルを返す可能性をREADMEに明記し、各レイヤーの `tileFetchedAt`/`tileFromCache` と `source.retrievedAt`＝最古タイル取得時刻で鮮度を保持）
 - [ ] ドキュメントサイト（優先度: 低）— APIリファレンスと利用例、データ出典・免責の明記を含むサイトを公開する
 
   - 進捗 2026-12-08: core に `getHazardAt` を実装（公式オープンデータ配信タイルの座標ピクセル判定。洪水L2・津波・高潮L2・土砂3種。着色なし/タイルなしは「安全」と断定しない fail-closed 設計、凡例色は生RGBAのまま返す）。残り: 凡例色→浸水深等の解釈、住所ジオコーディング
