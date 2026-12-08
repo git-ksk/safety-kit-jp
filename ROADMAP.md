@@ -27,3 +27,6 @@
 - [ ] データ自動更新CI（優先度: 中）— 国土地理院データの更新を定期チェックし、差分があればPRを自動作成する。データ鮮度の維持を仕組み化する
 - [ ] npm公開準備（優先度: 低）— npm org `@safety-kit-jp` の作成、provenance付き公開、バージョニング方針の決定
 - [ ] ドキュメントサイト（優先度: 低）— APIリファレンスと利用例、データ出典・免責の明記を含むサイトを公開する
+- [ ] fetchタイムアウト（優先度: 高）— hazard/warnings/quakesのfetchにAbortSignal.timeoutを設定し、応答しないサーバーで無限待ちしないようにする
+- [ ] User-Agent URL修正（優先度: 中）— hazard.tsのUAが https://github.com/ で途切れている。リポジトリURL https://github.com/git-ksk/safety-kit-jp を明記する
+- [ ] ハザードタイルキャッシュ（優先度: 中）— 同じタイルの再取得を避けるキャッシュ層。相手サーバー負荷の軽減とオフライン優先の整合
