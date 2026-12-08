@@ -745,6 +745,8 @@ async function main(): Promise<number> {
           `通知イベント ${outcome.events.length}件` +
           `${outcome.pendingNotifications ? ` / 未達通知 ${outcome.pendingNotifications}件（次回再送）` : ""}` +
           `${outcome.baseline ? "（初回ベースライン）" : ""}` +
+          `${outcome.configChanged ? "（設定変更のため再ベースライン）" : ""}` +
+          `${outcome.quakeWindowGap ? "（地震情報の取りこぼしの可能性）" : ""}` +
           `${common.dryRun ? "（dry-run: 送信・状態更新なし）" : ""}`,
       );
       console.log(`状態ファイル: ${statePath}`);
@@ -755,10 +757,13 @@ async function main(): Promise<number> {
           return 1;
         }
       }
-      // Undelivered (queued-for-retry) notifications also fail the
-      // run so cron monitoring notices; dry-run sends nothing.
+      // Undelivered (queued-for-retry) notifications and a possible
+      // quake-window gap also fail the run so cron monitoring
+      // notices; dry-run sends nothing and stays 0.
       return !common.dryRun &&
-        (outcome.sinkFailures.length > 0 || outcome.pendingNotifications > 0)
+        (outcome.sinkFailures.length > 0 ||
+          outcome.pendingNotifications > 0 ||
+          outcome.quakeWindowGap)
         ? 1
         : 0;
     }

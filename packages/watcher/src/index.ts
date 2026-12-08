@@ -33,6 +33,21 @@ export * from "./sinks.js";
  * failed could fabricate "cleared" events from missing data.
  * - A corrupt/unreadable state file aborts instead of being treated as
  * a first run, which would flood sinks with "new" events.
+ * - The state is bound to the filter configuration (area/minScale)
+ * it was taken under. If the configuration changed since the previous
+ * snapshot, the affected source is silently re-baselined (logged,
+ * pending retries still run) instead of diffing across configurations,
+ * which would fabricate "cleared" events or flood "new" ones. A
+ * state file written before this binding existed has unknown
+ * configuration, so both sources re-baseline once. notifyInitial is
+ * the explicit opt-in to be told what is active under the new
+ * configuration instead.
+ * - Quakes are fetched with the widest window the P2P API allows in
+ * one request (limit 100; the 10 req/min limit is per request). If a
+ * full window contains none of the previously seen quakes, unnotified
+ * quakes may have been pushed out of the window between cycles
+ * (aftershock burst, long downtime): that possible gap is notified
+ * as a quake-gap event and logged, never silently assumed complete.
  * - Sink failures are logged and reported, never thrown (a sink that
  * throws is caught and treated as a failure value), and do not block
  * other sinks. The snapshot still advances after a sink failure so a
@@ -86,6 +101,19 @@ export const MAX_PENDING_ATTEMPTS = 12;
  * bounds entries whose sink was removed from the configuration.
  */
 export const MAX_PENDING_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+/**
+ * Recent quakes fetched per cycle by default. The P2P API serves up
+ * to 100 in the same single request (its 10 req/min limit is per
+ * request, not per item), so the widest window costs no extra
+ * requests and makes it far less likely that an aftershock burst
+ * pushes unnotified quakes out of the window between cycles. The
+ * previous fixed window of 10 could skip quakes in a burst, and
+ * because minScale filtering happens after the limit, a burst of
+ * small quakes could also crowd out a larger one.
+ */
+export const DEFAULT_QUAKE_LIMIT = 100;
+/** Maximum quakes per fetch (the P2P API / core client cap). */
+export const MAX_QUAKE_LIMIT = 100;
 
 export interface WarningSnapshotEntry {
   kindName: string;
@@ -114,8 +142,37 @@ export interface PendingNotification {
   lastError: string;
 }
 
+/**
+ * The filter configuration a snapshot was taken under. Stored in the
+ * state so a later run with different filters is detected instead of
+ * diffing across configurations. Only fields that change what the
+ * snapshot contains belong here; lang/interval/sinks do not affect
+ * the diff and are deliberately excluded.
+ */
+export interface WatchConfig {
+  /** Warning area filter (substring / code prefix); absent = nationwide. */
+  area?: string;
+  /** Minimum P2P scale value for quake notification; absent = all. */
+  minScale?: number;
+}
+
+/** Normalize a watch config: a blank area means nationwide (absent). */
+export function normalizeWatchConfig(config: WatchConfig = {}): WatchConfig {
+  const normalized: WatchConfig = {};
+  const area = config.area?.trim();
+  if (area) normalized.area = area;
+  if (config.minScale !== undefined) normalized.minScale = config.minScale;
+  return normalized;
+}
+
 export interface WatchState {
   version: 1;
+  /**
+   * Filter configuration this snapshot was taken under. Absent in
+   * state files written before config binding existed; such a state
+   * has unknown configuration and re-baselines both sources once.
+   */
+  config?: WatchConfig;
   /** ISO 8601 time this snapshot was taken. */
   updatedAt: string;
   /** Active warnings by warningKey(). */
@@ -156,6 +213,7 @@ export function snapshotState(
   warnings: WarningItem[],
   quakes: Quake[],
   now: Date = new Date(),
+  config: WatchConfig = {},
 ): WatchState {
   const warningMap: Record<string, WarningSnapshotEntry> = {};
   for (const w of warnings) {
@@ -168,6 +226,7 @@ export function snapshotState(
   }
   return {
     version: 1,
+    config: normalizeWatchConfig(config),
     updatedAt: now.toISOString(),
     warnings: warningMap,
     quakes: [...new Set(quakes.map(quakeKey))].slice(0, MAX_SEEN_QUAKES),
@@ -239,6 +298,32 @@ function quakeEvent(q: Quake, source: SourceInfo): WatchEvent {
 }
 
 /**
+ * Possible-missed-quakes notice: a full fetched window with no
+ * overlap against the previously seen quakes means the window may
+ * have slid past quakes that were never notified. We cannot know
+ * what was missed, so say exactly that (fail-closed) instead of
+ * implying the notification stream is complete.
+ */
+function quakeGapEvent(
+  prev: WatchState,
+  fetched: Quake[],
+  limit: number,
+  source: SourceInfo,
+): WatchEvent {
+  const oldest = fetched[fetched.length - 1];
+  return {
+    kind: "quake-gap",
+    key: `quake-gap|${prev.updatedAt}|${oldest?.time ?? ""}`,
+    title: "地震情報の取りこぼしの可能性",
+    body:
+      `直近${limit}件の地震情報に前回確認時点（${prev.updatedAt}）の地震が` +
+      `含まれていませんでした。取得できた最古の地震は ${oldest?.time ?? "不明"} 発生分です。` +
+      "その間に発生した地震の通知が漏れている可能性があります。公式情報を確認してください。",
+    source,
+  };
+}
+
+/**
  * Diff a previous snapshot against freshly fetched data.
  * `prev === null` means first run (baseline): no events unless
  * `notifyInitial` is set, so starting the watcher does not flood.
@@ -248,34 +333,51 @@ export function diffState(
   warnings: WarningItem[],
   quakes: Quake[],
   sources: { warnings: SourceInfo; quakes: SourceInfo ;},
-  options: { notifyInitial?: boolean; lang?: WarningLocale } = {},
+  options: {
+    notifyInitial?: boolean;
+    lang?: WarningLocale;
+    /**
+     * Treat warnings as a first run (configuration changed): no
+     * new/cleared diff, only notifyInitial events if requested.
+     */
+    warningsBaseline?: boolean;
+    /** Same as warningsBaseline, for quakes. */
+    quakesBaseline?: boolean;
+  } = {},
 ): WatchEvent[] {
   const lang = options.lang ?? "ja";
   const events: WatchEvent[] = [];
   const currentWarnings = new Map(warnings.map((w) => [warningKey(w), w]));
+  const warningsBaseline = prev === null || options.warningsBaseline === true;
+  const quakesBaseline = prev === null || options.quakesBaseline === true;
 
-  if (prev === null) {
-    if (!options.notifyInitial) return [];
+  if (warningsBaseline) {
+    if (options.notifyInitial) {
+      for (const [key, w] of currentWarnings) {
+        events.push(warningEvent("warning-new", key, w, sources.warnings, lang));
+      }
+    }
+  } else {
     for (const [key, w] of currentWarnings) {
-      events.push(warningEvent("warning-new", key, w, sources.warnings, lang));
+      if (!(key in prev.warnings)) {
+        events.push(warningEvent("warning-new", key, w, sources.warnings, lang));
+      }
     }
-    for (const q of quakes) events.push(quakeEvent(q, sources.quakes));
-    return events;
-  }
-
-  for (const [key, w] of currentWarnings) {
-    if (!(key in prev.warnings)) {
-      events.push(warningEvent("warning-new", key, w, sources.warnings, lang));
-    }
-  }
-  for (const [key, w] of Object.entries(prev.warnings)) {
-    if (!currentWarnings.has(key)) {
-      events.push(warningEvent("warning-cleared", key, w, sources.warnings, lang));
+    for (const [key, w] of Object.entries(prev.warnings)) {
+      if (!currentWarnings.has(key)) {
+        events.push(warningEvent("warning-cleared", key, w, sources.warnings, lang));
+      }
     }
   }
-  const seen = new Set(prev.quakes);
-  for (const q of quakes) {
-    if (!seen.has(quakeKey(q))) events.push(quakeEvent(q, sources.quakes));
+  if (quakesBaseline) {
+    if (options.notifyInitial) {
+      for (const q of quakes) events.push(quakeEvent(q, sources.quakes));
+    }
+  } else {
+    const seen = new Set(prev.quakes);
+    for (const q of quakes) {
+      if (!seen.has(quakeKey(q))) events.push(quakeEvent(q, sources.quakes));
+    }
   }
   return events;
 }
@@ -310,6 +412,21 @@ export function parseState(text: string): Result<WatchState> {
   ) {
     return err("parse", "state file is not a safety-kit-jp watcher v1 state");
   }
+  if (s.config !== undefined) {
+    const config = s.config as Partial<WatchConfig> | null;
+    if (
+      !config ||
+      typeof config !== "object" ||
+      Array.isArray(config) ||
+      (config.area !== undefined &&
+        (typeof config.area !== "string" || config.area.trim() === "")) ||
+      (config.minScale !== undefined &&
+        (typeof config.minScale !== "number" ||
+          !Number.isFinite(config.minScale)))
+    ) {
+      return err("parse", "state file config is malformed");
+    }
+  }
   for (const [key, w] of Object.entries(s.warnings)) {
     const entry = w as Partial<WarningSnapshotEntry> | null;
     if (
@@ -325,7 +442,12 @@ export function parseState(text: string): Result<WatchState> {
     if (!Array.isArray(s.pending)) {
       return err("parse", "state file pending outbox is not an array");
     }
-    const kinds = new Set(["warning-new", "warning-cleared", "quake-new"]);
+    const kinds = new Set([
+      "warning-new",
+      "warning-cleared",
+      "quake-new",
+      "quake-gap",
+    ]);
     for (const [i, p] of s.pending.entries()) {
       const entry = p as Partial<PendingNotification> | null;
       const event = entry?.event as Partial<WatchEvent> | undefined;
@@ -428,7 +550,13 @@ export interface PollOptions {
   area?: string;
   /** Minimum P2P scale value for quakes (30=震度3, 45=震度5弱,...). */
   minScale?: number;
-  /** How many recent quakes to fetch per cycle (default 10). */
+  /**
+   * How many recent quakes to fetch per cycle (default
+   * DEFAULT_QUAKE_LIMIT = 100, the API maximum; clamped to 1-100).
+   * Smaller windows risk missing quakes in an aftershock burst; a
+   * full window with no overlap against the previous snapshot is
+   * reported as a possible gap (quake-gap event).
+   */
   quakeLimit?: number;
   /** Notify about everything already active on the first run. */
   notifyInitial?: boolean;
@@ -442,7 +570,13 @@ export interface PollOptions {
   /** Format and log events but do not call sinks or advance state. */
   dryRun?: boolean;
   log?: (line: string) => void;
-  /** Injectable fetchers for tests; default to the core clients. */
+  /**
+   * Injectable fetchers for tests; default to the core clients.
+   * fetchQuakes should return the recent-quake window before any
+   * minScale filtering (pollOnce applies minScale itself, so the
+   * seen-quake set and gap detection see the full window); returning
+   * an already-filtered list also works, as filtering is idempotent.
+   */
   fetchWarnings?: () => Promise<Result<WarningsData>>;
   fetchQuakes?: () => Promise<Result<Quake[]>>;
   now?: () => Date;
@@ -467,6 +601,20 @@ export interface PollOutcome {
   pendingNotifications: number;
   /** Pending notifications given up on this cycle (always logged). */
   droppedNotifications: number;
+  /**
+   * True when the previous state was taken under a different
+   * area/minScale configuration (or a pre-binding state with unknown
+   * configuration) and the affected source was re-baselined this
+   * cycle instead of diffed. Always logged with the details.
+   */
+  configChanged: boolean;
+  /**
+   * True when the fetched quake window was full and contained none
+   * of the previously seen quakes, so unnotified quakes may have
+   * been missed between cycles. A quake-gap event is included in
+   * events (and dispatched like any other) when this is true.
+   */
+  quakeWindowGap: boolean;
   /** Fetch error messages when status is "fetch-failed". */
   errors: string[];
   /**
@@ -484,12 +632,49 @@ export interface PollOutcome {
  */
 export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   const log = options.log ?? ((line: string) => console.log(line));
+  // Fail-closed on nonsense filter values: a NaN minScale would
+  // silently filter out every quake, and it cannot be stored in the
+  // state config either. Skip the cycle, keep the state untouched.
+  const invalid =
+    options.minScale !== undefined && !Number.isFinite(options.minScale)
+      ? `minScale must be a finite number, got ${options.minScale}`
+      : options.quakeLimit !== undefined &&
+          !Number.isFinite(options.quakeLimit)
+        ? `quakeLimit must be a finite number, got ${options.quakeLimit}`
+        : null;
+  if (invalid) {
+    log(`[watch] invalid configuration: ${invalid}; skipping cycle, state unchanged`);
+    return {
+      status: "fetch-failed",
+      baseline: options.prev === null,
+      events: [],
+      sinkFailures: [],
+      pendingNotifications: options.prev?.pending?.length ?? 0,
+      droppedNotifications: 0,
+      configChanged: false,
+      quakeWindowGap: false,
+      errors: [`invalid configuration: ${invalid}`],
+      nextState: options.prev,
+      warningsCount: 0,
+      quakesCount: 0,
+    };
+  }
+  const config = normalizeWatchConfig({
+    area: options.area,
+    minScale: options.minScale,
+  });
+  const quakeLimit = Math.min(
+    Math.max(Math.floor(options.quakeLimit ?? DEFAULT_QUAKE_LIMIT), 1),
+    MAX_QUAKE_LIMIT,
+  );
   const fetchWarnings =
-    options.fetchWarnings ?? (() => getWarnings({ area: options.area }));
+    options.fetchWarnings ?? (() => getWarnings({ area: config.area }));
+  // Fetch the unfiltered window and apply minScale here: the seen set
+  // and the gap check must see every fetched quake, including ones
+  // below the notification threshold. (Filtering in the core client
+  // happens after the limit, so it cannot widen the window.)
   const fetchQuakes =
-    options.fetchQuakes ??
-    (() =>
-      getQuakes({ minScale: options.minScale, limit: options.quakeLimit ?? 10 }));
+    options.fetchQuakes ?? (() => getQuakes({ limit: quakeLimit }));
 
   const [warningsRes, quakesRes] = await Promise.all([
     fetchWarnings(),
@@ -512,6 +697,8 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       sinkFailures: [],
       pendingNotifications: options.prev?.pending?.length ?? 0,
       droppedNotifications: 0,
+      configChanged: false,
+      quakeWindowGap: false,
       errors,
       nextState: options.prev,
       warningsCount: 0,
@@ -521,9 +708,61 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
 
   const warnings = warningsRes.data.warnings;
   const now = options.now?.() ?? new Date();
+  const rawQuakes = quakesRes.data;
+  const quakes =
+    config.minScale === undefined
+      ? rawQuakes
+      : rawQuakes.filter((q) => q.maxScale >= config.minScale!);
+
+  // Bind the snapshot to its filter configuration. If the previous
+  // state was taken under different filters, diffing across them
+  // would fabricate "cleared" events (area narrowed) or flood "new"
+  // events (area widened / minScale lowered), so the affected source
+  // re-baselines this cycle instead. The other source still diffs
+  // normally, and pending retries below are unaffected. A state file
+  // from before config binding has unknown configuration: both
+  // sources re-baseline once.
+  let warningsBaseline = false;
+  let quakesBaseline = false;
+  if (options.prev) {
+    if (options.prev.config === undefined) {
+      warningsBaseline = true;
+      quakesBaseline = true;
+      log(
+        "[watch] previous state has no recorded area/minScale " +
+          "configuration (written before config binding); re-baselining " +
+          "warnings and quakes this cycle to avoid false cleared/new " +
+          "notifications. Pending notifications are still retried.",
+      );
+    } else {
+      const prevConfig = normalizeWatchConfig(options.prev.config);
+      if (prevConfig.area !== config.area) {
+        warningsBaseline = true;
+        log(
+          `[watch] warning area configuration changed ` +
+            `(${prevConfig.area ?? "nationwide"} -> ${config.area ?? "nationwide"}); ` +
+            "re-baselining warnings this cycle instead of diffing across " +
+            "configurations (no false cleared/new notifications)",
+        );
+      }
+      if (prevConfig.minScale !== config.minScale) {
+        quakesBaseline = true;
+        log(
+          `[watch] quake minScale configuration changed ` +
+            `(${prevConfig.minScale ?? "none"} -> ${config.minScale ?? "none"}); ` +
+            "re-baselining quakes this cycle instead of diffing across " +
+            "configurations (no flood of already-past quakes)",
+        );
+      }
+    }
+  }
+  const configChanged = warningsBaseline || quakesBaseline;
+
   // Merge previously seen quake keys so a quake that ages out of the
   // fetched window is not "new" again if it reappears; cap the list.
-  const fresh = snapshotState(warnings, quakesRes.data, now);
+  // The seen set tracks the full fetched window (before minScale
+  // filtering), which is also what the gap check below compares.
+  const fresh = snapshotState(warnings, rawQuakes, now, config);
   if (options.prev) {
     fresh.quakes = [...new Set([...fresh.quakes, ...options.prev.quakes])].slice(
       0,
@@ -531,10 +770,40 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     );
   }
 
-  const events = diffState(options.prev, warnings, quakesRes.data, {
+  const events = diffState(options.prev, warnings, quakes, {
     warnings: warningsRes.source,
     quakes: quakesRes.source,
-  }, { notifyInitial: options.notifyInitial, lang: options.lang });
+  }, {
+    notifyInitial: options.notifyInitial,
+    lang: options.lang,
+    warningsBaseline,
+    quakesBaseline,
+  });
+
+  // Gap detection: a full window containing none of the previously
+  // seen quakes means the window may have slid past unnotified
+  // quakes between cycles (aftershock burst, long downtime). A
+  // non-full window reaches back as far as the API serves, and any
+  // overlap proves continuity, so neither is a gap. Baseline cycles
+  // (first run / config change) cannot judge continuity and are
+  // already logged as re-baselines.
+  const prevSeen = new Set(options.prev?.quakes ?? []);
+  const quakeWindowGap =
+    options.prev !== null &&
+    !quakesBaseline &&
+    prevSeen.size > 0 &&
+    rawQuakes.length >= quakeLimit &&
+    !rawQuakes.some((q) => prevSeen.has(quakeKey(q)));
+  if (quakeWindowGap && options.prev) {
+    log(
+      `[watch] quake window gap possible: fetched ${rawQuakes.length} ` +
+        `quakes (limit ${quakeLimit}) with no overlap against the ` +
+        "previous snapshot; unnotified quakes may have been missed",
+    );
+    events.push(
+      quakeGapEvent(options.prev, rawQuakes, quakeLimit, quakesRes.source),
+    );
+  }
 
   const sinkFailures: SinkFailure[] = [];
   let droppedNotifications = 0;
@@ -674,10 +943,12 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     sinkFailures,
     pendingNotifications: options.dryRun ? carried.length : pending.length,
     droppedNotifications,
+    configChanged,
+    quakeWindowGap,
     errors: [],
     nextState: options.dryRun ? options.prev : fresh,
     warningsCount: warnings.length,
-    quakesCount: quakesRes.data.length,
+    quakesCount: quakes.length,
   };
 }
 
@@ -744,6 +1015,8 @@ export async function watchLoop(
         `${outcome.pendingNotifications ? ` pending=${outcome.pendingNotifications}` : ""}` +
         `${outcome.droppedNotifications ? ` dropped=${outcome.droppedNotifications}` : ""}` +
         `${outcome.baseline ? " (baseline)" : ""}` +
+        `${outcome.configChanged ? " (config-changed, re-baselined)" : ""}` +
+        `${outcome.quakeWindowGap ? " (quake-window-gap)" : ""}` +
         `${options.dryRun ? " (dry-run)" : ""}`,
       );
       if (!options.dryRun && outcome.nextState) {
