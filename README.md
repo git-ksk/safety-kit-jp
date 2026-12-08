@@ -34,6 +34,7 @@ timestamps, and never fabricates data on failure.
 | `@safety-kit-jp/cli` | コマンドラインインターフェース |
 | `@safety-kit-jp/mcp` | MCPアダプタ（避難所検索・警報・地震・ハザード判定・住所ジオコーディング・標高取得・地震ハザード確率をMCPツールとして公開） |
 | `@safety-kit-jp/watcher` | プッシュ中継ウォッチャー（警報・地震の新着をポーリング検出し ntfy / Discord / macOS通知へ中継） |
+| `@safety-kit-jp/pwa` | オフラインPWA（同梱避難所データを端末に保存し、通信が落ちても近くの避難場所を検索できるWebアプリ） |
 
 データ更新とコード更新のリリースサイクルを分離するため、データは
 `@safety-kit-jp/data` に分離しています。
@@ -206,6 +207,29 @@ Discord / macOS通知へ中継する `@safety-kit-jp/watcher` を用意してい
 環境変数からだけ受け取り、保存・ログ出力しません。cron / launchd の
 設定例を含む詳細は `packages/watcher/README.md` を参照してください。
 ポーリングの分だけ遅れるため、公式の緊急速報の代替ではありません。
+
+## 使い方（オフラインPWA）
+
+同梱避難所データを端末に持ち、通信が落ちても近くの指定緊急避難場所・
+指定避難所を検索できる一般ユーザー向けWebアプリ
+`@safety-kit-jp/pwa` を用意しています。依存ゼロのバニラHTML/CSS/JSで、
+現在地や手入力座標は端末の外に送信されません（解析・広告・外部送信なし）。
+
+```bash
+npm install
+npm run build:pwa   # packages/pwa/dist/ にアプリ＋全都道府県データを組み立てる
+python3 -m http.server 8080 --directory packages/pwa/dist
+# ブラウザで http://localhost:8080/ を開く（任意の静的ホスティングでも可）
+```
+
+アプリシェルはService Workerがプリキャッシュし、都道府県データ
+（全47ファイル約24MB）はプリキャッシュせず、読み込んだ都道府県だけが
+端末に保存されてオフライン検索に使えます。検索対象は選択した
+1都道府県のみで、県境の近くでは隣県の避難場所は表示されません。
+災害種別を指定した場合はその種別に指定された指定緊急避難場所のみを
+表示します（`@safety-kit-jp/shelters` と同じ意味論）。出典・データ
+取得日・免責は画面に常時表示されます。詳細は
+`packages/pwa/README.md` を参照してください。
 
 ## データ源と出典
 

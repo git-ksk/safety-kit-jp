@@ -1,0 +1,22 @@
+{
+  "dependencies": {
+    "@safety-kit-jp/data": "0.1.0"
+  },
+  "description": "Offline-first PWA for safety-kit-jp: nearest designated evacuation sites/shelters from the bundled GSI dataset, searchable with no network after the chosen prefecture is cached on-device. Vanilla HTML/CSS/JS, no dependencies, no analytics, coordinates never leave the device.",
+  "engines": {
+    "node": ">=20"
+  },
+  "files": [
+    "public",
+    "scripts"
+  ],
+  "license": "MIT",
+  "name": "@safety-kit-jp/pwa",
+  "private": true,
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "type": "module",
+  "version": "0.1.0"
+}
