@@ -1,0 +1,28 @@
+{
+  "bin": {
+    "safety-kit-jp-mcp": "dist/cli.js"
+  },
+  "dependencies": {
+    "@safety-kit-jp/core": "0.1.0",
+    "@safety-kit-jp/shelters": "0.1.0"
+  },
+  "description": "MCP (Model Context Protocol) stdio adapter for safety-kit-jp: offline shelter search, JMA warnings, and recent earthquakes.",
+  "engines": {
+    "node": ">=20"
+  },
+  "exports": {
+    ".": {
+      "default": "./dist/index.js",
+      "types": "./dist/index.d.ts"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "license": "MIT",
+  "main": "dist/index.js",
+  "name": "@safety-kit-jp/mcp",
+  "type": "module",
+  "types": "dist/index.d.ts",
+  "version": "0.1.0"
+}

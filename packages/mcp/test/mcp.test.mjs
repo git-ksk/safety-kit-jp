@@ -1,0 +1,166 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import { DISCLAIMER, TOOLS, handleMessage } from "../dist/index.js";
+
+const source = {
+  name: "テスト出典",
+  url: "https://example.invalid/",
+  retrievedAt: "2026-12-08T00:00:00.000Z",
+};
+
+// Offline fakes: no network, no bundled-data reads.
+const deps = {
+  searchShelters: (opts) => ({
+    ok: true,
+    data: {
+      hits: [{ name: "テスト避難場所", distanceKm: 0.1, lat: opts.lat, lon: opts.lon }],
+      manifest: {},
+    },
+    source,
+  }),
+  getWarnings: async (opts) => ({
+    ok: true,
+    data: {
+      title: "気象警報・注意報",
+      warnings: [
+        { kindName: "大雨警報", areaName: opts.area ?? "全国" },
+        { kindName: "強風注意報", areaName: "神奈川県" },
+        { kindName: "波浪注意報", areaName: "神奈川県" },
+      ],
+    },
+    source,
+  }),
+  getQuakes: async () => ({
+    ok: false,
+    error: { kind: "network", message: "offline in test" },
+  }),
+};
+
+const req = (id, method, params) => ({ jsonrpc: "2.0", id, method, params });
+
+test("initialize negotiates a supported protocol version and carries the disclaimer", async () => {
+  const res = await handleMessage(
+    req(1, "initialize", { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "t", version: "0" } }),
+    deps,
+  );
+  assert.equal(res.result.protocolVersion, "2025-03-26");
+  assert.equal(res.result.serverInfo.name, "safety-kit-jp");
+  assert.ok(res.result.instructions.includes("公式の緊急速報"));
+  const fallback = await handleMessage(req(2, "initialize", { protocolVersion: "1999-01-01" }), deps);
+  assert.notEqual(fallback.result.protocolVersion, "1999-01-01");
+});
+
+test("notifications are not answered; ping and unknown methods behave", async () => {
+  assert.equal(await handleMessage({ jsonrpc: "2.0", method: "notifications/initialized" }, deps), null);
+  assert.deepEqual((await handleMessage(req(3, "ping"), deps)).result, {});
+  const unknown = await handleMessage(req(4, "resources/list"), deps);
+  assert.equal(unknown.error.code, -32601);
+  const invalid = await handleMessage({ hello: "world", id: 5 }, deps);
+  assert.equal(invalid.error.code, -32600);
+});
+
+test("tools/list exposes the three read-only tools with strict schemas", async () => {
+  const res = await handleMessage(req(6, "tools/list"), deps);
+  assert.deepEqual(
+    res.result.tools.map((t) => t.name),
+    ["search_shelters", "get_warnings", "get_quakes"],
+  );
+  for (const tool of res.result.tools) {
+    assert.equal(tool.inputSchema.additionalProperties, false);
+    assert.equal(tool.annotations.readOnlyHint, true);
+  }
+  assert.equal(TOOLS.length, 3);
+});
+
+test("search_shelters returns structured data with source and disclaimer", async () => {
+  const res = await handleMessage(
+    req(7, "tools/call", {
+      name: "search_shelters",
+      arguments: { lat: 35.4657, lon: 139.6223, disasterType: "tsunami", limit: 5 },
+    }),
+    deps,
+  );
+  assert.equal(res.result.isError, false);
+  assert.equal(res.result.structuredContent.ok, true);
+  assert.equal(res.result.structuredContent.data.hits[0].name, "テスト避難場所");
+  assert.equal(res.result.structuredContent.source.name, "テスト出典");
+  assert.equal(res.result.structuredContent.disclaimer, DISCLAIMER);
+  assert.deepEqual(JSON.parse(res.result.content[0].text), res.result.structuredContent);
+});
+
+test("invalid arguments fail closed as tool errors, never fabricated data", async () => {
+  const cases = [
+    { name: "search_shelters", arguments: { lat: 999, lon: 0 } },
+    { name: "search_shelters", arguments: { lon: 139 } },
+    { name: "search_shelters", arguments: { lat: 35, lon: 139, disasterType: "meteor" } },
+    { name: "search_shelters", arguments: { lat: 35, lon: 139, radiusKm: 0 } },
+    { name: "search_shelters", arguments: { lat: 35, lon: 139, surprise: true } },
+    { name: "get_quakes", arguments: { minScale: 35 } },
+    { name: "get_warnings", arguments: { limit: 0 } },
+  ];
+  for (const params of cases) {
+    const res = await handleMessage(req(8, "tools/call", params), deps);
+    assert.equal(res.result.isError, true, JSON.stringify(params));
+    assert.equal(res.result.structuredContent.ok, false);
+    assert.equal(res.result.structuredContent.error.kind, "invalid-input");
+    assert.equal(res.result.structuredContent.data, undefined);
+  }
+});
+
+test("get_warnings slices to limit and reports truncation honestly", async () => {
+  const res = await handleMessage(
+    req(9, "tools/call", { name: "get_warnings", arguments: { area: "神奈川", limit: 2 } }),
+    deps,
+  );
+  assert.equal(res.result.isError, false);
+  assert.equal(res.result.structuredContent.data.warnings.length, 2);
+  assert.equal(res.result.structuredContent.data.totalCount, 3);
+  assert.equal(res.result.structuredContent.data.truncated, true);
+});
+
+test("upstream failure is a tool error with the original kind/message", async () => {
+  const res = await handleMessage(
+    req(10, "tools/call", { name: "get_quakes", arguments: { minScale: 30 } }),
+    deps,
+  );
+  assert.equal(res.result.isError, true);
+  assert.deepEqual(res.result.structuredContent.error, {
+    kind: "network",
+    message: "offline in test",
+  });
+});
+
+test("unknown tool is a protocol error", async () => {
+  const res = await handleMessage(
+    req(11, "tools/call", { name: "launch_missiles", arguments: {} }),
+    deps,
+  );
+  assert.equal(res.error.code, -32602);
+});
+
+test("stdio server answers initialize/tools/list and an offline shelter search", () => {
+  const cli = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "cli.js");
+  const input = [
+    req(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } }),
+    { jsonrpc: "2.0", method: "notifications/initialized" },
+    req(2, "tools/list"),
+    req(3, "tools/call", {
+      name: "search_shelters",
+      arguments: { lat: 35.4657, lon: 139.6223, limit: 1, prefectures: ["神奈川県"] },
+    }),
+  ]
+    .map((m) => JSON.stringify(m))
+    .join("\n") + "\n";
+  const proc = spawnSync(process.execPath, [cli], { input, encoding: "utf8", timeout: 30000 });
+  assert.equal(proc.status, 0, proc.stderr);
+  const lines = proc.stdout.trim().split("\n").map((l) => JSON.parse(l));
+  assert.equal(lines.length, 3); // notification produced no response
+  assert.equal(lines[0].result.serverInfo.name, "safety-kit-jp");
+  assert.equal(lines[1].result.tools.length, 3);
+  assert.equal(lines[2].result.isError, false);
+  assert.equal(lines[2].result.structuredContent.data.hits.length, 1);
+  assert.ok(lines[2].result.structuredContent.source.name.includes("国土地理院"));
+});

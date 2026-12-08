@@ -1,0 +1,392 @@
+import {
+  DISASTER_TYPES,
+  getQuakes,
+  getWarnings,
+  type DisasterType,
+  type GetQuakesOptions,
+  type GetWarningsOptions,
+  type Quake,
+  type Result,
+  type WarningsData,
+} from "@safety-kit-jp/core";
+import {
+  searchShelters,
+  type SearchSheltersOptions,
+  type ShelterSearchData,
+} from "@safety-kit-jp/shelters";
+
+/**
+ * MCP (Model Context Protocol) adapter for safety-kit-jp.
+ *
+ * Dependency-free stdio JSON-RPC implementation of the MCP subset this
+ * package needs: `initialize`, `ping`, `tools/list`, and `tools/call`.
+ * Keeping it dependency-free preserves the offline-first property: the
+ * shelter tool works with no network and no extra install step.
+ *
+ * Fail-closed rules, same as the rest of safety-kit-jp:
+ * - Arguments are validated strictly (unknown keys are rejected).
+ * - A failed fetch is returned as a tool error (`isError: true`) with the
+ *   underlying error kind/message; data is never fabricated.
+ * - Every tool result carries source attribution, timestamps (inside the
+ *   `source` object from core/shelters), and the disclaimer below.
+ */
+
+export const DISCLAIMER =
+  "本ツールは公式の緊急速報（緊急地震速報・Jアラート等）の代替ではありません。" +
+  "緊急時は自治体・気象庁・報道機関の公式情報を確認してください。" +
+  "避難所データは最新でない場合や未掲載の場合があります。" +
+  "最新の指定状況は各市町村にご確認ください。出典と取得・発表時刻を併記してください。";
+
+export const SERVER_INFO = { name: "safety-kit-jp", version: "0.1.0" } as const;
+
+/** Protocol versions whose tools subset this server implements. */
+export const SUPPORTED_PROTOCOL_VERSIONS = [
+  "2024-11-05",
+  "2025-03-26",
+  "2025-06-18",
+  "2025-11-25",
+] as const;
+
+const DEFAULT_PROTOCOL_VERSION = "2025-06-18";
+
+/** P2P地震情報 scale values accepted by get_quakes. */
+export const QUAKE_SCALES = [10, 20, 30, 40, 45, 50, 55, 60, 70] as const;
+
+export interface McpDeps {
+  searchShelters: (options: SearchSheltersOptions) => Result<ShelterSearchData>;
+  getWarnings: (options: GetWarningsOptions) => Promise<Result<WarningsData>>;
+  getQuakes: (options: GetQuakesOptions) => Promise<Result<Quake[]>>;
+}
+
+export const defaultDeps: McpDeps = { searchShelters, getWarnings, getQuakes };
+
+export const TOOLS = [
+  {
+    name: "search_shelters",
+    description:
+      "座標の近くにある指定緊急避難場所・指定避難所を距離順に検索する（同梱データでオフライン動作）。" +
+      "disasterType を指定すると、その災害種別に指定された指定緊急避難場所のみを返す" +
+      "（指定避難所は災害種別ごとに指定されていないため除外される）。出典：国土地理院。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        lat: { type: "number", minimum: -90, maximum: 90, description: "緯度" },
+        lon: { type: "number", minimum: -180, maximum: 180, description: "経度" },
+        disasterType: {
+          type: "string",
+          enum: [...DISASTER_TYPES],
+          description:
+            "災害種別: flood=洪水 landslide=崖崩れ・土石流・地滑り storm-surge=高潮 " +
+            "earthquake=地震 tsunami=津波 fire=大規模な火事 inland-flood=内水氾濫 volcano=火山現象",
+        },
+        limit: { type: "integer", minimum: 1, maximum: 100, default: 10 },
+        radiusKm: { type: "number", exclusiveMinimum: 0, description: "検索半径（km）" },
+        prefectures: {
+          type: "array",
+          items: { type: "string" },
+          description: "検索対象の都道府県名またはコード（例: 神奈川県 / 14）。省略時は全国",
+        },
+      },
+      required: ["lat", "lon"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  },
+  {
+    name: "get_warnings",
+    description:
+      "気象庁が現在発表中の気象警報・注意報を取得する（防災情報XML、要ネットワーク）。" +
+      "area で地域名（例: 神奈川）または地域コード前方一致で絞り込める。出典：気象庁。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        area: { type: "string", description: "地域名の部分一致または地域コードの前方一致" },
+        limit: { type: "integer", minimum: 1, maximum: 1000, default: 200 },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  {
+    name: "get_quakes",
+    description:
+      "最近の地震情報を取得する（P2P地震情報API、要ネットワーク。レート制限のため1回1リクエスト）。" +
+      "minScale は P2P の震度スケール値（10=震度1, 30=震度3, 45=震度5弱, 50=震度5強, 55=震度6弱, 60=震度6強, 70=震度7）。" +
+      "出典：P2P地震情報。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        minScale: { type: "integer", enum: [...QUAKE_SCALES] },
+        limit: { type: "integer", minimum: 1, maximum: 100, default: 10 },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+] as const;
+
+export type JsonRpcId = string | number | null;
+
+export interface JsonRpcResponse {
+  jsonrpc: "2.0";
+  id: JsonRpcId;
+  result?: unknown;
+  error?: { code: number; message: string };
+}
+
+function rpcResult(id: JsonRpcId, result: unknown): JsonRpcResponse {
+  return { jsonrpc: "2.0", id, result };
+}
+
+function rpcError(id: JsonRpcId, code: number, message: string): JsonRpcResponse {
+  return { jsonrpc: "2.0", id, error: { code, message } };
+}
+
+interface ToolResult {
+  content: { type: "text"; text: string }[];
+  structuredContent: Record<string, unknown>;
+  isError: boolean;
+}
+
+function toolResult(structured: Record<string, unknown>, isError: boolean): ToolResult {
+  return {
+    content: [{ type: "text", text: JSON.stringify(structured) }],
+    structuredContent: structured,
+    isError,
+  };
+}
+
+function toolError(kind: string, message: string): ToolResult {
+  return toolResult(
+    { ok: false, error: { kind, message }, disclaimer: DISCLAIMER },
+    true,
+  );
+}
+
+function resultToTool<T>(res: Result<T>): ToolResult {
+  if (!res.ok) return toolError(res.error.kind, res.error.message);
+  return toolResult(
+    { ok: true, data: res.data, source: res.source, disclaimer: DISCLAIMER },
+    false,
+  );
+}
+
+type Args = Record<string, unknown>;
+
+function checkArgs(
+  args: unknown,
+  allowed: readonly string[],
+): { args: Args } | { error: string } {
+  if (args === undefined) return { args: {} };
+  if (typeof args !== "object" || args === null || Array.isArray(args)) {
+    return { error: "arguments must be an object" };
+  }
+  const obj = args as Args;
+  for (const key of Object.keys(obj)) {
+    if (!allowed.includes(key)) return { error: `unknown argument: ${key}` };
+  }
+  return { args: obj };
+}
+
+function numArg(
+  args: Args,
+  key: string,
+  opts: { required?: boolean; min?: number; max?: number; integer?: boolean },
+): { value?: number } | { error: string } {
+  const v = args[key];
+  if (v === undefined) {
+    return opts.required ? { error: `${key} is required` } : {};
+  }
+  if (typeof v !== "number" || !Number.isFinite(v)) {
+    return { error: `${key} must be a finite number` };
+  }
+  if (opts.integer && !Number.isInteger(v)) {
+    return { error: `${key} must be an integer` };
+  }
+  if (opts.min !== undefined && v < opts.min) {
+    return { error: `${key} must be >= ${opts.min}` };
+  }
+  if (opts.max !== undefined && v > opts.max) {
+    return { error: `${key} must be <= ${opts.max}` };
+  }
+  return { value: v };
+}
+
+async function callTool(
+  name: unknown,
+  rawArgs: unknown,
+  deps: McpDeps,
+): Promise<ToolResult | { rpcErrorMessage: string }> {
+  if (name === "search_shelters") {
+    const checked = checkArgs(rawArgs, [
+      "lat", "lon", "disasterType", "limit", "radiusKm", "prefectures",
+    ]);
+    if ("error" in checked) return toolError("invalid-input", checked.error);
+    const args = checked.args;
+    const lat = numArg(args, "lat", { required: true, min: -90, max: 90 });
+    if ("error" in lat) return toolError("invalid-input", lat.error);
+    const lon = numArg(args, "lon", { required: true, min: -180, max: 180 });
+    if ("error" in lon) return toolError("invalid-input", lon.error);
+    const limit = numArg(args, "limit", { integer: true, min: 1, max: 100 });
+    if ("error" in limit) return toolError("invalid-input", limit.error);
+    const radiusKm = numArg(args, "radiusKm", { min: 0 });
+    if ("error" in radiusKm) return toolError("invalid-input", radiusKm.error);
+    if (radiusKm.value !== undefined && radiusKm.value <= 0) {
+      return toolError("invalid-input", "radiusKm must be > 0");
+    }
+    let disasterType: DisasterType | undefined;
+    if (args.disasterType !== undefined) {
+      if (
+        typeof args.disasterType !== "string" ||
+        !(DISASTER_TYPES as readonly string[]).includes(args.disasterType)
+      ) {
+        return toolError(
+          "invalid-input",
+          `disasterType must be one of: ${DISASTER_TYPES.join(", ")}`,
+        );
+      }
+      disasterType = args.disasterType as DisasterType;
+    }
+    let prefectures: string[] | undefined;
+    if (args.prefectures !== undefined) {
+      if (
+        !Array.isArray(args.prefectures) ||
+        args.prefectures.length === 0 ||
+        !args.prefectures.every((p) => typeof p === "string" && p.length > 0)
+      ) {
+        return toolError(
+          "invalid-input",
+          "prefectures must be a non-empty array of strings",
+        );
+      }
+      prefectures = args.prefectures as string[];
+    }
+    return resultToTool(
+      deps.searchShelters({
+        lat: lat.value!,
+        lon: lon.value!,
+        disasterType,
+        limit: limit.value,
+        radiusKm: radiusKm.value,
+        prefectures,
+      }),
+    );
+  }
+
+  if (name === "get_warnings") {
+    const checked = checkArgs(rawArgs, ["area", "limit"]);
+    if ("error" in checked) return toolError("invalid-input", checked.error);
+    const args = checked.args;
+    if (args.area !== undefined && (typeof args.area !== "string" || !args.area)) {
+      return toolError("invalid-input", "area must be a non-empty string");
+    }
+    const limit = numArg(args, "limit", { integer: true, min: 1, max: 1000 });
+    if ("error" in limit) return toolError("invalid-input", limit.error);
+    const res = await deps.getWarnings({ area: args.area as string | undefined });
+    if (!res.ok) return resultToTool(res);
+    const max = limit.value ?? 200;
+    const totalCount = res.data.warnings.length;
+    return resultToTool({
+      ok: true,
+      data: {
+        ...res.data,
+        warnings: res.data.warnings.slice(0, max),
+        totalCount,
+        truncated: totalCount > max,
+      },
+      source: res.source,
+    });
+  }
+
+  if (name === "get_quakes") {
+    const checked = checkArgs(rawArgs, ["minScale", "limit"]);
+    if ("error" in checked) return toolError("invalid-input", checked.error);
+    const args = checked.args;
+    const minScale = numArg(args, "minScale", { integer: true });
+    if ("error" in minScale) return toolError("invalid-input", minScale.error);
+    if (
+      minScale.value !== undefined &&
+      !(QUAKE_SCALES as readonly number[]).includes(minScale.value)
+    ) {
+      return toolError(
+        "invalid-input",
+        `minScale must be one of: ${QUAKE_SCALES.join(", ")}`,
+      );
+    }
+    const limit = numArg(args, "limit", { integer: true, min: 1, max: 100 });
+    if ("error" in limit) return toolError("invalid-input", limit.error);
+    return resultToTool(
+      await deps.getQuakes({ minScale: minScale.value, limit: limit.value }),
+    );
+  }
+
+  return { rpcErrorMessage: `unknown tool: ${String(name)}` };
+}
+
+/**
+ * Handle one parsed JSON-RPC message. Returns the response to write, or
+ * null for notifications (which must not be answered).
+ */
+export async function handleMessage(
+  message: unknown,
+  deps: McpDeps = defaultDeps,
+): Promise<JsonRpcResponse | null> {
+  if (typeof message !== "object" || message === null || Array.isArray(message)) {
+    return rpcError(null, -32600, "invalid request: expected a JSON-RPC object");
+  }
+  const msg = message as Record<string, unknown>;
+  const hasId = "id" in msg;
+  const id: JsonRpcId =
+    typeof msg.id === "string" || typeof msg.id === "number" ? msg.id : null;
+  if (msg.jsonrpc !== "2.0" || typeof msg.method !== "string") {
+    return hasId
+      ? rpcError(id, -32600, "invalid request: jsonrpc must be \"2.0\" and method a string")
+      : null;
+  }
+  const method = msg.method;
+  const params =
+    typeof msg.params === "object" && msg.params !== null
+      ? (msg.params as Record<string, unknown>)
+      : {};
+
+  // Notifications (no id) are never answered.
+  if (!hasId) return null;
+
+  switch (method) {
+    case "initialize": {
+      const requested = params.protocolVersion;
+      const protocolVersion =
+        typeof requested === "string" &&
+        (SUPPORTED_PROTOCOL_VERSIONS as readonly string[]).includes(requested)
+          ? requested
+          : DEFAULT_PROTOCOL_VERSION;
+      return rpcResult(id, {
+        protocolVersion,
+        capabilities: { tools: {} },
+        serverInfo: SERVER_INFO,
+        instructions: DISCLAIMER,
+      });
+    }
+    case "ping":
+      return rpcResult(id, {});
+    case "tools/list":
+      return rpcResult(id, { tools: TOOLS });
+    case "tools/call": {
+      try {
+        const outcome = await callTool(params.name, params.arguments, deps);
+        if ("rpcErrorMessage" in outcome) {
+          return rpcError(id, -32602, outcome.rpcErrorMessage);
+        }
+        return rpcResult(id, outcome);
+      } catch (e) {
+        // Fail closed: report the failure, never fabricate data.
+        return rpcResult(
+          id,
+          toolError("io", `tool call failed: ${(e as Error).message}`),
+        );
+      }
+    }
+    default:
+      return rpcError(id, -32601, `method not found: ${method}`);
+  }
+}

@@ -27,6 +27,7 @@ timestamps, and never fabricates data on failure.
 | `@safety-kit-jp/data` | 同梱避難所データ（都道府県別JSON）＋更新スクリプト |
 | `@safety-kit-jp/shelters` | オフライン避難所検索（距離順・災害種別フィルタ） |
 | `@safety-kit-jp/cli` | コマンドラインインターフェース |
+| `@safety-kit-jp/mcp` | MCPアダプタ（避難所検索・警報・地震をMCPツールとして公開） |
 
 データ更新とコード更新のリリースサイクルを分離するため、データは
 `@safety-kit-jp/data` に分離しています。
@@ -87,6 +88,26 @@ type Result<T> =
   | { ok: true; data: T; source: { name: string; url: string; retrievedAt: string; publishedAt?: string } }
   | { ok: false; error: { kind: string; message: string } };
 ```
+
+## 使い方（MCP）
+
+AIエージェントから避難所検索・警報・地震を引けるMCPサーバー（stdio、
+依存追加なし）です。詳細は `packages/mcp/README.md` を参照してください。
+
+```json
+{
+  "mcpServers": {
+    "safety-kit-jp": {
+      "command": "node",
+      "args": ["/path/to/safety-kit-jp/packages/mcp/dist/cli.js"]
+    }
+  }
+}
+```
+
+ツール: `search_shelters`（オフライン）/ `get_warnings` / `get_quakes`。
+すべての結果に出典・時刻と免責表示が含まれ、取得失敗時は
+データをでっち上げずエラーとして返します（fail-closed）。
 
 ## データ源と出典
 
