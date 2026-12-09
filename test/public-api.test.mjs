@@ -90,8 +90,10 @@ const SURFACE = {
   },
   "data": {
     runtime: [
+      "DATA_STALE_AFTER_DAYS",
       "PREFECTURES",
       "SHELTER_DATA_SOURCE_NAME",
+      "dataFreshness",
       "getDataDir",
       "loadManifest",
       "loadPetStatus",
@@ -100,6 +102,7 @@ const SURFACE = {
       "petStatusForShelter",
     ],
     types: [
+      "DataFreshness",
       "DataManifest",
       "PetAccompaniment",
       "PetAccompanimentStatus",

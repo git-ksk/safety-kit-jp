@@ -13,6 +13,7 @@ import {
   SHELL_CACHE,
   SHELL_FILES,
   cacheBustingUrl,
+  dataFreshness,
   formatDistance,
   haversineKm,
   isOwnCacheName,
@@ -365,5 +366,14 @@ test("build script assembles a complete dist/ with validated data", () => {
     }
   } finally {
     rmSync(out, { recursive: true, force: true });
+  }
+});
+
+test("dataFreshness flags bundled data older than 30 days, null when unknown", () => {
+  const now = new Date("2026-12-09T00:00:00.000Z");
+  assert.deepEqual(dataFreshness("2026-12-08T00:00:00.000Z", now), { ageDays: 1, stale: false });
+  assert.deepEqual(dataFreshness("2026-10-01T00:00:00.000Z", now), { ageDays: 69, stale: true });
+  for (const bad of [undefined, null, "", "not-a-date", 42]) {
+    assert.equal(dataFreshness(bad, now), null, JSON.stringify(bad));
   }
 });

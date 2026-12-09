@@ -296,6 +296,23 @@ export function refreshPlan(prefectureCode) {
   };
 }
 
+/** Days after which bundled data is flagged stale (mirrors @safety-kit-jp/data). */
+export const DATA_STALE_AFTER_DAYS = 30;
+
+/**
+ * Freshness of the bundled dataset from its manifest retrievedAt.
+ * Returns null when it cannot be determined: callers must show the
+ * date as unknown, never as fresh.
+ */
+export function dataFreshness(retrievedAt, now = new Date()) {
+  if (typeof retrievedAt !== "string" || retrievedAt === "") return null;
+  const retrievedMs = Date.parse(retrievedAt);
+  const nowMs = now instanceof Date ? now.getTime() : Number.NaN;
+  if (Number.isNaN(retrievedMs) || Number.isNaN(nowMs)) return null;
+  const ageDays = Math.max(0, Math.floor((nowMs - retrievedMs) / 86_400_000));
+  return { ageDays, stale: ageDays > DATA_STALE_AFTER_DAYS };
+}
+
 /** Human-readable distance: metres under 1 km, else km with 1 decimal. */
 export function formatDistance(distanceKm) {
   if (!Number.isFinite(distanceKm) || distanceKm < 0) return "距離不明";

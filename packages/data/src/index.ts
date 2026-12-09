@@ -106,6 +106,47 @@ export function loadManifest(dataDir: string = getDataDir()): Result<DataManifes
   }
 }
 
+/**
+ * Bundled data older than this is flagged stale in user-facing output.
+ * The weekly data-update workflow should refresh it far more often;
+ * 30 days means several missed updates, so the designation data may
+ * no longer match the municipality's current list.
+ */
+export const DATA_STALE_AFTER_DAYS = 30;
+
+export interface DataFreshness {
+  retrievedAt: string;
+  /** Whole days between retrievedAt and `now` (never negative). */
+  ageDays: number;
+  stale: boolean;
+  staleAfterDays: number;
+}
+
+/**
+ * Freshness of the bundled dataset, for display next to its retrieval
+ * date. Returns null when freshness cannot be determined (missing or
+ * unparseable retrievedAt, invalid `now`): callers must show the date
+ * as unknown, never as fresh. A future retrievedAt (clock skew) is
+ * age 0, not negative.
+ */
+export function dataFreshness(
+  manifest: Pick<DataManifest, "retrievedAt"> | null | undefined,
+  now: Date = new Date(),
+): DataFreshness | null {
+  const retrievedAt = manifest?.retrievedAt;
+  if (typeof retrievedAt !== "string" || retrievedAt === "") return null;
+  const retrievedMs = Date.parse(retrievedAt);
+  const nowMs = now instanceof Date ? now.getTime() : Number.NaN;
+  if (Number.isNaN(retrievedMs) || Number.isNaN(nowMs)) return null;
+  const ageDays = Math.max(0, Math.floor((nowMs - retrievedMs) / 86_400_000));
+  return {
+    retrievedAt,
+    ageDays,
+    stale: ageDays > DATA_STALE_AFTER_DAYS,
+    staleAfterDays: DATA_STALE_AFTER_DAYS,
+  };
+}
+
 export function loadPrefectureRows(
   code: string,
   dataDir: string = getDataDir(),

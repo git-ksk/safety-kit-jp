@@ -16,6 +16,7 @@ import {
   PREFECTURES,
   SHELL_CACHE,
   cacheBustingUrl,
+  dataFreshness,
   formatDistance,
   parseCoordinateInput,
   parsePrefectureData,
@@ -82,7 +83,14 @@ function applyManifest(manifest) {
     counts && Number.isInteger(counts.emergency) && Number.isInteger(counts.shelter)
       ? `（指定緊急避難場所 ${counts.emergency.toLocaleString("ja-JP")}件 / 指定避難所 ${counts.shelter.toLocaleString("ja-JP")}件）`
       : "";
-  els.dataDate.textContent = `同梱データの取得日: ${dateText}${countsText}`;
+  const freshness = dataFreshness(retrievedAt);
+  const freshnessText = freshness
+    ? `（${freshness.ageDays}日前）` +
+      (freshness.stale
+        ? " ⚠ 30日以上前のデータです。指定が変更されている可能性があります。オンラインで更新するか、各市町村の最新情報をご確認ください。"
+        : "")
+    : "";
+  els.dataDate.textContent = `同梱データの取得日: ${dateText}${freshnessText}${countsText}`;
 }
 
 async function loadManifest() {

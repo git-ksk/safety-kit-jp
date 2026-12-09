@@ -33,6 +33,7 @@ import {
   type WarningLocale,
 } from "@safety-kit-jp/core";
 import { searchShelters } from "@safety-kit-jp/shelters";
+import { dataFreshness } from "@safety-kit-jp/data";
 import {
   createDiscordSink,
   createMacOsSink,
@@ -486,7 +487,18 @@ export async function main(
     }
     if (manifest) {
       console.log(`出典: ${manifest.source.attribution}`);
-      console.log(`データ取得日: ${manifest.retrievedAt}`);
+      const freshness = dataFreshness(manifest);
+      console.log(
+        `データ取得日: ${manifest.retrievedAt}` +
+          (freshness ? `（${freshness.ageDays}日前）` : "（経過日数不明）"),
+      );
+      if (freshness?.stale) {
+        console.log(
+          `⚠ 同梱データは${freshness.staleAfterDays}日以上前のものです。` +
+            "指定が変更されている可能性があります。update-data で更新するか、" +
+            "各市町村の最新情報をご確認ください。",
+        );
+      }
     }
     console.log(
       `※ ペット同行可否の収録は公式出典のある${petCoverage.records}件のみです。` +

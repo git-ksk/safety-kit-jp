@@ -4,6 +4,8 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  DATA_STALE_AFTER_DAYS,
+  dataFreshness,
   loadManifest,
   loadPetStatus,
   loadPrefectureRows,
@@ -101,4 +103,28 @@ test("pet overlay source retrievedAt is never empty", () => {
   const missing = loadPetStatus(dataDirWith({}));
   assert.equal(missing.ok, true);
   assert.ok(!Number.isNaN(Date.parse(missing.source.retrievedAt)));
+});
+
+test("dataFreshness reports age and flags data older than the threshold", () => {
+  const now = new Date("2026-12-09T00:00:00.000Z");
+  assert.deepEqual(
+    dataFreshness({ retrievedAt: "2026-12-08T11:36:02.612Z" }, now),
+    { retrievedAt: "2026-12-08T11:36:02.612Z", ageDays: 0, stale: false, staleAfterDays: DATA_STALE_AFTER_DAYS },
+  );
+  const boundary = dataFreshness({ retrievedAt: "2026-11-09T00:00:00.000Z" }, now);
+  assert.equal(boundary.ageDays, 30);
+  assert.equal(boundary.stale, false);
+  const stale = dataFreshness({ retrievedAt: "2026-11-08T00:00:00.000Z" }, now);
+  assert.equal(stale.ageDays, 31);
+  assert.equal(stale.stale, true);
+  // Future retrievedAt (clock skew) clamps to 0, never negative.
+  assert.equal(dataFreshness({ retrievedAt: "2027-01-01T00:00:00.000Z" }, now).ageDays, 0);
+});
+
+test("dataFreshness fails closed (null) when freshness is undeterminable", () => {
+  const now = new Date("2026-12-09T00:00:00.000Z");
+  for (const m of [null, undefined, {}, { retrievedAt: "" }, { retrievedAt: "not-a-date" }, { retrievedAt: 42 }]) {
+    assert.equal(dataFreshness(m, now), null, JSON.stringify(m));
+  }
+  assert.equal(dataFreshness({ retrievedAt: "2026-12-01T00:00:00.000Z" }, new Date("bad")), null);
 });
