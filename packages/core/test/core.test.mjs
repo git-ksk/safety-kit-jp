@@ -5,14 +5,19 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   GENERAL_DISCLAIMER,
-  fetchText,
+  geocodeAddress,
+  getElevation,
   getHazardAt,
   getQuakes,
+  getSeismicHazard,
   getWarnings,
-  parseQuakes,
-  parseWarningBulletin,
   USER_AGENT,
 } from "../dist/index.js";
+// Internal helpers, not part of the public API: imported from their
+// defining modules (relative paths bypass the package exports map).
+import { fetchText } from "../dist/types.js";
+import { parseQuakes } from "../dist/quakes.js";
+import { parseWarningBulletin } from "../dist/warnings.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -219,4 +224,56 @@ test("error results carry source + attempt time + disclaimer", async () => {
   assert.equal(quakes.source.name, "P2P地震情報");
   assert.ok(quakes.source.retrievedAt);
   assert.equal(quakes.disclaimer, GENERAL_DISCLAIMER);
+});
+
+test("invalid options fail closed before any fetch (no silent empty ok)", async () => {
+  let fetches = 0;
+  const fetchFn = async () => {
+    fetches++;
+    throw new Error("must not be called");
+  };
+  for (const opts of [
+    { limit: NaN }, { limit: Infinity }, { limit: 0 }, { limit: -1 },
+    { limit: 1.5 }, { minScale: NaN }, { minScale: Infinity },
+    { minScale: -10 }, { minScale: "30" },
+  ]) {
+    const res = await getQuakes({ ...opts, fetchFn });
+    assert.equal(res.ok, false, JSON.stringify(opts));
+    assert.equal(res.error.kind, "invalid-input", JSON.stringify(opts));
+  }
+  const area = await getWarnings({ area: 14, fetchFn });
+  assert.equal(area.ok, false);
+  assert.equal(area.error.kind, "invalid-input");
+  for (const layers of [[], ["flood", "meteor"], "flood"]) {
+    const res = await getHazardAt({ lat: 35.46, lon: 139.62, layers, fetchFn });
+    assert.equal(res.ok, false, JSON.stringify(layers));
+    assert.equal(res.error.kind, "invalid-input", JSON.stringify(layers));
+  }
+  assert.equal(fetches, 0);
+});
+
+test("core entries reject null/non-object options as invalid-input, never throw", async () => {
+  // Explicit null is a realistic JS caller mistake where a default
+  // parameter exists; it must be a Result error like every other
+  // package's entry points, not a raw TypeError.
+  const point = { lat: 35.4657, lon: 139.6223 };
+  for (const bad of [null, "options", 42, []]) {
+    const results = await Promise.all([
+      getQuakes(bad),
+      getWarnings(bad),
+      getHazardAt(bad),
+      getElevation(point, bad),
+      geocodeAddress("横浜市西区", bad),
+      getSeismicHazard(point, bad),
+    ]);
+    for (const res of results) {
+      assert.equal(res.ok, false, JSON.stringify(bad));
+      assert.equal(res.error.kind, "invalid-input", JSON.stringify(bad));
+      assert.ok(res.disclaimer.length > 0);
+    }
+  }
+  // A non-function fetchFn is invalid-input before any fetch attempt.
+  const res = await getQuakes({ fetchFn: "not-a-function" });
+  assert.equal(res.ok, false);
+  assert.equal(res.error.kind, "invalid-input");
 });

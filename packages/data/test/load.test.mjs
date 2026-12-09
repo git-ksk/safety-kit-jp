@@ -1,0 +1,104 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  loadManifest,
+  loadPetStatus,
+  loadPrefectureRows,
+  parsePetStatusOverlay,
+} from "../dist/index.js";
+
+function dataDirWith(files) {
+  const dir = mkdtempSync(join(tmpdir(), "skj-data-"));
+  for (const [name, content] of Object.entries(files)) {
+    writeFileSync(join(dir, name), JSON.stringify(content));
+  }
+  return dir;
+}
+const manifest = {
+  source: {
+    name: "テスト出典",
+    publicPageUrl: "https://example.invalid/source",
+  },
+  retrievedAt: "2026-12-01T00:00:00.000Z",
+};
+const row = [0, "避難場所", "横浜市1-1", 35.46, 139.62, 16, "横浜市", "E1"];
+
+test("loadPrefectureRows rejects non-JIS codes before touching the fs", () => {
+  for (const code of ["../../x", "../manifest", "00", "48", "1", "14 ", "", 14, null]) {
+    const res = loadPrefectureRows(code, "/nonexistent-dir");
+    assert.equal(res.ok, false, JSON.stringify(code));
+    assert.equal(res.error.kind, "invalid-input", JSON.stringify(code));
+  }
+});
+
+test("loadPrefectureRows returns manifest attribution + retrieval date", () => {
+  const dir = dataDirWith({
+    "manifest.json": manifest,
+    "14.json": { prefecture: "神奈川県", rows: [row] },
+  });
+  const res = loadPrefectureRows("14", dir);
+  assert.equal(res.ok, true);
+  assert.equal(res.data.prefecture, "神奈川県");
+  assert.equal(res.data.rows.length, 1);
+  assert.equal(res.source.name, "テスト出典");
+  assert.equal(res.source.retrievedAt, "2026-12-01T00:00:00.000Z");
+});
+
+test("loadPrefectureRows fails closed without a readable manifest", () => {
+  const dir = dataDirWith({ "14.json": { prefecture: "神奈川県", rows: [row] } });
+  const res = loadPrefectureRows("14", dir);
+  assert.equal(res.ok, false);
+});
+
+test("loadPrefectureRows validates file shape instead of blind-casting", () => {
+  const cases = [
+    { prefecture: "東京都", rows: [row] }, // wrong prefecture for code 14
+    { prefecture: "神奈川県" }, // rows missing
+    { prefecture: "神奈川県", rows: "nope" },
+    { prefecture: "神奈川県", rows: [[0, "x"]] }, // truncated row
+    { prefecture: "神奈川県", rows: [[2, "x", "y", 35, 139, 0, "m", "id"]] },
+    { prefecture: "神奈川県", rows: [[0, "x", "y", NaN, 139, 0, "m", "id"]] },
+    "just a string",
+  ];
+  for (const content of cases) {
+    const dir = dataDirWith({ "manifest.json": manifest, "14.json": content });
+    const res = loadPrefectureRows("14", dir);
+    assert.equal(res.ok, false, JSON.stringify(content));
+    assert.equal(res.error.kind, "parse", JSON.stringify(content));
+  }
+});
+
+test("loadManifest rejects a manifest without attribution/retrieval date", () => {
+  for (const content of [
+    {},
+    { source: { name: "x" }, retrievedAt: "2026-12-01" },
+    { source: manifest.source, retrievedAt: "" },
+    { source: manifest.source, retrievedAt: "not-a-date" },
+  ]) {
+    const dir = dataDirWith({ "manifest.json": content });
+    const res = loadManifest(dir);
+    assert.equal(res.ok, false, JSON.stringify(content));
+    assert.equal(res.error.kind, "parse");
+    assert.ok(res.source.retrievedAt, "error carries attempt time");
+  }
+});
+
+test("pet overlay source retrievedAt is never empty", () => {
+  const empty = parsePetStatusOverlay({ version: 1, records: [] });
+  assert.equal(empty.ok, true);
+  assert.ok(!Number.isNaN(Date.parse(empty.source.retrievedAt)));
+  const sourced = parsePetStatusOverlay({
+    version: 1,
+    records: [{
+      commonId: "E1", name: "x", status: "allowed",
+      source: { name: "s", url: "https://example.invalid", retrievedAt: "2026-12-09" },
+    }],
+  });
+  assert.equal(sourced.source.retrievedAt, "2026-12-09");
+  const missing = loadPetStatus(dataDirWith({}));
+  assert.equal(missing.ok, true);
+  assert.ok(!Number.isNaN(Date.parse(missing.source.retrievedAt)));
+});

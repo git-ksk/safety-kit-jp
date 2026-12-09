@@ -61,6 +61,9 @@ export function getDataDir(): string {
 }
 
 export function loadManifest(dataDir: string = getDataDir()): Result<DataManifest> {
+  if (typeof dataDir !== "string" || dataDir.length === 0) {
+    return err("invalid-input", "dataDir must be a non-empty string");
+  }
   const path = join(dataDir, "manifest.json");
   if (!existsSync(path)) {
     return err(
@@ -71,6 +74,24 @@ export function loadManifest(dataDir: string = getDataDir()): Result<DataManifes
   }
   try {
     const manifest = JSON.parse(readFileSync(path, "utf8")) as DataManifest;
+    // Minimal shape check: attribution and the data retrieval date are
+    // part of the public contract, so a manifest without them is a
+    // parse error, never an ok with an empty retrievedAt.
+    if (
+      typeof manifest !== "object" || manifest === null ||
+      typeof manifest.source?.name !== "string" || !manifest.source.name ||
+      typeof manifest.source?.publicPageUrl !== "string" ||
+      !manifest.source.publicPageUrl ||
+      typeof manifest.retrievedAt !== "string" ||
+      Number.isNaN(Date.parse(manifest.retrievedAt))
+    ) {
+      return err(
+        "parse",
+        `manifest at ${path} lacks source.name, source.publicPageUrl ` +
+          `or a valid retrievedAt date`,
+        bundledSource(path),
+      );
+    }
     return ok(manifest, {
       name: manifest.source.name,
       url: manifest.source.publicPageUrl,
@@ -89,7 +110,20 @@ export function loadPrefectureRows(
   code: string,
   dataDir: string = getDataDir(),
 ): Result<{ prefecture: string; rows: ShelterRow[] }> {
-  const path = join(dataDir, `${code}.json`);
+  // Validate BEFORE any filesystem access: `code` becomes a file name,
+  // so an unchecked value (e.g. "../../x") would escape dataDir.
+  const pref = PREFECTURES.find((p) => p.code === code);
+  if (!pref) {
+    return err(
+      "invalid-input",
+      `unknown prefecture code: ${JSON.stringify(code)} ` +
+        `(expected a JIS code "01".."47")`,
+    );
+  }
+  if (typeof dataDir !== "string" || dataDir.length === 0) {
+    return err("invalid-input", "dataDir must be a non-empty string");
+  }
+  const path = join(dataDir, `${pref.code}.json`);
   if (!existsSync(path)) {
     return err(
       "not-found",
@@ -97,12 +131,9 @@ export function loadPrefectureRows(
       bundledSource(path),
     );
   }
+  let parsed: unknown;
   try {
-    const parsed = JSON.parse(readFileSync(path, "utf8"));
-    return ok(
-      { prefecture: parsed.prefecture, rows: parsed.rows as ShelterRow[] },
-      { name: SHELTER_DATA_SOURCE_NAME, url: path, retrievedAt: "" },
-    );
+    parsed = JSON.parse(readFileSync(path, "utf8"));
   } catch (e) {
     return err(
       "io",
@@ -110,6 +141,50 @@ export function loadPrefectureRows(
       bundledSource(path),
     );
   }
+  // Minimal shape validation instead of a blind cast: a malformed file
+  // is a parse error here, not a crash (or silent wrong data) later.
+  const bad = (msg: string) =>
+    err<{ prefecture: string; rows: ShelterRow[] }>(
+      "parse",
+      `${path}: ${msg}`,
+      bundledSource(path),
+    );
+  if (typeof parsed !== "object" || parsed === null) {
+    return bad("not an object");
+  }
+  const o = parsed as Record<string, unknown>;
+  if (o.prefecture !== pref.name) {
+    return bad(
+      `prefecture must be ${JSON.stringify(pref.name)} for code ${pref.code}, ` +
+        `got ${JSON.stringify(o.prefecture)}`,
+    );
+  }
+  if (!Array.isArray(o.rows)) return bad("rows must be an array");
+  for (const [i, row] of o.rows.entries()) {
+    if (
+      !Array.isArray(row) || row.length < 8 ||
+      (row[0] !== 0 && row[0] !== 1) ||
+      typeof row[1] !== "string" || typeof row[2] !== "string" ||
+      typeof row[3] !== "number" || !Number.isFinite(row[3]) ||
+      row[3] < -90 || row[3] > 90 ||
+      typeof row[4] !== "number" || !Number.isFinite(row[4]) ||
+      row[4] < -180 || row[4] > 180 ||
+      !Number.isInteger(row[5]) || (row[5] as number) < 0 ||
+      typeof row[6] !== "string" || typeof row[7] !== "string"
+    ) {
+      return bad(`rows[${i}] is not a valid shelter row`);
+    }
+  }
+  // Freshness attribution comes from the manifest: its retrievedAt is
+  // when the bundled data was retrieved from GSI. Without a readable
+  // manifest we cannot state that date honestly, so fail closed
+  // instead of returning rows with an empty/fabricated retrievedAt.
+  const manifestRes = loadManifest(dataDir);
+  if (!manifestRes.ok) return manifestRes;
+  return ok(
+    { prefecture: pref.name, rows: o.rows as ShelterRow[] },
+    manifestRes.source,
+  );
 }
 
 /**
@@ -193,6 +268,11 @@ export function parsePetStatusOverlay(parsed: unknown): Result<PetStatusOverlay>
     if (typeof raw !== "object" || raw === null) return bad(`${at} is not an object`);
     const r = raw as Record<string, unknown>;
     if (!isNonEmptyString(r.name)) return bad(`${at}.name must be a non-empty string`);
+    for (const key of ["commonId", "prefecture", "municipality", "note"] as const) {
+      if (r[key] !== undefined && !isNonEmptyString(r[key])) {
+        return bad(`${at}.${key} must be a non-empty string when present`);
+      }
+    }
     if (r.status !== "allowed" && r.status !== "not-allowed") {
       return bad(`${at}.status must be "allowed" or "not-allowed" (unknown is derived, never stored)`);
     }
@@ -220,21 +300,38 @@ export function parsePetStatusOverlay(parsed: unknown): Result<PetStatusOverlay>
       return bad(`${at}.source needs name, http(s) url and a valid retrievedAt date`);
     }
   }
+  const records = o.records as PetStatusRecord[];
   return ok(
-    { version: 1, records: o.records as PetStatusRecord[] },
-    { name: "ペット同行可否オーバーレイ", url: "pet-status.json", retrievedAt: "" },
+    { version: 1, records },
+    {
+      name: "ペット同行可否オーバーレイ",
+      url: "pet-status.json",
+      // Latest per-record source verification date. An empty overlay
+      // has no data date; use the parse/check time (never "").
+      retrievedAt:
+        records.map((r) => r.source.retrievedAt).sort().at(-1) ??
+        new Date().toISOString(),
+    },
   );
 }
 
 export function loadPetStatus(
   dataDir: string = getDataDir(),
 ): Result<PetStatusOverlay> {
+  if (typeof dataDir !== "string" || dataDir.length === 0) {
+    return err("invalid-input", "dataDir must be a non-empty string");
+  }
   const path = join(dataDir, "pet-status.json");
   if (!existsSync(path)) {
     // No overlay bundled (e.g. custom dataDir): every shelter is unknown.
     return ok(
       { version: 1, records: [] },
-      { name: "ペット同行可否オーバーレイ（未収録）", url: path, retrievedAt: "" },
+      {
+        name: "ペット同行可否オーバーレイ（未収録）",
+        url: path,
+        // Check time: there is no overlay data to date.
+        retrievedAt: new Date().toISOString(),
+      },
     );
   }
   let parsed: unknown;
@@ -269,11 +366,48 @@ export function petStatusForShelter(
   shelter: { commonId: string; name: string; lat: number; lon: number },
   records: PetStatusRecord[],
 ): PetAccompaniment {
+  // Pure function with no Result channel: a wrong-typed JS caller (or a
+  // hand-built record that bypassed parsePetStatusOverlay) must yield
+  // explicit "unknown" -- never a crash, and never an unsourced
+  // "allowed"/"not-allowed" misreport.
+  if (
+    typeof shelter !== "object" || shelter === null ||
+    typeof shelter.name !== "string" ||
+    (shelter.commonId !== undefined && typeof shelter.commonId !== "string") ||
+    !Array.isArray(records)
+  ) {
+    return PET_UNKNOWN;
+  }
+  const usable = records.filter(
+    (r) =>
+      typeof r === "object" && r !== null &&
+      typeof r.name === "string" &&
+      (r.status === "allowed" || r.status === "not-allowed") &&
+      typeof r.source === "object" && r.source !== null &&
+      isNonEmptyString(r.source.name) &&
+      isNonEmptyString(r.source.url) &&
+      isNonEmptyString(r.source.retrievedAt),
+  );
+  // A malformed record that would have matched poisons the answer to
+  // "unknown" rather than being silently dropped in favour of another.
+  if (usable.length !== records.length) {
+    const malformedMatches = records.some(
+      (r) =>
+        !usable.includes(r) &&
+        typeof r === "object" && r !== null &&
+        ((shelter.commonId && r.commonId === shelter.commonId) ||
+          r.name === shelter.name),
+    );
+    if (malformedMatches) return PET_UNKNOWN;
+  }
   let matches = shelter.commonId
-    ? records.filter((r) => r.commonId === shelter.commonId)
+    ? usable.filter((r) => r.commonId === shelter.commonId)
     : [];
   if (matches.length === 0) {
-    matches = records.filter((r) => {
+    if (!Number.isFinite(shelter.lat) || !Number.isFinite(shelter.lon)) {
+      return PET_UNKNOWN;
+    }
+    matches = usable.filter((r) => {
       if (r.commonId || r.name !== shelter.name) return false;
       if (typeof r.lat !== "number" || typeof r.lon !== "number") return false;
       const dKm = Math.hypot(

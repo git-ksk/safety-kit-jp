@@ -1,6 +1,7 @@
 import { inflateSync } from "node:zlib";
 import {
   err,
+  isOptionsObject,
   isTimeoutError,
   ok,
   resolveTimeoutMs,
@@ -166,7 +167,7 @@ export function tilePixelForLatLon(
         HAZARD_TILE_SIZE_PX - 1,
       ),
     },
-    { name: "", url: "", retrievedAt: new Date().toISOString() },
+    { name: "座標・画素計算（外部データ取得なし）", url: "", retrievedAt: new Date().toISOString() },
   );
 }
 
@@ -514,7 +515,7 @@ export function pngPixelAt(
     default:
       return fail(`unsupported PNG color type: ${colorType}`);
   }
-  return ok(rgba, { name: "", url: "", retrievedAt: new Date().toISOString() });
+  return ok(rgba, { name: "座標・画素計算（外部データ取得なし）", url: "", retrievedAt: new Date().toISOString() });
 }
 
 /**
@@ -787,15 +788,35 @@ export interface GetHazardOptions {
 export async function getHazardAt(
   options: GetHazardOptions,
 ): Promise<Result<HazardAtPoint>> {
+  // Only `undefined` means "omitted": an explicit null (or any
+  // non-object) is invalid input, never a raw TypeError.
+  if (!isOptionsObject(options)) {
+    return err("invalid-input", "options must be an object");
+  }
+  if ((options as { fetchFn?: unknown }).fetchFn !== undefined &&
+      typeof (options as { fetchFn?: unknown }).fetchFn !== "function") {
+    return err("invalid-input", "fetchFn must be a function");
+  }
   const tileRes = tilePixelForLatLon(options.lat, options.lon, options.zoom ?? 17);
   if (!tileRes.ok) return tileRes;
   const tile = tileRes.data;
+  if (options.layers !== undefined) {
+    if (!Array.isArray(options.layers) || options.layers.length === 0) {
+      return err("invalid-input", "layers must be a non-empty array");
+    }
+    const unknown = options.layers.filter(
+      (id) => !HAZARD_LAYERS.some((l) => l.id === id),
+    );
+    if (unknown.length > 0) {
+      return err(
+        "invalid-input",
+        `unknown hazard layer(s): ${unknown.map((id) => JSON.stringify(id)).join(", ")}`,
+      );
+    }
+  }
   const selected = options.layers
     ? HAZARD_LAYERS.filter((l) => options.layers!.includes(l.id))
     : HAZARD_LAYERS;
-  if (selected.length === 0) {
-    return err("invalid-input", "no known hazard layers selected");
-  }
   const timeout = resolveTimeoutMs(options.timeoutMs);
   if (!timeout.ok) return timeout;
   if (

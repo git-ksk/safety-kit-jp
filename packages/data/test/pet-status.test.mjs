@@ -74,3 +74,32 @@ test("no record or disagreeing records yield explicit unknown, never a guess", (
   ];
   assert.deepEqual(petStatusForShelter(shelter, conflict), { status: "unknown" });
 });
+
+test("petStatusForShelter fails closed (unknown) on wrong-typed JS input", () => {
+  const good = [{ commonId: "E1", name: "テスト避難所", status: "allowed", source }];
+  assert.equal(petStatusForShelter(shelter, good).status, "allowed");
+  // Never a crash, never an unsourced allowed/not-allowed misreport.
+  for (const [s, records] of [
+    [null, good],
+    [shelter, null],
+    [shelter, "records"],
+    [{ ...shelter, name: 123 }, good],
+    // Hand-built records bypassing parsePetStatusOverlay:
+    [shelter, [{ commonId: "E1", name: "x", status: "allowed" }]],
+    [shelter, [{ commonId: "E1", name: "x", status: "maybe", source }]],
+    [shelter, [{ commonId: "E1", name: "x", status: "allowed",
+                 source: { name: "x", url: "u", retrievedAt: "" } }]],
+    // A malformed matching record poisons even a valid one:
+    [shelter, [...good, { commonId: "E1", name: "x", status: "bogus", source }]],
+    [{ commonId: "", name: "テスト避難所", lat: Number.NaN, lon: 139 },
+     [{ name: "テスト避難所", lat: 35, lon: 139, status: "allowed", source }]],
+  ]) {
+    assert.deepEqual(petStatusForShelter(s, records), { status: "unknown" });
+  }
+  // Optional overlay fields, when present, must be strings.
+  const badNote = parsePetStatusOverlay({
+    version: 1,
+    records: [{ name: "x", commonId: "E1", status: "allowed", note: 5, source }],
+  });
+  assert.equal(badNote.ok, false);
+});

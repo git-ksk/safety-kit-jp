@@ -113,3 +113,95 @@ test("bundled seed: Matsudo pet-accompanied shelters are findable offline", () =
     assert.match(h.pet.note, /風水害時/);
   }
 });
+
+test("invalid search options fail closed instead of silent empty/unfiltered ok", () => {
+  const base = { lat: 35.4657, lon: 139.6223, records };
+  const bad = [
+    { limit: NaN }, { limit: Infinity }, { limit: 0 }, { limit: -1 },
+    { limit: 1.5 }, { limit: "2" },
+    { radiusKm: NaN }, { radiusKm: Infinity }, { radiusKm: 0 },
+    { radiusKm: -1 }, { radiusKm: "1" },
+    { disasterType: "meteor" }, { disasterType: "" },
+    { prefectures: [] }, { prefectures: ["神奈川県", "存在しない県"] },
+    { prefectures: ["99"] }, { prefectures: "神奈川県" },
+    { petAccompanied: "yes" }, { petAccompanied: 1 },
+    { lat: "35.4657" }, { records: "nope" },
+  ];
+  for (const patch of bad) {
+    const res = searchShelters({ ...base, ...patch });
+    assert.equal(res.ok, false, JSON.stringify(patch));
+    assert.equal(res.error.kind, "invalid-input", JSON.stringify(patch));
+  }
+  // Unknown prefecture is named in the error.
+  const named = searchShelters({ ...base, prefectures: ["神奈川県", "存在しない県"] });
+  assert.match(named.error.message, /存在しない県/);
+});
+
+test("limit above 1000 is clamped, not rejected (documented)", () => {
+  const res = searchShelters({ lat: 35.4657, lon: 139.6223, records, limit: 5000 });
+  assert.equal(res.ok, true);
+  assert.equal(res.data.hits.length, records.length);
+});
+
+test("prefecture filter applies to injected records; source is honest", () => {
+  const res = searchShelters({
+    lat: 35.4657, lon: 139.6223, records, prefectures: ["14"],
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.data.hits.length, records.length);
+  const none = searchShelters({
+    lat: 35.4657, lon: 139.6223, records, prefectures: ["東京都"],
+  });
+  assert.equal(none.ok, true);
+  assert.equal(none.data.hits.length, 0);
+  // Injected records must not borrow the bundled dataset's attribution
+  // or retrieval date; retrievedAt is the search time, never "".
+  assert.match(res.source.name, /注入/);
+  assert.ok(!Number.isNaN(Date.parse(res.source.retrievedAt)));
+});
+
+test("bundled search source carries the manifest retrieval date", () => {
+  const res = searchShelters({
+    lat: 35.4657, lon: 139.6223, prefectures: ["神奈川県"], limit: 1,
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.source.retrievedAt, res.data.manifest.retrievedAt);
+  assert.ok(res.source.name.length > 0);
+});
+
+test("injected records are validated element by element (fail-closed)", () => {
+  const base = { lat: 35.4657, lon: 139.6223 };
+  const badRecords = [
+    [null],
+    ["not-a-record"],
+    [{ ...records[0], lat: Number.NaN }],
+    [{ ...records[0], lon: Infinity }],
+    [{ ...records[0], lat: 999 }],
+    [{ ...records[0], kind: "castle" }],
+    [{ ...records[0], name: "" }],
+    [{ ...records[0], name: 42 }],
+    [{ ...records[0], disasterTypes: ["meteor"] }],
+    [{ ...records[0], disasterTypes: "tsunami" }],
+    [{ ...records[0], prefecture: undefined }],
+    // One bad element poisons the whole search, even with radiusKm
+    // (a NaN distance must never slip past the radius filter as ok).
+    [records[0], { ...records[1], lat: Number.NaN }],
+  ];
+  for (const bad of badRecords) {
+    const res = searchShelters({ ...base, records: bad, radiusKm: 5 });
+    assert.equal(res.ok, false, JSON.stringify(bad));
+    assert.equal(res.error.kind, "invalid-input", JSON.stringify(bad));
+    assert.match(res.error.message, /records\[\d+\]/);
+  }
+});
+
+test("injected search carries manifest: null, never the bundled manifest", () => {
+  const res = searchShelters({ lat: 35.4657, lon: 139.6223, records });
+  assert.equal(res.ok, true);
+  // No borrowed GSI manifest / retrieval date for injected data:
+  // the type is DataManifest | null and the value is null here,
+  // while source attribution stays the honest injected-records one.
+  assert.equal(res.data.manifest, null);
+  assert.match(res.source.name, /注入/);
+  assert.ok(!Number.isNaN(Date.parse(res.source.retrievedAt)));
+});

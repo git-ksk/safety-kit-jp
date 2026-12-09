@@ -5,6 +5,7 @@ import {
   GENERAL_DISCLAIMER,
   getQuakes,
   getWarnings,
+  isWarningLocale,
   localizeWarning,
   ok,
   type Quake,
@@ -16,11 +17,31 @@ import {
 } from "@safety-kit-jp/core";
 import {
   formatEventMessage,
+  isValidAttribution,
   type NotificationSink,
   type WatchEvent,
 } from "./sinks.js";
 
-export * from "./sinks.js";
+// Explicit public re-exports from ./sinks.js (no `export *`): the sink
+// factories, the event formatter custom-sink authors need, and the types
+// in their signatures. SHORT_DISCLAIMER / DISCORD_CONTENT_LIMIT are
+// internal and stay unexported. Runtime + type surface locked by
+// the repo-root test/public-api.test.mjs.
+export {
+  createDiscordSink,
+  createMacOsSink,
+  createNtfySink,
+  createStdoutSink,
+  formatEventMessage,
+} from "./sinks.js";
+export type {
+  CommandRunner,
+  HttpSinkOptions,
+  NotificationSink,
+  SinkResult,
+  WatchEvent,
+  WatchEventKind,
+} from "./sinks.js";
 
 /**
  * Push-relay watcher: poll JMA warnings + P2P quakes, diff against the
@@ -157,8 +178,27 @@ export interface WatchConfig {
   minScale?: number;
 }
 
-/** Normalize a watch config: a blank area means nationwide (absent). */
+/**
+ * Normalize a watch config: a blank area means nationwide (absent).
+ * Pure function with no Result channel, so a wrong-typed JS caller
+ * gets a TypeError instead of a crash deep inside trim() or -- worse
+ * -- a silently nationwide / unfiltered config (area: 123, minScale:
+ * NaN) that misreports what is being watched. pollOnce/watchLoop
+ * validate first and return the error as a value instead of throwing.
+ */
 export function normalizeWatchConfig(config: WatchConfig = {}): WatchConfig {
+  if (typeof config !== "object" || config === null || Array.isArray(config)) {
+    throw new TypeError("watch config must be an object");
+  }
+  if (config.area !== undefined && typeof config.area !== "string") {
+    throw new TypeError(`area must be a string, got ${typeof config.area}`);
+  }
+  if (
+    config.minScale !== undefined &&
+    (typeof config.minScale !== "number" || !Number.isFinite(config.minScale))
+  ) {
+    throw new TypeError(`minScale must be a finite number, got ${config.minScale}`);
+  }
   const normalized: WatchConfig = {};
   const area = config.area?.trim();
   if (area) normalized.area = area;
@@ -346,6 +386,23 @@ export function diffState(
     quakesBaseline?: boolean;
   } = {},
 ): WatchEvent[] {
+  // No Result channel: an unknown lang would crash inside the i18n
+  // dictionary lookup (or mislabel the message), so reject it loudly.
+  if (options.lang !== undefined && !isWarningLocale(options.lang)) {
+    throw new TypeError(`lang must be one of ja | easy | en, got ${String(options.lang)}`);
+  }
+  if (!Array.isArray(warnings) || !Array.isArray(quakes)) {
+    throw new TypeError("warnings and quakes must be arrays");
+  }
+  if (
+    !isValidAttribution(sources?.warnings) ||
+    !isValidAttribution(sources?.quakes)
+  ) {
+    throw new TypeError(
+      "sources.warnings/quakes must carry attribution {name, url, " +
+        "retrievedAt} with non-empty name/url and a valid retrievedAt date",
+    );
+  }
   const lang = options.lang ?? "ja";
   const events: WatchEvent[] = [];
   const currentWarnings = new Map(warnings.map((w) => [warningKey(w), w]));
@@ -393,6 +450,9 @@ export function serializeState(state: WatchState): string {
  * well-formed v1 state is an error, never a silent baseline reset.
  */
 export function parseState(text: string): Result<WatchState> {
+  if (typeof text !== "string") {
+    return err("parse", "state file contents must be a string");
+  }
   let doc: unknown;
   try {
     doc = JSON.parse(text);
@@ -472,10 +532,7 @@ export function parseState(text: string): Result<WatchState> {
         (event.occurredAt !== undefined && typeof event.occurredAt !== "string") ||
         (event.locale !== undefined &&
           !["ja", "easy", "en"].includes(event.locale)) ||
-        !source ||
-        typeof source.name !== "string" ||
-        typeof source.url !== "string" ||
-        typeof source.retrievedAt !== "string"
+        !isValidAttribution(source)
       ) {
         return err("parse", `state file pending entry ${i} is malformed`);
       }
@@ -495,6 +552,11 @@ export function parseState(text: string): Result<WatchState> {
 export async function loadStateFile(
   path: string,
 ): Promise<Result<WatchState | null>> {
+  // An empty/non-string path must not read as "first run" (ENOENT):
+  // that would silently re-baseline and could flood or miss events.
+  if (typeof path !== "string" || path.length === 0) {
+    return err("invalid-input", "state file path must be a non-empty string");
+  }
   let text: string;
   try {
     text = await readFile(path, "utf8");
@@ -512,10 +574,26 @@ export async function saveStateFile(
   path: string,
   state: WatchState,
 ): Promise<Result<void>> {
+  if (typeof path !== "string" || path.length === 0) {
+    return err("invalid-input", "state file path must be a non-empty string");
+  }
+  // Never persist a state parseState would reject on the next load
+  // (e.g. undefined serializes to a corrupt file): validate the exact
+  // bytes we are about to write, before touching the filesystem.
+  let serialized: string;
+  try {
+    serialized = serializeState(state);
+  } catch (e) {
+    return err("invalid-input", `state is not serializable: ${(e as Error).message}`);
+  }
+  const roundTrip = parseState(serialized);
+  if (!roundTrip.ok) {
+    return err("invalid-input", `refusing to save malformed state: ${roundTrip.error.message}`);
+  }
   const tmp = `${path}.tmp-${process.pid}`;
   try {
     await mkdir(dirname(path), { recursive: true });
-    await writeFile(tmp, serializeState(state), "utf8");
+    await writeFile(tmp, serialized, "utf8");
     await rename(tmp, path);
   } catch (e) {
     return err("io", `failed to write state file ${path}: ${(e as Error).message}`);
@@ -525,7 +603,9 @@ export async function saveStateFile(
 
 /** Validate a polling interval, applying the default and bounds. */
 export function resolveIntervalSec(intervalSec?: number): Result<number> {
-  const value = intervalSec ?? DEFAULT_INTERVAL_SEC;
+  // Only `undefined` means "omitted"; explicit null is invalid input,
+  // not a silent default. Fractional seconds in range are accepted.
+  const value = intervalSec === undefined ? DEFAULT_INTERVAL_SEC : intervalSec;
   if (!Number.isFinite(value) || value < MIN_INTERVAL_SEC) {
     return err(
       "invalid-input",
@@ -637,31 +717,95 @@ export interface PollOutcome {
  * Run one polling cycle: fetch, diff, dispatch to sinks.
  * Never throws for fetch/sink problems; see fail-closed rules above.
  */
+/**
+ * Validate PollOptions for a wrong-typed JS caller. Returns a message
+ * or null. Every defect here would otherwise crash the cycle or --
+ * worse -- silently misreport: NaN minScale filters out every quake,
+ * a non-string area crashes normalization, an unknown lang mislabels
+ * messages, a malformed prev/sink breaks diffing/dispatch.
+ */
+function validatePollOptions(options: PollOptions): string | null {
+  if (typeof options !== "object" || options === null || Array.isArray(options)) {
+    return "options must be an object";
+  }
+  if (
+    !Array.isArray(options.sinks) ||
+    options.sinks.some(
+      (s) =>
+        typeof s !== "object" || s === null ||
+        typeof s.name !== "string" || s.name.length === 0 ||
+        typeof s.send !== "function",
+    )
+  ) {
+    return "sinks must be an array of { name: string, send: function }";
+  }
+  if (options.area !== undefined && typeof options.area !== "string") {
+    return `area must be a string, got ${typeof options.area}`;
+  }
+  if (
+    options.minScale !== undefined &&
+    (typeof options.minScale !== "number" || !Number.isFinite(options.minScale))
+  ) {
+    return `minScale must be a finite number, got ${options.minScale}`;
+  }
+  if (
+    options.quakeLimit !== undefined &&
+    (typeof options.quakeLimit !== "number" || !Number.isFinite(options.quakeLimit))
+  ) {
+    return `quakeLimit must be a finite number, got ${options.quakeLimit}`;
+  }
+  if (options.lang !== undefined && !isWarningLocale(options.lang)) {
+    return `lang must be one of ja | easy | en, got ${String(options.lang)}`;
+  }
+  for (const key of ["notifyInitial", "dryRun"] as const) {
+    if (options[key] !== undefined && typeof options[key] !== "boolean") {
+      return `${key} must be a boolean, got ${typeof options[key]}`;
+    }
+  }
+  for (const key of ["log", "fetchWarnings", "fetchQuakes", "now"] as const) {
+    if (options[key] !== undefined && typeof options[key] !== "function") {
+      return `${key} must be a function, got ${typeof options[key]}`;
+    }
+  }
+  if (options.prev !== null) {
+    // Reuse the state-file validator on the exact in-memory shape: a
+    // hand-built prev that parseState would reject must not reach the
+    // diff, where it would fabricate cleared/new events.
+    let prevOk = false;
+    try {
+      prevOk =
+        typeof options.prev === "object" &&
+        parseState(serializeState(options.prev)).ok;
+    } catch {
+      prevOk = false;
+    }
+    if (!prevOk) return "prev must be null or a well-formed WatchState";
+  }
+  return null;
+}
+
 export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
-  const log = options.log ?? ((line: string) => console.log(line));
-  // Fail-closed on nonsense filter values: a NaN minScale would
-  // silently filter out every quake, and it cannot be stored in the
-  // state config either. Skip the cycle, keep the state untouched.
-  const invalid =
-    options.minScale !== undefined && !Number.isFinite(options.minScale)
-      ? `minScale must be a finite number, got ${options.minScale}`
-      : options.quakeLimit !== undefined &&
-          !Number.isFinite(options.quakeLimit)
-        ? `quakeLimit must be a finite number, got ${options.quakeLimit}`
-        : null;
+  const log =
+    typeof options?.log === "function"
+      ? options.log
+      : (line: string) => console.log(line);
+  // Fail-closed on invalid options: skip the cycle, keep the state
+  // untouched, never fetch or notify under a misunderstood config.
+  const invalid = validatePollOptions(options);
   if (invalid) {
     log(`[watch] invalid configuration: ${invalid}; skipping cycle, state unchanged`);
+    const prev = (options as PollOptions | null)?.prev ?? null;
     return {
       status: "fetch-failed",
-      baseline: options.prev === null,
+      baseline: prev === null,
       events: [],
       sinkFailures: [],
-      pendingNotifications: options.prev?.pending?.length ?? 0,
+      pendingNotifications: Array.isArray(prev?.pending) ? prev.pending.length : 0,
       droppedNotifications: 0,
       configChanged: false,
       quakeWindowGap: false,
       errors: [`invalid configuration: ${invalid}`],
-      nextState: options.prev,
+      nextState: prev,
       warningsCount: 0,
       quakesCount: 0,
     };
@@ -687,6 +831,50 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     fetchWarnings(),
     fetchQuakes(),
   ]);
+
+  // Injected fetchers are part of the entry point: a malformed Result
+  // (missing data/source) is a fetch failure, never a crash or an
+  // unattributed "all clear".
+  const shapeOk = (res: unknown, dataOk: (d: unknown) => boolean): boolean => {
+    if (typeof res !== "object" || res === null) return false;
+    const r = res as { ok?: unknown; data?: unknown; source?: unknown; error?: unknown };
+    if (r.ok === true) {
+      return dataOk(r.data) && isValidAttribution(r.source);
+    }
+    if (r.ok === false) {
+      const e = r.error as { kind?: unknown; message?: unknown } | null;
+      return (
+        typeof e === "object" && e !== null &&
+        typeof e.message === "string" &&
+        // An error source, when present, is printed as attempted
+        // attribution: garbage there is malformed too.
+        (r.source === undefined || isValidAttribution(r.source))
+      );
+    }
+    return false;
+  };
+  if (
+    !shapeOk(warningsRes, (d) =>
+      Array.isArray((d as WarningsData | null)?.warnings)) ||
+    !shapeOk(quakesRes, (d) => Array.isArray(d))
+  ) {
+    const message = "fetcher returned a malformed Result; skipping cycle, state unchanged";
+    log(`[watch] invalid configuration: ${message}`);
+    return {
+      status: "fetch-failed",
+      baseline: options.prev === null,
+      events: [],
+      sinkFailures: [],
+      pendingNotifications: options.prev?.pending?.length ?? 0,
+      droppedNotifications: 0,
+      configChanged: false,
+      quakeWindowGap: false,
+      errors: [`invalid configuration: ${message}`],
+      nextState: options.prev,
+      warningsCount: 0,
+      quakesCount: 0,
+    };
+  }
 
   const errors: string[] = [];
   // Error paths carry the same attribution as success paths: which
@@ -727,6 +915,24 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
 
   const warnings = warningsRes.data.warnings;
   const now = options.now?.() ?? new Date();
+  if (!(now instanceof Date) || !Number.isFinite(now.getTime())) {
+    const message = "now() must return a valid Date; skipping cycle, state unchanged";
+    log(`[watch] invalid configuration: ${message}`);
+    return {
+      status: "fetch-failed",
+      baseline: options.prev === null,
+      events: [],
+      sinkFailures: [],
+      pendingNotifications: options.prev?.pending?.length ?? 0,
+      droppedNotifications: 0,
+      configChanged: false,
+      quakeWindowGap: false,
+      errors: [`invalid configuration: ${message}`],
+      nextState: options.prev,
+      warningsCount: 0,
+      quakesCount: 0,
+    };
+  }
   const rawQuakes = quakesRes.data;
   const quakes =
     config.minScale === undefined
@@ -1009,9 +1215,47 @@ function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
 export async function watchLoop(
   options: WatchLoopOptions,
 ): Promise<Result<{ cycles: number; lastOutcome?: PollOutcome ;}>> {
-  const log = options.log ?? ((line: string) => console.log(line));
+  const log =
+    typeof options?.log === "function"
+      ? options.log
+      : (line: string) => console.log(line);
+  if (typeof options !== "object" || options === null || Array.isArray(options)) {
+    return err("invalid-input", "options must be an object");
+  }
   const interval = resolveIntervalSec(options.intervalSec);
   if (!interval.ok) return interval;
+  // A NaN maxCycles would make `cycles >= maxCycles` forever false --
+  // an unbounded loop; an empty statePath would silently disable
+  // persistence. Reject both (and other wrong-typed options) up front
+  // instead of failing every cycle forever.
+  if (
+    options.maxCycles !== undefined &&
+    (!Number.isInteger(options.maxCycles) || options.maxCycles < 1)
+  ) {
+    return err(
+      "invalid-input",
+      `maxCycles must be a positive integer, got ${options.maxCycles}`,
+    );
+  }
+  if (
+    options.statePath !== undefined &&
+    (typeof options.statePath !== "string" || options.statePath.length === 0)
+  ) {
+    return err("invalid-input", "statePath must be a non-empty string");
+  }
+  if (options.sleep !== undefined && typeof options.sleep !== "function") {
+    return err("invalid-input", "sleep must be a function");
+  }
+  if (
+    options.signal !== undefined &&
+    (typeof options.signal !== "object" || options.signal === null ||
+      typeof options.signal.aborted !== "boolean" ||
+      typeof options.signal.addEventListener !== "function")
+  ) {
+    return err("invalid-input", "signal must be an AbortSignal");
+  }
+  const pollInvalid = validatePollOptions({ ...options, prev: null });
+  if (pollInvalid) return err("invalid-input", pollInvalid);
 
   let state: WatchState | null = null;
   if (options.statePath) {

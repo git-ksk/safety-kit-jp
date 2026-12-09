@@ -1,4 +1,11 @@
-#!/usr/bin/env node
+/**
+ * Library entry of @safety-kit-jp/cli.
+ *
+ * Importing this module must NOT run the CLI or exit the host
+ * process: the executable is ./cli.ts (package.json "bin"), which
+ * calls main() and owns process.exit. Embedders may call main(argv)
+ * themselves and use the returned exit code.
+ */
 import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -412,8 +419,11 @@ function failWarningsResult<T>(res: Result<T>, lang: WarningLocale): number {
   return 1;
 }
 
-async function main(): Promise<number> {
-  const { cmd, opts, error: parseError } = parseArgs(process.argv.slice(2));
+/** Run one CLI invocation; returns the exit code, never exits. */
+export async function main(
+  argv: string[] = process.argv.slice(2),
+): Promise<number> {
+  const { cmd, opts, error: parseError } = parseArgs(argv);
   if (parseError) {
     console.error(parseError);
     return 2;
@@ -474,8 +484,10 @@ async function main(): Promise<number> {
           ` [${petLabel}]`,
       );
     }
-    console.log(`出典: ${manifest.source.attribution}`);
-    console.log(`データ取得日: ${manifest.retrievedAt}`);
+    if (manifest) {
+      console.log(`出典: ${manifest.source.attribution}`);
+      console.log(`データ取得日: ${manifest.retrievedAt}`);
+    }
     console.log(
       `※ ペット同行可否の収録は公式出典のある${petCoverage.records}件のみです。` +
         "不明・未表示は同行不可を意味しません。最新の指定・可否は各市町村にご確認ください。",
@@ -883,11 +895,3 @@ async function main(): Promise<number> {
   return cmd ? 2 : 0;
 }
 
-main().then(
-  (code) => process.exit(code),
-  (e) => {
-    console.error(e);
-    console.error(`※ ${GENERAL_DISCLAIMER}`);
-    process.exit(1);
-  },
-);

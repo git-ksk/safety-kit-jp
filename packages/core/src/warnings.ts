@@ -2,6 +2,7 @@ import { XMLParser } from "fast-xml-parser";
 import {
   err,
   fetchText,
+  isOptionsObject,
   ok,
   withErrorSource,
   type FetchFn,
@@ -238,6 +239,22 @@ export interface GetWarningsOptions {
 export async function getWarnings(
   options: GetWarningsOptions = {},
 ): Promise<Result<WarningsData>> {
+  // Only `undefined` means "omitted": an explicit null (or any
+  // non-object) is invalid input, never a raw TypeError.
+  if (!isOptionsObject(options)) {
+    return err("invalid-input", "options must be an object");
+  }
+  if ((options as { fetchFn?: unknown }).fetchFn !== undefined &&
+      typeof (options as { fetchFn?: unknown }).fetchFn !== "function") {
+    return err("invalid-input", "fetchFn must be a function");
+  }
+  if (options.feedUrl !== undefined &&
+      (typeof options.feedUrl !== "string" || options.feedUrl.length === 0)) {
+    return err("invalid-input", "feedUrl must be a non-empty string");
+  }
+  if (options.area !== undefined && typeof options.area !== "string") {
+    return err("invalid-input", "area must be a non-empty string");
+  }
   const areaQuery = options.area?.trim();
   if (options.area !== undefined && !areaQuery) {
     return err("invalid-input", "area must be a non-empty string");

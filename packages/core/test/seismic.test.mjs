@@ -3,12 +3,13 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { getSeismicHazard } from "../dist/index.js";
+// Internal helpers, not part of the public API (see public-api.test.mjs).
 import {
   JSHIS_PSHM_API_BASE,
   SEISMIC_INTENSITY_BANDS,
-  getSeismicHazard,
   parseSeismicHazardResponse,
-} from "../dist/index.js";
+} from "../dist/seismic.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fixture = (name) => readFileSync(join(here, "fixtures", name), "utf8");

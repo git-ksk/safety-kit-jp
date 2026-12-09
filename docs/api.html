@@ -14,9 +14,12 @@
 
 <h1>APIリファレンス</h1>
 <p>npmには未公開のため、クローンしたモノレポ内でワークスペースとして利用します。取得系APIはすべて判別共用体の <code>Result&lt;T&gt;</code> を返します（fail-closed）。</p>
-<pre><code>type Result&lt;T&gt; =
-  | { ok: true; data: T; source: { name: string; url: string; retrievedAt: string; publishedAt?: string } }
-  | { ok: false; error: { kind: string; message: string } };</code></pre>
+<pre><code class="language-ts">type SourceInfo = { name: string; url: string; retrievedAt: string; publishedAt?: string };
+type Result&lt;T&gt; =
+  | { ok: true; data: T; source: SourceInfo; disclaimer: string }
+  | { ok: false; error: { kind: "network" | "http" | "parse" | "not-found" | "invalid-input" | "io"; message: string };
+      source?: SourceInfo; disclaimer: string };
+</code></pre>
 <p>成功時は <code>source</code>（出典名・URL・取得時刻、発表時刻がある場合は <code>publishedAt</code>）を表示側でも併記してください。失敗時はデータをでっち上げずエラーとして扱ってください。ネットワーク取得の既定タイムアウトは10秒で、多くの関数で <code>timeoutMs</code> オプションにより変更できます。不正な入力・タイムアウト値もエラーになります。</p>
 <h2>@safety-kit-jp/core</h2>
 <table><tr><th>関数</th><th>内容</th><th>通信</th></tr>
@@ -32,7 +35,7 @@
 <h3>ハザードタイルキャッシュ</h3>
 <p><code>HazardTileCache</code> はレイヤー＋zoom＋タイル座標をキーとするメモリ内LRUキャッシュです。既定はプロセス共通で最大256タイル・TTL 24時間のため、長寿命プロセスでは古いタイルを返す場合があります（各レイヤーの <code>tileFetchedAt</code> / <code>tileFromCache</code> で鮮度を確認できます）。<code>getHazardAt</code> の <code>tileCache</code> オプションに自前のキャッシュを注入でき、<code>false</code> で無効化して常に取得し直せます。エラー・解析失敗はキャッシュされません。</p>
 <h3>利用例</h3>
-<pre><code>import { getWarnings, getHazardAt, geocodeAddress, getElevation, getSeismicHazard } from "@safety-kit-jp/core";
+<pre><code class="language-ts">import { getWarnings, getHazardAt, geocodeAddress, getElevation, getSeismicHazard } from "@safety-kit-jp/core";
 
 const warnings = await getWarnings({ area: "神奈川" });
 if (!warnings.ok) console.error(warnings.error); // fail-closed
@@ -57,7 +60,7 @@ if (seismic.ok) for (const p of seismic.data.probabilities) console.log(p.labelJ
 <li><code>petAccompanied: true</code> は公式出典で同行可と確認できた避難所のみを返します。収録は現在2件のみで、不明（大半）・未表示は同行不可を意味しません。</li>
 <li><code>prefectures</code> で検索対象の都道府県名／コードを絞れます（省略時は全国）。</li>
 </ul>
-<pre><code>import { searchShelters } from "@safety-kit-jp/shelters";
+<pre><code class="language-ts">import { searchShelters } from "@safety-kit-jp/shelters";
 const res = searchShelters({ lat: 35.4657, lon: 139.6223, disasterType: "tsunami" });
 if (res.ok) {
   for (const h of res.data.hits) console.log(h.distanceKm, h.name, h.address, h.pet.status);

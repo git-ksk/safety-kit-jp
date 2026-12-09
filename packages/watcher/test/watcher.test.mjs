@@ -827,3 +827,187 @@ test("pollOnce: invalid minScale/quakeLimit fails closed, state unchanged", asyn
     assert.match(outcome.errors[0], /invalid configuration/);
   }
 });
+
+test("entry validation: normalizeWatchConfig/resolveIntervalSec reject wrong types", () => {
+  assert.throws(() => normalizeWatchConfig(null), TypeError);
+  assert.throws(() => normalizeWatchConfig({ area: 123 }), TypeError);
+  assert.throws(() => normalizeWatchConfig({ minScale: Number.NaN }), TypeError);
+  assert.throws(() => normalizeWatchConfig({ minScale: "30" }), TypeError);
+  assert.deepEqual(normalizeWatchConfig({ minScale: 30 }), { minScale: 30 });
+  // Explicit null is invalid input, not a silent default.
+  assert.equal(resolveIntervalSec(null).ok, false);
+  assert.equal(resolveIntervalSec("300").ok, false);
+  assert.equal(resolveIntervalSec(undefined).data, 300);
+});
+
+test("entry validation: pollOnce rejects malformed options, state untouched", async () => {
+  const prev = snapshotState([heavyRain], [quake1]);
+  const base = {
+    prev,
+    sinks: [createStdoutSink(() => assert.fail("must not notify"))],
+    fetchWarnings: () => assert.fail("must not fetch"),
+    fetchQuakes: () => assert.fail("must not fetch"),
+    log: () => {},
+  };
+  const badOptions = [
+    null,
+    { ...base, sinks: undefined },
+    { ...base, sinks: [{ name: "x" }] },
+    { ...base, area: 123 },
+    { ...base, lang: "fr" },
+    { ...base, dryRun: "yes" },
+    { ...base, notifyInitial: 1 },
+    { ...base, log: "loud" },
+    { ...base, prev: { version: 1, warnings: [] } },
+    { ...base, prev: "state" },
+  ];
+  for (const options of badOptions) {
+    const outcome = await pollOnce(options);
+    assert.equal(outcome.status, "fetch-failed", JSON.stringify(options));
+    assert.match(outcome.errors[0], /invalid configuration/);
+    assert.deepEqual(outcome.events, []);
+  }
+  // Malformed fetcher Results / now() are fetch failures, not crashes.
+  for (const extra of [
+    { fetchWarnings: async () => ({ ok: true, data: {}, source: warnSource }),
+      fetchQuakes: okQuakes([]) },
+    { fetchWarnings: okWarnings([]), fetchQuakes: async () => null },
+    { fetchWarnings: okWarnings([]), fetchQuakes: okQuakes([]),
+      now: () => new Date(Number.NaN) },
+  ]) {
+    const outcome = await pollOnce({ ...base, ...extra });
+    assert.equal(outcome.status, "fetch-failed");
+    assert.equal(outcome.nextState, prev);
+  }
+});
+
+test("entry validation: watchLoop rejects NaN maxCycles and empty statePath up front", async () => {
+  const base = {
+    sinks: [createStdoutSink(() => {})],
+    fetchWarnings: okWarnings([]),
+    fetchQuakes: okQuakes([]),
+    sleep: async () => {},
+    log: () => {},
+  };
+  for (const extra of [
+    { maxCycles: Number.NaN },
+    { maxCycles: 0 },
+    { maxCycles: 1.5 },
+    { statePath: "" },
+    { statePath: 123 },
+    { intervalSec: null },
+    { lang: "fr" },
+    { sleep: 5 },
+  ]) {
+    const res = await watchLoop({ ...base, ...extra });
+    assert.equal(res.ok, false, JSON.stringify(extra));
+    assert.equal(res.error.kind, "invalid-input");
+  }
+  const okRes = await watchLoop({ ...base, maxCycles: 1 });
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.data.cycles, 1);
+});
+
+test("entry validation: state file paths and malformed state fail closed", async () => {
+  assert.equal((await loadStateFile("")).error.kind, "invalid-input");
+  assert.equal((await loadStateFile(null)).error.kind, "invalid-input");
+  assert.equal(parseState(123).ok, false);
+  const dir = await mkdtemp(join(tmpdir(), "skj-watch-"));
+  const path = join(dir, "state.json");
+  assert.equal((await saveStateFile(path, undefined)).error.kind, "invalid-input");
+  assert.equal((await saveStateFile(path, { version: 1 })).error.kind, "invalid-input");
+  // Nothing was written: a later load is still a clean first run.
+  const loaded = await loadStateFile(path);
+  assert.equal(loaded.ok, true);
+  assert.equal(loaded.data, null);
+});
+
+test("entry validation: sink factories and formatEventMessage reject wrong types", async () => {
+  assert.throws(() => createStdoutSink("write"), TypeError);
+  assert.throws(() => createMacOsSink("run"), TypeError);
+  const throwing = createStdoutSink(() => { throw new Error("disk full"); });
+  const event = {
+    kind: "quake-new", key: "k", title: "t", body: "b", source: quakeSource,
+  };
+  assert.equal((await throwing.send(event)).ok, false);
+  assert.equal(createNtfySink(123).ok, false);
+  assert.equal(createNtfySink("https://ntfy.sh/topic", null).ok, false);
+  assert.equal(
+    createNtfySink("https://ntfy.sh/topic", { timeoutMs: null }).ok, false);
+  assert.equal(
+    createDiscordSink("https://example.invalid/hook", { fetchFn: "fetch" }).ok,
+    false);
+  const badFetch = createNtfySink("https://ntfy.sh/topic", {
+    fetchFn: async () => null,
+  });
+  assert.equal(badFetch.ok, true);
+  assert.equal((await badFetch.data.send(event)).ok, false);
+  const badRunner = createMacOsSink(async () => null);
+  assert.equal((await badRunner.send(event)).ok, false);
+  assert.throws(() => formatEventMessage(null), TypeError);
+  assert.throws(() => formatEventMessage({ ...event, locale: "fr" }), TypeError);
+  assert.throws(
+    () => formatEventMessage({ ...event, source: { name: "x", url: "u", retrievedAt: "" } }),
+    TypeError);
+});
+
+test("garbage attribution never reaches a notification (fail-closed)", async () => {
+  const garbageSources = [
+    { name: "", url: "", retrievedAt: "garbage" },
+    { name: "気象庁", url: "https://example.invalid/", retrievedAt: "garbage" },
+    { name: "", url: "https://example.invalid/", retrievedAt: "2026-12-09T00:00:00.000Z" },
+    { name: "気象庁", url: "", retrievedAt: "2026-12-09T00:00:00.000Z" },
+    { name: "気象庁", url: "https://example.invalid/", retrievedAt: "" },
+    null,
+    undefined,
+  ];
+  for (const source of garbageSources) {
+    // formatEventMessage refuses to render it.
+    assert.throws(
+      () => formatEventMessage({ kind: "warning-new", key: "k", title: "t", body: "b", source }),
+      TypeError,
+      JSON.stringify(source),
+    );
+    // diffState refuses to build events carrying it.
+    assert.throws(
+      () => diffState(null, [heavyRain], [], { warnings: source, quakes: quakeSource }, { notifyInitial: true }),
+      TypeError,
+      JSON.stringify(source),
+    );
+  }
+
+  // An injected fetcher returning ok with garbage attribution is a
+  // malformed Result: cycle skipped, state untouched, no events.
+  const outcome = await pollOnce({
+    prev: null,
+    sinks: [],
+    log: () => {},
+    fetchWarnings: async () => ({
+      ok: true,
+      data: { warnings: [heavyRain], areas: [] },
+      source: { name: "", url: "", retrievedAt: "garbage" },
+      disclaimer: "d",
+    }),
+    fetchQuakes: async () => ({
+      ok: true, data: [], source: quakeSource, disclaimer: "d",
+    }),
+  });
+  assert.equal(outcome.status, "fetch-failed");
+  assert.deepEqual(outcome.events, []);
+  assert.equal(outcome.nextState, null);
+
+  // A restored pending notification with garbage attribution makes
+  // the whole state file malformed instead of being re-sent.
+  const state = snapshotState([heavyRain], [quake1]);
+  state.pending = [{
+    sink: "stdout",
+    attempts: 1,
+    firstFailedAt: "2026-12-09T00:00:00.000Z",
+    lastError: "boom",
+    event: {
+      kind: "warning-new", key: "k", title: "t", body: "b",
+      source: { name: "", url: "", retrievedAt: "garbage" },
+    },
+  }];
+  assert.equal(parseState(serializeState(state)).ok, false);
+});

@@ -30,7 +30,7 @@ function hangingFetch(url, init) {
 test("resolveTimeoutMs applies the default and rejects invalid values", () => {
   assert.equal(resolveTimeoutMs().data, DEFAULT_FETCH_TIMEOUT_MS);
   assert.equal(resolveTimeoutMs(250).data, 250);
-  for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+  for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, null, "250"]) {
     const res = resolveTimeoutMs(bad);
     assert.equal(res.ok, false);
     assert.equal(res.error.kind, "invalid-input");

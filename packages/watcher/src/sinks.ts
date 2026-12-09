@@ -55,9 +55,47 @@ export interface WatchEvent {
 export const SHORT_DISCLAIMER =
   "※公式の緊急速報の代替ではありません。自治体・気象庁の公式情報を確認してください。";
 
+/**
+ * True only for attribution a notification may carry: a non-empty
+ * source name and URL and a parseable retrieval timestamp (and a
+ * parseable publishedAt when present). Empty/garbage attribution
+ * must fail closed everywhere it can reach a notification —
+ * injected fetchers, restored pending state, hand-built events —
+ * never print as "出典:  / 取得時刻: garbage".
+ */
+export function isValidAttribution(source: unknown): source is SourceInfo {
+  if (typeof source !== "object" || source === null) return false;
+  const s = source as Partial<SourceInfo>;
+  return (
+    typeof s.name === "string" && s.name.trim().length > 0 &&
+    typeof s.url === "string" && s.url.trim().length > 0 &&
+    typeof s.retrievedAt === "string" &&
+    Number.isFinite(Date.parse(s.retrievedAt)) &&
+    (s.publishedAt === undefined ||
+      (typeof s.publishedAt === "string" &&
+        Number.isFinite(Date.parse(s.publishedAt))))
+  );
+}
+
 /** Format one event as a plain-text notification message. */
 export function formatEventMessage(event: WatchEvent): string {
+  // No Result channel: a malformed event / unknown locale would crash
+  // on the label lookup or emit an unattributed message, so reject
+  // loudly instead. Events built by pollOnce/parseState always pass.
+  if (
+    typeof event !== "object" || event === null ||
+    typeof event.title !== "string" || typeof event.body !== "string" ||
+    !isValidAttribution(event.source)
+  ) {
+    throw new TypeError(
+      "event must have title, body and source {name, url, retrievedAt} " +
+        "with non-empty name/url and a valid retrievedAt date",
+    );
+  }
   const locale = event.locale ?? "ja";
+  if (locale !== "ja" && locale !== "easy" && locale !== "en") {
+    throw new TypeError(`event.locale must be one of ja | easy | en, got ${String(locale)}`);
+  }
   const labels = {
     ja: { time: "発表・発生時刻", source: "出典", retrieved: "取得時刻" },
     easy: { time: "知らせの時刻", source: "出どころ", retrieved: "取った時刻" },
@@ -93,10 +131,18 @@ function sinkErr(error: string): SinkResult {
 export function createStdoutSink(
   write: (line: string) => void = (line) => console.log(line),
 ): NotificationSink {
+  if (typeof write !== "function") {
+    throw new TypeError("write must be a function");
+  }
   return {
     name: "stdout",
     async send(event) {
-      write(formatEventMessage(event));
+      // Sink failures are values, never throws (see module comment).
+      try {
+        write(formatEventMessage(event));
+      } catch (e) {
+        return sinkErr(`stdout sink failed: ${(e as Error)?.message ?? String(e)}`);
+      }
       return sinkOk();
     },
   };
@@ -106,6 +152,9 @@ function parseHttpUrl(
   value: string,
   label: string,
 ): Result<URL> {
+  if (typeof value !== "string" || value.length === 0) {
+    return err("invalid-input", `${label} must be a non-empty string URL`);
+  }
   let url: URL;
   try {
     url = new URL(value);
@@ -122,6 +171,21 @@ export interface HttpSinkOptions {
   fetchFn?: FetchFn;
   /** Per-request timeout in ms (default DEFAULT_FETCH_TIMEOUT_MS). */
   timeoutMs?: number;
+}
+
+/** Validate sink options at creation, not on first send. */
+function validateHttpSinkOptions(
+  options: HttpSinkOptions,
+): Result<HttpSinkOptions> {
+  if (typeof options !== "object" || options === null || Array.isArray(options)) {
+    return err("invalid-input", "sink options must be an object");
+  }
+  if (options.fetchFn !== undefined && typeof options.fetchFn !== "function") {
+    return err("invalid-input", "fetchFn must be a function");
+  }
+  const timeout = resolveTimeoutMs(options.timeoutMs);
+  if (!timeout.ok) return timeout;
+  return ok(options, { name: "", url: "", retrievedAt: new Date().toISOString() });
 }
 
 async function postToSink(
@@ -143,7 +207,10 @@ async function postToSink(
     });
   } catch (e) {
     // Deliberately no URL here: the target URL is a credential.
-    return sinkErr(`${label} request failed: ${(e as Error).message}`);
+    return sinkErr(`${label} request failed: ${(e as Error)?.message ?? String(e)}`);
+  }
+  if (typeof res !== "object" || res === null || typeof res.ok !== "boolean") {
+    return sinkErr(`${label} request failed: fetch returned a malformed response`);
   }
   if (!res.ok) {
     return sinkErr(`${label} request failed: HTTP ${res.status}`);
@@ -162,6 +229,8 @@ export function createNtfySink(
 ): Result<NotificationSink> {
   const parsed = parseHttpUrl(topicUrl, "ntfy topic URL");
   if (!parsed.ok) return parsed;
+  const validOptions = validateHttpSinkOptions(options);
+  if (!validOptions.ok) return validOptions;
   const url = parsed.data;
   return ok(
     {
@@ -200,6 +269,8 @@ export function createDiscordSink(
 ): Result<NotificationSink> {
   const parsed = parseHttpUrl(webhookUrl, "Discord webhook URL");
   if (!parsed.ok) return parsed;
+  const validOptions = validateHttpSinkOptions(options);
+  if (!validOptions.ok) return validOptions;
   const url = parsed.data;
   return ok(
     {
@@ -253,6 +324,9 @@ const defaultRunner: CommandRunner = (command, args) =>
 export function createMacOsSink(
   runner: CommandRunner = defaultRunner,
 ): NotificationSink {
+  if (typeof runner !== "function") {
+    throw new TypeError("runner must be a function");
+  }
   return {
     name: "macos",
     async send(event) {
@@ -265,7 +339,12 @@ export function createMacOsSink(
       try {
         result = await runner("osascript", ["-e", script, event.title, body]);
       } catch (e) {
-        return sinkErr(`macOS notification failed: ${(e as Error).message}`);
+        return sinkErr(
+          `macOS notification failed: ${(e as Error)?.message ?? String(e)}`,
+        );
+      }
+      if (typeof result !== "object" || result === null || typeof result.stderr !== "string") {
+        return sinkErr("macOS notification failed: runner returned a malformed result");
       }
       if (result.code !== 0) {
         const detail = result.stderr.trim();

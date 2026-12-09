@@ -3,14 +3,17 @@ import assert from "node:assert/strict";
 import {
   clearDefaultHazardTileCache,
   getHazardAt,
+  HazardTileCache,
+} from "../dist/index.js";
+// Internal helpers, not part of the public API (see public-api.test.mjs).
+import {
   HAZARD_TILE_SIZE_PX,
   hazardTilePixelAt,
-  HazardTileCache,
   inundationDepthBandForPixel,
   landslideZoneForPixel,
   pngPixelAt,
   tilePixelForLatLon,
-} from "../dist/index.js";
+} from "../dist/hazard.js";
 
 // 2x2 RGBA PNG: (255,0,0,255) (0,0,0,0) / (0,128,255,128) (10,20,30,40)
 const PNG_2X2 = Buffer.from(

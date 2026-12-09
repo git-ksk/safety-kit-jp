@@ -1,8 +1,115 @@
-export * from "./types.js";
-export * from "./warnings.js";
-export * from "./quakes.js";
-export * from "./hazard.js";
-export * from "./geocode.js";
-export * from "./elevation.js";
-export * from "./seismic.js";
-export * from "./i18n.js";
+/**
+ * Public API of @safety-kit-jp/core.
+ *
+ * This is an explicit export list (no `export *`): only the names below
+ * are part of the published contract. Internal helpers (parsers, URL /
+ * source-name constants, pixel/legend interpreters, fetch plumbing) stay
+ * inside their modules; the package `exports` map exposes only "." and
+ * "./package.json", so they cannot be deep-imported by consumers either.
+ * Core's own tests import those internals via relative `../dist/*.js`
+ * paths, which bypass the exports map.
+ *
+ * Kept public beyond the main data clients:
+ * - Types appearing in public signatures / result shapes, so consumers
+ *   can name them.
+ * - Shared primitives other workspace packages import from the package
+ *   root (ok/err, DISASTER_TYPES, DISASTER_TYPE_BIT,
+ *   disasterTypesFromMask, DEFAULT_FETCH_TIMEOUT_MS, USER_AGENT,
+ *   resolveTimeoutMs, JSHIS_CASE_LABELS_JA); the exports map blocks
+ *   deep imports, so removing them would break those packages.
+ *
+ * The runtime + type surface is locked by the repo-root
+ * test/public-api.test.mjs (all packages, via their exports maps).
+ */
+
+export {
+  DEFAULT_FETCH_TIMEOUT_MS,
+  DISASTER_TYPES,
+  DISASTER_TYPE_BIT,
+  GENERAL_DISCLAIMER,
+  USER_AGENT,
+  disasterTypesFromMask,
+  err,
+  ok,
+  resolveTimeoutMs,
+} from "./types.js";
+export type {
+  DisasterType,
+  FetchError,
+  FetchFn,
+  Result,
+  ShelterKind,
+  ShelterRecord,
+  SourceInfo,
+} from "./types.js";
+
+export { getWarnings } from "./warnings.js";
+export type {
+  GetWarningsOptions,
+  WarningArea,
+  WarningItem,
+  WarningsData,
+} from "./warnings.js";
+
+export { getQuakes } from "./quakes.js";
+export type { GetQuakesOptions, Quake } from "./quakes.js";
+
+export {
+  HAZARD_LAYERS,
+  HazardTileCache,
+  clearDefaultHazardTileCache,
+  getHazardAt,
+} from "./hazard.js";
+export type {
+  GetHazardOptions,
+  HazardAtPoint,
+  HazardLayer,
+  HazardLayerId,
+  HazardLayerResult,
+  HazardStatus,
+  HazardTileCacheEntry,
+  HazardTileCacheOptions,
+  InundationDepthBand,
+  LandslideZone,
+  Rgba,
+  TilePixel,
+} from "./hazard.js";
+
+export { geocodeAddress } from "./geocode.js";
+export type {
+  GeocodeAddressOptions,
+  GeocodeCandidate,
+  GeocodeData,
+  GeocodeSelection,
+} from "./geocode.js";
+
+export { getElevation } from "./elevation.js";
+export type {
+  ElevationData,
+  ElevationPoint,
+  GetElevationOptions,
+} from "./elevation.js";
+
+export { JSHIS_CASE_LABELS_JA, getSeismicHazard } from "./seismic.js";
+export type {
+  GetSeismicHazardOptions,
+  JshisCase,
+  JshisVersion,
+  SeismicBandProbability,
+  SeismicHazardData,
+  SeismicHazardPoint,
+  SeismicIntensityAttr,
+} from "./seismic.js";
+
+export {
+  LOCALIZED_WARNINGS_DISCLAIMER,
+  WARNING_LOCALES,
+  formatWarnings,
+  isWarningLocale,
+  localizeWarning,
+} from "./i18n.js";
+export type {
+  LocalizedWarning,
+  WarningLevel,
+  WarningLocale,
+} from "./i18n.js";
