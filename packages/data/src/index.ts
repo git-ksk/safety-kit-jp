@@ -345,7 +345,12 @@ export interface PetAccompaniment {
   appliesTo?: ShelterKind | "both";
 }
 
-const PET_UNKNOWN: PetAccompaniment = { status: "unknown" };
+// Fresh object per call: a shared singleton would let a caller
+// mutating one result (status = "allowed") poison every later
+// unknown lookup in the process with an unsourced claim.
+function petUnknown(): PetAccompaniment {
+  return { status: "unknown" };
+}
 
 function isNonEmptyString(v: unknown): v is string {
   return typeof v === "string" && v.trim().length > 0;
@@ -572,7 +577,7 @@ export function petStatusForShelter(
             context.disasterType,
           ))))
   ) {
-    return PET_UNKNOWN;
+    return petUnknown();
   }
   const usable = records.filter(
     (r) =>
@@ -596,14 +601,14 @@ export function petStatusForShelter(
         ((shelter.commonId && r.commonId === shelter.commonId) ||
           r.name === shelter.name),
     );
-    if (malformedMatches) return PET_UNKNOWN;
+    if (malformedMatches) return petUnknown();
   }
   let matches = shelter.commonId
     ? usable.filter((r) => r.commonId === shelter.commonId)
     : [];
   if (matches.length === 0) {
     if (!Number.isFinite(shelter.lat) || !Number.isFinite(shelter.lon)) {
-      return PET_UNKNOWN;
+      return petUnknown();
     }
     matches = usable.filter((r) => {
       if (r.commonId || r.name !== shelter.name) return false;
@@ -635,8 +640,8 @@ export function petStatusForShelter(
     }
     resolved.push({ record: m, status: m.status });
   }
-  if (resolved.length === 0) return PET_UNKNOWN;
-  if (new Set(resolved.map((r) => r.status)).size > 1) return PET_UNKNOWN;
+  if (resolved.length === 0) return petUnknown();
+  if (new Set(resolved.map((r) => r.status)).size > 1) return petUnknown();
   // Agreeing statuses with different scopes still cannot be merged
   // into one claim (dropping a scope would widen it): unknown.
   const scopeKey = (r: PetStatusRecord) =>
@@ -646,16 +651,18 @@ export function petStatusForShelter(
       r.appliesTo ?? null,
     ]);
   if (new Set(resolved.map((r) => scopeKey(r.record))).size > 1) {
-    return PET_UNKNOWN;
+    return petUnknown();
   }
   const m = resolved[0].record;
+  // Copy source/scope: sharing them would let caller mutation
+  // rewrite the overlay record (and later lookups) in place.
   return {
     status: resolved[0].status,
-    source: m.source,
+    source: { ...m.source },
     note: m.note,
-    ...(m.disasterTypes ? { disasterTypes: m.disasterTypes } : {}),
+    ...(m.disasterTypes ? { disasterTypes: [...m.disasterTypes] } : {}),
     ...(m.notAllowedDisasterTypes
-      ? { notAllowedDisasterTypes: m.notAllowedDisasterTypes }
+      ? { notAllowedDisasterTypes: [...m.notAllowedDisasterTypes] }
       : {}),
     ...(m.appliesTo ? { appliesTo: m.appliesTo } : {}),
   };

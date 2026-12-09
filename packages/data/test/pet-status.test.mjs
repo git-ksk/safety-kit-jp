@@ -290,3 +290,27 @@ test("bundled scope: Himeji/Funabashi earthquake-only rows are not flood-allowed
     );
   }
 });
+
+test("pet results are not shared objects a caller can poison", () => {
+  const unknown = petStatusForShelter(shelter, []);
+  assert.equal(unknown.status, "unknown");
+  unknown.status = "allowed";
+  // A later unknown lookup must still be unknown, never the
+  // unsourced "allowed" written into the earlier result.
+  assert.equal(petStatusForShelter(shelter, []).status, "unknown");
+
+  const record = {
+    name: shelter.name, commonId: "E1", status: "allowed",
+    disasterTypes: ["earthquake"], source: { ...source },
+  };
+  const hit = petStatusForShelter(shelter, [record]);
+  assert.equal(hit.status, "allowed");
+  hit.source.url = "https://example.invalid/forged";
+  hit.disasterTypes.push("flood");
+  assert.equal(record.source.url, source.url);
+  assert.deepEqual(record.disasterTypes, ["earthquake"]);
+  const again = petStatusForShelter(shelter, [record], {
+    disasterType: "flood",
+  });
+  assert.equal(again.status, "unknown");
+});

@@ -442,7 +442,10 @@ export function searchShelters(
       disasterType: options.disasterType,
     });
     if (options.petAccompanied && pet.status !== "allowed") continue;
-    hits.push({ ...r, distanceKm, pet });
+    // Copy disasterTypes: hits must not alias the (possibly cached
+    // or caller-owned) record array, or mutating a hit would
+    // rewrite the designation later searches filter on.
+    hits.push({ ...r, disasterTypes: [...r.disasterTypes], distanceKm, pet });
   }
   hits.sort((a, b) => a.distanceKm - b.distanceKm);
 
