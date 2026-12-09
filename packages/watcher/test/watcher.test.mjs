@@ -66,6 +66,7 @@ const quake1 = {
   lon: 139.6,
   maxScale: 30,
   maxScaleLabel: "震度3",
+  tsunami: "None",
 };
 const quake2 = { ...quake1, time: "2026-12-09 01:02:00", maxScale: 40, maxScaleLabel: "震度4" };
 
@@ -95,11 +96,13 @@ test("diff: new warning, cleared warning, new quake, no change", () => {
   assert.match(events[0].title, /解除/);
   assert.match(events[0].title, /大雨警報/);
 
-  // New quake; a revised report of the known quake does not re-notify.
+  // New quake plus a severity-upgrade revision of the known quake
+  // （震度3 -> 震度4): both notify; the revision is marked 続報.
   const revised = { ...quake1, magnitude: 4.4, maxScale: 40, maxScaleLabel: "震度4" };
   events = diffState(prev, [heavyRain], [quake2, revised], sources);
-  assert.deepEqual(events.map((e) => e.kind), ["quake-new"]);
+  assert.deepEqual(events.map((e) => e.kind), ["quake-new", "quake-new"]);
   assert.match(events[0].title, /震度4/);
+  assert.match(events[1].title, /続報・引き上げ/);
 });
 
 test("state persistence round-trip and fail-closed parsing", async () => {
@@ -1495,4 +1498,93 @@ test("minUrgency: pollOnce does not queue skipped events for retry", async () =>
   assert.equal(outcome.pendingNotifications, 0);
   assert.equal(outcome.nextState.pending, undefined);
   assert.ok(logs.some((l) => /skipped for sink discord/.test(l)), logs.join("\n"));
+  // Skipped is in the outcome, not only in the log.
+  assert.equal(outcome.skippedCount, 1);
+  assert.deepEqual(outcome.skippedNotifications, [
+    { sink: "discord", eventTitle: outcome.events[0].title, urgency: "quiet" },
+  ]);
+});
+
+test("tsunami: assessment floors urgency and is shown in the body", () => {
+  const quakeWith = (tsunami, maxScale = 30) =>
+    diffState(
+      null,
+      [],
+      [{ ...quake1, maxScale, tsunami }],
+      sources,
+      { notifyInitial: true },
+    )[0];
+  const warning = quakeWith("Warning");
+  assert.equal(warning.urgency, "critical");
+  assert.match(warning.body, /津波警報・注意報が発表されています/);
+  assert.match(warning.body, /大津波警報か津波警報かの区別/);
+  assert.equal(quakeWith("Watch").urgency, "normal");
+  assert.match(quakeWith("Watch").body, /津波注意報/);
+  for (const t of ["Checking", "Unknown", undefined, "SomethingNew"]) {
+    const e = quakeWith(t);
+    assert.equal(e.urgency, "normal", String(t));
+    assert.match(e.body, /津波なしではありません/, String(t));
+  }
+  assert.equal(quakeWith("None").urgency, "quiet");
+  assert.match(quakeWith("None").body, /津波の心配はない/);
+  assert.equal(quakeWith("NonEffective").urgency, "quiet");
+  assert.match(quakeWith("NonEffective").body, /若干の海面変動/);
+  assert.equal(quakeWith("None", 45).urgency, "critical");
+});
+
+test("quake revision: upgrade re-notifies, unchanged/downgrade do not", () => {
+  const prev = snapshotState([], [quake1]);
+  assert.deepEqual(diffState(prev, [], [{ ...quake1, magnitude: 9.9 }], sources), []);
+  const tsunamiUp = diffState(prev, [], [{ ...quake1, tsunami: "Warning" }], sources);
+  assert.equal(tsunamiUp.length, 1);
+  assert.equal(tsunamiUp[0].urgency, "critical");
+  assert.match(tsunamiUp[0].title, /続報・引き上げ/);
+  const strong = snapshotState([], [{ ...quake1, maxScale: 45, maxScaleLabel: "震度5弱" }]);
+  assert.deepEqual(diffState(strong, [], [quake1], sources), []);
+  const legacy = { ...prev, quakes: prev.quakes.map((e) => e.split("#rev:")[0]) };
+  assert.deepEqual(
+    diffState(legacy, [], [{ ...quake1, maxScale: 70, tsunami: "Warning" }], sources),
+    [],
+  );
+});
+
+test("pollOnce: dry-run reflects min-urgency would-skip vs would-notify", async () => {
+  const filtered = withMinUrgency(
+    { name: "discord", send: async () => assert.fail("dry-run must not send") },
+    "normal",
+  ).data;
+  const open = { name: "stdout", send: async () => assert.fail("dry-run must not send") };
+  const logs = [];
+  const prev = snapshotState([], []);
+  const outcome = await pollOnce({
+    prev,
+    sinks: [filtered, open],
+    dryRun: true,
+    fetchWarnings: okWarnings([strongWind]),
+    fetchQuakes: okQuakes([]),
+    log: (line) => logs.push(line),
+  });
+  assert.equal(outcome.skippedCount, 1);
+  assert.equal(outcome.skippedNotifications[0].sink, "discord");
+  assert.ok(logs.some((l) => /would skip notification for sink discord/.test(l)), logs.join("\n"));
+  assert.ok(logs.some((l) => /would notify: sink\(s\) stdout/.test(l)), logs.join("\n"));
+  assert.equal(outcome.nextState, prev);
+});
+
+test("discord sink: malformed event is a value, mentions are disabled", async () => {
+  const calls = [];
+  const sink = createDiscordSink("https://discord.example.invalid/webhook", {
+    fetchFn: async (url, init) => {
+      calls.push({ url, init });
+      return { ok: true, status: 204, text: async () => "" };
+    },
+  }).data;
+  const [event] = diffState(null, [heavyRain], [], sources, { notifyInitial: true });
+  const bad = await sink.send({ ...event, urgency: "loud" });
+  assert.equal(bad.ok, false);
+  assert.equal(calls.length, 0);
+  const okRes = await sink.send({ ...event, body: "@everyone 大雨" });
+  assert.equal(okRes.ok, true);
+  const payload = JSON.parse(calls[0].init.body);
+  assert.deepEqual(payload.allowed_mentions, { parse: [] });
 });

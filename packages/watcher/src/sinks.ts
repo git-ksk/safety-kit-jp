@@ -413,7 +413,16 @@ export function createDiscordSink(
     {
       name: "discord",
       async send(event) {
-        const message = formatEventMessage(event);
+        // Sink failures are values, never throws (see module comment):
+        // a malformed event must not crash the loop via this sink.
+        let message: string;
+        try {
+          message = formatEventMessage(event);
+        } catch (e) {
+          return sinkErr(
+            `Discord sink failed: ${(e as Error)?.message ?? String(e)}`,
+          );
+        }
         const content =
           message.length > DISCORD_CONTENT_LIMIT
             ? `${message.slice(0, DISCORD_CONTENT_LIMIT - 1)}…`
@@ -423,7 +432,13 @@ export function createDiscordSink(
           url,
           {
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ content }),
+            // Never ping @everyone/@here/roles/users from warning
+            // text: mentions are disabled at the API level, not just
+            // by not writing them ourselves.
+            body: JSON.stringify({
+              content,
+              allowed_mentions: { parse: [] },
+            }),
           },
           options,
         );

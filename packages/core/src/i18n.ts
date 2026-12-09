@@ -408,12 +408,18 @@ interface ParsedKind {
 }
 
 function parseKindName(kindName: string): ParsedKind | undefined {
-  const exact = EXACT_KINDS[kindName];
+  // Object.hasOwn: inherited names ("toString", "constructor", ...)
+  // are not dictionary entries and must fail closed as unknown.
+  const exact = Object.hasOwn(EXACT_KINDS, kindName)
+    ? EXACT_KINDS[kindName]
+    : undefined;
   if (exact) return exact;
   for (const { suffix, level } of LEVEL_SUFFIXES) {
     if (kindName.endsWith(suffix) && kindName.length > suffix.length) {
       const phenomenonJa = kindName.slice(0, -suffix.length);
-      if (phenomenonJa in PHENOMENA) return { phenomenonJa, level };
+      if (Object.hasOwn(PHENOMENA, phenomenonJa)) {
+        return { phenomenonJa, level };
+      }
       return undefined;
     }
   }
@@ -440,7 +446,9 @@ export function warningLevelForKind(kindName: string): WarningLevel {
       `kindName must be a string, got ${kindName === null ? "null" : typeof kindName}`,
     );
   }
-  const exact = EXACT_KINDS[kindName];
+  const exact = Object.hasOwn(EXACT_KINDS, kindName)
+    ? EXACT_KINDS[kindName]
+    : undefined;
   if (exact) return exact.level;
   for (const { suffix, level } of LEVEL_SUFFIXES) {
     if (kindName.endsWith(suffix) && kindName.length > suffix.length) {

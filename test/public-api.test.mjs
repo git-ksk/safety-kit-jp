@@ -188,6 +188,7 @@ const SURFACE = {
       "PollOutcome",
       "SinkFailure",
       "SinkResult",
+      "SkippedNotification",
       "TestNotificationResult",
       "WarningSnapshotEntry",
       "WatchConfig",

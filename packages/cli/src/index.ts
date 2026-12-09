@@ -291,8 +291,12 @@ macOS通知へ中継します（既定は標準出力、5分間隔・最小60秒
 通知先URLは環境変数 SAFETY_KIT_JP_NTFY_URL /
 SAFETY_KIT_JP_DISCORD_WEBHOOK_URL でも指定できます。状態ファイルの
 既定は ~/.safety-kit-jp/watch-state.json です。
-各通知には緊急度 quiet（注意報・解除・震度3以下）/ normal（警報・
-震度4）/ critical（特別警報・大津波警報・震度5弱以上）が付きます。
+各通知には緊急度 quiet（注意報・解除・震度3以下で津波の心配なし）/
+normal（警報・震度4・津波注意報・津波確認中/不明）/ critical
+（特別警報・震度5弱以上・地震情報で津波警報/注意報発表中）が付きます。
+注意: 津波警報・注意報そのもの（対象沿岸・到達予想時刻・大津波警報との
+区別）は取得しておらず、地震情報の津波区分で緊急度を引き上げるだけです。
+津波の公式情報は気象庁・自治体で確認してください。
 --min-urgency discord=normal,macos=critical のように通知先ごとの
 最小緊急度を指定すると、それ未満の通知はその通知先へ送られません
 （例: Discordには警報以上だけ、macOSは重大だけ鳴らす）。指定した
@@ -933,6 +937,7 @@ export async function main(
       console.log(
         `[watch] 警報・注意報 ${outcome.warningsCount}件 / 地震 ${outcome.quakesCount}件 / ` +
           `通知イベント ${outcome.events.length}件` +
+          `${outcome.skippedCount ? ` / 最小緊急度フィルタで${common.dryRun ? "送信されない見込み" : "送信されなかった通知"} ${outcome.skippedCount}件（${outcome.skippedNotifications.map((x) => x.sink).join(",")}）` : ""}` +
           `${outcome.pendingNotifications ? ` / 未達通知 ${outcome.pendingNotifications}件（次回再送）` : ""}` +
           `${outcome.baseline ? "（初回ベースライン）" : ""}` +
           `${outcome.configChanged ? "（設定変更のため再ベースライン）" : ""}` +

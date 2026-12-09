@@ -215,3 +215,14 @@ test("warningLevelForKind: no level basis is unknown, never invented", () => {
   assert.throws(() => warningLevelForKind(null), TypeError);
   assert.throws(() => warningLevelForKind(undefined), TypeError);
 });
+
+test("inherited property names are unknown kinds, never dictionary hits", () => {
+  for (const name of ["toString", "constructor", "hasOwnProperty", "__proto__"]) {
+    assert.equal(warningLevelForKind(name), "unknown", name);
+    const localized = localizeWarning(w(name), "en");
+    assert.equal(localized.level, "unknown", name);
+    assert.equal(localized.translated, false, name);
+  }
+  assert.equal(warningLevelForKind("toString警報"), "warning");
+  assert.equal(localizeWarning(w("toString警報"), "en").translated, false);
+});
