@@ -871,27 +871,27 @@ export function petScopeLabel(pet) {
  *
  * Mirrors @safety-kit-jp/core geocode.ts semantics — the PWA is
  * dependency-free vanilla JS, so the pure parse/selection logic is
- * ported here and must stay in sync: the GSI address search is fuzzy,
- * unrelated candidates are mixed in, and a coordinate is adopted
- * automatically only for a unique exact or safe-containment match.
- * Anything else is "ambiguous" and the user picks from the candidate
- * list explicitly; the app never silently takes the first hit.
+ * ported here and must stay in sync. Direct CSIS Simple Geocoding
+ * experiment (東京大学空間情報科学研究センター): the visible
+ * "CSISシンプルジオコーディング実験を利用" notice with a link to
+ * https://geocode.csis.u-tokyo.ac.jp/ is shown in the UI. iConf=4
+ * (same-name ambiguity) and iConf=3 (only a coarse level matched;
+ * lower levels may not match) never auto-select a candidate; only
+ * iConf=5 goes through the exact/safe-containment selection.
+ * Anything else is "ambiguous" and the user picks explicitly.
  *
- * Privacy: this is one of the PWA's two external requests (the other
- * is the hazard-tile fetch). The address string the user typed is
- * sent to GSI when (and only when) they press the address-search
- * button. Coordinates / geolocation are never sent,
- * the address and result are never stored, and the service worker
- * does not handle or cache cross-origin requests. The endpoint is
- * not an officially published API and may change/stop without notice;
- * failures are reported, never papered over with a guessed coordinate.
- * Source attribution must carry the CSIS notice (see core geocode.ts
- * terms check).
+ * Privacy: the typed address string is sent to CSIS only when the
+ * user presses the address-search button. Coordinates/geolocation
+ * are never sent, address/result are never stored, and the service
+ * worker does not handle or cache cross-origin requests. The
+ * experiment may stop without notice; failures are reported, never
+ * papered over with a guessed coordinate.
  */
-export const GSI_ADDRESS_SEARCH_URL =
-  "https://msearch.gsi.go.jp/address-search/AddressSearch";
-export const GSI_ADDRESS_SEARCH_SOURCE_NAME =
-  "国土地理院 住所検索（地理院地図）／CSISシンプルジオコーディング実験を利用";
+export const CSIS_GEOCODING_URL =
+  "https://geocode.csis.u-tokyo.ac.jp/cgi-bin/simple_geocode.cgi";
+export const CSIS_GEOCODING_HOME_URL = "https://geocode.csis.u-tokyo.ac.jp/";
+export const CSIS_GEOCODING_SOURCE_NAME =
+  "CSISシンプルジオコーディング実験を利用（東京大学空間情報科学研究センター）";
 
 const KANJI_DIGITS = {
   "一": 1, "二": 2, "三": 3, "四": 4, "五": 5,
@@ -967,38 +967,65 @@ export function selectGeocodeCandidate(query, candidates) {
   return { kind: "ambiguous", candidates };
 }
 
+function decodeXmlText(value) {
+  return value
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(parseInt(d, 10)))
+    .replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"').replace(/&apos;/g, "'")
+    .replace(/&amp;/g, "&").trim();
+}
+function xmlTagText(block, tag) {
+  const m = block.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`));
+  return m ? decodeXmlText(m[1]) : undefined;
+}
+
 /**
- * Parse a GSI address-search response (GeoJSON Feature array;
- * geometry.coordinates is [lon, lat]). Throws with a user-facing
- * message on malformed JSON, a non-array response, no candidates
- * (not-found), or no usable feature — coordinates are never
- * fabricated. Returns { query, candidates, selection }.
+ * Parse a CSIS Simple Geocoding XML response (core parity). Throws
+ * with a user-facing message on malformed XML, missing/invalid
+ * iConf, no candidates (not-found), or no usable candidate —
+ * coordinates are never fabricated and sentinel/out-of-range
+ * coordinates are dropped. Returns
+ * { query, candidates, selection, confidence, caution? }.
  */
-export function parseGeocodeResponse(jsonText, query) {
-  let doc;
-  try {
-    doc = JSON.parse(jsonText);
-  } catch {
-    throw new Error("住所検索の応答を読み取れませんでした（JSON形式ではありません）");
+export function parseGeocodeResponse(xmlText, query) {
+  if (typeof xmlText !== "string" || !/<results[\s>]/.test(xmlText)) {
+    throw new Error("住所検索の応答を読み取れませんでした（XML形式ではありません）");
   }
-  if (!Array.isArray(doc)) {
-    throw new Error("住所検索の応答形式が不正です（配列ではありません）");
+  const geodetic = xmlTagText(xmlText, "geodetic");
+  if (geodetic !== undefined && geodetic !== "" && geodetic !== "wgs1984") {
+    throw new Error("住所検索の応答形式が不正です（測地系が想定と異なります）");
   }
-  if (doc.length === 0) {
+  const iConfText = xmlTagText(xmlText, "iConf");
+  const confidence = iConfText === undefined ? NaN : Number(iConfText);
+  if (confidence !== 3 && confidence !== 4 && confidence !== 5) {
+    throw new Error("住所検索の応答形式が不正です（iConfがありません）");
+  }
+  const blocks = [...xmlText.matchAll(/<candidate>([\s\S]*?)<\/candidate>/g)].map((m) => m[1]);
+  if (blocks.length === 0) {
     throw new Error(
       "住所の候補が見つかりませんでした。都道府県から詳しく指定するか、緯度・経度を手入力してください",
     );
   }
   const candidates = [];
   const seen = new Set();
-  for (const feature of doc) {
-    const title = feature?.properties?.title;
-    const coords = feature?.geometry?.coordinates;
-    if (typeof title !== "string" || title.trim().length === 0) continue;
-    if (!Array.isArray(coords) || coords.length < 2) continue;
-    const [lon, lat] = coords;
-    if (!isValidCoordinates(lat, lon)) continue;
-    const candidate = { title: title.trim(), lat, lon };
+  for (const block of blocks) {
+    const address = xmlTagText(block, "address");
+    const lonText = xmlTagText(block, "longitude");
+    const latText = xmlTagText(block, "latitude");
+    if (!address || lonText === undefined || latText === undefined) continue;
+    const title = address.split("/").map((part) => part.trim()).filter(Boolean).join("");
+    const lon = Number(lonText);
+    const lat = Number(latText);
+    if (!title || !isValidCoordinates(lat, lon)) continue;
+    const iLvlText = xmlTagText(block, "iLvl");
+    let level;
+    if (iLvlText !== undefined && iLvlText !== "") {
+      level = Number(iLvlText);
+      if (!Number.isInteger(level) || level < 1 || level > 8) continue;
+    }
+    const candidate = { title, lat, lon, ...(level !== undefined ? { level } : {}) };
     const key = `${candidate.title}\0${candidate.lat}\0${candidate.lon}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -1007,7 +1034,18 @@ export function parseGeocodeResponse(jsonText, query) {
   if (candidates.length === 0) {
     throw new Error("住所検索の応答に使える候補がありませんでした");
   }
-  return { query, candidates, selection: selectGeocodeCandidate(query, candidates) };
+  const caution =
+    confidence === 3
+      ? "住所の一部（下位の地名・番地など）が一致していない可能性があります（CSIS iConf=3）。候補を確認してください。"
+      : confidence === 4
+        ? "同名の候補があり曖昧です（CSIS iConf=4）。先頭候補を無条件に採用せず、候補を確認してください。"
+        : undefined;
+  return {
+    query, candidates, confidence, ...(caution ? { caution } : {}),
+    selection: confidence === 5
+      ? selectGeocodeCandidate(query, candidates)
+      : { kind: "ambiguous", candidates },
+  };
 }
 
 /**

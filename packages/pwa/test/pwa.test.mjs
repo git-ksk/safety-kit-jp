@@ -348,10 +348,11 @@ test("UI shows attribution/disclaimer; external calls are explicit buttons only"
   // hazard tile fetches, built from logic.js constants — no other
   // external fetch, and address/coords/results are never persisted.
   assert.ok(!/fetch\(\s*["'`]https?:/.test(app), "no hardcoded external fetch");
-  assert.ok(app.includes("GSI_ADDRESS_SEARCH_URL"), "geocode endpoint from logic.js");
+  assert.ok(app.includes("CSIS_GEOCODING_URL"), "geocode endpoint from logic.js");
   assert.ok(html.includes('id="address"'), "address input exists");
-  assert.ok(html.includes("住所文字列が国土地理院"), "address sending is disclosed");
-  assert.ok(html.includes("CSISシンプルジオコーディング実験"), "CSIS notice shown");
+  assert.ok(html.includes("住所文字列が東京大学CSIS"), "address sending is disclosed");
+  assert.ok(html.includes("CSISシンプルジオコーディング実験を利用"), "CSIS notice shown");
+  assert.ok(html.includes('href="https://geocode.csis.u-tokyo.ac.jp/"'), "CSIS link shown");
   assert.ok(app.includes("hazardTileUrl"), "hazard tile URL from logic.js");
   assert.ok(html.includes('id="hazard"'), "hazard button exists");
   assert.ok(html.includes("タイルの座標"), "tile-coordinate sending is disclosed");
@@ -580,32 +581,49 @@ test("UI exposes pet display/filter with unknown-is-not-not-allowed wording", ()
 });
 
 test("geocode: parse + fail-closed selection mirrors core semantics", () => {
-  const feature = (title, lat, lon) => ({
-    properties: { title },
-    geometry: { coordinates: [lon, lat] },
-  });
-  const body = (features) => JSON.stringify(features);
-  // Exact match wins among fuzzy candidates.
+  const candidate = (address, lat, lon, iLvl = 5) => ({ address, lat, lon, iLvl });
+  const body = (candidates, iConf = 5) =>
+    `<results><query>q</query><geodetic>wgs1984</geodetic><iConf>${iConf}</iConf>` +
+    candidates.map((c) =>
+      `<candidate><address>${c.address}</address><longitude>${c.lon}</longitude>` +
+      `<latitude>${c.lat}</latitude><iLvl>${c.iLvl}</iLvl></candidate>`,
+    ).join("") + "</results>";
+  // Exact match wins among fuzzy candidates; slashes are stripped.
   let res = parseGeocodeResponse(body([
-    feature("神奈川県横浜市西区高島", 35.4657, 139.6223),
-    feature("神奈川県横浜市西区高島台", 35.47, 139.63),
+    candidate("神奈川県/横浜市/西区/高島", 35.4657, 139.6223),
+    candidate("神奈川県/横浜市/西区/高島台", 35.47, 139.63),
   ]), "神奈川県横浜市西区高島");
   assert.equal(res.selection.kind, "exact");
+  assert.equal(res.selection.candidate.title, "神奈川県横浜市西区高島");
   assert.equal(res.selection.candidate.lat, 35.4657);
+  assert.equal(res.confidence, 5);
   // Query adds only 番地 detail beyond the title: safe containment.
   res = parseGeocodeResponse(body([
-    feature("神奈川県横浜市西区高島", 35.4657, 139.6223),
-    feature("東京都港区高輪", 35.63, 139.74),
+    candidate("神奈川県/横浜市/西区/高島", 35.4657, 139.6223),
+    candidate("東京都/港区/高輪", 35.63, 139.74),
   ]), "神奈川県横浜市西区高島2丁目16-1");
   assert.equal(res.selection.kind, "normalized-match");
+  // iConf=4 (same-name ambiguity) never auto-adopts the first hit.
+  res = parseGeocodeResponse(body([
+    candidate("神奈川県/横浜市/西区/高島", 35.4657, 139.6223),
+    candidate("青森県/上北郡/横浜町", 41.08, 141.24, 3),
+  ], 4), "神奈川県横浜市西区高島");
+  assert.equal(res.selection.kind, "ambiguous");
+  assert.match(res.caution, /同名/);
+  // iConf=3 (coarse match only) is ambiguous with an explicit caution.
+  res = parseGeocodeResponse(body([
+    candidate("神奈川県/横浜市/西区/高島", 35.4657, 139.6223),
+  ], 3), "神奈川県横浜市西区高島");
+  assert.equal(res.selection.kind, "ambiguous");
+  assert.match(res.caution, /一致していない可能性/);
   // City-level title inside a detailed query is NOT auto-adopted.
   res = parseGeocodeResponse(body([
-    feature("神奈川県横浜市", 35.44, 139.64),
+    candidate("神奈川県/横浜市", 35.44, 139.64, 2),
   ]), "神奈川県横浜市西区高島2丁目");
   assert.equal(res.selection.kind, "ambiguous");
   // Lone unrelated candidate is ambiguous, never the first hit.
   res = parseGeocodeResponse(body([
-    feature("大阪府大阪市北区梅田", 34.7, 135.49),
+    candidate("大阪府/大阪市/北区/梅田", 34.7, 135.49),
   ]), "神奈川県横浜市西区高島");
   assert.equal(res.selection.kind, "ambiguous");
   // Kanji numerals normalize for matching.
@@ -617,17 +635,17 @@ test("geocode: parse + fail-closed selection mirrors core semantics", () => {
     "single",
   );
   // Malformed / empty / unusable responses throw, never fabricate.
-  assert.throws(() => parseGeocodeResponse("not json", "x"), /読み取れません/);
-  assert.throws(() => parseGeocodeResponse("{}", "x"), /形式が不正/);
-  assert.throws(() => parseGeocodeResponse("[]", "x"), /候補が見つかりません/);
+  assert.throws(() => parseGeocodeResponse("not xml", "x"), /読み取れません/);
+  assert.throws(() => parseGeocodeResponse("<results></results>", "x"), /形式が不正/);
+  assert.throws(() => parseGeocodeResponse(body([], 3), "x"), /候補が見つかりません/);
   assert.throws(
-    () => parseGeocodeResponse(body([feature("", 35, 139), feature("壊れた候補", 999, 139)]), "x"),
+    () => parseGeocodeResponse(body([candidate("", 35, 139), candidate("壊れた候補", -99999.9, -99999.9, 1)]), "x"),
     /使える候補がありません/,
   );
   // Duplicates are removed.
   res = parseGeocodeResponse(body([
-    feature("神奈川県横浜市西区高島", 35.4657, 139.6223),
-    feature("神奈川県横浜市西区高島", 35.4657, 139.6223),
+    candidate("神奈川県/横浜市/西区/高島", 35.4657, 139.6223),
+    candidate("神奈川県/横浜市/西区/高島", 35.4657, 139.6223),
   ]), "神奈川県横浜市西区高島");
   assert.equal(res.candidates.length, 1);
   // Prefecture detection for dataset switching.

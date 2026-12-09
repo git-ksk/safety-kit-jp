@@ -346,7 +346,7 @@ test("shelters with a tiny radius reports 0 hits, still exit 0 with source", () 
 });
 
 // ------------------------------------------------------------------
-// --address geocoding (mocked GSI address search)
+// --address geocoding (mocked CSIS geocoding)
 // ------------------------------------------------------------------
 
 test("--address exact match prints the matched title, source, and time", () => {
@@ -357,22 +357,24 @@ test("--address exact match prints the matched title, source, and time", () => {
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, new RegExp(`住所「${address}」→「${address}」`));
   assert.match(r.stdout, /判定: exact/);
-  assert.match(r.stdout, /出典: 国土地理院 住所検索/);
+  assert.match(r.stdout, /出典: CSISシンプルジオコーディング実験を利用/);
   assert.match(r.stdout, new RegExp(`取得時刻: ${ISO_TIME.source}`));
   assert.match(r.stdout, /近くの避難場所・避難所 \(35\.4657, 139\.6223\): 1件/);
   assert.equal(r.requests.length, 1);
-  assert.match(r.requests[0].url, /msearch\.gsi\.go\.jp/);
-  assert.equal(new URL(r.requests[0].url).searchParams.get("q"), address);
+  assert.match(r.requests[0].url, /geocode\.csis\.u-tokyo\.ac\.jp/);
+  assert.equal(new URL(r.requests[0].url).searchParams.get("addr"), address);
+  assert.equal(new URL(r.requests[0].url).searchParams.get("charset"), "UTF8");
 });
 
 test("ambiguous --address exits 2 listing candidates, never picks one", () => {
   const r = run(["shelters", "--address", "曖昧な横浜"], { scenario: "ok" });
   assert.equal(r.status, 2);
-  assert.match(r.stderr, /候補が複数あり一意に決まりません/);
+  assert.match(r.stderr, /候補が一意に決まりません/);
+  assert.match(r.stderr, /同名の候補があり曖昧です/);
   assert.match(r.stderr, /勝手に選ばないため終了します/);
   assert.match(r.stderr, /神奈川県横浜市西区高島二丁目16番/);
   assert.match(r.stderr, /青森県上北郡横浜町/);
-  assert.match(r.stderr, /出典: 国土地理院 住所検索/);
+  assert.match(r.stderr, /出典: CSISシンプルジオコーディング実験を利用/);
   assert.match(r.stderr, new RegExp(`取得時刻: ${ISO_TIME.source}`));
   assert.doesNotMatch(r.stdout, /近くの避難場所/);
 });
@@ -557,7 +559,7 @@ test("error paths carry source, attempt time, and disclaimer", () => {
     [["elevation", "--lat", "30", "--lon", "145"], "ok", /出典: 国土地理院（標高API・試験公開）/],
     [["seismic", "--lat", "30", "--lon", "145"], "ok", /出典: 防災科学技術研究所 J-SHIS/],
     [["seismic", ...YOKOHAMA], "http-error", /出典: 防災科学技術研究所 J-SHIS/],
-    [["elevation", "--address", "存在しない住所"], "ok", /出典: 国土地理院 住所検索/],
+    [["elevation", "--address", "存在しない住所"], "ok", /出典: CSISシンプルジオコーディング実験を利用/],
   ];
   for (const [args, scenario, sourcePattern] of cases) {
     const r = run(args, { scenario });

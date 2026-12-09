@@ -263,14 +263,15 @@ export const TOOLS = [
   {
     name: "geocode_address",
     description:
-      "住所を座標候補に変換する（国土地理院の住所検索、要ネットワーク）。" +
-      "注意: この検索は地理院地図向けで、公式に公開されたAPIではない。予告なく変更・停止する場合があり、" +
-      "失敗時は座標をでっち上げずエラーになる。検索はあいまいで無関係な候補も混ざり、先頭候補が正しいとは限らない。" +
-      "結果は候補リスト（title / lat / lon / addressCode）と selection を返す:" +
+      "住所を座標候補に変換する（CSISシンプルジオコーディング実験を利用、要ネットワーク）。" +
+      "注意: 実験のため予告なく制限・停止する場合があり、失敗時は座標をでっち上げずエラーになる。" +
+      "結果は候補リスト（title / lat / lon / level）と selection、confidence（iConf）、caution を返す:" +
       "exact・normalized-match・single のときだけ selection.candidate を使ってよく、" +
-      "ambiguous のときは勝手に選ばず候補をユーザーに示して住所の詳細化を求めること。" +
+      "ambiguous のときは勝手に選ばず候補と caution をユーザーに示して住所の詳細化を求めること" +
+      "（iConf=4 は同名曖昧、iConf=3 は下位の住所が一致していない可能性があり、どちらも自動採用しない）。" +
       "座標が決まったら search_shelters / get_hazard / get_elevation / get_seismic_hazard に lat / lon として渡す。" +
-      "出典：国土地理院 住所検索（地理院地図）／CSISシンプルジオコーディング実験を利用。住所文字列は国土地理院へ送信される。1住所1リクエストとし大量取得しないこと。",
+      "出典：CSISシンプルジオコーディング実験を利用（東京大学空間情報科学研究センター）https://geocode.csis.u-tokyo.ac.jp/ 。" +
+      "住所文字列は東京大学CSISへ送信される。1住所1リクエストとし大量取得しないこと。",
     inputSchema: {
       type: "object",
       properties: {

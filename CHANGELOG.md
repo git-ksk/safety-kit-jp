@@ -63,6 +63,15 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 
 ### 変更（挙動の厳格化・安全側への変更）
 
+- 住所ジオコーディングを国土地理院の非公式住所検索（msearch）から
+  CSISシンプルジオコーディング実験の直接利用へ切替（core / CLI / MCP /
+  PWA）。結果に `confidence`（iConf）と候補の `level`（iLvl）を追加し、
+  iConf=4（同名曖昧）・iConf=3（下位不一致の可能性）は `caution` 付きで
+  自動採用しない。出典は「CSISシンプルジオコーディング実験を利用」＋
+  https://geocode.csis.u-tokyo.ac.jp/ へのリンクを見える位置に表示。
+  候補の `addressCode` はCSISが返さないため常に未設定（互換のため
+  任意フィールドとして維持）
+
 - 地震パースの厳格化（`@safety-kit-jp/core`）: P2P地震情報の
   `maxScale` は整数 -1..70（-1は震度不明）、発生時刻は実在する
   日時の `YYYY/MM/DD HH:MM:SS` のみを受け付け、それ以外は

@@ -293,9 +293,11 @@ function usage(): void {
   flood=洪水 landslide=土砂災害 storm-surge=高潮 earthquake=地震
   tsunami=津波 fire=大規模な火事 inland-flood=内水氾濫 volcano=火山現象
 
---address は国土地理院の住所検索（地理院地図）で座標に変換します。この
-検索は公式に公開されたAPIではなく、予告なく変更・停止する場合があります。
-候補が複数あり一意に決まらない場合は勝手に選ばず、候補を表示して終了します
+--address はCSISシンプルジオコーディング実験を利用
+（https://geocode.csis.u-tokyo.ac.jp/ 、東京大学空間情報科学研究センター）
+して座標に変換します。実験のため予告なく制限・停止する場合があります。
+同名候補で曖昧な場合（iConf=4）や下位の住所が一致していない可能性が
+ある場合（iConf=3）は勝手に選ばず、候補と注意を表示して終了します
 （都道府県から詳しく指定してください）。--lat/--lon 指定時は住所検索の
 通信をしません（shelters はオフライン、hazard はタイル取得のみ、
 elevation は国土地理院・標高API（試験公開）への1リクエストのみ、
@@ -391,7 +393,7 @@ type ResolvedCoords =
 /**
  * Resolve --lat/--lon or --address to coordinates.
  *
- * --address uses GSI address search (unofficial endpoint; see core
+ * --address uses the CSIS Simple Geocoding experiment directly (see core
  * geocode.ts). A coordinate is used only when core's selection is
  * unambiguous (exact / normalized-match / single candidate) and the
  * matched title is always printed; ambiguous candidates are listed
@@ -421,7 +423,8 @@ async function resolveCoords(
       );
       return {
         error:
-          `住所「${res.data.query}」の候補が複数あり一意に決まりません。` +
+          `住所「${res.data.query}」の候補が一意に決まりません。` +
+          (res.data.caution ? `${res.data.caution} ` : "") +
           `勝手に選ばないため終了します。都道府県から詳しく指定するか、--lat/--lon を使ってください:\n` +
           lines.join("\n") +
           `\n出典: ${res.source.name} ${res.source.url} / 取得時刻: ${res.source.retrievedAt}` +

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<results>
+<query>神奈川県横浜市西区高島2丁目16-1</query>
+<geodetic>wgs1984</geodetic>
+<iConf>5</iConf>
+<candidate><address>神奈川県/横浜市/西区/高島二丁目/16番</address><longitude>139.623001</longitude><latitude>35.465988</latitude><iLvl>7</iLvl></candidate>
+<candidate><address>青森県/上北郡/横浜町</address><longitude>141.247498</longitude><latitude>41.083328</latitude><iLvl>3</iLvl></candidate>
+<candidate><address>神奈川県/横浜市/西区/高島二丁目/16番</address><longitude>139.623001</longitude><latitude>35.465988</latitude><iLvl>7</iLvl></candidate>
+<candidate><address>壊れた候補</address><longitude>-99999.9</longitude><latitude>-99999.9</latitude><iLvl>1</iLvl></candidate>
+</results>

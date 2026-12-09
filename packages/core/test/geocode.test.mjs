@@ -6,7 +6,8 @@ import { fileURLToPath } from "node:url";
 import { geocodeAddress } from "../dist/index.js";
 // Internal helpers, not part of the public API (see public-api.test.mjs).
 import {
-  GSI_ADDRESS_SEARCH_URL,
+  CSIS_GEOCODING_HOME_URL,
+  CSIS_GEOCODING_URL,
   normalizeAddressForMatch,
   parseGeocodeResponse,
   selectGeocodeCandidate,
@@ -14,46 +15,76 @@ import {
 
 const here = dirname(fileURLToPath(import.meta.url));
 
-// Fixture: shape of a real GSI address-search response verified
-// 2026-12-09 (横浜市西区高島の候補、青森県横浜町の無関係候補),
-// plus a duplicate and a broken feature added to pin the
-// dedupe / skip-invalid behavior. No live network in tests.
+// Fixture: shape of a CSIS Simple Geocoding XML response
+// (iConf/iLvl, slash-separated address), plus a duplicate and a
+// sentinel-coordinate candidate to pin dedupe / skip-invalid.
+// No live network in tests.
 
 const cand = (title, lat = 35.46, lon = 139.62) => ({ title, lat, lon });
+const csisXml = (iConf, candidates) =>
+  `<results><query>q</query><geodetic>wgs1984</geodetic><iConf>${iConf}</iConf>` +
+  candidates.map((c) =>
+    `<candidate><address>${c.address}</address><longitude>${c.lon}</longitude>` +
+    `<latitude>${c.lat}</latitude>${c.iLvl ? `<iLvl>${c.iLvl}</iLvl>` : ""}</candidate>`,
+  ).join("") + "</results>";
 
-test("parseGeocodeResponse maps [lon, lat], dedupes, skips broken features", () => {
-  const json = readFileSync(join(here, "fixtures", "geocode.json"), "utf8");
+test("parseGeocodeResponse parses CSIS XML, strips slashes, dedupes, skips sentinel", () => {
+  const xml = readFileSync(join(here, "fixtures", "geocode.xml"), "utf8");
   const res = parseGeocodeResponse(
-    json,
+    xml,
     "神奈川県横浜市西区高島2丁目16-1",
-    GSI_ADDRESS_SEARCH_URL,
+    CSIS_GEOCODING_HOME_URL,
   );
   assert.equal(res.ok, true);
   assert.equal(res.data.query, "神奈川県横浜市西区高島2丁目16-1");
+  assert.equal(res.data.confidence, 5);
+  assert.equal(res.data.caution, undefined);
   assert.equal(res.data.candidates.length, 2);
   const [first, second] = res.data.candidates;
-  assert.equal(first.title, "神奈川県横浜市西区高島二丁目１６番");
+  assert.equal(first.title, "神奈川県横浜市西区高島二丁目16番");
   assert.equal(first.lat, 35.465988);
   assert.equal(first.lon, 139.623001);
-  assert.equal(first.addressCode, undefined); // empty code is omitted
-  assert.equal(second.addressCode, "02407");
-  // Two candidates, neither an exact/normalized unique match for a
-  // 番地-level query against a 番-level title plus an unrelated town:
-  // the containment rule (query starts with the normalized title)
-  // uniquely selects the Yokohama candidate.
+  assert.equal(first.level, 7);
+  assert.equal(first.addressCode, undefined);
+  assert.equal(second.title, "青森県上北郡横浜町");
+  assert.equal(second.level, 3);
   assert.equal(res.data.selection.kind, "normalized-match");
   assert.equal(res.data.selection.candidate.title, first.title);
-  assert.match(res.source.name, /国土地理院/);
-  assert.equal(res.source.url, GSI_ADDRESS_SEARCH_URL);
+  assert.match(res.source.name, /CSISシンプルジオコーディング実験を利用/);
+  assert.equal(res.source.url, "https://geocode.csis.u-tokyo.ac.jp/");
   assert.ok(res.source.retrievedAt);
 });
 
-test("parseGeocodeResponse: empty array is explicit not-found, garbage is parse error", () => {
-  const empty = parseGeocodeResponse("[]", "存在しない住所", GSI_ADDRESS_SEARCH_URL);
+test("parseGeocodeResponse: iConf=4 is ambiguous, iConf=3 is ambiguous with caution", () => {
+  const candidates = [
+    { address: "神奈川県/横浜市/西区/高島", lon: 139.6223, lat: 35.4657, iLvl: 5 },
+    { address: "青森県/上北郡/横浜町", lon: 141.247498, lat: 41.083328, iLvl: 3 },
+  ];
+  const amb = parseGeocodeResponse(csisXml(4, candidates), "神奈川県横浜市西区高島", CSIS_GEOCODING_HOME_URL);
+  assert.equal(amb.ok, true);
+  assert.equal(amb.data.confidence, 4);
+  assert.equal(amb.data.selection.kind, "ambiguous");
+  assert.match(amb.data.caution, /同名/);
+  // Even a lone exact-looking hit is not auto-adopted at iConf=3.
+  const coarse = parseGeocodeResponse(csisXml(3, [candidates[0]]), "神奈川県横浜市西区高島", CSIS_GEOCODING_HOME_URL);
+  assert.equal(coarse.ok, true);
+  assert.equal(coarse.data.selection.kind, "ambiguous");
+  assert.match(coarse.data.caution, /一致していない可能性/);
+});
+
+test("parseGeocodeResponse: no candidate is not-found, garbage is parse error", () => {
+  const empty = parseGeocodeResponse(csisXml(3, []), "存在しない住所", CSIS_GEOCODING_HOME_URL);
   assert.equal(empty.ok, false);
   assert.equal(empty.error.kind, "not-found");
-  for (const bad of ["not json", "{}", '[{"properties":{}}]']) {
-    const res = parseGeocodeResponse(bad, "住所", GSI_ADDRESS_SEARCH_URL);
+  for (const bad of [
+    "not xml",
+    "{}",
+    "<results><geodetic>wgs1984</geodetic></results>",
+    csisXml(9, [{ address: "住所", lon: 139, lat: 35 }]),
+    csisXml(5, [{ address: "壊れた候補", lon: -99999.9, lat: -99999.9 }]),
+    csisXml(5, [{ address: "住所", lon: 139, lat: 35, iLvl: 9 }]),
+  ]) {
+    const res = parseGeocodeResponse(bad, "住所", CSIS_GEOCODING_HOME_URL);
     assert.equal(res.ok, false, bad);
     assert.equal(res.error.kind, "parse", bad);
   }
@@ -164,26 +195,21 @@ test("geocodeAddress URL-encodes the query and returns candidates with source", 
     fetchFn: async (url) => {
       seenUrl = url;
       return new Response(
-        JSON.stringify([
-          {
-            type: "Feature",
-            geometry: { type: "Point", coordinates: [139.625412, 35.46199] },
-            properties: { addressCode: "", title: "神奈川県横浜市西区高島" },
-          },
-        ]),
+        csisXml(5, [{ address: "神奈川県/横浜市/西区/高島", lon: 139.625412, lat: 35.46199, iLvl: 5 }]),
         { status: 200 },
       );
     },
   });
   assert.equal(
     seenUrl,
-    `${GSI_ADDRESS_SEARCH_URL}?q=${encodeURIComponent("神奈川県横浜市西区高島")}`,
+    `${CSIS_GEOCODING_URL}?addr=${encodeURIComponent("神奈川県横浜市西区高島")}&charset=UTF8`,
   );
   assert.equal(res.ok, true);
   assert.equal(res.data.selection.kind, "exact");
   assert.equal(res.data.candidates[0].lat, 35.46199);
-  // Source URL must not echo the queried address back.
-  assert.equal(res.source.url, GSI_ADDRESS_SEARCH_URL);
+  assert.equal(res.data.candidates[0].level, 5);
+  // Source URL is the CSIS home page and must not echo the address.
+  assert.equal(res.source.url, CSIS_GEOCODING_HOME_URL);
 });
 
 test("geocodeAddress fails closed on network and HTTP errors", async () => {

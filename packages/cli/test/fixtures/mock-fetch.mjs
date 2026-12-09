@@ -245,23 +245,27 @@ globalThis.fetch = async (input, init = {}) => {
     return Response.json(all.slice(0, limit));
   }
 
-  // GSI address search (geocoding). See header for query keying.
-  if (u.hostname === "msearch.gsi.go.jp") {
-    const q = u.searchParams.get("q") ?? "";
-    if (q.includes("存在しない")) return Response.json([]);
-    const feature = (title, lon, lat) => ({
-      type: "Feature",
-      geometry: { type: "Point", coordinates: [lon, lat] },
-      properties: { addressCode: "", title },
-    });
+  // CSIS Simple Geocoding (XML). See header for query keying.
+  if (u.hostname === "geocode.csis.u-tokyo.ac.jp") {
+    const q = u.searchParams.get("addr") ?? "";
+    const xml = (iConf, candidates) =>
+      new Response(
+        `<results><query>${q}</query><geodetic>wgs1984</geodetic><iConf>${iConf}</iConf>` +
+          candidates.map((c) =>
+            `<candidate><address>${c.address}</address><longitude>${c.lon}</longitude>` +
+            `<latitude>${c.lat}</latitude><iLvl>${c.iLvl}</iLvl></candidate>`,
+          ).join("") + "</results>",
+        { status: 200, headers: { "content-type": "text/xml" } },
+      );
+    if (q.includes("存在しない")) return xml(3, []);
     if (q.includes("曖昧")) {
-      return Response.json([
-        feature("神奈川県横浜市西区高島二丁目16番", 139.623001, 35.465988),
-        feature("青森県上北郡横浜町", 141.247498, 41.083328),
+      return xml(4, [
+        { address: "神奈川県/横浜市/西区/高島二丁目/16番", lon: 139.623001, lat: 35.465988, iLvl: 7 },
+        { address: "青森県/上北郡/横浜町", lon: 141.247498, lat: 41.083328, iLvl: 3 },
       ]);
     }
     // Exact-title candidate at Yokohama station coordinates.
-    return Response.json([feature(q, 139.6223, 35.4657)]);
+    return xml(5, [{ address: q, lon: 139.6223, lat: 35.4657, iLvl: 7 }]);
   }
 
   // GSI elevation API. (30, 145) is open sea: explicit no-data.
