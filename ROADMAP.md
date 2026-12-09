@@ -50,6 +50,11 @@
 - [ ] 公開前の安全確認（優先度: 高）— data freshness display + verify weekly data-update actually works end-to-end; check terms of use for the unofficial GSI geocoding API (distribution amplifies load/dependency; consider official alternative or document limits); compress/split the ~24MB bundled data for npm install experience.
 - [ ] v0.1.0配布リリース準備（優先度: 中）— package metadata, versioning, README rewrite to npm install/npx start, acceptance test "empty dir install -> shelter search within 5 min". Actual npm org creation and publishing still need the user — prepare everything else, do NOT publish.
 - [ ] watcher仕上げ（優先度: 中）— decouple warning/quake sources so one failure doesn't stop retries of the other; add --test-notification.
+- [ ] 通知の緊急度設計（優先度: 中）— watcher通知を緊急度で段階分け（静かな通知／通常／重大）し、sinkごとに送り分け・鳴動制御できるようにする。重大な警報が日常通知に埋もれない設計（watcher仕上げと合わせて通知設計として扱う）
+- [ ] 登録地点ベース通知（優先度: 中）— 自宅・実家・職場など複数地点を登録し、地点ごとに関係する警報・地震だけを通知する。現在地だけでなく離れた家族の地点も見守れる形
+- [ ] 警報の市町村レベル対応（優先度: 中）— 現在の都道府県レベルから、集約通報内の市町村レベル項目を露出して市町村単位で警報を引けるようにする。watcherのエリア指定も市町村単位に対応
+- [ ] 理念・原則の明文化（優先度: 低）— README冒頭に設計原則を宣言として明記（不明を安全と言わない、出典・取得時刻必須、位置情報を端末外に出さない、重要な情報を有料限定にしない等）。既存の設計原則記述があれば冒頭に集約・格上げする
+- [ ] プライバシー説明の具体化（優先度: 低）— 位置情報・住所がどこへ送られ、どこへ送られないかを経路ごとに平易に説明（PWA/CLIは端末内完結、ジオコーディング時のみ住所送信、watcherの通知先への送信内容など）
 - [ ] npm公開準備（優先度: 中）— npm org `@safety-kit-jp` の作成、provenance付き公開、バージョニング方針の決定
 - [x] User-Agent URL修正（優先度: 中）— hazard.tsのUAが https://github.com/ で途切れている。リポジトリURL https://github.com/git-ksk/safety-kit-jp を明記する（完了: 2026-12-09、core `types.ts` に共通定数 `USER_AGENT` を定義し、`fetchText` 経由の warnings/quakes/geocode と hazard タイル取得の両方で使用。data の update-data スクリプトも同じリポジトリURL付きUAに統一。UAが途切れないことを回帰テストで固定）
 - [x] ハザードタイルキャッシュ（優先度: 中）— 同じタイルの再取得を避けるキャッシュ層。相手サーバー負荷の軽減とオフライン優先の整合（完了: 2026-12-09、core `HazardTileCache`＝レイヤー+zoom+x/yキーのメモリ内LRU。既定はプロセス共通キャッシュ最大256タイル・TTL24時間でMCPサーバー等の長寿命プロセスが再利用し、`getHazardAt` の `tileCache` オプションで注入・`false`で無効化可。キャッシュ対象は正常に読めたタイルと404（no-tile）のみ、エラー・解析失敗はキャッシュせず再試行。古いタイルを返す可能性をREADMEに明記し、各レイヤーの `tileFetchedAt`/`tileFromCache` と `source.retrievedAt`＝最古タイル取得時刻で鮮度を保持）
