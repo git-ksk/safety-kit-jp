@@ -106,12 +106,19 @@ export function parseCsv(text) {
   return rows;
 }
 
-async function downloadCsv(url) {
-  const res = await fetch(url, {
+// The CSVs are a few MB, so allow far longer than the 10s used for
+// API calls, but still bound the download: without a timeout a hung
+// connection would stall the weekly workflow (and local runs) until
+// the job-level timeout kills it, with no diagnostic.
+export const DOWNLOAD_TIMEOUT_MS = 60_000;
+
+export async function downloadCsv(url, fetchImpl = fetch) {
+  const res = await fetchImpl(url, {
     headers: {
       "user-agent":
         "safety-kit-jp/0.1 data updater (+https://github.com/git-ksk/safety-kit-jp)",
     },
+    signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
   });
   if (!res.ok) throw new Error(`HTTP ${res.status} downloading ${url}`);
   return await res.text();

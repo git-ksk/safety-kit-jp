@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  DOWNLOAD_TIMEOUT_MS,
+  downloadCsv,
   isDataUnchanged,
   manifestsEqualIgnoringRetrievedAt,
   parseCsv,
@@ -52,4 +54,24 @@ test("parseCsv handles quoted fields with commas", () => {
     ["a", "b,c"],
     ["d", "e"],
   ]);
+});
+
+test("downloadCsv bounds the download with a timeout signal", async () => {
+  let seen;
+  const fetchImpl = async (url, init) => {
+    seen = { url, init };
+    return { ok: true, status: 200, text: async () => "a,b\n" };
+  };
+  assert.equal(await downloadCsv("https://example.invalid/x.csv", fetchImpl), "a,b\n");
+  assert.ok(seen.init.signal instanceof AbortSignal);
+  assert.equal(seen.init.signal.aborted, false);
+  assert.ok(DOWNLOAD_TIMEOUT_MS > 0);
+});
+
+test("downloadCsv fails closed on HTTP errors", async () => {
+  const fetchImpl = async () => ({ ok: false, status: 503, text: async () => "" });
+  await assert.rejects(
+    downloadCsv("https://example.invalid/x.csv", fetchImpl),
+    /HTTP 503/,
+  );
 });
