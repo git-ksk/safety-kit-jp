@@ -1012,3 +1012,89 @@ test("watch --test-notification rejects polling/dry-run combinations", () => {
     assert.equal(r.requests.length, 0);
   }
 });
+
+test("watch --place: malformed specs, duplicates and --area combination are usage errors", () => {
+  const cases = [
+    [["watch", "--once", "--place", "自宅,35.4657,139.6223"], /不明な --place 指定/],
+    [["watch", "--once", "--place", "自宅,abc,139.6223,神奈川"], /不明な --place 指定/],
+    [["watch", "--once", "--place", "自宅,139.6223,35.4657,神奈川"], /不明な --place 指定/],
+    [["watch", "--once", "--place", "自宅,35.4657,139.6223,神奈川,0"], /不明な --place 指定/],
+    [["watch", "--once", "--place", ""], /不明な --place 指定/],
+    [
+      [
+        "watch", "--once",
+        "--place", "自宅,35.4657,139.6223,神奈川",
+        "--place", "自宅,35.68,139.69,東京",
+      ],
+      /地点名が重複しています: 自宅/,
+    ],
+    [
+      ["watch", "--once", "--area", "神奈川", "--place", "自宅,35.4657,139.6223,神奈川"],
+      /--place と --area は併用できません/,
+    ],
+    [
+      ["watch", "--test-notification", "--place", "自宅,35.4657,139.6223,神奈川"],
+      /--test-notification は .*--place.* と併用できません/,
+    ],
+    [["quakes", "--place", "自宅,35.4657,139.6223,神奈川"], /quakes では使えないフラグです: --place/],
+  ];
+  for (const [args, pattern] of cases) {
+    const r = run(args, { scenario: "ok" });
+    assert.equal(r.status, 2, args.join(" "));
+    assert.match(r.stderr, pattern, args.join(" "));
+    assert.deepEqual(r.requests, [], args.join(" "));
+  }
+});
+
+test("watch --once --place notifies only related events, tagged by place name", (t) => {
+  const state = stateDir(t);
+  const r = run(
+    [
+      "watch", "--once", "--dry-run", "--notify-initial",
+      "--place", "自宅,35.4657,139.6223,神奈川,50",
+      "--place=実家,35.68,139.69,東京,10",
+      "--state", state,
+    ],
+    { scenario: "ok" },
+  );
+  assert.equal(r.status, 0, r.stderr);
+  // Fixture: 神奈川県 warnings x2 (自宅), 東京都 warning x1 (実家),
+  // 千葉県 warning matches no place; 3 quakes at 35.4,139.6 are
+  // within 自宅's 50km but outside 実家's 10km.
+  assert.match(r.stdout, /通知イベント 6件/);
+  assert.match(r.stdout, /\[自宅\] 警報・注意報: 神奈川県: 大雨警報/);
+  assert.match(r.stdout, /\[実家\] 警報・注意報: 東京都: 洪水警報/);
+  assert.match(r.stdout, /\[自宅\] 地震: /);
+  assert.match(r.stdout, /登録地点: 自宅/);
+  assert.doesNotMatch(r.stdout, /千葉県: 謎現象警報/);
+  // Coordinates are never printed.
+  assert.doesNotMatch(r.stdout + r.stderr, /35\.4657|139\.6223/);
+  assert.equal(existsSync(state), false);
+});
+
+test("watch --once --place persists hash-only config, unknown area errors", (t) => {
+  const state = stateDir(t);
+  const args = [
+    "watch", "--once",
+    "--place", "自宅,35.4657,139.6223,神奈川,50",
+    "--state", state,
+  ];
+  const first = run(args, { scenario: "ok" });
+  assert.equal(first.status, 0, first.stderr);
+  const savedText = readFileSync(state, "utf8");
+  const saved = JSON.parse(savedText);
+  assert.match(saved.config.placesHash, /^[0-9a-f]{64}$/);
+  assert.doesNotMatch(savedText, /35\.4657|139\.6223|自宅/);
+
+  const typo = run(
+    [
+      "watch", "--once",
+      "--place", "自宅,35.4657,139.6223,神奈県,50",
+      "--state", state,
+    ],
+    { scenario: "ok" },
+  );
+  assert.equal(typo.status, 1);
+  assert.match(typo.stdout, /matches no forecast area/);
+  assert.equal(readFileSync(state, "utf8"), savedText);
+});

@@ -93,6 +93,13 @@ export interface WatchEvent {
    * instead of guessing a tier.
    */
   urgency?: NotificationUrgency;
+  /**
+   * Registered-place names this event concerns (watcher places
+   * configuration), in configuration order. Names only — place
+   * coordinates never enter a notification. Absent when no places
+   * are configured (and in state files written before places).
+   */
+  places?: string[];
 }
 
 /** Short-form disclaimer appended to every relayed message. */
@@ -145,16 +152,33 @@ export function formatEventMessage(event: WatchEvent): string {
       `event.urgency must be one of quiet | normal | critical, got ${String(event.urgency)}`,
     );
   }
+  if (
+    event.places !== undefined &&
+    (!Array.isArray(event.places) ||
+      event.places.length === 0 ||
+      !event.places.every(
+        (name) => typeof name === "string" && name.trim() !== "",
+      ))
+  ) {
+    throw new TypeError(
+      "event.places must be a non-empty array of place names when present",
+    );
+  }
   const labels = {
-    ja: { time: "発表・発生時刻", source: "出典", retrieved: "取得時刻" },
-    easy: { time: "知らせの時刻", source: "出どころ", retrieved: "取った時刻" },
-    en: { time: "Announced/occurred", source: "Source", retrieved: "Retrieved" },
+    ja: { time: "発表・発生時刻", source: "出典", retrieved: "取得時刻", places: "登録地点" },
+    easy: { time: "知らせの時刻", source: "出どころ", retrieved: "取った時刻", places: "登録した場所" },
+    en: { time: "Announced/occurred", source: "Source", retrieved: "Retrieved", places: "Registered places" },
   }[locale];
   const title =
     event.urgency === "critical"
       ? criticalPrefix(locale) + event.title
       : event.title;
   const lines = [title, event.body];
+  if (event.places?.length) {
+    lines.push(
+      `${labels.places}: ${event.places.join(locale === "en" ? ", " : "・")}`,
+    );
+  }
   if (event.occurredAt) lines.push(`${labels.time}: ${event.occurredAt}`);
   lines.push(`${labels.source}: ${event.source.name} ${event.source.url}`);
   lines.push(`${labels.retrieved}: ${event.source.retrievedAt}`);

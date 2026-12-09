@@ -40,6 +40,7 @@ import {
   createNtfySink,
   createStdoutSink,
   loadStateFile,
+  parseRegisteredPlace,
   pollOnce,
   resolveIntervalSec,
   saveStateFile,
@@ -49,6 +50,7 @@ import {
   withMinUrgency,
   type NotificationSink,
   type NotificationUrgency,
+  type RegisteredPlace,
 } from "@safety-kit-jp/watcher";
 
 const DISASTER_LABELS: Record<DisasterType, string> = {
@@ -68,6 +70,10 @@ const HAZARD_STATUS_LABELS: Record<HazardStatus, string> = {
   "no-tile": "タイルなし（不明・安全を意味しません）",
   error: "取得エラー（不明・安全を意味しません）",
 };
+
+/** Flags that take no value (watch subcommand). */
+/** Flags that may repeat; values collect in ParsedArgs.multi. */
+const REPEATABLE_FLAGS = new Set(["place"]);
 
 /** Flags that take no value (watch subcommand). */
 const BOOLEAN_FLAGS = new Set([
@@ -92,6 +98,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
     "once",
     "interval",
     "area",
+    "place",
     "min-scale",
     "lang",
     "state",
@@ -110,6 +117,8 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
 interface ParsedArgs {
   cmd?: string;
   opts: Map<string, string>;
+  /** Values of repeatable flags (--place), in argv order. */
+  multi: Map<string, string[]>;
   error?: string;
 }
 
@@ -122,6 +131,16 @@ interface ParsedArgs {
  */
 function parseArgs(argv: string[]): ParsedArgs {
   const opts = new Map<string, string>();
+  const multi = new Map<string, string[]>();
+  const put = (name: string, value: string) => {
+    if (REPEATABLE_FLAGS.has(name)) {
+      const list = multi.get(name) ?? [];
+      list.push(value);
+      multi.set(name, list);
+    } else {
+      opts.set(name, value);
+    }
+  };
   let cmd: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -130,47 +149,48 @@ function parseArgs(argv: string[]): ParsedArgs {
     } else if (a.startsWith("--")) {
       const eq = a.indexOf("=");
       const name = eq === -1 ? a.slice(2) : a.slice(2, eq);
-      if (!name) return { cmd, opts, error: `不明なフラグ: ${a}` };
+      if (!name) return { cmd, opts, multi, error: `不明なフラグ: ${a}` };
       if (BOOLEAN_FLAGS.has(name)) {
         if (eq !== -1) {
-          return { cmd, opts, error: `--${name} は値を取りません: ${a}` };
+          return { cmd, opts, multi, error: `--${name} は値を取りません: ${a}` };
         }
         opts.set(name, "true");
       } else if (eq !== -1) {
-        opts.set(name, a.slice(eq + 1));
+        put(name, a.slice(eq + 1));
       } else {
         const next = argv[i + 1];
         if (next === undefined || next.startsWith("--")) {
-          return { cmd, opts, error: `--${name} には値が必要です` };
+          return { cmd, opts, multi, error: `--${name} には値が必要です` };
         }
-        opts.set(name, next);
+        put(name, next);
         i++;
       }
     } else if (!cmd) {
       cmd = a;
     } else {
-      return { cmd, opts, error: `不明な引数: ${a}` };
+      return { cmd, opts, multi, error: `不明な引数: ${a}` };
     }
   }
   if (cmd !== undefined && cmd in COMMAND_FLAGS) {
     const allowed = new Set([...COMMAND_FLAGS[cmd], "help"]);
-    for (const name of opts.keys()) {
+    for (const name of [...opts.keys(), ...multi.keys()]) {
       if (!allowed.has(name)) {
         return {
           cmd,
           opts,
+          multi,
           error: `${cmd} では使えないフラグです: --${name}`,
         };
       }
     }
   } else if (cmd === undefined) {
-    for (const name of opts.keys()) {
+    for (const name of [...opts.keys(), ...multi.keys()]) {
       if (name !== "help") {
-        return { cmd, opts, error: `サブコマンドが必要です: --${name}` };
+        return { cmd, opts, multi, error: `サブコマンドが必要です: --${name}` };
       }
     }
   }
-  return { cmd, opts };
+  return { cmd, opts, multi };
 }
 
 type NumOpt =
@@ -236,7 +256,8 @@ function usage(): void {
   safety-kit-jp elevation (--lat <緯度> --lon <経度> | --address <住所>)
   safety-kit-jp seismic (--lat <緯度> --lon <経度> | --address <住所>) [--case AVR|MAX]
   safety-kit-jp watch [--once] [--interval <秒>] [--area <地域>] [--min-scale <震度>] [--lang ja|easy|en]
-                      [--state <パス>] [--notify-initial] [--dry-run] [--test-notification]
+                      [--place <名前,緯度,経度,予報区[,半径km]>]... [--state <パス>]
+                      [--notify-initial] [--dry-run] [--test-notification]
                       [--stdout] [--ntfy <URL>] [--discord <URL>] [--macos]
                       [--min-urgency <通知先>=<quiet|normal|critical>[,...]]
   safety-kit-jp update-data
@@ -297,6 +318,20 @@ normal（警報・震度4・津波注意報・津波確認中/不明）/ critica
 注意: 津波警報・注意報そのもの（対象沿岸・到達予想時刻・大津波警報との
 区別）は取得しておらず、地震情報の津波区分で緊急度を引き上げるだけです。
 津波の公式情報は気象庁・自治体で確認してください。
+--place は登録地点（自宅・実家・職場など）で、複数回指定できます。
+形式は --place 自宅,35.4657,139.6223,神奈川,50 のように
+<名前,緯度,経度,予報区[,半径km]>（半径の既定は100km）です。指定すると、
+警報・注意報は地点の予報区（--area と同じ部分一致/コード前方一致）に
+一致するものだけ、地震は震源が地点から半径内にあるものだけが、地点名
+付きで通知されます（複数地点に該当する場合は1件にまとめて全地点名を
+表示）。予報区は座標から推測しないため明示が必須で、集約通報にない
+予報区はエラーになります。震源位置が不明な地震と、津波警報・注意報が
+発表中の地震（対象沿岸不明）は、距離で消さず全地点宛てに通知します。
+--area とは併用できません（地点ごとの予報区が優先）。--min-scale とは
+併用できます。地点の座標は通知にも状態ファイルにも入りません
+（通知には地点名のみ、状態ファイルには設定のハッシュのみ）。地点設定を
+変えると、洪水や誤解除を防ぐため両ソースとも再ベースラインされます
+（発動中のものを知りたい場合は --notify-initial）。
 --min-urgency discord=normal,macos=critical のように通知先ごとの
 最小緊急度を指定すると、それ未満の通知はその通知先へ送られません
 （例: Discordには警報以上だけ、macOSは重大だけ鳴らす）。指定した
@@ -446,7 +481,7 @@ function failWarningsResult<T>(res: Result<T>, lang: WarningLocale): number {
 export async function main(
   argv: string[] = process.argv.slice(2),
 ): Promise<number> {
-  const { cmd, opts, error: parseError } = parseArgs(argv);
+  const { cmd, opts, multi, error: parseError } = parseArgs(argv);
   if (parseError) {
     console.error(parseError);
     return 2;
@@ -858,6 +893,7 @@ export async function main(
       // modes; reject instead of silently ignoring one of them.
       const conflicts = ["once", "dry-run", "notify-initial", "interval", "area", "min-scale", "state"]
         .filter((flag) => opts.has(flag));
+      if (multi.has("place")) conflicts.push("place");
       if (conflicts.length > 0) {
         console.error(
           `--test-notification は ${conflicts.map((c) => `--${c}`).join(" / ")} と併用できません`,
@@ -918,12 +954,43 @@ export async function main(
       console.error("--area には地域名または地域コードが必要です");
       return 2;
     }
+    // --place (repeatable): parse each spec strictly; duplicate
+    // names and --area combination are usage errors before any
+    // fetch, never a silent notify-all/none.
+    let places: RegisteredPlace[] | undefined;
+    const placeSpecs = multi.get("place");
+    if (placeSpecs !== undefined) {
+      if (opts.has("area")) {
+        console.error(
+          "--place と --area は併用できません（登録地点ごとの予報区で判定します）",
+        );
+        return 2;
+      }
+      places = [];
+      const seenNames = new Set<string>();
+      for (const spec of placeSpecs) {
+        const parsedPlace = parseRegisteredPlace(spec);
+        if (!parsedPlace.ok) {
+          console.error(
+            `不明な --place 指定: ${spec}（${parsedPlace.error.message}）`,
+          );
+          return 2;
+        }
+        if (seenNames.has(parsedPlace.data.name)) {
+          console.error(`--place で地点名が重複しています: ${parsedPlace.data.name}`);
+          return 2;
+        }
+        seenNames.add(parsedPlace.data.name);
+        places.push(parsedPlace.data);
+      }
+    }
     const statePath =
       opts.get("state") || join(homedir(), ".safety-kit-jp", "watch-state.json");
     const common = {
       sinks,
       lang,
       area: opts.get("area") || undefined,
+      places,
       minScale,
       notifyInitial: opts.has("notify-initial"),
       dryRun: opts.has("dry-run"),
@@ -982,6 +1049,7 @@ export async function main(
     console.log(
       `[watch] ポーリング開始: ${interval.data}秒間隔` +
         `${common.area ? ` / 地域: ${common.area}` : ""}` +
+        `${places ? ` / 登録地点: ${places.map((place) => place.name).join("、")}` : ""}` +
         ` / 通知先: ${sinks.map((s) => s.name).join(", ")}` +
         `${common.dryRun ? "（dry-run）" : ""}（Ctrl+Cで停止）`,
     );

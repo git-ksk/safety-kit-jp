@@ -76,6 +76,8 @@ safety-kit-jp seismic --address 神奈川県横浜市西区高島2丁目
 # 警報・地震の新着をポーリング検出して中継（詳細は watcher のREADME）
 # 初回はベースライン保存のみ。--once は cron / launchd 用
 safety-kit-jp watch --once --area 神奈川
+# 登録地点（複数可）: 地点の予報区の警報と半径内の地震だけを地点名付きで通知
+safety-kit-jp watch --once --place 自宅,35.4657,139.6223,神奈川,50 --place 実家,43.0618,141.3545,上川地方
 safety-kit-jp watch --once --dry-run --notify-initial  # 送信せず内容だけ表示
 SAFETY_KIT_JP_NTFY_URL=https://ntfy.sh/<your-topic> safety-kit-jp watch --area 神奈川 --macos
 
