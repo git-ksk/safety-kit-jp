@@ -167,6 +167,38 @@ export function normalizeAddressForMatch(value: string): string {
 }
 
 /**
+ * Explicit address suffixes (丁目/番地/番/号, 番地 canonicalized to
+ * 番) in order. A suffix counts only in address position — followed
+ * by a digit, a kanji numeral, a hyphen, or the end — so place
+ * names like 三番町 or building names like 1号館 contribute none.
+ * Normalization erases these suffixes, so 高島2丁目, 高島2番 and
+ * 高島2 all normalize to 高島2; comparing the explicit suffixes
+ * keeps a 丁目 query from auto-adopting a 番 candidate (and vice
+ * versa), while a bare/hyphen form (no explicit suffix) stays
+ * compatible with either, preserving 綱島西4-12-18 =
+ * 綱島西四丁目12番18号.
+ */
+function explicitAddressSuffixes(value: string): string[] {
+  const s = value.normalize("NFKC").replace(/[\u2010-\u2015]/g, "-");
+  const suffixes: string[] = [];
+  for (const m of s.matchAll(
+    /(?:\d+|[一二三四五六七八九十百千]+)(丁目|番地|番|号)(?=\d|[一二三四五六七八九十百千]|-|$)/g,
+  )) {
+    suffixes.push(m[1] === "番地" ? "番" : m[1]);
+  }
+  return suffixes;
+}
+
+/** True unless both sides state explicit suffixes that disagree. */
+function suffixesCompatible(a: string[], b: string[]): boolean {
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+/**
  * Remainder allowed when the query extends beyond the matched
  * title: only 番地-level detail (after normalization this is
  * hyphenated numbers, e.g. "2-16-1", "-1", "16-3"). If the remainder
@@ -181,10 +213,22 @@ const ADDRESS_DETAIL_REMAINDER =
  * the prefecture the query omitted. */
 const PREFECTURE_ONLY = /^(北海道|東京都|大阪府|京都府|.{2,3}県)$/;
 
-function isSafeContainment(q: string, t: string): boolean {
+function isSafeContainment(
+  q: string,
+  t: string,
+  querySuffixes: string[] = [],
+  titleSuffixes: string[] = [],
+): boolean {
   if (t.length === 0 || q.length === 0) return false;
+  if (!suffixesCompatible(querySuffixes, titleSuffixes)) return false;
   if (q.startsWith(t)) {
     const rest = q.slice(t.length);
+    // Digit-boundary guard: suffix erasure can leave a coarse title
+    // ending in a bare digit (綱島西一丁目 -> 綱島西1); if the
+    // remainder also starts with a digit, the prefix match cut
+    // through a number (query 綱島西12-3-4, remainder "2-3-4") and
+    // the title is a different address, not a coarser level of it.
+    if (/\d$/.test(t) && /^\d/.test(rest)) return false;
     return /\d/.test(rest) && ADDRESS_DETAIL_REMAINDER.test(rest);
   }
   if (t.endsWith(q)) {
@@ -205,13 +249,21 @@ export function selectGeocodeCandidate(
   candidates: GeocodeCandidate[],
 ): GeocodeSelection {
   const q = normalizeAddressForMatch(query);
+  const querySuffixes = explicitAddressSuffixes(query);
   const exact = candidates.filter(
-    (c) => normalizeAddressForMatch(c.title) === q,
+    (c) =>
+      normalizeAddressForMatch(c.title) === q &&
+      suffixesCompatible(querySuffixes, explicitAddressSuffixes(c.title)),
   );
   if (exact.length === 1) return { kind: "exact", candidate: exact[0] };
   if (exact.length > 1) return { kind: "ambiguous", candidates };
   const containment = candidates.filter((c) =>
-    isSafeContainment(q, normalizeAddressForMatch(c.title)),
+    isSafeContainment(
+      q,
+      normalizeAddressForMatch(c.title),
+      querySuffixes,
+      explicitAddressSuffixes(c.title),
+    ),
   );
   if (containment.length === 1) {
     return candidates.length === 1

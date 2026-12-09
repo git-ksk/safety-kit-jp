@@ -644,6 +644,27 @@ test("geocode: parse + fail-closed selection mirrors core semantics", () => {
     ]).kind,
     "single",
   );
+  // Digit-boundary / suffix-type guards (core parity, PR #13 review):
+  // a coarse title ending in a bare digit must not prefix-match
+  // through a number, and 2丁目 must not adopt a 2番 candidate.
+  for (const [query, title] of [
+    ["神奈川県横浜市港北区綱島西12-3-4", "神奈川県横浜市港北区綱島西一丁目"],
+    ["神奈川県横浜市港北区綱島西4-12-18", "神奈川県横浜市港北区綱島西四丁目1番"],
+    ["神奈川県横浜市西区高島2丁目", "神奈川県横浜市西区高島2番"],
+    ["神奈川県横浜市西区高島2番16号", "神奈川県横浜市西区高島二丁目"],
+  ]) {
+    assert.equal(
+      selectGeocodeCandidate(query, [{ title, lat: 35.46, lon: 139.62 }]).kind,
+      "ambiguous",
+      query,
+    );
+  }
+  assert.equal(
+    selectGeocodeCandidate("神奈川県横浜市港北区綱島西4-12-18", [
+      { title: "神奈川県横浜市港北区綱島西四丁目", lat: 35.54, lon: 139.63 },
+    ]).kind,
+    "single",
+  );
   // Malformed / empty / unusable responses throw, never fabricate.
   assert.throws(() => parseGeocodeResponse("not xml", "x"), /読み取れません/);
   assert.throws(() => parseGeocodeResponse("<results></results>", "x"), /形式が不正/);

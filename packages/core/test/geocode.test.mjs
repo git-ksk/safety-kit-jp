@@ -163,6 +163,60 @@ test("selectGeocodeCandidate matches hyphen query to 丁目・番・号 title", 
   assert.equal(different.kind, "ambiguous");
 });
 
+test("selectGeocodeCandidate: digit-boundary and suffix-type guards", () => {
+  // Regression (PR #13 review): suffix erasure leaves a coarse title
+  // ending in a bare digit, and prefix containment then cuts through
+  // a number — 綱島西一丁目 must not be adopted for 綱島西12-3-4,
+  // nor 綱島西四丁目1番 for 綱島西4-12-18.
+  for (const [query, title] of [
+    ["神奈川県横浜市港北区綱島西12-3-4", "神奈川県横浜市港北区綱島西一丁目"],
+    ["神奈川県横浜市港北区綱島西4-12-18", "神奈川県横浜市港北区綱島西四丁目1番"],
+  ]) {
+    assert.equal(selectGeocodeCandidate(query, [cand(title)]).kind, "ambiguous", query);
+  }
+  // Exact collision from the same erasure: 2丁目 and 2番 both
+  // normalize to 高島2, but they are different addresses.
+  assert.equal(
+    selectGeocodeCandidate("神奈川県横浜市西区高島2丁目", [
+      cand("神奈川県横浜市西区高島2番"),
+    ]).kind,
+    "ambiguous",
+  );
+  assert.equal(
+    selectGeocodeCandidate("神奈川県横浜市西区高島2番", [
+      cand("神奈川県横浜市西区高島二丁目"),
+    ]).kind,
+    "ambiguous",
+  );
+  // Suffix mismatch also blocks coarse containment adoption.
+  assert.equal(
+    selectGeocodeCandidate("神奈川県横浜市西区高島2番16号", [
+      cand("神奈川県横浜市西区高島二丁目"),
+    ]).kind,
+    "ambiguous",
+  );
+  // Positive controls: same explicit suffix, bare form, and a
+  // genuinely coarser 丁目 title (remainder starts with "-") adopt.
+  assert.equal(
+    selectGeocodeCandidate("神奈川県横浜市西区高島2丁目", [
+      cand("神奈川県横浜市西区高島二丁目"),
+    ]).kind,
+    "exact",
+  );
+  assert.equal(
+    selectGeocodeCandidate("神奈川県横浜市西区高島2丁目", [
+      cand("神奈川県横浜市西区高島2"),
+    ]).kind,
+    "exact",
+  );
+  assert.equal(
+    selectGeocodeCandidate("神奈川県横浜市港北区綱島西4-12-18", [
+      cand("神奈川県横浜市港北区綱島西四丁目"),
+    ]).kind,
+    "single",
+  );
+});
+
 test("selectGeocodeCandidate picks only a unique exact match among many", () => {
   const candidates = [
     cand("青森県上北郡横浜町", 41.08, 141.24),
