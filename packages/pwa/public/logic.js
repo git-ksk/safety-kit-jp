@@ -241,7 +241,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v6";
+export const SHELL_CACHE = "safety-kit-jp-shell-v7";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 /** App-shell files precached by the service worker (never data files). */
@@ -368,6 +368,203 @@ export function formatDistance(distanceKm) {
   if (!Number.isFinite(distanceKm) || distanceKm < 0) return "距離不明";
   if (distanceKm < 0.995) return `約${Math.round(distanceKm * 1000)}m`;
   return `約${distanceKm.toFixed(1)}km`;
+}
+
+/**
+ * Offline schematic relative-position map （模式図） for search hits.
+ *
+ * Deliberately NOT a street map: no external map tiles are fetched
+ * (tiles would leak the search location to a tile server and break
+ * offline use), and no roads/terrain/buildings/routes are drawn.
+ * The search point is the centre, north is up, distance rings show
+ * straight-line distance, and numbered markers match the result
+ * list order. Projection is a local equirectangular approximation
+ * (east/north offsets in km), which is ample at shelter-search
+ * distances and keeps bearing/distance honest without a tile grid.
+ *
+ * Fail-closed rules:
+ * - Invalid centre / non-array hits / invalid maxRadiusKm throw.
+ * - Hits with invalid coordinates are excluded from the drawing and
+ *   disclosed in `excluded` (with their list number), never plotted
+ *   at a guessed position.
+ * - Hits at identical coordinates share one marker listing every
+ *   list number, instead of being nudged to a false position.
+ * - Scale is capped at maxRadiusKm when given. Without a radius, a
+ *   far outlier (max distance > 4x the upper-quartile distance)
+ *   does not compress the near hits into the centre: the scale is
+ *   capped and farther hits are clamped to the rim with
+ *   `clamped: true` so the UI must disclose that their drawn
+ *   position is not to scale (true distance stays in the list).
+ */
+export const SCHEMATIC_MAP_DIRECTIONS = [
+  "北", "北東", "東", "南東", "南", "南西", "西", "北西",
+];
+
+/** 8-wind Japanese direction label for a bearing in degrees (0 = north). */
+export function bearingDirectionLabel(bearingDeg) {
+  if (typeof bearingDeg !== "number" || !Number.isFinite(bearingDeg)) {
+    return "方角不明";
+  }
+  const normalized = ((bearingDeg % 360) + 360) % 360;
+  return SCHEMATIC_MAP_DIRECTIONS[Math.round(normalized / 45) % 8];
+}
+
+const SCHEMATIC_RING_STEPS_KM = [
+  0.05, 0.1, 0.2, 0.25, 0.5, 1, 2, 2.5, 5, 10, 25, 50, 100, 200, 500,
+  1000, 2000, 5000,
+];
+
+/** Nice ring step + outer scale covering targetKm with 2-4 rings. */
+function schematicScale(targetKm) {
+  const step =
+    SCHEMATIC_RING_STEPS_KM.find((candidate) => targetKm / candidate <= 4) ??
+    SCHEMATIC_RING_STEPS_KM[SCHEMATIC_RING_STEPS_KM.length - 1];
+  const ringCount = Math.max(2, Math.ceil(targetKm / step));
+  // Round away binary noise (0.30000000000000004) so labels stay exact.
+  const round = (v) => Math.round(v * 1000) / 1000;
+  const rings = Array.from({ length: ringCount }, (_, i) => {
+    const distanceKm = round(step * (i + 1));
+    return { distanceKm, radiusFraction: distanceKm / round(step * ringCount) };
+  });
+  return { scaleKm: round(step * ringCount), rings };
+}
+
+/**
+ * Project hits around `center` ({ lat, lon }) for the schematic map.
+ * Options: { maxRadiusKm? } caps the scale (e.g. a search radius).
+ * Returns { scaleKm, rings, points, entries, excluded,
+ *           cappedByRadius, cappedByOutlier } where point x/y are in
+ * [-1, 1] (x east, y south for SVG), `indices` are 1-based list
+ * numbers, and `entries` is the per-hit text alternative in list
+ * order (including excluded hits, marked as such).
+ */
+export function projectSchematicMap(center, hits, options = {}) {
+  if (!isValidCoordinates(center?.lat, center?.lon)) {
+    throw new Error(`模式図の中心座標が不正です: lat=${center?.lat} lon=${center?.lon}`);
+  }
+  if (!Array.isArray(hits)) {
+    throw new Error("模式図の検索結果が配列ではありません");
+  }
+  const { maxRadiusKm } = options ?? {};
+  if (
+    maxRadiusKm !== undefined &&
+    !(typeof maxRadiusKm === "number" && Number.isFinite(maxRadiusKm) && maxRadiusKm > 0)
+  ) {
+    throw new Error(`模式図の最大半径が不正です: ${maxRadiusKm}`);
+  }
+
+  const R = 6371.0088;
+  const toRad = (d) => (d * Math.PI) / 180;
+  const valid = [];
+  const excluded = [];
+  hits.forEach((hit, i) => {
+    const index = i + 1;
+    const name =
+      typeof hit?.name === "string" && hit.name !== "" ? hit.name : "名称不明";
+    if (!isValidCoordinates(hit?.lat, hit?.lon)) {
+      excluded.push({
+        index,
+        name,
+        reason: "座標が不正なため模式図に表示できません（一覧の情報で確認してください）",
+      });
+      return;
+    }
+    // Wrap the longitude difference so points across the antimeridian
+    // project the short way round instead of across the whole map.
+    const dLonDeg = ((hit.lon - center.lon + 540) % 360) - 180;
+    const eastKm = R * Math.cos(toRad(center.lat)) * toRad(dLonDeg);
+    const northKm = R * toRad(hit.lat - center.lat);
+    const distanceKm = haversineKm(center.lat, center.lon, hit.lat, hit.lon);
+    const bearingDeg =
+      distanceKm === 0
+        ? null
+        : ((Math.atan2(eastKm, northKm) * 180) / Math.PI + 360) % 360;
+    valid.push({
+      index, name, lat: hit.lat, lon: hit.lon,
+      eastKm, northKm, distanceKm, bearingDeg,
+      directionLabel:
+        bearingDeg === null ? "検索地点と同じ位置" : bearingDirectionLabel(bearingDeg),
+    });
+  });
+
+  const distances = valid.map((v) => v.distanceKm).sort((a, b) => a - b);
+  const maxDistanceKm = distances.length ? distances[distances.length - 1] : 0;
+  let targetKm = maxDistanceKm;
+  let cappedByRadius = false;
+  let cappedByOutlier = false;
+  if (maxRadiusKm !== undefined && targetKm > maxRadiusKm) {
+    targetKm = maxRadiusKm;
+    cappedByRadius = true;
+  } else if (distances.length >= 4) {
+    const upperQuartileKm = distances[Math.floor((distances.length - 1) * 0.75)];
+    if (upperQuartileKm > 0 && maxDistanceKm > 4 * upperQuartileKm) {
+      targetKm = 2 * upperQuartileKm;
+      cappedByOutlier = true;
+    }
+  }
+  const { scaleKm, rings } = schematicScale(targetKm);
+
+  const pointsByCoords = new Map();
+  const entries = [];
+  for (const v of valid) {
+    const rawX = v.eastKm / scaleKm;
+    const rawY = -v.northKm / scaleKm;
+    const radius = Math.hypot(rawX, rawY);
+    const clamped = radius > 1;
+    const x = clamped ? rawX / radius : rawX;
+    const y = clamped ? rawY / radius : rawY;
+    entries.push({
+      index: v.index, name: v.name, distanceKm: v.distanceKm,
+      bearingDeg: v.bearingDeg, directionLabel: v.directionLabel,
+      clamped, excluded: false,
+    });
+    const key = `${v.lat},${v.lon}`;
+    const existing = pointsByCoords.get(key);
+    if (existing) {
+      existing.indices.push(v.index);
+      existing.names.push(v.name);
+    } else {
+      pointsByCoords.set(key, {
+        indices: [v.index], names: [v.name], x, y,
+        distanceKm: v.distanceKm, bearingDeg: v.bearingDeg,
+        directionLabel: v.directionLabel, clamped,
+        atCenter: v.distanceKm === 0,
+      });
+    }
+  }
+  for (const e of excluded) {
+    entries.push({
+      index: e.index, name: e.name, distanceKm: null, bearingDeg: null,
+      directionLabel: "方角不明", clamped: false, excluded: true,
+      reason: e.reason,
+    });
+  }
+  entries.sort((a, b) => a.index - b.index);
+
+  return {
+    scaleKm, rings,
+    points: [...pointsByCoords.values()],
+    entries, excluded, cappedByRadius, cappedByOutlier,
+  };
+}
+
+/**
+ * Text alternative for the schematic map, one line per result in
+ * list order, so direction/distance are available without seeing
+ * the drawing. Clamped and excluded hits say so explicitly.
+ */
+export function formatSchematicMapText(map) {
+  return (map?.entries ?? []).map((entry) => {
+    if (entry.excluded) return `${entry.index}. ${entry.name}: ${entry.reason}`;
+    const where =
+      entry.bearingDeg === null
+        ? "検索地点と同じ位置"
+        : `検索地点から${entry.directionLabel}の方向`;
+    const clampedNote = entry.clamped
+      ? "（模式図では外側の円の縁に寄せて表示しています。実際の直線距離はこの値です）"
+      : "";
+    return `${entry.index}. ${entry.name}: ${where}、直線距離 ${formatDistance(entry.distanceKm)}${clampedNote}`;
+  });
 }
 
 /**

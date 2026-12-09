@@ -128,6 +128,23 @@
     <section aria-labelledby="results-heading">
       <h2 id="results-heading">検索結果</h2>
       <p id="results-summary" class="status">まだ検索していません。</p>
+      <figure id="schematic-map" class="schematic-map" hidden>
+        <figcaption>
+          <strong>相対位置の模式図</strong>（地図ではありません）。
+          中心が検索地点、上が北で、円は検索地点からの直線距離、
+          番号は下の一覧の順番に対応します。道路・地形・建物・
+          避難経路は表示されません。外部の地図タイルは取得せず、
+          端末の中だけで描くためオフラインでも表示でき、位置情報が
+          端末の外に送信されることもありません。実際の経路や
+          開設状況は自治体の公式情報を確認してください。
+        </figcaption>
+        <div id="schematic-map-svg"></div>
+        <p id="schematic-map-note" class="note" role="status"></p>
+        <details>
+          <summary>模式図のテキスト表示（方角と直線距離）</summary>
+          <ol id="schematic-map-text"></ol>
+        </details>
+      </figure>
       <ol id="results" class="results"></ol>
     </section>
 

@@ -10,7 +10,10 @@
  * (1) address geocoding sends the typed address string to GSI;
  * (2) hazard coloring fetches one zoom-17 tile per layer from the
  * Hazard Map Portal, which reveals the approximate area (tile z/x/y)
- * but not the exact coordinate. Neither result is stored, and the
+ * but not the exact coordinate. The schematic relative-position
+ * map （模式図） is drawn locally from the search point and hits —
+ * no external map tiles are fetched, so it works offline and the
+ * location never leaves the device. Neither result is stored, and the
  * service worker neither handles nor caches cross-origin requests.
  * Only the chosen prefecture and disaster type are remembered
  * (localStorage); coordinates and addresses are not.
@@ -29,6 +32,7 @@ import {
   cacheBustingUrl,
   dataFreshness,
   formatDistance,
+  formatSchematicMapText,
   hazardResultLabel,
   hazardTilePixelForLatLon,
   hazardTileUrl,
@@ -39,6 +43,7 @@ import {
   parsePetStatusOverlay,
   parsePrefectureData,
   petStatusLabel,
+  projectSchematicMap,
   prefectureForTitle,
   refreshPlan,
   searchRecords,
@@ -72,6 +77,10 @@ const els = {
   geoStatus: document.getElementById("geo-status"),
   searchStatus: document.getElementById("search-status"),
   resultsSummary: document.getElementById("results-summary"),
+  schematicMap: document.getElementById("schematic-map"),
+  schematicMapSvg: document.getElementById("schematic-map-svg"),
+  schematicMapNote: document.getElementById("schematic-map-note"),
+  schematicMapText: document.getElementById("schematic-map-text"),
   results: document.getElementById("results"),
   attribution: document.getElementById("attribution"),
   dataDate: document.getElementById("data-date"),
@@ -110,10 +119,18 @@ let searchGeneration = 0;
 let geocodeGeneration = 0;
 let hazardGeneration = 0;
 
+function clearSchematicMap() {
+  els.schematicMap.hidden = true;
+  els.schematicMapSvg.replaceChildren();
+  els.schematicMapText.replaceChildren();
+  setStatus(els.schematicMapNote, "");
+}
+
 function invalidateSearchResults() {
   searchGeneration++;
-  if (els.results.childElementCount > 0) {
+  if (els.results.childElementCount > 0 || !els.schematicMap.hidden) {
     els.results.replaceChildren();
+    clearSchematicMap();
     setStatus(
       els.resultsSummary,
       "入力が変わったため、前の検索結果を消しました。検索し直してください。",
@@ -462,6 +479,7 @@ async function onForceRefresh() {
     applyManifest(manifest);
     showLoadedFreshness(loaded);
     els.results.replaceChildren();
+    clearSchematicMap();
     setStatus(els.resultsSummary, "データを更新しました。検索し直してください。");
     const when = new Date().toLocaleString("ja-JP");
     const skippedNote = skipped > 0 ? `（形式不正のため除外した行: ${skipped}件）` : "";
@@ -518,8 +536,146 @@ function renderPetLine(hit) {
   return pet;
 }
 
-function renderResults(hits, prefName, disasterTypeId, petOnly = false) {
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+function svgEl(name, attrs, text) {
+  const el = document.createElementNS(SVG_NS, name);
+  for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, value);
+  if (text !== undefined) el.textContent = text;
+  return el;
+}
+
+/**
+ * Draw the offline schematic relative-position map （模式図）.
+ * Purely local SVG from logic.js projection: no external map tiles,
+ * no roads/terrain/routes. Marker numbers match the result list.
+ * A drawing failure must not hide the list, so it is disclosed in
+ * the note area instead of throwing (fail-closed, never a guessed
+ * position).
+ */
+function renderSchematicMap(hits, center) {
+  clearSchematicMap();
+  let map;
+  try {
+    map = projectSchematicMap(center, hits);
+  } catch (e) {
+    els.schematicMap.hidden = false;
+    setStatus(
+      els.schematicMapNote,
+      `模式図を表示できませんでした: ${e.message}。下の一覧で方角・距離を確認してください。`,
+      true,
+    );
+    return;
+  }
+  const size = 320;
+  const mid = size / 2;
+  const outer = 128;
+  const svg = svgEl("svg", {
+    class: "schematic-map-svg",
+    viewBox: `0 0 ${size} ${size}`,
+    role: "img",
+    "aria-label":
+      `避難場所の相対位置の模式図。中心が検索地点、上が北、` +
+      `外側の円は直線距離${formatDistance(map.scaleKm)}。` +
+      `番号付きマーカー${map.points.length}か所（検索結果${hits.length}件）が` +
+      `下の一覧の順番に対応します。道路や地形は表示されません。` +
+      `方角と距離は「模式図のテキスト表示」でも確認できます。`,
+  });
+  // North indicator (north is up by construction).
+  svg.append(
+    svgEl("text", { class: "north-label", x: mid, y: 16, "text-anchor": "middle" }, "北"),
+    svgEl("path", {
+      class: "axis",
+      d: `M ${mid} 20 L ${mid - 5} 30 L ${mid + 5} 30 Z`,
+      fill: "currentColor",
+    }),
+  );
+  for (const ring of map.rings) {
+    const r = outer * ring.radiusFraction;
+    svg.append(
+      svgEl("circle", { class: "ring", cx: mid, cy: mid, r }),
+      svgEl(
+        "text",
+        { class: "ring-label", x: mid + 4, y: mid - r + 12 },
+        formatDistance(ring.distanceKm),
+      ),
+    );
+  }
+  svg.append(
+    svgEl("line", { class: "axis", x1: mid - outer, y1: mid, x2: mid + outer, y2: mid }),
+    svgEl("line", { class: "axis", x1: mid, y1: mid - outer, x2: mid, y2: mid + outer }),
+  );
+  for (const point of map.points) {
+    const cx = mid + point.x * outer;
+    const cy = mid + point.y * outer;
+    const label = point.indices.join("・");
+    const radius = Math.max(11, 6 + label.length * 4);
+    const title = svgEl(
+      "title", {},
+      `${label}. ${point.names.join("、")}（${point.directionLabel}、直線距離 ${formatDistance(point.distanceKm)}${point.clamped ? "。模式図では縁に寄せて表示" : ""}）`,
+    );
+    const circle = svgEl("circle", {
+      class: point.clamped ? "marker clamped" : "marker",
+      cx, cy, r: radius,
+    });
+    circle.append(title);
+    svg.append(
+      circle,
+      svgEl(
+        "text",
+        {
+          class: point.clamped ? "marker-label clamped" : "marker-label",
+          x: cx, y: cy + 4, "text-anchor": "middle",
+        },
+        label,
+      ),
+    );
+  }
+  // Search-point centre marker, drawn last so it stays visible even
+  // when a shelter is at (nearly) the same position.
+  svg.append(
+    svgEl("circle", { class: "center-marker", cx: mid, cy: mid, r: 5 }),
+    svgEl(
+      "text",
+      { class: "center-label", x: mid + 9, y: mid + 14 },
+      "検索地点",
+    ),
+  );
+  els.schematicMapSvg.append(svg);
+
+  for (const line of formatSchematicMapText(map)) {
+    const li = document.createElement("li");
+    li.textContent = line.replace(/^\d+\.\s*/, "");
+    els.schematicMapText.append(li);
+  }
+  const notes = [
+    `外側の円は直線距離${formatDistance(map.scaleKm)}です。番号は下の一覧の順番に対応します。`,
+  ];
+  const clampedCount = map.entries.filter((e) => e.clamped).length;
+  if (clampedCount > 0) {
+    notes.push(
+      `遠い${clampedCount}件は近くの場所を見やすくするため模式図の縁に寄せて表示しています（破線マーカー）。実際の直線距離は一覧・テキスト表示の値です。`,
+    );
+  }
+  if (map.excluded.length > 0) {
+    notes.push(
+      `座標が不正な${map.excluded.length}件（番号: ${map.excluded.map((e) => e.index).join("、")}）は模式図に表示していません。一覧の情報で確認してください。`,
+    );
+  }
+  const merged = map.points.filter((point) => point.indices.length > 1);
+  if (merged.length > 0) {
+    notes.push(
+      `同じ座標の場所は1つのマーカーに番号を併記しています（${merged.map((point) => point.indices.join("・")).join("、")}）。`,
+    );
+  }
+  setStatus(els.schematicMapNote, notes.join(" "));
+  els.schematicMap.hidden = false;
+}
+
+function renderResults(hits, prefName, disasterTypeId, petOnly = false, center = null) {
   els.results.replaceChildren();
+  clearSchematicMap();
   const typeLabel = DISASTER_TYPES.find((t) => t.id === disasterTypeId)?.label;
   const baseScope = typeLabel
     ? `${prefName}・${typeLabel}に指定された指定緊急避難場所`
@@ -539,7 +695,7 @@ function renderResults(hits, prefName, disasterTypeId, petOnly = false) {
     els.resultsSummary,
     `${scope}から近い順に${hits.length}件を表示しています（直線距離。実際の避難経路・開設状況は自治体の公式情報を確認してください）。`,
   );
-  for (const hit of hits) {
+  hits.forEach((hit, i) => {
     const li = document.createElement("li");
 
     const title = document.createElement("p");
@@ -547,7 +703,12 @@ function renderResults(hits, prefName, disasterTypeId, petOnly = false) {
     const badge = document.createElement("span");
     badge.className = `badge ${hit.kind}`;
     badge.textContent = hit.kindLabel;
-    title.append(badge, document.createTextNode(` ${hit.name}`));
+    // Explicit number matching the schematic-map marker.
+    title.append(
+      document.createTextNode(`${i + 1}. `),
+      badge,
+      document.createTextNode(` ${hit.name}`),
+    );
 
     const meta = document.createElement("p");
     meta.className = "result-meta";
@@ -562,7 +723,8 @@ function renderResults(hits, prefName, disasterTypeId, petOnly = false) {
 
     li.append(title, meta, renderPetLine(hit));
     els.results.append(li);
-  }
+  });
+  if (center) renderSchematicMap(hits, center);
 }
 
 async function onSearch() {
@@ -618,7 +780,7 @@ async function onSearch() {
       petAccompanied: petOnly,
       petRecords: petData.state === "ready" ? petData.records : null,
     });
-    renderResults(hits, data.prefecture, els.disasterType.value, petOnly);
+    renderResults(hits, data.prefecture, els.disasterType.value, petOnly, coords);
     if (!petOnly && petData.state !== "ready") {
       setStatus(
         els.searchStatus,
