@@ -73,8 +73,15 @@ test("publishable packages build on prepack and pack their entry files", () => {
   for (const name of PUBLISHABLE) {
     const dir = join(root, "packages", name);
     const pkg = readJson(join(dir, "package.json"));
-    assert.match(pkg.scripts?.prepack ?? "", /tsc/, `${name}: prepack must build`);
-    const out = execFileSync("npm", ["pack", "--dry-run", "--json"], {
+    // --force matters: plain `tsc -b .` is incremental and will not
+    // re-emit a deleted dist/, shipping an entry-less tarball.
+    assert.match(pkg.scripts?.prepack ?? "", /tsc -b \. --force/, `${name}: prepack must force-build`);
+    // --ignore-scripts: do not actually rebuild dist/ here — test
+    // files run in parallel and CLI tests spawn dist/cli.js, so a
+    // concurrent force-rebuild races them. The prepack assertion
+    // above covers clean-tree publish; this checks the packed file
+    // list against the built tree.
+    const out = execFileSync("npm", ["pack", "--dry-run", "--json", "--ignore-scripts"], {
       cwd: dir, encoding: "utf8", timeout: 120_000,
     });
     const packed = new Set(JSON.parse(out)[0].files.map((f) => f.path));
