@@ -268,6 +268,11 @@ export function parsePetStatusOverlay(parsed: unknown): Result<PetStatusOverlay>
     if (typeof raw !== "object" || raw === null) return bad(`${at} is not an object`);
     const r = raw as Record<string, unknown>;
     if (!isNonEmptyString(r.name)) return bad(`${at}.name must be a non-empty string`);
+    for (const key of ["commonId", "prefecture", "municipality", "note"] as const) {
+      if (r[key] !== undefined && !isNonEmptyString(r[key])) {
+        return bad(`${at}.${key} must be a non-empty string when present`);
+      }
+    }
     if (r.status !== "allowed" && r.status !== "not-allowed") {
       return bad(`${at}.status must be "allowed" or "not-allowed" (unknown is derived, never stored)`);
     }
@@ -361,11 +366,48 @@ export function petStatusForShelter(
   shelter: { commonId: string; name: string; lat: number; lon: number },
   records: PetStatusRecord[],
 ): PetAccompaniment {
+  // Pure function with no Result channel: a wrong-typed JS caller (or a
+  // hand-built record that bypassed parsePetStatusOverlay) must yield
+  // explicit "unknown" -- never a crash, and never an unsourced
+  // "allowed"/"not-allowed" misreport.
+  if (
+    typeof shelter !== "object" || shelter === null ||
+    typeof shelter.name !== "string" ||
+    (shelter.commonId !== undefined && typeof shelter.commonId !== "string") ||
+    !Array.isArray(records)
+  ) {
+    return PET_UNKNOWN;
+  }
+  const usable = records.filter(
+    (r) =>
+      typeof r === "object" && r !== null &&
+      typeof r.name === "string" &&
+      (r.status === "allowed" || r.status === "not-allowed") &&
+      typeof r.source === "object" && r.source !== null &&
+      isNonEmptyString(r.source.name) &&
+      isNonEmptyString(r.source.url) &&
+      isNonEmptyString(r.source.retrievedAt),
+  );
+  // A malformed record that would have matched poisons the answer to
+  // "unknown" rather than being silently dropped in favour of another.
+  if (usable.length !== records.length) {
+    const malformedMatches = records.some(
+      (r) =>
+        !usable.includes(r) &&
+        typeof r === "object" && r !== null &&
+        ((shelter.commonId && r.commonId === shelter.commonId) ||
+          r.name === shelter.name),
+    );
+    if (malformedMatches) return PET_UNKNOWN;
+  }
   let matches = shelter.commonId
-    ? records.filter((r) => r.commonId === shelter.commonId)
+    ? usable.filter((r) => r.commonId === shelter.commonId)
     : [];
   if (matches.length === 0) {
-    matches = records.filter((r) => {
+    if (!Number.isFinite(shelter.lat) || !Number.isFinite(shelter.lon)) {
+      return PET_UNKNOWN;
+    }
+    matches = usable.filter((r) => {
       if (r.commonId || r.name !== shelter.name) return false;
       if (typeof r.lat !== "number" || typeof r.lon !== "number") return false;
       const dKm = Math.hypot(

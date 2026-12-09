@@ -183,7 +183,9 @@ export const USER_AGENT =
 
 /** Validate a caller-supplied timeoutMs, applying the default. */
 export function resolveTimeoutMs(timeoutMs?: number): Result<number> {
-  const value = timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+  // Only `undefined` means "omitted": an explicit null (a common JS
+  // caller mistake) must not silently become the default.
+  const value = timeoutMs === undefined ? DEFAULT_FETCH_TIMEOUT_MS : timeoutMs;
   if (!Number.isFinite(value) || value <= 0) {
     return err(
       "invalid-input",

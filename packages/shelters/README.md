@@ -59,6 +59,8 @@ const tsunami = searchShelters({
 （公式出典のあるレコードのみ、現在2件）から引きます。
 
 ```ts
+import { searchShelters } from "@safety-kit-jp/shelters";
+
 // 公式出典でペット同行可と確認できた避難所だけ
 const pet = searchShelters({ lat: 35.798, lon: 139.932, petAccompanied: true });
 ```

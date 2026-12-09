@@ -34,7 +34,7 @@ import { getWarnings, getQuakes, getHazardAt, geocodeAddress, getElevation, getS
 // 現在発表中の警報・注意報（地域名の部分一致またはコード前方一致で絞り込み）
 const warnings = await getWarnings({ area: "神奈川" });
 if (warnings.ok) {
-  for (const w of warnings.data.warnings) console.log(w.areaName, w.kind);
+  for (const w of warnings.data.warnings) console.log(w.areaName, w.kindName);
   console.log("出典:", warnings.source.name, warnings.source.retrievedAt);
 } else {
   console.error(warnings.error.kind, warnings.error.message);

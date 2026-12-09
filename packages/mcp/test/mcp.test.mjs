@@ -204,6 +204,8 @@ test("invalid arguments fail closed as tool errors, never fabricated data", asyn
     { name: "search_shelters", arguments: { lat: 35, lon: 139, surprise: true } },
     { name: "get_quakes", arguments: { minScale: 35 } },
     { name: "get_warnings", arguments: { limit: 0 } },
+    { name: "get_warnings", arguments: { area: "   " } },
+    { name: "search_shelters", arguments: { lat: 35, lon: 139, prefectures: ["  "] } },
     { name: "get_hazard", arguments: { lat: 999, lon: 0 } },
     { name: "get_hazard", arguments: { lon: 139 } },
     { name: "get_hazard", arguments: { lat: 35, lon: 139, layers: [] } },
@@ -480,4 +482,20 @@ test("get_warnings lang adds localizedWarnings, originals unchanged", async () =
   );
   assert.equal(bad.result.isError, true);
   assert.equal(bad.result.structuredContent.error.kind, "invalid-input");
+});
+
+test("JSON-RPC envelope validation: bad id / non-object params fail closed", async () => {
+  for (const id of [true, {}, [], 1.5]) {
+    const res = await handleMessage({ jsonrpc: "2.0", id, method: "ping" }, deps);
+    assert.equal(res.error.code, -32600, JSON.stringify(id));
+    assert.equal(res.id, null);
+  }
+  for (const params of ["x", [], 5, null]) {
+    const res = await handleMessage(req(20, "tools/list", params), deps);
+    assert.equal(res.error.code, -32602, JSON.stringify(params));
+    assert.equal(res.id, 20);
+  }
+  // Valid ids (string / integer / null) still work.
+  assert.deepEqual((await handleMessage(req("a", "ping"), deps)).result, {});
+  assert.deepEqual((await handleMessage(req(null, "ping"), deps)).result, {});
 });

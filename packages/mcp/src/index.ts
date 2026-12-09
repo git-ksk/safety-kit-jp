@@ -476,14 +476,14 @@ async function callTool(
       if (
         !Array.isArray(args.prefectures) ||
         args.prefectures.length === 0 ||
-        !args.prefectures.every((p) => typeof p === "string" && p.length > 0)
+        !args.prefectures.every((p) => typeof p === "string" && p.trim().length > 0)
       ) {
         return toolError(
           "invalid-input",
           "prefectures must be a non-empty array of strings",
         );
       }
-      prefectures = args.prefectures as string[];
+      prefectures = (args.prefectures as string[]).map((p) => p.trim());
     }
     return resultToTool(
       deps.searchShelters({
@@ -502,7 +502,10 @@ async function callTool(
     const checked = checkArgs(rawArgs, ["area", "limit", "lang"]);
     if ("error" in checked) return toolError("invalid-input", checked.error);
     const args = checked.args;
-    if (args.area !== undefined && (typeof args.area !== "string" || !args.area)) {
+    if (
+      args.area !== undefined &&
+      (typeof args.area !== "string" || args.area.trim().length === 0)
+    ) {
       return toolError("invalid-input", "area must be a non-empty string");
     }
     let lang: WarningLocale | undefined;
@@ -677,18 +680,36 @@ export async function handleMessage(
   }
   const msg = message as Record<string, unknown>;
   const hasId = "id" in msg;
+  // JSON-RPC ids are string/number/null; anything else (boolean,
+  // object, array, fractional number) is an invalid request, not a
+  // silent coercion to null that the client cannot correlate.
+  const idValid =
+    !hasId ||
+    msg.id === null ||
+    typeof msg.id === "string" ||
+    (typeof msg.id === "number" && Number.isInteger(msg.id));
   const id: JsonRpcId =
     typeof msg.id === "string" || typeof msg.id === "number" ? msg.id : null;
-  if (msg.jsonrpc !== "2.0" || typeof msg.method !== "string") {
+  if (!idValid || msg.jsonrpc !== "2.0" || typeof msg.method !== "string") {
     return hasId
-      ? rpcError(id, -32600, "invalid request: jsonrpc must be \"2.0\" and method a string")
+      ? rpcError(
+          idValid ? id : null,
+          -32600,
+          "invalid request: jsonrpc must be \"2.0\", method a string, id a string/integer/null",
+        )
       : null;
   }
   const method = msg.method;
-  const params =
-    typeof msg.params === "object" && msg.params !== null
-      ? (msg.params as Record<string, unknown>)
-      : {};
+  // params, when present, must be an object: a string/array params was
+  // previously ignored, so e.g. tools/list silently succeeded and
+  // tools/call reported a misleading "unknown tool: undefined".
+  if (
+    msg.params !== undefined &&
+    (typeof msg.params !== "object" || msg.params === null || Array.isArray(msg.params))
+  ) {
+    return hasId ? rpcError(id, -32602, "invalid params: expected an object") : null;
+  }
+  const params = (msg.params ?? {}) as Record<string, unknown>;
 
   // Notifications (no id) are never answered.
   if (!hasId) return null;

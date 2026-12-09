@@ -191,9 +191,11 @@ if (!warnings.ok) {
 すべての取得APIは次の判別共用体を返します。
 
 ```ts
+type SourceInfo = { name: string; url: string; retrievedAt: string; publishedAt?: string };
 type Result<T> =
-  | { ok: true; data: T; source: { name: string; url: string; retrievedAt: string; publishedAt?: string } }
-  | { ok: false; error: { kind: string; message: string } };
+  | { ok: true; data: T; source: SourceInfo; disclaimer: string }
+  | { ok: false; error: { kind: "network" | "http" | "parse" | "not-found" | "invalid-input" | "io"; message: string };
+      source?: SourceInfo; disclaimer: string };
 ```
 
 ## 使い方（MCP）
