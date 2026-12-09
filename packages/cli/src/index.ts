@@ -586,7 +586,7 @@ export async function main(
           ? "ペット同行: 不明（未確認）"
           : `ペット同行: ${h.pet.status === "allowed" ? "可" : "不可"}` +
             (petScope ? `（${petScope}）` : "") +
-            `（出典: ${h.pet.source?.name} ${h.pet.source?.url}、確認日: ${h.pet.source?.retrievedAt}）` +
+            `（出典: ${h.pet.source?.name} ${h.pet.source?.url}、取得日: ${h.pet.source?.retrievedAt}）` +
             (h.pet.note ? ` ※${h.pet.note}` : "");
       console.log(
         `- ${h.distanceKm.toFixed(2)}km ${h.name} [${kindLabel}] ${h.address}` +
@@ -595,7 +595,9 @@ export async function main(
       );
     }
     if (manifest) {
-      console.log(`出典: ${manifest.source.attribution}`);
+      // manifest attribution already begins with 「出典：」 (and
+      // carries the 加工明記); prefixing again would double it.
+      console.log(manifest.source.attribution);
       const freshness = dataFreshness(manifest);
       console.log(
         `データ取得日: ${manifest.retrievedAt}` +

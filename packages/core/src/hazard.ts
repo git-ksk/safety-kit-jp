@@ -143,6 +143,37 @@ export const LANDSLIDE_INCLUDED_NOTICE =
   "土砂災害3レイヤーを含みます。土砂災害警戒区域データは国土数値情報の規約と各都道府県の条件への同意が必要です（神奈川・京都・和歌山・広島・長崎・鳥取の6府県は条件付公開で、商用・再配信の可否は都道府県により異なります）。利用条件を確認したうえで利用してください。";
 
 /**
+ * Landslide notice that matches what was actually judged: all 3
+ * judged, none judged (with the includeLandslide:true but layers
+ * naming no landslide layer case called out), or a partial subset
+ * naming the judged layers and the rest as 未判定. A partial
+ * `layers` selection must never claim all 3 are included.
+ */
+function landslideNoticeFor(
+  selected: readonly HazardLayer[],
+  includeLandslide: boolean | undefined,
+): string {
+  const judged = selected.filter((l) =>
+    LANDSLIDE_HAZARD_LAYER_IDS.includes(l.id),
+  );
+  const unjudged = HAZARD_LAYERS.filter(
+    (l) =>
+      LANDSLIDE_HAZARD_LAYER_IDS.includes(l.id) &&
+      !selected.some((s) => s.id === l.id),
+  );
+  if (unjudged.length === 0) return LANDSLIDE_INCLUDED_NOTICE;
+  if (judged.length === 0) {
+    if (includeLandslide === true) {
+      return "土砂災害3レイヤーは未判定です（includeLandslide: true ですが、指定された layers に土砂災害レイヤーが含まれていないため判定していません。不明。安全を意味しません）。土砂災害警戒区域データは国土数値情報の規約と各都道府県の条件への同意が必要です（神奈川・京都・和歌山・広島・長崎・鳥取の6府県は条件付公開で、商用・再配信の可否は都道府県により異なります）。利用条件を確認したうえで利用してください。";
+    }
+    return LANDSLIDE_EXCLUDED_NOTICE;
+  }
+  const names = (layers: readonly HazardLayer[]) =>
+    layers.map((l) => `「${l.labelJa}」`).join("・");
+  return `土砂災害レイヤーのうち判定したのは${names(judged)}のみです。残りの${names(unjudged)}は未判定です（不明。安全を意味しません）。土砂災害警戒区域データは国土数値情報の規約と各都道府県の条件への同意が必要です（神奈川・京都・和歌山・広島・長崎・鳥取の6府県は条件付公開で、商用・再配信の可否は都道府県により異なります）。利用条件を確認したうえで利用してください。`;
+}
+
+/**
  * Edge length in pixels of the hazard tiles the portal serves
  * (verified 2026-12-08). Pixel coordinates from tilePixelForLatLon are
  * only meaningful inside a tile of exactly this size, so tiles with
@@ -657,7 +688,12 @@ export interface HazardAtPoint {
   lon: number;
   tile: TilePixel;
   layers: HazardLayerResult[];
-  /** True only when landslide layers were actually judged (opt-in) */
+  /**
+   * True when at least one landslide layer was actually judged
+   * (opt-in). A partial `layers` selection can judge only some of
+   * the 3; `landslideNotice` names which were judged and which
+   * remain 未判定.
+   */
   landslideIncluded: boolean;
   /** Terms / 未判定 notice for the landslide layers; always present */
   landslideNotice: string;
@@ -887,9 +923,10 @@ export async function getHazardAt(
   const landslideIncluded = selected.some((l) =>
     LANDSLIDE_HAZARD_LAYER_IDS.includes(l.id),
   );
-  const landslideNotice = landslideIncluded
-    ? LANDSLIDE_INCLUDED_NOTICE
-    : LANDSLIDE_EXCLUDED_NOTICE;
+  const landslideNotice = landslideNoticeFor(
+    selected,
+    options.includeLandslide,
+  );
   const timeout = resolveTimeoutMs(options.timeoutMs);
   if (!timeout.ok) return timeout;
   if (

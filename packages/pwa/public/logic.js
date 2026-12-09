@@ -275,7 +275,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v8";
+export const SHELL_CACHE = "safety-kit-jp-shell-v9";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 /** App-shell files precached by the service worker (never data files). */
@@ -712,7 +712,7 @@ export function parsePetStatusOverlay(parsed) {
       !isNonEmptyString(src.url) || !/^https?:\/\//.test(src.url) ||
       !isRealDateString(src.retrievedAt)
     ) {
-      bad(`${at}.source には出典名・http(s) URL・実在する確認日（YYYY-MM-DD）が必要です`);
+      bad(`${at}.source には出典名・http(s) URL・実在する取得日 retrievedAt（YYYY-MM-DD）が必要です`);
     }
     if (src.updatedAt !== undefined && !isRealMonthOrDateString(src.updatedAt)) {
       bad(`${at}.source.updatedAt は実在する日付（YYYY-MM-DD）か月（YYYY-MM）が必要です`);
@@ -967,14 +967,52 @@ export function selectGeocodeCandidate(query, candidates) {
   return { kind: "ambiguous", candidates };
 }
 
+/**
+ * Decode XML text in a SINGLE pass (core parity): CDATA content is
+ * literal and a decoded "&" is never re-scanned, so "&#38;lt;" /
+ * "&amp;lt;" stay "&lt;" instead of double-decoding to "<".
+ * Numeric character references outside the XML 1.0 character range
+ * throw a user-facing Error (parse failure), never a raw RangeError
+ * from String.fromCodePoint.
+ */
 function decodeXmlText(value) {
+  const named = { lt: "<", gt: ">", quot: '"', apos: "'", amp: "&" };
   return value
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCodePoint(parseInt(h, 16)))
-    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(parseInt(d, 10)))
-    .replace(/&lt;/g, "<").replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"').replace(/&apos;/g, "'")
-    .replace(/&amp;/g, "&").trim();
+    .replace(
+      /<!\[CDATA\[([\s\S]*?)\]\]>|&#x([0-9a-fA-F]+);|&#(\d+);|&(lt|gt|quot|apos|amp);/g,
+      (_m, cdata, hex, dec, name) => {
+        if (cdata !== undefined) return cdata;
+        if (name !== undefined) return named[name];
+        const cp = parseInt(hex ?? dec, hex !== undefined ? 16 : 10);
+        const validXmlChar =
+          cp === 0x9 || cp === 0xa || cp === 0xd ||
+          (cp >= 0x20 && cp <= 0xd7ff) ||
+          (cp >= 0xe000 && cp <= 0xfffd) ||
+          (cp >= 0x10000 && cp <= 0x10ffff);
+        if (!validXmlChar) {
+          throw new Error("住所検索の応答形式が不正です（文字参照が範囲外です）");
+        }
+        return String.fromCodePoint(cp);
+      },
+    )
+    .trim();
+}
+
+/**
+ * Strict decimal number for CSIS numeric fields (core parity):
+ * Number("") === 0 and Number("0x23") === 35 must never turn an
+ * empty/hex coordinate into a real one.
+ */
+const STRICT_DECIMAL = /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/;
+function parseStrictDecimal(text) {
+  if (typeof text !== "string" || !STRICT_DECIMAL.test(text)) return NaN;
+  return Number(text);
+}
+
+/** CSIS geocodes Japanese addresses; outside Japan's extent (incl.
+ * remote islands) is a broken/sentinel response, never a place. */
+function isJapanCoordinate(lat, lon) {
+  return lat >= 20 && lat <= 47 && lon >= 122 && lon <= 154;
 }
 function xmlTagText(block, tag) {
   const m = block.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`));
@@ -998,7 +1036,7 @@ export function parseGeocodeResponse(xmlText, query) {
     throw new Error("住所検索の応答形式が不正です（測地系が想定と異なります）");
   }
   const iConfText = xmlTagText(xmlText, "iConf");
-  const confidence = iConfText === undefined ? NaN : Number(iConfText);
+  const confidence = parseStrictDecimal(iConfText);
   if (confidence !== 3 && confidence !== 4 && confidence !== 5) {
     throw new Error("住所検索の応答形式が不正です（iConfがありません）");
   }
@@ -1016,13 +1054,13 @@ export function parseGeocodeResponse(xmlText, query) {
     const latText = xmlTagText(block, "latitude");
     if (!address || lonText === undefined || latText === undefined) continue;
     const title = address.split("/").map((part) => part.trim()).filter(Boolean).join("");
-    const lon = Number(lonText);
-    const lat = Number(latText);
-    if (!title || !isValidCoordinates(lat, lon)) continue;
+    const lon = parseStrictDecimal(lonText);
+    const lat = parseStrictDecimal(latText);
+    if (!title || !isValidCoordinates(lat, lon) || !isJapanCoordinate(lat, lon)) continue;
     const iLvlText = xmlTagText(block, "iLvl");
     let level;
     if (iLvlText !== undefined && iLvlText !== "") {
-      level = Number(iLvlText);
+      level = parseStrictDecimal(iLvlText);
       if (!Number.isInteger(level) || level < 1 || level > 8) continue;
     }
     const candidate = { title, lat, lon, ...(level !== undefined ? { level } : {}) };
@@ -1099,6 +1137,33 @@ export function hazardLayersFor(includeLandslide) {
   return includeLandslide === true
     ? HAZARD_LAYERS
     : HAZARD_LAYERS.filter((l) => !LANDSLIDE_HAZARD_LAYER_IDS.includes(l.id));
+}
+
+/**
+ * Landslide notice that matches what was actually judged (core
+ * parity): all 3 judged, none judged (with the opt-in-but-not-
+ * selected case called out), or a partial subset naming the judged
+ * layers and the rest as 未判定. Never claims all 3 are included
+ * when only some were judged.
+ */
+export function landslideNoticeForLayers(selectedLayerIds, includeLandslide) {
+  const judged = HAZARD_LAYERS.filter(
+    (l) => LANDSLIDE_HAZARD_LAYER_IDS.includes(l.id) &&
+      selectedLayerIds.includes(l.id),
+  );
+  const unjudged = HAZARD_LAYERS.filter(
+    (l) => LANDSLIDE_HAZARD_LAYER_IDS.includes(l.id) &&
+      !selectedLayerIds.includes(l.id),
+  );
+  if (unjudged.length === 0) return LANDSLIDE_INCLUDED_NOTICE;
+  if (judged.length === 0) {
+    if (includeLandslide === true) {
+      return "土砂災害3レイヤーは未判定です（土砂レイヤーの利用は有効化されていますが、判定対象のレイヤーに土砂災害レイヤーが含まれていないため判定していません。不明。安全を意味しません）。土砂災害警戒区域データは国土数値情報の規約と各都道府県の条件への同意が必要です（神奈川・京都・和歌山・広島・長崎・鳥取の6府県は条件付公開で、商用・再配信の可否は都道府県により異なります）。利用条件を確認したうえで利用してください。";
+    }
+    return LANDSLIDE_EXCLUDED_NOTICE;
+  }
+  const names = (layers) => layers.map((l) => `「${l.labelJa}」`).join("・");
+  return `土砂災害レイヤーのうち判定したのは${names(judged)}のみです。残りの${names(unjudged)}は未判定です（不明。安全を意味しません）。土砂災害警戒区域データは国土数値情報の規約と各都道府県の条件への同意が必要です（神奈川・京都・和歌山・広島・長崎・鳥取の6府県は条件付公開で、商用・再配信の可否は都道府県により異なります）。利用条件を確認したうえで利用してください。`;
 }
 export const HAZARD_TILE_SIZE_PX = 256;
 export const HAZARD_ZOOM = 17;

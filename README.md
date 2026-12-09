@@ -27,6 +27,9 @@ timestamps, and never fabricates data on failure.
   には出典（出典名・URL・取得／発表時刻、エラー時は取得試行時刻）が
   付き、免責も併記されます（引数の使い方エラーなど、データを一切
   取得していない場合は出典なしです）。表示側でも併記してください。
+  `source.name` 単体では編集・加工した旨の明記（加工明記）が落ちる
+  場合があるため、`disclaimer` や各データ源の出典表記例にある
+  加工明記も併せて表示してください。
   古いデータは経過日数とともに警告します。
 - **オフライン優先**: 避難所検索は同梱データで通信なしに動作します。
   通信が落ちる災害時こそ使えることを優先します。
@@ -56,7 +59,8 @@ timestamps, and never fabricates data on failure.
 - 避難所データは市町村が登録し公開に同意した分のみで、最新でない場合や
   未掲載の場合があります。最新の指定状況は必ず各市町村にご確認ください。
 - 取得に失敗した場合、本ツールは推測でデータを補わずエラーを返します
-  （fail-closed）。表示側では出典と取得・発表時刻を併記してください。
+  （fail-closed）。表示側では出典（加工明記を含む）と取得・発表時刻を
+  併記してください。
 
 ## パッケージ構成
 
@@ -202,6 +206,9 @@ if (hazard.ok) {
   for (const l of hazard.data.layers) console.log(l.labelJa, l.status);
   // status: colored / not-colored / no-tile / error。
   // 着色なし・タイルなしは「安全」ではない（掲載範囲が都道府県・市町村で異なる）。
+  // 出典は source.name 単体では加工明記が落ちるため、disclaimer
+  // （「配信タイルをもとに safety-kit-jp が加工して作成」を含む）も表示する。
+  console.log(hazard.source, hazard.data.disclaimer);
 }
 
 // 住所ジオコーディング: 候補リスト＋selection。ambiguous のときは
@@ -209,6 +216,9 @@ if (hazard.ok) {
 const geo = await geocodeAddress("神奈川県横浜市西区高島2丁目");
 if (geo.ok && geo.data.selection.kind !== "ambiguous") {
   console.log(geo.data.selection.candidate); // { title, lat, lon }
+  // 「CSISシンプルジオコーディング実験を利用」の明記（source）と
+  // disclaimer も候補と併せて表示する。
+  console.log(geo.source, geo.disclaimer);
 }
 
 // 標高取得（国土地理院・標高API、試験公開）。海上などデータが無い
@@ -351,7 +361,7 @@ python3 -m http.server 8080 --directory packages/pwa/dist
   出典および編集・加工した旨を明記して利用しています。
   同梱データの取得日・件数は `packages/data/data/manifest.json` を参照。
 - **ペット同行可否**: 各自治体の公式情報（レコードごとに出典名・URL・
-  確認日を保持）。全国統一の公式データはなく、公式出典で確認できた分
+  取得日 `source.retrievedAt` を保持）。全国統一の公式データはなく、公式出典で確認できた分
   だけを収録しています（収録300行（可292行・不可8行））。不明・未表示は
   同行不可を意味しません。開設の有無や受入条件は状況により変わるため、
   最新の可否・条件は各市町村にご確認ください。
@@ -366,9 +376,7 @@ python3 -m http.server 8080 --directory packages/pwa/dist
   土砂災害3レイヤーは既定で無効（opt-in）です。国土数値情報の規約と各都道府県の条件への同意が必要で、神奈川・京都・和歌山・広島・長崎・鳥取の6府県は条件付公開（条件本文は未確認、令和7年度版では41都道府県が商用・再配信可）のため、全国タイルを商用可とは謳えません。県別タイル方式は、急傾斜・埼玉のURL誤記疑いと県境での座標→都道府県判定が未検証のため採用しませんでした。未判定は不明であり、安全を意味しません。
 - **住所ジオコーディング**: CSISシンプルジオコーディング実験を利用
   （https://geocode.csis.u-tokyo.ac.jp/ 、東京大学空間情報科学研究センター）。
-  住所ジオコーディングはCSISシンプルジオコーディング実験を利用
-  （https://geocode.csis.u-tokyo.ac.jp/ 、東京大学空間情報科学研究センター）
-  します。実験のため予告なく制限・停止する場合があり、失敗時は座標を
+  実験のため予告なく制限・停止する場合があり、失敗時は座標を
   でっち上げずエラーになります。同名候補で曖昧な場合（iConf=4）や下位の
   住所が一致していない可能性がある場合（iConf=3）は勝手に選ばず候補と
   注意を提示します。住所文字列は東京大学CSISへ送信されます。1住所

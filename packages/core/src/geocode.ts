@@ -210,17 +210,64 @@ export function selectGeocodeCandidate(
   return { kind: "ambiguous", candidates };
 }
 
+/** Thrown when a numeric character reference is not a valid XML char. */
+class XmlDecodeError extends Error {}
+
+/**
+ * Decode XML text in a SINGLE pass: CDATA content is literal, and a
+ * decoded "&" is never re-scanned, so "&#38;lt;" / "&amp;lt;" stay
+ * the literal text "&lt;" instead of double-decoding to "<".
+ * Numeric character references outside the XML 1.0 character range
+ * (e.g. &#999999999;, surrogates, NUL) throw XmlDecodeError, which
+ * the parser turns into a parse error — never a raw RangeError from
+ * String.fromCodePoint and never a fabricated character.
+ */
 function decodeXmlText(value: string): string {
+  const named: Record<string, string> = {
+    lt: "<", gt: ">", quot: '"', apos: "'", amp: "&",
+  };
   return value
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCodePoint(parseInt(h, 16)))
-    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(parseInt(d, 10)))
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&amp;/g, "&")
+    .replace(
+      /<!\[CDATA\[([\s\S]*?)\]\]>|&#x([0-9a-fA-F]+);|&#(\d+);|&(lt|gt|quot|apos|amp);/g,
+      (_m, cdata, hex, dec, name) => {
+        if (cdata !== undefined) return cdata;
+        if (name !== undefined) return named[name];
+        const cp = parseInt(hex ?? dec, hex !== undefined ? 16 : 10);
+        const validXmlChar =
+          cp === 0x9 || cp === 0xa || cp === 0xd ||
+          (cp >= 0x20 && cp <= 0xd7ff) ||
+          (cp >= 0xe000 && cp <= 0xfffd) ||
+          (cp >= 0x10000 && cp <= 0x10ffff);
+        if (!validXmlChar) {
+          throw new XmlDecodeError(
+            `invalid numeric character reference: &#${hex !== undefined ? "x" + hex : dec};`,
+          );
+        }
+        return String.fromCodePoint(cp);
+      },
+    )
     .trim();
+}
+
+/**
+ * Strict decimal number for CSIS numeric fields. Number("") === 0
+ * and Number("0x23") === 35 must never turn an empty/hex coordinate
+ * into a real one, so only plain decimal notation is accepted.
+ */
+const STRICT_DECIMAL = /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/;
+function parseStrictDecimal(text: string | undefined): number {
+  if (text === undefined || !STRICT_DECIMAL.test(text)) return NaN;
+  return Number(text);
+}
+
+/**
+ * CSIS geocodes Japanese addresses, so a candidate outside Japan's
+ * extent (incl. remote islands; same bounds J-SHIS uses) is a
+ * broken/sentinel response, not a place: explicit 0,0 and other
+ * out-of-area coordinates are dropped, never auto-adopted.
+ */
+function isJapanCoordinate(lat: number, lon: number): boolean {
+  return lat >= 20 && lat <= 47 && lon >= 122 && lon <= 154;
 }
 
 function xmlTagText(block: string, tag: string): string | undefined {
@@ -237,6 +284,25 @@ function xmlTagText(block: string, tag: string): string | undefined {
  * iConf 3/4 never auto-selects (see module header).
  */
 export function parseGeocodeResponse(
+  xmlText: string,
+  query: string,
+  sourceUrl: string,
+): Result<GeocodeData> {
+  try {
+    return parseGeocodeResponseInner(xmlText, query, sourceUrl);
+  } catch (e) {
+    if (e instanceof XmlDecodeError) {
+      return err("parse", `CSIS geocoding response: ${e.message}`, {
+        name: CSIS_GEOCODING_SOURCE_NAME,
+        url: sourceUrl,
+        retrievedAt: new Date().toISOString(),
+      });
+    }
+    throw e;
+  }
+}
+
+function parseGeocodeResponseInner(
   xmlText: string,
   query: string,
   sourceUrl: string,
@@ -260,13 +326,15 @@ export function parseGeocodeResponse(
     return fail("parse", `CSIS geocoding response geodetic is not wgs1984: ${geodetic}`);
   }
   const iConfText = xmlTagText(xmlText, "iConf");
-  const confidence = iConfText === undefined ? NaN : Number(iConfText);
+  const confidence = parseStrictDecimal(iConfText);
   if (confidence !== 3 && confidence !== 4 && confidence !== 5) {
     return fail("parse", `CSIS geocoding response has missing/invalid iConf: ${iConfText ?? "(absent)"}`);
   }
   const blocks = [...xmlText.matchAll(/<candidate>([\s\S]*?)<\/candidate>/g)].map((m) => m[1]);
   if (blocks.length === 0) {
-    return fail("not-found", `no geocoding candidate found for address: ${query}`);
+    // The queried address is user input: never echo it in an error
+    // message that CLI/MCP callers may log or redistribute.
+    return fail("not-found", "no geocoding candidate found for the queried address");
   }
   const candidates: GeocodeCandidate[] = [];
   const seen = new Set<string>();
@@ -276,19 +344,19 @@ export function parseGeocodeResponse(
     const latText = xmlTagText(block, "latitude");
     if (!address || lonText === undefined || latText === undefined) continue;
     const title = address.split("/").map((part) => part.trim()).filter(Boolean).join("");
-    const lon = Number(lonText);
-    const lat = Number(latText);
+    const lon = parseStrictDecimal(lonText);
+    const lat = parseStrictDecimal(latText);
     if (
       title.length === 0 ||
       !Number.isFinite(lat) || !Number.isFinite(lon) ||
-      lat < -90 || lat > 90 || lon < -180 || lon > 180
+      !isJapanCoordinate(lat, lon)
     ) {
       continue;
     }
     const iLvlText = xmlTagText(block, "iLvl");
     let level: number | undefined;
     if (iLvlText !== undefined && iLvlText !== "") {
-      level = Number(iLvlText);
+      level = parseStrictDecimal(iLvlText);
       if (!Number.isInteger(level) || level < 1 || level > 8) continue;
     }
     const candidate: GeocodeCandidate = {
@@ -365,11 +433,19 @@ export async function geocodeAddress(
   const fetchFn = options.fetchFn ?? fetch;
   const url = `${CSIS_GEOCODING_URL}?addr=${encodeURIComponent(query)}&charset=UTF8`;
   const res = await fetchText(url, fetchFn, options.timeoutMs);
-  if (!res.ok)
+  if (!res.ok) {
+    // fetchText error messages embed the request URL, which carries
+    // the queried address. Strip the full URL, its encoded query and
+    // the raw address before this reaches CLI/MCP output or logs.
+    const message = res.error.message
+      .split(url).join(CSIS_GEOCODING_URL)
+      .split(encodeURIComponent(query)).join("[address withheld]")
+      .split(query).join("[address withheld]");
     return withErrorSource(
-      res,
+      { ...res, error: { ...res.error, message } },
       CSIS_GEOCODING_SOURCE_NAME,
       CSIS_GEOCODING_HOME_URL,
     );
+  }
   return parseGeocodeResponse(res.data, query, CSIS_GEOCODING_HOME_URL);
 }

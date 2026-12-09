@@ -54,7 +54,7 @@ const tsunami = searchShelters({
 ## ペット同行可否（`petAccompanied`）
 
 各結果には `pet`（`status`: `allowed` / `not-allowed` / `unknown`、
-出典・確認日・条件メモ付き）が付きます。可否は
+出典・取得日（source.retrievedAt）・条件メモ付き）が付きます。可否は
 [`@safety-kit-jp/data`](../data/README.md) のオーバーレイ
 （公式出典のある行のみ、収録300行（可292行・不可8行。行数であり施設数は258））から引きます。
 

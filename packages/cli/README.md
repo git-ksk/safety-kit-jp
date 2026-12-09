@@ -39,7 +39,7 @@ safety-kit-jp shelters --lat 35.4657 --lon 139.6223
 safety-kit-jp shelters --lat 35.4657 --lon 139.6223 --type tsunami --radius 3 --limit 5
 
 # 公式出典でペット同行可と確認できた避難所だけ（収録300行（可292行・不可8行）のみ。
-# 不明・未表示は同行不可を意味しない。各結果に可否・出典・確認日を表示）
+# 不明・未表示は同行不可を意味しない。各結果に可否・出典・取得日（source.retrievedAt）を表示）
 safety-kit-jp shelters --lat 35.798 --lon 139.932 --pet --radius 5
 
 # 現在発表中の警報・注意報（神奈川県で絞り込み）

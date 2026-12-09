@@ -54,7 +54,7 @@ if (elevation.ok) console.log(elevation.data.elevationMeters, elevation.data.hsr
 const seismic = await getSeismicHazard({ lat: 35.4657, lon: 139.6223 });
 if (seismic.ok) for (const p of seismic.data.probabilities) console.log(p.labelJa, p.percent);</code></pre>
 <h2>@safety-kit-jp/shelters</h2>
-<p><code>searchShelters({lat, lon, disasterType?, petAccompanied?, limit?, radiusKm?, prefectures?})</code> は同梱データでオフライン検索し、近い順に結果を返します。各ヒットには <code>distanceKm</code> と <code>pet</code>（ペット同行可否 <code>allowed</code> / <code>not-allowed</code> / <code>unknown</code>、出典・確認日付き）が付きます。</p>
+<p><code>searchShelters({lat, lon, disasterType?, petAccompanied?, limit?, radiusKm?, prefectures?})</code> は同梱データでオフライン検索し、近い順に結果を返します。各ヒットには <code>distanceKm</code> と <code>pet</code>（ペット同行可否 <code>allowed</code> / <code>not-allowed</code> / <code>unknown</code>、出典・取得日（source.retrievedAt）付き）が付きます。</p>
 <ul>
 <li><code>disasterType</code>（flood / landslide / storm-surge / earthquake / tsunami / fire / inland-flood / volcano）を指定すると、その種別に指定された<strong>指定緊急避難場所のみ</strong>を返します。指定避難所は災害種別ごとに指定されていないため除外されます。</li>
 <li><code>petAccompanied: true</code> は公式出典で同行可と確認できた避難所のみを返します。収録300行（可292行・不可8行）のみで、不明（大半）・未表示は同行不可を意味しません。</li>
@@ -71,7 +71,7 @@ if (res.ok) {
 <li><code>loadManifest()</code>：同梱データの出典・取得日・件数などのマニフェスト。</li>
 <li><code>loadPrefectureRows(code)</code>：都道府県別JSONの行データ。</li>
 <li><code>PREFECTURES</code>：都道府県コードと名前の一覧。</li>
-<li><code>loadPetStatus()</code> / <code>petStatusForShelter(...)</code>：出典付きペット同行可否オーバーレイ（出典名・URL・確認日が必須で、欠けると読み込みエラー）。</li>
+<li><code>loadPetStatus()</code> / <code>petStatusForShelter(...)</code>：出典付きペット同行可否オーバーレイ（出典名・URL・取得日（source.retrievedAt）が必須で、欠けると読み込みエラー）。</li>
 </ul>
 <h2>@safety-kit-jp/watcher</h2>
 <p><code>pollOnce</code>（1サイクル）、<code>watchLoop</code>（常駐ポーリング）、<code>diffState</code>（差分）、<code>loadStateFile</code> / <code>saveStateFile</code>（状態の永続化）、通知先ファクトリ <code>createStdoutSink</code> / <code>createNtfySink</code> / <code>createDiscordSink</code> / <code>createMacOsSink</code> を公開しています。使い方は<a href="guides.html">ウォッチャー / PWA ガイド</a>を参照してください。</p>

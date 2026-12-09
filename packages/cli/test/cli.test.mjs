@@ -165,7 +165,7 @@ test("--flag=value form works for offline shelters search", () => {
   const r = run(["shelters", "--lat=35.4657", "--lon=139.6223", "--limit=1"]);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /近くの避難場所・避難所/);
-  assert.match(r.stdout, /出典:/);
+  assert.match(r.stdout, /出典：国土地理院.*加工して作成/);
 });
 
 test("--help prints usage and exits 0", () => {
@@ -306,7 +306,7 @@ test("shelters prints nearest hits in distance order with attribution", () => {
     // Unknown pet status is labeled unknown, never implied not-allowed.
     assert.match(hit, /ペット同行: (不明（未確認）|可|不可)/);
   }
-  assert.match(r.stdout, /出典: .*国土地理院/);
+  assert.match(r.stdout, /出典：国土地理院.*加工して作成/);
   assert.match(r.stdout, new RegExp(`データ取得日: ${ISO_TIME.source}`));
   assert.match(r.stdout, /不明・未表示は同行不可を意味しません/);
   assert.match(r.stdout, /各市町村にご確認ください/);
@@ -331,7 +331,7 @@ test("shelters --pet shows only sourced pet-allowed sites", () => {
   const hits = r.stdout.split("\n").filter((l) => l.startsWith("- "));
   assert.ok(hits.length >= 1, "seed pet-allowed records should be found");
   for (const hit of hits) {
-    assert.match(hit, /ペット同行: 可（[^）]+）（出典: .+ https:\/\/\S+、確認日: \d{4}-\d{2}-\d{2}）/);
+    assert.match(hit, /ペット同行: 可（[^）]+）（出典: .+ https:\/\/\S+、取得日: \d{4}-\d{2}-\d{2}）/);
     assert.doesNotMatch(hit, /不明（未確認）/);
   }
   assert.match(r.stdout, /公式出典のある\d+行（可\d+行・不可\d+行）のみ/);
@@ -341,8 +341,9 @@ test("shelters with a tiny radius reports 0 hits, still exit 0 with source", () 
   const r = run(["shelters", ...YOKOHAMA, "--radius", "0.001"]);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /: 0件/);
+  assert.doesNotMatch(r.stdout, /出典: 出典/);
   assert.doesNotMatch(r.stdout, /^- /m);
-  assert.match(r.stdout, /出典: .*国土地理院/);
+  assert.match(r.stdout, /出典：国土地理院.*加工して作成/);
 });
 
 // ------------------------------------------------------------------
@@ -535,7 +536,7 @@ test("success paths carry the general disclaimer (shelters/warnings/quakes)", ()
   const shelters = run(["shelters", ...YOKOHAMA, "--limit", "1"]);
   assert.equal(shelters.status, 0, shelters.stderr);
   assert.match(shelters.stdout, /公式の緊急速報.*代替ではありません/);
-  assert.match(shelters.stdout, /出典: .*国土地理院/);
+  assert.match(shelters.stdout, /出典：国土地理院.*加工して作成/);
   assert.match(shelters.stdout, new RegExp(`データ取得日: ${ISO_TIME.source}`));
 
   const warnings = run(["warnings", "--area", "神奈川"], { scenario: "ok" });

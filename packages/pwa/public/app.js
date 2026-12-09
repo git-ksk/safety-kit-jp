@@ -27,8 +27,7 @@ import {
   HAZARD_DISCLAIMER,
   HAZARD_LAYERS,
   HAZARD_SOURCE_NAME,
-  LANDSLIDE_EXCLUDED_NOTICE,
-  LANDSLIDE_INCLUDED_NOTICE,
+  landslideNoticeForLayers,
   hazardLayersFor,
   HAZARD_TILE_SIZE_PX,
   PREFECTURES,
@@ -533,7 +532,7 @@ function renderPetLine(hit) {
     pet.append(link);
     pet.append(
       document.createTextNode(
-        `、確認日: ${String(petInfo.source.retrievedAt).slice(0, 10)}）` +
+        `、取得日: ${String(petInfo.source.retrievedAt).slice(0, 10)}）` +
           (petInfo.note ? ` ${petInfo.note}` : ""),
       ),
     );
@@ -1100,7 +1099,7 @@ async function onHazard() {
     setStatus(
       els.hazardStatus,
       `${targetNote}。出典: ${HAZARD_SOURCE_NAME} / 取得時刻: ${retrievedAt}。${HAZARD_DISCLAIMER}` +
-      (includeLandslide ? LANDSLIDE_INCLUDED_NOTICE : LANDSLIDE_EXCLUDED_NOTICE) +
+      landslideNoticeForLayers(results.map((r) => r.layer.id), includeLandslide) +
       (failed > 0 ? ` ${failed}件のレイヤーは取得に失敗しました（不明です）。` : "") +
       "結果は端末に保存していません。",
       failed === results.length,

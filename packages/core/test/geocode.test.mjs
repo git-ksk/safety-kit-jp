@@ -226,3 +226,85 @@ test("geocodeAddress fails closed on network and HTTP errors", async () => {
   assert.equal(http.ok, false);
   assert.equal(http.error.kind, "http");
 });
+
+test("parseGeocodeResponse rejects empty/hex/out-of-Japan coordinates", () => {
+  // Number("") === 0 and Number("0x23") === 35 must never become a
+  // real coordinate; explicit 0,0 and out-of-Japan points are
+  // broken/sentinel responses for a Japanese-address geocoder.
+  for (const bad of [
+    { address: "神奈川県/横浜市", lon: 139.62, lat: "" },
+    { address: "神奈川県/横浜市", lon: "  ", lat: 35.46 },
+    { address: "神奈川県/横浜市", lon: "0x8b", lat: "0x23" },
+    { address: "神奈川県/横浜市", lon: 0, lat: 0 },
+    { address: "神奈川県/横浜市", lon: 139.62, lat: 51.5 },
+    { address: "神奈川県/横浜市", lon: -0.12, lat: 35.46 },
+    { address: "神奈川県/横浜市", lon: "139.62abc", lat: 35.46 },
+  ]) {
+    const res = parseGeocodeResponse(csisXml(5, [bad]), "神奈川県横浜市", CSIS_GEOCODING_HOME_URL);
+    assert.equal(res.ok, false, JSON.stringify(bad));
+    assert.equal(res.error.kind, "parse", JSON.stringify(bad));
+  }
+  // A bad candidate next to a good one is dropped, not adopted.
+  const mixed = parseGeocodeResponse(
+    csisXml(5, [
+      { address: "神奈川県/横浜市", lon: "", lat: "" },
+      { address: "神奈川県/横浜市/西区/高島", lon: 139.6223, lat: 35.4657 },
+    ]),
+    "神奈川県横浜市西区高島",
+    CSIS_GEOCODING_HOME_URL,
+  );
+  assert.equal(mixed.ok, true);
+  assert.equal(mixed.data.candidates.length, 1);
+  assert.equal(mixed.data.selection.kind, "exact");
+});
+
+test("geocode errors never echo the queried address", async () => {
+  const secret = "神奈川県横浜市西区高島2丁目16-1秘密住所";
+  const net = await geocodeAddress(secret, {
+    fetchFn: async (url) => {
+      throw new Error(`fetch failed for ${url}`);
+    },
+  });
+  assert.equal(net.ok, false);
+  assert.ok(!net.error.message.includes(secret), net.error.message);
+  assert.ok(!net.error.message.includes(encodeURIComponent(secret)), net.error.message);
+  assert.ok(!JSON.stringify(net.source).includes(secret));
+  const http = await geocodeAddress(secret, {
+    fetchFn: async () => new Response("nope", { status: 503 }),
+  });
+  assert.equal(http.ok, false);
+  assert.ok(!http.error.message.includes(secret), http.error.message);
+  assert.ok(!http.error.message.includes(encodeURIComponent(secret)), http.error.message);
+  const notFound = parseGeocodeResponse(csisXml(3, []), secret, CSIS_GEOCODING_HOME_URL);
+  assert.equal(notFound.ok, false);
+  assert.equal(notFound.error.kind, "not-found");
+  assert.ok(!notFound.error.message.includes(secret), notFound.error.message);
+});
+
+test("numeric character references: out of range is parse error, no double decode", () => {
+  for (const badRef of ["&#999999999;", "&#x110000;", "&#0;", "&#xD800;"]) {
+    const xml = csisXml(5, [
+      { address: `神奈川県/横浜市${badRef}`, lon: 139.62, lat: 35.46 },
+    ]);
+    const res = parseGeocodeResponse(xml, "神奈川県横浜市", CSIS_GEOCODING_HOME_URL);
+    assert.equal(res.ok, false, badRef);
+    assert.equal(res.error.kind, "parse", badRef);
+  }
+  // &#38;lt; and &amp;lt; decode once to the literal text &lt;, not <.
+  for (const ref of ["&#38;lt;", "&amp;lt;"]) {
+    const xml = csisXml(5, [
+      { address: `神奈川県/横浜市${ref}`, lon: 139.62, lat: 35.46 },
+    ]);
+    const res = parseGeocodeResponse(xml, "神奈川県横浜市", CSIS_GEOCODING_HOME_URL);
+    assert.equal(res.ok, true, ref);
+    assert.equal(res.data.candidates[0].title, "神奈川県横浜市&lt;");
+  }
+  // A valid reference still decodes.
+  const okRes = parseGeocodeResponse(
+    csisXml(5, [{ address: "神奈川県/横浜市&#x897f;区", lon: 139.62, lat: 35.46 }]),
+    "神奈川県横浜市西区",
+    CSIS_GEOCODING_HOME_URL,
+  );
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.data.candidates[0].title, "神奈川県横浜市西区");
+});

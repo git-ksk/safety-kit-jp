@@ -24,6 +24,7 @@ import {
   hazardTilePixelForLatLon,
   hazardTileUrl,
   inundationDepthBandForPixel,
+  landslideNoticeForLayers,
   landslideZoneForPixel,
   isOwnCacheName,
   normalizeAddressForMatch,
@@ -345,7 +346,7 @@ test("UI shows attribution/disclaimer; external calls are explicit buttons only"
   assert.ok(html.includes("県境"), "prefecture-border limitation is disclosed");
   assert.ok(html.includes('id="data-date"'), "data date is shown");
   const app = readPublic("app.js");
-  // External requests are only the user-pressed GSI address search and
+  // External requests are only the user-pressed CSIS address search and
   // hazard tile fetches, built from logic.js constants — no other
   // external fetch, and address/coords/results are never persisted.
   assert.ok(!/fetch\(\s*["'`]https?:/.test(app), "no hardcoded external fetch");
@@ -574,7 +575,7 @@ test("UI exposes pet display/filter with unknown-is-not-not-allowed wording", ()
   );
   assert.ok(loadPet.indexOf("parsePetStatusOverlay") < loadPet.indexOf("cache.put"));
   assert.ok(app.includes("ペット同行データを取得できませんでした"), "fetch failure is disclosed");
-  assert.ok(app.includes("確認日:"), "sourced hits show the verification date");
+  assert.ok(app.includes("取得日:"), "sourced hits show the source retrievedAt date");
   // Service worker runtime-caches data/*.json but never precaches it;
   // pet-status.json is excluded from SWR overwrite (validate-before-save,
   // covered by its own test below).
@@ -966,4 +967,64 @@ test("pet scope: flood search never shows earthquake-only facility as allowed", 
     version: 1,
     records: [{ ...scoped[0], source: { ...petSource, updatedAt: "2025-11" } }],
   }));
+});
+
+test("geocode: empty/hex/out-of-Japan coordinates and bad char refs fail closed", () => {
+  const body = (candidates, iConf = 5) =>
+    `<results><query>q</query><geodetic>wgs1984</geodetic><iConf>${iConf}</iConf>` +
+    candidates.map((c) =>
+      `<candidate><address>${c.address}</address><longitude>${c.lon}</longitude>` +
+      `<latitude>${c.lat}</latitude><iLvl>5</iLvl></candidate>`,
+    ).join("") + "</results>";
+  // Number("") === 0 / hex / explicit 0,0 / outside Japan: no usable
+  // candidate, never an exact adoption at 0,0.
+  for (const bad of [
+    { address: "神奈川県/横浜市", lon: 139.62, lat: "" },
+    { address: "神奈川県/横浜市", lon: " ", lat: 35.46 },
+    { address: "神奈川県/横浜市", lon: "0x8b", lat: "0x23" },
+    { address: "神奈川県/横浜市", lon: 0, lat: 0 },
+    { address: "神奈川県/横浜市", lon: 139.62, lat: 51.5 },
+  ]) {
+    assert.throws(
+      () => parseGeocodeResponse(body([bad]), "神奈川県横浜市"),
+      /使える候補がありません/,
+      JSON.stringify(bad),
+    );
+  }
+  // Out-of-range numeric character reference: user-facing parse
+  // error, not a raw RangeError.
+  assert.throws(
+    () => parseGeocodeResponse(
+      body([{ address: "神奈川県/横浜市&#999999999;", lon: 139.62, lat: 35.46 }]),
+      "神奈川県横浜市",
+    ),
+    /文字参照が範囲外/,
+  );
+  // No double decode: &#38;lt; stays the literal text &lt;.
+  const res = parseGeocodeResponse(
+    body([{ address: "神奈川県/横浜市&#38;lt;", lon: 139.62, lat: 35.46 }]),
+    "神奈川県横浜市",
+  );
+  assert.equal(res.candidates[0].title, "神奈川県横浜市&lt;");
+});
+
+test("hazard: landslide notice matches judged layers (partial / opt-in unused)", () => {
+  const all = landslideNoticeForLayers(
+    HAZARD_LAYERS.map((l) => l.id), true,
+  );
+  assert.match(all, /土砂災害3レイヤーを含みます/);
+  const partial = landslideNoticeForLayers(
+    ["flood-l2", "landslide-debris-flow"], true,
+  );
+  assert.match(partial, /判定したのは「土砂災害警戒区域（土石流）」のみ/);
+  assert.match(partial, /残りの「土砂災害警戒区域（急傾斜地の崩壊）」・「土砂災害警戒区域（地すべり）」は未判定/);
+  assert.ok(!partial.includes("土砂災害3レイヤーを含みます"));
+  const noneJudged = landslideNoticeForLayers(["flood-l2"], true);
+  assert.match(noneJudged, /土砂災害3レイヤーは未判定/);
+  assert.match(noneJudged, /含まれていないため判定していません/);
+  const excluded = landslideNoticeForLayers(
+    hazardLayersFor(false).map((l) => l.id), false,
+  );
+  assert.match(excluded, /土砂災害3レイヤーは未判定/);
+  assert.match(excluded, /既定では無効/);
 });
