@@ -162,3 +162,12 @@ test("getElevation fails closed on network, HTTP, and no-data responses", async 
   assert.equal(sea.ok, false);
   assert.equal(sea.error.kind, "not-found");
 });
+
+test("getElevation rejects a non-function fetchFn as invalid-input", async () => {
+  for (const fetchFn of ["fetch", 42, null, {}]) {
+    const res = await getElevation({ lat: 35.4657, lon: 139.6223 }, { fetchFn });
+    assert.equal(res.ok, false);
+    assert.equal(res.error.kind, "invalid-input");
+    assert.match(res.error.message, /fetchFn must be a function/);
+  }
+});

@@ -308,3 +308,23 @@ test("numeric character references: out of range is parse error, no double decod
   assert.equal(okRes.ok, true);
   assert.equal(okRes.data.candidates[0].title, "神奈川県横浜市西区");
 });
+
+test("geocodeAddress rejects a non-function fetchFn as invalid-input", async () => {
+  for (const fetchFn of ["fetch", 42, null, {}]) {
+    const res = await geocodeAddress("神奈川県横浜市西区高島2丁目16-1", { fetchFn });
+    assert.equal(res.ok, false);
+    assert.equal(res.error.kind, "invalid-input");
+    assert.match(res.error.message, /fetchFn must be a function/);
+  }
+});
+
+test("parseGeocodeResponse rejects a non-wgs1984 geodetic datum", () => {
+  const xml =
+    "<results><query>q</query><geodetic>tokyo</geodetic><iConf>5</iConf>" +
+    "<candidate><address>神奈川県/横浜市</address><longitude>139.62</longitude>" +
+    "<latitude>35.46</latitude></candidate></results>";
+  const res = parseGeocodeResponse(xml, "q", CSIS_GEOCODING_HOME_URL);
+  assert.equal(res.ok, false);
+  assert.equal(res.error.kind, "parse");
+  assert.match(res.error.message, /geodetic is not wgs1984/);
+});
