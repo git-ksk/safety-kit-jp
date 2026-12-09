@@ -241,7 +241,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v5";
+export const SHELL_CACHE = "safety-kit-jp-shell-v6";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 /** App-shell files precached by the service worker (never data files). */
@@ -526,9 +526,10 @@ export function petStatusLabel(status) {
  * Anything else is "ambiguous" and the user picks from the candidate
  * list explicitly; the app never silently takes the first hit.
  *
- * Privacy: this is the PWA's only external request. The address string
- * the user typed is sent to GSI when (and only when) they press the
- * address-search button. Coordinates / geolocation are never sent,
+ * Privacy: this is one of the PWA's two external requests (the other
+ * is the hazard-tile fetch). The address string the user typed is
+ * sent to GSI when (and only when) they press the address-search
+ * button. Coordinates / geolocation are never sent,
  * the address and result are never stored, and the service worker
  * does not handle or cache cross-origin requests. The endpoint is
  * not an officially published API and may change/stop without notice;

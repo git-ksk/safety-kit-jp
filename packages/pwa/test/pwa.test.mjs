@@ -556,7 +556,7 @@ test("UI exposes pet display/filter with unknown-is-not-not-allowed wording", ()
   assert.ok(html.includes("不明は同行不可という意味ではありません"));
   assert.ok(html.includes("ペット同行可のみ"));
   const app = readPublic("app.js");
-  assert.ok(app.includes('fetch("data/pet-status.json")'), "overlay is fetched same-origin");
+  assert.ok(app.includes('fetch("data/pet-status.json", { signal: controller.signal })'), "overlay is fetched same-origin with a timeout");
   assert.ok(app.includes("parsePetStatusOverlay"), "overlay is validated before use/save");
   // Validate-before-save for the pet overlay, same as prefecture data.
   const loadPet = app.slice(
@@ -566,8 +566,9 @@ test("UI exposes pet display/filter with unknown-is-not-not-allowed wording", ()
   assert.ok(loadPet.indexOf("parsePetStatusOverlay") < loadPet.indexOf("cache.put"));
   assert.ok(app.includes("ペット同行データを取得できませんでした"), "fetch failure is disclosed");
   assert.ok(app.includes("確認日:"), "sourced hits show the verification date");
-  // Service worker runtime-caches data/*.json (incl. pet-status.json)
-  // but never precaches it.
+  // Service worker runtime-caches data/*.json but never precaches it;
+  // pet-status.json is excluded from SWR overwrite (validate-before-save,
+  // covered by its own test below).
   const sw = readPublic("service-worker.js");
   assert.ok(sw.includes("\\/data\\/[^/]+\\.json$"), "data runtime cache covers pet overlay");
   const shellBlock = sw.match(/SHELL_FILES = \[([\s\S]*?)\]/)[1];
@@ -714,4 +715,64 @@ test("hazard: result labels never say safe", () => {
   assert.match(hazardResultLabel({ status: "not-colored" }), /安全を意味しません/);
   assert.match(hazardResultLabel({ status: "no-tile" }), /不明/);
   assert.match(hazardResultLabel(null), /取得失敗（不明）/);
+});
+
+test("external fetches are no-store/no-referrer/omit; geocode pref not persisted", () => {
+  const app = readPublic("app.js");
+  assert.ok(app.includes('cache: "no-store"'));
+  assert.ok(app.includes('referrerPolicy: "no-referrer"'));
+  assert.ok(app.includes('credentials: "omit"'));
+  assert.equal(app.match(/\.\.\.EXTERNAL_FETCH_OPTIONS/g).length, 2);
+  const apply = app.slice(
+    app.indexOf("function applyGeocodeCandidate"),
+    app.indexOf("async function onGeocode"),
+  );
+  assert.ok(!apply.includes("localStorage.setItem"), "derived prefecture not saved");
+  assert.ok(apply.includes("保存しません"));
+});
+
+test("stale results are invalidated on input change and races are guarded", () => {
+  const app = readPublic("app.js");
+  for (const marker of [
+    "invalidateSearchResults",
+    "invalidateHazardResults",
+    "invalidateGeocodeCandidates",
+    'els.address.addEventListener("input", invalidateGeocodeCandidates)',
+    "generation !== hazardGeneration",
+    "generation !== geocodeGeneration",
+    "対象座標:",
+    "タイル z${tile.zoom}/${tile.tileX}/${tile.tileY}",
+  ]) {
+    assert.ok(app.includes(marker), `missing ${marker}`);
+  }
+});
+
+test("pet overlay load is timeout-bounded, deduped, non-blocking without filter", () => {
+  const app = readPublic("app.js");
+  assert.ok(app.includes("petLoadPromise"), "in-flight load is deduped");
+  const load = app.slice(
+    app.indexOf("async function loadPetDataOnce"),
+    app.indexOf("async function fetchAndCachePrefecture"),
+  );
+  assert.ok(load.includes("AbortController"), "overlay fetch has a timeout");
+  assert.ok(load.includes("controller.abort()"));
+  const search = app.slice(
+    app.indexOf("async function onSearch"),
+    app.indexOf("function onGeolocate"),
+  );
+  assert.ok(search.includes("if (petOnly)"));
+  assert.ok(search.includes("await loadPetData()"));
+  assert.ok(/else if \(petData\.state !== "ready"\) \{\s*\/\/[^\n]*\n(?:\s*\/\/[^\n]*\n)*\s*loadPetData\(\);/.test(search),
+    "non-filtered search retries overlay in background");
+});
+
+test("service worker never SWR-overwrites pet-status (validate-before-save)", () => {
+  const sw = readPublic("service-worker.js");
+  const petIdx = sw.indexOf("pet-status\\.json");
+  const dataIdx = sw.indexOf("[^/]+\\.json");
+  assert.ok(petIdx !== -1 && dataIdx !== -1 && petIdx < dataIdx,
+    "pet-status is handled before the generic data SWR rule");
+  const petBlock = sw.slice(petIdx, dataIdx);
+  assert.ok(!petBlock.includes("cache.put"), "SW does not cache pet-status");
+  assert.ok(petBlock.includes("caches.match"), "offline fallback to validated copy");
 });
