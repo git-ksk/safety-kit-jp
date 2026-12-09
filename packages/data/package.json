@@ -22,5 +22,27 @@
   },
   "dependencies": {
     "@safety-kit-jp/core": "0.1.0"
+  },
+  "description": "Bundled designated evacuation site / shelter dataset for safety-kit-jp (GSI open data, per-prefecture JSON) with manifest, freshness checks, and update script.",
+  "keywords": [
+    "japan",
+    "disaster-prevention",
+    "bosai",
+    "shelter",
+    "evacuation",
+    "open-data",
+    "offline"
+  ],
+  "homepage": "https://github.com/git-ksk/safety-kit-jp/tree/main/packages/data#readme",
+  "bugs": {
+    "url": "https://github.com/git-ksk/safety-kit-jp/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/git-ksk/safety-kit-jp.git",
+    "directory": "packages/data"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

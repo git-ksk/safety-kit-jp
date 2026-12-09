@@ -18,5 +18,23 @@
     "test": "node --test test/*.test.mjs"
   },
   "type": "module",
-  "version": "0.1.0"
+  "version": "0.1.0",
+  "keywords": [
+    "japan",
+    "disaster-prevention",
+    "bosai",
+    "shelter",
+    "evacuation",
+    "pwa",
+    "offline"
+  ],
+  "homepage": "https://github.com/git-ksk/safety-kit-jp/tree/main/packages/pwa#readme",
+  "bugs": {
+    "url": "https://github.com/git-ksk/safety-kit-jp/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/git-ksk/safety-kit-jp.git",
+    "directory": "packages/pwa"
+  }
 }

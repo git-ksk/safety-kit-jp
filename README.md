@@ -62,6 +62,16 @@ Branch に `main` と `/docs` を指定して Save してください
 
 ## 使い方（CLI）
 
+> npm への公開はまだ行っていません（org 作成と公開はリポジトリ
+> 所有者の判断待ち）。公開後は次の形で使えるよう準備しています。
+>
+> ```bash
+> npx @safety-kit-jp/cli shelters --lat 35.4657 --lon 139.6223
+> npm install @safety-kit-jp/shelters   # ライブラリとして組み込む場合
+> ```
+
+現在はリポジトリを clone して使います。
+
 ```bash
 npm install
 npm run build

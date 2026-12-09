@@ -20,5 +20,29 @@
   },
   "dependencies": {
     "fast-xml-parser": "^5.0.0"
+  },
+  "description": "Core clients for safety-kit-jp: fail-closed Result type, JMA warnings, P2P quakes, hazard/elevation/seismic-hazard lookups, and address geocoding with source attribution.",
+  "keywords": [
+    "japan",
+    "disaster-prevention",
+    "bosai",
+    "jma",
+    "warnings",
+    "earthquake",
+    "hazard-map",
+    "geocoding",
+    "fail-closed"
+  ],
+  "homepage": "https://github.com/git-ksk/safety-kit-jp/tree/main/packages/core#readme",
+  "bugs": {
+    "url": "https://github.com/git-ksk/safety-kit-jp/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/git-ksk/safety-kit-jp.git",
+    "directory": "packages/core"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }
