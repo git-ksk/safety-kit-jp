@@ -104,8 +104,28 @@ export interface GetQuakesOptions {
 export async function getQuakes(
   options: GetQuakesOptions = {},
 ): Promise<Result<Quake[]>> {
+  if (
+    options.limit !== undefined &&
+    (!Number.isInteger(options.limit) || options.limit < 1)
+  ) {
+    return err(
+      "invalid-input",
+      `limit must be a positive integer, got ${options.limit}`,
+    );
+  }
+  if (
+    options.minScale !== undefined &&
+    (typeof options.minScale !== "number" ||
+      !Number.isFinite(options.minScale) || options.minScale < 0)
+  ) {
+    return err(
+      "invalid-input",
+      `minScale must be a finite number >= 0, got ${options.minScale}`,
+    );
+  }
   const fetchFn = options.fetchFn ?? fetch;
-  const limit = Math.min(Math.max(options.limit ?? 10, 1), 100);
+  // Values above 100 are clamped to the API page size (documented).
+  const limit = Math.min(options.limit ?? 10, 100);
   const url = `${P2P_QUAKE_URL}?limit=${limit}`;
   const res = await fetchText(url, fetchFn, options.timeoutMs);
   if (!res.ok) return withErrorSource(res, "P2P地震情報", url);

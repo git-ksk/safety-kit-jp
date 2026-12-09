@@ -1,4 +1,5 @@
 import {
+  DISASTER_TYPES,
   DISASTER_TYPE_BIT,
   disasterTypesFromMask,
   err,
@@ -64,7 +65,13 @@ export interface SearchSheltersOptions {
    * municipality. Omit/false applies no pet filter.
    */
   petAccompanied?: boolean;
+  /**
+   * Max hits to return (default 10). Must be a positive integer;
+   * values above 1000 are clamped to 1000 (documented behavior).
+   * NaN/Infinity/0/negative/fractional values are invalid-input.
+   */
   limit?: number;
+  /** Only hits within this radius. Must be finite and > 0. */
   radiusKm?: number;
   /** Limit search to these prefecture names/codes (default: all, cached) */
   prefectures?: string[];
@@ -96,8 +103,16 @@ let cache: { dataDir: string; records: ShelterRecord[] } | null = null;
 
 function loadAllRecords(
   dataDir: string,
-  prefectures?: string[],
+  prefectures: string[] | undefined,
+  manifest: DataManifest,
 ): Result<ShelterRecord[]> {
+  // Internal result, but still fully attributed (manifest source +
+  // data retrieval date) so it can never surface with empty fields.
+  const source = {
+    name: manifest.source.name,
+    url: manifest.source.publicPageUrl,
+    retrievedAt: manifest.retrievedAt,
+  };
   const wanted = prefectures
     ? PREFECTURES.filter(
         (p) => prefectures.includes(p.name) || prefectures.includes(p.code),
@@ -107,7 +122,7 @@ function loadAllRecords(
     return err("invalid-input", `unknown prefecture(s): ${prefectures?.join(",")}`);
   }
   if (!prefectures && cache && cache.dataDir === dataDir) {
-    return ok(cache.records, { name: "", url: dataDir, retrievedAt: "" });
+    return ok(cache.records, source);
   }
   const records: ShelterRecord[] = [];
   for (const pref of wanted) {
@@ -128,20 +143,103 @@ function loadAllRecords(
     }
   }
   if (!prefectures) cache = { dataDir, records };
-  return ok(records, { name: "", url: dataDir, retrievedAt: "" });
+  return ok(records, source);
 }
 
 export function searchShelters(
   options: SearchSheltersOptions,
 ): Result<ShelterSearchData> {
+  // Validate every option before touching the filesystem: an invalid
+  // filter must be an invalid-input error, never a silent empty (or
+  // unfiltered) ok that reads as "no shelters".
+  if (typeof options !== "object" || options === null) {
+    return err("invalid-input", "options must be an object");
+  }
   const { lat, lon } = options;
   if (
+    typeof lat !== "number" || typeof lon !== "number" ||
     !Number.isFinite(lat) || !Number.isFinite(lon) ||
     lat < -90 || lat > 90 || lon < -180 || lon > 180
   ) {
     return err("invalid-input", `invalid coordinates: lat=${lat} lon=${lon}`);
   }
-  const limit = Math.min(Math.max(options.limit ?? 10, 1), 1000);
+  if (
+    options.limit !== undefined &&
+    (!Number.isInteger(options.limit) || options.limit < 1)
+  ) {
+    return err(
+      "invalid-input",
+      `limit must be a positive integer, got ${options.limit}`,
+    );
+  }
+  const limit = Math.min(options.limit ?? 10, 1000);
+  if (
+    options.radiusKm !== undefined &&
+    (typeof options.radiusKm !== "number" ||
+      !Number.isFinite(options.radiusKm) || options.radiusKm <= 0)
+  ) {
+    return err(
+      "invalid-input",
+      `radiusKm must be a finite number > 0, got ${options.radiusKm}`,
+    );
+  }
+  if (
+    options.disasterType !== undefined &&
+    !(DISASTER_TYPES as readonly string[]).includes(options.disasterType)
+  ) {
+    return err(
+      "invalid-input",
+      `unknown disasterType: ${JSON.stringify(options.disasterType)} ` +
+        `(expected one of ${DISASTER_TYPES.join(", ")})`,
+    );
+  }
+  if (
+    options.petAccompanied !== undefined &&
+    typeof options.petAccompanied !== "boolean"
+  ) {
+    return err(
+      "invalid-input",
+      `petAccompanied must be a boolean, got ${typeof options.petAccompanied}`,
+    );
+  }
+  let prefectureNames: string[] | undefined;
+  if (options.prefectures !== undefined) {
+    if (!Array.isArray(options.prefectures) || options.prefectures.length === 0) {
+      return err(
+        "invalid-input",
+        "prefectures must be a non-empty array of prefecture names/codes",
+      );
+    }
+    const unknown = options.prefectures.filter(
+      (p) => !PREFECTURES.some((pref) => pref.name === p || pref.code === p),
+    );
+    if (unknown.length > 0) {
+      return err(
+        "invalid-input",
+        `unknown prefecture(s): ${unknown.map((p) => JSON.stringify(p)).join(", ")}`,
+      );
+    }
+    prefectureNames = PREFECTURES.filter(
+      (pref) =>
+        options.prefectures!.includes(pref.name) ||
+        options.prefectures!.includes(pref.code),
+    ).map((pref) => pref.name);
+  }
+  if (options.records !== undefined && !Array.isArray(options.records)) {
+    return err("invalid-input", "records must be an array");
+  }
+  if (
+    options.petStatusRecords !== undefined &&
+    !Array.isArray(options.petStatusRecords)
+  ) {
+    return err("invalid-input", "petStatusRecords must be an array");
+  }
+  if (
+    options.dataDir !== undefined &&
+    (typeof options.dataDir !== "string" || options.dataDir.length === 0)
+  ) {
+    return err("invalid-input", "dataDir must be a non-empty string");
+  }
   const dataDir = options.dataDir ?? getDataDir();
 
   const manifestRes = loadManifest(dataDir);
@@ -152,25 +250,13 @@ export function searchShelters(
 
   let records: ShelterRecord[];
   if (options.records) {
-    records = options.records;
+    // The prefecture filter applies to injected records too.
+    records = prefectureNames
+      ? options.records.filter((r) => prefectureNames.includes(r.prefecture))
+      : options.records;
   } else {
-    const loaded = loadAllRecords(dataDir, options.prefectures);
-    if (!loaded.ok) {
-      // e.g. unknown prefecture: still name the data source and its
-      // retrieval date so the error is attributable, not bare.
-      return loaded.source?.name
-        ? loaded
-        : {
-            ...loaded,
-            source: {
-              name:
-                manifest.source?.name ??
-                "国土地理院 指定緊急避難場所・指定避難所データ",
-              url: manifest.source?.publicPageUrl ?? dataDir,
-              retrievedAt: new Date().toISOString(),
-            },
-          };
-    }
+    const loaded = loadAllRecords(dataDir, options.prefectures, manifest);
+    if (!loaded.ok) return loaded;
     records = loaded.data;
   }
 
@@ -222,10 +308,19 @@ export function searchShelters(
         notAllowed: petRecords.filter((r) => r.status === "not-allowed").length,
       },
     },
-    {
-      name: manifest.source?.name ?? "国土地理院 指定緊急避難場所・指定避難所データ",
-      url: manifest.source?.publicPageUrl ?? dataDir,
-      retrievedAt: manifest.retrievedAt ?? "",
-    },
+    options.records
+      ? {
+          // Injected records were not retrieved from the bundled GSI
+          // dataset, so do not attribute them to it or borrow its
+          // retrieval date. retrievedAt is the search/assembly time.
+          name: "注入された避難所レコード（同梱データ未使用）",
+          url: "injected-records",
+          retrievedAt: new Date().toISOString(),
+        }
+      : {
+          name: manifest.source.name,
+          url: manifest.source.publicPageUrl,
+          retrievedAt: manifest.retrievedAt,
+        },
   );
 }

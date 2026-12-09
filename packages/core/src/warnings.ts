@@ -238,6 +238,9 @@ export interface GetWarningsOptions {
 export async function getWarnings(
   options: GetWarningsOptions = {},
 ): Promise<Result<WarningsData>> {
+  if (options.area !== undefined && typeof options.area !== "string") {
+    return err("invalid-input", "area must be a non-empty string");
+  }
   const areaQuery = options.area?.trim();
   if (options.area !== undefined && !areaQuery) {
     return err("invalid-input", "area must be a non-empty string");
