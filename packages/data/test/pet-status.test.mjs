@@ -314,3 +314,73 @@ test("pet results are not shared objects a caller can poison", () => {
   });
   assert.equal(again.status, "unknown");
 });
+
+test("PREFECTURES is frozen, elements included", () => {
+  assert.equal(PREFECTURES.length, 47);
+  assert.equal(Object.isFrozen(PREFECTURES), true);
+  assert.ok(PREFECTURES.every((p) => Object.isFrozen(p)));
+  assert.throws(() => PREFECTURES.push({ code: "48", name: "架空県" }));
+  assert.throws(() => {
+    PREFECTURES[0].name = "改ざん";
+  });
+  assert.equal(PREFECTURES[0].name, "北海道");
+  assert.equal(PREFECTURES[46].code, "47");
+});
+
+test("parsePetStatusOverlay copies input instead of aliasing it", () => {
+  const input = {
+    version: 1,
+    records: [{
+      name: "テスト避難所",
+      commonId: "E1",
+      status: "allowed",
+      disasterTypes: ["earthquake"],
+      notAllowedDisasterTypes: ["flood"],
+      source: { ...source },
+    }],
+  };
+  const res = parsePetStatusOverlay(input);
+  assert.equal(res.ok, true);
+  const [record] = res.data.records;
+  assert.notEqual(res.data.records, input.records);
+  assert.notEqual(record, input.records[0]);
+  assert.notEqual(record.source, input.records[0].source);
+  assert.notEqual(record.disasterTypes, input.records[0].disasterTypes);
+  assert.notEqual(
+    record.notAllowedDisasterTypes,
+    input.records[0].notAllowedDisasterTypes,
+  );
+  // Mutating the input afterwards must not rewrite the result...
+  input.records[0].status = "not-allowed";
+  input.records[0].source.url = "https://example.invalid/forged";
+  input.records[0].disasterTypes.push("flood");
+  input.records[0].notAllowedDisasterTypes.push("tsunami");
+  assert.equal(record.status, "allowed");
+  assert.equal(record.source.url, source.url);
+  assert.deepEqual(record.disasterTypes, ["earthquake"]);
+  assert.deepEqual(record.notAllowedDisasterTypes, ["flood"]);
+  // ...and mutating the result must not rewrite the input.
+  record.source.name = "改ざん";
+  record.notAllowedDisasterTypes.push("landslide");
+  assert.equal(input.records[0].source.name, source.name);
+  assert.deepEqual(input.records[0].notAllowedDisasterTypes, ["flood", "tsunami"]);
+});
+
+test("petStatusForShelter copies notAllowedDisasterTypes", () => {
+  const record = {
+    name: shelter.name, commonId: "E1", status: "allowed",
+    disasterTypes: ["earthquake"],
+    notAllowedDisasterTypes: ["flood"],
+    source: { ...source },
+  };
+  const hit = petStatusForShelter(shelter, [record]);
+  assert.equal(hit.status, "allowed");
+  assert.notEqual(hit.notAllowedDisasterTypes, record.notAllowedDisasterTypes);
+  hit.notAllowedDisasterTypes.push("earthquake");
+  assert.deepEqual(record.notAllowedDisasterTypes, ["flood"]);
+  // The forged scope must not poison a later earthquake lookup.
+  assert.equal(
+    petStatusForShelter(shelter, [record], { disasterType: "earthquake" }).status,
+    "allowed",
+  );
+});

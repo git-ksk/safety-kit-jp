@@ -25,7 +25,7 @@ export interface Quake {
   depthKm?: number;
   lat?: number;
   lon?: number;
-  /** P2P scale value: 10=震度1 ... 45=震度5弱, 50=震度5強, 55=震度6弱, 60=震度6強, 70=震度7 */
+  /** P2P scale value: -1=不明, 10=震度1 ... 45=震度5弱, 50=震度5強, 55=震度6弱, 60=震度6強, 70=震度7 */
   maxScale: number;
   /** Human label, e.g. 震度5弱 */
   maxScaleLabel: string;
@@ -46,6 +46,24 @@ const SCALE_LABELS: Record<number, string> = {
 
 export function scaleLabel(scale: number): string {
   return SCALE_LABELS[scale] ?? `震度不明(${scale})`;
+}
+
+/**
+ * True only for a real calendar date/time in the API's
+ * YYYY/MM/DD HH:MM:SS form (leap days included; 24:00:00 and
+ * 2026/02/30 are not real).
+ */
+function isValidQuakeTime(time: string): boolean {
+  const m = /^(\d{4})\/(\d{2})\/(\d{2}) (\d{2}):(\d{2}):(\d{2})$/.exec(time);
+  if (!m) return false;
+  const [year, month, day, hour, minute, second] = m.slice(1).map(Number);
+  if (hour > 23 || minute > 59 || second > 59) return false;
+  const d = new Date(Date.UTC(year, month - 1, day));
+  return (
+    d.getUTCFullYear() === year &&
+    d.getUTCMonth() === month - 1 &&
+    d.getUTCDate() === day
+  );
 }
 
 /** Parse the P2P地震情報 quake response JSON. Exported for tests. */
@@ -71,24 +89,37 @@ export function parseQuakes(jsonText: string, sourceUrl: string): Result<Quake[]
   const quakes: Quake[] = [];
   for (const item of doc as any[]) {
     const eq = item?.earthquake;
-    if (!eq || typeof eq.maxScale !== "number" || !Number.isFinite(eq.maxScale)) {
+    if (
+      !eq ||
+      typeof eq.maxScale !== "number" ||
+      !Number.isInteger(eq.maxScale) ||
+      eq.maxScale < -1 ||
+      eq.maxScale > 70
+    ) {
       // This endpoint returns quake entries only, so an entry without a
-      // numeric maxScale means schema drift. Dropping it silently would
+      // valid maxScale means schema drift. Dropping it silently would
       // present an incomplete list as complete (worst case: an empty ok
       // that reads as "no earthquakes"), so fail closed instead.
+      // Valid range is the P2P scale domain: -1 (unknown, e.g. a
+      // ScalePrompt first report) through 70 （震度7), integers only;
+      // 1e999 (Infinity), fractions and out-of-range values are drift.
       return err(
         "parse",
-        "P2P quake entry had no numeric earthquake.maxScale; refusing to return a partial list",
+        "P2P quake entry had no valid earthquake.maxScale " +
+          "(integer -1..70); refusing to return a partial list",
         source,
       );
     }
-    if (typeof eq.time !== "string" || eq.time.trim() === "") {
+    const time = typeof eq.time === "string" ? eq.time.trim() : "";
+    if (!isValidQuakeTime(time)) {
       // Occurrence time is part of a quake's identity (watcher
-      // de-duplication keys on it); an entry without one is schema
-      // drift, not a quake at an invented empty time.
+      // de-duplication keys on it); an entry without a real
+      // YYYY/MM/DD HH:MM:SS time is schema drift, not a quake at an
+      // invented or impossible time (2026/02/30, 24:00:00, ...).
       return err(
         "parse",
-        "P2P quake entry had no earthquake.time string; refusing to return a partial list",
+        "P2P quake entry had no valid earthquake.time " +
+          "(YYYY/MM/DD HH:MM:SS); refusing to return a partial list",
         source,
       );
     }
@@ -102,10 +133,13 @@ export function parseQuakes(jsonText: string, sourceUrl: string): Result<Quake[]
       typeof v === "number" && Number.isFinite(v) && v >= min && v <= max
         ? v
         : undefined;
+    // Trim adopted strings: "Warning " must stay the Warning
+    // tsunami assessment downstream, not an unknown value that
+    // downgrades urgency.
     const nonEmpty = (v: unknown) =>
-      typeof v === "string" && v.trim() !== "" ? v : undefined;
+      typeof v === "string" && v.trim() !== "" ? v.trim() : undefined;
     quakes.push({
-      time: eq.time,
+      time,
       hypocenterName: nonEmpty(eq.hypocenter?.name),
       magnitude: finiteIn(eq.hypocenter?.magnitude, 0, Number.MAX_VALUE),
       depthKm: finiteIn(eq.hypocenter?.depth, 0, Number.MAX_VALUE),
