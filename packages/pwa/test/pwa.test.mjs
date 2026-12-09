@@ -19,10 +19,12 @@ import {
   formatDistance,
   formatSchematicMapText,
   haversineKm,
+  hazardLayersFor,
   hazardResultLabel,
   hazardTilePixelForLatLon,
   hazardTileUrl,
   inundationDepthBandForPixel,
+  landslideNoticeForLayers,
   landslideZoneForPixel,
   isOwnCacheName,
   normalizeAddressForMatch,
@@ -344,16 +346,20 @@ test("UI shows attribution/disclaimer; external calls are explicit buttons only"
   assert.ok(html.includes("県境"), "prefecture-border limitation is disclosed");
   assert.ok(html.includes('id="data-date"'), "data date is shown");
   const app = readPublic("app.js");
-  // External requests are only the user-pressed GSI address search and
+  // External requests are only the user-pressed CSIS address search and
   // hazard tile fetches, built from logic.js constants — no other
   // external fetch, and address/coords/results are never persisted.
   assert.ok(!/fetch\(\s*["'`]https?:/.test(app), "no hardcoded external fetch");
-  assert.ok(app.includes("GSI_ADDRESS_SEARCH_URL"), "geocode endpoint from logic.js");
+  assert.ok(app.includes("CSIS_GEOCODING_URL"), "geocode endpoint from logic.js");
   assert.ok(html.includes('id="address"'), "address input exists");
-  assert.ok(html.includes("住所文字列が国土地理院"), "address sending is disclosed");
-  assert.ok(html.includes("CSISシンプルジオコーディング実験"), "CSIS notice shown");
+  assert.ok(html.includes("住所文字列が東京大学CSIS"), "address sending is disclosed");
+  assert.ok(html.includes("CSISシンプルジオコーディング実験を利用"), "CSIS notice shown");
+  assert.ok(html.includes('href="https://geocode.csis.u-tokyo.ac.jp/"'), "CSIS link shown");
   assert.ok(app.includes("hazardTileUrl"), "hazard tile URL from logic.js");
   assert.ok(html.includes('id="hazard"'), "hazard button exists");
+  assert.ok(html.includes('id="include-landslide"'), "landslide opt-in checkbox exists");
+  assert.ok(html.includes("神奈川・京都・和歌山・広島・長崎・鳥取"), "conditional prefectures disclosed");
+  assert.ok(html.includes("土砂災害は未判定です"), "landslide 未判定 disclosed");
   assert.ok(html.includes("タイルの座標"), "tile-coordinate sending is disclosed");
   assert.ok(html.includes("着色なし・タイルなしは安全を意味しません"));
   assert.ok(html.includes("出典：ハザードマップポータルサイト（国土地理院）"));
@@ -569,7 +575,7 @@ test("UI exposes pet display/filter with unknown-is-not-not-allowed wording", ()
   );
   assert.ok(loadPet.indexOf("parsePetStatusOverlay") < loadPet.indexOf("cache.put"));
   assert.ok(app.includes("ペット同行データを取得できませんでした"), "fetch failure is disclosed");
-  assert.ok(app.includes("確認日:"), "sourced hits show the verification date");
+  assert.ok(app.includes("取得日:"), "sourced hits show the source retrievedAt date");
   // Service worker runtime-caches data/*.json but never precaches it;
   // pet-status.json is excluded from SWR overwrite (validate-before-save,
   // covered by its own test below).
@@ -580,32 +586,49 @@ test("UI exposes pet display/filter with unknown-is-not-not-allowed wording", ()
 });
 
 test("geocode: parse + fail-closed selection mirrors core semantics", () => {
-  const feature = (title, lat, lon) => ({
-    properties: { title },
-    geometry: { coordinates: [lon, lat] },
-  });
-  const body = (features) => JSON.stringify(features);
-  // Exact match wins among fuzzy candidates.
+  const candidate = (address, lat, lon, iLvl = 5) => ({ address, lat, lon, iLvl });
+  const body = (candidates, iConf = 5) =>
+    `<results><query>q</query><geodetic>wgs1984</geodetic><iConf>${iConf}</iConf>` +
+    candidates.map((c) =>
+      `<candidate><address>${c.address}</address><longitude>${c.lon}</longitude>` +
+      `<latitude>${c.lat}</latitude><iLvl>${c.iLvl}</iLvl></candidate>`,
+    ).join("") + "</results>";
+  // Exact match wins among fuzzy candidates; slashes are stripped.
   let res = parseGeocodeResponse(body([
-    feature("神奈川県横浜市西区高島", 35.4657, 139.6223),
-    feature("神奈川県横浜市西区高島台", 35.47, 139.63),
+    candidate("神奈川県/横浜市/西区/高島", 35.4657, 139.6223),
+    candidate("神奈川県/横浜市/西区/高島台", 35.47, 139.63),
   ]), "神奈川県横浜市西区高島");
   assert.equal(res.selection.kind, "exact");
+  assert.equal(res.selection.candidate.title, "神奈川県横浜市西区高島");
   assert.equal(res.selection.candidate.lat, 35.4657);
+  assert.equal(res.confidence, 5);
   // Query adds only 番地 detail beyond the title: safe containment.
   res = parseGeocodeResponse(body([
-    feature("神奈川県横浜市西区高島", 35.4657, 139.6223),
-    feature("東京都港区高輪", 35.63, 139.74),
+    candidate("神奈川県/横浜市/西区/高島", 35.4657, 139.6223),
+    candidate("東京都/港区/高輪", 35.63, 139.74),
   ]), "神奈川県横浜市西区高島2丁目16-1");
   assert.equal(res.selection.kind, "normalized-match");
+  // iConf=4 (same-name ambiguity) never auto-adopts the first hit.
+  res = parseGeocodeResponse(body([
+    candidate("神奈川県/横浜市/西区/高島", 35.4657, 139.6223),
+    candidate("青森県/上北郡/横浜町", 41.08, 141.24, 3),
+  ], 4), "神奈川県横浜市西区高島");
+  assert.equal(res.selection.kind, "ambiguous");
+  assert.match(res.caution, /同名/);
+  // iConf=3 (coarse match only) is ambiguous with an explicit caution.
+  res = parseGeocodeResponse(body([
+    candidate("神奈川県/横浜市/西区/高島", 35.4657, 139.6223),
+  ], 3), "神奈川県横浜市西区高島");
+  assert.equal(res.selection.kind, "ambiguous");
+  assert.match(res.caution, /一致していない可能性/);
   // City-level title inside a detailed query is NOT auto-adopted.
   res = parseGeocodeResponse(body([
-    feature("神奈川県横浜市", 35.44, 139.64),
+    candidate("神奈川県/横浜市", 35.44, 139.64, 2),
   ]), "神奈川県横浜市西区高島2丁目");
   assert.equal(res.selection.kind, "ambiguous");
   // Lone unrelated candidate is ambiguous, never the first hit.
   res = parseGeocodeResponse(body([
-    feature("大阪府大阪市北区梅田", 34.7, 135.49),
+    candidate("大阪府/大阪市/北区/梅田", 34.7, 135.49),
   ]), "神奈川県横浜市西区高島");
   assert.equal(res.selection.kind, "ambiguous");
   // Kanji numerals normalize for matching.
@@ -617,17 +640,17 @@ test("geocode: parse + fail-closed selection mirrors core semantics", () => {
     "single",
   );
   // Malformed / empty / unusable responses throw, never fabricate.
-  assert.throws(() => parseGeocodeResponse("not json", "x"), /読み取れません/);
-  assert.throws(() => parseGeocodeResponse("{}", "x"), /形式が不正/);
-  assert.throws(() => parseGeocodeResponse("[]", "x"), /候補が見つかりません/);
+  assert.throws(() => parseGeocodeResponse("not xml", "x"), /読み取れません/);
+  assert.throws(() => parseGeocodeResponse("<results></results>", "x"), /形式が不正/);
+  assert.throws(() => parseGeocodeResponse(body([], 3), "x"), /候補が見つかりません/);
   assert.throws(
-    () => parseGeocodeResponse(body([feature("", 35, 139), feature("壊れた候補", 999, 139)]), "x"),
+    () => parseGeocodeResponse(body([candidate("", 35, 139), candidate("壊れた候補", -99999.9, -99999.9, 1)]), "x"),
     /使える候補がありません/,
   );
   // Duplicates are removed.
   res = parseGeocodeResponse(body([
-    feature("神奈川県横浜市西区高島", 35.4657, 139.6223),
-    feature("神奈川県横浜市西区高島", 35.4657, 139.6223),
+    candidate("神奈川県/横浜市/西区/高島", 35.4657, 139.6223),
+    candidate("神奈川県/横浜市/西区/高島", 35.4657, 139.6223),
   ]), "神奈川県横浜市西区高島");
   assert.equal(res.candidates.length, 1);
   // Prefecture detection for dataset switching.
@@ -645,6 +668,11 @@ test("hazard: tile pixel + URL mirror core semantics", () => {
   assert.ok(tile.pixelX >= 0 && tile.pixelX < 256);
   assert.ok(tile.pixelY >= 0 && tile.pixelY < 256);
   assert.equal(HAZARD_LAYERS.length, 6);
+  // Landslide layers are opt-in: default 3, opt-in 6.
+  assert.equal(hazardLayersFor(false).length, 3);
+  assert.ok(hazardLayersFor(false).every((l) => !l.id.startsWith("landslide-")));
+  assert.equal(hazardLayersFor(true).length, 6);
+  assert.equal(hazardLayersFor(undefined).length, 3);
   const url = hazardTileUrl(HAZARD_LAYERS[0], tile);
   assert.equal(
     url,
@@ -939,4 +967,64 @@ test("pet scope: flood search never shows earthquake-only facility as allowed", 
     version: 1,
     records: [{ ...scoped[0], source: { ...petSource, updatedAt: "2025-11" } }],
   }));
+});
+
+test("geocode: empty/hex/out-of-Japan coordinates and bad char refs fail closed", () => {
+  const body = (candidates, iConf = 5) =>
+    `<results><query>q</query><geodetic>wgs1984</geodetic><iConf>${iConf}</iConf>` +
+    candidates.map((c) =>
+      `<candidate><address>${c.address}</address><longitude>${c.lon}</longitude>` +
+      `<latitude>${c.lat}</latitude><iLvl>5</iLvl></candidate>`,
+    ).join("") + "</results>";
+  // Number("") === 0 / hex / explicit 0,0 / outside Japan: no usable
+  // candidate, never an exact adoption at 0,0.
+  for (const bad of [
+    { address: "神奈川県/横浜市", lon: 139.62, lat: "" },
+    { address: "神奈川県/横浜市", lon: " ", lat: 35.46 },
+    { address: "神奈川県/横浜市", lon: "0x8b", lat: "0x23" },
+    { address: "神奈川県/横浜市", lon: 0, lat: 0 },
+    { address: "神奈川県/横浜市", lon: 139.62, lat: 51.5 },
+  ]) {
+    assert.throws(
+      () => parseGeocodeResponse(body([bad]), "神奈川県横浜市"),
+      /使える候補がありません/,
+      JSON.stringify(bad),
+    );
+  }
+  // Out-of-range numeric character reference: user-facing parse
+  // error, not a raw RangeError.
+  assert.throws(
+    () => parseGeocodeResponse(
+      body([{ address: "神奈川県/横浜市&#999999999;", lon: 139.62, lat: 35.46 }]),
+      "神奈川県横浜市",
+    ),
+    /文字参照が範囲外/,
+  );
+  // No double decode: &#38;lt; stays the literal text &lt;.
+  const res = parseGeocodeResponse(
+    body([{ address: "神奈川県/横浜市&#38;lt;", lon: 139.62, lat: 35.46 }]),
+    "神奈川県横浜市",
+  );
+  assert.equal(res.candidates[0].title, "神奈川県横浜市&lt;");
+});
+
+test("hazard: landslide notice matches judged layers (partial / opt-in unused)", () => {
+  const all = landslideNoticeForLayers(
+    HAZARD_LAYERS.map((l) => l.id), true,
+  );
+  assert.match(all, /土砂災害3レイヤーを含みます/);
+  const partial = landslideNoticeForLayers(
+    ["flood-l2", "landslide-debris-flow"], true,
+  );
+  assert.match(partial, /判定したのは「土砂災害警戒区域（土石流）」のみ/);
+  assert.match(partial, /残りの「土砂災害警戒区域（急傾斜地の崩壊）」・「土砂災害警戒区域（地すべり）」は未判定/);
+  assert.ok(!partial.includes("土砂災害3レイヤーを含みます"));
+  const noneJudged = landslideNoticeForLayers(["flood-l2"], true);
+  assert.match(noneJudged, /土砂災害3レイヤーは未判定/);
+  assert.match(noneJudged, /含まれていないため判定していません/);
+  const excluded = landslideNoticeForLayers(
+    hazardLayersFor(false).map((l) => l.id), false,
+  );
+  assert.match(excluded, /土砂災害3レイヤーは未判定/);
+  assert.match(excluded, /既定では無効/);
 });

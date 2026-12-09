@@ -275,7 +275,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v8";
+export const SHELL_CACHE = "safety-kit-jp-shell-v9";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 /** App-shell files precached by the service worker (never data files). */
@@ -712,7 +712,7 @@ export function parsePetStatusOverlay(parsed) {
       !isNonEmptyString(src.url) || !/^https?:\/\//.test(src.url) ||
       !isRealDateString(src.retrievedAt)
     ) {
-      bad(`${at}.source には出典名・http(s) URL・実在する確認日（YYYY-MM-DD）が必要です`);
+      bad(`${at}.source には出典名・http(s) URL・実在する取得日 retrievedAt（YYYY-MM-DD）が必要です`);
     }
     if (src.updatedAt !== undefined && !isRealMonthOrDateString(src.updatedAt)) {
       bad(`${at}.source.updatedAt は実在する日付（YYYY-MM-DD）か月（YYYY-MM）が必要です`);
@@ -871,27 +871,27 @@ export function petScopeLabel(pet) {
  *
  * Mirrors @safety-kit-jp/core geocode.ts semantics — the PWA is
  * dependency-free vanilla JS, so the pure parse/selection logic is
- * ported here and must stay in sync: the GSI address search is fuzzy,
- * unrelated candidates are mixed in, and a coordinate is adopted
- * automatically only for a unique exact or safe-containment match.
- * Anything else is "ambiguous" and the user picks from the candidate
- * list explicitly; the app never silently takes the first hit.
+ * ported here and must stay in sync. Direct CSIS Simple Geocoding
+ * experiment (東京大学空間情報科学研究センター): the visible
+ * "CSISシンプルジオコーディング実験を利用" notice with a link to
+ * https://geocode.csis.u-tokyo.ac.jp/ is shown in the UI. iConf=4
+ * (same-name ambiguity) and iConf=3 (only a coarse level matched;
+ * lower levels may not match) never auto-select a candidate; only
+ * iConf=5 goes through the exact/safe-containment selection.
+ * Anything else is "ambiguous" and the user picks explicitly.
  *
- * Privacy: this is one of the PWA's two external requests (the other
- * is the hazard-tile fetch). The address string the user typed is
- * sent to GSI when (and only when) they press the address-search
- * button. Coordinates / geolocation are never sent,
- * the address and result are never stored, and the service worker
- * does not handle or cache cross-origin requests. The endpoint is
- * not an officially published API and may change/stop without notice;
- * failures are reported, never papered over with a guessed coordinate.
- * Source attribution must carry the CSIS notice (see core geocode.ts
- * terms check).
+ * Privacy: the typed address string is sent to CSIS only when the
+ * user presses the address-search button. Coordinates/geolocation
+ * are never sent, address/result are never stored, and the service
+ * worker does not handle or cache cross-origin requests. The
+ * experiment may stop without notice; failures are reported, never
+ * papered over with a guessed coordinate.
  */
-export const GSI_ADDRESS_SEARCH_URL =
-  "https://msearch.gsi.go.jp/address-search/AddressSearch";
-export const GSI_ADDRESS_SEARCH_SOURCE_NAME =
-  "国土地理院 住所検索（地理院地図）／CSISシンプルジオコーディング実験を利用";
+export const CSIS_GEOCODING_URL =
+  "https://geocode.csis.u-tokyo.ac.jp/cgi-bin/simple_geocode.cgi";
+export const CSIS_GEOCODING_HOME_URL = "https://geocode.csis.u-tokyo.ac.jp/";
+export const CSIS_GEOCODING_SOURCE_NAME =
+  "CSISシンプルジオコーディング実験を利用（東京大学空間情報科学研究センター）";
 
 const KANJI_DIGITS = {
   "一": 1, "二": 2, "三": 3, "四": 4, "五": 5,
@@ -968,37 +968,102 @@ export function selectGeocodeCandidate(query, candidates) {
 }
 
 /**
- * Parse a GSI address-search response (GeoJSON Feature array;
- * geometry.coordinates is [lon, lat]). Throws with a user-facing
- * message on malformed JSON, a non-array response, no candidates
- * (not-found), or no usable feature — coordinates are never
- * fabricated. Returns { query, candidates, selection }.
+ * Decode XML text in a SINGLE pass (core parity): CDATA content is
+ * literal and a decoded "&" is never re-scanned, so "&#38;lt;" /
+ * "&amp;lt;" stay "&lt;" instead of double-decoding to "<".
+ * Numeric character references outside the XML 1.0 character range
+ * throw a user-facing Error (parse failure), never a raw RangeError
+ * from String.fromCodePoint.
  */
-export function parseGeocodeResponse(jsonText, query) {
-  let doc;
-  try {
-    doc = JSON.parse(jsonText);
-  } catch {
-    throw new Error("住所検索の応答を読み取れませんでした（JSON形式ではありません）");
+function decodeXmlText(value) {
+  const named = { lt: "<", gt: ">", quot: '"', apos: "'", amp: "&" };
+  return value
+    .replace(
+      /<!\[CDATA\[([\s\S]*?)\]\]>|&#x([0-9a-fA-F]+);|&#(\d+);|&(lt|gt|quot|apos|amp);/g,
+      (_m, cdata, hex, dec, name) => {
+        if (cdata !== undefined) return cdata;
+        if (name !== undefined) return named[name];
+        const cp = parseInt(hex ?? dec, hex !== undefined ? 16 : 10);
+        const validXmlChar =
+          cp === 0x9 || cp === 0xa || cp === 0xd ||
+          (cp >= 0x20 && cp <= 0xd7ff) ||
+          (cp >= 0xe000 && cp <= 0xfffd) ||
+          (cp >= 0x10000 && cp <= 0x10ffff);
+        if (!validXmlChar) {
+          throw new Error("住所検索の応答形式が不正です（文字参照が範囲外です）");
+        }
+        return String.fromCodePoint(cp);
+      },
+    )
+    .trim();
+}
+
+/**
+ * Strict decimal number for CSIS numeric fields (core parity):
+ * Number("") === 0 and Number("0x23") === 35 must never turn an
+ * empty/hex coordinate into a real one.
+ */
+const STRICT_DECIMAL = /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/;
+function parseStrictDecimal(text) {
+  if (typeof text !== "string" || !STRICT_DECIMAL.test(text)) return NaN;
+  return Number(text);
+}
+
+/** CSIS geocodes Japanese addresses; outside Japan's extent (incl.
+ * remote islands) is a broken/sentinel response, never a place. */
+function isJapanCoordinate(lat, lon) {
+  return lat >= 20 && lat <= 47 && lon >= 122 && lon <= 154;
+}
+function xmlTagText(block, tag) {
+  const m = block.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`));
+  return m ? decodeXmlText(m[1]) : undefined;
+}
+
+/**
+ * Parse a CSIS Simple Geocoding XML response (core parity). Throws
+ * with a user-facing message on malformed XML, missing/invalid
+ * iConf, no candidates (not-found), or no usable candidate —
+ * coordinates are never fabricated and sentinel/out-of-range
+ * coordinates are dropped. Returns
+ * { query, candidates, selection, confidence, caution? }.
+ */
+export function parseGeocodeResponse(xmlText, query) {
+  if (typeof xmlText !== "string" || !/<results[\s>]/.test(xmlText)) {
+    throw new Error("住所検索の応答を読み取れませんでした（XML形式ではありません）");
   }
-  if (!Array.isArray(doc)) {
-    throw new Error("住所検索の応答形式が不正です（配列ではありません）");
+  const geodetic = xmlTagText(xmlText, "geodetic");
+  if (geodetic !== undefined && geodetic !== "" && geodetic !== "wgs1984") {
+    throw new Error("住所検索の応答形式が不正です（測地系が想定と異なります）");
   }
-  if (doc.length === 0) {
+  const iConfText = xmlTagText(xmlText, "iConf");
+  const confidence = parseStrictDecimal(iConfText);
+  if (confidence !== 3 && confidence !== 4 && confidence !== 5) {
+    throw new Error("住所検索の応答形式が不正です（iConfがありません）");
+  }
+  const blocks = [...xmlText.matchAll(/<candidate>([\s\S]*?)<\/candidate>/g)].map((m) => m[1]);
+  if (blocks.length === 0) {
     throw new Error(
       "住所の候補が見つかりませんでした。都道府県から詳しく指定するか、緯度・経度を手入力してください",
     );
   }
   const candidates = [];
   const seen = new Set();
-  for (const feature of doc) {
-    const title = feature?.properties?.title;
-    const coords = feature?.geometry?.coordinates;
-    if (typeof title !== "string" || title.trim().length === 0) continue;
-    if (!Array.isArray(coords) || coords.length < 2) continue;
-    const [lon, lat] = coords;
-    if (!isValidCoordinates(lat, lon)) continue;
-    const candidate = { title: title.trim(), lat, lon };
+  for (const block of blocks) {
+    const address = xmlTagText(block, "address");
+    const lonText = xmlTagText(block, "longitude");
+    const latText = xmlTagText(block, "latitude");
+    if (!address || lonText === undefined || latText === undefined) continue;
+    const title = address.split("/").map((part) => part.trim()).filter(Boolean).join("");
+    const lon = parseStrictDecimal(lonText);
+    const lat = parseStrictDecimal(latText);
+    if (!title || !isValidCoordinates(lat, lon) || !isJapanCoordinate(lat, lon)) continue;
+    const iLvlText = xmlTagText(block, "iLvl");
+    let level;
+    if (iLvlText !== undefined && iLvlText !== "") {
+      level = parseStrictDecimal(iLvlText);
+      if (!Number.isInteger(level) || level < 1 || level > 8) continue;
+    }
+    const candidate = { title, lat, lon, ...(level !== undefined ? { level } : {}) };
     const key = `${candidate.title}\0${candidate.lat}\0${candidate.lon}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -1007,7 +1072,18 @@ export function parseGeocodeResponse(jsonText, query) {
   if (candidates.length === 0) {
     throw new Error("住所検索の応答に使える候補がありませんでした");
   }
-  return { query, candidates, selection: selectGeocodeCandidate(query, candidates) };
+  const caution =
+    confidence === 3
+      ? "住所の一部（下位の地名・番地など）が一致していない可能性があります（CSIS iConf=3）。候補を確認してください。"
+      : confidence === 4
+        ? "同名の候補があり曖昧です（CSIS iConf=4）。先頭候補を無条件に採用せず、候補を確認してください。"
+        : undefined;
+  return {
+    query, candidates, confidence, ...(caution ? { caution } : {}),
+    selection: confidence === 5
+      ? selectGeocodeCandidate(query, candidates)
+      : { kind: "ambiguous", candidates },
+  };
 }
 
 /**
@@ -1043,9 +1119,52 @@ export const HAZARD_OPENDATA_URL =
   "https://disaportal.gsi.go.jp/hazardmap/copyright/opendata.html";
 export const HAZARD_SOURCE_NAME = "ハザードマップポータルサイト（国土地理院）";
 export const HAZARD_DISCLAIMER =
-  "出典：ハザードマップポータルサイト（国土地理院）。" +
+  "出典：ハザードマップポータルサイト（国土地理院）のオープンデータ配信タイルをもとに" +
+  "safety-kit-jp が加工して作成（座標に対応する画素の着色判定と凡例区分への変換）。" +
   "掲載範囲は都道府県・市町村により異なり、着色なし・タイルなしは安全を意味しません。" +
   "最新の詳細は各市町村のハザードマップをご確認ください。";
+export const LANDSLIDE_HAZARD_LAYER_IDS = [
+  "landslide-debris-flow",
+  "landslide-steep-slope",
+  "landslide-landslide",
+];
+export const LANDSLIDE_EXCLUDED_NOTICE =
+  "土砂災害3レイヤーは未判定です（不明。安全を意味しません）。土砂災害警戒区域データは国土数値情報の規約と各都道府県の条件への同意が必要で、神奈川・京都・和歌山・広島・長崎・鳥取の6府県は条件付公開（条件本文は未確認）のため、既定では無効です。有効化する場合は利用条件を確認してください。";
+export const LANDSLIDE_INCLUDED_NOTICE =
+  "土砂災害3レイヤーを含みます。土砂災害警戒区域データは国土数値情報の規約と各都道府県の条件への同意が必要です（神奈川・京都・和歌山・広島・長崎・鳥取の6府県は条件付公開で、商用・再配信の可否は都道府県により異なります）。利用条件を確認したうえで利用してください。";
+/** Layers to judge: landslide only on explicit opt-in (core parity). */
+export function hazardLayersFor(includeLandslide) {
+  return includeLandslide === true
+    ? HAZARD_LAYERS
+    : HAZARD_LAYERS.filter((l) => !LANDSLIDE_HAZARD_LAYER_IDS.includes(l.id));
+}
+
+/**
+ * Landslide notice that matches what was actually judged (core
+ * parity): all 3 judged, none judged (with the opt-in-but-not-
+ * selected case called out), or a partial subset naming the judged
+ * layers and the rest as 未判定. Never claims all 3 are included
+ * when only some were judged.
+ */
+export function landslideNoticeForLayers(selectedLayerIds, includeLandslide) {
+  const judged = HAZARD_LAYERS.filter(
+    (l) => LANDSLIDE_HAZARD_LAYER_IDS.includes(l.id) &&
+      selectedLayerIds.includes(l.id),
+  );
+  const unjudged = HAZARD_LAYERS.filter(
+    (l) => LANDSLIDE_HAZARD_LAYER_IDS.includes(l.id) &&
+      !selectedLayerIds.includes(l.id),
+  );
+  if (unjudged.length === 0) return LANDSLIDE_INCLUDED_NOTICE;
+  if (judged.length === 0) {
+    if (includeLandslide === true) {
+      return "土砂災害3レイヤーは未判定です（土砂レイヤーの利用は有効化されていますが、判定対象のレイヤーに土砂災害レイヤーが含まれていないため判定していません。不明。安全を意味しません）。土砂災害警戒区域データは国土数値情報の規約と各都道府県の条件への同意が必要です（神奈川・京都・和歌山・広島・長崎・鳥取の6府県は条件付公開で、商用・再配信の可否は都道府県により異なります）。利用条件を確認したうえで利用してください。";
+    }
+    return LANDSLIDE_EXCLUDED_NOTICE;
+  }
+  const names = (layers) => layers.map((l) => `「${l.labelJa}」`).join("・");
+  return `土砂災害レイヤーのうち判定したのは${names(judged)}のみです。残りの${names(unjudged)}は未判定です（不明。安全を意味しません）。土砂災害警戒区域データは国土数値情報の規約と各都道府県の条件への同意が必要です（神奈川・京都・和歌山・広島・長崎・鳥取の6府県は条件付公開で、商用・再配信の可否は都道府県により異なります）。利用条件を確認したうえで利用してください。`;
+}
 export const HAZARD_TILE_SIZE_PX = 256;
 export const HAZARD_ZOOM = 17;
 

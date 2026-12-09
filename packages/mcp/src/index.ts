@@ -116,13 +116,15 @@ export const TOOLS = [
       "座標の近くにある指定緊急避難場所・指定避難所を距離順に検索する（同梱データでオフライン動作）。" +
       "disasterType を指定すると、その災害種別に指定された指定緊急避難場所のみを返す" +
       "（指定避難所は災害種別ごとに指定されていないため除外される）。" +
-      "各結果には pet（ペット同行可否: allowed / not-allowed / unknown、出典・確認日付き）が付く。" +
+      "各結果には pet（ペット同行可否: allowed / not-allowed / unknown、出典・取得日（source.retrievedAt）付き）が付く。" +
       "pet には適用範囲（disasterTypes=この災害種別のみ、notAllowedDisasterTypes=出典が不可と明記した災害種別、" +
       "appliesTo=shelter/emergency/both）も付く場合があり、条件付きの可否を無条件と読んではならない。" +
       "petAccompanied=true は公式出典で同行可と確認できた避難所のみを返す" +
       "（disasterType 指定時はその種別に適用される可のみ。地震時のみ可・風水害時不可の施設は洪水検索では返らない）。" +
       "全国統一データはなく収録はごく一部のため、unknown・未表示は同行不可を意味しない。" +
-      "出典：国土地理院（避難所）・各自治体公式情報（ペット可否）。",
+      "出典：国土地理院 指定緊急避難場所・指定避難所データをもとに safety-kit-jp が加工して作成" +
+      "（都道府県別JSONへの変換等の編集・加工を行っている。表示する際は出典と加工した旨を併記すること）。" +
+      "ペット可否の出典は各自治体公式情報。",
     inputSchema: {
       type: "object",
       properties: {
@@ -216,7 +218,8 @@ export const TOOLS = [
     name: "get_hazard",
     description:
       "座標が、国土地理院ハザードマップポータルの公表レイヤー（洪水浸水想定・津波浸水想定・" +
-      "高潮浸水想定・土砂災害警戒区域3種）で着色されているかを判定する（要ネットワーク）。" +
+      "高潮浸水想定。土砂災害警戒区域3種は既定で無効のopt-in）で着色されているかを判定する（要ネットワーク）。" +
+      "土砂災害3レイヤーは国土数値情報の規約と各都道府県の条件への同意が必要で、神奈川・京都・和歌山・広島・長崎・鳥取の6府県は条件付公開（条件本文は未確認）のため、includeLandslide=true を明示した場合のみ判定する。未判定は不明であり安全を意味しない。結果の landslideIncluded / landslideNotice を必ず併記すること。" +
       "status は colored=着色あり / not-colored=タイルはあるが着色なし / no-tile=タイルなし（不明）/ " +
       "error=取得失敗（不明）。not-colored と no-tile は安全を意味しない（掲載範囲は自治体により異なる）。" +
       "洪水・津波・高潮レイヤーは公式凡例色に完全一致した場合のみ depthBand（想定浸水深の区分）も返し、" +
@@ -224,7 +227,7 @@ export const TOOLS = [
       "（生RGBAも併記。depthBand / zone が無いことは浅い・区域外・安全を意味しない）。" +
       "タイルはプロセス内に最大24時間キャッシュされるため古い場合がある。各レイヤーの tileFetchedAt / tileFromCache で鮮度を確認すること。" +
       "結果の disclaimer を必ず併記し、市町村のハザードマップ確認を促すこと。" +
-      "出典：ハザードマップポータルサイト（国土地理院）。",
+      "出典：ハザードマップポータルサイト（国土地理院）の配信タイルをもとにsafety-kit-jpが加工して作成（画素の着色判定と凡例区分への変換）。",
     inputSchema: {
       type: "object",
       properties: {
@@ -241,7 +244,7 @@ export const TOOLS = [
           minItems: 1,
           uniqueItems: true,
           description:
-            "判定するレイヤー。省略時は全6レイヤー: flood-l2=洪水浸水想定（想定最大規模） " +
+            "判定するレイヤー。省略時は土砂を除く3レイヤー（includeLandslide=true なら全6レイヤー）: flood-l2=洪水浸水想定（想定最大規模） " +
             "tsunami=津波浸水想定 storm-surge-l2=高潮浸水想定 " +
             "landslide-debris-flow=土砂災害警戒区域（土石流） " +
             "landslide-steep-slope=土砂災害警戒区域（急傾斜地の崩壊） " +
@@ -254,6 +257,14 @@ export const TOOLS = [
           default: 17,
           description: "タイルのズームレベル（公式配信範囲 2-17）",
         },
+        includeLandslide: {
+          type: "boolean",
+          default: false,
+          description:
+            "土砂災害3レイヤーを判定するopt-in。国土数値情報の規約と各都道府県の条件" +
+            "（神奈川・京都・和歌山・広島・長崎・鳥取は条件付公開）を確認した場合のみ true。" +
+            "layers で土砂レイヤーを指定する場合も必須。省略/false では土砂は未判定（不明）",
+        },
       },
       required: ["lat", "lon"],
       additionalProperties: false,
@@ -263,14 +274,15 @@ export const TOOLS = [
   {
     name: "geocode_address",
     description:
-      "住所を座標候補に変換する（国土地理院の住所検索、要ネットワーク）。" +
-      "注意: この検索は地理院地図向けで、公式に公開されたAPIではない。予告なく変更・停止する場合があり、" +
-      "失敗時は座標をでっち上げずエラーになる。検索はあいまいで無関係な候補も混ざり、先頭候補が正しいとは限らない。" +
-      "結果は候補リスト（title / lat / lon / addressCode）と selection を返す:" +
+      "住所を座標候補に変換する（CSISシンプルジオコーディング実験を利用、要ネットワーク）。" +
+      "注意: 実験のため予告なく制限・停止する場合があり、失敗時は座標をでっち上げずエラーになる。" +
+      "結果は候補リスト（title / lat / lon / level）と selection、confidence（iConf）、caution を返す:" +
       "exact・normalized-match・single のときだけ selection.candidate を使ってよく、" +
-      "ambiguous のときは勝手に選ばず候補をユーザーに示して住所の詳細化を求めること。" +
+      "ambiguous のときは勝手に選ばず候補と caution をユーザーに示して住所の詳細化を求めること" +
+      "（iConf=4 は同名曖昧、iConf=3 は下位の住所が一致していない可能性があり、どちらも自動採用しない）。" +
       "座標が決まったら search_shelters / get_hazard / get_elevation / get_seismic_hazard に lat / lon として渡す。" +
-      "出典：国土地理院 住所検索（地理院地図）／CSISシンプルジオコーディング実験を利用。住所文字列は国土地理院へ送信される。1住所1リクエストとし大量取得しないこと。",
+      "出典：CSISシンプルジオコーディング実験を利用（東京大学空間情報科学研究センター）https://geocode.csis.u-tokyo.ac.jp/ 。" +
+      "住所文字列は東京大学CSISへ送信される。1住所1リクエストとし大量取得しないこと。",
     inputSchema: {
       type: "object",
       properties: {
@@ -631,7 +643,7 @@ async function callTool(
   }
 
   if (name === "get_hazard") {
-    const checked = checkArgs(rawArgs, ["lat", "lon", "layers", "zoom"]);
+    const checked = checkArgs(rawArgs, ["lat", "lon", "layers", "zoom", "includeLandslide"]);
     if ("error" in checked) return toolError("invalid-input", checked.error);
     const args = checked.args;
     const lat = numArg(args, "lat", {
@@ -665,12 +677,19 @@ async function callTool(
       }
       layers = args.layers as HazardLayerId[];
     }
+    if (
+      args.includeLandslide !== undefined &&
+      typeof args.includeLandslide !== "boolean"
+    ) {
+      return toolError("invalid-input", "includeLandslide must be a boolean");
+    }
     return resultToTool(
       await deps.getHazardAt({
         lat: lat.value!,
         lon: lon.value!,
         layers,
         zoom: zoom.value,
+        includeLandslide: args.includeLandslide as boolean | undefined,
       }),
     );
   }

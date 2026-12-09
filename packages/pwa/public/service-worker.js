@@ -11,7 +11,7 @@
  *   The small pet-status overlay (data/pet-status.json) uses the same
  *   runtime data cache, so pet display also works offline once loaded.
  * - Only same-origin GET requests are handled. Cross-origin requests
- *   (the explicit, user-pressed GSI address search and hazard tile
+ *   (the explicit, user-pressed CSIS address search and hazard tile
  *   fetches) pass through untouched: never cached, never stored.
  * - data/pet-status.json is network-first and NEVER written to the
  *   cache by this worker: the page validates the overlay (sourced
@@ -32,7 +32,7 @@
 // Keep in sync with the cache constants in logic.js (a test asserts
 // this; a classic service worker cannot import the ES module).
 const CACHE_PREFIX = "safety-kit-jp-";
-const SHELL_CACHE = "safety-kit-jp-shell-v8";
+const SHELL_CACHE = "safety-kit-jp-shell-v9";
 const DATA_CACHE = "safety-kit-jp-data-v1";
 
 const SHELL_FILES = [

@@ -27,6 +27,9 @@ timestamps, and never fabricates data on failure.
   には出典（出典名・URL・取得／発表時刻、エラー時は取得試行時刻）が
   付き、免責も併記されます（引数の使い方エラーなど、データを一切
   取得していない場合は出典なしです）。表示側でも併記してください。
+  `source.name` 単体では編集・加工した旨の明記（加工明記）が落ちる
+  場合があるため、`disclaimer` や各データ源の出典表記例にある
+  加工明記も併せて表示してください。
   古いデータは経過日数とともに警告します。
 - **オフライン優先**: 避難所検索は同梱データで通信なしに動作します。
   通信が落ちる災害時こそ使えることを優先します。
@@ -56,7 +59,8 @@ timestamps, and never fabricates data on failure.
 - 避難所データは市町村が登録し公開に同意した分のみで、最新でない場合や
   未掲載の場合があります。最新の指定状況は必ず各市町村にご確認ください。
 - 取得に失敗した場合、本ツールは推測でデータを補わずエラーを返します
-  （fail-closed）。表示側では出典と取得・発表時刻を併記してください。
+  （fail-closed）。表示側では出典（加工明記を含む）と取得・発表時刻を
+  併記してください。
 
 ## パッケージ構成
 
@@ -135,7 +139,7 @@ node packages/cli/dist/cli.js warnings --area 神奈川 --lang en
 # 最近の地震（震度3以上）
 node packages/cli/dist/cli.js quakes --min-scale 3
 
-# 座標のハザード判定（洪水・津波・高潮・土砂災害の公表レイヤーに着色があるか）
+# 座標のハザード判定（洪水・津波・高潮。土砂災害3種は利用条件確認のうえ --include-landslide で有効化）
 # 着色なし・タイルなしは安全を意味しません
 node packages/cli/dist/cli.js hazard --lat 35.4657 --lon 139.6223
 
@@ -196,12 +200,15 @@ if (shelters.ok) {
   console.log(shelters.source); // 出典とデータ取得日
 }
 
-// 座標のハザード判定（洪水・津波・高潮・土砂災害の公表レイヤーに着色があるか）
+// 座標のハザード判定（洪水・津波・高潮。土砂3種は includeLandslide: true のopt-in）
 const hazard = await getHazardAt({ lat: 35.4657, lon: 139.6223 });
 if (hazard.ok) {
   for (const l of hazard.data.layers) console.log(l.labelJa, l.status);
   // status: colored / not-colored / no-tile / error。
   // 着色なし・タイルなしは「安全」ではない（掲載範囲が都道府県・市町村で異なる）。
+  // 出典は source.name 単体では加工明記が落ちるため、disclaimer
+  // （「配信タイルをもとに safety-kit-jp が加工して作成」を含む）も表示する。
+  console.log(hazard.source, hazard.data.disclaimer);
 }
 
 // 住所ジオコーディング: 候補リスト＋selection。ambiguous のときは
@@ -209,6 +216,9 @@ if (hazard.ok) {
 const geo = await geocodeAddress("神奈川県横浜市西区高島2丁目");
 if (geo.ok && geo.data.selection.kind !== "ambiguous") {
   console.log(geo.data.selection.candidate); // { title, lat, lon }
+  // 「CSISシンプルジオコーディング実験を利用」の明記（source）と
+  // disclaimer も候補と併せて表示する。
+  console.log(geo.source, geo.disclaimer);
 }
 
 // 標高取得（国土地理院・標高API、試験公開）。海上などデータが無い
@@ -350,33 +360,28 @@ python3 -m http.server 8080 --directory packages/pwa/dist
   safety-kit-jp が加工して作成。国土地理院コンテンツ利用規約に基づき、
   出典および編集・加工した旨を明記して利用しています。
   同梱データの取得日・件数は `packages/data/data/manifest.json` を参照。
+- **ペット同行可否**: 各自治体の公式情報（レコードごとに出典名・URL・
+  取得日 `source.retrievedAt` を保持）。全国統一の公式データはなく、公式出典で確認できた分
+  だけを収録しています（収録300行（可292行・不可8行））。不明・未表示は
+  同行不可を意味しません。開設の有無や受入条件は状況により変わるため、
+  最新の可否・条件は各市町村にご確認ください。
 - **警報・注意報**: 気象庁 防災情報XML（PULL型）
   https://www.data.jma.go.jp/developer/xml/feed/regular.xml
 - **ハザード判定**: ハザードマップポータルサイト（国土地理院）オープンデータ配信タイル
   https://disaportal.gsi.go.jp/hazardmap/copyright/opendata.html
-  出典：ハザードマップポータルサイト。掲載範囲は都道府県・市町村により異なり、
+  出典：ハザードマップポータルサイト（国土地理院）のオープンデータ配信
+  タイルをもとに safety-kit-jp が加工して作成（座標に対応する画素の
+  着色判定と凡例区分への変換）。掲載範囲は都道府県・市町村により異なり、
   着色なし・タイルなしは安全を意味しません。最新の詳細は各市町村のハザードマップを確認してください。
-- **住所ジオコーディング**: 国土地理院 住所検索（地理院地図）
-  https://msearch.gsi.go.jp/address-search/AddressSearch
-  住所ジオコーディングは国土地理院の住所検索（地理院地図）を使います。
-  **この検索は公式に公開されたAPIではなく**、地理院地図向けのもので
-  予告なく変更・停止する場合があります（実験的な外部依存）。失敗時は
-  座標をでっち上げずエラーになります。検索はあいまいで無関係な候補も
-  混ざるため、候補が複数あり一意に決まらない場合は勝手に選ばず候補を
-  提示します。規約確認（2026-12-09）: この検索は国土地理院コンテンツ
-  利用規約（2025-11-20改正、PDL1.0）に言及がなく、同規約は外部
-  データベース等とのAPI連携で取得するコンテンツは提供元の利用条件に
-  従うとしています。国土地理院は地理院地図の住所検索に東京大学
-  空間情報科学研究センター（CSIS）のシンプルジオコーディング実験を
-  利用していると説明しており（gsi-cyberjapan/gsimaps issue #29）、
-  その参加規約（https://geocode.csis.u-tokyo.ac.jp/home/simple-geocoding/simple-geocoding-tems-of-use/）
-  は、エンジンを間接的に呼び出すソフトウェアの開発者・提供者・
-  利用者も参加者に含め、利用者から見える位置への
-  「CSISシンプルジオコーディング実験を利用」の明記を求めています。
-  本ツールは出典表示にこの明記を含めます。住所文字列は国土地理院の
-  エンドポイントへ送信されます。1住所1リクエストとし、大量の住所を
-  連続取得しないでください。結果の同梱・再配布やプロキシ経由の
-  集約は行いません。
+  土砂災害3レイヤーは既定で無効（opt-in）です。国土数値情報の規約と各都道府県の条件への同意が必要で、神奈川・京都・和歌山・広島・長崎・鳥取の6府県は条件付公開（条件本文は未確認、令和7年度版では41都道府県が商用・再配信可）のため、全国タイルを商用可とは謳えません。県別タイル方式は、急傾斜・埼玉のURL誤記疑いと県境での座標→都道府県判定が未検証のため採用しませんでした。未判定は不明であり、安全を意味しません。
+- **住所ジオコーディング**: CSISシンプルジオコーディング実験を利用
+  （https://geocode.csis.u-tokyo.ac.jp/ 、東京大学空間情報科学研究センター）。
+  実験のため予告なく制限・停止する場合があり、失敗時は座標を
+  でっち上げずエラーになります。同名候補で曖昧な場合（iConf=4）や下位の
+  住所が一致していない可能性がある場合（iConf=3）は勝手に選ばず候補と
+  注意を提示します。住所文字列は東京大学CSISへ送信されます。1住所
+  1リクエストとし、大量取得・結果の同梱再配布・プロキシ集約はしないで
+  ください。
 - **標高**: 国土地理院 標高API（試験公開）
   https://cyberjapandata.gsi.go.jp/development/elevation_s.html
   出典：国土地理院（PDL1.0）。試験公開のため予告なく変更・停止する
@@ -416,4 +421,5 @@ npm run update-data
 
 ## ライセンス
 
-MIT（同梱データの利用条件は上記「データ源と出典」を参照）
+MIT（同梱データ・外部サービスの利用条件は上記「データ源と出典」と
+[TERMS.md](./TERMS.md) を参照）

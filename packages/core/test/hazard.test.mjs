@@ -102,6 +102,7 @@ test("getHazardAt reports colored / not-colored / no-tile per layer", async () =
     lat: 35.4657,
     lon: 139.6223,
     layers: ["flood-l2", "tsunami", "landslide-debris-flow"],
+    includeLandslide: true,
     tileCache: false,
     fetchFn: async (url) => {
       if (url.includes("01_flood")) return new Response(colored);
@@ -118,6 +119,7 @@ test("getHazardAt reports colored / not-colored / no-tile per layer", async () =
   // 404 must be "no-tile" (unknown), never reported as safe/not-colored.
   assert.equal(byId["landslide-debris-flow"].status, "no-tile");
   assert.match(res.data.disclaimer, /安全を意味しません/);
+  assert.match(res.data.disclaimer, /配信タイルをもとにsafety-kit-jp が加工して作成/);
   assert.equal(res.source.name, "ハザードマップポータルサイト（国土地理院）");
   assert.ok(res.source.retrievedAt);
 });
@@ -347,6 +349,7 @@ test("getHazardAt attaches depthBand/zone only for exact legend colors", async (
       "landslide-steep-slope",
       "landslide-debris-flow",
     ],
+    includeLandslide: true,
     tileCache: false,
     fetchFn: async (url) =>
       new Response(
@@ -756,4 +759,77 @@ test("getHazardAt fails closed overall when every tile has wrong dimensions", as
   });
   assert.equal(res.ok, false);
   assert.match(res.error.message, /unexpected hazard tile dimensions 512x512/);
+});
+
+test("getHazardAt: landslide layers are opt-in, excluded is 未判定 not safe", async () => {
+  const clear = makeTilePng([0, 0, 0, 0]);
+  const urls = [];
+  const res = await getHazardAt({
+    lat: 35.4657, lon: 139.6223, tileCache: false,
+    fetchFn: async (url) => { urls.push(url); return new Response(clear); },
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.data.layers.length, 3);
+  assert.ok(res.data.layers.every((l) => !l.layer.startsWith("landslide-")));
+  assert.equal(res.data.landslideIncluded, false);
+  assert.match(res.data.landslideNotice, /未判定/);
+  assert.match(res.data.landslideNotice, /神奈川・京都・和歌山・広島・長崎・鳥取/);
+  assert.match(res.data.disclaimer, /未判定/);
+  assert.equal(urls.length, 3);
+  // Explicit landslide layer without opt-in: error, no fetch.
+  let called = false;
+  const denied = await getHazardAt({
+    lat: 35.4657, lon: 139.6223, layers: ["landslide-debris-flow"],
+    fetchFn: async () => { called = true; return new Response(clear); },
+  });
+  assert.equal(denied.ok, false);
+  assert.equal(denied.error.kind, "invalid-input");
+  assert.match(denied.error.message, /includeLandslide/);
+  assert.equal(called, false);
+  // Non-boolean opt-in is invalid input.
+  const bad = await getHazardAt({
+    lat: 35.4657, lon: 139.6223, includeLandslide: "yes",
+    fetchFn: async () => new Response(clear),
+  });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.error.kind, "invalid-input");
+  // Opt-in with no layers: all 6 judged, terms notice present.
+  const all = await getHazardAt({
+    lat: 35.4657, lon: 139.6223, includeLandslide: true, tileCache: false,
+    fetchFn: async () => new Response(clear),
+  });
+  assert.equal(all.ok, true);
+  assert.equal(all.data.layers.length, 6);
+  assert.equal(all.data.landslideIncluded, true);
+  assert.match(all.data.landslideNotice, /条件付公開/);
+});
+
+test("getHazardAt: partial landslide selection notice names judged/unjudged layers", async () => {
+  const clear = makeTilePng([0, 0, 0, 0]);
+  const partial = await getHazardAt({
+    lat: 35.4657, lon: 139.6223, tileCache: false,
+    layers: ["flood-l2", "landslide-debris-flow"],
+    includeLandslide: true,
+    fetchFn: async () => new Response(clear),
+  });
+  assert.equal(partial.ok, true);
+  assert.equal(partial.data.landslideIncluded, true);
+  assert.match(partial.data.landslideNotice, /判定したのは「土砂災害警戒区域（土石流）」のみ/);
+  assert.match(partial.data.landslideNotice, /残りの「土砂災害警戒区域（急傾斜地の崩壊）」・「土砂災害警戒区域（地すべり）」は未判定/);
+  assert.ok(!partial.data.landslideNotice.includes("土砂災害3レイヤーを含みます"));
+  assert.match(partial.data.disclaimer, /未判定/);
+  // includeLandslide: true but layers names no landslide layer:
+  // nothing judged, and the notice must say so instead of claiming
+  // inclusion or plain opt-out.
+  const noneJudged = await getHazardAt({
+    lat: 35.4657, lon: 139.6223, tileCache: false,
+    layers: ["flood-l2"],
+    includeLandslide: true,
+    fetchFn: async () => new Response(clear),
+  });
+  assert.equal(noneJudged.ok, true);
+  assert.equal(noneJudged.data.landslideIncluded, false);
+  assert.match(noneJudged.data.landslideNotice, /土砂災害3レイヤーは未判定/);
+  assert.match(noneJudged.data.landslideNotice, /含まれていないため判定していません/);
+  assert.ok(!noneJudged.data.landslideNotice.includes("土砂災害3レイヤーを含みます"));
 });

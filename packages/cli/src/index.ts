@@ -104,6 +104,7 @@ const BOOLEAN_FLAGS = new Set([
   "test-notification",
   "macos",
   "stdout",
+  "include-landslide",
 ]);
 
 /** Flags accepted by each subcommand; anything else is rejected. */
@@ -111,7 +112,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   shelters: ["lat", "lon", "address", "type", "pet", "limit", "radius"],
   warnings: ["area", "municipality", "limit", "lang"],
   quakes: ["min-scale", "limit"],
-  hazard: ["lat", "lon", "address", "layers", "zoom"],
+  hazard: ["lat", "lon", "address", "layers", "zoom", "include-landslide"],
   elevation: ["lat", "lon", "address"],
   seismic: ["lat", "lon", "address", "case"],
   watch: [
@@ -273,7 +274,7 @@ function usage(): void {
   safety-kit-jp shelters (--lat <緯度> --lon <経度> | --address <住所>) [--type <災害種別>] [--pet] [--limit <件数>] [--radius <km>]
   safety-kit-jp warnings [--area <地域名またはコード>] [--municipality <市町村名またはコード>] [--limit <件数>] [--lang ja|easy|en]
   safety-kit-jp quakes [--min-scale <震度>] [--limit <件数>]
-  safety-kit-jp hazard (--lat <緯度> --lon <経度> | --address <住所>) [--layers <レイヤー,レイヤー>] [--zoom <2-17>]
+  safety-kit-jp hazard (--lat <緯度> --lon <経度> | --address <住所>) [--layers <レイヤー,レイヤー>] [--zoom <2-17>] [--include-landslide]
   safety-kit-jp elevation (--lat <緯度> --lon <経度> | --address <住所>)
   safety-kit-jp seismic (--lat <緯度> --lon <経度> | --address <住所>) [--case AVR|MAX]
   safety-kit-jp watch [--once] [--interval <秒>] [--area <地域> | --municipality <市町村>] [--min-scale <震度>] [--lang ja|easy|en]
@@ -288,14 +289,21 @@ function usage(): void {
   storm-surge-l2=高潮浸水想定 landslide-debris-flow=土砂災害警戒区域（土石流）
   landslide-steep-slope=土砂災害警戒区域（急傾斜地の崩壊）
   landslide-landslide=土砂災害警戒区域（地すべり）
+  土砂災害3レイヤーは既定で無効（未判定＝不明で、安全を意味しません）。
+  国土数値情報の規約と各都道府県の条件への同意が必要で、神奈川・京都・
+  和歌山・広島・長崎・鳥取の6府県は条件付公開（条件本文は未確認）のため
+  です。利用条件を確認したうえで --include-landslide を付けた場合のみ
+  判定します（--layers で土砂レイヤーを指定する場合も必須）。
 
 災害種別 (--type): ${DISASTER_TYPES.join(" | ")}
   flood=洪水 landslide=土砂災害 storm-surge=高潮 earthquake=地震
   tsunami=津波 fire=大規模な火事 inland-flood=内水氾濫 volcano=火山現象
 
---address は国土地理院の住所検索（地理院地図）で座標に変換します。この
-検索は公式に公開されたAPIではなく、予告なく変更・停止する場合があります。
-候補が複数あり一意に決まらない場合は勝手に選ばず、候補を表示して終了します
+--address はCSISシンプルジオコーディング実験を利用
+（https://geocode.csis.u-tokyo.ac.jp/ 、東京大学空間情報科学研究センター）
+して座標に変換します。実験のため予告なく制限・停止する場合があります。
+同名候補で曖昧な場合（iConf=4）や下位の住所が一致していない可能性が
+ある場合（iConf=3）は勝手に選ばず、候補と注意を表示して終了します
 （都道府県から詳しく指定してください）。--lat/--lon 指定時は住所検索の
 通信をしません（shelters はオフライン、hazard はタイル取得のみ、
 elevation は国土地理院・標高API（試験公開）への1リクエストのみ、
@@ -391,7 +399,7 @@ type ResolvedCoords =
 /**
  * Resolve --lat/--lon or --address to coordinates.
  *
- * --address uses GSI address search (unofficial endpoint; see core
+ * --address uses the CSIS Simple Geocoding experiment directly (see core
  * geocode.ts). A coordinate is used only when core's selection is
  * unambiguous (exact / normalized-match / single candidate) and the
  * matched title is always printed; ambiguous candidates are listed
@@ -421,7 +429,8 @@ async function resolveCoords(
       );
       return {
         error:
-          `住所「${res.data.query}」の候補が複数あり一意に決まりません。` +
+          `住所「${res.data.query}」の候補が一意に決まりません。` +
+          (res.data.caution ? `${res.data.caution} ` : "") +
           `勝手に選ばないため終了します。都道府県から詳しく指定するか、--lat/--lon を使ってください:\n` +
           lines.join("\n") +
           `\n出典: ${res.source.name} ${res.source.url} / 取得時刻: ${res.source.retrievedAt}` +
@@ -577,7 +586,7 @@ export async function main(
           ? "ペット同行: 不明（未確認）"
           : `ペット同行: ${h.pet.status === "allowed" ? "可" : "不可"}` +
             (petScope ? `（${petScope}）` : "") +
-            `（出典: ${h.pet.source?.name} ${h.pet.source?.url}、確認日: ${h.pet.source?.retrievedAt}）` +
+            `（出典: ${h.pet.source?.name} ${h.pet.source?.url}、取得日: ${h.pet.source?.retrievedAt}）` +
             (h.pet.note ? ` ※${h.pet.note}` : "");
       console.log(
         `- ${h.distanceKm.toFixed(2)}km ${h.name} [${kindLabel}] ${h.address}` +
@@ -586,7 +595,9 @@ export async function main(
       );
     }
     if (manifest) {
-      console.log(`出典: ${manifest.source.attribution}`);
+      // manifest attribution already begins with 「出典：」 (and
+      // carries the 加工明記); prefixing again would double it.
+      console.log(manifest.source.attribution);
       const freshness = dataFreshness(manifest);
       console.log(
         `データ取得日: ${manifest.retrievedAt}` +
@@ -816,6 +827,18 @@ export async function main(
       }
       layers = [...new Set(requested)] as HazardLayerId[];
     }
+    const includeLandslide = opts.has("include-landslide");
+    if (
+      layers?.some((id) => id.startsWith("landslide-")) &&
+      !includeLandslide
+    ) {
+      console.error(
+        "土砂災害レイヤーの判定には --include-landslide が必要です。" +
+          "国土数値情報の規約と各都道府県の条件（神奈川・京都・和歌山・広島・長崎・鳥取は条件付公開）を確認してください。" +
+          "未判定は不明であり、安全を意味しません。",
+      );
+      return 2;
+    }
     const coords = await resolveCoords(opts);
     if ("error" in coords) {
       console.error(coords.error);
@@ -827,6 +850,7 @@ export async function main(
       lon,
       layers,
       zoom: zoom.value,
+      includeLandslide,
     });
     if (!res.ok) return failResult(res);
     console.log(`座標 (${lat}, ${lon}) のハザード判定（公表レイヤーの着色）:`);

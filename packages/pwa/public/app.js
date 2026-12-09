@@ -7,7 +7,8 @@
  * and data/<prefecture code>.json (the forced-refresh button
  * re-fetches exactly those), kept on the device for offline search.
  * External requests happen only on explicit button presses:
- * (1) address geocoding sends the typed address string to GSI;
+ * (1) address geocoding sends the typed address string to CSIS
+ * (CSISシンプルジオコーディング実験を利用, https://geocode.csis.u-tokyo.ac.jp/);
  * (2) hazard coloring fetches one zoom-17 tile per layer from the
  * Hazard Map Portal, which reveals the approximate area (tile z/x/y)
  * but not the exact coordinate. The schematic relative-position
@@ -21,11 +22,13 @@
 import {
   DATA_CACHE,
   DISASTER_TYPES,
-  GSI_ADDRESS_SEARCH_SOURCE_NAME,
-  GSI_ADDRESS_SEARCH_URL,
+  CSIS_GEOCODING_SOURCE_NAME,
+  CSIS_GEOCODING_URL,
   HAZARD_DISCLAIMER,
   HAZARD_LAYERS,
   HAZARD_SOURCE_NAME,
+  landslideNoticeForLayers,
+  hazardLayersFor,
   HAZARD_TILE_SIZE_PX,
   PREFECTURES,
   SHELL_CACHE,
@@ -72,6 +75,7 @@ const els = {
   hazard: document.getElementById("hazard"),
   hazardStatus: document.getElementById("hazard-status"),
   hazardResults: document.getElementById("hazard-results"),
+  includeLandslide: document.getElementById("include-landslide"),
   search: document.getElementById("search"),
   netStatus: document.getElementById("net-status"),
   dataStatus: document.getElementById("data-status"),
@@ -528,7 +532,7 @@ function renderPetLine(hit) {
     pet.append(link);
     pet.append(
       document.createTextNode(
-        `、確認日: ${String(petInfo.source.retrievedAt).slice(0, 10)}）` +
+        `、取得日: ${String(petInfo.source.retrievedAt).slice(0, 10)}）` +
           (petInfo.note ? ` ${petInfo.note}` : ""),
       ),
     );
@@ -882,7 +886,7 @@ function applyGeocodeCandidate(candidate, retrievedAt, generation) {
   setStatus(
     els.geocodeStatus,
     `「${candidate.title}」の座標を入力しました。${prefNote}` +
-    `出典: ${GSI_ADDRESS_SEARCH_SOURCE_NAME} ${GSI_ADDRESS_SEARCH_URL} / 取得時刻: ${retrievedAt}。` +
+    `出典: ${CSIS_GEOCODING_SOURCE_NAME} https://geocode.csis.u-tokyo.ac.jp/ / 取得時刻: ${retrievedAt}。` +
     "住所や結果は端末に保存していません。検索ボタンを押してください。",
   );
 }
@@ -917,14 +921,14 @@ async function onGeocode() {
   }
   const generation = geocodeGeneration;
   els.geocode.disabled = true;
-  setStatus(els.geocodeStatus, "住所を検索しています…（入力した住所文字列を国土地理院へ送信します）");
+  setStatus(els.geocodeStatus, "住所を検索しています…（入力した住所文字列を東京大学CSISへ送信します。CSISシンプルジオコーディング実験を利用）");
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 10000);
     let text;
     try {
       const res = await fetch(
-        `${GSI_ADDRESS_SEARCH_URL}?q=${encodeURIComponent(query)}`,
+        `${CSIS_GEOCODING_URL}?addr=${encodeURIComponent(query)}&charset=UTF8`,
         { ...EXTERNAL_FETCH_OPTIONS, signal: controller.signal },
       );
       if (!res.ok) throw new Error(`住所検索が失敗しました（HTTP ${res.status}）`);
@@ -941,7 +945,7 @@ async function onGeocode() {
       return;
     }
     const retrievedAt = new Date().toISOString();
-    const { candidates, selection } = parseGeocodeResponse(text, query);
+    const { candidates, selection, caution } = parseGeocodeResponse(text, query);
     if (selection.kind !== "ambiguous") {
       applyGeocodeCandidate(selection.candidate, retrievedAt, generation);
       return;
@@ -951,8 +955,9 @@ async function onGeocode() {
     setStatus(
       els.geocodeStatus,
       `候補が${candidates.length}件あり一意に決まらないため、勝手に選ばず表示します。` +
+      (caution ? `${caution} ` : "") +
       `当てはまる候補を選んでください${candidates.length > shown.length ? `（先頭${shown.length}件のみ表示。都道府県から詳しく指定すると絞れます）` : ""}。` +
-      `出典: ${GSI_ADDRESS_SEARCH_SOURCE_NAME} / 取得時刻: ${retrievedAt}`,
+      `出典: ${CSIS_GEOCODING_SOURCE_NAME} https://geocode.csis.u-tokyo.ac.jp/ / 取得時刻: ${retrievedAt}`,
       true,
     );
     for (const candidate of shown) {
@@ -1069,8 +1074,11 @@ async function onHazard() {
     `ハザード着色を確認しています…（タイル座標をおおよその位置として国土地理院のハザードマップポータルへ送信します）${targetNote}`,
   );
   try {
+    const includeLandslide = els.includeLandslide.checked === true;
     const results = await Promise.all(
-      HAZARD_LAYERS.map((layer) => hazardLayerResult(layer, tile)),
+      hazardLayersFor(includeLandslide).map((layer) =>
+        hazardLayerResult(layer, tile),
+      ),
     );
     if (generation !== hazardGeneration) {
       els.hazardResults.replaceChildren();
@@ -1091,6 +1099,7 @@ async function onHazard() {
     setStatus(
       els.hazardStatus,
       `${targetNote}。出典: ${HAZARD_SOURCE_NAME} / 取得時刻: ${retrievedAt}。${HAZARD_DISCLAIMER}` +
+      landslideNoticeForLayers(results.map((r) => r.layer.id), includeLandslide) +
       (failed > 0 ? ` ${failed}件のレイヤーは取得に失敗しました（不明です）。` : "") +
       "結果は端末に保存していません。",
       failed === results.length,
@@ -1156,6 +1165,7 @@ function init() {
   els.geolocate.addEventListener("click", onGeolocate);
   els.geocode.addEventListener("click", onGeocode);
   els.hazard.addEventListener("click", onHazard);
+  els.includeLandslide.addEventListener("change", invalidateHazardResults);
   els.search.addEventListener("click", onSearch);
 
   window.addEventListener("online", updateNetStatus);

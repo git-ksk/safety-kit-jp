@@ -60,7 +60,7 @@ if (kanagawa.ok) console.log(kanagawa.data.prefecture, kanagawa.data.rows.length
   **不明（unknown）は収録せず**、マッチしない避難所はすべて
   「不明」として返ります。不明は可でも不可でもありません。
 - 各レコードに公式出典（`source.name` / `source.url` /
-  `source.retrievedAt`＝確認日、可能なら `source.updatedAt`＝
+  `source.retrievedAt`＝取得日（出典を確認して取得した日）、可能なら `source.updatedAt`＝
   出典の更新日）が必須です。出典のないレコードは読み込み時に
   エラーになります（fail-closed）。出典が月までしか述べていない
   場合は `updatedAt` を `YYYY-MM` で書き、月初日など日付を
@@ -110,7 +110,7 @@ if (kanagawa.ok) console.log(kanagawa.data.prefecture, kanagawa.data.rows.length
    （民間まとめサイトや推測は不可）。
 2. 同梱データ（`data/<都道府県コード>.json`）で同じ施設を探し、
    住所が一致することを確認して `commonId`・座標を転記する。
-3. `data/pet-status.json` の `records` に、出典URL・確認日・
+3. `data/pet-status.json` の `records` に、出典URL・取得日（source.retrievedAt）・
    適用範囲（`disasterTypes` / `notAllowedDisasterTypes` /
    `appliesTo` と `note`）付きで追加し、`npm test` を通す。
    出典の範囲（災害種別・指定避難所／指定緊急避難場所の別）が

@@ -25,8 +25,8 @@ type Result&lt;T&gt; =
 <table><tr><th>関数</th><th>内容</th><th>通信</th></tr>
 <tr><td><code>getWarnings(options?)</code></td><td>気象庁が現在発表中の警報・注意報。<code>area</code> で予報区（部分一致／コード前方一致）、<code>municipality</code> で市町村単位（<code>municipalityWarnings</code>、各項目に <code>granularity</code>）を絞り込み。未知の地域・市町村は「警報なし」ではなくエラー</td><td>要</td></tr>
 <tr><td><code>getQuakes(options?)</code></td><td>最近の地震（P2P地震情報）。<code>minScale</code>（10=震度1、30=震度3、45=震度5弱…）、<code>limit</code>（既定10、最大100）。1回の呼び出しで1リクエスト</td><td>要</td></tr>
-<tr><td><code>getHazardAt({lat, lon, layers?, zoom?, tileCache?})</code></td><td>座標がハザードマップ公表レイヤー（洪水・津波・高潮・土砂3種の全6種）で着色されているか判定。<code>status</code> は colored / not-colored / no-tile / error。公式凡例色に完全一致した場合のみ <code>depthBand</code>（浸水深区分）／<code>zone</code>（土砂の区域区分）も返す</td><td>要</td></tr>
-<tr><td><code>geocodeAddress(address, options?)</code></td><td>住所→座標候補リスト＋<code>selection</code>。一意に決まる場合（exact / normalized-match / single）だけ座標を採用し、<code>ambiguous</code> のときは勝手に選ばない</td><td>要</td></tr>
+<tr><td><code>getHazardAt({lat, lon, layers?, zoom?, tileCache?, includeLandslide?})</code></td><td>座標がハザードマップ公表レイヤー（洪水・津波・高潮。土砂3種は <code>includeLandslide: true</code> のopt-inで、既定は未判定＝不明）で着色されているか判定。結果に <code>landslideIncluded</code> / <code>landslideNotice</code> を含む。<code>status</code> は colored / not-colored / no-tile / error。公式凡例色に完全一致した場合のみ <code>depthBand</code>（浸水深区分）／<code>zone</code>（土砂の区域区分）も返す</td><td>要</td></tr>
+<tr><td><code>geocodeAddress(address, options?)</code></td><td>住所→座標候補リスト＋<code>selection</code>／<code>confidence</code>（iConf）／<code>caution</code>。<a href="https://geocode.csis.u-tokyo.ac.jp/">CSISシンプルジオコーディング実験を利用</a>。iConf=5で一意に決まる場合（exact / normalized-match / single）だけ座標を採用し、iConf=3/4や<code>ambiguous</code>のときは勝手に選ばない</td><td>要</td></tr>
 <tr><td><code>getElevation({lat, lon}, options?)</code></td><td>座標の標高（<code>elevationMeters</code> とDEMデータ源 <code>hsrc</code>）。データが無い地点は <code>not-found</code> エラー（標高不明であり0mではない）</td><td>要</td></tr>
 <tr><td><code>getSeismicHazard({lat, lon}, options?)</code></td><td>今後30年間に震度5弱／5強／6弱／6強以上となる確率（250mメッシュ代表値、<code>fraction</code> と <code>percent</code>）。<code>case</code> は AVR（平均、既定）／MAX（最大）。データが無い地点は <code>not-found</code>（確率不明であり0%ではない）</td><td>要</td></tr>
 <tr><td><code>localizeWarning(warning, locale)</code> / <code>formatWarnings(warnings, locale)</code></td><td>警報名をやさしい日本語（<code>easy</code>）／英語（<code>en</code>）へ辞書変換（オフライン・決定的）。<code>formatWarnings</code> は重大度順。辞書にない警報名は推測せず元の日本語＋未翻訳マーカー。地域名は固有名詞のため未翻訳で、行動の目安は一般的な注意であり公式の避難指示ではない</td><td>不要</td></tr>
@@ -54,7 +54,7 @@ if (elevation.ok) console.log(elevation.data.elevationMeters, elevation.data.hsr
 const seismic = await getSeismicHazard({ lat: 35.4657, lon: 139.6223 });
 if (seismic.ok) for (const p of seismic.data.probabilities) console.log(p.labelJa, p.percent);</code></pre>
 <h2>@safety-kit-jp/shelters</h2>
-<p><code>searchShelters({lat, lon, disasterType?, petAccompanied?, limit?, radiusKm?, prefectures?})</code> は同梱データでオフライン検索し、近い順に結果を返します。各ヒットには <code>distanceKm</code> と <code>pet</code>（ペット同行可否 <code>allowed</code> / <code>not-allowed</code> / <code>unknown</code>、出典・確認日付き）が付きます。</p>
+<p><code>searchShelters({lat, lon, disasterType?, petAccompanied?, limit?, radiusKm?, prefectures?})</code> は同梱データでオフライン検索し、近い順に結果を返します。各ヒットには <code>distanceKm</code> と <code>pet</code>（ペット同行可否 <code>allowed</code> / <code>not-allowed</code> / <code>unknown</code>、出典・取得日（source.retrievedAt）付き）が付きます。</p>
 <ul>
 <li><code>disasterType</code>（flood / landslide / storm-surge / earthquake / tsunami / fire / inland-flood / volcano）を指定すると、その種別に指定された<strong>指定緊急避難場所のみ</strong>を返します。指定避難所は災害種別ごとに指定されていないため除外されます。</li>
 <li><code>petAccompanied: true</code> は公式出典で同行可と確認できた避難所のみを返します。収録300行（可292行・不可8行）のみで、不明（大半）・未表示は同行不可を意味しません。</li>
@@ -71,14 +71,14 @@ if (res.ok) {
 <li><code>loadManifest()</code>：同梱データの出典・取得日・件数などのマニフェスト。</li>
 <li><code>loadPrefectureRows(code)</code>：都道府県別JSONの行データ。</li>
 <li><code>PREFECTURES</code>：都道府県コードと名前の一覧。</li>
-<li><code>loadPetStatus()</code> / <code>petStatusForShelter(...)</code>：出典付きペット同行可否オーバーレイ（出典名・URL・確認日が必須で、欠けると読み込みエラー）。</li>
+<li><code>loadPetStatus()</code> / <code>petStatusForShelter(...)</code>：出典付きペット同行可否オーバーレイ（出典名・URL・取得日（source.retrievedAt）が必須で、欠けると読み込みエラー）。</li>
 </ul>
 <h2>@safety-kit-jp/watcher</h2>
 <p><code>pollOnce</code>（1サイクル）、<code>watchLoop</code>（常駐ポーリング）、<code>diffState</code>（差分）、<code>loadStateFile</code> / <code>saveStateFile</code>（状態の永続化）、通知先ファクトリ <code>createStdoutSink</code> / <code>createNtfySink</code> / <code>createDiscordSink</code> / <code>createMacOsSink</code> を公開しています。使い方は<a href="guides.html">ウォッチャー / PWA ガイド</a>を参照してください。</p>
 
 </main>
 <footer><div class="wrap">
-<p>出典：国土地理院 指定緊急避難場所・指定避難所データ／ハザードマップポータルサイト、気象庁 防災情報XML、P2P地震情報、防災科学技術研究所 J-SHIS。詳細は<a href="sources.html">データ出典</a>を参照してください。</p>
+<p>出典：国土地理院 指定緊急避難場所・指定避難所データをもとに safety-kit-jp が加工して作成／ハザードマップポータルサイト（国土地理院）の配信タイルをもとに safety-kit-jp が加工して作成、気象庁 防災情報XML、P2P地震情報、国土地理院 標高API（試験公開、PDL1.0）、防災科学技術研究所 J-SHIS、ペット同行可否は各自治体の公式情報（レコードごとに出典付き）。住所検索は<a href="https://geocode.csis.u-tokyo.ac.jp/">CSISシンプルジオコーディング実験を利用</a>。詳細は<a href="sources.html">データ出典</a>と<a href="https://github.com/git-ksk/safety-kit-jp/blob/main/TERMS.md">利用条件（TERMS.md）</a>を参照してください。</p>
 <p>本ツールは公式の緊急速報（緊急地震速報・Jアラート等）の代替ではありません。緊急時は自治体・気象庁・報道機関の公式情報を確認してください。<a href="disclaimer.html">免責事項</a></p>
 <p>MIT License（同梱データの利用条件はデータ出典の各規約に従います）</p>
 </div></footer>

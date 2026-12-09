@@ -63,6 +63,11 @@ test("docs: every page carries attribution and the emergency disclaimer", () => 
     assert.ok(html.includes("気象庁"), `${page}: missing JMA attribution`);
     assert.ok(html.includes("P2P地震情報"), `${page}: missing P2P attribution`);
     assert.ok(html.includes("防災科学技術研究所 J-SHIS"), `${page}: missing J-SHIS attribution`);
+    assert.ok(html.includes("CSISシンプルジオコーディング実験を利用"), `${page}: missing CSIS notice`);
+    assert.ok(html.includes('href="https://geocode.csis.u-tokyo.ac.jp/"'), `${page}: missing CSIS link`);
+    assert.ok(html.includes("標高API"), `${page}: missing elevation attribution`);
+    assert.ok(html.includes("ペット同行可否は各自治体の公式情報"), `${page}: missing pet attribution`);
+    assert.ok(html.includes("safety-kit-jp が加工して作成"), `${page}: missing processing notice`);
     assert.ok(
       html.includes("公式の緊急速報") && html.includes("代替ではありません"),
       `${page}: missing emergency disclaimer`,
@@ -76,12 +81,21 @@ test("docs: sources and disclaimer pages keep the fail-closed caveats", () => {
   const sources = read("sources.html");
   for (const s of [
     "ハザードマップポータルサイト",
-    "公式に公開されたAPIではなく",
+    "実験のため予告なく制限・停止",
     "CSISシンプルジオコーディング実験を利用",
     "試験公開",
     "PDL1.0",
     "同梱・再配布せず",
     "1分10リクエスト",
+    "取得間隔60秒以上は公式条件ではなく",
+    "1日10GB以上のダウンロード",
+    "宅地建物取引業者が重要事項説明をする際には利用できません",
+    "xml.kishou.go.jp/xmlpull.html",
+    "simple-geocoding-tems-of-use",
+    "j-shis.bosai.go.jp/en/agreement",
+    "条件付公開",
+    "神奈川・京都・和歌山・広島・長崎・鳥取",
+    "TERMS.md",
   ]) {
     assert.ok(sources.includes(s), `sources.html: missing ${s}`);
   }

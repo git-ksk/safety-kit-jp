@@ -165,7 +165,7 @@ test("--flag=value form works for offline shelters search", () => {
   const r = run(["shelters", "--lat=35.4657", "--lon=139.6223", "--limit=1"]);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /近くの避難場所・避難所/);
-  assert.match(r.stdout, /出典:/);
+  assert.match(r.stdout, /出典：国土地理院.*加工して作成/);
 });
 
 test("--help prints usage and exits 0", () => {
@@ -306,7 +306,7 @@ test("shelters prints nearest hits in distance order with attribution", () => {
     // Unknown pet status is labeled unknown, never implied not-allowed.
     assert.match(hit, /ペット同行: (不明（未確認）|可|不可)/);
   }
-  assert.match(r.stdout, /出典: .*国土地理院/);
+  assert.match(r.stdout, /出典：国土地理院.*加工して作成/);
   assert.match(r.stdout, new RegExp(`データ取得日: ${ISO_TIME.source}`));
   assert.match(r.stdout, /不明・未表示は同行不可を意味しません/);
   assert.match(r.stdout, /各市町村にご確認ください/);
@@ -331,7 +331,7 @@ test("shelters --pet shows only sourced pet-allowed sites", () => {
   const hits = r.stdout.split("\n").filter((l) => l.startsWith("- "));
   assert.ok(hits.length >= 1, "seed pet-allowed records should be found");
   for (const hit of hits) {
-    assert.match(hit, /ペット同行: 可（[^）]+）（出典: .+ https:\/\/\S+、確認日: \d{4}-\d{2}-\d{2}）/);
+    assert.match(hit, /ペット同行: 可（[^）]+）（出典: .+ https:\/\/\S+、取得日: \d{4}-\d{2}-\d{2}）/);
     assert.doesNotMatch(hit, /不明（未確認）/);
   }
   assert.match(r.stdout, /公式出典のある\d+行（可\d+行・不可\d+行）のみ/);
@@ -341,12 +341,13 @@ test("shelters with a tiny radius reports 0 hits, still exit 0 with source", () 
   const r = run(["shelters", ...YOKOHAMA, "--radius", "0.001"]);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /: 0件/);
+  assert.doesNotMatch(r.stdout, /出典: 出典/);
   assert.doesNotMatch(r.stdout, /^- /m);
-  assert.match(r.stdout, /出典: .*国土地理院/);
+  assert.match(r.stdout, /出典：国土地理院.*加工して作成/);
 });
 
 // ------------------------------------------------------------------
-// --address geocoding (mocked GSI address search)
+// --address geocoding (mocked CSIS geocoding)
 // ------------------------------------------------------------------
 
 test("--address exact match prints the matched title, source, and time", () => {
@@ -357,22 +358,24 @@ test("--address exact match prints the matched title, source, and time", () => {
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, new RegExp(`住所「${address}」→「${address}」`));
   assert.match(r.stdout, /判定: exact/);
-  assert.match(r.stdout, /出典: 国土地理院 住所検索/);
+  assert.match(r.stdout, /出典: CSISシンプルジオコーディング実験を利用/);
   assert.match(r.stdout, new RegExp(`取得時刻: ${ISO_TIME.source}`));
   assert.match(r.stdout, /近くの避難場所・避難所 \(35\.4657, 139\.6223\): 1件/);
   assert.equal(r.requests.length, 1);
-  assert.match(r.requests[0].url, /msearch\.gsi\.go\.jp/);
-  assert.equal(new URL(r.requests[0].url).searchParams.get("q"), address);
+  assert.match(r.requests[0].url, /geocode\.csis\.u-tokyo\.ac\.jp/);
+  assert.equal(new URL(r.requests[0].url).searchParams.get("addr"), address);
+  assert.equal(new URL(r.requests[0].url).searchParams.get("charset"), "UTF8");
 });
 
 test("ambiguous --address exits 2 listing candidates, never picks one", () => {
   const r = run(["shelters", "--address", "曖昧な横浜"], { scenario: "ok" });
   assert.equal(r.status, 2);
-  assert.match(r.stderr, /候補が複数あり一意に決まりません/);
+  assert.match(r.stderr, /候補が一意に決まりません/);
+  assert.match(r.stderr, /同名の候補があり曖昧です/);
   assert.match(r.stderr, /勝手に選ばないため終了します/);
   assert.match(r.stderr, /神奈川県横浜市西区高島二丁目16番/);
   assert.match(r.stderr, /青森県上北郡横浜町/);
-  assert.match(r.stderr, /出典: 国土地理院 住所検索/);
+  assert.match(r.stderr, /出典: CSISシンプルジオコーディング実験を利用/);
   assert.match(r.stderr, new RegExp(`取得時刻: ${ISO_TIME.source}`));
   assert.doesNotMatch(r.stdout, /近くの避難場所/);
 });
@@ -533,7 +536,7 @@ test("success paths carry the general disclaimer (shelters/warnings/quakes)", ()
   const shelters = run(["shelters", ...YOKOHAMA, "--limit", "1"]);
   assert.equal(shelters.status, 0, shelters.stderr);
   assert.match(shelters.stdout, /公式の緊急速報.*代替ではありません/);
-  assert.match(shelters.stdout, /出典: .*国土地理院/);
+  assert.match(shelters.stdout, /出典：国土地理院.*加工して作成/);
   assert.match(shelters.stdout, new RegExp(`データ取得日: ${ISO_TIME.source}`));
 
   const warnings = run(["warnings", "--area", "神奈川"], { scenario: "ok" });
@@ -557,7 +560,7 @@ test("error paths carry source, attempt time, and disclaimer", () => {
     [["elevation", "--lat", "30", "--lon", "145"], "ok", /出典: 国土地理院（標高API・試験公開）/],
     [["seismic", "--lat", "30", "--lon", "145"], "ok", /出典: 防災科学技術研究所 J-SHIS/],
     [["seismic", ...YOKOHAMA], "http-error", /出典: 防災科学技術研究所 J-SHIS/],
-    [["elevation", "--address", "存在しない住所"], "ok", /出典: 国土地理院 住所検索/],
+    [["elevation", "--address", "存在しない住所"], "ok", /出典: CSISシンプルジオコーディング実験を利用/],
   ];
   for (const [args, scenario, sourcePattern] of cases) {
     const r = run(args, { scenario });
@@ -670,7 +673,10 @@ test("hazard reports colored / not-colored / no-tile per layer, never 'safe'", (
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /座標 \(35\.4657, 139\.6223\) のハザード判定/);
   const layers = r.stdout.split("\n").filter((l) => l.startsWith("- "));
-  assert.equal(layers.length, 6);
+  // Landslide layers are opt-in: default judges 3, 未判定 is disclosed.
+  assert.equal(layers.length, 3);
+  assert.match(r.stdout, /土砂災害3レイヤーは未判定です（不明。安全を意味しません）/);
+  assert.match(r.stdout, /神奈川・京都・和歌山・広島・長崎・鳥取/);
   assert.match(r.stdout, /洪水浸水想定区域（想定最大規模）: 着色あり/);
   assert.match(r.stdout, /RGBA\(255,0,0,200\)/);
   assert.match(r.stdout, /津波浸水想定: 着色なし（安全を意味しません）/);
@@ -678,7 +684,7 @@ test("hazard reports colored / not-colored / no-tile per layer, never 'safe'", (
   assert.match(r.stdout, /着色なし・タイルなしは安全を意味しません/);
   assert.match(r.stdout, /出典: ハザードマップポータルサイト（国土地理院）/);
   assert.match(r.stdout, new RegExp(`取得時刻: ${ISO_TIME.source}`));
-  assert.equal(r.requests.length, 6);
+  assert.equal(r.requests.length, 3);
   for (const req of r.requests) assert.match(req.url, /\/17\/\d+\/\d+\.png$/);
 });
 
@@ -691,6 +697,26 @@ test("hazard --layers/--zoom fetch only the requested tiles, deduplicated", () =
   assert.equal(r.stdout.split("\n").filter((l) => l.startsWith("- ")).length, 2);
   assert.equal(r.requests.length, 2);
   for (const req of r.requests) assert.match(req.url, /\/14\/\d+\/\d+\.png$/);
+});
+
+test("hazard --include-landslide judges all 6 layers with terms notice", () => {
+  const r = run(["hazard", ...YOKOHAMA, "--include-landslide"], { scenario: "ok" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.split("\n").filter((l) => l.startsWith("- ")).length, 6);
+  assert.equal(r.requests.length, 6);
+  assert.match(r.stdout, /土砂災害3レイヤーを含みます/);
+  assert.match(r.stdout, /条件付公開/);
+});
+
+test("hazard landslide layer without --include-landslide exits 2, no fetch", () => {
+  const r = run(
+    ["hazard", ...YOKOHAMA, "--layers", "landslide-debris-flow"],
+    { scenario: "ok" },
+  );
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /--include-landslide が必要です/);
+  assert.match(r.stderr, /未判定は不明であり、安全を意味しません/);
+  assert.equal(r.requests.length, 0);
 });
 
 test("hazard with every tile failing exits 1 instead of reporting unknown as safe", () => {
