@@ -42,7 +42,7 @@ SAFETY_KIT_JP_DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/... \
 <pre><code>*/5 * * * * SAFETY_KIT_JP_NTFY_URL=https://ntfy.sh/&lt;your-topic&gt; /usr/local/bin/node /path/to/safety-kit-jp/packages/cli/dist/cli.js watch --once --area 神奈川 &gt;&gt; ~/safety-kit-jp-watch.log 2&gt;&amp;1</code></pre>
 <p>launchd の設定例は <code>packages/watcher/README.md</code> を参照してください。</p>
 <h2>オフラインPWA</h2>
-<p>同梱避難所データを端末に持ち、通信が落ちても近くの指定緊急避難場所・指定避難所を検索できる一般ユーザー向けWebアプリです。依存ゼロのバニラHTML/CSS/JSで、現在地や手入力座標は端末の外に送信されません（解析・広告なし）。住所検索だけは、ボタンを押したときに入力した住所文字列を国土地理院へ送信します（オンライン時のみ、住所・結果は保存せず、候補が一意に決まらない場合は勝手に選ばず候補を表示します）。</p>
+<p>同梱避難所データを端末に持ち、通信が落ちても近くの指定緊急避難場所・指定避難所を検索できる一般ユーザー向けWebアプリです。依存ゼロのバニラHTML/CSS/JSで、現在地や手入力座標そのものは端末の外に送信されません（解析・広告なし）。外部送信は明示ボタンの2つだけです。住所検索は、ボタンを押したときに入力した住所文字列を国土地理院へ送信します（オンライン時のみ、住所・結果は保存せず、候補が一意に決まらない場合は勝手に選ばず候補を表示します）。ハザード着色確認は、ボタンを押したときに座標を含む地図タイルの座標（おおよその位置）を国土地理院のハザードマップポータルサイトへ送信し、洪水・津波・高潮・土砂災害の着色と浸水深・警戒区域の区分を表示します（着色なし・タイルなしは安全を意味しません。結果は保存しません）。</p>
 <pre><code>npm install
 npm run build:pwa   # packages/pwa/dist/ にアプリ＋全都道府県データを組み立てる
 python3 -m http.server 8080 --directory packages/pwa/dist

@@ -2,27 +2,38 @@
  * safety-kit-jp offline PWA — UI wiring.
  *
  * Privacy: coordinates (geolocation or manual input) never leave the
- * device, and there is no analytics. Same-origin fetches are the app
- * shell, data/manifest.json, data/pet-status.json and
- * data/<prefecture code>.json (the forced-refresh button re-fetches
- * exactly those), kept on the device for offline search. The ONE
- * external request is address geocoding: only when the user presses
- * the address-search button, the typed address string is sent to GSI
- * (see logic.js); the address/result are never stored and the service
- * worker neither handles nor caches cross-origin requests. Only the
- * chosen prefecture and disaster type are remembered (localStorage);
- * coordinates and addresses are not.
+ * device for shelter search, and there is no analytics. Same-origin
+ * fetches are the app shell, data/manifest.json, data/pet-status.json
+ * and data/<prefecture code>.json (the forced-refresh button
+ * re-fetches exactly those), kept on the device for offline search.
+ * External requests happen only on explicit button presses:
+ * (1) address geocoding sends the typed address string to GSI;
+ * (2) hazard coloring fetches one zoom-17 tile per layer from the
+ * Hazard Map Portal, which reveals the approximate area (tile z/x/y)
+ * but not the exact coordinate. Neither result is stored, and the
+ * service worker neither handles nor caches cross-origin requests.
+ * Only the chosen prefecture and disaster type are remembered
+ * (localStorage); coordinates and addresses are not.
  */
 import {
   DATA_CACHE,
   DISASTER_TYPES,
   GSI_ADDRESS_SEARCH_SOURCE_NAME,
   GSI_ADDRESS_SEARCH_URL,
+  HAZARD_DISCLAIMER,
+  HAZARD_LAYERS,
+  HAZARD_SOURCE_NAME,
+  HAZARD_TILE_SIZE_PX,
   PREFECTURES,
   SHELL_CACHE,
   cacheBustingUrl,
   dataFreshness,
   formatDistance,
+  hazardResultLabel,
+  hazardTilePixelForLatLon,
+  hazardTileUrl,
+  inundationDepthBandForPixel,
+  landslideZoneForPixel,
   parseCoordinateInput,
   parseGeocodeResponse,
   parsePetStatusOverlay,
@@ -52,6 +63,9 @@ const els = {
   geocode: document.getElementById("geocode"),
   geocodeStatus: document.getElementById("geocode-status"),
   geocodeCandidates: document.getElementById("geocode-candidates"),
+  hazard: document.getElementById("hazard"),
+  hazardStatus: document.getElementById("hazard-status"),
+  hazardResults: document.getElementById("hazard-results"),
   search: document.getElementById("search"),
   netStatus: document.getElementById("net-status"),
   dataStatus: document.getElementById("data-status"),
@@ -650,6 +664,114 @@ async function onGeocode() {
   }
 }
 
+/**
+ * Read one pixel from a hazard tile PNG via canvas. The tile must be
+ * exactly 256x256 (core parity: never rescale or read at wrong
+ * coordinates). Canvas may alter RGB of semi-transparent pixels
+ * (premultiplied alpha), so — as in core — legend interpretation is
+ * only applied to opaque pixels, whose color canvas preserves
+ * exactly; semi-transparent pixels only count as "colored".
+ */
+async function hazardLayerResult(layer, tile) {
+  const url = hazardTileUrl(layer, tile);
+  if (!url) return { layer, status: "error" };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  try {
+    const res = await fetch(url, { signal: controller.signal });
+    if (res.status === 404) return { layer, status: "no-tile" };
+    if (!res.ok) return { layer, status: "error" };
+    const bitmap = await createImageBitmap(await res.blob());
+    try {
+      if (bitmap.width !== HAZARD_TILE_SIZE_PX ||
+          bitmap.height !== HAZARD_TILE_SIZE_PX) {
+        return { layer, status: "error" };
+      }
+      const canvas = document.createElement("canvas");
+      canvas.width = HAZARD_TILE_SIZE_PX;
+      canvas.height = HAZARD_TILE_SIZE_PX;
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      if (!ctx) return { layer, status: "error" };
+      ctx.drawImage(bitmap, 0, 0);
+      const [r, g, b, a] = ctx.getImageData(tile.pixelX, tile.pixelY, 1, 1).data;
+      if (a === 0) return { layer, status: "not-colored" };
+      const rgba = { r, g, b, a };
+      return {
+        layer,
+        status: "colored",
+        rgba,
+        depthBand: inundationDepthBandForPixel(layer.id, rgba),
+        landslideZone: landslideZoneForPixel(layer.id, rgba),
+      };
+    } finally {
+      bitmap.close?.();
+    }
+  } catch {
+    return { layer, status: "error" };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Hazard coloring for the entered coordinate: online only, explicit
+ * button press only. Sends tile z/x/y (approximate area) to the
+ * Hazard Map Portal; the exact coordinate/pixel stays on device and
+ * nothing is stored. Every layer reports independently and
+ * fail-closed — no layer is ever presented as "safe".
+ */
+async function onHazard() {
+  els.hazardResults.replaceChildren();
+  const coords = parseCoordinateInput(els.lat.value, els.lon.value);
+  if (!coords) {
+    setStatus(
+      els.hazardStatus,
+      "緯度・経度を正しく入力してください（「現在地を取得する」や住所検索でも入力できます）。",
+      true,
+    );
+    return;
+  }
+  if (!navigator.onLine) {
+    setStatus(
+      els.hazardStatus,
+      "オフラインのためハザード着色は確認できません（不明です。安全を意味しません）。避難場所検索は保存済みデータで使えます。",
+      true,
+    );
+    return;
+  }
+  const tile = hazardTilePixelForLatLon(coords.lat, coords.lon);
+  if (!tile) {
+    setStatus(els.hazardStatus, "この座標はハザードタイルの範囲外です（不明です）。", true);
+    return;
+  }
+  els.hazard.disabled = true;
+  setStatus(
+    els.hazardStatus,
+    "ハザード着色を確認しています…（タイル座標をおおよその位置として国土地理院のハザードマップポータルへ送信します）",
+  );
+  try {
+    const results = await Promise.all(
+      HAZARD_LAYERS.map((layer) => hazardLayerResult(layer, tile)),
+    );
+    const retrievedAt = new Date().toISOString();
+    for (const result of results) {
+      const li = document.createElement("li");
+      li.textContent = `${result.layer.labelJa}: ${hazardResultLabel(result)}`;
+      els.hazardResults.append(li);
+    }
+    const failed = results.filter((r) => r.status === "error").length;
+    setStatus(
+      els.hazardStatus,
+      `出典: ${HAZARD_SOURCE_NAME} / 取得時刻: ${retrievedAt}。${HAZARD_DISCLAIMER}` +
+      (failed > 0 ? ` ${failed}件のレイヤーは取得に失敗しました（不明です）。` : "") +
+      "結果は端末に保存していません。",
+      failed === results.length,
+    );
+  } finally {
+    els.hazard.disabled = false;
+  }
+}
+
 function init() {
   for (const pref of PREFECTURES) {
     const option = document.createElement("option");
@@ -691,6 +813,7 @@ function init() {
   els.refreshData.addEventListener("click", onForceRefresh);
   els.geolocate.addEventListener("click", onGeolocate);
   els.geocode.addEventListener("click", onGeocode);
+  els.hazard.addEventListener("click", onHazard);
   els.search.addEventListener("click", onSearch);
 
   window.addEventListener("online", updateNetStatus);

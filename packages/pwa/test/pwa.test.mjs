@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import {
   CACHE_PREFIX,
   DATA_CACHE,
+  HAZARD_LAYERS,
   PREFECTURES,
   SHELL_CACHE,
   SHELL_FILES,
@@ -16,6 +17,11 @@ import {
   dataFreshness,
   formatDistance,
   haversineKm,
+  hazardResultLabel,
+  hazardTilePixelForLatLon,
+  hazardTileUrl,
+  inundationDepthBandForPixel,
+  landslideZoneForPixel,
   isOwnCacheName,
   normalizeAddressForMatch,
   parseCoordinateInput,
@@ -327,21 +333,26 @@ test("forced refresh bypasses caches, validates before replacing saved data", ()
   assert.ok(load.indexOf("parsePrefectureData") < load.indexOf("cache.put"));
 });
 
-test("UI shows attribution/disclaimer; only external call is explicit address search", () => {
+test("UI shows attribution/disclaimer; external calls are explicit buttons only", () => {
   const html = readPublic("index.html");
   assert.ok(html.includes("出典：国土地理院"));
   assert.ok(html.includes("公式の緊急速報"));
   assert.ok(html.includes("県境"), "prefecture-border limitation is disclosed");
   assert.ok(html.includes('id="data-date"'), "data date is shown");
   const app = readPublic("app.js");
-  // The single external request is the user-pressed GSI address search,
-  // built from the logic.js constant — no other external fetch, and the
-  // address/coords are never persisted.
+  // External requests are only the user-pressed GSI address search and
+  // hazard tile fetches, built from logic.js constants — no other
+  // external fetch, and address/coords/results are never persisted.
   assert.ok(!/fetch\(\s*["'`]https?:/.test(app), "no hardcoded external fetch");
   assert.ok(app.includes("GSI_ADDRESS_SEARCH_URL"), "geocode endpoint from logic.js");
   assert.ok(html.includes('id="address"'), "address input exists");
   assert.ok(html.includes("住所文字列が国土地理院"), "address sending is disclosed");
   assert.ok(html.includes("CSISシンプルジオコーディング実験"), "CSIS notice shown");
+  assert.ok(app.includes("hazardTileUrl"), "hazard tile URL from logic.js");
+  assert.ok(html.includes('id="hazard"'), "hazard button exists");
+  assert.ok(html.includes("タイルの座標"), "tile-coordinate sending is disclosed");
+  assert.ok(html.includes("着色なし・タイルなしは安全を意味しません"));
+  assert.ok(html.includes("出典：ハザードマップポータルサイト（国土地理院）"));
   assert.ok(!app.includes("localStorage.setItem(PREF_KEY, els.address"), "address not persisted");
   assert.ok(!app.includes("localStorage.setItem(PREF_KEY, els.lat"), "coords not persisted");
   assert.equal(PREFECTURES.length, 47);
@@ -618,4 +629,89 @@ test("geocode: parse + fail-closed selection mirrors core semantics", () => {
   assert.equal(prefectureForTitle("神奈川県横浜市西区高島").code, "14");
   assert.equal(prefectureForTitle("横浜市西区高島"), null);
   assert.equal(prefectureForTitle(null), null);
+});
+
+
+test("hazard: tile pixel + URL mirror core semantics", () => {
+  // Yokohama station area; same slippy-map math as core tilePixelForLatLon.
+  const tile = hazardTilePixelForLatLon(35.4657, 139.6223);
+  assert.equal(tile.zoom, 17);
+  assert.ok(tile.tileX > 0 && tile.tileY > 0);
+  assert.ok(tile.pixelX >= 0 && tile.pixelX < 256);
+  assert.ok(tile.pixelY >= 0 && tile.pixelY < 256);
+  assert.equal(HAZARD_LAYERS.length, 6);
+  const url = hazardTileUrl(HAZARD_LAYERS[0], tile);
+  assert.equal(
+    url,
+    `https://disaportaldata.gsi.go.jp/raster/01_flood_l2_shinsuishin_data/17/${tile.tileX}/${tile.tileY}.png`,
+  );
+  // Invalid input fails closed instead of guessing a tile.
+  assert.equal(hazardTilePixelForLatLon(999, 139), null);
+  assert.equal(hazardTilePixelForLatLon(35, 999), null);
+  assert.equal(hazardTilePixelForLatLon(Number.NaN, 139), null);
+  assert.equal(hazardTilePixelForLatLon(35, 139, 18), null);
+  assert.equal(hazardTileUrl({ id: "nope", urlTemplate: "https://x/{z}/{x}/{y}.png" }, tile), null);
+  assert.equal(hazardTileUrl(HAZARD_LAYERS[0], null), null);
+  assert.equal(hazardTileUrl(HAZARD_LAYERS[0], { zoom: 17, tileX: -1, tileY: 0 }), null);
+});
+
+test("hazard: legend interpretation is exact-match only (core parity)", () => {
+  const opaque = (r, g, b) => ({ r, g, b, a: 255 });
+  // Two colors differ between standard/detailed legends: flood and
+  // storm-surge report the wider band, tsunami the exact detailed one.
+  assert.equal(
+    inundationDepthBandForPixel("flood-l2", opaque(247, 245, 169)).labelJa,
+    "0.5m未満",
+  );
+  assert.equal(
+    inundationDepthBandForPixel("tsunami", opaque(247, 245, 169)).labelJa,
+    "0.3m以上0.5m未満",
+  );
+  assert.equal(
+    inundationDepthBandForPixel("storm-surge-l2", opaque(255, 216, 192)).labelJa,
+    "0.5m以上3.0m未満",
+  );
+  assert.equal(
+    inundationDepthBandForPixel("flood-l2", opaque(220, 122, 220)).maxMeters,
+    null,
+  );
+  // Semi-transparent, unknown color, wrong layer, malformed: no guess.
+  assert.equal(
+    inundationDepthBandForPixel("flood-l2", { r: 247, g: 245, b: 169, a: 128 }),
+    undefined,
+  );
+  assert.equal(inundationDepthBandForPixel("flood-l2", opaque(1, 2, 3)), undefined);
+  assert.equal(
+    inundationDepthBandForPixel("landslide-debris-flow", opaque(247, 245, 169)),
+    undefined,
+  );
+  assert.equal(inundationDepthBandForPixel("flood-l2", null), undefined);
+  // Landslide palettes are per-layer; another layer's color is not read.
+  assert.equal(
+    landslideZoneForPixel("landslide-debris-flow", opaque(165, 0, 33)).labelJa,
+    "土砂災害特別警戒区域（指定済）",
+  );
+  assert.equal(
+    landslideZoneForPixel("landslide-steep-slope", opaque(165, 0, 33)),
+    undefined,
+  );
+  assert.equal(
+    landslideZoneForPixel("landslide-landslide", { r: 255, g: 153, b: 0, a: 10 }),
+    undefined,
+  );
+});
+
+test("hazard: result labels never say safe", () => {
+  assert.match(
+    hazardResultLabel({ status: "colored", depthBand: { labelJa: "3.0m以上5.0m未満" } }),
+    /着色あり（浸水深 3\.0m以上5\.0m未満）/,
+  );
+  assert.match(hazardResultLabel({ status: "colored" }), /区分は不明/);
+  for (const status of ["not-colored", "no-tile", "error", "bogus", undefined]) {
+    const label = hazardResultLabel({ status });
+    assert.ok(!label.startsWith("安全"), `${status}: ${label}`);
+  }
+  assert.match(hazardResultLabel({ status: "not-colored" }), /安全を意味しません/);
+  assert.match(hazardResultLabel({ status: "no-tile" }), /不明/);
+  assert.match(hazardResultLabel(null), /取得失敗（不明）/);
 });

@@ -241,7 +241,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v4";
+export const SHELL_CACHE = "safety-kit-jp-shell-v5";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 /** App-shell files precached by the service worker (never data files). */
@@ -666,4 +666,239 @@ export function parseGeocodeResponse(jsonText, query) {
 export function prefectureForTitle(title) {
   if (typeof title !== "string") return null;
   return PREFECTURES.find((p) => title.startsWith(p.name)) ?? null;
+}
+
+/**
+ * Hazard coloring at a coordinate (online only, explicit button press).
+ *
+ * Mirrors @safety-kit-jp/core hazard.ts semantics: raster tiles from
+ * the Hazard Map Portal open data (GSI), one tile per layer at zoom
+ * 17, read the pixel for the coordinate. Fail-closed: "not-colored"
+ * and "no-tile" NEVER mean safe — coverage is partial and a missing
+ * tile cannot be distinguished from "no hazard area in this tile".
+ * Legend interpretation (inundation-depth band / landslide zone kind)
+ * only on an exact opaque legend-color match, exactly as core; any
+ * other color is left uninterpreted rather than guessed.
+ *
+ * Privacy: fetching a tile sends its z/x/y to disaportaldata.gsi.go.jp,
+ * which reveals the approximate area (a zoom-17 tile is a few hundred
+ * metres across) but not the exact coordinate or pixel. That is why
+ * this runs only on an explicit button press, is disclosed in the UI,
+ * and results are never stored or cached (the service worker does not
+ * handle cross-origin requests). Offline it is simply unavailable.
+ */
+export const HAZARD_OPENDATA_URL =
+  "https://disaportal.gsi.go.jp/hazardmap/copyright/opendata.html";
+export const HAZARD_SOURCE_NAME = "ハザードマップポータルサイト（国土地理院）";
+export const HAZARD_DISCLAIMER =
+  "出典：ハザードマップポータルサイト（国土地理院）。" +
+  "掲載範囲は都道府県・市町村により異なり、着色なし・タイルなしは安全を意味しません。" +
+  "最新の詳細は各市町村のハザードマップをご確認ください。";
+export const HAZARD_TILE_SIZE_PX = 256;
+export const HAZARD_ZOOM = 17;
+
+/** Same layers / official names / tile templates as core HAZARD_LAYERS. */
+export const HAZARD_LAYERS = [
+  {
+    id: "flood-l2",
+    labelJa: "洪水浸水想定区域（想定最大規模）",
+    urlTemplate:
+      "https://disaportaldata.gsi.go.jp/raster/01_flood_l2_shinsuishin_data/{z}/{x}/{y}.png",
+  },
+  {
+    id: "tsunami",
+    labelJa: "津波浸水想定",
+    urlTemplate:
+      "https://disaportaldata.gsi.go.jp/raster/04_tsunami_newlegend_data/{z}/{x}/{y}.png",
+  },
+  {
+    id: "storm-surge-l2",
+    labelJa: "高潮浸水想定区域",
+    urlTemplate:
+      "https://disaportaldata.gsi.go.jp/raster/03_hightide_l2_shinsuishin_data/{z}/{x}/{y}.png",
+  },
+  {
+    id: "landslide-debris-flow",
+    labelJa: "土砂災害警戒区域（土石流）",
+    urlTemplate:
+      "https://disaportaldata.gsi.go.jp/raster/05_dosekiryukeikaikuiki/{z}/{x}/{y}.png",
+  },
+  {
+    id: "landslide-steep-slope",
+    labelJa: "土砂災害警戒区域（急傾斜地の崩壊）",
+    urlTemplate:
+      "https://disaportaldata.gsi.go.jp/raster/05_kyukeishakeikaikuiki/{z}/{x}/{y}.png",
+  },
+  {
+    id: "landslide-landslide",
+    labelJa: "土砂災害警戒区域（地すべり）",
+    urlTemplate:
+      "https://disaportaldata.gsi.go.jp/raster/05_jisuberikeikaikuiki/{z}/{x}/{y}.png",
+  },
+];
+
+/**
+ * Slippy-map tile + pixel for a coordinate (core tilePixelForLatLon
+ * parity). Returns null on invalid input instead of guessing.
+ */
+export function hazardTilePixelForLatLon(lat, lon, zoom = HAZARD_ZOOM) {
+  if (!Number.isFinite(lat) || lat < -85.05112878 || lat > 85.05112878) {
+    return null;
+  }
+  if (!Number.isFinite(lon) || lon < -180 || lon > 180) return null;
+  if (!Number.isInteger(zoom) || zoom < 2 || zoom > 17) return null;
+  const n = 2 ** zoom;
+  const xFloat = ((lon + 180) / 360) * n;
+  const latRad = (lat * Math.PI) / 180;
+  const yFloat =
+    ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n;
+  const tileX = Math.min(Math.floor(xFloat), n - 1);
+  const tileY = Math.min(Math.max(Math.floor(yFloat), 0), n - 1);
+  return {
+    zoom,
+    tileX,
+    tileY,
+    pixelX: Math.min(
+      Math.floor((xFloat - tileX) * HAZARD_TILE_SIZE_PX),
+      HAZARD_TILE_SIZE_PX - 1,
+    ),
+    pixelY: Math.min(
+      Math.floor((yFloat - tileY) * HAZARD_TILE_SIZE_PX),
+      HAZARD_TILE_SIZE_PX - 1,
+    ),
+  };
+}
+
+/** Tile URL for a known layer, or null for unknown layer / bad tile. */
+export function hazardTileUrl(layer, tile) {
+  const known = HAZARD_LAYERS.find((l) => l.id === layer?.id);
+  if (!known || known.urlTemplate !== layer.urlTemplate) return null;
+  if (
+    !tile ||
+    !Number.isInteger(tile.zoom) || tile.zoom < 2 || tile.zoom > 17 ||
+    !Number.isInteger(tile.tileX) || tile.tileX < 0 ||
+    !Number.isInteger(tile.tileY) || tile.tileY < 0
+  ) {
+    return null;
+  }
+  return known.urlTemplate
+    .replace("{z}", String(tile.zoom))
+    .replace("{x}", String(tile.tileX))
+    .replace("{y}", String(tile.tileY));
+}
+
+const depthBand = (labelJa, minMeters, maxMeters) => ({
+  labelJa,
+  minMeters,
+  maxMeters,
+});
+
+// Official inundation-depth legend palette (core DEPTH_BANDS parity).
+// Flood / storm-surge municipalities publish standard or detailed
+// legends where two colors differ, so those use the wider band that is
+// true under both; tsunami is always the detailed 8-band legend.
+const DEPTH_BANDS = [
+  { rgb: [255, 255, 179], wide: depthBand("0.3m未満", 0, 0.3), detailed: depthBand("0.3m未満", 0, 0.3) },
+  { rgb: [247, 245, 169], wide: depthBand("0.5m未満", 0, 0.5), detailed: depthBand("0.3m以上0.5m未満", 0.3, 0.5) },
+  { rgb: [248, 225, 166], wide: depthBand("0.5m以上1.0m未満", 0.5, 1), detailed: depthBand("0.5m以上1.0m未満", 0.5, 1) },
+  { rgb: [255, 216, 192], wide: depthBand("0.5m以上3.0m未満", 0.5, 3), detailed: depthBand("1.0m以上3.0m未満", 1, 3) },
+  { rgb: [255, 183, 183], wide: depthBand("3.0m以上5.0m未満", 3, 5), detailed: depthBand("3.0m以上5.0m未満", 3, 5) },
+  { rgb: [255, 145, 145], wide: depthBand("5.0m以上10.0m未満", 5, 10), detailed: depthBand("5.0m以上10.0m未満", 5, 10) },
+  { rgb: [242, 133, 201], wide: depthBand("10.0m以上20.0m未満", 10, 20), detailed: depthBand("10.0m以上20.0m未満", 10, 20) },
+  { rgb: [220, 122, 220], wide: depthBand("20.0m以上", 20, null), detailed: depthBand("20.0m以上", 20, null) },
+];
+
+function isRgba(rgba) {
+  return (
+    rgba !== null && typeof rgba === "object" &&
+    [rgba.r, rgba.g, rgba.b, rgba.a].every(
+      (v) => Number.isInteger(v) && v >= 0 && v <= 255,
+    )
+  );
+}
+
+/**
+ * Inundation-depth band for an exact opaque legend color, else
+ * undefined (landslide layers, semi-transparent edge pixels, unknown
+ * colors and malformed input are never guessed). Core parity.
+ */
+export function inundationDepthBandForPixel(layerId, rgba) {
+  if (
+    (layerId !== "flood-l2" && layerId !== "tsunami" &&
+      layerId !== "storm-surge-l2") ||
+    !isRgba(rgba) || rgba.a !== 255
+  ) {
+    return undefined;
+  }
+  const entry = DEPTH_BANDS.find(
+    (e) => e.rgb[0] === rgba.r && e.rgb[1] === rgba.g && e.rgb[2] === rgba.b,
+  );
+  return layerId === "tsunami" ? entry?.detailed : entry?.wide;
+}
+
+// Official landslide legend palettes per layer (core parity). The
+// planned-zone dotted outline color is deliberately uninterpreted.
+const LANDSLIDE_ZONES = {
+  "landslide-debris-flow": [
+    { rgb: [165, 0, 33], kind: "special-warning", designation: "designated" },
+    { rgb: [183, 51, 77], kind: "special-warning", designation: "planned" },
+    { rgb: [230, 200, 50], kind: "warning", designation: "designated" },
+    { rgb: [235, 211, 91], kind: "warning", designation: "planned" },
+  ],
+  "landslide-steep-slope": [
+    { rgb: [250, 40, 0], kind: "special-warning", designation: "designated" },
+    { rgb: [251, 83, 51], kind: "special-warning", designation: "planned" },
+    { rgb: [250, 230, 0], kind: "warning", designation: "designated" },
+    { rgb: [251, 235, 51], kind: "warning", designation: "planned" },
+  ],
+  "landslide-landslide": [
+    { rgb: [180, 0, 40], kind: "special-warning", designation: "designated" },
+    { rgb: [195, 51, 83], kind: "special-warning", designation: "planned" },
+    { rgb: [255, 153, 0], kind: "warning", designation: "designated" },
+    { rgb: [255, 173, 51], kind: "warning", designation: "planned" },
+  ],
+};
+
+/** Landslide warning-zone kind for an exact opaque legend color. */
+export function landslideZoneForPixel(layerId, rgba) {
+  if (!isRgba(rgba) || rgba.a !== 255) return undefined;
+  const entry = LANDSLIDE_ZONES[layerId]?.find(
+    (e) => e.rgb[0] === rgba.r && e.rgb[1] === rgba.g && e.rgb[2] === rgba.b,
+  );
+  if (!entry) return undefined;
+  const kindJa =
+    entry.kind === "special-warning"
+      ? "土砂災害特別警戒区域"
+      : "土砂災害警戒区域";
+  const designationJa = entry.designation === "designated" ? "指定済" : "指定予定";
+  return {
+    labelJa: `${kindJa}（${designationJa}）`,
+    kind: entry.kind,
+    designation: entry.designation,
+  };
+}
+
+/**
+ * User-facing label for one layer result:
+ * { status: "colored"|"not-colored"|"no-tile"|"error", rgba?,
+ *   depthBand?, landslideZone? }.
+ * Never says "safe": absence of coloring is unknown, not safety.
+ */
+export function hazardResultLabel(result) {
+  switch (result?.status) {
+    case "colored":
+      if (result.depthBand?.labelJa) {
+        return `着色あり（浸水深 ${result.depthBand.labelJa}）`;
+      }
+      if (result.landslideZone?.labelJa) {
+        return `着色あり（${result.landslideZone.labelJa}）`;
+      }
+      return "着色あり（凡例色と一致しないため区分は不明）";
+    case "not-colored":
+      return "着色なし（掲載データに着色が無いという意味で、安全を意味しません）";
+    case "no-tile":
+      return "タイルなし（不明。安全を意味しません）";
+    default:
+      return "取得失敗（不明）";
+  }
 }
