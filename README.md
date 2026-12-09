@@ -339,7 +339,10 @@ npm test          # オフラインで実行可能（フィクスチャ使用）
 npm run update-data
 ```
 
-今後の計画は [ROADMAP.md](./ROADMAP.md) を参照してください。
+今後の計画は [ROADMAP.md](./ROADMAP.md)、版数付けとリリース手順は
+[VERSIONING.md](./VERSIONING.md)（全パッケージ同一版数、SemVer。
+現在の `0.1.0` は未公開）、変更履歴は [CHANGELOG.md](./CHANGELOG.md)
+を参照してください。
 
 ## ライセンス
 

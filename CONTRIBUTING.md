@@ -77,6 +77,12 @@ npm workspaces のモノレポです。
 コミットメッセージは Conventional Commits 形式です
 （例：`feat(core): add getHazardAt ...`、`fix: ...`、`docs: ...`）。
 
+版数は全パッケージ同一（lockstep）で、[VERSIONING.md](VERSIONING.md)
+の方針に従います。公開 API・CLI フラグ・MCP ツール・データスキーマ・
+watcher 状態ファイル形式に触れる変更は、破壊的かどうかを PR 説明に
+書き、[CHANGELOG.md](CHANGELOG.md) の「未リリース」へ追記してください
+（破壊的変更には移行方法を添えること）。
+
 ## データ更新
 
 同梱避難所データは国土地理院の公式CSVから生成しています。

@@ -56,7 +56,20 @@ test("publishable packages carry complete npm metadata", () => {
     );
   }
   // One version across the workspace, internal deps pinned to it.
+  // Root and the private PWA follow the same version so the repo tag
+  // vX.Y.Z names exactly one workspace state (VERSIONING.md).
+  const workspaceVersion = [...versions.values()][0];
   assert.equal(new Set(versions.values()).size, 1, "workspace versions diverge");
+  assert.equal(
+    readJson(join(root, "package.json")).version,
+    workspaceVersion,
+    "root package version diverges from the workspace version",
+  );
+  assert.equal(
+    readJson(join(root, "packages", "pwa", "package.json")).version,
+    workspaceVersion,
+    "pwa version diverges from the workspace version",
+  );
   for (const name of PUBLISHABLE) {
     const pkg = readJson(join(root, "packages", name, "package.json"));
     for (const [dep, range] of Object.entries(pkg.dependencies ?? {})) {
