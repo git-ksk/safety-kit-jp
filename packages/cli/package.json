@@ -27,5 +27,30 @@
   "bin": {
     "safety-kit-jp": "dist/cli.js"
   },
-  "description": "Command-line interface for safety-kit-jp (shelters / warnings / quakes / hazard / elevation / seismic / watch / update-data). Importing the package is side-effect free and exports main(argv); the safety-kit-jp executable is dist/cli.js."
+  "description": "Command-line interface for safety-kit-jp (shelters / warnings / quakes / hazard / elevation / seismic / watch / update-data). Importing the package is side-effect free and exports main(argv); the safety-kit-jp executable is dist/cli.js.",
+  "keywords": [
+    "japan",
+    "disaster-prevention",
+    "bosai",
+    "shelter",
+    "warnings",
+    "earthquake",
+    "cli",
+    "offline"
+  ],
+  "homepage": "https://github.com/git-ksk/safety-kit-jp/tree/main/packages/cli#readme",
+  "bugs": {
+    "url": "https://github.com/git-ksk/safety-kit-jp/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/git-ksk/safety-kit-jp.git",
+    "directory": "packages/cli"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "prepack": "tsc -b . --force"
+  }
 }

@@ -208,7 +208,22 @@ export function isDataUnchanged({
     return false;
   }
   if (existingFiles.length !== nextFiles.length) return false;
-  return existingFiles.every((content, i) => content === nextFiles[i]);
+  // Per-prefecture files embed retrievedAt; ignore it like the
+  // manifest's, or every run would look like a data change.
+  const stripFileDate = (content) => {
+    if (typeof content !== "string") return content;
+    try {
+      const parsed = JSON.parse(content);
+      if (parsed && typeof parsed === "object" && "retrievedAt" in parsed) {
+        const { retrievedAt, ...rest } = parsed;
+        return JSON.stringify(rest);
+      }
+    } catch { /* fall through to raw comparison */ }
+    return content;
+  };
+  return existingFiles.every(
+    (content, i) => stripFileDate(content) === stripFileDate(nextFiles[i]),
+  );
 }
 
 async function readIfExists(path) {
@@ -262,6 +277,7 @@ async function main() {
     }
   }
 
+  const retrievedAt = new Date().toISOString();
   const prefectureCounts = {};
   const nextFiles = [];
   let totalBytes = 0;
@@ -273,7 +289,10 @@ async function main() {
       ...(shelter.byPref.get(pref) ?? []),
     ];
     prefectureCounts[pref] = rows.length;
-    const json = JSON.stringify({ prefecture: pref, code, rows });
+    // Embed the generation date in each file: consumers cache files
+    // independently of the manifest, and freshness must travel with
+    // the data actually searched.
+    const json = JSON.stringify({ prefecture: pref, code, retrievedAt, rows });
     totalBytes += Buffer.byteLength(json);
     nextFiles.push(json);
   }
@@ -289,7 +308,7 @@ async function main() {
       licenseNote:
         "国土地理院コンテンツ利用規約に基づき、出典を明記して利用。編集・加工した旨も明記すること。",
     },
-    retrievedAt: new Date().toISOString(),
+    retrievedAt,
     counts,
     prefectureCounts,
     rowFormat:

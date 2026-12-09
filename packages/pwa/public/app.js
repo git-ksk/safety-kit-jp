@@ -16,6 +16,7 @@ import {
   PREFECTURES,
   SHELL_CACHE,
   cacheBustingUrl,
+  dataFreshness,
   formatDistance,
   parseCoordinateInput,
   parsePrefectureData,
@@ -82,7 +83,32 @@ function applyManifest(manifest) {
     counts && Number.isInteger(counts.emergency) && Number.isInteger(counts.shelter)
       ? `（指定緊急避難場所 ${counts.emergency.toLocaleString("ja-JP")}件 / 指定避難所 ${counts.shelter.toLocaleString("ja-JP")}件）`
       : "";
-  els.dataDate.textContent = `同梱データの取得日: ${dateText}${countsText}`;
+  // NOTE: manifest and prefecture data are cached independently, so
+  // the manifest date must never be presented as the freshness of
+  // the data actually searched. Freshness is shown from the loaded
+  // prefecture file's own retrievedAt (showLoadedFreshness); until
+  // data is loaded it is unknown.
+  els.dataDate.textContent =
+    `同梱データ manifest の取得日: ${dateText}${countsText}` +
+    "（検索に使う都道府県データの取得日は、データ読み込み後に表示します）";
+}
+
+/** Freshness of the prefecture data actually loaded/searched. */
+function showLoadedFreshness(data) {
+  const freshness = dataFreshness(data?.retrievedAt);
+  if (!freshness) {
+    els.dataDate.textContent =
+      `${data?.prefecture ?? ""}データの取得日: 不明` +
+      "（保存データに取得日が無いか不正なため、新鮮とは表示しません。" +
+      "オンラインで更新すると取得日が記録されます）";
+    return;
+  }
+  els.dataDate.textContent =
+    `${data.prefecture}データの取得日: ${data.retrievedAt.slice(0, 10)}` +
+    `（${freshness.ageDays}日前）` +
+    (freshness.stale
+      ? " ⚠ 30日より前のデータです。指定が変更されている可能性があります。オンラインで更新するか、各市町村の最新情報をご確認ください。"
+      : "");
 }
 
 async function loadManifest() {
@@ -110,7 +136,7 @@ async function fetchAndCachePrefecture(pref) {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`データ取得に失敗しました（HTTP ${res.status}）`);
   const forCache = res.clone();
-  const { prefecture, records, skipped } = parsePrefectureData(await res.json());
+  const { prefecture, records, skipped, retrievedAt } = parsePrefectureData(await res.json());
   if (prefecture !== pref.name) {
     throw new Error(
       `データの都道府県（${prefecture}）が選択（${pref.name}）と一致しません。検索を中止しました。`,
@@ -126,7 +152,7 @@ async function fetchAndCachePrefecture(pref) {
       saved = false; // e.g. quota / private mode — disclosed to the user
     }
   }
-  return { data: { code: pref.code, prefecture, records, skipped }, saved };
+  return { data: { code: pref.code, prefecture, records, skipped, retrievedAt }, saved };
 }
 
 async function loadPrefectureData() {
@@ -135,6 +161,7 @@ async function loadPrefectureData() {
   setStatus(els.dataStatus, `${pref.name}のデータを読み込んでいます…`);
   const { data, saved } = await fetchAndCachePrefecture(pref);
   loaded = data;
+  showLoadedFreshness(data);
   const skippedNote = data.skipped > 0 ? `（形式不正のため除外した行: ${data.skipped}件）` : "";
   setStatus(
     els.dataStatus,
@@ -219,7 +246,7 @@ async function onForceRefresh() {
       throw new Error("manifest.json に出典または取得日がありません");
     }
     const prefRes = await fetchFresh(plan.prefecture);
-    const { prefecture, records, skipped } = parsePrefectureData(
+    const { prefecture, records, skipped, retrievedAt } = parsePrefectureData(
       await prefRes.clone().json(),
     );
     if (prefecture !== pref.name) {
@@ -246,8 +273,9 @@ async function onForceRefresh() {
         saved = false; // disclosed below; in-memory data is still new
       }
     }
-    loaded = { code: pref.code, prefecture, records, skipped };
+    loaded = { code: pref.code, prefecture, records, skipped, retrievedAt };
     applyManifest(manifest);
+    showLoadedFreshness(loaded);
     els.results.replaceChildren();
     setStatus(els.resultsSummary, "データを更新しました。検索し直してください。");
     const when = new Date().toLocaleString("ja-JP");

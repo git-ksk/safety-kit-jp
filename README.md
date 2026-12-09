@@ -62,59 +62,69 @@ Branch に `main` と `/docs` を指定して Save してください
 
 ## 使い方（CLI）
 
+> npm への公開はまだ行っていません（org 作成と公開はリポジトリ
+> 所有者の判断待ち）。公開後は次の形で使えるよう準備しています。
+>
+> ```bash
+> npx @safety-kit-jp/cli shelters --lat 35.4657 --lon 139.6223
+> npm install @safety-kit-jp/shelters   # ライブラリとして組み込む場合
+> ```
+
+現在はリポジトリを clone して使います。
+
 ```bash
 npm install
 npm run build
 npm run update-data   # 国土地理院から最新データを取得して同梱データを更新
 
 # 横浜駅近くの避難場所・避難所（オフラインで動作）
-node packages/cli/dist/index.js shelters --lat 35.4657 --lon 139.6223
+node packages/cli/dist/cli.js shelters --lat 35.4657 --lon 139.6223
 
 # 津波対応の指定緊急避難場所だけ
-node packages/cli/dist/index.js shelters --lat 35.4657 --lon 139.6223 --type tsunami
+node packages/cli/dist/cli.js shelters --lat 35.4657 --lon 139.6223 --type tsunami
 
 # 公式出典でペット同行可と確認できた避難所だけ（--pet。全国統一データが
 # なく収録は出典のある分のみ＝現在2件。不明・未表示は同行不可ではない）
-node packages/cli/dist/index.js shelters --lat 35.798 --lon 139.932 --pet --radius 5
+node packages/cli/dist/cli.js shelters --lat 35.798 --lon 139.932 --pet --radius 5
 
 # 現在発表中の警報・注意報（神奈川県で絞り込み）
-node packages/cli/dist/index.js warnings --area 神奈川
+node packages/cli/dist/cli.js warnings --area 神奈川
 
 # やさしい日本語 / 英語で表示（辞書変換・オフライン。辞書にない警報名は
 # 推測せず元の日本語に未翻訳マーカーを付けて表示。地域名は固有名詞のため
 # 未翻訳。行動の目安は一般的な注意で、公式の避難指示ではありません）
-node packages/cli/dist/index.js warnings --area 神奈川 --lang easy
-node packages/cli/dist/index.js warnings --area 神奈川 --lang en
+node packages/cli/dist/cli.js warnings --area 神奈川 --lang easy
+node packages/cli/dist/cli.js warnings --area 神奈川 --lang en
 
 # 最近の地震（震度3以上）
-node packages/cli/dist/index.js quakes --min-scale 3
+node packages/cli/dist/cli.js quakes --min-scale 3
 
 # 座標のハザード判定（洪水・津波・高潮・土砂災害の公表レイヤーに着色があるか）
 # 着色なし・タイルなしは安全を意味しません
-node packages/cli/dist/index.js hazard --lat 35.4657 --lon 139.6223
+node packages/cli/dist/cli.js hazard --lat 35.4657 --lon 139.6223
 
 # 住所から避難所検索・ハザード判定（候補が曖昧な場合は候補を表示して終了）
-node packages/cli/dist/index.js shelters --address 神奈川県横浜市西区高島2丁目
-node packages/cli/dist/index.js hazard --address 神奈川県横浜市西区高島2丁目
+node packages/cli/dist/cli.js shelters --address 神奈川県横浜市西区高島2丁目
+node packages/cli/dist/cli.js hazard --address 神奈川県横浜市西区高島2丁目
 
 # 座標・住所の標高（海抜。国土地理院・標高API、試験公開）
 # 海上などデータが無い地点は「不明」と表示し、0mとは表示しません
-node packages/cli/dist/index.js elevation --lat 35.4657 --lon 139.6223
-node packages/cli/dist/index.js elevation --address 神奈川県横浜市西区高島2丁目
+node packages/cli/dist/cli.js elevation --lat 35.4657 --lon 139.6223
+node packages/cli/dist/cli.js elevation --address 神奈川県横浜市西区高島2丁目
 
 # 座標・住所の地震ハザード確率（今後30年間に震度5弱/5強/6弱/6強以上と
 # なる確率。防災科学技術研究所J-SHIS、250mメッシュの代表値）
 # 確率が低いことは安全を意味しません。データが無い地点は「不明」と
 # 表示し、0%とは表示しません。--case MAX で最大ケース（既定は平均）
-node packages/cli/dist/index.js seismic --lat 35.4657 --lon 139.6223
-node packages/cli/dist/index.js seismic --address 神奈川県横浜市西区高島2丁目
+node packages/cli/dist/cli.js seismic --lat 35.4657 --lon 139.6223
+node packages/cli/dist/cli.js seismic --address 神奈川県横浜市西区高島2丁目
 
 # 警報・地震の新着をポーリング検出して中継（プッシュ中継ウォッチャー）
 # 初回はベースライン保存のみ。--once は cron / launchd 用、
 # --dry-run は送信・状態更新なしで内容だけ表示
-node packages/cli/dist/index.js watch --once --area 神奈川
+node packages/cli/dist/cli.js watch --once --area 神奈川
 SAFETY_KIT_JP_NTFY_URL=https://ntfy.sh/<your-topic> \
-  node packages/cli/dist/index.js watch --area 神奈川 --macos
+  node packages/cli/dist/cli.js watch --area 神奈川 --macos
 ```
 
 災害種別: `flood`（洪水）`landslide`（崖崩れ・土石流・地滑り）
@@ -283,7 +293,20 @@ python3 -m http.server 8080 --directory packages/pwa/dist
   予告なく変更・停止する場合があります（実験的な外部依存）。失敗時は
   座標をでっち上げずエラーになります。検索はあいまいで無関係な候補も
   混ざるため、候補が複数あり一意に決まらない場合は勝手に選ばず候補を
-  提示します。
+  提示します。規約確認（2026-12-09）: この検索は国土地理院コンテンツ
+  利用規約（2025-11-20改正、PDL1.0）に言及がなく、同規約は外部
+  データベース等とのAPI連携で取得するコンテンツは提供元の利用条件に
+  従うとしています。国土地理院は地理院地図の住所検索に東京大学
+  空間情報科学研究センター（CSIS）のシンプルジオコーディング実験を
+  利用していると説明しており（gsi-cyberjapan/gsimaps issue #29）、
+  その参加規約（https://geocode.csis.u-tokyo.ac.jp/home/simple-geocoding/simple-geocoding-tems-of-use/）
+  は、エンジンを間接的に呼び出すソフトウェアの開発者・提供者・
+  利用者も参加者に含め、利用者から見える位置への
+  「CSISシンプルジオコーディング実験を利用」の明記を求めています。
+  本ツールは出典表示にこの明記を含めます。住所文字列は国土地理院の
+  エンドポイントへ送信されます。1住所1リクエストとし、大量の住所を
+  連続取得しないでください。結果の同梱・再配布やプロキシ経由の
+  集約は行いません。
 - **標高**: 国土地理院 標高API（試験公開）
   https://cyberjapandata.gsi.go.jp/development/elevation_s.html
   出典：国土地理院（PDL1.0）。試験公開のため予告なく変更・停止する

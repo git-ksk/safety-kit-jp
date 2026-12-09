@@ -21,5 +21,30 @@
   "name": "@safety-kit-jp/watcher",
   "type": "module",
   "types": "dist/index.d.ts",
-  "version": "0.1.0"
+  "version": "0.1.0",
+  "keywords": [
+    "japan",
+    "disaster-prevention",
+    "bosai",
+    "warnings",
+    "earthquake",
+    "notification",
+    "ntfy",
+    "discord"
+  ],
+  "homepage": "https://github.com/git-ksk/safety-kit-jp/tree/main/packages/watcher#readme",
+  "bugs": {
+    "url": "https://github.com/git-ksk/safety-kit-jp/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/git-ksk/safety-kit-jp.git",
+    "directory": "packages/watcher"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "prepack": "tsc -b . --force"
+  }
 }

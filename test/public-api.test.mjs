@@ -90,8 +90,10 @@ const SURFACE = {
   },
   "data": {
     runtime: [
+      "DATA_STALE_AFTER_DAYS",
       "PREFECTURES",
       "SHELTER_DATA_SOURCE_NAME",
+      "dataFreshness",
       "getDataDir",
       "loadManifest",
       "loadPetStatus",
@@ -100,6 +102,7 @@ const SURFACE = {
       "petStatusForShelter",
     ],
     types: [
+      "DataFreshness",
       "DataManifest",
       "PetAccompaniment",
       "PetAccompanimentStatus",
@@ -121,6 +124,7 @@ const SURFACE = {
       "SearchSheltersOptions",
       "ShelterHit",
       "ShelterSearchData",
+      "SourceInfo",
     ],
   },
   "mcp": {
@@ -164,6 +168,7 @@ const SURFACE = {
       "quakeKey",
       "resolveIntervalSec",
       "saveStateFile",
+      "sendTestNotification",
       "serializeState",
       "snapshotState",
       "warningKey",
@@ -178,6 +183,7 @@ const SURFACE = {
       "PollOutcome",
       "SinkFailure",
       "SinkResult",
+      "TestNotificationResult",
       "WarningSnapshotEntry",
       "WatchConfig",
       "WatchEvent",

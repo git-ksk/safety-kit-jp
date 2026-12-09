@@ -25,5 +25,30 @@
   "name": "@safety-kit-jp/mcp",
   "type": "module",
   "types": "dist/index.d.ts",
-  "version": "0.1.0"
+  "version": "0.1.0",
+  "keywords": [
+    "japan",
+    "disaster-prevention",
+    "bosai",
+    "shelter",
+    "warnings",
+    "earthquake",
+    "mcp",
+    "model-context-protocol"
+  ],
+  "homepage": "https://github.com/git-ksk/safety-kit-jp/tree/main/packages/mcp#readme",
+  "bugs": {
+    "url": "https://github.com/git-ksk/safety-kit-jp/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/git-ksk/safety-kit-jp.git",
+    "directory": "packages/mcp"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "prepack": "tsc -b . --force"
+  }
 }

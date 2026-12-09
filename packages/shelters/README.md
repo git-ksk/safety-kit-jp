@@ -71,6 +71,18 @@ const pet = searchShelters({ lat: 35.798, lon: 139.932, petAccompanied: true });
 「不明」と明示し、最新の可否は各市町村への確認を促してください。
 結果の `petCoverage` に現在の収録件数が入ります。
 
+## 自前データの注入（`records` / `recordsSource`）
+
+同梱データの代わりに自前の避難所レコードを `records` で注入できます。
+その場合、実際の出典を `recordsSource`（`name` / http(s) `url` /
+`retrievedAt`）で指定すると結果の `source` にそのまま入ります。
+指定しない場合の出典は「注入された避難所レコード（同梱データ未使用）」
+となり、同梱GSIデータの出典・取得日は借りません。
+`petStatusRecords` 注入時も同様に `petStatusSource` を指定でき、
+結果の `petSource` に入ります（未指定は `null`）。
+出典だけを単独で指定すること（同梱データへの誤帰属）は
+`invalid-input` エラーになります。
+
 ## データ源と出典
 
 出典：国土地理院 指定緊急避難場所・指定避難所データをもとに

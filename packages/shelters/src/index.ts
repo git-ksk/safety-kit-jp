@@ -7,6 +7,7 @@ import {
   type DisasterType,
   type Result,
   type ShelterRecord,
+  type SourceInfo,
 } from "@safety-kit-jp/core";
 import {
   PREFECTURES,
@@ -20,6 +21,7 @@ import {
   type PetStatusRecord,
 } from "@safety-kit-jp/data";
 
+export type { SourceInfo } from "@safety-kit-jp/core";
 export type {
   PetAccompaniment,
   PetAccompanimentStatus,
@@ -56,6 +58,14 @@ export interface ShelterSearchData {
   manifest: DataManifest | null;
   /** How many sourced pet-status records the overlay currently holds. */
   petCoverage: { records: number; allowed: number; notAllowed: number };
+  /**
+   * Attribution of the pet-status overlay as a whole: the bundled
+   * overlay's source, or the caller-supplied `petStatusSource` for
+   * injected records. Null when injected pet records came without a
+   * source (per-hit sources still apply) or no overlay was used —
+   * never borrow the bundled overlay's attribution for injected data.
+   */
+  petSource: SourceInfo | null;
 }
 
 export interface SearchSheltersOptions {
@@ -86,6 +96,20 @@ export interface SearchSheltersOptions {
   records?: ShelterRecord[];
   /** Inject pet-status overlay records directly (tests) */
   petStatusRecords?: PetStatusRecord[];
+  /**
+   * Real attribution for injected `records` (name, http(s) url,
+   * retrievedAt date). When given, it becomes the result source
+   * instead of the generic injected-records label, so real datasets
+   * injected by callers display their actual source and retrieval
+   * date. Only valid together with `records`: attributing the
+   * bundled GSI data to a caller source would misattribute it.
+   */
+  recordsSource?: SourceInfo;
+  /**
+   * Real attribution for injected `petStatusRecords`, returned as
+   * `petSource`. Only valid together with `petStatusRecords`.
+   */
+  petStatusSource?: SourceInfo;
 }
 
 export function haversineKm(
@@ -272,6 +296,40 @@ export function searchShelters(
   ) {
     return err("invalid-input", "petStatusRecords must be an array");
   }
+  const validateInjectedSource = (
+    source: SourceInfo | undefined,
+    field: "recordsSource" | "petStatusSource",
+    recordsField: "records" | "petStatusRecords",
+  ): Result<ShelterSearchData> | null => {
+    if (source === undefined) return null;
+    if (options[recordsField] === undefined) {
+      return err(
+        "invalid-input",
+        `${field} is only valid together with ${recordsField}`,
+      );
+    }
+    if (
+      typeof source !== "object" || source === null ||
+      typeof source.name !== "string" || source.name.trim().length === 0 ||
+      typeof source.url !== "string" || !/^https?:\/\//.test(source.url) ||
+      typeof source.retrievedAt !== "string" ||
+      Number.isNaN(Date.parse(source.retrievedAt))
+    ) {
+      return err(
+        "invalid-input",
+        `${field} needs a non-empty name, an http(s) url and a valid retrievedAt date`,
+      );
+    }
+    return null;
+  };
+  const badRecordsSource = validateInjectedSource(
+    options.recordsSource, "recordsSource", "records",
+  );
+  if (badRecordsSource) return badRecordsSource;
+  const badPetSource = validateInjectedSource(
+    options.petStatusSource, "petStatusSource", "petStatusRecords",
+  );
+  if (badPetSource) return badPetSource;
   if (
     options.dataDir !== undefined &&
     (typeof options.dataDir !== "string" || options.dataDir.length === 0)
@@ -309,14 +367,27 @@ export function searchShelters(
   // an overlay stay all-unknown; otherwise load the bundled overlay.
   // A malformed overlay fails the search instead of guessing statuses.
   let petRecords: PetStatusRecord[];
+  let petSource: SourceInfo | null;
   if (options.petStatusRecords) {
     petRecords = options.petStatusRecords;
+    petSource = options.petStatusSource ?? null;
   } else if (options.records) {
     petRecords = [];
+    petSource = null;
   } else {
     const petRes = loadPetStatus(dataDir);
     if (!petRes.ok) return petRes;
     petRecords = petRes.data.records;
+    // Empty overlay = no overlay used: petSource is null (per type
+    // doc), never a check-time date dressed as a data date. With
+    // records, attribution is the overlay file in this repo (http),
+    // never a local absolute path that would leak via MCP/CLI.
+    petSource = petRecords.length
+      ? {
+          ...petRes.source,
+          url: "https://github.com/git-ksk/safety-kit-jp/blob/main/packages/data/data/pet-status.json",
+        }
+      : null;
   }
 
   const hits: ShelterHit[] = [];
@@ -343,6 +414,7 @@ export function searchShelters(
     {
       hits: hits.slice(0, limit),
       manifest,
+      petSource,
       petCoverage: {
         records: petRecords.length,
         allowed: petRecords.filter((r) => r.status === "allowed").length,
@@ -350,14 +422,16 @@ export function searchShelters(
       },
     },
     options.records
-      ? {
+      ? (options.recordsSource ?? {
           // Injected records were not retrieved from the bundled GSI
           // dataset, so do not attribute them to it or borrow its
           // retrieval date. retrievedAt is the search/assembly time.
+          // A caller-supplied recordsSource (validated above) is the
+          // real attribution and takes this place instead.
           name: "注入された避難所レコード（同梱データ未使用）",
           url: "injected-records",
           retrievedAt: new Date().toISOString(),
-        }
+        })
       : {
           name: manifest!.source.name,
           url: manifest!.source.publicPageUrl,

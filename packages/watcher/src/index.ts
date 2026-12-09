@@ -33,12 +33,14 @@ export {
   createNtfySink,
   createStdoutSink,
   formatEventMessage,
+  sendTestNotification,
 } from "./sinks.js";
 export type {
   CommandRunner,
   HttpSinkOptions,
   NotificationSink,
   SinkResult,
+  TestNotificationResult,
   WatchEvent,
   WatchEventKind,
 } from "./sinks.js";
@@ -50,9 +52,21 @@ export type {
  * people notice, not to be queried.
  *
  * Fail-closed rules:
- * - If either fetch fails, the whole cycle is skipped and the previous
- * state is kept untouched. Advancing one source while the other
- * failed could fabricate "cleared" events from missing data.
+ * - Sources are decoupled: if one fetch fails, the other source is
+ * still diffed, notified, and advanced, and pending-notification
+ * retries still run; the failed source's previous snapshot is kept
+ * untouched (never diffed against missing data, so no fabricated
+ * "cleared" events) and the cycle reports status "partial" with the
+ * error. Only when BOTH fetches fail is the whole cycle skipped with
+ * the state untouched. A source that has never been baselined (first
+ * run or configuration change coinciding with its fetch failure) is
+ * marked in state.baselined so its first successful fetch baselines
+ * silently instead of flooding "new" events. A malformed Result from
+ * an injected fetcher, or a configuration error from a fetcher
+ * (invalid-input / unknown-area, e.g. an unknown --area), is not a
+ * source outage: the whole cycle still fails closed with the state
+ * untouched, so a typo can never silently baseline the other source
+ * and swallow the misconfigured one.
  * - A corrupt/unreadable state file aborts instead of being treated as
  * a first run, which would flood sinks with "new" events.
  * - The state is bound to the filter configuration (area/minScale)
@@ -214,6 +228,14 @@ export interface WatchState {
    * has unknown configuration and re-baselines both sources once.
    */
   config?: WatchConfig;
+  /**
+   * Per-source baseline flags. Absent = both baselined (state files
+   * written before source decoupling). A false flag means that
+   * source has no trustworthy snapshot yet (its fetch failed on the
+   * first run or during a configuration change), so its next
+   * successful fetch must baseline instead of diffing.
+   */
+  baselined?: { warnings: boolean; quakes: boolean };
   /** ISO 8601 time this snapshot was taken. */
   updatedAt: string;
   /** Active warnings by warningKey(). */
@@ -404,40 +426,70 @@ export function diffState(
     );
   }
   const lang = options.lang ?? "ja";
+  return [
+    ...diffWarnings(prev, warnings, sources.warnings, {
+      notifyInitial: options.notifyInitial,
+      lang,
+      baseline: options.warningsBaseline,
+    }),
+    ...diffQuakes(prev, quakes, sources.quakes, {
+      notifyInitial: options.notifyInitial,
+      baseline: options.quakesBaseline,
+    }),
+  ];
+}
+
+/** Warning-only diff (pollOnce uses it when the quake fetch failed). */
+function diffWarnings(
+  prev: WatchState | null,
+  warnings: WarningItem[],
+  source: SourceInfo,
+  options: {
+    notifyInitial?: boolean;
+    lang?: WarningLocale;
+    baseline?: boolean;
+  } = {},
+): WatchEvent[] {
+  const lang = options.lang ?? "ja";
   const events: WatchEvent[] = [];
   const currentWarnings = new Map(warnings.map((w) => [warningKey(w), w]));
-  const warningsBaseline = prev === null || options.warningsBaseline === true;
-  const quakesBaseline = prev === null || options.quakesBaseline === true;
-
-  if (warningsBaseline) {
+  if (prev === null || options.baseline === true) {
     if (options.notifyInitial) {
       for (const [key, w] of currentWarnings) {
-        events.push(warningEvent("warning-new", key, w, sources.warnings, lang));
+        events.push(warningEvent("warning-new", key, w, source, lang));
       }
     }
-  } else {
-    for (const [key, w] of currentWarnings) {
-      if (!(key in prev.warnings)) {
-        events.push(warningEvent("warning-new", key, w, sources.warnings, lang));
-      }
-    }
-    for (const [key, w] of Object.entries(prev.warnings)) {
-      if (!currentWarnings.has(key)) {
-        events.push(warningEvent("warning-cleared", key, w, sources.warnings, lang));
-      }
+    return events;
+  }
+  for (const [key, w] of currentWarnings) {
+    if (!(key in prev.warnings)) {
+      events.push(warningEvent("warning-new", key, w, source, lang));
     }
   }
-  if (quakesBaseline) {
-    if (options.notifyInitial) {
-      for (const q of quakes) events.push(quakeEvent(q, sources.quakes));
-    }
-  } else {
-    const seen = new Set(prev.quakes);
-    for (const q of quakes) {
-      if (!seen.has(quakeKey(q))) events.push(quakeEvent(q, sources.quakes));
+  for (const [key, w] of Object.entries(prev.warnings)) {
+    if (!currentWarnings.has(key)) {
+      events.push(warningEvent("warning-cleared", key, w, source, lang));
     }
   }
   return events;
+}
+
+/** Quake-only diff (pollOnce uses it when the warning fetch failed). */
+function diffQuakes(
+  prev: WatchState | null,
+  quakes: Quake[],
+  source: SourceInfo,
+  options: { notifyInitial?: boolean; baseline?: boolean } = {},
+): WatchEvent[] {
+  if (prev === null || options.baseline === true) {
+    return options.notifyInitial
+      ? quakes.map((q) => quakeEvent(q, source))
+      : [];
+  }
+  const seen = new Set(prev.quakes);
+  return quakes
+    .filter((q) => !seen.has(quakeKey(q)))
+    .map((q) => quakeEvent(q, source));
 }
 
 /** Serialize state for the state file. */
@@ -486,6 +538,18 @@ export function parseState(text: string): Result<WatchState> {
           !Number.isFinite(config.minScale)))
     ) {
       return err("parse", "state file config is malformed");
+    }
+  }
+  if (s.baselined !== undefined) {
+    const b = s.baselined as Partial<WatchState["baselined"]> | null;
+    if (
+      !b ||
+      typeof b !== "object" ||
+      Array.isArray(b) ||
+      typeof b.warnings !== "boolean" ||
+      typeof b.quakes !== "boolean"
+    ) {
+      return err("parse", "state file baselined flags are malformed");
     }
   }
   for (const [key, w] of Object.entries(s.warnings)) {
@@ -670,7 +734,14 @@ export interface SinkFailure {
 }
 
 export interface PollOutcome {
-  status: "ok" | "fetch-failed";
+  /**
+   * "ok": both sources fetched. "partial": one source failed (see
+   * failedSources/errors) but the other was diffed/notified/advanced
+   * and pending retries ran. "fetch-failed": nothing was advanced.
+   */
+  status: "ok" | "partial" | "fetch-failed";
+  /** Sources whose fetch failed this cycle (empty on "ok"). */
+  failedSources: Array<"warnings" | "quakes">;
   /** True when this cycle established the baseline (prev was null). */
   baseline: boolean;
   events: WatchEvent[];
@@ -696,17 +767,20 @@ export interface PollOutcome {
    * events (and dispatched like any other) when this is true.
    */
   quakeWindowGap: boolean;
-  /** Fetch error messages when status is "fetch-failed". */
+  /** Fetch error messages when status is "partial" or "fetch-failed". */
   errors: string[];
   /**
    * Source attribution + retrieval timestamps for this cycle's
-   * warnings/quakes fetches (success cycles only), so presenters
-   * can show the same footer as every other output path.
+   * successful fetches, so presenters can show the same footer as
+   * every other output path. A failed source has no entry: its
+   * attempted attribution is in the error message instead.
    */
-  sources?: { warnings: SourceInfo; quakes: SourceInfo };
+  sources?: { warnings?: SourceInfo; quakes?: SourceInfo };
   /**
-  * State to persist. On fetch failure this is the untouched previous
-  * state; on dry-run it is also the previous state (nothing consumed).
+  * State to persist. On "fetch-failed" this is the untouched
+  * previous state; on "partial" the successful source (and pending
+  * outbox) advanced while the failed source's snapshot was kept;
+  * on dry-run it is the previous state (nothing consumed).
   */
   nextState: WatchState | null;
   warningsCount: number;
@@ -797,6 +871,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     const prev = (options as PollOptions | null)?.prev ?? null;
     return {
       status: "fetch-failed",
+      failedSources: [],
       baseline: prev === null,
       events: [],
       sinkFailures: [],
@@ -862,6 +937,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     log(`[watch] invalid configuration: ${message}`);
     return {
       status: "fetch-failed",
+      failedSources: [],
       baseline: options.prev === null,
       events: [],
       sinkFailures: [],
@@ -894,11 +970,27 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       `quakes fetch failed (${quakesRes.error.kind}): ${quakesRes.error.message}${attempted(quakesRes)}`,
     );
   }
-  if (!warningsRes.ok || !quakesRes.ok) {
+  const failedSources: Array<"warnings" | "quakes"> = [];
+  if (!warningsRes.ok) failedSources.push("warnings");
+  if (!quakesRes.ok) failedSources.push("quakes");
+  // Configuration errors halt the whole cycle (advancing the healthy
+  // source would baseline it while the misconfigured source silently
+  // never works). But a bare "not-found" is NOT necessarily config:
+  // warnings bulletin-missing (aggregated bulletin absent from the
+  // JMA feed) is an upstream anomaly and must degrade to a partial
+  // cycle so quake notifications and pending retries continue. Only
+  // invalid-input and the explicit unknown-area code are config.
+  const isConfigError = (res: Result<unknown>): boolean =>
+    !res.ok &&
+    (res.error.kind === "invalid-input" ||
+      res.error.code === "unknown-area");
+  const configError = isConfigError(warningsRes) || isConfigError(quakesRes);
+  if (failedSources.length === 2 || configError) {
     for (const e of errors) log(`[watch] ${e}; skipping cycle, state unchanged`);
     log(`[watch] ※${GENERAL_DISCLAIMER}`);
     return {
       status: "fetch-failed",
+      failedSources,
       baseline: options.prev === null,
       events: [],
       sinkFailures: [],
@@ -912,14 +1004,28 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       quakesCount: 0,
     };
   }
+  if (failedSources.length === 1) {
+    // Decoupled sources: the healthy source still diffs/notifies/
+    // advances and pending retries still run. The failed source's
+    // snapshot is carried over untouched below, so missing data can
+    // never fabricate "cleared" events.
+    for (const e of errors) {
+      log(
+        `[watch] ${e}; continuing with the other source only ` +
+          `(partial cycle, failed source snapshot kept)`,
+      );
+    }
+    log(`[watch] ※${GENERAL_DISCLAIMER}`);
+  }
 
-  const warnings = warningsRes.data.warnings;
+  const warnings = warningsRes.ok ? warningsRes.data.warnings : [];
   const now = options.now?.() ?? new Date();
   if (!(now instanceof Date) || !Number.isFinite(now.getTime())) {
     const message = "now() must return a valid Date; skipping cycle, state unchanged";
     log(`[watch] invalid configuration: ${message}`);
     return {
       status: "fetch-failed",
+      failedSources: [],
       baseline: options.prev === null,
       events: [],
       sinkFailures: [],
@@ -933,7 +1039,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       quakesCount: 0,
     };
   }
-  const rawQuakes = quakesRes.data;
+  const rawQuakes = quakesRes.ok ? quakesRes.data : [];
   const quakes =
     config.minScale === undefined
       ? rawQuakes
@@ -981,29 +1087,77 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       }
     }
   }
+  // A source marked unbaselined in the previous state (its fetch
+  // failed before any trustworthy snapshot existed) baselines on
+  // this fetch instead of diffing against an empty snapshot.
+  if (options.prev?.baselined?.warnings === false && !warningsBaseline) {
+    warningsBaseline = true;
+    log(
+      "[watch] warnings have no baseline yet (earlier fetch failure); " +
+        "baselining warnings this cycle instead of diffing",
+    );
+  }
+  if (options.prev?.baselined?.quakes === false && !quakesBaseline) {
+    quakesBaseline = true;
+    log(
+      "[watch] quakes have no baseline yet (earlier fetch failure); " +
+        "baselining quakes this cycle instead of diffing",
+    );
+  }
   const configChanged = warningsBaseline || quakesBaseline;
+  // If a source fails again before baselining (first run, unknown or
+  // changed configuration, or already unbaselined), the next state
+  // must keep saying so; a successful fetch always baselines it.
+  const warningsUnbaselinedNext =
+    !warningsRes.ok &&
+    (options.prev === null || warningsBaseline);
+  const quakesUnbaselinedNext =
+    !quakesRes.ok && (options.prev === null || quakesBaseline);
 
   // Merge previously seen quake keys so a quake that ages out of the
   // fetched window is not "new" again if it reappears; cap the list.
   // The seen set tracks the full fetched window (before minScale
   // filtering), which is also what the gap check below compares.
-  const fresh = snapshotState(warnings, rawQuakes, now, config);
-  if (options.prev) {
+  const fresh = snapshotState(
+    warningsRes.ok ? warnings : [],
+    quakesRes.ok ? rawQuakes : [],
+    now,
+    config,
+  );
+  if (!warningsRes.ok) fresh.warnings = options.prev?.warnings ?? {};
+  if (!quakesRes.ok) {
+    fresh.quakes = options.prev?.quakes ?? [];
+  } else if (options.prev) {
     fresh.quakes = [...new Set([...fresh.quakes, ...options.prev.quakes])].slice(
       0,
       MAX_SEEN_QUAKES,
     );
   }
+  if (warningsUnbaselinedNext || quakesUnbaselinedNext) {
+    fresh.baselined = {
+      warnings: !warningsUnbaselinedNext,
+      quakes: !quakesUnbaselinedNext,
+    };
+  }
 
-  const events = diffState(options.prev, warnings, quakes, {
-    warnings: warningsRes.source,
-    quakes: quakesRes.source,
-  }, {
-    notifyInitial: options.notifyInitial,
-    lang: options.lang,
-    warningsBaseline,
-    quakesBaseline,
-  });
+  const events: WatchEvent[] = [];
+  if (warningsRes.ok) {
+    events.push(
+      ...diffWarnings(options.prev, warnings, warningsRes.source, {
+        notifyInitial: options.notifyInitial,
+        lang: options.lang,
+        baseline: warningsBaseline,
+      }),
+    );
+  }
+  if (quakesRes.ok) {
+    events.push(
+      ...diffQuakes(options.prev, quakes, quakesRes.source, {
+        notifyInitial: options.notifyInitial,
+        baseline: quakesBaseline,
+      }),
+    );
+  }
 
   // Gap detection: a full window containing none of the previously
   // seen quakes means the window may have slid past unnotified
@@ -1014,12 +1168,13 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   // already logged as re-baselines.
   const prevSeen = new Set(options.prev?.quakes ?? []);
   const quakeWindowGap =
+    quakesRes.ok &&
     options.prev !== null &&
     !quakesBaseline &&
     prevSeen.size > 0 &&
     rawQuakes.length >= quakeLimit &&
     !rawQuakes.some((q) => prevSeen.has(quakeKey(q)));
-  if (quakeWindowGap && options.prev) {
+  if (quakeWindowGap && options.prev && quakesRes.ok) {
     log(
       `[watch] quake window gap possible: fetched ${rawQuakes.length} ` +
         `quakes (limit ${quakeLimit}) with no overlap against the ` +
@@ -1162,7 +1317,8 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   }
 
   return {
-    status: "ok",
+    status: failedSources.length > 0 ? "partial" : "ok",
+    failedSources,
     baseline: options.prev === null,
     events,
     sinkFailures,
@@ -1170,11 +1326,14 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     droppedNotifications,
     configChanged,
     quakeWindowGap,
-    errors: [],
+    errors,
     nextState: options.dryRun ? options.prev : fresh,
-    sources: { warnings: warningsRes.source, quakes: quakesRes.source },
-    warningsCount: warnings.length,
-    quakesCount: quakes.length,
+    sources: {
+      ...(warningsRes.ok ? { warnings: warningsRes.source } : {}),
+      ...(quakesRes.ok ? { quakes: quakesRes.source } : {}),
+    },
+    warningsCount: warningsRes.ok ? warnings.length : 0,
+    quakesCount: quakesRes.ok ? quakes.length : 0,
   };
 }
 
@@ -1209,7 +1368,8 @@ function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
 /**
  * Polling loop. Loads state (if statePath given), then repeats
  * pollOnce + save until aborted or maxCycles reached. Fetch failures
- * skip a cycle and keep going; a corrupt state file or an invalid
+ * skip (both sources) or partially advance (one source) and keep
+ * going; a corrupt state file or an invalid
  * interval aborts before the first poll (fail-closed).
  */
 export async function watchLoop(
@@ -1272,7 +1432,7 @@ export async function watchLoop(
     const outcome = await pollOnce({ ...options, prev: state });
     lastOutcome = outcome;
     cycles++;
-    if (outcome.status === "ok") {
+    if (outcome.status !== "fetch-failed") {
       log(
         `[watch] cycle ${cycles}: warnings=${outcome.warningsCount} ` +
         `quakes=${outcome.quakesCount} events=${outcome.events.length}` +
@@ -1281,6 +1441,7 @@ export async function watchLoop(
         `${outcome.baseline ? " (baseline)" : ""}` +
         `${outcome.configChanged ? " (config-changed, re-baselined)" : ""}` +
         `${outcome.quakeWindowGap ? " (quake-window-gap)" : ""}` +
+        `${outcome.status === "partial" ? ` (partial: ${outcome.failedSources.join(",")} fetch failed)` : ""}` +
         `${options.dryRun ? " (dry-run)" : ""}`,
       );
       if (!options.dryRun && outcome.nextState) {

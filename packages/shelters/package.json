@@ -21,5 +21,30 @@
   "dependencies": {
     "@safety-kit-jp/core": "0.1.0",
     "@safety-kit-jp/data": "0.1.0"
+  },
+  "description": "Offline shelter search for safety-kit-jp: nearest designated evacuation sites/shelters by distance, disaster-type and pet-accompaniment filters, no network required.",
+  "keywords": [
+    "japan",
+    "disaster-prevention",
+    "bosai",
+    "shelter",
+    "evacuation",
+    "offline",
+    "search"
+  ],
+  "homepage": "https://github.com/git-ksk/safety-kit-jp/tree/main/packages/shelters#readme",
+  "bugs": {
+    "url": "https://github.com/git-ksk/safety-kit-jp/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/git-ksk/safety-kit-jp.git",
+    "directory": "packages/shelters"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "prepack": "tsc -b . --force"
   }
 }

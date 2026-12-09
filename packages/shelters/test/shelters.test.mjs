@@ -205,3 +205,66 @@ test("injected search carries manifest: null, never the bundled manifest", () =>
   assert.match(res.source.name, /注入/);
   assert.ok(!Number.isNaN(Date.parse(res.source.retrievedAt)));
 });
+
+test("recordsSource attributes injected records to their real source", () => {
+  const recordsSource = {
+    name: "テスト県オープンデータ",
+    url: "https://example.invalid/shelters",
+    retrievedAt: "2026-12-01",
+  };
+  const res = searchShelters({ lat: 35.4657, lon: 139.6223, records, recordsSource });
+  assert.equal(res.ok, true);
+  assert.deepEqual(res.source, recordsSource);
+  assert.equal(res.data.manifest, null);
+  assert.equal(res.data.petSource, null);
+});
+
+test("petStatusSource is returned as petSource for injected pet records", () => {
+  const petStatusSource = {
+    name: "テスト市ペット同行一覧",
+    url: "https://example.invalid/pets",
+    retrievedAt: "2026-11-15",
+  };
+  const res = searchShelters({
+    lat: 35.4657, lon: 139.6223, records, petStatusRecords: [], petStatusSource,
+  });
+  assert.equal(res.ok, true);
+  assert.deepEqual(res.data.petSource, petStatusSource);
+  // Without a source, injected pet records do not borrow bundled attribution.
+  const bare = searchShelters({
+    lat: 35.4657, lon: 139.6223, records, petStatusRecords: [],
+  });
+  assert.equal(bare.ok, true);
+  assert.equal(bare.data.petSource, null);
+});
+
+test("injected-source options fail closed on misuse or malformed values", () => {
+  const base = { lat: 35.4657, lon: 139.6223, records };
+  const good = { name: "x", url: "https://example.invalid", retrievedAt: "2026-12-01" };
+  // Source without the records it describes would misattribute bundled data.
+  assert.equal(searchShelters({ lat: base.lat, lon: base.lon, recordsSource: good }).ok, false);
+  assert.equal(searchShelters({ ...base, petStatusSource: good }).ok, false);
+  for (const bad of [
+    null, "x", {}, { ...good, name: " " }, { ...good, url: "injected-records" },
+    { ...good, url: "ftp://example.invalid" }, { ...good, retrievedAt: "not-a-date" },
+    { ...good, retrievedAt: "" },
+  ]) {
+    const res = searchShelters({ ...base, recordsSource: bad });
+    assert.equal(res.ok, false, JSON.stringify(bad));
+    assert.equal(res.error.kind, "invalid-input");
+    const pet = searchShelters({ ...base, petStatusRecords: [], petStatusSource: bad });
+    assert.equal(pet.ok, false, JSON.stringify(bad));
+  }
+});
+
+test("bundled petSource is honest: http url, no local path, real date", () => {
+  const res = searchShelters({ lat: 35.4657, lon: 139.6223, limit: 1 });
+  assert.equal(res.ok, true);
+  if (res.data.petCoverage.records > 0) {
+    assert.match(res.data.petSource.url, /^https:\/\//);
+    assert.ok(!res.data.petSource.url.startsWith("/"), "no local absolute path leak");
+    assert.ok(!Number.isNaN(Date.parse(res.data.petSource.retrievedAt)));
+  } else {
+    assert.equal(res.data.petSource, null);
+  }
+});

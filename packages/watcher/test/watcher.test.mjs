@@ -18,6 +18,7 @@ import {
   pollOnce,
   resolveIntervalSec,
   saveStateFile,
+  sendTestNotification,
   serializeState,
   snapshotState,
   watchLoop,
@@ -267,22 +268,210 @@ test("pollOnce: baseline, then events dispatched to sinks", async () => {
   assert.match(printed[0], /強風注意報/);
 });
 
-test("pollOnce: fetch failure skips cycle and keeps state (fail-closed)", async () => {
+const failFetch = (message = "offline") => async () => ({
+  ok: false,
+  error: { kind: "network", message },
+});
+
+test("pollOnce: one source failing is partial; the other still advances", async () => {
+  const prev = snapshotState([heavyRain], [quake1]);
+  const printed = [];
+  // Warnings fetch fails, but a new quake must still be notified and
+  // recorded; the warning snapshot is kept untouched (no fabricated
+  // "cleared" from missing data).
+  const outcome = await pollOnce({
+    prev,
+    sinks: [createStdoutSink((line) => printed.push(line))],
+    fetchWarnings: failFetch(),
+    fetchQuakes: okQuakes([quake2, quake1]),
+    log: () => {},
+  });
+  assert.equal(outcome.status, "partial");
+  assert.deepEqual(outcome.failedSources, ["warnings"]);
+  assert.deepEqual(outcome.events.map((e) => e.kind), ["quake-new"]);
+  assert.equal(printed.length, 1);
+  assert.match(outcome.errors[0], /warnings fetch failed/);
+  assert.deepEqual(outcome.nextState.warnings, prev.warnings);
+  assert.equal(outcome.nextState.quakes.length, 2);
+  assert.equal(outcome.sources.warnings, undefined);
+  assert.ok(outcome.sources.quakes);
+  assert.equal(outcome.warningsCount, 0);
+  assert.equal(outcome.quakesCount, 2);
+
+  // Mirror image: quakes fail, a cleared warning is still notified
+  // and the seen-quake set is kept.
+  const cleared = await pollOnce({
+    prev: outcome.nextState,
+    sinks: [createStdoutSink(() => {})],
+    fetchWarnings: okWarnings([]),
+    fetchQuakes: failFetch(),
+    log: () => {},
+  });
+  assert.equal(cleared.status, "partial");
+  assert.deepEqual(cleared.failedSources, ["quakes"]);
+  assert.deepEqual(cleared.events.map((e) => e.kind), ["warning-cleared"]);
+  assert.deepEqual(cleared.nextState.quakes, outcome.nextState.quakes);
+  assert.deepEqual(cleared.nextState.warnings, {});
+});
+
+test("pollOnce: both sources failing skips cycle and keeps state", async () => {
   const prev = snapshotState([heavyRain], [quake1]);
   const outcome = await pollOnce({
     prev,
     sinks: [createStdoutSink(() => assert.fail("must not notify"))],
-    fetchWarnings: async () => ({
-      ok: false,
-      error: { kind: "network", message: "offline" },
-    }),
-    fetchQuakes: okQuakes([]),
+    fetchWarnings: failFetch(),
+    fetchQuakes: failFetch(),
     log: () => {},
   });
   assert.equal(outcome.status, "fetch-failed");
+  assert.deepEqual(outcome.failedSources, ["warnings", "quakes"]);
   assert.equal(outcome.events.length, 0);
   assert.equal(outcome.nextState, prev);
-  assert.match(outcome.errors[0], /warnings fetch failed/);
+  assert.equal(outcome.errors.length, 2);
+});
+
+test("pollOnce: configuration error fails the whole cycle, no partial advance", async () => {
+  // An unknown --area (not-found/unknown-area) is a typo, not an outage: advancing
+  // quakes would baseline them while warnings silently never work.
+  const outcome = await pollOnce({
+    prev: null,
+    sinks: [createStdoutSink(() => assert.fail("must not notify"))],
+    fetchWarnings: async () => ({
+      ok: false,
+      error: { kind: "not-found", code: "unknown-area", message: "unknown warning area" },
+    }),
+    fetchQuakes: okQuakes([quake1]),
+    log: () => {},
+  });
+  assert.equal(outcome.status, "fetch-failed");
+  assert.deepEqual(outcome.failedSources, ["warnings"]);
+  assert.equal(outcome.nextState, null);
+  assert.deepEqual(outcome.events, []);
+});
+
+test("pollOnce: bulletin-missing is an upstream outage (partial), not config", async () => {
+  // Aggregated bulletin absent from the JMA feed: quakes must still
+  // advance/notify; halting everything would defeat source decoupling.
+  const printed = [];
+  const outcome = await pollOnce({
+    prev: null,
+    sinks: [createStdoutSink((line) => printed.push(line))],
+    fetchWarnings: async () => ({
+      ok: false,
+      error: { kind: "not-found", code: "bulletin-missing", message: "no bulletin in feed" },
+    }),
+    fetchQuakes: okQuakes([quake1]),
+    notifyInitial: true,
+    log: () => {},
+  });
+  assert.equal(outcome.status, "partial");
+  assert.deepEqual(outcome.failedSources, ["warnings"]);
+  assert.ok(outcome.nextState);
+  assert.ok(printed.length >= 1, "quake notification still sent");
+});
+
+test("pollOnce: pending retries run during a partial cycle", async () => {
+  const prev = snapshotState([heavyRain], [quake1]);
+  prev.pending = [{
+    sink: "stdout",
+    attempts: 1,
+    firstFailedAt: "2026-12-09T00:00:00.000Z",
+    lastError: "boom",
+    event: {
+      kind: "warning-new",
+      key: "140000|03",
+      title: "警報・注意報: 神奈川県: 大雨警報",
+      body: "body",
+      source: warnSource,
+    },
+  }];
+  const printed = [];
+  const outcome = await pollOnce({
+    prev,
+    sinks: [createStdoutSink((line) => printed.push(line))],
+    fetchWarnings: failFetch(),
+    fetchQuakes: okQuakes([quake1]),
+    now: () => new Date("2026-12-09T01:00:00.000Z"),
+    log: () => {},
+  });
+  assert.equal(outcome.status, "partial");
+  assert.equal(printed.length, 1);
+  assert.equal(outcome.pendingNotifications, 0);
+  assert.equal(outcome.nextState.pending, undefined);
+});
+
+test("pollOnce: first-run partial baselines the failed source on recovery", async () => {
+  const printed = [];
+  const sinks = [createStdoutSink((line) => printed.push(line))];
+  // First run: warnings down, quakes baseline silently.
+  const first = await pollOnce({
+    prev: null,
+    sinks,
+    fetchWarnings: failFetch(),
+    fetchQuakes: okQuakes([quake1]),
+    log: () => {},
+  });
+  assert.equal(first.status, "partial");
+  assert.equal(first.baseline, true);
+  assert.deepEqual(first.nextState.baselined, { warnings: false, quakes: true });
+  // State round-trips through the file format.
+  const parsed = parseState(serializeState(first.nextState));
+  assert.equal(parsed.ok, true);
+  assert.deepEqual(parsed.data.baselined, { warnings: false, quakes: true });
+  // Malformed baselined flags are rejected fail-closed.
+  const bad = { ...first.nextState, baselined: { warnings: "no", quakes: true } };
+  assert.equal(parseState(serializeState(bad)).ok, false);
+
+  // Recovery: active warnings baseline silently (no flood), while a
+  // genuinely new quake still notifies.
+  const second = await pollOnce({
+    prev: first.nextState,
+    sinks,
+    fetchWarnings: okWarnings([heavyRain, strongWind]),
+    fetchQuakes: okQuakes([quake2, quake1]),
+    log: () => {},
+  });
+  assert.equal(second.status, "ok");
+  assert.deepEqual(second.events.map((e) => e.kind), ["quake-new"]);
+  assert.equal(second.nextState.baselined, undefined);
+  assert.equal(Object.keys(second.nextState.warnings).length, 2);
+
+  // From then on warning diffs are normal again.
+  const third = await pollOnce({
+    prev: second.nextState,
+    sinks,
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([quake2, quake1]),
+    log: () => {},
+  });
+  assert.deepEqual(third.events.map((e) => e.kind), ["warning-cleared"]);
+});
+
+test("pollOnce: config change during a source failure re-baselines on recovery", async () => {
+  const prev = snapshotState([heavyRain], [quake1], new Date(), { area: "神奈川" });
+  const sinks = [createStdoutSink(() => {})];
+  // Area widens while the warnings fetch is down: the old-area
+  // snapshot must not be diffed against the new area later.
+  const partial = await pollOnce({
+    prev,
+    sinks,
+    area: "東京",
+    fetchWarnings: failFetch(),
+    fetchQuakes: okQuakes([quake1]),
+    log: () => {},
+  });
+  assert.equal(partial.status, "partial");
+  assert.deepEqual(partial.nextState.baselined, { warnings: false, quakes: true });
+  const recovered = await pollOnce({
+    prev: partial.nextState,
+    sinks,
+    area: "東京",
+    fetchWarnings: okWarnings([strongWind]),
+    fetchQuakes: okQuakes([quake1]),
+    log: () => {},
+  });
+  assert.equal(recovered.status, "ok");
+  assert.deepEqual(recovered.events, []);
 });
 
 test("pollOnce: sink failure is reported, other sinks still receive", async () => {
@@ -1010,4 +1199,37 @@ test("garbage attribution never reaches a notification (fail-closed)", async () 
     },
   }];
   assert.equal(parseState(serializeState(state)).ok, false);
+});
+
+test("sendTestNotification sends a labelled test event to every sink", async () => {
+  const received = [];
+  const sinks = [
+    { name: "a", send: async (e) => { received.push(e); return { ok: true }; } },
+    { name: "b", send: async () => ({ ok: false, error: "boom" }) },
+    { name: "c", send: async () => { throw new Error("thrown"); } },
+  ];
+  const res = await sendTestNotification(sinks, {
+    now: new Date("2026-12-09T01:00:00.000Z"),
+  });
+  assert.equal(res.ok, true);
+  assert.deepEqual(res.data.sent, ["a"]);
+  assert.deepEqual(res.data.failures, [
+    { sink: "b", error: "boom" },
+    { sink: "c", error: "thrown" },
+  ]);
+  assert.equal(received[0].kind, "test");
+  assert.match(received[0].title, /テスト通知/);
+  assert.match(received[0].body, /実際の警報・地震ではありません/);
+  assert.match(formatEventMessage(received[0]), /出典: safety-kit-jp watcher/);
+});
+
+test("sendTestNotification validates sinks/locale/now fail-closed", async () => {
+  for (const bad of [[], null, [{ name: "x" }], [{ send: async () => ({ ok: true }) }]]) {
+    const res = await sendTestNotification(bad);
+    assert.equal(res.ok, false, JSON.stringify(bad));
+    assert.equal(res.error.kind, "invalid-input");
+  }
+  const sink = [{ name: "a", send: async () => ({ ok: true }) }];
+  assert.equal((await sendTestNotification(sink, { locale: "xx" })).ok, false);
+  assert.equal((await sendTestNotification(sink, { now: new Date("bad") })).ok, false);
 });

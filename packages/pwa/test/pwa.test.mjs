@@ -13,6 +13,7 @@ import {
   SHELL_CACHE,
   SHELL_FILES,
   cacheBustingUrl,
+  dataFreshness,
   formatDistance,
   haversineKm,
   isOwnCacheName,
@@ -366,4 +367,32 @@ test("build script assembles a complete dist/ with validated data", () => {
   } finally {
     rmSync(out, { recursive: true, force: true });
   }
+});
+
+test("dataFreshness flags bundled data older than 30 days, null when unknown", () => {
+  const now = new Date("2026-12-09T00:00:00.000Z");
+  assert.deepEqual(dataFreshness("2026-12-08T00:00:00.000Z", now), { ageDays: 1, stale: false });
+  assert.deepEqual(dataFreshness("2026-10-01T00:00:00.000Z", now), { ageDays: 69, stale: true });
+  for (const bad of [undefined, null, "", "not-a-date", 42]) {
+    assert.equal(dataFreshness(bad, now), null, JSON.stringify(bad));
+  }
+  // Future retrievedAt is indeterminate, never fresh.
+  assert.equal(dataFreshness("2027-01-01T00:00:00.000Z", now), null);
+  assert.equal(dataFreshness("2999-01-01T00:00:00.000Z", now), null);
+});
+
+test("parsePrefectureData carries the file generation date, null when absent", () => {
+  const row = [0, "避難場所", "住所", 35.4, 139.6, 1, "市", "E1"];
+  const dated = parsePrefectureData({
+    prefecture: "神奈川県", code: "14",
+    retrievedAt: "2026-10-01T00:00:00.000Z", rows: [row],
+  });
+  assert.equal(dated.retrievedAt, "2026-10-01T00:00:00.000Z");
+  // Old saved copy without a date: unknown, never borrowed/fresh.
+  const undated = parsePrefectureData({ prefecture: "神奈川県", code: "14", rows: [row] });
+  assert.equal(undated.retrievedAt, null);
+  const garbage = parsePrefectureData({
+    prefecture: "神奈川県", code: "14", retrievedAt: "garbage", rows: [row],
+  });
+  assert.equal(garbage.retrievedAt, null);
 });

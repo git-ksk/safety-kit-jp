@@ -974,3 +974,23 @@ test("importing the cli library entry does not run the CLI or exit", async () =>
   assert.equal(await lib.main(["--help"]), 0);
   assert.equal(await lib.main(["no-such-command"]), 2);
 });
+
+test("watch --test-notification sends to stdout sink without polling or state", (t) => {
+  const state = stateDir(t);
+  const r = run(["watch", "--test-notification"], { scenario: "ok" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /【テスト通知】safety-kit-jp watcher/);
+  assert.match(r.stdout, /実際の警報・地震ではありません/);
+  assert.match(r.stdout, /\[watch\] テスト通知を送信しました: stdout/);
+  assert.equal(r.requests.length, 0);
+  assert.equal(existsSync(state), false);
+});
+
+test("watch --test-notification rejects polling/dry-run combinations", () => {
+  for (const extra of [["--once"], ["--dry-run"], ["--interval", "300"], ["--state", "/tmp/x.json"]]) {
+    const r = run(["watch", "--test-notification", ...extra], { scenario: "ok" });
+    assert.equal(r.status, 2, extra.join(" "));
+    assert.match(r.stderr, /--test-notification は .* と併用できません/);
+    assert.equal(r.requests.length, 0);
+  }
+});

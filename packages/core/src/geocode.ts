@@ -25,6 +25,25 @@ import {
  * fabricates coordinates. Make a single request per lookup and do not
  * bulk-geocode against it.
  *
+ * Terms check (2026-12-09): the endpoint is not mentioned in the GSI
+ * content terms (国土地理院コンテンツ利用規約, revised 2025-11-20,
+ * PDL1.0), which instead say content obtained via API integration
+ * with external databases follows the provider's terms. GSI has
+ * explained (gsi-cyberjapan/gsimaps issue #29) that address search in
+ * GSI Maps uses the University of Tokyo CSIS Simple Geocoding
+ * experiment. Its terms (https://geocode.csis.u-tokyo.ac.jp/home/
+ * simple-geocoding/simple-geocoding-tems-of-use/) count developers /
+ * providers / users of software that calls the engine indirectly as
+ * participants, and require a visible "CSISシンプルジオコーディング
+ * 実験を利用" notice (with a link where possible) in standalone and
+ * web applications; the experiment may be limited or ended without
+ * notice. That is why GSI_ADDRESS_SEARCH_SOURCE_NAME carries the CSIS
+ * notice: every output path prints it as the source attribution.
+ * Distribution note: each user's environment calls the endpoint
+ * directly (no proxy, no bundled results); the address string is sent
+ * to GSI. Do not add caching/redistribution of results or bulk
+ * lookups without re-checking these terms.
+ *
  * The search is fuzzy: unrelated candidates are mixed in and the
  * first hit is NOT guaranteed to be the intended address. That is why
  * this module always returns the full candidate list plus an explicit
@@ -36,7 +55,7 @@ export const GSI_ADDRESS_SEARCH_URL =
   "https://msearch.gsi.go.jp/address-search/AddressSearch";
 
 export const GSI_ADDRESS_SEARCH_SOURCE_NAME =
-  "国土地理院 住所検索（地理院地図）";
+  "国土地理院 住所検索（地理院地図）／CSISシンプルジオコーディング実験を利用";
 
 export interface GeocodeCandidate {
   /** Address / place title as returned by GSI, e.g. 神奈川県横浜市西区高島 */

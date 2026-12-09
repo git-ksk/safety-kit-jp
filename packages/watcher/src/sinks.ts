@@ -29,7 +29,9 @@ export type WatchEventKind =
   | "warning-cleared"
   | "quake-new"
   /** The fetched quake window may have skipped unnotified quakes. */
-  | "quake-gap";
+  | "quake-gap"
+  /** Operator-requested test notification (never queued in state). */
+  | "test";
 
 export interface WatchEvent {
   kind: WatchEventKind;
@@ -356,4 +358,84 @@ export function createMacOsSink(
       return sinkOk();
     },
   };
+}
+
+export interface TestNotificationResult {
+  /** Names of sinks that accepted the test notification. */
+  sent: string[];
+  /** Per-sink failures; other sinks are still tried. */
+  failures: { sink: string; error: string }[];
+}
+
+/**
+ * Send one clearly-labelled test notification to every sink, so an
+ * operator can verify ntfy/Discord/macOS configuration before relying
+ * on it. This does not poll, diff, or touch watcher state, and the
+ * message states it is not a real warning/quake. Sink failures are
+ * collected per sink (a throwing sink counts as a failure) instead of
+ * stopping the remaining sinks.
+ */
+export async function sendTestNotification(
+  sinks: NotificationSink[],
+  options: { now?: Date; locale?: WarningLocale } = {},
+): Promise<Result<TestNotificationResult>> {
+  if (!Array.isArray(sinks) || sinks.length === 0) {
+    return err("invalid-input", "sinks must be a non-empty array");
+  }
+  for (const [i, sink] of sinks.entries()) {
+    if (
+      typeof sink !== "object" || sink === null ||
+      typeof sink.name !== "string" || sink.name.length === 0 ||
+      typeof sink.send !== "function"
+    ) {
+      return err("invalid-input", `sinks[${i}] must have a name and a send function`);
+    }
+  }
+  const locale = options.locale ?? "ja";
+  if (locale !== "ja" && locale !== "easy" && locale !== "en") {
+    return err("invalid-input", `locale must be one of ja | easy | en, got ${String(locale)}`);
+  }
+  const now = options.now ?? new Date();
+  if (!(now instanceof Date) || Number.isNaN(now.getTime())) {
+    return err("invalid-input", "now must be a valid Date");
+  }
+  const texts = {
+    ja: {
+      title: "【テスト通知】safety-kit-jp watcher",
+      body: "これは通知先設定の確認用テスト通知です。実際の警報・地震ではありません。",
+    },
+    easy: {
+      title: "【テストのお知らせ】safety-kit-jp watcher",
+      body: "これは、知らせが届くか確かめるためのテストです。本当の警報や地震ではありません。",
+    },
+    en: {
+      title: "[Test notification] safety-kit-jp watcher",
+      body: "This is a test to verify your notification destination. It is not a real warning or earthquake.",
+    },
+  }[locale];
+  const event: WatchEvent = {
+    kind: "test",
+    key: `test|${now.toISOString()}`,
+    title: texts.title,
+    body: texts.body,
+    source: {
+      name: "safety-kit-jp watcher（テスト通知）",
+      url: "https://github.com/git-ksk/safety-kit-jp",
+      retrievedAt: now.toISOString(),
+    },
+    occurredAt: now.toISOString(),
+    locale,
+  };
+  const sent: string[] = [];
+  const failures: { sink: string; error: string }[] = [];
+  for (const sink of sinks) {
+    try {
+      const res = await sink.send(event);
+      if (res?.ok) sent.push(sink.name);
+      else failures.push({ sink: sink.name, error: res?.error ?? "sink returned no result" });
+    } catch (e) {
+      failures.push({ sink: sink.name, error: (e as Error)?.message ?? String(e) });
+    }
+  }
+  return ok({ sent, failures }, event.source);
 }

@@ -142,7 +142,16 @@ export function parsePrefectureData(parsed) {
       "避難所データが空です（件数0のため破損と判断し、保存済みデータは置き換えません）",
     );
   }
-  return { prefecture: parsed.prefecture, code: parsed.code, records, skipped };
+  // Generation date of THIS file (embedded by the data update /
+  // PWA build). Freshness must be judged from the data actually
+  // searched, never from a separately cached manifest. Absent or
+  // invalid -> null (unknown, never fresh).
+  const retrievedAt =
+    typeof parsed.retrievedAt === "string" &&
+    !Number.isNaN(Date.parse(parsed.retrievedAt))
+      ? parsed.retrievedAt
+      : null;
+  return { prefecture: parsed.prefecture, code: parsed.code, records, skipped, retrievedAt };
 }
 
 /**
@@ -294,6 +303,26 @@ export function refreshPlan(prefectureCode) {
     manifest: "data/manifest.json",
     prefecture: `data/${pref.code}.json`,
   };
+}
+
+/** Days after which bundled data is flagged stale (mirrors @safety-kit-jp/data). */
+export const DATA_STALE_AFTER_DAYS = 30;
+
+/**
+ * Freshness of the bundled dataset from its manifest retrievedAt.
+ * Returns null when it cannot be determined: callers must show the
+ * date as unknown, never as fresh.
+ */
+export function dataFreshness(retrievedAt, now = new Date()) {
+  if (typeof retrievedAt !== "string" || retrievedAt === "") return null;
+  const retrievedMs = Date.parse(retrievedAt);
+  const nowMs = now instanceof Date ? now.getTime() : Number.NaN;
+  if (Number.isNaN(retrievedMs) || Number.isNaN(nowMs)) return null;
+  // Future date = indeterminate, never fresh age 0 (would suppress
+  // the stale warning forever on corrupt/mis-dated data).
+  if (retrievedMs > nowMs) return null;
+  const ageDays = Math.floor((nowMs - retrievedMs) / 86_400_000);
+  return { ageDays, stale: ageDays > DATA_STALE_AFTER_DAYS };
 }
 
 /** Human-readable distance: metres under 1 km, else km with 1 decimal. */
