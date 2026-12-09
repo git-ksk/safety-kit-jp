@@ -124,6 +124,7 @@ const SURFACE = {
       "SearchSheltersOptions",
       "ShelterHit",
       "ShelterSearchData",
+      "SourceInfo",
     ],
   },
   "mcp": {
