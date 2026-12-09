@@ -2,8 +2,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   DOWNLOAD_TIMEOUT_MS,
+  MAX_CSV_BYTES,
   convertCsv,
   downloadCsv,
+  readBoundedText,
   isDataUnchanged,
   manifestsEqualIgnoringRetrievedAt,
   parseCsv,
@@ -76,6 +78,32 @@ test("downloadCsv fails closed on HTTP errors", async () => {
     downloadCsv("https://example.invalid/x.csv", fetchImpl),
     /HTTP 503/,
   );
+});
+
+test("downloadCsv rejects a declared content-length over the cap", async () => {
+  const fetchImpl = async () =>
+    new Response("a,b\n", {
+      headers: { "content-length": String(MAX_CSV_BYTES + 1) },
+    });
+  await assert.rejects(
+    downloadCsv("https://example.invalid/x.csv", fetchImpl),
+    /exceeded/,
+  );
+});
+
+test("readBoundedText rejects a streamed body over the cap", async () => {
+  const stream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode("x".repeat(64)));
+      controller.enqueue(new TextEncoder().encode("y".repeat(64)));
+      controller.close();
+    },
+  });
+  await assert.rejects(
+    readBoundedText(new Response(stream), 100),
+    /exceeded 100 bytes/,
+  );
+  assert.equal(await readBoundedText(new Response("a,b\n"), 100), "a,b\n");
 });
 
 // --- sanity checks (fail-closed beyond empty/>50% drop) ---
