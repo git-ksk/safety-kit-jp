@@ -128,8 +128,15 @@ export function isValidAttribution(source: unknown): source is SourceInfo {
   );
 }
 
-/** Format one event as a plain-text notification message. */
-export function formatEventMessage(event: WatchEvent): string {
+/**
+ * Format one event as head (title + body) and tail (places, time,
+ * source attribution, retrieved-at, disclaimer). Sinks with a length
+ * limit truncate the head only, so attribution is never cut off.
+ */
+function formatEventMessageParts(event: WatchEvent): {
+  head: string;
+  tail: string;
+} {
   // No Result channel: a malformed event / unknown locale would crash
   // on the label lookup or emit an unattributed message, so reject
   // loudly instead. Events built by pollOnce/parseState always pass.
@@ -173,19 +180,25 @@ export function formatEventMessage(event: WatchEvent): string {
     event.urgency === "critical"
       ? criticalPrefix(locale) + event.title
       : event.title;
-  const lines = [title, event.body];
+  const tail: string[] = [];
   if (event.places?.length) {
-    lines.push(
+    tail.push(
       `${labels.places}: ${event.places.join(locale === "en" ? ", " : "・")}`,
     );
   }
-  if (event.occurredAt) lines.push(`${labels.time}: ${event.occurredAt}`);
-  lines.push(`${labels.source}: ${event.source.name} ${event.source.url}`);
-  lines.push(`${labels.retrieved}: ${event.source.retrievedAt}`);
-  lines.push(
+  if (event.occurredAt) tail.push(`${labels.time}: ${event.occurredAt}`);
+  tail.push(`${labels.source}: ${event.source.name} ${event.source.url}`);
+  tail.push(`${labels.retrieved}: ${event.source.retrievedAt}`);
+  tail.push(
     locale === "ja" ? SHORT_DISCLAIMER : LOCALIZED_WARNINGS_DISCLAIMER[locale],
   );
-  return lines.join("\n");
+  return { head: [title, event.body].join("\n"), tail: tail.join("\n") };
+}
+
+/** Format one event as a plain-text notification message. */
+export function formatEventMessage(event: WatchEvent): string {
+  const { head, tail } = formatEventMessageParts(event);
+  return `${head}\n${tail}`;
 }
 
 export type SinkResult =
@@ -337,6 +350,13 @@ async function postToSink(
       method: "POST",
       headers: { "user-agent": USER_AGENT, ...init.headers },
       body: init.body,
+      // Never follow redirects: the target URL is a credential and
+      // the body can carry registered-place names. A 307/308 would
+      // re-POST both to the redirect target, and a 200 there would
+      // report delivery the intended destination never received
+      // (so the alert would not be retried). Same policy as core
+      // upstream fetches: a 3xx is a delivery failure.
+      redirect: "error",
       signal: AbortSignal.timeout(timeout.data),
     });
   } catch (e) {
@@ -439,18 +459,37 @@ export function createDiscordSink(
       async send(event) {
         // Sink failures are values, never throws (see module comment):
         // a malformed event must not crash the loop via this sink.
-        let message: string;
+        let head: string;
+        let tail: string;
         try {
-          message = formatEventMessage(event);
+          ({ head, tail } = formatEventMessageParts(event));
         } catch (e) {
           return sinkErr(
             `Discord sink failed: ${(e as Error)?.message ?? String(e)}`,
           );
         }
-        const content =
-          message.length > DISCORD_CONTENT_LIMIT
-            ? `${message.slice(0, DISCORD_CONTENT_LIMIT - 1)}…`
-            : message;
+        // Truncate the head only: places/time/source/retrieved-at/
+        // disclaimer live in the tail and must survive, or the
+        // relayed alert loses its attribution. If the tail alone
+        // cannot fit, fail closed instead of sending unattributed.
+        const marker = "…（本文を省略）";
+        let content: string;
+        if (head.length + 1 + tail.length <= DISCORD_CONTENT_LIMIT) {
+          content = `${head}\n${tail}`;
+        } else if (marker.length + 1 + tail.length > DISCORD_CONTENT_LIMIT) {
+          return sinkErr(
+            "Discord sink failed: attribution tail exceeds the " +
+              `${DISCORD_CONTENT_LIMIT}-char content limit; not sending unattributed`,
+          );
+        } else {
+          const room =
+            DISCORD_CONTENT_LIMIT - marker.length - 1 - tail.length - 1;
+          let cut = head.slice(0, room);
+          // Do not split a surrogate pair at the cut.
+          const last = cut.charCodeAt(cut.length - 1);
+          if (last >= 0xd800 && last <= 0xdbff) cut = cut.slice(0, -1);
+          content = `${cut}\n${marker}\n${tail}`;
+        }
         return postToSink(
           "Discord webhook",
           url,

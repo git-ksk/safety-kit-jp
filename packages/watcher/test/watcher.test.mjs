@@ -196,6 +196,34 @@ test("discord sink posts JSON content and truncates to the limit", async () => {
   const payload = JSON.parse(calls[0].init.body);
   assert.ok(payload.content.length <= 2000);
   assert.match(payload.content, /大雨警報/);
+  // Truncation cuts the body, never the attribution tail.
+  assert.match(payload.content, /本文を省略/);
+  assert.match(payload.content, /出典: 気象庁/);
+  assert.match(payload.content, /取得時刻: 2026-12-09T00:00:00\.000Z/);
+  assert.match(payload.content, /公式の緊急速報の代替ではありません/);
+});
+
+test("http sinks refuse redirects instead of re-posting to the target", async () => {
+  const [event] = diffState(null, [], [quake1], sources, { notifyInitial: true });
+  for (const make of [
+    (fetchFn) => createNtfySink("https://ntfy.example.invalid/topic", { fetchFn }),
+    (fetchFn) =>
+      createDiscordSink("https://discord.example.invalid/webhook/secret", { fetchFn }),
+  ]) {
+    const calls = [];
+    const sink = make(async (url, init) => {
+      calls.push({ url, init });
+      if (init.redirect === "error") {
+        throw new TypeError("fetch failed: redirect mode is set to error");
+      }
+      return new Response("ok", { status: 200 });
+    }).data;
+    const res = await sink.send(event);
+    assert.equal(calls[0].init.redirect, "error");
+    // A redirect is a delivery failure (retried), never a success
+    // reported by some other destination.
+    assert.equal(res.ok, false);
+  }
 });
 
 test("sink failures are values and never leak the target URL", async () => {
