@@ -77,6 +77,7 @@ test("docs: sources and disclaimer pages keep the fail-closed caveats", () => {
   for (const s of [
     "ハザードマップポータルサイト",
     "公式に公開されたAPIではなく",
+    "CSISシンプルジオコーディング実験を利用",
     "試験公開",
     "PDL1.0",
     "同梱・再配布せず",

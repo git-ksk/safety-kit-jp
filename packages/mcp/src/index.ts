@@ -250,7 +250,7 @@ export const TOOLS = [
       "exact・normalized-match・single のときだけ selection.candidate を使ってよく、" +
       "ambiguous のときは勝手に選ばず候補をユーザーに示して住所の詳細化を求めること。" +
       "座標が決まったら search_shelters / get_hazard / get_elevation / get_seismic_hazard に lat / lon として渡す。" +
-      "出典：国土地理院 住所検索（地理院地図）。",
+      "出典：国土地理院 住所検索（地理院地図）／CSISシンプルジオコーディング実験を利用。住所文字列は国土地理院へ送信される。1住所1リクエストとし大量取得しないこと。",
     inputSchema: {
       type: "object",
       properties: {
