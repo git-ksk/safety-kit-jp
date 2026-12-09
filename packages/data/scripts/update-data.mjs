@@ -133,7 +133,18 @@ function splitPrefecture(prefAndCity) {
   return null;
 }
 
-function convert(csvText, kind, expectedDisasterCols) {
+// Generous Japan bounding box (incl. remote islands). Coordinates
+// outside it indicate a format change (e.g. lat/lon swapped), not a
+// real shelter: such rows are skipped and counted, and a surge
+// fails the whole update closed (see validateSanity).
+export const COORDINATE_BOUNDS = {
+  latMin: 20,
+  latMax: 47,
+  lonMin: 122,
+  lonMax: 154,
+};
+
+export function convertCsv(csvText, kind, expectedDisasterCols) {
   const rows = parseCsv(csvText);
   const header = rows[0];
   const idx = (name) => {
@@ -151,18 +162,37 @@ function convert(csvText, kind, expectedDisasterCols) {
 
   const byPref = new Map();
   let skipped = 0;
+  let invalidCoordinates = 0;
+  let invalidDisasterValues = 0;
+  let zeroMask = 0;
+  const maskBitCounts = DISASTER_COLUMNS.map(() => 0);
   for (const r of rows.slice(1)) {
     const lat = Number(r[iLat]);
     const lon = Number(r[iLon]);
     const split = splitPrefecture(r[iPrefCity] ?? "");
-    if (!split || !Number.isFinite(lat) || !Number.isFinite(lon) || lat === 0 || lon === 0) {
+    const coordsOk =
+      Number.isFinite(lat) && Number.isFinite(lon) &&
+      lat >= COORDINATE_BOUNDS.latMin && lat <= COORDINATE_BOUNDS.latMax &&
+      lon >= COORDINATE_BOUNDS.lonMin && lon <= COORDINATE_BOUNDS.lonMax;
+    if (!coordsOk) invalidCoordinates++;
+    if (!split || !coordsOk) {
       skipped++;
       continue;
     }
     let mask = 0;
     iDisaster.forEach((col, bit) => {
-      if ((r[col] ?? "").trim() === "1") mask |= 1 << bit;
+      const value = (r[col] ?? "").trim();
+      if (value === "1") {
+        mask |= 1 << bit;
+        maskBitCounts[bit]++;
+      } else if (value !== "" && value !== "0") {
+        // e.g. the upstream marker changes from "1" to "○": count it
+        // so validateSanity can fail closed instead of silently
+        // producing all-zero disaster masks.
+        invalidDisasterValues++;
+      }
     });
+    if (expectedDisasterCols && mask === 0) zeroMask++;
     const row = [
       kind,
       r[iName] ?? "",
@@ -176,7 +206,115 @@ function convert(csvText, kind, expectedDisasterCols) {
     if (!byPref.has(split.prefecture)) byPref.set(split.prefecture, []);
     byPref.get(split.prefecture).push(row);
   }
-  return { byPref, total: rows.length - 1, skipped };
+  return {
+    byPref,
+    total: rows.length - 1,
+    skipped,
+    invalidCoordinates,
+    invalidDisasterValues,
+    zeroMask,
+    maskBitCounts,
+  };
+}
+
+/**
+ * Fail-closed sanity checks beyond "empty / >50% total drop".
+ * A weekly automated update must never silently absorb an upstream
+ * format change: a prefecture vanishing, a skipped-row surge,
+ * out-of-range coordinates, or disaster-mask columns that stop
+ * parsing as "1" all refuse the write and leave the bundled data
+ * untouched for a human to review. Thresholds are set against the
+ * observed bundled data (2026-12: skipped 0, zero-mask 0, every
+ * prefecture >= 1,135 rows, every disaster bit >= 10,749 sites)
+ * with headroom for ordinary upstream churn.
+ *
+ * Returns a summary (lines for logs/PR bodies + per-prefecture
+ * deltas vs the existing manifest) when the data looks sane;
+ * throws listing every violation otherwise.
+ */
+export function validateSanity({ emergency, shelter, prefectureCounts, existingManifest }) {
+  const problems = [];
+  const counts = {
+    emergency: [...emergency.byPref.values()].reduce((a, r) => a + r.length, 0),
+    shelter: [...shelter.byPref.values()].reduce((a, r) => a + r.length, 0),
+  };
+  for (const [label, converted, count] of [
+    ["emergency", emergency, counts.emergency],
+    ["shelter", shelter, counts.shelter],
+  ]) {
+    if (count === 0) problems.push(`${label} dataset is empty`);
+    const skippedLimit = Math.max(10, Math.floor(converted.total * 0.001));
+    if (converted.skipped > skippedLimit) {
+      problems.push(
+        `${label} skipped rows surged to ${converted.skipped} ` +
+          `(limit ${skippedLimit} of ${converted.total} rows; ` +
+          `invalidCoordinates=${converted.invalidCoordinates})`,
+      );
+    }
+    if (converted.invalidDisasterValues > 0) {
+      problems.push(
+        `${label} disaster columns contain ${converted.invalidDisasterValues} ` +
+          `values other than "1"/"0"/blank (upstream format change?)`,
+      );
+    }
+    const before = existingManifest?.counts?.[label];
+    if (typeof before === "number" && before > 0 && count < before / 2) {
+      problems.push(`${label} count dropped from ${before} to ${count} (>50% drop)`);
+    }
+  }
+  const zeroMaskLimit = Math.max(10, Math.floor(counts.emergency * 0.01));
+  if (emergency.zeroMask > zeroMaskLimit) {
+    problems.push(
+      `emergency sites with disasterMask=0 surged to ${emergency.zeroMask} ` +
+        `(limit ${zeroMaskLimit})`,
+    );
+  }
+  emergency.maskBitCounts.forEach((bitCount, bit) => {
+    if (bitCount === 0) {
+      problems.push(
+        `disaster column ${DISASTER_COLUMNS[bit]} has 0 designated sites ` +
+          `(upstream format change?)`,
+      );
+    }
+  });
+  const deltas = [];
+  for (const pref of PREFECTURES) {
+    const after = prefectureCounts[pref] ?? 0;
+    const before = existingManifest?.prefectureCounts?.[pref];
+    if (after === 0) {
+      problems.push(`prefecture ${pref} has 0 rows`);
+    }
+    if (typeof before === "number" && before > 0) {
+      deltas.push({ prefecture: pref, before, after, delta: after - before });
+      if (after < before * 0.8 && before - after > 50) {
+        problems.push(
+          `prefecture ${pref} dropped from ${before} to ${after} ` +
+            `(>20% and >50 rows)`,
+        );
+      }
+    }
+  }
+  if (problems.length > 0) {
+    throw new Error(
+      `refusing to write dataset (sanity check failed):\n- ${problems.join("\n- ")}`,
+    );
+  }
+  const changed = deltas.filter((d) => d.delta !== 0);
+  const lines = [
+    `sanity: emergency=${counts.emergency} shelter=${counts.shelter} ` +
+      `skippedEmergency=${emergency.skipped} skippedShelter=${shelter.skipped} ` +
+      `invalidCoordinates=${emergency.invalidCoordinates + shelter.invalidCoordinates}`,
+    `sanity: disasterMask zero=${emergency.zeroMask} ` +
+      `bitCounts=${emergency.maskBitCounts.join(",")} ` +
+      `(order: ${["flood","landslide","storm-surge","earthquake","tsunami","fire","inland-flood","volcano"].join(",")})`,
+    changed.length === 0
+      ? "sanity: per-prefecture counts unchanged"
+      : "sanity: per-prefecture deltas: " +
+        changed
+          .map((d) => `${d.prefecture} ${d.before}->${d.after} (${d.delta >= 0 ? "+" : ""}${d.delta})`)
+          .join(", "),
+  ];
+  return { counts, deltas, lines };
 }
 
 /** Manifest copy without the retrieval timestamp, for change detection. */
@@ -251,8 +389,8 @@ async function main() {
   console.log(`downloading ${SHELTER_CSV_URL}`);
   const shelterCsv = await downloadCsv(SHELTER_CSV_URL);
 
-  const emergency = convert(emergencyCsv, 0, true);
-  const shelter = convert(shelterCsv, 1, false);
+  const emergency = convertCsv(emergencyCsv, 0, true);
+  const shelter = convertCsv(shelterCsv, 1, false);
 
   const counts = {
     emergency: [...emergency.byPref.values()].reduce((a, r) => a + r.length, 0),
@@ -261,31 +399,28 @@ async function main() {
     skippedShelter: shelter.skipped,
   };
 
-  // Fail closed: never replace bundled data with an empty or drastically
-  // shrunken dataset, which would indicate an upstream format change or a
-  // partial download rather than a real change.
-  if (counts.emergency === 0 || counts.shelter === 0) {
-    throw new Error(
-      `refusing to write empty dataset (emergency=${counts.emergency} shelter=${counts.shelter})`,
-    );
-  }
   const existingManifestText = await readIfExists(join(dataDir, "manifest.json"));
   const existingManifest = existingManifestText
     ? JSON.parse(existingManifestText)
     : null;
-  if (existingManifest?.counts) {
-    for (const key of ["emergency", "shelter"]) {
-      const before = existingManifest.counts[key];
-      if (typeof before === "number" && before > 0 && counts[key] < before / 2) {
-        throw new Error(
-          `refusing to write dataset: ${key} count dropped from ${before} to ${counts[key]} (>50% drop)`,
-        );
-      }
-    }
+  const prefectureCounts = {};
+  for (const pref of PREFECTURES) {
+    prefectureCounts[pref] =
+      (emergency.byPref.get(pref)?.length ?? 0) +
+      (shelter.byPref.get(pref)?.length ?? 0);
   }
+  // Fail closed: never replace bundled data with an empty, shrunken,
+  // or format-shifted dataset (see validateSanity). The summary
+  // lines go to the log and, in CI, into the data-update PR body.
+  const sanity = validateSanity({
+    emergency,
+    shelter,
+    prefectureCounts,
+    existingManifest,
+  });
+  for (const line of sanity.lines) console.log(line);
 
   const retrievedAt = new Date().toISOString();
-  const prefectureCounts = {};
   const nextFiles = [];
   let totalBytes = 0;
   for (let i = 0; i < PREFECTURES.length; i++) {
@@ -295,7 +430,6 @@ async function main() {
       ...(emergency.byPref.get(pref) ?? []),
       ...(shelter.byPref.get(pref) ?? []),
     ];
-    prefectureCounts[pref] = rows.length;
     // Embed the generation date in each file: consumers cache files
     // independently of the manifest, and freshness must travel with
     // the data actually searched.

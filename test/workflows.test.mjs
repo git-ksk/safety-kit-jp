@@ -74,3 +74,18 @@ test("data-update documents the repo setting required for PR creation", () => {
   assert.match(dataUpdate, /can_approve_pull_request_reviews/);
   assert.match(dataUpdate, /Allow GitHub Actions to create and approve pull requests/);
 });
+
+test("data-update write token is absent until the final push/PR step", () => {
+  assert.match(dataUpdate, /persist-credentials: false/);
+  assert.doesNotMatch(dataUpdate, /persist-credentials: true/);
+  const tokenUses = [...dataUpdate.matchAll(/GH_TOKEN/g)];
+  assert.equal(tokenUses.length, 2); // env assignment + comment
+  const prStepIdx = dataUpdate.indexOf("- name: Open data update PR");
+  assert.ok(prStepIdx !== -1);
+  assert.ok(dataUpdate.indexOf("GH_TOKEN:") > prStepIdx);
+  assert.match(dataUpdate, /gh auth setup-git/);
+  assert.doesNotMatch(dataUpdate, /x-access-token/);
+  assert.match(dataUpdate, /skippedEmergency/);
+  assert.match(dataUpdate, /Per-prefecture count deltas/);
+  assert.match(dataUpdate, /grep '\^sanity:' \/tmp\/update-data\.log/);
+});
