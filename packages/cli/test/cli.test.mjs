@@ -331,10 +331,10 @@ test("shelters --pet shows only sourced pet-allowed sites", () => {
   const hits = r.stdout.split("\n").filter((l) => l.startsWith("- "));
   assert.ok(hits.length >= 1, "seed pet-allowed records should be found");
   for (const hit of hits) {
-    assert.match(hit, /ペット同行: 可（出典: .+、確認日: \d{4}-\d{2}-\d{2}）/);
+    assert.match(hit, /ペット同行: 可（[^）]+）（出典: .+ https:\/\/\S+、確認日: \d{4}-\d{2}-\d{2}）/);
     assert.doesNotMatch(hit, /不明（未確認）/);
   }
-  assert.match(r.stdout, /公式出典のある\d+件のみ/);
+  assert.match(r.stdout, /公式出典のある\d+行（可\d+行・不可\d+行）のみ/);
 });
 
 test("shelters with a tiny radius reports 0 hits, still exit 0 with source", () => {

@@ -57,7 +57,7 @@ if (seismic.ok) for (const p of seismic.data.probabilities) console.log(p.labelJ
 <p><code>searchShelters({lat, lon, disasterType?, petAccompanied?, limit?, radiusKm?, prefectures?})</code> は同梱データでオフライン検索し、近い順に結果を返します。各ヒットには <code>distanceKm</code> と <code>pet</code>（ペット同行可否 <code>allowed</code> / <code>not-allowed</code> / <code>unknown</code>、出典・確認日付き）が付きます。</p>
 <ul>
 <li><code>disasterType</code>（flood / landslide / storm-surge / earthquake / tsunami / fire / inland-flood / volcano）を指定すると、その種別に指定された<strong>指定緊急避難場所のみ</strong>を返します。指定避難所は災害種別ごとに指定されていないため除外されます。</li>
-<li><code>petAccompanied: true</code> は公式出典で同行可と確認できた避難所のみを返します。収録は現在532件のみで、不明（大半）・未表示は同行不可を意味しません。</li>
+<li><code>petAccompanied: true</code> は公式出典で同行可と確認できた避難所のみを返します。収録300行（可292行・不可8行）のみで、不明（大半）・未表示は同行不可を意味しません。</li>
 <li><code>prefectures</code> で検索対象の都道府県名／コードを絞れます（省略時は全国）。</li>
 </ul>
 <pre><code class="language-ts">import { searchShelters } from "@safety-kit-jp/shelters";
