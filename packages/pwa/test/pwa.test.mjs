@@ -631,8 +631,13 @@ test("geocode: parse + fail-closed selection mirrors core semantics", () => {
     candidate("大阪府/大阪市/北区/梅田", 34.7, 135.49),
   ]), "神奈川県横浜市西区高島");
   assert.equal(res.selection.kind, "ambiguous");
-  // Kanji numerals normalize for matching.
-  assert.equal(normalizeAddressForMatch("高島二丁目"), "高島2丁目");
+  // Kanji numerals normalize for matching, and 丁目・番・号 notation
+  // unifies with hyphen notation (綱島西4-12-18 = 綱島西四丁目12番18号).
+  assert.equal(normalizeAddressForMatch("高島二丁目"), "高島2");
+  assert.equal(
+    normalizeAddressForMatch("綱島西4-12-18"),
+    normalizeAddressForMatch("綱島西四丁目12番18号"),
+  );
   assert.equal(
     selectGeocodeCandidate("横浜市西区高島", [
       { title: "神奈川県横浜市西区高島", lat: 35.4657, lon: 139.6223 },

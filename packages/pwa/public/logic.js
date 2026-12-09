@@ -924,7 +924,11 @@ export function normalizeAddressForMatch(value) {
     const n = kanjiNumeralToNumber(run);
     return n === undefined ? run : String(n);
   });
-  s = s.replace(/(番地|番|号)$/, "");
+  // Unify 丁目・番地・番 notation with hyphen notation (core parity),
+  // limited to address positions so place names like 三番町 keep 番.
+  s = s.replace(/(\d)(?:丁目|番地|番)(?=\d|$)/g, "$1-");
+  s = s.replace(/(\d)号$/, "$1");
+  s = s.replace(/-+$/, "");
   return s;
 }
 

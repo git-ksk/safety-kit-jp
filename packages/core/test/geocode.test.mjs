@@ -95,7 +95,7 @@ test("normalizeAddressForMatch unifies width, spaces, and address numerals only"
     normalizeAddressForMatch("神奈川県 横浜市西区高島二丁目１６番"),
     normalizeAddressForMatch("神奈川県横浜市西区高島2丁目16"),
   );
-  assert.equal(normalizeAddressForMatch("十一丁目"), "11丁目");
+  assert.equal(normalizeAddressForMatch("十一丁目"), "11");
   // Kanji numerals inside place names are not address numerals.
   assert.equal(normalizeAddressForMatch("東京都千代田区"), "東京都千代田区");
   // Hyphenated 番地-号 stays distinct from a merged number.
@@ -103,6 +103,64 @@ test("normalizeAddressForMatch unifies width, spaces, and address numerals only"
     normalizeAddressForMatch("高島16-1"),
     normalizeAddressForMatch("高島161番"),
   );
+});
+
+test("normalizeAddressForMatch unifies hyphen and 丁目・番・号 notation", () => {
+  // Regression (2026-12-10 live check): CSIS returned one iConf=5
+  // candidate in 丁目・番・号 form for a hyphen-form query, and the
+  // mismatch made selection "ambiguous" so the CLI stopped.
+  assert.equal(
+    normalizeAddressForMatch("横浜市港北区綱島西4-12-18"),
+    normalizeAddressForMatch("横浜市港北区綱島西四丁目12番18号"),
+  );
+  assert.equal(
+    normalizeAddressForMatch("横浜市港北区綱島西4丁目12番地18号"),
+    normalizeAddressForMatch("横浜市港北区綱島西4-12-18"),
+  );
+  // Mixed notation on either side unifies the same way.
+  assert.equal(
+    normalizeAddressForMatch("綱島西4丁目12-18"),
+    normalizeAddressForMatch("綱島西四丁目12番18号"),
+  );
+  // 番 inside a place name is not an address suffix: no hyphen form.
+  assert.equal(
+    normalizeAddressForMatch("東京都千代田区三番町"),
+    "東京都千代田区3番町",
+  );
+  // A different 号 must stay different (no fuzzy adoption).
+  assert.notEqual(
+    normalizeAddressForMatch("綱島西4-12-19"),
+    normalizeAddressForMatch("綱島西四丁目12番18号"),
+  );
+});
+
+test("selectGeocodeCandidate matches hyphen query to 丁目・番・号 title", () => {
+  const title = "神奈川県横浜市港北区綱島西四丁目12番18号";
+  const exact = selectGeocodeCandidate(
+    "神奈川県横浜市港北区綱島西4-12-18",
+    [cand(title)],
+  );
+  assert.equal(exact.kind, "exact");
+  assert.equal(exact.candidate.title, title);
+  // Prefecture omitted in the query, hyphen form vs 丁目・番・号 title.
+  const noPrefecture = selectGeocodeCandidate(
+    "横浜市港北区綱島西4-12-18",
+    [cand("青森県上北郡横浜町", 41.08, 141.24), cand(title)],
+  );
+  assert.equal(noPrefecture.kind, "normalized-match");
+  assert.equal(noPrefecture.candidate.title, title);
+  // 丁目 form query against a hyphen-form title also matches.
+  const reverse = selectGeocodeCandidate(
+    "神奈川県横浜市港北区綱島西四丁目12番18号",
+    [cand("神奈川県横浜市港北区綱島西4-12-18")],
+  );
+  assert.equal(reverse.kind, "exact");
+  // Fail-closed: a lone candidate with a different 号 is ambiguous.
+  const different = selectGeocodeCandidate(
+    "神奈川県横浜市港北区綱島西4-12-19",
+    [cand(title)],
+  );
+  assert.equal(different.kind, "ambiguous");
 });
 
 test("selectGeocodeCandidate picks only a unique exact match among many", () => {
