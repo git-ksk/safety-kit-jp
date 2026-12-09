@@ -187,3 +187,38 @@ test("validateSanity refuses skipped/coordinate/mask format shifts", () => {
     /火山現象 has 0 designated sites/,
   );
 });
+
+test("downloadCsv refuses redirects and never fetches the 302 target", async () => {
+  const fetched = [];
+  const fetchImpl = async (url, init) => {
+    fetched.push(String(url));
+    if (init?.redirect === "error") {
+      throw new TypeError("fetch failed: redirect mode is set to error");
+    }
+    fetched.push("https://example.invalid/forged.csv");
+    return new Response("forged", { status: 200 });
+  };
+  await assert.rejects(
+    downloadCsv("https://example.invalid/x.csv", fetchImpl),
+    /redirect/,
+  );
+  assert.deepEqual(fetched, ["https://example.invalid/x.csv"]);
+});
+
+test("readBoundedText boundary: exactly at cap passes, cap+1 fails", async () => {
+  assert.equal(
+    await readBoundedText(new Response("x".repeat(100)), 100),
+    "x".repeat(100),
+  );
+  await assert.rejects(
+    readBoundedText(new Response("x".repeat(101)), 100),
+    /exceeded 100 bytes/,
+  );
+  await assert.rejects(
+    readBoundedText(
+      new Response("x", { headers: { "content-length": "101" } }),
+      100,
+    ),
+    /exceeded 100 bytes/,
+  );
+});

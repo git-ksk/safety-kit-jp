@@ -592,10 +592,9 @@ export async function getWarnings(
     }
     feedOrigin = parsedFeedUrl.origin;
   } catch {
-    return err(
-      "invalid-input",
-      `feedUrl must be an http(s) URL, got ${feedUrl}`,
-    );
+    // Do not echo the caller-supplied URL: it may embed credentials
+    // (userinfo) that must not leak into logs or MCP/CLI output.
+    return err("invalid-input", "feedUrl must be an http(s) URL");
   }
 
   const feedRes = await fetchText(feedUrl, fetchFn, options.timeoutMs);

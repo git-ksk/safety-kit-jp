@@ -167,6 +167,10 @@ export async function downloadCsv(url, fetchImpl = fetch) {
         "safety-kit-jp/0.1 data updater (+https://github.com/git-ksk/safety-kit-jp)",
     },
     signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+    // Never follow redirects: the CSV must come from the official
+    // URL itself, not wherever a 3xx points (another origin could
+    // serve a forged shelter dataset to the weekly update).
+    redirect: "error",
   });
   if (!res.ok) throw new Error(`HTTP ${res.status} downloading ${url}`);
   return await readBoundedText(res, MAX_CSV_BYTES);

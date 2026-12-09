@@ -251,6 +251,13 @@ test("invalid options fail closed before any fetch (no silent empty ok)", async 
     assert.equal(res.error.kind, "invalid-input", JSON.stringify(layers));
   }
   assert.equal(fetches, 0);
+  // The error must not echo the caller URL (it may embed credentials).
+  const res = await getWarnings({
+    feedUrl: "https://user:secretpass@",
+    fetchFn: async () => { throw new Error("must not be called"); },
+  });
+  assert.equal(res.ok, false);
+  assert.ok(!res.error.message.includes("secretpass"), res.error.message);
 });
 
 test("core entries reject null/non-object options as invalid-input, never throw", async () => {
@@ -651,6 +658,9 @@ test("getWarnings refuses a cross-origin bulletin link without fetching it", asy
     "http://www.data.jma.go.jp/developer/xml/data/x.xml", // downgrade
     "http://169.254.169.254/latest/meta-data/",
     "file:///etc/passwd",
+    "//example.invalid/bulletin.xml", // protocol-relative
+    "https://www.data.jma.go.jp@example.invalid/bulletin.xml", // userinfo spoof
+    "https://www.data.jma.go.jp:8443/developer/xml/data/x.xml", // non-default port
   ]) {
     const fetched = [];
     const res = await getWarnings({

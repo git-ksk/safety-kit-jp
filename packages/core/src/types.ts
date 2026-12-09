@@ -293,6 +293,12 @@ export async function fetchText(
     res = await fetchFn(url, {
       headers: { "user-agent": USER_AGENT },
       signal: AbortSignal.timeout(timeout.data),
+      // Never follow redirects: a 3xx from an upstream (or a
+      // compromised/misconfigured endpoint) must not steer this
+      // process to an arbitrary origin (e.g. link-local metadata
+      // services), bypassing the same-origin checks callers apply to
+      // URLs taken from feed content. A redirect is a network error.
+      redirect: "error",
     });
   } catch (e) {
     if (isTimeoutError(e)) {

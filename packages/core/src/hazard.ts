@@ -892,6 +892,9 @@ export async function getHazardAt(
         res = await fetchFn(tileUrl, {
           headers: { "user-agent": USER_AGENT },
           signal: AbortSignal.timeout(timeout.data),
+          // Redirects are refused, never followed to another origin
+          // (see fetchText in types.ts).
+          redirect: "error",
         });
       } catch (e) {
         return {
