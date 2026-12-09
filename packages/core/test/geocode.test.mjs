@@ -3,13 +3,14 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { geocodeAddress } from "../dist/index.js";
+// Internal helpers, not part of the public API (see public-api.test.mjs).
 import {
   GSI_ADDRESS_SEARCH_URL,
-  geocodeAddress,
   normalizeAddressForMatch,
   parseGeocodeResponse,
   selectGeocodeCandidate,
-} from "../dist/index.js";
+} from "../dist/geocode.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 

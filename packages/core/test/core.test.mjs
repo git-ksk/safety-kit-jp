@@ -5,14 +5,16 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   GENERAL_DISCLAIMER,
-  fetchText,
   getHazardAt,
   getQuakes,
   getWarnings,
-  parseQuakes,
-  parseWarningBulletin,
   USER_AGENT,
 } from "../dist/index.js";
+// Internal helpers, not part of the public API: imported from their
+// defining modules (relative paths bypass the package exports map).
+import { fetchText } from "../dist/types.js";
+import { parseQuakes } from "../dist/quakes.js";
+import { parseWarningBulletin } from "../dist/warnings.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 

@@ -2,13 +2,16 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   LOCALIZED_WARNINGS_DISCLAIMER,
-  UNTRANSLATED_MARKER,
   WARNING_LOCALES,
-  WARNING_PHENOMENA_JA,
   formatWarnings,
   isWarningLocale,
   localizeWarning,
 } from "../dist/index.js";
+// Internal helpers, not part of the public API (see public-api.test.mjs).
+import {
+  UNTRANSLATED_MARKER,
+  WARNING_PHENOMENA_JA,
+} from "../dist/i18n.js";
 
 // Dictionary-based localization: offline, deterministic, fail-closed.
 // Unknown kinds must stay in the original Japanese with an explicit

@@ -20,7 +20,26 @@ import {
   type WatchEvent,
 } from "./sinks.js";
 
-export * from "./sinks.js";
+// Explicit public re-exports from ./sinks.js (no `export *`): the sink
+// factories, the event formatter custom-sink authors need, and the types
+// in their signatures. SHORT_DISCLAIMER / DISCORD_CONTENT_LIMIT are
+// internal and stay unexported. Runtime surface locked by
+// test/public-api.test.mjs.
+export {
+  createDiscordSink,
+  createMacOsSink,
+  createNtfySink,
+  createStdoutSink,
+  formatEventMessage,
+} from "./sinks.js";
+export type {
+  CommandRunner,
+  HttpSinkOptions,
+  NotificationSink,
+  SinkResult,
+  WatchEvent,
+  WatchEventKind,
+} from "./sinks.js";
 
 /**
  * Push-relay watcher: poll JMA warnings + P2P quakes, diff against the

@@ -3,12 +3,13 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { getElevation } from "../dist/index.js";
+// Internal helpers, not part of the public API (see public-api.test.mjs).
 import {
   ELEVATION_HSRC_KNOWN,
   GSI_ELEVATION_URL,
-  getElevation,
   parseElevationResponse,
-} from "../dist/index.js";
+} from "../dist/elevation.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fixture = (name) => readFileSync(join(here, "fixtures", name), "utf8");
