@@ -15,7 +15,7 @@
 <h1>CLIリファレンス</h1>
 <p>npmには未公開です。クローン後にビルドして実行します。</p>
 <pre><code>npm install &amp;&amp; npm run build
-node packages/cli/dist/index.js --help</code></pre>
+node packages/cli/dist/cli.js --help</code></pre>
 <table><tr><th>サブコマンド</th><th>使い方</th><th>通信</th></tr>
 <tr><td><code>shelters</code></td><td><code>(--lat &lt;緯度&gt; --lon &lt;経度&gt; | --address &lt;住所&gt;) [--type &lt;災害種別&gt;] [--pet] [--limit &lt;件数&gt;] [--radius &lt;km&gt;]</code></td><td>座標指定時は不要</td></tr>
 <tr><td><code>warnings</code></td><td><code>[--area &lt;地域名またはコード&gt;] [--limit &lt;件数&gt;] [--lang ja|easy|en]</code></td><td>要</td></tr>
@@ -28,22 +28,22 @@ node packages/cli/dist/index.js --help</code></pre>
 </table>
 <h2>例</h2>
 <pre><code># 津波対応の指定緊急避難場所だけ（オフライン）
-node packages/cli/dist/index.js shelters --lat 35.4657 --lon 139.6223 --type tsunami
+node packages/cli/dist/cli.js shelters --lat 35.4657 --lon 139.6223 --type tsunami
 
 # 公式出典でペット同行可と確認できた避難所だけ（収録は現在2件。不明は不可ではない）
-node packages/cli/dist/index.js shelters --lat 35.798 --lon 139.932 --pet --radius 5
+node packages/cli/dist/cli.js shelters --lat 35.798 --lon 139.932 --pet --radius 5
 
 # 警報・注意報（やさしい日本語 / 英語。辞書にない警報名は元の日本語＋未翻訳マーカー）
-node packages/cli/dist/index.js warnings --area 神奈川 --lang easy
-node packages/cli/dist/index.js warnings --area 神奈川 --lang en
+node packages/cli/dist/cli.js warnings --area 神奈川 --lang easy
+node packages/cli/dist/cli.js warnings --area 神奈川 --lang en
 
 # 最近の地震（震度3以上）
-node packages/cli/dist/index.js quakes --min-scale 3
+node packages/cli/dist/cli.js quakes --min-scale 3
 
 # ハザード判定・標高・地震ハザード確率（住所指定も可）
-node packages/cli/dist/index.js hazard --address 神奈川県横浜市西区高島2丁目
-node packages/cli/dist/index.js elevation --lat 35.4657 --lon 139.6223
-node packages/cli/dist/index.js seismic --lat 35.4657 --lon 139.6223</code></pre>
+node packages/cli/dist/cli.js hazard --address 神奈川県横浜市西区高島2丁目
+node packages/cli/dist/cli.js elevation --lat 35.4657 --lon 139.6223
+node packages/cli/dist/cli.js seismic --lat 35.4657 --lon 139.6223</code></pre>
 <h2>値の意味</h2>
 <p>災害種別（<code>--type</code>）：<code>flood</code>=洪水、<code>landslide</code>=土砂災害、<code>storm-surge</code>=高潮、<code>earthquake</code>=地震、<code>tsunami</code>=津波、<code>fire</code>=大規模な火事、<code>inland-flood</code>=内水氾濫、<code>volcano</code>=火山現象。指定時はその種別に指定された指定緊急避難場所のみを返します。</p>
 <p>ハザードレイヤー（<code>--layers</code>）：<code>flood-l2</code>=洪水浸水想定（想定最大規模）、<code>tsunami</code>=津波浸水想定、<code>storm-surge-l2</code>=高潮浸水想定、<code>landslide-debris-flow</code>=土砂災害警戒区域（土石流）、<code>landslide-steep-slope</code>=同（急傾斜地の崩壊）、<code>landslide-landslide</code>=同（地すべり）。着色なし・タイルなしは安全を意味しません。</p>

@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -62,6 +63,26 @@ test("publishable packages carry complete npm metadata", () => {
       if (dep.startsWith("@safety-kit-jp/")) {
         assert.equal(range, versions.get(dep), `${name}: ${dep} not pinned`);
       }
+    }
+  }
+});
+
+test("publishable packages build on prepack and pack their entry files", () => {
+  // Without prepack, publishing from a clean tree (dist gitignored)
+  // would ship a tarball with no entry files; stale dist likewise.
+  for (const name of PUBLISHABLE) {
+    const dir = join(root, "packages", name);
+    const pkg = readJson(join(dir, "package.json"));
+    assert.match(pkg.scripts?.prepack ?? "", /tsc/, `${name}: prepack must build`);
+    const out = execFileSync("npm", ["pack", "--dry-run", "--json"], {
+      cwd: dir, encoding: "utf8", timeout: 120_000,
+    });
+    const packed = new Set(JSON.parse(out)[0].files.map((f) => f.path));
+    const entries = [pkg.main, pkg.types, ...Object.values(pkg.bin ?? {})]
+      .filter(Boolean)
+      .map((p) => p.replace(/^\.\//, ""));
+    for (const entry of entries) {
+      assert.ok(packed.has(entry), `${name}: packed tarball missing ${entry}`);
     }
   }
 });

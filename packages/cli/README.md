@@ -24,7 +24,7 @@ npm には未公開です。モノレポの一部として利用してくださ�
 ```bash
 npm install
 npm run build
-node packages/cli/dist/index.js shelters --lat 35.4657 --lon 139.6223
+node packages/cli/dist/cli.js shelters --lat 35.4657 --lon 139.6223
 ```
 
 ビルド後は `safety-kit-jp` コマンド（bin）としても実行できます。

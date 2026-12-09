@@ -16,18 +16,18 @@
 <h2>プッシュ中継ウォッチャー</h2>
 <p>CLI / MCP のプル型では「気づかせる」ことができないため、警報・地震の新着（新規発表・解除・新しい地震）をポーリングで検出し、ntfy / Discord / macOS通知へ中継します（CLI の <code>watch</code> サブコマンド）。ポーリングの分だけ遅れるため、公式の緊急速報の代替ではありません。</p>
 <pre><code># 1回だけ確認（cron / launchd 向け）。初回はベースライン保存のみで通知しない
-node packages/cli/dist/index.js watch --once --area 神奈川
+node packages/cli/dist/cli.js watch --once --area 神奈川
 
 # 送信せず内容だけ表示（状態も進めない）
-node packages/cli/dist/index.js watch --once --dry-run --notify-initial
+node packages/cli/dist/cli.js watch --once --dry-run --notify-initial
 
 # 常駐ポーリング（既定5分・最小60秒）+ ntfy
 SAFETY_KIT_JP_NTFY_URL=https://ntfy.sh/&lt;your-topic&gt; \
-  node packages/cli/dist/index.js watch --area 神奈川
+  node packages/cli/dist/cli.js watch --area 神奈川
 
 # Discord webhook + macOS通知、警報はやさしい日本語で
 SAFETY_KIT_JP_DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/... \
-  node packages/cli/dist/index.js watch --macos --min-scale 3 --lang easy</code></pre>
+  node packages/cli/dist/cli.js watch --macos --min-scale 3 --lang easy</code></pre>
 <ul>
 <li>状態ファイル（既定 <code>~/.safety-kit-jp/watch-state.json</code>）との差分で、新規発表・解除・新しい地震だけを通知します。継続中の警報や同じ地震の改訂報告では再通知しません。</li>
 <li>取得に失敗したサイクルは状態を変えずにスキップします（fail-closed）。状態ファイルが壊れている場合は通知を洪水させずエラーで終了します。</li>
@@ -38,7 +38,7 @@ SAFETY_KIT_JP_DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/... \
 <li>地震通知は現状日本語のままです（<code>--lang</code> は警報・注意報のみ）。</li>
 </ul>
 <p>cron 例（5分ごと）：</p>
-<pre><code>*/5 * * * * SAFETY_KIT_JP_NTFY_URL=https://ntfy.sh/&lt;your-topic&gt; /usr/local/bin/node /path/to/safety-kit-jp/packages/cli/dist/index.js watch --once --area 神奈川 &gt;&gt; ~/safety-kit-jp-watch.log 2&gt;&amp;1</code></pre>
+<pre><code>*/5 * * * * SAFETY_KIT_JP_NTFY_URL=https://ntfy.sh/&lt;your-topic&gt; /usr/local/bin/node /path/to/safety-kit-jp/packages/cli/dist/cli.js watch --once --area 神奈川 &gt;&gt; ~/safety-kit-jp-watch.log 2&gt;&amp;1</code></pre>
 <p>launchd の設定例は <code>packages/watcher/README.md</code> を参照してください。</p>
 <h2>オフラインPWA</h2>
 <p>同梱避難所データを端末に持ち、通信が落ちても近くの指定緊急避難場所・指定避難所を検索できる一般ユーザー向けWebアプリです。依存ゼロのバニラHTML/CSS/JSで、現在地や手入力座標は端末の外に送信されません（解析・広告・外部送信・ジオコーディングなし）。</p>

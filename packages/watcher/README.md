@@ -21,18 +21,18 @@ npm run build
 
 # 1回だけ確認（cron / launchd 向け）。初回はベースラインとして
 # 状態を保存するだけで通知しません
-node packages/cli/dist/index.js watch --once --area 神奈川
+node packages/cli/dist/cli.js watch --once --area 神奈川
 
 # 送信せず、通知されるはずの内容だけ表示（状態も進めません）
-node packages/cli/dist/index.js watch --once --dry-run --notify-initial
+node packages/cli/dist/cli.js watch --once --dry-run --notify-initial
 
 # 常駐ポーリング（既定5分間隔、最小60秒）+ ntfy へ中継
 SAFETY_KIT_JP_NTFY_URL=https://ntfy.sh/<your-topic> \
-  node packages/cli/dist/index.js watch --area 神奈川
+  node packages/cli/dist/cli.js watch --area 神奈川
 
 # Discord webhook + macOS通知
 SAFETY_KIT_JP_DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/... \
-  node packages/cli/dist/index.js watch --macos --min-scale 3
+  node packages/cli/dist/cli.js watch --macos --min-scale 3
 ```
 
 オプション:
@@ -117,7 +117,7 @@ CLI引数か環境変数からだけ受け取り、エラーメッセージや�
 cron（5分ごと、`--once`）:
 
 ```cron
-*/5 * * * * SAFETY_KIT_JP_NTFY_URL=https://ntfy.sh/<your-topic> /usr/local/bin/node /path/to/safety-kit-jp/packages/cli/dist/index.js watch --once --area 神奈川 >> ~/safety-kit-jp-watch.log 2>&1
+*/5 * * * * SAFETY_KIT_JP_NTFY_URL=https://ntfy.sh/<your-topic> /usr/local/bin/node /path/to/safety-kit-jp/packages/cli/dist/cli.js watch --once --area 神奈川 >> ~/safety-kit-jp-watch.log 2>&1
 ```
 
 launchd（`~/Library/LaunchAgents/jp.safety-kit.watch.plist`、常駐）:
@@ -131,7 +131,7 @@ launchd（`~/Library/LaunchAgents/jp.safety-kit.watch.plist`、常駐）:
   <key>ProgramArguments</key>
   <array>
     <string>/usr/local/bin/node</string>
-    <string>/path/to/safety-kit-jp/packages/cli/dist/index.js</string>
+    <string>/path/to/safety-kit-jp/packages/cli/dist/cli.js</string>
     <string>watch</string>
     <string>--area</string><string>神奈川</string>
     <string>--macos</string>
