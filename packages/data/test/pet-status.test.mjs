@@ -121,6 +121,7 @@ test("bundled pet records all resolve to bundled shelters, exactly", () => {
     assert.equal(res.ok, true, pref.code);
     for (const row of res.data.rows) {
       byId.set(row[7], {
+        kind: row[0],
         name: row[1], lat: row[3], lon: row[4],
         municipality: row[6], prefecture: pref.name,
       });
@@ -131,6 +132,22 @@ test("bundled pet records all resolve to bundled shelters, exactly", () => {
     assert.ok(!seen.has(r.commonId), `duplicate commonId ${r.commonId}`);
     seen.add(r.commonId);
     const shelter = byId.get(r.commonId);
+    // Every bundled record carries a scope note and sane dates:
+    // no empty note, no future verification date, updatedAt is a
+    // real date or month (never a fabricated day).
+    assert.ok(typeof r.note === "string" && r.note.trim().length > 0, r.commonId);
+    assert.ok(
+      r.source.retrievedAt <= new Date().toISOString().slice(0, 10),
+      `${r.commonId} retrievedAt in the future: ${r.source.retrievedAt}`,
+    );
+    if (r.source.updatedAt !== undefined) {
+      assert.match(r.source.updatedAt, /^\d{4}-\d{2}(-\d{2})?$/, r.commonId);
+      assert.ok(r.source.updatedAt.slice(0, 7) <= r.source.retrievedAt.slice(0, 7),
+        `${r.commonId} updatedAt after retrievedAt`);
+    }
+    // Scope must agree with the bundled row kind it is attached to.
+    if (r.appliesTo === "shelter") assert.equal(shelter.kind, 1, r.commonId);
+    if (r.appliesTo === "emergency") assert.equal(shelter.kind, 0, r.commonId);
     assert.ok(shelter, `pet record ${r.commonId} (${r.name}) not in bundled shelters`);
     assert.equal(r.name, shelter.name, r.commonId);
     assert.equal(r.prefecture, shelter.prefecture, r.commonId);
@@ -246,4 +263,30 @@ test("parser validates scope fields and source dates", () => {
     }],
   });
   assert.equal(okRes.ok, true);
+});
+
+test("bundled scope: Himeji/Funabashi earthquake-only rows are not flood-allowed", () => {
+  const pet = loadPetStatus();
+  assert.equal(pet.ok, true);
+  const eqOnly = pet.data.records.filter(
+    (r) => r.notAllowedDisasterTypes?.includes("flood"),
+  );
+  // Himeji 3 facilities （地震○風水害×) + Funabashi 1 （台風豪雨スペースなし）.
+  assert.ok(eqOnly.length >= 4, `expected >=4, got ${eqOnly.length}`);
+  for (const r of eqOnly) {
+    const shelter = {
+      commonId: r.commonId, name: r.name, lat: r.lat, lon: r.lon,
+      kind: r.appliesTo === "emergency" ? "emergency" : "shelter",
+    };
+    assert.equal(
+      petStatusForShelter(shelter, pet.data.records, { disasterType: "flood" }).status,
+      "not-allowed",
+      `${r.municipality} ${r.name}`,
+    );
+    assert.equal(
+      petStatusForShelter(shelter, pet.data.records, { disasterType: "earthquake" }).status,
+      "allowed",
+      `${r.municipality} ${r.name}`,
+    );
+  }
 });
