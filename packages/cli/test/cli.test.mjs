@@ -441,7 +441,7 @@ test("warnings with no matching items reports none, exit 0, source kept", () => 
   assert.match(known.stdout, /対象地域: 上川地方/);
   assert.match(
     known.stdout,
-    /対象地域（上川地方）に該当する警報・注意報はありません。/,
+    /対象地域（上川地方（コード 012010））に該当する警報・注意報はありません。/,
   );
 });
 
@@ -467,6 +467,64 @@ test("warnings --area typo is an error, never an all-clear", () => {
 
   // Empty --area is a usage error before any fetch, not "nationwide".
   const empty = run(["warnings", "--area", "  "], { scenario: "ok" });
+  assert.equal(empty.status, 2);
+  assert.deepEqual(empty.requests, []);
+});
+
+test("warnings --municipality shows municipality-level section only", () => {
+  const r = run(["warnings", "--municipality", "横浜市"], { scenario: "ok" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /市町村単位（対象市町村: 横浜市（コード 1410030））:/);
+  assert.match(r.stdout, /- 横浜市（コード 1410030）: 大雨警報 \(発表\)/);
+  // Forecast-area items are not mixed into a municipality-only view.
+  assert.doesNotMatch(r.stdout, /神奈川県:/);
+  assert.doesNotMatch(r.stdout, /川崎市:/);
+  assert.match(r.stdout, /出典: 気象庁/);
+  assert.match(r.stdout, /公式の緊急速報.*代替ではありません/);
+
+  const byCode = run(["warnings", "--municipality", "1413050"], {
+    scenario: "ok",
+  });
+  assert.equal(byCode.status, 0, byCode.stderr);
+  assert.match(byCode.stdout, /- 川崎市（コード 1413050）: 強風注意報 \(継続\)/);
+
+  // Known municipality with no warnings: named all-clear, exit 0.
+  const allClear = run(["warnings", "--municipality", "相模原市"], {
+    scenario: "ok",
+  });
+  assert.equal(allClear.status, 0, allClear.stderr);
+  assert.match(
+    allClear.stdout,
+    /対象市町村（相模原市（コード 1415020））に該当する警報・注意報はありません。/,
+  );
+
+  // Combined with --area: both granularities, separately labeled.
+  const both = run(
+    ["warnings", "--area", "神奈川", "--municipality", "横浜市"],
+    { scenario: "ok" },
+  );
+  assert.equal(both.status, 0, both.stderr);
+  assert.match(both.stdout, /予報区単位（対象地域: 神奈川県（コード 140000））:/);
+  assert.match(both.stdout, /- 神奈川県: 大雨警報/);
+  assert.match(both.stdout, /市町村単位（対象市町村: 横浜市（コード 1410030））:/);
+  assert.match(both.stdout, /- 横浜市（コード 1410030）: 大雨警報/);
+
+  // Localized municipality section.
+  const en = run(["warnings", "--municipality", "横浜市", "--lang", "en"], {
+    scenario: "ok",
+  });
+  assert.equal(en.status, 0, en.stderr);
+  assert.match(en.stdout, /Municipality level \(municipality: 横浜市（コード 1410030）\):/);
+});
+
+test("warnings --municipality typo is an error, never an all-clear", () => {
+  const r = run(["warnings", "--municipality", "横浜市x"], { scenario: "ok" });
+  assert.equal(r.status, 1, `${r.stdout} ${r.stderr}`);
+  assert.match(r.stderr, /unknown municipality/);
+  assert.match(r.stderr, /警報がないことを意味しません/);
+  assert.doesNotMatch(r.stdout, /該当する警報・注意報はありません/);
+  // Empty value is a usage error before any fetch.
+  const empty = run(["warnings", "--municipality", "  "], { scenario: "ok" });
   assert.equal(empty.status, 2);
   assert.deepEqual(empty.requests, []);
 });
@@ -835,6 +893,67 @@ test("watch --once --area/--min-scale filters counts and events", (t) => {
   assert.match(r.stdout, /警報・注意報 2件 \/ 地震 1件 \/ 通知イベント 3件/);
 });
 
+test("watch --once --municipality watches municipality level only", (t) => {
+  const state = stateDir(t);
+  const args = ["watch", "--once", "--municipality", "横浜市", "--state", state];
+  const first = run(args, { scenario: "ok" });
+  assert.equal(first.status, 0, first.stderr);
+  assert.match(first.stdout, /警報・注意報 1件/);
+  const saved = JSON.parse(readFileSync(state, "utf8"));
+  assert.deepEqual(Object.keys(saved.warnings), ["municipality|1410030|03"]);
+  assert.equal(saved.config.municipality, "横浜市");
+  // ok-v2: 横浜市 cleared at municipality level; the forecast-area
+  // changes and 藤沢市 must not notify this watcher.
+  const second = run(args, { scenario: "ok-v2" });
+  assert.equal(second.status, 0, second.stderr);
+  assert.match(second.stdout, /解除: 横浜市（コード 1410030）: 大雨警報/);
+  assert.doesNotMatch(second.stdout, /藤沢市|千葉県/);
+  // Unknown municipality: cycle fails, state untouched.
+  const before = readFileSync(state, "utf8");
+  const typo = run(
+    ["watch", "--once", "--municipality", "横浜市x", "--state", state],
+    { scenario: "ok" },
+  );
+  assert.equal(typo.status, 1);
+  assert.equal(readFileSync(state, "utf8"), before);
+  // Conflicts are usage errors before any fetch.
+  for (const conflict of [
+    ["watch", "--once", "--area", "神奈川", "--municipality", "横浜市"],
+    [
+      "watch",
+      "--once",
+      "--municipality",
+      "横浜市",
+      "--place",
+      "自宅,35.4657,139.6223,神奈川,50",
+    ],
+  ]) {
+    const r = run(conflict, { scenario: "ok" });
+    assert.equal(r.status, 2, conflict.join(" "));
+    assert.deepEqual(r.requests, []);
+  }
+});
+
+test("watch --once --place with municipality matches that municipality only", (t) => {
+  const state = stateDir(t);
+  const args = [
+    "watch",
+    "--once",
+    "--place",
+    "自宅,35.4657,139.6223,神奈川,50,横浜市",
+    "--state",
+    state,
+  ];
+  const first = run(args, { scenario: "ok" });
+  assert.equal(first.status, 0, first.stderr);
+  const second = run(args, { scenario: "ok-v2" });
+  assert.equal(second.status, 0, second.stderr);
+  // 横浜市 municipality warning cleared -> notified to 自宅. The
+  // forecast-area 千葉県/東京都 changes do not match this place.
+  assert.match(second.stdout, /\[自宅\] 解除: 横浜市（コード 1410030）: 大雨警報/);
+  assert.doesNotMatch(second.stdout, /千葉県: 波浪警報|東京都: 洪水警報/);
+});
+
 test("watch --once fetch failure exits 1 and leaves state untouched", (t) => {
   const state = stateDir(t);
   const missing = run(["watch", "--once", "--state", state], {
@@ -1011,4 +1130,92 @@ test("watch --test-notification rejects polling/dry-run combinations", () => {
     assert.match(r.stderr, /--test-notification は .* と併用できません/);
     assert.equal(r.requests.length, 0);
   }
+});
+
+test("watch --place: malformed specs, duplicates and --area combination are usage errors", () => {
+  const cases = [
+    [["watch", "--once", "--place", "自宅,35.4657,139.6223"], /不明な --place 指定/],
+    [["watch", "--once", "--place", "自宅,abc,139.6223,神奈川"], /不明な --place 指定/],
+    [["watch", "--once", "--place", "自宅,139.6223,35.4657,神奈川"], /不明な --place 指定/],
+    [["watch", "--once", "--place", "自宅,35.4657,139.6223,神奈川,0"], /不明な --place 指定/],
+    [["watch", "--once", "--place", ""], /不明な --place 指定/],
+    [
+      [
+        "watch", "--once",
+        "--place", "自宅,35.4657,139.6223,神奈川",
+        "--place", "自宅,35.68,139.69,東京",
+      ],
+      /地点名が重複しています: 自宅/,
+    ],
+    [
+      ["watch", "--once", "--area", "神奈川", "--place", "自宅,35.4657,139.6223,神奈川"],
+      /--place と --area は併用できません/,
+    ],
+    [
+      ["watch", "--test-notification", "--place", "自宅,35.4657,139.6223,神奈川"],
+      /--test-notification は .*--place.* と併用できません/,
+    ],
+    [["quakes", "--place", "自宅,35.4657,139.6223,神奈川"], /quakes では使えないフラグです: --place/],
+  ];
+  for (const [args, pattern] of cases) {
+    const r = run(args, { scenario: "ok" });
+    assert.equal(r.status, 2, args.join(" "));
+    assert.match(r.stderr, pattern, args.join(" "));
+    // --place errors never echo the spec (it contains coordinates).
+    assert.doesNotMatch(r.stderr, /35\.4657|139\.6223/);
+    assert.deepEqual(r.requests, [], args.join(" "));
+  }
+});
+
+test("watch --once --place notifies only related events, tagged by place name", (t) => {
+  const state = stateDir(t);
+  const r = run(
+    [
+      "watch", "--once", "--dry-run", "--notify-initial",
+      "--place", "自宅,35.4657,139.6223,神奈川,50",
+      "--place=実家,35.68,139.69,東京,10",
+      "--state", state,
+    ],
+    { scenario: "ok" },
+  );
+  assert.equal(r.status, 0, r.stderr);
+  // Fixture: 神奈川県 warnings x2 (自宅), 東京都 warning x1 (実家),
+  // 千葉県 warning matches no place; 3 quakes at 35.4,139.6 are
+  // within 自宅's 50km but outside 実家's 10km.
+  assert.match(r.stdout, /通知イベント 6件/);
+  assert.match(r.stdout, /\[自宅\] 警報・注意報: 神奈川県: 大雨警報/);
+  assert.match(r.stdout, /\[実家\] 警報・注意報: 東京都: 洪水警報/);
+  assert.match(r.stdout, /\[自宅\] 地震: /);
+  assert.match(r.stdout, /登録地点: 自宅/);
+  assert.doesNotMatch(r.stdout, /千葉県: 謎現象警報/);
+  // Coordinates are never printed.
+  assert.doesNotMatch(r.stdout + r.stderr, /35\.4657|139\.6223/);
+  assert.equal(existsSync(state), false);
+});
+
+test("watch --once --place persists hash-only config, unknown area errors", (t) => {
+  const state = stateDir(t);
+  const args = [
+    "watch", "--once",
+    "--place", "自宅,35.4657,139.6223,神奈川,50",
+    "--state", state,
+  ];
+  const first = run(args, { scenario: "ok" });
+  assert.equal(first.status, 0, first.stderr);
+  const savedText = readFileSync(state, "utf8");
+  const saved = JSON.parse(savedText);
+  assert.match(saved.config.placesHash, /^[0-9a-f]{64}$/);
+  assert.doesNotMatch(savedText, /35\.4657|139\.6223|自宅/);
+
+  const typo = run(
+    [
+      "watch", "--once",
+      "--place", "自宅,35.4657,139.6223,神奈県,50",
+      "--state", state,
+    ],
+    { scenario: "ok" },
+  );
+  assert.equal(typo.status, 1);
+  assert.match(typo.stdout, /matches no forecast area/);
+  assert.equal(readFileSync(state, "utf8"), savedText);
 });

@@ -40,6 +40,7 @@ import {
   createNtfySink,
   createStdoutSink,
   loadStateFile,
+  parseRegisteredPlace,
   pollOnce,
   resolveIntervalSec,
   saveStateFile,
@@ -49,6 +50,7 @@ import {
   withMinUrgency,
   type NotificationSink,
   type NotificationUrgency,
+  type RegisteredPlace,
 } from "@safety-kit-jp/watcher";
 
 const DISASTER_LABELS: Record<DisasterType, string> = {
@@ -70,6 +72,10 @@ const HAZARD_STATUS_LABELS: Record<HazardStatus, string> = {
 };
 
 /** Flags that take no value (watch subcommand). */
+/** Flags that may repeat; values collect in ParsedArgs.multi. */
+const REPEATABLE_FLAGS = new Set(["place"]);
+
+/** Flags that take no value (watch subcommand). */
 const BOOLEAN_FLAGS = new Set([
   "pet",
   "once",
@@ -83,7 +89,7 @@ const BOOLEAN_FLAGS = new Set([
 /** Flags accepted by each subcommand; anything else is rejected. */
 const COMMAND_FLAGS: Record<string, readonly string[]> = {
   shelters: ["lat", "lon", "address", "type", "pet", "limit", "radius"],
-  warnings: ["area", "limit", "lang"],
+  warnings: ["area", "municipality", "limit", "lang"],
   quakes: ["min-scale", "limit"],
   hazard: ["lat", "lon", "address", "layers", "zoom"],
   elevation: ["lat", "lon", "address"],
@@ -92,6 +98,8 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
     "once",
     "interval",
     "area",
+    "municipality",
+    "place",
     "min-scale",
     "lang",
     "state",
@@ -110,6 +118,8 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
 interface ParsedArgs {
   cmd?: string;
   opts: Map<string, string>;
+  /** Values of repeatable flags (--place), in argv order. */
+  multi: Map<string, string[]>;
   error?: string;
 }
 
@@ -122,6 +132,16 @@ interface ParsedArgs {
  */
 function parseArgs(argv: string[]): ParsedArgs {
   const opts = new Map<string, string>();
+  const multi = new Map<string, string[]>();
+  const put = (name: string, value: string) => {
+    if (REPEATABLE_FLAGS.has(name)) {
+      const list = multi.get(name) ?? [];
+      list.push(value);
+      multi.set(name, list);
+    } else {
+      opts.set(name, value);
+    }
+  };
   let cmd: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -130,47 +150,48 @@ function parseArgs(argv: string[]): ParsedArgs {
     } else if (a.startsWith("--")) {
       const eq = a.indexOf("=");
       const name = eq === -1 ? a.slice(2) : a.slice(2, eq);
-      if (!name) return { cmd, opts, error: `不明なフラグ: ${a}` };
+      if (!name) return { cmd, opts, multi, error: `不明なフラグ: ${a}` };
       if (BOOLEAN_FLAGS.has(name)) {
         if (eq !== -1) {
-          return { cmd, opts, error: `--${name} は値を取りません: ${a}` };
+          return { cmd, opts, multi, error: `--${name} は値を取りません: ${a}` };
         }
         opts.set(name, "true");
       } else if (eq !== -1) {
-        opts.set(name, a.slice(eq + 1));
+        put(name, a.slice(eq + 1));
       } else {
         const next = argv[i + 1];
         if (next === undefined || next.startsWith("--")) {
-          return { cmd, opts, error: `--${name} には値が必要です` };
+          return { cmd, opts, multi, error: `--${name} には値が必要です` };
         }
-        opts.set(name, next);
+        put(name, next);
         i++;
       }
     } else if (!cmd) {
       cmd = a;
     } else {
-      return { cmd, opts, error: `不明な引数: ${a}` };
+      return { cmd, opts, multi, error: `不明な引数: ${a}` };
     }
   }
   if (cmd !== undefined && cmd in COMMAND_FLAGS) {
     const allowed = new Set([...COMMAND_FLAGS[cmd], "help"]);
-    for (const name of opts.keys()) {
+    for (const name of [...opts.keys(), ...multi.keys()]) {
       if (!allowed.has(name)) {
         return {
           cmd,
           opts,
+          multi,
           error: `${cmd} では使えないフラグです: --${name}`,
         };
       }
     }
   } else if (cmd === undefined) {
-    for (const name of opts.keys()) {
+    for (const name of [...opts.keys(), ...multi.keys()]) {
       if (name !== "help") {
-        return { cmd, opts, error: `サブコマンドが必要です: --${name}` };
+        return { cmd, opts, multi, error: `サブコマンドが必要です: --${name}` };
       }
     }
   }
-  return { cmd, opts };
+  return { cmd, opts, multi };
 }
 
 type NumOpt =
@@ -230,13 +251,14 @@ function usage(): void {
 
 使い方:
   safety-kit-jp shelters (--lat <緯度> --lon <経度> | --address <住所>) [--type <災害種別>] [--pet] [--limit <件数>] [--radius <km>]
-  safety-kit-jp warnings [--area <地域名またはコード>] [--limit <件数>] [--lang ja|easy|en]
+  safety-kit-jp warnings [--area <地域名またはコード>] [--municipality <市町村名またはコード>] [--limit <件数>] [--lang ja|easy|en]
   safety-kit-jp quakes [--min-scale <震度>] [--limit <件数>]
   safety-kit-jp hazard (--lat <緯度> --lon <経度> | --address <住所>) [--layers <レイヤー,レイヤー>] [--zoom <2-17>]
   safety-kit-jp elevation (--lat <緯度> --lon <経度> | --address <住所>)
   safety-kit-jp seismic (--lat <緯度> --lon <経度> | --address <住所>) [--case AVR|MAX]
-  safety-kit-jp watch [--once] [--interval <秒>] [--area <地域>] [--min-scale <震度>] [--lang ja|easy|en]
-                      [--state <パス>] [--notify-initial] [--dry-run] [--test-notification]
+  safety-kit-jp watch [--once] [--interval <秒>] [--area <地域> | --municipality <市町村>] [--min-scale <震度>] [--lang ja|easy|en]
+                      [--place <名前,緯度,経度,予報区[,半径km[,市町村]]>]... [--state <パス>]
+                      [--notify-initial] [--dry-run] [--test-notification]
                       [--stdout] [--ntfy <URL>] [--discord <URL>] [--macos]
                       [--min-urgency <通知先>=<quiet|normal|critical>[,...]]
   safety-kit-jp update-data
@@ -274,6 +296,16 @@ warnings / watch の --area は、気象庁の集約通報に載っている予�
 （部分一致）または地域コード（前方一致）で指定してください。一致する
 予報区がない場合（typo等）は「警報なし」ではなくエラーになります。
 既知の予報区で警報・注意報がない場合は、その旨と対象地域を表示します。
+--municipality は同じ集約通報の市町村等ブロックによる市町村単位の
+指定です（市町村名の部分一致または市町村コードの前方一致）。同名
+市町村が複数都道府県にある場合（府中市など）や「市」のような広すぎる
+指定は、一致した市町村名とコードを示してエラーになります（市町村
+コードで指定するか、warnings では --area と併用して都道府県で
+絞り込んでください）。一致する市町村がない場合や集約通報に市町村
+ブロックがない場合は、予報区単位の結果で代用せずエラーになります。warnings では --area と併用でき、
+予報区単位と市町村単位を分けて表示します。watch では --area / --place
+とは併用できません（市町村単位だけを監視します）。政令市の区など
+細分された区域名で載っている場合があります。
 
 --lang は警報・注意報の表示言語です（ja=日本語（既定）/ easy=やさしい
 日本語 / en=英語）。辞書変換のためオフラインで決定的に変換され、辞書に
@@ -297,6 +329,30 @@ normal（警報・震度4・津波注意報・津波確認中/不明）/ critica
 注意: 津波警報・注意報そのもの（対象沿岸・到達予想時刻・大津波警報との
 区別）は取得しておらず、地震情報の津波区分で緊急度を引き上げるだけです。
 津波の公式情報は気象庁・自治体で確認してください。
+--place は登録地点（自宅・実家・職場など）で、複数回指定できます。
+形式は --place 自宅,35.4657,139.6223,神奈川,50 のように
+<名前,緯度,経度,予報区[,半径km[,市町村]]>（半径の既定は100km）です。
+6番目に市町村を指定した地点（例: 自宅,35.4657,139.6223,神奈川,50,横浜市）
+は、その市町村単位の警報・注意報だけに一致します（予報区単位のものでは
+通知されず、集約通報にない市町村はエラーになります）。市町村の照合は
+地点の予報区の都道府県で絞り込むため、他都道府県の同名市町村には
+一致しません。予報区と市町村の都道府県が食い違う指定もエラーです。指定すると、
+警報・注意報は地点の予報区（--area と同じ部分一致/コード前方一致）に
+一致するものだけ、地震は震源が地点から半径内にあるものだけが、地点名
+付きで通知されます（複数地点に該当する場合は1件にまとめて全地点名を
+表示）。予報区は座標から推測しないため明示が必須で、集約通報にない
+予報区はエラーになります。震源位置が不明な地震と、津波警報・注意報・
+津波注意報が発表中、または津波の有無が確認中の地震（対象沿岸不明）は、
+距離で消さず全地点宛てに通知します（ただし --min-scale とはAND条件で、
+震度が閾値未満の地震はこの例外でも通知されません）。
+--area とは併用できません（地点ごとの予報区が優先）。--min-scale とは
+併用できます（AND条件）。地点の座標は通知にも状態ファイルにも入りません
+（通知には地点名のみ、状態ファイルには約1kmに丸めた座標を含む設定の
+ハッシュのみ。状態ファイルには未達通知の地点名・タイトルや単一地域・
+市町村設定が平文で残る場合があるため、機密として扱ってください。
+権限0600で書き込みます）。地点設定を
+変えると、洪水や誤解除を防ぐため両ソースとも再ベースラインされます
+（発動中のものを知りたい場合は --notify-initial）。
 --min-urgency discord=normal,macos=critical のように通知先ごとの
 最小緊急度を指定すると、それ未満の通知はその通知先へ送られません
 （例: Discordには警報以上だけ、macOSは重大だけ鳴らす）。指定した
@@ -446,7 +502,7 @@ function failWarningsResult<T>(res: Result<T>, lang: WarningLocale): number {
 export async function main(
   argv: string[] = process.argv.slice(2),
 ): Promise<number> {
-  const { cmd, opts, error: parseError } = parseArgs(argv);
+  const { cmd, opts, multi, error: parseError } = parseArgs(argv);
   if (parseError) {
     console.error(parseError);
     return 2;
@@ -545,48 +601,98 @@ export async function main(
       console.error("--area には地域名または地域コードが必要です");
       return 2;
     }
-    const res = await getWarnings({ area: opts.get("area") || undefined });
+    if (opts.has("municipality") && !(opts.get("municipality") ?? "").trim()) {
+      console.error("--municipality には市町村名または市町村コードが必要です");
+      return 2;
+    }
+    const res = await getWarnings({
+      area: opts.get("area") || undefined,
+      municipality: opts.get("municipality") || undefined,
+    });
     if (!res.ok) return failWarningsResult(res, lang);
-    const matchedAreas = res.data.areaFilter?.matchedAreas
-      .map((a) => a.name)
-      .join("・");
     const limit = limitOpt.value ?? 50;
+    // Sections by granularity, never mixed: forecast-area results
+    // are shown unless only --municipality was given; the
+    // municipality section appears only when --municipality was
+    // given (core errors on unknown/unavailable municipality, so
+    // reaching here means the municipality data is real).
+    interface Section {
+      granularity: "forecast-area" | "municipality";
+      items: typeof res.data.warnings;
+      matchedNames?: string;
+    }
+    const sections: Section[] = [];
+    if (!opts.has("municipality") || opts.has("area")) {
+      sections.push({
+        granularity: "forecast-area",
+        items: res.data.warnings,
+        matchedNames: res.data.areaFilter?.matchedAreas
+          .map((a) => (a.code ? `${a.name}（コード ${a.code}）` : a.name))
+          .join("・"),
+      });
+    }
+    if (opts.has("municipality")) {
+      sections.push({
+        granularity: "municipality",
+        items: res.data.municipalityWarnings ?? [],
+        // Codes always shown: municipality names repeat nationwide
+          // （府中市 etc.), so the name alone does not identify scope.
+          matchedNames: res.data.municipalityFilter?.matchedMunicipalities
+            .map((a) => (a.code ? `${a.name}（コード ${a.code}）` : a.name))
+            .join("・"),
+      });
+    }
+    const multiSection = sections.length > 1;
     if (lang !== "ja") {
       // Localized view: severity order （特別警報 first), dictionary
       // conversion, untranslated kinds keep the original Japanese
       // with an explicit marker. Default ja output below is unchanged.
-      const localized = formatWarnings(res.data.warnings, lang).slice(0, limit);
       console.log(
         lang === "en"
           ? `JMA warnings/advisories (reported: ${res.data.reportDateTime ?? "unknown"})`
           : `気象庁のお知らせ（発表: ${res.data.reportDateTime ?? "不明"}）`,
       );
-      if (matchedAreas) {
-        console.log(
-          lang === "en" ? `Area: ${matchedAreas}` : `対象地域: ${matchedAreas}`,
-        );
-      }
-      if (localized.length === 0) {
-        console.log(
-          lang === "en"
-            ? matchedAreas
-              ? `No warnings or advisories for ${matchedAreas}.`
-              : "No matching warnings or advisories."
-            : matchedAreas
-              ? `対象地域（${matchedAreas}）に該当する警報・注意報はありません。`
-              : "該当する警報・注意報はありません。",
-        );
-      }
-      for (const w of localized) {
-        console.log(`- ${w.headline}`);
-        if (w.guidance) console.log(`  ${w.guidance}`);
-      }
-      if (res.data.warnings.length > localized.length) {
-        console.log(
-          lang === "en"
-            ? `...and ${res.data.warnings.length - localized.length} more (use --limit)`
-            : `…ほか ${res.data.warnings.length - localized.length}件 (--limit で表示件数を変更)`,
-        );
+      for (const section of sections) {
+        const localized = formatWarnings(section.items, lang).slice(0, limit);
+        if (section.granularity === "municipality") {
+          console.log(
+            lang === "en"
+              ? `Municipality level (municipality: ${section.matchedNames}):`
+              : `市町村単位（対象市町村: ${section.matchedNames}）:`,
+          );
+        } else if (section.matchedNames) {
+          console.log(
+            lang === "en"
+              ? `Area: ${section.matchedNames}`
+              : `対象地域: ${section.matchedNames}`,
+          );
+        }
+        if (localized.length === 0) {
+          console.log(
+            lang === "en"
+              ? section.matchedNames
+                ? section.granularity === "municipality"
+                  ? `No warnings or advisories for ${section.matchedNames} (municipality level).`
+                  : `No warnings or advisories for ${section.matchedNames}.`
+                : "No matching warnings or advisories."
+              : section.matchedNames
+                ? section.granularity === "municipality"
+                  ? `対象市町村（${section.matchedNames}）に該当する警報・注意報はありません。`
+                  : `対象地域（${section.matchedNames}）に該当する警報・注意報はありません。`
+                : "該当する警報・注意報はありません。",
+          );
+        }
+        for (const w of localized) {
+          console.log(`- ${w.headline}`);
+          if (w.guidance) console.log(`  ${w.guidance}`);
+        }
+        if (section.items.length > localized.length) {
+          console.log(
+            lang === "en"
+              ? `...and ${section.items.length - localized.length} more (use --limit)`
+              : `…ほか ${section.items.length - localized.length}件 (--limit で表示件数を変更)`,
+          );
+        }
       }
       console.log(LOCALIZED_WARNINGS_DISCLAIMER[lang]);
       console.log(
@@ -601,21 +707,37 @@ export async function main(
       );
       return 0;
     }
-    const list = res.data.warnings.slice(0, limit);
     console.log(`${res.data.title} (発表: ${res.data.reportDateTime ?? "不明"})`);
-    if (matchedAreas) console.log(`対象地域: ${matchedAreas}`);
-    if (list.length === 0) {
-      console.log(
-        matchedAreas
-          ? `対象地域（${matchedAreas}）に該当する警報・注意報はありません。`
-          : "該当する警報・注意報はありません。",
-      );
-    }
-    for (const w of list) {
-      console.log(`- ${w.areaName}: ${w.kindName}${w.status ? ` (${w.status})` : ""}`);
-    }
-    if (res.data.warnings.length > list.length) {
-      console.log(`…ほか ${res.data.warnings.length - list.length}件 (--limit で表示件数を変更)`);
+    for (const section of sections) {
+      const list = section.items.slice(0, limit);
+      if (section.granularity === "municipality") {
+        console.log(`市町村単位（対象市町村: ${section.matchedNames}）:`);
+      } else if (section.matchedNames) {
+        console.log(
+          multiSection
+            ? `予報区単位（対象地域: ${section.matchedNames}）:`
+            : `対象地域: ${section.matchedNames}`,
+        );
+      } else if (multiSection) {
+        console.log("予報区単位:");
+      }
+      if (list.length === 0) {
+        console.log(
+          section.matchedNames
+            ? section.granularity === "municipality"
+              ? `対象市町村（${section.matchedNames}）に該当する警報・注意報はありません。`
+              : `対象地域（${section.matchedNames}）に該当する警報・注意報はありません。`
+            : "該当する警報・注意報はありません。",
+        );
+      }
+      for (const w of list) {
+        console.log(
+          `- ${w.areaName}${w.granularity === "municipality" && w.areaCode ? `（コード ${w.areaCode}）` : ""}: ${w.kindName}${w.status ? ` (${w.status})` : ""}`,
+        );
+      }
+      if (section.items.length > list.length) {
+        console.log(`…ほか ${section.items.length - list.length}件 (--limit で表示件数を変更)`);
+      }
     }
     printFooter(res.source);
     return 0;
@@ -856,8 +978,9 @@ export async function main(
     if (opts.has("test-notification")) {
       // Sends for real, so it cannot combine with polling/dry-run
       // modes; reject instead of silently ignoring one of them.
-      const conflicts = ["once", "dry-run", "notify-initial", "interval", "area", "min-scale", "state"]
+      const conflicts = ["once", "dry-run", "notify-initial", "interval", "area", "municipality", "min-scale", "state"]
         .filter((flag) => opts.has(flag));
+      if (multi.has("place")) conflicts.push("place");
       if (conflicts.length > 0) {
         console.error(
           `--test-notification は ${conflicts.map((c) => `--${c}`).join(" / ")} と併用できません`,
@@ -918,12 +1041,61 @@ export async function main(
       console.error("--area には地域名または地域コードが必要です");
       return 2;
     }
+    if (opts.has("municipality") && !(opts.get("municipality") ?? "").trim()) {
+      console.error("--municipality には市町村名または市町村コードが必要です");
+      return 2;
+    }
+    if (opts.has("area") && opts.has("municipality")) {
+      console.error(
+        "--area と --municipality は併用できません（予報区単位か市町村単位か一方を指定してください）",
+      );
+      return 2;
+    }
+    // --place (repeatable): parse each spec strictly; duplicate
+    // names and --area combination are usage errors before any
+    // fetch, never a silent notify-all/none.
+    let places: RegisteredPlace[] | undefined;
+    const placeSpecs = multi.get("place");
+    if (placeSpecs !== undefined) {
+      if (opts.has("area")) {
+        console.error(
+          "--place と --area は併用できません（登録地点ごとの予報区で判定します）",
+        );
+        return 2;
+      }
+      if (opts.has("municipality")) {
+        console.error(
+          "--place と --municipality は併用できません（登録地点ごとに市町村を指定してください）",
+        );
+        return 2;
+      }
+      places = [];
+      const seenNames = new Set<string>();
+      for (const spec of placeSpecs) {
+        const parsedPlace = parseRegisteredPlace(spec);
+        if (!parsedPlace.ok) {
+          // Never echo the spec: it contains the place coordinates.
+          console.error(
+            `不明な --place 指定（${parsedPlace.error.message}）`,
+          );
+          return 2;
+        }
+        if (seenNames.has(parsedPlace.data.name)) {
+          console.error(`--place で地点名が重複しています: ${parsedPlace.data.name}`);
+          return 2;
+        }
+        seenNames.add(parsedPlace.data.name);
+        places.push(parsedPlace.data);
+      }
+    }
     const statePath =
       opts.get("state") || join(homedir(), ".safety-kit-jp", "watch-state.json");
     const common = {
       sinks,
       lang,
       area: opts.get("area") || undefined,
+      municipality: opts.get("municipality") || undefined,
+      places,
       minScale,
       notifyInitial: opts.has("notify-initial"),
       dryRun: opts.has("dry-run"),
@@ -982,6 +1154,8 @@ export async function main(
     console.log(
       `[watch] ポーリング開始: ${interval.data}秒間隔` +
         `${common.area ? ` / 地域: ${common.area}` : ""}` +
+        `${common.municipality ? ` / 市町村: ${common.municipality}` : ""}` +
+        `${places ? ` / 登録地点: ${places.map((place) => place.name).join("、")}` : ""}` +
         ` / 通知先: ${sinks.map((s) => s.name).join(", ")}` +
         `${common.dryRun ? "（dry-run）" : ""}（Ctrl+Cで停止）`,
     );

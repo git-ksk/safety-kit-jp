@@ -16,8 +16,8 @@ import {
 // Internal helpers, not part of the public API: imported from their
 // defining modules (relative paths bypass the package exports map).
 import { fetchText } from "../dist/types.js";
-import { parseQuakes } from "../dist/quakes.js";
-import { parseWarningBulletin } from "../dist/warnings.js";
+import { parseQuakes, scaleLabel } from "../dist/quakes.js";
+import { parseWarningBulletin, warningAreaMatches } from "../dist/warnings.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -277,4 +277,365 @@ test("core entries reject null/non-object options as invalid-input, never throw"
   const res = await getQuakes({ fetchFn: "not-a-function" });
   assert.equal(res.ok, false);
   assert.equal(res.error.kind, "invalid-input");
+});
+
+// Municipality-level warnings （市町村等 block). Structure verified
+// against a live VPWS50 bulletin on 2026-12-09: four Warning blocks
+// （府県予報区等 / 一次細分区域等 / 市町村等をまとめた地域等 / 市町村等）,
+// same Item/Kind/Area shape, municipality items carry 7-digit codes
+// and explicit 発表警報・注意報はなし items for all-clear municipalities.
+const MUNICIPALITY_BULLETIN_XML =
+  `<?xml version="1.0" encoding="UTF-8"?>` +
+  `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title></Control>` +
+  `<Head><Title>集約</Title><ReportDateTime>2026-12-09T15:10:00+09:00</ReportDateTime></Head>` +
+  `<Body>` +
+  `<Warning type="気象警報・注意報（府県予報区等）">` +
+  `<Item><Kind><Name>強風注意報</Name><Code>15</Code><Status>継続</Status></Kind>` +
+  `<Area><Name>神奈川県</Name><Code>140000</Code></Area></Item>` +
+  `<Item><Kind><Status>発表警報・注意報はなし</Status></Kind>` +
+  `<Area><Name>上川地方</Name><Code>012010</Code></Area></Item>` +
+  `</Warning>` +
+  // Intermediate granularity: must not be relabeled as either level.
+  `<Warning type="気象警報・注意報（市町村等をまとめた地域等）">` +
+  `<Item><Kind><Name>強風注意報</Name><Code>15</Code><Status>継続</Status></Kind>` +
+  `<Area><Name>湘南</Name><Code>140012</Code></Area></Item>` +
+  `</Warning>` +
+  `<Warning type="気象警報・注意報（市町村等）">` +
+  `<Item><Kind><Name>大雨警報</Name><Code>03</Code><Status>発表</Status>` +
+  `<DateTime type="発表時刻">2026-12-09T15:00:00+09:00</DateTime></Kind>` +
+  `<Kind><Name>強風注意報</Name><Code>15</Code><Status>継続</Status></Kind>` +
+  `<Area><Name>横浜市</Name><Code>1410030</Code></Area></Item>` +
+  `<Item><Kind><Name>強風注意報</Name><Code>15</Code><Status>継続</Status></Kind>` +
+  `<Area><Name>川崎市</Name><Code>1413050</Code></Area></Item>` +
+  `<Item><Kind><Status>発表警報・注意報はなし</Status></Kind>` +
+  `<Area><Name>相模原市</Name><Code>1415020</Code></Area></Item>` +
+  // Named kind without an area name: dropped, never guessed.
+  `<Item><Kind><Name>洪水警報</Name><Code>04</Code><Status>発表</Status></Kind></Item>` +
+  `</Warning></Body></Report>`;
+const municipalityFetch = async (url) =>
+  new Response(
+    String(url).endsWith("regular.xml") ? FEED_XML : MUNICIPALITY_BULLETIN_XML,
+    { status: 200 },
+  );
+
+test("parseWarningBulletin exposes municipality block with granularity", () => {
+  const res = parseWarningBulletin(
+    MUNICIPALITY_BULLETIN_XML,
+    "https://example.invalid/bulletin.xml",
+  );
+  assert.equal(res.ok, true);
+  // Forecast-area level unchanged, granularity declared.
+  assert.deepEqual(
+    res.data.warnings.map((w) => [w.areaName, w.kindName, w.granularity]),
+    [["神奈川県", "強風注意報", "forecast-area"]],
+  );
+  assert.deepEqual(res.data.areas.map((a) => a.name), ["神奈川県", "上川地方"]);
+  // Municipality level: all-clear 相模原市 is in the master but not
+  // in the warnings; the area-less 洪水警報 is dropped; the
+  // intermediate 湘南 block appears at neither level.
+  assert.deepEqual(
+    res.data.municipalityWarnings.map((w) => [
+      w.areaName,
+      w.areaCode,
+      w.kindName,
+      w.granularity,
+    ]),
+    [
+      ["横浜市", "1410030", "大雨警報", "municipality"],
+      ["横浜市", "1410030", "強風注意報", "municipality"],
+      ["川崎市", "1413050", "強風注意報", "municipality"],
+    ],
+  );
+  assert.equal(
+    res.data.municipalityWarnings[0].announcedAt,
+    "2026-12-09T15:00:00+09:00",
+  );
+  assert.deepEqual(res.data.municipalities, [
+    { name: "横浜市", code: "1410030" },
+    { name: "川崎市", code: "1413050" },
+    { name: "相模原市", code: "1415020" },
+  ]);
+  assert.equal(res.source.name, "気象庁");
+  assert.ok(res.source.retrievedAt);
+  assert.equal(res.disclaimer, GENERAL_DISCLAIMER);
+});
+
+test("parseWarningBulletin: absent municipality block stays absent, malformed blocks fail closed", () => {
+  // BULLETIN_XML has no municipality block: fields absent (unknown),
+  // not empty lists that would read as an all-clear.
+  const noMuni = parseWarningBulletin(BULLETIN_XML, "https://example.invalid/b.xml");
+  assert.equal(noMuni.ok, true);
+  assert.equal(noMuni.data.municipalityWarnings, undefined);
+  assert.equal(noMuni.data.municipalities, undefined);
+
+  const wrap = (body) =>
+    `<Report><Head><ReportDateTime>2026-12-09T15:10:00+09:00</ReportDateTime></Head>` +
+    `<Body>${body}</Body></Report>`;
+  const forecast =
+    `<Warning type="気象警報・注意報（府県予報区等）">` +
+    `<Item><Kind><Status>発表警報・注意報はなし</Status></Kind>` +
+    `<Area><Name>神奈川県</Name><Code>140000</Code></Area></Item></Warning>`;
+  // Only a municipality block: never presented as forecast areas.
+  const muniOnly = parseWarningBulletin(
+    wrap(
+      `<Warning type="気象警報・注意報（市町村等）">` +
+        `<Item><Kind><Name>大雨警報</Name><Code>03</Code></Kind>` +
+        `<Area><Name>横浜市</Name><Code>1410030</Code></Area></Item></Warning>`,
+    ),
+    "https://example.invalid/b.xml",
+  );
+  assert.equal(muniOnly.ok, false);
+  assert.equal(muniOnly.error.kind, "parse");
+  // Present-but-empty municipality block: corrupt, not all-clear.
+  // It degrades only the municipality data; forecast-area data
+  // stays usable and municipality status is unknown, not empty.
+  const emptyMuni = parseWarningBulletin(
+    wrap(forecast + `<Warning type="気象警報・注意報（市町村等）"></Warning>`),
+    "https://example.invalid/b.xml",
+  );
+  assert.equal(emptyMuni.ok, true);
+  assert.equal(emptyMuni.data.municipalityWarnings, undefined);
+  assert.match(emptyMuni.data.municipalityUnavailableReason, /市町村/);
+  assert.deepEqual(emptyMuni.data.areas.map((x) => x.name), ["神奈川県"]);
+  // Duplicate municipality blocks degrade the same way.
+  const muniBlock =
+    `<Warning type="気象警報・注意報（市町村等）">` +
+    `<Item><Kind><Status>発表警報・注意報はなし</Status></Kind>` +
+    `<Area><Name>横浜市</Name><Code>1410030</Code></Area></Item></Warning>`;
+  const dupMuni = parseWarningBulletin(
+    wrap(forecast + muniBlock + muniBlock),
+    "https://example.invalid/b.xml",
+  );
+  assert.equal(dupMuni.ok, true);
+  assert.equal(dupMuni.data.municipalityWarnings, undefined);
+  assert.match(dupMuni.data.municipalityUnavailableReason, /複数/);
+  // Duplicate forecast-area blocks: refuse to silently drop one.
+  const dup = parseWarningBulletin(
+    wrap(forecast + forecast),
+    "https://example.invalid/b.xml",
+  );
+  assert.equal(dup.ok, false);
+  assert.equal(dup.error.kind, "parse");
+});
+
+test("getWarnings municipality filter: known, all-clear, typo, unavailable", async () => {
+  const yokohama = await getWarnings({
+    municipality: "横浜市",
+    fetchFn: municipalityFetch,
+  });
+  assert.equal(yokohama.ok, true);
+  assert.deepEqual(
+    yokohama.data.municipalityWarnings.map((w) => w.kindName),
+    ["大雨警報", "強風注意報"],
+  );
+  assert.deepEqual(yokohama.data.municipalityFilter, {
+    query: "横浜市",
+    matchedMunicipalities: [{ name: "横浜市", code: "1410030" }],
+  });
+  // Forecast-area list is untouched by the municipality filter.
+  assert.equal(yokohama.data.warnings.length, 1);
+  assert.equal(yokohama.data.areaFilter, undefined);
+
+  const byCode = await getWarnings({
+    municipality: "1413050",
+    fetchFn: municipalityFetch,
+  });
+  assert.equal(byCode.ok, true);
+  assert.deepEqual(
+    byCode.data.municipalityWarnings.map((w) => w.areaName),
+    ["川崎市"],
+  );
+
+  // Known municipality with no warnings: empty success, named.
+  const allClear = await getWarnings({
+    municipality: "相模原",
+    fetchFn: municipalityFetch,
+  });
+  assert.equal(allClear.ok, true);
+  assert.deepEqual(allClear.data.municipalityWarnings, []);
+  assert.deepEqual(allClear.data.municipalityFilter.matchedMunicipalities, [
+    { name: "相模原市", code: "1415020" },
+  ]);
+
+  // Combined with the forecast-area filter: both apply, separately.
+  const both = await getWarnings({
+    area: "神奈川",
+    municipality: "横浜市",
+    fetchFn: municipalityFetch,
+  });
+  assert.equal(both.ok, true);
+  assert.equal(both.data.warnings.length, 1);
+  assert.equal(both.data.municipalityWarnings.length, 2);
+
+  // Typo: error, never an all-clear and never forecast fallback.
+  const typo = await getWarnings({
+    municipality: "横浜市x",
+    fetchFn: municipalityFetch,
+  });
+  assert.equal(typo.ok, false);
+  assert.equal(typo.error.kind, "not-found");
+  assert.equal(typo.error.code, "unknown-municipality");
+  assert.match(typo.error.message, /警報がないことを意味しません/);
+  assert.equal(typo.source.name, "気象庁");
+  assert.equal(typo.disclaimer, GENERAL_DISCLAIMER);
+
+  // Bulletin without a municipality block (warningsFetch fixture):
+  // unavailable error, not forecast-area data relabeled.
+  const unavailable = await getWarnings({
+    municipality: "横浜市",
+    fetchFn: warningsFetch,
+  });
+  assert.equal(unavailable.ok, false);
+  assert.equal(unavailable.error.code, "municipality-unavailable");
+  assert.match(unavailable.error.message, /警報がないことを意味しません/);
+
+  // Invalid input is rejected before any fetch.
+  let fetches = 0;
+  const countingFetch = async () => {
+    fetches++;
+    throw new Error("must not be called");
+  };
+  for (const municipality of ["  ", 1410030, null]) {
+    const res = await getWarnings({ municipality, fetchFn: countingFetch });
+    assert.equal(res.ok, false);
+    assert.equal(res.error.kind, "invalid-input");
+  }
+  assert.equal(fetches, 0);
+});
+
+
+test("scaleLabel maps every P2P scale value and never guesses unknown ones", () => {
+  const expected = new Map([
+    [10, "震度1"], [20, "震度2"], [30, "震度3"], [40, "震度4"],
+    [45, "震度5弱"], [50, "震度5強"], [55, "震度6弱"], [60, "震度6強"],
+    [70, "震度7"],
+  ]);
+  for (const [scale, label] of expected) assert.equal(scaleLabel(scale), label);
+  // Off-table values stay explicitly unknown, with the raw value shown.
+  for (const scale of [0, -1, 15, 46, 80]) {
+    assert.equal(scaleLabel(scale), `震度不明(${scale})`);
+  }
+});
+
+test("warningAreaMatches matches name substring or code prefix only", () => {
+  const area = { name: "神奈川県東部", code: "140010" };
+  assert.equal(warningAreaMatches(area, "神奈川"), true);
+  assert.equal(warningAreaMatches(area, "県東"), true);
+  assert.equal(warningAreaMatches(area, "1400"), true);
+  assert.equal(warningAreaMatches(area, "140010"), true);
+  // A code suffix is not a prefix match, and unrelated names do not match.
+  assert.equal(warningAreaMatches(area, "0010"), false);
+  assert.equal(warningAreaMatches(area, "東京"), false);
+  assert.equal(warningAreaMatches(area, "150000"), false);
+  // Areas without a code match by name only; a numeric query must not
+  // throw or match against a missing code.
+  const noCode = { name: "横浜市" };
+  assert.equal(warningAreaMatches(noCode, "横浜"), true);
+  assert.equal(warningAreaMatches(noCode, "1410030"), false);
+});
+
+
+// Same-named municipalities in different prefectures （府中市 in
+// Tokyo/Hiroshima, 伊達市 in Hokkaido/Fukushima) must never be
+// silently matched together.
+const DUPLICATE_NAME_BULLETIN_XML =
+  `<?xml version="1.0" encoding="UTF-8"?>` +
+  `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title></Control>` +
+  `<Head><Title>集約</Title><ReportDateTime>2026-12-09T15:10:00+09:00</ReportDateTime></Head>` +
+  `<Body>` +
+  `<Warning type="気象警報・注意報（府県予報区等）">` +
+  `<Item><Kind><Status>発表警報・注意報はなし</Status></Kind>` +
+  `<Area><Name>東京都</Name><Code>130000</Code></Area></Item>` +
+  `<Item><Kind><Status>発表警報・注意報はなし</Status></Kind>` +
+  `<Area><Name>広島県</Name><Code>340000</Code></Area></Item>` +
+  `</Warning>` +
+  `<Warning type="気象警報・注意報（市町村等）">` +
+  `<Item><Kind><Name>大雨警報</Name><Code>03</Code><Status>発表</Status></Kind>` +
+  `<Area><Name>府中市</Name><Code>1320620</Code></Area></Item>` +
+  `<Item><Kind><Name>洪水警報</Name><Code>04</Code><Status>発表</Status></Kind>` +
+  `<Area><Name>府中市</Name><Code>3420820</Code></Area></Item>` +
+  `<Item><Kind><Status>発表警報・注意報はなし</Status></Kind>` +
+  `<Area><Name>伊達市</Name><Code>0123350</Code></Area></Item>` +
+  `<Item><Kind><Status>発表警報・注意報はなし</Status></Kind>` +
+  `<Area><Name>伊達市</Name><Code>0721350</Code></Area></Item>` +
+  `</Warning></Body></Report>`;
+const duplicateNameFetch = async (url) =>
+  new Response(
+    String(url).endsWith("regular.xml") ? FEED_XML : DUPLICATE_NAME_BULLETIN_XML,
+    { status: 200 },
+  );
+
+test("getWarnings municipality: same-named municipalities are ambiguous, area scopes them", async () => {
+  const ambiguous = await getWarnings({
+    municipality: "府中市",
+    fetchFn: duplicateNameFetch,
+  });
+  assert.equal(ambiguous.ok, false);
+  assert.equal(ambiguous.error.code, "ambiguous-municipality");
+  // The error names both, with codes, so the user can disambiguate.
+  assert.match(ambiguous.error.message, /府中市（コード 1320620）/);
+  assert.match(ambiguous.error.message, /府中市（コード 3420820）/);
+  // Scoped by the forecast area's prefecture: only Tokyo's 府中市.
+  const scoped = await getWarnings({
+    area: "東京",
+    municipality: "府中市",
+    fetchFn: duplicateNameFetch,
+  });
+  assert.equal(scoped.ok, true);
+  assert.deepEqual(scoped.data.municipalityFilter.matchedMunicipalities, [
+    { name: "府中市", code: "1320620" },
+  ]);
+  assert.deepEqual(
+    scoped.data.municipalityWarnings.map((w) => w.areaCode),
+    ["1320620"],
+  );
+  // A full code is unambiguous on its own.
+  const byCode = await getWarnings({
+    municipality: "3420820",
+    fetchFn: duplicateNameFetch,
+  });
+  assert.equal(byCode.ok, true);
+  assert.deepEqual(
+    byCode.data.municipalityWarnings.map((w) => w.kindName),
+    ["洪水警報"],
+  );
+  // Broad queries and short code prefixes error instead of
+  // silently matching a huge set.
+  for (const municipality of ["市", "13", "1"]) {
+    const broad = await getWarnings({
+      municipality,
+      fetchFn: duplicateNameFetch,
+    });
+    assert.equal(broad.ok, false, municipality);
+    assert.equal(broad.error.code, "ambiguous-municipality", municipality);
+  }
+  // Municipality exists but outside the scoped prefecture: loud
+  // inconsistency, not an all-clear.
+  const inconsistent = await getWarnings({
+    area: "広島",
+    municipality: "伊達市",
+    fetchFn: duplicateNameFetch,
+  });
+  assert.equal(inconsistent.ok, false);
+  assert.equal(inconsistent.error.code, "unknown-municipality");
+  assert.match(inconsistent.error.message, /範囲にはありません/);
+});
+
+test("getWarnings: malformed municipality block degrades, forecast consumers unaffected", async () => {
+  const xml = DUPLICATE_NAME_BULLETIN_XML.replace(
+    "</Warning></Body>",
+    `</Warning><Warning type="気象警報・注意報（市町村等）"></Warning></Body>`,
+  );
+  const fetchFn = async (url) =>
+    new Response(String(url).endsWith("regular.xml") ? FEED_XML : xml, {
+      status: 200,
+    });
+  const forecastOnly = await getWarnings({ fetchFn });
+  assert.equal(forecastOnly.ok, true);
+  assert.equal(forecastOnly.data.municipalityWarnings, undefined);
+  assert.match(forecastOnly.data.municipalityUnavailableReason, /複数/);
+  const muni = await getWarnings({ municipality: "府中市", fetchFn });
+  assert.equal(muni.ok, false);
+  assert.equal(muni.error.code, "municipality-unavailable");
+  assert.match(muni.error.message, /複数/);
 });

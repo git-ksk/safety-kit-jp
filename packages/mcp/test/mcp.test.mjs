@@ -22,6 +22,19 @@ const deps = {
     source,
   }),
   getWarnings: async (opts) => {
+    if (opts.municipality === "存在しない市") {
+      return {
+        ok: false,
+        error: {
+          kind: "not-found",
+          code: "unknown-municipality",
+          message:
+            "unknown municipality: 「存在しない市」に一致する市町村等がありません。警報がないことを意味しません",
+        },
+        source,
+        disclaimer: DISCLAIMER,
+      };
+    }
     if (opts.area === "存在しない地域") {
       return {
         ok: false,
@@ -39,10 +52,27 @@ const deps = {
     data: {
       title: "気象警報・注意報",
       warnings: [
-        { kindName: "大雨警報", areaName: opts.area ?? "全国" },
-        { kindName: "強風注意報", areaName: "神奈川県" },
-        { kindName: "波浪注意報", areaName: "神奈川県" },
+        { kindName: "大雨警報", areaName: opts.area ?? "全国", granularity: "forecast-area" },
+        { kindName: "強風注意報", areaName: "神奈川県", granularity: "forecast-area" },
+        { kindName: "波浪注意報", areaName: "神奈川県", granularity: "forecast-area" },
       ],
+      municipalityWarnings: [
+        { kindName: "大雨警報", areaName: "横浜市", areaCode: "1410030", granularity: "municipality" },
+        { kindName: "強風注意報", areaName: "川崎市", areaCode: "1413050", granularity: "municipality" },
+      ],
+      municipalities: [
+        { name: "横浜市", code: "1410030" },
+        { name: "川崎市", code: "1413050" },
+        { name: "相模原市", code: "1415020" },
+      ],
+      ...(opts.municipality
+        ? {
+            municipalityFilter: {
+              query: opts.municipality,
+              matchedMunicipalities: [{ name: "横浜市", code: "1410030" }],
+            },
+          }
+        : {}),
     },
     source,
     };
@@ -205,6 +235,8 @@ test("invalid arguments fail closed as tool errors, never fabricated data", asyn
     { name: "get_quakes", arguments: { minScale: 35 } },
     { name: "get_warnings", arguments: { limit: 0 } },
     { name: "get_warnings", arguments: { area: "   " } },
+    { name: "get_warnings", arguments: { municipality: "   " } },
+    { name: "get_warnings", arguments: { municipality: 1410030 } },
     { name: "search_shelters", arguments: { lat: 35, lon: 139, prefectures: ["  "] } },
     { name: "get_hazard", arguments: { lat: 999, lon: 0 } },
     { name: "get_hazard", arguments: { lon: 139 } },
@@ -244,6 +276,39 @@ test("get_warnings slices to limit and reports truncation honestly", async () =>
   assert.equal(res.result.structuredContent.data.warnings.length, 2);
   assert.equal(res.result.structuredContent.data.totalCount, 3);
   assert.equal(res.result.structuredContent.data.truncated, true);
+});
+
+test("get_warnings municipality: sliced, master dropped, unknown is a tool error", async () => {
+  const res = await handleMessage(
+    req(30, "tools/call", {
+      name: "get_warnings",
+      arguments: { municipality: "横浜市", limit: 1, lang: "en" },
+    }),
+    deps,
+  );
+  assert.equal(res.result.isError, false);
+  const data = res.result.structuredContent.data;
+  assert.equal(data.municipalityWarnings.length, 1);
+  assert.equal(data.municipalityWarnings[0].granularity, "municipality");
+  assert.equal(data.municipalityTotalCount, 2);
+  assert.equal(data.municipalityTruncated, true);
+  assert.deepEqual(data.municipalityFilter.matchedMunicipalities, [
+    { name: "横浜市", code: "1410030" },
+  ]);
+  // The ~1,800-entry municipality master is not in the response.
+  assert.equal(data.municipalities, undefined);
+  assert.equal(data.localizedMunicipalityWarnings.length, 1);
+
+  const unknown = await handleMessage(
+    req(31, "tools/call", {
+      name: "get_warnings",
+      arguments: { municipality: "存在しない市" },
+    }),
+    deps,
+  );
+  assert.equal(unknown.result.isError, true);
+  assert.equal(unknown.result.structuredContent.error.code, "unknown-municipality");
+  assert.equal(unknown.result.structuredContent.disclaimer, DISCLAIMER);
 });
 
 test("upstream failure is a tool error with the original kind/message", async () => {

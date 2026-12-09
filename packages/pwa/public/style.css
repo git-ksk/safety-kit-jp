@@ -59,7 +59,30 @@ button.primary {
 .status { min-height: 1.6em; }
 .status.error, .net-status.error { color: var(--error); font-weight: 600; }
 
-.results { padding-left: 1.25rem; }
+.schematic-map {
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  margin: 0.75rem 0;
+  padding: 0.75rem;
+}
+.schematic-map figcaption { font-size: 0.9rem; }
+.schematic-map-svg { display: block; height: auto; margin: 0.5rem auto; max-width: 22rem; width: 100%; }
+.schematic-map-svg .ring { fill: none; stroke: var(--border); stroke-width: 1; }
+.schematic-map-svg .axis { stroke: var(--border); stroke-dasharray: 3 4; stroke-width: 1; }
+.schematic-map-svg .ring-label { fill: currentColor; font-size: 10px; }
+.schematic-map-svg .north-label { fill: currentColor; font-size: 13px; font-weight: 700; }
+.schematic-map-svg .center-marker { fill: none; stroke: var(--accent); stroke-width: 2.5; }
+.schematic-map-svg .center-label { fill: currentColor; font-size: 11px; font-weight: 700; }
+.schematic-map-svg .marker { fill: var(--accent); stroke: var(--accent-text); stroke-width: 1.5; }
+.schematic-map-svg .marker.clamped { fill: none; stroke: var(--error); stroke-dasharray: 3 2; stroke-width: 2; }
+.schematic-map-svg .marker-label { fill: var(--accent-text); font-size: 11px; font-weight: 700; }
+.schematic-map-svg .marker-label.clamped { fill: var(--error); }
+.schematic-map details { margin-top: 0.5rem; }
+.schematic-map summary { cursor: pointer; font-weight: 600; }
+
+/* Explicit numbers in each title match the schematic-map markers;
+   the <ol> numbering would duplicate them. */
+.results { list-style: none; padding-left: 0; }
 .results li {
   border-bottom: 1px solid var(--border);
   padding: 0.5rem 0;

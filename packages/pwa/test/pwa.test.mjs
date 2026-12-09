@@ -13,9 +13,11 @@ import {
   PREFECTURES,
   SHELL_CACHE,
   SHELL_FILES,
+  bearingDirectionLabel,
   cacheBustingUrl,
   dataFreshness,
   formatDistance,
+  formatSchematicMapText,
   haversineKm,
   hazardResultLabel,
   hazardTilePixelForLatLon,
@@ -31,6 +33,7 @@ import {
   parseRow,
   petStatusForShelter,
   petStatusLabel,
+  projectSchematicMap,
   prefectureForTitle,
   refreshPlan,
   searchRecords,
@@ -775,4 +778,130 @@ test("service worker never SWR-overwrites pet-status (validate-before-save)", ()
   const petBlock = sw.slice(petIdx, dataIdx);
   assert.ok(!petBlock.includes("cache.put"), "SW does not cache pet-status");
   assert.ok(petBlock.includes("caches.match"), "offline fallback to validated copy");
+});
+
+test("schematic map projects north/east with north up and numbered points", () => {
+  const center = { lat: 35.4657, lon: 139.6223 };
+  const map = projectSchematicMap(center, [
+    { name: "北の場所", lat: 35.4757, lon: 139.6223 },
+    { name: "東の場所", lat: 35.4657, lon: 139.6323 },
+    { name: "中心の場所", lat: 35.4657, lon: 139.6223 },
+  ]);
+  assert.equal(map.points.length, 3);
+  const [north, east, atCenter] = map.points;
+  assert.deepEqual(north.indices, [1]);
+  assert.ok(Math.abs(north.x) < 1e-9 && north.y < 0, "north is up (negative y)");
+  assert.equal(north.directionLabel, "北");
+  assert.ok(east.x > 0 && Math.abs(east.y) < 1e-9, "east is right");
+  assert.equal(east.directionLabel, "東");
+  assert.equal(atCenter.atCenter, true);
+  assert.equal(atCenter.bearingDeg, null);
+  assert.equal(atCenter.directionLabel, "検索地点と同じ位置");
+  // Rings are increasing, labelled by distance, outer ring = scale.
+  assert.ok(map.rings.length >= 2 && map.rings.length <= 4);
+  assert.equal(map.rings[map.rings.length - 1].distanceKm, map.scaleKm);
+  assert.equal(map.rings[map.rings.length - 1].radiusFraction, 1);
+  for (const point of map.points) {
+    assert.ok(Math.hypot(point.x, point.y) <= 1 + 1e-9);
+    assert.equal(point.clamped, false);
+  }
+  assert.equal(bearingDirectionLabel(0), "北");
+  assert.equal(bearingDirectionLabel(45), "北東");
+  assert.equal(bearingDirectionLabel(359), "北");
+  assert.equal(bearingDirectionLabel(Number.NaN), "方角不明");
+});
+
+test("schematic map merges identical coords and excludes invalid coords disclosed", () => {
+  const center = { lat: 35.4657, lon: 139.6223 };
+  const map = projectSchematicMap(center, [
+    { name: "同じ場所A", lat: 35.4757, lon: 139.6223 },
+    { name: "座標不正", lat: 999, lon: 139.6223 },
+    { name: "同じ場所B", lat: 35.4757, lon: 139.6223 },
+    { name: "座標なし" },
+  ]);
+  // Identical coordinates share one marker with both list numbers;
+  // they are never nudged to a false position.
+  assert.equal(map.points.length, 1);
+  assert.deepEqual(map.points[0].indices, [1, 3]);
+  assert.deepEqual(map.points[0].names, ["同じ場所A", "同じ場所B"]);
+  assert.deepEqual(map.excluded.map((e) => e.index), [2, 4]);
+  const text = formatSchematicMapText(map);
+  assert.equal(text.length, 4, "text alternative covers every list entry");
+  assert.ok(text[0].startsWith("1. 同じ場所A: 検索地点から北の方向"));
+  assert.ok(text[1].includes("座標が不正なため模式図に表示できません"));
+  assert.ok(text[3].includes("座標が不正なため模式図に表示できません"));
+});
+
+test("schematic map caps scale for far outliers and explicit radius, disclosing clamping", () => {
+  const center = { lat: 35.4657, lon: 139.6223 };
+  const near = [0.001, 0.002, 0.003, 0.004].map((d, i) => ({
+    name: `近い${i + 1}`, lat: center.lat + d, lon: center.lon,
+  }));
+  const far = { name: "遠い場所", lat: center.lat + 1, lon: center.lon }; // ~111km
+  const map = projectSchematicMap(center, [...near, far]);
+  assert.equal(map.cappedByOutlier, true);
+  assert.ok(map.scaleKm < 5, `outlier must not set the scale, got ${map.scaleKm}`);
+  const farPoint = map.points.find((point) => point.indices.includes(5));
+  assert.equal(farPoint.clamped, true);
+  assert.ok(Math.abs(Math.hypot(farPoint.x, farPoint.y) - 1) < 1e-9, "clamped to rim");
+  assert.ok(farPoint.distanceKm > 100, "true distance is preserved");
+  assert.ok(formatSchematicMapText(map)[4].includes("縁に寄せて表示"));
+
+  const capped = projectSchematicMap(center, [...near, far], { maxRadiusKm: 2 });
+  assert.equal(capped.cappedByRadius, true);
+  assert.ok(capped.scaleKm <= 2);
+  assert.equal(capped.points.find((point) => point.indices.includes(5)).clamped, true);
+});
+
+test("schematic map handles no results and fails closed on invalid input", () => {
+  const empty = projectSchematicMap({ lat: 35.4657, lon: 139.6223 }, []);
+  assert.deepEqual(empty.points, []);
+  assert.deepEqual(empty.entries, []);
+  assert.deepEqual(formatSchematicMapText(empty), []);
+  assert.ok(empty.scaleKm > 0 && empty.rings.length >= 2);
+  assert.throws(() => projectSchematicMap({ lat: 999, lon: 0 }, []));
+  assert.throws(() => projectSchematicMap(null, []));
+  assert.throws(() => projectSchematicMap({ lat: 35, lon: 139 }, "nope"));
+  assert.throws(
+    () => projectSchematicMap({ lat: 35, lon: 139 }, [], { maxRadiusKm: 0 }),
+  );
+  assert.throws(
+    () => projectSchematicMap({ lat: 35, lon: 139 }, [], { maxRadiusKm: Number.NaN }),
+  );
+});
+
+test("UI schematic map is local-only: no external tiles, labelled as 模式図", () => {
+  const html = readPublic("index.html");
+  assert.ok(html.includes('id="schematic-map"'));
+  assert.ok(html.includes("相対位置の模式図"));
+  assert.ok(html.includes("地図ではありません"));
+  assert.ok(html.includes("道路・地形・建物・"));
+  assert.ok(html.includes("外部の地図タイルは取得せず"));
+  assert.ok(html.includes("模式図のテキスト表示（方角と直線距離）"));
+  const app = readPublic("app.js");
+  assert.ok(app.includes("projectSchematicMap"));
+  assert.ok(app.includes("formatSchematicMapText"));
+  assert.ok(app.includes("createElementNS"), "drawn as local SVG");
+  assert.ok(app.includes("clearSchematicMap"), "stale map is cleared with results");
+  assert.ok(app.includes('"aria-label"'), "svg has a text alternative label");
+  // Markers draw far-to-near (near numbers stay on top) and the
+  // centre is a ring under the markers, not a disc covering a
+  // same-coordinate shelter.
+  assert.ok(app.includes("b.distanceKm - a.distanceKm"), "far-to-near draw order");
+  assert.ok(
+    app.indexOf('"center-marker"') < app.indexOf("for (const point of drawOrder)"),
+    "centre ring drawn under markers",
+  );
+  const css = readPublic("style.css");
+  assert.match(css, /\.center-marker \{ fill: none;/);
+  // Result list: explicit numbers match map markers, so the <ol>
+  // numbering is suppressed (no double numbering).
+  assert.match(css, /\.results \{ list-style: none;/);
+  // No tile/CDN endpoints anywhere in the shell for the map.
+  for (const file of ["index.html", "app.js", "logic.js", "style.css"]) {
+    const text = readPublic(file);
+    assert.ok(!/https?:\/\/[^\s"']*(tile|cdn)/i.test(text),
+      `${file} must not reference external map tile/CDN URLs`);
+    assert.ok(!text.includes("openstreetmap"), `${file} must not use OSM tiles`);
+  }
 });

@@ -56,7 +56,8 @@ import {
  *   attempt time. Pure argument-validation errors carry the
  *   disclaimer but no source (no data was fetched).
  * - get_warnings with an `area` that matches no forecast area in the
- *   JMA bulletin is an error, never an empty all-clear.
+ *   JMA bulletin is an error, never an empty all-clear; the same
+ *   holds for `municipality` at municipality granularity.
  */
 
 /** Shared general disclaimer (core GENERAL_DISCLAIMER), re-exported. */
@@ -157,6 +158,15 @@ export const TOOLS = [
       "area で地域名（例: 神奈川）または地域コード前方一致で絞り込める。" +
       "集約通報にない地域名（typo等）は「警報なし」ではなくエラーになる" +
       "（既知地域で警報なしの場合は空リスト＋areaFilter.matchedAreas）。" +
+      "municipality で市町村単位（集約通報の市町村等ブロック）の警報を" +
+      "municipalityWarnings に絞り込める（市町村名の部分一致または" +
+      "市町村コード前方一致、area と併用可。同名市町村が複数都道府県に" +
+      "ある場合や広すぎる指定は、一致名とコードを示すエラーになる。" +
+      "area と併用すると都道府県で絞り込まれる）。未知の市町村や市町村ブロックが" +
+      "ない場合は予報区単位の結果で代用せずエラーになる。各項目の granularity" +
+      "（forecast-area / municipality）が粒度を示す。市町村マスタ" +
+      "（municipalities、約1800件）は応答サイズのため返さず、" +
+      "municipalityFilter.matchedMunicipalities で対象を示す。" +
       "lang（ja/easy=やさしい日本語/en）を指定すると辞書変換した localizedWarnings も返す" +
       "（重大度順、辞書にない警報名は元の日本語＋未翻訳マーカーで推測しない。" +
       "地域名は固有名詞のため未翻訳。guidance は一般的な注意で公式の避難指示ではない）。出典：気象庁。",
@@ -164,6 +174,11 @@ export const TOOLS = [
       type: "object",
       properties: {
         area: { type: "string", description: "地域名の部分一致または地域コードの前方一致" },
+        municipality: {
+          type: "string",
+          description:
+            "市町村名の部分一致または市町村コードの前方一致（市町村単位の警報を municipalityWarnings に絞り込む）",
+        },
         limit: { type: "integer", minimum: 1, maximum: 1000, default: 200 },
         lang: {
           type: "string",
@@ -367,11 +382,14 @@ function toolError(
   kind: string,
   message: string,
   source?: SourceInfo,
+  code?: string,
 ): ToolResult {
   return toolResult(
     {
       ok: false,
-      error: { kind, message },
+      // Preserve core's machine-readable sub-reason (e.g.
+      // unknown-area vs bulletin-missing) when present.
+      error: { kind, message, ...(code ? { code } : {}) },
       ...(source ? { source } : {}),
       disclaimer: DISCLAIMER,
     },
@@ -380,7 +398,8 @@ function toolError(
 }
 
 function resultToTool<T>(res: Result<T>): ToolResult {
-  if (!res.ok) return toolError(res.error.kind, res.error.message, res.source);
+  if (!res.ok)
+    return toolError(res.error.kind, res.error.message, res.source, res.error.code);
   return toolResult(
     { ok: true, data: res.data, source: res.source, disclaimer: DISCLAIMER },
     false,
@@ -499,7 +518,7 @@ async function callTool(
   }
 
   if (name === "get_warnings") {
-    const checked = checkArgs(rawArgs, ["area", "limit", "lang"]);
+    const checked = checkArgs(rawArgs, ["area", "municipality", "limit", "lang"]);
     if ("error" in checked) return toolError("invalid-input", checked.error);
     const args = checked.args;
     if (
@@ -507,6 +526,16 @@ async function callTool(
       (typeof args.area !== "string" || args.area.trim().length === 0)
     ) {
       return toolError("invalid-input", "area must be a non-empty string");
+    }
+    if (
+      args.municipality !== undefined &&
+      (typeof args.municipality !== "string" ||
+        args.municipality.trim().length === 0)
+    ) {
+      return toolError(
+        "invalid-input",
+        "municipality must be a non-empty string",
+      );
     }
     let lang: WarningLocale | undefined;
     if (args.lang !== undefined) {
@@ -517,17 +546,38 @@ async function callTool(
     }
     const limit = numArg(args, "limit", { integer: true, min: 1, max: 1000 });
     if ("error" in limit) return toolError("invalid-input", limit.error);
-    const res = await deps.getWarnings({ area: args.area as string | undefined });
+    const res = await deps.getWarnings({
+      area: args.area as string | undefined,
+      municipality: args.municipality as string | undefined,
+    });
     if (!res.ok) return resultToTool(res);
     const max = limit.value ?? 200;
     const totalCount = res.data.warnings.length;
+    // The municipality master (~1,800 entries) is dropped from the
+    // tool response for size; municipalityFilter still names what
+    // was checked, and municipalityWarnings is sliced like warnings
+    // with its own total/truncated pair. Absent municipality data
+    // (bulletin without the block) stays absent, never an empty
+    // list that would read as a municipality-level all-clear.
+    const { municipalities: _municipalities, ...restData } = res.data;
+    const municipalityTotalCount = res.data.municipalityWarnings?.length;
     return resultToTool({
       ok: true,
       data: {
-        ...res.data,
+        ...restData,
         warnings: res.data.warnings.slice(0, max),
         totalCount,
         truncated: totalCount > max,
+        ...(res.data.municipalityWarnings !== undefined
+          ? {
+              municipalityWarnings: res.data.municipalityWarnings.slice(
+                0,
+                max,
+              ),
+              municipalityTotalCount,
+              municipalityTruncated: (municipalityTotalCount ?? 0) > max,
+            }
+          : {}),
         ...(lang
           ? {
               locale: lang,
@@ -537,6 +587,14 @@ async function callTool(
                 0,
                 max,
               ),
+              ...(res.data.municipalityWarnings !== undefined
+                ? {
+                    localizedMunicipalityWarnings: formatWarnings(
+                      res.data.municipalityWarnings,
+                      lang,
+                    ).slice(0, max),
+                  }
+                : {}),
             }
           : {}),
       },

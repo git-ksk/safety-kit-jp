@@ -32,7 +32,7 @@
 // Keep in sync with the cache constants in logic.js (a test asserts
 // this; a classic service worker cannot import the ES module).
 const CACHE_PREFIX = "safety-kit-jp-";
-const SHELL_CACHE = "safety-kit-jp-shell-v6";
+const SHELL_CACHE = "safety-kit-jp-shell-v8";
 const DATA_CACHE = "safety-kit-jp-data-v1";
 
 const SHELL_FILES = [
