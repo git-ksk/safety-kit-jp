@@ -18,8 +18,11 @@ import {
   haversineKm,
   isOwnCacheName,
   parseCoordinateInput,
+  parsePetStatusOverlay,
   parsePrefectureData,
   parseRow,
+  petStatusForShelter,
+  petStatusLabel,
   refreshPlan,
   searchRecords,
   staleOwnCacheNames,
@@ -260,11 +263,12 @@ test("cache cleanup is scoped to this app's prefix, never other apps", () => {
   assert.ok(activate.includes("key !== DATA_CACHE"));
 });
 
-test("refreshPlan covers shell + manifest + selected prefecture only", () => {
+test("refreshPlan covers shell + manifest + pet overlay + selected prefecture only", () => {
   const plan = refreshPlan("14");
   assert.deepEqual(plan.shell, SHELL_FILES);
   assert.ok(!plan.shell.some((f) => f.includes("data/")), "no data in shell");
   assert.equal(plan.manifest, "data/manifest.json");
+  assert.equal(plan.pet, "data/pet-status.json");
   assert.equal(plan.prefecture, "data/14.json");
   assert.throws(() => refreshPlan("99"));
   assert.throws(() => refreshPlan(""));
@@ -344,7 +348,7 @@ test("build script assembles a complete dist/ with validated data", () => {
       "index.html", "app.js", "logic.js", "style.css",
       "manifest.webmanifest", "service-worker.js",
       "icons/icon.svg", "icons/icon-192.png", "icons/icon-512.png",
-      "data/manifest.json",
+      "data/manifest.json", "data/pet-status.json",
     ]) {
       assert.ok(existsSync(join(out, file)), `dist misses ${file}`);
     }
@@ -357,6 +361,18 @@ test("build script assembles a complete dist/ with validated data", () => {
     const manifest = JSON.parse(readFileSync(join(out, "data", "manifest.json"), "utf8"));
     assert.ok(manifest.source.attribution.includes("国土地理院"));
     assert.ok(manifest.retrievedAt);
+    // The pet overlay shipped in dist/ must pass the same validation
+    // the app applies at runtime, with sourced records only.
+    const pet = parsePetStatusOverlay(
+      JSON.parse(readFileSync(join(out, "data", "pet-status.json"), "utf8")),
+    );
+    assert.equal(
+      pet.coverage.records,
+      pet.coverage.allowed + pet.coverage.notAllowed,
+    );
+    for (const record of pet.records) {
+      assert.ok(record.source.name && record.source.url && record.source.retrievedAt);
+    }
     // Every file the service worker precaches exists in dist/.
     const sw = readFileSync(join(out, "service-worker.js"), "utf8");
     const shellBlock = sw.match(/SHELL_FILES = \[([\s\S]*?)\]/)[1];
@@ -395,4 +411,142 @@ test("parsePrefectureData carries the file generation date, null when absent", (
     prefecture: "神奈川県", code: "14", retrievedAt: "garbage", rows: [row],
   });
   assert.equal(garbage.retrievedAt, null);
+});
+
+// Pet-accompaniment overlay fixtures (sourced records only).
+const petSource = {
+  name: "松戸市「風水害時の避難所開設基準について」",
+  url: "https://www.city.matsudo.chiba.jp/kurashi/anzen_anshin/sonae/hinanbasho/saigai_hinanjo.html",
+  retrievedAt: "2026-12-09",
+};
+const petRecords = [
+  {
+    commonId: "E1", name: "近い津波避難場所", status: "allowed",
+    note: "風水害時のみ", source: petSource,
+  },
+  {
+    commonId: "E2", name: "遠い洪水避難場所", status: "not-allowed",
+    source: petSource,
+  },
+];
+
+test("parsePetStatusOverlay validates sourced records and counts coverage", () => {
+  const parsed = parsePetStatusOverlay({ version: 1, records: petRecords });
+  assert.deepEqual(parsed.coverage, { records: 2, allowed: 1, notAllowed: 1 });
+  assert.deepEqual(
+    parsePetStatusOverlay({ version: 1, records: [] }).coverage,
+    { records: 0, allowed: 0, notAllowed: 0 },
+  );
+});
+
+test("parsePetStatusOverlay fails closed on unsourced or malformed records", () => {
+  const bad = (records) => () => parsePetStatusOverlay({ version: 1, records });
+  assert.throws(() => parsePetStatusOverlay(null));
+  assert.throws(() => parsePetStatusOverlay({ version: 2, records: [] }));
+  assert.throws(() => parsePetStatusOverlay({ version: 1, records: {} }));
+  // unknown is derived, never stored.
+  assert.throws(bad([{ ...petRecords[0], status: "unknown" }]));
+  // Source name / URL / verification date are all required.
+  assert.throws(bad([{ ...petRecords[0], source: { ...petSource, name: "" } }]));
+  assert.throws(bad([{ ...petRecords[0], source: { ...petSource, url: "ftp://x" } }]));
+  assert.throws(bad([{ ...petRecords[0], source: { ...petSource, retrievedAt: "nope" } }]));
+  assert.throws(bad([{ name: "x", status: "allowed", source: petSource }]),
+    "needs commonId or coordinates");
+  assert.throws(bad([petRecords[0], petRecords[0]]), "duplicate commonId");
+});
+
+test("petStatusForShelter: sourced status, unknown when unmatched or conflicting", () => {
+  assert.equal(petStatusForShelter(records[0], petRecords).status, "allowed");
+  assert.equal(petStatusForShelter(records[0], petRecords).source.name, petSource.name);
+  assert.equal(petStatusForShelter(records[0], petRecords).note, "風水害時のみ");
+  assert.equal(petStatusForShelter(records[1], petRecords).status, "not-allowed");
+  // No matching record: unknown, never not-allowed.
+  assert.deepEqual(petStatusForShelter(records[2], petRecords), { status: "unknown" });
+  assert.deepEqual(petStatusForShelter(records[0], []), { status: "unknown" });
+  // Name + coordinates fallback (no commonId on the record).
+  const byName = [{
+    name: "中間の指定避難所", lat: 35.4401, lon: 139.6401,
+    status: "allowed", source: petSource,
+  }];
+  assert.equal(petStatusForShelter(records[2], byName).status, "allowed");
+  const farAway = [{ ...byName[0], lat: 36.5, lon: 140.5 }];
+  assert.equal(petStatusForShelter(records[2], farAway).status, "unknown");
+  // Disagreeing matches: unknown, not a guess.
+  const conflicting = [
+    { name: "中間の指定避難所", lat: 35.44, lon: 139.64, status: "allowed", source: petSource },
+    { name: "中間の指定避難所", lat: 35.44, lon: 139.64, status: "not-allowed", source: petSource },
+  ];
+  assert.equal(petStatusForShelter(records[2], conflicting).status, "unknown");
+  // A malformed record that would have matched poisons to unknown.
+  const malformed = [{ commonId: "E1", name: "近い津波避難場所", status: "allowed" }];
+  assert.equal(petStatusForShelter(records[0], malformed).status, "unknown");
+  assert.equal(petStatusLabel("allowed"), "可");
+  assert.equal(petStatusLabel("not-allowed"), "不可");
+  assert.equal(petStatusLabel("unknown"), "不明");
+  assert.equal(petStatusLabel(undefined), "不明");
+});
+
+test("searchRecords attaches pet status; pet-only filter passes sourced allowed only", () => {
+  const hits = searchRecords(records, {
+    lat: 35.4657, lon: 139.6223, petRecords,
+  });
+  const byName = Object.fromEntries(hits.map((h) => [h.name, h.pet]));
+  assert.equal(byName["近い津波避難場所"].status, "allowed");
+  assert.equal(byName["遠い洪水避難場所"].status, "not-allowed");
+  assert.equal(byName["中間の指定避難所"].status, "unknown");
+  assert.ok(hits.every((h) => h.pet.dataAvailable === true));
+
+  const petOnly = searchRecords(records, {
+    lat: 35.4657, lon: 139.6223, petAccompanied: true, petRecords,
+  });
+  assert.deepEqual(petOnly.map((h) => h.name), ["近い津波避難場所"]);
+});
+
+test("searchRecords pet handling fails closed when overlay is unavailable", () => {
+  // No overlay loaded: search still works, pet is unknown/取得失敗 —
+  // never a guessed allowed or not-allowed.
+  for (const petRecordsArg of [undefined, null]) {
+    const hits = searchRecords(records, {
+      lat: 35.4657, lon: 139.6223, petRecords: petRecordsArg,
+    });
+    assert.equal(hits.length, 3);
+    assert.ok(hits.every(
+      (h) => h.pet.status === "unknown" && h.pet.dataAvailable === false,
+    ));
+  }
+  // The pet-only filter must not silently return unfiltered hits.
+  assert.throws(() => searchRecords(records, {
+    lat: 35.4657, lon: 139.6223, petAccompanied: true, petRecords: null,
+  }));
+  assert.throws(() => searchRecords(records, {
+    lat: 35.4657, lon: 139.6223, petAccompanied: "yes", petRecords,
+  }));
+  assert.throws(() => searchRecords(records, {
+    lat: 35.4657, lon: 139.6223, petRecords: "nope",
+  }));
+});
+
+test("UI exposes pet display/filter with unknown-is-not-not-allowed wording", () => {
+  const html = readPublic("index.html");
+  assert.ok(html.includes('id="pet-only"'), "pet-only toggle exists");
+  assert.ok(html.includes('id="pet-status"'), "pet coverage status exists");
+  assert.ok(html.includes("不明は同行不可という意味ではありません"));
+  assert.ok(html.includes("ペット同行可のみ"));
+  const app = readPublic("app.js");
+  assert.ok(app.includes('fetch("data/pet-status.json")'), "overlay is fetched same-origin");
+  assert.ok(app.includes("parsePetStatusOverlay"), "overlay is validated before use/save");
+  // Validate-before-save for the pet overlay, same as prefecture data.
+  const loadPet = app.slice(
+    app.indexOf("async function loadPetData"),
+    app.indexOf("async function fetchAndCachePrefecture"),
+  );
+  assert.ok(loadPet.indexOf("parsePetStatusOverlay") < loadPet.indexOf("cache.put"));
+  assert.ok(app.includes("ペット同行データを取得できませんでした"), "fetch failure is disclosed");
+  assert.ok(app.includes("確認日:"), "sourced hits show the verification date");
+  // Service worker runtime-caches data/*.json (incl. pet-status.json)
+  // but never precaches it.
+  const sw = readPublic("service-worker.js");
+  assert.ok(sw.includes("\\/data\\/[^/]+\\.json$"), "data runtime cache covers pet overlay");
+  const shellBlock = sw.match(/SHELL_FILES = \[([\s\S]*?)\]/)[1];
+  assert.ok(!shellBlock.includes("pet-status"), "pet overlay is not precached");
 });

@@ -4,12 +4,14 @@
  *   dist/index.html, app.js, logic.js, style.css, manifest.webmanifest,
  *   service-worker.js, icons/   (app shell, from ../public)
  *   dist/data/manifest.json + dist/data/01.json..47.json
+ *   dist/data/pet-status.json   (pet-accompaniment overlay)
  *                               (copied from @safety-kit-jp/data)
  *
  * Dependency-free. Fail-closed: the build refuses to produce a dist/
  * when the bundled data is missing or inconsistent (manifest attribution
  * / retrieval date, disaster-mask order, all 47 prefecture files, row
- * counts vs manifest counts), because a silently broken dataset in an
+ * counts vs manifest counts, pet overlay records without an official
+ * source name/URL/verification date), because a silently broken dataset in an
  * offline disaster app is worse than a failed build.
  *
  * Serve dist/ with any static file server, e.g.:
@@ -21,7 +23,11 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { DISASTER_TYPES, PREFECTURES } from "../public/logic.js";
+import {
+  DISASTER_TYPES,
+  PREFECTURES,
+  parsePetStatusOverlay,
+} from "../public/logic.js";
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const publicDir = join(packageDir, "public");
@@ -104,20 +110,35 @@ function validateData(dataDir) {
         `manifest counts (${JSON.stringify(manifest.counts)})`,
     );
   }
-  return manifest;
+  // Pet-accompaniment overlay: required and validated with the same
+  // fail-closed rules the app applies at runtime (sourced
+  // allowed/not-allowed records only; unknown is derived, never
+  // stored). Shipping a dist/ whose pet data is missing or malformed
+  // would silently downgrade every shelter to 不明.
+  const petParsed = readJson(join(dataDir, "pet-status.json"), "pet-status overlay");
+  let pet;
+  try {
+    pet = parsePetStatusOverlay(petParsed);
+  } catch (e) {
+    throw new Error(`pet-status.json is invalid: ${e.message}`);
+  }
+  return { manifest, pet };
 }
 
 function main() {
   const outDir = parseArgs(process.argv.slice(2));
   assertSafeOutDir(outDir);
   const dataDir = resolveDataDir();
-  const manifest = validateData(dataDir);
+  const { manifest, pet } = validateData(dataDir);
 
   rmSync(outDir, { recursive: true, force: true });
   mkdirSync(join(outDir, "data"), { recursive: true });
   cpSync(publicDir, outDir, { recursive: true });
   cpSync(join(dataDir, "manifest.json"), join(outDir, "data", "manifest.json"));
-  let dataBytes = statSync(join(outDir, "data", "manifest.json")).size;
+  cpSync(join(dataDir, "pet-status.json"), join(outDir, "data", "pet-status.json"));
+  let dataBytes =
+    statSync(join(outDir, "data", "manifest.json")).size +
+    statSync(join(outDir, "data", "pet-status.json")).size;
   for (const pref of PREFECTURES) {
     const dest = join(outDir, "data", `${pref.code}.json`);
     // Embed the generation date in each prefecture file itself:
@@ -139,8 +160,9 @@ function main() {
   console.log(
     `built ${outDir}\n` +
       `  app shell: public/ -> ${outDir}\n` +
-      `  data: 47 prefecture files + manifest.json ` +
-      `(${(dataBytes / 1024 / 1024).toFixed(1)}MB, retrievedAt=${manifest.retrievedAt})\n` +
+      `  data: 47 prefecture files + manifest.json + pet-status.json ` +
+      `(${(dataBytes / 1024 / 1024).toFixed(1)}MB, retrievedAt=${manifest.retrievedAt}, ` +
+      `pet records=${pet.coverage.records} [allowed=${pet.coverage.allowed}, not-allowed=${pet.coverage.notAllowed}])\n` +
       `  serve with any static server, e.g.: python3 -m http.server 8080 --directory ${outDir}`,
   );
 }

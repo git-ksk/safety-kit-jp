@@ -12,6 +12,11 @@
  *   a generic shelter may not be safe for e.g. tsunami.
  * - Invalid coordinates / unknown disaster types fail closed (throw)
  *   instead of silently searching somewhere else.
+ * - Pet-accompaniment status mirrors the @safety-kit-jp/data overlay
+ *   semantics: only sourced "allowed" / "not-allowed" records exist;
+ *   no match (or disagreeing matches) is "unknown", which must never
+ *   be presented as not-allowed. The pet-only filter passes only
+ *   sourced "allowed" hits.
  */
 
 /** JIS prefecture codes 01..47, same order as @safety-kit-jp/data. */
@@ -157,11 +162,19 @@ export function parsePrefectureData(parsed) {
 /**
  * Nearest-first search over already-loaded records (one prefecture in
  * this PWA — see README for the prefecture-border limitation).
- * Options: { lat, lon, disasterType?, limit?, radiusKm? }.
+ * Options: { lat, lon, disasterType?, limit?, radiusKm?,
+ *            petAccompanied?, petRecords? }.
+ * Every hit carries `pet` ({ status, source?, note?, dataAvailable }).
+ * petRecords is the parsed pet-status overlay records array; pass
+ * null/undefined when the overlay could not be loaded — hits then
+ * report status "unknown" with dataAvailable:false (never a guessed
+ * allowed/not-allowed), and petAccompanied:true throws instead of
+ * silently returning unfiltered results.
  * Throws on invalid coordinates or an unknown disaster type.
  */
 export function searchRecords(records, options) {
-  const { lat, lon, disasterType, radiusKm } = options ?? {};
+  const { lat, lon, disasterType, radiusKm, petAccompanied, petRecords } =
+    options ?? {};
   if (!isValidCoordinates(lat, lon)) {
     throw new Error(`座標が不正です: lat=${lat} lon=${lon}`);
   }
@@ -177,6 +190,22 @@ export function searchRecords(records, options) {
   ) {
     throw new Error(`検索半径が不正です: ${radiusKm}`);
   }
+  if (petAccompanied !== undefined && typeof petAccompanied !== "boolean") {
+    throw new Error(`ペット同行フィルタ指定が不正です: ${petAccompanied}`);
+  }
+  if (
+    petRecords !== undefined && petRecords !== null &&
+    !Array.isArray(petRecords)
+  ) {
+    throw new Error("ペット同行データの形式が不正です（配列ではありません）");
+  }
+  if (petAccompanied && !Array.isArray(petRecords)) {
+    // Filtering on data we do not have would either hide every shelter
+    // or (worse) pass unfiltered ones off as pet-allowed. Fail closed.
+    throw new Error(
+      "ペット同行データを取得できていないため「ペット同行可のみ」で絞り込めません。オンラインで再読み込みするか、絞り込みを外して検索してください（不明は不可ではありません）",
+    );
+  }
   const limit = Math.min(Math.max(options.limit ?? 20, 1), 100);
 
   const hits = [];
@@ -189,7 +218,15 @@ export function searchRecords(records, options) {
     }
     const distanceKm = haversineKm(lat, lon, record.lat, record.lon);
     if (radiusKm !== undefined && distanceKm > radiusKm) continue;
-    hits.push({ ...record, distanceKm });
+    const pet = Array.isArray(petRecords)
+      ? { ...petStatusForShelter(record, petRecords), dataAvailable: true }
+      : { status: "unknown", dataAvailable: false };
+    // Same semantics as @safety-kit-jp/shelters petAccompanied:true —
+    // only a sourced "allowed" passes; unknown and not-allowed are
+    // excluded (unknown is not evidence of not-allowed, it is simply
+    // not evidence of allowed either).
+    if (petAccompanied && pet.status !== "allowed") continue;
+    hits.push({ ...record, distanceKm, pet });
   }
   hits.sort((a, b) => a.distanceKm - b.distanceKm);
   return hits.slice(0, limit);
@@ -204,7 +241,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v2";
+export const SHELL_CACHE = "safety-kit-jp-shell-v3";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 /** App-shell files precached by the service worker (never data files). */
@@ -289,8 +326,8 @@ export function cacheBustingUrl(url, token) {
 
 /**
  * What an explicit forced refresh re-fetches: the whole app shell, the
- * data manifest (attribution + retrievedAt), and the selected
- * prefecture's data file. Other prefectures already cached on-device
+ * data manifest (attribution + retrievedAt), the pet-status overlay,
+ * and the selected prefecture's data file. Other prefectures already cached on-device
  * are intentionally not refreshed (they update when selected and
  * refreshed, or via stale-while-revalidate on a later visit).
  * Throws on an unknown prefecture code instead of guessing a URL.
@@ -301,6 +338,7 @@ export function refreshPlan(prefectureCode) {
   return {
     shell: [...SHELL_FILES],
     manifest: "data/manifest.json",
+    pet: "data/pet-status.json",
     prefecture: `data/${pref.code}.json`,
   };
 }
@@ -330,4 +368,149 @@ export function formatDistance(distanceKm) {
   if (!Number.isFinite(distanceKm) || distanceKm < 0) return "距離不明";
   if (distanceKm < 0.995) return `約${Math.round(distanceKm * 1000)}m`;
   return `約${distanceKm.toFixed(1)}km`;
+}
+
+/**
+ * Pet-accompaniment （ペット同行避難） overlay — same fail-closed
+ * semantics as @safety-kit-jp/data (parsePetStatusOverlay /
+ * petStatusForShelter), reimplemented dependency-free for the browser:
+ * - Only "allowed" / "not-allowed" records backed by an official
+ *   source (name + URL + verification date) are stored. "unknown" is
+ *   never stored; it is the derived status of every shelter with no
+ *   matching record, and must never be presented as not-allowed.
+ * - Matching prefers the 全国共通避難所・避難場所ID (commonId). Without
+ *   it, a record matches only on exact name + coordinates within
+ *   0.5 km.
+ * - If matching records disagree, the status is "unknown".
+ * - A malformed overlay throws (parsePetStatusOverlay) instead of
+ *   being silently treated as "no data": the caller shows the pet
+ *   status as unknown/取得失敗 and keeps shelter search working.
+ */
+function isNonEmptyString(v) {
+  return typeof v === "string" && v.trim().length > 0;
+}
+
+/**
+ * Validate a parsed pet-status.json. Throws on any defect.
+ * Returns { version: 1, records, coverage } where coverage counts the
+ * sourced records ({ records, allowed, notAllowed }) so the UI can
+ * disclose how sparse the overlay is.
+ */
+export function parsePetStatusOverlay(parsed) {
+  const bad = (msg) => {
+    throw new Error(`ペット同行データ（pet-status.json）の形式が不正です: ${msg}`);
+  };
+  if (typeof parsed !== "object" || parsed === null) bad("オブジェクトではありません");
+  if (parsed.version !== 1) bad(`未対応の version です: ${parsed.version}`);
+  if (!Array.isArray(parsed.records)) bad("records が配列ではありません");
+  const seenCommonIds = new Set();
+  parsed.records.forEach((r, i) => {
+    const at = `records[${i}]`;
+    if (typeof r !== "object" || r === null) bad(`${at} がオブジェクトではありません`);
+    if (!isNonEmptyString(r.name)) bad(`${at}.name が空です`);
+    for (const key of ["commonId", "prefecture", "municipality", "note"]) {
+      if (r[key] !== undefined && !isNonEmptyString(r[key])) {
+        bad(`${at}.${key} は空でない文字列が必要です`);
+      }
+    }
+    if (r.status !== "allowed" && r.status !== "not-allowed") {
+      bad(`${at}.status は "allowed" か "not-allowed" のみです（unknown は収録しません）`);
+    }
+    const hasId = isNonEmptyString(r.commonId);
+    const hasCoords = isValidCoordinates(r.lat, r.lon);
+    if (!hasId && !hasCoords) {
+      bad(`${at} には commonId か有効な lat/lon が必要です`);
+    }
+    if (hasId) {
+      if (seenCommonIds.has(r.commonId)) bad(`commonId が重複しています: ${r.commonId}`);
+      seenCommonIds.add(r.commonId);
+    }
+    const src = r.source;
+    if (
+      typeof src !== "object" || src === null ||
+      !isNonEmptyString(src.name) ||
+      !isNonEmptyString(src.url) || !/^https?:\/\//.test(src.url) ||
+      !isNonEmptyString(src.retrievedAt) ||
+      Number.isNaN(Date.parse(src.retrievedAt))
+    ) {
+      bad(`${at}.source には出典名・http(s) URL・確認日が必要です`);
+    }
+  });
+  const records = parsed.records;
+  return {
+    version: 1,
+    records,
+    coverage: {
+      records: records.length,
+      allowed: records.filter((r) => r.status === "allowed").length,
+      notAllowed: records.filter((r) => r.status === "not-allowed").length,
+    },
+  };
+}
+
+/**
+ * Resolve one shelter's pet-accompaniment status from overlay records.
+ * No match, or disagreeing matches, yields explicit "unknown".
+ * A malformed record that would have matched poisons the answer to
+ * "unknown" rather than being silently dropped in favour of another
+ * (mirrors @safety-kit-jp/data).
+ */
+export function petStatusForShelter(shelter, records) {
+  const unknown = { status: "unknown" };
+  if (
+    typeof shelter !== "object" || shelter === null ||
+    typeof shelter.name !== "string" ||
+    (shelter.commonId !== undefined && typeof shelter.commonId !== "string") ||
+    !Array.isArray(records)
+  ) {
+    return unknown;
+  }
+  const usable = records.filter(
+    (r) =>
+      typeof r === "object" && r !== null &&
+      typeof r.name === "string" &&
+      (r.status === "allowed" || r.status === "not-allowed") &&
+      typeof r.source === "object" && r.source !== null &&
+      isNonEmptyString(r.source.name) &&
+      isNonEmptyString(r.source.url) &&
+      isNonEmptyString(r.source.retrievedAt),
+  );
+  if (usable.length !== records.length) {
+    const malformedMatches = records.some(
+      (r) =>
+        !usable.includes(r) &&
+        typeof r === "object" && r !== null &&
+        ((shelter.commonId && r.commonId === shelter.commonId) ||
+          r.name === shelter.name),
+    );
+    if (malformedMatches) return unknown;
+  }
+  let matches = shelter.commonId
+    ? usable.filter((r) => r.commonId === shelter.commonId)
+    : [];
+  if (matches.length === 0) {
+    if (!Number.isFinite(shelter.lat) || !Number.isFinite(shelter.lon)) {
+      return unknown;
+    }
+    matches = usable.filter((r) => {
+      if (r.commonId || r.name !== shelter.name) return false;
+      if (typeof r.lat !== "number" || typeof r.lon !== "number") return false;
+      const dKm = Math.hypot(
+        (r.lat - shelter.lat) * 111.0,
+        (r.lon - shelter.lon) * 91.0,
+      );
+      return dKm <= 0.5;
+    });
+  }
+  if (matches.length === 0) return unknown;
+  if (new Set(matches.map((m) => m.status)).size > 1) return unknown;
+  const m = matches[0];
+  return { status: m.status, source: m.source, note: m.note };
+}
+
+/** Japanese label for a pet status; unknown is never shown as 不可. */
+export function petStatusLabel(status) {
+  if (status === "allowed") return "可";
+  if (status === "not-allowed") return "不可";
+  return "不明";
 }

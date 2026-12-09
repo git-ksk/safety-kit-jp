@@ -8,6 +8,8 @@
  *   prefecture file is runtime-cached on first fetch (stale-while-
  *   revalidate): offline search works for prefectures the user actually
  *   loaded while online, and online visits refresh the cached copy.
+ *   The small pet-status overlay (data/pet-status.json) uses the same
+ *   runtime data cache, so pet display also works offline once loaded.
  * - Only same-origin GET requests are handled; nothing is sent anywhere.
  * - Cache cleanup is scoped to this app's own cache-name prefix
  *   ("safety-kit-jp-"): Cache Storage is shared per origin, and other
@@ -22,7 +24,7 @@
 // Keep in sync with the cache constants in logic.js (a test asserts
 // this; a classic service worker cannot import the ES module).
 const CACHE_PREFIX = "safety-kit-jp-";
-const SHELL_CACHE = "safety-kit-jp-shell-v2";
+const SHELL_CACHE = "safety-kit-jp-shell-v3";
 const DATA_CACHE = "safety-kit-jp-data-v1";
 
 const SHELL_FILES = [
@@ -105,7 +107,8 @@ self.addEventListener("fetch", (event) => {
     return;
   }
   if (/\/data\/[^/]+\.json$/.test(url.pathname)) {
-    // Prefecture data + manifest: runtime cache only, never precached.
+    // Prefecture data + manifest + pet-status overlay: runtime cache
+    // only, never precached.
     event.respondWith(staleWhileRevalidate(event, DATA_CACHE));
     return;
   }

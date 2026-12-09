@@ -4,8 +4,9 @@
  * Privacy: coordinates (geolocation or manual input) never leave the
  * device. There is no analytics, no geocoding, and no external request:
  * the only fetches are same-origin static files (the app shell,
- * data/manifest.json and data/<prefecture code>.json; the forced-
- * refresh button re-fetches exactly those), which the service worker /
+ * data/manifest.json, data/pet-status.json and
+ * data/<prefecture code>.json; the forced-refresh button re-fetches
+ * exactly those), which the service worker /
  * Cache Storage
  * keep on the device for offline search. Only the chosen prefecture and
  * disaster type are remembered (localStorage); coordinates are not.
@@ -19,7 +20,9 @@ import {
   dataFreshness,
   formatDistance,
   parseCoordinateInput,
+  parsePetStatusOverlay,
   parsePrefectureData,
+  petStatusLabel,
   refreshPlan,
   searchRecords,
   validatePrefectureAgainstManifest,
@@ -30,6 +33,8 @@ const TYPE_KEY = "safety-kit-jp:disaster-type";
 const els = {
   prefecture: document.getElementById("prefecture"),
   disasterType: document.getElementById("disaster-type"),
+  petOnly: document.getElementById("pet-only"),
+  petStatus: document.getElementById("pet-status"),
   lat: document.getElementById("lat"),
   lon: document.getElementById("lon"),
   limit: document.getElementById("limit"),
@@ -50,6 +55,14 @@ const els = {
 
 /** Currently loaded prefecture dataset: { code, prefecture, records, skipped } */
 let loaded = null;
+
+/**
+ * Pet-accompaniment overlay state. "unavailable" (fetch/parse failure,
+ * e.g. offline before it was ever cached) must never break shelter
+ * search: hits then show ペット同行: 不明（取得失敗）, and the
+ * pet-only filter refuses to run instead of passing unfiltered hits.
+ */
+let petData = { state: "loading", records: null, coverage: null };
 
 function setStatus(el, text, isError = false) {
   el.textContent = text;
@@ -122,6 +135,53 @@ async function loadManifest() {
     els.dataDate.textContent =
       "同梱データの取得日: 不明（manifest.json を読み込めませんでした。オフラインで未保存の可能性があります）";
   }
+}
+
+function showPetCoverage() {
+  if (petData.state === "ready") {
+    const c = petData.coverage;
+    setStatus(
+      els.petStatus,
+      `ペット同行可否データ: 公式出典のある ${c.records}件を収録（可 ${c.allowed}件 / 不可 ${c.notAllowed}件）。` +
+        "収録がない避難場所は「不明」と表示します。不明は同行不可という意味ではありません。最新の可否・条件は各市町村にご確認ください。",
+    );
+  } else if (petData.state === "unavailable") {
+    setStatus(
+      els.petStatus,
+      "ペット同行可否データを取得できませんでした（オフラインで未保存の可能性があります）。検索結果ではペット同行を「不明」と表示します。不明は同行不可という意味ではありません。",
+      true,
+    );
+  }
+}
+
+/**
+ * Fetch the pet-status overlay, validate it, and only then store it in
+ * Cache Storage explicitly (same validate-before-save rule as the
+ * prefecture data, so a corrupt response cannot overwrite the good
+ * on-device copy). Failure is disclosed and leaves petData
+ * "unavailable"; shelter search itself keeps working.
+ */
+async function loadPetData() {
+  try {
+    const res = await fetch("data/pet-status.json");
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const forCache = res.clone();
+    const { records, coverage } = parsePetStatusOverlay(await res.json());
+    if ("caches" in window) {
+      try {
+        const cache = await caches.open(DATA_CACHE);
+        await cache.put("data/pet-status.json", forCache);
+      } catch {
+        // e.g. quota / private mode — the service worker runtime cache
+        // may still hold it; the data is usable for this visit either way.
+      }
+    }
+    petData = { state: "ready", records, coverage };
+  } catch {
+    petData = { state: "unavailable", records: null, coverage: null };
+  }
+  showPetCoverage();
+  return petData;
 }
 
 /**
@@ -259,6 +319,24 @@ async function onForceRefresh() {
     // replace the good saved copy (parsePrefectureData already
     // rejects zero records; this catches partial corruption too).
     validatePrefectureAgainstManifest(manifest, pref.name, records, skipped);
+    // Pet overlay: refresh it too, but a failure here (e.g. an older
+    // deployment without pet-status.json) must not block refreshing
+    // the shelter data itself. On failure the previously saved pet
+    // copy and state are kept untouched and the failure is disclosed
+    // below — never presented as refreshed.
+    let petRes = null;
+    let petParsed = null;
+    let petNote = "";
+    try {
+      petRes = await fetchFresh(plan.pet);
+      petParsed = parsePetStatusOverlay(await petRes.clone().json());
+    } catch (e) {
+      petRes = null;
+      petParsed = null;
+      petNote =
+        `（ペット同行データは更新できませんでした: ${e.message}。` +
+        "保存済みのペット同行データは変更していません）";
+    }
     // All validated: now replace the on-device caches.
     let saved = false;
     if ("caches" in window) {
@@ -268,12 +346,21 @@ async function onForceRefresh() {
         const dataCache = await caches.open(DATA_CACHE);
         await dataCache.put(plan.manifest, manifestRes);
         await dataCache.put(plan.prefecture, prefRes);
+        if (petRes) await dataCache.put(plan.pet, petRes);
         saved = true;
       } catch {
         saved = false; // disclosed below; in-memory data is still new
       }
     }
     loaded = { code: pref.code, prefecture, records, skipped, retrievedAt };
+    if (petParsed) {
+      petData = {
+        state: "ready",
+        records: petParsed.records,
+        coverage: petParsed.coverage,
+      };
+      showPetCoverage();
+    }
     applyManifest(manifest);
     showLoadedFreshness(loaded);
     els.results.replaceChildren();
@@ -287,8 +374,8 @@ async function onForceRefresh() {
     setStatus(
       els.refreshStatus,
       saved
-        ? `最新データに更新し、端末の保存も置き換えました（${when}）。アプリ本体の更新は次回開いたときから有効です。他の都道府県の保存済みデータは更新されていません。${swNote}`
-        : `最新データを取得しましたが、端末への保存に失敗しました（${when}）。オフラインでは古い保存データが使われる可能性があります。${swNote}`,
+        ? `最新データに更新し、端末の保存も置き換えました（${when}）。アプリ本体の更新は次回開いたときから有効です。他の都道府県の保存済みデータは更新されていません。${swNote}${petNote}`
+        : `最新データを取得しましたが、端末への保存に失敗しました（${when}）。オフラインでは古い保存データが使われる可能性があります。${swNote}${petNote}`,
       !saved,
     );
   } catch (e) {
@@ -302,16 +389,50 @@ async function onForceRefresh() {
   }
 }
 
-function renderResults(hits, prefName, disasterTypeId) {
+function renderPetLine(hit) {
+  const pet = document.createElement("p");
+  pet.className = "result-pet";
+  const petInfo = hit.pet ?? { status: "unknown", dataAvailable: false };
+  const label = petStatusLabel(petInfo.status);
+  if (petInfo.status === "allowed" || petInfo.status === "not-allowed") {
+    // Sourced status: always show the official source + the date it
+    // was verified, plus any scope/conditions note, so the user can
+    // judge freshness and applicability (e.g. 風水害時のみ).
+    pet.append(document.createTextNode(`ペット同行: ${label}（出典: `));
+    const link = document.createElement("a");
+    link.href = petInfo.source.url;
+    link.rel = "noopener";
+    link.textContent = petInfo.source.name;
+    pet.append(link);
+    pet.append(
+      document.createTextNode(
+        `、確認日: ${String(petInfo.source.retrievedAt).slice(0, 10)}）` +
+          (petInfo.note ? ` ${petInfo.note}` : ""),
+      ),
+    );
+  } else if (petInfo.dataAvailable) {
+    pet.textContent =
+      "ペット同行: 不明（公式出典のある情報が未収録です。不可という意味ではありません。自治体にご確認ください）";
+  } else {
+    pet.textContent =
+      "ペット同行: 不明（ペット同行データを取得できませんでした。不可という意味ではありません）";
+  }
+  return pet;
+}
+
+function renderResults(hits, prefName, disasterTypeId, petOnly = false) {
   els.results.replaceChildren();
   const typeLabel = DISASTER_TYPES.find((t) => t.id === disasterTypeId)?.label;
-  const scope = typeLabel
+  const baseScope = typeLabel
     ? `${prefName}・${typeLabel}に指定された指定緊急避難場所`
     : `${prefName}の指定緊急避難場所・指定避難所`;
+  const scope = petOnly ? `${baseScope}のうち公式出典でペット同行可と確認できた場所` : baseScope;
   if (hits.length === 0) {
     setStatus(
       els.resultsSummary,
-      `${scope}で条件に合う場所は見つかりませんでした。安全な場所が無いという意味ではありません。災害種別や都道府県を変えて検索し、自治体の公式情報も確認してください。`,
+      petOnly
+        ? `${scope}は見つかりませんでした。ペット同行データの収録は公式出典のある分だけで網羅的ではないため、ペットと避難できる場所が無いという意味ではありません（不明は不可ではありません）。絞り込みを外すか、自治体の公式情報を確認してください。`
+        : `${scope}で条件に合う場所は見つかりませんでした。安全な場所が無いという意味ではありません。災害種別や都道府県を変えて検索し、自治体の公式情報も確認してください。`,
       true,
     );
     return;
@@ -341,7 +462,7 @@ function renderResults(hits, prefName, disasterTypeId) {
       `${hit.municipality ? `（${hit.municipality}）` : ""} / ${types}` +
       `座標 ${hit.lat.toFixed(6)}, ${hit.lon.toFixed(6)}`;
 
-    li.append(title, meta);
+    li.append(title, meta, renderPetLine(hit));
     els.results.append(li);
   }
 }
@@ -359,13 +480,22 @@ async function onSearch() {
   }
   try {
     const data = await loadPrefectureData();
+    // Retry the overlay if the initial load failed (e.g. the user came
+    // back online, or the service worker now holds a cached copy).
+    // Without the filter, an unavailable overlay only downgrades the
+    // pet line to 不明（取得失敗）; with the filter, searchRecords
+    // throws rather than returning unfiltered hits.
+    if (petData.state !== "ready") await loadPetData();
+    const petOnly = els.petOnly.checked;
     const hits = searchRecords(data.records, {
       lat: coords.lat,
       lon: coords.lon,
       disasterType: els.disasterType.value || undefined,
       limit: Number(els.limit.value),
+      petAccompanied: petOnly,
+      petRecords: petData.state === "ready" ? petData.records : null,
     });
-    renderResults(hits, data.prefecture, els.disasterType.value);
+    renderResults(hits, data.prefecture, els.disasterType.value, petOnly);
   } catch (e) {
     setStatus(
       els.searchStatus,
@@ -448,6 +578,7 @@ function init() {
   window.addEventListener("offline", updateNetStatus);
   updateNetStatus();
   loadManifest();
+  loadPetData();
 
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("service-worker.js").catch(() => {
