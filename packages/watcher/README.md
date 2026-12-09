@@ -225,9 +225,10 @@ node packages/cli/dist/cli.js watch --once \
   skipped とログに残してキューから外します。
 - 地震通知の本文には津波区分（P2P地震情報 `domesticTsunami`）を常に
   併記します（不明・確認中も「津波なしではありません」と明記）。
-  **限界**: 津波警報・注意報そのもの（対象沿岸・到達予想時刻・
-  大津波警報との区別）は取得しておらず、警報フィード側でも津波
-  プロダクトは取得していません。津波区分 `Warning` は大津波警報か
+  **限界**: watcherは津波警報・注意報そのもの（対象沿岸・到達予想時刻・
+  大津波警報との区別）を通知に含めていません（core `getTsunami` /
+  CLI `tsunami` / MCP `get_tsunami` では取得できます。watcher連携は
+  未実装です）。津波区分 `Warning` は大津波警報か
   津波警報かを区別できないため、どちらでも `critical` に倒します。
   津波の公式情報は気象庁・自治体で確認してください。
 - 最小緊急度フィルタで落ちた通知は `PollOutcome.skippedNotifications`

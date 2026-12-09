@@ -83,6 +83,60 @@ const deps = {
     source,
     disclaimer: DISCLAIMER,
   }),
+  getTsunami: async (opts) => {
+    if (opts.area === "神奈川県") {
+      return {
+        ok: false,
+        error: {
+          kind: "not-found",
+          code: "unknown-tsunami-area",
+          message:
+            "unknown tsunami forecast area: 「神奈川県」に一致する津波予報区がありません。津波警報・注意報がないことを意味しません",
+        },
+        source,
+        disclaimer: DISCLAIMER,
+      };
+    }
+    return {
+      ok: true,
+      data: {
+        state: "active",
+        bulletin: {
+          title: "大津波警報・津波警報・津波予報",
+          status: "通常",
+          infoType: "発表",
+          eventIds: ["20261209000000"],
+          reportDateTime: "2026-12-09T09:00:00+09:00",
+          items: [
+            {
+              areaName: "宮城県",
+              areaCode: "220",
+              kindName: "大津波警報：発表",
+              kindCode: "53",
+              grade: "major-warning",
+              firstHeight: { condition: "ただちに津波来襲と予測" },
+              maxHeight: { description: "巨大", condition: "不明" },
+            },
+            {
+              areaName: "岩手県",
+              areaCode: "210",
+              kindName: "津波警報",
+              kindCode: "51",
+              grade: "warning",
+              maxHeight: { valueMeters: 3, description: "３ｍ" },
+            },
+          ],
+        },
+        skippedNonOperational: 0,
+        feedCoverage: { entriesChecked: 325 },
+        ...(opts.area
+          ? { areaFilter: { query: opts.area, matchedAreas: [{ name: "宮城県", code: "220" }] } }
+          : {}),
+      },
+      source,
+      disclaimer: DISCLAIMER,
+    };
+  },
   getHazardAt: async (opts) => ({
     ok: true,
     data: {
@@ -196,17 +250,17 @@ test("notifications are not answered; ping and unknown methods behave", async ()
   assert.equal(invalid.error.code, -32600);
 });
 
-test("tools/list exposes the seven read-only tools with strict schemas", async () => {
+test("tools/list exposes the eight read-only tools with strict schemas", async () => {
   const res = await handleMessage(req(6, "tools/list"), deps);
   assert.deepEqual(
     res.result.tools.map((t) => t.name),
-    ["search_shelters", "get_warnings", "get_quakes", "get_hazard", "geocode_address", "get_elevation", "get_seismic_hazard"],
+    ["search_shelters", "get_warnings", "get_quakes", "get_tsunami", "get_hazard", "geocode_address", "get_elevation", "get_seismic_hazard"],
   );
   for (const tool of res.result.tools) {
     assert.equal(tool.inputSchema.additionalProperties, false);
     assert.equal(tool.annotations.readOnlyHint, true);
   }
-  assert.equal(TOOLS.length, 7);
+  assert.equal(TOOLS.length, 8);
 });
 
 test("search_shelters returns structured data with source and disclaimer", async () => {
@@ -503,7 +557,7 @@ test("stdio server answers initialize/tools/list and an offline shelter search",
   const lines = proc.stdout.trim().split("\n").map((l) => JSON.parse(l));
   assert.equal(lines.length, 3); // notification produced no response
   assert.equal(lines[0].result.serverInfo.name, "safety-kit-jp");
-  assert.equal(lines[1].result.tools.length, 7);
+  assert.equal(lines[1].result.tools.length, 8);
   assert.equal(lines[2].result.isError, false);
   assert.equal(lines[2].result.structuredContent.data.hits.length, 1);
   assert.ok(lines[2].result.structuredContent.source.name.includes("国土地理院"));
@@ -567,4 +621,41 @@ test("JSON-RPC envelope validation: bad id / non-object params fail closed", asy
   // Valid ids (string / integer / null) still work.
   assert.deepEqual((await handleMessage(req("a", "ping"), deps)).result, {});
   assert.deepEqual((await handleMessage(req(null, "ping"), deps)).result, {});
+});
+
+test("get_tsunami returns state, grades and qualitative height verbatim", async () => {
+  const res = await handleMessage(
+    req(30, "tools/call", { name: "get_tsunami", arguments: {} }),
+    deps,
+  );
+  assert.equal(res.result.isError, false);
+  const data = res.result.structuredContent.data;
+  assert.equal(data.state, "active");
+  assert.equal(data.bulletin.items[0].grade, "major-warning");
+  assert.equal(data.bulletin.items[0].maxHeight.description, "巨大");
+  assert.equal(data.bulletin.items[0].maxHeight.valueMeters, undefined);
+  assert.equal(data.totalCount, 2);
+  assert.equal(data.truncated, false);
+  assert.equal(res.result.structuredContent.disclaimer, DISCLAIMER);
+});
+
+test("get_tsunami unknown area is an error, limit truncates with counts", async () => {
+  const miss = await handleMessage(
+    req(31, "tools/call", { name: "get_tsunami", arguments: { area: "神奈川県" } }),
+    deps,
+  );
+  assert.equal(miss.result.isError, true);
+  assert.equal(miss.result.structuredContent.error.code, "unknown-tsunami-area");
+  const limited = await handleMessage(
+    req(32, "tools/call", { name: "get_tsunami", arguments: { limit: 1 } }),
+    deps,
+  );
+  assert.equal(limited.result.structuredContent.data.bulletin.items.length, 1);
+  assert.equal(limited.result.structuredContent.data.totalCount, 2);
+  assert.equal(limited.result.structuredContent.data.truncated, true);
+  const bad = await handleMessage(
+    req(33, "tools/call", { name: "get_tsunami", arguments: { area: " " } }),
+    deps,
+  );
+  assert.equal(bad.result.isError, true);
 });

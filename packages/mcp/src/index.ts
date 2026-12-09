@@ -9,6 +9,7 @@ import {
   getHazardAt,
   getQuakes,
   getSeismicHazard,
+  getTsunami,
   getWarnings,
   isWarningLocale,
   type DisasterType,
@@ -19,6 +20,7 @@ import {
   type GetHazardOptions,
   type GetQuakesOptions,
   type GetSeismicHazardOptions,
+  type GetTsunamiOptions,
   type GetWarningsOptions,
   type HazardAtPoint,
   type HazardLayerId,
@@ -26,6 +28,7 @@ import {
   type Quake,
   type SeismicHazardData,
   type SeismicHazardPoint,
+  type TsunamiData,
   type Result,
   type SourceInfo,
   type WarningLocale,
@@ -58,6 +61,9 @@ import {
  * - get_warnings with an `area` that matches no forecast area in the
  *   JMA bulletin is an error, never an empty all-clear; the same
  *   holds for `municipality` at municipality granularity.
+ * - get_tsunami reports "no-bulletin-in-feed" / "cancelled" /
+ *   expired forecast-only bulletins as exactly that, never as an
+ *   all-clear; qualitative heights （巨大/高い） stay non-numeric.
  */
 
 /** Shared general disclaimer (core GENERAL_DISCLAIMER), re-exported. */
@@ -82,6 +88,7 @@ export interface McpDeps {
   searchShelters: (options: SearchSheltersOptions) => Result<ShelterSearchData>;
   getWarnings: (options: GetWarningsOptions) => Promise<Result<WarningsData>>;
   getQuakes: (options: GetQuakesOptions) => Promise<Result<Quake[]>>;
+  getTsunami: (options: GetTsunamiOptions) => Promise<Result<TsunamiData>>;
   getHazardAt: (options: GetHazardOptions) => Promise<Result<HazardAtPoint>>;
   geocodeAddress: (
     address: string,
@@ -98,6 +105,7 @@ export const defaultDeps: McpDeps = {
   searchShelters,
   getWarnings,
   getQuakes,
+  getTsunami,
   getHazardAt,
   geocodeAddress,
   getElevation,
@@ -116,15 +124,13 @@ export const TOOLS = [
       "座標の近くにある指定緊急避難場所・指定避難所を距離順に検索する（同梱データでオフライン動作）。" +
       "disasterType を指定すると、その災害種別に指定された指定緊急避難場所のみを返す" +
       "（指定避難所は災害種別ごとに指定されていないため除外される）。" +
-      "各結果には pet（ペット同行可否: allowed / not-allowed / unknown、出典・取得日（source.retrievedAt）付き）が付く。" +
+      "各結果には pet（ペット同行可否: allowed / not-allowed / unknown、出典・確認日付き）が付く。" +
       "pet には適用範囲（disasterTypes=この災害種別のみ、notAllowedDisasterTypes=出典が不可と明記した災害種別、" +
       "appliesTo=shelter/emergency/both）も付く場合があり、条件付きの可否を無条件と読んではならない。" +
       "petAccompanied=true は公式出典で同行可と確認できた避難所のみを返す" +
       "（disasterType 指定時はその種別に適用される可のみ。地震時のみ可・風水害時不可の施設は洪水検索では返らない）。" +
       "全国統一データはなく収録はごく一部のため、unknown・未表示は同行不可を意味しない。" +
-      "出典：国土地理院 指定緊急避難場所・指定避難所データをもとに safety-kit-jp が加工して作成" +
-      "（都道府県別JSONへの変換等の編集・加工を行っている。表示する際は出典と加工した旨を併記すること）。" +
-      "ペット可否の出典は各自治体公式情報。",
+      "出典：国土地理院（避難所）・各自治体公式情報（ペット可否）。",
     inputSchema: {
       type: "object",
       properties: {
@@ -209,6 +215,35 @@ export const TOOLS = [
       properties: {
         minScale: { type: "integer", enum: [...QUAKE_SCALES] },
         limit: { type: "integer", minimum: 1, maximum: 100, default: 10 },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  {
+    name: "get_tsunami",
+    description:
+      "気象庁の津波警報・注意報・予報（電文VTSE41/VTSE42）の現在状態を取得する" +
+      "（防災情報XML長期フィードの最新通常電文から再構成、要ネットワーク。訓練・試験電文は除く）。" +
+      "state は active（大津波警報/津波警報/津波注意報が発表中）/ forecast-only（津波予報（若干の海面変動）のみ）/" +
+      "cleared（解除・津波なしのみ）/ cancelled（最新電文が取消で、解除とは異なり現在状態は不明）/" +
+      "no-bulletin-in-feed（フィード期間内に電文なし。警報が発表されていない証明ではない）/ unknown。" +
+      "expired=true は有効期限を過ぎた電文で、現在の状態として扱ってはならない。" +
+      "area で津波予報区名（例: 宮城県）または予報区コード前方一致で絞り込める。" +
+      "最新の電文に載っていない沿岸は「警報なし」ではなくエラーになる。" +
+      "各項目の grade（major-warning/warning/advisory/forecast/cleared/none/unknown）と" +
+      "kindName（公式表現そのまま）、maxHeight.description（巨大/高い/１０ｍ超など公式表現。" +
+      "valueMeters は区分の上限値で点予測ではなく、巨大/高いでは付かない）、" +
+      "firstHeight（到達予想は予報区内で最も早い第一波の時刻、または定性表現 condition そのまま）を返す。" +
+      "電文に載っていない沿岸は不明であり安全を意味しない。出典：気象庁。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        area: {
+          type: "string",
+          description: "津波予報区名の部分一致または予報区コードの前方一致",
+        },
+        limit: { type: "integer", minimum: 1, maximum: 1000, default: 100 },
       },
       additionalProperties: false,
     },
@@ -640,6 +675,44 @@ async function callTool(
     return resultToTool(
       await deps.getQuakes({ minScale: minScale.value, limit: limit.value }),
     );
+  }
+
+  if (name === "get_tsunami") {
+    const checked = checkArgs(rawArgs, ["area", "limit"]);
+    if ("error" in checked) return toolError("invalid-input", checked.error);
+    const args = checked.args;
+    if (
+      args.area !== undefined &&
+      (typeof args.area !== "string" || args.area.trim().length === 0)
+    ) {
+      return toolError("invalid-input", "area must be a non-empty string");
+    }
+    const limit = numArg(args, "limit", { integer: true, min: 1, max: 1000 });
+    if ("error" in limit) return toolError("invalid-input", limit.error);
+    const res = await deps.getTsunami({
+      area: args.area as string | undefined,
+    });
+    if (!res.ok) return resultToTool(res);
+    const max = limit.value ?? 100;
+    const items = res.data.bulletin?.items ?? [];
+    return resultToTool({
+      ok: true,
+      data: {
+        ...res.data,
+        ...(res.data.bulletin
+          ? {
+              bulletin: {
+                ...res.data.bulletin,
+                items: items.slice(0, max),
+              },
+              totalCount: items.length,
+              truncated: items.length > max,
+            }
+          : {}),
+      },
+      source: res.source,
+      disclaimer: res.disclaimer,
+    });
   }
 
   if (name === "get_hazard") {
