@@ -320,10 +320,10 @@ function text(v: unknown): string | undefined {
 }
 
 /** Parse the Atom feed and return its entries. Exported for tests. */
-export function parseFeed(xml: string): Result<FeedEntry[]> {
+export function parseFeed(xml: string, feedUrl: string = JMA_FEED_URL): Result<FeedEntry[]> {
   const source: SourceInfo = {
     name: "気象庁",
-    url: JMA_FEED_URL,
+    url: feedUrl,
     retrievedAt: new Date().toISOString(),
   };
   let doc: any;

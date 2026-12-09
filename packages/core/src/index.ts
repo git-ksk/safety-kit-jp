@@ -60,6 +60,18 @@ export type {
   WarningsData,
 } from "./warnings.js";
 
+export { getTsunami } from "./tsunami.js";
+export type {
+  GetTsunamiOptions,
+  TsunamiBulletin,
+  TsunamiData,
+  TsunamiFirstHeight,
+  TsunamiGrade,
+  TsunamiItem,
+  TsunamiMaxHeight,
+  TsunamiState,
+} from "./tsunami.js";
+
 export { getQuakes } from "./quakes.js";
 export type { GetQuakesOptions, Quake } from "./quakes.js";
 
