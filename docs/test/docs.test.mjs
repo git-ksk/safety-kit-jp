@@ -63,6 +63,11 @@ test("docs: every page carries attribution and the emergency disclaimer", () => 
     assert.ok(html.includes("気象庁"), `${page}: missing JMA attribution`);
     assert.ok(html.includes("P2P地震情報"), `${page}: missing P2P attribution`);
     assert.ok(html.includes("防災科学技術研究所 J-SHIS"), `${page}: missing J-SHIS attribution`);
+    assert.ok(html.includes("CSISシンプルジオコーディング実験を利用"), `${page}: missing CSIS notice`);
+    assert.ok(html.includes('href="https://geocode.csis.u-tokyo.ac.jp/"'), `${page}: missing CSIS link`);
+    assert.ok(html.includes("標高API"), `${page}: missing elevation attribution`);
+    assert.ok(html.includes("ペット同行可否は各自治体の公式情報"), `${page}: missing pet attribution`);
+    assert.ok(html.includes("safety-kit-jp が加工して作成"), `${page}: missing processing notice`);
     assert.ok(
       html.includes("公式の緊急速報") && html.includes("代替ではありません"),
       `${page}: missing emergency disclaimer`,

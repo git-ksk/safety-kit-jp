@@ -1081,7 +1081,8 @@ export const HAZARD_OPENDATA_URL =
   "https://disaportal.gsi.go.jp/hazardmap/copyright/opendata.html";
 export const HAZARD_SOURCE_NAME = "ハザードマップポータルサイト（国土地理院）";
 export const HAZARD_DISCLAIMER =
-  "出典：ハザードマップポータルサイト（国土地理院）。" +
+  "出典：ハザードマップポータルサイト（国土地理院）のオープンデータ配信タイルをもとに" +
+  "safety-kit-jp が加工して作成（座標に対応する画素の着色判定と凡例区分への変換）。" +
   "掲載範囲は都道府県・市町村により異なり、着色なし・タイルなしは安全を意味しません。" +
   "最新の詳細は各市町村のハザードマップをご確認ください。";
 export const LANDSLIDE_HAZARD_LAYER_IDS = [

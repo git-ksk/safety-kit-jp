@@ -119,6 +119,7 @@ test("getHazardAt reports colored / not-colored / no-tile per layer", async () =
   // 404 must be "no-tile" (unknown), never reported as safe/not-colored.
   assert.equal(byId["landslide-debris-flow"].status, "no-tile");
   assert.match(res.data.disclaimer, /安全を意味しません/);
+  assert.match(res.data.disclaimer, /配信タイルをもとにsafety-kit-jp が加工して作成/);
   assert.equal(res.source.name, "ハザードマップポータルサイト（国土地理院）");
   assert.ok(res.source.retrievedAt);
 });

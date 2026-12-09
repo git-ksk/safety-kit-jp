@@ -225,7 +225,7 @@ export const TOOLS = [
       "（生RGBAも併記。depthBand / zone が無いことは浅い・区域外・安全を意味しない）。" +
       "タイルはプロセス内に最大24時間キャッシュされるため古い場合がある。各レイヤーの tileFetchedAt / tileFromCache で鮮度を確認すること。" +
       "結果の disclaimer を必ず併記し、市町村のハザードマップ確認を促すこと。" +
-      "出典：ハザードマップポータルサイト（国土地理院）。",
+      "出典：ハザードマップポータルサイト（国土地理院）の配信タイルをもとにsafety-kit-jpが加工して作成（画素の着色判定と凡例区分への変換）。",
     inputSchema: {
       type: "object",
       properties: {

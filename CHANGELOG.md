@@ -63,6 +63,11 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 
 ### 変更（挙動の厳格化・安全側への変更）
 
+- 出典・加工明記の整備: ハザード判定に「配信タイルをもとに
+  safety-kit-jp が加工して作成（画素の着色判定と凡例区分への変換）」を
+  追加（core / PWA / MCP / docs / README）、docs共通フッターにCSIS・
+  標高・ペット同行可否の出典を追加、README「データ源と出典」に
+  ペット同行可否の独立項目を追加
 - 土砂災害3レイヤーをopt-in化（core `includeLandslide` / CLI
   `--include-landslide` / MCP `includeLandslide` / PWAチェックボックス、
   既定は無効）。国土数値情報の規約と各都道府県の条件への同意が必要で、
