@@ -71,7 +71,7 @@ button.primary {
 .schematic-map-svg .axis { stroke: var(--border); stroke-dasharray: 3 4; stroke-width: 1; }
 .schematic-map-svg .ring-label { fill: currentColor; font-size: 10px; }
 .schematic-map-svg .north-label { fill: currentColor; font-size: 13px; font-weight: 700; }
-.schematic-map-svg .center-marker { fill: var(--accent); stroke: var(--accent-text); stroke-width: 1.5; }
+.schematic-map-svg .center-marker { fill: none; stroke: var(--accent); stroke-width: 2.5; }
 .schematic-map-svg .center-label { fill: currentColor; font-size: 11px; font-weight: 700; }
 .schematic-map-svg .marker { fill: var(--accent); stroke: var(--accent-text); stroke-width: 1.5; }
 .schematic-map-svg .marker.clamped { fill: none; stroke: var(--error); stroke-dasharray: 3 2; stroke-width: 2; }
@@ -80,7 +80,9 @@ button.primary {
 .schematic-map details { margin-top: 0.5rem; }
 .schematic-map summary { cursor: pointer; font-weight: 600; }
 
-.results { padding-left: 1.25rem; }
+/* Explicit numbers in each title match the schematic-map markers;
+   the <ol> numbering would duplicate them. */
+.results { list-style: none; padding-left: 0; }
 .results li {
   border-bottom: 1px solid var(--border);
   padding: 0.5rem 0;

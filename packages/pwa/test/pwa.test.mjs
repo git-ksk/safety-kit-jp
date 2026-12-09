@@ -884,6 +884,19 @@ test("UI schematic map is local-only: no external tiles, labelled as 模式図",
   assert.ok(app.includes("createElementNS"), "drawn as local SVG");
   assert.ok(app.includes("clearSchematicMap"), "stale map is cleared with results");
   assert.ok(app.includes('"aria-label"'), "svg has a text alternative label");
+  // Markers draw far-to-near (near numbers stay on top) and the
+  // centre is a ring under the markers, not a disc covering a
+  // same-coordinate shelter.
+  assert.ok(app.includes("b.distanceKm - a.distanceKm"), "far-to-near draw order");
+  assert.ok(
+    app.indexOf('"center-marker"') < app.indexOf("for (const point of drawOrder)"),
+    "centre ring drawn under markers",
+  );
+  const css = readPublic("style.css");
+  assert.match(css, /\.center-marker \{ fill: none;/);
+  // Result list: explicit numbers match map markers, so the <ol>
+  // numbering is suppressed (no double numbering).
+  assert.match(css, /\.results \{ list-style: none;/);
   // No tile/CDN endpoints anywhere in the shell for the map.
   for (const file of ["index.html", "app.js", "logic.js", "style.css"]) {
     const text = readPublic(file);

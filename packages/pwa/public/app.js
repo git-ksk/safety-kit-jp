@@ -606,7 +606,18 @@ function renderSchematicMap(hits, center) {
     svgEl("line", { class: "axis", x1: mid - outer, y1: mid, x2: mid + outer, y2: mid }),
     svgEl("line", { class: "axis", x1: mid, y1: mid - outer, x2: mid, y2: mid + outer }),
   );
-  for (const point of map.points) {
+  // Centre marker first, as a ring under the shelter markers: a
+  // shelter at (nearly) the search point must not be covered by it,
+  // and the offset label still identifies the centre.
+  svg.append(
+    svgEl("circle", { class: "center-marker", cx: mid, cy: mid, r: 7 }),
+  );
+  // Draw far-to-near so nearer markers (the ones the reader acts
+  // on first) stay on top instead of being covered by far ones.
+  const drawOrder = [...map.points].sort(
+    (a, b) => b.distanceKm - a.distanceKm,
+  );
+  for (const point of drawOrder) {
     const cx = mid + point.x * outer;
     const cy = mid + point.y * outer;
     const label = point.indices.join("・");
@@ -632,13 +643,12 @@ function renderSchematicMap(hits, center) {
       ),
     );
   }
-  // Search-point centre marker, drawn last so it stays visible even
-  // when a shelter is at (nearly) the same position.
+  // Centre label last (offset from the ring) so it stays readable
+  // even when a same-coordinate marker sits on the centre.
   svg.append(
-    svgEl("circle", { class: "center-marker", cx: mid, cy: mid, r: 5 }),
     svgEl(
       "text",
-      { class: "center-label", x: mid + 9, y: mid + 14 },
+      { class: "center-label", x: mid + 10, y: mid + 16 },
       "検索地点",
     ),
   );
