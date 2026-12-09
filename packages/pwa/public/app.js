@@ -2,27 +2,33 @@
  * safety-kit-jp offline PWA — UI wiring.
  *
  * Privacy: coordinates (geolocation or manual input) never leave the
- * device. There is no analytics, no geocoding, and no external request:
- * the only fetches are same-origin static files (the app shell,
- * data/manifest.json, data/pet-status.json and
- * data/<prefecture code>.json; the forced-refresh button re-fetches
- * exactly those), which the service worker /
- * Cache Storage
- * keep on the device for offline search. Only the chosen prefecture and
- * disaster type are remembered (localStorage); coordinates are not.
+ * device, and there is no analytics. Same-origin fetches are the app
+ * shell, data/manifest.json, data/pet-status.json and
+ * data/<prefecture code>.json (the forced-refresh button re-fetches
+ * exactly those), kept on the device for offline search. The ONE
+ * external request is address geocoding: only when the user presses
+ * the address-search button, the typed address string is sent to GSI
+ * (see logic.js); the address/result are never stored and the service
+ * worker neither handles nor caches cross-origin requests. Only the
+ * chosen prefecture and disaster type are remembered (localStorage);
+ * coordinates and addresses are not.
  */
 import {
   DATA_CACHE,
   DISASTER_TYPES,
+  GSI_ADDRESS_SEARCH_SOURCE_NAME,
+  GSI_ADDRESS_SEARCH_URL,
   PREFECTURES,
   SHELL_CACHE,
   cacheBustingUrl,
   dataFreshness,
   formatDistance,
   parseCoordinateInput,
+  parseGeocodeResponse,
   parsePetStatusOverlay,
   parsePrefectureData,
   petStatusLabel,
+  prefectureForTitle,
   refreshPlan,
   searchRecords,
   validatePrefectureAgainstManifest,
@@ -42,6 +48,10 @@ const els = {
   refreshData: document.getElementById("refresh-data"),
   refreshStatus: document.getElementById("refresh-status"),
   geolocate: document.getElementById("geolocate"),
+  address: document.getElementById("address"),
+  geocode: document.getElementById("geocode"),
+  geocodeStatus: document.getElementById("geocode-status"),
+  geocodeCandidates: document.getElementById("geocode-candidates"),
   search: document.getElementById("search"),
   netStatus: document.getElementById("net-status"),
   dataStatus: document.getElementById("data-status"),
@@ -532,6 +542,114 @@ function onGeolocate() {
   );
 }
 
+
+/** Fill lat/lon from a chosen geocode candidate and disclose the match. */
+function applyGeocodeCandidate(candidate, retrievedAt) {
+  els.lat.value = candidate.lat.toFixed(6);
+  els.lon.value = candidate.lon.toFixed(6);
+  els.geocodeCandidates.replaceChildren();
+  // Switch the dataset to the matched prefecture when the title names
+  // it, so the search does not silently run against the wrong
+  // prefecture's data; disclose the switch either way.
+  const pref = prefectureForTitle(candidate.title);
+  let prefNote;
+  if (pref && els.prefecture.value !== pref.code) {
+    els.prefecture.value = pref.code;
+    try { localStorage.setItem(PREF_KEY, pref.code); } catch { /* ignore */ }
+    prefNote = `検索対象の都道府県を${pref.name}に切り替えました。`;
+    if (loaded && loaded.code !== pref.code) {
+      setStatus(els.dataStatus, `${pref.name}のデータはまだ読み込まれていません。`);
+    }
+  } else if (pref) {
+    prefNote = `検索対象は${pref.name}です。`;
+  } else {
+    prefNote = "都道府県が候補名から分からないため、検索対象の都道府県が合っているか確認してください。";
+  }
+  setStatus(
+    els.geocodeStatus,
+    `「${candidate.title}」の座標を入力しました。${prefNote}` +
+    `出典: ${GSI_ADDRESS_SEARCH_SOURCE_NAME} ${GSI_ADDRESS_SEARCH_URL} / 取得時刻: ${retrievedAt}。` +
+    "住所や結果は端末に保存していません。検索ボタンを押してください。",
+  );
+}
+
+/**
+ * Address geocoding: the PWA's only external request, sent only on
+ * this explicit button press (online only). Ambiguous candidates are
+ * shown for the user to pick — never auto-adopted (logic.js mirrors
+ * core's fail-closed selection). Failures keep the existing lat/lon.
+ */
+async function onGeocode() {
+  const query = els.address.value.trim();
+  els.geocodeCandidates.replaceChildren();
+  if (!query) {
+    setStatus(els.geocodeStatus, "住所を入力してください（都道府県から詳しく指定すると候補が絞れます）。", true);
+    return;
+  }
+  if (query.length > 200) {
+    setStatus(els.geocodeStatus, "住所が長すぎます（200文字まで）。", true);
+    return;
+  }
+  if (!navigator.onLine) {
+    setStatus(
+      els.geocodeStatus,
+      "オフラインのため住所検索は使えません。現在地取得か緯度・経度の手入力を使ってください（どちらも端末の外に送信されません）。",
+      true,
+    );
+    return;
+  }
+  els.geocode.disabled = true;
+  setStatus(els.geocodeStatus, "住所を検索しています…（入力した住所文字列を国土地理院へ送信します）");
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    let text;
+    try {
+      const res = await fetch(
+        `${GSI_ADDRESS_SEARCH_URL}?q=${encodeURIComponent(query)}`,
+        { signal: controller.signal },
+      );
+      if (!res.ok) throw new Error(`住所検索が失敗しました（HTTP ${res.status}）`);
+      text = await res.text();
+    } finally {
+      clearTimeout(timer);
+    }
+    const retrievedAt = new Date().toISOString();
+    const { candidates, selection } = parseGeocodeResponse(text, query);
+    if (selection.kind !== "ambiguous") {
+      applyGeocodeCandidate(selection.candidate, retrievedAt);
+      return;
+    }
+    // Ambiguous: show candidates (capped) for an explicit user pick.
+    const shown = candidates.slice(0, 10);
+    setStatus(
+      els.geocodeStatus,
+      `候補が${candidates.length}件あり一意に決まらないため、勝手に選ばず表示します。` +
+      `当てはまる候補を選んでください${candidates.length > shown.length ? `（先頭${shown.length}件のみ表示。都道府県から詳しく指定すると絞れます）` : ""}。` +
+      `出典: ${GSI_ADDRESS_SEARCH_SOURCE_NAME} / 取得時刻: ${retrievedAt}`,
+      true,
+    );
+    for (const candidate of shown) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = `${candidate.title}（${candidate.lat.toFixed(6)}, ${candidate.lon.toFixed(6)}）`;
+      button.addEventListener("click", () =>
+        applyGeocodeCandidate(candidate, retrievedAt),
+      );
+      els.geocodeCandidates.append(button);
+    }
+  } catch (e) {
+    setStatus(
+      els.geocodeStatus,
+      `住所検索できませんでした: ${e.name === "AbortError" ? "タイムアウトしました（10秒）" : e.message}。` +
+      "緯度・経度の入力は変更していません。現在地取得か手入力も使えます。",
+      true,
+    );
+  } finally {
+    els.geocode.disabled = false;
+  }
+}
+
 function init() {
   for (const pref of PREFECTURES) {
     const option = document.createElement("option");
@@ -572,6 +690,7 @@ function init() {
   });
   els.refreshData.addEventListener("click", onForceRefresh);
   els.geolocate.addEventListener("click", onGeolocate);
+  els.geocode.addEventListener("click", onGeocode);
   els.search.addEventListener("click", onSearch);
 
   window.addEventListener("online", updateNetStatus);

@@ -17,7 +17,9 @@
     <p class="lead">
       近くの指定緊急避難場所・指定避難所を検索します。一度読み込んだ都道府県の
       データはこの端末に保存され、通信が落ちても検索できます。
-      現在地は端末の外に送信されません（解析・広告・外部送信なし）。
+      現在地や緯度・経度は端末の外に送信されません（解析・広告なし）。
+      住所検索だけは例外で、ボタンを押したときに入力した住所文字列を
+      国土地理院へ送信します（下記の注意を参照）。
     </p>
     <p id="net-status" class="net-status" role="status">接続状態を確認中…</p>
   </header>
@@ -81,6 +83,21 @@
       </div>
       <button id="geolocate" type="button">現在地を取得する</button>
       <p id="geo-status" class="status" role="status"></p>
+
+      <label for="address">住所から座標を入れる（オンライン時のみ）</label>
+      <input id="address" autocomplete="off" placeholder="例: 神奈川県横浜市西区高島2丁目">
+      <button id="geocode" type="button">住所を検索して座標を入れる</button>
+      <p class="note">
+        このボタンを押したときだけ、入力した住所文字列が国土地理院の住所検索
+        （地理院地図。CSISシンプルジオコーディング実験を利用）へ送信されます。
+        現在地・緯度経度は送信されず、住所や検索結果が端末に保存されることも
+        ありません。住所検索は公式に公開されたAPIではなく、予告なく変更・停止
+        する場合があります。候補が複数あり一意に決まらない場合は勝手に選ばず、
+        候補を表示します。オフラインでは使えません（現在地取得・座標手入力は
+        オフラインでも使えます）。
+      </p>
+      <p id="geocode-status" class="status" role="status"></p>
+      <div id="geocode-candidates"></div>
 
       <label for="limit">表示件数</label>
       <select id="limit">

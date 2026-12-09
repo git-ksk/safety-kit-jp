@@ -17,14 +17,18 @@ import {
   formatDistance,
   haversineKm,
   isOwnCacheName,
+  normalizeAddressForMatch,
   parseCoordinateInput,
+  parseGeocodeResponse,
   parsePetStatusOverlay,
   parsePrefectureData,
   parseRow,
   petStatusForShelter,
   petStatusLabel,
+  prefectureForTitle,
   refreshPlan,
   searchRecords,
+  selectGeocodeCandidate,
   staleOwnCacheNames,
   validatePrefectureAgainstManifest,
 } from "../public/logic.js";
@@ -323,14 +327,22 @@ test("forced refresh bypasses caches, validates before replacing saved data", ()
   assert.ok(load.indexOf("parsePrefectureData") < load.indexOf("cache.put"));
 });
 
-test("UI shows attribution/disclaimer and makes no external calls", () => {
+test("UI shows attribution/disclaimer; only external call is explicit address search", () => {
   const html = readPublic("index.html");
   assert.ok(html.includes("出典：国土地理院"));
   assert.ok(html.includes("公式の緊急速報"));
   assert.ok(html.includes("県境"), "prefecture-border limitation is disclosed");
   assert.ok(html.includes('id="data-date"'), "data date is shown");
   const app = readPublic("app.js");
-  assert.ok(!/fetch\(\s*["'`]https?:/.test(app), "no external fetch");
+  // The single external request is the user-pressed GSI address search,
+  // built from the logic.js constant — no other external fetch, and the
+  // address/coords are never persisted.
+  assert.ok(!/fetch\(\s*["'`]https?:/.test(app), "no hardcoded external fetch");
+  assert.ok(app.includes("GSI_ADDRESS_SEARCH_URL"), "geocode endpoint from logic.js");
+  assert.ok(html.includes('id="address"'), "address input exists");
+  assert.ok(html.includes("住所文字列が国土地理院"), "address sending is disclosed");
+  assert.ok(html.includes("CSISシンプルジオコーディング実験"), "CSIS notice shown");
+  assert.ok(!app.includes("localStorage.setItem(PREF_KEY, els.address"), "address not persisted");
   assert.ok(!app.includes("localStorage.setItem(PREF_KEY, els.lat"), "coords not persisted");
   assert.equal(PREFECTURES.length, 47);
   assert.equal(PREFECTURES[13].name, "神奈川県");
@@ -549,4 +561,61 @@ test("UI exposes pet display/filter with unknown-is-not-not-allowed wording", ()
   assert.ok(sw.includes("\\/data\\/[^/]+\\.json$"), "data runtime cache covers pet overlay");
   const shellBlock = sw.match(/SHELL_FILES = \[([\s\S]*?)\]/)[1];
   assert.ok(!shellBlock.includes("pet-status"), "pet overlay is not precached");
+});
+
+test("geocode: parse + fail-closed selection mirrors core semantics", () => {
+  const feature = (title, lat, lon) => ({
+    properties: { title },
+    geometry: { coordinates: [lon, lat] },
+  });
+  const body = (features) => JSON.stringify(features);
+  // Exact match wins among fuzzy candidates.
+  let res = parseGeocodeResponse(body([
+    feature("神奈川県横浜市西区高島", 35.4657, 139.6223),
+    feature("神奈川県横浜市西区高島台", 35.47, 139.63),
+  ]), "神奈川県横浜市西区高島");
+  assert.equal(res.selection.kind, "exact");
+  assert.equal(res.selection.candidate.lat, 35.4657);
+  // Query adds only 番地 detail beyond the title: safe containment.
+  res = parseGeocodeResponse(body([
+    feature("神奈川県横浜市西区高島", 35.4657, 139.6223),
+    feature("東京都港区高輪", 35.63, 139.74),
+  ]), "神奈川県横浜市西区高島2丁目16-1");
+  assert.equal(res.selection.kind, "normalized-match");
+  // City-level title inside a detailed query is NOT auto-adopted.
+  res = parseGeocodeResponse(body([
+    feature("神奈川県横浜市", 35.44, 139.64),
+  ]), "神奈川県横浜市西区高島2丁目");
+  assert.equal(res.selection.kind, "ambiguous");
+  // Lone unrelated candidate is ambiguous, never the first hit.
+  res = parseGeocodeResponse(body([
+    feature("大阪府大阪市北区梅田", 34.7, 135.49),
+  ]), "神奈川県横浜市西区高島");
+  assert.equal(res.selection.kind, "ambiguous");
+  // Kanji numerals normalize for matching.
+  assert.equal(normalizeAddressForMatch("高島二丁目"), "高島2丁目");
+  assert.equal(
+    selectGeocodeCandidate("横浜市西区高島", [
+      { title: "神奈川県横浜市西区高島", lat: 35.4657, lon: 139.6223 },
+    ]).kind,
+    "single",
+  );
+  // Malformed / empty / unusable responses throw, never fabricate.
+  assert.throws(() => parseGeocodeResponse("not json", "x"), /読み取れません/);
+  assert.throws(() => parseGeocodeResponse("{}", "x"), /形式が不正/);
+  assert.throws(() => parseGeocodeResponse("[]", "x"), /候補が見つかりません/);
+  assert.throws(
+    () => parseGeocodeResponse(body([feature("", 35, 139), feature("壊れた候補", 999, 139)]), "x"),
+    /使える候補がありません/,
+  );
+  // Duplicates are removed.
+  res = parseGeocodeResponse(body([
+    feature("神奈川県横浜市西区高島", 35.4657, 139.6223),
+    feature("神奈川県横浜市西区高島", 35.4657, 139.6223),
+  ]), "神奈川県横浜市西区高島");
+  assert.equal(res.candidates.length, 1);
+  // Prefecture detection for dataset switching.
+  assert.equal(prefectureForTitle("神奈川県横浜市西区高島").code, "14");
+  assert.equal(prefectureForTitle("横浜市西区高島"), null);
+  assert.equal(prefectureForTitle(null), null);
 });

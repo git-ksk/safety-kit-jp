@@ -241,7 +241,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v3";
+export const SHELL_CACHE = "safety-kit-jp-shell-v4";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 /** App-shell files precached by the service worker (never data files). */
@@ -513,4 +513,157 @@ export function petStatusLabel(status) {
   if (status === "allowed") return "可";
   if (status === "not-allowed") return "不可";
   return "不明";
+}
+
+/**
+ * Address geocoding (online only, explicit user action).
+ *
+ * Mirrors @safety-kit-jp/core geocode.ts semantics — the PWA is
+ * dependency-free vanilla JS, so the pure parse/selection logic is
+ * ported here and must stay in sync: the GSI address search is fuzzy,
+ * unrelated candidates are mixed in, and a coordinate is adopted
+ * automatically only for a unique exact or safe-containment match.
+ * Anything else is "ambiguous" and the user picks from the candidate
+ * list explicitly; the app never silently takes the first hit.
+ *
+ * Privacy: this is the PWA's only external request. The address string
+ * the user typed is sent to GSI when (and only when) they press the
+ * address-search button. Coordinates / geolocation are never sent,
+ * the address and result are never stored, and the service worker
+ * does not handle or cache cross-origin requests. The endpoint is
+ * not an officially published API and may change/stop without notice;
+ * failures are reported, never papered over with a guessed coordinate.
+ * Source attribution must carry the CSIS notice (see core geocode.ts
+ * terms check).
+ */
+export const GSI_ADDRESS_SEARCH_URL =
+  "https://msearch.gsi.go.jp/address-search/AddressSearch";
+export const GSI_ADDRESS_SEARCH_SOURCE_NAME =
+  "国土地理院 住所検索（地理院地図）／CSISシンプルジオコーディング実験を利用";
+
+const KANJI_DIGITS = {
+  "一": 1, "二": 2, "三": 3, "四": 4, "五": 5,
+  "六": 6, "七": 7, "八": 8, "九": 9,
+};
+
+function kanjiNumeralToNumber(run) {
+  let total = 0;
+  let current = 0;
+  for (const ch of run) {
+    if (ch in KANJI_DIGITS) {
+      current = KANJI_DIGITS[ch];
+    } else if (ch === "十" || ch === "百" || ch === "千") {
+      const unit = ch === "十" ? 10 : ch === "百" ? 100 : 1000;
+      total += (current === 0 ? 1 : current) * unit;
+      current = 0;
+    } else {
+      return undefined;
+    }
+  }
+  return total + current;
+}
+
+/** Normalize an address/title for match comparison only (core parity). */
+export function normalizeAddressForMatch(value) {
+  let s = String(value).normalize("NFKC").toLowerCase();
+  s = s.replace(/[\s、,，・]/g, "");
+  s = s.replace(/[‐‑‒–—―]/g, "-");
+  s = s.replace(/[一二三四五六七八九十百千]+(?=丁目|番地|番|号)/g, (run) => {
+    const n = kanjiNumeralToNumber(run);
+    return n === undefined ? run : String(n);
+  });
+  s = s.replace(/(番地|番|号)$/, "");
+  return s;
+}
+
+const ADDRESS_DETAIL_REMAINDER =
+  /^(\d+丁目)?\d*(番地|番|号)?(-\d+(番地|番|号)?)*$/;
+const PREFECTURE_ONLY = /^(北海道|東京都|大阪府|京都府|.{2,3}県)$/;
+
+function isSafeContainment(q, t) {
+  if (t.length === 0 || q.length === 0) return false;
+  if (q.startsWith(t)) {
+    const rest = q.slice(t.length);
+    return /\d/.test(rest) && ADDRESS_DETAIL_REMAINDER.test(rest);
+  }
+  if (t.endsWith(q)) {
+    return PREFECTURE_ONLY.test(t.slice(0, t.length - q.length));
+  }
+  return false;
+}
+
+/**
+ * Decide whether one candidate may be picked automatically (core
+ * parity, fail-closed). Returns { kind: "exact" | "normalized-match"
+ * | "single", candidate } or { kind: "ambiguous", candidates }.
+ */
+export function selectGeocodeCandidate(query, candidates) {
+  const q = normalizeAddressForMatch(query);
+  const exact = candidates.filter(
+    (c) => normalizeAddressForMatch(c.title) === q,
+  );
+  if (exact.length === 1) return { kind: "exact", candidate: exact[0] };
+  if (exact.length > 1) return { kind: "ambiguous", candidates };
+  const containment = candidates.filter((c) =>
+    isSafeContainment(q, normalizeAddressForMatch(c.title)),
+  );
+  if (containment.length === 1) {
+    return candidates.length === 1
+      ? { kind: "single", candidate: containment[0] }
+      : { kind: "normalized-match", candidate: containment[0] };
+  }
+  return { kind: "ambiguous", candidates };
+}
+
+/**
+ * Parse a GSI address-search response (GeoJSON Feature array;
+ * geometry.coordinates is [lon, lat]). Throws with a user-facing
+ * message on malformed JSON, a non-array response, no candidates
+ * (not-found), or no usable feature — coordinates are never
+ * fabricated. Returns { query, candidates, selection }.
+ */
+export function parseGeocodeResponse(jsonText, query) {
+  let doc;
+  try {
+    doc = JSON.parse(jsonText);
+  } catch {
+    throw new Error("住所検索の応答を読み取れませんでした（JSON形式ではありません）");
+  }
+  if (!Array.isArray(doc)) {
+    throw new Error("住所検索の応答形式が不正です（配列ではありません）");
+  }
+  if (doc.length === 0) {
+    throw new Error(
+      "住所の候補が見つかりませんでした。都道府県から詳しく指定するか、緯度・経度を手入力してください",
+    );
+  }
+  const candidates = [];
+  const seen = new Set();
+  for (const feature of doc) {
+    const title = feature?.properties?.title;
+    const coords = feature?.geometry?.coordinates;
+    if (typeof title !== "string" || title.trim().length === 0) continue;
+    if (!Array.isArray(coords) || coords.length < 2) continue;
+    const [lon, lat] = coords;
+    if (!isValidCoordinates(lat, lon)) continue;
+    const candidate = { title: title.trim(), lat, lon };
+    const key = `${candidate.title}\0${candidate.lat}\0${candidate.lon}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    candidates.push(candidate);
+  }
+  if (candidates.length === 0) {
+    throw new Error("住所検索の応答に使える候補がありませんでした");
+  }
+  return { query, candidates, selection: selectGeocodeCandidate(query, candidates) };
+}
+
+/**
+ * Prefecture whose name prefixes a candidate title, or null. Used to
+ * switch the dataset selection to the matched prefecture (disclosed
+ * in the UI) instead of searching the wrong prefecture's data.
+ */
+export function prefectureForTitle(title) {
+  if (typeof title !== "string") return null;
+  return PREFECTURES.find((p) => title.startsWith(p.name)) ?? null;
 }

@@ -42,7 +42,7 @@ SAFETY_KIT_JP_DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/... \
 <pre><code>*/5 * * * * SAFETY_KIT_JP_NTFY_URL=https://ntfy.sh/&lt;your-topic&gt; /usr/local/bin/node /path/to/safety-kit-jp/packages/cli/dist/cli.js watch --once --area 神奈川 &gt;&gt; ~/safety-kit-jp-watch.log 2&gt;&amp;1</code></pre>
 <p>launchd の設定例は <code>packages/watcher/README.md</code> を参照してください。</p>
 <h2>オフラインPWA</h2>
-<p>同梱避難所データを端末に持ち、通信が落ちても近くの指定緊急避難場所・指定避難所を検索できる一般ユーザー向けWebアプリです。依存ゼロのバニラHTML/CSS/JSで、現在地や手入力座標は端末の外に送信されません（解析・広告・外部送信・ジオコーディングなし）。</p>
+<p>同梱避難所データを端末に持ち、通信が落ちても近くの指定緊急避難場所・指定避難所を検索できる一般ユーザー向けWebアプリです。依存ゼロのバニラHTML/CSS/JSで、現在地や手入力座標は端末の外に送信されません（解析・広告なし）。住所検索だけは、ボタンを押したときに入力した住所文字列を国土地理院へ送信します（オンライン時のみ、住所・結果は保存せず、候補が一意に決まらない場合は勝手に選ばず候補を表示します）。</p>
 <pre><code>npm install
 npm run build:pwa   # packages/pwa/dist/ にアプリ＋全都道府県データを組み立てる
 python3 -m http.server 8080 --directory packages/pwa/dist
@@ -56,7 +56,7 @@ python3 -m http.server 8080 --directory packages/pwa/dist
 <li>アプリシェルはService Workerがプリキャッシュし、都道府県データ（47ファイル合計約24MB）は読み込んだ県だけが端末に保存されます。Service Workerの登録にはHTTPS（またはlocalhost）が必要です。</li>
 <li>検索対象は選択した1都道府県のみで、県境の近くでは隣県の避難場所は表示されません。</li>
 <li>災害種別を指定した場合はその種別に指定された指定緊急避難場所のみを表示します（<code>@safety-kit-jp/shelters</code> と同じ意味論）。</li>
-<li>記憶するのは選択した都道府県と災害種別だけで、座標は保存しません。</li>
+<li>記憶するのは選択した都道府県と災害種別だけで、座標・住所は保存しません。</li>
 <li>各結果にペット同行可否（可／不可／不明）を表示し、「ペット同行可のみ」で公式出典のある「可」だけに絞り込めます。収録は公式出典で確認できた分だけで、不明は同行不可という意味ではありません。ペット同行データも端末に保存され、オフラインで使えます。</li>
 <li>出典・データ取得日・免責は画面に常時表示されます。</li>
 </ul>
