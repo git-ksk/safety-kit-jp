@@ -258,6 +258,13 @@ test("invalid inputs for every subcommand exit 2 with zero fetches", () => {
       ["watch", "--once", "--discord", "ftp://example.invalid/hook"],
       /Discord webhook URL must be an http\(s\) URL/,
     ],
+    // watch: --min-urgency strict parsing (unknown tier / sink not
+    // enabled / duplicate / malformed are usage errors, no fetch)
+    [["watch", "--once", "--min-urgency", "stdout=loud"], /不明な --min-urgency 指定: stdout=loud/],
+    [["watch", "--once", "--min-urgency", "discord=normal"], /通知先が有効化されていません: discord/],
+    [["watch", "--once", "--min-urgency", "stdout=normal,stdout=critical"], /通知先が重複しています: stdout/],
+    [["watch", "--once", "--min-urgency", "normal"], /不明な --min-urgency 指定: normal/],
+    [["watch", "--once", "--min-urgency", ""], /不明な --min-urgency 指定:/],
     // update-data takes no flags or positionals (success path excluded,
     // see file header)
     [["update-data", "--bogus=1"], /update-data では使えないフラグです: --bogus/],
@@ -984,6 +991,17 @@ test("watch --test-notification sends to stdout sink without polling or state", 
   assert.match(r.stdout, /\[watch\] テスト通知を送信しました: stdout/);
   assert.equal(r.requests.length, 0);
   assert.equal(existsSync(state), false);
+});
+
+test("watch --test-notification with --min-urgency above quiet reports skipped, exit 1", () => {
+  const r = run(
+    ["watch", "--test-notification", "--min-urgency", "stdout=normal"],
+    { scenario: "ok" },
+  );
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stderr, /最小緊急度フィルタで送信されませんでした: stdout/);
+  assert.doesNotMatch(r.stdout, /テスト通知を送信しました/);
+  assert.equal(r.requests.length, 0);
 });
 
 test("watch --test-notification rejects polling/dry-run combinations", () => {

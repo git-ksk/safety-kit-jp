@@ -43,9 +43,12 @@ import {
   pollOnce,
   resolveIntervalSec,
   saveStateFile,
+  isNotificationUrgency,
   sendTestNotification,
   watchLoop,
+  withMinUrgency,
   type NotificationSink,
+  type NotificationUrgency,
 } from "@safety-kit-jp/watcher";
 
 const DISASTER_LABELS: Record<DisasterType, string> = {
@@ -99,6 +102,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
     "ntfy",
     "discord",
     "macos",
+    "min-urgency",
   ],
   "update-data": [],
 };
@@ -234,6 +238,7 @@ function usage(): void {
   safety-kit-jp watch [--once] [--interval <秒>] [--area <地域>] [--min-scale <震度>] [--lang ja|easy|en]
                       [--state <パス>] [--notify-initial] [--dry-run] [--test-notification]
                       [--stdout] [--ntfy <URL>] [--discord <URL>] [--macos]
+                      [--min-urgency <通知先>=<quiet|normal|critical>[,...]]
   safety-kit-jp update-data
 
 ハザードレイヤー (--layers): ${HAZARD_LAYERS.map((l) => l.id).join(" | ")}
@@ -286,6 +291,14 @@ macOS通知へ中継します（既定は標準出力、5分間隔・最小60秒
 通知先URLは環境変数 SAFETY_KIT_JP_NTFY_URL /
 SAFETY_KIT_JP_DISCORD_WEBHOOK_URL でも指定できます。状態ファイルの
 既定は ~/.safety-kit-jp/watch-state.json です。
+各通知には緊急度 quiet（注意報・解除・震度3以下）/ normal（警報・
+震度4）/ critical（特別警報・大津波警報・震度5弱以上）が付きます。
+--min-urgency discord=normal,macos=critical のように通知先ごとの
+最小緊急度を指定すると、それ未満の通知はその通知先へ送られません
+（例: Discordには警報以上だけ、macOSは重大だけ鳴らす）。指定した
+通知先が有効化されていない場合や不明な緊急度はエラーになります。
+テスト通知は quiet のため、最小緊急度が normal 以上の通知先では
+送信されず、その旨が表示されます（設定確認にはなりません）。
 
 注意: 本ツールは公式の緊急速報の代替ではありません。避難所データは
 最新でない場合があります。最新の指定状況は各市町村にご確認ください。`);
@@ -794,6 +807,48 @@ export async function main(
       sinks.unshift(createStdoutSink());
     }
 
+    // --min-urgency <sink>=<tier>[,...]: per-sink minimum urgency.
+    // Strict (fail-closed): unknown sink names, sinks that are not
+    // enabled, duplicates, and unknown tiers are errors, never
+    // silently ignored — a typo must not quietly disable filtering
+    // (or, worse, look like it filtered when it did not).
+    if (opts.has("min-urgency")) {
+      const raw = opts.get("min-urgency") ?? "";
+      const seen = new Set<string>();
+      for (const part of raw.split(",")) {
+        const eq = part.indexOf("=");
+        const name = eq === -1 ? "" : part.slice(0, eq).trim();
+        const tier = eq === -1 ? "" : part.slice(eq + 1).trim();
+        if (!name || !isNotificationUrgency(tier)) {
+          console.error(
+            `不明な --min-urgency 指定: ${part}（<通知先>=<quiet|normal|critical> の形式で指定してください）`,
+          );
+          return 2;
+        }
+        if (seen.has(name)) {
+          console.error(`--min-urgency で通知先が重複しています: ${name}`);
+          return 2;
+        }
+        seen.add(name);
+        const idx = sinks.findIndex((s) => s.name === name);
+        if (idx === -1) {
+          console.error(
+            `--min-urgency の通知先が有効化されていません: ${name}（有効な通知先: ${sinks.map((s) => s.name).join(", ")}）`,
+          );
+          return 2;
+        }
+        const wrapped = withMinUrgency(
+          sinks[idx],
+          tier as NotificationUrgency,
+        );
+        if (!wrapped.ok) {
+          console.error(`エラー (${wrapped.error.kind}): ${wrapped.error.message}`);
+          return 2;
+        }
+        sinks[idx] = wrapped.data;
+      }
+    }
+
     if (opts.has("test-notification")) {
       // Sends for real, so it cannot combine with polling/dry-run
       // modes; reject instead of silently ignoring one of them.
@@ -815,11 +870,20 @@ export async function main(
       for (const name of sent.data.sent) {
         console.log(`[watch] テスト通知を送信しました: ${name}`);
       }
+      for (const name of sent.data.skipped) {
+        // The test event is quiet, so a min-urgency filter declined
+        // it: that destination was NOT verified.
+        console.error(
+          `[watch] テスト通知は最小緊急度フィルタで送信されませんでした: ${name}（テスト通知は quiet のため、この通知先の設定確認にはなりません）`,
+        );
+      }
       for (const failure of sent.data.failures) {
         console.error(`[watch] テスト通知に失敗しました: ${failure.sink} (${failure.error})`);
       }
       console.log(`※ ${GENERAL_DISCLAIMER}`);
-      return sent.data.failures.length > 0 ? 1 : 0;
+      return sent.data.failures.length > 0 || sent.data.skipped.length > 0
+        ? 1
+        : 0;
     }
 
     const intervalOpt = numOpt(opts, "interval", {

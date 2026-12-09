@@ -176,6 +176,7 @@ const SURFACE = {
       "snapshotState",
       "warningKey",
       "watchLoop",
+      "withMinUrgency",
     ],
     types: [
       "CommandRunner",

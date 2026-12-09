@@ -24,6 +24,7 @@ import {
   serializeState,
   snapshotState,
   watchLoop,
+  withMinUrgency,
 } from "../dist/index.js";
 
 // All tests are offline: fetchers and sink fetches are injected mocks.
@@ -1415,4 +1416,83 @@ test("urgency: test notification is quiet", async () => {
   );
   assert.equal(res.ok, true);
   assert.equal(received[0].urgency, "quiet");
+});
+
+test("minUrgency: below-tier events are skipped, at/above delivered", async () => {
+  const received = [];
+  const inner = { name: "discord", send: async (e) => { received.push(e.urgency); return { ok: true }; } };
+  const wrapped = withMinUrgency(inner, "normal");
+  assert.equal(wrapped.ok, true);
+  assert.equal(wrapped.data.name, "discord");
+  assert.equal(wrapped.data.minUrgency, "normal");
+  const ev = (urgency) => ({
+    kind: "warning-new", key: "k", title: "t", body: "b",
+    source: warnSource, ...(urgency === undefined ? {} : { urgency }),
+  });
+  assert.deepEqual(await wrapped.data.send(ev("quiet")), { ok: true, skipped: "below-min-urgency" });
+  assert.deepEqual(await wrapped.data.send(ev("normal")), { ok: true });
+  assert.deepEqual(await wrapped.data.send(ev("critical")), { ok: true });
+  // Legacy event without urgency: tier unknown, never silenced.
+  assert.deepEqual(await wrapped.data.send(ev(undefined)), { ok: true });
+  assert.deepEqual(received, ["normal", "critical", undefined]);
+  // Invalid urgency fails closed instead of being dropped or delivered.
+  const bad = await wrapped.data.send(ev("loud"));
+  assert.equal(bad.ok, false);
+  assert.match(bad.error, /event\.urgency/);
+  assert.equal(received.length, 3);
+});
+
+test("minUrgency: invalid sink or tier is invalid-input", () => {
+  const sink = { name: "a", send: async () => ({ ok: true }) };
+  for (const bad of [null, {}, { name: "a" }, { send: sink.send }]) {
+    assert.equal(withMinUrgency(bad, "normal").ok, false);
+  }
+  assert.equal(withMinUrgency(sink, "loud").ok, false);
+  assert.equal(withMinUrgency(sink, undefined).ok, false);
+  assert.equal(withMinUrgency(sink, "quiet").ok, true);
+});
+
+test("minUrgency: test notification to a filtered sink reports skipped, not sent", async () => {
+  const received = [];
+  const filtered = withMinUrgency(
+    { name: "macos", send: async (e) => { received.push(e); return { ok: true }; } },
+    "critical",
+  ).data;
+  const res = await sendTestNotification([filtered], {
+    now: new Date("2026-12-09T01:00:00.000Z"),
+  });
+  assert.equal(res.ok, true);
+  assert.deepEqual(res.data.sent, []);
+  assert.deepEqual(res.data.skipped, ["macos"]);
+  assert.deepEqual(res.data.failures, []);
+  assert.equal(received.length, 0);
+});
+
+test("minUrgency: pollOnce does not queue skipped events for retry", async () => {
+  const received = [];
+  const sink = withMinUrgency(
+    { name: "discord", send: async (e) => { received.push(e.title); return { ok: true }; } },
+    "critical",
+  ).data;
+  const logs = [];
+  const baseline = await pollOnce({
+    prev: null,
+    sinks: [sink],
+    fetchWarnings: okWarnings([]),
+    fetchQuakes: okQuakes([]),
+    log: () => {},
+  });
+  const outcome = await pollOnce({
+    prev: baseline.nextState,
+    sinks: [sink],
+    fetchWarnings: okWarnings([strongWind]),
+    fetchQuakes: okQuakes([]),
+    log: (line) => logs.push(line),
+  });
+  // 強風注意報 is quiet < critical: skipped, not delivered, not pending.
+  assert.equal(outcome.events.length, 1);
+  assert.deepEqual(received, []);
+  assert.equal(outcome.pendingNotifications, 0);
+  assert.equal(outcome.nextState.pending, undefined);
+  assert.ok(logs.some((l) => /skipped for sink discord/.test(l)), logs.join("\n"));
 });

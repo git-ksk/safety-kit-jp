@@ -39,6 +39,7 @@ export {
   formatEventMessage,
   isNotificationUrgency,
   sendTestNotification,
+  withMinUrgency,
 } from "./sinks.js";
 export type {
   CommandRunner,
@@ -1251,16 +1252,20 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
 
   // A sink must return failures as values, but a buggy/custom sink may
   // throw or return nothing; neither may crash the loop or block the
-  // other sinks, so normalize everything to an error string or null.
+  // other sinks, so normalize everything to an error string, "skipped"
+  // (the sink's minUrgency filter declined it — the operator's choice,
+  // so no retry queue, but also never logged as delivered), or null.
   const trySend = async (
     sink: NotificationSink,
     event: WatchEvent,
-  ): Promise<string | null> => {
+  ): Promise<string | "skipped" | null> => {
     try {
       const result = (await sink.send(event)) as
-        | { ok?: unknown; error?: unknown }
+        | { ok?: unknown; error?: unknown; skipped?: unknown }
         | undefined;
-      if (result?.ok === true) return null;
+      if (result?.ok === true) {
+        return result.skipped === "below-min-urgency" ? "skipped" : null;
+      }
       return typeof result?.error === "string"
         ? result.error
         : "sink returned no result";
@@ -1298,10 +1303,16 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         continue;
       }
       const error = await trySend(sink, entry.event);
-      if (error === null) {
+      if (error === null || error === "skipped") {
+        // "skipped": the operator raised this sink's minUrgency after
+        // the event was queued; drop it from the outbox, but say so
+        // instead of claiming delivery.
         log(
-          `[watch] pending notification delivered to sink ${entry.sink} ` +
-          `on attempt ${entry.attempts + 1}: "${entry.event.title}"`,
+          error === "skipped"
+            ? `[watch] pending notification skipped for sink ${entry.sink} ` +
+              `(below its min-urgency filter): "${entry.event.title}"`
+            : `[watch] pending notification delivered to sink ${entry.sink} ` +
+              `on attempt ${entry.attempts + 1}: "${entry.event.title}"`,
         );
         continue;
       }
@@ -1337,6 +1348,13 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     for (const sink of options.sinks) {
       const error = await trySend(sink, event);
       if (error === null) continue;
+      if (error === "skipped") {
+        log(
+          `[watch] notification skipped for sink ${sink.name} ` +
+          `(below its min-urgency filter): "${event.title}"`,
+        );
+        continue;
+      }
       sinkFailures.push({ sink: sink.name, eventTitle: event.title, error });
       // The same notification may already be queued (e.g. a warning
       // cleared and re-issued); do not queue a second copy.

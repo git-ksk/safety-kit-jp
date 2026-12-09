@@ -38,8 +38,10 @@ export type WatchEventKind =
  * "critical" （重大）. Assigned by the watcher from the warning level /
  * quake scale (see watcher index); sinks express it (ntfy priority +
  * tags, macOS sound, 【重大】 title prefix) so a critical alert does
- * not get buried in everyday notifications. Per-sink minimum-urgency
- * filtering is a later slice; every sink still receives every event.
+ * not get buried in everyday notifications. A sink may also carry a
+ * minimum urgency (withMinUrgency): events below it are skipped for
+ * that sink only, so e.g. Discord can take normal-and-above while
+ * stdout keeps everything.
  */
 export type NotificationUrgency = "quiet" | "normal" | "critical";
 
@@ -162,12 +164,69 @@ export function formatEventMessage(event: WatchEvent): string {
   return lines.join("\n");
 }
 
-export type SinkResult = { ok: true } | { ok: false; error: string };
+export type SinkResult =
+  | { ok: true; skipped?: "below-min-urgency" }
+  | { ok: false; error: string };
 
 export interface NotificationSink {
   /** Short sink name for logs, e.g. "stdout" / "ntfy" / "discord" / "macos". */
   name: string;
+  /** Minimum urgency this sink accepts, when filtered (withMinUrgency). */
+  minUrgency?: NotificationUrgency;
   send(event: WatchEvent): Promise<SinkResult>;
+}
+
+/**
+ * Wrap a sink so it only receives events at or above `minUrgency`
+ * (e.g. Discord takes "normal" and above, stdout keeps everything).
+ * A skipped event resolves { ok: true, skipped: "below-min-urgency" }:
+ * filtering is the operator's explicit choice, so it is neither a
+ * failure nor queued for retry — but it is reported as skipped, never
+ * as delivered, so test notifications and logs stay honest.
+ *
+ * Fail-closed edges: an event with an invalid urgency is an error
+ * (never silently dropped or delivered), and a legacy event without
+ * urgency is always delivered — its tier is unknown, and unknown must
+ * not be silenced by a filter.
+ */
+export function withMinUrgency(
+  sink: NotificationSink,
+  minUrgency: NotificationUrgency,
+): Result<NotificationSink> {
+  if (
+    typeof sink !== "object" || sink === null ||
+    typeof sink.name !== "string" || sink.name.length === 0 ||
+    typeof sink.send !== "function"
+  ) {
+    return err("invalid-input", "sink must have a name and a send function");
+  }
+  if (!isNotificationUrgency(minUrgency)) {
+    return err(
+      "invalid-input",
+      `minUrgency must be one of quiet | normal | critical, got ${String(minUrgency)}`,
+    );
+  }
+  return ok(
+    {
+      name: sink.name,
+      minUrgency,
+      async send(event) {
+        if (event?.urgency !== undefined && !isNotificationUrgency(event.urgency)) {
+          return sinkErr(
+            `${sink.name} sink failed: event.urgency must be one of quiet | normal | critical, got ${String(event.urgency)}`,
+          );
+        }
+        if (
+          event?.urgency !== undefined &&
+          URGENCY_RANK[event.urgency] < URGENCY_RANK[minUrgency]
+        ) {
+          return { ok: true, skipped: "below-min-urgency" };
+        }
+        return sink.send(event);
+      },
+    },
+    { name: "", url: "", retrievedAt: new Date().toISOString() },
+  );
 }
 
 function sinkOk(): SinkResult {
@@ -464,6 +523,13 @@ export function createMacOsSink(
 export interface TestNotificationResult {
   /** Names of sinks that accepted the test notification. */
   sent: string[];
+  /**
+   * Names of sinks that skipped it via their minUrgency filter (the
+   * test event is "quiet"). A skipped sink was NOT verified — its
+   * destination may still be misconfigured — so it is reported
+   * separately from `sent`, never counted as delivered.
+   */
+  skipped: string[];
   /** Per-sink failures; other sinks are still tried. */
   failures: { sink: string; error: string }[];
 }
@@ -530,15 +596,17 @@ export async function sendTestNotification(
     urgency: "quiet",
   };
   const sent: string[] = [];
+  const skipped: string[] = [];
   const failures: { sink: string; error: string }[] = [];
   for (const sink of sinks) {
     try {
       const res = await sink.send(event);
-      if (res?.ok) sent.push(sink.name);
+      if (res?.ok && res.skipped === "below-min-urgency") skipped.push(sink.name);
+      else if (res?.ok) sent.push(sink.name);
       else failures.push({ sink: sink.name, error: res?.error ?? "sink returned no result" });
     } catch (e) {
       failures.push({ sink: sink.name, error: (e as Error)?.message ?? String(e) });
     }
   }
-  return ok({ sent, failures }, event.source);
+  return ok({ sent, skipped, failures }, event.source);
 }
