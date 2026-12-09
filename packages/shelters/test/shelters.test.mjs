@@ -268,3 +268,76 @@ test("bundled petSource is honest: http url, no local path, real date", () => {
     assert.equal(res.data.petSource, null);
   }
 });
+
+test("disasterType x pet: out-of-scope allowed never passes the pet filter", () => {
+  // E2 is flood-designated; its pet record is earthquake-only with
+  // flood explicitly not-allowed （地震時○・風水害時×）. A flood+pet
+  // search must not return it as allowed.
+  const scoped = [
+    {
+      commonId: "E2", name: "遠い洪水避難場所", status: "allowed",
+      disasterTypes: ["earthquake"],
+      notAllowedDisasterTypes: ["flood", "inland-flood"],
+      appliesTo: "emergency", source: petSource,
+    },
+    {
+      // Shelter-scoped record attached to an emergency row (E1):
+      // must not confirm the emergency row.
+      commonId: "E1", name: "近い津波避難場所", status: "allowed",
+      appliesTo: "shelter", source: petSource,
+    },
+  ];
+  const floodPet = searchShelters({
+    lat: 35.4657, lon: 139.6223, records,
+    disasterType: "flood", petAccompanied: true, petStatusRecords: scoped,
+  });
+  assert.equal(floodPet.ok, true);
+  assert.equal(floodPet.data.hits.length, 0);
+  // Without the pet filter the flood hit shows sourced not-allowed.
+  const flood = searchShelters({
+    lat: 35.4657, lon: 139.6223, records,
+    disasterType: "flood", petStatusRecords: scoped,
+  });
+  assert.equal(flood.data.hits[0].pet.status, "not-allowed");
+  assert.deepEqual(flood.data.hits[0].pet.disasterTypes, ["earthquake"]);
+  // Earthquake+pet: E2 is not earthquake-designated, E1's record is
+  // shelter-scoped, so still nothing.
+  const eqPet = searchShelters({
+    lat: 35.4657, lon: 139.6223, records,
+    disasterType: "earthquake", petAccompanied: true,
+    petStatusRecords: scoped,
+  });
+  assert.equal(eqPet.data.hits.length, 0);
+  // Unscoped query: E2 shows conditional allowed with scope fields.
+  const all = searchShelters({
+    lat: 35.4657, lon: 139.6223, records, petStatusRecords: scoped,
+  });
+  const e2 = all.data.hits.find((h) => h.commonId === "E2");
+  assert.equal(e2.pet.status, "allowed");
+  assert.deepEqual(e2.pet.notAllowedDisasterTypes, ["flood", "inland-flood"]);
+  const e1 = all.data.hits.find((h) => h.commonId === "E1");
+  assert.equal(e1.pet.status, "unknown");
+});
+
+test("nationwide bundled search with pet filter stays fast (indexed overlay)", () => {
+  // Regression guard: resolving pet status by scanning the whole
+  // overlay for every one of ~200k rows took ~6s. The overlay is
+  // indexed by commonId/name once per search. Bound is generous for
+  // CI; the indexed path runs in well under a second locally.
+  const warm = searchShelters({
+    lat: 35.4657, lon: 139.6223, petAccompanied: true, limit: 10,
+  });
+  assert.equal(warm.ok, true);
+  const start = performance.now();
+  const res = searchShelters({
+    lat: 35.4657, lon: 139.6223, petAccompanied: true, limit: 10,
+  });
+  const elapsedMs = performance.now() - start;
+  assert.equal(res.ok, true);
+  assert.ok(
+    elapsedMs < 4000,
+    `nationwide pet search took ${elapsedMs.toFixed(0)}ms (overlay index regressed?)`,
+  );
+  // Every returned hit is a sourced allowed, in scope.
+  for (const h of res.data.hits) assert.equal(h.pet.status, "allowed");
+});

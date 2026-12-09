@@ -74,10 +74,14 @@ export interface SearchSheltersOptions {
   disasterType?: DisasterType;
   /**
    * true: return only shelters with a sourced "allowed" pet-accompaniment
-   * record. Shelters whose status is unknown (the vast majority — there
-   * is no official unified dataset) and sourced "not-allowed" shelters
-   * are excluded. Unknown does NOT mean not-allowed; check the
-   * municipality. Omit/false applies no pet filter.
+   * record *in scope for this query*: when `disasterType` is given, a
+   * record limited to other disaster types （地震時のみ可・風水害時×等）
+   * does not pass, and a record limited to designated shelters does
+   * not pass for an emergency-site row. Shelters whose status is
+   * unknown (the vast majority — there is no official unified
+   * dataset) and sourced "not-allowed" shelters are excluded.
+   * Unknown does NOT mean not-allowed; check the municipality.
+   * Omit/false applies no pet filter.
    */
   petAccompanied?: boolean;
   /**
@@ -390,6 +394,36 @@ export function searchShelters(
       : null;
   }
 
+  // Index the overlay once (commonId and name) instead of scanning
+  // every pet record for every shelter row: nationwide search over
+  // ~200k rows against the full overlay took seconds. Candidates for
+  // a row are the union of its commonId and name buckets, which is
+  // exactly the set petStatusForShelter could match (or be poisoned
+  // by), so its semantics — including contradiction -> unknown — are
+  // unchanged.
+  const petByCommonId = new Map<string, PetStatusRecord[]>();
+  const petByName = new Map<string, PetStatusRecord[]>();
+  for (const rec of petRecords) {
+    if (typeof rec !== "object" || rec === null) continue;
+    if (typeof rec.commonId === "string" && rec.commonId) {
+      const bucket = petByCommonId.get(rec.commonId) ?? [];
+      bucket.push(rec);
+      petByCommonId.set(rec.commonId, bucket);
+    }
+    if (typeof rec.name === "string") {
+      const bucket = petByName.get(rec.name) ?? [];
+      bucket.push(rec);
+      petByName.set(rec.name, bucket);
+    }
+  }
+  const petCandidates = (r: ShelterRecord): PetStatusRecord[] => {
+    const byId = r.commonId ? petByCommonId.get(r.commonId) : undefined;
+    const byName = petByName.get(r.name);
+    if (!byId) return byName ?? [];
+    if (!byName) return byId;
+    return [...new Set([...byId, ...byName])];
+  };
+
   const hits: ShelterHit[] = [];
   for (const r of records) {
     if (options.disasterType) {
@@ -404,7 +438,9 @@ export function searchShelters(
     if (options.radiusKm !== undefined && distanceKm > options.radiusKm) {
       continue;
     }
-    const pet = petStatusForShelter(r, petRecords);
+    const pet = petStatusForShelter(r, petCandidates(r), {
+      disasterType: options.disasterType,
+    });
     if (options.petAccompanied && pet.status !== "allowed") continue;
     hits.push({ ...r, distanceKm, pet });
   }
@@ -417,8 +453,8 @@ export function searchShelters(
       petSource,
       petCoverage: {
         records: petRecords.length,
-        allowed: petRecords.filter((r) => r.status === "allowed").length,
-        notAllowed: petRecords.filter((r) => r.status === "not-allowed").length,
+        allowed: petRecords.filter((r) => r?.status === "allowed").length,
+        notAllowed: petRecords.filter((r) => r?.status === "not-allowed").length,
       },
     },
     options.records

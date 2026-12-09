@@ -146,3 +146,104 @@ test("bundled pet records all resolve to bundled shelters, exactly", () => {
     assert.equal(d.toISOString().slice(0, 10), r.source.retrievedAt, r.commonId);
   }
 });
+
+test("scope: disasterTypes / notAllowedDisasterTypes / appliesTo cross-check", () => {
+  // 地震時○・風水害時× (Himeji-style): flood must never resolve allowed.
+  const eqOnly = [{
+    commonId: "E1", name: "テスト避難所", status: "allowed",
+    disasterTypes: ["earthquake"],
+    notAllowedDisasterTypes: ["flood", "landslide", "storm-surge", "inland-flood"],
+    appliesTo: "emergency", source,
+  }];
+  const emergency = { ...shelter, kind: "emergency" };
+  const shelterRow = { ...shelter, kind: "shelter" };
+  assert.equal(
+    petStatusForShelter(emergency, eqOnly, { disasterType: "earthquake" }).status,
+    "allowed",
+  );
+  assert.equal(
+    petStatusForShelter(emergency, eqOnly, { disasterType: "flood" }).status,
+    "not-allowed",
+  );
+  // Unstated type: unknown, not allowed.
+  assert.equal(
+    petStatusForShelter(emergency, eqOnly, { disasterType: "tsunami" }).status,
+    "unknown",
+  );
+  // Kind scope: emergency-only record does not confirm a shelter row,
+  // nor a row whose kind was not stated.
+  assert.equal(petStatusForShelter(shelterRow, eqOnly).status, "unknown");
+  assert.equal(petStatusForShelter(shelter, eqOnly).status, "unknown");
+  // No disaster type in query: stored status, with scope copied out
+  // so presenters show it as conditional.
+  const unscoped = petStatusForShelter(emergency, eqOnly);
+  assert.equal(unscoped.status, "allowed");
+  assert.deepEqual(unscoped.disasterTypes, ["earthquake"]);
+  assert.deepEqual(unscoped.notAllowedDisasterTypes,
+    ["flood", "landslide", "storm-surge", "inland-flood"]);
+  assert.equal(unscoped.appliesTo, "emergency");
+
+  // 風水害時のみ (Matsudo-style): earthquake query is unknown.
+  const waterOnly = [{
+    commonId: "E1", name: "テスト避難所", status: "allowed",
+    disasterTypes: ["flood", "inland-flood"], appliesTo: "shelter", source,
+  }];
+  assert.equal(
+    petStatusForShelter(shelterRow, waterOnly, { disasterType: "flood" }).status,
+    "allowed",
+  );
+  assert.equal(
+    petStatusForShelter(shelterRow, waterOnly, { disasterType: "earthquake" }).status,
+    "unknown",
+  );
+  // Backwards compatibility: no scope fields = no stated restriction.
+  const legacy = [{ commonId: "E1", name: "テスト避難所", status: "allowed", source }];
+  assert.equal(
+    petStatusForShelter(shelterRow, legacy, { disasterType: "flood" }).status,
+    "allowed",
+  );
+  // Invalid context / malformed scope fail closed.
+  assert.equal(
+    petStatusForShelter(emergency, eqOnly, { disasterType: "meteor" }).status,
+    "unknown",
+  );
+  assert.equal(
+    petStatusForShelter(emergency,
+      [{ ...eqOnly[0], disasterTypes: ["meteor"] }]).status,
+    "unknown",
+  );
+});
+
+test("parser validates scope fields and source dates", () => {
+  const base = { name: "x", commonId: "E1", status: "allowed", source };
+  const badCases = [
+    { ...base, disasterTypes: [] },
+    { ...base, disasterTypes: ["flood", "flood"] },
+    { ...base, disasterTypes: ["meteor"] },
+    { ...base, disasterTypes: "flood" },
+    { ...base, notAllowedDisasterTypes: ["flood"], disasterTypes: ["flood"] },
+    { ...base, status: "not-allowed", notAllowedDisasterTypes: ["flood"] },
+    { ...base, appliesTo: "park" },
+    { ...base, source: { ...source, retrievedAt: "2026-02-30" } },
+    { ...base, source: { ...source, retrievedAt: "2026-12" } },
+    { ...base, source: { ...source, updatedAt: "2025-13" } },
+    { ...base, source: { ...source, updatedAt: "2025-11-31" } },
+    { ...base, source: { ...source, updatedAt: "令和7年11月" } },
+  ];
+  for (const r of badCases) {
+    const res = parsePetStatusOverlay({ version: 1, records: [r] });
+    assert.equal(res.ok, false, JSON.stringify(r));
+  }
+  // Month precision is kept as YYYY-MM, never a fabricated day.
+  const okRes = parsePetStatusOverlay({
+    version: 1,
+    records: [{
+      ...base,
+      disasterTypes: ["earthquake"],
+      notAllowedDisasterTypes: ["flood"],
+      appliesTo: "emergency",
+      source: { ...source, updatedAt: "2025-11" },
+    }],
+  });
+  assert.equal(okRes.ok, true);
+});

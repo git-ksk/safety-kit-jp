@@ -117,7 +117,10 @@ export const TOOLS = [
       "disasterType を指定すると、その災害種別に指定された指定緊急避難場所のみを返す" +
       "（指定避難所は災害種別ごとに指定されていないため除外される）。" +
       "各結果には pet（ペット同行可否: allowed / not-allowed / unknown、出典・確認日付き）が付く。" +
-      "petAccompanied=true は公式出典で同行可と確認できた避難所のみを返す。" +
+      "pet には適用範囲（disasterTypes=この災害種別のみ、notAllowedDisasterTypes=出典が不可と明記した災害種別、" +
+      "appliesTo=shelter/emergency/both）も付く場合があり、条件付きの可否を無条件と読んではならない。" +
+      "petAccompanied=true は公式出典で同行可と確認できた避難所のみを返す" +
+      "（disasterType 指定時はその種別に適用される可のみ。地震時のみ可・風水害時不可の施設は洪水検索では返らない）。" +
       "全国統一データはなく収録はごく一部のため、unknown・未表示は同行不可を意味しない。" +
       "出典：国土地理院（避難所）・各自治体公式情報（ペット可否）。",
     inputSchema: {
@@ -138,6 +141,8 @@ export const TOOLS = [
           type: "boolean",
           description:
             "true で公式出典によりペット同行可と確認できた避難所のみ返す。" +
+            "disasterType と併用時は、その災害種別に適用される可のみ" +
+            "（適用範囲外・不可明記の種別では返らない）。" +
             "可否不明（大半）と同行不可は除外される。不明は不可ではない",
         },
         prefectures: {
