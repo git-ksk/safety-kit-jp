@@ -865,7 +865,7 @@ export async function main(
       const loaded = await loadStateFile(statePath);
       if (!loaded.ok) return failResult(loaded);
       const outcome = await pollOnce({ ...common, prev: loaded.data });
-      if (outcome.status !== "ok") return 1;
+      if (outcome.status === "fetch-failed") return 1;
       console.log(
         `[watch] 警報・注意報 ${outcome.warningsCount}件 / 地震 ${outcome.quakesCount}件 / ` +
           `通知イベント ${outcome.events.length}件` +
@@ -873,14 +873,17 @@ export async function main(
           `${outcome.baseline ? "（初回ベースライン）" : ""}` +
           `${outcome.configChanged ? "（設定変更のため再ベースライン）" : ""}` +
           `${outcome.quakeWindowGap ? "（地震情報の取りこぼしの可能性）" : ""}` +
+          `${outcome.status === "partial" ? `（一部取得失敗: ${outcome.failedSources.join(",")}。成功した側だけ進め、失敗した側の状態は保持）` : ""}` +
           `${common.dryRun ? "（dry-run: 送信・状態更新なし）" : ""}`,
       );
       console.log(`状態ファイル: ${statePath}`);
-      if (outcome.sources) {
+      if (outcome.sources?.warnings) {
         console.log(
           `出典: ${outcome.sources.warnings.name} ${outcome.sources.warnings.url}` +
             ` / 取得時刻: ${outcome.sources.warnings.retrievedAt}`,
         );
+      }
+      if (outcome.sources?.quakes) {
         console.log(
           `出典: ${outcome.sources.quakes.name} ${outcome.sources.quakes.url}` +
             ` / 取得時刻: ${outcome.sources.quakes.retrievedAt}`,
@@ -894,10 +897,11 @@ export async function main(
       // Undelivered (queued-for-retry) notifications and a possible
       // quake-window gap also fail the run so cron monitoring
       // notices; dry-run sends nothing and stays 0.
-      return !common.dryRun &&
-        (outcome.sinkFailures.length > 0 ||
-          outcome.pendingNotifications > 0 ||
-          outcome.quakeWindowGap)
+      return outcome.status === "partial" ||
+        (!common.dryRun &&
+          (outcome.sinkFailures.length > 0 ||
+            outcome.pendingNotifications > 0 ||
+            outcome.quakeWindowGap))
         ? 1
         : 0;
     }
