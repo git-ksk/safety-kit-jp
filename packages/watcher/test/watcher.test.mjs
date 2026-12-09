@@ -27,6 +27,8 @@ import {
   watchLoop,
   withMinUrgency,
 } from "../dist/index.js";
+// Internal helper, not part of the public API.
+import { isValidAttribution } from "../dist/sinks.js";
 
 // All tests are offline: fetchers and sink fetches are injected mocks.
 
@@ -2200,4 +2202,33 @@ test("pollOnce municipality: single-municipality watch, config binding, conflict
   const bad = JSON.parse(serializeState(state));
   Object.values(bad.warnings)[0].granularity = "city";
   assert.equal(parseState(JSON.stringify(bad)).ok, false);
+});
+
+
+test("isValidAttribution fails closed on empty or garbage attribution", () => {
+  const good = {
+    name: "気象庁",
+    url: "https://example.invalid/feed.xml",
+    retrievedAt: "2026-12-09T16:00:00.000Z",
+  };
+  assert.equal(isValidAttribution(good), true);
+  assert.equal(
+    isValidAttribution({ ...good, publishedAt: "2026-12-09T15:00:00.000Z" }),
+    true,
+  );
+  for (const bad of [
+    undefined,
+    null,
+    "気象庁",
+    {},
+    { ...good, name: "" },
+    { ...good, name: "   " },
+    { ...good, url: "" },
+    { ...good, retrievedAt: "garbage" },
+    { ...good, retrievedAt: 1765350000000 },
+    { ...good, publishedAt: "garbage" },
+    { ...good, publishedAt: null },
+  ]) {
+    assert.equal(isValidAttribution(bad), false, JSON.stringify(bad));
+  }
 });

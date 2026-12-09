@@ -16,8 +16,8 @@ import {
 // Internal helpers, not part of the public API: imported from their
 // defining modules (relative paths bypass the package exports map).
 import { fetchText } from "../dist/types.js";
-import { parseQuakes } from "../dist/quakes.js";
-import { parseWarningBulletin } from "../dist/warnings.js";
+import { parseQuakes, scaleLabel } from "../dist/quakes.js";
+import { parseWarningBulletin, warningAreaMatches } from "../dist/warnings.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -485,4 +485,35 @@ test("getWarnings municipality filter: known, all-clear, typo, unavailable", asy
     assert.equal(res.error.kind, "invalid-input");
   }
   assert.equal(fetches, 0);
+});
+
+
+test("scaleLabel maps every P2P scale value and never guesses unknown ones", () => {
+  const expected = new Map([
+    [10, "震度1"], [20, "震度2"], [30, "震度3"], [40, "震度4"],
+    [45, "震度5弱"], [50, "震度5強"], [55, "震度6弱"], [60, "震度6強"],
+    [70, "震度7"],
+  ]);
+  for (const [scale, label] of expected) assert.equal(scaleLabel(scale), label);
+  // Off-table values stay explicitly unknown, with the raw value shown.
+  for (const scale of [0, -1, 15, 46, 80]) {
+    assert.equal(scaleLabel(scale), `震度不明(${scale})`);
+  }
+});
+
+test("warningAreaMatches matches name substring or code prefix only", () => {
+  const area = { name: "神奈川県東部", code: "140010" };
+  assert.equal(warningAreaMatches(area, "神奈川"), true);
+  assert.equal(warningAreaMatches(area, "県東"), true);
+  assert.equal(warningAreaMatches(area, "1400"), true);
+  assert.equal(warningAreaMatches(area, "140010"), true);
+  // A code suffix is not a prefix match, and unrelated names do not match.
+  assert.equal(warningAreaMatches(area, "0010"), false);
+  assert.equal(warningAreaMatches(area, "東京"), false);
+  assert.equal(warningAreaMatches(area, "150000"), false);
+  // Areas without a code match by name only; a numeric query must not
+  // throw or match against a missing code.
+  const noCode = { name: "横浜市" };
+  assert.equal(warningAreaMatches(noCode, "横浜"), true);
+  assert.equal(warningAreaMatches(noCode, "1410030"), false);
 });
