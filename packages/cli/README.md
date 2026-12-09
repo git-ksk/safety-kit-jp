@@ -1,9 +1,10 @@
 # @safety-kit-jp/cli
 
 safety-kit-jp のコマンドラインインターフェースです。避難所検索
-（オフライン）、気象庁の警報・注意報、最近の地震、座標・住所のハザード判定、
+（オフライン）、気象庁の警報・注意報・津波警報等、最近の地震、座標・住所の
+ハザード判定、
 座標・住所の標高取得、座標・住所の地震ハザード確率取得、
-同梱データの更新、警報・地震の新着を中継する
+同梱データの更新、警報・地震・津波警報等の新着を中継する
 ウォッチャーをターミナルから実行できます。すべてのサブコマンドの
 出力（成功・0件・エラー）には出典と取得・発表時刻（エラー時は取得を
 試みた出典と取得試行時刻）、免責表示が含まれます。引数の使い方エラー
@@ -13,7 +14,8 @@ safety-kit-jp のコマンドラインインターフェースです。避難所
 場合は対象地域名とともにその旨を表示します。
 
 Command-line interface for safety-kit-jp: offline shelter search, JMA
-warnings, recent earthquakes, coordinate hazard lookup, and bundled-data
+warnings, tsunami warnings/advisories/forecasts, recent earthquakes,
+coordinate hazard lookup, and bundled-data
 updates.
 
 ## インストール
@@ -57,6 +59,12 @@ safety-kit-jp warnings --area 神奈川 --lang en
 
 # 最近の地震（震度3以上）
 safety-kit-jp quakes --min-scale 30 --limit 5
+
+# 津波警報・注意報・予報（VTSE41/VTSE42。--area は予報区名の完全一致・
+# 前方一致／コード完全一致。電文なし・取消・区分不明・期限切れ・鮮度注意は
+# 「警報なし」と表示しません）
+safety-kit-jp tsunami
+safety-kit-jp tsunami --area 宮城県
 
 # 座標のハザード判定（公表レイヤーの着色。着色なし・タイルなしは安全を意味しない）
 safety-kit-jp hazard --lat 35.4657 --lon 139.6223

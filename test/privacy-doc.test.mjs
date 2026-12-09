@@ -15,6 +15,7 @@ test("PRIVACY.md names every outbound route", () => {
   for (const route of [
     "避難所検索",
     "警報取得",
+    "津波警報等取得",
     "地震取得",
     "住所ジオコーディング",
     "ハザード判定",

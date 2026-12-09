@@ -659,3 +659,54 @@ test("get_tsunami unknown area is an error, limit truncates with counts", async 
   );
   assert.equal(bad.result.isError, true);
 });
+
+test("get_tsunami limit truncates in severity order with omitted counts", async () => {
+  const item = (areaName, grade, kindName) => ({
+    areaName, kindName, grade,
+  });
+  const customDeps = {
+    ...deps,
+    getTsunami: async () => ({
+      ok: true,
+      data: {
+        state: "active",
+        globalState: "active",
+        hasUnknownGrade: true,
+        gradeCounts: { cleared: 1, unknown: 1, "major-warning": 1, advisory: 1 },
+        bulletin: {
+          title: "津波警報・注意報・予報",
+          status: "通常",
+          infoType: "発表",
+          eventIds: ["20261209000000"],
+          items: [
+            item("解除区", "cleared", "警報解除"),
+            item("不明区", "unknown", "未知の区分"),
+            item("大津波区", "major-warning", "大津波警報"),
+            item("注意区", "advisory", "津波注意報"),
+          ],
+        },
+        skippedNonOperational: 0,
+        feedCoverage: { entriesChecked: 10 },
+      },
+      source,
+      disclaimer: DISCLAIMER,
+    }),
+  };
+  const res = await handleMessage(
+    req(40, "tools/call", { name: "get_tsunami", arguments: { limit: 2 } }),
+    customDeps,
+  );
+  const data = res.result.structuredContent.data;
+  assert.deepEqual(
+    data.bulletin.items.map((i) => i.areaName),
+    ["大津波区", "不明区"],
+  );
+  assert.equal(data.truncatedCount, 2);
+  assert.deepEqual(data.omittedGradeCounts, { advisory: 1, cleared: 1 });
+  assert.equal(data.hasUnknownGrade, true);
+  // Shelter description keeps the processing notice (B5 regression).
+  const tools = await handleMessage(req(41, "tools/list", {}), deps);
+  const shelter = tools.result.tools.find((t) => t.name === "search_shelters");
+  assert.match(shelter.description, /加工して作成/);
+  assert.match(shelter.description, /source\.retrievedAt/);
+});

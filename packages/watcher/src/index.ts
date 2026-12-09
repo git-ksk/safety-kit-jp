@@ -78,12 +78,14 @@ export type {
  * the state untouched. A source that has never been baselined (first
  * run or configuration change coinciding with its fetch failure) is
  * marked in state.baselined so its first successful fetch baselines
- * silently instead of flooding "new" events. A malformed Result from
- * an injected fetcher, or a configuration error from a fetcher
- * (invalid-input / unknown-area, e.g. an unknown --area), is not a
- * source outage: the whole cycle still fails closed with the state
- * untouched, so a typo can never silently baseline the other source
- * and swallow the misconfigured one.
+ * silently instead of flooding "new" events. A malformed Result or
+ * a thrown/timed-out fetcher is that source's failure (partial
+ * cycle). A configuration error from the warnings/quakes fetchers
+ * (invalid-input / unknown-area, e.g. an unknown --area) suppresses
+ * only warnings/quakes -- their snapshots are kept so a typo can
+ * never silently baseline the healthy one and swallow the
+ * misconfigured one -- while the tsunami source still diffs,
+ * notifies, and advances: a typo must not silence tsunami alerts.
  * - A corrupt/unreadable state file aborts instead of being treated as
  * a first run, which would flood sinks with "new" events.
  * - The state is bound to the filter configuration (area/minScale)
@@ -275,6 +277,10 @@ export interface TsunamiSnapshotEntry {
   validDateTime?: string;
   /** True when ValidDateTime had passed at fetch time. */
   expired?: boolean;
+  /** True when any area's grade was unknown at fetch time. */
+  hasUnknownGrade?: boolean;
+  /** True when the bulletin was flagged stale at fetch time. */
+  stale?: boolean;
   /** Per-area summary of the bulletin (empty for cancelled/no-bulletin). */
   areas: Array<{
     areaName: string;
@@ -1221,6 +1227,26 @@ function tsunamiGradeRank(grade: TsunamiGrade): number {
   }
 }
 
+/**
+ * Display/truncation order: unknown sits above advisory/forecast/
+ * cleared so a length-limited sink (Discord) or a capped item list
+ * drops cleared/forecast areas before unknown-grade ones, which
+ * might be hiding a warning. Major/warning still come first.
+ */
+function tsunamiDisplayRank(grade: TsunamiGrade): number {
+  return grade === "unknown" ? 3.5 : tsunamiGradeRank(grade);
+}
+
+function sortTsunamiItems<T extends { grade: TsunamiGrade; areaName: string }>(
+  items: T[],
+): T[] {
+  return [...items].sort(
+    (a, b) =>
+      tsunamiDisplayRank(b.grade) - tsunamiDisplayRank(a.grade) ||
+      a.areaName.localeCompare(b.areaName),
+  );
+}
+
 function tsunamiGradeLabel(grade: TsunamiGrade): string {
   switch (grade) {
     case "major-warning": return "大津波警報";
@@ -1285,8 +1311,12 @@ function tsunamiSnapshotKey(data: TsunamiData): string {
     b?.infoType ?? "",
     [...(b?.eventIds ?? [])].sort(),
     b?.headlineText ?? "",
-    b?.validDateTime ?? "",
+    // validDateTime is deliberately excluded: an extension-only
+    // reissue (same grades/areas/heights, later expiry) is not a
+    // change users need re-notified about. The expiry flip itself
+    // (expired false -> true) still re-notifies via the next field.
     data.expired === true,
+    data.stale === true,
     items,
   ]);
   return createHash("sha256").update(canonical).digest("hex");
@@ -1309,188 +1339,507 @@ function snapshotTsunami(data: TsunamiData): TsunamiSnapshotEntry {
   if (b?.reportDateTime !== undefined) entry.reportDateTime = b.reportDateTime;
   if (b?.validDateTime !== undefined) entry.validDateTime = b.validDateTime;
   if (data.expired !== undefined) entry.expired = data.expired;
+  // Derived from the stored areas (not data.hasUnknownGrade, which
+  // may describe areas outside an area-filtered subset) so the
+  // snapshot always passes parseState's consistency check.
+  const hasUnknown = b?.items.some((i) => i.grade === "unknown") || undefined;
+  if (hasUnknown !== undefined) entry.hasUnknownGrade = hasUnknown;
+  if (data.stale !== undefined) entry.stale = data.stale;
   return entry;
 }
 
 /**
- * Shape check for an injected fetchTsunami Result's data. Core
- * getTsunami guarantees this; a hand-built fetcher that does not is
- * treated as a tsunami source failure (partial cycle), never as
- * "no tsunami" and never as a reason to drop warnings/quakes.
- * A non-通常 (training/test) bulletin is likewise refused here:
- * it must never reach a notification as a real warning.
+ * Shape + consistency check for an injected fetchTsunami Result's
+ * data. Core getTsunami guarantees this; a hand-built fetcher that
+ * does not is treated as a tsunami source failure (partial cycle),
+ * never as "no tsunami" and never as a reason to drop
+ * warnings/quakes. A non-通常 (training/test) bulletin is likewise
+ * refused here: it must never reach a notification as a real
+ * warning. Beyond field types, state must agree with infoType and
+ * the item grades (取消 has no items, cleared lists only
+ * cleared/none, forecast-only has a forecast and no active/unknown,
+ * active has an active grade, unknown has an unknown grade and no
+ * active one): a contradictory payload is malformed, because
+ * presenting it would either hide a warning or fabricate an
+ * all-clear. With an areaFilter the items are a subset, so the
+ * global state is checked against globalState/filteredState
+ * instead of being re-derived from the subset.
  */
 function isTsunamiData(d: unknown): d is TsunamiData {
-  if (typeof d !== "object" || d === null) return false;
+  if (typeof d !== "object" || d === null || Array.isArray(d)) return false;
   const data = d as Partial<TsunamiData>;
+  const isDate = (v: unknown): boolean =>
+    typeof v === "string" && Number.isFinite(Date.parse(v));
+  const isOptString = (v: unknown): boolean =>
+    v === undefined || typeof v === "string";
+  const isOptBool = (v: unknown): boolean =>
+    v === undefined || typeof v === "boolean";
   if (!TSUNAMI_STATES.includes(data.state as TsunamiState)) return false;
   if (
-    typeof data.skippedNonOperational !== "number" ||
-    !Number.isFinite(data.skippedNonOperational) ||
+    !Number.isInteger(data.skippedNonOperational) ||
+    (data.skippedNonOperational as number) < 0 ||
     typeof data.feedCoverage !== "object" ||
     data.feedCoverage === null ||
-    typeof data.feedCoverage.entriesChecked !== "number"
+    !Number.isInteger(data.feedCoverage.entriesChecked) ||
+    data.feedCoverage.entriesChecked < 0 ||
+    (data.feedCoverage.oldestEntryUpdated !== undefined &&
+      !isDate(data.feedCoverage.oldestEntryUpdated)) ||
+    (data.feedCoverage.newestEntryUpdated !== undefined &&
+      !isDate(data.feedCoverage.newestEntryUpdated)) ||
+    (data.feedCoverage.oldestEntryUpdated !== undefined &&
+      data.feedCoverage.newestEntryUpdated !== undefined &&
+      Date.parse(data.feedCoverage.oldestEntryUpdated) >
+        Date.parse(data.feedCoverage.newestEntryUpdated)) ||
+    !isOptBool(data.expired) ||
+    !isOptBool(data.stale) ||
+    !isOptBool(data.hasUnknownGrade)
   ) {
     return false;
   }
-  if (data.state === "no-bulletin-in-feed") return data.bulletin === undefined;
+  if (
+    data.globalState !== undefined &&
+    data.globalState !== data.state
+  ) {
+    return false;
+  }
+  if (
+    data.filteredState !== undefined &&
+    data.filteredState !== "unknown" &&
+    !TSUNAMI_STATES.includes(data.filteredState)
+  ) {
+    return false;
+  }
+  const countsOk = (
+    counts: Partial<Record<TsunamiGrade, number>> | undefined,
+  ): boolean =>
+    counts === undefined ||
+    (typeof counts === "object" &&
+      counts !== null &&
+      Object.entries(counts).every(
+        ([g, n]) =>
+          TSUNAMI_GRADES.includes(g as TsunamiGrade) &&
+          Number.isInteger(n) &&
+          (n as number) >= 0,
+      ));
+  if (!countsOk(data.gradeCounts)) return false;
+  if (data.areaFilter !== undefined) {
+    const af = data.areaFilter;
+    if (
+      typeof af !== "object" || af === null ||
+      typeof af.query !== "string" || af.query === "" ||
+      !Array.isArray(af.matchedAreas) ||
+      !af.matchedAreas.every(
+        (a) =>
+          typeof a?.name === "string" && a.name !== "" &&
+          isOptString(a?.code),
+      ) ||
+      (af.state !== undefined &&
+        af.state !== "unknown" &&
+        !TSUNAMI_STATES.includes(af.state)) ||
+      !countsOk(af.gradeCounts) ||
+      !isOptBool(af.unresolved) ||
+      (af.unresolved === true && af.matchedAreas.length > 0)
+    ) {
+      return false;
+    }
+  }
+  if (data.state === "no-bulletin-in-feed") {
+    return (
+      data.bulletin === undefined &&
+      data.hasUnknownGrade !== true &&
+      (data.areaFilter === undefined ||
+        data.areaFilter.unresolved === true)
+    );
+  }
   const b = data.bulletin;
   if (
     !b ||
-    typeof b.title !== "string" ||
+    typeof b.title !== "string" || b.title === "" ||
     b.status !== "通常" ||
-    typeof b.infoType !== "string" ||
+    !["発表", "訂正", "取消"].includes(b.infoType) ||
+    (b.infoKindVersion !== undefined &&
+      b.infoKindVersion !== "1.0_1" &&
+      b.infoKindVersion !== "1.1_0") ||
     !Array.isArray(b.eventIds) ||
     !b.eventIds.every((e) => typeof e === "string") ||
-    !Array.isArray(b.items) ||
-    !b.items.every(
-      (i) =>
-        typeof i?.areaName === "string" &&
-        i.areaName !== "" &&
-        typeof i?.kindName === "string" &&
-        i.kindName !== "" &&
-        TSUNAMI_GRADES.includes(i?.grade),
-    )
+    (b.reportDateTime !== undefined && !isDate(b.reportDateTime)) ||
+    (b.validDateTime !== undefined && !isDate(b.validDateTime)) ||
+    !isOptString(b.headlineText) ||
+    !Array.isArray(b.items)
   ) {
     return false;
   }
-  // 取消 carries no items by design; every other state must name
-  // areas, or a coastal warning could be silently dropped.
-  return data.state === "cancelled" || b.items.length > 0;
+  const seenAreas = new Set<string>();
+  for (const i of b.items) {
+    if (
+      typeof i?.areaName !== "string" || i.areaName === "" ||
+      typeof i?.kindName !== "string" || i.kindName === "" ||
+      !isOptString(i?.areaCode) ||
+      !isOptString(i?.kindCode) ||
+      !isOptString(i?.lastKindName) ||
+      !isOptString(i?.lastKindCode) ||
+      !TSUNAMI_GRADES.includes(i?.grade)
+    ) {
+      return false;
+    }
+    const key = (i.areaCode ?? "") + "\0" + i.areaName;
+    if (seenAreas.has(key)) return false;
+    seenAreas.add(key);
+    if (
+      i.cities !== undefined &&
+      (!Array.isArray(i.cities) ||
+        !i.cities.every(
+          (c) =>
+            typeof c?.name === "string" && c.name !== "" &&
+            isOptString(c?.code),
+        ))
+    ) {
+      return false;
+    }
+    const fh = i.firstHeight;
+    if (
+      fh !== undefined &&
+      (typeof fh !== "object" || fh === null ||
+        (fh.arrivalTime !== undefined && !isDate(fh.arrivalTime)) ||
+        !isOptString(fh.condition) ||
+        !isOptString(fh.revise))
+    ) {
+      return false;
+    }
+    const mh = i.maxHeight;
+    if (
+      mh !== undefined &&
+      (typeof mh !== "object" || mh === null ||
+        (mh.valueMeters !== undefined &&
+          (typeof mh.valueMeters !== "number" ||
+            !Number.isFinite(mh.valueMeters) ||
+            mh.valueMeters < 0)) ||
+        !isOptString(mh.description) ||
+        !isOptString(mh.condition) ||
+        !isOptString(mh.revise) ||
+        // Qualitative heights must not carry a numeric value.
+        (mh.valueMeters !== undefined &&
+          (mh.condition === "不明" ||
+            mh.description === "巨大" ||
+            mh.description === "高い")))
+    ) {
+      return false;
+    }
+  }
+  const grades = b.items.map((i) => i.grade);
+  const has = (g: TsunamiGrade): boolean => grades.includes(g);
+  const hasActive = has("major-warning") || has("warning") || has("advisory");
+  const hasUnknown = has("unknown");
+  if (data.areaFilter === undefined) {
+    if (
+      data.hasUnknownGrade !== undefined &&
+      data.hasUnknownGrade !== hasUnknown
+    ) {
+      return false;
+    }
+    if (data.gradeCounts !== undefined) {
+      const sum = Object.values(data.gradeCounts).reduce(
+        (a, n) => a + (n ?? 0),
+        0,
+      );
+      if (sum !== b.items.length) return false;
+      for (const g of TSUNAMI_GRADES) {
+        if ((data.gradeCounts[g] ?? 0) !== grades.filter((x) => x === g).length) {
+          return false;
+        }
+      }
+    }
+    switch (data.state) {
+      case "cancelled":
+        return b.infoType === "取消" && b.items.length === 0;
+      case "active":
+        return b.infoType !== "取消" && hasActive;
+      case "forecast-only":
+        return (
+          b.infoType !== "取消" && has("forecast") && !hasActive && !hasUnknown
+        );
+      case "cleared":
+        return (
+          b.infoType !== "取消" &&
+          b.items.length > 0 &&
+          grades.every((g) => g === "cleared" || g === "none")
+        );
+      case "unknown":
+        return b.infoType !== "取消" && hasUnknown && !hasActive;
+      default:
+        return false;
+    }
+  }
+  // Area-filtered: items are a subset of the bulletin. The subset
+  // state must agree with the subset grades; the global state is
+  // trusted only as far as globalState === state (checked above).
+  if (data.state === "cancelled") {
+    return (
+      b.infoType === "取消" &&
+      b.items.length === 0 &&
+      data.areaFilter.unresolved === true
+    );
+  }
+  if (b.infoType === "取消" || b.items.length === 0) return false;
+  if (data.filteredState !== undefined && data.filteredState !== "unknown") {
+    const subset = hasActive
+      ? "active"
+      : hasUnknown
+        ? "unknown"
+        : has("forecast")
+          ? "forecast-only"
+          : "cleared";
+    if (data.filteredState !== subset) return false;
+  }
+  return true;
 }
 
 function tsunamiEvent(
-  data: TsunamiData,
-  source: SourceInfo,
-  prevState: TsunamiState | undefined,
-  places?: RegisteredPlace[],
+data: TsunamiData,
+source: SourceInfo,
+prevState: TsunamiState | undefined,
+places?: RegisteredPlace[],
+prevAreas?: TsunamiSnapshotEntry["areas"],
 ): WatchEvent {
-  const b = data.bulletin;
-  const items = b?.items ?? [];
-  const names = places?.map((place) => place.name);
-  const prefix = names?.length ? `[${names.join("・")}] ` : "";
-  const expiredPrefix = data.expired ? "【期限切れ】" : "";
-  const maxRank = Math.max(0, ...items.map((i) => tsunamiGradeRank(i.grade)));
-  const topItems = items.filter(
-    (i) => tsunamiGradeRank(i.grade) === maxRank && i.grade !== "unknown",
-  );
-  const topGrade = topItems[0]?.grade;
-  const areaList = (list: typeof items): string =>
-    list.map((i) => i.areaName).join("、");
+const b = data.bulletin;
+const items = sortTsunamiItems(b?.items?? []);
+const names = places?.map((place) => place.name);
+const prefix = names?.length? `[${names.join("・")}] `: "";
+const expiredPrefix = data.expired ? "【期限切れ】" : "";
+const unknownItems = items.filter((i) => i.grade === "unknown");
+const hasUnknown = data.hasUnknownGrade?? unknownItems.length > 0;
+const maxRank = Math.max(
+0,
+...items
+.filter((i) => i.grade!== "unknown")
+.map((i) => tsunamiGradeRank(i.grade)),
+);
+const topItems = items.filter(
+(i) => i.grade!== "unknown" && tsunamiGradeRank(i.grade) === maxRank,
+);
+const topGrade = topItems[0]?.grade;
+// Titles stay bounded (Discord): list a few areas, summarize rest.
+const areaList = (list: typeof items): string => {
+const shown = list.slice(0, 5).map((i) => i.areaName).join("、");
+return list.length > 5? shown + "、他" + (list.length - 5) + "件": shown;
+};
 
-  let title: string;
-  const lead: string[] = [];
-  if (data.state === "cancelled") {
-    // 取消 withdraws the prior bulletin; it is NOT a 解除 (all-clear)
-    // and must never be worded as one.
-    title = "取消: 津波警報・注意報・予報の発表が取り消されました";
-    lead.push(
-      "気象庁が津波警報・注意報・予報の発表を取り消しました（取消）。" +
-        "これは解除（警報・注意報の終了）ではありません。取り消し前の" +
-        "状態がどうなるかはこの電文では分からないため、気象庁・自治体の" +
-        "公式情報を確認してください。",
-    );
-  } else if (data.state === "cleared") {
-    title = `解除: 津波警報・注意報（${areaList(items)}）`;
-    lead.push(
-      "津波警報・注意報が解除されました（解除電文を確認）。" +
-        "対象予報区ごとの区分は下記のとおりです。",
-    );
-  } else if (data.state === "forecast-only") {
-    title =
-      prevState === "active"
-        ? `津波警報・注意報から津波予報に切り替え: ${areaList(items)}`
-        : `津波予報（若干の海面変動）: ${areaList(items)}`;
-    lead.push(
-      prevState === "active"
-        ? "津波警報・注意報は解除され、津波予報（若干の海面変動）に" +
-            "切り替えられました。若干の海面変動が予想されるため、" +
-            "海の中や海岸付近では注意してください。"
-        : "津波予報（若干の海面変動）が発表されています。海の中や" +
-            "海岸付近では注意してください。",
-    );
-  } else if (data.state === "unknown" || topGrade === undefined) {
-    title = `津波情報（状態不明）: ${areaList(items) || "対象予報区不明"}`;
-    lead.push(
-      "津波警報・注意報・予報の電文を取得しましたが、区分を判定" +
-        "できませんでした。不明であり、津波なし・安全という意味では" +
-        "ありません。気象庁・自治体の公式情報を確認してください。",
-    );
-  } else {
-    title = `${tsunamiGradeLabel(topGrade)}: ${areaList(topItems)}`;
-    lead.push(
-      topGrade === "major-warning" || topGrade === "warning"
-        ? `${tsunamiGradeLabel(topGrade)}が発表されています。` +
-            "沿岸部や川沿いにいる人は、ただちに高台や避難ビルなど" +
-            "安全な場所へ避難してください。"
-        : `${tsunamiGradeLabel(topGrade)}が発表されています。` +
-            "海の中にいる人はただちに海から上がって、海岸から" +
-            "離れてください。",
-    );
-  }
-  if (data.expired) {
-    lead.push(
-      `【期限切れ】この電文の有効期限（${b?.validDateTime ?? "不明"}）は` +
-        "過ぎています。現在の状態とは限らないため、最新の公式情報を" +
-        "確認してください。",
-    );
-  }
-  if (b?.headlineText) lead.push(`見出し: ${b.headlineText}`);
+let title: string;
+const lead: string[] = [];
+if (data.state === "cancelled") {
+// 取消 withdraws the prior bulletin; it is NOT a 解除 (all-clear)
+// and must never be worded as one.
+title = "取消: 津波警報・注意報・予報の発表が取り消されました";
+lead.push(
+"気象庁が津波警報・注意報・予報の発表を取り消しました（取消）。" +
+"これは解除（警報・注意報の終了）ではありません。取り消し前の" +
+"状態がどうなるかはこの電文では分からないため、気象庁・自治体の" +
+"公式情報を確認してください。",
+);
+} else if (data.state === "cleared") {
+title = "解除: 津波警報・注意報（" + areaList(items) + "）";
+lead.push(
+"津波警報・注意報が解除されました（解除電文を確認）。" +
+"対象予報区ごとの区分は下記のとおりです。",
+);
+} else if (data.state === "forecast-only") {
+title =
+prevState === "active"
+? "津波警報・注意報から津波予報に切り替え: " + areaList(items)
+: "津波予報（若干の海面変動）: " + areaList(items);
+lead.push(
+prevState === "active"
+? "津波警報・注意報は解除され、津波予報（若干の海面変動）に" +
+"切り替えられました。若干の海面変動が予想されるため、" +
+"海の中や海岸付近では注意してください。"
+: "津波予報（若干の海面変動）が発表されています。海の中や" +
+"海岸付近では注意してください。",
+);
+} else if (data.state === "unknown" || topGrade === undefined) {
+title = "津波情報（状態不明）: " + (areaList(items) || "対象予報区不明");
+lead.push(
+"津波警報・注意報・予報の電文を取得しましたが、一部または全部の" +
+"予報区の区分を判定できませんでした。不明であり、津波なし・" +
+"安全・解除という意味ではありません。判定できた予報区が" +
+"解除・津波予報でも、全体を解除とは断定しません。" +
+"気象庁・自治体の公式情報を確認してください。",
+);
+} else {
+title =
+tsunamiGradeLabel(topGrade) + ": " + areaList(topItems) +
+(hasUnknown? "（区分不明の予報区あり）": "");
+lead.push(
+topGrade === "major-warning" || topGrade === "warning"
+? tsunamiGradeLabel(topGrade) + "が発表されています。" +
+"沿岸部や川沿いにいる人は、ただちに高台や避難ビルなど" +
+"安全な場所へ避難してください。"
+: tsunamiGradeLabel(topGrade) + "が発表されています。" +
+"海の中にいる人はただちに海から上がって、海岸から" +
+"離れてください。",
+);
+}
+if (hasUnknown && data.state === "active") {
+lead.push(
+"区分不明の予報区があります（" +
+(unknownItems.length > 0
+? unknownItems
+.map((i) => i.areaName + "（公式区分: " + i.kindName + "）")
+.join("、")
+: "対象予報区は電文で確認してください") +
+"）。不明な予報区については津波なし・安全とは言えません。" +
+"公式情報を確認してください。",
+);
+}
+// Per-area transitions against the previous snapshot, so a
+// downgrade / partial release / shrinking target area is visible
+// in the wording instead of reading as a fresh issuance.
+if (prevAreas && prevAreas.length > 0 && data.state!== "cancelled") {
+const prevByKey = new Map(
+prevAreas.map((a) => [(a.areaCode?? "") + "\0" + a.areaName, a]),
+);
+const nowKeys = new Set(
+items.map((i) => (i.areaCode?? "") + "\0" + i.areaName),
+);
+const escalated: string[] = [];
+const downgraded: string[] = [];
+for (const i of items) {
+const prev = prevByKey.get((i.areaCode?? "") + "\0" + i.areaName);
+if (!prev || prev.grade === "unknown" || i.grade === "unknown") continue;
+const label =
+i.areaName + "（" + tsunamiGradeLabel(prev.grade) + "→" +
+tsunamiGradeLabel(i.grade) + "）";
+if (tsunamiGradeRank(i.grade) > tsunamiGradeRank(prev.grade)) {
+escalated.push(label);
+} else if (tsunamiGradeRank(i.grade) < tsunamiGradeRank(prev.grade)) {
+downgraded.push(label);
+}
+}
+const removed = prevAreas.filter(
+(a) =>!nowKeys.has((a.areaCode?? "") + "\0" + a.areaName),
+);
+const summarize = (list: string[]): string =>
+list.length > 8
+? list.slice(0, 8).join("、") + "、他" + (list.length - 8) + "件"
+: list.join("、");
+if (escalated.length > 0) {
+lead.push("引き上げ: " + summarize(escalated) + "。");
+}
+if (downgraded.length > 0) {
+lead.push(
+"引き下げ・一部解除: " + summarize(downgraded) +
+"。引き下げられた予報区以外では、発表中の区分に従って" +
+"ください。",
+);
+}
+if (removed.length > 0) {
+lead.push(
+"対象縮小: 前回対象だった " +
+summarize(
+removed.map(
+(a) => a.areaName + "（前回: " + tsunamiGradeLabel(a.grade) + "）",
+),
+) +
+" は今回の電文に載っていません。載っていないことは解除の" +
+"証明ではないため、公式情報を確認してください。",
+);
+}
+}
+if (data.expired) {
+lead.push(
+"この電文の有効期限（" + (b?.validDateTime?? "不明") +
+"）は過ぎています。現在の状態とは限らないため、最新の公式情報を" +
+"確認してください。",
+);
+}
+if (data.stale) {
+lead.push(
+"この電文の発表時刻は24時間以上前です。配信の遅延・" +
+"停止の可能性があるため、現在の状態とは限らないものとして" +
+"最新の公式情報を確認してください。",
+);
+}
+if (b?.headlineText) lead.push("見出し: " + b.headlineText);
 
-  const itemLines = items.map((i) => {
-    const parts = [`- ${i.areaName}: ${i.kindName}`];
-    const mh = i.maxHeight;
-    if (mh?.description) {
-      // Official wording verbatim （巨大/高い/１０ｍ超 etc.): never
-      // numericize qualitative heights, and never present a numeric
-      // band bound as the expected height itself.
-      parts.push(`予想高さ: ${mh.description}（公式表現）`);
-    } else if (mh?.valueMeters !== undefined) {
-      parts.push(
-        `予想高さ区分の上限: ${mh.valueMeters}m` +
-          "（区分の上限であり、予想高さそのものではありません）",
-      );
-    } else if (data.state === "active" || data.state === "forecast-only") {
-      parts.push("予想高さ: 電文に記載なし（不明）");
-    }
-    const fh = i.firstHeight;
-    if (fh?.arrivalTime) {
-      parts.push(
-        `第一波到達予想: ${fh.arrivalTime}` +
-          "（予報区内で最も早い第一波の到達予想時刻。場所により" +
-          "遅れる場合があります）",
-      );
-    } else if (fh?.condition) {
-      // Qualitative arrival wording verbatim, never converted to a time.
-      parts.push(
-        `第一波到達予想: ${fh.condition}（公式表現。予報区内最速の` +
-          "目安であり、場所により遅れる場合があります）",
-      );
-    }
-    return parts.join(" / ");
-  });
+const MAX_ITEM_LINES = 25;
+const shownItems = items.slice(0, MAX_ITEM_LINES);
+const omittedItems = items.slice(MAX_ITEM_LINES);
+if (omittedItems.length > 0) {
+const omittedByGrade = new Map<string, number>();
+for (const i of omittedItems) {
+const label = tsunamiGradeLabel(i.grade);
+omittedByGrade.set(label, (omittedByGrade.get(label)?? 0) + 1);
+}
+lead.push(
+"対象予報区は全" + items.length + "件です。本文には深刻度順に" +
+shownItems.length + "件を表示し、他" + omittedItems.length +
+"件を省略しています（省略区分: " +
+[...omittedByGrade.entries()]
+.map(([label, n]) => label + " " + n + "件")
+.join("、") +
+"）。省略された予報区も含め、公式情報を確認してください。",
+);
+}
 
-  const body = [
-    ...lead,
-    ...itemLines,
-    ...(names?.length
-      ? [
-          "（対象沿岸と登録地点の対応はこの情報では判定できないため、" +
-            "登録地点で絞り込まず通知しています）",
-        ]
-      : []),
-    `発表時刻: ${b?.reportDateTime ?? "不明"} / 取得時刻: ${source.retrievedAt}`,
-  ].join("\n");
-  return {
-    kind: "tsunami",
-    key: `tsunami|${tsunamiSnapshotKey(data)}`,
-    ...(names?.length ? { places: names } : {}),
-    title: prefix + expiredPrefix + title,
-    body,
-    source,
-    occurredAt: b?.reportDateTime,
-    urgency: urgencyForTsunami(data),
-  };
+const itemLines = shownItems.map((i) => {
+const parts = ["- " + i.areaName + ": " + i.kindName];
+if (i.grade === "unknown") {
+parts.push("区分不明（公式区分を判定できません。不明は安全ではありません）");
+}
+const mh = i.maxHeight;
+if (mh?.description) {
+// Official wording verbatim （巨大/高い/１０ｍ超 etc.): never
+// numericize qualitative heights, and never present a numeric
+// band bound as the expected height itself.
+parts.push("予想高さ: " + mh.description + "（公式表現）");
+} else if (mh?.valueMeters!== undefined) {
+parts.push(
+"予想高さ区分の上限: " + mh.valueMeters + "m" +
+"（区分の上限であり、予想高さそのものではありません）",
+);
+} else if (data.state === "active" || data.state === "forecast-only") {
+parts.push("予想高さ: 電文に記載なし（不明）");
+}
+const fh = i.firstHeight;
+if (fh?.arrivalTime) {
+parts.push(
+"第一波到達予想: " + fh.arrivalTime +
+"（予報区内で最も早い第一波の到達予想時刻。場所により" +
+"遅れる場合があります）",
+);
+} else if (fh?.condition) {
+// Qualitative arrival wording verbatim, never converted to a time.
+parts.push(
+"第一波到達予想: " + fh.condition + "（公式表現。予報区内最速の" +
+"目安であり、場所により遅れる場合があります）",
+);
+}
+return parts.join(" / ");
+});
+
+const body = [
+...lead,
+...itemLines,
+...(omittedItems.length > 0
+? ["他" + omittedItems.length + "件の予報区を省略しています（上記の省略区分参照）"]
+: []),
+...(names?.length
+? [
+"（対象沿岸と登録地点の対応はこの情報では判定できないため、" +
+"登録地点で絞り込まず通知しています）",
+]
+: []),
+"発表時刻: " + (b?.reportDateTime?? "不明") + " / 取得時刻: " + source.retrievedAt,
+].join("\n");
+return {
+kind: "tsunami",
+key: "tsunami|" + tsunamiSnapshotKey(data),
+...(names?.length? { places: names}: {}),
+title: prefix + expiredPrefix + title,
+body,
+source,
+occurredAt: b?.reportDateTime,
+urgency: urgencyForTsunami(data),
+};
 }
 
 /**
@@ -1528,7 +1877,9 @@ function diffTsunami(
   }
   if (prev.tsunami!.key === tsunamiSnapshotKey(data)) return [];
   if (data.state === "no-bulletin-in-feed") return [];
-  return [tsunamiEvent(data, source, prev.tsunami!.state, options.places)];
+  return [
+    tsunamiEvent(data, source, prev.tsunami!.state, options.places, prev.tsunami!.areas),
+  ];
 }
 
 /**
@@ -1814,6 +2165,43 @@ export function parseState(text: string): Result<WatchState> {
   }
   if (s.tsunami !== undefined) {
     const t = s.tsunami as Partial<TsunamiSnapshotEntry> | null;
+    const isDate = (v: unknown): boolean =>
+      typeof v === "string" && Number.isFinite(Date.parse(v));
+    const areas = Array.isArray(t?.areas) ? t.areas : [];
+    const grades = areas.map((a) => a?.grade);
+    const hasActive = grades.some(
+      (g) => g === "major-warning" || g === "warning" || g === "advisory",
+    );
+    const hasUnknown = grades.includes("unknown");
+    // State must agree with infoType and the stored area grades: a
+    // contradictory snapshot (e.g. cleared with a warning area, or
+    // cancelled with areas) would corrupt the next diff's wording
+    // and could fabricate an all-clear. Legacy snapshots without
+    // hasUnknownGrade/stale stay valid.
+    const consistent =
+      t?.state === "cancelled"
+        ? t.infoType === "取消" && areas.length === 0
+        : t?.state === "no-bulletin-in-feed"
+          ? t.infoType === undefined && areas.length === 0
+          : t?.state === "active"
+            ? t.infoType !== "取消" && hasActive
+            : t?.state === "forecast-only"
+              ? t.infoType !== "取消" &&
+                grades.includes("forecast") && !hasActive && !hasUnknown
+              : t?.state === "cleared"
+                ? t.infoType !== "取消" &&
+                  areas.length > 0 &&
+                  grades.every((g) => g === "cleared" || g === "none")
+                : t?.state === "unknown"
+                  ? t.infoType !== "取消" && hasUnknown && !hasActive
+                  : false;
+    const seenAreas = new Set<string>();
+    const duplicateArea = areas.some((a) => {
+      const key = (a?.areaCode ?? "") + "\0" + (a?.areaName ?? "");
+      if (seenAreas.has(key)) return true;
+      seenAreas.add(key);
+      return false;
+    });
     if (
       !t ||
       typeof t !== "object" ||
@@ -1821,21 +2209,28 @@ export function parseState(text: string): Result<WatchState> {
       !TSUNAMI_STATES.includes(t.state as TsunamiState) ||
       typeof t.key !== "string" ||
       !/^[0-9a-f]{64}$/.test(t.key) ||
-      (t.infoType !== undefined && typeof t.infoType !== "string") ||
-      (t.reportDateTime !== undefined &&
-        typeof t.reportDateTime !== "string") ||
-      (t.validDateTime !== undefined &&
-        typeof t.validDateTime !== "string") ||
+      (t.infoType !== undefined &&
+        !["発表", "訂正", "取消"].includes(t.infoType)) ||
+      (t.reportDateTime !== undefined && !isDate(t.reportDateTime)) ||
+      (t.validDateTime !== undefined && !isDate(t.validDateTime)) ||
       (t.expired !== undefined && typeof t.expired !== "boolean") ||
+      (t.hasUnknownGrade !== undefined &&
+        typeof t.hasUnknownGrade !== "boolean") ||
+      (t.hasUnknownGrade !== undefined &&
+        t.hasUnknownGrade !== hasUnknown) ||
+      (t.stale !== undefined && typeof t.stale !== "boolean") ||
       !Array.isArray(t.areas) ||
-      !t.areas.every(
+      duplicateArea ||
+      !areas.every(
         (a) =>
           typeof a?.areaName === "string" &&
           a.areaName !== "" &&
           (a.areaCode === undefined || typeof a.areaCode === "string") &&
           typeof a.kindName === "string" &&
+          a.kindName !== "" &&
           TSUNAMI_GRADES.includes(a.grade),
-      )
+      ) ||
+      !consistent
     ) {
       return err("parse", "state file tsunami snapshot is malformed");
     }
@@ -2067,6 +2462,14 @@ export interface PollOptions {
    * cycle and never suppresses warnings/quakes (see module comment).
    */
   fetchTsunami?: () => Promise<Result<TsunamiData>>;
+  /**
+   * Per-source fetch deadline in ms (default 30000). A source that
+   * has not settled by then counts as failed for this cycle and the
+   * other sources still diff/notify/advance, so one hung source
+   * (e.g. a slow warnings feed) cannot delay a tsunami notification
+   * indefinitely. The late result is discarded.
+   */
+  fetchDeadlineMs?: number;
   now?: () => Date;
 }
 
@@ -2232,6 +2635,14 @@ function validatePollOptions(options: PollOptions): string | null {
   ) {
     return `quakeLimit must be a finite number, got ${options.quakeLimit}`;
   }
+  if (
+    options.fetchDeadlineMs !== undefined &&
+    (typeof options.fetchDeadlineMs !== "number" ||
+      !Number.isFinite(options.fetchDeadlineMs) ||
+      options.fetchDeadlineMs <= 0)
+  ) {
+    return `fetchDeadlineMs must be a positive finite number, got ${options.fetchDeadlineMs}`;
+  }
   if (options.lang !== undefined && !isWarningLocale(options.lang)) {
     return `lang must be one of ja | easy | en, got ${String(options.lang)}`;
   }
@@ -2326,15 +2737,62 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   // areas, so filtering by them would be a guess (module comment).
   const fetchTsunami = options.fetchTsunami ?? (() => getTsunami());
 
-  const [warningsRes, quakesRes, tsunamiResRaw] = await Promise.all([
-    fetchWarnings(),
-    fetchQuakes(),
-    fetchTsunami(),
-  ]);
+  // Sources are decoupled at the promise level too: a fetcher that
+  // throws/rejects (or hangs past the deadline) is that source's
+  // failure, never a whole-cycle crash, and never delays the other
+  // sources' notifications beyond the deadline.
+  const fetchDeadlineMs = options.fetchDeadlineMs ?? 30_000;
+  const settleFetch = async <T>(
+    label: string,
+    fetcher: () => Promise<Result<T>>,
+  ): Promise<Result<T>> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const deadline = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () =>
+            reject(
+              new Error(
+                label + " fetch did not settle within " +
+                  fetchDeadlineMs + "ms (deadline)",
+              ),
+            ),
+          fetchDeadlineMs,
+        );
+      });
+      return await Promise.race([
+        (async () => fetcher())(),
+        deadline,
+      ]);
+    } catch (e) {
+      const message = (e as Error)?.message ?? String(e);
+      return err(
+        "network",
+        label + " fetcher threw or timed out: " + message.slice(0, 300),
+      );
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  };
+  const [warningsSettled, quakesSettled, tsunamiSettled] =
+    await Promise.allSettled([
+      settleFetch("warnings", fetchWarnings),
+      settleFetch("quakes", fetchQuakes),
+      settleFetch("tsunami", fetchTsunami),
+    ]);
+  const settledValue = <T>(
+    settled: PromiseSettledResult<Result<T>>,
+    label: string,
+  ): Result<T> =>
+    settled.status === "fulfilled"
+      ? settled.value
+      : err("network", label + " fetcher threw: " +
+          String((settled.reason as Error)?.message ?? settled.reason).slice(0, 300));
 
   // Injected fetchers are part of the entry point: a malformed Result
-  // (missing data/source) is a fetch failure, never a crash or an
-  // unattributed "all clear".
+  // (missing data/source) is that source's fetch failure, never a
+  // crash, an unattributed "all clear", or a reason to drop the
+  // other sources (in particular tsunami notifications).
   const shapeOk = (res: unknown, dataOk: (d: unknown) => boolean): boolean => {
     if (typeof res !== "object" || res === null) return false;
     const r = res as { ok?: unknown; data?: unknown; source?: unknown; error?: unknown };
@@ -2353,32 +2811,27 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     }
     return false;
   };
-  if (
-    !shapeOk(warningsRes, (d) =>
-      Array.isArray((d as WarningsData | null)?.warnings)) ||
-    !shapeOk(quakesRes, (d) => Array.isArray(d))
-  ) {
-    const message = "fetcher returned a malformed Result; skipping cycle, state unchanged";
-    log(`[watch] invalid configuration: ${message}`);
-    return {
-      status: "fetch-failed",
-      failedSources: [],
-      baseline: options.prev === null,
-      events: [],
-      sinkFailures: [],
-      skippedNotifications: [],
-      skippedCount: 0,
-      pendingNotifications: options.prev?.pending?.length ?? 0,
-      droppedNotifications: 0,
-      configChanged: false,
-      quakeWindowGap: false,
-      errors: [`invalid configuration: ${message}`],
-      nextState: options.prev,
-      warningsCount: 0,
-      quakesCount: 0,
-    };
-  }
-
+  const warningsRaw = settledValue(warningsSettled, "warnings");
+  const quakesRaw = settledValue(quakesSettled, "quakes");
+  const tsunamiResRaw = settledValue(tsunamiSettled, "tsunami");
+  const warningsRes: Result<WarningsData> = shapeOk(warningsRaw, (d) =>
+    Array.isArray((d as WarningsData | null)?.warnings),
+  )
+    ? (warningsRaw as Result<WarningsData>)
+    : err(
+        "parse",
+        "warnings fetcher returned a malformed Result; treating " +
+          "warnings as unknown (not as no warnings)",
+      );
+  const quakesRes: Result<Quake[]> = shapeOk(quakesRaw, (d) =>
+    Array.isArray(d),
+  )
+    ? (quakesRaw as Result<Quake[]>)
+    : err(
+        "parse",
+        "quakes fetcher returned a malformed Result; treating " +
+          "quakes as unknown (not as no quakes)",
+      );
   // A malformed tsunami Result is a tsunami source failure, not a
   // whole-cycle halt: warnings/quakes notifications must not be lost
   // because the tsunami path broke, and the previous tsunami
@@ -2451,10 +2904,23 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   // Tsunami has no user configuration to typo (nationwide fetch), so
   // its failures -- even invalid-input from a broken injected
   // fetcher -- degrade to partial instead of halting the cycle.
+  // A warnings/quakes configuration error suppresses only those two
+  // sources (advancing them would baseline the healthy one while the
+  // misconfigured one silently never works; their snapshots are kept
+  // and unbaselined flags are recorded below): the tsunami source
+  // still diffs, notifies, and advances, because a typo'd --area
+  // must never silence a tsunami warning.
   const configError = isConfigError(warningsRes) || isConfigError(quakesRes);
-  if (failedSources.length === 3 || configError) {
+  let suppressWarningsQuakes = configError;
+  if (configError) {
+    errors.push(
+      "configuration error in warnings/quakes fetch; those sources " +
+        "are not advanced this cycle, tsunami still diffs/notifies",
+    );
+  }
+  if (failedSources.length === 3) {
     for (const e of errors) log(`[watch] ${e}; skipping cycle, state unchanged`);
-    log(`[watch] ※${GENERAL_DISCLAIMER}`);
+    log(`[watch] \u203b${GENERAL_DISCLAIMER}`);
     return {
       status: "fetch-failed",
       failedSources,
@@ -2648,39 +3114,28 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       }
     }
     if (problems.length > 0) {
-      if (!hasWarningsBaseline || !quakesRes.ok) {
-        const message = `${problems.join("; ")}; skipping cycle, state unchanged`;
-        log(`[watch] invalid configuration: ${message}`);
-        log(`[watch] ※${GENERAL_DISCLAIMER}`);
-        return {
-          status: "fetch-failed",
-          failedSources,
-          baseline: options.prev === null,
-          events: [],
-          sinkFailures: [],
-          skippedNotifications: [],
-          skippedCount: 0,
-          pendingNotifications: options.prev?.pending?.length ?? 0,
-          droppedNotifications: 0,
-          configChanged: false,
-          quakeWindowGap: false,
-          errors: [`invalid configuration: ${message}`],
-          nextState: options.prev,
-          warningsCount: 0,
-          quakesCount: 0,
-        };
-      }
-      // After a baseline: loud partial failure. Warnings are not
-      // diffed or advanced this cycle; quakes and pending retries
-      // continue.
+      // Loud partial failure, never a whole-cycle halt: warnings are
+      // not diffed or advanced this cycle. Before a warnings
+      // baseline, quakes are suppressed too (advancing them would
+      // baseline quakes while the warning scope silently never
+      // works); after a baseline quakes continue. Either way the
+      // tsunami source still diffs/notifies/advances and pending
+      // retries run: a scope typo must not silence tsunami alerts.
       warningsDegraded = true;
-      failedSources.push("warnings");
+      if (!failedSources.includes("warnings")) failedSources.push("warnings");
+      if (!hasWarningsBaseline) suppressWarningsQuakes = true;
       errors.push(
-        `warnings scope verification failed: ${problems.join("; ")}`,
+        `warnings scope verification failed: ${problems.join("; ")}` +
+          (hasWarningsBaseline
+            ? ""
+            : " (no warnings baseline yet: warnings/quakes not " +
+              "advanced this cycle, tsunami still diffs/notifies)"),
       );
     }
   }
-  const warningsUsable = warningsRes.ok && !warningsDegraded;
+  const warningsUsable =
+    warningsRes.ok && !warningsDegraded && !suppressWarningsQuakes;
+  const quakesUsable = quakesRes.ok && !suppressWarningsQuakes;
   if (failedSources.length >= 1) {
     // Decoupled sources: the healthy sources still diff/notify/
     // advance and pending retries still run. Each failed source's
@@ -2720,7 +3175,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       quakesCount: 0,
     };
   }
-  const rawQuakes = quakesRes.ok ? quakesRes.data : [];
+  const rawQuakes = quakesUsable ? quakesRes.data : [];
   const quakes =
     config.minScale === undefined
       ? rawQuakes
@@ -2835,7 +3290,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     !warningsUsable &&
     (options.prev === null || warningsBaseline);
   const quakesUnbaselinedNext =
-    !quakesRes.ok && (options.prev === null || quakesBaseline);
+    !quakesUsable && (options.prev === null || quakesBaseline);
   const tsunamiUnbaselinedNext =
     !tsunamiRes.ok && (options.prev === null || tsunamiBaseline);
 
@@ -2845,7 +3300,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   // filtering), which is also what the gap check below compares.
   const fresh = snapshotState(
     warningsUsable ? warnings : [],
-    quakesRes.ok ? rawQuakes : [],
+    quakesUsable ? rawQuakes : [],
     now,
     config,
     tsunamiRes.ok ? tsunamiRes.data : undefined,
@@ -2857,7 +3312,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   if (!tsunamiRes.ok && options.prev?.tsunami !== undefined) {
     fresh.tsunami = options.prev.tsunami;
   }
-  if (!quakesRes.ok) {
+  if (!quakesUsable) {
     fresh.quakes = options.prev?.quakes ?? [];
   } else if (options.prev) {
     // Keep the strongest severity ever seen per quake, so a
@@ -2891,7 +3346,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       }),
     );
   }
-  if (quakesRes.ok) {
+  if (quakesUsable) {
     events.push(
       ...diffQuakes(options.prev, quakes, quakesRes.source, {
         notifyInitial: options.notifyInitial,
@@ -2921,13 +3376,13 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     (options.prev?.quakes ?? []).map((e) => parseSeenQuakeEntry(e).base),
   );
   const quakeWindowGap =
-    quakesRes.ok &&
+    quakesUsable &&
     options.prev !== null &&
     !quakesBaseline &&
     prevSeen.size > 0 &&
     rawQuakes.length >= quakeLimit &&
     !rawQuakes.some((q) => prevSeen.has(quakeKey(q)));
-  if (quakeWindowGap && options.prev && quakesRes.ok) {
+  if (quakeWindowGap && options.prev && quakesUsable) {
     log(
       `[watch] quake window gap possible: fetched ${rawQuakes.length} ` +
         `quakes (limit ${quakeLimit}) with no overlap against the ` +
@@ -3157,12 +3612,12 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     nextState: options.dryRun ? options.prev : fresh,
     sources: {
       ...(warningsUsable ? { warnings: warningsRes.source } : {}),
-      ...(quakesRes.ok ? { quakes: quakesRes.source } : {}),
+      ...(quakesUsable ? { quakes: quakesRes.source } : {}),
       ...(tsunamiRes.ok ? { tsunami: tsunamiRes.source } : {}),
     },
     ...(tsunamiRes.ok ? { tsunamiState: tsunamiRes.data.state } : {}),
     warningsCount: warningsUsable ? warnings.length : 0,
-    quakesCount: quakesRes.ok ? quakes.length : 0,
+    quakesCount: quakesUsable ? quakes.length : 0,
   };
 }
 

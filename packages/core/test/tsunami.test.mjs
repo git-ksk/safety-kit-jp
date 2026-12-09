@@ -272,3 +272,227 @@ test("getTsunami validates options fail-closed", async () => {
   assert.equal((await getTsunami({ area: "  " })).ok, false);
   assert.equal((await getTsunami({ feedUrl: "ftp://x" })).ok, false);
 });
+
+// ---- PR #12 review fixes ----
+
+const mkItem = (name, code, kindName, kindCode, extra = "") => `
+  <Item>
+    <Area><Name>${name}</Name><Code>${code}</Code></Area>
+    <Category><Kind><Name>${kindName}</Name>${
+      kindCode === null ? "" : `<Code>${kindCode}</Code>`
+    }</Kind></Category>
+    ${extra}
+  </Item>`;
+const heightItem = (attrs, value) =>
+  mkItem("宮城県", "220", "津波警報", "51",
+    `<MaxHeight><jmx_eb:TsunamiHeight xmlns:jmx_eb="http://xml.kishou.go.jp/jmaxml1/elementBasis1/" type="津波の高さ" ${attrs}>${value}</jmx_eb:TsunamiHeight></MaxHeight>`);
+
+test("grade: kind code/name mismatch or unknown code is unknown, never cleared", async () => {
+  // Code 50 （警報解除） + name 大津波警報 must not read as cleared.
+  const mismatch = parseTsunamiBulletin(
+    bulletinXml({ items: mkItem("宮城県", "220", "大津波警報", "50") }),
+    BULLETIN_URL,
+  );
+  assert.equal(mismatch.ok, true);
+  assert.equal(mismatch.data.items[0].grade, "unknown");
+  // Unknown code + known name, and missing code + known name: unknown.
+  for (const [name, code] of [["津波警報", "99"], ["津波警報", null]]) {
+    const res = parseTsunamiBulletin(
+      bulletinXml({ items: mkItem("宮城県", "220", name, code) }),
+      BULLETIN_URL,
+    );
+    assert.equal(res.data.items[0].grade, "unknown", `${name}/${code}`);
+  }
+  // State derivation: forecast + unknown is unknown, not forecast-only;
+  // cleared + unknown is unknown; active + unknown stays active with
+  // hasUnknownGrade and gradeCounts explicit.
+  const feed = feedXml([
+    { title: "津波警報・注意報・予報", updated: "2026-12-09T00:01:00Z", link: BULLETIN_URL },
+  ]);
+  const run = (items) =>
+    getTsunami({ feedUrl: FEED_URL, fetchFn: fetchFor(feed, {
+      [BULLETIN_URL]: bulletinXml({ items }),
+    }) });
+  const forecastUnknown = await run(
+    mkItem("青森県太平洋沿岸", "201", "津波予報（若干の海面変動）", "71") +
+    mkItem("宮城県", "220", "大津波警報", "50"),
+  );
+  assert.equal(forecastUnknown.data.state, "unknown");
+  assert.equal(forecastUnknown.data.hasUnknownGrade, true);
+  const clearedUnknown = await run(
+    mkItem("岩手県", "210", "警報解除", "50") +
+    mkItem("宮城県", "220", "津波警報", "99"),
+  );
+  assert.equal(clearedUnknown.data.state, "unknown");
+  const activeUnknown = await run(
+    mkItem("宮城県", "220", "大津波警報", "52") +
+    mkItem("岩手県", "210", "津波警報", "99"),
+  );
+  assert.equal(activeUnknown.data.state, "active");
+  assert.equal(activeUnknown.data.hasUnknownGrade, true);
+  assert.deepEqual(activeUnknown.data.gradeCounts, {
+    "major-warning": 1, unknown: 1,
+  });
+});
+
+test("candidate ordering: invalid updated falls back to filename time, old cleared cannot hide new major warning", async () => {
+  const oldUrl = "https://example.invalid/data/20261209000000_0_VTSE41_010000.xml";
+  const newUrl = "https://example.invalid/data/20261209010000_0_VTSE41_010000.xml";
+  const feed = feedXml([
+    { title: "津波警報・注意報・予報", updated: "2026-12-09T00:00:00Z", link: oldUrl },
+    { title: "津波警報・注意報・予報", updated: "not-a-date", link: newUrl },
+  ]);
+  const res = await getTsunami({ feedUrl: FEED_URL, fetchFn: fetchFor(feed, {
+    [oldUrl]: bulletinXml({ items: mkItem("宮城県", "220", "警報解除", "50") }),
+    [newUrl]: bulletinXml({ items: mkItem("宮城県", "220", "大津波警報", "52") }),
+  }) });
+  assert.equal(res.ok, true);
+  assert.equal(res.data.state, "active");
+  assert.equal(res.data.bulletin.items[0].grade, "major-warning");
+  // Neither updated nor a filename timestamp: parse error, not a guess.
+  const badFeed = feedXml([
+    { title: "津波警報・注意報・予報", updated: "", link: "https://example.invalid/data/x_VTSE41_010000.xml" },
+  ]);
+  const bad = await getTsunami({ feedUrl: FEED_URL, fetchFn: fetchFor(badFeed, {}) });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.error.code, "tsunami-entry-time");
+  // A VTSE entry without a title is not silently dropped.
+  const noTitle = `<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">` +
+    `<entry><updated>2026-12-09T00:01:00Z</updated><link href="${BULLETIN_URL}"/></entry></feed>`;
+  const dropped = await getTsunami({ feedUrl: FEED_URL, fetchFn: fetchFor(noTitle, {}) });
+  assert.equal(dropped.ok, false);
+  assert.equal(dropped.error.kind, "parse");
+  // A tsunami-titled entry whose link is not VTSE41/42 is an error.
+  const wrongLink = feedXml([
+    { title: "津波警報・注意報・予報", updated: "2026-12-09T00:01:00Z",
+      link: "https://example.invalid/data/20261209000100_0_VXSE53_010000.xml" },
+  ]);
+  const wrong = await getTsunami({ feedUrl: FEED_URL, fetchFn: fetchFor(wrongLink, {}) });
+  assert.equal(wrong.ok, false);
+  assert.equal(wrong.error.code, "tsunami-entry-link");
+});
+
+test("bulletin strictness: InfoType/InfoKindVersion whitelist, dates must parse", () => {
+  const bad = (xml) => parseTsunamiBulletin(xml, BULLETIN_URL).ok;
+  const base = bulletinXml({ items: ACTIVE_ITEMS });
+  assert.equal(bad(base.replace("<InfoType>発表</InfoType>", "<InfoType>速報</InfoType>")), false);
+  assert.equal(bad(base.replace("<InfoKindVersion>1.0_1</InfoKindVersion>", "<InfoKindVersion>9.9_9</InfoKindVersion>")), false);
+  assert.equal(bad(base.replace("<InfoKindVersion>1.0_1</InfoKindVersion>", "")), false);
+  assert.equal(bad(base.replace("2026-12-09T09:00:00+09:00</ReportDateTime>", "garbage</ReportDateTime>")), false);
+  assert.equal(bad(bulletinXml({ items: ACTIVE_ITEMS, validDateTime: "garbage" })), false);
+  // City without a name and duplicate areas are parse errors.
+  const cityNoName = mkItem("茨城県", "300", "津波警報", "51").replace(
+    "<Code>300</Code></Area>", "<Code>300</Code><City><Code>0820200</Code></City></Area>");
+  assert.equal(bad(bulletinXml({ items: cityNoName })), false);
+  const dup = mkItem("宮城県", "220", "津波警報", "51") +
+    mkItem("宮城県", "220", "津波注意報", "62");
+  assert.equal(bad(bulletinXml({ items: dup })), false);
+});
+
+test("height: numeric value only for unit=m, finite, non-negative, non-qualitative", () => {
+  const value = (attrs, v) =>
+    parseTsunamiBulletin(bulletinXml({ items: heightItem(attrs, v) }), BULLETIN_URL)
+      .data.items[0].maxHeight.valueMeters;
+  assert.equal(value('unit="m" description="３ｍ"', "3"), 3);
+  assert.equal(value('unit="m" condition="不明" description="３ｍ"', "3"), undefined);
+  assert.equal(value('unit="m" description="巨大"', "10"), undefined);
+  assert.equal(value('unit="m" description="高い"', "5"), undefined);
+  assert.equal(value('unit="cm" description="３００ｃｍ"', "300"), undefined);
+  assert.equal(value('description="３ｍ"', "3"), undefined);
+  assert.equal(value('unit="m" description="３ｍ"', "-1"), undefined);
+  assert.equal(value('unit="m" description="３ｍ"', "Infinity"), undefined);
+});
+
+test("area semantics: exact/prefix name, exact code, ambiguous, cancelled/no-bulletin unresolved, filteredState", async () => {
+  const feed = feedXml([
+    { title: "津波警報・注意報・予報", updated: "2026-12-09T00:01:00Z", link: BULLETIN_URL },
+  ]);
+  const fetchFn = fetchFor(feed, {
+    [BULLETIN_URL]: bulletinXml({ items: ACTIVE_ITEMS }),
+  });
+  const byCode = await getTsunami({ feedUrl: FEED_URL, fetchFn, area: "220" });
+  assert.equal(byCode.ok, true);
+  assert.equal(byCode.data.state, "active");
+  assert.equal(byCode.data.globalState, "active");
+  assert.equal(byCode.data.filteredState, "active");
+  // Code prefix no longer matches.
+  const codePrefix = await getTsunami({ feedUrl: FEED_URL, fetchFn, area: "22" });
+  assert.equal(codePrefix.ok, false);
+  assert.equal(codePrefix.error.code, "unknown-tsunami-area");
+  // Filtering to the forecast area: global state stays active.
+  const forecast = await getTsunami({ feedUrl: FEED_URL, fetchFn, area: "青森県太平洋沿岸" });
+  assert.equal(forecast.data.state, "active");
+  assert.equal(forecast.data.filteredState, "forecast-only");
+  assert.deepEqual(forecast.data.gradeCounts, {
+    "major-warning": 1, warning: 1, forecast: 1,
+  });
+  // Prefix matching several areas is ambiguous and lists candidates.
+  const chibaFeed = fetchFor(feed, {
+    [BULLETIN_URL]: bulletinXml({ items:
+      mkItem("千葉県九十九里・外房", "310", "津波警報", "51") +
+      mkItem("千葉県内房", "320", "津波注意報", "62") }),
+  });
+  const ambiguous = await getTsunami({ feedUrl: FEED_URL, fetchFn: chibaFeed, area: "千葉県" });
+  assert.equal(ambiguous.ok, false);
+  assert.equal(ambiguous.error.code, "ambiguous-tsunami-area");
+  assert.match(ambiguous.error.message, /千葉県九十九里・外房/);
+  assert.match(ambiguous.error.message, /千葉県内房/);
+  // Cancelled + area: cancellation is returned, area unresolved.
+  const cancelled = await getTsunami({
+    feedUrl: FEED_URL, area: "宮城県",
+    fetchFn: fetchFor(feed, {
+      [BULLETIN_URL]: bulletinXml({ infoType: "取消", items: "" }),
+    }),
+  });
+  assert.equal(cancelled.ok, true);
+  assert.equal(cancelled.data.state, "cancelled");
+  assert.equal(cancelled.data.filteredState, "unknown");
+  assert.equal(cancelled.data.areaFilter.unresolved, true);
+  // No bulletin + area: state returned, area unresolved (not all-clear).
+  const none = await getTsunami({
+    feedUrl: FEED_URL, area: "宮城県",
+    fetchFn: fetchFor(feedXml([
+      { title: "震源・震度に関する情報", updated: "2026-12-09T00:01:00Z",
+        link: "https://example.invalid/data/20261209000100_0_VXSE53_010000.xml" },
+    ]), {}),
+  });
+  assert.equal(none.ok, true);
+  assert.equal(none.data.state, "no-bulletin-in-feed");
+  assert.equal(none.data.areaFilter.unresolved, true);
+});
+
+test("freshness/coverage/userinfo: stale flag, epoch-sorted coverage, userinfo rejected", async () => {
+  const feed = feedXml([
+    { title: "津波警報・注意報・予報", updated: "2026-12-09T00:01:00Z", link: BULLETIN_URL },
+    { title: "震源・震度に関する情報", updated: "2026-12-09T10:00:00+09:00",
+      link: "https://example.invalid/data/20261209010000_0_VXSE53_010000.xml" },
+    { title: "震源・震度に関する情報", updated: "2026-12-08T20:00:00Z",
+      link: "https://example.invalid/data/20261208200000_0_VXSE53_010000.xml" },
+  ]);
+  const staleXml = bulletinXml({ items: ACTIVE_ITEMS }).replace(
+    "2026-12-09T09:00:00+09:00</ReportDateTime>",
+    "2026-12-01T09:00:00+09:00</ReportDateTime>");
+  const res = await getTsunami({ feedUrl: FEED_URL, fetchFn: fetchFor(feed, {
+    [BULLETIN_URL]: staleXml,
+  }) });
+  assert.equal(res.ok, true);
+  assert.equal(res.data.stale, true);
+  // 10:00+09:00 = 01:00Z is newest; 2026-12-08T20:00Z is oldest.
+  assert.equal(res.data.feedCoverage.newestEntryUpdated, "2026-12-09T10:00:00+09:00");
+  assert.equal(res.data.feedCoverage.oldestEntryUpdated, "2026-12-08T20:00:00Z");
+  const userinfo = await getTsunami({
+    feedUrl: "https://user:pass@example.invalid/feed/eqvol_l.xml",
+    fetchFn: fetchFor(feed, {}),
+  });
+  assert.equal(userinfo.ok, false);
+  assert.equal(userinfo.error.kind, "invalid-input");
+  assert.doesNotMatch(userinfo.error.message, /pass/);
+  const linkUserinfo = await getTsunami({
+    feedUrl: FEED_URL,
+    fetchFn: fetchFor(feedXml([
+      { title: "津波警報・注意報・予報", updated: "2026-12-09T00:01:00Z",
+        link: "https://user@example.invalid/data/20261209000100_0_VTSE41_010000.xml" },
+    ]), {}),
+  });
+  assert.equal(linkUserinfo.ok, false);
+});

@@ -941,14 +941,16 @@ test("watch --once --municipality watches municipality level only", (t) => {
   assert.equal(second.status, 0, second.stderr);
   assert.match(second.stdout, /解除: 横浜市（コード 1410030）: 大雨警報/);
   assert.doesNotMatch(second.stdout, /藤沢市|千葉県/);
-  // Unknown municipality: cycle fails, state untouched.
-  const before = readFileSync(state, "utf8");
+  // Unknown municipality: warnings/quakes suppressed (exit 1,
+  // partial), their snapshots kept; tsunami still advances.
   const typo = run(
     ["watch", "--once", "--municipality", "横浜市x", "--state", state],
     { scenario: "ok" },
   );
   assert.equal(typo.status, 1);
-  assert.equal(readFileSync(state, "utf8"), before);
+  const afterTypo = JSON.parse(readFileSync(state, "utf8"));
+  assert.deepEqual(afterTypo.warnings, {}); // cleared snapshot kept, not rebaselined
+  assert.ok(afterTypo.tsunami);
   // Conflicts are usage errors before any fetch.
   for (const conflict of [
     ["watch", "--once", "--area", "神奈川", "--municipality", "横浜市"],
@@ -1061,7 +1063,7 @@ test("watch sink failure exits 1, queues pending without leaking the URL, then r
   assert.equal(after.pending, undefined);
 });
 
-test("watch --once --area typo fails the cycle, state untouched, source shown", (t) => {
+test("watch --once --area typo suppresses warnings/quakes, tsunami advances, source shown", (t) => {
   const state = stateDir(t);
   const r = run(
     ["watch", "--once", "--area", "神奈川県x", "--state", state],
@@ -1072,8 +1074,11 @@ test("watch --once --area typo fails the cycle, state untouched, source shown", 
   assert.match(r.stdout, /出典: 気象庁/);
   assert.match(r.stdout, new RegExp(`取得試行時刻: ${ISO_TIME.source}`));
   assert.match(r.stdout, /公式の緊急速報.*代替ではありません/);
-  assert.match(r.stdout, /skipping cycle, state unchanged/);
-  assert.equal(existsSync(state), false);
+  assert.match(r.stdout, /一部取得失敗: warnings/);
+  const savedTypo = JSON.parse(readFileSync(state, "utf8"));
+  assert.deepEqual(savedTypo.warnings, {});
+  assert.equal(savedTypo.baselined.warnings, false);
+  assert.ok(savedTypo.tsunami);
 });
 
 // ------------------------------------------------------------------
@@ -1253,7 +1258,9 @@ test("watch --once --place persists hash-only config, unknown area errors", (t) 
   );
   assert.equal(typo.status, 1);
   assert.match(typo.stdout, /matches no forecast area/);
-  assert.equal(readFileSync(state, "utf8"), savedText);
+  const afterPlaceTypo = JSON.parse(readFileSync(state, "utf8"));
+  assert.deepEqual(afterPlaceTypo.warnings, saved.warnings);
+  assert.ok(afterPlaceTypo.tsunami);
 });
 
 // ------------------------------------------------------------------
@@ -1299,4 +1306,23 @@ test("tsunami rejects empty --area and bad --limit before fetching", () => {
   const badLimit = run(["tsunami", "--limit", "0"], { scenario: "ok" });
   assert.equal(badLimit.status, 2);
   assert.equal(badLimit.requests.length, 0);
+});
+
+test("tsunami shows feed coverage, global/filtered state, severity-order truncation", () => {
+  const all = run(["tsunami"], { scenario: "ok" });
+  assert.equal(all.status, 0, all.stderr);
+  assert.match(all.stdout, /状態（全体）: active/);
+  assert.match(all.stdout, /大津波警報 1件/);
+  assert.match(all.stdout, /フィード確認: エントリ \d+件、期間 /);
+  const limited = run(["tsunami", "--limit", "1"], { scenario: "ok" });
+  assert.match(limited.stdout, /宮城県: 大津波警報：発表/);
+  assert.match(limited.stdout, /ほか 2件を省略（省略区分: /);
+  const filtered = run(["tsunami", "--area", "青森県太平洋沿岸"], { scenario: "ok" });
+  assert.equal(filtered.status, 0, filtered.stderr);
+  assert.match(filtered.stdout, /状態（全体）: active/);
+  assert.match(filtered.stdout, /絞り込み後の状態: forecast-only/);
+  const none = run(["tsunami", "--area", "宮城県"], { scenario: "tsunami-none" });
+  assert.equal(none.status, 0, none.stderr);
+  assert.match(none.stdout, /判定できません/);
+  assert.match(none.stdout, /フィード確認: エントリ/);
 });

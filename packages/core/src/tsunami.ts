@@ -31,29 +31,58 @@ import { parseFeed } from "./warnings.js";
  * - 訓練/試験 bulletins (Control/Status other than 通常） are skipped,
  *   never presented as real warnings. If only non-operational
  *   bulletins are found, that is reported, not silently upgraded.
+ *   An unrecognized Status, InfoType (only 発表/訂正/取消） or
+ *   InfoKindVersion (only 1.0_1/1.1_0) is a parse error.
  * - 取消 (InfoType="取消") is its own state ("cancelled"): the prior
  *   bulletin was withdrawn, so neither it nor an all-clear may be
  *   claimed from it. 解除 (Kind codes 50/60, or a switch to 津波予報
  *   71-73 / 津波なし 00) is distinct from 取消.
- * - Qualitative heights （巨大/高い， TsunamiHeight NaN with
+ * - Candidate bulletins are ordered by entry `updated` parsed as an
+ *   epoch (never lexicographically), falling back to the UTC
+ *   timestamp embedded in the file name. A candidate whose time can
+ *   be determined neither way is a parse error: guessing the order
+ *   could let an old 解除 bulletin hide a newer 大津波警報.
+ * - A grade is assigned only when the Kind code and the Kind name
+ *   agree (each known code has an expected name set). A mismatch, an
+ *   unknown code, or a missing code is grade "unknown", never a
+ *   name-only guess: Code=50 with Name=大津波警報 must not read as
+ *   cleared. Unknown grades are never hidden by known ones: with no
+ *   active grade the state is "unknown", and with an active grade
+ *   `hasUnknownGrade` says an unknown-grade area coexists.
+ * - Qualitative heights （巨大/高い, TsunamiHeight NaN with
  *   condition="不明") are never converted to numbers; the official
- *   description text is preserved verbatim. Numeric values are the
- *   upper bound of a height band (e.g. 10 with description １０ｍ超）,
- *   not a point prediction, so presenters must show the description.
+ *   description text is preserved verbatim. A numeric value is kept
+ *   only when unit="m", the value is finite and non-negative, and
+ *   neither condition="不明" nor a qualitative description is
+ *   present. Numeric values are the upper bound of a height band
+ *   (e.g. 10 with description １０ｍ超）, not a point prediction, so
+ *   presenters must show the description.
  * - FirstHeight arrival times are the earliest first-wave time in the
  *   forecast area; qualitative conditions （ただちに津波来襲と予測 etc.)
  *   are preserved as text, never converted to a time.
+ * - ReportDateTime is required and must parse; ValidDateTime, when
+ *   present, must parse. An unparseable date is a parse error, never
+ *   silently treated as fresh.
  * - Areas not named in the bulletin are unknown, not all-clear: an
- *   `area` filter that matches no named area is an error.
- * - An item missing its area or kind name makes the whole bulletin a
- *   parse error: silently dropping a coastal area could hide a
- *   warning for exactly that coast.
+ *   `area` filter that matches no named area in a bulletin that names
+ *   areas is an error, and one matching several areas is an ambiguous
+ *   error listing the candidates. When the bulletin names no areas
+ *   (no-bulletin-in-feed / cancelled) the state itself is returned
+ *   with `areaFilter.unresolved`, so the cancellation/absence is not
+ *   lost and the requested coast is explicitly unjudged.
+ * - `state`/`globalState` always describe the whole bulletin;
+ *   `filteredState` and `areaFilter` describe the area-filtered
+ *   subset. `gradeCounts` aggregates the whole bulletin.
+ * - An item missing its area or kind name, a City without a name, or
+ *   a duplicated forecast area makes the whole bulletin a parse
+ *   error: silently dropping a coastal area could hide a warning
+ *   for exactly that coast.
  */
 
 export const JMA_EQVOL_LONG_FEED_URL =
   "https://www.data.jma.go.jp/developer/xml/feed/eqvol_l.xml";
 
-/** Grade of one forecast area, derived from the official Kind code. */
+/** Grade of one forecast area, derived from the official Kind code+name. */
 export type TsunamiGrade =
   | "major-warning" // 大津波警報 (52/53)
   | "warning" // 津波警報 (51)
@@ -61,7 +90,7 @@ export type TsunamiGrade =
   | "forecast" // 津波予報（若干の海面変動） (71/72/73)
   | "cleared" // 警報解除 (50) / 津波注意報解除 (60)
   | "none" // 津波なし (00)
-  | "unknown"; // unrecognized code/name: preserved, never guessed
+  | "unknown"; // code/name mismatch or unrecognized: never guessed
 
 export interface TsunamiFirstHeight {
   /** ISO 8601 earliest first-wave arrival estimate in the area. */
@@ -75,8 +104,10 @@ export interface TsunamiFirstHeight {
 export interface TsunamiMaxHeight {
   /**
    * Band upper bound in metres, only when the bulletin gives a finite
-   * number. Absent for qualitative heights （巨大/高い, NaN). This is
-   * NOT a point prediction; `description` is the official wording.
+   * non-negative number with unit="m" and no qualitative wording.
+   * Absent for qualitative heights （巨大/高い, NaN, condition=不明）.
+   * This is NOT a point prediction; `description` is the official
+   * wording.
    */
   valueMeters?: number;
   /** Official wording verbatim, e.g. １０ｍ超 / 巨大 / 高い / ０．２ｍ未満. */
@@ -110,6 +141,8 @@ export interface TsunamiBulletin {
   status: string;
   /** 発表 / 訂正 / 取消. */
   infoType: string;
+  /** 1.0_1 (VTSE41) / 1.1_0 (VTSE42). */
+  infoKindVersion?: string;
   /** EventIDs (one per contributing earthquake; may be several). */
   eventIds: string[];
   reportDateTime?: string;
@@ -122,6 +155,9 @@ export interface TsunamiBulletin {
 /**
  * Current-state summary derived from the newest operational bulletin.
  * "no-bulletin-in-feed" and "cancelled" are explicitly NOT all-clears.
+ * "unknown" means a bulletin is present but at least one area's grade
+ * could not be determined and no active grade is confirmed; it must
+ * never be presented as cleared/forecast-only.
  */
 export type TsunamiState =
   | "active" // 大津波警報/津波警報/津波注意報 in force for some area
@@ -129,10 +165,22 @@ export type TsunamiState =
   | "cleared" // bulletin lists only 解除/津波なし areas
   | "cancelled" // newest bulletin is a 取消 of the prior information
   | "no-bulletin-in-feed" // no VTSE41/42 in the long-term feed window
-  | "unknown"; // bulletin present but no recognizable grade
+  | "unknown"; // bulletin present but grade(s) unrecognized
 
 export interface TsunamiData {
+  /** Whole-bulletin state (never narrowed by an `area` filter). */
   state: TsunamiState;
+  /** Same as `state`, named explicitly for filtered responses. */
+  globalState?: TsunamiState;
+  /**
+   * State of the area-filtered subset, when an `area` filter matched.
+   * "unknown" when the filter could not be resolved (no areas named).
+   */
+  filteredState?: TsunamiState | "unknown";
+  /** True when any area in the whole bulletin has grade "unknown". */
+  hasUnknownGrade?: boolean;
+  /** Per-grade area counts for the whole bulletin (before filtering). */
+  gradeCounts?: Partial<Record<TsunamiGrade, number>>;
   /** Newest operational bulletin; absent only for no-bulletin-in-feed. */
   bulletin?: TsunamiBulletin;
   /**
@@ -141,6 +189,13 @@ export interface TsunamiData {
    * current without that caveat.
    */
   expired?: boolean;
+  /**
+   * True when an active/forecast bulletin is old (ReportDateTime more
+   * than 24h ago with no future ValidDateTime): the PULL feed may be
+   * delayed/stopped, so presenters must caveat freshness. Heuristic
+   * only; false/absent never proves the state is current.
+   */
+  stale?: boolean;
   /** Non-operational （訓練/試験） bulletins skipped while searching. */
   skippedNonOperational: number;
   /** Feed window actually inspected (entry updated times). */
@@ -149,8 +204,20 @@ export interface TsunamiData {
     oldestEntryUpdated?: string;
     newestEntryUpdated?: string;
   };
-  /** Present when an `area` filter matched named area(s). */
-  areaFilter?: { query: string; matchedAreas: { name: string; code?: string }[] };
+  /**
+   * Present when an `area` filter was given. `matchedAreas` is empty
+   * and `unresolved` true when the bulletin named no areas
+   * (no-bulletin-in-feed / cancelled): the requested coast is then
+   * unjudged, never an all-clear.
+   */
+  areaFilter?: {
+    query: string;
+    matchedAreas: { name: string; code?: string }[];
+    /** Filtered-subset state; "unknown" when unresolved. */
+    state?: TsunamiState | "unknown";
+    gradeCounts?: Partial<Record<TsunamiGrade, number>>;
+    unresolved?: boolean;
+  };
 }
 
 const parser = new XMLParser({
@@ -175,34 +242,34 @@ function text(v: unknown): string | undefined {
   return undefined;
 }
 
+/**
+ * Expected Kind names per Kind code. A grade is assigned only when
+ * code and name agree; anything else is "unknown" (fail-closed).
+ * Suffix variants （発表/切替/継続） are accepted within the same grade
+ * family, never across families.
+ */
+const KIND_NAMES_BY_CODE: Record<string, { grade: TsunamiGrade; names: string[] }> = {
+  "52": { grade: "major-warning", names: ["大津波警報", "大津波警報：発表", "大津波警報：切替", "大津波警報：継続"] },
+  "53": { grade: "major-warning", names: ["大津波警報", "大津波警報：発表", "大津波警報：切替", "大津波警報：継続"] },
+  "51": { grade: "warning", names: ["津波警報", "津波警報：発表", "津波警報：切替", "津波警報：継続"] },
+  "62": { grade: "advisory", names: ["津波注意報", "津波注意報：発表", "津波注意報：切替", "津波注意報：継続"] },
+  "71": { grade: "forecast", names: ["津波予報（若干の海面変動）", "津波予報"] },
+  "72": { grade: "forecast", names: ["津波予報（若干の海面変動）", "津波予報"] },
+  "73": { grade: "forecast", names: ["津波予報（若干の海面変動）", "津波予報"] },
+  "50": { grade: "cleared", names: ["警報解除"] },
+  "60": { grade: "cleared", names: ["津波注意報解除"] },
+  "00": { grade: "none", names: ["津波なし"] },
+};
+
 function gradeFor(kindCode: string | undefined, kindName: string): TsunamiGrade {
-  switch (kindCode) {
-    case "52":
-    case "53":
-      return "major-warning";
-    case "51":
-      return "warning";
-    case "62":
-      return "advisory";
-    case "71":
-    case "72":
-    case "73":
-      return "forecast";
-    case "50":
-    case "60":
-      return "cleared";
-    case "00":
-      return "none";
-  }
-  // No (or unrecognized) code: fall back to exact official names only.
-  // 大津波警報：発表 must be checked before 大津波警報/津波警報 substrings.
-  if (kindName.startsWith("大津波警報")) return "major-warning";
-  if (kindName === "津波警報") return "warning";
-  if (kindName === "津波注意報") return "advisory";
-  if (kindName.startsWith("津波予報")) return "forecast";
-  if (kindName === "警報解除" || kindName === "津波注意報解除") return "cleared";
-  if (kindName === "津波なし") return "none";
-  return "unknown";
+  if (kindCode === undefined) return "unknown";
+  const expected = KIND_NAMES_BY_CODE[kindCode];
+  if (!expected) return "unknown";
+  return expected.names.includes(kindName) ? expected.grade : "unknown";
+}
+
+function parseableDate(v: string | undefined): boolean {
+  return v !== undefined && Number.isFinite(Date.parse(v));
 }
 
 /**
@@ -253,14 +320,70 @@ export function parseTsunamiBulletin(
       source,
     );
   }
+  if (!["通常", "訓練", "試験"].includes(status)) {
+    return err(
+      "parse",
+      `JMA tsunami bulletin Control/Status is not 通常/訓練/試験 (got: ${status}); ` +
+        "refusing to guess whether it is operational",
+      source,
+    );
+  }
+  if (!["発表", "訂正", "取消"].includes(infoType)) {
+    return err(
+      "parse",
+      `JMA tsunami bulletin InfoType is not 発表/訂正/取消 (got: ${infoType}); ` +
+        "refusing to guess issuance vs cancellation",
+      source,
+    );
+  }
+  const infoKindVersion = text(report?.Head?.InfoKindVersion);
+  if (infoKindVersion !== "1.0_1" && infoKindVersion !== "1.1_0") {
+    return err(
+      "parse",
+      `JMA tsunami bulletin InfoKindVersion is not 1.0_1/1.1_0 ` +
+        `(got: ${infoKindVersion ?? "none"}); refusing to parse an ` +
+        "unknown bulletin schema as tsunami information",
+      source,
+    );
+  }
+  const title = text(report?.Head?.Title);
+  if (!title) {
+    return err("parse", "JMA tsunami bulletin had no Head/Title", source);
+  }
   const reportDateTime = text(report?.Head?.ReportDateTime);
+  if (!parseableDate(reportDateTime)) {
+    return err(
+      "parse",
+      "JMA tsunami bulletin ReportDateTime is missing or unparseable; " +
+        "refusing to present a bulletin of unknown freshness",
+      source,
+    );
+  }
+  const validDateTime = text(report?.Head?.ValidDateTime);
+  if (validDateTime !== undefined && !parseableDate(validDateTime)) {
+    return err(
+      "parse",
+      "JMA tsunami bulletin ValidDateTime is unparseable; refusing to " +
+        "guess whether the bulletin has expired",
+      source,
+    );
+  }
+  const targetDateTime = text(report?.Head?.TargetDateTime);
+  if (targetDateTime !== undefined && !parseableDate(targetDateTime)) {
+    return err(
+      "parse",
+      "JMA tsunami bulletin TargetDateTime is unparseable",
+      source,
+    );
+  }
   const bulletin: TsunamiBulletin = {
-    title: text(report?.Head?.Title) ?? "津波警報・注意報・予報",
+    title,
     status,
     infoType,
+    infoKindVersion,
     eventIds: (text(report?.Head?.EventID) ?? "").split(/\s+/).filter(Boolean),
     reportDateTime,
-    validDateTime: text(report?.Head?.ValidDateTime),
+    validDateTime,
     headlineText: text(report?.Head?.Headline?.Text),
     items: [],
   };
@@ -279,6 +402,7 @@ export function parseTsunamiBulletin(
       source,
     );
   }
+  const seenAreas = new Set<string>();
   for (const item of rawItems) {
     const areaName = text(item?.Area?.Name);
     const kindName = text(item?.Category?.Kind?.Name);
@@ -290,22 +414,73 @@ export function parseTsunamiBulletin(
         source,
       );
     }
+    const areaCode = text(item?.Area?.Code);
+    const areaKey = `${areaCode ?? ""}\0${areaName}`;
+    if (seenAreas.has(areaKey)) {
+      return err(
+        "parse",
+        `JMA tsunami bulletin duplicated forecast area ${areaName}; ` +
+          "refusing to guess which entry is current",
+        source,
+      );
+    }
+    seenAreas.add(areaKey);
     const kindCode = text(item?.Category?.Kind?.Code);
-    const cities = asArray(item?.Area?.City)
-      .map((c: any) => ({ name: text(c?.Name), code: text(c?.Code) }))
-      .filter((c: any) => c.name)
-      .map((c: any) => ({ name: c.name as string, ...(c.code ? { code: c.code } : {}) }));
+    const cities: { name: string; code?: string }[] = [];
+    for (const c of asArray(item?.Area?.City)) {
+      const cityName = text(c?.Name);
+      if (!cityName) {
+        return err(
+          "parse",
+          `JMA tsunami bulletin area ${areaName} had a City without a name; ` +
+            "refusing to silently drop a municipality",
+          source,
+        );
+      }
+      const cityCode = text(c?.Code);
+      cities.push({ name: cityName, ...(cityCode ? { code: cityCode } : {}) });
+    }
     const fh = item?.FirstHeight;
+    const arrivalTime = fh ? text(fh?.ArrivalTime) : undefined;
+    if (arrivalTime !== undefined && !parseableDate(arrivalTime)) {
+      return err(
+        "parse",
+        `JMA tsunami bulletin area ${areaName} FirstHeight ArrivalTime ` +
+          "is unparseable; refusing to present an unknown arrival time",
+        source,
+      );
+    }
     const mh = item?.MaxHeight;
     const heightEl = mh?.TsunamiHeight;
     const heightValue = text(heightEl);
-    const numericHeight =
-      heightValue !== undefined && heightValue !== "NaN"
-        ? Number(heightValue)
+    const heightDescription =
+      typeof heightEl === "object"
+        ? text(heightEl?.["@_description"])
         : undefined;
+    const heightCondition =
+      (typeof heightEl === "object"
+        ? text(heightEl?.["@_condition"])
+        : undefined) ?? text(mh?.Condition);
+    const heightUnit =
+      typeof heightEl === "object" ? text(heightEl?.["@_unit"]) : undefined;
+    // Numeric height only when every check passes; qualitative
+    // wording （巨大/高い/condition=不明）, a non-metre unit, or a
+    // non-finite/negative value must never become a number.
+    let numericHeight: number | undefined;
+    if (
+      heightValue !== undefined &&
+      heightValue !== "NaN" &&
+      heightUnit === "m" &&
+      heightCondition !== "不明" &&
+      heightDescription !== "巨大" &&
+      heightDescription !== "高い"
+    ) {
+      const n = Number(heightValue);
+      if (Number.isFinite(n) && n >= 0) numericHeight = n;
+    }
     bulletin.items.push({
       areaName,
-      areaCode: text(item?.Area?.Code),
+      areaCode,
       ...(cities.length > 0 ? { cities } : {}),
       kindName,
       kindCode,
@@ -315,7 +490,7 @@ export function parseTsunamiBulletin(
       ...(fh
         ? {
             firstHeight: {
-              arrivalTime: text(fh?.ArrivalTime),
+              arrivalTime,
               condition: text(fh?.Condition),
               revise: text(fh?.Revise),
             },
@@ -324,17 +499,11 @@ export function parseTsunamiBulletin(
       ...(mh
         ? {
             maxHeight: {
-              ...(numericHeight !== undefined && Number.isFinite(numericHeight)
+              ...(numericHeight !== undefined
                 ? { valueMeters: numericHeight }
                 : {}),
-              description:
-                typeof heightEl === "object"
-                  ? text(heightEl?.["@_description"])
-                  : undefined,
-              condition:
-                (typeof heightEl === "object"
-                  ? text(heightEl?.["@_condition"])
-                  : undefined) ?? text(mh?.Condition),
+              description: heightDescription,
+              condition: heightCondition,
               revise: text(mh?.Revise),
             },
           }
@@ -344,26 +513,37 @@ export function parseTsunamiBulletin(
   return ok(bulletin, { ...source, publishedAt: reportDateTime });
 }
 
-function deriveState(bulletin: TsunamiBulletin): TsunamiState {
-  if (bulletin.infoType === "取消") return "cancelled";
-  const grades = new Set(bulletin.items.map((i) => i.grade));
-  if (
-    grades.has("major-warning") ||
-    grades.has("warning") ||
-    grades.has("advisory")
-  ) {
+function deriveStateFromGrades(grades: TsunamiGrade[]): TsunamiState {
+  const set = new Set(grades);
+  if (set.has("major-warning") || set.has("warning") || set.has("advisory")) {
     return "active";
   }
-  if (grades.has("forecast")) return "forecast-only";
-  if (grades.has("cleared") || grades.has("none")) return "cleared";
+  // Unknown must not be hidden behind forecast/cleared/none.
+  if (set.has("unknown")) return "unknown";
+  if (set.has("forecast")) return "forecast-only";
+  if (set.has("cleared") || set.has("none")) return "cleared";
   return "unknown";
+}
+
+function deriveState(bulletin: TsunamiBulletin): TsunamiState {
+  if (bulletin.infoType === "取消") return "cancelled";
+  return deriveStateFromGrades(bulletin.items.map((i) => i.grade));
+}
+
+function gradeCountsOf(
+  items: TsunamiItem[],
+): Partial<Record<TsunamiGrade, number>> {
+  const counts: Partial<Record<TsunamiGrade, number>> = {};
+  for (const i of items) counts[i.grade] = (counts[i.grade] ?? 0) + 1;
+  return counts;
 }
 
 export interface GetTsunamiOptions {
   /**
-   * Filter by 津波予報区 name substring (e.g. 宮城） or area code
-   * prefix. An area not named in the bulletin is an error, never an
-   * all-clear for that coast.
+   * Filter by 津波予報区 name (exact or prefix, e.g. 宮城 for 宮城県）
+   * or exact area code. Matching several areas is an ambiguous
+   * error listing the candidates. An area not named in a bulletin
+   * that names areas is an error, never an all-clear for that coast.
    */
   area?: string;
   fetchFn?: FetchFn;
@@ -374,6 +554,35 @@ export interface GetTsunamiOptions {
 
 /** Cap on bulletin fetches while skipping 訓練/試験 bulletins. */
 const MAX_BULLETIN_FETCHES = 5;
+
+/** Active/forecast bulletin older than this is flagged stale. */
+const STALE_BULLETIN_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Epoch ms for a feed candidate: entry `updated` first, then the UTC
+ * timestamp embedded in the file name (YYYYMMDDHHMMSS_...). Undefined
+ * when neither yields a real date.
+ */
+function candidateEpoch(entry: { updated?: string; link: string }): number | undefined {
+  if (entry.updated !== undefined) {
+    const ms = Date.parse(entry.updated);
+    if (Number.isFinite(ms)) return ms;
+  }
+  const base = entry.link.split(/[/?#]/).filter(Boolean).pop() ?? "";
+  const m = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(?:_|$)/.exec(base);
+  if (!m) return undefined;
+  const [, y, mo, d, h, mi, s] = m.map(Number) as unknown as number[];
+  const ms = Date.UTC(y, mo - 1, d, h, mi, s);
+  const dt = new Date(ms);
+  if (
+    dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 ||
+    dt.getUTCDate() !== d || dt.getUTCHours() !== h ||
+    dt.getUTCMinutes() !== mi || dt.getUTCSeconds() !== s
+  ) {
+    return undefined;
+  }
+  return ms;
+}
 
 /**
  * Fetch the current JMA tsunami warning state from the long-term
@@ -415,9 +624,13 @@ export async function getTsunami(
     if (parsedFeedUrl.protocol !== "https:" && parsedFeedUrl.protocol !== "http:") {
       throw new Error("unsupported protocol");
     }
+    if (parsedFeedUrl.username || parsedFeedUrl.password) {
+      // Never fetch (or echo) a credential-bearing URL.
+      throw new Error("userinfo not allowed");
+    }
     feedOrigin = parsedFeedUrl.origin;
   } catch {
-    return err("invalid-input", "feedUrl must be an http(s) URL");
+    return err("invalid-input", "feedUrl must be an http(s) URL without userinfo");
   }
 
   const feedRes = await fetchText(feedUrl, fetchFn, options.timeoutMs);
@@ -425,43 +638,91 @@ export async function getTsunami(
   const feed = parseFeed(feedRes.data, feedUrl);
   if (!feed.ok) return feed;
 
-  const updatedTimes = feed.data
-    .map((e) => e.updated)
-    .filter((u): u is string => !!u)
-    .sort();
-  const feedCoverage = {
-    entriesChecked: feed.data.length,
-    oldestEntryUpdated: updatedTimes[0],
-    newestEntryUpdated: updatedTimes[updatedTimes.length - 1],
-  };
   const feedSource: SourceInfo = {
     name: "気象庁",
     url: feedUrl,
     retrievedAt: new Date().toISOString(),
   };
 
-  // Newest first: feed order is not trusted; sort by entry updated
-  // time, falling back to the timestamp embedded in the file name.
-  const candidates = feed.data
-    .filter((e) => /_VTSE4[12]_/.test(e.link))
-    .sort((a, b) =>
-      (b.updated ?? b.link).localeCompare(a.updated ?? a.link),
-    );
+  // Coverage by epoch, not lexicographic order: offset-bearing
+  // timestamps do not sort as strings.
+  const dated = feed.data
+    .map((e) => ({ updated: e.updated, ms: e.updated ? Date.parse(e.updated) : NaN }))
+    .filter((e) => e.updated !== undefined && Number.isFinite(e.ms))
+    .sort((a, b) => a.ms - b.ms);
+  const feedCoverage = {
+    entriesChecked: feed.data.length,
+    oldestEntryUpdated: dated[0]?.updated,
+    newestEntryUpdated: dated[dated.length - 1]?.updated,
+  };
+
+  // A tsunami-titled entry whose link is not a VTSE41/42 bulletin is
+  // an anomaly we must not silently skip: it could be the newest
+  // warning under an unrecognized file name.
+  for (const e of feed.data) {
+    if (
+      e.title.includes("津波警報・注意報・予報") &&
+      !/_VTSE4[12]_/.test(e.link)
+    ) {
+      return err(
+        "parse",
+        "JMA feed has a 津波警報・注意報・予報 entry whose link is not a " +
+          "VTSE41/VTSE42 bulletin; refusing to silently skip it",
+        feedSource,
+        "tsunami-entry-link",
+      );
+    }
+  }
+
+  // Newest first by epoch (updated, else file-name timestamp). A
+  // candidate with no determinable time is a parse error: ordering
+  // guesses could hide a newer warning behind an old all-clear.
+  const candidates: { entry: (typeof feed.data)[number]; epoch: number }[] = [];
+  for (const entry of feed.data.filter((e) => /_VTSE4[12]_/.test(e.link))) {
+    const epoch = candidateEpoch(entry);
+    if (epoch === undefined) {
+      return err(
+        "parse",
+        "JMA feed tsunami bulletin entry has no parseable updated time " +
+          "and no file-name timestamp; refusing to guess bulletin order",
+        feedSource,
+        "tsunami-entry-time",
+      );
+    }
+    candidates.push({ entry, epoch });
+  }
+  candidates.sort(
+    (a, b) => b.epoch - a.epoch || b.entry.link.localeCompare(a.entry.link),
+  );
+
+  const unresolvedArea = (): TsunamiData["areaFilter"] =>
+    areaQuery
+      ? {
+          query: areaQuery,
+          matchedAreas: [],
+          state: "unknown" as const,
+          gradeCounts: {},
+          unresolved: true,
+        }
+      : undefined;
 
   let skippedNonOperational = 0;
   let fetches = 0;
-  for (const entry of candidates) {
+  for (const { entry } of candidates) {
     if (fetches >= MAX_BULLETIN_FETCHES) break;
     let bulletinUrl: string;
     try {
       const parsedLink = new URL(entry.link, feedUrl);
       if (parsedLink.origin !== feedOrigin) throw new Error("cross-origin");
+      if (parsedLink.username || parsedLink.password) {
+        throw new Error("userinfo");
+      }
       bulletinUrl = parsedLink.toString();
     } catch {
       return err(
         "parse",
-        `JMA feed tsunami bulletin link is not on the feed origin (${feedOrigin}); ` +
-          "refusing to fetch it",
+        `JMA feed tsunami bulletin link is not on the feed origin (${feedOrigin}) ` +
+          "or carries userinfo; refusing to fetch it",
         feedSource,
         "bulletin-link-origin",
       );
@@ -479,40 +740,83 @@ export async function getTsunami(
       continue;
     }
     const bulletin = parsed.data;
+    const state = deriveState(bulletin);
+    const allItems = bulletin.items;
     const data: TsunamiData = {
-      state: deriveState(bulletin),
+      state,
+      globalState: state,
+      hasUnknownGrade: allItems.some((i) => i.grade === "unknown"),
+      gradeCounts: gradeCountsOf(allItems),
       bulletin,
       skippedNonOperational,
       feedCoverage,
     };
     if (bulletin.validDateTime) {
-      const validMs = Date.parse(bulletin.validDateTime);
-      if (Number.isFinite(validMs)) data.expired = validMs < Date.now();
+      data.expired = Date.parse(bulletin.validDateTime) < Date.now();
+    }
+    if (
+      (state === "active" || state === "forecast-only" || state === "unknown") &&
+      bulletin.reportDateTime &&
+      Date.now() - Date.parse(bulletin.reportDateTime) > STALE_BULLETIN_MS &&
+      !(
+        bulletin.validDateTime &&
+        Date.parse(bulletin.validDateTime) >= Date.now()
+      )
+    ) {
+      data.stale = true;
     }
     if (areaQuery) {
-      const matched = bulletin.items.filter(
-        (i) =>
-          i.areaName.includes(areaQuery) ||
-          (i.areaCode ?? "").startsWith(areaQuery),
+      if (allItems.length === 0) {
+        // Cancelled bulletin names no areas: keep the cancelled
+        // state and mark the requested coast unjudged instead of
+        // erroring the cancellation away.
+        data.filteredState = "unknown";
+        data.areaFilter = unresolvedArea();
+        return ok(data, parsed.source);
+      }
+      const exact = allItems.filter(
+        (i) => i.areaName === areaQuery || i.areaCode === areaQuery,
       );
+      const matched =
+        exact.length > 0
+          ? exact
+          : allItems.filter((i) => i.areaName.startsWith(areaQuery));
       if (matched.length === 0) {
         return err(
           "not-found",
           `unknown tsunami forecast area: 「${areaQuery}」に一致する津波予報区が` +
             "最新の津波警報・注意報・予報電文にありません。電文に載っていない" +
             "沿岸は不明であり、津波警報・注意報がないことを意味しません。" +
-            "津波予報区名（例: 宮城県）または予報区コードで指定してください",
+            "津波予報区名の完全一致・前方一致（例: 宮城県 / 宮城）または" +
+            "予報区コードの完全一致で指定してください",
           parsed.source,
           "unknown-tsunami-area",
         );
       }
+      if (matched.length > 1) {
+        const list = matched
+          .map((i) => (i.areaCode ? `${i.areaName}（コード ${i.areaCode}）` : i.areaName))
+          .join("、");
+        return err(
+          "invalid-input",
+          `ambiguous tsunami forecast area: 「${areaQuery}」は複数の津波予報区に` +
+            `一致します（${list}）。予報区名の完全一致または予報区コードの` +
+            "完全一致で1つに絞ってください",
+          parsed.source,
+          "ambiguous-tsunami-area",
+        );
+      }
+      const filteredState = deriveStateFromGrades(matched.map((i) => i.grade));
       bulletin.items = matched;
+      data.filteredState = filteredState;
       data.areaFilter = {
         query: areaQuery,
         matchedAreas: matched.map((i) => ({
           name: i.areaName,
           ...(i.areaCode ? { code: i.areaCode } : {}),
         })),
+        state: filteredState,
+        gradeCounts: gradeCountsOf(matched),
       };
     }
     return ok(data, parsed.source);
@@ -521,9 +825,14 @@ export async function getTsunami(
   if (candidates.length > 0 && skippedNonOperational === candidates.length) {
     // Only training/test bulletins in the window: report that
     // explicitly instead of an operational state we do not have.
+    const af = unresolvedArea();
     return ok(
       {
         state: "no-bulletin-in-feed",
+        globalState: "no-bulletin-in-feed",
+        ...(af ? { filteredState: "unknown" as const, areaFilter: af } : {}),
+        hasUnknownGrade: false,
+        gradeCounts: {},
         skippedNonOperational,
         feedCoverage,
       },
@@ -539,8 +848,17 @@ export async function getTsunami(
       "tsunami-bulletin-unavailable",
     );
   }
+  const af = unresolvedArea();
   return ok(
-    { state: "no-bulletin-in-feed", skippedNonOperational, feedCoverage },
+    {
+      state: "no-bulletin-in-feed",
+      globalState: "no-bulletin-in-feed",
+      ...(af ? { filteredState: "unknown" as const, areaFilter: af } : {}),
+      hasUnknownGrade: false,
+      gradeCounts: {},
+      skippedNonOperational,
+      feedCoverage,
+    },
     feedSource,
   );
 }

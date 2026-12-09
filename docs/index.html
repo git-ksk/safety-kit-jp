@@ -13,7 +13,7 @@
 <main class="wrap">
 
 <h1>safety-kit-jp</h1>
-<p>日本の防災データを開発者が組み込める形にした、オフライン優先の基盤です。指定緊急避難場所・指定避難所データは同梱されているため通信なしで検索でき、気象庁の警報・注意報、最近の地震、座標に対するハザード判定・標高・地震ハザード確率も取得できます。</p>
+<p>日本の防災データを開発者が組み込める形にした、オフライン優先の基盤です。指定緊急避難場所・指定避難所データは同梱されているため通信なしで検索でき、気象庁の警報・注意報・津波警報等、最近の地震、座標に対するハザード判定・標高・地震ハザード確率も取得できます。</p>
 <div class="callout"><strong>注意：</strong>本ツールは公式の緊急速報の代替ではありません。避難所データは最新でない場合や未掲載の場合があります。最新の指定状況は各市町村にご確認ください。</div>
 <h2>設計原則</h2>
 <ul>
@@ -36,12 +36,12 @@ npm test
 node packages/cli/dist/cli.js shelters --lat 35.4657 --lon 139.6223</code></pre>
 <h2>パッケージ構成</h2>
 <table><tr><th>パッケージ</th><th>内容</th></tr>
-<tr><td><code>@safety-kit-jp/core</code></td><td>共通型、気象庁警報・P2P地震クライアント、ハザード判定、住所ジオコーディング、標高、地震ハザード確率、警報の多言語変換</td></tr>
+<tr><td><code>@safety-kit-jp/core</code></td><td>共通型、気象庁警報・津波警報等・P2P地震クライアント、ハザード判定、住所ジオコーディング、標高、地震ハザード確率、警報の多言語変換</td></tr>
 <tr><td><code>@safety-kit-jp/data</code></td><td>同梱避難所データ（都道府県別JSON）＋更新スクリプト＋ペット同行可否オーバーレイ</td></tr>
 <tr><td><code>@safety-kit-jp/shelters</code></td><td>オフライン避難所検索（距離順・災害種別／半径／ペット同行フィルタ）</td></tr>
 <tr><td><code>@safety-kit-jp/cli</code></td><td>コマンドラインインターフェース（<a href="cli.html">CLIリファレンス</a>）</td></tr>
-<tr><td><code>@safety-kit-jp/mcp</code></td><td>MCPアダプタ（stdio、7ツール。<a href="mcp.html">MCPリファレンス</a>）</td></tr>
-<tr><td><code>@safety-kit-jp/watcher</code></td><td>警報・地震の新着をポーリング検出し ntfy / Discord / macOS通知へ中継</td></tr>
+<tr><td><code>@safety-kit-jp/mcp</code></td><td>MCPアダプタ（stdio、8ツール。<a href="mcp.html">MCPリファレンス</a>）</td></tr>
+<tr><td><code>@safety-kit-jp/watcher</code></td><td>警報・地震・津波警報等の新着をポーリング検出し ntfy / Discord / macOS通知へ中継</td></tr>
 <tr><td><code>@safety-kit-jp/pwa</code></td><td>オフラインPWA（端末に避難所データを保存して検索できるWebアプリ）</td></tr>
 </table>
 <p>データ更新とコード更新のリリースサイクルを分離するため、データは <code>@safety-kit-jp/data</code> に分離しています。</p>
@@ -51,7 +51,7 @@ node packages/cli/dist/cli.js shelters --lat 35.4657 --lon 139.6223</code></pre>
 <ul>
 <li><a href="api.html">APIリファレンス</a>（ライブラリ関数と利用例）</li>
 <li><a href="cli.html">CLIリファレンス</a>（全サブコマンドとフラグ）</li>
-<li><a href="mcp.html">MCPリファレンス</a>（7ツールと設定例）</li>
+<li><a href="mcp.html">MCPリファレンス</a>（8ツールと設定例）</li>
 <li><a href="guides.html">ウォッチャー / PWA ガイド</a></li>
 <li><a href="sources.html">データ出典</a>と<a href="disclaimer.html">免責事項</a></li>
 </ul>

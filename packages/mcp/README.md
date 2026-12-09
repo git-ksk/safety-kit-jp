@@ -1,7 +1,8 @@
 # @safety-kit-jp/mcp
 
 MCP (Model Context Protocol) stdio adapter for safety-kit-jp. Exposes
-offline shelter search, JMA warnings, recent earthquakes, coordinate
+offline shelter search, JMA warnings, recent earthquakes, tsunami
+warnings/advisories/forecasts, coordinate
 hazard lookup, address geocoding, elevation lookup, and seismic
 hazard probability lookup as MCP tools
 so AI agents can query them directly. Dependency-free: the small JSON-RPC
@@ -17,6 +18,7 @@ implemented directly, keeping the offline-first property intact.
 | `search_shelters` | 座標近くの指定緊急避難場所・指定避難所を距離順に検索（`disasterType` / `limit` / `radiusKm` / `prefectures` / `petAccompanied`）。各結果に `pet`（ペット同行可否 `allowed`/`not-allowed`/`unknown`、出典・取得日（source.retrievedAt）付き）。`petAccompanied=true` は公式出典で同行可と確認できた分のみ（収録300行（可292行・不可8行）、不明・未表示は不可を意味しない） | 不要（同梱データ） |
 | `get_warnings` | 気象庁の現在発表中の警報・注意報（`area` / `municipality` / `limit` / `lang`）。`municipality` 指定時は市町村単位の `municipalityWarnings`（各項目に `granularity`、市町村マスタは応答サイズのため返さない）を絞り込み、未知の市町村はエラー。`lang`（`ja` / `easy`=やさしい日本語 / `en`）指定時は辞書変換した `localizedWarnings` / `localizedMunicipalityWarnings`（重大度順、辞書にない警報名は元の日本語＋未翻訳マーカー、地域名は未翻訳）も返す | 必要 |
 | `get_quakes` | 最近の地震（`minScale` / `limit`） | 必要 |
+| `get_tsunami` | 津波警報・注意報・予報（VTSE41/VTSE42）（`area` 予報区名の完全一致・前方一致／コード完全一致、`limit` 既定100・最大1000、深刻度順切り詰め＋省略区分併記）。`state`/`globalState` は電文全体、`filteredState` は絞り込み後。電文なし・取消・区分不明・期限切れ・鮮度注意は「警報なし」ではない | 必要 |
 | `get_hazard` | 座標のハザード判定（`lat` / `lon` / `layers` / `zoom` / `includeLandslide`）。土砂3種は既定で無効のopt-in（未判定は不明）。`not-colored`・`no-tile` は安全を意味しない | 必要 |
 | `geocode_address` | 住所→座標候補（`address`）。候補リストと `selection` を返し、`ambiguous` では勝手に選ばない。決まった座標を `search_shelters` / `get_hazard` / `get_elevation` / `get_seismic_hazard` に渡す | 必要 |
 | `get_elevation` | 座標の標高（`lat` / `lon`）。`elevationMeters` と `hsrc`（DEMのデータ源）を返す。海上などデータが無い地点は `not-found` エラーで、標高不明（0mではない） | 必要 |

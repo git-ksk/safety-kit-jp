@@ -20,6 +20,7 @@ node packages/cli/dist/cli.js --help</code></pre>
 <tr><td><code>shelters</code></td><td><code>(--lat &lt;緯度&gt; --lon &lt;経度&gt; | --address &lt;住所&gt;) [--type &lt;災害種別&gt;] [--pet] [--limit &lt;件数&gt;] [--radius &lt;km&gt;]</code></td><td>座標指定時は不要</td></tr>
 <tr><td><code>warnings</code></td><td><code>[--area &lt;地域名またはコード&gt;] [--municipality &lt;市町村名またはコード&gt;] [--limit &lt;件数&gt;] [--lang ja|easy|en]</code></td><td>要</td></tr>
 <tr><td><code>quakes</code></td><td><code>[--min-scale &lt;震度&gt;] [--limit &lt;件数&gt;]</code></td><td>要</td></tr>
+<tr><td><code>tsunami</code></td><td><code>[--area &lt;津波予報区名またはコード&gt;] [--limit &lt;件数&gt;]</code> 津波警報・注意報・予報（VTSE41/VTSE42）。<code>--area</code> は予報区名の完全一致・前方一致／コード完全一致（複数一致はエラー）。全体の状態と絞り込み後の状態、フィード確認範囲を常時表示し、電文なし・取消・区分不明・期限切れ・鮮度注意を「警報なし」と表示しない</td><td>要</td></tr>
 <tr><td><code>hazard</code></td><td><code>(--lat &lt;緯度&gt; --lon &lt;経度&gt; | --address &lt;住所&gt;) [--layers &lt;レイヤー,レイヤー&gt;] [--zoom &lt;2-17&gt;]</code></td><td>要（タイル）</td></tr>
 <tr><td><code>elevation</code></td><td><code>(--lat &lt;緯度&gt; --lon &lt;経度&gt; | --address &lt;住所&gt;)</code></td><td>要</td></tr>
 <tr><td><code>seismic</code></td><td><code>(--lat &lt;緯度&gt; --lon &lt;経度&gt; | --address &lt;住所&gt;) [--case AVR|MAX]</code></td><td>要</td></tr>
@@ -40,6 +41,9 @@ node packages/cli/dist/cli.js warnings --area 神奈川 --lang en
 # 最近の地震（震度3以上）
 node packages/cli/dist/cli.js quakes --min-scale 3
 
+# 津波警報・注意報・予報（電文なし・取消は「警報なし」ではない）
+node packages/cli/dist/cli.js tsunami --area 宮城県
+
 # ハザード判定・標高・地震ハザード確率（住所指定も可）
 node packages/cli/dist/cli.js hazard --address 神奈川県横浜市西区高島2丁目
 node packages/cli/dist/cli.js elevation --lat 35.4657 --lon 139.6223
@@ -50,7 +54,7 @@ node packages/cli/dist/cli.js seismic --lat 35.4657 --lon 139.6223</code></pre>
 <h2>--address について</h2>
 <p><a href="https://geocode.csis.u-tokyo.ac.jp/">CSISシンプルジオコーディング実験を利用</a>して座標に変換します。実験のため予告なく制限・停止する場合があります。同名候補で曖昧な場合（iConf=4）や下位の住所が一致していない可能性がある場合（iConf=3）は勝手に選ばず、候補と注意を表示して終了コード2で終了します（都道府県から詳しく指定してください）。<code>--lat/--lon</code> とは併用できません。座標指定時は住所検索の通信をしません。</p>
 <h2>watch について</h2>
-<p>既定5分間隔・最小60秒でポーリングし、新規発表・解除・新しい地震だけを通知します。初回はベースライン保存のみ（<code>--notify-initial</code> で通知）。<code>--once</code> は cron / launchd 用、<code>--dry-run</code> は送信も状態更新もせず内容だけ表示します。通知先URLは環境変数 <code>SAFETY_KIT_JP_NTFY_URL</code> / <code>SAFETY_KIT_JP_DISCORD_WEBHOOK_URL</code> でも指定でき、保存・ログ出力されません。状態ファイルの既定は <code>~/.safety-kit-jp/watch-state.json</code> です。詳細は<a href="guides.html">ウォッチャー / PWA ガイド</a>を参照してください。</p>
+<p>既定5分間隔・最小60秒でポーリングし、警報・地震・津波警報等の新規発表・引き上げ・引き下げ・解除・取消・新しい地震だけを通知します。津波は全国一律に監視し、警報側の設定エラーでも津波通知は止まりません。初回はベースライン保存のみ（<code>--notify-initial</code> で通知）。<code>--once</code> は cron / launchd 用、<code>--dry-run</code> は送信も状態更新もせず内容だけ表示します。通知先URLは環境変数 <code>SAFETY_KIT_JP_NTFY_URL</code> / <code>SAFETY_KIT_JP_DISCORD_WEBHOOK_URL</code> でも指定でき、保存・ログ出力されません。状態ファイルの既定は <code>~/.safety-kit-jp/watch-state.json</code> です。詳細は<a href="guides.html">ウォッチャー / PWA ガイド</a>を参照してください。</p>
 
 </main>
 <footer><div class="wrap">

@@ -124,13 +124,15 @@ export const TOOLS = [
       "座標の近くにある指定緊急避難場所・指定避難所を距離順に検索する（同梱データでオフライン動作）。" +
       "disasterType を指定すると、その災害種別に指定された指定緊急避難場所のみを返す" +
       "（指定避難所は災害種別ごとに指定されていないため除外される）。" +
-      "各結果には pet（ペット同行可否: allowed / not-allowed / unknown、出典・確認日付き）が付く。" +
+      "各結果には pet（ペット同行可否: allowed / not-allowed / unknown、出典・取得日（source.retrievedAt）付き）が付く。" +
       "pet には適用範囲（disasterTypes=この災害種別のみ、notAllowedDisasterTypes=出典が不可と明記した災害種別、" +
       "appliesTo=shelter/emergency/both）も付く場合があり、条件付きの可否を無条件と読んではならない。" +
       "petAccompanied=true は公式出典で同行可と確認できた避難所のみを返す" +
       "（disasterType 指定時はその種別に適用される可のみ。地震時のみ可・風水害時不可の施設は洪水検索では返らない）。" +
       "全国統一データはなく収録はごく一部のため、unknown・未表示は同行不可を意味しない。" +
-      "出典：国土地理院（避難所）・各自治体公式情報（ペット可否）。",
+      "出典：国土地理院 指定緊急避難場所・指定避難所データをもとに safety-kit-jp が加工して作成" +
+      "（都道府県別JSONへの変換等の編集・加工を行っている。表示する際は出典と加工した旨を併記すること）。" +
+      "ペット可否の出典は各自治体公式情報。",
     inputSchema: {
       type: "object",
       properties: {
@@ -229,8 +231,17 @@ export const TOOLS = [
       "cleared（解除・津波なしのみ）/ cancelled（最新電文が取消で、解除とは異なり現在状態は不明）/" +
       "no-bulletin-in-feed（フィード期間内に電文なし。警報が発表されていない証明ではない）/ unknown。" +
       "expired=true は有効期限を過ぎた電文で、現在の状態として扱ってはならない。" +
-      "area で津波予報区名（例: 宮城県）または予報区コード前方一致で絞り込める。" +
-      "最新の電文に載っていない沿岸は「警報なし」ではなくエラーになる。" +
+      "stale=true は発表から24時間以上過ぎた電文（鮮度注意）で、現在の状態とは限らない。" +
+      "hasUnknownGrade=true は区分不明の予報区が混在し、その予報区は安全・解除とは言えない" +
+      "（active と併記される場合も全体を解除と読んではならない）。" +
+      "state/globalState は電文全体の状態で、area 絞り込み後も変わらない。" +
+      "絞り込み後の状態は filteredState / areaFilter.state、全体の区分別件数は gradeCounts。" +
+      "area で津波予報区名の完全一致・前方一致（例: 宮城県 / 宮城）または予報区コード完全一致で絞り込める" +
+      "（複数予報区に一致する場合は候補を示すエラー）。" +
+      "最新の電文に載っていない沿岸は「警報なし」ではなくエラーになる" +
+      "（電文なし・取消では状態を返し、areaFilter.unresolved=true で指定沿岸は不明と示す）。" +
+      "limit で切り詰める場合は深刻度順（区分不明は注意報・予報・解除より先）に返し、" +
+      "truncatedCount と omittedGradeCounts で省略分を示す。" +
       "各項目の grade（major-warning/warning/advisory/forecast/cleared/none/unknown）と" +
       "kindName（公式表現そのまま）、maxHeight.description（巨大/高い/１０ｍ超など公式表現。" +
       "valueMeters は区分の上限値で点予測ではなく、巨大/高いでは付かない）、" +
@@ -241,7 +252,7 @@ export const TOOLS = [
       properties: {
         area: {
           type: "string",
-          description: "津波予報区名の部分一致または予報区コードの前方一致",
+          description: "津波予報区名の完全一致・前方一致または予報区コードの完全一致（複数一致はエラー）",
         },
         limit: { type: "integer", minimum: 1, maximum: 1000, default: 100 },
       },
@@ -695,6 +706,28 @@ async function callTool(
     if (!res.ok) return resultToTool(res);
     const max = limit.value ?? 100;
     const items = res.data.bulletin?.items ?? [];
+    // Severity order before truncation (unknown above advisory/
+    // forecast/cleared) so limit never drops a major/unknown area
+    // while keeping cleared ones; omitted grades are summarized.
+    const gradeOrder = [
+      "major-warning",
+      "warning",
+      "unknown",
+      "advisory",
+      "forecast",
+      "cleared",
+      "none",
+    ] as const;
+    const sorted = [...items].sort(
+      (a, b) =>
+        gradeOrder.indexOf(a.grade) - gradeOrder.indexOf(b.grade) ||
+        a.areaName.localeCompare(b.areaName),
+    );
+    const omitted = sorted.slice(max);
+    const omittedGradeCounts: Record<string, number> = {};
+    for (const i of omitted) {
+      omittedGradeCounts[i.grade] = (omittedGradeCounts[i.grade] ?? 0) + 1;
+    }
     return resultToTool({
       ok: true,
       data: {
@@ -703,10 +736,12 @@ async function callTool(
           ? {
               bulletin: {
                 ...res.data.bulletin,
-                items: items.slice(0, max),
+                items: sorted.slice(0, max),
               },
               totalCount: items.length,
               truncated: items.length > max,
+              truncatedCount: omitted.length,
+              omittedGradeCounts,
             }
           : {}),
       },
