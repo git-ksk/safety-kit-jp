@@ -8,6 +8,7 @@ import {
   isWarningLocale,
   localizeWarning,
   ok,
+  warningLevelForKind,
   type Quake,
   type Result,
   type SourceInfo,
@@ -16,9 +17,12 @@ import {
   type WarningsData,
 } from "@safety-kit-jp/core";
 import {
+  URGENCY_RANK,
   formatEventMessage,
+  isNotificationUrgency,
   isValidAttribution,
   type NotificationSink,
+  type NotificationUrgency,
   type WatchEvent,
 } from "./sinks.js";
 
@@ -28,17 +32,21 @@ import {
 // internal and stay unexported. Runtime + type surface locked by
 // the repo-root test/public-api.test.mjs.
 export {
+  URGENCY_RANK,
   createDiscordSink,
   createMacOsSink,
   createNtfySink,
   createStdoutSink,
   formatEventMessage,
+  isNotificationUrgency,
   sendTestNotification,
+  withMinUrgency,
 } from "./sinks.js";
 export type {
   CommandRunner,
   HttpSinkOptions,
   NotificationSink,
+  NotificationUrgency,
   SinkResult,
   TestNotificationResult,
   WatchEvent,
@@ -240,7 +248,13 @@ export interface WatchState {
   updatedAt: string;
   /** Active warnings by warningKey(). */
   warnings: Record<string, WarningSnapshotEntry>;
-  /** Seen quake keys (quakeKey()), newest first, capped. */
+  /**
+   * Seen quake entries: quakeKey() plus the strongest severity seen
+   * for that quake ("#rev:<maxScale>,<tsunamiRank>", see
+   * seenQuakeEntry), newest first, capped. Entries written before
+   * revision tracking are bare quakeKey()s and are read as "seen at
+   * unknown severity" (no re-notification flood on upgrade).
+   */
   quakes: string[];
   /**
    * Undelivered notifications awaiting retry (see PendingNotification).
@@ -265,11 +279,165 @@ export function warningKey(w: {
 }
 
 /**
- * Identity of a quake. Magnitude/scale are excluded so a revised
- * report for the same event does not re-notify.
+ * Identity of a quake (same event across revised reports).
+ * Magnitude/scale/tsunami are excluded from the identity itself;
+ * severity upgrades of a known quake are detected separately via
+ * the "#rev:" suffix stored in state (see seenQuakeEntry), so a
+ * revision that raises the scale or the tsunami level re-notifies
+ * while an unchanged or downgraded revision does not.
  */
 export function quakeKey(q: Quake): string {
   return `${q.time}|${q.hypocenterName ?? ""}|${q.lat ?? ""}|${q.lon ?? ""}`;
+}
+
+/**
+ * Tsunami assessment carried by a quake report (P2P地震情報
+ * earthquake.domesticTsunami, exposed as Quake.tsunami). Rank orders
+ * revisions; floor is the minimum notification urgency the tsunami
+ * assessment alone imposes, so a small-shaking quake with a tsunami
+ * warning can never be filtered out as "quiet".
+ *
+ * Known P2P values: "Warning" （津波警報・注意報が発表中。this field
+ * alone does not distinguish 大津波警報 from 津波警報， nor name the
+ * affected coasts), "Watch" （津波注意報）, "NonEffective" （若干の
+ * 海面変動）, "Checking" （確認中）, "Unknown" （不明）, "None"
+ * （津波の心配なし）. Missing/unrecognized values are unknown —
+ * never read as "no tsunami" — and floor at normal.
+ */
+function tsunamiAssessment(tsunami: string | undefined): {
+  rank: number;
+  floor: NotificationUrgency;
+  label: string;
+} {
+  switch (tsunami) {
+    case "Warning":
+      return {
+        rank: 4,
+        floor: "critical",
+        label:
+          "津波警報・注意報が発表されています（地震情報の津波区分: Warning。" +
+          "大津波警報か津波警報かの区別・対象沿岸・到達予想時刻はこの情報では" +
+          "分かりません。気象庁・自治体の津波情報を確認してください）",
+      };
+    case "Watch":
+      return {
+        rank: 3,
+        floor: "normal",
+        label: "津波注意報が発表されています（地震情報の津波区分: Watch）",
+      };
+    case "Checking":
+      return {
+        rank: 2,
+        floor: "normal",
+        label:
+          "津波の有無は確認中です（地震情報の津波区分: Checking。" +
+          "不明であり、津波なしではありません）",
+      };
+    case "NonEffective":
+      return {
+        rank: 1,
+        floor: "quiet",
+        label:
+          "若干の海面変動が予想されています（地震情報の津波区分: " +
+          "NonEffective。津波警報・注意報ではありません）",
+      };
+    case "None":
+      return {
+        rank: 0,
+        floor: "quiet",
+        label: "津波の心配はないと発表されています（地震情報の津波区分: None）",
+      };
+    default:
+      return {
+        rank: 2,
+        floor: "normal",
+        label:
+          "津波情報は不明です（地震情報の津波区分: " +
+          `${typeof tsunami === "string" && tsunami !== "" ? tsunami.slice(0, 32) : "未提供"}。` +
+          "不明であり、津波なしではありません）",
+      };
+  }
+}
+
+/** Comparable severity of one quake report (scale + tsunami rank). */
+function quakeSeverity(q: Quake): { scale: number; tsunamiRank: number } {
+  return {
+    scale:
+      typeof q.maxScale === "number" && Number.isFinite(q.maxScale)
+        ? q.maxScale
+        : -1,
+    tsunamiRank: tsunamiAssessment(q.tsunami).rank,
+  };
+}
+
+/** True when report `a` is a severity upgrade over seen severity `b`. */
+function isSeverityUpgrade(
+  a: { scale: number; tsunamiRank: number },
+  b: { scale: number; tsunamiRank: number },
+): boolean {
+  return a.scale > b.scale || a.tsunamiRank > b.tsunamiRank;
+}
+
+const SEEN_QUAKE_REV_RE = /#rev:(-?\d+(?:\.\d+)?),(\d+)$/;
+
+/** State entry for a seen quake: identity + strongest severity seen. */
+function seenQuakeEntry(q: Quake): string {
+  const sev = quakeSeverity(q);
+  return `${quakeKey(q)}#rev:${sev.scale},${sev.tsunamiRank}`;
+}
+
+/**
+ * Parse a state quakes entry. Bare entries (written before revision
+ * tracking) parse with severity null = seen at unknown severity:
+ * they suppress re-notification (no flood after upgrading the
+ * watcher) and are rewritten with a severity on the next snapshot.
+ */
+function parseSeenQuakeEntry(entry: string): {
+  base: string;
+  severity: { scale: number; tsunamiRank: number } | null;
+} {
+  const m = SEEN_QUAKE_REV_RE.exec(entry);
+  if (!m) return { base: entry, severity: null };
+  return {
+    base: entry.slice(0, m.index),
+    severity: { scale: Number(m[1]), tsunamiRank: Number(m[2]) },
+  };
+}
+
+/**
+ * Merge seen-quake entries keeping, per quake identity, the
+ * strongest severity ever seen (so a downgrade followed by a return
+ * to the earlier level does not re-notify). Order: first-seen order
+ * of `primary`, then identities only in `secondary`.
+ */
+function mergeSeenQuakes(primary: string[], secondary: string[]): string[] {
+  const order: string[] = [];
+  const best = new Map<
+    string,
+    { scale: number; tsunamiRank: number } | null
+  >();
+  for (const entry of [...primary, ...secondary]) {
+    const { base, severity } = parseSeenQuakeEntry(entry);
+    if (!best.has(base)) {
+      order.push(base);
+      best.set(base, severity);
+      continue;
+    }
+    const current = best.get(base) ?? null;
+    if (severity === null) continue;
+    if (current === null) {
+      best.set(base, severity);
+    } else {
+      best.set(base, {
+        scale: Math.max(current.scale, severity.scale),
+        tsunamiRank: Math.max(current.tsunamiRank, severity.tsunamiRank),
+      });
+    }
+  }
+  return order.map((base) => {
+    const sev = best.get(base);
+    return sev ? `${base}#rev:${sev.scale},${sev.tsunamiRank}` : base;
+  });
 }
 
 export function snapshotState(
@@ -292,8 +460,64 @@ export function snapshotState(
     config: normalizeWatchConfig(config),
     updatedAt: now.toISOString(),
     warnings: warningMap,
-    quakes: [...new Set(quakes.map(quakeKey))].slice(0, MAX_SEEN_QUAKES),
+    quakes: mergeSeenQuakes(quakes.map(seenQuakeEntry), []).slice(
+      0,
+      MAX_SEEN_QUAKES,
+    ),
   };
+}
+
+/**
+ * Urgency of a warning event from its level (core warningLevelForKind,
+ * which reads the suffix even for phenomena outside the translation
+ * dictionary). Defaults, adjustable later: a new 特別警報 is critical,
+ * 警報 normal, 注意報 quiet. An unknown level is normal — never quiet
+ * (an unrecognized product must not be silenced) and never critical
+ * (no basis for the strongest expression). A cleared warning is one
+ * step calmer: only a cleared 特別警報 still rings as normal, the
+ * rest are quiet.
+ */
+function urgencyForWarning(
+  kindName: string,
+  cleared: boolean,
+): NotificationUrgency {
+  const level = warningLevelForKind(kindName);
+  if (cleared) return level === "special-warning" ? "normal" : "quiet";
+  switch (level) {
+    case "special-warning":
+      return "critical";
+    case "advisory":
+      return "quiet";
+    case "warning":
+    case "unknown":
+      return "normal";
+  }
+}
+
+/**
+ * Urgency of a quake event from its P2P maxScale and tsunami
+ * assessment. Defaults, adjustable later: 震度5弱 (45) and above is
+ * critical — including non-standard values above 45, which fail
+ * upward rather than being read as unknown — 震度4 (40) normal,
+ * 震度3 (30) and below (10/20/30) quiet. Other values below 45
+ * outside the known scale set (35, NaN, missing) are normal, never
+ * quiet, since the intensity is not actually known to be small.
+ * The tsunami assessment then floors the result (see
+ * tsunamiAssessment): Warning is critical and Watch/Checking/
+ * unknown at least normal, whatever the shaking was.
+ */
+function urgencyForQuake(q: Quake): NotificationUrgency {
+  const maxScale = q.maxScale;
+  let tier: NotificationUrgency = "normal";
+  if (typeof maxScale === "number" && Number.isFinite(maxScale)) {
+    if (maxScale >= 45) tier = "critical";
+    else if (maxScale === 40) tier = "normal";
+    else if (maxScale === 10 || maxScale === 20 || maxScale === 30) {
+      tier = "quiet";
+    }
+  }
+  const floor = tsunamiAssessment(q.tsunami).floor;
+  return URGENCY_RANK[floor] > URGENCY_RANK[tier] ? floor : tier;
 }
 
 function warningEvent(
@@ -329,6 +553,7 @@ function warningEvent(
       source,
       occurredAt: w.announcedAt,
       locale,
+      urgency: urgencyForWarning(w.kindName, cleared),
     };
   }
   return {
@@ -342,21 +567,41 @@ function warningEvent(
       : `${w.areaName}に${w.kindName}が発表されています${w.status ? `（${w.status}）` : ""}。`,
     source,
     occurredAt: w.announcedAt,
+    urgency: urgencyForWarning(w.kindName, cleared),
   };
 }
 
-function quakeEvent(q: Quake, source: SourceInfo): WatchEvent {
+function quakeEvent(
+  q: Quake,
+  source: SourceInfo,
+  revised = false,
+): WatchEvent {
   const parts = [q.maxScaleLabel];
   if (q.hypocenterName) parts.push(q.hypocenterName);
   if (q.magnitude !== undefined) parts.push(`M${q.magnitude}`);
   if (q.depthKm !== undefined) parts.push(`深さ${q.depthKm}km`);
+  // The tsunami assessment is always shown (including 不明/確認中）:
+  // omitting it would let a tsunami warning hide behind a quiet
+  // shaking report, and "no mention" must not read as "no tsunami".
+  parts.push(tsunamiAssessment(q.tsunami).label);
+  if (revised) {
+    parts.push(
+      "（続報: 同じ地震の震度または津波区分が引き上げられたため再通知しています）",
+    );
+  }
   return {
     kind: "quake-new",
-    key: quakeKey(q),
-    title: `地震: ${q.maxScaleLabel}${q.hypocenterName ? ` ${q.hypocenterName}` : ""}`,
+    // Identity + severity, so an upgrade is a distinct event from
+    // the original report (pending-queue dedupe included) while an
+    // unchanged revision keeps the same key.
+    key: seenQuakeEntry(q),
+    title:
+      `地震${revised ? "（続報・引き上げ）" : ""}: ${q.maxScaleLabel}` +
+      `${q.hypocenterName ? ` ${q.hypocenterName}` : ""}`,
     body: parts.join(" "),
     source,
     occurredAt: q.time || undefined,
+    urgency: urgencyForQuake(q),
   };
 }
 
@@ -383,6 +628,8 @@ function quakeGapEvent(
       `含まれていませんでした。取得できた最古の地震は ${oldest?.time ?? "不明"} 発生分です。` +
       "その間に発生した地震の通知が漏れている可能性があります。公式情報を確認してください。",
     source,
+    // What was missed is unknown, so neither quiet nor critical.
+    urgency: "normal",
   };
 }
 
@@ -486,10 +733,39 @@ function diffQuakes(
       ? quakes.map((q) => quakeEvent(q, source))
       : [];
   }
-  const seen = new Set(prev.quakes);
-  return quakes
-    .filter((q) => !seen.has(quakeKey(q)))
-    .map((q) => quakeEvent(q, source));
+  const seen = new Map(
+    mergeSeenQuakes(prev.quakes, []).map((entry) => {
+      const parsed = parseSeenQuakeEntry(entry);
+      return [parsed.base, parsed.severity] as const;
+    }),
+  );
+  const events: WatchEvent[] = [];
+  for (const q of quakes) {
+    const base = quakeKey(q);
+    if (!seen.has(base)) {
+      events.push(quakeEvent(q, source));
+      // A duplicate report later in the same window is a revision
+      // of this one, judged against the severity just notified.
+      seen.set(base, quakeSeverity(q));
+      continue;
+    }
+    const prevSeverity = seen.get(base) ?? null;
+    // Bare legacy entry: seen at unknown severity. Suppress (no
+    // flood on watcher upgrade); the next snapshot records the
+    // current severity and later upgrades diff against it.
+    if (prevSeverity === null) continue;
+    if (isSeverityUpgrade(quakeSeverity(q), prevSeverity)) {
+      events.push(quakeEvent(q, source, true));
+      seen.set(base, {
+        scale: Math.max(prevSeverity.scale, quakeSeverity(q).scale),
+        tsunamiRank: Math.max(
+          prevSeverity.tsunamiRank,
+          quakeSeverity(q).tsunamiRank,
+        ),
+      });
+    }
+  }
+  return events;
 }
 
 /** Serialize state for the state file. */
@@ -596,6 +872,10 @@ export function parseState(text: string): Result<WatchState> {
         (event.occurredAt !== undefined && typeof event.occurredAt !== "string") ||
         (event.locale !== undefined &&
           !["ja", "easy", "en"].includes(event.locale)) ||
+        // Absent urgency is a legacy state file and stays valid;
+        // a present-but-invalid value is malformed, fail-closed.
+        (event.urgency !== undefined &&
+          !isNotificationUrgency(event.urgency)) ||
         !isValidAttribution(source)
       ) {
         return err("parse", `state file pending entry ${i} is malformed`);
@@ -733,6 +1013,20 @@ export interface SinkFailure {
   error: string;
 }
 
+/**
+ * One notification a sink's min-urgency filter declined. Skipped is
+ * the operator's explicit choice — neither delivered nor queued for
+ * retry — and is reported here (and logged) so a filtered-out alert
+ * is never silently indistinguishable from a delivered one. On a
+ * dry-run cycle these are the notifications that WOULD be skipped
+ * (judged from each sink's declared minUrgency, without sending).
+ */
+export interface SkippedNotification {
+  sink: string;
+  eventTitle: string;
+  urgency?: NotificationUrgency;
+}
+
 export interface PollOutcome {
   /**
    * "ok": both sources fetched. "partial": one source failed (see
@@ -746,6 +1040,10 @@ export interface PollOutcome {
   baseline: boolean;
   events: WatchEvent[];
   sinkFailures: SinkFailure[];
+  /** Notifications declined by a sink's min-urgency filter this cycle. */
+  skippedNotifications: SkippedNotification[];
+  /** skippedNotifications.length, for summary displays. */
+  skippedCount: number;
   /**
    * Undelivered notifications still queued for retry after this cycle
    * (in nextState.pending). On dry-run this is the carried-over count.
@@ -808,7 +1106,8 @@ function validatePollOptions(options: PollOptions): string | null {
       (s) =>
         typeof s !== "object" || s === null ||
         typeof s.name !== "string" || s.name.length === 0 ||
-        typeof s.send !== "function",
+        typeof s.send !== "function" ||
+        (s.minUrgency !== undefined && !isNotificationUrgency(s.minUrgency)),
     )
   ) {
     return "sinks must be an array of { name: string, send: function }";
@@ -875,6 +1174,8 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       baseline: prev === null,
       events: [],
       sinkFailures: [],
+      skippedNotifications: [],
+      skippedCount: 0,
       pendingNotifications: Array.isArray(prev?.pending) ? prev.pending.length : 0,
       droppedNotifications: 0,
       configChanged: false,
@@ -941,6 +1242,8 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       baseline: options.prev === null,
       events: [],
       sinkFailures: [],
+      skippedNotifications: [],
+      skippedCount: 0,
       pendingNotifications: options.prev?.pending?.length ?? 0,
       droppedNotifications: 0,
       configChanged: false,
@@ -994,6 +1297,8 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       baseline: options.prev === null,
       events: [],
       sinkFailures: [],
+      skippedNotifications: [],
+      skippedCount: 0,
       pendingNotifications: options.prev?.pending?.length ?? 0,
       droppedNotifications: 0,
       configChanged: false,
@@ -1029,6 +1334,8 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       baseline: options.prev === null,
       events: [],
       sinkFailures: [],
+      skippedNotifications: [],
+      skippedCount: 0,
       pendingNotifications: options.prev?.pending?.length ?? 0,
       droppedNotifications: 0,
       configChanged: false,
@@ -1128,7 +1435,9 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   if (!quakesRes.ok) {
     fresh.quakes = options.prev?.quakes ?? [];
   } else if (options.prev) {
-    fresh.quakes = [...new Set([...fresh.quakes, ...options.prev.quakes])].slice(
+    // Keep the strongest severity ever seen per quake, so a
+    // downgraded revision does not erase the upgrade baseline.
+    fresh.quakes = mergeSeenQuakes(fresh.quakes, options.prev.quakes).slice(
       0,
       MAX_SEEN_QUAKES,
     );
@@ -1166,7 +1475,9 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   // overlap proves continuity, so neither is a gap. Baseline cycles
   // (first run / config change) cannot judge continuity and are
   // already logged as re-baselines.
-  const prevSeen = new Set(options.prev?.quakes ?? []);
+  const prevSeen = new Set(
+    (options.prev?.quakes ?? []).map((e) => parseSeenQuakeEntry(e).base),
+  );
   const quakeWindowGap =
     quakesRes.ok &&
     options.prev !== null &&
@@ -1186,21 +1497,40 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   }
 
   const sinkFailures: SinkFailure[] = [];
+  const skippedNotifications: SkippedNotification[] = [];
+  const recordSkipped = (sinkName: string, event: WatchEvent) => {
+    skippedNotifications.push({
+      sink: sinkName,
+      eventTitle: event.title,
+      ...(event.urgency !== undefined ? { urgency: event.urgency } : {}),
+    });
+  };
+  // Dry-run judgement without sending: a sink's declared minUrgency
+  // (withMinUrgency) decides would-skip vs would-notify, mirroring
+  // the wrapper's own rule (legacy no-urgency events always pass).
+  const wouldSkip = (sink: NotificationSink, event: WatchEvent): boolean =>
+    sink.minUrgency !== undefined &&
+    event.urgency !== undefined &&
+    URGENCY_RANK[event.urgency] < URGENCY_RANK[sink.minUrgency];
   let droppedNotifications = 0;
   const pending: PendingNotification[] = [];
 
   // A sink must return failures as values, but a buggy/custom sink may
   // throw or return nothing; neither may crash the loop or block the
-  // other sinks, so normalize everything to an error string or null.
+  // other sinks, so normalize everything to an error string, "skipped"
+  // (the sink's minUrgency filter declined it — the operator's choice,
+  // so no retry queue, but also never logged as delivered), or null.
   const trySend = async (
     sink: NotificationSink,
     event: WatchEvent,
-  ): Promise<string | null> => {
+  ): Promise<string | "skipped" | null> => {
     try {
       const result = (await sink.send(event)) as
-        | { ok?: unknown; error?: unknown }
+        | { ok?: unknown; error?: unknown; skipped?: unknown }
         | undefined;
-      if (result?.ok === true) return null;
+      if (result?.ok === true) {
+        return result.skipped === "below-min-urgency" ? "skipped" : null;
+      }
       return typeof result?.error === "string"
         ? result.error
         : "sink returned no result";
@@ -1213,8 +1543,21 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   // events in the order they happened, before this cycle's new events.
   const carried = options.prev?.pending ?? [];
   if (options.dryRun) {
-    if (carried.length > 0) {
-      log(`[watch] (dry-run) would retry ${carried.length} pending notification(s)`);
+    for (const entry of carried) {
+      const sink = options.sinks.find((s) => s.name === entry.sink);
+      if (sink && wouldSkip(sink, entry.event)) {
+        recordSkipped(entry.sink, entry.event);
+        log(
+          `[watch] (dry-run) would skip pending notification for sink ` +
+            `${entry.sink} (below its min-urgency filter): ` +
+            `"${entry.event.title}"`,
+        );
+      } else {
+        log(
+          `[watch] (dry-run) would retry pending notification for sink ` +
+            `${entry.sink}: "${entry.event.title}"`,
+        );
+      }
     }
     pending.push(...carried);
   } else {
@@ -1238,10 +1581,17 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         continue;
       }
       const error = await trySend(sink, entry.event);
-      if (error === null) {
+      if (error === "skipped") recordSkipped(entry.sink, entry.event);
+      if (error === null || error === "skipped") {
+        // "skipped": the operator raised this sink's minUrgency after
+        // the event was queued; drop it from the outbox, but say so
+        // instead of claiming delivery.
         log(
-          `[watch] pending notification delivered to sink ${entry.sink} ` +
-          `on attempt ${entry.attempts + 1}: "${entry.event.title}"`,
+          error === "skipped"
+            ? `[watch] pending notification skipped for sink ${entry.sink} ` +
+              `(below its min-urgency filter): "${entry.event.title}"`
+            : `[watch] pending notification delivered to sink ${entry.sink} ` +
+              `on attempt ${entry.attempts + 1}: "${entry.event.title}"`,
         );
         continue;
       }
@@ -1271,12 +1621,45 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
 
   for (const event of events) {
     if (options.dryRun) {
-      log(`[watch] (dry-run) would notify:\n${formatEventMessage(event)}`);
+      // Reflect the min-urgency filter instead of claiming every
+      // sink would be notified: list would-notify vs would-skip.
+      const notifySinks: string[] = [];
+      for (const sink of options.sinks) {
+        if (wouldSkip(sink, event)) {
+          recordSkipped(sink.name, event);
+          log(
+            `[watch] (dry-run) would skip notification for sink ` +
+              `${sink.name} (below its min-urgency filter): ` +
+              `"${event.title}"`,
+          );
+        } else {
+          notifySinks.push(sink.name);
+        }
+      }
+      if (notifySinks.length > 0) {
+        log(
+          `[watch] (dry-run) would notify: sink(s) ${notifySinks.join(", ")}\n` +
+            formatEventMessage(event),
+        );
+      } else {
+        log(
+          `[watch] (dry-run) would notify no sink (all filtered out): ` +
+            `"${event.title}"`,
+        );
+      }
       continue;
     }
     for (const sink of options.sinks) {
       const error = await trySend(sink, event);
       if (error === null) continue;
+      if (error === "skipped") {
+        recordSkipped(sink.name, event);
+        log(
+          `[watch] notification skipped for sink ${sink.name} ` +
+          `(below its min-urgency filter): "${event.title}"`,
+        );
+        continue;
+      }
       sinkFailures.push({ sink: sink.name, eventTitle: event.title, error });
       // The same notification may already be queued (e.g. a warning
       // cleared and re-issued); do not queue a second copy.
@@ -1322,6 +1705,8 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     baseline: options.prev === null,
     events,
     sinkFailures,
+    skippedNotifications,
+    skippedCount: skippedNotifications.length,
     pendingNotifications: options.dryRun ? carried.length : pending.length,
     droppedNotifications,
     configChanged,

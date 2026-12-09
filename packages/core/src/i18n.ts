@@ -408,16 +408,54 @@ interface ParsedKind {
 }
 
 function parseKindName(kindName: string): ParsedKind | undefined {
-  const exact = EXACT_KINDS[kindName];
+  // Object.hasOwn: inherited names ("toString", "constructor", ...)
+  // are not dictionary entries and must fail closed as unknown.
+  const exact = Object.hasOwn(EXACT_KINDS, kindName)
+    ? EXACT_KINDS[kindName]
+    : undefined;
   if (exact) return exact;
   for (const { suffix, level } of LEVEL_SUFFIXES) {
     if (kindName.endsWith(suffix) && kindName.length > suffix.length) {
       const phenomenonJa = kindName.slice(0, -suffix.length);
-      if (phenomenonJa in PHENOMENA) return { phenomenonJa, level };
+      if (Object.hasOwn(PHENOMENA, phenomenonJa)) {
+        return { phenomenonJa, level };
+      }
       return undefined;
     }
   }
   return undefined;
+}
+
+/**
+ * Warning level of a kindName, for severity decisions (e.g. watcher
+ * notification urgency) rather than translation. Unlike
+ * parseKindName/localizeWarning — which fail closed to "unknown"
+ * when the phenomenon is outside the dictionary, because guessing a
+ * translation would fabricate guidance — this reads the level from
+ * the suffix alone: 火山噴火警報 is a 警報 (warning) even though the
+ * phenomenon is untranslated, and 未知現象特別警報 is a
+ * special-warning. Exact-match kinds win first （大津波警報 is a
+ * special-warning, not a plain 警報； 土砂災害警戒情報 has no level
+ * suffix but is warning-level). A bare suffix with no phenomenon
+ * （警報 alone) and names with no level suffix are "unknown": the
+ * level is never invented. Localization behavior is unchanged.
+ */
+export function warningLevelForKind(kindName: string): WarningLevel {
+  if (typeof kindName !== "string") {
+    throw new TypeError(
+      `kindName must be a string, got ${kindName === null ? "null" : typeof kindName}`,
+    );
+  }
+  const exact = Object.hasOwn(EXACT_KINDS, kindName)
+    ? EXACT_KINDS[kindName]
+    : undefined;
+  if (exact) return exact.level;
+  for (const { suffix, level } of LEVEL_SUFFIXES) {
+    if (kindName.endsWith(suffix) && kindName.length > suffix.length) {
+      return level;
+    }
+  }
+  return "unknown";
 }
 
 function capitalize(s: string): string {

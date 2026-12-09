@@ -8,7 +8,17 @@
  *   prefecture file is runtime-cached on first fetch (stale-while-
  *   revalidate): offline search works for prefectures the user actually
  *   loaded while online, and online visits refresh the cached copy.
- * - Only same-origin GET requests are handled; nothing is sent anywhere.
+ *   The small pet-status overlay (data/pet-status.json) uses the same
+ *   runtime data cache, so pet display also works offline once loaded.
+ * - Only same-origin GET requests are handled. Cross-origin requests
+ *   (the explicit, user-pressed GSI address search and hazard tile
+ *   fetches) pass through untouched: never cached, never stored.
+ * - data/pet-status.json is network-first and NEVER written to the
+ *   cache by this worker: the page validates the overlay (sourced
+ *   records only) and only then stores it explicitly, so a corrupt
+ *   200 response cannot overwrite the good on-device copy through
+ *   stale-while-revalidate. Offline, the page-validated cached copy
+ *   is served as-is.
  * - Cache cleanup is scoped to this app's own cache-name prefix
  *   ("safety-kit-jp-"): Cache Storage is shared per origin, and other
  *   apps on the same origin must never lose their caches to us.
@@ -22,7 +32,7 @@
 // Keep in sync with the cache constants in logic.js (a test asserts
 // this; a classic service worker cannot import the ES module).
 const CACHE_PREFIX = "safety-kit-jp-";
-const SHELL_CACHE = "safety-kit-jp-shell-v2";
+const SHELL_CACHE = "safety-kit-jp-shell-v6";
 const DATA_CACHE = "safety-kit-jp-data-v1";
 
 const SHELL_FILES = [
@@ -104,8 +114,23 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(fetch(request));
     return;
   }
+  if (/\/data\/pet-status\.json$/.test(url.pathname)) {
+    // Validate-before-save (see header): network first, no cache
+    // write here; offline falls back to the copy the page stored
+    // after validation. No cached copy -> reject, so the page
+    // reports the overlay as unavailable instead of inventing data.
+    event.respondWith(
+      fetch(request).catch(async (error) => {
+        const cached = await caches.match(request, { cacheName: DATA_CACHE });
+        if (cached) return cached;
+        throw error;
+      }),
+    );
+    return;
+  }
   if (/\/data\/[^/]+\.json$/.test(url.pathname)) {
-    // Prefecture data + manifest: runtime cache only, never precached.
+    // Prefecture data + manifest + pet-status overlay: runtime cache
+    // only, never precached.
     event.respondWith(staleWhileRevalidate(event, DATA_CACHE));
     return;
   }

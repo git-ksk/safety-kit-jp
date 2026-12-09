@@ -66,6 +66,17 @@ button.primary {
 }
 .result-title { font-weight: 700; margin: 0; }
 .result-meta { margin: 0.15rem 0 0; }
+.result-pet { margin: 0.15rem 0 0; }
+
+label.checkbox {
+  align-items: center;
+  display: flex;
+  gap: 0.5rem;
+}
+label.checkbox input {
+  min-height: auto;
+  width: auto;
+}
 
 .badge {
   border: 1px solid var(--accent);

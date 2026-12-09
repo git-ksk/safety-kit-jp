@@ -12,6 +12,11 @@
  *   a generic shelter may not be safe for e.g. tsunami.
  * - Invalid coordinates / unknown disaster types fail closed (throw)
  *   instead of silently searching somewhere else.
+ * - Pet-accompaniment status mirrors the @safety-kit-jp/data overlay
+ *   semantics: only sourced "allowed" / "not-allowed" records exist;
+ *   no match (or disagreeing matches) is "unknown", which must never
+ *   be presented as not-allowed. The pet-only filter passes only
+ *   sourced "allowed" hits.
  */
 
 /** JIS prefecture codes 01..47, same order as @safety-kit-jp/data. */
@@ -157,11 +162,19 @@ export function parsePrefectureData(parsed) {
 /**
  * Nearest-first search over already-loaded records (one prefecture in
  * this PWA — see README for the prefecture-border limitation).
- * Options: { lat, lon, disasterType?, limit?, radiusKm? }.
+ * Options: { lat, lon, disasterType?, limit?, radiusKm?,
+ *            petAccompanied?, petRecords? }.
+ * Every hit carries `pet` ({ status, source?, note?, dataAvailable }).
+ * petRecords is the parsed pet-status overlay records array; pass
+ * null/undefined when the overlay could not be loaded — hits then
+ * report status "unknown" with dataAvailable:false (never a guessed
+ * allowed/not-allowed), and petAccompanied:true throws instead of
+ * silently returning unfiltered results.
  * Throws on invalid coordinates or an unknown disaster type.
  */
 export function searchRecords(records, options) {
-  const { lat, lon, disasterType, radiusKm } = options ?? {};
+  const { lat, lon, disasterType, radiusKm, petAccompanied, petRecords } =
+    options ?? {};
   if (!isValidCoordinates(lat, lon)) {
     throw new Error(`座標が不正です: lat=${lat} lon=${lon}`);
   }
@@ -177,6 +190,22 @@ export function searchRecords(records, options) {
   ) {
     throw new Error(`検索半径が不正です: ${radiusKm}`);
   }
+  if (petAccompanied !== undefined && typeof petAccompanied !== "boolean") {
+    throw new Error(`ペット同行フィルタ指定が不正です: ${petAccompanied}`);
+  }
+  if (
+    petRecords !== undefined && petRecords !== null &&
+    !Array.isArray(petRecords)
+  ) {
+    throw new Error("ペット同行データの形式が不正です（配列ではありません）");
+  }
+  if (petAccompanied && !Array.isArray(petRecords)) {
+    // Filtering on data we do not have would either hide every shelter
+    // or (worse) pass unfiltered ones off as pet-allowed. Fail closed.
+    throw new Error(
+      "ペット同行データを取得できていないため「ペット同行可のみ」で絞り込めません。オンラインで再読み込みするか、絞り込みを外して検索してください（不明は不可ではありません）",
+    );
+  }
   const limit = Math.min(Math.max(options.limit ?? 20, 1), 100);
 
   const hits = [];
@@ -189,7 +218,15 @@ export function searchRecords(records, options) {
     }
     const distanceKm = haversineKm(lat, lon, record.lat, record.lon);
     if (radiusKm !== undefined && distanceKm > radiusKm) continue;
-    hits.push({ ...record, distanceKm });
+    const pet = Array.isArray(petRecords)
+      ? { ...petStatusForShelter(record, petRecords), dataAvailable: true }
+      : { status: "unknown", dataAvailable: false };
+    // Same semantics as @safety-kit-jp/shelters petAccompanied:true —
+    // only a sourced "allowed" passes; unknown and not-allowed are
+    // excluded (unknown is not evidence of not-allowed, it is simply
+    // not evidence of allowed either).
+    if (petAccompanied && pet.status !== "allowed") continue;
+    hits.push({ ...record, distanceKm, pet });
   }
   hits.sort((a, b) => a.distanceKm - b.distanceKm);
   return hits.slice(0, limit);
@@ -204,7 +241,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v2";
+export const SHELL_CACHE = "safety-kit-jp-shell-v6";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 /** App-shell files precached by the service worker (never data files). */
@@ -289,8 +326,8 @@ export function cacheBustingUrl(url, token) {
 
 /**
  * What an explicit forced refresh re-fetches: the whole app shell, the
- * data manifest (attribution + retrievedAt), and the selected
- * prefecture's data file. Other prefectures already cached on-device
+ * data manifest (attribution + retrievedAt), the pet-status overlay,
+ * and the selected prefecture's data file. Other prefectures already cached on-device
  * are intentionally not refreshed (they update when selected and
  * refreshed, or via stale-while-revalidate on a later visit).
  * Throws on an unknown prefecture code instead of guessing a URL.
@@ -301,6 +338,7 @@ export function refreshPlan(prefectureCode) {
   return {
     shell: [...SHELL_FILES],
     manifest: "data/manifest.json",
+    pet: "data/pet-status.json",
     prefecture: `data/${pref.code}.json`,
   };
 }
@@ -330,4 +368,538 @@ export function formatDistance(distanceKm) {
   if (!Number.isFinite(distanceKm) || distanceKm < 0) return "距離不明";
   if (distanceKm < 0.995) return `約${Math.round(distanceKm * 1000)}m`;
   return `約${distanceKm.toFixed(1)}km`;
+}
+
+/**
+ * Pet-accompaniment （ペット同行避難） overlay — same fail-closed
+ * semantics as @safety-kit-jp/data (parsePetStatusOverlay /
+ * petStatusForShelter), reimplemented dependency-free for the browser:
+ * - Only "allowed" / "not-allowed" records backed by an official
+ *   source (name + URL + verification date) are stored. "unknown" is
+ *   never stored; it is the derived status of every shelter with no
+ *   matching record, and must never be presented as not-allowed.
+ * - Matching prefers the 全国共通避難所・避難場所ID (commonId). Without
+ *   it, a record matches only on exact name + coordinates within
+ *   0.5 km.
+ * - If matching records disagree, the status is "unknown".
+ * - A malformed overlay throws (parsePetStatusOverlay) instead of
+ *   being silently treated as "no data": the caller shows the pet
+ *   status as unknown/取得失敗 and keeps shelter search working.
+ */
+function isNonEmptyString(v) {
+  return typeof v === "string" && v.trim().length > 0;
+}
+
+/**
+ * Validate a parsed pet-status.json. Throws on any defect.
+ * Returns { version: 1, records, coverage } where coverage counts the
+ * sourced records ({ records, allowed, notAllowed }) so the UI can
+ * disclose how sparse the overlay is.
+ */
+export function parsePetStatusOverlay(parsed) {
+  const bad = (msg) => {
+    throw new Error(`ペット同行データ（pet-status.json）の形式が不正です: ${msg}`);
+  };
+  if (typeof parsed !== "object" || parsed === null) bad("オブジェクトではありません");
+  if (parsed.version !== 1) bad(`未対応の version です: ${parsed.version}`);
+  if (!Array.isArray(parsed.records)) bad("records が配列ではありません");
+  const seenCommonIds = new Set();
+  parsed.records.forEach((r, i) => {
+    const at = `records[${i}]`;
+    if (typeof r !== "object" || r === null) bad(`${at} がオブジェクトではありません`);
+    if (!isNonEmptyString(r.name)) bad(`${at}.name が空です`);
+    for (const key of ["commonId", "prefecture", "municipality", "note"]) {
+      if (r[key] !== undefined && !isNonEmptyString(r[key])) {
+        bad(`${at}.${key} は空でない文字列が必要です`);
+      }
+    }
+    if (r.status !== "allowed" && r.status !== "not-allowed") {
+      bad(`${at}.status は "allowed" か "not-allowed" のみです（unknown は収録しません）`);
+    }
+    const hasId = isNonEmptyString(r.commonId);
+    const hasCoords = isValidCoordinates(r.lat, r.lon);
+    if (!hasId && !hasCoords) {
+      bad(`${at} には commonId か有効な lat/lon が必要です`);
+    }
+    if (hasId) {
+      if (seenCommonIds.has(r.commonId)) bad(`commonId が重複しています: ${r.commonId}`);
+      seenCommonIds.add(r.commonId);
+    }
+    const src = r.source;
+    if (
+      typeof src !== "object" || src === null ||
+      !isNonEmptyString(src.name) ||
+      !isNonEmptyString(src.url) || !/^https?:\/\//.test(src.url) ||
+      !isNonEmptyString(src.retrievedAt) ||
+      Number.isNaN(Date.parse(src.retrievedAt))
+    ) {
+      bad(`${at}.source には出典名・http(s) URL・確認日が必要です`);
+    }
+  });
+  const records = parsed.records;
+  return {
+    version: 1,
+    records,
+    coverage: {
+      records: records.length,
+      allowed: records.filter((r) => r.status === "allowed").length,
+      notAllowed: records.filter((r) => r.status === "not-allowed").length,
+    },
+  };
+}
+
+/**
+ * Resolve one shelter's pet-accompaniment status from overlay records.
+ * No match, or disagreeing matches, yields explicit "unknown".
+ * A malformed record that would have matched poisons the answer to
+ * "unknown" rather than being silently dropped in favour of another
+ * (mirrors @safety-kit-jp/data).
+ */
+export function petStatusForShelter(shelter, records) {
+  const unknown = { status: "unknown" };
+  if (
+    typeof shelter !== "object" || shelter === null ||
+    typeof shelter.name !== "string" ||
+    (shelter.commonId !== undefined && typeof shelter.commonId !== "string") ||
+    !Array.isArray(records)
+  ) {
+    return unknown;
+  }
+  const usable = records.filter(
+    (r) =>
+      typeof r === "object" && r !== null &&
+      typeof r.name === "string" &&
+      (r.status === "allowed" || r.status === "not-allowed") &&
+      typeof r.source === "object" && r.source !== null &&
+      isNonEmptyString(r.source.name) &&
+      isNonEmptyString(r.source.url) &&
+      isNonEmptyString(r.source.retrievedAt),
+  );
+  if (usable.length !== records.length) {
+    const malformedMatches = records.some(
+      (r) =>
+        !usable.includes(r) &&
+        typeof r === "object" && r !== null &&
+        ((shelter.commonId && r.commonId === shelter.commonId) ||
+          r.name === shelter.name),
+    );
+    if (malformedMatches) return unknown;
+  }
+  let matches = shelter.commonId
+    ? usable.filter((r) => r.commonId === shelter.commonId)
+    : [];
+  if (matches.length === 0) {
+    if (!Number.isFinite(shelter.lat) || !Number.isFinite(shelter.lon)) {
+      return unknown;
+    }
+    matches = usable.filter((r) => {
+      if (r.commonId || r.name !== shelter.name) return false;
+      if (typeof r.lat !== "number" || typeof r.lon !== "number") return false;
+      const dKm = Math.hypot(
+        (r.lat - shelter.lat) * 111.0,
+        (r.lon - shelter.lon) * 91.0,
+      );
+      return dKm <= 0.5;
+    });
+  }
+  if (matches.length === 0) return unknown;
+  if (new Set(matches.map((m) => m.status)).size > 1) return unknown;
+  const m = matches[0];
+  return { status: m.status, source: m.source, note: m.note };
+}
+
+/** Japanese label for a pet status; unknown is never shown as 不可. */
+export function petStatusLabel(status) {
+  if (status === "allowed") return "可";
+  if (status === "not-allowed") return "不可";
+  return "不明";
+}
+
+/**
+ * Address geocoding (online only, explicit user action).
+ *
+ * Mirrors @safety-kit-jp/core geocode.ts semantics — the PWA is
+ * dependency-free vanilla JS, so the pure parse/selection logic is
+ * ported here and must stay in sync: the GSI address search is fuzzy,
+ * unrelated candidates are mixed in, and a coordinate is adopted
+ * automatically only for a unique exact or safe-containment match.
+ * Anything else is "ambiguous" and the user picks from the candidate
+ * list explicitly; the app never silently takes the first hit.
+ *
+ * Privacy: this is one of the PWA's two external requests (the other
+ * is the hazard-tile fetch). The address string the user typed is
+ * sent to GSI when (and only when) they press the address-search
+ * button. Coordinates / geolocation are never sent,
+ * the address and result are never stored, and the service worker
+ * does not handle or cache cross-origin requests. The endpoint is
+ * not an officially published API and may change/stop without notice;
+ * failures are reported, never papered over with a guessed coordinate.
+ * Source attribution must carry the CSIS notice (see core geocode.ts
+ * terms check).
+ */
+export const GSI_ADDRESS_SEARCH_URL =
+  "https://msearch.gsi.go.jp/address-search/AddressSearch";
+export const GSI_ADDRESS_SEARCH_SOURCE_NAME =
+  "国土地理院 住所検索（地理院地図）／CSISシンプルジオコーディング実験を利用";
+
+const KANJI_DIGITS = {
+  "一": 1, "二": 2, "三": 3, "四": 4, "五": 5,
+  "六": 6, "七": 7, "八": 8, "九": 9,
+};
+
+function kanjiNumeralToNumber(run) {
+  let total = 0;
+  let current = 0;
+  for (const ch of run) {
+    if (ch in KANJI_DIGITS) {
+      current = KANJI_DIGITS[ch];
+    } else if (ch === "十" || ch === "百" || ch === "千") {
+      const unit = ch === "十" ? 10 : ch === "百" ? 100 : 1000;
+      total += (current === 0 ? 1 : current) * unit;
+      current = 0;
+    } else {
+      return undefined;
+    }
+  }
+  return total + current;
+}
+
+/** Normalize an address/title for match comparison only (core parity). */
+export function normalizeAddressForMatch(value) {
+  let s = String(value).normalize("NFKC").toLowerCase();
+  s = s.replace(/[\s、,，・]/g, "");
+  s = s.replace(/[‐‑‒–—―]/g, "-");
+  s = s.replace(/[一二三四五六七八九十百千]+(?=丁目|番地|番|号)/g, (run) => {
+    const n = kanjiNumeralToNumber(run);
+    return n === undefined ? run : String(n);
+  });
+  s = s.replace(/(番地|番|号)$/, "");
+  return s;
+}
+
+const ADDRESS_DETAIL_REMAINDER =
+  /^(\d+丁目)?\d*(番地|番|号)?(-\d+(番地|番|号)?)*$/;
+const PREFECTURE_ONLY = /^(北海道|東京都|大阪府|京都府|.{2,3}県)$/;
+
+function isSafeContainment(q, t) {
+  if (t.length === 0 || q.length === 0) return false;
+  if (q.startsWith(t)) {
+    const rest = q.slice(t.length);
+    return /\d/.test(rest) && ADDRESS_DETAIL_REMAINDER.test(rest);
+  }
+  if (t.endsWith(q)) {
+    return PREFECTURE_ONLY.test(t.slice(0, t.length - q.length));
+  }
+  return false;
+}
+
+/**
+ * Decide whether one candidate may be picked automatically (core
+ * parity, fail-closed). Returns { kind: "exact" | "normalized-match"
+ * | "single", candidate } or { kind: "ambiguous", candidates }.
+ */
+export function selectGeocodeCandidate(query, candidates) {
+  const q = normalizeAddressForMatch(query);
+  const exact = candidates.filter(
+    (c) => normalizeAddressForMatch(c.title) === q,
+  );
+  if (exact.length === 1) return { kind: "exact", candidate: exact[0] };
+  if (exact.length > 1) return { kind: "ambiguous", candidates };
+  const containment = candidates.filter((c) =>
+    isSafeContainment(q, normalizeAddressForMatch(c.title)),
+  );
+  if (containment.length === 1) {
+    return candidates.length === 1
+      ? { kind: "single", candidate: containment[0] }
+      : { kind: "normalized-match", candidate: containment[0] };
+  }
+  return { kind: "ambiguous", candidates };
+}
+
+/**
+ * Parse a GSI address-search response (GeoJSON Feature array;
+ * geometry.coordinates is [lon, lat]). Throws with a user-facing
+ * message on malformed JSON, a non-array response, no candidates
+ * (not-found), or no usable feature — coordinates are never
+ * fabricated. Returns { query, candidates, selection }.
+ */
+export function parseGeocodeResponse(jsonText, query) {
+  let doc;
+  try {
+    doc = JSON.parse(jsonText);
+  } catch {
+    throw new Error("住所検索の応答を読み取れませんでした（JSON形式ではありません）");
+  }
+  if (!Array.isArray(doc)) {
+    throw new Error("住所検索の応答形式が不正です（配列ではありません）");
+  }
+  if (doc.length === 0) {
+    throw new Error(
+      "住所の候補が見つかりませんでした。都道府県から詳しく指定するか、緯度・経度を手入力してください",
+    );
+  }
+  const candidates = [];
+  const seen = new Set();
+  for (const feature of doc) {
+    const title = feature?.properties?.title;
+    const coords = feature?.geometry?.coordinates;
+    if (typeof title !== "string" || title.trim().length === 0) continue;
+    if (!Array.isArray(coords) || coords.length < 2) continue;
+    const [lon, lat] = coords;
+    if (!isValidCoordinates(lat, lon)) continue;
+    const candidate = { title: title.trim(), lat, lon };
+    const key = `${candidate.title}\0${candidate.lat}\0${candidate.lon}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    candidates.push(candidate);
+  }
+  if (candidates.length === 0) {
+    throw new Error("住所検索の応答に使える候補がありませんでした");
+  }
+  return { query, candidates, selection: selectGeocodeCandidate(query, candidates) };
+}
+
+/**
+ * Prefecture whose name prefixes a candidate title, or null. Used to
+ * switch the dataset selection to the matched prefecture (disclosed
+ * in the UI) instead of searching the wrong prefecture's data.
+ */
+export function prefectureForTitle(title) {
+  if (typeof title !== "string") return null;
+  return PREFECTURES.find((p) => title.startsWith(p.name)) ?? null;
+}
+
+/**
+ * Hazard coloring at a coordinate (online only, explicit button press).
+ *
+ * Mirrors @safety-kit-jp/core hazard.ts semantics: raster tiles from
+ * the Hazard Map Portal open data (GSI), one tile per layer at zoom
+ * 17, read the pixel for the coordinate. Fail-closed: "not-colored"
+ * and "no-tile" NEVER mean safe — coverage is partial and a missing
+ * tile cannot be distinguished from "no hazard area in this tile".
+ * Legend interpretation (inundation-depth band / landslide zone kind)
+ * only on an exact opaque legend-color match, exactly as core; any
+ * other color is left uninterpreted rather than guessed.
+ *
+ * Privacy: fetching a tile sends its z/x/y to disaportaldata.gsi.go.jp,
+ * which reveals the approximate area (a zoom-17 tile is a few hundred
+ * metres across) but not the exact coordinate or pixel. That is why
+ * this runs only on an explicit button press, is disclosed in the UI,
+ * and results are never stored or cached (the service worker does not
+ * handle cross-origin requests). Offline it is simply unavailable.
+ */
+export const HAZARD_OPENDATA_URL =
+  "https://disaportal.gsi.go.jp/hazardmap/copyright/opendata.html";
+export const HAZARD_SOURCE_NAME = "ハザードマップポータルサイト（国土地理院）";
+export const HAZARD_DISCLAIMER =
+  "出典：ハザードマップポータルサイト（国土地理院）。" +
+  "掲載範囲は都道府県・市町村により異なり、着色なし・タイルなしは安全を意味しません。" +
+  "最新の詳細は各市町村のハザードマップをご確認ください。";
+export const HAZARD_TILE_SIZE_PX = 256;
+export const HAZARD_ZOOM = 17;
+
+/** Same layers / official names / tile templates as core HAZARD_LAYERS. */
+export const HAZARD_LAYERS = [
+  {
+    id: "flood-l2",
+    labelJa: "洪水浸水想定区域（想定最大規模）",
+    urlTemplate:
+      "https://disaportaldata.gsi.go.jp/raster/01_flood_l2_shinsuishin_data/{z}/{x}/{y}.png",
+  },
+  {
+    id: "tsunami",
+    labelJa: "津波浸水想定",
+    urlTemplate:
+      "https://disaportaldata.gsi.go.jp/raster/04_tsunami_newlegend_data/{z}/{x}/{y}.png",
+  },
+  {
+    id: "storm-surge-l2",
+    labelJa: "高潮浸水想定区域",
+    urlTemplate:
+      "https://disaportaldata.gsi.go.jp/raster/03_hightide_l2_shinsuishin_data/{z}/{x}/{y}.png",
+  },
+  {
+    id: "landslide-debris-flow",
+    labelJa: "土砂災害警戒区域（土石流）",
+    urlTemplate:
+      "https://disaportaldata.gsi.go.jp/raster/05_dosekiryukeikaikuiki/{z}/{x}/{y}.png",
+  },
+  {
+    id: "landslide-steep-slope",
+    labelJa: "土砂災害警戒区域（急傾斜地の崩壊）",
+    urlTemplate:
+      "https://disaportaldata.gsi.go.jp/raster/05_kyukeishakeikaikuiki/{z}/{x}/{y}.png",
+  },
+  {
+    id: "landslide-landslide",
+    labelJa: "土砂災害警戒区域（地すべり）",
+    urlTemplate:
+      "https://disaportaldata.gsi.go.jp/raster/05_jisuberikeikaikuiki/{z}/{x}/{y}.png",
+  },
+];
+
+/**
+ * Slippy-map tile + pixel for a coordinate (core tilePixelForLatLon
+ * parity). Returns null on invalid input instead of guessing.
+ */
+export function hazardTilePixelForLatLon(lat, lon, zoom = HAZARD_ZOOM) {
+  if (!Number.isFinite(lat) || lat < -85.05112878 || lat > 85.05112878) {
+    return null;
+  }
+  if (!Number.isFinite(lon) || lon < -180 || lon > 180) return null;
+  if (!Number.isInteger(zoom) || zoom < 2 || zoom > 17) return null;
+  const n = 2 ** zoom;
+  const xFloat = ((lon + 180) / 360) * n;
+  const latRad = (lat * Math.PI) / 180;
+  const yFloat =
+    ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n;
+  const tileX = Math.min(Math.floor(xFloat), n - 1);
+  const tileY = Math.min(Math.max(Math.floor(yFloat), 0), n - 1);
+  return {
+    zoom,
+    tileX,
+    tileY,
+    pixelX: Math.min(
+      Math.floor((xFloat - tileX) * HAZARD_TILE_SIZE_PX),
+      HAZARD_TILE_SIZE_PX - 1,
+    ),
+    pixelY: Math.min(
+      Math.floor((yFloat - tileY) * HAZARD_TILE_SIZE_PX),
+      HAZARD_TILE_SIZE_PX - 1,
+    ),
+  };
+}
+
+/** Tile URL for a known layer, or null for unknown layer / bad tile. */
+export function hazardTileUrl(layer, tile) {
+  const known = HAZARD_LAYERS.find((l) => l.id === layer?.id);
+  if (!known || known.urlTemplate !== layer.urlTemplate) return null;
+  if (
+    !tile ||
+    !Number.isInteger(tile.zoom) || tile.zoom < 2 || tile.zoom > 17 ||
+    !Number.isInteger(tile.tileX) || tile.tileX < 0 ||
+    !Number.isInteger(tile.tileY) || tile.tileY < 0
+  ) {
+    return null;
+  }
+  return known.urlTemplate
+    .replace("{z}", String(tile.zoom))
+    .replace("{x}", String(tile.tileX))
+    .replace("{y}", String(tile.tileY));
+}
+
+const depthBand = (labelJa, minMeters, maxMeters) => ({
+  labelJa,
+  minMeters,
+  maxMeters,
+});
+
+// Official inundation-depth legend palette (core DEPTH_BANDS parity).
+// Flood / storm-surge municipalities publish standard or detailed
+// legends where two colors differ, so those use the wider band that is
+// true under both; tsunami is always the detailed 8-band legend.
+const DEPTH_BANDS = [
+  { rgb: [255, 255, 179], wide: depthBand("0.3m未満", 0, 0.3), detailed: depthBand("0.3m未満", 0, 0.3) },
+  { rgb: [247, 245, 169], wide: depthBand("0.5m未満", 0, 0.5), detailed: depthBand("0.3m以上0.5m未満", 0.3, 0.5) },
+  { rgb: [248, 225, 166], wide: depthBand("0.5m以上1.0m未満", 0.5, 1), detailed: depthBand("0.5m以上1.0m未満", 0.5, 1) },
+  { rgb: [255, 216, 192], wide: depthBand("0.5m以上3.0m未満", 0.5, 3), detailed: depthBand("1.0m以上3.0m未満", 1, 3) },
+  { rgb: [255, 183, 183], wide: depthBand("3.0m以上5.0m未満", 3, 5), detailed: depthBand("3.0m以上5.0m未満", 3, 5) },
+  { rgb: [255, 145, 145], wide: depthBand("5.0m以上10.0m未満", 5, 10), detailed: depthBand("5.0m以上10.0m未満", 5, 10) },
+  { rgb: [242, 133, 201], wide: depthBand("10.0m以上20.0m未満", 10, 20), detailed: depthBand("10.0m以上20.0m未満", 10, 20) },
+  { rgb: [220, 122, 220], wide: depthBand("20.0m以上", 20, null), detailed: depthBand("20.0m以上", 20, null) },
+];
+
+function isRgba(rgba) {
+  return (
+    rgba !== null && typeof rgba === "object" &&
+    [rgba.r, rgba.g, rgba.b, rgba.a].every(
+      (v) => Number.isInteger(v) && v >= 0 && v <= 255,
+    )
+  );
+}
+
+/**
+ * Inundation-depth band for an exact opaque legend color, else
+ * undefined (landslide layers, semi-transparent edge pixels, unknown
+ * colors and malformed input are never guessed). Core parity.
+ */
+export function inundationDepthBandForPixel(layerId, rgba) {
+  if (
+    (layerId !== "flood-l2" && layerId !== "tsunami" &&
+      layerId !== "storm-surge-l2") ||
+    !isRgba(rgba) || rgba.a !== 255
+  ) {
+    return undefined;
+  }
+  const entry = DEPTH_BANDS.find(
+    (e) => e.rgb[0] === rgba.r && e.rgb[1] === rgba.g && e.rgb[2] === rgba.b,
+  );
+  return layerId === "tsunami" ? entry?.detailed : entry?.wide;
+}
+
+// Official landslide legend palettes per layer (core parity). The
+// planned-zone dotted outline color is deliberately uninterpreted.
+const LANDSLIDE_ZONES = {
+  "landslide-debris-flow": [
+    { rgb: [165, 0, 33], kind: "special-warning", designation: "designated" },
+    { rgb: [183, 51, 77], kind: "special-warning", designation: "planned" },
+    { rgb: [230, 200, 50], kind: "warning", designation: "designated" },
+    { rgb: [235, 211, 91], kind: "warning", designation: "planned" },
+  ],
+  "landslide-steep-slope": [
+    { rgb: [250, 40, 0], kind: "special-warning", designation: "designated" },
+    { rgb: [251, 83, 51], kind: "special-warning", designation: "planned" },
+    { rgb: [250, 230, 0], kind: "warning", designation: "designated" },
+    { rgb: [251, 235, 51], kind: "warning", designation: "planned" },
+  ],
+  "landslide-landslide": [
+    { rgb: [180, 0, 40], kind: "special-warning", designation: "designated" },
+    { rgb: [195, 51, 83], kind: "special-warning", designation: "planned" },
+    { rgb: [255, 153, 0], kind: "warning", designation: "designated" },
+    { rgb: [255, 173, 51], kind: "warning", designation: "planned" },
+  ],
+};
+
+/** Landslide warning-zone kind for an exact opaque legend color. */
+export function landslideZoneForPixel(layerId, rgba) {
+  if (!isRgba(rgba) || rgba.a !== 255) return undefined;
+  const entry = LANDSLIDE_ZONES[layerId]?.find(
+    (e) => e.rgb[0] === rgba.r && e.rgb[1] === rgba.g && e.rgb[2] === rgba.b,
+  );
+  if (!entry) return undefined;
+  const kindJa =
+    entry.kind === "special-warning"
+      ? "土砂災害特別警戒区域"
+      : "土砂災害警戒区域";
+  const designationJa = entry.designation === "designated" ? "指定済" : "指定予定";
+  return {
+    labelJa: `${kindJa}（${designationJa}）`,
+    kind: entry.kind,
+    designation: entry.designation,
+  };
+}
+
+/**
+ * User-facing label for one layer result:
+ * { status: "colored"|"not-colored"|"no-tile"|"error", rgba?,
+ *   depthBand?, landslideZone? }.
+ * Never says "safe": absence of coloring is unknown, not safety.
+ */
+export function hazardResultLabel(result) {
+  switch (result?.status) {
+    case "colored":
+      if (result.depthBand?.labelJa) {
+        return `着色あり（浸水深 ${result.depthBand.labelJa}）`;
+      }
+      if (result.landslideZone?.labelJa) {
+        return `着色あり（${result.landslideZone.labelJa}）`;
+      }
+      return "着色あり（凡例色と一致しないため区分は不明）";
+    case "not-colored":
+      return "着色なし（掲載データに着色が無いという意味で、安全を意味しません）";
+    case "no-tile":
+      return "タイルなし（不明。安全を意味しません）";
+    default:
+      return "取得失敗（不明）";
+  }
 }

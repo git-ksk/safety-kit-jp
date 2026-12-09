@@ -1,9 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  DOWNLOAD_TIMEOUT_MS,
+  convertCsv,
+  downloadCsv,
   isDataUnchanged,
   manifestsEqualIgnoringRetrievedAt,
   parseCsv,
+  validateSanity,
 } from "../scripts/update-data.mjs";
 
 const manifest = (overrides = {}) => ({
@@ -52,4 +56,106 @@ test("parseCsv handles quoted fields with commas", () => {
     ["a", "b,c"],
     ["d", "e"],
   ]);
+});
+
+test("downloadCsv bounds the download with a timeout signal", async () => {
+  let seen;
+  const fetchImpl = async (url, init) => {
+    seen = { url, init };
+    return { ok: true, status: 200, text: async () => "a,b\n" };
+  };
+  assert.equal(await downloadCsv("https://example.invalid/x.csv", fetchImpl), "a,b\n");
+  assert.ok(seen.init.signal instanceof AbortSignal);
+  assert.equal(seen.init.signal.aborted, false);
+  assert.ok(DOWNLOAD_TIMEOUT_MS > 0);
+});
+
+test("downloadCsv fails closed on HTTP errors", async () => {
+  const fetchImpl = async () => ({ ok: false, status: 503, text: async () => "" });
+  await assert.rejects(
+    downloadCsv("https://example.invalid/x.csv", fetchImpl),
+    /HTTP 503/,
+  );
+});
+
+// --- sanity checks (fail-closed beyond empty/>50% drop) ---
+const HEADER =
+  "共通ID,都道府県名及び市町村名,施設・場所名,住所,緯度,経度," +
+  "洪水,崖崩れ、土石流及び地滑り,高潮,地震,津波,大規模な火事,内水氾濫,火山現象";
+const PREFS = [
+  "北海道","青森県","岩手県","宮城県","秋田県","山形県","福島県","茨城県","栃木県","群馬県",
+  "埼玉県","千葉県","東京都","神奈川県","新潟県","富山県","石川県","福井県","山梨県","長野県",
+  "岐阜県","静岡県","愛知県","三重県","滋賀県","京都府","大阪府","兵庫県","奈良県","和歌山県",
+  "鳥取県","島根県","岡山県","広島県","山口県","徳島県","香川県","愛媛県","高知県","福岡県",
+  "佐賀県","長崎県","熊本県","大分県","宮崎県","鹿児島県","沖縄県",
+];
+const csvFor = (mutate = () => {}) => {
+  const rows = PREFS.map((pref, i) => {
+    const cells = [
+      `id${i}`, `${pref}市`, `施設${i}`, "住所", "35.0", "139.0",
+      "1", "1", "1", "1", "1", "1", "1", "1",
+    ];
+    mutate(cells, pref, i);
+    return cells.join(",");
+  });
+  return [HEADER, ...rows].join("\n");
+};
+const sanityInput = (emergencyCsv, shelterCsv = csvFor(), existingManifest = null) => {
+  const emergency = convertCsv(emergencyCsv, 0, true);
+  const shelter = convertCsv(shelterCsv, 1, false);
+  const prefectureCounts = {};
+  for (const pref of PREFS) {
+    prefectureCounts[pref] =
+      (emergency.byPref.get(pref)?.length ?? 0) +
+      (shelter.byPref.get(pref)?.length ?? 0);
+  }
+  return { emergency, shelter, prefectureCounts, existingManifest };
+};
+
+test("validateSanity passes plausible data and reports deltas/skipped/mask", () => {
+  const existing = {
+    counts: { emergency: 47, shelter: 47 },
+    prefectureCounts: Object.fromEntries(PREFS.map((p) => [p, 2])),
+  };
+  const summary = validateSanity(sanityInput(csvFor(), csvFor(), existing));
+  assert.equal(summary.counts.emergency, 47);
+  assert.match(summary.lines.join("\n"), /skippedEmergency=0/);
+  assert.match(summary.lines.join("\n"), /disasterMask zero=0/);
+  assert.match(summary.lines.join("\n"), /per-prefecture counts unchanged/);
+});
+
+test("validateSanity refuses a vanished/shrunken prefecture", () => {
+  const noTokyo = (cells, pref) => { if (pref === "東京都") cells[1] = "不明市"; };
+  assert.throws(
+    () => validateSanity(sanityInput(csvFor(noTokyo), csvFor(noTokyo))),
+    /東京都 has 0 rows/,
+  );
+  const existing = {
+    counts: { emergency: 47, shelter: 47 },
+    prefectureCounts: Object.fromEntries(
+      PREFS.map((p) => [p, p === "東京都" ? 200 : 2]),
+    ),
+  };
+  assert.throws(
+    () => validateSanity(sanityInput(csvFor(), csvFor(), existing)),
+    /東京都 dropped from 200 to 2/,
+  );
+});
+
+test("validateSanity refuses skipped/coordinate/mask format shifts", () => {
+  const swapped = (cells) => { cells[4] = "139.0"; cells[5] = "35.0"; };
+  assert.throws(
+    () => validateSanity(sanityInput(csvFor(swapped))),
+    /skipped rows surged|dataset is empty/,
+  );
+  const circled = (cells) => { for (let i = 6; i < 14; i++) cells[i] = "○"; };
+  assert.throws(
+    () => validateSanity(sanityInput(csvFor(circled))),
+    /other than "1"\/"0"\/blank|disasterMask=0 surged|0 designated sites/,
+  );
+  const noVolcano = (cells) => { cells[13] = ""; };
+  assert.throws(
+    () => validateSanity(sanityInput(csvFor(noVolcano))),
+    /火山現象 has 0 designated sites/,
+  );
 });

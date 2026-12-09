@@ -107,6 +107,7 @@ export {
   formatWarnings,
   isWarningLocale,
   localizeWarning,
+  warningLevelForKind,
 } from "./i18n.js";
 export type {
   LocalizedWarning,

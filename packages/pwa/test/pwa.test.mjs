@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import {
   CACHE_PREFIX,
   DATA_CACHE,
+  HAZARD_LAYERS,
   PREFECTURES,
   SHELL_CACHE,
   SHELL_FILES,
@@ -16,12 +17,24 @@ import {
   dataFreshness,
   formatDistance,
   haversineKm,
+  hazardResultLabel,
+  hazardTilePixelForLatLon,
+  hazardTileUrl,
+  inundationDepthBandForPixel,
+  landslideZoneForPixel,
   isOwnCacheName,
+  normalizeAddressForMatch,
   parseCoordinateInput,
+  parseGeocodeResponse,
+  parsePetStatusOverlay,
   parsePrefectureData,
   parseRow,
+  petStatusForShelter,
+  petStatusLabel,
+  prefectureForTitle,
   refreshPlan,
   searchRecords,
+  selectGeocodeCandidate,
   staleOwnCacheNames,
   validatePrefectureAgainstManifest,
 } from "../public/logic.js";
@@ -260,11 +273,12 @@ test("cache cleanup is scoped to this app's prefix, never other apps", () => {
   assert.ok(activate.includes("key !== DATA_CACHE"));
 });
 
-test("refreshPlan covers shell + manifest + selected prefecture only", () => {
+test("refreshPlan covers shell + manifest + pet overlay + selected prefecture only", () => {
   const plan = refreshPlan("14");
   assert.deepEqual(plan.shell, SHELL_FILES);
   assert.ok(!plan.shell.some((f) => f.includes("data/")), "no data in shell");
   assert.equal(plan.manifest, "data/manifest.json");
+  assert.equal(plan.pet, "data/pet-status.json");
   assert.equal(plan.prefecture, "data/14.json");
   assert.throws(() => refreshPlan("99"));
   assert.throws(() => refreshPlan(""));
@@ -319,14 +333,27 @@ test("forced refresh bypasses caches, validates before replacing saved data", ()
   assert.ok(load.indexOf("parsePrefectureData") < load.indexOf("cache.put"));
 });
 
-test("UI shows attribution/disclaimer and makes no external calls", () => {
+test("UI shows attribution/disclaimer; external calls are explicit buttons only", () => {
   const html = readPublic("index.html");
   assert.ok(html.includes("出典：国土地理院"));
   assert.ok(html.includes("公式の緊急速報"));
   assert.ok(html.includes("県境"), "prefecture-border limitation is disclosed");
   assert.ok(html.includes('id="data-date"'), "data date is shown");
   const app = readPublic("app.js");
-  assert.ok(!/fetch\(\s*["'`]https?:/.test(app), "no external fetch");
+  // External requests are only the user-pressed GSI address search and
+  // hazard tile fetches, built from logic.js constants — no other
+  // external fetch, and address/coords/results are never persisted.
+  assert.ok(!/fetch\(\s*["'`]https?:/.test(app), "no hardcoded external fetch");
+  assert.ok(app.includes("GSI_ADDRESS_SEARCH_URL"), "geocode endpoint from logic.js");
+  assert.ok(html.includes('id="address"'), "address input exists");
+  assert.ok(html.includes("住所文字列が国土地理院"), "address sending is disclosed");
+  assert.ok(html.includes("CSISシンプルジオコーディング実験"), "CSIS notice shown");
+  assert.ok(app.includes("hazardTileUrl"), "hazard tile URL from logic.js");
+  assert.ok(html.includes('id="hazard"'), "hazard button exists");
+  assert.ok(html.includes("タイルの座標"), "tile-coordinate sending is disclosed");
+  assert.ok(html.includes("着色なし・タイルなしは安全を意味しません"));
+  assert.ok(html.includes("出典：ハザードマップポータルサイト（国土地理院）"));
+  assert.ok(!app.includes("localStorage.setItem(PREF_KEY, els.address"), "address not persisted");
   assert.ok(!app.includes("localStorage.setItem(PREF_KEY, els.lat"), "coords not persisted");
   assert.equal(PREFECTURES.length, 47);
   assert.equal(PREFECTURES[13].name, "神奈川県");
@@ -344,7 +371,7 @@ test("build script assembles a complete dist/ with validated data", () => {
       "index.html", "app.js", "logic.js", "style.css",
       "manifest.webmanifest", "service-worker.js",
       "icons/icon.svg", "icons/icon-192.png", "icons/icon-512.png",
-      "data/manifest.json",
+      "data/manifest.json", "data/pet-status.json",
     ]) {
       assert.ok(existsSync(join(out, file)), `dist misses ${file}`);
     }
@@ -357,6 +384,18 @@ test("build script assembles a complete dist/ with validated data", () => {
     const manifest = JSON.parse(readFileSync(join(out, "data", "manifest.json"), "utf8"));
     assert.ok(manifest.source.attribution.includes("国土地理院"));
     assert.ok(manifest.retrievedAt);
+    // The pet overlay shipped in dist/ must pass the same validation
+    // the app applies at runtime, with sourced records only.
+    const pet = parsePetStatusOverlay(
+      JSON.parse(readFileSync(join(out, "data", "pet-status.json"), "utf8")),
+    );
+    assert.equal(
+      pet.coverage.records,
+      pet.coverage.allowed + pet.coverage.notAllowed,
+    );
+    for (const record of pet.records) {
+      assert.ok(record.source.name && record.source.url && record.source.retrievedAt);
+    }
     // Every file the service worker precaches exists in dist/.
     const sw = readFileSync(join(out, "service-worker.js"), "utf8");
     const shellBlock = sw.match(/SHELL_FILES = \[([\s\S]*?)\]/)[1];
@@ -395,4 +434,345 @@ test("parsePrefectureData carries the file generation date, null when absent", (
     prefecture: "神奈川県", code: "14", retrievedAt: "garbage", rows: [row],
   });
   assert.equal(garbage.retrievedAt, null);
+});
+
+// Pet-accompaniment overlay fixtures (sourced records only).
+const petSource = {
+  name: "松戸市「風水害時の避難所開設基準について」",
+  url: "https://www.city.matsudo.chiba.jp/kurashi/anzen_anshin/sonae/hinanbasho/saigai_hinanjo.html",
+  retrievedAt: "2026-12-09",
+};
+const petRecords = [
+  {
+    commonId: "E1", name: "近い津波避難場所", status: "allowed",
+    note: "風水害時のみ", source: petSource,
+  },
+  {
+    commonId: "E2", name: "遠い洪水避難場所", status: "not-allowed",
+    source: petSource,
+  },
+];
+
+test("parsePetStatusOverlay validates sourced records and counts coverage", () => {
+  const parsed = parsePetStatusOverlay({ version: 1, records: petRecords });
+  assert.deepEqual(parsed.coverage, { records: 2, allowed: 1, notAllowed: 1 });
+  assert.deepEqual(
+    parsePetStatusOverlay({ version: 1, records: [] }).coverage,
+    { records: 0, allowed: 0, notAllowed: 0 },
+  );
+});
+
+test("parsePetStatusOverlay fails closed on unsourced or malformed records", () => {
+  const bad = (records) => () => parsePetStatusOverlay({ version: 1, records });
+  assert.throws(() => parsePetStatusOverlay(null));
+  assert.throws(() => parsePetStatusOverlay({ version: 2, records: [] }));
+  assert.throws(() => parsePetStatusOverlay({ version: 1, records: {} }));
+  // unknown is derived, never stored.
+  assert.throws(bad([{ ...petRecords[0], status: "unknown" }]));
+  // Source name / URL / verification date are all required.
+  assert.throws(bad([{ ...petRecords[0], source: { ...petSource, name: "" } }]));
+  assert.throws(bad([{ ...petRecords[0], source: { ...petSource, url: "ftp://x" } }]));
+  assert.throws(bad([{ ...petRecords[0], source: { ...petSource, retrievedAt: "nope" } }]));
+  assert.throws(bad([{ name: "x", status: "allowed", source: petSource }]),
+    "needs commonId or coordinates");
+  assert.throws(bad([petRecords[0], petRecords[0]]), "duplicate commonId");
+});
+
+test("petStatusForShelter: sourced status, unknown when unmatched or conflicting", () => {
+  assert.equal(petStatusForShelter(records[0], petRecords).status, "allowed");
+  assert.equal(petStatusForShelter(records[0], petRecords).source.name, petSource.name);
+  assert.equal(petStatusForShelter(records[0], petRecords).note, "風水害時のみ");
+  assert.equal(petStatusForShelter(records[1], petRecords).status, "not-allowed");
+  // No matching record: unknown, never not-allowed.
+  assert.deepEqual(petStatusForShelter(records[2], petRecords), { status: "unknown" });
+  assert.deepEqual(petStatusForShelter(records[0], []), { status: "unknown" });
+  // Name + coordinates fallback (no commonId on the record).
+  const byName = [{
+    name: "中間の指定避難所", lat: 35.4401, lon: 139.6401,
+    status: "allowed", source: petSource,
+  }];
+  assert.equal(petStatusForShelter(records[2], byName).status, "allowed");
+  const farAway = [{ ...byName[0], lat: 36.5, lon: 140.5 }];
+  assert.equal(petStatusForShelter(records[2], farAway).status, "unknown");
+  // Disagreeing matches: unknown, not a guess.
+  const conflicting = [
+    { name: "中間の指定避難所", lat: 35.44, lon: 139.64, status: "allowed", source: petSource },
+    { name: "中間の指定避難所", lat: 35.44, lon: 139.64, status: "not-allowed", source: petSource },
+  ];
+  assert.equal(petStatusForShelter(records[2], conflicting).status, "unknown");
+  // A malformed record that would have matched poisons to unknown.
+  const malformed = [{ commonId: "E1", name: "近い津波避難場所", status: "allowed" }];
+  assert.equal(petStatusForShelter(records[0], malformed).status, "unknown");
+  assert.equal(petStatusLabel("allowed"), "可");
+  assert.equal(petStatusLabel("not-allowed"), "不可");
+  assert.equal(petStatusLabel("unknown"), "不明");
+  assert.equal(petStatusLabel(undefined), "不明");
+});
+
+test("searchRecords attaches pet status; pet-only filter passes sourced allowed only", () => {
+  const hits = searchRecords(records, {
+    lat: 35.4657, lon: 139.6223, petRecords,
+  });
+  const byName = Object.fromEntries(hits.map((h) => [h.name, h.pet]));
+  assert.equal(byName["近い津波避難場所"].status, "allowed");
+  assert.equal(byName["遠い洪水避難場所"].status, "not-allowed");
+  assert.equal(byName["中間の指定避難所"].status, "unknown");
+  assert.ok(hits.every((h) => h.pet.dataAvailable === true));
+
+  const petOnly = searchRecords(records, {
+    lat: 35.4657, lon: 139.6223, petAccompanied: true, petRecords,
+  });
+  assert.deepEqual(petOnly.map((h) => h.name), ["近い津波避難場所"]);
+});
+
+test("searchRecords pet handling fails closed when overlay is unavailable", () => {
+  // No overlay loaded: search still works, pet is unknown/取得失敗 —
+  // never a guessed allowed or not-allowed.
+  for (const petRecordsArg of [undefined, null]) {
+    const hits = searchRecords(records, {
+      lat: 35.4657, lon: 139.6223, petRecords: petRecordsArg,
+    });
+    assert.equal(hits.length, 3);
+    assert.ok(hits.every(
+      (h) => h.pet.status === "unknown" && h.pet.dataAvailable === false,
+    ));
+  }
+  // The pet-only filter must not silently return unfiltered hits.
+  assert.throws(() => searchRecords(records, {
+    lat: 35.4657, lon: 139.6223, petAccompanied: true, petRecords: null,
+  }));
+  assert.throws(() => searchRecords(records, {
+    lat: 35.4657, lon: 139.6223, petAccompanied: "yes", petRecords,
+  }));
+  assert.throws(() => searchRecords(records, {
+    lat: 35.4657, lon: 139.6223, petRecords: "nope",
+  }));
+});
+
+test("UI exposes pet display/filter with unknown-is-not-not-allowed wording", () => {
+  const html = readPublic("index.html");
+  assert.ok(html.includes('id="pet-only"'), "pet-only toggle exists");
+  assert.ok(html.includes('id="pet-status"'), "pet coverage status exists");
+  assert.ok(html.includes("不明は同行不可という意味ではありません"));
+  assert.ok(html.includes("ペット同行可のみ"));
+  const app = readPublic("app.js");
+  assert.ok(app.includes('fetch("data/pet-status.json", { signal: controller.signal })'), "overlay is fetched same-origin with a timeout");
+  assert.ok(app.includes("parsePetStatusOverlay"), "overlay is validated before use/save");
+  // Validate-before-save for the pet overlay, same as prefecture data.
+  const loadPet = app.slice(
+    app.indexOf("async function loadPetData"),
+    app.indexOf("async function fetchAndCachePrefecture"),
+  );
+  assert.ok(loadPet.indexOf("parsePetStatusOverlay") < loadPet.indexOf("cache.put"));
+  assert.ok(app.includes("ペット同行データを取得できませんでした"), "fetch failure is disclosed");
+  assert.ok(app.includes("確認日:"), "sourced hits show the verification date");
+  // Service worker runtime-caches data/*.json but never precaches it;
+  // pet-status.json is excluded from SWR overwrite (validate-before-save,
+  // covered by its own test below).
+  const sw = readPublic("service-worker.js");
+  assert.ok(sw.includes("\\/data\\/[^/]+\\.json$"), "data runtime cache covers pet overlay");
+  const shellBlock = sw.match(/SHELL_FILES = \[([\s\S]*?)\]/)[1];
+  assert.ok(!shellBlock.includes("pet-status"), "pet overlay is not precached");
+});
+
+test("geocode: parse + fail-closed selection mirrors core semantics", () => {
+  const feature = (title, lat, lon) => ({
+    properties: { title },
+    geometry: { coordinates: [lon, lat] },
+  });
+  const body = (features) => JSON.stringify(features);
+  // Exact match wins among fuzzy candidates.
+  let res = parseGeocodeResponse(body([
+    feature("神奈川県横浜市西区高島", 35.4657, 139.6223),
+    feature("神奈川県横浜市西区高島台", 35.47, 139.63),
+  ]), "神奈川県横浜市西区高島");
+  assert.equal(res.selection.kind, "exact");
+  assert.equal(res.selection.candidate.lat, 35.4657);
+  // Query adds only 番地 detail beyond the title: safe containment.
+  res = parseGeocodeResponse(body([
+    feature("神奈川県横浜市西区高島", 35.4657, 139.6223),
+    feature("東京都港区高輪", 35.63, 139.74),
+  ]), "神奈川県横浜市西区高島2丁目16-1");
+  assert.equal(res.selection.kind, "normalized-match");
+  // City-level title inside a detailed query is NOT auto-adopted.
+  res = parseGeocodeResponse(body([
+    feature("神奈川県横浜市", 35.44, 139.64),
+  ]), "神奈川県横浜市西区高島2丁目");
+  assert.equal(res.selection.kind, "ambiguous");
+  // Lone unrelated candidate is ambiguous, never the first hit.
+  res = parseGeocodeResponse(body([
+    feature("大阪府大阪市北区梅田", 34.7, 135.49),
+  ]), "神奈川県横浜市西区高島");
+  assert.equal(res.selection.kind, "ambiguous");
+  // Kanji numerals normalize for matching.
+  assert.equal(normalizeAddressForMatch("高島二丁目"), "高島2丁目");
+  assert.equal(
+    selectGeocodeCandidate("横浜市西区高島", [
+      { title: "神奈川県横浜市西区高島", lat: 35.4657, lon: 139.6223 },
+    ]).kind,
+    "single",
+  );
+  // Malformed / empty / unusable responses throw, never fabricate.
+  assert.throws(() => parseGeocodeResponse("not json", "x"), /読み取れません/);
+  assert.throws(() => parseGeocodeResponse("{}", "x"), /形式が不正/);
+  assert.throws(() => parseGeocodeResponse("[]", "x"), /候補が見つかりません/);
+  assert.throws(
+    () => parseGeocodeResponse(body([feature("", 35, 139), feature("壊れた候補", 999, 139)]), "x"),
+    /使える候補がありません/,
+  );
+  // Duplicates are removed.
+  res = parseGeocodeResponse(body([
+    feature("神奈川県横浜市西区高島", 35.4657, 139.6223),
+    feature("神奈川県横浜市西区高島", 35.4657, 139.6223),
+  ]), "神奈川県横浜市西区高島");
+  assert.equal(res.candidates.length, 1);
+  // Prefecture detection for dataset switching.
+  assert.equal(prefectureForTitle("神奈川県横浜市西区高島").code, "14");
+  assert.equal(prefectureForTitle("横浜市西区高島"), null);
+  assert.equal(prefectureForTitle(null), null);
+});
+
+
+test("hazard: tile pixel + URL mirror core semantics", () => {
+  // Yokohama station area; same slippy-map math as core tilePixelForLatLon.
+  const tile = hazardTilePixelForLatLon(35.4657, 139.6223);
+  assert.equal(tile.zoom, 17);
+  assert.ok(tile.tileX > 0 && tile.tileY > 0);
+  assert.ok(tile.pixelX >= 0 && tile.pixelX < 256);
+  assert.ok(tile.pixelY >= 0 && tile.pixelY < 256);
+  assert.equal(HAZARD_LAYERS.length, 6);
+  const url = hazardTileUrl(HAZARD_LAYERS[0], tile);
+  assert.equal(
+    url,
+    `https://disaportaldata.gsi.go.jp/raster/01_flood_l2_shinsuishin_data/17/${tile.tileX}/${tile.tileY}.png`,
+  );
+  // Invalid input fails closed instead of guessing a tile.
+  assert.equal(hazardTilePixelForLatLon(999, 139), null);
+  assert.equal(hazardTilePixelForLatLon(35, 999), null);
+  assert.equal(hazardTilePixelForLatLon(Number.NaN, 139), null);
+  assert.equal(hazardTilePixelForLatLon(35, 139, 18), null);
+  assert.equal(hazardTileUrl({ id: "nope", urlTemplate: "https://x/{z}/{x}/{y}.png" }, tile), null);
+  assert.equal(hazardTileUrl(HAZARD_LAYERS[0], null), null);
+  assert.equal(hazardTileUrl(HAZARD_LAYERS[0], { zoom: 17, tileX: -1, tileY: 0 }), null);
+});
+
+test("hazard: legend interpretation is exact-match only (core parity)", () => {
+  const opaque = (r, g, b) => ({ r, g, b, a: 255 });
+  // Two colors differ between standard/detailed legends: flood and
+  // storm-surge report the wider band, tsunami the exact detailed one.
+  assert.equal(
+    inundationDepthBandForPixel("flood-l2", opaque(247, 245, 169)).labelJa,
+    "0.5m未満",
+  );
+  assert.equal(
+    inundationDepthBandForPixel("tsunami", opaque(247, 245, 169)).labelJa,
+    "0.3m以上0.5m未満",
+  );
+  assert.equal(
+    inundationDepthBandForPixel("storm-surge-l2", opaque(255, 216, 192)).labelJa,
+    "0.5m以上3.0m未満",
+  );
+  assert.equal(
+    inundationDepthBandForPixel("flood-l2", opaque(220, 122, 220)).maxMeters,
+    null,
+  );
+  // Semi-transparent, unknown color, wrong layer, malformed: no guess.
+  assert.equal(
+    inundationDepthBandForPixel("flood-l2", { r: 247, g: 245, b: 169, a: 128 }),
+    undefined,
+  );
+  assert.equal(inundationDepthBandForPixel("flood-l2", opaque(1, 2, 3)), undefined);
+  assert.equal(
+    inundationDepthBandForPixel("landslide-debris-flow", opaque(247, 245, 169)),
+    undefined,
+  );
+  assert.equal(inundationDepthBandForPixel("flood-l2", null), undefined);
+  // Landslide palettes are per-layer; another layer's color is not read.
+  assert.equal(
+    landslideZoneForPixel("landslide-debris-flow", opaque(165, 0, 33)).labelJa,
+    "土砂災害特別警戒区域（指定済）",
+  );
+  assert.equal(
+    landslideZoneForPixel("landslide-steep-slope", opaque(165, 0, 33)),
+    undefined,
+  );
+  assert.equal(
+    landslideZoneForPixel("landslide-landslide", { r: 255, g: 153, b: 0, a: 10 }),
+    undefined,
+  );
+});
+
+test("hazard: result labels never say safe", () => {
+  assert.match(
+    hazardResultLabel({ status: "colored", depthBand: { labelJa: "3.0m以上5.0m未満" } }),
+    /着色あり（浸水深 3\.0m以上5\.0m未満）/,
+  );
+  assert.match(hazardResultLabel({ status: "colored" }), /区分は不明/);
+  for (const status of ["not-colored", "no-tile", "error", "bogus", undefined]) {
+    const label = hazardResultLabel({ status });
+    assert.ok(!label.startsWith("安全"), `${status}: ${label}`);
+  }
+  assert.match(hazardResultLabel({ status: "not-colored" }), /安全を意味しません/);
+  assert.match(hazardResultLabel({ status: "no-tile" }), /不明/);
+  assert.match(hazardResultLabel(null), /取得失敗（不明）/);
+});
+
+test("external fetches are no-store/no-referrer/omit; geocode pref not persisted", () => {
+  const app = readPublic("app.js");
+  assert.ok(app.includes('cache: "no-store"'));
+  assert.ok(app.includes('referrerPolicy: "no-referrer"'));
+  assert.ok(app.includes('credentials: "omit"'));
+  assert.equal(app.match(/\.\.\.EXTERNAL_FETCH_OPTIONS/g).length, 2);
+  const apply = app.slice(
+    app.indexOf("function applyGeocodeCandidate"),
+    app.indexOf("async function onGeocode"),
+  );
+  assert.ok(!apply.includes("localStorage.setItem"), "derived prefecture not saved");
+  assert.ok(apply.includes("保存しません"));
+});
+
+test("stale results are invalidated on input change and races are guarded", () => {
+  const app = readPublic("app.js");
+  for (const marker of [
+    "invalidateSearchResults",
+    "invalidateHazardResults",
+    "invalidateGeocodeCandidates",
+    'els.address.addEventListener("input", invalidateGeocodeCandidates)',
+    "generation !== hazardGeneration",
+    "generation !== geocodeGeneration",
+    "対象座標:",
+    "タイル z${tile.zoom}/${tile.tileX}/${tile.tileY}",
+  ]) {
+    assert.ok(app.includes(marker), `missing ${marker}`);
+  }
+});
+
+test("pet overlay load is timeout-bounded, deduped, non-blocking without filter", () => {
+  const app = readPublic("app.js");
+  assert.ok(app.includes("petLoadPromise"), "in-flight load is deduped");
+  const load = app.slice(
+    app.indexOf("async function loadPetDataOnce"),
+    app.indexOf("async function fetchAndCachePrefecture"),
+  );
+  assert.ok(load.includes("AbortController"), "overlay fetch has a timeout");
+  assert.ok(load.includes("controller.abort()"));
+  const search = app.slice(
+    app.indexOf("async function onSearch"),
+    app.indexOf("function onGeolocate"),
+  );
+  assert.ok(search.includes("if (petOnly)"));
+  assert.ok(search.includes("await loadPetData()"));
+  assert.ok(/else if \(petData\.state !== "ready"\) \{\s*\/\/[^\n]*\n(?:\s*\/\/[^\n]*\n)*\s*loadPetData\(\);/.test(search),
+    "non-filtered search retries overlay in background");
+});
+
+test("service worker never SWR-overwrites pet-status (validate-before-save)", () => {
+  const sw = readPublic("service-worker.js");
+  const petIdx = sw.indexOf("pet-status\\.json");
+  const dataIdx = sw.indexOf("[^/]+\\.json");
+  assert.ok(petIdx !== -1 && dataIdx !== -1 && petIdx < dataIdx,
+    "pet-status is handled before the generic data SWR rule");
+  const petBlock = sw.slice(petIdx, dataIdx);
+  assert.ok(!petBlock.includes("cache.put"), "SW does not cache pet-status");
+  assert.ok(petBlock.includes("caches.match"), "offline fallback to validated copy");
 });

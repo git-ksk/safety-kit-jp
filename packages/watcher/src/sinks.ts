@@ -33,6 +33,40 @@ export type WatchEventKind =
   /** Operator-requested test notification (never queued in state). */
   | "test";
 
+/**
+ * Notification urgency tiers: "quiet" （静かな通知）, "normal" （通常）,
+ * "critical" （重大）. Assigned by the watcher from the warning level /
+ * quake scale (see watcher index); sinks express it (ntfy priority +
+ * tags, macOS sound, 【重大】 title prefix) so a critical alert does
+ * not get buried in everyday notifications. A sink may also carry a
+ * minimum urgency (withMinUrgency): events below it are skipped for
+ * that sink only, so e.g. Discord can take normal-and-above while
+ * stdout keeps everything.
+ */
+export type NotificationUrgency = "quiet" | "normal" | "critical";
+
+/** Urgency rank for ordering/comparison: critical (2) > normal (1) > quiet (0). */
+export const URGENCY_RANK: Record<NotificationUrgency, number> = {
+  quiet: 0,
+  normal: 1,
+  critical: 2,
+};
+
+export function isNotificationUrgency(
+  value: unknown,
+): value is NotificationUrgency {
+  return value === "quiet" || value === "normal" || value === "critical";
+}
+
+/** Title prefix marking a critical event, per locale. */
+function criticalPrefix(locale: WarningLocale): string {
+  return locale === "en"
+    ? "[CRITICAL] "
+    : locale === "easy"
+      ? "【とても大事】"
+      : "【重大】";
+}
+
 export interface WatchEvent {
   kind: WatchEventKind;
   /** Stable identity of the underlying warning/quake (see watcher keys). */
@@ -51,6 +85,14 @@ export interface WatchEvent {
    * translated.
    */
   locale?: WarningLocale;
+  /**
+   * Urgency tier (see NotificationUrgency). Optional for backward
+   * compatibility: events restored from state files written before
+   * urgency existed have none, and sinks then keep their previous
+   * expression (no ntfy priority header, no macOS sound, no prefix)
+   * instead of guessing a tier.
+   */
+  urgency?: NotificationUrgency;
 }
 
 /** Short-form disclaimer appended to every relayed message. */
@@ -98,12 +140,21 @@ export function formatEventMessage(event: WatchEvent): string {
   if (locale !== "ja" && locale !== "easy" && locale !== "en") {
     throw new TypeError(`event.locale must be one of ja | easy | en, got ${String(locale)}`);
   }
+  if (event.urgency !== undefined && !isNotificationUrgency(event.urgency)) {
+    throw new TypeError(
+      `event.urgency must be one of quiet | normal | critical, got ${String(event.urgency)}`,
+    );
+  }
   const labels = {
     ja: { time: "発表・発生時刻", source: "出典", retrieved: "取得時刻" },
     easy: { time: "知らせの時刻", source: "出どころ", retrieved: "取った時刻" },
     en: { time: "Announced/occurred", source: "Source", retrieved: "Retrieved" },
   }[locale];
-  const lines = [event.title, event.body];
+  const title =
+    event.urgency === "critical"
+      ? criticalPrefix(locale) + event.title
+      : event.title;
+  const lines = [title, event.body];
   if (event.occurredAt) lines.push(`${labels.time}: ${event.occurredAt}`);
   lines.push(`${labels.source}: ${event.source.name} ${event.source.url}`);
   lines.push(`${labels.retrieved}: ${event.source.retrievedAt}`);
@@ -113,12 +164,69 @@ export function formatEventMessage(event: WatchEvent): string {
   return lines.join("\n");
 }
 
-export type SinkResult = { ok: true } | { ok: false; error: string };
+export type SinkResult =
+  | { ok: true; skipped?: "below-min-urgency" }
+  | { ok: false; error: string };
 
 export interface NotificationSink {
   /** Short sink name for logs, e.g. "stdout" / "ntfy" / "discord" / "macos". */
   name: string;
+  /** Minimum urgency this sink accepts, when filtered (withMinUrgency). */
+  minUrgency?: NotificationUrgency;
   send(event: WatchEvent): Promise<SinkResult>;
+}
+
+/**
+ * Wrap a sink so it only receives events at or above `minUrgency`
+ * (e.g. Discord takes "normal" and above, stdout keeps everything).
+ * A skipped event resolves { ok: true, skipped: "below-min-urgency" }:
+ * filtering is the operator's explicit choice, so it is neither a
+ * failure nor queued for retry — but it is reported as skipped, never
+ * as delivered, so test notifications and logs stay honest.
+ *
+ * Fail-closed edges: an event with an invalid urgency is an error
+ * (never silently dropped or delivered), and a legacy event without
+ * urgency is always delivered — its tier is unknown, and unknown must
+ * not be silenced by a filter.
+ */
+export function withMinUrgency(
+  sink: NotificationSink,
+  minUrgency: NotificationUrgency,
+): Result<NotificationSink> {
+  if (
+    typeof sink !== "object" || sink === null ||
+    typeof sink.name !== "string" || sink.name.length === 0 ||
+    typeof sink.send !== "function"
+  ) {
+    return err("invalid-input", "sink must have a name and a send function");
+  }
+  if (!isNotificationUrgency(minUrgency)) {
+    return err(
+      "invalid-input",
+      `minUrgency must be one of quiet | normal | critical, got ${String(minUrgency)}`,
+    );
+  }
+  return ok(
+    {
+      name: sink.name,
+      minUrgency,
+      async send(event) {
+        if (event?.urgency !== undefined && !isNotificationUrgency(event.urgency)) {
+          return sinkErr(
+            `${sink.name} sink failed: event.urgency must be one of quiet | normal | critical, got ${String(event.urgency)}`,
+          );
+        }
+        if (
+          event?.urgency !== undefined &&
+          URGENCY_RANK[event.urgency] < URGENCY_RANK[minUrgency]
+        ) {
+          return { ok: true, skipped: "below-min-urgency" };
+        }
+        return sink.send(event);
+      },
+    },
+    { name: "", url: "", retrievedAt: new Date().toISOString() },
+  );
 }
 
 function sinkOk(): SinkResult {
@@ -238,20 +346,47 @@ export function createNtfySink(
     {
       name: "ntfy",
       async send(event) {
-        return postToSink(
-          "ntfy",
-          url,
-          {
-            headers: {
-              "content-type": "text/plain; charset=utf-8",
-              // ASCII only: HTTP headers cannot carry the Japanese title.
-              title: "safety-kit-jp",
-              tags: "warning",
-            },
-            body: formatEventMessage(event),
-          },
-          options,
-        );
+        if (
+          event?.urgency !== undefined &&
+          !isNotificationUrgency(event.urgency)
+        ) {
+          return sinkErr(
+            `ntfy sink failed: event.urgency must be one of quiet | normal | critical, got ${String(event.urgency)}`,
+          );
+        }
+        // ntfy priority (docs.ntfy.sh publish API): 1=min, 2=low
+        // (no sound/vibration), 3=default, 4=high (sound + pop-over),
+        // 5=max/urgent. quiet=2, normal=4, critical=5. Tags render
+        // as emoji on the client. Legacy events without urgency keep
+        // the previous expression: no priority header (server
+        // default) and the warning tag.
+        const expression: Record<
+          NotificationUrgency,
+          { priority: string; tags: string }
+        > = {
+          quiet: { priority: "2", tags: "information_source" },
+          normal: { priority: "4", tags: "warning" },
+          critical: { priority: "5", tags: "rotating_light" },
+        };
+        const headers: Record<string, string> = {
+          "content-type": "text/plain; charset=utf-8",
+          // ASCII only: HTTP headers cannot carry the Japanese title.
+          title: "safety-kit-jp",
+          tags: "warning",
+        };
+        if (event.urgency !== undefined) {
+          headers.priority = expression[event.urgency].priority;
+          headers.tags = expression[event.urgency].tags;
+        }
+        let body: string;
+        try {
+          body = formatEventMessage(event);
+        } catch (e) {
+          return sinkErr(
+            `ntfy sink failed: ${(e as Error)?.message ?? String(e)}`,
+          );
+        }
+        return postToSink("ntfy", url, { headers, body }, options);
       },
     },
     { name: "", url: "", retrievedAt: new Date().toISOString() },
@@ -278,7 +413,16 @@ export function createDiscordSink(
     {
       name: "discord",
       async send(event) {
-        const message = formatEventMessage(event);
+        // Sink failures are values, never throws (see module comment):
+        // a malformed event must not crash the loop via this sink.
+        let message: string;
+        try {
+          message = formatEventMessage(event);
+        } catch (e) {
+          return sinkErr(
+            `Discord sink failed: ${(e as Error)?.message ?? String(e)}`,
+          );
+        }
         const content =
           message.length > DISCORD_CONTENT_LIMIT
             ? `${message.slice(0, DISCORD_CONTENT_LIMIT - 1)}…`
@@ -288,7 +432,13 @@ export function createDiscordSink(
           url,
           {
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ content }),
+            // Never ping @everyone/@here/roles/users from warning
+            // text: mentions are disabled at the API level, not just
+            // by not writing them ourselves.
+            body: JSON.stringify({
+              content,
+              allowed_mentions: { parse: [] },
+            }),
           },
           options,
         );
@@ -332,14 +482,39 @@ export function createMacOsSink(
   return {
     name: "macos",
     async send(event) {
+      if (
+        event?.urgency !== undefined &&
+        !isNotificationUrgency(event.urgency)
+      ) {
+        return sinkErr(
+          `macOS notification failed: event.urgency must be one of quiet | normal | critical, got ${String(event.urgency)}`,
+        );
+      }
+      // Sound clause is a fixed literal chosen by urgency (quiet and
+      // legacy no-urgency events stay silent, as before); title/body
+      // still travel as argv, never interpolated into the script.
+      const soundClause =
+        event.urgency === "critical"
+          ? ' sound name "Sosumi"'
+          : event.urgency === "normal"
+            ? ' sound name "Glass"'
+            : "";
       const script =
         "on run argv\n" +
-        "display notification (item 2 of argv) with title (item 1 of argv)\n" +
+        `display notification (item 2 of argv) with title (item 1 of argv)${soundClause}\n` +
         "end run";
+      const locale =
+        event.locale === "easy" || event.locale === "en"
+          ? event.locale
+          : "ja";
+      const title =
+        event.urgency === "critical"
+          ? criticalPrefix(locale) + event.title
+          : event.title;
       const body = `${event.body}\n${SHORT_DISCLAIMER}`;
       let result: { code: number | null; stderr: string };
       try {
-        result = await runner("osascript", ["-e", script, event.title, body]);
+        result = await runner("osascript", ["-e", script, title, body]);
       } catch (e) {
         return sinkErr(
           `macOS notification failed: ${(e as Error)?.message ?? String(e)}`,
@@ -363,6 +538,13 @@ export function createMacOsSink(
 export interface TestNotificationResult {
   /** Names of sinks that accepted the test notification. */
   sent: string[];
+  /**
+   * Names of sinks that skipped it via their minUrgency filter (the
+   * test event is "quiet"). A skipped sink was NOT verified — its
+   * destination may still be misconfigured — so it is reported
+   * separately from `sent`, never counted as delivered.
+   */
+  skipped: string[];
   /** Per-sink failures; other sinks are still tried. */
   failures: { sink: string; error: string }[];
 }
@@ -425,17 +607,21 @@ export async function sendTestNotification(
     },
     occurredAt: now.toISOString(),
     locale,
+    // A configuration check must never ring like a real alert.
+    urgency: "quiet",
   };
   const sent: string[] = [];
+  const skipped: string[] = [];
   const failures: { sink: string; error: string }[] = [];
   for (const sink of sinks) {
     try {
       const res = await sink.send(event);
-      if (res?.ok) sent.push(sink.name);
+      if (res?.ok && res.skipped === "below-min-urgency") skipped.push(sink.name);
+      else if (res?.ok) sent.push(sink.name);
       else failures.push({ sink: sink.name, error: res?.error ?? "sink returned no result" });
     } catch (e) {
       failures.push({ sink: sink.name, error: (e as Error)?.message ?? String(e) });
     }
   }
-  return ok({ sent, failures }, event.source);
+  return ok({ sent, skipped, failures }, event.source);
 }

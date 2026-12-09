@@ -12,6 +12,16 @@ on:
 
 # This workflow needs to push a branch and open a PR, unlike CI which
 # is read-only. Permissions are scoped to this workflow only.
+#
+# Prerequisite outside this file: the repository setting
+# "Allow GitHub Actions to create and approve pull requests"
+# (Settings > Actions > General > Workflow permissions; API field
+# can_approve_pull_request_reviews) must be ON. With it off,
+# `gh pr create` fails with "GitHub Actions is not permitted to
+# create or approve pull requests", even with pull-requests: write
+# below. Checked 2026-12-09: it is ON (enabled by the owner), so
+# PR creation is expected to work; the first scheduled run with a
+# real data diff is still the end-to-end proof.
 permissions:
   contents: write
   pull-requests: write
@@ -29,8 +39,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Credentials are needed to push the data-update branch.
-          persist-credentials: true
+          # No credentials in the checkout: npm ci / update-data /
+          # build / test below run third-party and upstream-derived
+          # code and must not see a write token. The token is
+          # injected only into the final push/PR step's environment.
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -42,7 +55,9 @@ jobs:
         run: npm ci
 
       - name: Download and convert latest GSI data
-        run: npm run update-data
+        run: |
+          cp packages/data/data/manifest.json /tmp/old-manifest.json
+          npm run update-data 2>&1 | tee /tmp/update-data.log
 
       - name: Check for data changes
         id: diff
@@ -80,18 +95,50 @@ jobs:
           git checkout -b "$branch"
           git add packages/data/data
           git commit -m "data: update GSI shelter data ($today)"
+          # The write token exists only in this step's environment
+          # (checkout used persist-credentials: false). gh's git
+          # credential helper reads GH_TOKEN from the environment,
+          # so the token never lands in .git/config or argv.
+          gh auth setup-git
           git push origin "$branch"
           emergency="$(jq -r .counts.emergency packages/data/data/manifest.json)"
           shelter="$(jq -r .counts.shelter packages/data/data/manifest.json)"
+          skipped_emergency="$(jq -r .counts.skippedEmergency packages/data/data/manifest.json)"
+          skipped_shelter="$(jq -r .counts.skippedShelter packages/data/data/manifest.json)"
           retrieved="$(jq -r .retrievedAt packages/data/data/manifest.json)"
+          # Per-prefecture deltas vs the manifest before this update,
+          # plus the update script's sanity lines (skipped counts,
+          # disaster-mask bit counts), so a reviewer can judge
+          # plausibility without downloading the diff.
+          python3 - <<'PYEOF' > /tmp/pref-deltas.md
+          import json
+          old = json.load(open("/tmp/old-manifest.json")).get("prefectureCounts", {})
+          new = json.load(open("packages/data/data/manifest.json")).get("prefectureCounts", {})
+          changed = [
+              f"- {pref}: {old.get(pref, 0)} -> {new.get(pref, 0)} "
+              f"({new.get(pref, 0) - old.get(pref, 0):+d})"
+              for pref in new
+              if new.get(pref, 0) != old.get(pref, 0)
+          ]
+          print("\n".join(changed) if changed else "- (per-prefecture counts unchanged)")
+          PYEOF
+          grep '^sanity:' /tmp/update-data.log > /tmp/sanity.md || echo "(no sanity lines captured)" > /tmp/sanity.md
           cat > /tmp/pr-body.md <<EOF
           Automated weekly check found updated GSI shelter data.
 
-          - 指定緊急避難場所 (emergency): $emergency
-          - 指定避難所 (shelter): $shelter
+          - 指定緊急避難場所 (emergency): $emergency (skipped rows: $skipped_emergency)
+          - 指定避難所 (shelter): $shelter (skipped rows: $skipped_shelter)
           - Retrieved at: $retrieved
           - Source: 国土地理院 指定緊急避難場所・指定避難所データ (see packages/data/data/manifest.json for URLs and attribution)
           - Build and tests passed in the data-update workflow before this PR was opened.
+
+          Per-prefecture count deltas:
+          $(cat /tmp/pref-deltas.md)
+
+          Update-script sanity summary:
+          \`\`\`
+          $(cat /tmp/sanity.md)
+          \`\`\`
 
           Note: PRs opened with GITHUB_TOKEN do not trigger the CI workflow automatically. Please confirm the diff and merge manually; do not merge if counts look implausible.
           EOF
