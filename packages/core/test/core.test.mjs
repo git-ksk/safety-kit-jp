@@ -115,12 +115,51 @@ test("getQuakes fails closed when an entry lacks numeric maxScale", async () => 
     assert.equal(res.ok, false, JSON.stringify(doc));
     assert.equal(res.error.kind, "parse");
   }
+  // Missing/non-string occurrence time is schema drift too.
+  for (const doc of [
+    [{ earthquake: { maxScale: 40 } }],
+    [{ earthquake: { maxScale: 40, time: {} } }],
+    [{ earthquake: { maxScale: 40, time: "  " } }],
+  ]) {
+    const res = await getQuakes({
+      fetchFn: async () => new Response(JSON.stringify(doc)),
+    });
+    assert.equal(res.ok, false, JSON.stringify(doc));
+    assert.equal(res.error.kind, "parse");
+  }
   // An actually empty array is a legitimate "no recent quakes".
   const empty = await getQuakes({
     fetchFn: async () => new Response("[]"),
   });
   assert.equal(empty.ok, true);
   assert.deepEqual(empty.data, []);
+});
+
+test("parseQuakes drops malformed optional fields instead of passing them through", () => {
+  // JSON text (not JSON.stringify) so 1e999 reaches the parser and
+  // becomes Infinity, as a drifted/hostile upstream could send.
+  const json =
+    '[{"earthquake":{"time":"2026/12/09 12:00:00","maxScale":40,' +
+    '"domesticTsunami":123,"hypocenter":{"name":{},"magnitude":1e999,' +
+    '"depth":-1,"latitude":999,"longitude":"139.0"}}},' +
+    '{"earthquake":{"time":"2026/12/09 12:05:00","maxScale":30,' +
+    '"domesticTsunami":"None","hypocenter":{"name":"テスト震源",' +
+    '"magnitude":4.5,"depth":20,"latitude":35.0,"longitude":139.0}}}]';
+  const res = parseQuakes(json, "https://api.p2pquake.net/v2/jma/quake?limit=2");
+  assert.equal(res.ok, true);
+  const [bad, good] = res.data;
+  assert.equal(bad.hypocenterName, undefined);
+  assert.equal(bad.magnitude, undefined);
+  assert.equal(bad.depthKm, undefined);
+  assert.equal(bad.lat, undefined);
+  assert.equal(bad.lon, undefined);
+  assert.equal(bad.tsunami, undefined);
+  assert.equal(good.hypocenterName, "テスト震源");
+  assert.equal(good.magnitude, 4.5);
+  assert.equal(good.depthKm, 20);
+  assert.equal(good.lat, 35.0);
+  assert.equal(good.lon, 139.0);
+  assert.equal(good.tsunami, "None");
 });
 
 test("broad area queries are refused, not silently widened", () => {

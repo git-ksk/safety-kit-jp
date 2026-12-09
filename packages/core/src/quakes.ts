@@ -82,22 +82,38 @@ export function parseQuakes(jsonText: string, sourceUrl: string): Result<Quake[]
         source,
       );
     }
+    if (typeof eq.time !== "string" || eq.time.trim() === "") {
+      // Occurrence time is part of a quake's identity (watcher
+      // de-duplication keys on it); an entry without one is schema
+      // drift, not a quake at an invented empty time.
+      return err(
+        "parse",
+        "P2P quake entry had no earthquake.time string; refusing to return a partial list",
+        source,
+      );
+    }
+    // Optional fields are adopted only when they are the type and
+    // range the Quake type promises; anything else is unknown
+    // (undefined), never passed through or stringified. This also
+    // drops upstream unknown-value sentinels outside the valid
+    // coordinate range instead of presenting them as a location,
+    // and non-finite magnitudes (JSON 1e999 parses to Infinity).
+    const finiteIn = (v: unknown, min: number, max: number) =>
+      typeof v === "number" && Number.isFinite(v) && v >= min && v <= max
+        ? v
+        : undefined;
+    const nonEmpty = (v: unknown) =>
+      typeof v === "string" && v.trim() !== "" ? v : undefined;
     quakes.push({
-      time: String(eq.time ?? ""),
-      hypocenterName: eq.hypocenter?.name,
-      magnitude:
-        typeof eq.hypocenter?.magnitude === "number" && eq.hypocenter.magnitude >= 0
-          ? eq.hypocenter.magnitude
-          : undefined,
-      depthKm:
-        typeof eq.hypocenter?.depth === "number" && eq.hypocenter.depth >= 0
-          ? eq.hypocenter.depth
-          : undefined,
-      lat: eq.hypocenter?.latitude,
-      lon: eq.hypocenter?.longitude,
+      time: eq.time,
+      hypocenterName: nonEmpty(eq.hypocenter?.name),
+      magnitude: finiteIn(eq.hypocenter?.magnitude, 0, Number.MAX_VALUE),
+      depthKm: finiteIn(eq.hypocenter?.depth, 0, Number.MAX_VALUE),
+      lat: finiteIn(eq.hypocenter?.latitude, -90, 90),
+      lon: finiteIn(eq.hypocenter?.longitude, -180, 180),
       maxScale: eq.maxScale,
       maxScaleLabel: scaleLabel(eq.maxScale),
-      tsunami: eq.domesticTsunami,
+      tsunami: nonEmpty(eq.domesticTsunami),
     });
   }
   return ok(quakes, source);
