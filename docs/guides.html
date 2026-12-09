@@ -29,14 +29,14 @@ SAFETY_KIT_JP_NTFY_URL=https://ntfy.sh/&lt;your-topic&gt; \
 SAFETY_KIT_JP_DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/... \
   node packages/cli/dist/cli.js watch --macos --min-scale 3 --lang easy</code></pre>
 <ul>
-<li>状態ファイル（既定 <code>~/.safety-kit-jp/watch-state.json</code>）との差分で、新規発表・解除・新しい地震だけを通知します。継続中の警報や同じ地震の改訂報告では再通知しません。</li>
+<li>状態ファイル（既定 <code>~/.safety-kit-jp/watch-state.json</code>）との差分で、新規発表・解除・新しい地震だけを通知します。継続中の警報では再通知しません。同じ地震の改訂報告は、震度または津波区分が引き上げられた場合にだけ「続報」として再通知し、据え置き・引き下げでは再通知しません。</li>
 <li>取得に失敗したサイクルは状態を変えずにスキップします（fail-closed）。状態ファイルが壊れている場合は通知を洪水させずエラーで終了します。</li>
 <li>状態ファイルには取得時の地域・最小震度設定を記録します。設定を変えた場合は影響を受ける側だけ再ベースラインし、誤「解除」通知や新規通知の洪水を防ぎます。</li>
 <li>地震は1リクエストで取得できる上限の直近100件を取得します。満杯のウィンドウに前回確認した地震が含まれない場合は、取りこぼしの可能性を通知します。</li>
 <li>通知先URLは事実上の認証情報です。CLI引数か環境変数からだけ受け取り、保存・ログ出力しません（環境変数を推奨）。</li>
 <li><code>--once</code> の終了コード：0=正常、1=取得失敗または通知送信失敗、2=使い方の誤り。</li>
 <li>地震通知は現状日本語のままです（<code>--lang</code> は警報・注意報のみ）。</li>
-<li>各通知には緊急度（<code>quiet</code> / <code>normal</code> / <code>critical</code>）が付きます。特別警報・大津波警報の新規発表と震度5弱以上の地震は <code>critical</code>（タイトルに【重大】、ntfy priority 5、macOS音あり）、注意報や解除・震度3以下は <code>quiet</code>（ntfy priority 2、音なし）です。通知先ごとの最小緊急度は <code>--min-urgency discord=normal,macos=critical</code> のように指定でき、それ未満の通知はその通知先へ送られません（テスト通知は quiet のため、normal 以上の通知先では送信されず、その旨が表示されます）。詳細は <code>packages/watcher/README.md</code> を参照してください。</li>
+<li>各通知には緊急度（<code>quiet</code> / <code>normal</code> / <code>critical</code>）が付きます。特別警報の新規発表、震度5弱以上の地震、地震情報で津波警報・注意報発表中（震度が小さくても）は <code>critical</code>（タイトルに【重大】、ntfy priority 5、macOS音あり）、注意報や解除・震度3以下で津波の心配がない地震は <code>quiet</code>（ntfy priority 2、音なし）です。津波注意報・津波確認中・津波不明の地震は少なくとも <code>normal</code> です。通知先ごとの最小緊急度は <code>--min-urgency discord=normal,macos=critical</code> のように指定でき、それ未満の通知はその通知先へ送られず skipped としてログとサマリに残ります（<code>--dry-run</code> でも送信見込み／送信されない見込みを分けて表示します。テスト通知は quiet のため、normal 以上の通知先では送信されず、その旨が表示されます）。<strong>限界：</strong>津波警報・注意報そのもの（対象沿岸・到達予想時刻・大津波警報との区別）は取得しておらず、地震情報の津波区分で緊急度を引き上げるだけです。津波の公式情報は気象庁・自治体で確認してください。詳細は <code>packages/watcher/README.md</code> を参照してください。</li>
 </ul>
 <p>cron 例（5分ごと）：</p>
 <pre><code>*/5 * * * * SAFETY_KIT_JP_NTFY_URL=https://ntfy.sh/&lt;your-topic&gt; /usr/local/bin/node /path/to/safety-kit-jp/packages/cli/dist/cli.js watch --once --area 神奈川 &gt;&gt; ~/safety-kit-jp-watch.log 2&gt;&amp;1</code></pre>
@@ -56,7 +56,7 @@ python3 -m http.server 8080 --directory packages/pwa/dist
 <li>アプリシェルはService Workerがプリキャッシュし、都道府県データ（47ファイル合計約24MB）は読み込んだ県だけが端末に保存されます。Service Workerの登録にはHTTPS（またはlocalhost）が必要です。</li>
 <li>検索対象は選択した1都道府県のみで、県境の近くでは隣県の避難場所は表示されません。</li>
 <li>災害種別を指定した場合はその種別に指定された指定緊急避難場所のみを表示します（<code>@safety-kit-jp/shelters</code> と同じ意味論）。</li>
-<li>記憶するのは選択した都道府県と災害種別だけで、座標・住所は保存しません。</li>
+<li>記憶するのは利用者が自分で選んだ都道府県と災害種別だけで、座標・住所は保存しません。住所検索から推定して切り替えた都道府県も保存しません。</li>
 <li>各結果にペット同行可否（可／不可／不明）を表示し、「ペット同行可のみ」で公式出典のある「可」だけに絞り込めます。収録は公式出典で確認できた分だけで、不明は同行不可という意味ではありません。ペット同行データも端末に保存され、オフラインで使えます。</li>
 <li>出典・データ取得日・免責は画面に常時表示されます。</li>
 </ul>
