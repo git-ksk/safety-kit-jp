@@ -9,6 +9,7 @@ import {
   getHazardAt,
   getQuakes,
   getSeismicHazard,
+  getTsunami,
   getWarnings,
   isWarningLocale,
   type DisasterType,
@@ -19,6 +20,7 @@ import {
   type GetHazardOptions,
   type GetQuakesOptions,
   type GetSeismicHazardOptions,
+  type GetTsunamiOptions,
   type GetWarningsOptions,
   type HazardAtPoint,
   type HazardLayerId,
@@ -26,6 +28,7 @@ import {
   type Quake,
   type SeismicHazardData,
   type SeismicHazardPoint,
+  type TsunamiData,
   type Result,
   type SourceInfo,
   type WarningLocale,
@@ -58,6 +61,9 @@ import {
  * - get_warnings with an `area` that matches no forecast area in the
  *   JMA bulletin is an error, never an empty all-clear; the same
  *   holds for `municipality` at municipality granularity.
+ * - get_tsunami reports "no-bulletin-in-feed" / "cancelled" /
+ *   expired forecast-only bulletins as exactly that, never as an
+ *   all-clear; qualitative heights （巨大/高い） stay non-numeric.
  */
 
 /** Shared general disclaimer (core GENERAL_DISCLAIMER), re-exported. */
@@ -82,6 +88,7 @@ export interface McpDeps {
   searchShelters: (options: SearchSheltersOptions) => Result<ShelterSearchData>;
   getWarnings: (options: GetWarningsOptions) => Promise<Result<WarningsData>>;
   getQuakes: (options: GetQuakesOptions) => Promise<Result<Quake[]>>;
+  getTsunami: (options: GetTsunamiOptions) => Promise<Result<TsunamiData>>;
   getHazardAt: (options: GetHazardOptions) => Promise<Result<HazardAtPoint>>;
   geocodeAddress: (
     address: string,
@@ -98,6 +105,7 @@ export const defaultDeps: McpDeps = {
   searchShelters,
   getWarnings,
   getQuakes,
+  getTsunami,
   getHazardAt,
   geocodeAddress,
   getElevation,
@@ -209,6 +217,44 @@ export const TOOLS = [
       properties: {
         minScale: { type: "integer", enum: [...QUAKE_SCALES] },
         limit: { type: "integer", minimum: 1, maximum: 100, default: 10 },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  {
+    name: "get_tsunami",
+    description:
+      "気象庁の津波警報・注意報・予報（電文VTSE41/VTSE42）の現在状態を取得する" +
+      "（防災情報XML長期フィードの最新通常電文から再構成、要ネットワーク。訓練・試験電文は除く）。" +
+      "state は active（大津波警報/津波警報/津波注意報が発表中）/ forecast-only（津波予報（若干の海面変動）のみ）/" +
+      "cleared（解除・津波なしのみ）/ cancelled（最新電文が取消で、解除とは異なり現在状態は不明）/" +
+      "no-bulletin-in-feed（フィード期間内に電文なし。警報が発表されていない証明ではない）/ unknown。" +
+      "expired=true は有効期限を過ぎた電文で、現在の状態として扱ってはならない。" +
+      "stale=true は発表から24時間以上過ぎた電文（鮮度注意）で、現在の状態とは限らない。" +
+      "hasUnknownGrade=true は区分不明の予報区が混在し、その予報区は安全・解除とは言えない" +
+      "（active と併記される場合も全体を解除と読んではならない）。" +
+      "state/globalState は電文全体の状態で、area 絞り込み後も変わらない。" +
+      "絞り込み後の状態は filteredState / areaFilter.state、全体の区分別件数は gradeCounts。" +
+      "area で津波予報区名の完全一致・前方一致（例: 宮城県 / 宮城）または予報区コード完全一致で絞り込める" +
+      "（複数予報区に一致する場合は候補を示すエラー）。" +
+      "最新の電文に載っていない沿岸は「警報なし」ではなくエラーになる" +
+      "（電文なし・取消では状態を返し、areaFilter.unresolved=true で指定沿岸は不明と示す）。" +
+      "limit で切り詰める場合は深刻度順（区分不明は注意報・予報・解除より先）に返し、" +
+      "truncatedCount と omittedGradeCounts で省略分を示す。" +
+      "各項目の grade（major-warning/warning/advisory/forecast/cleared/none/unknown）と" +
+      "kindName（公式表現そのまま）、maxHeight.description（巨大/高い/１０ｍ超など公式表現。" +
+      "valueMeters は区分の上限値で点予測ではなく、巨大/高いでは付かない）、" +
+      "firstHeight（到達予想は予報区内で最も早い第一波の時刻、または定性表現 condition そのまま）を返す。" +
+      "電文に載っていない沿岸は不明であり安全を意味しない。出典：気象庁。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        area: {
+          type: "string",
+          description: "津波予報区名の完全一致・前方一致または予報区コードの完全一致（複数一致はエラー）",
+        },
+        limit: { type: "integer", minimum: 1, maximum: 1000, default: 100 },
       },
       additionalProperties: false,
     },
@@ -640,6 +686,68 @@ async function callTool(
     return resultToTool(
       await deps.getQuakes({ minScale: minScale.value, limit: limit.value }),
     );
+  }
+
+  if (name === "get_tsunami") {
+    const checked = checkArgs(rawArgs, ["area", "limit"]);
+    if ("error" in checked) return toolError("invalid-input", checked.error);
+    const args = checked.args;
+    if (
+      args.area !== undefined &&
+      (typeof args.area !== "string" || args.area.trim().length === 0)
+    ) {
+      return toolError("invalid-input", "area must be a non-empty string");
+    }
+    const limit = numArg(args, "limit", { integer: true, min: 1, max: 1000 });
+    if ("error" in limit) return toolError("invalid-input", limit.error);
+    const res = await deps.getTsunami({
+      area: args.area as string | undefined,
+    });
+    if (!res.ok) return resultToTool(res);
+    const max = limit.value ?? 100;
+    const items = res.data.bulletin?.items ?? [];
+    // Severity order before truncation (unknown above advisory/
+    // forecast/cleared) so limit never drops a major/unknown area
+    // while keeping cleared ones; omitted grades are summarized.
+    const gradeOrder = [
+      "major-warning",
+      "warning",
+      "unknown",
+      "advisory",
+      "forecast",
+      "cleared",
+      "none",
+    ] as const;
+    const sorted = [...items].sort(
+      (a, b) =>
+        gradeOrder.indexOf(a.grade) - gradeOrder.indexOf(b.grade) ||
+        a.areaName.localeCompare(b.areaName),
+    );
+    const omitted = sorted.slice(max);
+    const omittedGradeCounts: Record<string, number> = {};
+    for (const i of omitted) {
+      omittedGradeCounts[i.grade] = (omittedGradeCounts[i.grade] ?? 0) + 1;
+    }
+    return resultToTool({
+      ok: true,
+      data: {
+        ...res.data,
+        ...(res.data.bulletin
+          ? {
+              bulletin: {
+                ...res.data.bulletin,
+                items: sorted.slice(0, max),
+              },
+              totalCount: items.length,
+              truncated: items.length > max,
+              truncatedCount: omitted.length,
+              omittedGradeCounts,
+            }
+          : {}),
+      },
+      source: res.source,
+      disclaimer: res.disclaimer,
+    });
   }
 
   if (name === "get_hazard") {

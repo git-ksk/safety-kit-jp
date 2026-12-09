@@ -1,7 +1,7 @@
 # @safety-kit-jp/core
 
-safety-kit-jp の共通型とデータ取得クライアントです。気象庁の警報・注意報、
-P2P地震情報の最近の地震、座標に対するハザード判定（国土地理院
+safety-kit-jp の共通型とデータ取得クライアントです。気象庁の警報・注意報・
+津波警報等、P2P地震情報の最近の地震、座標に対するハザード判定（国土地理院
 ハザードマップポータルの公式タイル）、住所ジオコーディング、
 座標の標高取得（国土地理院・標高API）、地震ハザード確率取得
 （防災科学技術研究所J-SHIS）、警報・注意報のやさしい日本語／英語への
@@ -11,8 +11,9 @@ fail-closed な `Result<T>` 型で返り、成功時には出典（`source`：�
 URL・取得/発表時刻）が必ず含まれます。失敗時にデータをでっち上げることは
 ありません。
 
-Shared types and data clients for safety-kit-jp: JMA warnings, recent
-earthquakes (P2P地震情報), and coordinate hazard lookup via official
+Shared types and data clients for safety-kit-jp: JMA warnings, tsunami
+warnings/advisories/forecasts, recent earthquakes (P2P地震情報), and
+coordinate hazard lookup via official
 GSI hazard-map tiles. Every fetch returns a fail-closed `Result<T>` with
 source attribution and timestamps.
 
@@ -29,7 +30,19 @@ npm run build
 ## 使い方
 
 ```ts
-import { getWarnings, getQuakes, getHazardAt, geocodeAddress, getElevation, getSeismicHazard, formatWarnings } from "@safety-kit-jp/core";
+import { getWarnings, getTsunami, getQuakes, getHazardAt, geocodeAddress, getElevation, getSeismicHazard, formatWarnings } from "@safety-kit-jp/core";
+
+// 津波警報・注意報・予報（VTSE41/VTSE42、地震火山長期フィード eqvol_l.xml）。
+// state/globalState は電文全体、filteredState は area 絞り込み後
+// （予報区名の完全一致・前方一致／コード完全一致、複数一致はエラー）。
+// no-bulletin-in-feed / cancelled / unknown（hasUnknownGrade）/ expired /
+// stale（発表から24時間超の鮮度注意）は「警報なし」ではない。巨大・高いは
+// 数値化せず公式表現を保持する
+const tsunami = await getTsunami({ area: "宮城県" });
+if (tsunami.ok) {
+  console.log(tsunami.data.state, tsunami.data.filteredState, tsunami.data.gradeCounts);
+  console.log("出典:", tsunami.source.name, tsunami.source.retrievedAt);
+}
 
 // 現在発表中の警報・注意報（地域名の部分一致またはコード前方一致で絞り込み）
 const warnings = await getWarnings({ area: "神奈川" });

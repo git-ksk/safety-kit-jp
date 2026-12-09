@@ -22,6 +22,7 @@ import {
   getHazardAt,
   getQuakes,
   getSeismicHazard,
+  getTsunami,
   getWarnings,
   isWarningLocale,
   type DisasterType,
@@ -29,6 +30,7 @@ import {
   type HazardStatus,
   type JshisCase,
   type Result,
+  type TsunamiGrade,
   type SourceInfo,
   type WarningLocale,
 } from "@safety-kit-jp/core";
@@ -112,6 +114,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   shelters: ["lat", "lon", "address", "type", "pet", "limit", "radius"],
   warnings: ["area", "municipality", "limit", "lang"],
   quakes: ["min-scale", "limit"],
+  tsunami: ["area", "limit"],
   hazard: ["lat", "lon", "address", "layers", "zoom", "include-landslide"],
   elevation: ["lat", "lon", "address"],
   seismic: ["lat", "lon", "address", "case"],
@@ -274,6 +277,7 @@ function usage(): void {
   safety-kit-jp shelters (--lat <緯度> --lon <経度> | --address <住所>) [--type <災害種別>] [--pet] [--limit <件数>] [--radius <km>]
   safety-kit-jp warnings [--area <地域名またはコード>] [--municipality <市町村名またはコード>] [--limit <件数>] [--lang ja|easy|en]
   safety-kit-jp quakes [--min-scale <震度>] [--limit <件数>]
+  safety-kit-jp tsunami [--area <津波予報区名またはコード>] [--limit <件数>]
   safety-kit-jp hazard (--lat <緯度> --lon <経度> | --address <住所>) [--layers <レイヤー,レイヤー>] [--zoom <2-17>] [--include-landslide]
   safety-kit-jp elevation (--lat <緯度> --lon <経度> | --address <住所>)
   safety-kit-jp seismic (--lat <緯度> --lon <経度> | --address <住所>) [--case AVR|MAX]
@@ -339,7 +343,24 @@ warnings / watch の --area は、気象庁の集約通報に載っている予�
 日本語 / en=英語）。辞書変換のためオフラインで決定的に変換され、辞書に
 ない警報名は推測せず元の日本語に未翻訳マーカーを付けて表示します。
 地域名は固有名詞のため翻訳しません。行動の目安は一般的な注意であり、
-公式の避難指示ではありません。watch の地震通知は日本語のままです。
+公式の避難指示ではありません。watch の地震・津波通知は日本語のままです。
+
+tsunami は気象庁の津波警報・注意報・予報（電文VTSE41/VTSE42）を長期
+フィードの最新通常電文から表示します（訓練・試験電文は除きます）。
+--area は津波予報区名の完全一致・前方一致（例: 宮城県 / 宮城）または
+予報区コードの完全一致で、複数予報区に一致する場合は候補を示して
+エラーになります。最新の電文に載っていない沿岸は「警報なし」では
+なくエラーになります（電文なし・取消の場合はその状態を表示し、
+指定沿岸は判定できない不明として明記します）。状態は電文全体のもの
+を表示し、--area 指定時は絞り込み後の状態も併記します。フィードの
+確認範囲（エントリ数・期間）は常に表示します。区分不明の予報区が
+ある場合や、発表から24時間以上過ぎた電文（鮮度注意）は明記し、
+解除・安全とは表示しません。予想高さは公式表現（巨大・高い・
+１０ｍ超など）をそのまま表示し、公式表現がない場合は不明と表示
+します。到達予想時刻は予報区内で最も早い第一波の時刻です（場所に
+より遅れる場合があります）。取消電文は解除とは区別して表示します。
+--limit で切り詰める場合は深刻度順（区分不明は注意報・予報・解除
+より先）に表示し、省略件数と区分を明記します。
 
 watch は警報・地震の新着をポーリングで検出し、ntfy / Discord /
 macOS通知へ中継します（既定は標準出力、5分間隔・最小60秒）。
@@ -351,12 +372,23 @@ macOS通知へ中継します（既定は標準出力、5分間隔・最小60秒
 通知先URLは環境変数 SAFETY_KIT_JP_NTFY_URL /
 SAFETY_KIT_JP_DISCORD_WEBHOOK_URL でも指定できます。状態ファイルの
 既定は ~/.safety-kit-jp/watch-state.json です。
-各通知には緊急度 quiet（注意報・解除・震度3以下で津波の心配なし）/
-normal（警報・震度4・津波注意報・津波確認中/不明）/ critical
-（特別警報・震度5弱以上・地震情報で津波警報/注意報発表中）が付きます。
-注意: 津波警報・注意報そのもの（対象沿岸・到達予想時刻・大津波警報との
-区別）は取得しておらず、地震情報の津波区分で緊急度を引き上げるだけです。
-津波の公式情報は気象庁・自治体で確認してください。
+各通知には緊急度 quiet（気象注意報の新規発表・気象警報等の解除・
+震度3以下で津波の心配なし）/ normal（気象警報・震度4・津波注意報・
+津波予報への切替・津波警報等の解除・取消・区分不明・津波確認中/不明
+の地震）/ critical（特別警報・震度5弱以上・大津波警報・津波警報・
+地震情報で津波警報/注意報発表中）が付きます。
+watch は津波警報・注意報・予報（電文VTSE41/VTSE42）もポーリングし、
+新規発表・引き上げ・津波予報への切替・解除・取消を対象沿岸・予想高さ
+（公式表現）・第一波到達予想（予報区内最速）付きで通知します
+（大津波警報・津波警報は critical、津波注意報・切替・解除・取消は
+normal）。津波は全国一律に監視し、--area / --municipality / --place
+では絞り込みません（気象の予報区・市町村と津波予報区の対応は判定
+できないため、登録地点がある場合は全地点宛てにその旨を明記して
+通知します）。地震情報の津波区分による緊急度引き上げも併用され、
+どちらかで他方を消すことはありません。津波取得に失敗したサイクルは
+partial として警報・地震の通知を続け、津波の状態は不明と表示します
+（津波なしとは表示しません）。津波の公式情報は気象庁・自治体で
+確認してください。
 --place は登録地点（自宅・実家・職場など）で、複数回指定できます。
 形式は --place 自宅,35.4657,139.6223,神奈川,50 のように
 <名前,緯度,経度,予報区[,半径km[,市町村]]>（半径の既定は100km）です。
@@ -586,7 +618,7 @@ export async function main(
           ? "ペット同行: 不明（未確認）"
           : `ペット同行: ${h.pet.status === "allowed" ? "可" : "不可"}` +
             (petScope ? `（${petScope}）` : "") +
-            `（出典: ${h.pet.source?.name} ${h.pet.source?.url}、取得日: ${h.pet.source?.retrievedAt}）` +
+            `（出典: ${h.pet.source?.name} ${h.pet.source?.url}、確認日: ${h.pet.source?.retrievedAt}）` +
             (h.pet.note ? ` ※${h.pet.note}` : "");
       console.log(
         `- ${h.distanceKm.toFixed(2)}km ${h.name} [${kindLabel}] ${h.address}` +
@@ -595,9 +627,7 @@ export async function main(
       );
     }
     if (manifest) {
-      // manifest attribution already begins with 「出典：」 (and
-      // carries the 加工明記); prefixing again would double it.
-      console.log(manifest.source.attribution);
+      console.log(`出典: ${manifest.source.attribution}`);
       const freshness = dataFreshness(manifest);
       console.log(
         `データ取得日: ${manifest.retrievedAt}` +
@@ -773,6 +803,173 @@ export async function main(
         console.log(`…ほか ${section.items.length - list.length}件 (--limit で表示件数を変更)`);
       }
     }
+    printFooter(res.source);
+    return 0;
+  }
+
+  if (cmd === "tsunami") {
+    const limitOpt = numOpt(opts, "limit", { integer: true, min: 1 });
+    if (!limitOpt.ok) {
+      console.error(limitOpt.error);
+      return 2;
+    }
+    if (opts.has("area") && !(opts.get("area") ?? "").trim()) {
+      console.error("--area には津波予報区名または予報区コードが必要です");
+      return 2;
+    }
+    const res = await getTsunami({ area: opts.get("area") || undefined });
+    if (!res.ok) return failResult(res);
+    const { state, bulletin } = res.data;
+    const coverageLine =
+      `フィード確認: エントリ ${res.data.feedCoverage.entriesChecked}件、` +
+      `期間 ${res.data.feedCoverage.oldestEntryUpdated ?? "不明"} 〜 ` +
+      `${res.data.feedCoverage.newestEntryUpdated ?? "不明"}`;
+    const gradeLabel: Record<TsunamiGrade, string> = {
+      "major-warning": "大津波警報",
+      warning: "津波警報",
+      advisory: "津波注意報",
+      forecast: "津波予報",
+      cleared: "解除",
+      none: "津波なし",
+      unknown: "区分不明",
+    };
+    const countsText = (
+      counts: Partial<Record<TsunamiGrade, number>> | undefined,
+    ): string =>
+      counts
+        ? Object.entries(counts)
+            .filter(([, n]) => (n ?? 0) > 0)
+            .map(([g, n]) => `${gradeLabel[g as TsunamiGrade]} ${n}件`)
+            .join("、")
+        : "";
+    const unresolvedLine = res.data.areaFilter?.unresolved
+      ? `※ 指定された津波予報区「${res.data.areaFilter.query}」については、` +
+        "電文に予報区が載っていないため判定できません（不明であり、" +
+        "警報がないことを意味しません）。"
+      : undefined;
+    if (state === "no-bulletin-in-feed" || !bulletin) {
+      console.log(
+        "津波警報・注意報・予報: 長期フィード内に電文がありません" +
+          `（状態: no-bulletin-in-feed）。`,
+      );
+      console.log(coverageLine);
+      if (unresolvedLine) console.log(unresolvedLine);
+      console.log(
+        "※ これは津波警報・注意報が発表されていないことの証明ではありません" +
+          "（フィードの配信遅延・停止があり得ます）。公式情報をご確認ください。",
+      );
+      printFooter(res.source);
+      return 0;
+    }
+    console.log(
+      `${bulletin.title} (発表: ${bulletin.reportDateTime ?? "不明"}` +
+        `${bulletin.validDateTime ? `、有効期限: ${bulletin.validDateTime}` : ""})`,
+    );
+    console.log(
+      `状態（全体）: ${state}` +
+        (countsText(res.data.gradeCounts)
+          ? `（${countsText(res.data.gradeCounts)}）`
+          : ""),
+    );
+    console.log(coverageLine);
+    if (res.data.expired) {
+      console.log(
+        "⚠ この電文の有効期限（ValidDateTime）を過ぎています。" +
+          "現在の状態として扱わず、公式情報をご確認ください。",
+      );
+    }
+    if (res.data.stale) {
+      console.log(
+        "⚠ この電文の発表時刻は24時間以上前です（鮮度注意）。配信の" +
+          "遅延・停止の可能性があるため、現在の状態とは限らないもの" +
+          "として公式情報をご確認ください。",
+      );
+    }
+    if (res.data.hasUnknownGrade) {
+      console.log(
+        "⚠ 区分不明の津波予報区があります。不明な予報区については" +
+          "津波なし・安全・解除とは言えません。公式情報をご確認ください。",
+      );
+    }
+    if (state === "cancelled") {
+      console.log(
+        "※ 最新の電文は取消（InfoType=取消）です。直前の津波情報は取り消されて" +
+          "おり、解除（警報・注意報の終了）とは異なります。現在の状態はこの" +
+          "電文からは分かりません。公式情報をご確認ください。",
+      );
+      if (unresolvedLine) console.log(unresolvedLine);
+      printFooter(res.source);
+      return 0;
+    }
+    if (res.data.areaFilter && !res.data.areaFilter.unresolved) {
+      console.log(
+        `対象津波予報区: ${res.data.areaFilter.matchedAreas
+          .map((a) => (a.code ? `${a.name}（コード ${a.code}）` : a.name))
+          .join("・")}` +
+          `（絞り込み後の状態: ${res.data.filteredState ?? "不明"}。` +
+          "全体の状態は上記のとおりです）",
+      );
+    }
+    // Severity order for truncation: unknown above advisory/forecast/
+    // cleared so --limit never drops an unknown-grade area first.
+    const gradeOrder: TsunamiGrade[] = [
+      "major-warning",
+      "warning",
+      "unknown",
+      "advisory",
+      "forecast",
+      "cleared",
+      "none",
+    ];
+    const items = [...bulletin.items].sort(
+      (a, b) =>
+        gradeOrder.indexOf(a.grade) - gradeOrder.indexOf(b.grade) ||
+        a.areaName.localeCompare(b.areaName),
+    );
+    const limit = limitOpt.value ?? 100;
+    for (const item of items.slice(0, limit)) {
+      const height = item.maxHeight?.description
+        ? ` 予想高さ: ${item.maxHeight.description}` +
+          (item.maxHeight.condition === "不明" ||
+          item.maxHeight.description === "巨大" ||
+          item.maxHeight.description === "高い"
+            ? "（定性表現・数値未発表）"
+            : "（区分の上限表現で、点予測ではありません）")
+        : item.maxHeight?.valueMeters !== undefined
+          ? ` 予想高さ区分の上限: ${item.maxHeight.valueMeters}m` +
+            "（公式表現の記載なし。区分の上限であり点予測ではありません）"
+          : " 予想高さ: 不明（公式表現の記載なし）";
+      const first = item.firstHeight
+        ? item.firstHeight.condition
+          ? ` 到達予想: ${item.firstHeight.condition}` +
+            (item.firstHeight.arrivalTime
+              ? `（${item.firstHeight.arrivalTime}）`
+              : "")
+          : item.firstHeight.arrivalTime
+            ? ` 到達予想: ${item.firstHeight.arrivalTime}（予報区内で最も早い第一波。場所により遅れる場合があります）`
+            : ""
+        : "";
+      const unknownNote =
+        item.grade === "unknown" ? "（区分不明。不明は安全ではありません）" : "";
+      console.log(
+        `- ${item.areaName}: ${item.kindName}${unknownNote}${height}${first}`,
+      );
+    }
+    if (items.length > limit) {
+      const omitted = items.slice(limit);
+      const omittedCounts: Partial<Record<TsunamiGrade, number>> = {};
+      for (const i of omitted) {
+        omittedCounts[i.grade] = (omittedCounts[i.grade] ?? 0) + 1;
+      }
+      console.log(
+        `…ほか ${omitted.length}件を省略（省略区分: ${countsText(omittedCounts)}。` +
+          "--limit で表示件数を変更）",
+      );
+    }
+    console.log(
+      "※ 電文に載っていない沿岸については不明であり、津波警報・注意報が" +
+        "ないことを意味しません。",
+    );
     printFooter(res.source);
     return 0;
   }
@@ -1155,6 +1352,7 @@ export async function main(
       if (outcome.status === "fetch-failed") return 1;
       console.log(
         `[watch] 警報・注意報 ${outcome.warningsCount}件 / 地震 ${outcome.quakesCount}件 / ` +
+          `津波 ${outcome.tsunamiState ?? "不明（取得失敗）"} / ` +
           `通知イベント ${outcome.events.length}件` +
           `${outcome.skippedCount ? ` / 最小緊急度フィルタで${common.dryRun ? "送信されない見込み" : "送信されなかった通知"} ${outcome.skippedCount}件（${outcome.skippedNotifications.map((x) => x.sink).join(",")}）` : ""}` +
           `${outcome.pendingNotifications ? ` / 未達通知 ${outcome.pendingNotifications}件（次回再送）` : ""}` +
@@ -1175,6 +1373,12 @@ export async function main(
         console.log(
           `出典: ${outcome.sources.quakes.name} ${outcome.sources.quakes.url}` +
             ` / 取得時刻: ${outcome.sources.quakes.retrievedAt}`,
+        );
+      }
+      if (outcome.sources?.tsunami) {
+        console.log(
+          `出典: ${outcome.sources.tsunami.name} ${outcome.sources.tsunami.url}` +
+            ` / 取得時刻: ${outcome.sources.tsunami.retrievedAt}`,
         );
       }
       console.log(`※ ${GENERAL_DISCLAIMER}`);

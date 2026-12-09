@@ -91,6 +91,8 @@ test("docs: sources and disclaimer pages keep the fail-closed caveats", () => {
     "1日10GB以上のダウンロード",
     "宅地建物取引業者が重要事項説明をする際には利用できません",
     "xml.kishou.go.jp/xmlpull.html",
+    "eqvol_l.xml",
+    "VTSE41/VTSE42",
     "simple-geocoding-tems-of-use",
     "j-shis.bosai.go.jp/en/agreement",
     "条件付公開",
@@ -129,15 +131,15 @@ test("docs: sources and disclaimer pages keep the fail-closed caveats", () => {
 
 test("docs: documented API / CLI / MCP surface is present", () => {
   const api = read("api.html");
-  for (const s of ["getWarnings", "getQuakes", "getHazardAt", "geocodeAddress", "getElevation", "getSeismicHazard", "localizeWarning", "formatWarnings", "searchShelters", "loadManifest", "loadPrefectureRows", "PREFECTURES", "HazardTileCache", "tileCache"]) {
+  for (const s of ["getWarnings", "getTsunami", "getQuakes", "getHazardAt", "geocodeAddress", "getElevation", "getSeismicHazard", "localizeWarning", "formatWarnings", "searchShelters", "loadManifest", "loadPrefectureRows", "PREFECTURES", "HazardTileCache", "tileCache"]) {
     assert.ok(api.includes(s), `api.html: missing ${s}`);
   }
   const cli = read("cli.html");
-  for (const s of ["shelters", "warnings", "quakes", "hazard", "elevation", "seismic", "watch", "update-data", "--pet", "--lang", "--address", "--dry-run"]) {
+  for (const s of ["shelters", "warnings", "quakes", "tsunami", "hazard", "elevation", "seismic", "watch", "update-data", "--pet", "--lang", "--address", "--dry-run"]) {
     assert.ok(cli.includes(s), `cli.html: missing ${s}`);
   }
   const mcp = read("mcp.html");
-  for (const s of ["search_shelters", "get_warnings", "get_quakes", "get_hazard", "geocode_address", "get_elevation", "get_seismic_hazard"]) {
+  for (const s of ["search_shelters", "get_warnings", "get_quakes", "get_tsunami", "get_hazard", "geocode_address", "get_elevation", "get_seismic_hazard"]) {
     assert.ok(mcp.includes(s), `mcp.html: missing ${s}`);
   }
 });

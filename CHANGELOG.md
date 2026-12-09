@@ -21,9 +21,17 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
   未知の市町村・市町村ブロックなしは予報区単位で代用せずエラー
 - ハザード判定（洪水・津波・高潮・土砂3種）、住所ジオコーディング、
   標高取得、地震ハザード確率（J-SHIS）
-- CLI（`shelters` / `warnings` / `quakes` / `hazard` / `elevation` /
+- 津波警報・注意報・予報の取得（core `getTsunami`、電文VTSE41/VTSE42両対応。
+  長期フィードの最新通常電文から状態を再構成し、電文なし・取消・期限切れを
+  「警報なし」と区別、巨大・高いは数値化せず公式表現を保持）。watcher も
+  津波電文をポーリングし、新規発表・引き上げ・津波予報への切替・解除・
+  取消を通知（大津波警報・津波警報は critical、津波注意報・切替・解除・
+  取消は normal。全国一律で `--area` / `--place` では絞り込まず、取得失敗
+  時は partial として警報・地震の通知を継続し前回状態を保持。旧状態
+  ファイルは初回取得で再ベースライン）
+- CLI（`shelters` / `warnings` / `quakes` / `tsunami` / `hazard` / `elevation` /
   `seismic` / `watch` / `update-data`）
-- MCP アダプタ（避難所検索・警報・地震・ハザード・住所・標高・
+- MCP アダプタ（避難所検索・警報・地震・津波警報等・ハザード・住所・標高・
   地震ハザード確率）
 - プッシュ中継ウォッチャー（`@safety-kit-jp/watcher`。ntfy / Discord /
   macOS / stdout、未達キュー再送、通知の緊急度と通知先ごとの
@@ -98,6 +106,28 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
   以上で遮断が公式条件。ハザードの宅地建物取引業・重要事項説明への
   利用不可とPDL1.0記載例、watcherのntfy/Discord送信＝再配信の
   注意を追記）、PWAシェルキャッシュをv9へ更新
+- PR #12レビュー修正: 津波電文の候補順序を `updated` のepoch順
+  （欠落・不正時はファイル名タイムスタンプ、それも不能なら
+  パースエラー）にし、古い解除電文が新しい大津波警報を隠す経路を
+  塞いだ。Kindコードと名称が一致しない・未知コード・コード欠落は
+  区分不明（unknown）とし、unknown混在時は解除・予報のみと断定
+  しない（`hasUnknownGrade` 併記）。`state`/`globalState` は電文
+  全体、`filteredState` は絞り込み後とし、`gradeCounts` を追加。
+  `--area` / `area` は予報区名の完全一致・前方一致とコード完全
+  一致のみ（複数一致は候補列挙エラー）。InfoType / InfoKindVersion
+  のホワイトリスト、ReportDateTime / ValidDateTime のパース必須化、
+  鮮度注意（`stale`、発表から24時間超）、予想高さの数値化条件
+  （unit=m・有限・非負・定性表現なし）の厳格化。watcherは警報側の
+  設定エラー・scope検証失敗でも津波だけ差分・通知・状態前進し、
+  3ソースとも例外・ハング（`fetchDeadlineMs`、既定30秒）を
+  ソース単位の失敗として扱う。津波通知は深刻度順＋省略要約
+  （他N件・省略区分）でDiscord切り詰めでも重大区を落とさず、
+  引き上げ／引き下げ・一部解除／対象縮小を文面に明記する。
+  有効期限の延長だけの再発表では再通知しない（期限切れへの遷移は
+  再通知）。ドキュメントの加工明記・出典等の後退を復元し、
+  docs / 各README / TERMS / PRIVACY に津波フィード
+  （eqvol_l.xml、VTSE41/VTSE42）を追記
+
 - 地震パースの厳格化（`@safety-kit-jp/core`）: P2P地震情報の
   `maxScale` は整数 -1..70（-1は震度不明）、発生時刻は実在する
   日時の `YYYY/MM/DD HH:MM:SS` のみを受け付け、それ以外は
@@ -120,4 +150,26 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 
 ### 破壊的変更
 
-- （なし。未公開のため、公開前の変更はここに積みません）
+- 未公開（0.1.0）のため公開利用者への影響はないが、公開前に
+  互換性を壊した変更を明記する:
+  - MCP `McpDeps` に `getTsunami` が必須追加された（自前の deps を
+    注入している場合は実装が必要。`defaultDeps` は対応済み）
+  - core `getTsunami` の `area` 照合が部分一致／コード前方一致から
+    予報区名の完全一致・前方一致／コード完全一致に厳格化され、
+    複数一致は `ambiguous-tsunami-area` エラーになった。電文なし・
+    取消＋`area` はエラーではなく状態＋`areaFilter.unresolved` を
+    返すようになった
+  - 津波の `grade` はKindコードと名称が一致した場合のみ付き、
+    不一致・未知コード・コード欠落は `unknown` になった
+    （名称だけのフォールバックは廃止）。`TsunamiData` に
+    `globalState` / `filteredState` / `hasUnknownGrade` /
+    `gradeCounts` / `stale` が追加され、`state` は絞り込み後も
+    電文全体を表す
+  - 気象庁フィードのエントリにタイトル／リンクがない場合は
+    黙って落とさずパースエラーになった（`parseFeed`）。
+    `feedUrl` と電文リンクの userinfo は拒否される
+  - watcher: 警報・地震フェッチャの例外・不正なResult・設定エラーは
+    サイクル全体の停止ではなくソース単位の失敗／抑制として扱われ、
+    津波通知と未達再送が継続するようになった（`PollOutcome` の
+    `status` が `fetch-failed` から `partial` になる場合がある）。
+    `PollOptions.fetchDeadlineMs` を追加（既定30秒）

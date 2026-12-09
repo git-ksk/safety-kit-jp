@@ -17,6 +17,7 @@
 //   ok               synthetic success responses for every endpoint
 //   ok-v2            like ok, but warnings/quakes changed (watch diff)
 //   warnings-empty   bulletin with only "発表警報・注意報はなし"
+//   tsunami-none     eqvol long feed without any VTSE41/42 entry
 //   hazard-all-error every hazard tile returns HTTP 503
 //   http-error       every fetch returns HTTP 503
 //   network-error    every fetch throws
@@ -129,6 +130,52 @@ const FEED_XML =
   `<link href="https://www.data.jma.go.jp/developer/xml/data/test_VPWS50.xml"/></entry>` +
   `</feed>`;
 
+// --- JMA tsunami (VTSE41) -------------------------------------------
+// Synthetic bulletin mirroring the official sample structure:
+// 宮城県 大津波警報：発表（巨大・ただちに津波来襲と予測）,
+// 岩手県 津波警報（３ｍ）, 青森県太平洋沿岸 津波予報（０．２ｍ未満）.
+const TSUNAMI_BULLETIN_XML =
+  `<?xml version="1.0" encoding="UTF-8"?>` +
+  `<Report><Control><Title>津波警報・注意報・予報a</Title>` +
+  `<Status>通常</Status></Control>` +
+  `<Head><Title>大津波警報・津波警報・津波予報</Title>` +
+  `<ReportDateTime>2026-12-09T09:00:00+09:00</ReportDateTime>` +
+  `<EventID>20261209000000</EventID><InfoType>発表</InfoType>` +
+  `<InfoKind>津波警報・注意報・予報</InfoKind>` +
+  `<InfoKindVersion>1.0_1</InfoKindVersion></Head>` +
+  `<Body><Tsunami><Forecast>` +
+  `<Item><Area><Name>宮城県</Name><Code>220</Code></Area>` +
+  `<Category><Kind><Name>大津波警報：発表</Name><Code>53</Code></Kind>` +
+  `<LastKind><Name>津波なし</Name><Code>00</Code></LastKind></Category>` +
+  `<FirstHeight><Condition>ただちに津波来襲と予測</Condition></FirstHeight>` +
+  `<MaxHeight><TsunamiHeight type="津波の高さ" unit="m" condition="不明" description="巨大">NaN</TsunamiHeight></MaxHeight></Item>` +
+  `<Item><Area><Name>岩手県</Name><Code>210</Code></Area>` +
+  `<Category><Kind><Name>津波警報</Name><Code>51</Code></Kind>` +
+  `<LastKind><Name>津波注意報</Name><Code>62</Code></LastKind></Category>` +
+  `<FirstHeight><ArrivalTime>2026-12-09T09:30:00+09:00</ArrivalTime></FirstHeight>` +
+  `<MaxHeight><TsunamiHeight type="津波の高さ" unit="m" description="３ｍ">3</TsunamiHeight></MaxHeight></Item>` +
+  `<Item><Area><Name>青森県太平洋沿岸</Name><Code>201</Code></Area>` +
+  `<Category><Kind><Name>津波予報（若干の海面変動）</Name><Code>71</Code></Kind>` +
+  `<LastKind><Name>津波なし</Name><Code>00</Code></LastKind></Category>` +
+  `<MaxHeight><TsunamiHeight type="津波の高さ" unit="m" description="０．２ｍ未満">0.2</TsunamiHeight></MaxHeight></Item>` +
+  `</Forecast></Tsunami></Body></Report>`;
+
+const EQVOL_FEED_XML =
+  `<?xml version="1.0" encoding="UTF-8"?>` +
+  `<feed xmlns="http://www.w3.org/2005/Atom">` +
+  `<entry><title>津波警報・注意報・予報</title>` +
+  `<updated>2026-12-09T00:01:00Z</updated>` +
+  `<link href="https://www.data.jma.go.jp/developer/xml/data/20261209000100_0_VTSE41_010000.xml"/></entry>` +
+  `</feed>`;
+
+const EQVOL_FEED_NO_TSUNAMI_XML =
+  `<?xml version="1.0" encoding="UTF-8"?>` +
+  `<feed xmlns="http://www.w3.org/2005/Atom">` +
+  `<entry><title>震源・震度情報</title>` +
+  `<updated>2026-12-09T00:02:00Z</updated>` +
+  `<link href="https://www.data.jma.go.jp/developer/xml/data/20261209000200_0_VXSE53_010000.xml"/></entry>` +
+  `</feed>`;
+
 // --- P2P quakes -----------------------------------------------------
 
 function quake(time, maxScale, name, magnitude, depth) {
@@ -236,6 +283,16 @@ globalThis.fetch = async (input, init = {}) => {
     return new Response(bulletinXml(items, municipalityItems), {
       status: 200,
     });
+  }
+
+  if (u.hostname === "www.data.jma.go.jp" && u.pathname.endsWith("/eqvol_l.xml")) {
+    return new Response(
+      scenario === "tsunami-none" ? EQVOL_FEED_NO_TSUNAMI_XML : EQVOL_FEED_XML,
+      { status: 200 },
+    );
+  }
+  if (u.hostname === "www.data.jma.go.jp" && u.pathname.includes("_VTSE41_")) {
+    return new Response(TSUNAMI_BULLETIN_XML, { status: 200 });
   }
 
   // P2P地震情報. Honor ?limit= like the real API.

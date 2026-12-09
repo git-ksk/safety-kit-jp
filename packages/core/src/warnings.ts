@@ -320,10 +320,10 @@ function text(v: unknown): string | undefined {
 }
 
 /** Parse the Atom feed and return its entries. Exported for tests. */
-export function parseFeed(xml: string): Result<FeedEntry[]> {
+export function parseFeed(xml: string, feedUrl: string = JMA_FEED_URL): Result<FeedEntry[]> {
   const source: SourceInfo = {
     name: "気象庁",
-    url: JMA_FEED_URL,
+    url: feedUrl,
     retrievedAt: new Date().toISOString(),
   };
   let doc: any;
@@ -344,12 +344,19 @@ export function parseFeed(xml: string): Result<FeedEntry[]> {
   for (const e of entries) {
     const link = e?.link?.["@_href"];
     const title = text(e?.title);
-    if (link && title) {
-      out.push({ title, updated: text(e?.updated), link });
+    if (typeof link !== "string" || link.length === 0 || !title) {
+      // Dropping a malformed entry could hide exactly the bulletin
+      // the caller is looking for (e.g. a VTSE41/42 entry without a
+      // title), letting an older bulletin masquerade as current.
+      return err(
+        "parse",
+        "JMA feed contained an entry without a title or link; " +
+          "refusing to silently drop it",
+        source,
+      );
     }
+    out.push({ title, updated: text(e?.updated), link });
   }
-  if (out.length === 0)
-    return err("parse", "JMA feed entries had no links", source);
   return ok(out, source);
 }
 
@@ -590,16 +597,19 @@ export async function getWarnings(
     if (parsedFeedUrl.protocol !== "https:" && parsedFeedUrl.protocol !== "http:") {
       throw new Error("unsupported protocol");
     }
+    if (parsedFeedUrl.username || parsedFeedUrl.password) {
+      throw new Error("userinfo not allowed");
+    }
     feedOrigin = parsedFeedUrl.origin;
   } catch {
     // Do not echo the caller-supplied URL: it may embed credentials
     // (userinfo) that must not leak into logs or MCP/CLI output.
-    return err("invalid-input", "feedUrl must be an http(s) URL");
+    return err("invalid-input", "feedUrl must be an http(s) URL without userinfo");
   }
 
   const feedRes = await fetchText(feedUrl, fetchFn, options.timeoutMs);
   if (!feedRes.ok) return withErrorSource(feedRes, "気象庁", feedUrl);
-  const feed = parseFeed(feedRes.data);
+  const feed = parseFeed(feedRes.data, feedUrl);
   if (!feed.ok) return feed;
 
   const entry = feed.data.find((e) =>
@@ -632,12 +642,15 @@ export async function getWarnings(
   try {
     const parsedLink = new URL(entry.link, feedUrl);
     if (parsedLink.origin !== feedOrigin) throw new Error("cross-origin");
+    if (parsedLink.username || parsedLink.password) {
+      throw new Error("userinfo");
+    }
     bulletinUrl = parsedLink.toString();
   } catch {
     return err(
       "parse",
-      `JMA feed bulletin link is not on the feed origin (${feedOrigin}); ` +
-        `refusing to fetch it`,
+      `JMA feed bulletin link is not on the feed origin (${feedOrigin}) ` +
+        `or carries userinfo; refusing to fetch it`,
       {
         name: "気象庁",
         url: feedUrl,

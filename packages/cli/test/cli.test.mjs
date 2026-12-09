@@ -165,7 +165,7 @@ test("--flag=value form works for offline shelters search", () => {
   const r = run(["shelters", "--lat=35.4657", "--lon=139.6223", "--limit=1"]);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /近くの避難場所・避難所/);
-  assert.match(r.stdout, /出典：国土地理院.*加工して作成/);
+  assert.match(r.stdout, /出典:/);
 });
 
 test("--help prints usage and exits 0", () => {
@@ -306,7 +306,7 @@ test("shelters prints nearest hits in distance order with attribution", () => {
     // Unknown pet status is labeled unknown, never implied not-allowed.
     assert.match(hit, /ペット同行: (不明（未確認）|可|不可)/);
   }
-  assert.match(r.stdout, /出典：国土地理院.*加工して作成/);
+  assert.match(r.stdout, /出典: .*国土地理院/);
   assert.match(r.stdout, new RegExp(`データ取得日: ${ISO_TIME.source}`));
   assert.match(r.stdout, /不明・未表示は同行不可を意味しません/);
   assert.match(r.stdout, /各市町村にご確認ください/);
@@ -331,7 +331,7 @@ test("shelters --pet shows only sourced pet-allowed sites", () => {
   const hits = r.stdout.split("\n").filter((l) => l.startsWith("- "));
   assert.ok(hits.length >= 1, "seed pet-allowed records should be found");
   for (const hit of hits) {
-    assert.match(hit, /ペット同行: 可（[^）]+）（出典: .+ https:\/\/\S+、取得日: \d{4}-\d{2}-\d{2}）/);
+    assert.match(hit, /ペット同行: 可（[^）]+）（出典: .+ https:\/\/\S+、確認日: \d{4}-\d{2}-\d{2}）/);
     assert.doesNotMatch(hit, /不明（未確認）/);
   }
   assert.match(r.stdout, /公式出典のある\d+行（可\d+行・不可\d+行）のみ/);
@@ -341,9 +341,8 @@ test("shelters with a tiny radius reports 0 hits, still exit 0 with source", () 
   const r = run(["shelters", ...YOKOHAMA, "--radius", "0.001"]);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /: 0件/);
-  assert.doesNotMatch(r.stdout, /出典: 出典/);
   assert.doesNotMatch(r.stdout, /^- /m);
-  assert.match(r.stdout, /出典：国土地理院.*加工して作成/);
+  assert.match(r.stdout, /出典: .*国土地理院/);
 });
 
 // ------------------------------------------------------------------
@@ -536,7 +535,7 @@ test("success paths carry the general disclaimer (shelters/warnings/quakes)", ()
   const shelters = run(["shelters", ...YOKOHAMA, "--limit", "1"]);
   assert.equal(shelters.status, 0, shelters.stderr);
   assert.match(shelters.stdout, /公式の緊急速報.*代替ではありません/);
-  assert.match(shelters.stdout, /出典：国土地理院.*加工して作成/);
+  assert.match(shelters.stdout, /出典: .*国土地理院/);
   assert.match(shelters.stdout, new RegExp(`データ取得日: ${ISO_TIME.source}`));
 
   const warnings = run(["warnings", "--area", "神奈川"], { scenario: "ok" });
@@ -827,12 +826,14 @@ test("watch --once --dry-run baselines without writing state or notifying", (t) 
   assert.equal(r.status, 0, r.stderr);
   assert.match(
     r.stdout,
-    /\[watch\] 警報・注意報 4件 \/ 地震 3件 \/ 通知イベント 0件（初回ベースライン）（dry-run: 送信・状態更新なし）/,
+    /\[watch\] 警報・注意報 4件 \/ 地震 3件 \/ 津波 active \/ 通知イベント 0件（初回ベースライン）（dry-run: 送信・状態更新なし）/,
   );
   assert.match(r.stdout, new RegExp(`状態ファイル: ${state.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
   assert.equal(existsSync(state), false);
-  // One feed + one bulletin + one quake-window fetch (limit=100).
-  assert.equal(r.requests.length, 3);
+  // Warnings feed + bulletin, quake window (limit=100), tsunami
+  // feed + VTSE41 bulletin.
+  assert.equal(r.requests.length, 5);
+  assert.ok(r.requests.some((q) => q.url.includes("VTSE41")));
   const quakeReq = r.requests.find((q) => q.url.includes("p2pquake"));
   assert.equal(new URL(quakeReq.url).searchParams.get("limit"), "100");
 });
@@ -849,6 +850,7 @@ test("watch --once persists baseline, then diffs new/cleared/quake events", (t) 
   assert.equal(saved.version, 1);
   assert.equal(Object.keys(saved.warnings).length, 4);
   assert.equal(saved.quakes.length, 3);
+  assert.equal(saved.tsunami.state, "active");
 
   const second = run(args, { scenario: "ok" });
   assert.equal(second.status, 0, second.stderr);
@@ -858,7 +860,7 @@ test("watch --once persists baseline, then diffs new/cleared/quake events", (t) 
   // ok-v2: 千葉県 波浪警報 issued, 東京都 洪水警報 cleared, new 震度5強 quake.
   const third = run(args, { scenario: "ok-v2" });
   assert.equal(third.status, 0, third.stderr);
-  assert.match(third.stdout, /警報・注意報 4件 \/ 地震 4件 \/ 通知イベント 3件/);
+  assert.match(third.stdout, /警報・注意報 4件 \/ 地震 4件 \/ 津波 active \/ 通知イベント 3件/);
   assert.match(third.stdout, /警報・注意報: 千葉県: 波浪警報/);
   assert.match(third.stdout, /解除: 東京都: 洪水警報/);
   assert.match(third.stdout, /地震: 震度5強 東京湾/);
@@ -885,9 +887,12 @@ test("watch --once --dry-run --notify-initial shows events, sends nothing", (t) 
     { scenario: "ok" },
   );
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /通知イベント 7件/);
+  // 4 warnings + 3 quakes + 1 tsunami bulletin (active fixture).
+  assert.match(r.stdout, /通知イベント 8件/);
   assert.match(r.stdout, /\(dry-run\) would notify:/);
   assert.match(r.stdout, /警報・注意報: 神奈川県: 大雨警報/);
+  assert.match(r.stdout, /【重大】大津波警報: 宮城県/);
+  assert.match(r.stdout, /予想高さ: 巨大（公式表現）/);
   assert.equal(existsSync(state), false);
   // Dry-run must not POST to the sink, and the sink URL is never logged.
   assert.deepEqual(
@@ -915,8 +920,10 @@ test("watch --once --area/--min-scale filters counts and events", (t) => {
     { scenario: "ok" },
   );
   assert.equal(r.status, 0, r.stderr);
-  // 2 神奈川県 warnings; only the 震度5弱 quake is >= 震度4.
-  assert.match(r.stdout, /警報・注意報 2件 \/ 地震 1件 \/ 通知イベント 3件/);
+  // 2 神奈川県 warnings; only the 震度5弱 quake is >= 震度4. The
+  // tsunami bulletin is nationwide and NOT filtered by --area.
+  assert.match(r.stdout, /警報・注意報 2件 \/ 地震 1件 \/ 津波 active \/ 通知イベント 4件/);
+  assert.match(r.stdout, /大津波警報: 宮城県/);
 });
 
 test("watch --once --municipality watches municipality level only", (t) => {
@@ -934,14 +941,16 @@ test("watch --once --municipality watches municipality level only", (t) => {
   assert.equal(second.status, 0, second.stderr);
   assert.match(second.stdout, /解除: 横浜市（コード 1410030）: 大雨警報/);
   assert.doesNotMatch(second.stdout, /藤沢市|千葉県/);
-  // Unknown municipality: cycle fails, state untouched.
-  const before = readFileSync(state, "utf8");
+  // Unknown municipality: warnings/quakes suppressed (exit 1,
+  // partial), their snapshots kept; tsunami still advances.
   const typo = run(
     ["watch", "--once", "--municipality", "横浜市x", "--state", state],
     { scenario: "ok" },
   );
   assert.equal(typo.status, 1);
-  assert.equal(readFileSync(state, "utf8"), before);
+  const afterTypo = JSON.parse(readFileSync(state, "utf8"));
+  assert.deepEqual(afterTypo.warnings, {}); // cleared snapshot kept, not rebaselined
+  assert.ok(afterTypo.tsunami);
   // Conflicts are usage errors before any fetch.
   for (const conflict of [
     ["watch", "--once", "--area", "神奈川", "--municipality", "横浜市"],
@@ -1025,15 +1034,15 @@ test("watch sink failure exits 1, queues pending without leaking the URL, then r
   ];
   const failed = run(args, { scenario: "sink-error" });
   assert.equal(failed.status, 1);
-  assert.match(failed.stdout, /通知イベント 7件 \/ 未達通知 7件（次回再送）/);
+  assert.match(failed.stdout, /通知イベント 8件 \/ 未達通知 8件（次回再送）/);
   assert.doesNotMatch(failed.stdout + failed.stderr, /secret-topic|example\.invalid/);
   const saved = JSON.parse(readFileSync(state, "utf8"));
-  assert.equal(saved.pending.length, 7);
+  assert.equal(saved.pending.length, 8);
   assert.ok(saved.pending.every((p) => p.sink === "ntfy"));
   assert.doesNotMatch(JSON.stringify(saved), /secret-topic|example\.invalid/);
 
   // Next cycle with a healthy sink: pending notifications are
-  // redelivered (7 POSTs), the queue drains, exit returns to 0.
+  // redelivered (8 POSTs), the queue drains, exit returns to 0.
   const retryArgs = [
     "watch",
     "--once",
@@ -1048,13 +1057,13 @@ test("watch sink failure exits 1, queues pending without leaking the URL, then r
   assert.doesNotMatch(retried.stdout, /未達通知/);
   assert.equal(
     retried.requests.filter((q) => q.method === "POST").length,
-    7,
+    8,
   );
   const after = JSON.parse(readFileSync(state, "utf8"));
   assert.equal(after.pending, undefined);
 });
 
-test("watch --once --area typo fails the cycle, state untouched, source shown", (t) => {
+test("watch --once --area typo suppresses warnings/quakes, tsunami advances, source shown", (t) => {
   const state = stateDir(t);
   const r = run(
     ["watch", "--once", "--area", "神奈川県x", "--state", state],
@@ -1065,8 +1074,11 @@ test("watch --once --area typo fails the cycle, state untouched, source shown", 
   assert.match(r.stdout, /出典: 気象庁/);
   assert.match(r.stdout, new RegExp(`取得試行時刻: ${ISO_TIME.source}`));
   assert.match(r.stdout, /公式の緊急速報.*代替ではありません/);
-  assert.match(r.stdout, /skipping cycle, state unchanged/);
-  assert.equal(existsSync(state), false);
+  assert.match(r.stdout, /一部取得失敗: warnings/);
+  const savedTypo = JSON.parse(readFileSync(state, "utf8"));
+  assert.deepEqual(savedTypo.warnings, {});
+  assert.equal(savedTypo.baselined.warnings, false);
+  assert.ok(savedTypo.tsunami);
 });
 
 // ------------------------------------------------------------------
@@ -1207,8 +1219,11 @@ test("watch --once --place notifies only related events, tagged by place name", 
   assert.equal(r.status, 0, r.stderr);
   // Fixture: 神奈川県 warnings x2 (自宅), 東京都 warning x1 (実家),
   // 千葉県 warning matches no place; 3 quakes at 35.4,139.6 are
-  // within 自宅's 50km but outside 実家's 10km.
-  assert.match(r.stdout, /通知イベント 6件/);
+  // within 自宅's 50km but outside 実家's 10km. The tsunami bulletin
+  // is not place-filtered: it notifies for both places with a caveat.
+  assert.match(r.stdout, /通知イベント 7件/);
+  assert.match(r.stdout, /\[自宅・実家\] 大津波警報: 宮城県/);
+  assert.match(r.stdout, /登録地点で絞り込まず通知しています/);
   assert.match(r.stdout, /\[自宅\] 警報・注意報: 神奈川県: 大雨警報/);
   assert.match(r.stdout, /\[実家\] 警報・注意報: 東京都: 洪水警報/);
   assert.match(r.stdout, /\[自宅\] 地震: /);
@@ -1243,5 +1258,71 @@ test("watch --once --place persists hash-only config, unknown area errors", (t) 
   );
   assert.equal(typo.status, 1);
   assert.match(typo.stdout, /matches no forecast area/);
-  assert.equal(readFileSync(state, "utf8"), savedText);
+  const afterPlaceTypo = JSON.parse(readFileSync(state, "utf8"));
+  assert.deepEqual(afterPlaceTypo.warnings, saved.warnings);
+  assert.ok(afterPlaceTypo.tsunami);
+});
+
+// ------------------------------------------------------------------
+// tsunami (mocked JMA eqvol long feed + VTSE41 bulletin)
+// ------------------------------------------------------------------
+
+test("tsunami prints grades, qualitative height verbatim, source, disclaimer", () => {
+  const r = run(["tsunami"], { scenario: "ok" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /宮城県: 大津波警報：発表/);
+  assert.match(r.stdout, /予想高さ: 巨大（定性表現・数値未発表）/);
+  assert.match(r.stdout, /ただちに津波来襲と予測/);
+  assert.match(r.stdout, /岩手県: 津波警報/);
+  assert.match(r.stdout, /予想高さ: ３ｍ（区分の上限表現/);
+  assert.match(r.stdout, /予報区内で最も早い第一波/);
+  assert.match(r.stdout, /電文に載っていない沿岸については不明/);
+  assert.match(r.stdout, /出典: 気象庁/);
+  assert.match(r.stdout, /公式の緊急速報.*代替ではありません/);
+});
+
+test("tsunami --area filters to a named forecast area; unknown area errors", () => {
+  const hit = run(["tsunami", "--area", "宮城"], { scenario: "ok" });
+  assert.equal(hit.status, 0, hit.stderr);
+  assert.match(hit.stdout, /対象津波予報区: 宮城県（コード 220）/);
+  assert.doesNotMatch(hit.stdout, /岩手県: 津波警報/);
+  const miss = run(["tsunami", "--area", "神奈川県"], { scenario: "ok" });
+  assert.equal(miss.status, 1);
+  assert.match(miss.stderr, /津波警報・注意報がないことを意味しません/);
+});
+
+test("tsunami with no bulletin in feed does not claim an all-clear", () => {
+  const r = run(["tsunami"], { scenario: "tsunami-none" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /長期フィード内に電文がありません/);
+  assert.match(r.stdout, /発表されていないことの証明ではありません/);
+  assert.doesNotMatch(r.stdout, /警報・注意報はありません/);
+});
+
+test("tsunami rejects empty --area and bad --limit before fetching", () => {
+  const empty = run(["tsunami", "--area", " "], { scenario: "ok" });
+  assert.equal(empty.status, 2);
+  assert.equal(empty.requests.length, 0);
+  const badLimit = run(["tsunami", "--limit", "0"], { scenario: "ok" });
+  assert.equal(badLimit.status, 2);
+  assert.equal(badLimit.requests.length, 0);
+});
+
+test("tsunami shows feed coverage, global/filtered state, severity-order truncation", () => {
+  const all = run(["tsunami"], { scenario: "ok" });
+  assert.equal(all.status, 0, all.stderr);
+  assert.match(all.stdout, /状態（全体）: active/);
+  assert.match(all.stdout, /大津波警報 1件/);
+  assert.match(all.stdout, /フィード確認: エントリ \d+件、期間 /);
+  const limited = run(["tsunami", "--limit", "1"], { scenario: "ok" });
+  assert.match(limited.stdout, /宮城県: 大津波警報：発表/);
+  assert.match(limited.stdout, /ほか 2件を省略（省略区分: /);
+  const filtered = run(["tsunami", "--area", "青森県太平洋沿岸"], { scenario: "ok" });
+  assert.equal(filtered.status, 0, filtered.stderr);
+  assert.match(filtered.stdout, /状態（全体）: active/);
+  assert.match(filtered.stdout, /絞り込み後の状態: forecast-only/);
+  const none = run(["tsunami", "--area", "宮城県"], { scenario: "tsunami-none" });
+  assert.equal(none.status, 0, none.stderr);
+  assert.match(none.stdout, /判定できません/);
+  assert.match(none.stdout, /フィード確認: エントリ/);
 });

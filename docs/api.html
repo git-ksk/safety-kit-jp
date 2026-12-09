@@ -24,6 +24,7 @@ type Result&lt;T&gt; =
 <h2>@safety-kit-jp/core</h2>
 <table><tr><th>関数</th><th>内容</th><th>通信</th></tr>
 <tr><td><code>getWarnings(options?)</code></td><td>気象庁が現在発表中の警報・注意報。<code>area</code> で予報区（部分一致／コード前方一致）、<code>municipality</code> で市町村単位（<code>municipalityWarnings</code>、各項目に <code>granularity</code>）を絞り込み。未知の地域・市町村は「警報なし」ではなくエラー</td><td>要</td></tr>
+<tr><td><code>getTsunami(options?)</code></td><td>津波警報・注意報・予報（VTSE41/VTSE42、地震火山長期フィード eqvol_l.xml の最新通常電文から再構成）。<code>state</code>/<code>globalState</code> は電文全体（active / forecast-only / cleared / cancelled / no-bulletin-in-feed / unknown）、<code>area</code> 絞り込み後は <code>filteredState</code> と <code>gradeCounts</code> を併記。<code>area</code> は予報区名の完全一致・前方一致／コード完全一致（複数一致・未知はエラー、電文なし・取消では <code>areaFilter.unresolved</code>）。区分不明（<code>hasUnknownGrade</code>）・期限切れ（<code>expired</code>）・鮮度注意（<code>stale</code>）は「警報なし」ではない。巨大・高いは数値化しない</td><td>要</td></tr>
 <tr><td><code>getQuakes(options?)</code></td><td>最近の地震（P2P地震情報）。<code>minScale</code>（10=震度1、30=震度3、45=震度5弱…）、<code>limit</code>（既定10、最大100）。1回の呼び出しで1リクエスト</td><td>要</td></tr>
 <tr><td><code>getHazardAt({lat, lon, layers?, zoom?, tileCache?, includeLandslide?})</code></td><td>座標がハザードマップ公表レイヤー（洪水・津波・高潮。土砂3種は <code>includeLandslide: true</code> のopt-inで、既定は未判定＝不明）で着色されているか判定。結果に <code>landslideIncluded</code> / <code>landslideNotice</code> を含む。<code>status</code> は colored / not-colored / no-tile / error。公式凡例色に完全一致した場合のみ <code>depthBand</code>（浸水深区分）／<code>zone</code>（土砂の区域区分）も返す</td><td>要</td></tr>
 <tr><td><code>geocodeAddress(address, options?)</code></td><td>住所→座標候補リスト＋<code>selection</code>／<code>confidence</code>（iConf）／<code>caution</code>。<a href="https://geocode.csis.u-tokyo.ac.jp/">CSISシンプルジオコーディング実験を利用</a>。iConf=5で一意に決まる場合（exact / normalized-match / single）だけ座標を採用し、iConf=3/4や<code>ambiguous</code>のときは勝手に選ばない</td><td>要</td></tr>
@@ -35,10 +36,16 @@ type Result&lt;T&gt; =
 <h3>ハザードタイルキャッシュ</h3>
 <p><code>HazardTileCache</code> はレイヤー＋zoom＋タイル座標をキーとするメモリ内LRUキャッシュです。既定はプロセス共通で最大256タイル・TTL 24時間のため、長寿命プロセスでは古いタイルを返す場合があります（各レイヤーの <code>tileFetchedAt</code> / <code>tileFromCache</code> で鮮度を確認できます）。<code>getHazardAt</code> の <code>tileCache</code> オプションに自前のキャッシュを注入でき、<code>false</code> で無効化して常に取得し直せます。エラー・解析失敗はキャッシュされません。</p>
 <h3>利用例</h3>
-<pre><code class="language-ts">import { getWarnings, getHazardAt, geocodeAddress, getElevation, getSeismicHazard } from "@safety-kit-jp/core";
+<pre><code class="language-ts">import { getWarnings, getTsunami, getHazardAt, geocodeAddress, getElevation, getSeismicHazard } from "@safety-kit-jp/core";
 
 const warnings = await getWarnings({ area: "神奈川" });
 if (!warnings.ok) console.error(warnings.error); // fail-closed
+
+const tsunami = await getTsunami({ area: "宮城県" });
+if (tsunami.ok) {
+  console.log(tsunami.data.state, tsunami.data.filteredState, tsunami.data.gradeCounts);
+  console.log(tsunami.source); // 出典：気象庁と取得・発表時刻
+}
 
 const hazard = await getHazardAt({ lat: 35.4657, lon: 139.6223 });
 if (hazard.ok) for (const l of hazard.data.layers) console.log(l.labelJa, l.status);

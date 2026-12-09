@@ -13,7 +13,7 @@ timestamps, and never fabricates data on failure.
 
 日本の防災データを開発者が組み込める形にした、オフライン優先の基盤です。
 指定緊急避難場所・指定避難所データは同梱されているため通信なしで検索でき、
-気象庁の警報・注意報と最近の地震情報も取得できます。
+気象庁の警報・注意報・津波警報等と最近の地震情報も取得できます。
 
 ## 設計原則
 
@@ -66,12 +66,12 @@ timestamps, and never fabricates data on failure.
 
 | パッケージ | 内容 |
 | --- | --- |
-| `@safety-kit-jp/core` | 共通型、気象庁警報クライアント、P2P地震情報クライアント、座標ハザード判定、住所ジオコーディング、標高取得、地震ハザード確率取得 |
+| `@safety-kit-jp/core` | 共通型、気象庁警報・津波警報等クライアント、P2P地震情報クライアント、座標ハザード判定、住所ジオコーディング、標高取得、地震ハザード確率取得 |
 | `@safety-kit-jp/data` | 同梱避難所データ（都道府県別JSON）＋更新スクリプト |
 | `@safety-kit-jp/shelters` | オフライン避難所検索（距離順・災害種別フィルタ・ペット同行可否フィルタ） |
 | `@safety-kit-jp/cli` | コマンドラインインターフェース |
-| `@safety-kit-jp/mcp` | MCPアダプタ（避難所検索・警報・地震・ハザード判定・住所ジオコーディング・標高取得・地震ハザード確率をMCPツールとして公開） |
-| `@safety-kit-jp/watcher` | プッシュ中継ウォッチャー（警報・地震の新着をポーリング検出し ntfy / Discord / macOS通知へ中継） |
+| `@safety-kit-jp/mcp` | MCPアダプタ（避難所検索・警報・地震・津波警報等・ハザード判定・住所ジオコーディング・標高取得・地震ハザード確率をMCPツールとして公開） |
+| `@safety-kit-jp/watcher` | プッシュ中継ウォッチャー（警報・地震・津波警報等の新着をポーリング検出し ntfy / Discord / macOS通知へ中継） |
 | `@safety-kit-jp/pwa` | オフラインPWA（同梱避難所データを端末に保存し、通信が落ちても近くの避難場所を検索できるWebアプリ） |
 
 データ更新とコード更新のリリースサイクルを分離するため、データは
@@ -139,6 +139,12 @@ node packages/cli/dist/cli.js warnings --area 神奈川 --lang en
 # 最近の地震（震度3以上）
 node packages/cli/dist/cli.js quakes --min-scale 3
 
+# 津波警報・注意報・予報（VTSE41/VTSE42。電文なし・取消・期限切れ・
+# 区分不明・鮮度注意は「警報なし」とは表示しません。--area は予報区名の
+# 完全一致・前方一致または予報区コードの完全一致）
+node packages/cli/dist/cli.js tsunami
+node packages/cli/dist/cli.js tsunami --area 宮城県
+
 # 座標のハザード判定（洪水・津波・高潮。土砂災害3種は利用条件確認のうえ --include-landslide で有効化）
 # 着色なし・タイルなしは安全を意味しません
 node packages/cli/dist/cli.js hazard --lat 35.4657 --lon 139.6223
@@ -189,7 +195,7 @@ SAFETY_KIT_JP_NTFY_URL=https://ntfy.sh/<your-topic> \
 ## 使い方（ライブラリ）
 
 ```ts
-import { getWarnings, getQuakes, getHazardAt, geocodeAddress, getElevation, getSeismicHazard } from "@safety-kit-jp/core";
+import { getWarnings, getQuakes, getTsunami, getHazardAt, geocodeAddress, getElevation, getSeismicHazard } from "@safety-kit-jp/core";
 import { searchShelters } from "@safety-kit-jp/shelters";
 
 const shelters = searchShelters({ lat: 35.4657, lon: 139.6223, disasterType: "tsunami" });
@@ -241,6 +247,16 @@ if (seismic.ok) {
   console.log(seismic.source); // 出典：防災科研J-SHISと取得時刻
 }
 
+// 津波警報・注意報・予報（VTSE41/VTSE42）。state/globalState は電文全体、
+// filteredState は --area 相当の絞り込み後。電文なし（no-bulletin-in-feed）・
+// 取消（cancelled）・区分不明（unknown / hasUnknownGrade）・期限切れ
+// （expired）・鮮度注意（stale）は「警報なし」ではない
+const tsunami = await getTsunami({ area: "宮城県" });
+if (tsunami.ok) {
+  console.log(tsunami.data.state, tsunami.data.filteredState, tsunami.data.gradeCounts);
+  console.log(tsunami.source); // 出典：気象庁と取得・発表時刻
+}
+
 const warnings = await getWarnings({ area: "神奈川" });
 if (!warnings.ok) {
   // fail-closed: データをでっち上げず、エラーとして扱う
@@ -260,7 +276,7 @@ type Result<T> =
 
 ## 使い方（MCP）
 
-AIエージェントから避難所検索・警報・地震・ハザード判定・住所ジオコーディング・標高取得・地震ハザード確率を引けるMCPサーバー（stdio、
+AIエージェントから避難所検索・警報・地震・津波警報等・ハザード判定・住所ジオコーディング・標高取得・地震ハザード確率を引けるMCPサーバー（stdio、
 依存追加なし）です。詳細は `packages/mcp/README.md` を参照してください。
 
 ```json
@@ -275,6 +291,8 @@ AIエージェントから避難所検索・警報・地震・ハザード判定
 ```
 
 ツール: `search_shelters`（オフライン）/ `get_warnings` / `get_quakes` /
+`get_tsunami`（津波警報・注意報・予報。電文なし・取消・期限切れは
+「警報なし」とは表示せず、巨大・高いは数値化しません）/
 `get_hazard`（着色なし・タイルなしは安全を意味しません）/
 `geocode_address`（住所→座標候補。`ambiguous` のときは勝手に選ばない）/
 `get_elevation`（座標の標高。データが無い地点は不明であり0mではない）/
@@ -313,9 +331,13 @@ priority・macOS通知の音・タイトルの【重大】前置で鳴り分け�
 自宅・実家・職場など地点ごとに関係する警報（地点の予報区または市町村）・
 地震（震源が半径内、既定100km）だけを地点名付きで通知し、
 離れた家族の地点も見守れます。地点の座標は通知・状態ファイルに入りません。
-ただし津波警報・注意報そのもの（対象沿岸・到達予想時刻・大津波警報との
-区別）は取得しておらず、津波の公式情報は気象庁・自治体で確認して
-ください。cron / launchd の
+watcher は津波警報・注意報・予報（VTSE41/VTSE42）もポーリングし、
+新規発表・引き上げ・津波予報への切替・解除・取消を対象沿岸・予想高さ
+（公式表現）・第一波到達予想（予報区内最速）付きで通知します。
+津波は `--area` / `--place` では絞り込まず全国一律に通知します
+（気象の予報区と津波予報区の対応を推測して消さないため）。地震情報の
+津波区分による緊急度引き上げと併用され、どちらかで他方を消しません。
+津波の公式情報は気象庁・自治体で確認してください。cron / launchd の
 設定例を含む詳細は `packages/watcher/README.md` を参照してください。
 ポーリングの分だけ遅れるため、公式の緊急速報の代替ではありません。
 
@@ -367,6 +389,15 @@ python3 -m http.server 8080 --directory packages/pwa/dist
   最新の可否・条件は各市町村にご確認ください。
 - **警報・注意報**: 気象庁 防災情報XML（PULL型）
   https://www.data.jma.go.jp/developer/xml/feed/regular.xml
+- **津波警報・注意報・予報**: 気象庁 防災情報XML（PULL型、地震火山
+  長期フィード eqvol_l.xml の電文 VTSE41/VTSE42）
+  https://www.data.jma.go.jp/developer/xml/feed/eqvol_l.xml
+  出典：気象庁。長期フィードの最新通常電文から現在状態を再構成します。
+  フィード内に電文がないこと・取消・区分不明・期限切れ・鮮度注意は
+  「警報なし」を意味しません。予想高さの定性表現（巨大・高い）は
+  数値化せず公式表現を保持し、到達予想は予報区内で最も早い第一波の
+  時刻です。watcher が通知先へ送る場合は再配信にあたるため、
+  TERMS.md の注意を確認してください。
 - **ハザード判定**: ハザードマップポータルサイト（国土地理院）オープンデータ配信タイル
   https://disaportal.gsi.go.jp/hazardmap/copyright/opendata.html
   出典：ハザードマップポータルサイト（国土地理院）のオープンデータ配信
