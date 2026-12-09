@@ -8,6 +8,7 @@ import {
   isWarningLocale,
   localizeWarning,
   ok,
+  warningLevelForKind,
   type Quake,
   type Result,
   type SourceInfo,
@@ -17,8 +18,10 @@ import {
 } from "@safety-kit-jp/core";
 import {
   formatEventMessage,
+  isNotificationUrgency,
   isValidAttribution,
   type NotificationSink,
+  type NotificationUrgency,
   type WatchEvent,
 } from "./sinks.js";
 
@@ -28,17 +31,20 @@ import {
 // internal and stay unexported. Runtime + type surface locked by
 // the repo-root test/public-api.test.mjs.
 export {
+  URGENCY_RANK,
   createDiscordSink,
   createMacOsSink,
   createNtfySink,
   createStdoutSink,
   formatEventMessage,
+  isNotificationUrgency,
   sendTestNotification,
 } from "./sinks.js";
 export type {
   CommandRunner,
   HttpSinkOptions,
   NotificationSink,
+  NotificationUrgency,
   SinkResult,
   TestNotificationResult,
   WatchEvent,
@@ -296,6 +302,51 @@ export function snapshotState(
   };
 }
 
+/**
+ * Urgency of a warning event from its level (core warningLevelForKind,
+ * which reads the suffix even for phenomena outside the translation
+ * dictionary). Defaults, adjustable later: a new 特別警報 is critical,
+ * 警報 normal, 注意報 quiet. An unknown level is normal — never quiet
+ * (an unrecognized product must not be silenced) and never critical
+ * (no basis for the strongest expression). A cleared warning is one
+ * step calmer: only a cleared 特別警報 still rings as normal, the
+ * rest are quiet.
+ */
+function urgencyForWarning(
+  kindName: string,
+  cleared: boolean,
+): NotificationUrgency {
+  const level = warningLevelForKind(kindName);
+  if (cleared) return level === "special-warning" ? "normal" : "quiet";
+  switch (level) {
+    case "special-warning":
+      return "critical";
+    case "advisory":
+      return "quiet";
+    case "warning":
+    case "unknown":
+      return "normal";
+  }
+}
+
+/**
+ * Urgency of a quake event from its P2P maxScale. Defaults,
+ * adjustable later: 震度5弱 (45) and above is critical, 震度4 (40)
+ * normal, 震度3 (30) and below quiet. Values outside the known
+ * scale set (35, NaN, missing) are normal — never quiet, since the
+ * intensity is not actually known to be small.
+ */
+function urgencyForQuake(maxScale: number): NotificationUrgency {
+  if (typeof maxScale === "number" && Number.isFinite(maxScale)) {
+    if (maxScale >= 45) return "critical";
+    if (maxScale === 40) return "normal";
+    if (maxScale === 10 || maxScale === 20 || maxScale === 30) {
+      return "quiet";
+    }
+  }
+  return "normal";
+}
+
 function warningEvent(
   kind: "warning-new" | "warning-cleared",
   key: string,
@@ -329,6 +380,7 @@ function warningEvent(
       source,
       occurredAt: w.announcedAt,
       locale,
+      urgency: urgencyForWarning(w.kindName, cleared),
     };
   }
   return {
@@ -342,6 +394,7 @@ function warningEvent(
       : `${w.areaName}に${w.kindName}が発表されています${w.status ? `（${w.status}）` : ""}。`,
     source,
     occurredAt: w.announcedAt,
+    urgency: urgencyForWarning(w.kindName, cleared),
   };
 }
 
@@ -357,6 +410,7 @@ function quakeEvent(q: Quake, source: SourceInfo): WatchEvent {
     body: parts.join(" "),
     source,
     occurredAt: q.time || undefined,
+    urgency: urgencyForQuake(q.maxScale),
   };
 }
 
@@ -383,6 +437,8 @@ function quakeGapEvent(
       `含まれていませんでした。取得できた最古の地震は ${oldest?.time ?? "不明"} 発生分です。` +
       "その間に発生した地震の通知が漏れている可能性があります。公式情報を確認してください。",
     source,
+    // What was missed is unknown, so neither quiet nor critical.
+    urgency: "normal",
   };
 }
 
@@ -596,6 +652,10 @@ export function parseState(text: string): Result<WatchState> {
         (event.occurredAt !== undefined && typeof event.occurredAt !== "string") ||
         (event.locale !== undefined &&
           !["ja", "easy", "en"].includes(event.locale)) ||
+        // Absent urgency is a legacy state file and stays valid;
+        // a present-but-invalid value is malformed, fail-closed.
+        (event.urgency !== undefined &&
+          !isNotificationUrgency(event.urgency)) ||
         !isValidAttribution(source)
       ) {
         return err("parse", `state file pending entry ${i} is malformed`);

@@ -9,6 +9,8 @@ import {
   createNtfySink,
   createStdoutSink,
   DEFAULT_QUAKE_LIMIT,
+  isNotificationUrgency,
+  URGENCY_RANK,
   diffState,
   formatEventMessage,
   loadStateFile,
@@ -1232,4 +1234,185 @@ test("sendTestNotification validates sinks/locale/now fail-closed", async () => 
   const sink = [{ name: "a", send: async () => ({ ok: true }) }];
   assert.equal((await sendTestNotification(sink, { locale: "xx" })).ok, false);
   assert.equal((await sendTestNotification(sink, { now: new Date("bad") })).ok, false);
+});
+
+test("urgency: warning events map level to tier, cleared is calmer", () => {
+  const warn = (kindName) => ({ ...heavyRain, kindName });
+  const newUrgency = (kindName) =>
+    diffState(null, [warn(kindName)], [], sources, { notifyInitial: true })[0]
+      .urgency;
+  assert.equal(newUrgency("大雨特別警報"), "critical");
+  assert.equal(newUrgency("大津波警報"), "critical");
+  assert.equal(newUrgency("大雨警報"), "normal");
+  assert.equal(newUrgency("土砂災害警戒情報"), "normal");
+  // Unknown phenomenon, known suffix: level still readable.
+  assert.equal(newUrgency("火山噴火警報"), "normal");
+  assert.equal(newUrgency("未知現象特別警報"), "critical");
+  assert.equal(newUrgency("雷注意報"), "quiet");
+  // No level basis: normal, never quiet and never critical.
+  assert.equal(newUrgency("何か情報"), "normal");
+
+  const clearedUrgency = (kindName) => {
+    const prev = snapshotState([warn(kindName)], []);
+    return diffState(prev, [], [], sources)[0].urgency;
+  };
+  assert.equal(clearedUrgency("大雨特別警報"), "normal");
+  assert.equal(clearedUrgency("大雨警報"), "quiet");
+  assert.equal(clearedUrgency("雷注意報"), "quiet");
+  assert.equal(clearedUrgency("何か情報"), "quiet");
+});
+
+test("urgency: quake events map maxScale to tier, unknown scale is normal", () => {
+  const quakeUrgency = (maxScale) =>
+    diffState(
+      null,
+      [],
+      [{ ...quake1, maxScale, maxScaleLabel: "震度?" }],
+      sources,
+      { notifyInitial: true },
+    )[0].urgency;
+  assert.equal(quakeUrgency(70), "critical");
+  assert.equal(quakeUrgency(45), "critical");
+  assert.equal(quakeUrgency(40), "normal");
+  assert.equal(quakeUrgency(30), "quiet");
+  assert.equal(quakeUrgency(10), "quiet");
+  // Outside the known P2P scale set: normal, never quiet.
+  assert.equal(quakeUrgency(35), "normal");
+  assert.equal(quakeUrgency(Number.NaN), "normal");
+  assert.equal(quakeUrgency(undefined), "normal");
+});
+
+test("urgency: guard and rank", () => {
+  assert.deepEqual(URGENCY_RANK, { quiet: 0, normal: 1, critical: 2 });
+  for (const u of ["quiet", "normal", "critical"]) {
+    assert.equal(isNotificationUrgency(u), true);
+  }
+  for (const u of ["loud", "", undefined, null, 2]) {
+    assert.equal(isNotificationUrgency(u), false);
+  }
+});
+
+test("urgency: critical title prefix in formatEventMessage, per locale", () => {
+  const [event] = diffState(null, [heavyRain], [], sources, {
+    notifyInitial: true,
+  });
+  assert.doesNotMatch(formatEventMessage(event), /重大/);
+  assert.match(
+    formatEventMessage({ ...event, urgency: "critical" }),
+    /^【重大】/,
+  );
+  assert.match(
+    formatEventMessage({ ...event, urgency: "critical", locale: "easy" }),
+    /^【とても大事】/,
+  );
+  assert.match(
+    formatEventMessage({ ...event, urgency: "critical", locale: "en" }),
+    /^\[CRITICAL\] /,
+  );
+  assert.doesNotMatch(
+    formatEventMessage({ ...event, urgency: "quiet" }),
+    /重大/,
+  );
+  assert.throws(
+    () => formatEventMessage({ ...event, urgency: "loud" }),
+    TypeError,
+  );
+});
+
+test("urgency: ntfy priority header and tags per tier", async () => {
+  const calls = [];
+  const sink = createNtfySink("https://ntfy.example.invalid/topic", {
+    fetchFn: recordingFetch(calls),
+  }).data;
+  const [event] = diffState(null, [heavyRain], [], sources, {
+    notifyInitial: true,
+  });
+  const expected = {
+    quiet: ["2", "information_source"],
+    normal: ["4", "warning"],
+    critical: ["5", "rotating_light"],
+  };
+  for (const [urgency, [priority, tags]] of Object.entries(expected)) {
+    assert.equal((await sink.send({ ...event, urgency })).ok, true);
+    const headers = calls.at(-1).init.headers;
+    assert.equal(headers.priority, priority, urgency);
+    assert.equal(headers.tags, tags, urgency);
+  }
+  assert.match(calls.at(-1).init.body, /^【重大】/);
+  // Legacy event without urgency: previous expression, no priority.
+  const { urgency: _drop, ...legacy } = event;
+  assert.equal((await sink.send(legacy)).ok, true);
+  assert.equal(calls.at(-1).init.headers.priority, undefined);
+  assert.equal(calls.at(-1).init.headers.tags, "warning");
+  // Invalid urgency fails closed as a value, nothing is posted.
+  const before = calls.length;
+  assert.equal((await sink.send({ ...event, urgency: "loud" })).ok, false);
+  assert.equal(calls.length, before);
+});
+
+test("urgency: macOS sound clause per tier, argv injection safety kept", async () => {
+  const calls = [];
+  const sink = createMacOsSink(async (command, args) => {
+    calls.push({ command, args });
+    return { code: 0, stderr: "" };
+  });
+  const [event] = diffState(null, [heavyRain], [], sources, {
+    notifyInitial: true,
+  });
+  const evil = { ...event, title: 'x" sound name "evil', body: "b" };
+
+  assert.equal((await sink.send({ ...evil, urgency: "quiet" })).ok, true);
+  assert.doesNotMatch(calls.at(-1).args[1], /sound name/);
+  assert.equal((await sink.send({ ...evil, urgency: "normal" })).ok, true);
+  assert.match(calls.at(-1).args[1], /sound name "Glass"$/m);
+  assert.equal((await sink.send({ ...evil, urgency: "critical" })).ok, true);
+  assert.match(calls.at(-1).args[1], /sound name "Sosumi"$/m);
+  assert.match(calls.at(-1).args[2], /^【重大】/);
+  // User text stays in argv, never in the script, at every tier.
+  for (const call of calls) {
+    assert.doesNotMatch(call.args[1], /evil/);
+    assert.match(call.args[1], /display notification \(item 2 of argv\)/);
+  }
+  // Legacy event without urgency: silent, no prefix, as before.
+  const { urgency: _drop, ...legacy } = event;
+  assert.equal((await sink.send(legacy)).ok, true);
+  assert.doesNotMatch(calls.at(-1).args[1], /sound name/);
+  assert.equal(calls.at(-1).args[2], event.title);
+  // Invalid urgency fails closed as a value.
+  assert.equal((await sink.send({ ...event, urgency: "loud" })).ok, false);
+});
+
+test("urgency: parseState rejects invalid pending urgency, allows absent", () => {
+  const [event] = diffState(null, [heavyRain], [], sources, {
+    notifyInitial: true,
+  });
+  const stateWith = (ev) => ({
+    ...snapshotState([], []),
+    pending: [
+      {
+        sink: "ntfy",
+        event: ev,
+        attempts: 1,
+        firstFailedAt: "2026-12-09T00:00:00.000Z",
+        lastError: "boom",
+      },
+    ],
+  });
+  assert.equal(parseState(serializeState(stateWith(event))).ok, true);
+  const { urgency: _drop, ...legacy } = event;
+  assert.equal(parseState(serializeState(stateWith(legacy))).ok, true);
+  assert.equal(
+    parseState(serializeState(stateWith({ ...event, urgency: "loud" }))).ok,
+    false,
+  );
+});
+
+test("urgency: test notification is quiet", async () => {
+  const received = [];
+  const res = await sendTestNotification(
+    [{ name: "a", send: async (e) => { received.push(e); return { ok: true }; } }],
+    { now: new Date("2026-12-09T01:00:00.000Z") },
+  );
+  assert.equal(res.ok, true);
+  assert.equal(received[0].urgency, "quiet");
 });

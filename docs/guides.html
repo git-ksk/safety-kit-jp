@@ -36,6 +36,7 @@ SAFETY_KIT_JP_DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/... \
 <li>通知先URLは事実上の認証情報です。CLI引数か環境変数からだけ受け取り、保存・ログ出力しません（環境変数を推奨）。</li>
 <li><code>--once</code> の終了コード：0=正常、1=取得失敗または通知送信失敗、2=使い方の誤り。</li>
 <li>地震通知は現状日本語のままです（<code>--lang</code> は警報・注意報のみ）。</li>
+<li>各通知には緊急度（<code>quiet</code> / <code>normal</code> / <code>critical</code>）が付きます。特別警報・大津波警報の新規発表と震度5弱以上の地震は <code>critical</code>（タイトルに【重大】、ntfy priority 5、macOS音あり）、注意報や解除・震度3以下は <code>quiet</code>（ntfy priority 2、音なし）です。通知先ごとの最小緊急度フィルタとCLIフラグは今後の課題で、現状は全通知先が全通知を受け取ります。詳細は <code>packages/watcher/README.md</code> を参照してください。</li>
 </ul>
 <p>cron 例（5分ごと）：</p>
 <pre><code>*/5 * * * * SAFETY_KIT_JP_NTFY_URL=https://ntfy.sh/&lt;your-topic&gt; /usr/local/bin/node /path/to/safety-kit-jp/packages/cli/dist/cli.js watch --once --area 神奈川 &gt;&gt; ~/safety-kit-jp-watch.log 2&gt;&amp;1</code></pre>

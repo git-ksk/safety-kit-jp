@@ -6,6 +6,7 @@ import {
   formatWarnings,
   isWarningLocale,
   localizeWarning,
+  warningLevelForKind,
 } from "../dist/index.js";
 // Internal helpers, not part of the public API (see public-api.test.mjs).
 import {
@@ -170,4 +171,47 @@ test("locale guard and disclaimers cover all locales", () => {
   }
   assert.equal(isWarningLocale("fr"), false);
   assert.equal(isWarningLocale(undefined), false);
+});
+
+
+test("warningLevelForKind: dictionary phenomena at every suffix", () => {
+  for (const phenomenon of WARNING_PHENOMENA_JA) {
+    assert.equal(
+      warningLevelForKind(`${phenomenon}特別警報`),
+      "special-warning",
+      phenomenon,
+    );
+    assert.equal(warningLevelForKind(`${phenomenon}警報`), "warning", phenomenon);
+    assert.equal(
+      warningLevelForKind(`${phenomenon}注意報`),
+      "advisory",
+      phenomenon,
+    );
+  }
+});
+
+test("warningLevelForKind: suffix decides even outside the dictionary", () => {
+  // Translation still fails closed for these (see unknown-kind test),
+  // but the level is readable from the suffix for urgency decisions.
+  assert.equal(warningLevelForKind("火山噴火警報"), "warning");
+  assert.equal(warningLevelForKind("未知現象特別警報"), "special-warning");
+  assert.equal(warningLevelForKind("未知現象注意報"), "advisory");
+  assert.equal(localizeWarning(w("火山噴火警報"), "en").level, "unknown");
+});
+
+test("warningLevelForKind: exact kinds win over the suffix", () => {
+  assert.equal(warningLevelForKind("土砂災害警戒情報"), "warning");
+  assert.equal(warningLevelForKind("大津波警報"), "special-warning");
+  assert.equal(warningLevelForKind("津波警報"), "warning");
+  assert.equal(warningLevelForKind("津波注意報"), "advisory");
+});
+
+test("warningLevelForKind: no level basis is unknown, never invented", () => {
+  assert.equal(warningLevelForKind("大雨"), "unknown");
+  assert.equal(warningLevelForKind("何か情報"), "unknown");
+  assert.equal(warningLevelForKind("警報"), "unknown");
+  assert.equal(warningLevelForKind(""), "unknown");
+  assert.throws(() => warningLevelForKind(123), TypeError);
+  assert.throws(() => warningLevelForKind(null), TypeError);
+  assert.throws(() => warningLevelForKind(undefined), TypeError);
 });
