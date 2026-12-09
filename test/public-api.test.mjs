@@ -211,6 +211,7 @@ const SURFACE = {
       "SinkResult",
       "SkippedNotification",
       "TestNotificationResult",
+      "TsunamiSnapshotEntry",
       "WarningSnapshotEntry",
       "WatchConfig",
       "WatchEvent",

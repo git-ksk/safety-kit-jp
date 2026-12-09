@@ -5,6 +5,7 @@ import {
   err,
   GENERAL_DISCLAIMER,
   getQuakes,
+  getTsunami,
   getWarnings,
   isWarningLocale,
   localizeWarning,
@@ -14,6 +15,9 @@ import {
   warningLevelForKind,
   type Quake,
   type Result,
+  type TsunamiData,
+  type TsunamiGrade,
+  type TsunamiState,
   type SourceInfo,
   type WarningArea,
   type WarningGranularity,
@@ -137,6 +141,28 @@ export type {
  * anomaly cannot halt the watcher indefinitely.
  * PollOptions.municipality is the single-area form of the same
  * idea (mutually exclusive with area and places).
+ * - Tsunami bulletins (JMA VTSE41/VTSE42 via core getTsunami) are a
+ *   third decoupled source, nationwide regardless of area /
+ *   municipality / places: the weather forecast area a place carries
+ *   is not a tsunami forecast area, and VTSE41 names no municipalities
+ *   (VTSE42 city lists still do not say whether a registered place is
+ *   on the affected coast), so place/area filtering would be a guess
+ *   that could silence a life-safety alert. Tsunami events therefore
+ *   notify for every registered place (tagged with all place names
+ *   plus an explicit "cannot judge the correspondence" note, like the
+ *   P2P tsunami-assessment exception) and are never suppressed by --
+ *   nor suppress -- the P2P quake tsunami assessment; both paths
+ *   coexist and a disagreement is shown as both notifications. A
+ *   tsunami fetch failure (including a malformed injected Result)
+ *   degrades to a partial cycle: warnings/quakes still notify and
+ *   advance, the previous tsunami snapshot is kept untouched, and the
+ *   failure is reported in failedSources/errors -- it is never read
+ *   as "no tsunami". Likewise a feed with no bulletin
+ *   (no-bulletin-in-feed) never notifies and is never worded as an
+ *   all-clear. State files written before tsunami support have no
+ *   tsunami snapshot: their first successful tsunami fetch baselines
+ *   silently (notifyInitial opts in), so upgrading the watcher does
+ *   not flood, and later changes diff against that baseline.
  * - Sink failures are logged and reported, never thrown (a sink that
  * throws is caught and treated as a failure value), and do not block
  * other sinks. The snapshot still advances after a sink failure so a
@@ -157,8 +183,9 @@ export type {
 export const DEFAULT_INTERVAL_SEC = 300;
 /**
  * Minimum polling interval. P2P地震情報 allows 10 requests/minute and
- * the JMA feed is a shared public resource; one cycle is 3 requests
- * (feed + bulletin + quakes), so 60s keeps us far below both limits.
+ * the JMA feed is a shared public resource; one cycle is up to 5
+ * requests (warnings feed + bulletin, quakes, tsunami feed +
+ * bulletin), so 60s keeps us far below both limits.
  */
 export const MIN_INTERVAL_SEC = 60;
 /**
@@ -223,6 +250,38 @@ export interface WarningSnapshotEntry {
    * cleared-event place matching treats absent as forecast-area.
    */
   granularity?: WarningGranularity;
+}
+
+/**
+ * Persisted tsunami state: enough to dedupe notifications and to
+ * word transitions, without storing the whole bulletin. `key` is a
+ * hash of the meaningful bulletin content (state, info type, event
+ * IDs, headline, validity/expiry, and per-area kind/grade/height/
+ * first-height wording -- see tsunamiSnapshotKey); the report time
+ * and retrieval time are deliberately excluded, so an identical
+ * reissue does not re-notify while any grade/area/height/arrival
+ * change (including escalation and the expiry flip) does. Absent in
+ * state files written before tsunami support: such a state has no
+ * tsunami baseline yet and baselines on its first successful fetch.
+ * No place names or coordinates are stored here.
+ */
+export interface TsunamiSnapshotEntry {
+  state: TsunamiState;
+  /** Dedupe key: sha256 hex of the canonical bulletin content. */
+  key: string;
+  /** 発表 / 訂正 / 取消, when a bulletin was present. */
+  infoType?: string;
+  reportDateTime?: string;
+  validDateTime?: string;
+  /** True when ValidDateTime had passed at fetch time. */
+  expired?: boolean;
+  /** Per-area summary of the bulletin (empty for cancelled/no-bulletin). */
+  areas: Array<{
+    areaName: string;
+    areaCode?: string;
+    kindName: string;
+    grade: TsunamiGrade;
+  }>;
 }
 
 /**
@@ -686,13 +745,15 @@ export interface WatchState {
    */
   config?: WatchConfig;
   /**
-   * Per-source baseline flags. Absent = both baselined (state files
-   * written before source decoupling). A false flag means that
+   * Per-source baseline flags. Absent = warnings/quakes baselined
+   * (state files written before source decoupling); an absent
+   * tsunami flag in such a file means tsunami has no baseline yet
+   * (see the tsunami field). A false flag means that
    * source has no trustworthy snapshot yet (its fetch failed on the
    * first run or during a configuration change), so its next
    * successful fetch must baseline instead of diffing.
    */
-  baselined?: { warnings: boolean; quakes: boolean };
+  baselined?: { warnings: boolean; quakes: boolean; tsunami?: boolean };
   /** ISO 8601 time this snapshot was taken. */
   updatedAt: string;
   /** Active warnings by warningKey(). */
@@ -705,6 +766,13 @@ export interface WatchState {
    * unknown severity" (no re-notification flood on upgrade).
    */
   quakes: string[];
+  /**
+   * Latest tsunami bulletin state (see TsunamiSnapshotEntry).
+   * Absent in state files written before tsunami support, and after
+   * a first cycle whose tsunami fetch failed before any baseline:
+   * the next successful fetch baselines instead of diffing.
+   */
+  tsunami?: TsunamiSnapshotEntry;
   /**
    * Undelivered notifications awaiting retry (see PendingNotification).
    * Omitted when empty; absent in state files written before the
@@ -900,6 +968,7 @@ export function snapshotState(
   quakes: Quake[],
   now: Date = new Date(),
   config: WatchConfig = {},
+  tsunami?: TsunamiData,
 ): WatchState {
   const warningMap: Record<string, WarningSnapshotEntry> = {};
   for (const w of warnings) {
@@ -920,6 +989,7 @@ export function snapshotState(
       0,
       MAX_SEEN_QUAKES,
     ),
+    ...(tsunami !== undefined ? { tsunami: snapshotTsunami(tsunami) } : {}),
   };
 }
 
@@ -1120,6 +1190,347 @@ function quakeGapEvent(
   };
 }
 
+const TSUNAMI_GRADES: TsunamiGrade[] = [
+  "major-warning",
+  "warning",
+  "advisory",
+  "forecast",
+  "cleared",
+  "none",
+  "unknown",
+];
+const TSUNAMI_STATES: TsunamiState[] = [
+  "active",
+  "forecast-only",
+  "cleared",
+  "cancelled",
+  "no-bulletin-in-feed",
+  "unknown",
+];
+
+/** Severity rank per grade, for escalation wording and urgency. */
+function tsunamiGradeRank(grade: TsunamiGrade): number {
+  switch (grade) {
+    case "major-warning": return 5;
+    case "warning": return 4;
+    case "advisory": return 3;
+    case "forecast": return 2;
+    case "cleared": return 1;
+    case "none": return 0;
+    case "unknown": return 3;
+  }
+}
+
+function tsunamiGradeLabel(grade: TsunamiGrade): string {
+  switch (grade) {
+    case "major-warning": return "大津波警報";
+    case "warning": return "津波警報";
+    case "advisory": return "津波注意報";
+    case "forecast": return "津波予報（若干の海面変動）";
+    case "cleared": return "解除";
+    case "none": return "津波なし";
+    case "unknown": return "状態不明";
+  }
+}
+
+/**
+ * Urgency of a tsunami event. 大津波警報/津波警報 are critical and
+ * 津波注意報 at least normal, whatever the shaking was. Forecast-only,
+ * cleared, cancelled and unknown-grade transitions are normal, never
+ * quiet: users who were told to evacuate must reliably learn that it
+ * ended or was withdrawn (a quiet tier could be filtered out by a
+ * normal-and-above sink), a 取消 leaves the prior state in doubt, and
+ * an unrecognized grade must not be silenced. An expired bulletin
+ * keeps its grade urgency but is titled/body-marked 期限切れ so it is
+ * never presented as current.
+ */
+function urgencyForTsunami(data: TsunamiData): NotificationUrgency {
+  const grades = data.bulletin?.items.map((i) => i.grade) ?? [];
+  if (grades.includes("major-warning") || grades.includes("warning")) {
+    return "critical";
+  }
+  return "normal";
+}
+
+/**
+ * Dedupe key over the meaningful bulletin content (see
+ * TsunamiSnapshotEntry). Height/arrival wording is included verbatim
+ * so an update from 巨大 to a numeric band, or a revised arrival,
+ * re-notifies; report/retrieval times are excluded so polling the
+ * same bulletin (or an identical reissue) never does.
+ */
+function tsunamiSnapshotKey(data: TsunamiData): string {
+  const b = data.bulletin;
+  const items = [...(b?.items ?? [])]
+    .sort((x, y) =>
+      `${x.areaCode ?? ""}|${x.areaName}`.localeCompare(
+        `${y.areaCode ?? ""}|${y.areaName}`,
+      ),
+    )
+    .map((i) => [
+      i.areaCode ?? "",
+      i.areaName,
+      i.kindCode ?? "",
+      i.kindName,
+      i.grade,
+      i.lastKindCode ?? "",
+      i.firstHeight?.arrivalTime ?? "",
+      i.firstHeight?.condition ?? "",
+      i.maxHeight?.description ?? "",
+      i.maxHeight?.condition ?? "",
+      i.maxHeight?.valueMeters ?? "",
+    ]);
+  const canonical = JSON.stringify([
+    data.state,
+    b?.infoType ?? "",
+    [...(b?.eventIds ?? [])].sort(),
+    b?.headlineText ?? "",
+    b?.validDateTime ?? "",
+    data.expired === true,
+    items,
+  ]);
+  return createHash("sha256").update(canonical).digest("hex");
+}
+
+/** Snapshot entry for freshly fetched tsunami data. */
+function snapshotTsunami(data: TsunamiData): TsunamiSnapshotEntry {
+  const b = data.bulletin;
+  const entry: TsunamiSnapshotEntry = {
+    state: data.state,
+    key: tsunamiSnapshotKey(data),
+    areas: (b?.items ?? []).map((i) => ({
+      areaName: i.areaName,
+      ...(i.areaCode !== undefined ? { areaCode: i.areaCode } : {}),
+      kindName: i.kindName,
+      grade: i.grade,
+    })),
+  };
+  if (b?.infoType !== undefined) entry.infoType = b.infoType;
+  if (b?.reportDateTime !== undefined) entry.reportDateTime = b.reportDateTime;
+  if (b?.validDateTime !== undefined) entry.validDateTime = b.validDateTime;
+  if (data.expired !== undefined) entry.expired = data.expired;
+  return entry;
+}
+
+/**
+ * Shape check for an injected fetchTsunami Result's data. Core
+ * getTsunami guarantees this; a hand-built fetcher that does not is
+ * treated as a tsunami source failure (partial cycle), never as
+ * "no tsunami" and never as a reason to drop warnings/quakes.
+ * A non-通常 (training/test) bulletin is likewise refused here:
+ * it must never reach a notification as a real warning.
+ */
+function isTsunamiData(d: unknown): d is TsunamiData {
+  if (typeof d !== "object" || d === null) return false;
+  const data = d as Partial<TsunamiData>;
+  if (!TSUNAMI_STATES.includes(data.state as TsunamiState)) return false;
+  if (
+    typeof data.skippedNonOperational !== "number" ||
+    !Number.isFinite(data.skippedNonOperational) ||
+    typeof data.feedCoverage !== "object" ||
+    data.feedCoverage === null ||
+    typeof data.feedCoverage.entriesChecked !== "number"
+  ) {
+    return false;
+  }
+  if (data.state === "no-bulletin-in-feed") return data.bulletin === undefined;
+  const b = data.bulletin;
+  if (
+    !b ||
+    typeof b.title !== "string" ||
+    b.status !== "通常" ||
+    typeof b.infoType !== "string" ||
+    !Array.isArray(b.eventIds) ||
+    !b.eventIds.every((e) => typeof e === "string") ||
+    !Array.isArray(b.items) ||
+    !b.items.every(
+      (i) =>
+        typeof i?.areaName === "string" &&
+        i.areaName !== "" &&
+        typeof i?.kindName === "string" &&
+        i.kindName !== "" &&
+        TSUNAMI_GRADES.includes(i?.grade),
+    )
+  ) {
+    return false;
+  }
+  // 取消 carries no items by design; every other state must name
+  // areas, or a coastal warning could be silently dropped.
+  return data.state === "cancelled" || b.items.length > 0;
+}
+
+function tsunamiEvent(
+  data: TsunamiData,
+  source: SourceInfo,
+  prevState: TsunamiState | undefined,
+  places?: RegisteredPlace[],
+): WatchEvent {
+  const b = data.bulletin;
+  const items = b?.items ?? [];
+  const names = places?.map((place) => place.name);
+  const prefix = names?.length ? `[${names.join("・")}] ` : "";
+  const expiredPrefix = data.expired ? "【期限切れ】" : "";
+  const maxRank = Math.max(0, ...items.map((i) => tsunamiGradeRank(i.grade)));
+  const topItems = items.filter(
+    (i) => tsunamiGradeRank(i.grade) === maxRank && i.grade !== "unknown",
+  );
+  const topGrade = topItems[0]?.grade;
+  const areaList = (list: typeof items): string =>
+    list.map((i) => i.areaName).join("、");
+
+  let title: string;
+  const lead: string[] = [];
+  if (data.state === "cancelled") {
+    // 取消 withdraws the prior bulletin; it is NOT a 解除 (all-clear)
+    // and must never be worded as one.
+    title = "取消: 津波警報・注意報・予報の発表が取り消されました";
+    lead.push(
+      "気象庁が津波警報・注意報・予報の発表を取り消しました（取消）。" +
+        "これは解除（警報・注意報の終了）ではありません。取り消し前の" +
+        "状態がどうなるかはこの電文では分からないため、気象庁・自治体の" +
+        "公式情報を確認してください。",
+    );
+  } else if (data.state === "cleared") {
+    title = `解除: 津波警報・注意報（${areaList(items)}）`;
+    lead.push(
+      "津波警報・注意報が解除されました（解除電文を確認）。" +
+        "対象予報区ごとの区分は下記のとおりです。",
+    );
+  } else if (data.state === "forecast-only") {
+    title =
+      prevState === "active"
+        ? `津波警報・注意報から津波予報に切り替え: ${areaList(items)}`
+        : `津波予報（若干の海面変動）: ${areaList(items)}`;
+    lead.push(
+      prevState === "active"
+        ? "津波警報・注意報は解除され、津波予報（若干の海面変動）に" +
+            "切り替えられました。若干の海面変動が予想されるため、" +
+            "海の中や海岸付近では注意してください。"
+        : "津波予報（若干の海面変動）が発表されています。海の中や" +
+            "海岸付近では注意してください。",
+    );
+  } else if (data.state === "unknown" || topGrade === undefined) {
+    title = `津波情報（状態不明）: ${areaList(items) || "対象予報区不明"}`;
+    lead.push(
+      "津波警報・注意報・予報の電文を取得しましたが、区分を判定" +
+        "できませんでした。不明であり、津波なし・安全という意味では" +
+        "ありません。気象庁・自治体の公式情報を確認してください。",
+    );
+  } else {
+    title = `${tsunamiGradeLabel(topGrade)}: ${areaList(topItems)}`;
+    lead.push(
+      topGrade === "major-warning" || topGrade === "warning"
+        ? `${tsunamiGradeLabel(topGrade)}が発表されています。` +
+            "沿岸部や川沿いにいる人は、ただちに高台や避難ビルなど" +
+            "安全な場所へ避難してください。"
+        : `${tsunamiGradeLabel(topGrade)}が発表されています。` +
+            "海の中にいる人はただちに海から上がって、海岸から" +
+            "離れてください。",
+    );
+  }
+  if (data.expired) {
+    lead.push(
+      `【期限切れ】この電文の有効期限（${b?.validDateTime ?? "不明"}）は` +
+        "過ぎています。現在の状態とは限らないため、最新の公式情報を" +
+        "確認してください。",
+    );
+  }
+  if (b?.headlineText) lead.push(`見出し: ${b.headlineText}`);
+
+  const itemLines = items.map((i) => {
+    const parts = [`- ${i.areaName}: ${i.kindName}`];
+    const mh = i.maxHeight;
+    if (mh?.description) {
+      // Official wording verbatim （巨大/高い/１０ｍ超 etc.): never
+      // numericize qualitative heights, and never present a numeric
+      // band bound as the expected height itself.
+      parts.push(`予想高さ: ${mh.description}（公式表現）`);
+    } else if (mh?.valueMeters !== undefined) {
+      parts.push(
+        `予想高さ区分の上限: ${mh.valueMeters}m` +
+          "（区分の上限であり、予想高さそのものではありません）",
+      );
+    } else if (data.state === "active" || data.state === "forecast-only") {
+      parts.push("予想高さ: 電文に記載なし（不明）");
+    }
+    const fh = i.firstHeight;
+    if (fh?.arrivalTime) {
+      parts.push(
+        `第一波到達予想: ${fh.arrivalTime}` +
+          "（予報区内で最も早い第一波の到達予想時刻。場所により" +
+          "遅れる場合があります）",
+      );
+    } else if (fh?.condition) {
+      // Qualitative arrival wording verbatim, never converted to a time.
+      parts.push(
+        `第一波到達予想: ${fh.condition}（公式表現。予報区内最速の` +
+          "目安であり、場所により遅れる場合があります）",
+      );
+    }
+    return parts.join(" / ");
+  });
+
+  const body = [
+    ...lead,
+    ...itemLines,
+    ...(names?.length
+      ? [
+          "（対象沿岸と登録地点の対応はこの情報では判定できないため、" +
+            "登録地点で絞り込まず通知しています）",
+        ]
+      : []),
+    `発表時刻: ${b?.reportDateTime ?? "不明"} / 取得時刻: ${source.retrievedAt}`,
+  ].join("\n");
+  return {
+    kind: "tsunami",
+    key: `tsunami|${tsunamiSnapshotKey(data)}`,
+    ...(names?.length ? { places: names } : {}),
+    title: prefix + expiredPrefix + title,
+    body,
+    source,
+    occurredAt: b?.reportDateTime,
+    urgency: urgencyForTsunami(data),
+  };
+}
+
+/**
+ * Tsunami-only diff. Baseline (first run, legacy state without a
+ * tsunami snapshot, or an unbaselined flag) is silent unless
+ * notifyInitial, and then only for a bulletin that says something
+ * is in force / withdrawn / unknown -- a cleared or absent bulletin
+ * at startup is not an event. After a baseline, any meaningful
+ * content change notifies once (new bulletin, escalation,
+ * downgrade, forecast-only switch, cleared, cancelled, expiry),
+ * except no-bulletin-in-feed, which never notifies: absence from
+ * the feed window is not an all-clear.
+ */
+function diffTsunami(
+  prev: WatchState | null,
+  data: TsunamiData,
+  source: SourceInfo,
+  options: {
+    notifyInitial?: boolean;
+    baseline?: boolean;
+    places?: RegisteredPlace[];
+  } = {},
+): WatchEvent[] {
+  const baseline =
+    prev === null ||
+    options.baseline === true ||
+    prev.tsunami === undefined ||
+    prev.baselined?.tsunami === false;
+  if (baseline) {
+    if (!options.notifyInitial) return [];
+    if (data.state === "no-bulletin-in-feed" || data.state === "cleared") {
+      return [];
+    }
+    return [tsunamiEvent(data, source, undefined, options.places)];
+  }
+  if (prev.tsunami!.key === tsunamiSnapshotKey(data)) return [];
+  if (data.state === "no-bulletin-in-feed") return [];
+  return [tsunamiEvent(data, source, prev.tsunami!.state, options.places)];
+}
+
 /**
  * Diff a previous snapshot against freshly fetched data.
  * `prev === null` means first run (baseline): no events unless
@@ -1146,6 +1557,15 @@ export function diffState(
      * (see RegisteredPlace). Absent = current nationwide behavior.
      */
     places?: RegisteredPlace[];
+    /**
+     * Freshly fetched tsunami state + its attribution. Optional for
+     * backward compatibility: omitting it diffs warnings/quakes
+     * only (pollOnce always fetches it). Tsunami events are never
+     * filtered by places/area (see module comment).
+     */
+    tsunami?: { data: TsunamiData; source: SourceInfo };
+    /** Treat tsunami as a first run (no trustworthy baseline yet). */
+    tsunamiBaseline?: boolean;
   } = {},
 ): WatchEvent[] {
   // No Result channel: an unknown lang would crash inside the i18n
@@ -1155,6 +1575,16 @@ export function diffState(
   }
   if (!Array.isArray(warnings) || !Array.isArray(quakes)) {
     throw new TypeError("warnings and quakes must be arrays");
+  }
+  if (
+    options.tsunami !== undefined &&
+    (!isTsunamiData(options.tsunami.data) ||
+      !isValidAttribution(options.tsunami.source))
+  ) {
+    throw new TypeError(
+      "options.tsunami must carry well-formed TsunamiData and " +
+        "attribution {name, url, retrievedAt}",
+    );
   }
   if (
     !isValidAttribution(sources?.warnings) ||
@@ -1186,6 +1616,13 @@ export function diffState(
       baseline: options.quakesBaseline,
       places,
     }),
+    ...(options.tsunami
+      ? diffTsunami(prev, options.tsunami.data, options.tsunami.source, {
+          notifyInitial: options.notifyInitial,
+          baseline: options.tsunamiBaseline,
+          places,
+        })
+      : []),
   ];
 }
 
@@ -1367,9 +1804,40 @@ export function parseState(text: string): Result<WatchState> {
       typeof b !== "object" ||
       Array.isArray(b) ||
       typeof b.warnings !== "boolean" ||
-      typeof b.quakes !== "boolean"
+      typeof b.quakes !== "boolean" ||
+      // Absent tsunami flag = state written before tsunami support
+      // (no tsunami baseline yet); a present non-boolean is malformed.
+      (b.tsunami !== undefined && typeof b.tsunami !== "boolean")
     ) {
       return err("parse", "state file baselined flags are malformed");
+    }
+  }
+  if (s.tsunami !== undefined) {
+    const t = s.tsunami as Partial<TsunamiSnapshotEntry> | null;
+    if (
+      !t ||
+      typeof t !== "object" ||
+      Array.isArray(t) ||
+      !TSUNAMI_STATES.includes(t.state as TsunamiState) ||
+      typeof t.key !== "string" ||
+      !/^[0-9a-f]{64}$/.test(t.key) ||
+      (t.infoType !== undefined && typeof t.infoType !== "string") ||
+      (t.reportDateTime !== undefined &&
+        typeof t.reportDateTime !== "string") ||
+      (t.validDateTime !== undefined &&
+        typeof t.validDateTime !== "string") ||
+      (t.expired !== undefined && typeof t.expired !== "boolean") ||
+      !Array.isArray(t.areas) ||
+      !t.areas.every(
+        (a) =>
+          typeof a?.areaName === "string" &&
+          a.areaName !== "" &&
+          (a.areaCode === undefined || typeof a.areaCode === "string") &&
+          typeof a.kindName === "string" &&
+          TSUNAMI_GRADES.includes(a.grade),
+      )
+    ) {
+      return err("parse", "state file tsunami snapshot is malformed");
     }
   }
   for (const [key, w] of Object.entries(s.warnings)) {
@@ -1397,6 +1865,7 @@ export function parseState(text: string): Result<WatchState> {
       "warning-cleared",
       "quake-new",
       "quake-gap",
+      "tsunami",
     ]);
     for (const [i, p] of s.pending.entries()) {
       const entry = p as Partial<PendingNotification> | null;
@@ -1592,6 +2061,12 @@ export interface PollOptions {
    */
   fetchWarnings?: () => Promise<Result<WarningsData>>;
   fetchQuakes?: () => Promise<Result<Quake[]>>;
+  /**
+   * Injectable tsunami fetcher; defaults to core getTsunami
+   * (nationwide, VTSE41/VTSE42). A failure degrades to a partial
+   * cycle and never suppresses warnings/quakes (see module comment).
+   */
+  fetchTsunami?: () => Promise<Result<TsunamiData>>;
   now?: () => Date;
 }
 
@@ -1617,13 +2092,14 @@ export interface SkippedNotification {
 
 export interface PollOutcome {
   /**
-   * "ok": both sources fetched. "partial": one source failed (see
-   * failedSources/errors) but the other was diffed/notified/advanced
-   * and pending retries ran. "fetch-failed": nothing was advanced.
+   * "ok": all sources fetched. "partial": at least one source
+   * failed (see failedSources/errors) but the others were
+   * diffed/notified/advanced and pending retries ran.
+   * "fetch-failed": nothing was advanced.
    */
   status: "ok" | "partial" | "fetch-failed";
   /** Sources whose fetch failed this cycle (empty on "ok"). */
-  failedSources: Array<"warnings" | "quakes">;
+  failedSources: Array<"warnings" | "quakes" | "tsunami">;
   /** True when this cycle established the baseline (prev was null). */
   baseline: boolean;
   events: WatchEvent[];
@@ -1661,7 +2137,16 @@ export interface PollOutcome {
    * every other output path. A failed source has no entry: its
    * attempted attribution is in the error message instead.
    */
-  sources?: { warnings?: SourceInfo; quakes?: SourceInfo };
+  sources?: {
+    warnings?: SourceInfo;
+    quakes?: SourceInfo;
+    tsunami?: SourceInfo;
+  };
+  /**
+   * Tsunami state fetched this cycle; absent when the tsunami fetch
+   * failed (unknown -- never read absence as "no tsunami").
+   */
+  tsunamiState?: TsunamiState;
   /**
   * State to persist. On "fetch-failed" this is the untouched
   * previous state; on "partial" the successful source (and pending
@@ -1755,7 +2240,13 @@ function validatePollOptions(options: PollOptions): string | null {
       return `${key} must be a boolean, got ${typeof options[key]}`;
     }
   }
-  for (const key of ["log", "fetchWarnings", "fetchQuakes", "now"] as const) {
+  for (const key of [
+    "log",
+    "fetchWarnings",
+    "fetchQuakes",
+    "fetchTsunami",
+    "now",
+  ] as const) {
     if (options[key] !== undefined && typeof options[key] !== "function") {
       return `${key} must be a function, got ${typeof options[key]}`;
     }
@@ -1830,10 +2321,15 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   // happens after the limit, so it cannot widen the window.)
   const fetchQuakes =
     options.fetchQuakes ?? (() => getQuakes({ limit: quakeLimit }));
+  // Tsunami is fetched nationwide: area/municipality/places describe
+  // weather forecast areas and municipalities, not tsunami forecast
+  // areas, so filtering by them would be a guess (module comment).
+  const fetchTsunami = options.fetchTsunami ?? (() => getTsunami());
 
-  const [warningsRes, quakesRes] = await Promise.all([
+  const [warningsRes, quakesRes, tsunamiResRaw] = await Promise.all([
     fetchWarnings(),
     fetchQuakes(),
+    fetchTsunami(),
   ]);
 
   // Injected fetchers are part of the entry point: a malformed Result
@@ -1883,6 +2379,18 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     };
   }
 
+  // A malformed tsunami Result is a tsunami source failure, not a
+  // whole-cycle halt: warnings/quakes notifications must not be lost
+  // because the tsunami path broke, and the previous tsunami
+  // snapshot is kept (unknown, never "no tsunami").
+  const tsunamiRes: Result<TsunamiData> = shapeOk(tsunamiResRaw, isTsunamiData)
+    ? (tsunamiResRaw as Result<TsunamiData>)
+    : err(
+        "parse",
+        "tsunami fetcher returned a malformed Result; treating the " +
+          "tsunami state as unknown (not as no tsunami)",
+      );
+
   const errors: string[] = [];
   // Error paths carry the same attribution as success paths: which
   // source was attempted and when, so a failed cycle can never be
@@ -1901,9 +2409,16 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       `quakes fetch failed (${quakesRes.error.kind}): ${quakesRes.error.message}${attempted(quakesRes)}`,
     );
   }
-  const failedSources: Array<"warnings" | "quakes"> = [];
+  if (!tsunamiRes.ok) {
+    errors.push(
+      `tsunami fetch failed (${tsunamiRes.error.kind}): ${tsunamiRes.error.message}${attempted(tsunamiRes)}` +
+        " (津波の状態は不明であり、津波なしではありません)",
+    );
+  }
+  const failedSources: Array<"warnings" | "quakes" | "tsunami"> = [];
   if (!warningsRes.ok) failedSources.push("warnings");
   if (!quakesRes.ok) failedSources.push("quakes");
+  if (!tsunamiRes.ok) failedSources.push("tsunami");
   // A successful earlier baseline under this exact configuration
   // distinguishes "first-run typo" (halt: advancing the healthy
   // source would baseline it while the misconfigured source
@@ -1933,8 +2448,11 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
           res.error.code === "ambiguous-area" ||
           res.error.code === "ambiguous-municipality") &&
         !hasWarningsBaseline);
+  // Tsunami has no user configuration to typo (nationwide fetch), so
+  // its failures -- even invalid-input from a broken injected
+  // fetcher -- degrade to partial instead of halting the cycle.
   const configError = isConfigError(warningsRes) || isConfigError(quakesRes);
-  if (failedSources.length === 2 || configError) {
+  if (failedSources.length === 3 || configError) {
     for (const e of errors) log(`[watch] ${e}; skipping cycle, state unchanged`);
     log(`[watch] ※${GENERAL_DISCLAIMER}`);
     return {
@@ -2163,14 +2681,14 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     }
   }
   const warningsUsable = warningsRes.ok && !warningsDegraded;
-  if (failedSources.length === 1) {
-    // Decoupled sources: the healthy source still diffs/notifies/
-    // advances and pending retries still run. The failed source's
+  if (failedSources.length >= 1) {
+    // Decoupled sources: the healthy sources still diff/notify/
+    // advance and pending retries still run. Each failed source's
     // snapshot is carried over untouched below, so missing data can
     // never fabricate "cleared" events.
     for (const e of errors) {
       log(
-        `[watch] ${e}; continuing with the other source only ` +
+        `[watch] ${e}; continuing with the other sources only ` +
           `(partial cycle, failed source snapshot kept)`,
       );
     }
@@ -2290,6 +2808,25 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         "baselining quakes this cycle instead of diffing",
     );
   }
+  // Tsunami is nationwide and unfiltered, so area/municipality/
+  // places/minScale changes do not re-baseline it (that would
+  // suppress a genuine escalation after a config tweak). Only a
+  // missing snapshot (state written before tsunami support, or a
+  // first cycle whose tsunami fetch failed) or an explicit
+  // unbaselined flag baselines it, silently unless notifyInitial.
+  let tsunamiBaseline = false;
+  if (
+    options.prev &&
+    (options.prev.tsunami === undefined ||
+      options.prev.baselined?.tsunami === false)
+  ) {
+    tsunamiBaseline = true;
+    log(
+      "[watch] tsunami has no baseline yet (state written before " +
+        "tsunami support or earlier fetch failure); baselining " +
+        "tsunami this cycle instead of diffing",
+    );
+  }
   const configChanged = warningsBaseline || quakesBaseline;
   // If a source fails again before baselining (first run, unknown or
   // changed configuration, or already unbaselined), the next state
@@ -2299,6 +2836,8 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     (options.prev === null || warningsBaseline);
   const quakesUnbaselinedNext =
     !quakesRes.ok && (options.prev === null || quakesBaseline);
+  const tsunamiUnbaselinedNext =
+    !tsunamiRes.ok && (options.prev === null || tsunamiBaseline);
 
   // Merge previously seen quake keys so a quake that ages out of the
   // fetched window is not "new" again if it reappears; cap the list.
@@ -2309,8 +2848,15 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     quakesRes.ok ? rawQuakes : [],
     now,
     config,
+    tsunamiRes.ok ? tsunamiRes.data : undefined,
   );
   if (!warningsUsable) fresh.warnings = options.prev?.warnings ?? {};
+  // Tsunami fetch failed: keep the previous snapshot untouched, so
+  // recovery diffs against the last known bulletin and a failure is
+  // never recorded as no-bulletin / all-clear.
+  if (!tsunamiRes.ok && options.prev?.tsunami !== undefined) {
+    fresh.tsunami = options.prev.tsunami;
+  }
   if (!quakesRes.ok) {
     fresh.quakes = options.prev?.quakes ?? [];
   } else if (options.prev) {
@@ -2321,10 +2867,15 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       MAX_SEEN_QUAKES,
     );
   }
-  if (warningsUnbaselinedNext || quakesUnbaselinedNext) {
+  if (
+    warningsUnbaselinedNext ||
+    quakesUnbaselinedNext ||
+    tsunamiUnbaselinedNext
+  ) {
     fresh.baselined = {
       warnings: !warningsUnbaselinedNext,
       quakes: !quakesUnbaselinedNext,
+      tsunami: !tsunamiUnbaselinedNext,
     };
   }
 
@@ -2345,6 +2896,15 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       ...diffQuakes(options.prev, quakes, quakesRes.source, {
         notifyInitial: options.notifyInitial,
         baseline: quakesBaseline,
+        places,
+      }),
+    );
+  }
+  if (tsunamiRes.ok) {
+    events.push(
+      ...diffTsunami(options.prev, tsunamiRes.data, tsunamiRes.source, {
+        notifyInitial: options.notifyInitial,
+        baseline: tsunamiBaseline,
         places,
       }),
     );
@@ -2598,7 +3158,9 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     sources: {
       ...(warningsUsable ? { warnings: warningsRes.source } : {}),
       ...(quakesRes.ok ? { quakes: quakesRes.source } : {}),
+      ...(tsunamiRes.ok ? { tsunami: tsunamiRes.source } : {}),
     },
+    ...(tsunamiRes.ok ? { tsunamiState: tsunamiRes.data.state } : {}),
     warningsCount: warningsUsable ? warnings.length : 0,
     quakesCount: quakesRes.ok ? quakes.length : 0,
   };
@@ -2702,7 +3264,9 @@ export async function watchLoop(
     if (outcome.status !== "fetch-failed") {
       log(
         `[watch] cycle ${cycles}: warnings=${outcome.warningsCount} ` +
-        `quakes=${outcome.quakesCount} events=${outcome.events.length}` +
+        `quakes=${outcome.quakesCount} ` +
+        `tsunami=${outcome.tsunamiState ?? "unknown(fetch-failed)"} ` +
+        `events=${outcome.events.length}` +
         `${outcome.pendingNotifications ? ` pending=${outcome.pendingNotifications}` : ""}` +
         `${outcome.droppedNotifications ? ` dropped=${outcome.droppedNotifications}` : ""}` +
         `${outcome.baseline ? " (baseline)" : ""}` +

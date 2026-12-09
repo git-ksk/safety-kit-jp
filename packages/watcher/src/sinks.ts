@@ -30,6 +30,15 @@ export type WatchEventKind =
   | "quake-new"
   /** The fetched quake window may have skipped unnotified quakes. */
   | "quake-gap"
+  /**
+   * JMA tsunami bulletin state change (VTSE41/VTSE42 via core
+   * getTsunami): new/escalated warning or advisory, switch to
+   * forecast-only, cleared, cancelled, or unknown-grade bulletin.
+   * The title/body carry the distinction; 取消 is never worded as
+   * 解除. Distinct from the P2P quake tsunami assessment, which
+   * stays on "quake-new" events and is never suppressed by this.
+   */
+  | "tsunami"
   /** Operator-requested test notification (never queued in state). */
   | "test";
 

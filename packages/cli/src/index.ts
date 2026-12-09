@@ -343,7 +343,7 @@ warnings / watch の --area は、気象庁の集約通報に載っている予�
 日本語 / en=英語）。辞書変換のためオフラインで決定的に変換され、辞書に
 ない警報名は推測せず元の日本語に未翻訳マーカーを付けて表示します。
 地域名は固有名詞のため翻訳しません。行動の目安は一般的な注意であり、
-公式の避難指示ではありません。watch の地震通知は日本語のままです。
+公式の避難指示ではありません。watch の地震・津波通知は日本語のままです。
 
 tsunami は気象庁の津波警報・注意報・予報（電文VTSE41/VTSE42）を長期
 フィードの最新通常電文から表示します（訓練・試験電文は除きます）。
@@ -368,10 +368,18 @@ SAFETY_KIT_JP_DISCORD_WEBHOOK_URL でも指定できます。状態ファイル�
 各通知には緊急度 quiet（注意報・解除・震度3以下で津波の心配なし）/
 normal（警報・震度4・津波注意報・津波確認中/不明）/ critical
 （特別警報・震度5弱以上・地震情報で津波警報/注意報発表中）が付きます。
-注意: watchの通知には津波警報・注意報そのもの（対象沿岸・到達予想時刻・
-大津波警報との区別）は含まれず、地震情報の津波区分で緊急度を引き上げる
-だけです（津波警報等そのものは tsunami サブコマンドで取得できます）。
-津波の公式情報は気象庁・自治体で確認してください。
+watch は津波警報・注意報・予報（電文VTSE41/VTSE42）もポーリングし、
+新規発表・引き上げ・津波予報への切替・解除・取消を対象沿岸・予想高さ
+（公式表現）・第一波到達予想（予報区内最速）付きで通知します
+（大津波警報・津波警報は critical、津波注意報・切替・解除・取消は
+normal）。津波は全国一律に監視し、--area / --municipality / --place
+では絞り込みません（気象の予報区・市町村と津波予報区の対応は判定
+できないため、登録地点がある場合は全地点宛てにその旨を明記して
+通知します）。地震情報の津波区分による緊急度引き上げも併用され、
+どちらかで他方を消すことはありません。津波取得に失敗したサイクルは
+partial として警報・地震の通知を続け、津波の状態は不明と表示します
+（津波なしとは表示しません）。津波の公式情報は気象庁・自治体で
+確認してください。
 --place は登録地点（自宅・実家・職場など）で、複数回指定できます。
 形式は --place 自宅,35.4657,139.6223,神奈川,50 のように
 <名前,緯度,経度,予報区[,半径km[,市町村]]>（半径の既定は100km）です。
@@ -1264,6 +1272,7 @@ export async function main(
       if (outcome.status === "fetch-failed") return 1;
       console.log(
         `[watch] 警報・注意報 ${outcome.warningsCount}件 / 地震 ${outcome.quakesCount}件 / ` +
+          `津波 ${outcome.tsunamiState ?? "不明（取得失敗）"} / ` +
           `通知イベント ${outcome.events.length}件` +
           `${outcome.skippedCount ? ` / 最小緊急度フィルタで${common.dryRun ? "送信されない見込み" : "送信されなかった通知"} ${outcome.skippedCount}件（${outcome.skippedNotifications.map((x) => x.sink).join(",")}）` : ""}` +
           `${outcome.pendingNotifications ? ` / 未達通知 ${outcome.pendingNotifications}件（次回再送）` : ""}` +
@@ -1284,6 +1293,12 @@ export async function main(
         console.log(
           `出典: ${outcome.sources.quakes.name} ${outcome.sources.quakes.url}` +
             ` / 取得時刻: ${outcome.sources.quakes.retrievedAt}`,
+        );
+      }
+      if (outcome.sources?.tsunami) {
+        console.log(
+          `出典: ${outcome.sources.tsunami.name} ${outcome.sources.tsunami.url}` +
+            ` / 取得時刻: ${outcome.sources.tsunami.retrievedAt}`,
         );
       }
       console.log(`※ ${GENERAL_DISCLAIMER}`);

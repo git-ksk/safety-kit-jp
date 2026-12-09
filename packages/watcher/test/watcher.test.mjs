@@ -18,13 +18,13 @@ import {
   normalizeWatchConfig,
   parseRegisteredPlace,
   parseState,
-  pollOnce,
+  pollOnce as pollOnceRaw,
   resolveIntervalSec,
   saveStateFile,
   sendTestNotification,
   serializeState,
   snapshotState,
-  watchLoop,
+  watchLoop as watchLoopRaw,
   withMinUrgency,
 } from "../dist/index.js";
 // Internal helpers, not part of the public API.
@@ -48,6 +48,29 @@ const quakeSource = {
   retrievedAt: "2026-12-09T00:00:00.000Z",
 };
 const sources = { warnings: warnSource, quakes: quakeSource };
+const tsunamiSource = {
+  name: "気象庁",
+  url: "https://example.invalid/VTSE41.xml",
+  retrievedAt: "2026-12-09T00:05:00.000Z",
+  publishedAt: "2026-12-09T00:03:00+09:00",
+};
+const noTsunamiData = {
+  state: "no-bulletin-in-feed",
+  skippedNonOperational: 0,
+  feedCoverage: { entriesChecked: 10 },
+};
+const okTsunami = (data = noTsunamiData) => async () => ({
+  ok: true,
+  data,
+  source: tsunamiSource,
+});
+// pollOnce/watchLoop now also fetch tsunami by default; existing
+// tests stay offline by injecting a no-bulletin tsunami fetcher
+// unless a test overrides fetchTsunami explicitly.
+const pollOnce = (options) =>
+  pollOnceRaw({ fetchTsunami: okTsunami(), ...options });
+const watchLoop = (options) =>
+  watchLoopRaw({ fetchTsunami: okTsunami(), ...options });
 
 const heavyRain = {
   kindName: "大雨警報",
@@ -451,20 +474,21 @@ test("pollOnce: one source failing is partial; the other still advances", async 
   assert.deepEqual(cleared.nextState.warnings, {});
 });
 
-test("pollOnce: both sources failing skips cycle and keeps state", async () => {
+test("pollOnce: all sources failing skips cycle and keeps state", async () => {
   const prev = snapshotState([heavyRain], [quake1]);
   const outcome = await pollOnce({
     prev,
     sinks: [createStdoutSink(() => assert.fail("must not notify"))],
     fetchWarnings: failFetch(),
     fetchQuakes: failFetch(),
+    fetchTsunami: failFetch(),
     log: () => {},
   });
   assert.equal(outcome.status, "fetch-failed");
-  assert.deepEqual(outcome.failedSources, ["warnings", "quakes"]);
+  assert.deepEqual(outcome.failedSources, ["warnings", "quakes", "tsunami"]);
   assert.equal(outcome.events.length, 0);
   assert.equal(outcome.nextState, prev);
-  assert.equal(outcome.errors.length, 2);
+  assert.equal(outcome.errors.length, 3);
 });
 
 test("pollOnce: configuration error fails the whole cycle, no partial advance", async () => {
@@ -550,11 +574,11 @@ test("pollOnce: first-run partial baselines the failed source on recovery", asyn
   });
   assert.equal(first.status, "partial");
   assert.equal(first.baseline, true);
-  assert.deepEqual(first.nextState.baselined, { warnings: false, quakes: true });
+  assert.deepEqual(first.nextState.baselined, { warnings: false, quakes: true, tsunami: true });
   // State round-trips through the file format.
   const parsed = parseState(serializeState(first.nextState));
   assert.equal(parsed.ok, true);
-  assert.deepEqual(parsed.data.baselined, { warnings: false, quakes: true });
+  assert.deepEqual(parsed.data.baselined, { warnings: false, quakes: true, tsunami: true });
   // Malformed baselined flags are rejected fail-closed.
   const bad = { ...first.nextState, baselined: { warnings: "no", quakes: true } };
   assert.equal(parseState(serializeState(bad)).ok, false);
@@ -598,7 +622,7 @@ test("pollOnce: config change during a source failure re-baselines on recovery",
     log: () => {},
   });
   assert.equal(partial.status, "partial");
-  assert.deepEqual(partial.nextState.baselined, { warnings: false, quakes: true });
+  assert.deepEqual(partial.nextState.baselined, { warnings: false, quakes: true, tsunami: true });
   const recovered = await pollOnce({
     prev: partial.nextState,
     sinks,
@@ -2596,4 +2620,399 @@ test("pollOnce: municipality-unavailable and unknown-after-baseline degrade to p
   assert.equal(vanished.events.length, 1);
   assert.equal(vanished.events[0].kind, "quake-new");
   assert.deepEqual(vanished.nextState.warnings, placeFirst.nextState.warnings);
+});
+
+// --- Tsunami bulletin watcher integration (VTSE41/VTSE42) ---
+
+const tsunamiItem = (overrides = {}) => ({
+  areaName: "宮城県",
+  areaCode: "210",
+  kindName: "津波警報",
+  kindCode: "51",
+  grade: "warning",
+  firstHeight: { arrivalTime: "2026-12-09T00:20:00+09:00" },
+  maxHeight: { valueMeters: 3, description: "３ｍ" },
+  ...overrides,
+});
+const tsunamiData = (overrides = {}) => ({
+  state: "active",
+  bulletin: {
+    title: "大津波警報・津波警報・津波注意報・津波予報",
+    status: "通常",
+    infoType: "発表",
+    eventIds: ["202612090001"],
+    reportDateTime: "2026-12-09T00:03:00+09:00",
+    items: [tsunamiItem()],
+  },
+  skippedNonOperational: 0,
+  feedCoverage: { entriesChecked: 10 },
+  ...overrides,
+});
+const tsunamiCycle = (prev, data, extra = {}) =>
+  pollOnce({
+    prev,
+    sinks: [],
+    fetchWarnings: okWarnings([]),
+    fetchQuakes: okQuakes([]),
+    fetchTsunami: okTsunami(data),
+    log: () => {},
+    ...extra,
+  });
+
+test("tsunami: new active bulletin notifies once, dedupes on re-poll, qualitative height verbatim", async () => {
+  const major = tsunamiData({
+    bulletin: {
+      ...tsunamiData().bulletin,
+      headlineText: "大津波警報を発表しました",
+      items: [
+        tsunamiItem({
+          kindName: "大津波警報：発表",
+          kindCode: "52",
+          grade: "major-warning",
+          firstHeight: { condition: "ただちに津波来襲と予測" },
+          // 巨大 is qualitative (NaN upstream): no numeric value.
+          maxHeight: { description: "巨大", condition: "不明" },
+        }),
+      ],
+    },
+  });
+  const first = await tsunamiCycle(null, noTsunamiData);
+  assert.deepEqual(first.events, []);
+  assert.equal(first.tsunamiState, "no-bulletin-in-feed");
+
+  const second = await tsunamiCycle(first.nextState, major);
+  assert.equal(second.events.length, 1);
+  const [event] = second.events;
+  assert.equal(event.kind, "tsunami");
+  assert.equal(event.urgency, "critical");
+  assert.match(event.title, /大津波警報: 宮城県/);
+  assert.match(event.body, /予想高さ: 巨大（公式表現）/);
+  assert.doesNotMatch(event.body, /巨大m|予想高さ: \d/);
+  assert.match(event.body, /ただちに津波来襲と予測（公式表現/);
+  assert.match(event.body, /予報区内最速/);
+  assert.match(event.body, /発表時刻: 2026-12-09T00:03:00\+09:00/);
+  assert.match(event.body, /取得時刻: 2026-12-09T00:05:00\.000Z/);
+  const message = formatEventMessage(event);
+  assert.match(message, /出典: 気象庁 https:\/\/example\.invalid\/VTSE41\.xml/);
+  assert.match(message, /公式の緊急速報の代替ではありません/);
+
+  // Same bulletin re-polled: no re-notification.
+  const third = await tsunamiCycle(second.nextState, major);
+  assert.deepEqual(third.events, []);
+  // Identical reissue with only a newer report time also dedupes.
+  const reissued = tsunamiData({
+    bulletin: {
+      ...major.bulletin,
+      reportDateTime: "2026-12-09T00:13:00+09:00",
+    },
+  });
+  assert.deepEqual((await tsunamiCycle(second.nextState, reissued)).events, []);
+});
+
+test("tsunami: escalation re-notifies; advisory is normal, warning critical", async () => {
+  const advisory = tsunamiData({
+    bulletin: {
+      ...tsunamiData().bulletin,
+      items: [
+        tsunamiItem({
+          kindName: "津波注意報",
+          kindCode: "62",
+          grade: "advisory",
+          maxHeight: { valueMeters: 1, description: "１ｍ" },
+        }),
+      ],
+    },
+  });
+  const base = await tsunamiCycle(null, noTsunamiData);
+  const adv = await tsunamiCycle(base.nextState, advisory);
+  assert.equal(adv.events.length, 1);
+  assert.equal(adv.events[0].urgency, "normal");
+  assert.match(adv.events[0].title, /津波注意報: 宮城県/);
+  assert.match(adv.events[0].body, /予想高さ: １ｍ（公式表現）/);
+  // Arrival time carries the forecast-area-fastest caveat.
+  assert.match(adv.events[0].body, /予報区内で最も早い第一波/);
+
+  const escalated = await tsunamiCycle(adv.nextState, tsunamiData());
+  assert.equal(escalated.events.length, 1);
+  assert.equal(escalated.events[0].urgency, "critical");
+  assert.match(escalated.events[0].title, /津波警報: 宮城県/);
+});
+
+test("tsunami: forecast-only, cleared and cancelled transitions notify with distinct wording", async () => {
+  const base = await tsunamiCycle(null, tsunamiData(), {
+    notifyInitial: true,
+  });
+  assert.equal(base.events.length, 1);
+
+  const forecast = tsunamiData({
+    state: "forecast-only",
+    bulletin: {
+      ...tsunamiData().bulletin,
+      reportDateTime: "2026-12-09T02:03:00+09:00",
+      items: [
+        tsunamiItem({
+          kindName: "津波予報（若干の海面変動）",
+          kindCode: "73",
+          grade: "forecast",
+          firstHeight: undefined,
+          maxHeight: { valueMeters: 0.2, description: "０．２ｍ未満" },
+        }),
+      ],
+    },
+  });
+  const fc = await tsunamiCycle(base.nextState, forecast);
+  assert.equal(fc.events.length, 1);
+  assert.equal(fc.events[0].urgency, "normal");
+  assert.match(fc.events[0].title, /津波予報に切り替え/);
+  assert.match(fc.events[0].body, /若干の海面変動/);
+
+  const cleared = tsunamiData({
+    state: "cleared",
+    bulletin: {
+      ...tsunamiData().bulletin,
+      reportDateTime: "2026-12-09T03:03:00+09:00",
+      items: [
+        tsunamiItem({
+          kindName: "警報解除",
+          kindCode: "50",
+          grade: "cleared",
+          firstHeight: undefined,
+          maxHeight: undefined,
+        }),
+      ],
+    },
+  });
+  const cl = await tsunamiCycle(fc.nextState, cleared);
+  assert.equal(cl.events.length, 1);
+  assert.equal(cl.events[0].urgency, "normal");
+  assert.match(cl.events[0].title, /^解除: 津波警報・注意報/);
+  assert.doesNotMatch(cl.events[0].title, /取消/);
+
+  const cancelled = tsunamiData({
+    state: "cancelled",
+    bulletin: {
+      ...tsunamiData().bulletin,
+      infoType: "取消",
+      reportDateTime: "2026-12-09T04:03:00+09:00",
+      items: [],
+    },
+  });
+  const ca = await tsunamiCycle(cl.nextState, cancelled);
+  assert.equal(ca.events.length, 1);
+  assert.equal(ca.events[0].urgency, "normal");
+  assert.match(ca.events[0].title, /^取消:/);
+  assert.match(ca.events[0].body, /解除（警報・注意報の終了）ではありません/);
+  assert.doesNotMatch(ca.events[0].title, /解除/);
+});
+
+test("tsunami: no-bulletin and unknown never notify as safe; unknown bulletin notifies as unknown", async () => {
+  const base = await tsunamiCycle(null, tsunamiData(), {
+    notifyInitial: true,
+  });
+  // Bulletin aging out of the feed window is not an all-clear.
+  const gone = await tsunamiCycle(base.nextState, noTsunamiData);
+  assert.deepEqual(gone.events, []);
+  assert.equal(gone.nextState.tsunami.state, "no-bulletin-in-feed");
+
+  const unknown = tsunamiData({
+    state: "unknown",
+    bulletin: {
+      ...tsunamiData().bulletin,
+      items: [
+        tsunamiItem({ kindName: "未知の区分", kindCode: "99", grade: "unknown" }),
+      ],
+    },
+  });
+  const un = await tsunamiCycle(gone.nextState, unknown);
+  assert.equal(un.events.length, 1);
+  assert.equal(un.events[0].urgency, "normal");
+  assert.match(un.events[0].title, /状態不明/);
+  assert.match(un.events[0].body, /津波なし・安全という意味ではありません/);
+});
+
+test("tsunami: fetch failure preserves previous state and other notifications", async () => {
+  const base = await tsunamiCycle(null, noTsunamiData);
+  const active = await tsunamiCycle(base.nextState, tsunamiData());
+  assert.equal(active.events.length, 1);
+
+  // Tsunami down, but a new warning must still notify; the tsunami
+  // snapshot is kept and the failure is surfaced as partial.
+  const failed = await pollOnce({
+    prev: active.nextState,
+    sinks: [],
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    fetchTsunami: failFetch("feed down"),
+    log: () => {},
+  });
+  assert.equal(failed.status, "partial");
+  assert.deepEqual(failed.failedSources, ["tsunami"]);
+  assert.deepEqual(failed.events.map((e) => e.kind), ["warning-new"]);
+  assert.deepEqual(failed.nextState.tsunami, active.nextState.tsunami);
+  assert.equal(failed.tsunamiState, undefined);
+  assert.match(failed.errors[0], /tsunami fetch failed/);
+  assert.match(failed.errors[0], /津波なしではありません/);
+
+  // Recovery with the same bulletin does not re-notify.
+  const recovered = await tsunamiCycle(failed.nextState, tsunamiData(), {
+    fetchWarnings: okWarnings([heavyRain]),
+  });
+  assert.deepEqual(recovered.events, []);
+
+  // Malformed injected tsunami data degrades the same way.
+  const malformed = await pollOnce({
+    prev: active.nextState,
+    sinks: [],
+    fetchWarnings: okWarnings([]),
+    fetchQuakes: okQuakes([quake1]),
+    fetchTsunami: async () => ({
+      ok: true,
+      data: { state: "active" },
+      source: tsunamiSource,
+    }),
+    log: () => {},
+  });
+  assert.equal(malformed.status, "partial");
+  assert.deepEqual(malformed.failedSources, ["tsunami"]);
+  assert.deepEqual(malformed.nextState.tsunami, active.nextState.tsunami);
+});
+
+test("tsunami: initial baseline silent unless notifyInitial; legacy state baselines once", async () => {
+  const silent = await tsunamiCycle(null, tsunamiData());
+  assert.deepEqual(silent.events, []);
+  assert.equal(silent.nextState.tsunami.state, "active");
+
+  const loud = await tsunamiCycle(null, tsunamiData(), {
+    notifyInitial: true,
+  });
+  assert.equal(loud.events.length, 1);
+  assert.equal(loud.events[0].urgency, "critical");
+
+  // State file written before tsunami support: parses, and its first
+  // tsunami fetch baselines silently instead of flooding.
+  const legacy = snapshotState([heavyRain], [quake1]);
+  assert.equal(legacy.tsunami, undefined);
+  const parsed = parseState(serializeState(legacy));
+  assert.equal(parsed.ok, true);
+  const upgraded = await pollOnce({
+    prev: parsed.data,
+    sinks: [],
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([quake1]),
+    fetchTsunami: okTsunami(tsunamiData()),
+    log: () => {},
+  });
+  assert.deepEqual(upgraded.events, []);
+  assert.equal(upgraded.nextState.tsunami.state, "active");
+  // From then on, changes diff normally.
+  const cleared = tsunamiData({
+    state: "cleared",
+    bulletin: {
+      ...tsunamiData().bulletin,
+      items: [
+        tsunamiItem({
+          kindName: "警報解除",
+          kindCode: "50",
+          grade: "cleared",
+          firstHeight: undefined,
+          maxHeight: undefined,
+        }),
+      ],
+    },
+  });
+  const after = await tsunamiCycle(upgraded.nextState, cleared, {
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([quake1]),
+  });
+  assert.equal(after.events.length, 1);
+  assert.match(after.events[0].title, /^解除:/);
+
+  // Malformed tsunami snapshot in state is rejected fail-closed.
+  const bad = {
+    ...upgraded.nextState,
+    tsunami: { state: "active", key: "nope", areas: [] },
+  };
+  assert.equal(parseState(serializeState(bad)).ok, false);
+});
+
+test("tsunami: expired bulletin is marked expired, not presented as current", async () => {
+  const base = await tsunamiCycle(null, noTsunamiData);
+  const expiredForecast = tsunamiData({
+    state: "forecast-only",
+    expired: true,
+    bulletin: {
+      ...tsunamiData().bulletin,
+      validDateTime: "2026-12-09T01:00:00+09:00",
+      items: [
+        tsunamiItem({
+          kindName: "津波予報（若干の海面変動）",
+          kindCode: "73",
+          grade: "forecast",
+          firstHeight: undefined,
+          maxHeight: { description: "０．２ｍ未満" },
+        }),
+      ],
+    },
+  });
+  const outcome = await tsunamiCycle(base.nextState, expiredForecast);
+  assert.equal(outcome.events.length, 1);
+  assert.match(outcome.events[0].title, /【期限切れ】/);
+  assert.match(outcome.events[0].body, /有効期限（2026-12-09T01:00:00\+09:00）は過ぎています/);
+  assert.match(outcome.events[0].body, /現在の状態とは限らないため/);
+});
+
+test("tsunami: registered places never filter it out; P2P path coexists", async () => {
+  const place = { name: "自宅", lat: 35.4657, lon: 139.6223, area: "神奈川" };
+  const warningsWithAreas = okWarningsWithAreas([], bulletinAreas);
+  const first = await pollOnce({
+    prev: null,
+    sinks: [],
+    places: [place],
+    fetchWarnings: warningsWithAreas,
+    fetchQuakes: okQuakes([]),
+    fetchTsunami: okTsunami(noTsunamiData),
+    log: () => {},
+  });
+  // Bulletin names 宮城県 only; the place's weather area is 神奈川.
+  // Correspondence cannot be judged, so it must still notify, tagged
+  // with the place name (never coordinates) plus the caveat. A quake
+  // with a P2P tsunami assessment in the same cycle also notifies:
+  // neither path suppresses the other.
+  const quakeWarning = { ...quake1, tsunami: "Warning" };
+  const second = await pollOnce({
+    prev: first.nextState,
+    sinks: [],
+    places: [place],
+    fetchWarnings: warningsWithAreas,
+    fetchQuakes: okQuakes([quakeWarning]),
+    fetchTsunami: okTsunami(tsunamiData()),
+    log: () => {},
+  });
+  const tsunamiEvents = second.events.filter((e) => e.kind === "tsunami");
+  assert.equal(tsunamiEvents.length, 1);
+  assert.deepEqual(tsunamiEvents[0].places, ["自宅"]);
+  assert.match(tsunamiEvents[0].body, /登録地点で絞り込まず通知しています/);
+  assert.doesNotMatch(
+    JSON.stringify(tsunamiEvents[0]),
+    /35\.4657|139\.6223/,
+  );
+  assert.ok(second.events.some((e) => e.kind === "quake-new"));
+  assert.doesNotMatch(serializeState(second.nextState), /35\.4657|139\.6223/);
+});
+
+test("tsunami: warnings+quakes failing still advances tsunami (partial)", async () => {
+  const base = await tsunamiCycle(null, noTsunamiData);
+  const outcome = await pollOnce({
+    prev: base.nextState,
+    sinks: [],
+    fetchWarnings: failFetch(),
+    fetchQuakes: failFetch(),
+    fetchTsunami: okTsunami(tsunamiData()),
+    log: () => {},
+  });
+  assert.equal(outcome.status, "partial");
+  assert.deepEqual(outcome.failedSources, ["warnings", "quakes"]);
+  assert.equal(outcome.events.length, 1);
+  assert.equal(outcome.events[0].kind, "tsunami");
+  assert.equal(outcome.nextState.tsunami.state, "active");
 });
