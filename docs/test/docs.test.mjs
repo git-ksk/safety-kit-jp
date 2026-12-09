@@ -87,6 +87,11 @@ test("docs: sources and disclaimer pages keep the fail-closed caveats", () => {
     "PDL1.0",
     "同梱・再配布せず",
     "1分10リクエスト",
+    "取得間隔は60秒以上",
+    "1日10GB",
+    "条件付公開",
+    "神奈川・京都・和歌山・広島・長崎・鳥取",
+    "TERMS.md",
   ]) {
     assert.ok(sources.includes(s), `sources.html: missing ${s}`);
   }
