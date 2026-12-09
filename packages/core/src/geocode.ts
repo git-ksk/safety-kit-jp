@@ -1,4 +1,12 @@
-import { err, fetchText, ok, type FetchFn, type Result } from "./types.js";
+import {
+  err,
+  fetchText,
+  ok,
+  withErrorSource,
+  type FetchFn,
+  type Result,
+  type SourceInfo,
+} from "./types.js";
 
 /**
  * Address geocoding via the GSI (国土地理院) address-search endpoint
@@ -25,6 +33,9 @@ import { err, fetchText, ok, type FetchFn, type Result } from "./types.js";
 
 export const GSI_ADDRESS_SEARCH_URL =
   "https://msearch.gsi.go.jp/address-search/AddressSearch";
+
+export const GSI_ADDRESS_SEARCH_SOURCE_NAME =
+  "国土地理院 住所検索（地理院地図）";
 
 export interface GeocodeCandidate {
   /** Address / place title as returned by GSI, e.g. 神奈川県横浜市西区高島 */
@@ -187,20 +198,31 @@ export function parseGeocodeResponse(
   query: string,
   sourceUrl: string,
 ): Result<GeocodeData> {
+  const source: SourceInfo = {
+    name: GSI_ADDRESS_SEARCH_SOURCE_NAME,
+    // Base endpoint only: the queried address is user input and is
+    // deliberately not echoed back inside the source URL.
+    url: sourceUrl,
+    retrievedAt: new Date().toISOString(),
+  };
+  const fail = (
+    kind: "parse" | "not-found",
+    message: string,
+  ): Result<GeocodeData> => err(kind, message, source);
   let doc: unknown;
   try {
     doc = JSON.parse(jsonText);
   } catch (e) {
-    return err(
+    return fail(
       "parse",
       `failed to parse GSI address-search JSON: ${(e as Error).message}`,
     );
   }
   if (!Array.isArray(doc)) {
-    return err("parse", "GSI address-search response was not an array");
+    return fail("parse", "GSI address-search response was not an array");
   }
   if (doc.length === 0) {
-    return err(
+    return fail(
       "not-found",
       `no geocoding candidate found for address: ${query}`,
     );
@@ -240,7 +262,7 @@ export function parseGeocodeResponse(
     candidates.push(candidate);
   }
   if (candidates.length === 0) {
-    return err(
+    return fail(
       "parse",
       "GSI address-search response contained no usable candidate",
     );
@@ -251,13 +273,7 @@ export function parseGeocodeResponse(
       candidates,
       selection: selectGeocodeCandidate(query, candidates),
     },
-    {
-      name: "国土地理院 住所検索（地理院地図）",
-      // Base endpoint only: the queried address is user input and is
-      // deliberately not echoed back inside the source URL.
-      url: sourceUrl,
-      retrievedAt: new Date().toISOString(),
-    },
+    source,
   );
 }
 
@@ -293,6 +309,11 @@ export async function geocodeAddress(
   const fetchFn = options.fetchFn ?? fetch;
   const url = `${GSI_ADDRESS_SEARCH_URL}?q=${encodeURIComponent(query)}`;
   const res = await fetchText(url, fetchFn, options.timeoutMs);
-  if (!res.ok) return res;
+  if (!res.ok)
+    return withErrorSource(
+      res,
+      GSI_ADDRESS_SEARCH_SOURCE_NAME,
+      GSI_ADDRESS_SEARCH_URL,
+    );
   return parseGeocodeResponse(res.data, query, GSI_ADDRESS_SEARCH_URL);
 }

@@ -155,7 +155,22 @@ export function searchShelters(
     records = options.records;
   } else {
     const loaded = loadAllRecords(dataDir, options.prefectures);
-    if (!loaded.ok) return loaded;
+    if (!loaded.ok) {
+      // e.g. unknown prefecture: still name the data source and its
+      // retrieval date so the error is attributable, not bare.
+      return loaded.source?.name
+        ? loaded
+        : {
+            ...loaded,
+            source: {
+              name:
+                manifest.source?.name ??
+                "国土地理院 指定緊急避難場所・指定避難所データ",
+              url: manifest.source?.publicPageUrl ?? dataDir,
+              retrievedAt: new Date().toISOString(),
+            },
+          };
+    }
     records = loaded.data;
   }
 

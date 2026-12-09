@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {
   clearDefaultHazardTileCache,
   getHazardAt,
+  HAZARD_TILE_SIZE_PX,
+  hazardTilePixelAt,
   HazardTileCache,
   inundationDepthBandForPixel,
   landslideZoneForPixel,
@@ -59,14 +61,14 @@ test("pngPixelAt fails closed on garbage and out-of-bounds pixel", () => {
 // Tile-sized fixture for getHazardAt tests, built with node:zlib.
 import { deflateSync } from "node:zlib";
 
-function makeTilePng(rgba) {
-  // 256x256 RGBA, every pixel = rgba, filter 0.
-  const stride = 256 * 4;
-  const raw = Buffer.alloc(256 * (stride + 1));
-  for (let y = 0; y < 256; y++) {
+function makeTilePng(rgba, width = 256, height = 256) {
+  // width x height RGBA, every pixel = rgba, filter 0.
+  const stride = width * 4;
+  const raw = Buffer.alloc(height * (stride + 1));
+  for (let y = 0; y < height; y++) {
     const rowStart = y * (stride + 1);
     raw[rowStart] = 0;
-    for (let x = 0; x < 256; x++) {
+    for (let x = 0; x < width; x++) {
       raw.set(rgba, rowStart + 1 + x * 4);
     }
   }
@@ -78,8 +80,8 @@ function makeTilePng(rgba) {
     return Buffer.concat([len, body, Buffer.alloc(4)]);
   };
   const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(256, 0);
-  ihdr.writeUInt32BE(256, 4);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
   ihdr[8] = 8; // bit depth
   ihdr[9] = 6; // RGBA
   return Buffer.concat([
@@ -566,4 +568,189 @@ test("HazardTileCache and tileCache option reject invalid values", async () => {
   assert.equal(res.ok, false);
   assert.equal(res.error.kind, "invalid-input");
   assert.equal(called, false);
+});
+
+test("hazardTilePixelAt validates tile dimensions before reading a pixel", () => {
+  assert.equal(HAZARD_TILE_SIZE_PX, 256);
+  const tile = makeTilePng([255, 0, 0, 200]);
+  assert.deepEqual(hazardTilePixelAt(tile, 237, 192).data, {
+    r: 255,
+    g: 0,
+    b: 0,
+    a: 200,
+  });
+  // A 512x512 tile must not be read at 256-based coordinates (that
+  // would sample the wrong place) nor silently rescaled: the extent
+  // semantics of a different size are unverified, so fail closed.
+  for (const [width, height] of [
+    [512, 512],
+    [256, 128],
+    [128, 256],
+    [255, 256],
+    [256, 257],
+  ]) {
+    const res = hazardTilePixelAt(
+      makeTilePng([255, 0, 0, 200], width, height),
+      0,
+      0,
+    );
+    assert.equal(res.ok, false, `${width}x${height} must be rejected`);
+    assert.equal(res.error.kind, "parse");
+    assert.match(
+      res.error.message,
+      new RegExp(`unexpected hazard tile dimensions ${width}x${height}`),
+    );
+  }
+  // Garbage and out-of-range pixels also fail closed.
+  assert.equal(hazardTilePixelAt(new Uint8Array([1, 2, 3]), 0, 0).ok, false);
+  assert.equal(hazardTilePixelAt(tile, 256, 0).ok, false);
+  assert.equal(hazardTilePixelAt(tile, 0, -1).ok, false);
+  assert.equal(hazardTilePixelAt(tile, 1.5, 0).ok, false);
+  // The generic decoder stays generic; only hazard tiles are pinned.
+  assert.equal(pngPixelAt(PNG_2X2, 0, 0).ok, true);
+});
+
+test("double IHDR cannot bypass tile dimension validation", () => {
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    return Buffer.concat([
+      len,
+      Buffer.from(type, "ascii"),
+      data,
+      Buffer.alloc(4), // CRC not verified by the decoder
+    ]);
+  };
+  const ihdr = (width, height, extra = 0) => {
+    const data = Buffer.alloc(13 + extra);
+    data.writeUInt32BE(width, 0);
+    data.writeUInt32BE(height, 4);
+    data[8] = 8;
+    data[9] = 6;
+    return chunk("IHDR", data);
+  };
+  const tile = makeTilePng([255, 0, 0, 200]); // valid 256x256
+  const sigAndFirstIhdr = 8 + 4 + 4 + 13 + 4;
+  // A second IHDR declaring 512x512 inserted after the validated
+  // 256x256 header must not override the dimensions the pixel read
+  // uses. Both decoders fail closed.
+  const doubleIhdr = Buffer.concat([
+    tile.subarray(0, sigAndFirstIhdr),
+    ihdr(512, 512),
+    tile.subarray(sigAndFirstIhdr),
+  ]);
+  assert.equal(hazardTilePixelAt(doubleIhdr, 0, 0).ok, false);
+  assert.equal(pngPixelAt(doubleIhdr, 0, 0).ok, false);
+  // IHDR must be the first chunk and exactly 13 bytes.
+  const notFirst = Buffer.concat([
+    tile.subarray(0, 8),
+    chunk("tEXt", Buffer.from("k\0v")),
+    tile.subarray(8),
+  ]);
+  assert.equal(hazardTilePixelAt(notFirst, 0, 0).ok, false);
+  assert.equal(pngPixelAt(notFirst, 0, 0).ok, false);
+  const longIhdr = Buffer.concat([
+    tile.subarray(0, 8),
+    ihdr(256, 256, 1),
+    tile.subarray(sigAndFirstIhdr),
+  ]);
+  assert.equal(hazardTilePixelAt(longIhdr, 0, 0).ok, false);
+  assert.equal(pngPixelAt(longIhdr, 0, 0).ok, false);
+  // The untouched tile still reads fine.
+  assert.equal(hazardTilePixelAt(tile, 0, 0).ok, true);
+});
+
+test("getHazardAt fails closed per layer on wrong-dimension tiles and does not cache them", async () => {
+  const cache = new HazardTileCache();
+  const clear = makeTilePng([0, 0, 0, 0]);
+  let floodCalls = 0;
+  let tsunamiCalls = 0;
+  const fetchFn = async (url) => {
+    if (url.includes("01_flood")) {
+      floodCalls++;
+      // First answer is a colored 512x512 tile: must become "error",
+      // never "colored"/"not-colored" read at the wrong pixel. The
+      // retry then serves a proper 256x256 tile.
+      return new Response(
+        floodCalls === 1
+          ? makeTilePng([255, 0, 0, 200], 512, 512)
+          : makeTilePng([255, 0, 0, 200]),
+      );
+    }
+    tsunamiCalls++;
+    return new Response(clear);
+  };
+  const base = {
+    lat: 35.4657,
+    lon: 139.6223,
+    layers: ["flood-l2", "tsunami"],
+    tileCache: cache,
+    fetchFn,
+  };
+  const first = await getHazardAt(base);
+  assert.equal(first.ok, true);
+  const byId = Object.fromEntries(first.data.layers.map((l) => [l.layer, l]));
+  assert.equal(byId["flood-l2"].status, "error");
+  assert.match(byId["flood-l2"].error, /512x512/);
+  assert.equal(byId["flood-l2"].rgba, undefined);
+  assert.equal(byId["tsunami"].status, "not-colored");
+
+  // The wrong-dimension tile was not cached: the next call refetches
+  // flood (and now succeeds), while the valid tsunami tile is reused.
+  const second = await getHazardAt(base);
+  assert.equal(second.ok, true);
+  assert.equal(second.data.layers[0].status, "colored");
+  assert.equal(second.data.layers[0].tileFromCache, false);
+  assert.equal(floodCalls, 2);
+  assert.equal(tsunamiCalls, 1);
+});
+
+test("getHazardAt validates cached tiles too and evicts wrong-dimension entries", async () => {
+  const cache = new HazardTileCache();
+  // Seed the cache directly with a 512x512 tile under the flood key
+  // for Yokohama station z17, as a stale/foreign entry could exist.
+  cache.set("flood-l2/17/116370/51709", {
+    kind: "tile",
+    bytes: makeTilePng([0, 0, 0, 0], 512, 512),
+    fetchedAtMs: Date.now(),
+  });
+  let floodCalls = 0;
+  const fetchFn = async (url) => {
+    if (url.includes("01_flood")) {
+      floodCalls++;
+      return new Response(makeTilePng([255, 0, 0, 200]));
+    }
+    return new Response(makeTilePng([0, 0, 0, 0]));
+  };
+  const base = {
+    lat: 35.4657,
+    lon: 139.6223,
+    layers: ["flood-l2", "tsunami"],
+    tileCache: cache,
+    fetchFn,
+  };
+  // The cached 512x512 transparent tile must not yield "not-colored".
+  const first = await getHazardAt(base);
+  assert.equal(first.ok, true);
+  assert.equal(first.data.layers[0].status, "error");
+  assert.match(first.data.layers[0].error, /512x512/);
+  assert.equal(floodCalls, 0);
+  // It was evicted, so the next call refetches and succeeds.
+  const second = await getHazardAt(base);
+  assert.equal(second.ok, true);
+  assert.equal(second.data.layers[0].status, "colored");
+  assert.equal(floodCalls, 1);
+});
+
+test("getHazardAt fails closed overall when every tile has wrong dimensions", async () => {
+  const res = await getHazardAt({
+    lat: 35.4657,
+    lon: 139.6223,
+    layers: ["flood-l2"],
+    tileCache: false,
+    fetchFn: async () =>
+      new Response(makeTilePng([0, 0, 0, 0], 512, 512)),
+  });
+  assert.equal(res.ok, false);
+  assert.match(res.error.message, /unexpected hazard tile dimensions 512x512/);
 });

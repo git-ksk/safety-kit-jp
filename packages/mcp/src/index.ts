@@ -1,5 +1,6 @@
 import {
   DISASTER_TYPES,
+  GENERAL_DISCLAIMER,
   HAZARD_LAYERS,
   WARNING_LOCALES,
   formatWarnings,
@@ -26,6 +27,7 @@ import {
   type SeismicHazardData,
   type SeismicHazardPoint,
   type Result,
+  type SourceInfo,
   type WarningLocale,
   type WarningsData,
 } from "@safety-kit-jp/core";
@@ -47,15 +49,18 @@ import {
  * - Arguments are validated strictly (unknown keys are rejected).
  * - A failed fetch is returned as a tool error (`isError: true`) with the
  *   underlying error kind/message; data is never fabricated.
- * - Every tool result carries source attribution, timestamps (inside the
- *   `source` object from core/shelters), and the disclaimer below.
+ * - Every tool result carries the disclaimer below. Results that
+ *   involved a data source also carry source attribution and
+ *   timestamps (inside the `source` object from core/shelters) —
+ *   including error results, where `source.retrievedAt` is the
+ *   attempt time. Pure argument-validation errors carry the
+ *   disclaimer but no source (no data was fetched).
+ * - get_warnings with an `area` that matches no forecast area in the
+ *   JMA bulletin is an error, never an empty all-clear.
  */
 
-export const DISCLAIMER =
-  "本ツールは公式の緊急速報（緊急地震速報・Jアラート等）の代替ではありません。" +
-  "緊急時は自治体・気象庁・報道機関の公式情報を確認してください。" +
-  "避難所データは最新でない場合や未掲載の場合があります。" +
-  "最新の指定状況は各市町村にご確認ください。出典と取得・発表時刻を併記してください。";
+/** Shared general disclaimer (core GENERAL_DISCLAIMER), re-exported. */
+export const DISCLAIMER = GENERAL_DISCLAIMER;
 
 export const SERVER_INFO = { name: "safety-kit-jp", version: "0.1.0" } as const;
 
@@ -150,6 +155,8 @@ export const TOOLS = [
     description:
       "気象庁が現在発表中の気象警報・注意報を取得する（防災情報XML、要ネットワーク）。" +
       "area で地域名（例: 神奈川）または地域コード前方一致で絞り込める。" +
+      "集約通報にない地域名（typo等）は「警報なし」ではなくエラーになる" +
+      "（既知地域で警報なしの場合は空リスト＋areaFilter.matchedAreas）。" +
       "lang（ja/easy=やさしい日本語/en）を指定すると辞書変換した localizedWarnings も返す" +
       "（重大度順、辞書にない警報名は元の日本語＋未翻訳マーカーで推測しない。" +
       "地域名は固有名詞のため未翻訳。guidance は一般的な注意で公式の避難指示ではない）。出典：気象庁。",
@@ -356,15 +363,24 @@ function toolResult(structured: Record<string, unknown>, isError: boolean): Tool
   };
 }
 
-function toolError(kind: string, message: string): ToolResult {
+function toolError(
+  kind: string,
+  message: string,
+  source?: SourceInfo,
+): ToolResult {
   return toolResult(
-    { ok: false, error: { kind, message }, disclaimer: DISCLAIMER },
+    {
+      ok: false,
+      error: { kind, message },
+      ...(source ? { source } : {}),
+      disclaimer: DISCLAIMER,
+    },
     true,
   );
 }
 
 function resultToTool<T>(res: Result<T>): ToolResult {
-  if (!res.ok) return toolError(res.error.kind, res.error.message);
+  if (!res.ok) return toolError(res.error.kind, res.error.message, res.source);
   return toolResult(
     { ok: true, data: res.data, source: res.source, disclaimer: DISCLAIMER },
     false,
@@ -522,6 +538,7 @@ async function callTool(
           : {}),
       },
       source: res.source,
+      disclaimer: res.disclaimer,
     });
   }
 

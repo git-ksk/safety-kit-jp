@@ -24,7 +24,12 @@ import {
  * error messages or logs produced here.
  */
 
-export type WatchEventKind = "warning-new" | "warning-cleared" | "quake-new";
+export type WatchEventKind =
+  | "warning-new"
+  | "warning-cleared"
+  | "quake-new"
+  /** The fetched quake window may have skipped unnotified quakes. */
+  | "quake-gap";
 
 export interface WatchEvent {
   kind: WatchEventKind;

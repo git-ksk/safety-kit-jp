@@ -7,13 +7,22 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  CACHE_PREFIX,
+  DATA_CACHE,
   PREFECTURES,
+  SHELL_CACHE,
+  SHELL_FILES,
+  cacheBustingUrl,
   formatDistance,
   haversineKm,
+  isOwnCacheName,
   parseCoordinateInput,
   parsePrefectureData,
   parseRow,
+  refreshPlan,
   searchRecords,
+  staleOwnCacheNames,
+  validatePrefectureAgainstManifest,
 } from "../public/logic.js";
 
 const packageDir = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -66,6 +75,77 @@ test("parsePrefectureData fails closed on structure, counts skipped rows", () =>
   });
   assert.equal(parsed.records.length, 3);
   assert.equal(parsed.skipped, 1);
+});
+
+test("parsePrefectureData rejects empty data instead of overwriting saved shelters", () => {
+  // Well-formed but empty: every prefecture has designated shelters,
+  // so this is corruption, not "no shelters". It must throw so the
+  // caller keeps the previously saved copy.
+  assert.throws(() =>
+    parsePrefectureData({ prefecture: "神奈川県", code: "14", rows: [] }),
+  );
+  // All rows malformed is the same failure.
+  assert.throws(() =>
+    parsePrefectureData({
+      prefecture: "神奈川県",
+      code: "14",
+      rows: [[9, "壊れた行", "", 0, 0, 0, "", ""]],
+    }),
+  );
+});
+
+test("validatePrefectureAgainstManifest cross-checks counts before replacing saved data", () => {
+  const manifest = { prefectureCounts: { "神奈川県": 4 } };
+  const parsed = parsePrefectureData({
+    prefecture: "神奈川県",
+    code: "14",
+    rows: [...rows, [9, "壊れた行", "", 0, 0, 0, "", ""]],
+  });
+  // records (3) + skipped (1) === manifest count (4): ok.
+  assert.equal(
+    validatePrefectureAgainstManifest(
+      manifest,
+      "神奈川県",
+      parsed.records,
+      parsed.skipped,
+    ),
+    4,
+  );
+  // Truncated/partial data (count mismatch) must not replace saved data.
+  assert.throws(() =>
+    validatePrefectureAgainstManifest(manifest, "神奈川県", parsed.records, 0),
+  );
+  assert.throws(() =>
+    validatePrefectureAgainstManifest(manifest, "神奈川県", [], 0),
+  );
+  // Missing manifest count cannot be verified: fail closed.
+  assert.throws(() =>
+    validatePrefectureAgainstManifest({}, "神奈川県", parsed.records, 1),
+  );
+  assert.throws(() =>
+    validatePrefectureAgainstManifest(null, "神奈川県", parsed.records, 1),
+  );
+  assert.throws(() =>
+    validatePrefectureAgainstManifest(
+      { prefectureCounts: { "神奈川県": 0 } },
+      "神奈川県",
+      [],
+      0,
+    ),
+  );
+});
+
+test("cacheBustingUrl makes refresh fetches miss even an old service worker cache", () => {
+  assert.equal(
+    cacheBustingUrl("data/14.json", "abc"),
+    "data/14.json?safety-kit-refresh=abc",
+  );
+  assert.equal(
+    cacheBustingUrl("index.html?x=1", "a b"),
+    "index.html?x=1&safety-kit-refresh=a%20b",
+  );
+  assert.throws(() => cacheBustingUrl("data/14.json", ""));
+  assert.throws(() => cacheBustingUrl("", "abc"));
 });
 
 test("searchRecords sorts nearest first and respects limit/radius", () => {
@@ -139,9 +219,103 @@ test("service worker precaches only the shell, never prefecture data", () => {
   }
   assert.ok(!shellBlock.includes("data/"), "prefecture data must not be precached");
   assert.ok(sw.includes("staleWhileRevalidate"), "data uses runtime cache");
-  // app.js and the service worker must agree on the data cache name.
-  const cacheName = sw.match(/DATA_CACHE = "([^"]+)"/)[1];
-  assert.ok(readPublic("app.js").includes(`DATA_CACHE = "${cacheName}"`));
+  // The service worker duplicates logic.js cache constants (classic
+  // script, no imports); they must agree exactly.
+  assert.equal(sw.match(/CACHE_PREFIX = "([^"]+)"/)[1], CACHE_PREFIX);
+  assert.equal(sw.match(/SHELL_CACHE = "([^"]+)"/)[1], SHELL_CACHE);
+  assert.equal(sw.match(/DATA_CACHE = "([^"]+)"/)[1], DATA_CACHE);
+  const swShellFiles = [...shellBlock.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(swShellFiles, SHELL_FILES);
+  assert.ok(SHELL_CACHE.startsWith(CACHE_PREFIX));
+  assert.ok(DATA_CACHE.startsWith(CACHE_PREFIX));
+});
+
+test("cache cleanup is scoped to this app's prefix, never other apps", () => {
+  const names = [
+    SHELL_CACHE,
+    DATA_CACHE,
+    "safety-kit-jp-shell-v1", // own stale shell: deletable
+    "safety-kit-jp-data-v0", // own stale data: deletable
+    "other-app-shell-v3", // another app on the same origin: keep
+    "workbox-precache-v2-https://example.com/", // keep
+    "safety-kit-jp", // no trailing dash: not ours by the prefix rule
+    "xsafety-kit-jp-shell-v1", // prefix must anchor at the start
+    "",
+  ];
+  assert.deepEqual(staleOwnCacheNames(names), [
+    "safety-kit-jp-shell-v1",
+    "safety-kit-jp-data-v0",
+  ]);
+  assert.equal(isOwnCacheName(SHELL_CACHE), true);
+  assert.equal(isOwnCacheName("other-app-shell-v3"), false);
+  assert.equal(isOwnCacheName(undefined), false);
+  assert.deepEqual(staleOwnCacheNames("not-an-array"), []);
+  // The service worker's activate handler must apply the same scoping
+  // (regression: it used to delete every cache on the origin).
+  const sw = readPublic("service-worker.js");
+  const activate = sw.slice(sw.indexOf('"activate"'), sw.indexOf('"fetch"'));
+  assert.ok(activate.includes("key.startsWith(CACHE_PREFIX)"));
+  assert.ok(activate.includes("key !== SHELL_CACHE"));
+  assert.ok(activate.includes("key !== DATA_CACHE"));
+});
+
+test("refreshPlan covers shell + manifest + selected prefecture only", () => {
+  const plan = refreshPlan("14");
+  assert.deepEqual(plan.shell, SHELL_FILES);
+  assert.ok(!plan.shell.some((f) => f.includes("data/")), "no data in shell");
+  assert.equal(plan.manifest, "data/manifest.json");
+  assert.equal(plan.prefecture, "data/14.json");
+  assert.throws(() => refreshPlan("99"));
+  assert.throws(() => refreshPlan(""));
+  assert.throws(() => refreshPlan(undefined));
+});
+
+test("forced refresh bypasses caches, validates before replacing saved data", () => {
+  const sw = readPublic("service-worker.js");
+  // reload/no-store non-navigation requests go network-only in the SW,
+  // so a refresh can never silently serve the stale copy as "updated".
+  assert.ok(sw.includes('request.cache === "reload"'));
+  assert.ok(sw.includes('request.cache === "no-store"'));
+  assert.ok(sw.includes('request.mode !== "navigate"'));
+
+  const html = readPublic("index.html");
+  assert.ok(html.includes('id="refresh-data"'), "refresh button exists");
+  assert.ok(html.includes('id="refresh-status"'), "refresh status exists");
+  assert.ok(html.includes("他の都道府県の保存済みデータは更新されません"));
+
+  const app = readPublic("app.js");
+  assert.ok(app.includes('cache: "reload"'), "refresh re-fetches bypassing caches");
+  // Cache-busting URLs too: an old service worker that predates the
+  // reload bypass must not answer a refresh from its stale cache and
+  // have it rewritten as "updated".
+  assert.ok(app.includes("cacheBustingUrl(url, refreshToken)"));
+  // A pending new service worker is disclosed, not claimed as latest.
+  assert.ok(app.includes("registration.waiting"));
+  assert.ok(app.includes("再読み込みすると有効になります"));
+  assert.ok(app.includes("オフラインのため更新できません"), "offline is honest");
+  assert.ok(app.includes("保存済みのデータは変更していません"), "failure keeps saved data");
+  // Validation must happen before any cache write in the refresh path.
+  const refresh = app.slice(app.indexOf("async function onForceRefresh"));
+  assert.ok(
+    refresh.indexOf("parsePrefectureData") < refresh.indexOf("caches.open"),
+    "prefecture data is validated before caches are touched",
+  );
+  assert.ok(
+    refresh.indexOf("manifest?.source?.attribution") < refresh.indexOf("caches.open"),
+    "manifest is checked before caches are touched",
+  );
+  assert.ok(
+    refresh.indexOf("validatePrefectureAgainstManifest") <
+      refresh.indexOf("caches.open"),
+    "count cross-check happens before caches are touched",
+  );
+  // Same for the normal load path: a corrupt response must not
+  // overwrite the good on-device copy.
+  const load = app.slice(
+    app.indexOf("async function fetchAndCachePrefecture"),
+    app.indexOf("async function loadPrefectureData"),
+  );
+  assert.ok(load.indexOf("parsePrefectureData") < load.indexOf("cache.put"));
 });
 
 test("UI shows attribution/disclaimer and makes no external calls", () => {

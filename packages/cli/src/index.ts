@@ -5,10 +5,9 @@ import { dirname, join } from "node:path";
 import { createRequire } from "node:module";
 import {
   DISASTER_TYPES,
-  GSI_ELEVATION_URL,
+  GENERAL_DISCLAIMER,
   HAZARD_LAYERS,
   JSHIS_CASE_LABELS_JA,
-  JSHIS_PSHM_API_BASE,
   LOCALIZED_WARNINGS_DISCLAIMER,
   formatWarnings,
   geocodeAddress,
@@ -22,6 +21,8 @@ import {
   type HazardLayerId,
   type HazardStatus,
   type JshisCase,
+  type Result,
+  type SourceInfo,
   type WarningLocale,
 } from "@safety-kit-jp/core";
 import { searchShelters } from "@safety-kit-jp/shelters";
@@ -253,6 +254,11 @@ seismic は今後30年間に震度5弱/5強/6弱/6強以上となる確率（250
 各避難所の可否は不明なものが大半で、その場合は「不明」と表示します。
 最新の可否は各市町村にご確認ください。
 
+warnings / watch の --area は、気象庁の集約通報に載っている予報区名
+（部分一致）または地域コード（前方一致）で指定してください。一致する
+予報区がない場合（typo等）は「警報なし」ではなくエラーになります。
+既知の予報区で警報・注意報がない場合は、その旨と対象地域を表示します。
+
 --lang は警報・注意報の表示言語です（ja=日本語（既定）/ easy=やさしい
 日本語 / en=英語）。辞書変換のためオフラインで決定的に変換され、辞書に
 ない警報名は推測せず元の日本語に未翻訳マーカーを付けて表示します。
@@ -300,7 +306,7 @@ async function resolveCoords(
     }
     const res = await geocodeAddress(address);
     if (!res.ok) {
-      return { error: `エラー (${res.error.kind}): ${res.error.message}`, code: 1 };
+      return { error: formatResultError(res), code: 1 };
     }
     const { selection } = res.data;
     if (selection.kind === "ambiguous") {
@@ -312,7 +318,8 @@ async function resolveCoords(
           `住所「${res.data.query}」の候補が複数あり一意に決まりません。` +
           `勝手に選ばないため終了します。都道府県から詳しく指定するか、--lat/--lon を使ってください:\n` +
           lines.join("\n") +
-          `\n出典: ${res.source.name} ${res.source.url} / 取得時刻: ${res.source.retrievedAt}`,
+          `\n出典: ${res.source.name} ${res.source.url} / 取得時刻: ${res.source.retrievedAt}` +
+          `\n※ ${GENERAL_DISCLAIMER}`,
         code: 2,
       };
     }
@@ -339,6 +346,70 @@ async function resolveCoords(
 function langOpt(opts: Map<string, string>): WarningLocale | undefined {
   const v = opts.get("lang") ?? "ja";
   return isWarningLocale(v) ? v : undefined;
+}
+
+/**
+ * Unified attribution/disclaimer footer for every output path.
+ * Success and empty-result paths print the general disclaimer, the
+ * source, and the retrieval/data timestamp; error paths that
+ * involved a data source print the source that was attempted and
+ * the attempt time (取得試行時刻 — the data was NOT obtained), plus
+ * the disclaimer. Pure usage errors (exit 2, nothing fetched) are
+ * the only paths without a footer.
+ */
+function printFooter(source: SourceInfo): void {
+  console.log(`※ ${GENERAL_DISCLAIMER}`);
+  console.log(`出典: ${source.name} ${source.url}`);
+  console.log(`取得時刻: ${source.retrievedAt}`);
+}
+
+function errorFooterLines<T>(res: Result<T>): string[] {
+  if (res.ok) return [];
+  const lines: string[] = [];
+  if (res.source?.name) {
+    lines.push(`出典: ${res.source.name} ${res.source.url}`);
+    lines.push(`取得試行時刻: ${res.source.retrievedAt}`);
+  }
+  lines.push(`※ ${res.disclaimer}`);
+  return lines;
+}
+
+function formatResultError<T>(res: Result<T>): string {
+  if (res.ok) return "";
+  return [
+    `エラー (${res.error.kind}): ${res.error.message}`,
+    ...errorFooterLines(res),
+  ].join("\n");
+}
+
+function failResult<T>(res: Result<T>): number {
+  console.error(formatResultError(res));
+  return 1;
+}
+
+/**
+ * Warnings error footer in the requested display language: the
+ * localized disclaimer replaces the general Japanese one for
+ * easy/en, matching the success-path footer for those locales.
+ */
+function failWarningsResult<T>(res: Result<T>, lang: WarningLocale): number {
+  if (res.ok || lang === "ja") return failResult(res);
+  const lines = [`エラー (${res.error.kind}): ${res.error.message}`];
+  if (res.source?.name) {
+    lines.push(
+      lang === "en"
+        ? `Source: ${res.source.name} ${res.source.url}`
+        : `出典: ${res.source.name} ${res.source.url}`,
+    );
+    lines.push(
+      lang === "en"
+        ? `Attempted: ${res.source.retrievedAt}`
+        : `取得試行時刻: ${res.source.retrievedAt}`,
+    );
+  }
+  lines.push(LOCALIZED_WARNINGS_DISCLAIMER[lang]);
+  console.error(lines.join("\n"));
+  return 1;
 }
 
 async function main(): Promise<number> {
@@ -383,10 +454,7 @@ async function main(): Promise<number> {
       limit: limit.value,
       radiusKm: radius.value,
     });
-    if (!res.ok) {
-      console.error(`エラー (${res.error.kind}): ${res.error.message}`);
-      return 1;
-    }
+    if (!res.ok) return failResult(res);
     const { hits, manifest, petCoverage } = res.data;
     console.log(
       `近くの避難場所・避難所 (${lat}, ${lon})${type ? ` / ${DISASTER_LABELS[type]}対応` : ""}${petOnly ? " / ペット同行可（出典あり）" : ""}: ${hits.length}件`,
@@ -412,6 +480,7 @@ async function main(): Promise<number> {
       `※ ペット同行可否の収録は公式出典のある${petCoverage.records}件のみです。` +
         "不明・未表示は同行不可を意味しません。最新の指定・可否は各市町村にご確認ください。",
     );
+    console.log(`※ ${GENERAL_DISCLAIMER}`);
     return 0;
   }
 
@@ -426,11 +495,15 @@ async function main(): Promise<number> {
       console.error(limitOpt.error);
       return 2;
     }
-    const res = await getWarnings({ area: opts.get("area") || undefined });
-    if (!res.ok) {
-      console.error(`エラー (${res.error.kind}): ${res.error.message}`);
-      return 1;
+    if (opts.has("area") && !(opts.get("area") ?? "").trim()) {
+      console.error("--area には地域名または地域コードが必要です");
+      return 2;
     }
+    const res = await getWarnings({ area: opts.get("area") || undefined });
+    if (!res.ok) return failWarningsResult(res, lang);
+    const matchedAreas = res.data.areaFilter?.matchedAreas
+      .map((a) => a.name)
+      .join("・");
     const limit = limitOpt.value ?? 50;
     if (lang !== "ja") {
       // Localized view: severity order （特別警報 first), dictionary
@@ -442,11 +515,20 @@ async function main(): Promise<number> {
           ? `JMA warnings/advisories (reported: ${res.data.reportDateTime ?? "unknown"})`
           : `気象庁のお知らせ（発表: ${res.data.reportDateTime ?? "不明"}）`,
       );
+      if (matchedAreas) {
+        console.log(
+          lang === "en" ? `Area: ${matchedAreas}` : `対象地域: ${matchedAreas}`,
+        );
+      }
       if (localized.length === 0) {
         console.log(
           lang === "en"
-            ? "No matching warnings or advisories."
-            : "該当する警報・注意報はありません。",
+            ? matchedAreas
+              ? `No warnings or advisories for ${matchedAreas}.`
+              : "No matching warnings or advisories."
+            : matchedAreas
+              ? `対象地域（${matchedAreas}）に該当する警報・注意報はありません。`
+              : "該当する警報・注意報はありません。",
         );
       }
       for (const w of localized) {
@@ -475,8 +557,13 @@ async function main(): Promise<number> {
     }
     const list = res.data.warnings.slice(0, limit);
     console.log(`${res.data.title} (発表: ${res.data.reportDateTime ?? "不明"})`);
+    if (matchedAreas) console.log(`対象地域: ${matchedAreas}`);
     if (list.length === 0) {
-      console.log("該当する警報・注意報はありません。");
+      console.log(
+        matchedAreas
+          ? `対象地域（${matchedAreas}）に該当する警報・注意報はありません。`
+          : "該当する警報・注意報はありません。",
+      );
     }
     for (const w of list) {
       console.log(`- ${w.areaName}: ${w.kindName}${w.status ? ` (${w.status})` : ""}`);
@@ -484,8 +571,7 @@ async function main(): Promise<number> {
     if (res.data.warnings.length > list.length) {
       console.log(`…ほか ${res.data.warnings.length - list.length}件 (--limit で表示件数を変更)`);
     }
-    console.log(`出典: ${res.source.name} ${res.source.url}`);
-    console.log(`取得時刻: ${res.source.retrievedAt}`);
+    printFooter(res.source);
     return 0;
   }
 
@@ -504,10 +590,7 @@ async function main(): Promise<number> {
       minScale: minScale.value,
       limit: limit.value ?? 10,
     });
-    if (!res.ok) {
-      console.error(`エラー (${res.error.kind}): ${res.error.message}`);
-      return 1;
-    }
+    if (!res.ok) return failResult(res);
     console.log(`最近の地震: ${res.data.length}件`);
     for (const q of res.data) {
       console.log(
@@ -516,8 +599,7 @@ async function main(): Promise<number> {
           (q.depthKm !== undefined ? ` 深さ${q.depthKm}km` : ""),
       );
     }
-    console.log(`出典: ${res.source.name} ${res.source.url}`);
-    console.log(`取得時刻: ${res.source.retrievedAt}`);
+    printFooter(res.source);
     return 0;
   }
 
@@ -555,10 +637,7 @@ async function main(): Promise<number> {
       layers,
       zoom: zoom.value,
     });
-    if (!res.ok) {
-      console.error(`エラー (${res.error.kind}): ${res.error.message}`);
-      return 1;
-    }
+    if (!res.ok) return failResult(res);
     console.log(`座標 (${lat}, ${lon}) のハザード判定（公表レイヤーの着色）:`);
     for (const l of res.data.layers) {
       const rgba = l.rgba
@@ -574,8 +653,7 @@ async function main(): Promise<number> {
       );
     }
     console.log(res.data.disclaimer);
-    console.log(`出典: ${res.source.name} ${res.source.url}`);
-    console.log(`取得時刻: ${res.source.retrievedAt}`);
+    printFooter(res.source);
     return 0;
   }
 
@@ -587,19 +665,16 @@ async function main(): Promise<number> {
     }
     const { lat, lon } = coords;
     const res = await getElevation({ lat, lon });
-    if (!res.ok) {
-      if (res.error.kind === "not-found") {
+    if (!res.ok && res.error.kind === "not-found") {
         // Explicit no-data (e.g. at sea): unknown, never 0m.
         console.error(
           `座標 (${lat}, ${lon}) の標高データがありません（海上または提供範囲外）。` +
             `標高は不明であり、0mではありません。`,
         );
-        console.error(`出典: 国土地理院（標高API・試験公開） ${GSI_ELEVATION_URL}`);
-        return 1;
-      }
-      console.error(`エラー (${res.error.kind}): ${res.error.message}`);
+      for (const line of errorFooterLines(res)) console.error(line);
       return 1;
     }
+    if (!res.ok) return failResult(res);
     console.log(
       `座標 (${lat}, ${lon}) の標高: ${res.data.elevationMeters}m（海抜）`,
     );
@@ -608,18 +683,11 @@ async function main(): Promise<number> {
       "※ 標高は地盤面の値で、建物の高さや浸水時の安全を保証するものではありません。" +
         "津波・洪水時は自治体のハザードマップと避難情報を確認してください。",
     );
-    console.log(`出典: ${res.source.name} ${res.source.url}`);
-    console.log(`取得時刻: ${res.source.retrievedAt}`);
+    printFooter(res.source);
     return 0;
   }
 
   if (cmd === "seismic") {
-    const coords = await resolveCoords(opts);
-    if ("error" in coords) {
-      console.error(coords.error);
-      return coords.code;
-    }
-    const { lat, lon } = coords;
     let probabilityCase: JshisCase | undefined;
     if (opts.has("case")) {
       const v = opts.get("case");
@@ -631,22 +699,23 @@ async function main(): Promise<number> {
       }
       probabilityCase = v;
     }
+    const coords = await resolveCoords(opts);
+    if ("error" in coords) {
+      console.error(coords.error);
+      return coords.code;
+    }
+    const { lat, lon } = coords;
     const res = await getSeismicHazard({ lat, lon }, { case: probabilityCase });
-    if (!res.ok) {
-      if (res.error.kind === "not-found") {
+    if (!res.ok && res.error.kind === "not-found") {
         // Explicit no-data: unknown, never 0%.
         console.error(
           `座標 (${lat}, ${lon}) の地震ハザードデータがありません（提供範囲外など）。` +
             `確率は不明であり、0%ではありません。`,
         );
-        console.error(
-          `出典: 防災科学技術研究所 J-SHIS（地震ハザードステーション） ${JSHIS_PSHM_API_BASE}`,
-        );
-        return 1;
-      }
-      console.error(`エラー (${res.error.kind}): ${res.error.message}`);
+      for (const line of errorFooterLines(res)) console.error(line);
       return 1;
     }
+    if (!res.ok) return failResult(res);
     const d = res.data;
     console.log(
       `座標 (${lat}, ${lon}) の地震ハザード確率（今後30年間、250mメッシュ ${d.meshcode} の代表値）:`,
@@ -662,8 +731,7 @@ async function main(): Promise<number> {
       console.log(`- ${p.labelJa}となる確率: ${percent}%`);
     }
     console.log(`※ ${d.disclaimer}`);
-    console.log(`出典: ${res.source.name} ${res.source.url}`);
-    console.log(`取得時刻: ${res.source.retrievedAt}`);
+    printFooter(res.source);
     return 0;
   }
 
@@ -721,6 +789,10 @@ async function main(): Promise<number> {
       console.error(`不明な言語: ${opts.get("lang")} (ja | easy=やさしい日本語 | en)`);
       return 2;
     }
+    if (opts.has("area") && !(opts.get("area") ?? "").trim()) {
+      console.error("--area には地域名または地域コードが必要です");
+      return 2;
+    }
     const statePath =
       opts.get("state") || join(homedir(), ".safety-kit-jp", "watch-state.json");
     const common = {
@@ -734,27 +806,43 @@ async function main(): Promise<number> {
 
     if (opts.has("once")) {
       const loaded = await loadStateFile(statePath);
-      if (!loaded.ok) {
-        console.error(`エラー (${loaded.error.kind}): ${loaded.error.message}`);
-        return 1;
-      }
+      if (!loaded.ok) return failResult(loaded);
       const outcome = await pollOnce({ ...common, prev: loaded.data });
       if (outcome.status !== "ok") return 1;
       console.log(
         `[watch] 警報・注意報 ${outcome.warningsCount}件 / 地震 ${outcome.quakesCount}件 / ` +
           `通知イベント ${outcome.events.length}件` +
+          `${outcome.pendingNotifications ? ` / 未達通知 ${outcome.pendingNotifications}件（次回再送）` : ""}` +
           `${outcome.baseline ? "（初回ベースライン）" : ""}` +
+          `${outcome.configChanged ? "（設定変更のため再ベースライン）" : ""}` +
+          `${outcome.quakeWindowGap ? "（地震情報の取りこぼしの可能性）" : ""}` +
           `${common.dryRun ? "（dry-run: 送信・状態更新なし）" : ""}`,
       );
       console.log(`状態ファイル: ${statePath}`);
+      if (outcome.sources) {
+        console.log(
+          `出典: ${outcome.sources.warnings.name} ${outcome.sources.warnings.url}` +
+            ` / 取得時刻: ${outcome.sources.warnings.retrievedAt}`,
+        );
+        console.log(
+          `出典: ${outcome.sources.quakes.name} ${outcome.sources.quakes.url}` +
+            ` / 取得時刻: ${outcome.sources.quakes.retrievedAt}`,
+        );
+      }
+      console.log(`※ ${GENERAL_DISCLAIMER}`);
       if (!common.dryRun && outcome.nextState) {
         const saved = await saveStateFile(statePath, outcome.nextState);
-        if (!saved.ok) {
-          console.error(`エラー (${saved.error.kind}): ${saved.error.message}`);
-          return 1;
-        }
+        if (!saved.ok) return failResult(saved);
       }
-      return outcome.sinkFailures.length > 0 ? 1 : 0;
+      // Undelivered (queued-for-retry) notifications and a possible
+      // quake-window gap also fail the run so cron monitoring
+      // notices; dry-run sends nothing and stays 0.
+      return !common.dryRun &&
+        (outcome.sinkFailures.length > 0 ||
+          outcome.pendingNotifications > 0 ||
+          outcome.quakeWindowGap)
+        ? 1
+        : 0;
     }
 
     const controller = new AbortController();
@@ -768,6 +856,7 @@ async function main(): Promise<number> {
         `${common.dryRun ? "（dry-run）" : ""}（Ctrl+Cで停止）`,
     );
     console.log(`状態ファイル: ${statePath}`);
+    console.log(`※ ${GENERAL_DISCLAIMER}`);
     const res = await watchLoop({
       ...common,
       statePath,
@@ -775,7 +864,7 @@ async function main(): Promise<number> {
       signal: controller.signal,
     });
     if (!res.ok) {
-      console.error(`エラー (${res.error.kind}): ${res.error.message}`);
+      console.error(formatResultError(res));
       return res.error.kind === "invalid-input" ? 2 : 1;
     }
     console.log(`[watch] 停止しました（${res.data.cycles}サイクル）`);
@@ -798,6 +887,7 @@ main().then(
   (code) => process.exit(code),
   (e) => {
     console.error(e);
+    console.error(`※ ${GENERAL_DISCLAIMER}`);
     process.exit(1);
   },
 );

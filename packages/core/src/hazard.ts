@@ -41,10 +41,17 @@ import {
  * Tiles are cached in memory (see HazardTileCache): repeated lookups
  * in the same tile do not re-fetch from the portal. A cached tile may
  * be stale, so each layer result reports when its tile was fetched.
+ *
+ * Tile dimensions are validated before any pixel is read (see
+ * hazardTilePixelAt): the portal serves 256x256 tiles, and a tile of
+ * any other size is an "error" for that layer, never rescaled or read
+ * at 256-based coordinates.
  */
 
 export const HAZARD_OPENDATA_URL =
   "https://disaportal.gsi.go.jp/hazardmap/copyright/opendata.html";
+
+export const HAZARD_SOURCE_NAME = "ハザードマップポータルサイト（国土地理院）";
 
 export const HAZARD_DISCLAIMER =
   "出典：ハザードマップポータルサイト（国土地理院）。" +
@@ -105,6 +112,15 @@ export const HAZARD_LAYERS: readonly HazardLayer[] = [
   },
 ] as const;
 
+/**
+ * Edge length in pixels of the hazard tiles the portal serves
+ * (verified 2026-12-08). Pixel coordinates from tilePixelForLatLon are
+ * only meaningful inside a tile of exactly this size, so tiles with
+ * any other dimensions are rejected instead of being read (see
+ * hazardTilePixelAt).
+ */
+export const HAZARD_TILE_SIZE_PX = 256;
+
 export interface TilePixel {
   zoom: number;
   tileX: number;
@@ -141,8 +157,14 @@ export function tilePixelForLatLon(
       zoom,
       tileX,
       tileY,
-      pixelX: Math.min(Math.floor((xFloat - tileX) * 256), 255),
-      pixelY: Math.min(Math.floor((yFloat - tileY) * 256), 255),
+      pixelX: Math.min(
+        Math.floor((xFloat - tileX) * HAZARD_TILE_SIZE_PX),
+        HAZARD_TILE_SIZE_PX - 1,
+      ),
+      pixelY: Math.min(
+        Math.floor((yFloat - tileY) * HAZARD_TILE_SIZE_PX),
+        HAZARD_TILE_SIZE_PX - 1,
+      ),
     },
     { name: "", url: "", retrievedAt: new Date().toISOString() },
   );
@@ -324,7 +346,10 @@ const CHANNELS: Record<number, number> = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
  * Read one pixel from an 8-bit, non-interlaced PNG (the format the portal
  * serves: 256x256 RGBA, verified 2026-12-08). Supports color types
  * 0/2/3/4/6 at bit depth 8; anything else fails closed with a parse error
- * instead of guessing. Exported for tests.
+ * instead of guessing. This is the generic decoder: it reads whatever
+ * dimensions the PNG declares, so hazard tiles must go through
+ * hazardTilePixelAt, which validates the dimensions first. Exported
+ * for tests.
  */
 export function pngPixelAt(
   bytes: Uint8Array,
@@ -343,6 +368,7 @@ export function pngPixelAt(
   let palette: Uint8Array | undefined;
   let trns: Uint8Array | undefined;
   const idat: Uint8Array[] = [];
+  let seenIhdr = false;
   let offset = 8;
   while (offset + 8 <= bytes.length) {
     const length =
@@ -362,7 +388,19 @@ export function pngPixelAt(
       return fail(`truncated PNG chunk ${type}`);
     }
     const data = bytes.subarray(dataStart, dataStart + length);
+    if (offset === 8 && type !== "IHDR") {
+      // PNG requires IHDR first; anything else is not a tile this
+      // decoder can trust, so fail closed rather than scanning.
+      return fail(`PNG first chunk is not IHDR: ${type}`);
+    }
     if (type === "IHDR") {
+      // Exactly one IHDR, of exactly 13 bytes. A second IHDR must not
+      // override the dimensions hazardTilePixelAt already validated
+      // from the first one (double-IHDR bypass), and a longer/shorter
+      // IHDR is not a well-formed header.
+      if (seenIhdr) return fail("PNG has multiple IHDR chunks");
+      if (length !== 13) return fail(`invalid IHDR length: ${length}`);
+      seenIhdr = true;
       width = ((data[0] << 24) | (data[1] << 16) | (data[2] << 8) | data[3]) >>> 0;
       height = ((data[4] << 24) | (data[5] << 16) | (data[6] << 8) | data[7]) >>> 0;
       bitDepth = data[8];
@@ -479,6 +517,78 @@ export function pngPixelAt(
   return ok(rgba, { name: "", url: "", retrievedAt: new Date().toISOString() });
 }
 
+/**
+ * Read one pixel from a hazard tile, validating its dimensions first.
+ *
+ * The pixel coordinates from tilePixelForLatLon assume a
+ * HAZARD_TILE_SIZE_PX x HAZARD_TILE_SIZE_PX tile. If the portal ever
+ * served a different size (e.g. 512x512), reading those coordinates
+ * directly would silently sample the wrong place — potentially
+ * reporting "not-colored" for a point that is actually colored, the
+ * unsafe direction. Rescaling the coordinates would only be correct
+ * if the larger tile covered exactly the same extent at higher
+ * resolution; it could equally be a different zoom/extent or padded,
+ * and that semantics is not verified against any official
+ * specification, so it is not guessed. Any tile that is not exactly
+ * 256x256 therefore fails closed with a parse error, which
+ * getHazardAt surfaces as status "error" for that layer. If the
+ * official tile size ever changes, update HAZARD_TILE_SIZE_PX (and
+ * the coordinate math) deliberately instead.
+ *
+ * The IHDR dimensions are checked before the pixel data is inflated,
+ * so a tile declaring absurd dimensions is rejected without decoding
+ * it. Exported for tests.
+ */
+export function hazardTilePixelAt(
+  bytes: Uint8Array,
+  pixelX: number,
+  pixelY: number,
+): Result<Rgba> {
+  const fail = (message: string): Result<Rgba> => err("parse", message);
+  if (
+    !Number.isInteger(pixelX) ||
+    !Number.isInteger(pixelY) ||
+    pixelX < 0 ||
+    pixelX >= HAZARD_TILE_SIZE_PX ||
+    pixelY < 0 ||
+    pixelY >= HAZARD_TILE_SIZE_PX
+  ) {
+    return err(
+      "invalid-input",
+      `pixel (${pixelX},${pixelY}) outside ${HAZARD_TILE_SIZE_PX}x${HAZARD_TILE_SIZE_PX} tile`,
+    );
+  }
+  if (bytes.length < 8 || PNG_SIGNATURE.some((b, i) => bytes[i] !== b)) {
+    return fail("not a PNG (bad signature)");
+  }
+  // IHDR is required to be the first chunk; anything else is not a
+  // tile this decoder can trust, so fail closed rather than scanning.
+  if (bytes.length < 8 + 8 + 13) {
+    return fail("truncated PNG (missing IHDR)");
+  }
+  const ihdrLength =
+    ((bytes[8] << 24) | (bytes[9] << 16) | (bytes[10] << 8) | bytes[11]) >>> 0;
+  const ihdrType = String.fromCharCode(bytes[12], bytes[13], bytes[14], bytes[15]);
+  if (ihdrType !== "IHDR" || ihdrLength !== 13) {
+    return fail(`PNG first chunk is not a valid IHDR: ${ihdrType}`);
+  }
+  if (8 + 8 + ihdrLength > bytes.length) {
+    return fail("truncated PNG chunk IHDR");
+  }
+  const width =
+    ((bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19]) >>> 0;
+  const height =
+    ((bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23]) >>> 0;
+  if (width !== HAZARD_TILE_SIZE_PX || height !== HAZARD_TILE_SIZE_PX) {
+    return fail(
+      `unexpected hazard tile dimensions ${width}x${height} ` +
+        `(expected ${HAZARD_TILE_SIZE_PX}x${HAZARD_TILE_SIZE_PX}); ` +
+        "refusing to read a pixel at 256-based coordinates",
+    );
+  }
+  return pngPixelAt(bytes, pixelX, pixelY);
+}
+
 export type HazardStatus = "colored" | "not-colored" | "no-tile" | "error";
 
 export interface HazardLayerResult {
@@ -526,12 +636,16 @@ export interface HazardAtPoint {
  * same tile from the GSI portal on repeated nearby lookups — less load
  * on the upstream server, and consistent with the offline-first design.
  *
- * What is cached: a successfully read tile (HTTP 200 whose PNG parsed)
- * and a 404 "no-tile" answer. A 404 is a definitive answer for that
+ * What is cached: a successfully read tile (HTTP 200 whose PNG parsed
+ * and whose dimensions validated as 256x256) and a 404 "no-tile"
+ * answer. A 404 is a definitive answer for that
  * tile URL at fetch time, and caching it only preserves the fail-closed
  * "unknown" status — it never turns into "safe". What is NOT cached:
- * network errors, timeouts, non-404 HTTP errors, and unparseable tile
- * bodies, so a transient failure is retried on the next call.
+ * network errors, timeouts, non-404 HTTP errors, unparseable tile
+ * bodies, and tiles with unexpected dimensions, so a transient
+ * failure is retried on the next call. Cached tiles go through the
+ * same dimension validation as fresh ones on every read, and a
+ * cached tile that fails validation is evicted, never served.
  *
  * Staleness: a cached tile can be older than the portal's current tile
  * (hazard layers are revised when municipalities republish). Entries
@@ -721,10 +835,13 @@ export async function getHazardAt(
             tileFromCache: fromCache,
           };
         }
-        const pixel = pngPixelAt(entry.bytes, tile.pixelX, tile.pixelY);
+        // Fresh and cached tiles alike: dimensions are validated on
+        // every read, so the cache can never bypass the check.
+        const pixel = hazardTilePixelAt(entry.bytes, tile.pixelX, tile.pixelY);
         if (!pixel.ok) {
-          // A cached tile that no longer parses must not be served again;
-          // evict it so the next call refetches. This call fails closed.
+          // A cached tile that no longer parses (or has unexpected
+          // dimensions) must not be served again; evict it so the
+          // next call refetches. This call fails closed.
           if (fromCache) cache?.delete(cacheKey);
           return { ...base, status: "error", error: pixel.error.message };
         }
@@ -800,6 +917,11 @@ export async function getHazardAt(
     return err(
       "network",
       `all hazard layers failed: ${layers.map((l) => `${l.layer}: ${l.error}`).join("; ")}`,
+      {
+        name: HAZARD_SOURCE_NAME,
+        url: HAZARD_OPENDATA_URL,
+        retrievedAt: new Date().toISOString(),
+      },
     );
   }
   // Freshness is bounded by the oldest tile actually used, which may
@@ -817,7 +939,7 @@ export async function getHazardAt(
       disclaimer: HAZARD_DISCLAIMER,
     },
     {
-      name: "ハザードマップポータルサイト（国土地理院）",
+      name: HAZARD_SOURCE_NAME,
       url: HAZARD_OPENDATA_URL,
       retrievedAt: tileFetchedAts[0] ?? new Date().toISOString(),
     },

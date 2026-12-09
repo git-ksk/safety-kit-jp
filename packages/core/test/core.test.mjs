@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  GENERAL_DISCLAIMER,
   fetchText,
   getHazardAt,
   getQuakes,
@@ -95,4 +96,127 @@ test("outbound fetches identify the project in User-Agent", async () => {
   });
   assert.equal(hazard.ok, true);
   assert.deepEqual(seen, [USER_AGENT, USER_AGENT]);
+});
+
+test("parseWarningBulletin keeps no-warning areas in areas, disclaimer attached", () => {
+  const xml = readFileSync(join(here, "fixtures", "warning-bulletin.xml"), "utf8");
+  const res = parseWarningBulletin(xml, "https://example.invalid/bulletin.xml");
+  assert.equal(res.ok, true);
+  assert.equal(res.disclaimer, GENERAL_DISCLAIMER);
+  const areaNames = res.data.areas.map((a) => a.name);
+  // Areas whose only entry is 発表警報・注意報はなし are still known areas.
+  assert.ok(areaNames.includes("上川地方"), areaNames.join(","));
+  assert.ok(areaNames.includes("宗谷地方"));
+  // Deduped: 宗谷地方 appears in several items but once in areas.
+  assert.equal(areaNames.filter((n) => n === "宗谷地方").length, 1);
+  for (const a of res.data.areas) assert.ok(a.name.length > 0);
+
+  const bad = parseWarningBulletin("<not-a-bulletin/>", "https://example.invalid/b.xml");
+  assert.equal(bad.ok, false);
+  assert.equal(bad.disclaimer, GENERAL_DISCLAIMER);
+  assert.equal(bad.source.name, "気象庁");
+  assert.equal(bad.source.url, "https://example.invalid/b.xml");
+  assert.ok(bad.source.retrievedAt);
+});
+
+test("parseWarningBulletin fails closed when the bulletin names no areas", () => {
+  // A corrupt/truncated bulletin whose Warning block names zero
+  // forecast areas must not read as a successful all-clear: the
+  // watcher would fabricate 解除 notices for every active warning.
+  const emptyBlock =
+    `<?xml version="1.0" encoding="UTF-8"?>` +
+    `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title></Control>` +
+    `<Head><ReportDateTime>2026-12-09T08:30:00+09:00</ReportDateTime></Head>` +
+    `<Body><Warning type="気象警報・注意報（府県予報区等）"></Warning></Body></Report>`;
+  const res = parseWarningBulletin(emptyBlock, "https://example.invalid/b.xml");
+  assert.equal(res.ok, false);
+  assert.equal(res.error.kind, "parse");
+  assert.equal(res.disclaimer, GENERAL_DISCLAIMER);
+  assert.equal(res.source.name, "気象庁");
+  // Items without any Area name are just as corrupt.
+  const noAreaNames =
+    `<?xml version="1.0" encoding="UTF-8"?>` +
+    `<Report><Head><ReportDateTime>2026-12-09T08:30:00+09:00</ReportDateTime></Head>` +
+    `<Body><Warning type="気象警報・注意報（府県予報区等）">` +
+    `<Item><Kind><Status>発表警報・注意報はなし</Status></Kind></Item>` +
+    `</Warning></Body></Report>`;
+  assert.equal(
+    parseWarningBulletin(noAreaNames, "https://example.invalid/b.xml").ok,
+    false,
+  );
+});
+
+const FEED_XML =
+  `<?xml version="1.0" encoding="UTF-8"?>` +
+  `<feed xmlns="http://www.w3.org/2005/Atom">` +
+  `<entry><title>気象警報・注意報（Ｒ０６）（集約通報）</title>` +
+  `<updated>2026-12-09T08:30:00+09:00</updated>` +
+  `<link href="https://example.invalid/bulletin.xml"/></entry></feed>`;
+const BULLETIN_XML =
+  `<?xml version="1.0" encoding="UTF-8"?>` +
+  `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title></Control>` +
+  `<Head><Title>集約</Title><ReportDateTime>2026-12-09T08:30:00+09:00</ReportDateTime></Head>` +
+  `<Body><Warning type="気象警報・注意報（府県予報区等）">` +
+  `<Item><Kind><Name>大雨警報</Name><Code>03</Code><Status>発表</Status></Kind>` +
+  `<Area><Name>神奈川県</Name><Code>140000</Code></Area></Item>` +
+  `<Item><Kind><Status>発表警報・注意報はなし</Status></Kind>` +
+  `<Area><Name>上川地方</Name><Code>012010</Code></Area></Item>` +
+  `</Warning></Body></Report>`;
+const warningsFetch = async (url) =>
+  new Response(String(url).endsWith("regular.xml") ? FEED_XML : BULLETIN_XML, {
+    status: 200,
+  });
+
+test("getWarnings: known area with no warnings vs unknown area typo", async () => {
+  const known = await getWarnings({ area: "上川", fetchFn: warningsFetch });
+  assert.equal(known.ok, true);
+  assert.deepEqual(known.data.warnings, []);
+  assert.deepEqual(known.data.areaFilter, {
+    query: "上川",
+    matchedAreas: [{ name: "上川地方", code: "012010" }],
+  });
+  assert.equal(known.disclaimer, GENERAL_DISCLAIMER);
+  assert.equal(known.source.name, "気象庁");
+
+  const byCode = await getWarnings({ area: "14", fetchFn: warningsFetch });
+  assert.equal(byCode.ok, true);
+  assert.equal(byCode.data.warnings.length, 1);
+  assert.deepEqual(byCode.data.areaFilter.matchedAreas, [
+    { name: "神奈川県", code: "140000" },
+  ]);
+
+  const typo = await getWarnings({ area: "神奈川県x", fetchFn: warningsFetch });
+  assert.equal(typo.ok, false);
+  assert.equal(typo.error.kind, "not-found");
+  assert.match(typo.error.message, /unknown warning area/);
+  assert.match(typo.error.message, /警報がないことを意味しません/);
+  assert.equal(typo.source.name, "気象庁");
+  assert.ok(typo.source.retrievedAt);
+  assert.equal(typo.disclaimer, GENERAL_DISCLAIMER);
+
+  const empty = await getWarnings({ area: "  ", fetchFn: warningsFetch });
+  assert.equal(empty.ok, false);
+  assert.equal(empty.error.kind, "invalid-input");
+  assert.equal(empty.disclaimer, GENERAL_DISCLAIMER);
+});
+
+test("error results carry source + attempt time + disclaimer", async () => {
+  const warnings = await getWarnings({
+    fetchFn: async () => {
+      throw new Error("offline");
+    },
+  });
+  assert.equal(warnings.ok, false);
+  assert.equal(warnings.source.name, "気象庁");
+  assert.match(warnings.source.url, /regular\.xml$/);
+  assert.ok(warnings.source.retrievedAt);
+  assert.equal(warnings.disclaimer, GENERAL_DISCLAIMER);
+
+  const quakes = await getQuakes({
+    fetchFn: async () => new Response("nope", { status: 503 }),
+  });
+  assert.equal(quakes.ok, false);
+  assert.equal(quakes.source.name, "P2P地震情報");
+  assert.ok(quakes.source.retrievedAt);
+  assert.equal(quakes.disclaimer, GENERAL_DISCLAIMER);
 });

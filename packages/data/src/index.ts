@@ -1,7 +1,7 @@
 import { readFileSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { err, ok, type Result } from "@safety-kit-jp/core";
+import { err, ok, type Result, type SourceInfo } from "@safety-kit-jp/core";
 
 /**
  * Bundled shelter dataset (offline-first).
@@ -42,6 +42,20 @@ export interface DataManifest {
   disasterMaskOrder: string[];
 }
 
+/** Attribution for the bundled shelter dataset, also on error results. */
+export const SHELTER_DATA_SOURCE_NAME =
+  "国土地理院 指定緊急避難場所・指定避難所データ";
+
+function bundledSource(url: string): SourceInfo {
+  return {
+    name: SHELTER_DATA_SOURCE_NAME,
+    url,
+    // Attempt time: the bundled data itself was not read on an error
+    // path, so this must not be presented as the data's retrieval date.
+    retrievedAt: new Date().toISOString(),
+  };
+}
+
 export function getDataDir(): string {
   return join(dirname(fileURLToPath(import.meta.url)), "..", "data");
 }
@@ -52,6 +66,7 @@ export function loadManifest(dataDir: string = getDataDir()): Result<DataManifes
     return err(
       "not-found",
       `bundled shelter data not found at ${path}. Run update-data first.`,
+      bundledSource(path),
     );
   }
   try {
@@ -62,7 +77,11 @@ export function loadManifest(dataDir: string = getDataDir()): Result<DataManifes
       retrievedAt: manifest.retrievedAt,
     });
   } catch (e) {
-    return err("io", `failed to read manifest: ${(e as Error).message}`);
+    return err(
+      "io",
+      `failed to read manifest: ${(e as Error).message}`,
+      bundledSource(path),
+    );
   }
 }
 
@@ -72,16 +91,24 @@ export function loadPrefectureRows(
 ): Result<{ prefecture: string; rows: ShelterRow[] }> {
   const path = join(dataDir, `${code}.json`);
   if (!existsSync(path)) {
-    return err("not-found", `prefecture data file not found: ${path}`);
+    return err(
+      "not-found",
+      `prefecture data file not found: ${path}`,
+      bundledSource(path),
+    );
   }
   try {
     const parsed = JSON.parse(readFileSync(path, "utf8"));
     return ok(
       { prefecture: parsed.prefecture, rows: parsed.rows as ShelterRow[] },
-      { name: "国土地理院 指定緊急避難場所・指定避難所データ", url: path, retrievedAt: "" },
+      { name: SHELTER_DATA_SOURCE_NAME, url: path, retrievedAt: "" },
     );
   } catch (e) {
-    return err("io", `failed to read ${path}: ${(e as Error).message}`);
+    return err(
+      "io",
+      `failed to read ${path}: ${(e as Error).message}`,
+      bundledSource(path),
+    );
   }
 }
 
@@ -214,10 +241,23 @@ export function loadPetStatus(
   try {
     parsed = JSON.parse(readFileSync(path, "utf8"));
   } catch (e) {
-    return err("parse", `failed to parse ${path}: ${(e as Error).message}`);
+    return err("parse", `failed to parse ${path}: ${(e as Error).message}`, {
+      name: "ペット同行可否オーバーレイ",
+      url: path,
+      retrievedAt: new Date().toISOString(),
+    });
   }
   const res = parsePetStatusOverlay(parsed);
-  if (!res.ok) return res;
+  if (!res.ok) {
+    return {
+      ...res,
+      source: {
+        name: "ペット同行可否オーバーレイ",
+        url: path,
+        retrievedAt: new Date().toISOString(),
+      },
+    };
+  }
   return ok(res.data, { ...res.source, url: path });
 }
 

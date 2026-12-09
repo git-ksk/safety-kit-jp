@@ -9,10 +9,20 @@
  *   revalidate): offline search works for prefectures the user actually
  *   loaded while online, and online visits refresh the cached copy.
  * - Only same-origin GET requests are handled; nothing is sent anywhere.
+ * - Cache cleanup is scoped to this app's own cache-name prefix
+ *   ("safety-kit-jp-"): Cache Storage is shared per origin, and other
+ *   apps on the same origin must never lose their caches to us.
+ * - Explicit forced refresh: non-navigation requests with
+ *   cache:"reload"/"no-store" (sent by the app's refresh button) bypass
+ *   the caches and go to the network only. The page validates what it
+ *   got and then writes Cache Storage itself, so a failed or corrupt
+ *   refresh leaves the previously saved copy untouched and the failure
+ *   is reported instead of silently serving stale data as "updated".
  */
-const VERSION = "v1";
-const SHELL_CACHE = `safety-kit-jp-shell-${VERSION}`;
-// Keep in sync with DATA_CACHE in app.js (a test asserts this).
+// Keep in sync with the cache constants in logic.js (a test asserts
+// this; a classic service worker cannot import the ES module).
+const CACHE_PREFIX = "safety-kit-jp-";
+const SHELL_CACHE = "safety-kit-jp-shell-v2";
 const DATA_CACHE = "safety-kit-jp-data-v1";
 
 const SHELL_FILES = [
@@ -43,7 +53,14 @@ self.addEventListener("activate", (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((key) => key !== SHELL_CACHE && key !== DATA_CACHE)
+            // Only this app's own stale caches. Never delete other
+            // apps' caches that share this origin.
+            .filter(
+              (key) =>
+                key.startsWith(CACHE_PREFIX) &&
+                key !== SHELL_CACHE &&
+                key !== DATA_CACHE,
+            )
             .map((key) => caches.delete(key)),
         ),
       )
@@ -77,6 +94,16 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
+  if (
+    request.mode !== "navigate" &&
+    (request.cache === "reload" || request.cache === "no-store")
+  ) {
+    // Forced refresh (see header): network only, no cache read/write
+    // here. A network failure rejects, so the page can report it and
+    // keep its previously saved copy.
+    event.respondWith(fetch(request));
+    return;
+  }
   if (/\/data\/[^/]+\.json$/.test(url.pathname)) {
     // Prefecture data + manifest: runtime cache only, never precached.
     event.respondWith(staleWhileRevalidate(event, DATA_CACHE));

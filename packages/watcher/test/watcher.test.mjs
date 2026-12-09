@@ -8,9 +8,12 @@ import {
   createMacOsSink,
   createNtfySink,
   createStdoutSink,
+  DEFAULT_QUAKE_LIMIT,
   diffState,
   formatEventMessage,
   loadStateFile,
+  MAX_PENDING_ATTEMPTS,
+  normalizeWatchConfig,
   parseState,
   pollOnce,
   resolveIntervalSec,
@@ -402,4 +405,425 @@ test("diff: lang easy/en localizes warning events, ja stays default", () => {
   assert.equal(ja[0].title, "警報・注意報: 神奈川県: 大雨警報");
   assert.equal(ja[0].locale, undefined);
   assert.match(formatEventMessage(ja[0]), /出典: 気象庁/);
+});
+
+const pendingEntry = (over = {}) => {
+  const [event] = diffState(null, [heavyRain], [], sources, {
+    notifyInitial: true,
+  });
+  return {
+    sink: "flaky",
+    event,
+    attempts: 1,
+    firstFailedAt: "2026-12-09T00:00:00.000Z",
+    lastError: "HTTP 429",
+    ...over,
+  };
+};
+const at = (iso) => () => new Date(iso);
+
+test("pollOnce: failed notification is queued and retried only to the failed sink", async () => {
+  let down = true;
+  const delivered = [];
+  const printed = [];
+  const flaky = {
+    name: "flaky",
+    send: async (event) => {
+      if (down) return { ok: false, error: "HTTP 429" };
+      delivered.push(event.title);
+      return { ok: true };
+    },
+  };
+  const sinks = [flaky, createStdoutSink((line) => printed.push(line))];
+
+  const first = await pollOnce({
+    prev: snapshotState([], []),
+    sinks,
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    log: () => {},
+  });
+  assert.equal(first.sinkFailures.length, 1);
+  assert.equal(first.pendingNotifications, 1);
+  assert.equal(first.nextState.pending.length, 1);
+  assert.equal(first.nextState.pending[0].sink, "flaky");
+  assert.equal(first.nextState.pending[0].attempts, 1);
+  assert.equal(printed.length, 1);
+  // The outbox survives a state round-trip; pre-outbox state (no
+  // pending field) still parses as an empty outbox.
+  const parsed = parseState(serializeState(first.nextState));
+  assert.equal(parsed.ok, true);
+  assert.deepEqual(parsed.data.pending, first.nextState.pending);
+  assert.equal(parseState(serializeState(snapshotState([], []))).ok, true);
+
+  down = false;
+  const second = await pollOnce({
+    prev: first.nextState,
+    sinks,
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    log: () => {},
+  });
+  // No new diff events, the queued one is delivered, and the healthy
+  // sink is not re-notified.
+  assert.equal(second.events.length, 0);
+  assert.equal(delivered.length, 1);
+  assert.match(delivered[0], /大雨警報/);
+  assert.equal(printed.length, 1);
+  assert.equal(second.pendingNotifications, 0);
+  assert.equal(second.nextState.pending, undefined);
+});
+
+test("pollOnce: a throwing sink is a failure value, other sinks survive", async () => {
+  const printed = [];
+  const throwing = {
+    name: "throwing",
+    send: async () => {
+      throw new Error("kaboom");
+    },
+  };
+  const outcome = await pollOnce({
+    prev: snapshotState([], []),
+    sinks: [throwing, createStdoutSink((line) => printed.push(line))],
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    log: () => {},
+  });
+  assert.equal(outcome.status, "ok");
+  assert.equal(outcome.sinkFailures.length, 1);
+  assert.match(outcome.sinkFailures[0].error, /sink threw: kaboom/);
+  assert.equal(printed.length, 1);
+  assert.equal(outcome.pendingNotifications, 1);
+});
+
+test("pollOnce: pending gives up after max attempts, stale and unconfigured handling", async () => {
+  const failing = {
+    name: "flaky",
+    send: async () => ({ ok: false, error: "still down" }),
+  };
+  const prevWith = (entry) => ({
+    ...snapshotState([heavyRain], []),
+    pending: [entry],
+  });
+
+  // Last allowed attempt fails: dropped, counted, logged via outcome.
+  const gaveUp = await pollOnce({
+    prev: prevWith(pendingEntry({ attempts: MAX_PENDING_ATTEMPTS - 1 })),
+    sinks: [failing],
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    now: at("2026-12-09T01:00:00.000Z"),
+    log: () => {},
+  });
+  assert.equal(gaveUp.droppedNotifications, 1);
+  assert.equal(gaveUp.pendingNotifications, 0);
+  assert.equal(gaveUp.sinkFailures.length, 1);
+  assert.equal(gaveUp.nextState.pending, undefined);
+
+  // Sink not configured this run: kept for a later run, no failure.
+  const printed = [];
+  const kept = await pollOnce({
+    prev: prevWith(pendingEntry()),
+    sinks: [createStdoutSink((line) => printed.push(line))],
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    now: at("2026-12-09T01:00:00.000Z"),
+    log: () => {},
+  });
+  assert.equal(kept.pendingNotifications, 1);
+  assert.equal(kept.sinkFailures.length, 0);
+  assert.equal(printed.length, 0);
+
+  // Older than the staleness bound: dropped even if the sink is back.
+  const stale = await pollOnce({
+    prev: prevWith(pendingEntry({ firstFailedAt: "2026-12-01T00:00:00.000Z" })),
+    sinks: [{ name: "flaky", send: async () => ({ ok: true }) }],
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    now: at("2026-12-09T01:00:00.000Z"),
+    log: () => {},
+  });
+  assert.equal(stale.droppedNotifications, 1);
+  assert.equal(stale.pendingNotifications, 0);
+
+  // Malformed outbox entries are a corrupt state file, fail-closed.
+  const malformed = (pending) =>
+    parseState(
+      JSON.stringify({ ...snapshotState([], []), pending }),
+    ).ok;
+  assert.equal(malformed([{ sink: "flaky" }]), false);
+  assert.equal(malformed([pendingEntry({ attempts: 0 })]), false);
+  assert.equal(malformed([pendingEntry({ firstFailedAt: "not-a-date" })]), false);
+  assert.equal(malformed("nope"), false);
+  assert.equal(malformed([pendingEntry()]), true);
+});
+
+test("pollOnce: dry-run does not retry pending notifications", async () => {
+  const prev = { ...snapshotState([heavyRain], []), pending: [pendingEntry()] };
+  const outcome = await pollOnce({
+    prev,
+    sinks: [{ name: "flaky", send: async () => assert.fail("dry-run must not send") }],
+    dryRun: true,
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    log: () => {},
+  });
+  assert.equal(outcome.pendingNotifications, 1);
+  assert.equal(outcome.nextState, prev);
+});
+
+test("config binding: area change re-baselines warnings, quakes still diff", async () => {
+  const logs = [];
+  // Snapshot taken for 神奈川 with an active warning; next run watches
+  // 東京 and sees no warnings. Diffing across configs would fabricate
+  // a "解除" (cleared) event; instead warnings re-baseline silently.
+  const prev = snapshotState([heavyRain], [quake1], new Date(), {
+    area: "神奈川",
+  });
+  const outcome = await pollOnce({
+    prev,
+    sinks: [createStdoutSink(() => {})],
+    area: "東京",
+    fetchWarnings: okWarnings([]),
+    fetchQuakes: okQuakes([quake2, quake1]),
+    log: (line) => logs.push(line),
+  });
+  assert.equal(outcome.configChanged, true);
+  assert.deepEqual(outcome.events.map((e) => e.kind), ["quake-new"]);
+  assert.deepEqual(outcome.nextState.config, { area: "東京" });
+  assert.match(logs.join("\n"), /area configuration changed/);
+
+  // Widening the area must not flood "new" events for warnings that
+  // were already active outside the old filter.
+  const widened = await pollOnce({
+    prev: snapshotState([heavyRain], [], new Date(), { area: "神奈川" }),
+    sinks: [createStdoutSink(() => {})],
+    fetchWarnings: okWarnings([heavyRain, strongWind]),
+    fetchQuakes: okQuakes([]),
+    log: () => {},
+  });
+  assert.equal(widened.configChanged, true);
+  assert.deepEqual(widened.events, []);
+  assert.deepEqual(widened.nextState.config, {});
+
+  // The cycle after a re-baseline diffs normally under the new config.
+  const resumed = await pollOnce({
+    prev: outcome.nextState,
+    sinks: [createStdoutSink(() => {})],
+    area: "東京",
+    fetchWarnings: okWarnings([strongWind]),
+    fetchQuakes: okQuakes([quake2, quake1]),
+    log: () => {},
+  });
+  assert.equal(resumed.configChanged, false);
+  assert.deepEqual(resumed.events.map((e) => e.kind), ["warning-new"]);
+});
+
+test("config binding: minScale change re-baselines quakes, warnings still diff", async () => {
+  // Lowering the threshold must not flood already-past quakes that
+  // were below the old threshold.
+  const prev = snapshotState([], [quake1], new Date(), { minScale: 40 });
+  const outcome = await pollOnce({
+    prev,
+    sinks: [createStdoutSink(() => {})],
+    minScale: 10,
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([quake2, quake1]),
+    log: () => {},
+  });
+  assert.equal(outcome.configChanged, true);
+  assert.deepEqual(outcome.events.map((e) => e.kind), ["warning-new"]);
+  assert.deepEqual(outcome.nextState.config, { minScale: 10 });
+
+  // Seen-quake tracking covers the full fetched window, including
+  // quakes below the notification threshold, and quakesCount counts
+  // only those at/above minScale.
+  const baseline = await pollOnce({
+    prev: null,
+    sinks: [createStdoutSink(() => {})],
+    minScale: 40,
+    fetchWarnings: okWarnings([]),
+    fetchQuakes: okQuakes([quake2, quake1]),
+    log: () => {},
+  });
+  assert.equal(baseline.quakesCount, 1);
+  assert.equal(baseline.nextState.quakes.length, 2);
+  const again = await pollOnce({
+    prev: baseline.nextState,
+    sinks: [createStdoutSink(() => {})],
+    minScale: 40,
+    fetchWarnings: okWarnings([]),
+    fetchQuakes: okQuakes([quake2, quake1]),
+    log: () => {},
+  });
+  assert.deepEqual(again.events, []);
+});
+
+test("config binding: legacy state without config re-baselines once", async () => {
+  const logs = [];
+  const legacy = { ...snapshotState([heavyRain], [quake1]) };
+  delete legacy.config;
+  const outcome = await pollOnce({
+    prev: legacy,
+    sinks: [createStdoutSink(() => assert.fail("must not notify"))],
+    fetchWarnings: okWarnings([]),
+    fetchQuakes: okQuakes([quake2]),
+    log: (line) => logs.push(line),
+  });
+  assert.equal(outcome.configChanged, true);
+  assert.deepEqual(outcome.events, []);
+  assert.deepEqual(outcome.nextState.config, {});
+  assert.match(logs.join("\n"), /no recorded area\/minScale/);
+
+  // Pending retries still run on a config-change cycle.
+  const withPending = {
+    ...snapshotState([heavyRain], [], new Date(), { area: "神奈川" }),
+    pending: [pendingEntry()],
+  };
+  const delivered = [];
+  const retried = await pollOnce({
+    prev: withPending,
+    sinks: [
+      {
+        name: "flaky",
+        send: async (event) => {
+          delivered.push(event.title);
+          return { ok: true };
+        },
+      },
+    ],
+    area: "東京",
+    fetchWarnings: okWarnings([]),
+    fetchQuakes: okQuakes([]),
+    now: at("2026-12-09T01:00:00.000Z"),
+    log: () => {},
+  });
+  assert.equal(retried.configChanged, true);
+  assert.equal(delivered.length, 1);
+  assert.equal(retried.pendingNotifications, 0);
+});
+
+test("config binding: notifyInitial opts into new-config notifications; state validation", async () => {
+  const outcome = await pollOnce({
+    prev: snapshotState([], [], new Date(), { area: "神奈川" }),
+    sinks: [createStdoutSink(() => {})],
+    area: "東京",
+    notifyInitial: true,
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    log: () => {},
+  });
+  assert.equal(outcome.configChanged, true);
+  assert.deepEqual(outcome.events.map((e) => e.kind), ["warning-new"]);
+
+  assert.deepEqual(normalizeWatchConfig({ area: " 神奈川 " }), {
+    area: "神奈川",
+  });
+  assert.deepEqual(normalizeWatchConfig({ area: "  " }), {});
+
+  const state = snapshotState([heavyRain], [quake1], new Date(), {
+    area: "神奈川",
+    minScale: 30,
+  });
+  const parsed = parseState(serializeState(state));
+  assert.equal(parsed.ok, true);
+  assert.deepEqual(parsed.data, state);
+  const malformed = (config) =>
+    parseState(JSON.stringify({ ...snapshotState([], []), config })).ok;
+  assert.equal(malformed({ area: 1 }), false);
+  assert.equal(malformed({ area: "" }), false);
+  assert.equal(malformed({ minScale: "30" }), false);
+  assert.equal(malformed([]), false);
+  assert.equal(malformed({}), true);
+});
+
+test("quake window: full window without overlap reports a possible gap", async () => {
+  assert.equal(DEFAULT_QUAKE_LIMIT, 100);
+  const burst = [3, 4, 5].map((h) => ({
+    ...quake1,
+    time: `2026-12-09 0${h}:00:00`,
+  }));
+  const printed = [];
+  const outcome = await pollOnce({
+    prev: snapshotState([], [quake1]),
+    sinks: [createStdoutSink((line) => printed.push(line))],
+    quakeLimit: 3,
+    fetchWarnings: okWarnings([]),
+    fetchQuakes: okQuakes(burst),
+    log: () => {},
+  });
+  assert.equal(outcome.quakeWindowGap, true);
+  assert.deepEqual(outcome.events.map((e) => e.kind), [
+    "quake-new",
+    "quake-new",
+    "quake-new",
+    "quake-gap",
+  ]);
+  const gap = outcome.events[3];
+  assert.match(gap.title, /取りこぼしの可能性/);
+  assert.match(gap.body, /公式情報を確認/);
+  // Attribution + disclaimer ride along like every other event.
+  assert.match(printed[3], /出典: P2P地震情報/);
+  assert.match(printed[3], /公式の緊急速報の代替ではありません/);
+
+  // Next cycle overlaps the new snapshot: no repeated gap notice.
+  const next = await pollOnce({
+    prev: outcome.nextState,
+    sinks: [createStdoutSink(() => {})],
+    quakeLimit: 3,
+    fetchWarnings: okWarnings([]),
+    fetchQuakes: okQuakes(burst),
+    log: () => {},
+  });
+  assert.equal(next.quakeWindowGap, false);
+  assert.deepEqual(next.events, []);
+});
+
+test("quake window: overlap, non-full window, and baseline are not gaps", async () => {
+  const prev = snapshotState([], [quake1]);
+  const run = (quakes, extra = {}) =>
+    pollOnce({
+      prev,
+      sinks: [createStdoutSink(() => {})],
+      quakeLimit: 3,
+      fetchWarnings: okWarnings([]),
+      fetchQuakes: okQuakes(quakes),
+      log: () => {},
+      ...extra,
+    });
+  // Full window, but a previously seen quake is in it: continuity.
+  const overlap = await run([quake2, { ...quake1, time: "2026-12-09 02:00:00" }, quake1]);
+  assert.equal(overlap.quakeWindowGap, false);
+  // Window not full: the API served everything it has, no slide-past.
+  const notFull = await run([quake2]);
+  assert.equal(notFull.quakeWindowGap, false);
+  assert.deepEqual(notFull.events.map((e) => e.kind), ["quake-new"]);
+  // First run cannot judge continuity.
+  const baseline = await pollOnce({
+    prev: null,
+    sinks: [createStdoutSink(() => {})],
+    quakeLimit: 2,
+    fetchWarnings: okWarnings([]),
+    fetchQuakes: okQuakes([quake2, quake1]),
+    log: () => {},
+  });
+  assert.equal(baseline.quakeWindowGap, false);
+  assert.deepEqual(baseline.events, []);
+});
+
+test("pollOnce: invalid minScale/quakeLimit fails closed, state unchanged", async () => {
+  const prev = snapshotState([heavyRain], [quake1]);
+  for (const extra of [{ minScale: Number.NaN }, { quakeLimit: Number.NaN }]) {
+    const outcome = await pollOnce({
+      prev,
+      sinks: [createStdoutSink(() => assert.fail("must not notify"))],
+      fetchWarnings: okWarnings([]),
+      fetchQuakes: okQuakes([quake2]),
+      log: () => {},
+      ...extra,
+    });
+    assert.equal(outcome.status, "fetch-failed");
+    assert.equal(outcome.nextState, prev);
+    assert.match(outcome.errors[0], /invalid configuration/);
+  }
 });
