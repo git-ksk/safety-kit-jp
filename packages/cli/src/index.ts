@@ -43,6 +43,7 @@ import {
   pollOnce,
   resolveIntervalSec,
   saveStateFile,
+  sendTestNotification,
   watchLoop,
   type NotificationSink,
 } from "@safety-kit-jp/watcher";
@@ -71,6 +72,7 @@ const BOOLEAN_FLAGS = new Set([
   "once",
   "dry-run",
   "notify-initial",
+  "test-notification",
   "macos",
   "stdout",
 ]);
@@ -91,6 +93,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
     "lang",
     "state",
     "notify-initial",
+    "test-notification",
     "dry-run",
     "stdout",
     "ntfy",
@@ -229,7 +232,7 @@ function usage(): void {
   safety-kit-jp elevation (--lat <緯度> --lon <経度> | --address <住所>)
   safety-kit-jp seismic (--lat <緯度> --lon <経度> | --address <住所>) [--case AVR|MAX]
   safety-kit-jp watch [--once] [--interval <秒>] [--area <地域>] [--min-scale <震度>] [--lang ja|easy|en]
-                      [--state <パス>] [--notify-initial] [--dry-run]
+                      [--state <パス>] [--notify-initial] [--dry-run] [--test-notification]
                       [--stdout] [--ntfy <URL>] [--discord <URL>] [--macos]
   safety-kit-jp update-data
 
@@ -278,6 +281,8 @@ macOS通知へ中継します（既定は標準出力、5分間隔・最小60秒
 初回はベースラインとして状態を保存するだけで通知しません
 （--notify-initial で通知）。--once は cron / launchd 用に1回だけ
 実行します。--dry-run は送信も状態更新もせず内容だけ表示します。
+--test-notification はポーリングも状態ファイルの読み書きもせず、
+設定した通知先へテスト通知を1回だけ送って終了します（通知先設定の確認用）。
 通知先URLは環境変数 SAFETY_KIT_JP_NTFY_URL /
 SAFETY_KIT_JP_DISCORD_WEBHOOK_URL でも指定できます。状態ファイルの
 既定は ~/.safety-kit-jp/watch-state.json です。
@@ -787,6 +792,34 @@ export async function main(
     if (opts.has("macos")) sinks.push(createMacOsSink());
     if (opts.has("stdout") || sinks.length === 0) {
       sinks.unshift(createStdoutSink());
+    }
+
+    if (opts.has("test-notification")) {
+      // Sends for real, so it cannot combine with polling/dry-run
+      // modes; reject instead of silently ignoring one of them.
+      const conflicts = ["once", "dry-run", "notify-initial", "interval", "area", "min-scale", "state"]
+        .filter((flag) => opts.has(flag));
+      if (conflicts.length > 0) {
+        console.error(
+          `--test-notification は ${conflicts.map((c) => `--${c}`).join(" / ")} と併用できません`,
+        );
+        return 2;
+      }
+      const testLang = langOpt(opts);
+      if (!testLang) {
+        console.error(`不明な言語: ${opts.get("lang")} (ja | easy=やさしい日本語 | en)`);
+        return 2;
+      }
+      const sent = await sendTestNotification(sinks, { locale: testLang });
+      if (!sent.ok) return failResult(sent);
+      for (const name of sent.data.sent) {
+        console.log(`[watch] テスト通知を送信しました: ${name}`);
+      }
+      for (const failure of sent.data.failures) {
+        console.error(`[watch] テスト通知に失敗しました: ${failure.sink} (${failure.error})`);
+      }
+      console.log(`※ ${GENERAL_DISCLAIMER}`);
+      return sent.data.failures.length > 0 ? 1 : 0;
     }
 
     const intervalOpt = numOpt(opts, "interval", {

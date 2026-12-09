@@ -33,12 +33,14 @@ export {
   createNtfySink,
   createStdoutSink,
   formatEventMessage,
+  sendTestNotification,
 } from "./sinks.js";
 export type {
   CommandRunner,
   HttpSinkOptions,
   NotificationSink,
   SinkResult,
+  TestNotificationResult,
   WatchEvent,
   WatchEventKind,
 } from "./sinks.js";

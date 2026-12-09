@@ -18,6 +18,7 @@ import {
   pollOnce,
   resolveIntervalSec,
   saveStateFile,
+  sendTestNotification,
   serializeState,
   snapshotState,
   watchLoop,
@@ -1010,4 +1011,37 @@ test("garbage attribution never reaches a notification (fail-closed)", async () 
     },
   }];
   assert.equal(parseState(serializeState(state)).ok, false);
+});
+
+test("sendTestNotification sends a labelled test event to every sink", async () => {
+  const received = [];
+  const sinks = [
+    { name: "a", send: async (e) => { received.push(e); return { ok: true }; } },
+    { name: "b", send: async () => ({ ok: false, error: "boom" }) },
+    { name: "c", send: async () => { throw new Error("thrown"); } },
+  ];
+  const res = await sendTestNotification(sinks, {
+    now: new Date("2026-12-09T01:00:00.000Z"),
+  });
+  assert.equal(res.ok, true);
+  assert.deepEqual(res.data.sent, ["a"]);
+  assert.deepEqual(res.data.failures, [
+    { sink: "b", error: "boom" },
+    { sink: "c", error: "thrown" },
+  ]);
+  assert.equal(received[0].kind, "test");
+  assert.match(received[0].title, /テスト通知/);
+  assert.match(received[0].body, /実際の警報・地震ではありません/);
+  assert.match(formatEventMessage(received[0]), /出典: safety-kit-jp watcher/);
+});
+
+test("sendTestNotification validates sinks/locale/now fail-closed", async () => {
+  for (const bad of [[], null, [{ name: "x" }], [{ send: async () => ({ ok: true }) }]]) {
+    const res = await sendTestNotification(bad);
+    assert.equal(res.ok, false, JSON.stringify(bad));
+    assert.equal(res.error.kind, "invalid-input");
+  }
+  const sink = [{ name: "a", send: async () => ({ ok: true }) }];
+  assert.equal((await sendTestNotification(sink, { locale: "xx" })).ok, false);
+  assert.equal((await sendTestNotification(sink, { now: new Date("bad") })).ok, false);
 });
