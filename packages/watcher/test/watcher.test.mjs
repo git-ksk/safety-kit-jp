@@ -331,14 +331,14 @@ test("pollOnce: both sources failing skips cycle and keeps state", async () => {
 });
 
 test("pollOnce: configuration error fails the whole cycle, no partial advance", async () => {
-  // An unknown --area (not-found) is a typo, not an outage: advancing
+  // An unknown --area (not-found/unknown-area) is a typo, not an outage: advancing
   // quakes would baseline them while warnings silently never work.
   const outcome = await pollOnce({
     prev: null,
     sinks: [createStdoutSink(() => assert.fail("must not notify"))],
     fetchWarnings: async () => ({
       ok: false,
-      error: { kind: "not-found", message: "unknown warning area" },
+      error: { kind: "not-found", code: "unknown-area", message: "unknown warning area" },
     }),
     fetchQuakes: okQuakes([quake1]),
     log: () => {},
@@ -347,6 +347,27 @@ test("pollOnce: configuration error fails the whole cycle, no partial advance", 
   assert.deepEqual(outcome.failedSources, ["warnings"]);
   assert.equal(outcome.nextState, null);
   assert.deepEqual(outcome.events, []);
+});
+
+test("pollOnce: bulletin-missing is an upstream outage (partial), not config", async () => {
+  // Aggregated bulletin absent from the JMA feed: quakes must still
+  // advance/notify; halting everything would defeat source decoupling.
+  const printed = [];
+  const outcome = await pollOnce({
+    prev: null,
+    sinks: [createStdoutSink((line) => printed.push(line))],
+    fetchWarnings: async () => ({
+      ok: false,
+      error: { kind: "not-found", code: "bulletin-missing", message: "no bulletin in feed" },
+    }),
+    fetchQuakes: okQuakes([quake1]),
+    notifyInitial: true,
+    log: () => {},
+  });
+  assert.equal(outcome.status, "partial");
+  assert.deepEqual(outcome.failedSources, ["warnings"]);
+  assert.ok(outcome.nextState);
+  assert.ok(printed.length >= 1, "quake notification still sent");
 });
 
 test("pollOnce: pending retries run during a partial cycle", async () => {

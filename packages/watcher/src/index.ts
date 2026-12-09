@@ -63,7 +63,7 @@ export type {
  * marked in state.baselined so its first successful fetch baselines
  * silently instead of flooding "new" events. A malformed Result from
  * an injected fetcher, or a configuration error from a fetcher
- * (invalid-input / not-found, e.g. an unknown --area), is not a
+ * (invalid-input / unknown-area, e.g. an unknown --area), is not a
  * source outage: the whole cycle still fails closed with the state
  * untouched, so a typo can never silently baseline the other source
  * and swallow the misconfigured one.
@@ -973,13 +973,18 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   const failedSources: Array<"warnings" | "quakes"> = [];
   if (!warningsRes.ok) failedSources.push("warnings");
   if (!quakesRes.ok) failedSources.push("quakes");
-  const configError =
-    (!warningsRes.ok &&
-      (warningsRes.error.kind === "invalid-input" ||
-        warningsRes.error.kind === "not-found")) ||
-    (!quakesRes.ok &&
-      (quakesRes.error.kind === "invalid-input" ||
-        quakesRes.error.kind === "not-found"));
+  // Configuration errors halt the whole cycle (advancing the healthy
+  // source would baseline it while the misconfigured source silently
+  // never works). But a bare "not-found" is NOT necessarily config:
+  // warnings bulletin-missing (aggregated bulletin absent from the
+  // JMA feed) is an upstream anomaly and must degrade to a partial
+  // cycle so quake notifications and pending retries continue. Only
+  // invalid-input and the explicit unknown-area code are config.
+  const isConfigError = (res: Result<unknown>): boolean =>
+    !res.ok &&
+    (res.error.kind === "invalid-input" ||
+      res.error.code === "unknown-area");
+  const configError = isConfigError(warningsRes) || isConfigError(quakesRes);
   if (failedSources.length === 2 || configError) {
     for (const e of errors) log(`[watch] ${e}; skipping cycle, state unchanged`);
     log(`[watch] ※${GENERAL_DISCLAIMER}`);

@@ -279,6 +279,10 @@ export async function getWarnings(
         url: feedUrl,
         retrievedAt: new Date().toISOString(),
       },
+      // Upstream anomaly, not a configuration error: watchers must
+      // treat this as a warnings-source outage (partial cycle), not
+      // halt quake notifications / pending retries.
+      "bulletin-missing",
     );
   }
 
@@ -302,6 +306,8 @@ export async function getWarnings(
           `可能性があります）。警報がないことを意味しません。` +
           `地域名（例: 神奈川県）または地域コードの前方一致で指定してください`,
         parsed.source,
+        // Configuration error (typo): distinct from bulletin-missing.
+        "unknown-area",
       );
     }
     parsed.data.warnings = parsed.data.warnings.filter(

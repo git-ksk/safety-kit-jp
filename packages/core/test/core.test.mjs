@@ -193,6 +193,7 @@ test("getWarnings: known area with no warnings vs unknown area typo", async () =
   const typo = await getWarnings({ area: "神奈川県x", fetchFn: warningsFetch });
   assert.equal(typo.ok, false);
   assert.equal(typo.error.kind, "not-found");
+  assert.equal(typo.error.code, "unknown-area");
   assert.match(typo.error.message, /unknown warning area/);
   assert.match(typo.error.message, /警報がないことを意味しません/);
   assert.equal(typo.source.name, "気象庁");

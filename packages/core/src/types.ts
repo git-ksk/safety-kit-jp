@@ -47,6 +47,13 @@ export interface SourceInfo {
 export interface FetchError {
   kind: "network" | "http" | "parse" | "not-found" | "invalid-input" | "io";
   message: string;
+  /**
+   * Machine-readable sub-reason when `kind` alone conflates cases that
+   * callers must handle differently (e.g. warnings "unknown-area" is a
+   * configuration error, while "bulletin-missing" is an upstream
+   * anomaly). Absent when kind is unambiguous.
+   */
+  code?: string;
 }
 
 export type Result<T> =
@@ -67,10 +74,11 @@ export function err<T>(
   kind: FetchError["kind"],
   message: string,
   source?: SourceInfo,
+  code?: string,
 ): Result<T> {
   return {
     ok: false,
-    error: { kind, message },
+    error: { kind, message, ...(code ? { code } : {}) },
     ...(source ? { source } : {}),
     disclaimer: GENERAL_DISCLAIMER,
   };

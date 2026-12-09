@@ -117,8 +117,9 @@ test("dataFreshness reports age and flags data older than the threshold", () => 
   const stale = dataFreshness({ retrievedAt: "2026-11-08T00:00:00.000Z" }, now);
   assert.equal(stale.ageDays, 31);
   assert.equal(stale.stale, true);
-  // Future retrievedAt (clock skew) clamps to 0, never negative.
-  assert.equal(dataFreshness({ retrievedAt: "2027-01-01T00:00:00.000Z" }, now).ageDays, 0);
+  // Future retrievedAt is indeterminate, never fresh age 0.
+  assert.equal(dataFreshness({ retrievedAt: "2027-01-01T00:00:00.000Z" }, now), null);
+  assert.equal(dataFreshness({ retrievedAt: "2999-01-01T00:00:00.000Z" }, now), null);
 });
 
 test("dataFreshness fails closed (null) when freshness is undeterminable", () => {

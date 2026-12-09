@@ -126,8 +126,9 @@ export interface DataFreshness {
  * Freshness of the bundled dataset, for display next to its retrieval
  * date. Returns null when freshness cannot be determined (missing or
  * unparseable retrievedAt, invalid `now`): callers must show the date
- * as unknown, never as fresh. A future retrievedAt (clock skew) is
- * age 0, not negative.
+ * as unknown, never as fresh. A future retrievedAt is likewise
+ * indeterminate (null): clamping it to age 0 would show corrupt or
+ * mis-dated data as fresh forever and suppress the stale warning.
  */
 export function dataFreshness(
   manifest: Pick<DataManifest, "retrievedAt"> | null | undefined,
@@ -138,7 +139,8 @@ export function dataFreshness(
   const retrievedMs = Date.parse(retrievedAt);
   const nowMs = now instanceof Date ? now.getTime() : Number.NaN;
   if (Number.isNaN(retrievedMs) || Number.isNaN(nowMs)) return null;
-  const ageDays = Math.max(0, Math.floor((nowMs - retrievedMs) / 86_400_000));
+  if (retrievedMs > nowMs) return null;
+  const ageDays = Math.floor((nowMs - retrievedMs) / 86_400_000);
   return {
     retrievedAt,
     ageDays,
@@ -345,10 +347,12 @@ export function parsePetStatusOverlay(parsed: unknown): Result<PetStatusOverlay>
   return ok(
     { version: 1, records },
     {
-      name: "ペット同行可否オーバーレイ",
+      name: records.length ? "ペット同行可否オーバーレイ" : "ペット同行可否オーバーレイ（未収録）",
       url: "pet-status.json",
       // Latest per-record source verification date. An empty overlay
-      // has no data date; use the parse/check time (never "").
+      // has no data date: retrievedAt is then the check time and the
+      // name says so (未収録); consumers must not present it as a
+      // data date (shelters returns petSource=null when empty).
       retrievedAt:
         records.map((r) => r.source.retrievedAt).sort().at(-1) ??
         new Date().toISOString(),
@@ -369,7 +373,7 @@ export function loadPetStatus(
       { version: 1, records: [] },
       {
         name: "ペット同行可否オーバーレイ（未収録）",
-        url: path,
+        url: "pet-status.json",
         // Check time: there is no overlay data to date.
         retrievedAt: new Date().toISOString(),
       },
@@ -379,9 +383,9 @@ export function loadPetStatus(
   try {
     parsed = JSON.parse(readFileSync(path, "utf8"));
   } catch (e) {
-    return err("parse", `failed to parse ${path}: ${(e as Error).message}`, {
+    return err("parse", `failed to parse pet-status.json: ${(e as Error).message}`, {
       name: "ペット同行可否オーバーレイ",
-      url: path,
+      url: "pet-status.json",
       retrievedAt: new Date().toISOString(),
     });
   }
@@ -391,12 +395,12 @@ export function loadPetStatus(
       ...res,
       source: {
         name: "ペット同行可否オーバーレイ",
-        url: path,
+        url: "pet-status.json",
         retrievedAt: new Date().toISOString(),
       },
     };
   }
-  return ok(res.data, { ...res.source, url: path });
+  return ok(res.data, res.source);
 }
 
 /**

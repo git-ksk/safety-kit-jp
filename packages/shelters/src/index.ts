@@ -378,7 +378,16 @@ export function searchShelters(
     const petRes = loadPetStatus(dataDir);
     if (!petRes.ok) return petRes;
     petRecords = petRes.data.records;
-    petSource = petRes.source;
+    // Empty overlay = no overlay used: petSource is null (per type
+    // doc), never a check-time date dressed as a data date. With
+    // records, attribution is the overlay file in this repo (http),
+    // never a local absolute path that would leak via MCP/CLI.
+    petSource = petRecords.length
+      ? {
+          ...petRes.source,
+          url: "https://github.com/git-ksk/safety-kit-jp/blob/main/packages/data/data/pet-status.json",
+        }
+      : null;
   }
 
   const hits: ShelterHit[] = [];

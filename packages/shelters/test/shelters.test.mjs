@@ -256,3 +256,15 @@ test("injected-source options fail closed on misuse or malformed values", () => 
     assert.equal(pet.ok, false, JSON.stringify(bad));
   }
 });
+
+test("bundled petSource is honest: http url, no local path, real date", () => {
+  const res = searchShelters({ lat: 35.4657, lon: 139.6223, limit: 1 });
+  assert.equal(res.ok, true);
+  if (res.data.petCoverage.records > 0) {
+    assert.match(res.data.petSource.url, /^https:\/\//);
+    assert.ok(!res.data.petSource.url.startsWith("/"), "no local absolute path leak");
+    assert.ok(!Number.isNaN(Date.parse(res.data.petSource.retrievedAt)));
+  } else {
+    assert.equal(res.data.petSource, null);
+  }
+});

@@ -16,7 +16,7 @@
  *   python3 -m http.server 8080 --directory packages/pwa/dist
  * Service workers require HTTPS or localhost.
  */
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -120,7 +120,19 @@ function main() {
   let dataBytes = statSync(join(outDir, "data", "manifest.json")).size;
   for (const pref of PREFECTURES) {
     const dest = join(outDir, "data", `${pref.code}.json`);
-    cpSync(join(dataDir, `${pref.code}.json`), dest);
+    // Embed the generation date in each prefecture file itself:
+    // manifest and prefecture data are cached independently on the
+    // device, so freshness of the searched data must travel with it.
+    const parsed = readJson(join(dataDir, `${pref.code}.json`), `${pref.name} data`);
+    if (parsed.retrievedAt !== undefined && parsed.retrievedAt !== manifest.retrievedAt) {
+      throw new Error(
+        `${pref.code}.json retrievedAt (${parsed.retrievedAt}) does not match ` +
+          `manifest retrievedAt (${manifest.retrievedAt}) — refusing to build ` +
+          `with mixed-generation data`,
+      );
+    }
+    const { prefecture, code, rows } = parsed;
+    writeFileSync(dest, JSON.stringify({ prefecture, code, retrievedAt: manifest.retrievedAt, rows }));
     dataBytes += statSync(dest).size;
   }
 
