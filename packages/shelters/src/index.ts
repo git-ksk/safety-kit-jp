@@ -374,7 +374,9 @@ export function searchShelters(
   let petSource: SourceInfo | null;
   if (options.petStatusRecords) {
     petRecords = options.petStatusRecords;
-    petSource = options.petStatusSource ?? null;
+    // Copy: the returned petSource must not alias the caller's
+    // object, or mutating either side rewrites the attribution.
+    petSource = options.petStatusSource ? { ...options.petStatusSource } : null;
   } else if (options.records) {
     petRecords = [];
     petSource = null;
@@ -442,7 +444,10 @@ export function searchShelters(
       disasterType: options.disasterType,
     });
     if (options.petAccompanied && pet.status !== "allowed") continue;
-    hits.push({ ...r, distanceKm, pet });
+    // Copy disasterTypes: hits must not alias the (possibly cached
+    // or caller-owned) record array, or mutating a hit would
+    // rewrite the designation later searches filter on.
+    hits.push({ ...r, disasterTypes: [...r.disasterTypes], distanceKm, pet });
   }
   hits.sort((a, b) => a.distanceKm - b.distanceKm);
 
@@ -458,16 +463,17 @@ export function searchShelters(
       },
     },
     options.records
-      ? (options.recordsSource ?? {
-          // Injected records were not retrieved from the bundled GSI
-          // dataset, so do not attribute them to it or borrow its
-          // retrieval date. retrievedAt is the search/assembly time.
-          // A caller-supplied recordsSource (validated above) is the
-          // real attribution and takes this place instead.
-          name: "注入された避難所レコード（同梱データ未使用）",
-          url: "injected-records",
-          retrievedAt: new Date().toISOString(),
-        })
+      ? // Copy a caller-supplied recordsSource, never alias it.
+        options.recordsSource
+        ? { ...options.recordsSource }
+        : {
+            // Injected records were not retrieved from the bundled GSI
+            // dataset, so do not attribute them to it or borrow its
+            // retrieval date. retrievedAt is the search/assembly time.
+            name: "注入された避難所レコード（同梱データ未使用）",
+            url: "injected-records",
+            retrievedAt: new Date().toISOString(),
+          }
       : {
           name: manifest!.source.name,
           url: manifest!.source.publicPageUrl,

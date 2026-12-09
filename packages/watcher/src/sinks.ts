@@ -128,8 +128,68 @@ export function isValidAttribution(source: unknown): source is SourceInfo {
   );
 }
 
-/** Format one event as a plain-text notification message. */
-export function formatEventMessage(event: WatchEvent): string {
+/**
+ * Cap on the joined registered-place names in a length-limited sink
+ * (Discord). Without it, many/long place names bloat the tail until
+ * the title is squeezed out or the whole notification is dropped.
+ */
+const DISCORD_PLACES_LIMIT = 200;
+
+/**
+ * Join place names within `limit` chars, summarizing the rest as
+ * 他N件 (and N more). A single over-long name is truncated with …
+ * so the summary itself always fits the cap.
+ */
+function summarizePlaces(
+  places: string[],
+  locale: WarningLocale,
+  limit: number,
+): string {
+  const sep = locale === "en" ? ", " : "・";
+  const full = places.join(sep);
+  if (full.length <= limit) return full;
+  const others = (n: number) =>
+    locale === "en" ? `${n} more` : locale === "easy" ? `ほか${n}件` : `他${n}件`;
+  const included: string[] = [];
+  for (const [i, name] of places.entries()) {
+    const remaining = places.length - i - 1;
+    const candidate = [...included, name].join(sep);
+    const suffix = remaining > 0 ? sep + others(remaining) : "";
+    if (candidate.length + suffix.length <= limit) {
+      included.push(name);
+      continue;
+    }
+    if (included.length === 0) {
+      // Even the first name alone overflows: truncate it (never split
+      // a surrogate pair) so the 他N件 summary still fits.
+      const room = Math.max(0, limit - suffix.length - 1);
+      let cut = name.slice(0, room);
+      const last = cut.charCodeAt(cut.length - 1);
+      if (last >= 0xd800 && last <= 0xdbff) cut = cut.slice(0, -1);
+      return `${cut}…${suffix}`;
+    }
+    break;
+  }
+  return [...included, others(places.length - included.length)].join(sep);
+}
+
+/**
+ * Format one event as title, body, head (title + body) and tail
+ * (places, time, source attribution, retrieved-at, disclaimer).
+ * Sinks with a length limit truncate the body only, so the title
+ * (with its 【重大】 prefix) and attribution are never cut off.
+ * `placesLimit` caps the joined place names (他N件 summary) for
+ * such sinks; without it every place name is listed.
+ */
+function formatEventMessageParts(
+  event: WatchEvent,
+  placesLimit?: number,
+): {
+  title: string;
+  body: string;
+  head: string;
+  tail: string;
+} {
   // No Result channel: a malformed event / unknown locale would crash
   // on the label lookup or emit an unattributed message, so reject
   // loudly instead. Events built by pollOnce/parseState always pass.
@@ -173,19 +233,32 @@ export function formatEventMessage(event: WatchEvent): string {
     event.urgency === "critical"
       ? criticalPrefix(locale) + event.title
       : event.title;
-  const lines = [title, event.body];
+  const tail: string[] = [];
   if (event.places?.length) {
-    lines.push(
-      `${labels.places}: ${event.places.join(locale === "en" ? ", " : "・")}`,
-    );
+    const names =
+      placesLimit === undefined
+        ? event.places.join(locale === "en" ? ", " : "・")
+        : summarizePlaces(event.places, locale, placesLimit);
+    tail.push(`${labels.places}: ${names}`);
   }
-  if (event.occurredAt) lines.push(`${labels.time}: ${event.occurredAt}`);
-  lines.push(`${labels.source}: ${event.source.name} ${event.source.url}`);
-  lines.push(`${labels.retrieved}: ${event.source.retrievedAt}`);
-  lines.push(
+  if (event.occurredAt) tail.push(`${labels.time}: ${event.occurredAt}`);
+  tail.push(`${labels.source}: ${event.source.name} ${event.source.url}`);
+  tail.push(`${labels.retrieved}: ${event.source.retrievedAt}`);
+  tail.push(
     locale === "ja" ? SHORT_DISCLAIMER : LOCALIZED_WARNINGS_DISCLAIMER[locale],
   );
-  return lines.join("\n");
+  return {
+    title,
+    body: event.body,
+    head: [title, event.body].join("\n"),
+    tail: tail.join("\n"),
+  };
+}
+
+/** Format one event as a plain-text notification message. */
+export function formatEventMessage(event: WatchEvent): string {
+  const { head, tail } = formatEventMessageParts(event);
+  return `${head}\n${tail}`;
 }
 
 export type SinkResult =
@@ -337,6 +410,15 @@ async function postToSink(
       method: "POST",
       headers: { "user-agent": USER_AGENT, ...init.headers },
       body: init.body,
+      // Never follow redirects: the target URL is a credential and
+      // the body can carry registered-place names. A 307/308 would
+      // re-POST both to the redirect target, and a 200 there would
+      // report delivery the intended destination never received
+      // (so the alert would not be retried). "manual" (not "error")
+      // so a 3xx is detected below and reported as what it is,
+      // instead of an opaque fetch failure the operator cannot act
+      // on: they must configure the final, non-redirecting URL.
+      redirect: "manual",
       signal: AbortSignal.timeout(timeout.data),
     });
   } catch (e) {
@@ -345,6 +427,17 @@ async function postToSink(
   }
   if (typeof res !== "object" || res === null || typeof res.ok !== "boolean") {
     return sinkErr(`${label} request failed: fetch returned a malformed response`);
+  }
+  if (
+    res.type === "opaqueredirect" ||
+    (typeof res.status === "number" && res.status >= 300 && res.status < 400)
+  ) {
+    // Deliberately no URL here: the target URL is a credential.
+    return sinkErr(
+      `${label} request failed: HTTP ${res.status} redirect refused; ` +
+        "specify the final URL that does not redirect" +
+        "（リダイレクトしない最終URLを指定してください）",
+    );
   }
   if (!res.ok) {
     return sinkErr(`${label} request failed: HTTP ${res.status}`);
@@ -439,18 +532,52 @@ export function createDiscordSink(
       async send(event) {
         // Sink failures are values, never throws (see module comment):
         // a malformed event must not crash the loop via this sink.
-        let message: string;
+        let parts: ReturnType<typeof formatEventMessageParts>;
         try {
-          message = formatEventMessage(event);
+          parts = formatEventMessageParts(event);
         } catch (e) {
           return sinkErr(
             `Discord sink failed: ${(e as Error)?.message ?? String(e)}`,
           );
         }
-        const content =
-          message.length > DISCORD_CONTENT_LIMIT
-            ? `${message.slice(0, DISCORD_CONTENT_LIMIT - 1)}…`
-            : message;
+        const marker = "…（本文を省略）";
+        let content: string;
+        if (parts.head.length + 1 + parts.tail.length <= DISCORD_CONTENT_LIMIT) {
+          content = `${parts.head}\n${parts.tail}`;
+        } else {
+          // Over the limit: first cap the registered-place names
+          // （他N件 summary) so a long place list cannot bloat the
+          // tail, then truncate the body only. The title (with its
+          // 【重大】 prefix), source attribution, retrieved-at and
+          // disclaimer are the minimum that must survive; if even
+          // title + marker + tail (two newlines) cannot fit, fail
+          // closed instead of sending a title-less or unattributed
+          // alert, or one over the limit Discord would reject.
+          const capped = formatEventMessageParts(event, DISCORD_PLACES_LIMIT);
+          const minimum =
+            capped.title.length + 1 + marker.length + 1 + capped.tail.length;
+          if (minimum > DISCORD_CONTENT_LIMIT) {
+            return sinkErr(
+              "Discord sink failed: title and attribution tail exceed the " +
+                `${DISCORD_CONTENT_LIMIT}-char content limit; ` +
+                "not sending without title or attribution",
+            );
+          }
+          // Room for a body excerpt between title and marker,
+          // including its separating newline.
+          const room = DISCORD_CONTENT_LIMIT - minimum - 1;
+          if (room <= 0) {
+            content = `${capped.title}\n${marker}\n${capped.tail}`;
+          } else {
+            let cut = capped.body.slice(0, room);
+            // Do not split a surrogate pair at the cut.
+            const last = cut.charCodeAt(cut.length - 1);
+            if (last >= 0xd800 && last <= 0xdbff) cut = cut.slice(0, -1);
+            content = cut
+              ? `${capped.title}\n${cut}\n${marker}\n${capped.tail}`
+              : `${capped.title}\n${marker}\n${capped.tail}`;
+          }
+        }
         return postToSink(
           "Discord webhook",
           url,

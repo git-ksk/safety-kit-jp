@@ -286,7 +286,9 @@ Discord / macOS通知へ中継する `@safety-kit-jp/watcher` を用意してい
 レート制限と気象庁フィードへの配慮）、状態ファイルで差分を取り、
 初回はベースラインとして通知しません。取得に失敗したサイクルは
 状態を変えずにスキップします（fail-closed）。通知先URLはCLI引数か
-環境変数からだけ受け取り、保存・ログ出力しません。各通知には緊急度
+環境変数からだけ受け取り、保存・ログ出力しません。HTTP通知先
+（ntfy / Discord）はリダイレクトを追従せず、3xxを返すURLは
+送信失敗になるため、リダイレクトしない最終URLを指定してください。各通知には緊急度
 （`quiet` 静かな通知／`normal` 通常／`critical` 重大）が付き、ntfy の
 priority・macOS通知の音・タイトルの【重大】前置で鳴り分けます。
 通知先ごとの最小緊急度も `--min-urgency discord=normal,macos=critical`

@@ -341,3 +341,53 @@ test("nationwide bundled search with pet filter stays fast (indexed overlay)", (
   // Every returned hit is a sourced allowed, in scope.
   for (const h of res.data.hits) assert.equal(h.pet.status, "allowed");
 });
+
+test("mutating a hit does not rewrite the record designation", () => {
+  const local = [{
+    kind: "emergency", name: "洪水のみ", address: "横浜市西区9-9",
+    lat: 35.466, lon: 139.623, disasterTypes: ["flood"],
+    prefecture: "神奈川県", municipality: "横浜市西区", commonId: "E9",
+  }];
+  const res = searchShelters({ lat: 35.4657, lon: 139.6223, records: local });
+  assert.equal(res.ok, true);
+  res.data.hits[0].disasterTypes.push("tsunami");
+  res.data.hits[0].pet.status = "allowed";
+  assert.deepEqual(local[0].disasterTypes, ["flood"]);
+  const tsunami = searchShelters({
+    lat: 35.4657, lon: 139.6223, records: local, disasterType: "tsunami",
+  });
+  assert.equal(tsunami.ok, true);
+  assert.equal(tsunami.data.hits.length, 0);
+  const again = searchShelters({ lat: 35.4657, lon: 139.6223, records: local });
+  assert.equal(again.data.hits[0].pet.status, "unknown");
+});
+
+test("injected sources are copied, not aliased to the caller objects", () => {
+  const recordsSource = {
+    name: "テスト県オープンデータ",
+    url: "https://example.invalid/shelters",
+    retrievedAt: "2026-12-01",
+  };
+  const petStatusSource = {
+    name: "テスト市ペット同行一覧",
+    url: "https://example.invalid/pets",
+    retrievedAt: "2026-11-15",
+  };
+  const res = searchShelters({
+    lat: 35.4657, lon: 139.6223, records,
+    recordsSource, petStatusRecords: [], petStatusSource,
+  });
+  assert.equal(res.ok, true);
+  assert.notEqual(res.source, recordsSource);
+  assert.notEqual(res.data.petSource, petStatusSource);
+  // Mutating the returned attribution must not rewrite the caller's
+  // objects, and mutating the caller's must not rewrite the result.
+  res.source.name = "改ざん";
+  res.data.petSource.name = "改ざん";
+  assert.equal(recordsSource.name, "テスト県オープンデータ");
+  assert.equal(petStatusSource.name, "テスト市ペット同行一覧");
+  recordsSource.url = "https://example.invalid/changed";
+  petStatusSource.url = "https://example.invalid/changed";
+  assert.equal(res.source.url, "https://example.invalid/shelters");
+  assert.equal(res.data.petSource.url, "https://example.invalid/pets");
+});

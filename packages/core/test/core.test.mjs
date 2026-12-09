@@ -17,7 +17,13 @@ import {
 // defining modules (relative paths bypass the package exports map).
 import { fetchText } from "../dist/types.js";
 import { parseQuakes, scaleLabel } from "../dist/quakes.js";
-import { parseWarningBulletin, warningAreaMatches } from "../dist/warnings.js";
+import {
+  MAX_WARNING_AREA_QUERY_MATCHES,
+  parseWarningBulletin,
+  resolveForecastAreaQuery,
+  resolveMunicipalityQuery,
+  warningAreaMatches,
+} from "../dist/warnings.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -73,6 +79,130 @@ test("getQuakes fails closed on HTTP error", async () => {
   });
   assert.equal(res.ok, false);
   assert.equal(res.error.kind, "http");
+});
+
+test("getQuakes fails closed on malformed JSON, never an empty ok", async () => {
+  for (const body of ["not json", '{"earthquake":{}}', "null", "42"]) {
+    const res = await getQuakes({
+      fetchFn: async () => new Response(body),
+    });
+    assert.equal(res.ok, false, body);
+    assert.equal(res.error.kind, "parse", body);
+    assert.equal(res.source.name, "P2P地震情報");
+  }
+});
+
+test("getQuakes fails closed when an entry lacks numeric maxScale", async () => {
+  // Schema drift must not silently drop entries: a partial list (or an
+  // empty ok) would read as "no (big) earthquakes".
+  const valid = {
+    earthquake: {
+      time: "2026/12/09 12:00:00",
+      maxScale: 40,
+      domesticTsunami: "None",
+      hypocenter: { name: "テスト震源", magnitude: 5.0, depth: 10 },
+    },
+  };
+  for (const doc of [
+    [{ code: 551 }],
+    [{ earthquake: { maxScale: "40" } }],
+    [valid, { earthquake: {} }],
+    [null],
+  ]) {
+    const res = await getQuakes({
+      fetchFn: async () => new Response(JSON.stringify(doc)),
+    });
+    assert.equal(res.ok, false, JSON.stringify(doc));
+    assert.equal(res.error.kind, "parse");
+  }
+  // Missing/non-string occurrence time is schema drift too.
+  for (const doc of [
+    [{ earthquake: { maxScale: 40 } }],
+    [{ earthquake: { maxScale: 40, time: {} } }],
+    [{ earthquake: { maxScale: 40, time: "  " } }],
+  ]) {
+    const res = await getQuakes({
+      fetchFn: async () => new Response(JSON.stringify(doc)),
+    });
+    assert.equal(res.ok, false, JSON.stringify(doc));
+    assert.equal(res.error.kind, "parse");
+  }
+  // An actually empty array is a legitimate "no recent quakes".
+  const empty = await getQuakes({
+    fetchFn: async () => new Response("[]"),
+  });
+  assert.equal(empty.ok, true);
+  assert.deepEqual(empty.data, []);
+});
+
+test("parseQuakes drops malformed optional fields instead of passing them through", () => {
+  // JSON text (not JSON.stringify) so 1e999 reaches the parser and
+  // becomes Infinity, as a drifted/hostile upstream could send.
+  const json =
+    '[{"earthquake":{"time":"2026/12/09 12:00:00","maxScale":40,' +
+    '"domesticTsunami":123,"hypocenter":{"name":{},"magnitude":1e999,' +
+    '"depth":-1,"latitude":999,"longitude":"139.0"}}},' +
+    '{"earthquake":{"time":"2026/12/09 12:05:00","maxScale":30,' +
+    '"domesticTsunami":"None","hypocenter":{"name":"テスト震源",' +
+    '"magnitude":4.5,"depth":20,"latitude":35.0,"longitude":139.0}}}]';
+  const res = parseQuakes(json, "https://api.p2pquake.net/v2/jma/quake?limit=2");
+  assert.equal(res.ok, true);
+  const [bad, good] = res.data;
+  assert.equal(bad.hypocenterName, undefined);
+  assert.equal(bad.magnitude, undefined);
+  assert.equal(bad.depthKm, undefined);
+  assert.equal(bad.lat, undefined);
+  assert.equal(bad.lon, undefined);
+  assert.equal(bad.tsunami, undefined);
+  assert.equal(good.hypocenterName, "テスト震源");
+  assert.equal(good.magnitude, 4.5);
+  assert.equal(good.depthKm, 20);
+  assert.equal(good.lat, 35.0);
+  assert.equal(good.lon, 139.0);
+  assert.equal(good.tsunami, "None");
+});
+
+test("broad area queries are refused, not silently widened", () => {
+  // A query matching more than the cap is not one place's scope: for
+  // the watcher it would silently widen notifications to a whole
+  // region. Exactly at the cap is still a legitimate scope.
+  const master = (n, name, code) =>
+    Array.from({ length: n }, (_, i) => ({
+      name: `${name}${i}`,
+      code: `${code}${String(i).padStart(2, "0")}`,
+    }));
+  const cap = MAX_WARNING_AREA_QUERY_MATCHES;
+  // Pin the cap itself: deriving every case from it would let a
+  // silent widening of the broad-query guard pass unnoticed.
+  assert.equal(cap, 20);
+
+  const municipalities = Array.from({ length: cap + 1 }, (_, i) => ({
+    name: `テスト市${i}`,
+    code: `14100${i % 10}`,
+  }));
+  const broadName = resolveMunicipalityQuery(municipalities, "市");
+  assert.equal(broadName.status, "broad");
+  assert.equal(broadName.matched.length, cap + 1);
+  assert.match(broadName.message, /対象が広すぎます/);
+  const broadCode = resolveMunicipalityQuery(municipalities, "14100");
+  assert.equal(broadCode.status, "broad");
+  const atCap = resolveMunicipalityQuery(
+    master(cap, "テスト市", "1410"),
+    "市",
+  );
+  assert.equal(atCap.status, "ok");
+  assert.equal(atCap.matched.length, cap);
+
+  const areas = master(cap + 1, "テスト県", "14");
+  const broadArea = resolveForecastAreaQuery(areas, "県");
+  assert.equal(broadArea.status, "broad");
+  assert.match(broadArea.message, /対象が広すぎます/);
+  const areaAtCap = resolveForecastAreaQuery(master(cap, "テスト県", "14"), "県");
+  assert.equal(areaAtCap.status, "ok");
+  assert.equal(
+    resolveForecastAreaQuery(areas, "存在しない県").status,
+    "unknown",
+  );
 });
 
 test("outbound fetches identify the project in User-Agent", async () => {
@@ -717,4 +847,86 @@ test("getWarnings rejects a non-http(s) feedUrl before any fetch", async () => {
     assert.equal(res.error.kind, "invalid-input", feedUrl);
   }
   assert.equal(fetches, 0);
+});
+
+test("parseQuakes validates maxScale domain and time, trims strings", () => {
+  const url = "https://api.p2pquake.net/v2/jma/quake?limit=1";
+  const doc = (eq) => JSON.stringify([{ earthquake: eq }]);
+  const valid = { time: "2026/12/09 12:00:00", maxScale: 40 };
+  // Out-of-domain maxScale is schema drift: fail closed, never a
+  // partial list. 1e999 needs raw JSON text (parses to Infinity).
+  for (const maxScale of [-2, 71, 40.5, "40", null]) {
+    const res = parseQuakes(doc({ ...valid, maxScale }), url);
+    assert.equal(res.ok, false, String(maxScale));
+    assert.equal(res.error.kind, "parse");
+  }
+  const inf = parseQuakes(
+    '[{"earthquake":{"time":"2026/12/09 12:00:00","maxScale":1e999}}]',
+    url,
+  );
+  assert.equal(inf.ok, false);
+  assert.equal(inf.error.kind, "parse");
+  // -1 (unknown scale) and 70 （震度7) are real domain values.
+  for (const maxScale of [-1, 0, 70]) {
+    const res = parseQuakes(doc({ ...valid, maxScale }), url);
+    assert.equal(res.ok, true, String(maxScale));
+    assert.equal(res.data[0].maxScale, maxScale);
+  }
+  // Time must be a real YYYY/MM/DD HH:MM:SS date/time.
+  for (const time of [
+    "2026-12-09 12:00:00",
+    "2026/12/9 12:00:00",
+    "2026/02/30 12:00:00",
+    "2026/13/01 12:00:00",
+    "2026/12/09 24:00:00",
+    "2026/12/09 12:60:00",
+    "2026/12/09 12:00:60",
+    "not a time",
+  ]) {
+    const res = parseQuakes(doc({ ...valid, time }), url);
+    assert.equal(res.ok, false, time);
+    assert.equal(res.error.kind, "parse", time);
+  }
+  // Leap day is real; surrounding whitespace is trimmed, and string
+  // fields are trimmed so "Warning " cannot downgrade the tsunami
+  // assessment downstream.
+  const trimmed = parseQuakes(
+    doc({
+      time: " 2024/02/29 23:59:59 ",
+      maxScale: 45,
+      domesticTsunami: "Warning ",
+      hypocenter: { name: " テスト震源 ", magnitude: 5, depth: 10 },
+    }),
+    url,
+  );
+  assert.equal(trimmed.ok, true);
+  assert.equal(trimmed.data[0].time, "2024/02/29 23:59:59");
+  assert.equal(trimmed.data[0].tsunami, "Warning");
+  assert.equal(trimmed.data[0].hypocenterName, "テスト震源");
+  // ScalePrompt-style first report: unknown hypocenter sentinels
+  // (magnitude/depth -1, coordinates -200, empty name) and unknown
+  // scale -1 must parse, with the unknowns left undefined.
+  const prompt = parseQuakes(
+    doc({
+      time: "2026/12/09 12:00:00",
+      maxScale: -1,
+      domesticTsunami: "Unknown",
+      hypocenter: {
+        name: "",
+        magnitude: -1,
+        depth: -1,
+        latitude: -200,
+        longitude: -200,
+      },
+    }),
+    url,
+  );
+  assert.equal(prompt.ok, true);
+  assert.equal(prompt.data[0].maxScale, -1);
+  assert.equal(prompt.data[0].hypocenterName, undefined);
+  assert.equal(prompt.data[0].magnitude, undefined);
+  assert.equal(prompt.data[0].depthKm, undefined);
+  assert.equal(prompt.data[0].lat, undefined);
+  assert.equal(prompt.data[0].lon, undefined);
+  assert.equal(prompt.data[0].tsunami, "Unknown");
 });

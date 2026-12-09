@@ -18,13 +18,24 @@ import {
  * See manifest.json for source, retrieval date and record counts.
  */
 
-export const PREFECTURES: { code: string; name: string }[] = [
-  "北海道","青森県","岩手県","宮城県","秋田県","山形県","福島県","茨城県","栃木県","群馬県",
-  "埼玉県","千葉県","東京都","神奈川県","新潟県","富山県","石川県","福井県","山梨県","長野県",
-  "岐阜県","静岡県","愛知県","三重県","滋賀県","京都府","大阪府","兵庫県","奈良県","和歌山県",
-  "鳥取県","島根県","岡山県","広島県","山口県","徳島県","香川県","愛媛県","高知県","福岡県",
-  "佐賀県","長崎県","熊本県","大分県","宮崎県","鹿児島県","沖縄県",
-].map((name, i) => ({ code: String(i + 1).padStart(2, "0"), name }));
+/**
+ * The 47 prefectures in JIS code order. Frozen (array and elements)
+ * and readonly-typed: this is shared module state, and a caller
+ * mutating it (push, rename) would poison every later lookup in the
+ * process, e.g. loadPrefectureRows' code validation.
+ */
+export const PREFECTURES: readonly Readonly<{ code: string; name: string }>[] =
+  Object.freeze(
+    [
+      "北海道","青森県","岩手県","宮城県","秋田県","山形県","福島県","茨城県","栃木県","群馬県",
+      "埼玉県","千葉県","東京都","神奈川県","新潟県","富山県","石川県","福井県","山梨県","長野県",
+      "岐阜県","静岡県","愛知県","三重県","滋賀県","京都府","大阪府","兵庫県","奈良県","和歌山県",
+      "鳥取県","島根県","岡山県","広島県","山口県","徳島県","香川県","愛媛県","高知県","福岡県",
+      "佐賀県","長崎県","熊本県","大分県","宮崎県","鹿児島県","沖縄県",
+    ].map((name, i) =>
+      Object.freeze({ code: String(i + 1).padStart(2, "0"), name }),
+    ),
+  );
 
 /** [kind(0=emergency,1=shelter), name, address, lat, lon, disasterMask, municipality, commonId] */
 export type ShelterRow = [number, string, string, number, number, number, string, string];
@@ -345,7 +356,12 @@ export interface PetAccompaniment {
   appliesTo?: ShelterKind | "both";
 }
 
-const PET_UNKNOWN: PetAccompaniment = { status: "unknown" };
+// Fresh object per call: a shared singleton would let a caller
+// mutating one result (status = "allowed") poison every later
+// unknown lookup in the process with an unsourced claim.
+function petUnknown(): PetAccompaniment {
+  return { status: "unknown" };
+}
 
 function isNonEmptyString(v: unknown): v is string {
   return typeof v === "string" && v.trim().length > 0;
@@ -469,7 +485,17 @@ export function parsePetStatusOverlay(parsed: unknown): Result<PetStatusOverlay>
       );
     }
   }
-  const records = o.records as PetStatusRecord[];
+  // Copy, never alias the caller's input: mutating the parsed-from
+  // object afterwards (or the returned records) must not rewrite
+  // the other side, including nested source/scope arrays.
+  const records = (o.records as PetStatusRecord[]).map((r) => ({
+    ...r,
+    ...(r.disasterTypes ? { disasterTypes: [...r.disasterTypes] } : {}),
+    ...(r.notAllowedDisasterTypes
+      ? { notAllowedDisasterTypes: [...r.notAllowedDisasterTypes] }
+      : {}),
+    source: { ...r.source },
+  }));
   return ok(
     { version: 1, records },
     {
@@ -572,7 +598,7 @@ export function petStatusForShelter(
             context.disasterType,
           ))))
   ) {
-    return PET_UNKNOWN;
+    return petUnknown();
   }
   const usable = records.filter(
     (r) =>
@@ -596,14 +622,14 @@ export function petStatusForShelter(
         ((shelter.commonId && r.commonId === shelter.commonId) ||
           r.name === shelter.name),
     );
-    if (malformedMatches) return PET_UNKNOWN;
+    if (malformedMatches) return petUnknown();
   }
   let matches = shelter.commonId
     ? usable.filter((r) => r.commonId === shelter.commonId)
     : [];
   if (matches.length === 0) {
     if (!Number.isFinite(shelter.lat) || !Number.isFinite(shelter.lon)) {
-      return PET_UNKNOWN;
+      return petUnknown();
     }
     matches = usable.filter((r) => {
       if (r.commonId || r.name !== shelter.name) return false;
@@ -635,8 +661,8 @@ export function petStatusForShelter(
     }
     resolved.push({ record: m, status: m.status });
   }
-  if (resolved.length === 0) return PET_UNKNOWN;
-  if (new Set(resolved.map((r) => r.status)).size > 1) return PET_UNKNOWN;
+  if (resolved.length === 0) return petUnknown();
+  if (new Set(resolved.map((r) => r.status)).size > 1) return petUnknown();
   // Agreeing statuses with different scopes still cannot be merged
   // into one claim (dropping a scope would widen it): unknown.
   const scopeKey = (r: PetStatusRecord) =>
@@ -646,16 +672,18 @@ export function petStatusForShelter(
       r.appliesTo ?? null,
     ]);
   if (new Set(resolved.map((r) => scopeKey(r.record))).size > 1) {
-    return PET_UNKNOWN;
+    return petUnknown();
   }
   const m = resolved[0].record;
+  // Copy source/scope: sharing them would let caller mutation
+  // rewrite the overlay record (and later lookups) in place.
   return {
     status: resolved[0].status,
-    source: m.source,
+    source: { ...m.source },
     note: m.note,
-    ...(m.disasterTypes ? { disasterTypes: m.disasterTypes } : {}),
+    ...(m.disasterTypes ? { disasterTypes: [...m.disasterTypes] } : {}),
     ...(m.notAllowedDisasterTypes
-      ? { notAllowedDisasterTypes: m.notAllowedDisasterTypes }
+      ? { notAllowedDisasterTypes: [...m.notAllowedDisasterTypes] }
       : {}),
     ...(m.appliesTo ? { appliesTo: m.appliesTo } : {}),
   };

@@ -27,8 +27,12 @@ import {
   watchLoop,
   withMinUrgency,
 } from "../dist/index.js";
-// Internal helper, not part of the public API.
-import { isValidAttribution } from "../dist/sinks.js";
+// Internal helpers, not part of the public API.
+import {
+  DISCORD_CONTENT_LIMIT,
+  SHORT_DISCLAIMER,
+  isValidAttribution,
+} from "../dist/sinks.js";
 
 // All tests are offline: fetchers and sink fetches are injected mocks.
 
@@ -196,6 +200,130 @@ test("discord sink posts JSON content and truncates to the limit", async () => {
   const payload = JSON.parse(calls[0].init.body);
   assert.ok(payload.content.length <= 2000);
   assert.match(payload.content, /大雨警報/);
+  // Truncation cuts the body, never the attribution tail.
+  assert.match(payload.content, /本文を省略/);
+  assert.match(payload.content, /出典: 気象庁/);
+  assert.match(payload.content, /取得時刻: 2026-12-09T00:00:00\.000Z/);
+  assert.match(payload.content, /公式の緊急速報の代替ではありません/);
+});
+
+test("http sinks refuse redirects instead of re-posting to the target", async () => {
+  const [event] = diffState(null, [], [quake1], sources, { notifyInitial: true });
+  for (const make of [
+    (fetchFn) => createNtfySink("https://ntfy.example.invalid/SECRET-TOPIC", { fetchFn }),
+    (fetchFn) =>
+      createDiscordSink("https://discord.example.invalid/webhook/SECRET", { fetchFn }),
+  ]) {
+    for (const status of [301, 302, 303, 307, 308]) {
+      const calls = [];
+      const sink = make(async (url, init) => {
+        calls.push({ url, init });
+        // redirect:"manual" surfaces the 3xx instead of following it
+        // (or throwing an opaque error the operator cannot act on).
+        return new Response(null, {
+          status,
+          headers: { location: "https://elsewhere.example.invalid/" },
+        });
+      }).data;
+      const res = await sink.send(event);
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].init.redirect, "manual");
+      // A redirect is a delivery failure (retried), never a success
+      // reported by some other destination, and the error tells the
+      // operator to configure the final URL without leaking it.
+      assert.equal(res.ok, false, String(status));
+      assert.match(res.error, new RegExp(`HTTP ${status} redirect refused`));
+      assert.match(res.error, /リダイレクトしない最終URLを指定/);
+      assert.doesNotMatch(res.error, /SECRET/);
+    }
+  }
+});
+
+test("discord truncation boundary: title+marker+tail exactly at the limit", async () => {
+  // Regression: the old fail-closed check counted one newline where
+  // the truncated form has two, so tail lengths 1990/1991 produced
+  // an over-limit message / a title-less one. The minimum form is
+  // title + "\n" + marker + "\n" + tail; pin both sides of it.
+  const marker = "…（本文を省略）";
+  const title = "【重大】題"; // urgency critical adds the prefix
+  const url = "https://example.invalid/x";
+  const retrievedAt = "2026-12-09T00:00:00.000Z";
+  const tailWithName = (name) =>
+    [
+      `出典: ${name} ${url}`,
+      `取得時刻: ${retrievedAt}`,
+      SHORT_DISCLAIMER,
+    ].join("\n");
+  const nameForTail = (tailLen) =>
+    "あ".repeat(tailLen - tailWithName("").length);
+  // Largest tail that still fits with the title, and the first that
+  // does not (including the old 1990/1991 failure lengths).
+  const maxTail = DISCORD_CONTENT_LIMIT - title.length - 1 - marker.length - 1;
+  for (const tailLen of [maxTail, maxTail + 1, 1990, 1991]) {
+    const calls = [];
+    const sink = createDiscordSink("https://discord.example.invalid/hook", {
+      fetchFn: recordingFetch(calls),
+    }).data;
+    const event = {
+      kind: "warning-new",
+      key: "k",
+      title: "題",
+      body: "あ".repeat(5000),
+      urgency: "critical",
+      source: { name: nameForTail(tailLen), url, retrievedAt },
+    };
+    assert.equal(tailWithName(event.source.name).length, tailLen);
+    const res = await sink.send(event);
+    if (tailLen <= maxTail) {
+      assert.equal(res.ok, true, String(tailLen));
+      const { content } = JSON.parse(calls[0].init.body);
+      assert.equal(content.length, DISCORD_CONTENT_LIMIT);
+      assert.ok(content.startsWith(`${title}\n${marker}\n`), content.slice(0, 30));
+      assert.ok(content.endsWith(SHORT_DISCLAIMER));
+    } else {
+      // Fail closed: nothing sent, never over-limit or title-less.
+      assert.equal(res.ok, false, String(tailLen));
+      assert.match(res.error, /title and attribution tail exceed/);
+      assert.equal(calls.length, 0, String(tailLen));
+    }
+  }
+});
+
+test("discord truncation summarizes many places, keeps title and attribution", async () => {
+  const calls = [];
+  const sink = createDiscordSink("https://discord.example.invalid/hook", {
+    fetchFn: recordingFetch(calls),
+  }).data;
+  const [base] = diffState(null, [heavyRain], [], sources, { notifyInitial: true });
+  // 50 places with 50-char names: the uncapped places line alone is
+  // ~2550 chars, which used to drop the notification / cut the title.
+  const places = Array.from({ length: 50 }, (_, i) =>
+    `地点${i}`.padEnd(50, "あ"),
+  );
+  const event = {
+    ...base,
+    urgency: "critical",
+    body: "あ".repeat(5000),
+    places,
+  };
+  assert.equal((await sink.send(event)).ok, true);
+  const { content } = JSON.parse(calls[0].init.body);
+  assert.ok(content.length <= DISCORD_CONTENT_LIMIT, String(content.length));
+  assert.ok(content.startsWith(`【重大】${base.title}\n`), content.slice(0, 60));
+  assert.match(content, /登録地点: 地点0/);
+  assert.match(content, /他\d+件/);
+  assert.match(content, /出典: 気象庁/);
+  assert.match(content, /取得時刻:/);
+  assert.match(content, /公式の緊急速報の代替ではありません/);
+  // A short event still lists every place (no needless summary).
+  const shortCalls = [];
+  const shortSink = createDiscordSink("https://discord.example.invalid/hook", {
+    fetchFn: recordingFetch(shortCalls),
+  }).data;
+  await shortSink.send({ ...base, places: ["自宅", "実家"] });
+  const short = JSON.parse(shortCalls[0].init.body).content;
+  assert.match(short, /登録地点: 自宅・実家/);
+  assert.doesNotMatch(short, /他\d+件/);
 });
 
 test("sink failures are values and never leak the target URL", async () => {
