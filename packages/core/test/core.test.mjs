@@ -75,6 +75,48 @@ test("getQuakes fails closed on HTTP error", async () => {
   assert.equal(res.error.kind, "http");
 });
 
+test("getQuakes fails closed on malformed JSON, never an empty ok", async () => {
+  for (const body of ["not json", '{"earthquake":{}}', "null", "42"]) {
+    const res = await getQuakes({
+      fetchFn: async () => new Response(body),
+    });
+    assert.equal(res.ok, false, body);
+    assert.equal(res.error.kind, "parse", body);
+    assert.equal(res.source.name, "P2P地震情報");
+  }
+});
+
+test("getQuakes fails closed when an entry lacks numeric maxScale", async () => {
+  // Schema drift must not silently drop entries: a partial list (or an
+  // empty ok) would read as "no (big) earthquakes".
+  const valid = {
+    earthquake: {
+      time: "2026/12/09 12:00:00",
+      maxScale: 40,
+      domesticTsunami: "None",
+      hypocenter: { name: "テスト震源", magnitude: 5.0, depth: 10 },
+    },
+  };
+  for (const doc of [
+    [{ code: 551 }],
+    [{ earthquake: { maxScale: "40" } }],
+    [valid, { earthquake: {} }],
+    [null],
+  ]) {
+    const res = await getQuakes({
+      fetchFn: async () => new Response(JSON.stringify(doc)),
+    });
+    assert.equal(res.ok, false, JSON.stringify(doc));
+    assert.equal(res.error.kind, "parse");
+  }
+  // An actually empty array is a legitimate "no recent quakes".
+  const empty = await getQuakes({
+    fetchFn: async () => new Response("[]"),
+  });
+  assert.equal(empty.ok, true);
+  assert.deepEqual(empty.data, []);
+});
+
 test("outbound fetches identify the project in User-Agent", async () => {
   assert.equal(
     USER_AGENT,

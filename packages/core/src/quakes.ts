@@ -71,7 +71,17 @@ export function parseQuakes(jsonText: string, sourceUrl: string): Result<Quake[]
   const quakes: Quake[] = [];
   for (const item of doc as any[]) {
     const eq = item?.earthquake;
-    if (!eq || typeof eq.maxScale !== "number") continue;
+    if (!eq || typeof eq.maxScale !== "number" || !Number.isFinite(eq.maxScale)) {
+      // This endpoint returns quake entries only, so an entry without a
+      // numeric maxScale means schema drift. Dropping it silently would
+      // present an incomplete list as complete (worst case: an empty ok
+      // that reads as "no earthquakes"), so fail closed instead.
+      return err(
+        "parse",
+        "P2P quake entry had no numeric earthquake.maxScale; refusing to return a partial list",
+        source,
+      );
+    }
     quakes.push({
       time: String(eq.time ?? ""),
       hypocenterName: eq.hypocenter?.name,

@@ -45,6 +45,22 @@ test("readResponseBytes rejects declared content-length over the cap without rea
   assert.equal(pulled, false);
 });
 
+test("readResponseBytes enforces the cap without a readable stream", async () => {
+  // Hand-built mocks (and some fetch implementations) expose no body
+  // stream; the arrayBuffer() fallback must enforce the same cap.
+  const mock = (text) => ({
+    headers: { get: () => null },
+    body: null,
+    arrayBuffer: async () => new TextEncoder().encode(text).buffer,
+  });
+  const bytes = await readResponseBytes(mock("hello"), 16);
+  assert.equal(new TextDecoder().decode(bytes), "hello");
+  await assert.rejects(
+    readResponseBytes(mock("x".repeat(64)), 16),
+    /exceeded 16 bytes/,
+  );
+});
+
 test("fetchText fails closed on an oversized body, with source and disclaimer", async () => {
   const res = await fetchText("https://example.invalid/feed.xml", async () =>
     new Response("small", {
