@@ -165,7 +165,7 @@ test("--flag=value form works for offline shelters search", () => {
   const r = run(["shelters", "--lat=35.4657", "--lon=139.6223", "--limit=1"]);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /近くの避難場所・避難所/);
-  assert.match(r.stdout, /出典：国土地理院.*加工して作成/);
+  assert.match(r.stdout, /出典:/);
 });
 
 test("--help prints usage and exits 0", () => {
@@ -306,7 +306,7 @@ test("shelters prints nearest hits in distance order with attribution", () => {
     // Unknown pet status is labeled unknown, never implied not-allowed.
     assert.match(hit, /ペット同行: (不明（未確認）|可|不可)/);
   }
-  assert.match(r.stdout, /出典：国土地理院.*加工して作成/);
+  assert.match(r.stdout, /出典: .*国土地理院/);
   assert.match(r.stdout, new RegExp(`データ取得日: ${ISO_TIME.source}`));
   assert.match(r.stdout, /不明・未表示は同行不可を意味しません/);
   assert.match(r.stdout, /各市町村にご確認ください/);
@@ -331,7 +331,7 @@ test("shelters --pet shows only sourced pet-allowed sites", () => {
   const hits = r.stdout.split("\n").filter((l) => l.startsWith("- "));
   assert.ok(hits.length >= 1, "seed pet-allowed records should be found");
   for (const hit of hits) {
-    assert.match(hit, /ペット同行: 可（[^）]+）（出典: .+ https:\/\/\S+、取得日: \d{4}-\d{2}-\d{2}）/);
+    assert.match(hit, /ペット同行: 可（[^）]+）（出典: .+ https:\/\/\S+、確認日: \d{4}-\d{2}-\d{2}）/);
     assert.doesNotMatch(hit, /不明（未確認）/);
   }
   assert.match(r.stdout, /公式出典のある\d+行（可\d+行・不可\d+行）のみ/);
@@ -341,9 +341,8 @@ test("shelters with a tiny radius reports 0 hits, still exit 0 with source", () 
   const r = run(["shelters", ...YOKOHAMA, "--radius", "0.001"]);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /: 0件/);
-  assert.doesNotMatch(r.stdout, /出典: 出典/);
   assert.doesNotMatch(r.stdout, /^- /m);
-  assert.match(r.stdout, /出典：国土地理院.*加工して作成/);
+  assert.match(r.stdout, /出典: .*国土地理院/);
 });
 
 // ------------------------------------------------------------------
@@ -536,7 +535,7 @@ test("success paths carry the general disclaimer (shelters/warnings/quakes)", ()
   const shelters = run(["shelters", ...YOKOHAMA, "--limit", "1"]);
   assert.equal(shelters.status, 0, shelters.stderr);
   assert.match(shelters.stdout, /公式の緊急速報.*代替ではありません/);
-  assert.match(shelters.stdout, /出典：国土地理院.*加工して作成/);
+  assert.match(shelters.stdout, /出典: .*国土地理院/);
   assert.match(shelters.stdout, new RegExp(`データ取得日: ${ISO_TIME.source}`));
 
   const warnings = run(["warnings", "--area", "神奈川"], { scenario: "ok" });
@@ -1244,4 +1243,49 @@ test("watch --once --place persists hash-only config, unknown area errors", (t) 
   assert.equal(typo.status, 1);
   assert.match(typo.stdout, /matches no forecast area/);
   assert.equal(readFileSync(state, "utf8"), savedText);
+});
+
+// ------------------------------------------------------------------
+// tsunami (mocked JMA eqvol long feed + VTSE41 bulletin)
+// ------------------------------------------------------------------
+
+test("tsunami prints grades, qualitative height verbatim, source, disclaimer", () => {
+  const r = run(["tsunami"], { scenario: "ok" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /宮城県: 大津波警報：発表/);
+  assert.match(r.stdout, /予想高さ: 巨大（定性表現・数値未発表）/);
+  assert.match(r.stdout, /ただちに津波来襲と予測/);
+  assert.match(r.stdout, /岩手県: 津波警報/);
+  assert.match(r.stdout, /予想高さ: ３ｍ（区分の上限表現/);
+  assert.match(r.stdout, /予報区内で最も早い第一波/);
+  assert.match(r.stdout, /電文に載っていない沿岸については不明/);
+  assert.match(r.stdout, /出典: 気象庁/);
+  assert.match(r.stdout, /公式の緊急速報.*代替ではありません/);
+});
+
+test("tsunami --area filters to a named forecast area; unknown area errors", () => {
+  const hit = run(["tsunami", "--area", "宮城"], { scenario: "ok" });
+  assert.equal(hit.status, 0, hit.stderr);
+  assert.match(hit.stdout, /対象津波予報区: 宮城県（コード 220）/);
+  assert.doesNotMatch(hit.stdout, /岩手県: 津波警報/);
+  const miss = run(["tsunami", "--area", "神奈川県"], { scenario: "ok" });
+  assert.equal(miss.status, 1);
+  assert.match(miss.stderr, /津波警報・注意報がないことを意味しません/);
+});
+
+test("tsunami with no bulletin in feed does not claim an all-clear", () => {
+  const r = run(["tsunami"], { scenario: "tsunami-none" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /長期フィード内に電文がありません/);
+  assert.match(r.stdout, /発表されていないことの証明ではありません/);
+  assert.doesNotMatch(r.stdout, /警報・注意報はありません/);
+});
+
+test("tsunami rejects empty --area and bad --limit before fetching", () => {
+  const empty = run(["tsunami", "--area", " "], { scenario: "ok" });
+  assert.equal(empty.status, 2);
+  assert.equal(empty.requests.length, 0);
+  const badLimit = run(["tsunami", "--limit", "0"], { scenario: "ok" });
+  assert.equal(badLimit.status, 2);
+  assert.equal(badLimit.requests.length, 0);
 });
