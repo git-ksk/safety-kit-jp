@@ -17,7 +17,13 @@ import {
 // defining modules (relative paths bypass the package exports map).
 import { fetchText } from "../dist/types.js";
 import { parseQuakes, scaleLabel } from "../dist/quakes.js";
-import { parseWarningBulletin, warningAreaMatches } from "../dist/warnings.js";
+import {
+  MAX_WARNING_AREA_QUERY_MATCHES,
+  parseWarningBulletin,
+  resolveForecastAreaQuery,
+  resolveMunicipalityQuery,
+  warningAreaMatches,
+} from "../dist/warnings.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -115,6 +121,46 @@ test("getQuakes fails closed when an entry lacks numeric maxScale", async () => 
   });
   assert.equal(empty.ok, true);
   assert.deepEqual(empty.data, []);
+});
+
+test("broad area queries are refused, not silently widened", () => {
+  // A query matching more than the cap is not one place's scope: for
+  // the watcher it would silently widen notifications to a whole
+  // region. Exactly at the cap is still a legitimate scope.
+  const master = (n, name, code) =>
+    Array.from({ length: n }, (_, i) => ({
+      name: `${name}${i}`,
+      code: `${code}${String(i).padStart(2, "0")}`,
+    }));
+  const cap = MAX_WARNING_AREA_QUERY_MATCHES;
+
+  const municipalities = Array.from({ length: cap + 1 }, (_, i) => ({
+    name: `テスト市${i}`,
+    code: `14100${i % 10}`,
+  }));
+  const broadName = resolveMunicipalityQuery(municipalities, "市");
+  assert.equal(broadName.status, "broad");
+  assert.equal(broadName.matched.length, cap + 1);
+  assert.match(broadName.message, /対象が広すぎます/);
+  const broadCode = resolveMunicipalityQuery(municipalities, "14100");
+  assert.equal(broadCode.status, "broad");
+  const atCap = resolveMunicipalityQuery(
+    master(cap, "テスト市", "1410"),
+    "市",
+  );
+  assert.equal(atCap.status, "ok");
+  assert.equal(atCap.matched.length, cap);
+
+  const areas = master(cap + 1, "テスト県", "14");
+  const broadArea = resolveForecastAreaQuery(areas, "県");
+  assert.equal(broadArea.status, "broad");
+  assert.match(broadArea.message, /対象が広すぎます/);
+  const areaAtCap = resolveForecastAreaQuery(master(cap, "テスト県", "14"), "県");
+  assert.equal(areaAtCap.status, "ok");
+  assert.equal(
+    resolveForecastAreaQuery(areas, "存在しない県").status,
+    "unknown",
+  );
 });
 
 test("outbound fetches identify the project in User-Agent", async () => {
