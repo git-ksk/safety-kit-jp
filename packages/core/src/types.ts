@@ -214,6 +214,68 @@ export function isTimeoutError(e: unknown): boolean {
   return name === "TimeoutError" || name === "AbortError";
 }
 
+/**
+ * Upper bound on a text response body (feed XML, bulletin XML, JSON).
+ * Measured live 2026-12-09: the JMA feed is ~0.4MB and the aggregated
+ * warnings bulletin ~1.1MB, so 16MiB leaves ample headroom for growth
+ * while still bounding memory if an upstream (or a compromised /
+ * misconfigured endpoint) streams an unbounded body at a long-lived
+ * watcher/MCP process. Exceeding the bound is a fail-closed error,
+ * never a truncated parse presented as complete data.
+ */
+export const MAX_TEXT_RESPONSE_BYTES = 16 * 1024 * 1024;
+
+/**
+ * Read a response body with a hard byte cap, streaming so an oversized
+ * body is rejected (and the stream cancelled) without first buffering
+ * it whole. A declared Content-Length over the cap is rejected before
+ * reading; the streamed byte count is authoritative (Content-Length
+ * may be absent, compressed, or wrong). Throws on cap violation or
+ * stream error; callers map that to their fail-closed error shape.
+ * Internal helper, not part of the package public API.
+ */
+export async function readResponseBytes(
+  res: Response,
+  maxBytes: number,
+): Promise<Uint8Array> {
+  const declared = Number(res.headers?.get?.("content-length"));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await res.body?.cancel().catch(() => undefined);
+    throw new Error(
+      `response body exceeded ${maxBytes} bytes (declared content-length ${declared})`,
+    );
+  }
+  if (!res.body) {
+    // No readable stream (e.g. a hand-built mock): fall back to
+    // arrayBuffer(), still enforcing the cap on what arrived.
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (bytes.byteLength > maxBytes) {
+      throw new Error(`response body exceeded ${maxBytes} bytes`);
+    }
+    return bytes;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      throw new Error(`response body exceeded ${maxBytes} bytes`);
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
 export async function fetchText(
   url: string,
   fetchFn: FetchFn,
@@ -250,7 +312,8 @@ export async function fetchText(
     return err("http", `HTTP ${res.status} fetching ${url}`, attemptSource);
   }
   try {
-    const text = await res.text();
+    const bytes = await readResponseBytes(res, MAX_TEXT_RESPONSE_BYTES);
+    const text = new TextDecoder().decode(bytes);
     return ok(text, {
       name: "",
       url,

@@ -4,6 +4,7 @@ import {
   isOptionsObject,
   isTimeoutError,
   ok,
+  readResponseBytes,
   resolveTimeoutMs,
   USER_AGENT,
   type FetchFn,
@@ -912,14 +913,19 @@ export async function getHazardAt(
       }
       let bytes: Uint8Array;
       try {
-        bytes = new Uint8Array(await res.arrayBuffer());
+        // A 256x256 PNG tile is far under 1MiB; 4MiB bounds memory
+        // and cache size if the portal ever serves something else.
+        // Oversized tiles are layer errors and are never cached.
+        bytes = await readResponseBytes(res, 4 * 1024 * 1024);
       } catch (e) {
         return {
           ...base,
           status: "error",
           error: isTimeoutError(e)
             ? `timed out after ${timeout.data}ms reading tile body`
-            : `network: ${(e as Error).message}`,
+            : (e as Error).message.includes("exceeded")
+              ? (e as Error).message
+              : `network: ${(e as Error).message}`,
         };
       }
       const entry: HazardTileCacheEntry = {
