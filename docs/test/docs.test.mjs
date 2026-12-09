@@ -127,3 +127,36 @@ test("docs: documented API / CLI / MCP surface is present", () => {
     assert.ok(mcp.includes(s), `mcp.html: missing ${s}`);
   }
 });
+
+test("docs: stated pet-overlay record count matches bundled data", () => {
+  // The pet overlay grew 2 -> 532 records on 2026-12-09, but nine
+  // documents kept saying 現在2件. Any 現在N件 / 収録はN件 claim in
+  // the READMEs and docs pages must equal the bundled record count,
+  // so the next data expansion cannot leave stale counts behind.
+  const root = join(docsDir, "..");
+  const pet = JSON.parse(
+    readFileSync(join(root, "packages/data/data/pet-status.json"), "utf8"),
+  );
+  const count = pet.records.length;
+  const files = [
+    "README.md",
+    ...PAGES.map((p) => `docs/${p}`),
+    "packages/cli/README.md",
+    "packages/data/README.md",
+    "packages/mcp/README.md",
+    "packages/shelters/README.md",
+  ];
+  let claims = 0;
+  for (const f of files) {
+    const text = readFileSync(join(root, f), "utf8");
+    for (const m of text.matchAll(/(?:現在|収録は)\s*\**(\d[\d,]*)件/g)) {
+      claims++;
+      assert.equal(
+        Number(m[1].replaceAll(",", "")),
+        count,
+        `${f}: states ${m[0]} but pet-status.json has ${count} records`,
+      );
+    }
+  }
+  assert.ok(claims >= 5, `expected several count claims, found ${claims}`);
+});

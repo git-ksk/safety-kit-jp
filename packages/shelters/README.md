@@ -56,7 +56,7 @@ const tsunami = searchShelters({
 各結果には `pet`（`status`: `allowed` / `not-allowed` / `unknown`、
 出典・確認日・条件メモ付き）が付きます。可否は
 [`@safety-kit-jp/data`](../data/README.md) のオーバーレイ
-（公式出典のあるレコードのみ、現在2件）から引きます。
+（公式出典のあるレコードのみ、現在532件）から引きます。
 
 ```ts
 import { searchShelters } from "@safety-kit-jp/shelters";
