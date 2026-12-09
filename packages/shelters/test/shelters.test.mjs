@@ -391,3 +391,19 @@ test("injected sources are copied, not aliased to the caller objects", () => {
   assert.equal(res.source.url, "https://example.invalid/shelters");
   assert.equal(res.data.petSource.url, "https://example.invalid/pets");
 });
+
+test("searchShelters rejects non-array petStatusRecords and invalid dataDir", () => {
+  const base = { lat: 35.4657, lon: 139.6223, records };
+  for (const petStatusRecords of [{}, "records", 42, null]) {
+    const res = searchShelters({ ...base, petStatusRecords });
+    assert.equal(res.ok, false);
+    assert.equal(res.error.kind, "invalid-input");
+    assert.match(res.error.message, /petStatusRecords must be an array/);
+  }
+  for (const dataDir of ["", 42, null, {}]) {
+    const res = searchShelters({ ...base, dataDir });
+    assert.equal(res.ok, false);
+    assert.equal(res.error.kind, "invalid-input");
+    assert.match(res.error.message, /dataDir must be a non-empty string/);
+  }
+});

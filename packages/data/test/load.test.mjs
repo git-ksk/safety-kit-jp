@@ -129,3 +129,17 @@ test("dataFreshness fails closed (null) when freshness is undeterminable", () =>
   }
   assert.equal(dataFreshness({ retrievedAt: "2026-12-01T00:00:00.000Z" }, new Date("bad")), null);
 });
+
+test("data loaders reject an invalid dataDir as invalid-input", () => {
+  for (const dataDir of ["", 42, null, {}]) {
+    for (const res of [
+      loadManifest(dataDir),
+      loadPrefectureRows("14", dataDir),
+      loadPetStatus(dataDir),
+    ]) {
+      assert.equal(res.ok, false);
+      assert.equal(res.error.kind, "invalid-input");
+      assert.match(res.error.message, /dataDir must be a non-empty string/);
+    }
+  }
+});

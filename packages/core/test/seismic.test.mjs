@@ -253,3 +253,12 @@ test("getSeismicHazard fails closed on network, HTTP, and no-data responses", as
   assert.equal(sea.error.kind, "not-found");
   assert.match(sea.error.message, /not 0%/);
 });
+
+test("getSeismicHazard rejects a non-function fetchFn as invalid-input", async () => {
+  for (const fetchFn of ["fetch", 42, null, {}]) {
+    const res = await getSeismicHazard({ lat: 35.4657, lon: 139.6223 }, { fetchFn });
+    assert.equal(res.ok, false);
+    assert.equal(res.error.kind, "invalid-input");
+    assert.match(res.error.message, /fetchFn must be a function/);
+  }
+});
