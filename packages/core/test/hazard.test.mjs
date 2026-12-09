@@ -102,6 +102,7 @@ test("getHazardAt reports colored / not-colored / no-tile per layer", async () =
     lat: 35.4657,
     lon: 139.6223,
     layers: ["flood-l2", "tsunami", "landslide-debris-flow"],
+    includeLandslide: true,
     tileCache: false,
     fetchFn: async (url) => {
       if (url.includes("01_flood")) return new Response(colored);
@@ -347,6 +348,7 @@ test("getHazardAt attaches depthBand/zone only for exact legend colors", async (
       "landslide-steep-slope",
       "landslide-debris-flow",
     ],
+    includeLandslide: true,
     tileCache: false,
     fetchFn: async (url) =>
       new Response(
@@ -756,4 +758,47 @@ test("getHazardAt fails closed overall when every tile has wrong dimensions", as
   });
   assert.equal(res.ok, false);
   assert.match(res.error.message, /unexpected hazard tile dimensions 512x512/);
+});
+
+test("getHazardAt: landslide layers are opt-in, excluded is 未判定 not safe", async () => {
+  const clear = makeTilePng([0, 0, 0, 0]);
+  const urls = [];
+  const res = await getHazardAt({
+    lat: 35.4657, lon: 139.6223, tileCache: false,
+    fetchFn: async (url) => { urls.push(url); return new Response(clear); },
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.data.layers.length, 3);
+  assert.ok(res.data.layers.every((l) => !l.layer.startsWith("landslide-")));
+  assert.equal(res.data.landslideIncluded, false);
+  assert.match(res.data.landslideNotice, /未判定/);
+  assert.match(res.data.landslideNotice, /神奈川・京都・和歌山・広島・長崎・鳥取/);
+  assert.match(res.data.disclaimer, /未判定/);
+  assert.equal(urls.length, 3);
+  // Explicit landslide layer without opt-in: error, no fetch.
+  let called = false;
+  const denied = await getHazardAt({
+    lat: 35.4657, lon: 139.6223, layers: ["landslide-debris-flow"],
+    fetchFn: async () => { called = true; return new Response(clear); },
+  });
+  assert.equal(denied.ok, false);
+  assert.equal(denied.error.kind, "invalid-input");
+  assert.match(denied.error.message, /includeLandslide/);
+  assert.equal(called, false);
+  // Non-boolean opt-in is invalid input.
+  const bad = await getHazardAt({
+    lat: 35.4657, lon: 139.6223, includeLandslide: "yes",
+    fetchFn: async () => new Response(clear),
+  });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.error.kind, "invalid-input");
+  // Opt-in with no layers: all 6 judged, terms notice present.
+  const all = await getHazardAt({
+    lat: 35.4657, lon: 139.6223, includeLandslide: true, tileCache: false,
+    fetchFn: async () => new Response(clear),
+  });
+  assert.equal(all.ok, true);
+  assert.equal(all.data.layers.length, 6);
+  assert.equal(all.data.landslideIncluded, true);
+  assert.match(all.data.landslideNotice, /条件付公開/);
 });

@@ -672,7 +672,10 @@ test("hazard reports colored / not-colored / no-tile per layer, never 'safe'", (
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /座標 \(35\.4657, 139\.6223\) のハザード判定/);
   const layers = r.stdout.split("\n").filter((l) => l.startsWith("- "));
-  assert.equal(layers.length, 6);
+  // Landslide layers are opt-in: default judges 3, 未判定 is disclosed.
+  assert.equal(layers.length, 3);
+  assert.match(r.stdout, /土砂災害3レイヤーは未判定です（不明。安全を意味しません）/);
+  assert.match(r.stdout, /神奈川・京都・和歌山・広島・長崎・鳥取/);
   assert.match(r.stdout, /洪水浸水想定区域（想定最大規模）: 着色あり/);
   assert.match(r.stdout, /RGBA\(255,0,0,200\)/);
   assert.match(r.stdout, /津波浸水想定: 着色なし（安全を意味しません）/);
@@ -680,7 +683,7 @@ test("hazard reports colored / not-colored / no-tile per layer, never 'safe'", (
   assert.match(r.stdout, /着色なし・タイルなしは安全を意味しません/);
   assert.match(r.stdout, /出典: ハザードマップポータルサイト（国土地理院）/);
   assert.match(r.stdout, new RegExp(`取得時刻: ${ISO_TIME.source}`));
-  assert.equal(r.requests.length, 6);
+  assert.equal(r.requests.length, 3);
   for (const req of r.requests) assert.match(req.url, /\/17\/\d+\/\d+\.png$/);
 });
 
@@ -693,6 +696,26 @@ test("hazard --layers/--zoom fetch only the requested tiles, deduplicated", () =
   assert.equal(r.stdout.split("\n").filter((l) => l.startsWith("- ")).length, 2);
   assert.equal(r.requests.length, 2);
   for (const req of r.requests) assert.match(req.url, /\/14\/\d+\/\d+\.png$/);
+});
+
+test("hazard --include-landslide judges all 6 layers with terms notice", () => {
+  const r = run(["hazard", ...YOKOHAMA, "--include-landslide"], { scenario: "ok" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.split("\n").filter((l) => l.startsWith("- ")).length, 6);
+  assert.equal(r.requests.length, 6);
+  assert.match(r.stdout, /土砂災害3レイヤーを含みます/);
+  assert.match(r.stdout, /条件付公開/);
+});
+
+test("hazard landslide layer without --include-landslide exits 2, no fetch", () => {
+  const r = run(
+    ["hazard", ...YOKOHAMA, "--layers", "landslide-debris-flow"],
+    { scenario: "ok" },
+  );
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /--include-landslide が必要です/);
+  assert.match(r.stderr, /未判定は不明であり、安全を意味しません/);
+  assert.equal(r.requests.length, 0);
 });
 
 test("hazard with every tile failing exits 1 instead of reporting unknown as safe", () => {

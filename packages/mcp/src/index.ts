@@ -216,7 +216,8 @@ export const TOOLS = [
     name: "get_hazard",
     description:
       "座標が、国土地理院ハザードマップポータルの公表レイヤー（洪水浸水想定・津波浸水想定・" +
-      "高潮浸水想定・土砂災害警戒区域3種）で着色されているかを判定する（要ネットワーク）。" +
+      "高潮浸水想定。土砂災害警戒区域3種は既定で無効のopt-in）で着色されているかを判定する（要ネットワーク）。" +
+      "土砂災害3レイヤーは国土数値情報の規約と各都道府県の条件への同意が必要で、神奈川・京都・和歌山・広島・長崎・鳥取の6府県は条件付公開（条件本文は未確認）のため、includeLandslide=true を明示した場合のみ判定する。未判定は不明であり安全を意味しない。結果の landslideIncluded / landslideNotice を必ず併記すること。" +
       "status は colored=着色あり / not-colored=タイルはあるが着色なし / no-tile=タイルなし（不明）/ " +
       "error=取得失敗（不明）。not-colored と no-tile は安全を意味しない（掲載範囲は自治体により異なる）。" +
       "洪水・津波・高潮レイヤーは公式凡例色に完全一致した場合のみ depthBand（想定浸水深の区分）も返し、" +
@@ -241,7 +242,7 @@ export const TOOLS = [
           minItems: 1,
           uniqueItems: true,
           description:
-            "判定するレイヤー。省略時は全6レイヤー: flood-l2=洪水浸水想定（想定最大規模） " +
+            "判定するレイヤー。省略時は土砂を除く3レイヤー（includeLandslide=true なら全6レイヤー）: flood-l2=洪水浸水想定（想定最大規模） " +
             "tsunami=津波浸水想定 storm-surge-l2=高潮浸水想定 " +
             "landslide-debris-flow=土砂災害警戒区域（土石流） " +
             "landslide-steep-slope=土砂災害警戒区域（急傾斜地の崩壊） " +
@@ -253,6 +254,14 @@ export const TOOLS = [
           maximum: 17,
           default: 17,
           description: "タイルのズームレベル（公式配信範囲 2-17）",
+        },
+        includeLandslide: {
+          type: "boolean",
+          default: false,
+          description:
+            "土砂災害3レイヤーを判定するopt-in。国土数値情報の規約と各都道府県の条件" +
+            "（神奈川・京都・和歌山・広島・長崎・鳥取は条件付公開）を確認した場合のみ true。" +
+            "layers で土砂レイヤーを指定する場合も必須。省略/false では土砂は未判定（不明）",
         },
       },
       required: ["lat", "lon"],
@@ -632,7 +641,7 @@ async function callTool(
   }
 
   if (name === "get_hazard") {
-    const checked = checkArgs(rawArgs, ["lat", "lon", "layers", "zoom"]);
+    const checked = checkArgs(rawArgs, ["lat", "lon", "layers", "zoom", "includeLandslide"]);
     if ("error" in checked) return toolError("invalid-input", checked.error);
     const args = checked.args;
     const lat = numArg(args, "lat", {
@@ -666,12 +675,19 @@ async function callTool(
       }
       layers = args.layers as HazardLayerId[];
     }
+    if (
+      args.includeLandslide !== undefined &&
+      typeof args.includeLandslide !== "boolean"
+    ) {
+      return toolError("invalid-input", "includeLandslide must be a boolean");
+    }
     return resultToTool(
       await deps.getHazardAt({
         lat: lat.value!,
         lon: lon.value!,
         layers,
         zoom: zoom.value,
+        includeLandslide: args.includeLandslide as boolean | undefined,
       }),
     );
   }

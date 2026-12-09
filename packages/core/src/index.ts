@@ -65,6 +65,9 @@ export type { GetQuakesOptions, Quake } from "./quakes.js";
 
 export {
   HAZARD_LAYERS,
+  LANDSLIDE_EXCLUDED_NOTICE,
+  LANDSLIDE_HAZARD_LAYER_IDS,
+  LANDSLIDE_INCLUDED_NOTICE,
   HazardTileCache,
   clearDefaultHazardTileCache,
   getHazardAt,

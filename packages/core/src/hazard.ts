@@ -44,6 +44,20 @@ import {
  * in the same tile do not re-fetch from the portal. A cached tile may
  * be stale, so each layer result reports when its tile was fetched.
  *
+ * Landslide layers are opt-in (includeLandslide, default false):
+ * the underlying 土砂災害警戒区域 data requires agreeing to the
+ * 国土数値情報 terms plus each prefecture's conditions. As of the
+ * 令和7年度 edition, 41 prefectures allow commercial use /
+ * redistribution, but 6 （神奈川・京都・和歌山・広島・長崎・鳥取）
+ * are conditional-publication prefectures whose condition text
+ * (Excel only) is unverified, and the nationwide tiles include
+ * those 6. Prefecture-split tiles were not adopted: a suspected
+ * URL typo （急傾斜・埼玉） and no verified coordinate->prefecture
+ * determination at boundaries. So the default excludes landslide
+ * layers and reports them as 未判定（不明）, never as safe;
+ * explicitly requesting a landslide layer without opt-in is an
+ * error prompting a terms check. See TERMS.md.
+ *
  * Tile dimensions are validated before any pixel is read (see
  * hazardTilePixelAt): the portal serves 256x256 tiles, and a tile of
  * any other size is an "error" for that layer, never rescaled or read
@@ -113,6 +127,19 @@ export const HAZARD_LAYERS: readonly HazardLayer[] = [
       "https://disaportaldata.gsi.go.jp/raster/05_jisuberikeikaikuiki/{z}/{x}/{y}.png",
   },
 ] as const;
+
+/** Landslide layer ids: opt-in only (see module header). */
+export const LANDSLIDE_HAZARD_LAYER_IDS: readonly HazardLayerId[] = [
+  "landslide-debris-flow",
+  "landslide-steep-slope",
+  "landslide-landslide",
+];
+
+export const LANDSLIDE_EXCLUDED_NOTICE =
+  "土砂災害3レイヤーは未判定です（不明。安全を意味しません）。土砂災害警戒区域データは国土数値情報の規約と各都道府県の条件への同意が必要で、神奈川・京都・和歌山・広島・長崎・鳥取の6府県は条件付公開（条件本文は未確認）のため、既定では無効です。有効化する場合は利用条件を確認してください。";
+
+export const LANDSLIDE_INCLUDED_NOTICE =
+  "土砂災害3レイヤーを含みます。土砂災害警戒区域データは国土数値情報の規約と各都道府県の条件への同意が必要です（神奈川・京都・和歌山・広島・長崎・鳥取の6府県は条件付公開で、商用・再配信の可否は都道府県により異なります）。利用条件を確認したうえで利用してください。";
 
 /**
  * Edge length in pixels of the hazard tiles the portal serves
@@ -629,6 +656,10 @@ export interface HazardAtPoint {
   lon: number;
   tile: TilePixel;
   layers: HazardLayerResult[];
+  /** True only when landslide layers were actually judged (opt-in) */
+  landslideIncluded: boolean;
+  /** Terms / 未判定 notice for the landslide layers; always present */
+  landslideNotice: string;
   disclaimer: string;
 }
 
@@ -771,8 +802,20 @@ export function clearDefaultHazardTileCache(): void {
 export interface GetHazardOptions {
   lat: number;
   lon: number;
-  /** Subset of layers to check; defaults to all HAZARD_LAYERS */
+  /**
+   * Subset of layers to check. Defaults to the non-landslide
+   * layers, or all HAZARD_LAYERS when includeLandslide is true.
+   * Naming a landslide layer without includeLandslide: true is an
+   * invalid-input error (terms-check prompt), never silently run.
+   */
   layers?: HazardLayerId[];
+  /**
+   * Opt in to the 3 landslide layers after checking the
+   * 国土数値情報 + prefectural terms (6 conditional prefectures;
+   * see module header / TERMS.md). Default false: landslide is
+   * reported as 未判定（不明）, not as safe.
+   */
+  includeLandslide?: boolean;
   zoom?: number;
   fetchFn?: FetchFn;
   /** Per-tile-request timeout in ms (default DEFAULT_FETCH_TIMEOUT_MS) */
@@ -815,9 +858,37 @@ export async function getHazardAt(
       );
     }
   }
+  if (
+    options.includeLandslide !== undefined &&
+    typeof options.includeLandslide !== "boolean"
+  ) {
+    return err("invalid-input", "includeLandslide must be a boolean");
+  }
+  const landslideRequested = (options.layers ?? []).filter((id) =>
+    LANDSLIDE_HAZARD_LAYER_IDS.includes(id),
+  );
+  if (landslideRequested.length > 0 && options.includeLandslide !== true) {
+    return err(
+      "invalid-input",
+      `landslide layer(s) ${landslideRequested.join(", ")} require includeLandslide: true ` +
+        "after checking the 国土数値情報 and prefectural terms " +
+        "（神奈川・京都・和歌山・広島・長崎・鳥取は条件付公開）; " +
+        "they are not judged by default and 未判定 is not safe",
+    );
+  }
   const selected = options.layers
     ? HAZARD_LAYERS.filter((l) => options.layers!.includes(l.id))
-    : HAZARD_LAYERS;
+    : options.includeLandslide === true
+      ? HAZARD_LAYERS
+      : HAZARD_LAYERS.filter(
+          (l) => !LANDSLIDE_HAZARD_LAYER_IDS.includes(l.id),
+        );
+  const landslideIncluded = selected.some((l) =>
+    LANDSLIDE_HAZARD_LAYER_IDS.includes(l.id),
+  );
+  const landslideNotice = landslideIncluded
+    ? LANDSLIDE_INCLUDED_NOTICE
+    : LANDSLIDE_EXCLUDED_NOTICE;
   const timeout = resolveTimeoutMs(options.timeoutMs);
   if (!timeout.ok) return timeout;
   if (
@@ -966,7 +1037,9 @@ export async function getHazardAt(
       lon: options.lon,
       tile,
       layers,
-      disclaimer: HAZARD_DISCLAIMER,
+      landslideIncluded,
+      landslideNotice,
+      disclaimer: `${HAZARD_DISCLAIMER}${landslideNotice}`,
     },
     {
       name: HAZARD_SOURCE_NAME,

@@ -135,7 +135,7 @@ node packages/cli/dist/cli.js warnings --area 神奈川 --lang en
 # 最近の地震（震度3以上）
 node packages/cli/dist/cli.js quakes --min-scale 3
 
-# 座標のハザード判定（洪水・津波・高潮・土砂災害の公表レイヤーに着色があるか）
+# 座標のハザード判定（洪水・津波・高潮。土砂災害3種は利用条件確認のうえ --include-landslide で有効化）
 # 着色なし・タイルなしは安全を意味しません
 node packages/cli/dist/cli.js hazard --lat 35.4657 --lon 139.6223
 
@@ -196,7 +196,7 @@ if (shelters.ok) {
   console.log(shelters.source); // 出典とデータ取得日
 }
 
-// 座標のハザード判定（洪水・津波・高潮・土砂災害の公表レイヤーに着色があるか）
+// 座標のハザード判定（洪水・津波・高潮。土砂3種は includeLandslide: true のopt-in）
 const hazard = await getHazardAt({ lat: 35.4657, lon: 139.6223 });
 if (hazard.ok) {
   for (const l of hazard.data.layers) console.log(l.labelJa, l.status);
@@ -356,6 +356,7 @@ python3 -m http.server 8080 --directory packages/pwa/dist
   https://disaportal.gsi.go.jp/hazardmap/copyright/opendata.html
   出典：ハザードマップポータルサイト。掲載範囲は都道府県・市町村により異なり、
   着色なし・タイルなしは安全を意味しません。最新の詳細は各市町村のハザードマップを確認してください。
+  土砂災害3レイヤーは既定で無効（opt-in）です。国土数値情報の規約と各都道府県の条件への同意が必要で、神奈川・京都・和歌山・広島・長崎・鳥取の6府県は条件付公開（条件本文は未確認、令和7年度版では41都道府県が商用・再配信可）のため、全国タイルを商用可とは謳えません。県別タイル方式は、急傾斜・埼玉のURL誤記疑いと県境での座標→都道府県判定が未検証のため採用しませんでした。未判定は不明であり、安全を意味しません。
 - **住所ジオコーディング**: CSISシンプルジオコーディング実験を利用
   （https://geocode.csis.u-tokyo.ac.jp/ 、東京大学空間情報科学研究センター）。
   住所ジオコーディングはCSISシンプルジオコーディング実験を利用

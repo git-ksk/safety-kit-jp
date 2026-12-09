@@ -69,7 +69,7 @@ if (warnings.ok) {
 // 最近の地震（震度3以上。minScale: 10=震度1, 30=震度3, 45=震度5弱）
 const quakes = await getQuakes({ minScale: 30, limit: 5 });
 
-// 座標のハザード判定（洪水・津波・高潮・土砂災害の公表レイヤーに着色があるか）
+// 座標のハザード判定（洪水・津波・高潮。土砂3種は includeLandslide: true のopt-in）
 const hazard = await getHazardAt({ lat: 35.4657, lon: 139.6223 });
 if (hazard.ok) {
   for (const l of hazard.data.layers)

@@ -94,9 +94,12 @@ safety-kit-jp update-data
 
 災害種別（`--type`）は `flood` / `landslide` / `storm-surge` /
 `earthquake` / `tsunami` / `fire` / `inland-flood` / `volcano` です。
-ハザードレイヤー（`--layers`、カンマ区切り、省略時は全6種）は `flood-l2` /
+ハザードレイヤー（`--layers`、カンマ区切り）は `flood-l2` /
 `tsunami` / `storm-surge-l2` / `landslide-debris-flow` /
-`landslide-steep-slope` / `landslide-landslide` です。`hazard` の
+`landslide-steep-slope` / `landslide-landslide` です。省略時は土砂を
+除く3種で、土砂3種は利用条件を確認したうえで `--include-landslide` を
+付けた場合のみ判定します（`--layers` で土砂を指定する場合も必須。
+土砂災害3レイヤーは既定で無効（opt-in）です。国土数値情報の規約と各都道府県の条件への同意が必要で、神奈川・京都・和歌山・広島・長崎・鳥取の6府県は条件付公開（条件本文は未確認、令和7年度版では41都道府県が商用・再配信可）のため、全国タイルを商用可とは謳えません。県別タイル方式は、急傾斜・埼玉のURL誤記疑いと県境での座標→都道府県判定が未検証のため採用しませんでした。未判定は不明であり、安全を意味しません。）`hazard` の
 「着色なし」「タイルなし」は安全を意味しません。最新の詳細は各市町村の
 ハザードマップをご確認ください。
 取得に失敗した場合は推測で補わず、エラー種別とメッセージを表示して

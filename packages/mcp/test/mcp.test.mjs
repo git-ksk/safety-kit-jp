@@ -89,6 +89,7 @@ const deps = {
       lat: opts.lat,
       lon: opts.lon,
       requestedLayers: opts.layers ?? null,
+      requestedIncludeLandslide: opts.includeLandslide ?? null,
       requestedZoom: opts.zoom ?? null,
       layers: [
         { layer: "flood-l2", labelJa: "洪水浸水想定区域（想定最大規模）", status: "not-colored" },
@@ -245,6 +246,7 @@ test("invalid arguments fail closed as tool errors, never fabricated data", asyn
     { name: "get_hazard", arguments: { lat: 35, lon: 139, layers: ["tsunami", "tsunami"] } },
     { name: "get_hazard", arguments: { lat: 35, lon: 139, zoom: 18 } },
     { name: "get_hazard", arguments: { lat: 35, lon: 139, surprise: true } },
+    { name: "get_hazard", arguments: { lat: 35, lon: 139, includeLandslide: "yes" } },
     { name: "geocode_address", arguments: {} },
     { name: "geocode_address", arguments: { address: "  " } },
     { name: "geocode_address", arguments: { address: 123 } },
@@ -350,7 +352,7 @@ test("get_hazard passes layers/zoom through and keeps the not-safe disclaimer", 
   const res = await handleMessage(
     req(12, "tools/call", {
       name: "get_hazard",
-      arguments: { lat: 35.4657, lon: 139.6223, layers: ["flood-l2", "tsunami"], zoom: 15 },
+      arguments: { lat: 35.4657, lon: 139.6223, layers: ["flood-l2", "tsunami"], zoom: 15, includeLandslide: true },
     }),
     deps,
   );
@@ -358,6 +360,7 @@ test("get_hazard passes layers/zoom through and keeps the not-safe disclaimer", 
   assert.equal(res.result.structuredContent.ok, true);
   assert.deepEqual(res.result.structuredContent.data.requestedLayers, ["flood-l2", "tsunami"]);
   assert.equal(res.result.structuredContent.data.requestedZoom, 15);
+  assert.equal(res.result.structuredContent.data.requestedIncludeLandslide, true);
   assert.ok(
     res.result.structuredContent.data.disclaimer.includes("安全を意味しません"),
   );
@@ -382,7 +385,8 @@ test("geocode_address returns candidates and selection with source and disclaime
   assert.equal(res.result.structuredContent.source.name, "テスト出典");
   assert.equal(res.result.structuredContent.disclaimer, DISCLAIMER);
   const tool = TOOLS.find((t) => t.name === "geocode_address");
-  assert.match(tool.description, /公式に公開されたAPIではない/);
+  assert.match(tool.description, /CSISシンプルジオコーディング実験を利用/);
+  assert.match(tool.description, /実験のため予告なく制限・停止/);
   assert.match(tool.description, /ambiguous/);
 });
 

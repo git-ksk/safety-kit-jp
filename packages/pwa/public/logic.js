@@ -1084,6 +1084,21 @@ export const HAZARD_DISCLAIMER =
   "出典：ハザードマップポータルサイト（国土地理院）。" +
   "掲載範囲は都道府県・市町村により異なり、着色なし・タイルなしは安全を意味しません。" +
   "最新の詳細は各市町村のハザードマップをご確認ください。";
+export const LANDSLIDE_HAZARD_LAYER_IDS = [
+  "landslide-debris-flow",
+  "landslide-steep-slope",
+  "landslide-landslide",
+];
+export const LANDSLIDE_EXCLUDED_NOTICE =
+  "土砂災害3レイヤーは未判定です（不明。安全を意味しません）。土砂災害警戒区域データは国土数値情報の規約と各都道府県の条件への同意が必要で、神奈川・京都・和歌山・広島・長崎・鳥取の6府県は条件付公開（条件本文は未確認）のため、既定では無効です。有効化する場合は利用条件を確認してください。";
+export const LANDSLIDE_INCLUDED_NOTICE =
+  "土砂災害3レイヤーを含みます。土砂災害警戒区域データは国土数値情報の規約と各都道府県の条件への同意が必要です（神奈川・京都・和歌山・広島・長崎・鳥取の6府県は条件付公開で、商用・再配信の可否は都道府県により異なります）。利用条件を確認したうえで利用してください。";
+/** Layers to judge: landslide only on explicit opt-in (core parity). */
+export function hazardLayersFor(includeLandslide) {
+  return includeLandslide === true
+    ? HAZARD_LAYERS
+    : HAZARD_LAYERS.filter((l) => !LANDSLIDE_HAZARD_LAYER_IDS.includes(l.id));
+}
 export const HAZARD_TILE_SIZE_PX = 256;
 export const HAZARD_ZOOM = 17;
 

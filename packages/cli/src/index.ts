@@ -104,6 +104,7 @@ const BOOLEAN_FLAGS = new Set([
   "test-notification",
   "macos",
   "stdout",
+  "include-landslide",
 ]);
 
 /** Flags accepted by each subcommand; anything else is rejected. */
@@ -111,7 +112,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   shelters: ["lat", "lon", "address", "type", "pet", "limit", "radius"],
   warnings: ["area", "municipality", "limit", "lang"],
   quakes: ["min-scale", "limit"],
-  hazard: ["lat", "lon", "address", "layers", "zoom"],
+  hazard: ["lat", "lon", "address", "layers", "zoom", "include-landslide"],
   elevation: ["lat", "lon", "address"],
   seismic: ["lat", "lon", "address", "case"],
   watch: [
@@ -273,7 +274,7 @@ function usage(): void {
   safety-kit-jp shelters (--lat <緯度> --lon <経度> | --address <住所>) [--type <災害種別>] [--pet] [--limit <件数>] [--radius <km>]
   safety-kit-jp warnings [--area <地域名またはコード>] [--municipality <市町村名またはコード>] [--limit <件数>] [--lang ja|easy|en]
   safety-kit-jp quakes [--min-scale <震度>] [--limit <件数>]
-  safety-kit-jp hazard (--lat <緯度> --lon <経度> | --address <住所>) [--layers <レイヤー,レイヤー>] [--zoom <2-17>]
+  safety-kit-jp hazard (--lat <緯度> --lon <経度> | --address <住所>) [--layers <レイヤー,レイヤー>] [--zoom <2-17>] [--include-landslide]
   safety-kit-jp elevation (--lat <緯度> --lon <経度> | --address <住所>)
   safety-kit-jp seismic (--lat <緯度> --lon <経度> | --address <住所>) [--case AVR|MAX]
   safety-kit-jp watch [--once] [--interval <秒>] [--area <地域> | --municipality <市町村>] [--min-scale <震度>] [--lang ja|easy|en]
@@ -288,6 +289,11 @@ function usage(): void {
   storm-surge-l2=高潮浸水想定 landslide-debris-flow=土砂災害警戒区域（土石流）
   landslide-steep-slope=土砂災害警戒区域（急傾斜地の崩壊）
   landslide-landslide=土砂災害警戒区域（地すべり）
+  土砂災害3レイヤーは既定で無効（未判定＝不明で、安全を意味しません）。
+  国土数値情報の規約と各都道府県の条件への同意が必要で、神奈川・京都・
+  和歌山・広島・長崎・鳥取の6府県は条件付公開（条件本文は未確認）のため
+  です。利用条件を確認したうえで --include-landslide を付けた場合のみ
+  判定します（--layers で土砂レイヤーを指定する場合も必須）。
 
 災害種別 (--type): ${DISASTER_TYPES.join(" | ")}
   flood=洪水 landslide=土砂災害 storm-surge=高潮 earthquake=地震
@@ -819,6 +825,18 @@ export async function main(
       }
       layers = [...new Set(requested)] as HazardLayerId[];
     }
+    const includeLandslide = opts.has("include-landslide");
+    if (
+      layers?.some((id) => id.startsWith("landslide-")) &&
+      !includeLandslide
+    ) {
+      console.error(
+        "土砂災害レイヤーの判定には --include-landslide が必要です。" +
+          "国土数値情報の規約と各都道府県の条件（神奈川・京都・和歌山・広島・長崎・鳥取は条件付公開）を確認してください。" +
+          "未判定は不明であり、安全を意味しません。",
+      );
+      return 2;
+    }
     const coords = await resolveCoords(opts);
     if ("error" in coords) {
       console.error(coords.error);
@@ -830,6 +848,7 @@ export async function main(
       lon,
       layers,
       zoom: zoom.value,
+      includeLandslide,
     });
     if (!res.ok) return failResult(res);
     console.log(`座標 (${lat}, ${lon}) のハザード判定（公表レイヤーの着色）:`);

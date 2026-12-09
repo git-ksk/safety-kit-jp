@@ -63,6 +63,14 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 
 ### 変更（挙動の厳格化・安全側への変更）
 
+- 土砂災害3レイヤーをopt-in化（core `includeLandslide` / CLI
+  `--include-landslide` / MCP `includeLandslide` / PWAチェックボックス、
+  既定は無効）。国土数値情報の規約と各都道府県の条件への同意が必要で、
+  神奈川・京都・和歌山・広島・長崎・鳥取の6府県は条件付公開
+  （条件本文は未確認）のため、全国タイルを商用可と謳わず、未判定を
+  不明として明示します。結果に `landslideIncluded` /
+  `landslideNotice` を追加。土砂レイヤーを明示指定してopt-inがない
+  場合はエラー（CLIは終了コード2）
 - 住所ジオコーディングを国土地理院の非公式住所検索（msearch）から
   CSISシンプルジオコーディング実験の直接利用へ切替（core / CLI / MCP /
   PWA）。結果に `confidence`（iConf）と候補の `level`（iLvl）を追加し、

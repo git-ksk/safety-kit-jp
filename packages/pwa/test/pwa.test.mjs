@@ -19,6 +19,7 @@ import {
   formatDistance,
   formatSchematicMapText,
   haversineKm,
+  hazardLayersFor,
   hazardResultLabel,
   hazardTilePixelForLatLon,
   hazardTileUrl,
@@ -355,6 +356,9 @@ test("UI shows attribution/disclaimer; external calls are explicit buttons only"
   assert.ok(html.includes('href="https://geocode.csis.u-tokyo.ac.jp/"'), "CSIS link shown");
   assert.ok(app.includes("hazardTileUrl"), "hazard tile URL from logic.js");
   assert.ok(html.includes('id="hazard"'), "hazard button exists");
+  assert.ok(html.includes('id="include-landslide"'), "landslide opt-in checkbox exists");
+  assert.ok(html.includes("神奈川・京都・和歌山・広島・長崎・鳥取"), "conditional prefectures disclosed");
+  assert.ok(html.includes("土砂災害は未判定です"), "landslide 未判定 disclosed");
   assert.ok(html.includes("タイルの座標"), "tile-coordinate sending is disclosed");
   assert.ok(html.includes("着色なし・タイルなしは安全を意味しません"));
   assert.ok(html.includes("出典：ハザードマップポータルサイト（国土地理院）"));
@@ -663,6 +667,11 @@ test("hazard: tile pixel + URL mirror core semantics", () => {
   assert.ok(tile.pixelX >= 0 && tile.pixelX < 256);
   assert.ok(tile.pixelY >= 0 && tile.pixelY < 256);
   assert.equal(HAZARD_LAYERS.length, 6);
+  // Landslide layers are opt-in: default 3, opt-in 6.
+  assert.equal(hazardLayersFor(false).length, 3);
+  assert.ok(hazardLayersFor(false).every((l) => !l.id.startsWith("landslide-")));
+  assert.equal(hazardLayersFor(true).length, 6);
+  assert.equal(hazardLayersFor(undefined).length, 3);
   const url = hazardTileUrl(HAZARD_LAYERS[0], tile);
   assert.equal(
     url,

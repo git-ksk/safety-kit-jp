@@ -27,6 +27,9 @@ import {
   HAZARD_DISCLAIMER,
   HAZARD_LAYERS,
   HAZARD_SOURCE_NAME,
+  LANDSLIDE_EXCLUDED_NOTICE,
+  LANDSLIDE_INCLUDED_NOTICE,
+  hazardLayersFor,
   HAZARD_TILE_SIZE_PX,
   PREFECTURES,
   SHELL_CACHE,
@@ -73,6 +76,7 @@ const els = {
   hazard: document.getElementById("hazard"),
   hazardStatus: document.getElementById("hazard-status"),
   hazardResults: document.getElementById("hazard-results"),
+  includeLandslide: document.getElementById("include-landslide"),
   search: document.getElementById("search"),
   netStatus: document.getElementById("net-status"),
   dataStatus: document.getElementById("data-status"),
@@ -1071,8 +1075,11 @@ async function onHazard() {
     `ハザード着色を確認しています…（タイル座標をおおよその位置として国土地理院のハザードマップポータルへ送信します）${targetNote}`,
   );
   try {
+    const includeLandslide = els.includeLandslide.checked === true;
     const results = await Promise.all(
-      HAZARD_LAYERS.map((layer) => hazardLayerResult(layer, tile)),
+      hazardLayersFor(includeLandslide).map((layer) =>
+        hazardLayerResult(layer, tile),
+      ),
     );
     if (generation !== hazardGeneration) {
       els.hazardResults.replaceChildren();
@@ -1093,6 +1100,7 @@ async function onHazard() {
     setStatus(
       els.hazardStatus,
       `${targetNote}。出典: ${HAZARD_SOURCE_NAME} / 取得時刻: ${retrievedAt}。${HAZARD_DISCLAIMER}` +
+      (includeLandslide ? LANDSLIDE_INCLUDED_NOTICE : LANDSLIDE_EXCLUDED_NOTICE) +
       (failed > 0 ? ` ${failed}件のレイヤーは取得に失敗しました（不明です）。` : "") +
       "結果は端末に保存していません。",
       failed === results.length,
@@ -1158,6 +1166,7 @@ function init() {
   els.geolocate.addEventListener("click", onGeolocate);
   els.geocode.addEventListener("click", onGeocode);
   els.hazard.addEventListener("click", onHazard);
+  els.includeLandslide.addEventListener("change", invalidateHazardResults);
   els.search.addEventListener("click", onSearch);
 
   window.addEventListener("online", updateNetStatus);
