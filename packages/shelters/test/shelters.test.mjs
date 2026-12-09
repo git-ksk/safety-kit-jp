@@ -168,3 +168,40 @@ test("bundled search source carries the manifest retrieval date", () => {
   assert.equal(res.source.retrievedAt, res.data.manifest.retrievedAt);
   assert.ok(res.source.name.length > 0);
 });
+
+test("injected records are validated element by element (fail-closed)", () => {
+  const base = { lat: 35.4657, lon: 139.6223 };
+  const badRecords = [
+    [null],
+    ["not-a-record"],
+    [{ ...records[0], lat: Number.NaN }],
+    [{ ...records[0], lon: Infinity }],
+    [{ ...records[0], lat: 999 }],
+    [{ ...records[0], kind: "castle" }],
+    [{ ...records[0], name: "" }],
+    [{ ...records[0], name: 42 }],
+    [{ ...records[0], disasterTypes: ["meteor"] }],
+    [{ ...records[0], disasterTypes: "tsunami" }],
+    [{ ...records[0], prefecture: undefined }],
+    // One bad element poisons the whole search, even with radiusKm
+    // (a NaN distance must never slip past the radius filter as ok).
+    [records[0], { ...records[1], lat: Number.NaN }],
+  ];
+  for (const bad of badRecords) {
+    const res = searchShelters({ ...base, records: bad, radiusKm: 5 });
+    assert.equal(res.ok, false, JSON.stringify(bad));
+    assert.equal(res.error.kind, "invalid-input", JSON.stringify(bad));
+    assert.match(res.error.message, /records\[\d+\]/);
+  }
+});
+
+test("injected search carries manifest: null, never the bundled manifest", () => {
+  const res = searchShelters({ lat: 35.4657, lon: 139.6223, records });
+  assert.equal(res.ok, true);
+  // No borrowed GSI manifest / retrieval date for injected data:
+  // the type is DataManifest | null and the value is null here,
+  // while source attribution stays the honest injected-records one.
+  assert.equal(res.data.manifest, null);
+  assert.match(res.source.name, /注入/);
+  assert.ok(!Number.isNaN(Date.parse(res.source.retrievedAt)));
+});

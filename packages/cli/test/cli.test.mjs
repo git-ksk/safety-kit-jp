@@ -40,7 +40,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const cli = join(here, "..", "dist", "index.js");
+const cli = join(here, "..", "dist", "cli.js");
 const mockFetch = join(here, "fixtures", "mock-fetch.mjs");
 
 const YOKOHAMA = ["--lat", "35.4657", "--lon", "139.6223"];
@@ -960,4 +960,17 @@ test("update-data resolves the data package script and spawns it (offline failur
   assert.match(r.stderr, /公式の緊急速報.*代替ではありません/);
   // Fail-closed: bundled data untouched by the failed run.
   assert.equal(readFileSync(manifest, "utf8"), before);
+});
+
+test("importing the cli library entry does not run the CLI or exit", async () => {
+  // Regression: the package entry used to be the bin itself, so
+  // `import "@safety-kit-jp/cli"` printed usage and process.exit()ed
+  // the host. The library entry now only exports main(argv).
+  const lib = await import("../dist/index.js");
+  assert.deepEqual(Object.keys(lib).sort(), ["main"]);
+  assert.equal(typeof lib.main, "function");
+  // main returns an exit code instead of exiting: --help is 0,
+  // an unknown subcommand is a usage error (2).
+  assert.equal(await lib.main(["--help"]), 0);
+  assert.equal(await lib.main(["no-such-command"]), 2);
 });

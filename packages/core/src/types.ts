@@ -181,6 +181,11 @@ export const DEFAULT_FETCH_TIMEOUT_MS = 10_000;
 export const USER_AGENT =
   "safety-kit-jp/0.1 (+https://github.com/git-ksk/safety-kit-jp)";
 
+/** True for a plain options object (not null, not an array, not a primitive). */
+export function isOptionsObject(value: unknown): boolean {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 /** Validate a caller-supplied timeoutMs, applying the default. */
 export function resolveTimeoutMs(timeoutMs?: number): Result<number> {
   // Only `undefined` means "omitted": an explicit null (a common JS

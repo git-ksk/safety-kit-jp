@@ -950,3 +950,64 @@ test("entry validation: sink factories and formatEventMessage reject wrong types
     () => formatEventMessage({ ...event, source: { name: "x", url: "u", retrievedAt: "" } }),
     TypeError);
 });
+
+test("garbage attribution never reaches a notification (fail-closed)", async () => {
+  const garbageSources = [
+    { name: "", url: "", retrievedAt: "garbage" },
+    { name: "気象庁", url: "https://example.invalid/", retrievedAt: "garbage" },
+    { name: "", url: "https://example.invalid/", retrievedAt: "2026-12-09T00:00:00.000Z" },
+    { name: "気象庁", url: "", retrievedAt: "2026-12-09T00:00:00.000Z" },
+    { name: "気象庁", url: "https://example.invalid/", retrievedAt: "" },
+    null,
+    undefined,
+  ];
+  for (const source of garbageSources) {
+    // formatEventMessage refuses to render it.
+    assert.throws(
+      () => formatEventMessage({ kind: "warning-new", key: "k", title: "t", body: "b", source }),
+      TypeError,
+      JSON.stringify(source),
+    );
+    // diffState refuses to build events carrying it.
+    assert.throws(
+      () => diffState(null, [heavyRain], [], { warnings: source, quakes: quakeSource }, { notifyInitial: true }),
+      TypeError,
+      JSON.stringify(source),
+    );
+  }
+
+  // An injected fetcher returning ok with garbage attribution is a
+  // malformed Result: cycle skipped, state untouched, no events.
+  const outcome = await pollOnce({
+    prev: null,
+    sinks: [],
+    log: () => {},
+    fetchWarnings: async () => ({
+      ok: true,
+      data: { warnings: [heavyRain], areas: [] },
+      source: { name: "", url: "", retrievedAt: "garbage" },
+      disclaimer: "d",
+    }),
+    fetchQuakes: async () => ({
+      ok: true, data: [], source: quakeSource, disclaimer: "d",
+    }),
+  });
+  assert.equal(outcome.status, "fetch-failed");
+  assert.deepEqual(outcome.events, []);
+  assert.equal(outcome.nextState, null);
+
+  // A restored pending notification with garbage attribution makes
+  // the whole state file malformed instead of being re-sent.
+  const state = snapshotState([heavyRain], [quake1]);
+  state.pending = [{
+    sink: "stdout",
+    attempts: 1,
+    firstFailedAt: "2026-12-09T00:00:00.000Z",
+    lastError: "boom",
+    event: {
+      kind: "warning-new", key: "k", title: "t", body: "b",
+      source: { name: "", url: "", retrievedAt: "garbage" },
+    },
+  }];
+  assert.equal(parseState(serializeState(state)).ok, false);
+});

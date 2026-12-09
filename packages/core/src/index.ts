@@ -18,7 +18,8 @@
  *   resolveTimeoutMs, JSHIS_CASE_LABELS_JA); the exports map blocks
  *   deep imports, so removing them would break those packages.
  *
- * The runtime surface is locked by test/public-api.test.mjs.
+ * The runtime + type surface is locked by the repo-root
+ * test/public-api.test.mjs (all packages, via their exports maps).
  */
 
 export {

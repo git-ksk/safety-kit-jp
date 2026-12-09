@@ -1,6 +1,7 @@
 import {
   err,
   fetchText,
+  isOptionsObject,
   ok,
   withErrorSource,
   type FetchFn,
@@ -151,6 +152,15 @@ export async function getElevation(
   point: ElevationPoint,
   options: GetElevationOptions = {},
 ): Promise<Result<ElevationData>> {
+  // Only `undefined` means "omitted": an explicit null (or any
+  // non-object) is invalid input, never a raw TypeError.
+  if (!isOptionsObject(options)) {
+    return err("invalid-input", "options must be an object");
+  }
+  if ((options as { fetchFn?: unknown }).fetchFn !== undefined &&
+      typeof (options as { fetchFn?: unknown }).fetchFn !== "function") {
+    return err("invalid-input", "fetchFn must be a function");
+  }
   const { lat, lon } = point ?? ({} as ElevationPoint);
   if (typeof lat !== "number" || !Number.isFinite(lat) || lat < -90 || lat > 90) {
     return err("invalid-input", `lat must be a finite number in [-90, 90], got ${lat}`);

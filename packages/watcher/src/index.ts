@@ -17,6 +17,7 @@ import {
 } from "@safety-kit-jp/core";
 import {
   formatEventMessage,
+  isValidAttribution,
   type NotificationSink,
   type WatchEvent,
 } from "./sinks.js";
@@ -24,8 +25,8 @@ import {
 // Explicit public re-exports from ./sinks.js (no `export *`): the sink
 // factories, the event formatter custom-sink authors need, and the types
 // in their signatures. SHORT_DISCLAIMER / DISCORD_CONTENT_LIMIT are
-// internal and stay unexported. Runtime surface locked by
-// test/public-api.test.mjs.
+// internal and stay unexported. Runtime + type surface locked by
+// the repo-root test/public-api.test.mjs.
 export {
   createDiscordSink,
   createMacOsSink,
@@ -393,6 +394,15 @@ export function diffState(
   if (!Array.isArray(warnings) || !Array.isArray(quakes)) {
     throw new TypeError("warnings and quakes must be arrays");
   }
+  if (
+    !isValidAttribution(sources?.warnings) ||
+    !isValidAttribution(sources?.quakes)
+  ) {
+    throw new TypeError(
+      "sources.warnings/quakes must carry attribution {name, url, " +
+        "retrievedAt} with non-empty name/url and a valid retrievedAt date",
+    );
+  }
   const lang = options.lang ?? "ja";
   const events: WatchEvent[] = [];
   const currentWarnings = new Map(warnings.map((w) => [warningKey(w), w]));
@@ -522,10 +532,7 @@ export function parseState(text: string): Result<WatchState> {
         (event.occurredAt !== undefined && typeof event.occurredAt !== "string") ||
         (event.locale !== undefined &&
           !["ja", "easy", "en"].includes(event.locale)) ||
-        !source ||
-        typeof source.name !== "string" ||
-        typeof source.url !== "string" ||
-        typeof source.retrievedAt !== "string"
+        !isValidAttribution(source)
       ) {
         return err("parse", `state file pending entry ${i} is malformed`);
       }
@@ -832,17 +839,17 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     if (typeof res !== "object" || res === null) return false;
     const r = res as { ok?: unknown; data?: unknown; source?: unknown; error?: unknown };
     if (r.ok === true) {
-      const s = r.source as Partial<SourceInfo> | null;
-      return (
-        dataOk(r.data) &&
-        typeof s === "object" && s !== null &&
-        typeof s.name === "string" && typeof s.url === "string" &&
-        typeof s.retrievedAt === "string" && s.retrievedAt.length > 0
-      );
+      return dataOk(r.data) && isValidAttribution(r.source);
     }
     if (r.ok === false) {
       const e = r.error as { kind?: unknown; message?: unknown } | null;
-      return typeof e === "object" && e !== null && typeof e.message === "string";
+      return (
+        typeof e === "object" && e !== null &&
+        typeof e.message === "string" &&
+        // An error source, when present, is printed as attempted
+        // attribution: garbage there is malformed too.
+        (r.source === undefined || isValidAttribution(r.source))
+      );
     }
     return false;
   };

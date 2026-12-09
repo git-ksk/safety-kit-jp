@@ -1,0 +1,241 @@
+// Locks the published surface of every @safety-kit-jp package:
+// runtime exports AND type exports, resolved through each package's
+// exports map (imported by package name, not by relative dist path),
+// so a broken package.json "exports"/"types" entry fails here too.
+//
+// Adding or removing a public export is a deliberate contract
+// change: update the package entry point and this list together.
+// Type exports are erased at runtime, so they are read from the
+// .d.ts the exports map points at.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+
+const require = createRequire(import.meta.url);
+
+const SURFACE = {
+  "core": {
+    runtime: [
+      "DEFAULT_FETCH_TIMEOUT_MS",
+      "DISASTER_TYPES",
+      "DISASTER_TYPE_BIT",
+      "GENERAL_DISCLAIMER",
+      "HAZARD_LAYERS",
+      "HazardTileCache",
+      "JSHIS_CASE_LABELS_JA",
+      "LOCALIZED_WARNINGS_DISCLAIMER",
+      "USER_AGENT",
+      "WARNING_LOCALES",
+      "clearDefaultHazardTileCache",
+      "disasterTypesFromMask",
+      "err",
+      "formatWarnings",
+      "geocodeAddress",
+      "getElevation",
+      "getHazardAt",
+      "getQuakes",
+      "getSeismicHazard",
+      "getWarnings",
+      "isWarningLocale",
+      "localizeWarning",
+      "ok",
+      "resolveTimeoutMs",
+    ],
+    types: [
+      "DisasterType",
+      "ElevationData",
+      "ElevationPoint",
+      "FetchError",
+      "FetchFn",
+      "GeocodeAddressOptions",
+      "GeocodeCandidate",
+      "GeocodeData",
+      "GeocodeSelection",
+      "GetElevationOptions",
+      "GetHazardOptions",
+      "GetQuakesOptions",
+      "GetSeismicHazardOptions",
+      "GetWarningsOptions",
+      "HazardAtPoint",
+      "HazardLayer",
+      "HazardLayerId",
+      "HazardLayerResult",
+      "HazardStatus",
+      "HazardTileCacheEntry",
+      "HazardTileCacheOptions",
+      "InundationDepthBand",
+      "JshisCase",
+      "JshisVersion",
+      "LandslideZone",
+      "LocalizedWarning",
+      "Quake",
+      "Result",
+      "Rgba",
+      "SeismicBandProbability",
+      "SeismicHazardData",
+      "SeismicHazardPoint",
+      "SeismicIntensityAttr",
+      "ShelterKind",
+      "ShelterRecord",
+      "SourceInfo",
+      "TilePixel",
+      "WarningArea",
+      "WarningItem",
+      "WarningLevel",
+      "WarningLocale",
+      "WarningsData",
+    ],
+  },
+  "data": {
+    runtime: [
+      "PREFECTURES",
+      "SHELTER_DATA_SOURCE_NAME",
+      "getDataDir",
+      "loadManifest",
+      "loadPetStatus",
+      "loadPrefectureRows",
+      "parsePetStatusOverlay",
+      "petStatusForShelter",
+    ],
+    types: [
+      "DataManifest",
+      "PetAccompaniment",
+      "PetAccompanimentStatus",
+      "PetStatusOverlay",
+      "PetStatusRecord",
+      "PetStatusSource",
+      "ShelterRow",
+    ],
+  },
+  "shelters": {
+    runtime: [
+      "haversineKm",
+      "searchShelters",
+    ],
+    types: [
+      "PetAccompaniment",
+      "PetAccompanimentStatus",
+      "PetStatusRecord",
+      "SearchSheltersOptions",
+      "ShelterHit",
+      "ShelterSearchData",
+    ],
+  },
+  "mcp": {
+    runtime: [
+      "DISCLAIMER",
+      "HAZARD_LAYER_IDS",
+      "QUAKE_SCALES",
+      "SERVER_INFO",
+      "SUPPORTED_PROTOCOL_VERSIONS",
+      "TOOLS",
+      "defaultDeps",
+      "handleMessage",
+    ],
+    types: [
+      "JsonRpcId",
+      "JsonRpcResponse",
+      "McpDeps",
+    ],
+  },
+  "watcher": {
+    runtime: [
+      "DEFAULT_INTERVAL_SEC",
+      "DEFAULT_QUAKE_LIMIT",
+      "MAX_INTERVAL_SEC",
+      "MAX_PENDING_AGE_MS",
+      "MAX_PENDING_ATTEMPTS",
+      "MAX_PENDING_NOTIFICATIONS",
+      "MAX_QUAKE_LIMIT",
+      "MAX_SEEN_QUAKES",
+      "MIN_INTERVAL_SEC",
+      "createDiscordSink",
+      "createMacOsSink",
+      "createNtfySink",
+      "createStdoutSink",
+      "diffState",
+      "formatEventMessage",
+      "loadStateFile",
+      "normalizeWatchConfig",
+      "parseState",
+      "pollOnce",
+      "quakeKey",
+      "resolveIntervalSec",
+      "saveStateFile",
+      "serializeState",
+      "snapshotState",
+      "warningKey",
+      "watchLoop",
+    ],
+    types: [
+      "CommandRunner",
+      "HttpSinkOptions",
+      "NotificationSink",
+      "PendingNotification",
+      "PollOptions",
+      "PollOutcome",
+      "SinkFailure",
+      "SinkResult",
+      "WarningSnapshotEntry",
+      "WatchConfig",
+      "WatchEvent",
+      "WatchEventKind",
+      "WatchLoopOptions",
+      "WatchState",
+    ],
+  },
+  "cli": {
+    runtime: [
+      "main",
+    ],
+    types: [
+    ],
+  },
+};
+
+/** Type names exported by a .d.ts (declarations + `export type {}`). */
+function typeExportsOf(dts) {
+  const names = new Set();
+  for (const m of dts.matchAll(
+    /export\s+(?:declare\s+)?(?:interface|type|enum)\s+([A-Za-z0-9_]+)/g,
+  )) {
+    names.add(m[1]);
+  }
+  for (const m of dts.matchAll(/export\s+type\s*\{([^}]*)\}/g)) {
+    for (const part of m[1].split(",")) {
+      const name = part.trim().split(/\s+as\s+/).pop()?.trim();
+      if (name) names.add(name);
+    }
+  }
+  return [...names].sort();
+}
+
+for (const [pkg, expected] of Object.entries(SURFACE)) {
+  test(`@safety-kit-jp/${pkg} public surface is exactly the documented list`, async () => {
+    // By package name: goes through the exports map. Importing cli
+    // must also be side-effect free (it used to run the CLI and
+    // exit the host process).
+    const mod = await import(`@safety-kit-jp/${pkg}`);
+    assert.deepEqual(Object.keys(mod).sort(), expected.runtime);
+
+    // The ./package.json export and the types entry must resolve.
+    const pkgJsonPath = require.resolve(`@safety-kit-jp/${pkg}/package.json`);
+    const pkgJson = JSON.parse(readFileSync(pkgJsonPath, "utf8"));
+    const typesRel = pkgJson.exports?.["."]?.types ?? pkgJson.types;
+    assert.ok(typesRel, `${pkg}: no types entry in package.json`);
+    const typesPath = join(dirname(pkgJsonPath), typesRel);
+    assert.ok(existsSync(typesPath), `${pkg}: types file missing: ${typesRel}`);
+    const dts = readFileSync(typesPath, "utf8");
+    assert.deepEqual(typeExportsOf(dts), expected.types);
+
+    // The default entry the exports map points at must exist too.
+    const defaultRel = pkgJson.exports?.["."]?.default ?? pkgJson.main;
+    assert.ok(defaultRel, `${pkg}: no default entry in package.json`);
+    assert.ok(
+      existsSync(join(dirname(pkgJsonPath), defaultRel)),
+      `${pkg}: default entry missing: ${defaultRel}`,
+    );
+  });
+}

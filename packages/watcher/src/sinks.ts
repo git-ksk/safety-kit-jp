@@ -55,6 +55,28 @@ export interface WatchEvent {
 export const SHORT_DISCLAIMER =
   "※公式の緊急速報の代替ではありません。自治体・気象庁の公式情報を確認してください。";
 
+/**
+ * True only for attribution a notification may carry: a non-empty
+ * source name and URL and a parseable retrieval timestamp (and a
+ * parseable publishedAt when present). Empty/garbage attribution
+ * must fail closed everywhere it can reach a notification —
+ * injected fetchers, restored pending state, hand-built events —
+ * never print as "出典:  / 取得時刻: garbage".
+ */
+export function isValidAttribution(source: unknown): source is SourceInfo {
+  if (typeof source !== "object" || source === null) return false;
+  const s = source as Partial<SourceInfo>;
+  return (
+    typeof s.name === "string" && s.name.trim().length > 0 &&
+    typeof s.url === "string" && s.url.trim().length > 0 &&
+    typeof s.retrievedAt === "string" &&
+    Number.isFinite(Date.parse(s.retrievedAt)) &&
+    (s.publishedAt === undefined ||
+      (typeof s.publishedAt === "string" &&
+        Number.isFinite(Date.parse(s.publishedAt))))
+  );
+}
+
 /** Format one event as a plain-text notification message. */
 export function formatEventMessage(event: WatchEvent): string {
   // No Result channel: a malformed event / unknown locale would crash
@@ -63,13 +85,12 @@ export function formatEventMessage(event: WatchEvent): string {
   if (
     typeof event !== "object" || event === null ||
     typeof event.title !== "string" || typeof event.body !== "string" ||
-    typeof event.source !== "object" || event.source === null ||
-    typeof event.source.name !== "string" ||
-    typeof event.source.url !== "string" ||
-    typeof event.source.retrievedAt !== "string" ||
-    event.source.retrievedAt.length === 0
+    !isValidAttribution(event.source)
   ) {
-    throw new TypeError("event must have title, body and source {name, url, retrievedAt}");
+    throw new TypeError(
+      "event must have title, body and source {name, url, retrievedAt} " +
+        "with non-empty name/url and a valid retrievedAt date",
+    );
   }
   const locale = event.locale ?? "ja";
   if (locale !== "ja" && locale !== "easy" && locale !== "en") {

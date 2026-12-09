@@ -48,7 +48,12 @@ export interface ShelterHit extends ShelterRecord {
 
 export interface ShelterSearchData {
   hits: ShelterHit[];
-  manifest: DataManifest;
+  /**
+   * Bundled-dataset manifest, or null when records were injected via
+   * `records`: injected data has no bundled manifest, and borrowing
+   * the GSI manifest (or its retrieval date) would misattribute it.
+   */
+  manifest: DataManifest | null;
   /** How many sourced pet-status records the overlay currently holds. */
   petCoverage: { records: number; allowed: number; notAllowed: number };
 }
@@ -228,6 +233,39 @@ export function searchShelters(
   if (options.records !== undefined && !Array.isArray(options.records)) {
     return err("invalid-input", "records must be an array");
   }
+  if (options.records !== undefined) {
+    // Injected records are an entry point too: a malformed element
+    // (null, NaN coordinates, unknown disaster type, ...) must be
+    // invalid-input, never a crash or an ok hit with distanceKm NaN
+    // that silently bypasses the radius filter.
+    for (const [i, r] of options.records.entries()) {
+      const bad = (field: string) =>
+        err<ShelterSearchData>(
+          "invalid-input",
+          `records[${i}].${field} is invalid`,
+        );
+      if (typeof r !== "object" || r === null) return bad("(record)");
+      if (r.kind !== "emergency" && r.kind !== "shelter") return bad("kind");
+      if (typeof r.name !== "string" || r.name.length === 0) return bad("name");
+      for (const field of ["address", "prefecture", "municipality", "commonId"] as const) {
+        if (typeof r[field] !== "string") return bad(field);
+      }
+      if (
+        typeof r.lat !== "number" || !Number.isFinite(r.lat) ||
+        r.lat < -90 || r.lat > 90
+      ) return bad("lat");
+      if (
+        typeof r.lon !== "number" || !Number.isFinite(r.lon) ||
+        r.lon < -180 || r.lon > 180
+      ) return bad("lon");
+      if (
+        !Array.isArray(r.disasterTypes) ||
+        r.disasterTypes.some(
+          (t) => !(DISASTER_TYPES as readonly string[]).includes(t),
+        )
+      ) return bad("disasterTypes");
+    }
+  }
   if (
     options.petStatusRecords !== undefined &&
     !Array.isArray(options.petStatusRecords)
@@ -242,11 +280,14 @@ export function searchShelters(
   }
   const dataDir = options.dataDir ?? getDataDir();
 
-  const manifestRes = loadManifest(dataDir);
-  if (!manifestRes.ok && !options.records) return manifestRes;
-  const manifest = manifestRes.ok
-    ? manifestRes.data
-    : ({} as DataManifest);
+  // Injected records: do not even load the bundled manifest, so its
+  // attribution/retrieval date can never leak into the result.
+  let manifest: DataManifest | null = null;
+  if (!options.records) {
+    const manifestRes = loadManifest(dataDir);
+    if (!manifestRes.ok) return manifestRes;
+    manifest = manifestRes.data;
+  }
 
   let records: ShelterRecord[];
   if (options.records) {
@@ -255,7 +296,7 @@ export function searchShelters(
       ? options.records.filter((r) => prefectureNames.includes(r.prefecture))
       : options.records;
   } else {
-    const loaded = loadAllRecords(dataDir, options.prefectures, manifest);
+    const loaded = loadAllRecords(dataDir, options.prefectures, manifest!);
     if (!loaded.ok) return loaded;
     records = loaded.data;
   }
@@ -318,9 +359,9 @@ export function searchShelters(
           retrievedAt: new Date().toISOString(),
         }
       : {
-          name: manifest.source.name,
-          url: manifest.source.publicPageUrl,
-          retrievedAt: manifest.retrievedAt,
+          name: manifest!.source.name,
+          url: manifest!.source.publicPageUrl,
+          retrievedAt: manifest!.retrievedAt,
         },
   );
 }

@@ -5,8 +5,11 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   GENERAL_DISCLAIMER,
+  geocodeAddress,
+  getElevation,
   getHazardAt,
   getQuakes,
+  getSeismicHazard,
   getWarnings,
   USER_AGENT,
 } from "../dist/index.js";
@@ -247,4 +250,30 @@ test("invalid options fail closed before any fetch (no silent empty ok)", async 
     assert.equal(res.error.kind, "invalid-input", JSON.stringify(layers));
   }
   assert.equal(fetches, 0);
+});
+
+test("core entries reject null/non-object options as invalid-input, never throw", async () => {
+  // Explicit null is a realistic JS caller mistake where a default
+  // parameter exists; it must be a Result error like every other
+  // package's entry points, not a raw TypeError.
+  const point = { lat: 35.4657, lon: 139.6223 };
+  for (const bad of [null, "options", 42, []]) {
+    const results = await Promise.all([
+      getQuakes(bad),
+      getWarnings(bad),
+      getHazardAt(bad),
+      getElevation(point, bad),
+      geocodeAddress("横浜市西区", bad),
+      getSeismicHazard(point, bad),
+    ]);
+    for (const res of results) {
+      assert.equal(res.ok, false, JSON.stringify(bad));
+      assert.equal(res.error.kind, "invalid-input", JSON.stringify(bad));
+      assert.ok(res.disclaimer.length > 0);
+    }
+  }
+  // A non-function fetchFn is invalid-input before any fetch attempt.
+  const res = await getQuakes({ fetchFn: "not-a-function" });
+  assert.equal(res.ok, false);
+  assert.equal(res.error.kind, "invalid-input");
 });
