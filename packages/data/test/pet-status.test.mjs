@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  PREFECTURES,
   loadPetStatus,
+  loadPrefectureRows,
   parsePetStatusOverlay,
   petStatusForShelter,
 } from "../dist/index.js";
@@ -102,4 +104,45 @@ test("petStatusForShelter fails closed (unknown) on wrong-typed JS input", () =>
     records: [{ name: "x", commonId: "E1", status: "allowed", note: 5, source }],
   });
   assert.equal(badNote.ok, false);
+});
+
+test("bundled pet records all resolve to bundled shelters, exactly", () => {
+  // Cross-check the overlay against the bundled GSI shelter dataset:
+  // every record's commonId must exist there, with the same name,
+  // prefecture and municipality, and coordinates within 0.5 km.
+  // A weekly data update that removes/renames a shelter therefore
+  // fails this test instead of silently orphaning pet records —
+  // the overlay must then be re-verified against its official source.
+  const pet = loadPetStatus();
+  assert.equal(pet.ok, true);
+  const byId = new Map();
+  for (const pref of PREFECTURES) {
+    const res = loadPrefectureRows(pref.code);
+    assert.equal(res.ok, true, pref.code);
+    for (const row of res.data.rows) {
+      byId.set(row[7], {
+        name: row[1], lat: row[3], lon: row[4],
+        municipality: row[6], prefecture: pref.name,
+      });
+    }
+  }
+  const seen = new Set();
+  for (const r of pet.data.records) {
+    assert.ok(!seen.has(r.commonId), `duplicate commonId ${r.commonId}`);
+    seen.add(r.commonId);
+    const shelter = byId.get(r.commonId);
+    assert.ok(shelter, `pet record ${r.commonId} (${r.name}) not in bundled shelters`);
+    assert.equal(r.name, shelter.name, r.commonId);
+    assert.equal(r.prefecture, shelter.prefecture, r.commonId);
+    assert.equal(r.municipality, shelter.municipality, r.commonId);
+    assert.equal(typeof r.lat, "number", r.commonId);
+    assert.equal(typeof r.lon, "number", r.commonId);
+    const km = Math.hypot((shelter.lat - r.lat) * 111, (shelter.lon - r.lon) * 91);
+    assert.ok(km <= 0.5, `${r.commonId} coords ${km.toFixed(3)} km from shelter`);
+    // Source date must be a real calendar date, not a placeholder.
+    assert.match(r.source.retrievedAt, /^\d{4}-\d{2}-\d{2}$/, r.commonId);
+    const d = new Date(`${r.source.retrievedAt}T00:00:00Z`);
+    assert.ok(!Number.isNaN(d.getTime()), r.commonId);
+    assert.equal(d.toISOString().slice(0, 10), r.source.retrievedAt, r.commonId);
+  }
 });
