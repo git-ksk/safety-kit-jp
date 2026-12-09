@@ -3,6 +3,7 @@ import {
   isOptionsObject,
   isTimeoutError,
   ok,
+  readResponseBytes,
   resolveTimeoutMs,
   USER_AGENT,
   type FetchFn,
@@ -476,6 +477,9 @@ export async function getSeismicHazard(
     res = await fetchFn(url, {
       headers: { "user-agent": USER_AGENT },
       signal: AbortSignal.timeout(timeout.data),
+      // Redirects are refused, never followed to another origin
+      // (see fetchText in types.ts).
+      redirect: "error",
     });
   } catch (e) {
     if (isTimeoutError(e)) {
@@ -496,7 +500,10 @@ export async function getSeismicHazard(
     // Read the body even on HTTP errors: J-SHIS returns a GeoJSON
     // Error body whose code distinguishes NOT_FOUND (unknown, not
     // 0%) from other failures.
-    text = await res.text();
+    // A single-mesh GeoJSON answer is a few KB; 4MiB is generous
+    // headroom and still bounds memory (see readResponseBytes).
+    const bytes = await readResponseBytes(res, 4 * 1024 * 1024);
+    text = new TextDecoder().decode(bytes);
   } catch (e) {
     if (isTimeoutError(e)) {
       return err(

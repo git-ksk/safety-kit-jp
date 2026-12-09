@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  PREFECTURES,
   loadPetStatus,
+  loadPrefectureRows,
   parsePetStatusOverlay,
   petStatusForShelter,
 } from "../dist/index.js";
@@ -102,4 +104,189 @@ test("petStatusForShelter fails closed (unknown) on wrong-typed JS input", () =>
     records: [{ name: "x", commonId: "E1", status: "allowed", note: 5, source }],
   });
   assert.equal(badNote.ok, false);
+});
+
+test("bundled pet records all resolve to bundled shelters, exactly", () => {
+  // Cross-check the overlay against the bundled GSI shelter dataset:
+  // every record's commonId must exist there, with the same name,
+  // prefecture and municipality, and coordinates within 0.5 km.
+  // A weekly data update that removes/renames a shelter therefore
+  // fails this test instead of silently orphaning pet records —
+  // the overlay must then be re-verified against its official source.
+  const pet = loadPetStatus();
+  assert.equal(pet.ok, true);
+  const byId = new Map();
+  for (const pref of PREFECTURES) {
+    const res = loadPrefectureRows(pref.code);
+    assert.equal(res.ok, true, pref.code);
+    for (const row of res.data.rows) {
+      byId.set(row[7], {
+        kind: row[0],
+        name: row[1], lat: row[3], lon: row[4],
+        municipality: row[6], prefecture: pref.name,
+      });
+    }
+  }
+  const seen = new Set();
+  for (const r of pet.data.records) {
+    assert.ok(!seen.has(r.commonId), `duplicate commonId ${r.commonId}`);
+    seen.add(r.commonId);
+    const shelter = byId.get(r.commonId);
+    // Every bundled record carries a scope note and sane dates:
+    // no empty note, no future verification date, updatedAt is a
+    // real date or month (never a fabricated day).
+    assert.ok(typeof r.note === "string" && r.note.trim().length > 0, r.commonId);
+    assert.ok(
+      r.source.retrievedAt <= new Date().toISOString().slice(0, 10),
+      `${r.commonId} retrievedAt in the future: ${r.source.retrievedAt}`,
+    );
+    if (r.source.updatedAt !== undefined) {
+      assert.match(r.source.updatedAt, /^\d{4}-\d{2}(-\d{2})?$/, r.commonId);
+      assert.ok(r.source.updatedAt.slice(0, 7) <= r.source.retrievedAt.slice(0, 7),
+        `${r.commonId} updatedAt after retrievedAt`);
+    }
+    // Scope must agree with the bundled row kind it is attached to.
+    if (r.appliesTo === "shelter") assert.equal(shelter.kind, 1, r.commonId);
+    if (r.appliesTo === "emergency") assert.equal(shelter.kind, 0, r.commonId);
+    assert.ok(shelter, `pet record ${r.commonId} (${r.name}) not in bundled shelters`);
+    assert.equal(r.name, shelter.name, r.commonId);
+    assert.equal(r.prefecture, shelter.prefecture, r.commonId);
+    assert.equal(r.municipality, shelter.municipality, r.commonId);
+    assert.equal(typeof r.lat, "number", r.commonId);
+    assert.equal(typeof r.lon, "number", r.commonId);
+    const km = Math.hypot((shelter.lat - r.lat) * 111, (shelter.lon - r.lon) * 91);
+    assert.ok(km <= 0.5, `${r.commonId} coords ${km.toFixed(3)} km from shelter`);
+    // Source date must be a real calendar date, not a placeholder.
+    assert.match(r.source.retrievedAt, /^\d{4}-\d{2}-\d{2}$/, r.commonId);
+    const d = new Date(`${r.source.retrievedAt}T00:00:00Z`);
+    assert.ok(!Number.isNaN(d.getTime()), r.commonId);
+    assert.equal(d.toISOString().slice(0, 10), r.source.retrievedAt, r.commonId);
+  }
+});
+
+test("scope: disasterTypes / notAllowedDisasterTypes / appliesTo cross-check", () => {
+  // 地震時○・風水害時× (Himeji-style): flood must never resolve allowed.
+  const eqOnly = [{
+    commonId: "E1", name: "テスト避難所", status: "allowed",
+    disasterTypes: ["earthquake"],
+    notAllowedDisasterTypes: ["flood", "landslide", "storm-surge", "inland-flood"],
+    appliesTo: "emergency", source,
+  }];
+  const emergency = { ...shelter, kind: "emergency" };
+  const shelterRow = { ...shelter, kind: "shelter" };
+  assert.equal(
+    petStatusForShelter(emergency, eqOnly, { disasterType: "earthquake" }).status,
+    "allowed",
+  );
+  assert.equal(
+    petStatusForShelter(emergency, eqOnly, { disasterType: "flood" }).status,
+    "not-allowed",
+  );
+  // Unstated type: unknown, not allowed.
+  assert.equal(
+    petStatusForShelter(emergency, eqOnly, { disasterType: "tsunami" }).status,
+    "unknown",
+  );
+  // Kind scope: emergency-only record does not confirm a shelter row,
+  // nor a row whose kind was not stated.
+  assert.equal(petStatusForShelter(shelterRow, eqOnly).status, "unknown");
+  assert.equal(petStatusForShelter(shelter, eqOnly).status, "unknown");
+  // No disaster type in query: stored status, with scope copied out
+  // so presenters show it as conditional.
+  const unscoped = petStatusForShelter(emergency, eqOnly);
+  assert.equal(unscoped.status, "allowed");
+  assert.deepEqual(unscoped.disasterTypes, ["earthquake"]);
+  assert.deepEqual(unscoped.notAllowedDisasterTypes,
+    ["flood", "landslide", "storm-surge", "inland-flood"]);
+  assert.equal(unscoped.appliesTo, "emergency");
+
+  // 風水害時のみ (Matsudo-style): earthquake query is unknown.
+  const waterOnly = [{
+    commonId: "E1", name: "テスト避難所", status: "allowed",
+    disasterTypes: ["flood", "inland-flood"], appliesTo: "shelter", source,
+  }];
+  assert.equal(
+    petStatusForShelter(shelterRow, waterOnly, { disasterType: "flood" }).status,
+    "allowed",
+  );
+  assert.equal(
+    petStatusForShelter(shelterRow, waterOnly, { disasterType: "earthquake" }).status,
+    "unknown",
+  );
+  // Backwards compatibility: no scope fields = no stated restriction.
+  const legacy = [{ commonId: "E1", name: "テスト避難所", status: "allowed", source }];
+  assert.equal(
+    petStatusForShelter(shelterRow, legacy, { disasterType: "flood" }).status,
+    "allowed",
+  );
+  // Invalid context / malformed scope fail closed.
+  assert.equal(
+    petStatusForShelter(emergency, eqOnly, { disasterType: "meteor" }).status,
+    "unknown",
+  );
+  assert.equal(
+    petStatusForShelter(emergency,
+      [{ ...eqOnly[0], disasterTypes: ["meteor"] }]).status,
+    "unknown",
+  );
+});
+
+test("parser validates scope fields and source dates", () => {
+  const base = { name: "x", commonId: "E1", status: "allowed", source };
+  const badCases = [
+    { ...base, disasterTypes: [] },
+    { ...base, disasterTypes: ["flood", "flood"] },
+    { ...base, disasterTypes: ["meteor"] },
+    { ...base, disasterTypes: "flood" },
+    { ...base, notAllowedDisasterTypes: ["flood"], disasterTypes: ["flood"] },
+    { ...base, status: "not-allowed", notAllowedDisasterTypes: ["flood"] },
+    { ...base, appliesTo: "park" },
+    { ...base, source: { ...source, retrievedAt: "2026-02-30" } },
+    { ...base, source: { ...source, retrievedAt: "2026-12" } },
+    { ...base, source: { ...source, updatedAt: "2025-13" } },
+    { ...base, source: { ...source, updatedAt: "2025-11-31" } },
+    { ...base, source: { ...source, updatedAt: "令和7年11月" } },
+  ];
+  for (const r of badCases) {
+    const res = parsePetStatusOverlay({ version: 1, records: [r] });
+    assert.equal(res.ok, false, JSON.stringify(r));
+  }
+  // Month precision is kept as YYYY-MM, never a fabricated day.
+  const okRes = parsePetStatusOverlay({
+    version: 1,
+    records: [{
+      ...base,
+      disasterTypes: ["earthquake"],
+      notAllowedDisasterTypes: ["flood"],
+      appliesTo: "emergency",
+      source: { ...source, updatedAt: "2025-11" },
+    }],
+  });
+  assert.equal(okRes.ok, true);
+});
+
+test("bundled scope: Himeji/Funabashi earthquake-only rows are not flood-allowed", () => {
+  const pet = loadPetStatus();
+  assert.equal(pet.ok, true);
+  const eqOnly = pet.data.records.filter(
+    (r) => r.notAllowedDisasterTypes?.includes("flood"),
+  );
+  // Himeji 3 facilities （地震○風水害×) + Funabashi 1 （台風豪雨スペースなし）.
+  assert.ok(eqOnly.length >= 4, `expected >=4, got ${eqOnly.length}`);
+  for (const r of eqOnly) {
+    const shelter = {
+      commonId: r.commonId, name: r.name, lat: r.lat, lon: r.lon,
+      kind: r.appliesTo === "emergency" ? "emergency" : "shelter",
+    };
+    assert.equal(
+      petStatusForShelter(shelter, pet.data.records, { disasterType: "flood" }).status,
+      "not-allowed",
+      `${r.municipality} ${r.name}`,
+    );
+    assert.equal(
+      petStatusForShelter(shelter, pet.data.records, { disasterType: "earthquake" }).status,
+      "allowed",
+      `${r.municipality} ${r.name}`,
+    );
+  }
 });

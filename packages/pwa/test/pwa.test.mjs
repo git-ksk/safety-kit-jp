@@ -31,6 +31,7 @@ import {
   parsePetStatusOverlay,
   parsePrefectureData,
   parseRow,
+  petScopeLabel,
   petStatusForShelter,
   petStatusLabel,
   projectSchematicMap,
@@ -904,4 +905,38 @@ test("UI schematic map is local-only: no external tiles, labelled as 模式図",
       `${file} must not reference external map tile/CDN URLs`);
     assert.ok(!text.includes("openstreetmap"), `${file} must not use OSM tiles`);
   }
+});
+
+test("pet scope: flood search never shows earthquake-only facility as allowed", () => {
+  const scoped = [{
+    commonId: "E2", name: "遠い洪水避難場所", status: "allowed",
+    disasterTypes: ["earthquake"],
+    notAllowedDisasterTypes: ["flood", "inland-flood"],
+    appliesTo: "emergency", source: petSource,
+  }];
+  const floodPet = searchRecords(records, {
+    lat: 35.4657, lon: 139.6223, disasterType: "flood",
+    petAccompanied: true, petRecords: scoped,
+  });
+  assert.equal(floodPet.length, 0);
+  const flood = searchRecords(records, {
+    lat: 35.4657, lon: 139.6223, disasterType: "flood", petRecords: scoped,
+  });
+  assert.equal(flood[0].pet.status, "not-allowed");
+  assert.match(petScopeLabel(flood[0].pet), /地震時のみ/);
+  assert.match(petScopeLabel(flood[0].pet), /洪水・内水氾濫時は不可/);
+  assert.match(petScopeLabel(flood[0].pet), /指定緊急避難場所のみ/);
+  assert.equal(petScopeLabel({ status: "allowed" }), "");
+  // Parser rejects malformed scope and fabricated dates.
+  assert.throws(() => parsePetStatusOverlay({
+    version: 1, records: [{ ...scoped[0], disasterTypes: ["meteor"] }],
+  }));
+  assert.throws(() => parsePetStatusOverlay({
+    version: 1,
+    records: [{ ...scoped[0], source: { ...petSource, updatedAt: "2025-11-31" } }],
+  }));
+  assert.doesNotThrow(() => parsePetStatusOverlay({
+    version: 1,
+    records: [{ ...scoped[0], source: { ...petSource, updatedAt: "2025-11" } }],
+  }));
 });

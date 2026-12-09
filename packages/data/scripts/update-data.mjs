@@ -112,6 +112,54 @@ export function parseCsv(text) {
 // the job-level timeout kills it, with no diagnostic.
 export const DOWNLOAD_TIMEOUT_MS = 60_000;
 
+// Upper bound on one CSV download. Measured 2026-12-09: the shelter
+// CSV is ~11.7MB and the emergency-site CSV ~17.0MB (Content-Length),
+// so 64MiB leaves ample growth headroom while bounding memory in the
+// weekly workflow / local runs if the endpoint ever streams something
+// unbounded. Exceeding it aborts the update (fail-closed: bundled
+// data is left untouched), never a truncated CSV converted as if
+// complete.
+export const MAX_CSV_BYTES = 64 * 1024 * 1024;
+
+/** Read a response body as text with a hard byte cap (streaming). */
+export async function readBoundedText(res, maxBytes) {
+  const declared = Number(res.headers?.get?.("content-length"));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await res.body?.cancel?.().catch(() => undefined);
+    throw new Error(
+      `response body exceeded ${maxBytes} bytes (declared content-length ${declared})`,
+    );
+  }
+  if (!res.body?.getReader) {
+    // Hand-built mocks / non-streaming responses: still enforce cap.
+    const text = await res.text();
+    if (new TextEncoder().encode(text).byteLength > maxBytes) {
+      throw new Error(`response body exceeded ${maxBytes} bytes`);
+    }
+    return text;
+  }
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      throw new Error(`response body exceeded ${maxBytes} bytes`);
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
 export async function downloadCsv(url, fetchImpl = fetch) {
   const res = await fetchImpl(url, {
     headers: {
@@ -119,9 +167,13 @@ export async function downloadCsv(url, fetchImpl = fetch) {
         "safety-kit-jp/0.1 data updater (+https://github.com/git-ksk/safety-kit-jp)",
     },
     signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+    // Never follow redirects: the CSV must come from the official
+    // URL itself, not wherever a 3xx points (another origin could
+    // serve a forged shelter dataset to the weekly update).
+    redirect: "error",
   });
   if (!res.ok) throw new Error(`HTTP ${res.status} downloading ${url}`);
-  return await res.text();
+  return await readBoundedText(res, MAX_CSV_BYTES);
 }
 
 function splitPrefecture(prefAndCity) {

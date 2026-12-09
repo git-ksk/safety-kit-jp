@@ -1,7 +1,15 @@
 import { readFileSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { err, ok, type Result, type SourceInfo } from "@safety-kit-jp/core";
+import {
+  DISASTER_TYPES,
+  err,
+  ok,
+  type DisasterType,
+  type Result,
+  type ShelterKind,
+  type SourceInfo,
+} from "@safety-kit-jp/core";
 
 /**
  * Bundled shelter dataset (offline-first).
@@ -250,6 +258,16 @@ export function loadPrefectureRows(
  * - Matching prefers the 全国共通避難所・避難場所ID (commonId). Without
  *   it, a record matches only on exact name + coordinates within 0.5 km.
  * - If matching records disagree, the status is "unknown", not a guess.
+ * - Scope is structured, not just prose in `note`: `disasterTypes`
+ *   limits the status to those disaster types, `notAllowedDisasterTypes`
+ *   records disaster types the source explicitly says are NOT allowed
+ *   (e.g. 地震時○・風水害時×), and `appliesTo` limits it to designated
+ *   shelters vs emergency sites. Resolution cross-checks the query's
+ *   disaster type and the row kind; outside the stated scope the
+ *   status is "unknown" (or the sourced "not-allowed"), never an
+ *   unconditional "allowed". Absent scope fields mean the source
+ *   stated no such restriction (backwards compatible with overlays
+ *   written before these fields existed).
  * - A malformed overlay file is an error, never silently treated as
  *   "no data" (a missing file, e.g. a custom dataDir, is empty/unknown).
  */
@@ -259,7 +277,11 @@ export interface PetStatusSource {
   /** Official source name, e.g. 松戸市「風水害時の避難所開設基準について」 */
   name: string;
   url: string;
-  /** Date the source page/document was last updated, if stated (YYYY-MM-DD) */
+  /**
+   * Date the source page/document was last updated, if stated.
+   * YYYY-MM-DD, or YYYY-MM when the source only states a month
+   * (e.g. 令和7年11月現在） — never fabricate a day of month.
+   */
   updatedAt?: string;
   /** Date we verified the record against the source (YYYY-MM-DD) */
   retrievedAt: string;
@@ -275,6 +297,27 @@ export interface PetStatusRecord {
   lat?: number;
   lon?: number;
   status: "allowed" | "not-allowed";
+  /**
+   * Disaster types this status applies to, when the source limits it
+   * （風水害時のみ等）. Absent = the source stated no disaster-type
+   * restriction. A query for a disaster type outside this list
+   * resolves to "unknown" (or "not-allowed" when that type is in
+   * `notAllowedDisasterTypes`), never to this status.
+   */
+  disasterTypes?: DisasterType[];
+  /**
+   * Disaster types the source explicitly says pets are NOT allowed
+   * for, on an otherwise "allowed" record （地震時○・風水害時×）.
+   * Only valid with status "allowed"; disjoint from `disasterTypes`.
+   */
+  notAllowedDisasterTypes?: DisasterType[];
+  /**
+   * Which designation the status applies to: "shelter" （指定避難所）,
+   * "emergency" （指定緊急避難場所） or "both" （兼用施設の一覧等）.
+   * Absent = "both" (source stated no kind restriction). A record
+   * whose scope excludes the row's kind resolves to "unknown".
+   */
+  appliesTo?: ShelterKind | "both";
   /** Scope/conditions exactly as the source states them （風水害時のみ等） */
   note?: string;
   source: PetStatusSource;
@@ -290,12 +333,79 @@ export interface PetAccompaniment {
   /** Present only when status is sourced (allowed / not-allowed) */
   source?: PetStatusSource;
   note?: string;
+  /**
+   * Scope of a sourced status, copied from the record so presenters
+   * can show it as conditional （地震時のみ可等） instead of an
+   * unconditional 可/不可. See PetStatusRecord for semantics. When
+   * the query named a disaster type, `status` is already resolved
+   * for that type; the scope fields still describe the full record.
+   */
+  disasterTypes?: DisasterType[];
+  notAllowedDisasterTypes?: DisasterType[];
+  appliesTo?: ShelterKind | "both";
 }
 
 const PET_UNKNOWN: PetAccompaniment = { status: "unknown" };
 
 function isNonEmptyString(v: unknown): v is string {
   return typeof v === "string" && v.trim().length > 0;
+}
+
+/** True for a real calendar date in YYYY-MM-DD form (2026-02-30 is not). */
+function isRealDateString(v: unknown): v is string {
+  if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+  const d = new Date(`${v}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
+}
+
+/**
+ * True for YYYY-MM-DD (real date) or YYYY-MM (real month). Sources
+ * often state only a month （令和7年11月現在）; that precision must be
+ * kept as YYYY-MM instead of fabricating the 1st of the month.
+ */
+function isRealMonthOrDateString(v: unknown): v is string {
+  if (isRealDateString(v)) return true;
+  if (typeof v !== "string" || !/^\d{4}-\d{2}$/.test(v)) return false;
+  const month = Number(v.slice(5, 7));
+  return month >= 1 && month <= 12;
+}
+
+function isDisasterTypeList(v: unknown): v is DisasterType[] {
+  return (
+    Array.isArray(v) && v.length > 0 &&
+    v.every((t) => (DISASTER_TYPES as readonly string[]).includes(t)) &&
+    new Set(v).size === v.length
+  );
+}
+
+function isValidPetScope(r: {
+  status?: unknown;
+  disasterTypes?: unknown;
+  notAllowedDisasterTypes?: unknown;
+  appliesTo?: unknown;
+}): boolean {
+  if (r.disasterTypes !== undefined && !isDisasterTypeList(r.disasterTypes)) {
+    return false;
+  }
+  if (
+    r.notAllowedDisasterTypes !== undefined &&
+    (!isDisasterTypeList(r.notAllowedDisasterTypes) ||
+      r.status !== "allowed" ||
+      (Array.isArray(r.disasterTypes) &&
+        r.notAllowedDisasterTypes.some((t) =>
+          (r.disasterTypes as unknown[]).includes(t),
+        )))
+  ) {
+    return false;
+  }
+  if (
+    r.appliesTo !== undefined &&
+    r.appliesTo !== "shelter" && r.appliesTo !== "emergency" &&
+    r.appliesTo !== "both"
+  ) {
+    return false;
+  }
+  return true;
 }
 
 /** Validate a parsed pet-status.json. Any defect is a parse error. */
@@ -332,15 +442,31 @@ export function parsePetStatusOverlay(parsed: unknown): Result<PetStatusOverlay>
       }
       seenCommonIds.add(r.commonId as string);
     }
+    if (!isValidPetScope(r)) {
+      return bad(
+        `${at} scope is invalid: disasterTypes / notAllowedDisasterTypes ` +
+          `must be non-empty lists of known disaster types without ` +
+          `duplicates or overlap (notAllowedDisasterTypes only on an ` +
+          `"allowed" record), appliesTo must be "shelter" | "emergency" | "both"`,
+      );
+    }
     const src = r.source as Record<string, unknown> | undefined;
     if (
       typeof src !== "object" || src === null ||
       !isNonEmptyString(src.name) ||
       !isNonEmptyString(src.url) || !/^https?:\/\//.test(src.url) ||
-      !isNonEmptyString(src.retrievedAt) ||
-      Number.isNaN(Date.parse(src.retrievedAt))
+      !isRealDateString(src.retrievedAt)
     ) {
-      return bad(`${at}.source needs name, http(s) url and a valid retrievedAt date`);
+      return bad(
+        `${at}.source needs name, http(s) url and a real retrievedAt ` +
+          `calendar date (YYYY-MM-DD)`,
+      );
+    }
+    if (src.updatedAt !== undefined && !isRealMonthOrDateString(src.updatedAt)) {
+      return bad(
+        `${at}.source.updatedAt must be a real date (YYYY-MM-DD) or ` +
+          `month (YYYY-MM) when present; do not fabricate a day`,
+      );
     }
   }
   const records = o.records as PetStatusRecord[];
@@ -405,11 +531,28 @@ export function loadPetStatus(
 
 /**
  * Resolve one shelter's pet-accompaniment status from overlay records.
- * No match, or disagreeing matches, yields explicit "unknown".
+ * No match, disagreeing matches, or a match whose stated scope
+ * (`disasterTypes` / `appliesTo`) excludes the query yields explicit
+ * "unknown" — except a disaster type the source explicitly marks
+ * not-allowed, which yields the sourced "not-allowed".
+ *
+ * `shelter.kind` and `context.disasterType` are the scope inputs:
+ * search surfaces pass the row kind and the query's disaster type so
+ * e.g. an earthquake-only （風水害時×） facility never resolves to
+ * "allowed" in a flood search. Without a disaster type, a scoped
+ * record resolves to its stored status with the scope fields copied
+ * onto the result, so presenters must show it as conditional.
  */
 export function petStatusForShelter(
-  shelter: { commonId: string; name: string; lat: number; lon: number },
+  shelter: {
+    commonId: string;
+    name: string;
+    lat: number;
+    lon: number;
+    kind?: ShelterKind;
+  },
   records: PetStatusRecord[],
+  context?: { disasterType?: DisasterType },
 ): PetAccompaniment {
   // Pure function with no Result channel: a wrong-typed JS caller (or a
   // hand-built record that bypassed parsePetStatusOverlay) must yield
@@ -419,7 +562,15 @@ export function petStatusForShelter(
     typeof shelter !== "object" || shelter === null ||
     typeof shelter.name !== "string" ||
     (shelter.commonId !== undefined && typeof shelter.commonId !== "string") ||
-    !Array.isArray(records)
+    (shelter.kind !== undefined &&
+      shelter.kind !== "emergency" && shelter.kind !== "shelter") ||
+    !Array.isArray(records) ||
+    (context !== undefined &&
+      (typeof context !== "object" || context === null ||
+        (context.disasterType !== undefined &&
+          !(DISASTER_TYPES as readonly string[]).includes(
+            context.disasterType,
+          ))))
   ) {
     return PET_UNKNOWN;
   }
@@ -428,6 +579,7 @@ export function petStatusForShelter(
       typeof r === "object" && r !== null &&
       typeof r.name === "string" &&
       (r.status === "allowed" || r.status === "not-allowed") &&
+      isValidPetScope(r) &&
       typeof r.source === "object" && r.source !== null &&
       isNonEmptyString(r.source.name) &&
       isNonEmptyString(r.source.url) &&
@@ -436,9 +588,10 @@ export function petStatusForShelter(
   // A malformed record that would have matched poisons the answer to
   // "unknown" rather than being silently dropped in favour of another.
   if (usable.length !== records.length) {
+    const usableSet = new Set(usable);
     const malformedMatches = records.some(
       (r) =>
-        !usable.includes(r) &&
+        !usableSet.has(r) &&
         typeof r === "object" && r !== null &&
         ((shelter.commonId && r.commonId === shelter.commonId) ||
           r.name === shelter.name),
@@ -462,8 +615,48 @@ export function petStatusForShelter(
       return dKm <= 0.5;
     });
   }
-  if (matches.length === 0) return PET_UNKNOWN;
-  if (new Set(matches.map((m) => m.status)).size > 1) return PET_UNKNOWN;
-  const m = matches[0];
-  return { status: m.status, source: m.source, note: m.note };
+  // Scope cross-check: kind first, then the query's disaster type.
+  const disasterType = context?.disasterType;
+  const resolved: { record: PetStatusRecord; status: "allowed" | "not-allowed" }[] = [];
+  for (const m of matches) {
+    if (m.appliesTo !== undefined && m.appliesTo !== "both") {
+      // A kind-restricted record cannot confirm a row of the other
+      // kind — nor a row whose kind the caller did not state.
+      if (shelter.kind !== m.appliesTo) continue;
+    }
+    if (disasterType !== undefined) {
+      if (m.notAllowedDisasterTypes?.includes(disasterType)) {
+        resolved.push({ record: m, status: "not-allowed" });
+        continue;
+      }
+      if (m.disasterTypes !== undefined && !m.disasterTypes.includes(disasterType)) {
+        continue; // outside the stated scope: unknown, not this status
+      }
+    }
+    resolved.push({ record: m, status: m.status });
+  }
+  if (resolved.length === 0) return PET_UNKNOWN;
+  if (new Set(resolved.map((r) => r.status)).size > 1) return PET_UNKNOWN;
+  // Agreeing statuses with different scopes still cannot be merged
+  // into one claim (dropping a scope would widen it): unknown.
+  const scopeKey = (r: PetStatusRecord) =>
+    JSON.stringify([
+      r.disasterTypes ?? null,
+      r.notAllowedDisasterTypes ?? null,
+      r.appliesTo ?? null,
+    ]);
+  if (new Set(resolved.map((r) => scopeKey(r.record))).size > 1) {
+    return PET_UNKNOWN;
+  }
+  const m = resolved[0].record;
+  return {
+    status: resolved[0].status,
+    source: m.source,
+    note: m.note,
+    ...(m.disasterTypes ? { disasterTypes: m.disasterTypes } : {}),
+    ...(m.notAllowedDisasterTypes
+      ? { notAllowedDisasterTypes: m.notAllowedDisasterTypes }
+      : {}),
+    ...(m.appliesTo ? { appliesTo: m.appliesTo } : {}),
+  };
 }

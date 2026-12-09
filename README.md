@@ -117,7 +117,7 @@ node packages/cli/dist/cli.js shelters --lat 35.4657 --lon 139.6223
 node packages/cli/dist/cli.js shelters --lat 35.4657 --lon 139.6223 --type tsunami
 
 # 公式出典でペット同行可と確認できた避難所だけ（--pet。全国統一データが
-# なく収録は出典のある分のみ＝現在2件。不明・未表示は同行不可ではない）
+# なく収録は出典のある分のみ＝収録300行（可292行・不可8行）。不明・未表示は同行不可ではない）
 node packages/cli/dist/cli.js shelters --lat 35.798 --lon 139.932 --pet --radius 5
 
 # 現在発表中の警報・注意報（神奈川県で絞り込み）

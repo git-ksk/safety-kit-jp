@@ -127,3 +127,62 @@ test("docs: documented API / CLI / MCP surface is present", () => {
     assert.ok(mcp.includes(s), `mcp.html: missing ${s}`);
   }
 });
+
+test("docs: stated pet-overlay counts match bundled data by claim kind", () => {
+  // Counts are rows, not facilities, and allowed/not-allowed are
+  // different claims: 収録N行 must equal the record count, 可N行 the
+  // allowed count, 不可N行 the not-allowed count, 施設数はN the
+  // distinct (municipality, name) count. A bare 現在N件 claim is
+  // ambiguous (total? allowed?) and must not come back.
+  const root = join(docsDir, "..");
+  const pet = JSON.parse(
+    readFileSync(join(root, "packages/data/data/pet-status.json"), "utf8"),
+  );
+  const expected = {
+    total: pet.records.length,
+    allowed: pet.records.filter((r) => r.status === "allowed").length,
+    notAllowed: pet.records.filter((r) => r.status === "not-allowed").length,
+    facilities: new Set(
+      pet.records.map((r) => `${r.municipality}\0${r.name}`),
+    ).size,
+  };
+  const files = [
+    "README.md",
+    ...PAGES.map((p) => `docs/${p}`),
+    "packages/cli/README.md",
+    "packages/data/README.md",
+    "packages/mcp/README.md",
+    "packages/shelters/README.md",
+  ];
+  const claims = { total: 0, allowed: 0, notAllowed: 0, facilities: 0 };
+  const check = (file, kind, stated, text) => {
+    claims[kind]++;
+    assert.equal(
+      Number(stated.replaceAll(",", "")),
+      expected[kind],
+      `${file}: states ${text} but pet-status.json ${kind} is ${expected[kind]}`,
+    );
+  };
+  for (const f of files) {
+    const text = readFileSync(join(root, f), "utf8");
+    for (const m of text.matchAll(/収録\s*\**(\d[\d,]*)行/g)) {
+      check(f, "total", m[1], m[0]);
+    }
+    for (const m of text.matchAll(/(?<!不)可(\d[\d,]*)行/g)) {
+      check(f, "allowed", m[1], m[0]);
+    }
+    for (const m of text.matchAll(/不可(\d[\d,]*)行/g)) {
+      check(f, "notAllowed", m[1], m[0]);
+    }
+    for (const m of text.matchAll(/施設数は(\d[\d,]*)/g)) {
+      check(f, "facilities", m[1], m[0]);
+    }
+    assert.ok(
+      !/(?:現在|収録は)\s*\**\d[\d,]*件/.test(text),
+      `${f}: ambiguous bare count claim (現在N件) — state 収録N行（可N行・不可N行）`,
+    );
+  }
+  assert.ok(claims.total >= 5, `expected several total claims, found ${claims.total}`);
+  assert.ok(claims.allowed >= 5, `expected several allowed claims, found ${claims.allowed}`);
+  assert.ok(claims.notAllowed >= 5, `expected several not-allowed claims, found ${claims.notAllowed}`);
+});

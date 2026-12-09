@@ -26,7 +26,7 @@
 <p>事前にリポジトリで <code>npm install &amp;&amp; npm run build</code> が必要です（npmには未公開）。</p>
 <h2>ツール（7種）</h2>
 <table><tr><th>ツール</th><th>引数</th><th>内容</th><th>通信</th></tr>
-<tr><td><code>search_shelters</code></td><td><code>lat</code>, <code>lon</code>（必須）、<code>disasterType</code>, <code>limit</code>（既定10、最大100）, <code>radiusKm</code>, <code>petAccompanied</code>, <code>prefectures</code></td><td>座標近くの指定緊急避難場所・指定避難所を距離順に検索。各結果に <code>pet</code>（同行可否・出典・確認日付き）。<code>petAccompanied=true</code> は公式出典で可と確認できた分のみ（現在2件、不明は不可ではない）</td><td>不要</td></tr>
+<tr><td><code>search_shelters</code></td><td><code>lat</code>, <code>lon</code>（必須）、<code>disasterType</code>, <code>limit</code>（既定10、最大100）, <code>radiusKm</code>, <code>petAccompanied</code>, <code>prefectures</code></td><td>座標近くの指定緊急避難場所・指定避難所を距離順に検索。各結果に <code>pet</code>（同行可否・出典・確認日付き）。<code>petAccompanied=true</code> は公式出典で可と確認できた分のみ（収録300行（可292行・不可8行）、不明は不可ではない）</td><td>不要</td></tr>
 <tr><td><code>get_warnings</code></td><td><code>area</code>, <code>municipality</code>, <code>limit</code>（既定200、最大1000）, <code>lang</code>（ja / easy / en）</td><td>現在発表中の警報・注意報。<code>municipality</code> 指定時は市町村単位の <code>municipalityWarnings</code> を絞り込み（未知の市町村はエラー、市町村マスタは返さない）。<code>lang</code> 指定時は辞書変換した <code>localizedWarnings</code> / <code>localizedMunicipalityWarnings</code> も返す（元の <code>warnings</code> は不変）</td><td>要</td></tr>
 <tr><td><code>get_quakes</code></td><td><code>minScale</code>, <code>limit</code>（既定10、最大100）</td><td>最近の地震。レート制限のため1回1リクエスト</td><td>要</td></tr>
 <tr><td><code>get_hazard</code></td><td><code>lat</code>, <code>lon</code>（必須）、<code>layers</code>, <code>zoom</code>（2–17、既定17）</td><td>ハザード公表レイヤー6種の着色判定。not-colored / no-tile は安全を意味しない。タイルは最大24時間キャッシュされる場合がある</td><td>要</td></tr>

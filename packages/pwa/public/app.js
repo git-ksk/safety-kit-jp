@@ -42,6 +42,7 @@ import {
   parseGeocodeResponse,
   parsePetStatusOverlay,
   parsePrefectureData,
+  petScopeLabel,
   petStatusLabel,
   projectSchematicMap,
   prefectureForTitle,
@@ -514,7 +515,12 @@ function renderPetLine(hit) {
     // Sourced status: always show the official source + the date it
     // was verified, plus any scope/conditions note, so the user can
     // judge freshness and applicability (e.g. 風水害時のみ).
-    pet.append(document.createTextNode(`ペット同行: ${label}（出典: `));
+    const scope = petScopeLabel(petInfo);
+    pet.append(
+      document.createTextNode(
+        `ペット同行: ${label}${scope ? `（${scope}）` : ""}（出典: `,
+      ),
+    );
     const link = document.createElement("a");
     link.href = petInfo.source.url;
     link.rel = "noopener";

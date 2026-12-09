@@ -64,6 +64,26 @@ const DISASTER_LABELS: Record<DisasterType, string> = {
   volcano: "火山現象",
 };
 
+/** Scope label for a sourced pet status （地震時のみ／指定避難所のみ等）. */
+function petScopeLabel(pet: {
+  disasterTypes?: DisasterType[];
+  notAllowedDisasterTypes?: DisasterType[];
+  appliesTo?: "emergency" | "shelter" | "both";
+}): string {
+  const parts: string[] = [];
+  if (pet.disasterTypes?.length) {
+    parts.push(`${pet.disasterTypes.map((d) => DISASTER_LABELS[d]).join("・")}時のみ`);
+  }
+  if (pet.notAllowedDisasterTypes?.length) {
+    parts.push(
+      `${pet.notAllowedDisasterTypes.map((d) => DISASTER_LABELS[d]).join("・")}時は不可`,
+    );
+  }
+  if (pet.appliesTo === "shelter") parts.push("指定避難所のみ");
+  if (pet.appliesTo === "emergency") parts.push("指定緊急避難場所のみ");
+  return parts.join("／");
+}
+
 const HAZARD_STATUS_LABELS: Record<HazardStatus, string> = {
   colored: "着色あり（公表レイヤー上の該当区域）",
   "not-colored": "着色なし（安全を意味しません）",
@@ -551,11 +571,13 @@ export async function main(
     for (const h of hits) {
       const kindLabel = h.kind === "emergency" ? "指定緊急避難場所" : "指定避難所";
       const types = h.disasterTypes.map((t) => DISASTER_LABELS[t]).join("・");
+      const petScope = petScopeLabel(h.pet);
       const petLabel =
         h.pet.status === "unknown"
           ? "ペット同行: 不明（未確認）"
           : `ペット同行: ${h.pet.status === "allowed" ? "可" : "不可"}` +
-            `（出典: ${h.pet.source?.name}、確認日: ${h.pet.source?.retrievedAt}）` +
+            (petScope ? `（${petScope}）` : "") +
+            `（出典: ${h.pet.source?.name} ${h.pet.source?.url}、確認日: ${h.pet.source?.retrievedAt}）` +
             (h.pet.note ? ` ※${h.pet.note}` : "");
       console.log(
         `- ${h.distanceKm.toFixed(2)}km ${h.name} [${kindLabel}] ${h.address}` +
@@ -579,7 +601,8 @@ export async function main(
       }
     }
     console.log(
-      `※ ペット同行可否の収録は公式出典のある${petCoverage.records}件のみです。` +
+      `※ ペット同行可否の収録は公式出典のある${petCoverage.records}行` +
+        `（可${petCoverage.allowed}行・不可${petCoverage.notAllowed}行）のみです。` +
         "不明・未表示は同行不可を意味しません。最新の指定・可否は各市町村にご確認ください。",
     );
     console.log(`※ ${GENERAL_DISCLAIMER}`);

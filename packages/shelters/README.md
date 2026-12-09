@@ -56,7 +56,7 @@ const tsunami = searchShelters({
 各結果には `pet`（`status`: `allowed` / `not-allowed` / `unknown`、
 出典・確認日・条件メモ付き）が付きます。可否は
 [`@safety-kit-jp/data`](../data/README.md) のオーバーレイ
-（公式出典のあるレコードのみ、現在2件）から引きます。
+（公式出典のある行のみ、収録300行（可292行・不可8行。行数であり施設数は258））から引きます。
 
 ```ts
 import { searchShelters } from "@safety-kit-jp/shelters";
@@ -66,7 +66,11 @@ const pet = searchShelters({ lat: 35.798, lon: 139.932, petAccompanied: true });
 ```
 
 `petAccompanied: true` は出典のある「可」だけを返し、不明（大半）と
-「不可」は除外します。**不明・未表示は同行不可を意味しません**
+「不可」は除外します。`disasterType` と併用した場合は、その災害
+種別に適用される「可」だけを返します（地震時のみ可・風水害時不可の
+施設は洪水検索では返りません）。各結果の `pet` には適用範囲
+（`disasterTypes` / `notAllowedDisasterTypes` / `appliesTo`）も
+入るので、条件付きの可否を無条件と読まないでください。**不明・未表示は同行不可を意味しません**
 （全国統一データがなく、収録はごく一部です）。表示側では不明を
 「不明」と明示し、最新の可否は各市町村への確認を促してください。
 結果の `petCoverage` に現在の収録件数が入ります。
