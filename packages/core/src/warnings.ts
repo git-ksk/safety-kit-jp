@@ -584,6 +584,19 @@ export async function getWarnings(
   }
   const fetchFn = options.fetchFn ?? fetch;
   const feedUrl = options.feedUrl ?? JMA_FEED_URL;
+  let feedOrigin: string;
+  try {
+    const parsedFeedUrl = new URL(feedUrl);
+    if (parsedFeedUrl.protocol !== "https:" && parsedFeedUrl.protocol !== "http:") {
+      throw new Error("unsupported protocol");
+    }
+    feedOrigin = parsedFeedUrl.origin;
+  } catch {
+    return err(
+      "invalid-input",
+      `feedUrl must be an http(s) URL, got ${feedUrl}`,
+    );
+  }
 
   const feedRes = await fetchText(feedUrl, fetchFn, options.timeoutMs);
   if (!feedRes.ok) return withErrorSource(feedRes, "気象庁", feedUrl);
@@ -609,9 +622,38 @@ export async function getWarnings(
     );
   }
 
-  const bulletinRes = await fetchText(entry.link, fetchFn, options.timeoutMs);
-  if (!bulletinRes.ok) return withErrorSource(bulletinRes, "気象庁", entry.link);
-  const parsed = parseWarningBulletin(bulletinRes.data, entry.link);
+  // The bulletin URL comes from feed content, i.e. from the network:
+  // only follow it within the feed's own origin. A compromised or
+  // malformed feed must not steer a long-lived watcher/MCP process
+  // into fetching arbitrary (e.g. link-local / localhost) URLs, and
+  // a protocol downgrade is a different origin, so it is rejected
+  // too. Relative links resolve against the feed URL. A caller who
+  // explicitly points feedUrl at a mirror opts into that origin.
+  let bulletinUrl: string;
+  try {
+    const parsedLink = new URL(entry.link, feedUrl);
+    if (parsedLink.origin !== feedOrigin) throw new Error("cross-origin");
+    bulletinUrl = parsedLink.toString();
+  } catch {
+    return err(
+      "parse",
+      `JMA feed bulletin link is not on the feed origin (${feedOrigin}); ` +
+        `refusing to fetch it`,
+      {
+        name: "気象庁",
+        url: feedUrl,
+        retrievedAt: new Date().toISOString(),
+      },
+      // Upstream anomaly, not a configuration error: watchers treat
+      // this as a warnings-source outage (partial cycle), like
+      // bulletin-missing, not as a reason to halt other sources.
+      "bulletin-link-origin",
+    );
+  }
+
+  const bulletinRes = await fetchText(bulletinUrl, fetchFn, options.timeoutMs);
+  if (!bulletinRes.ok) return withErrorSource(bulletinRes, "気象庁", bulletinUrl);
+  const parsed = parseWarningBulletin(bulletinRes.data, bulletinUrl);
   if (!parsed.ok) return parsed;
 
   let matchedAreas: WarningArea[] | undefined;

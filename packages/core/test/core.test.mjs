@@ -156,7 +156,7 @@ const FEED_XML =
   `<feed xmlns="http://www.w3.org/2005/Atom">` +
   `<entry><title>気象警報・注意報（Ｒ０６）（集約通報）</title>` +
   `<updated>2026-12-09T08:30:00+09:00</updated>` +
-  `<link href="https://example.invalid/bulletin.xml"/></entry></feed>`;
+  `<link href="https://www.data.jma.go.jp/developer/xml/data/test_VPWS50.xml"/></entry></feed>`;
 const BULLETIN_XML =
   `<?xml version="1.0" encoding="UTF-8"?>` +
   `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title></Control>` +
@@ -638,4 +638,73 @@ test("getWarnings: malformed municipality block degrades, forecast consumers una
   assert.equal(muni.ok, false);
   assert.equal(muni.error.code, "municipality-unavailable");
   assert.match(muni.error.message, /複数/);
+});
+
+test("getWarnings refuses a cross-origin bulletin link without fetching it", async () => {
+  const feedWithLink = (href) =>
+    `<?xml version="1.0" encoding="UTF-8"?>` +
+    `<feed xmlns="http://www.w3.org/2005/Atom">` +
+    `<entry><title>気象警報・注意報（Ｒ０６）（集約通報）</title>` +
+    `<link href="${href}"/></entry></feed>`;
+  for (const href of [
+    "https://example.invalid/bulletin.xml",
+    "http://www.data.jma.go.jp/developer/xml/data/x.xml", // downgrade
+    "http://169.254.169.254/latest/meta-data/",
+    "file:///etc/passwd",
+  ]) {
+    const fetched = [];
+    const res = await getWarnings({
+      fetchFn: async (url) => {
+        fetched.push(String(url));
+        return new Response(feedWithLink(href), { status: 200 });
+      },
+    });
+    assert.equal(res.ok, false, href);
+    assert.equal(res.error.code, "bulletin-link-origin", href);
+    // Only the feed itself was fetched; the link never was.
+    assert.equal(fetched.length, 1, href);
+    assert.match(fetched[0], /regular\.xml$/);
+    assert.equal(res.source.name, "気象庁");
+    assert.ok(res.disclaimer.length > 0);
+  }
+});
+
+test("getWarnings resolves a relative bulletin link against the feed URL", async () => {
+  const feed =
+    `<?xml version="1.0" encoding="UTF-8"?>` +
+    `<feed xmlns="http://www.w3.org/2005/Atom">` +
+    `<entry><title>気象警報・注意報（Ｒ０６）（集約通報）</title>` +
+    `<link href="../data/test_VPWS50.xml"/></entry></feed>`;
+  const fetched = [];
+  const res = await getWarnings({
+    fetchFn: async (url) => {
+      fetched.push(String(url));
+      return new Response(
+        String(url).endsWith("regular.xml") ? feed : BULLETIN_XML,
+        { status: 200 },
+      );
+    },
+  });
+  assert.equal(res.ok, true);
+  assert.equal(
+    fetched[1],
+    "https://www.data.jma.go.jp/developer/xml/data/test_VPWS50.xml",
+  );
+  assert.equal(res.source.url, fetched[1]);
+});
+
+test("getWarnings rejects a non-http(s) feedUrl before any fetch", async () => {
+  let fetches = 0;
+  for (const feedUrl of ["not a url", "file:///etc/passwd", "ftp://x/y"]) {
+    const res = await getWarnings({
+      feedUrl,
+      fetchFn: async () => {
+        fetches++;
+        throw new Error("must not be called");
+      },
+    });
+    assert.equal(res.ok, false, feedUrl);
+    assert.equal(res.error.kind, "invalid-input", feedUrl);
+  }
+  assert.equal(fetches, 0);
 });
