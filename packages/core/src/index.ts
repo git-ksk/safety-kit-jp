@@ -15,7 +15,9 @@
  * - Shared primitives other workspace packages import from the package
  *   root (ok/err, DISASTER_TYPES, DISASTER_TYPE_BIT,
  *   disasterTypesFromMask, DEFAULT_FETCH_TIMEOUT_MS, USER_AGENT,
- *   resolveTimeoutMs, JSHIS_CASE_LABELS_JA); the exports map blocks
+ *   resolveTimeoutMs, JSHIS_CASE_LABELS_JA, and the warning-area
+ *   query resolvers the watcher shares so ambiguity rules cannot
+ *   drift between surfaces); the exports map blocks
  *   deep imports, so removing them would break those packages.
  *
  * The runtime + type surface is locked by the repo-root
@@ -43,10 +45,16 @@ export type {
   SourceInfo,
 } from "./types.js";
 
-export { getWarnings } from "./warnings.js";
+export {
+  MAX_WARNING_AREA_QUERY_MATCHES,
+  getWarnings,
+  resolveForecastAreaQuery,
+  resolveMunicipalityQuery,
+} from "./warnings.js";
 export type {
   GetWarningsOptions,
   WarningArea,
+  WarningAreaQueryResolution,
   WarningGranularity,
   WarningItem,
   WarningsData,

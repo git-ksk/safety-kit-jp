@@ -112,11 +112,181 @@ export interface WarningsData {
     query: string;
     matchedMunicipalities: WarningArea[];
   };
+  /**
+   * Why municipality-level data is absent when the bulletin carried
+   * a municipality block that was malformed (duplicate blocks, or a
+   * block naming no municipalities): the forecast-area data is still
+   * usable, but municipality status is unknown — never an all-clear.
+   * Absent when municipality data is present, and also absent when
+   * the bulletin simply had no municipality block.
+   */
+  municipalityUnavailableReason?: string;
 }
 
 /** True when an area query matches a bulletin area (name substring or code prefix). */
 export function warningAreaMatches(area: WarningArea, query: string): boolean {
   return area.name.includes(query) || (area.code ?? "").startsWith(query);
+}
+
+/**
+ * Outcome of resolving an area/municipality query against a bulletin
+ * master. "unknown" = no match (typo); "ambiguous" = the query names
+ * several distinct places (e.g. 府中市 exists in both Tokyo and
+ * Hiroshima) so silently matching all of them would notify about /
+ * report the wrong place; "broad" = the query matches so much
+ * (市 / 県 / 地方, a 1-2 digit code prefix) that it cannot be one
+ * place's scope. Only "ok" may be treated as the checked scope, and
+ * its matched list (with codes) is what presenters must show.
+ */
+export type WarningAreaQueryResolution =
+  | { status: "ok"; matched: WarningArea[] }
+  | {
+      status: "unknown" | "ambiguous" | "broad";
+      matched: WarningArea[];
+      message: string;
+    };
+
+/** Cap on one query's matched scope; above this it is not one place. */
+export const MAX_WARNING_AREA_QUERY_MATCHES = 20;
+
+function describeAreas(areas: WarningArea[], cap = 10): string {
+  const shown = areas
+    .slice(0, cap)
+    .map((a) => (a.code ? `${a.name}（コード ${a.code}）` : a.name))
+    .join("、");
+  return areas.length > cap ? `${shown}、ほか${areas.length - cap}件` : shown;
+}
+
+/**
+ * Resolve a municipality query (name substring / code prefix)
+ * against the municipality master, fail-closed on ambiguity:
+ * - a name shared by several municipalities (different codes) is
+ *   ambiguous unless `prefecturePrefixes` (2-digit JIS prefecture
+ *   prefixes, e.g. from the place's forecast area) narrows it to
+ *   one prefecture;
+ * - a substring query matching municipalities in several
+ *   prefectures is ambiguous for the same reason;
+ * - a code-prefix query shorter than 5 digits (the JIS municipality
+ *   code length) or any query matching more than
+ *   MAX_WARNING_AREA_QUERY_MATCHES municipalities is broad.
+ * Municipalities without codes cannot be prefecture-scoped; when
+ * prefixes are given they are excluded rather than guessed in.
+ */
+export function resolveMunicipalityQuery(
+  master: WarningArea[],
+  query: string,
+  prefecturePrefixes?: string[],
+): WarningAreaQueryResolution {
+  const q = query.trim();
+  const scoped = (areas: WarningArea[]): WarningArea[] =>
+    prefecturePrefixes && prefecturePrefixes.length > 0
+      ? areas.filter(
+          (a) =>
+            a.code !== undefined &&
+            prefecturePrefixes.includes(a.code.slice(0, 2)),
+        )
+      : areas;
+  if (/^\d+$/.test(q)) {
+    if (q.length < 5) {
+      return {
+        status: "broad",
+        matched: [],
+        message:
+          `市町村コードの前方一致「${q}」は短すぎます（都道府県全体など` +
+          `広範囲に一致します）。5桁以上の市町村コード（例: 14100）か` +
+          `市町村名で指定してください`,
+      };
+    }
+    const matched = scoped(master.filter((a) => warningAreaMatches(a, q)));
+    if (matched.length === 0) return { status: "unknown", matched, message: "" };
+    if (matched.length > MAX_WARNING_AREA_QUERY_MATCHES) {
+      return {
+        status: "broad",
+        matched,
+        message:
+          `「${q}」は${matched.length}件の市町村等に一致し、対象が広すぎます` +
+          `（${describeAreas(matched)}）。市町村名またはより長いコードで` +
+          `絞り込んでください`,
+      };
+    }
+    return { status: "ok", matched };
+  }
+  const exact = scoped(master.filter((a) => a.name === q));
+  const matched = scoped(master.filter((a) => a.name.includes(q)));
+  if (matched.length === 0) {
+    // Distinguish "exists, but outside the scoped prefecture" so a
+    // place whose forecast area and municipality disagree is told
+    // so instead of a bare unknown.
+    const unscoped = master.filter((a) => warningAreaMatches(a, q));
+    if (unscoped.length > 0 && prefecturePrefixes?.length) {
+      return {
+        status: "unknown",
+        matched: [],
+        message:
+          `「${q}」に一致する市町村等（${describeAreas(unscoped)}）は` +
+          `ありますが、指定された予報区の都道府県（コード先頭` +
+          `${prefecturePrefixes.join("/")}）の範囲にはありません。` +
+          `予報区と市町村の組み合わせを確認してください`,
+      };
+    }
+    return { status: "unknown", matched, message: "" };
+  }
+  if (matched.length > MAX_WARNING_AREA_QUERY_MATCHES) {
+    return {
+      status: "broad",
+      matched,
+      message:
+        `「${q}」は${matched.length}件の市町村等に一致し、対象が広すぎます` +
+        `（${describeAreas(matched)}）。市町村名を具体的に、または` +
+        `市町村コードで指定してください`,
+    };
+  }
+  const prefixes = new Set(
+    matched
+      .map((a) => a.code?.slice(0, 2))
+      .filter((c): c is string => c !== undefined),
+  );
+  const distinctNames = new Set(matched.map((a) => a.name));
+  if (
+    prefixes.size > 1 &&
+    (exact.length > 0 || distinctNames.size > 1)
+  ) {
+    return {
+      status: "ambiguous",
+      matched,
+      message:
+        `「${q}」は複数の都道府県の市町村等に一致します` +
+        `（${describeAreas(matched)}）。同名市町村の取り違えを防ぐため、` +
+        `市町村コード（例: ${matched.find((a) => a.code)?.code ?? "1410030"}）` +
+        `で指定するか、予報区（都道府県）と組み合わせて絞り込んでください`,
+    };
+  }
+  return { status: "ok", matched };
+}
+
+/**
+ * Resolve a forecast-area query with the same broad-query guard:
+ * 県 / 地方 / a 1-digit code prefix matching most of the country is
+ * not one place's scope and must not silently widen the watch.
+ */
+export function resolveForecastAreaQuery(
+  master: WarningArea[],
+  query: string,
+): WarningAreaQueryResolution {
+  const q = query.trim();
+  const matched = master.filter((a) => warningAreaMatches(a, q));
+  if (matched.length === 0) return { status: "unknown", matched, message: "" };
+  if (matched.length > MAX_WARNING_AREA_QUERY_MATCHES) {
+    return {
+      status: "broad",
+      matched,
+      message:
+        `「${q}」は${matched.length}件の予報区に一致し、対象が広すぎます` +
+        `（${describeAreas(matched)}）。予報区名を具体的に、または` +
+        `地域コードで指定してください`,
+    };
+  }
+  return { status: "ok", matched };
 }
 
 interface FeedEntry {
@@ -239,8 +409,13 @@ function parseWarningBlock(
  * relabeled as forecast-area or municipality data. Blocks are
  * selected by exact type only: a bulletin without the forecast-area
  * block is a parse error rather than silently presenting some other
- * granularity as forecast areas, and duplicate blocks of a consumed
- * type are a parse error rather than silently dropping one.
+ * granularity as forecast areas, and duplicate forecast-area blocks
+ * are a parse error rather than silently dropping one. A malformed
+ * municipality block (duplicate blocks, or a block naming no
+ * municipalities) degrades only the municipality data to absent
+ * (municipalityUnavailableReason set): forecast-area consumers keep
+ * working, while a municipality filter still errors loudly instead
+ * of falling back.
  * "発表警報・注意報はなし" entries are dropped from the warning
  * lists but their areas stay in the masters, so an unknown-area
  * filter can be told apart from an all-clear. Exported for tests.
@@ -288,10 +463,10 @@ export function parseWarningBulletin(
       source,
     );
   }
-  if (forecastBlocks.length > 1 || municipalityBlocks.length > 1) {
+  if (forecastBlocks.length > 1) {
     return err(
       "parse",
-      "JMA bulletin had duplicate Warning blocks of the same type; " +
+      "JMA bulletin had duplicate forecast-area Warning blocks; " +
         "refusing to silently drop one",
       source,
     );
@@ -318,24 +493,28 @@ export function parseWarningBulletin(
     warnings: forecast.warnings,
     areas: forecast.areas,
   };
-  if (municipalityBlocks.length === 1) {
+  if (municipalityBlocks.length > 1) {
+    // Degrade, don't fail the whole bulletin: forecast-area data is
+    // unaffected, municipality status is unknown (never all-clear).
+    data.municipalityUnavailableReason =
+      "集約通報に市町村等ブロックが複数あり、市町村単位の警報・注意報を" +
+      "特定できません";
+  } else if (municipalityBlocks.length === 1) {
     const municipality = parseWarningBlock(
       municipalityBlocks[0],
       "municipality",
     );
     if (municipality.areas.length === 0) {
-      // Same rule as forecast areas: a present-but-empty
-      // municipality block is corrupt, not a nationwide
-      // municipality-level all-clear.
-      return err(
-        "parse",
-        "JMA bulletin municipality block named no municipalities " +
-          "(empty or corrupt block); refusing to report it as no warnings",
-        source,
-      );
+      // A present-but-empty municipality block is corrupt, not a
+      // nationwide municipality-level all-clear; degrade the same
+      // way instead of failing forecast-area consumers.
+      data.municipalityUnavailableReason =
+        "集約通報の市町村等ブロックに市町村名がなく（空または破損）、" +
+        "市町村単位の警報・注意報は不明です";
+    } else {
+      data.municipalityWarnings = municipality.warnings;
+      data.municipalities = municipality.areas;
     }
-    data.municipalityWarnings = municipality.warnings;
-    data.municipalities = municipality.areas;
   }
 
   return ok(data, { ...source, publishedAt: reportDateTime });
@@ -435,10 +614,18 @@ export async function getWarnings(
   const parsed = parseWarningBulletin(bulletinRes.data, entry.link);
   if (!parsed.ok) return parsed;
 
+  let matchedAreas: WarningArea[] | undefined;
   if (areaQuery) {
-    const matchedAreas = parsed.data.areas.filter((a) =>
-      warningAreaMatches(a, areaQuery),
-    );
+    const resolution = resolveForecastAreaQuery(parsed.data.areas, areaQuery);
+    if (resolution.status === "broad") {
+      return err(
+        "invalid-input",
+        `ambiguous warning area: ${resolution.message}`,
+        parsed.source,
+        "ambiguous-area",
+      );
+    }
+    matchedAreas = resolution.matched;
     if (matchedAreas.length === 0) {
       // Unknown area (typo, or a name the bulletin does not use):
       // fail closed instead of returning an empty list that reads
@@ -454,10 +641,12 @@ export async function getWarnings(
         "unknown-area",
       );
     }
-    parsed.data.warnings = parsed.data.warnings.filter(
-      (w) =>
-        w.areaName.includes(areaQuery) ||
-        (w.areaCode ?? "").startsWith(areaQuery),
+    parsed.data.warnings = parsed.data.warnings.filter((w) =>
+      matchedAreas!.some(
+        (a) =>
+          a.name === w.areaName &&
+          (a.code === undefined || a.code === w.areaCode),
+      ),
     );
     parsed.data.areaFilter = { query: areaQuery, matchedAreas };
   }
@@ -471,20 +660,41 @@ export async function getWarnings(
       // would present coarser data as municipality-level.
       return err(
         "not-found",
-        "municipality-level warnings unavailable: 気象庁の集約通報に" +
-          "市町村等ブロックがありません。市町村単位の警報・注意報は不明であり、" +
+        "municipality-level warnings unavailable: " +
+          (parsed.data.municipalityUnavailableReason ??
+            "気象庁の集約通報に市町村等ブロックがありません") +
+          "。市町村単位の警報・注意報は不明であり、" +
           "警報がないことを意味しません（予報区単位の結果で代用しません）",
         parsed.source,
         "municipality-unavailable",
       );
     }
-    const matchedMunicipalities = parsed.data.municipalities.filter((a) =>
-      warningAreaMatches(a, municipalityQuery),
+    // Scope by the forecast area's prefecture when both filters are
+    // given, so a same-named municipality in another prefecture
+    // （府中市 in Tokyo vs Hiroshima) is never silently included.
+    const prefecturePrefixes = matchedAreas
+      ?.map((a) => a.code?.slice(0, 2))
+      .filter((c): c is string => c !== undefined);
+    const resolution = resolveMunicipalityQuery(
+      parsed.data.municipalities,
+      municipalityQuery,
+      prefecturePrefixes?.length ? prefecturePrefixes : undefined,
     );
+    if (resolution.status === "ambiguous" || resolution.status === "broad") {
+      return err(
+        "invalid-input",
+        `ambiguous municipality: ${resolution.message}`,
+        parsed.source,
+        "ambiguous-municipality",
+      );
+    }
+    const matchedMunicipalities = resolution.matched;
     if (matchedMunicipalities.length === 0) {
       return err(
         "not-found",
-        `unknown municipality: 「${municipalityQuery}」に一致する市町村等が` +
+        (resolution.status !== "ok" && resolution.message
+          ? `unknown municipality: ${resolution.message}。`
+          : `unknown municipality: 「${municipalityQuery}」に一致する市町村等が`) +
           `気象庁の集約通報にありません（市町村名の誤りか、集約通報の表記と` +
           `異なる可能性があります。政令市の区など細分された区域名の場合も` +
           `あります）。警報がないことを意味しません。` +
@@ -495,10 +705,12 @@ export async function getWarnings(
       );
     }
     parsed.data.municipalityWarnings =
-      parsed.data.municipalityWarnings.filter(
-        (w) =>
-          w.areaName.includes(municipalityQuery) ||
-          (w.areaCode ?? "").startsWith(municipalityQuery),
+      parsed.data.municipalityWarnings.filter((w) =>
+        matchedMunicipalities.some(
+          (a) =>
+            a.name === w.areaName &&
+            (a.code === undefined || a.code === w.areaCode),
+        ),
       );
     parsed.data.municipalityFilter = {
       query: municipalityQuery,

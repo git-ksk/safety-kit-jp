@@ -387,13 +387,29 @@ test("parseWarningBulletin: absent municipality block stays absent, malformed bl
   assert.equal(muniOnly.ok, false);
   assert.equal(muniOnly.error.kind, "parse");
   // Present-but-empty municipality block: corrupt, not all-clear.
+  // It degrades only the municipality data; forecast-area data
+  // stays usable and municipality status is unknown, not empty.
   const emptyMuni = parseWarningBulletin(
     wrap(forecast + `<Warning type="気象警報・注意報（市町村等）"></Warning>`),
     "https://example.invalid/b.xml",
   );
-  assert.equal(emptyMuni.ok, false);
-  assert.equal(emptyMuni.error.kind, "parse");
-  // Duplicate consumed blocks: refuse to silently drop one.
+  assert.equal(emptyMuni.ok, true);
+  assert.equal(emptyMuni.data.municipalityWarnings, undefined);
+  assert.match(emptyMuni.data.municipalityUnavailableReason, /市町村/);
+  assert.deepEqual(emptyMuni.data.areas.map((x) => x.name), ["神奈川県"]);
+  // Duplicate municipality blocks degrade the same way.
+  const muniBlock =
+    `<Warning type="気象警報・注意報（市町村等）">` +
+    `<Item><Kind><Status>発表警報・注意報はなし</Status></Kind>` +
+    `<Area><Name>横浜市</Name><Code>1410030</Code></Area></Item></Warning>`;
+  const dupMuni = parseWarningBulletin(
+    wrap(forecast + muniBlock + muniBlock),
+    "https://example.invalid/b.xml",
+  );
+  assert.equal(dupMuni.ok, true);
+  assert.equal(dupMuni.data.municipalityWarnings, undefined);
+  assert.match(dupMuni.data.municipalityUnavailableReason, /複数/);
+  // Duplicate forecast-area blocks: refuse to silently drop one.
   const dup = parseWarningBulletin(
     wrap(forecast + forecast),
     "https://example.invalid/b.xml",
@@ -516,4 +532,110 @@ test("warningAreaMatches matches name substring or code prefix only", () => {
   const noCode = { name: "横浜市" };
   assert.equal(warningAreaMatches(noCode, "横浜"), true);
   assert.equal(warningAreaMatches(noCode, "1410030"), false);
+});
+
+
+// Same-named municipalities in different prefectures （府中市 in
+// Tokyo/Hiroshima, 伊達市 in Hokkaido/Fukushima) must never be
+// silently matched together.
+const DUPLICATE_NAME_BULLETIN_XML =
+  `<?xml version="1.0" encoding="UTF-8"?>` +
+  `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title></Control>` +
+  `<Head><Title>集約</Title><ReportDateTime>2026-12-09T15:10:00+09:00</ReportDateTime></Head>` +
+  `<Body>` +
+  `<Warning type="気象警報・注意報（府県予報区等）">` +
+  `<Item><Kind><Status>発表警報・注意報はなし</Status></Kind>` +
+  `<Area><Name>東京都</Name><Code>130000</Code></Area></Item>` +
+  `<Item><Kind><Status>発表警報・注意報はなし</Status></Kind>` +
+  `<Area><Name>広島県</Name><Code>340000</Code></Area></Item>` +
+  `</Warning>` +
+  `<Warning type="気象警報・注意報（市町村等）">` +
+  `<Item><Kind><Name>大雨警報</Name><Code>03</Code><Status>発表</Status></Kind>` +
+  `<Area><Name>府中市</Name><Code>1320620</Code></Area></Item>` +
+  `<Item><Kind><Name>洪水警報</Name><Code>04</Code><Status>発表</Status></Kind>` +
+  `<Area><Name>府中市</Name><Code>3420820</Code></Area></Item>` +
+  `<Item><Kind><Status>発表警報・注意報はなし</Status></Kind>` +
+  `<Area><Name>伊達市</Name><Code>0123350</Code></Area></Item>` +
+  `<Item><Kind><Status>発表警報・注意報はなし</Status></Kind>` +
+  `<Area><Name>伊達市</Name><Code>0721350</Code></Area></Item>` +
+  `</Warning></Body></Report>`;
+const duplicateNameFetch = async (url) =>
+  new Response(
+    String(url).endsWith("regular.xml") ? FEED_XML : DUPLICATE_NAME_BULLETIN_XML,
+    { status: 200 },
+  );
+
+test("getWarnings municipality: same-named municipalities are ambiguous, area scopes them", async () => {
+  const ambiguous = await getWarnings({
+    municipality: "府中市",
+    fetchFn: duplicateNameFetch,
+  });
+  assert.equal(ambiguous.ok, false);
+  assert.equal(ambiguous.error.code, "ambiguous-municipality");
+  // The error names both, with codes, so the user can disambiguate.
+  assert.match(ambiguous.error.message, /府中市（コード 1320620）/);
+  assert.match(ambiguous.error.message, /府中市（コード 3420820）/);
+  // Scoped by the forecast area's prefecture: only Tokyo's 府中市.
+  const scoped = await getWarnings({
+    area: "東京",
+    municipality: "府中市",
+    fetchFn: duplicateNameFetch,
+  });
+  assert.equal(scoped.ok, true);
+  assert.deepEqual(scoped.data.municipalityFilter.matchedMunicipalities, [
+    { name: "府中市", code: "1320620" },
+  ]);
+  assert.deepEqual(
+    scoped.data.municipalityWarnings.map((w) => w.areaCode),
+    ["1320620"],
+  );
+  // A full code is unambiguous on its own.
+  const byCode = await getWarnings({
+    municipality: "3420820",
+    fetchFn: duplicateNameFetch,
+  });
+  assert.equal(byCode.ok, true);
+  assert.deepEqual(
+    byCode.data.municipalityWarnings.map((w) => w.kindName),
+    ["洪水警報"],
+  );
+  // Broad queries and short code prefixes error instead of
+  // silently matching a huge set.
+  for (const municipality of ["市", "13", "1"]) {
+    const broad = await getWarnings({
+      municipality,
+      fetchFn: duplicateNameFetch,
+    });
+    assert.equal(broad.ok, false, municipality);
+    assert.equal(broad.error.code, "ambiguous-municipality", municipality);
+  }
+  // Municipality exists but outside the scoped prefecture: loud
+  // inconsistency, not an all-clear.
+  const inconsistent = await getWarnings({
+    area: "広島",
+    municipality: "伊達市",
+    fetchFn: duplicateNameFetch,
+  });
+  assert.equal(inconsistent.ok, false);
+  assert.equal(inconsistent.error.code, "unknown-municipality");
+  assert.match(inconsistent.error.message, /範囲にはありません/);
+});
+
+test("getWarnings: malformed municipality block degrades, forecast consumers unaffected", async () => {
+  const xml = DUPLICATE_NAME_BULLETIN_XML.replace(
+    "</Warning></Body>",
+    `</Warning><Warning type="気象警報・注意報（市町村等）"></Warning></Body>`,
+  );
+  const fetchFn = async (url) =>
+    new Response(String(url).endsWith("regular.xml") ? FEED_XML : xml, {
+      status: 200,
+    });
+  const forecastOnly = await getWarnings({ fetchFn });
+  assert.equal(forecastOnly.ok, true);
+  assert.equal(forecastOnly.data.municipalityWarnings, undefined);
+  assert.match(forecastOnly.data.municipalityUnavailableReason, /複数/);
+  const muni = await getWarnings({ municipality: "府中市", fetchFn });
+  assert.equal(muni.ok, false);
+  assert.equal(muni.error.code, "municipality-unavailable");
+  assert.match(muni.error.message, /複数/);
 });

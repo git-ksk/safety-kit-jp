@@ -297,9 +297,12 @@ warnings / watch の --area は、気象庁の集約通報に載っている予�
 予報区がない場合（typo等）は「警報なし」ではなくエラーになります。
 既知の予報区で警報・注意報がない場合は、その旨と対象地域を表示します。
 --municipality は同じ集約通報の市町村等ブロックによる市町村単位の
-指定です（市町村名の部分一致または市町村コードの前方一致）。一致する
-市町村がない場合や集約通報に市町村ブロックがない場合は、予報区単位の
-結果で代用せずエラーになります。warnings では --area と併用でき、
+指定です（市町村名の部分一致または市町村コードの前方一致）。同名
+市町村が複数都道府県にある場合（府中市など）や「市」のような広すぎる
+指定は、一致した市町村名とコードを示してエラーになります（市町村
+コードで指定するか、warnings では --area と併用して都道府県で
+絞り込んでください）。一致する市町村がない場合や集約通報に市町村
+ブロックがない場合は、予報区単位の結果で代用せずエラーになります。warnings では --area と併用でき、
 予報区単位と市町村単位を分けて表示します。watch では --area / --place
 とは併用できません（市町村単位だけを監視します）。政令市の区など
 細分された区域名で載っている場合があります。
@@ -331,16 +334,23 @@ normal（警報・震度4・津波注意報・津波確認中/不明）/ critica
 <名前,緯度,経度,予報区[,半径km[,市町村]]>（半径の既定は100km）です。
 6番目に市町村を指定した地点（例: 自宅,35.4657,139.6223,神奈川,50,横浜市）
 は、その市町村単位の警報・注意報だけに一致します（予報区単位のものでは
-通知されず、集約通報にない市町村はエラーになります）。指定すると、
+通知されず、集約通報にない市町村はエラーになります）。市町村の照合は
+地点の予報区の都道府県で絞り込むため、他都道府県の同名市町村には
+一致しません。予報区と市町村の都道府県が食い違う指定もエラーです。指定すると、
 警報・注意報は地点の予報区（--area と同じ部分一致/コード前方一致）に
 一致するものだけ、地震は震源が地点から半径内にあるものだけが、地点名
 付きで通知されます（複数地点に該当する場合は1件にまとめて全地点名を
 表示）。予報区は座標から推測しないため明示が必須で、集約通報にない
-予報区はエラーになります。震源位置が不明な地震と、津波警報・注意報が
-発表中の地震（対象沿岸不明）は、距離で消さず全地点宛てに通知します。
+予報区はエラーになります。震源位置が不明な地震と、津波警報・注意報・
+津波注意報が発表中、または津波の有無が確認中の地震（対象沿岸不明）は、
+距離で消さず全地点宛てに通知します（ただし --min-scale とはAND条件で、
+震度が閾値未満の地震はこの例外でも通知されません）。
 --area とは併用できません（地点ごとの予報区が優先）。--min-scale とは
-併用できます。地点の座標は通知にも状態ファイルにも入りません
-（通知には地点名のみ、状態ファイルには設定のハッシュのみ）。地点設定を
+併用できます（AND条件）。地点の座標は通知にも状態ファイルにも入りません
+（通知には地点名のみ、状態ファイルには約1kmに丸めた座標を含む設定の
+ハッシュのみ。状態ファイルには未達通知の地点名・タイトルや単一地域・
+市町村設定が平文で残る場合があるため、機密として扱ってください。
+権限0600で書き込みます）。地点設定を
 変えると、洪水や誤解除を防ぐため両ソースとも再ベースラインされます
 （発動中のものを知りたい場合は --notify-initial）。
 --min-urgency discord=normal,macos=critical のように通知先ごとの
@@ -617,7 +627,7 @@ export async function main(
         granularity: "forecast-area",
         items: res.data.warnings,
         matchedNames: res.data.areaFilter?.matchedAreas
-          .map((a) => a.name)
+          .map((a) => (a.code ? `${a.name}（コード ${a.code}）` : a.name))
           .join("・"),
       });
     }
@@ -625,9 +635,11 @@ export async function main(
       sections.push({
         granularity: "municipality",
         items: res.data.municipalityWarnings ?? [],
-        matchedNames: res.data.municipalityFilter?.matchedMunicipalities
-          .map((a) => a.name)
-          .join("・"),
+        // Codes always shown: municipality names repeat nationwide
+          // （府中市 etc.), so the name alone does not identify scope.
+          matchedNames: res.data.municipalityFilter?.matchedMunicipalities
+            .map((a) => (a.code ? `${a.name}（コード ${a.code}）` : a.name))
+            .join("・"),
       });
     }
     const multiSection = sections.length > 1;
@@ -719,7 +731,9 @@ export async function main(
         );
       }
       for (const w of list) {
-        console.log(`- ${w.areaName}: ${w.kindName}${w.status ? ` (${w.status})` : ""}`);
+        console.log(
+          `- ${w.areaName}${w.granularity === "municipality" && w.areaCode ? `（コード ${w.areaCode}）` : ""}: ${w.kindName}${w.status ? ` (${w.status})` : ""}`,
+        );
       }
       if (section.items.length > list.length) {
         console.log(`…ほか ${section.items.length - list.length}件 (--limit で表示件数を変更)`);
@@ -1060,8 +1074,9 @@ export async function main(
       for (const spec of placeSpecs) {
         const parsedPlace = parseRegisteredPlace(spec);
         if (!parsedPlace.ok) {
+          // Never echo the spec: it contains the place coordinates.
           console.error(
-            `不明な --place 指定: ${spec}（${parsedPlace.error.message}）`,
+            `不明な --place 指定（${parsedPlace.error.message}）`,
           );
           return 2;
         }

@@ -441,7 +441,7 @@ test("warnings with no matching items reports none, exit 0, source kept", () => 
   assert.match(known.stdout, /対象地域: 上川地方/);
   assert.match(
     known.stdout,
-    /対象地域（上川地方）に該当する警報・注意報はありません。/,
+    /対象地域（上川地方（コード 012010））に該当する警報・注意報はありません。/,
   );
 });
 
@@ -474,8 +474,8 @@ test("warnings --area typo is an error, never an all-clear", () => {
 test("warnings --municipality shows municipality-level section only", () => {
   const r = run(["warnings", "--municipality", "横浜市"], { scenario: "ok" });
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /市町村単位（対象市町村: 横浜市）:/);
-  assert.match(r.stdout, /- 横浜市: 大雨警報 \(発表\)/);
+  assert.match(r.stdout, /市町村単位（対象市町村: 横浜市（コード 1410030））:/);
+  assert.match(r.stdout, /- 横浜市（コード 1410030）: 大雨警報 \(発表\)/);
   // Forecast-area items are not mixed into a municipality-only view.
   assert.doesNotMatch(r.stdout, /神奈川県:/);
   assert.doesNotMatch(r.stdout, /川崎市:/);
@@ -486,7 +486,7 @@ test("warnings --municipality shows municipality-level section only", () => {
     scenario: "ok",
   });
   assert.equal(byCode.status, 0, byCode.stderr);
-  assert.match(byCode.stdout, /- 川崎市: 強風注意報 \(継続\)/);
+  assert.match(byCode.stdout, /- 川崎市（コード 1413050）: 強風注意報 \(継続\)/);
 
   // Known municipality with no warnings: named all-clear, exit 0.
   const allClear = run(["warnings", "--municipality", "相模原市"], {
@@ -495,7 +495,7 @@ test("warnings --municipality shows municipality-level section only", () => {
   assert.equal(allClear.status, 0, allClear.stderr);
   assert.match(
     allClear.stdout,
-    /対象市町村（相模原市）に該当する警報・注意報はありません。/,
+    /対象市町村（相模原市（コード 1415020））に該当する警報・注意報はありません。/,
   );
 
   // Combined with --area: both granularities, separately labeled.
@@ -504,17 +504,17 @@ test("warnings --municipality shows municipality-level section only", () => {
     { scenario: "ok" },
   );
   assert.equal(both.status, 0, both.stderr);
-  assert.match(both.stdout, /予報区単位（対象地域: 神奈川県）:/);
+  assert.match(both.stdout, /予報区単位（対象地域: 神奈川県（コード 140000））:/);
   assert.match(both.stdout, /- 神奈川県: 大雨警報/);
-  assert.match(both.stdout, /市町村単位（対象市町村: 横浜市）:/);
-  assert.match(both.stdout, /- 横浜市: 大雨警報/);
+  assert.match(both.stdout, /市町村単位（対象市町村: 横浜市（コード 1410030））:/);
+  assert.match(both.stdout, /- 横浜市（コード 1410030）: 大雨警報/);
 
   // Localized municipality section.
   const en = run(["warnings", "--municipality", "横浜市", "--lang", "en"], {
     scenario: "ok",
   });
   assert.equal(en.status, 0, en.stderr);
-  assert.match(en.stdout, /Municipality level \(municipality: 横浜市\):/);
+  assert.match(en.stdout, /Municipality level \(municipality: 横浜市（コード 1410030）\):/);
 });
 
 test("warnings --municipality typo is an error, never an all-clear", () => {
@@ -906,7 +906,7 @@ test("watch --once --municipality watches municipality level only", (t) => {
   // changes and 藤沢市 must not notify this watcher.
   const second = run(args, { scenario: "ok-v2" });
   assert.equal(second.status, 0, second.stderr);
-  assert.match(second.stdout, /解除: 横浜市: 大雨警報/);
+  assert.match(second.stdout, /解除: 横浜市（コード 1410030）: 大雨警報/);
   assert.doesNotMatch(second.stdout, /藤沢市|千葉県/);
   // Unknown municipality: cycle fails, state untouched.
   const before = readFileSync(state, "utf8");
@@ -950,7 +950,7 @@ test("watch --once --place with municipality matches that municipality only", (t
   assert.equal(second.status, 0, second.stderr);
   // 横浜市 municipality warning cleared -> notified to 自宅. The
   // forecast-area 千葉県/東京都 changes do not match this place.
-  assert.match(second.stdout, /\[自宅\] 解除: 横浜市: 大雨警報/);
+  assert.match(second.stdout, /\[自宅\] 解除: 横浜市（コード 1410030）: 大雨警報/);
   assert.doesNotMatch(second.stdout, /千葉県: 波浪警報|東京都: 洪水警報/);
 });
 
@@ -1161,6 +1161,8 @@ test("watch --place: malformed specs, duplicates and --area combination are usag
     const r = run(args, { scenario: "ok" });
     assert.equal(r.status, 2, args.join(" "));
     assert.match(r.stderr, pattern, args.join(" "));
+    // --place errors never echo the spec (it contains coordinates).
+    assert.doesNotMatch(r.stderr, /35\.4657|139\.6223/);
     assert.deepEqual(r.requests, [], args.join(" "));
   }
 });

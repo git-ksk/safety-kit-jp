@@ -917,7 +917,9 @@ test("config binding: notifyInitial opts into new-config notifications; state va
   assert.deepEqual(normalizeWatchConfig({ area: " 神奈川 " }), {
     area: "神奈川",
   });
-  assert.deepEqual(normalizeWatchConfig({ area: "  " }), {});
+  // Blank area/municipality is rejected, never silently nationwide.
+  assert.throws(() => normalizeWatchConfig({ area: "  " }), /non-empty/);
+  assert.throws(() => normalizeWatchConfig({ municipality: "" }), /non-empty/);
 
   const state = snapshotState([heavyRain], [quake1], new Date(), {
     area: "神奈川",
@@ -1796,7 +1798,10 @@ test("parseRegisteredPlace: CLI spec parsing is strict", () => {
     "自宅,35.4657,139.6223,神奈川,-5",
     "自宅,35.4657,139.6223,神奈川,abc",
   ]) {
-    assert.equal(parseRegisteredPlace(spec).ok, false, spec);
+    const res = parseRegisteredPlace(spec);
+    assert.equal(res.ok, false, spec);
+    // Errors never echo the spec (it contains coordinates).
+    assert.doesNotMatch(res.error.message, /35\.4657|139\.6223/);
   }
 });
 
@@ -2028,7 +2033,7 @@ test("places: municipality place matches only its municipality, forecast place o
   assert.deepEqual(events[0].places, ["職場"]);
   assert.match(events[0].title, /神奈川県: 大雨警報/);
   assert.deepEqual(events[1].places, ["自宅"]);
-  assert.match(events[1].title, /横浜市: 大雨警報/);
+  assert.match(events[1].title, /横浜市（コード 1410030）: 大雨警報/);
   // Cleared municipality warning is told to the municipality place.
   const prev = snapshotState([yokohamaRain, kawasakiWind], [], new Date(), {
     places: [yokohamaHome],
@@ -2074,7 +2079,7 @@ test("pollOnce places: municipality place diffs municipality warnings, unknown m
   });
   assert.equal(second.events.length, 1);
   assert.deepEqual(second.events[0].places, ["自宅"]);
-  assert.match(second.events[0].title, /横浜市: 大雨警報/);
+  assert.match(second.events[0].title, /横浜市（コード 1410030）: 大雨警報/);
 
   // Typo'd municipality: loud config error, state untouched.
   const typo = await pollOnce({
@@ -2131,7 +2136,7 @@ test("pollOnce municipality: single-municipality watch, config binding, conflict
   });
   assert.equal(cleared.events.length, 1);
   assert.equal(cleared.events[0].kind, "warning-cleared");
-  assert.match(cleared.events[0].title, /横浜市: 大雨警報/);
+  assert.match(cleared.events[0].title, /横浜市（コード 1410030）: 大雨警報/);
 
   // Switching area -> municipality re-baselines instead of diffing
   // across granularities (no false cleared/new flood).
@@ -2231,4 +2236,236 @@ test("isValidAttribution fails closed on empty or garbage attribution", () => {
   ]) {
     assert.equal(isValidAttribution(bad), false, JSON.stringify(bad));
   }
+});
+
+
+test("places: tsunami Watch/Checking bypass radius, minScale still AND", async () => {
+  for (const tsunami of ["Warning", "Watch", "Checking"]) {
+    const events = diffState(
+      null,
+      [],
+      [{ ...farQuake, tsunami }],
+      sources,
+      { notifyInitial: true, places: [home] },
+    );
+    assert.equal(events.length, 1, tsunami);
+    assert.deepEqual(events[0].places, ["自宅"], tsunami);
+    assert.match(events[0].body, /距離によらず/, tsunami);
+  }
+  // NonEffective / None far quakes stay suppressed by radius.
+  for (const tsunami of ["NonEffective", "None"]) {
+    assert.deepEqual(
+      diffState(null, [], [{ ...farQuake, tsunami }], sources, {
+        notifyInitial: true,
+        places: [home],
+      }),
+      [],
+      tsunami,
+    );
+  }
+  // minScale is AND: a below-threshold Watch quake is not notified
+  // even though it bypasses the radius.
+  const outcome = await pollOnce({
+    prev: null,
+    sinks: [],
+    places: [home],
+    minScale: 40,
+    notifyInitial: true,
+    fetchWarnings: okWarningsWithAreas([], bulletinAreas),
+    fetchQuakes: okQuakes([{ ...farQuake, tsunami: "Watch", maxScale: 30 }]),
+    log: () => {},
+  });
+  assert.deepEqual(outcome.events, []);
+});
+
+test("pollOnce: blank area/municipality is invalid, never nationwide", async () => {
+  for (const opts of [{ area: "  " }, { municipality: "" }, { area: "" }]) {
+    let fetched = false;
+    const outcome = await pollOnce({
+      prev: null,
+      sinks: [],
+      ...opts,
+      fetchWarnings: async () => {
+        fetched = true;
+        return okWarningsWithAreas([], bulletinAreas)();
+      },
+      fetchQuakes: okQuakes([]),
+      log: () => {},
+    });
+    assert.equal(outcome.status, "fetch-failed", JSON.stringify(opts));
+    assert.match(outcome.errors[0], /non-empty/);
+    assert.equal(fetched, false);
+  }
+});
+
+test("places fingerprint rounds coordinates; state file is 0600", async () => {
+  const hash = (place) => normalizeWatchConfig({ places: [place] }).placesHash;
+  // Sub-0.01-degree moves share a fingerprint (no exact-coordinate
+  // brute force); a larger move changes it.
+  assert.equal(hash(home), hash({ ...home, lat: 35.4661, lon: 139.6229 }));
+  assert.notEqual(hash(home), hash({ ...home, lat: 35.48 }));
+  assert.notEqual(hash(home), hash({ ...home, radiusKm: 60 }));
+  const dir = await mkdtemp(join(tmpdir(), "skj-state-"));
+  const path = join(dir, "state.json");
+  const saved = await saveStateFile(path, snapshotState([], []));
+  assert.equal(saved.ok, true);
+  const { stat } = await import("node:fs/promises");
+  assert.equal((await stat(path)).mode & 0o777, 0o600);
+});
+
+const duplicateMunicipalities = [
+  { name: "府中市", code: "1320620" },
+  { name: "府中市", code: "3420820" },
+  { name: "横浜市", code: "1410030" },
+];
+const fuchuTokyo = {
+  kindName: "大雨警報", kindCode: "03", status: "発表",
+  areaName: "府中市", areaCode: "1320620", granularity: "municipality",
+};
+const fuchuHiroshima = {
+  kindName: "洪水警報", kindCode: "04", status: "発表",
+  areaName: "府中市", areaCode: "3420820", granularity: "municipality",
+};
+const okWarningsDuplicate = (municipalityWarnings) => async () => ({
+  ok: true,
+  data: {
+    title: "気象警報・注意報",
+    warnings: [],
+    areas: [
+      { name: "東京都", code: "130000" },
+      { name: "広島県", code: "340000" },
+      { name: "神奈川県", code: "140000" },
+    ],
+    municipalityWarnings,
+    municipalities: duplicateMunicipalities,
+  },
+  source: warnSource,
+});
+
+test("pollOnce places: municipality scoped by forecast-area prefecture, area validated", async () => {
+  const tokyoPlace = {
+    name: "自宅", lat: 35.67, lon: 139.48, area: "東京",
+    radiusKm: 50, municipality: "府中市",
+  };
+  const logs = [];
+  const first = await pollOnce({
+    prev: null, sinks: [], places: [tokyoPlace],
+    fetchWarnings: okWarningsDuplicate([fuchuHiroshima]),
+    fetchQuakes: okQuakes([]), log: (l) => logs.push(l),
+  });
+  assert.equal(first.status, "ok");
+  // Startup/scope log identifies the matched municipality by code.
+  assert.match(logs.join("\n"), /府中市（コード 1320620）/);
+  // Hiroshima's 府中市 warning never notifies the Tokyo place; a new
+  // Tokyo 府中市 warning does, with its code in the title.
+  const second = await pollOnce({
+    prev: first.nextState, sinks: [], places: [tokyoPlace],
+    fetchWarnings: okWarningsDuplicate([fuchuHiroshima, fuchuTokyo]),
+    fetchQuakes: okQuakes([]), log: () => {},
+  });
+  assert.equal(second.events.length, 1);
+  assert.deepEqual(second.events[0].places, ["自宅"]);
+  assert.match(second.events[0].title, /府中市（コード 1320620）: 大雨警報/);
+  // Forecast area is validated even for municipality places.
+  const badArea = await pollOnce({
+    prev: null, sinks: [],
+    places: [{ ...tokyoPlace, area: "存在しない県" }],
+    fetchWarnings: okWarningsDuplicate([]),
+    fetchQuakes: okQuakes([]), log: () => {},
+  });
+  assert.equal(badArea.status, "fetch-failed");
+  assert.match(badArea.errors[0], /存在しない県/);
+  // Prefecture inconsistency between area and municipality errors.
+  const inconsistent = await pollOnce({
+    prev: null, sinks: [],
+    places: [{ ...tokyoPlace, area: "神奈川" }],
+    fetchWarnings: okWarningsDuplicate([]),
+    fetchQuakes: okQuakes([]), log: () => {},
+  });
+  assert.equal(inconsistent.status, "fetch-failed");
+  assert.match(inconsistent.errors[0], /範囲にはありません/);
+  // Single-municipality mode: ambiguous name and broad query error
+  // with matched names/codes instead of matching everything.
+  for (const municipality of ["府中市", "市", "13"]) {
+    const outcome = await pollOnce({
+      prev: null, sinks: [], municipality,
+      fetchWarnings: okWarningsDuplicate([]),
+      fetchQuakes: okQuakes([]), log: () => {},
+    });
+    assert.equal(outcome.status, "fetch-failed", municipality);
+    assert.match(outcome.errors[0], /府中市|広すぎます|短すぎます/);
+  }
+});
+
+test("pollOnce: municipality-unavailable and unknown-after-baseline degrade to partial", async () => {
+  const first = await pollOnce({
+    prev: null, sinks: [], municipality: "横浜市",
+    fetchWarnings: okWarningsMunicipality([heavyRain], [yokohamaRain]),
+    fetchQuakes: okQuakes([quake1]), log: () => {},
+  });
+  assert.equal(first.status, "ok");
+  // Queue a pending notification to prove retries continue.
+  const prev = {
+    ...first.nextState,
+    pending: [{
+      sink: "stdout",
+      event: {
+        kind: "warning-new", key: "k", title: "保留中の通知", body: "body",
+        source: warnSource, urgency: "normal",
+      },
+      attempts: 1,
+      firstFailedAt: new Date().toISOString(),
+      lastError: "offline",
+    }],
+  };
+  const delivered = [];
+  const sink = {
+    name: "stdout",
+    send: async (event) => { delivered.push(event.title); return { ok: true }; },
+  };
+  for (const code of ["municipality-unavailable", "unknown-municipality"]) {
+    delivered.length = 0;
+    const outcome = await pollOnce({
+      prev, sinks: [sink], municipality: "横浜市",
+      fetchWarnings: async () => ({
+        ok: false,
+        error: { kind: "not-found", code, message: `${code} upstream` },
+        source: warnSource,
+      }),
+      fetchQuakes: okQuakes([quake1, quake2]),
+      log: () => {},
+    });
+    // Partial: quake diff + pending retry ran, warnings kept.
+    assert.equal(outcome.status, "partial", code);
+    assert.deepEqual(outcome.failedSources, ["warnings"], code);
+    assert.equal(outcome.events.length, 1, code);
+    assert.equal(outcome.events[0].kind, "quake-new", code);
+    assert.deepEqual(delivered, ["保留中の通知", outcome.events[0].title], code);
+    assert.deepEqual(outcome.nextState.warnings, prev.warnings, code);
+    assert.equal(outcome.pendingNotifications, 0, code);
+  }
+  // Places mode: municipality vanishing from the master after a
+  // baseline is partial, not a halt.
+  const placeFirst = await pollOnce({
+    prev: null, sinks: [], places: [yokohamaHome],
+    fetchWarnings: okWarningsMunicipality([heavyRain], [yokohamaRain]),
+    fetchQuakes: okQuakes([quake1]), log: () => {},
+  });
+  const vanished = await pollOnce({
+    prev: placeFirst.nextState, sinks: [], places: [yokohamaHome],
+    fetchWarnings: async () => ({
+      ok: true,
+      data: {
+        title: "気象警報・注意報", warnings: [heavyRain],
+        areas: bulletinAreas, municipalityWarnings: [],
+        municipalities: [{ name: "川崎市", code: "1413050" }],
+      },
+      source: warnSource,
+    }),
+    fetchQuakes: okQuakes([quake1, quake2]), log: () => {},
+  });
+  assert.equal(vanished.status, "partial");
+  assert.equal(vanished.events.length, 1);
+  assert.equal(vanished.events[0].kind, "quake-new");
+  assert.deepEqual(vanished.nextState.warnings, placeFirst.nextState.warnings);
 });
