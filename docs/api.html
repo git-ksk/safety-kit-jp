@@ -23,7 +23,7 @@ type Result&lt;T&gt; =
 <p>成功時は <code>source</code>（出典名・URL・取得時刻、発表時刻がある場合は <code>publishedAt</code>）を表示側でも併記してください。失敗時はデータをでっち上げずエラーとして扱ってください。ネットワーク取得の既定タイムアウトは10秒で、多くの関数で <code>timeoutMs</code> オプションにより変更できます。不正な入力・タイムアウト値もエラーになります。</p>
 <h2>@safety-kit-jp/core</h2>
 <table><tr><th>関数</th><th>内容</th><th>通信</th></tr>
-<tr><td><code>getWarnings(options?)</code></td><td>気象庁が現在発表中の警報・注意報。<code>area</code> で地域名（部分一致）／地域コード（前方一致）で絞り込み</td><td>要</td></tr>
+<tr><td><code>getWarnings(options?)</code></td><td>気象庁が現在発表中の警報・注意報。<code>area</code> で予報区（部分一致／コード前方一致）、<code>municipality</code> で市町村単位（<code>municipalityWarnings</code>、各項目に <code>granularity</code>）を絞り込み。未知の地域・市町村は「警報なし」ではなくエラー</td><td>要</td></tr>
 <tr><td><code>getQuakes(options?)</code></td><td>最近の地震（P2P地震情報）。<code>minScale</code>（10=震度1、30=震度3、45=震度5弱…）、<code>limit</code>（既定10、最大100）。1回の呼び出しで1リクエスト</td><td>要</td></tr>
 <tr><td><code>getHazardAt({lat, lon, layers?, zoom?, tileCache?})</code></td><td>座標がハザードマップ公表レイヤー（洪水・津波・高潮・土砂3種の全6種）で着色されているか判定。<code>status</code> は colored / not-colored / no-tile / error。公式凡例色に完全一致した場合のみ <code>depthBand</code>（浸水深区分）／<code>zone</code>（土砂の区域区分）も返す</td><td>要</td></tr>
 <tr><td><code>geocodeAddress(address, options?)</code></td><td>住所→座標候補リスト＋<code>selection</code>。一意に決まる場合（exact / normalized-match / single）だけ座標を採用し、<code>ambiguous</code> のときは勝手に選ばない</td><td>要</td></tr>

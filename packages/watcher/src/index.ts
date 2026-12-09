@@ -13,6 +13,7 @@ import {
   type Quake,
   type Result,
   type SourceInfo,
+  type WarningGranularity,
   type WarningItem,
   type WarningLocale,
   type WarningsData,
@@ -108,7 +109,15 @@ export type {
  * never persisted), and changing it re-baselines both sources like
  * an area/minScale change. A place area that matches no forecast
  * area in the bulletin is a configuration error (typo), never a
- * silent never-notify.
+ * silent never-notify. A place may instead name a municipality
+ * (RegisteredPlace.municipality): it then matches only
+ * municipality-level warnings for that municipality (never the
+ * coarser forecast-area warning for the same phenomenon, so no
+ * double notification), and an unknown municipality — or a
+ * bulletin without a municipality block — is likewise a loud
+ * configuration error, never a silent fallback to forecast-area
+ * matching. PollOptions.municipality is the single-area form of
+ * the same idea (mutually exclusive with area and places).
  * - Sink failures are logged and reported, never thrown (a sink that
  * throws is caught and treated as a failure value), and do not block
  * other sinks. The snapshot still advances after a sink failure so a
@@ -189,6 +198,12 @@ export interface WarningSnapshotEntry {
   areaCode?: string;
   status?: string;
   announcedAt?: string;
+  /**
+   * Granularity the warning was fetched at. Absent in state files
+   * written before municipality support (forecast-area only then);
+   * cleared-event place matching treats absent as forecast-area.
+   */
+  granularity?: WarningGranularity;
 }
 
 /**
@@ -227,6 +242,18 @@ export interface RegisteredPlace {
   lon: number;
   /** Forecast-area query for warnings, e.g. "神奈川" or "140000". */
   area: string;
+  /**
+   * Municipality query for warnings, e.g. "横浜市" or "1410030"
+   * (name substring / code prefix, same semantics as `area` but
+   * against the bulletin's municipality block). When set, warning
+   * matching for this place uses municipality-level warnings only
+   * and `area` is not used for matching (it stays required so the
+   * place's forecast area remains explicit in the configuration).
+   * An unknown municipality, or a bulletin with no municipality
+   * block, is a configuration error — never a silent fallback to
+   * forecast-area matching.
+   */
+  municipality?: string;
   /** Quake hypocenter radius in km (default DEFAULT_PLACE_RADIUS_KM). */
   radiusKm?: number;
 }
@@ -284,6 +311,15 @@ function validatePlaces(places: unknown): string | null {
       return `place "${name}": area (forecast-area name or code) is required and must be a non-empty string of at most 50 characters`;
     }
     if (
+      place.municipality !== undefined &&
+      (typeof place.municipality !== "string" ||
+        place.municipality.trim() === "" ||
+        place.municipality.trim().length > 50 ||
+        CONTROL_CHARS.test(place.municipality))
+    ) {
+      return `place "${name}": municipality must be a non-empty string of at most 50 characters`;
+    }
+    if (
       place.radiusKm !== undefined &&
       (typeof place.radiusKm !== "number" ||
         !Number.isFinite(place.radiusKm) ||
@@ -303,6 +339,9 @@ function normalizePlaces(places: RegisteredPlace[]): RegisteredPlace[] {
     lat: place.lat,
     lon: place.lon,
     area: place.area.trim(),
+    ...(place.municipality !== undefined
+      ? { municipality: place.municipality.trim() }
+      : {}),
     radiusKm: place.radiusKm ?? DEFAULT_PLACE_RADIUS_KM,
   }));
 }
@@ -321,24 +360,27 @@ function placesFingerprint(places: RegisteredPlace[]): string {
 
 /**
  * Parse one CLI `--place` spec:
- * `<name>,<lat>,<lon>,<area>[,<radiusKm>]`
- * e.g. `自宅,35.4657,139.6223,神奈川,50`. The name and area must not
- * contain commas. Fail-closed: any malformed field is an error
- * naming the expected format, never a guessed/defaulted place
- * (radiusKm alone has a documented default).
+ * `<name>,<lat>,<lon>,<area>[,<radiusKm>[,<municipality>]]`
+ * e.g. `自宅,35.4657,139.6223,神奈川,50` or, for municipality-level
+ * warning matching, `自宅,35.4657,139.6223,神奈川,50,横浜市`. The
+ * name, area and municipality must not contain commas. Fail-closed:
+ * any malformed field is an error naming the expected format, never
+ * a guessed/defaulted place (radiusKm alone has a documented
+ * default; municipality requires the radius field to be present,
+ * use the default value explicitly if wanted).
  */
 export function parseRegisteredPlace(spec: string): Result<RegisteredPlace> {
   const format =
-    "place must be <name>,<lat>,<lon>,<area>[,<radiusKm>] " +
-    `(e.g. 自宅,35.4657,139.6223,神奈川,50; radiusKm defaults to ${DEFAULT_PLACE_RADIUS_KM})`;
+    "place must be <name>,<lat>,<lon>,<area>[,<radiusKm>[,<municipality>]] " +
+    `(e.g. 自宅,35.4657,139.6223,神奈川,50 or 自宅,35.4657,139.6223,神奈川,50,横浜市; radiusKm defaults to ${DEFAULT_PLACE_RADIUS_KM})`;
   if (typeof spec !== "string" || spec.trim() === "") {
     return err("invalid-input", format);
   }
   const parts = spec.split(",").map((part) => part.trim());
-  if (parts.length !== 4 && parts.length !== 5) {
+  if (parts.length < 4 || parts.length > 6) {
     return err("invalid-input", `${format}, got: ${spec}`);
   }
-  const [name, latRaw, lonRaw, area, radiusRaw] = parts;
+  const [name, latRaw, lonRaw, area, radiusRaw, municipality] = parts;
   const num = (raw: string): number =>
     raw === "" ? Number.NaN : Number(raw);
   const place: RegisteredPlace = {
@@ -347,6 +389,7 @@ export function parseRegisteredPlace(spec: string): Result<RegisteredPlace> {
     lon: num(lonRaw),
     area,
     ...(radiusRaw !== undefined ? { radiusKm: num(radiusRaw) } : {}),
+    ...(municipality !== undefined ? { municipality } : {}),
   };
   const invalid = validatePlaces([place]);
   if (invalid) return err("invalid-input", `${invalid} (${format})`);
@@ -379,14 +422,33 @@ function placeMatchesWarningArea(
   return areaName.includes(place.area) || (areaCode ?? "").startsWith(place.area);
 }
 
-/** Names of places whose forecast area matches this warning. */
+/**
+ * Names of places this warning concerns. Granularity is part of
+ * the match: a place with a municipality matches only
+ * municipality-level warnings for that municipality (the coarser
+ * forecast-area warning for the same phenomenon must not also
+ * notify it), and a forecast-area place matches only forecast-area
+ * warnings (absent granularity = legacy/hand-built forecast-area
+ * item), never the municipality-level duplicates.
+ */
 function warningPlaceNames(
   places: RegisteredPlace[] | undefined,
-  w: { areaName: string; areaCode?: string },
+  w: {
+    areaName: string;
+    areaCode?: string;
+    granularity?: WarningGranularity;
+  },
 ): string[] | undefined {
   if (!places) return undefined;
   return places
-    .filter((place) => placeMatchesWarningArea(place, w.areaName, w.areaCode))
+    .filter((place) =>
+      place.municipality !== undefined
+        ? w.granularity === "municipality" &&
+          (w.areaName.includes(place.municipality) ||
+            (w.areaCode ?? "").startsWith(place.municipality))
+        : w.granularity !== "municipality" &&
+          placeMatchesWarningArea(place, w.areaName, w.areaCode),
+    )
     .map((place) => place.name);
 }
 
@@ -441,6 +503,13 @@ function quakePlaceMatch(
 export interface WatchConfig {
   /** Warning area filter (substring / code prefix); absent = nationwide. */
   area?: string;
+  /**
+   * Municipality-level warning filter (name substring / code
+   * prefix against the bulletin's municipality block). Mutually
+   * exclusive with `area` and `places`: the snapshot then contains
+   * municipality-level warnings only.
+   */
+  municipality?: string;
   /** Minimum P2P scale value for quake notification; absent = all. */
   minScale?: number;
   /**
@@ -475,6 +544,14 @@ export function normalizeWatchConfig(config: WatchConfig = {}): WatchConfig {
     throw new TypeError(`area must be a string, got ${typeof config.area}`);
   }
   if (
+    config.municipality !== undefined &&
+    typeof config.municipality !== "string"
+  ) {
+    throw new TypeError(
+      `municipality must be a string, got ${typeof config.municipality}`,
+    );
+  }
+  if (
     config.minScale !== undefined &&
     (typeof config.minScale !== "number" || !Number.isFinite(config.minScale))
   ) {
@@ -499,13 +576,27 @@ export function normalizeWatchConfig(config: WatchConfig = {}): WatchConfig {
   }
   const normalized: WatchConfig = {};
   const area = config.area?.trim();
+  const municipality = config.municipality?.trim();
   if (area && placesHash !== undefined) {
     throw new TypeError(
       "area and places cannot be combined: registered places supersede " +
         "the single-area filter (each place carries its own area)",
     );
   }
+  if (municipality && placesHash !== undefined) {
+    throw new TypeError(
+      "municipality and places cannot be combined: registered places " +
+        "carry their own area/municipality per place",
+    );
+  }
+  if (area && municipality) {
+    throw new TypeError(
+      "area and municipality cannot be combined: choose forecast-area " +
+        "or municipality-level warning matching, not both",
+    );
+  }
   if (area) normalized.area = area;
+  if (municipality) normalized.municipality = municipality;
   if (config.minScale !== undefined) normalized.minScale = config.minScale;
   if (placesHash !== undefined) normalized.placesHash = placesHash;
   return normalized;
@@ -557,8 +648,14 @@ export function warningKey(w: {
   kindCode?: string;
   areaName: string;
   areaCode?: string;
+  granularity?: WarningGranularity;
 }): string {
-  return `${w.areaCode ?? w.areaName}|${w.kindCode ?? w.kindName}`;
+  // Municipality keys carry a prefix so a municipality item can
+  // never collide with a forecast-area item (codes already differ
+  // in length, but name-only fallbacks might not). Forecast-area
+  // keys are unchanged, so existing state files stay valid.
+  const prefix = w.granularity === "municipality" ? "municipality|" : "";
+  return `${prefix}${w.areaCode ?? w.areaName}|${w.kindCode ?? w.kindName}`;
 }
 
 /**
@@ -736,6 +833,7 @@ export function snapshotState(
     if (w.areaCode !== undefined) entry.areaCode = w.areaCode;
     if (w.status !== undefined) entry.status = w.status;
     if (w.announcedAt !== undefined) entry.announcedAt = w.announcedAt;
+    if (w.granularity !== undefined) entry.granularity = w.granularity;
     warningMap[warningKey(w)] = entry;
   }
   return {
@@ -1155,6 +1253,9 @@ export function parseState(text: string): Result<WatchState> {
       Array.isArray(config) ||
       (config.area !== undefined &&
         (typeof config.area !== "string" || config.area.trim() === "")) ||
+      (config.municipality !== undefined &&
+        (typeof config.municipality !== "string" ||
+          config.municipality.trim() === "")) ||
       (config.minScale !== undefined &&
         (typeof config.minScale !== "number" ||
           !Number.isFinite(config.minScale))) ||
@@ -1164,9 +1265,12 @@ export function parseState(text: string): Result<WatchState> {
       (config.placesHash !== undefined &&
         (typeof config.placesHash !== "string" ||
           !/^[0-9a-f]{64}$/.test(config.placesHash))) ||
-      // area + placesHash is a combination normalizeWatchConfig
-      // refuses to produce.
-      (config.area !== undefined && config.placesHash !== undefined)
+      // area/municipality + placesHash, or area + municipality,
+      // are combinations normalizeWatchConfig refuses to produce.
+      (config.area !== undefined && config.placesHash !== undefined) ||
+      (config.municipality !== undefined &&
+        config.placesHash !== undefined) ||
+      (config.area !== undefined && config.municipality !== undefined)
     ) {
       return err("parse", "state file config is malformed");
     }
@@ -1189,7 +1293,12 @@ export function parseState(text: string): Result<WatchState> {
       !entry ||
       typeof entry !== "object" ||
       typeof entry.kindName !== "string" ||
-      typeof entry.areaName !== "string"
+      typeof entry.areaName !== "string" ||
+      // Absent granularity is a pre-municipality state file; a
+      // present-but-unknown value is malformed, fail-closed.
+      (entry.granularity !== undefined &&
+        entry.granularity !== "forecast-area" &&
+        entry.granularity !== "municipality")
     ) {
       return err("parse", `state file warning entry ${key} is malformed`);
     }
@@ -1339,6 +1448,14 @@ export interface PollOptions {
   sinks: NotificationSink[];
   /** Filter warnings by area name substring / area code prefix. */
   area?: string;
+  /**
+   * Watch municipality-level warnings for one municipality (name
+   * substring / code prefix). Mutually exclusive with `area` and
+   * `places`. An unknown municipality, or a bulletin without a
+   * municipality block, is a configuration error that halts the
+   * cycle — never a silent fallback to forecast-area warnings.
+   */
+  municipality?: string;
   /** Minimum P2P scale value for quakes (30=震度3, 45=震度5弱,...). */
   minScale?: number;
   /**
@@ -1491,6 +1608,22 @@ function validatePollOptions(options: PollOptions): string | null {
     return `area must be a string, got ${typeof options.area}`;
   }
   if (
+    options.municipality !== undefined &&
+    typeof options.municipality !== "string"
+  ) {
+    return `municipality must be a string, got ${typeof options.municipality}`;
+  }
+  if (
+    typeof options.area === "string" && options.area.trim() !== "" &&
+    typeof options.municipality === "string" &&
+    options.municipality.trim() !== ""
+  ) {
+    return (
+      "area and municipality cannot be combined: choose forecast-area " +
+      "or municipality-level warning matching, not both"
+    );
+  }
+  if (
     options.minScale !== undefined &&
     (typeof options.minScale !== "number" || !Number.isFinite(options.minScale))
   ) {
@@ -1503,6 +1636,15 @@ function validatePollOptions(options: PollOptions): string | null {
       return (
         "area and places cannot be combined: registered places " +
         "supersede the single-area filter (each place carries its own area)"
+      );
+    }
+    if (
+      typeof options.municipality === "string" &&
+      options.municipality.trim() !== ""
+    ) {
+      return (
+        "municipality and places cannot be combined: registered " +
+        "places carry their own area/municipality per place"
       );
     }
   }
@@ -1573,6 +1715,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   }
   const config = normalizeWatchConfig({
     area: options.area,
+    municipality: options.municipality,
     minScale: options.minScale,
     places: options.places,
   });
@@ -1585,7 +1728,9 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     MAX_QUAKE_LIMIT,
   );
   const fetchWarnings =
-    options.fetchWarnings ?? (() => getWarnings({ area: config.area }));
+    options.fetchWarnings ??
+    (() =>
+      getWarnings({ area: config.area, municipality: config.municipality }));
   // Fetch the unfiltered window and apply minScale here: the seen set
   // and the gap check must see every fetched quake, including ones
   // below the notification threshold. (Filtering in the core client
@@ -1672,11 +1817,14 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   // warnings bulletin-missing (aggregated bulletin absent from the
   // JMA feed) is an upstream anomaly and must degrade to a partial
   // cycle so quake notifications and pending retries continue. Only
-  // invalid-input and the explicit unknown-area code are config.
+  // invalid-input and the explicit unknown-area / unknown-
+  // municipality / municipality-unavailable codes are config.
   const isConfigError = (res: Result<unknown>): boolean =>
     !res.ok &&
     (res.error.kind === "invalid-input" ||
-      res.error.code === "unknown-area");
+      res.error.code === "unknown-area" ||
+      res.error.code === "unknown-municipality" ||
+      res.error.code === "municipality-unavailable");
   const configError = isConfigError(warningsRes) || isConfigError(quakesRes);
   if (failedSources.length === 2 || configError) {
     for (const e of errors) log(`[watch] ${e}; skipping cycle, state unchanged`);
@@ -1699,32 +1847,127 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       quakesCount: 0,
     };
   }
-  // Registered-place areas must exist in the bulletin: a typo'd
-  // area would otherwise silently never match a warning. This is a
-  // configuration error (halt the whole cycle, state untouched),
-  // like an unknown --area. It can only be judged when the warnings
-  // fetch succeeded; on a warnings outage the quake side still
-  // advances (partial) and the check runs on recovery. A fetcher
-  // that returns no area master cannot support places at all.
-  if (places && warningsRes.ok) {
-    const areas = warningsRes.data.areas;
-    const unknown = !Array.isArray(areas)
-      ? places
-      : places.filter(
-          (place) =>
-            !areas.some(
-              (a) =>
-                typeof a?.name === "string" &&
-                placeMatchesWarningArea(place, a.name, a.code),
-            ),
+  // Registered-place areas/municipalities must exist in the
+  // bulletin: a typo'd query would otherwise silently never match
+  // a warning. This is a configuration error (halt the whole
+  // cycle, state untouched), like an unknown --area. It can only
+  // be judged when the warnings fetch succeeded; on a warnings
+  // outage the quake side still advances (partial) and the check
+  // runs on recovery. A fetcher that returns no area/municipality
+  // master cannot support the configured matching at all. The
+  // single-municipality mode is verified the same way (the core
+  // client already errors on unknown/unavailable, but an injected
+  // fetcher bypasses that, so the data itself is checked here).
+  // `selectedWarnings` is the warning list this cycle diffs and
+  // snapshots: municipality-level only in municipality mode,
+  // forecast-area + municipality-level when any place matches by
+  // municipality (place matching is granularity-aware, so nothing
+  // double-notifies), forecast-area otherwise (unchanged).
+  let selectedWarnings: WarningItem[] | undefined;
+  if (warningsRes.ok && (places || config.municipality)) {
+    const data = warningsRes.data;
+    const problems: string[] = [];
+    const matchesQuery = (
+      master: Array<{ name: string; code?: string }> | undefined,
+      query: string,
+    ): boolean =>
+      Array.isArray(master) &&
+      master.some(
+        (a) =>
+          typeof a?.name === "string" &&
+          (a.name.includes(query) || (a.code ?? "").startsWith(query)),
+      );
+    if (config.municipality) {
+      if (
+        !Array.isArray(data.municipalityWarnings) ||
+        data.municipalityWarnings.some(
+          (w) => w?.granularity !== "municipality",
+        )
+      ) {
+        problems.push(
+          "warnings data carries no municipality-level warnings, so " +
+            "the configured municipality cannot be watched",
         );
-    if (unknown.length > 0) {
-      const message = !Array.isArray(areas)
-        ? "warnings data carries no forecast-area list, so registered " +
-          "place areas cannot be verified; skipping cycle, state unchanged"
-        : `registered place area matches no forecast area in the bulletin: ` +
-          unknown.map((place) => `"${place.name}" (area: ${place.area})`).join(", ") +
-          "; skipping cycle, state unchanged";
+      } else if (!matchesQuery(data.municipalities, config.municipality)) {
+        problems.push(
+          `municipality matches no municipality in the bulletin: ` +
+            `"${config.municipality}"`,
+        );
+      } else {
+        selectedWarnings = data.municipalityWarnings.filter(
+          (w) =>
+            w.granularity === "municipality" &&
+            (w.areaName.includes(config.municipality!) ||
+              (w.areaCode ?? "").startsWith(config.municipality!)),
+        );
+      }
+    }
+    if (places) {
+      const forecastPlaces = places.filter(
+        (place) => place.municipality === undefined,
+      );
+      const municipalityPlaces = places.filter(
+        (place) => place.municipality !== undefined,
+      );
+      if (forecastPlaces.length > 0 && !Array.isArray(data.areas)) {
+        problems.push(
+          "warnings data carries no forecast-area list, so registered " +
+            "place areas cannot be verified",
+        );
+      } else {
+        const unknown = forecastPlaces.filter(
+          (place) => !matchesQuery(data.areas, place.area),
+        );
+        if (unknown.length > 0) {
+          problems.push(
+            "registered place area matches no forecast area in the " +
+              "bulletin: " +
+              unknown
+                .map((place) => `"${place.name}" (area: ${place.area})`)
+                .join(", "),
+          );
+        }
+      }
+      if (municipalityPlaces.length > 0) {
+        if (
+          !Array.isArray(data.municipalities) ||
+          !Array.isArray(data.municipalityWarnings) ||
+          data.municipalityWarnings.some(
+            (w) => w?.granularity !== "municipality",
+          )
+        ) {
+          problems.push(
+            "warnings data carries no municipality list, so registered " +
+              "place municipalities cannot be verified (the bulletin " +
+              "may have no municipality block; not falling back to " +
+              "forecast-area matching)",
+          );
+        } else {
+          const unknown = municipalityPlaces.filter(
+            (place) => !matchesQuery(data.municipalities, place.municipality!),
+          );
+          if (unknown.length > 0) {
+            problems.push(
+              "registered place municipality matches no municipality " +
+                "in the bulletin: " +
+                unknown
+                  .map(
+                    (place) =>
+                      `"${place.name}" (municipality: ${place.municipality})`,
+                  )
+                  .join(", "),
+            );
+          } else {
+            selectedWarnings = [
+              ...data.warnings,
+              ...data.municipalityWarnings,
+            ];
+          }
+        }
+      }
+    }
+    if (problems.length > 0) {
+      const message = `${problems.join("; ")}; skipping cycle, state unchanged`;
       log(`[watch] invalid configuration: ${message}`);
       log(`[watch] ※${GENERAL_DISCLAIMER}`);
       return {
@@ -1760,7 +2003,9 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     log(`[watch] ※${GENERAL_DISCLAIMER}`);
   }
 
-  const warnings = warningsRes.ok ? warningsRes.data.warnings : [];
+  const warnings = warningsRes.ok
+    ? (selectedWarnings ?? warningsRes.data.warnings)
+    : [];
   const now = options.now?.() ?? new Date();
   if (!(now instanceof Date) || !Number.isFinite(now.getTime())) {
     const message = "now() must return a valid Date; skipping cycle, state unchanged";
@@ -1811,11 +2056,18 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       );
     } else {
       const prevConfig = normalizeWatchConfig(options.prev.config);
-      if (prevConfig.area !== config.area) {
+      if (
+        prevConfig.area !== config.area ||
+        prevConfig.municipality !== config.municipality
+      ) {
         warningsBaseline = true;
+        const describe = (c: WatchConfig): string =>
+          c.municipality
+            ? `municipality:${c.municipality}`
+            : (c.area ?? "nationwide");
         log(
           `[watch] warning area configuration changed ` +
-            `(${prevConfig.area ?? "nationwide"} -> ${config.area ?? "nationwide"}); ` +
+            `(${describe(prevConfig)} -> ${describe(config)}); ` +
             "re-baselining warnings this cycle instead of diffing across " +
             "configurations (no false cleared/new notifications)",
         );

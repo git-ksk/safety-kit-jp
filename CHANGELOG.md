@@ -13,7 +13,12 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 - オフライン避難所検索（`@safety-kit-jp/shelters` + 同梱データ
   `@safety-kit-jp/data`、都道府県別JSON、出典・取得日付き、鮮度表示）
 - 気象庁警報・注意報、P2P地震情報の取得（`@safety-kit-jp/core`、
-  fail-closed な `Result<T>`、出典・取得時刻必須）
+  fail-closed な `Result<T>`、出典・取得時刻必須）。警報は予報区単位に
+  加え集約通報の市町村等ブロックによる市町村単位も取得でき
+  （`municipality` オプション / CLI `--municipality` / MCP
+  `get_warnings` の `municipality` / watcher の市町村監視と
+  `--place` の市町村指定）、粒度は各項目の `granularity` で区別。
+  未知の市町村・市町村ブロックなしは予報区単位で代用せずエラー
 - ハザード判定（洪水・津波・高潮・土砂3種）、住所ジオコーディング、
   標高取得、地震ハザード確率（J-SHIS）
 - CLI（`shelters` / `warnings` / `quakes` / `hazard` / `elevation` /

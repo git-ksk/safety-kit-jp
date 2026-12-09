@@ -45,6 +45,10 @@ safety-kit-jp shelters --lat 35.798 --lon 139.932 --pet --radius 5
 # 現在発表中の警報・注意報（神奈川県で絞り込み）
 safety-kit-jp warnings --area 神奈川
 
+# 市町村単位（集約通報の市町村等ブロック）。--area と併用すると
+# 予報区単位と市町村単位を分けて表示。未知の市町村はエラー
+safety-kit-jp warnings --municipality 横浜市
+
 # やさしい日本語 / 英語（--lang ja|easy|en、既定 ja は従来表示のまま。
 # easy/en は重大度順（特別警報が先）で、辞書にない警報名は元の日本語＋
 # 未翻訳マーカー。watch でも --lang が使えますが地震通知は日本語のまま）
@@ -76,8 +80,11 @@ safety-kit-jp seismic --address 神奈川県横浜市西区高島2丁目
 # 警報・地震の新着をポーリング検出して中継（詳細は watcher のREADME）
 # 初回はベースライン保存のみ。--once は cron / launchd 用
 safety-kit-jp watch --once --area 神奈川
+# 市町村単位だけを監視（--area / --place とは併用不可）
+safety-kit-jp watch --once --municipality 横浜市
 # 登録地点（複数可）: 地点の予報区の警報と半径内の地震だけを地点名付きで通知
-safety-kit-jp watch --once --place 自宅,35.4657,139.6223,神奈川,50 --place 実家,43.0618,141.3545,上川地方
+# 6番目に市町村を付けた地点はその市町村単位の警報だけに一致
+safety-kit-jp watch --once --place 自宅,35.4657,139.6223,神奈川,50,横浜市 --place 実家,43.0618,141.3545,上川地方
 safety-kit-jp watch --once --dry-run --notify-initial  # 送信せず内容だけ表示
 SAFETY_KIT_JP_NTFY_URL=https://ntfy.sh/<your-topic> safety-kit-jp watch --area 神奈川 --macos
 

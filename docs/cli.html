@@ -18,12 +18,12 @@
 node packages/cli/dist/cli.js --help</code></pre>
 <table><tr><th>サブコマンド</th><th>使い方</th><th>通信</th></tr>
 <tr><td><code>shelters</code></td><td><code>(--lat &lt;緯度&gt; --lon &lt;経度&gt; | --address &lt;住所&gt;) [--type &lt;災害種別&gt;] [--pet] [--limit &lt;件数&gt;] [--radius &lt;km&gt;]</code></td><td>座標指定時は不要</td></tr>
-<tr><td><code>warnings</code></td><td><code>[--area &lt;地域名またはコード&gt;] [--limit &lt;件数&gt;] [--lang ja|easy|en]</code></td><td>要</td></tr>
+<tr><td><code>warnings</code></td><td><code>[--area &lt;地域名またはコード&gt;] [--municipality &lt;市町村名またはコード&gt;] [--limit &lt;件数&gt;] [--lang ja|easy|en]</code></td><td>要</td></tr>
 <tr><td><code>quakes</code></td><td><code>[--min-scale &lt;震度&gt;] [--limit &lt;件数&gt;]</code></td><td>要</td></tr>
 <tr><td><code>hazard</code></td><td><code>(--lat &lt;緯度&gt; --lon &lt;経度&gt; | --address &lt;住所&gt;) [--layers &lt;レイヤー,レイヤー&gt;] [--zoom &lt;2-17&gt;]</code></td><td>要（タイル）</td></tr>
 <tr><td><code>elevation</code></td><td><code>(--lat &lt;緯度&gt; --lon &lt;経度&gt; | --address &lt;住所&gt;)</code></td><td>要</td></tr>
 <tr><td><code>seismic</code></td><td><code>(--lat &lt;緯度&gt; --lon &lt;経度&gt; | --address &lt;住所&gt;) [--case AVR|MAX]</code></td><td>要</td></tr>
-<tr><td><code>watch</code></td><td><code>[--once] [--interval &lt;秒&gt;] [--area &lt;地域&gt;] [--min-scale &lt;震度&gt;] [--lang ja|easy|en] [--state &lt;パス&gt;] [--notify-initial] [--dry-run] [--stdout] [--ntfy &lt;URL&gt;] [--discord &lt;URL&gt;] [--macos]</code></td><td>要</td></tr>
+<tr><td><code>watch</code></td><td><code>[--once] [--interval &lt;秒&gt;] [--area &lt;地域&gt; | --municipality &lt;市町村&gt;] [--place &lt;名前,緯度,経度,予報区[,半径km[,市町村]]&gt;]... [--min-scale &lt;震度&gt;] [--lang ja|easy|en] [--state &lt;パス&gt;] [--notify-initial] [--dry-run] [--stdout] [--ntfy &lt;URL&gt;] [--discord &lt;URL&gt;] [--macos]</code></td><td>要</td></tr>
 <tr><td><code>update-data</code></td><td>国土地理院から最新データを取得して同梱データを更新</td><td>要</td></tr>
 </table>
 <h2>例</h2>

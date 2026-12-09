@@ -47,6 +47,7 @@ export { getWarnings } from "./warnings.js";
 export type {
   GetWarningsOptions,
   WarningArea,
+  WarningGranularity,
   WarningItem,
   WarningsData,
 } from "./warnings.js";

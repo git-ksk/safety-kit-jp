@@ -83,6 +83,7 @@ const SURFACE = {
       "SourceInfo",
       "TilePixel",
       "WarningArea",
+      "WarningGranularity",
       "WarningItem",
       "WarningLevel",
       "WarningLocale",
