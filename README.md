@@ -175,7 +175,9 @@ SAFETY_KIT_JP_NTFY_URL=https://ntfy.sh/<your-topic> \
 
 災害種別: `flood`（洪水）`landslide`（崖崩れ・土石流・地滑り）
 `storm-surge`（高潮）`earthquake`（地震）`tsunami`（津波）
-`fire`（大規模な火事）`inland-flood`（内水氾濫）`volcano`（火山現象）
+`fire`（大規模な火事）`inland-flood`（内水氾濫）`volcano`（火山現象）。
+`--type` は日本語（洪水・土砂災害・高潮・地震・津波・火災・
+内水氾濫・火山）でも指定できます。
 
 > `--type` 指定時は、その災害種別に指定された指定緊急避難場所のみを返します。
 > 指定避難所は災害種別ごとに指定されていないため除外されます

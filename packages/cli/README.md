@@ -117,6 +117,9 @@ safety-kit-jp update-data
 
 災害種別（`--type`）は `flood` / `landslide` / `storm-surge` /
 `earthquake` / `tsunami` / `fire` / `inland-flood` / `volcano` です。
+日本語（洪水・土砂災害・高潮・地震・津波・火災・内水氾濫・火山、
+正式ラベルの崖崩れ・土石流・地滑り／大規模な火事／火山現象も可）
+でも指定できます。不明な値は推測せず使い方エラーになります。
 ハザードレイヤー（`--layers`、カンマ区切り）は `flood-l2` /
 `tsunami` / `storm-surge-l2` / `landslide-debris-flow` /
 `landslide-steep-slope` / `landslide-landslide` です。省略時は土砂を

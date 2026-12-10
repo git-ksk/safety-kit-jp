@@ -324,6 +324,51 @@ test("shelters --type filters to emergency sites for that disaster", () => {
   }
 });
 
+test("shelters --type accepts Japanese disaster names", () => {
+  // Short Japanese name -> label printed in the result header.
+  const cases = [
+    ["洪水", "洪水"],
+    ["土砂災害", "崖崩れ・土石流・地滑り"],
+    ["高潮", "高潮"],
+    ["地震", "地震"],
+    ["津波", "津波"],
+    ["火災", "大規模な火事"],
+    ["内水氾濫", "内水氾濫"],
+    ["火山", "火山現象"],
+    // Full designation labels are accepted too.
+    ["崖崩れ・土石流・地滑り", "崖崩れ・土石流・地滑り"],
+    ["大規模な火事", "大規模な火事"],
+    ["火山現象", "火山現象"],
+  ];
+  for (const [name, label] of cases) {
+    const r = run(["shelters", ...YOKOHAMA, "--type", name, "--limit", "1"]);
+    assert.equal(r.status, 0, `${name}: ${r.stderr}`);
+    assert.match(r.stdout, new RegExp(`/ ${label}対応: \\d+件`), name);
+  }
+  // Japanese and English spellings select the same sites.
+  const ja = run(["shelters", ...YOKOHAMA, "--type", "津波", "--limit", "2"]);
+  const en = run(["shelters", ...YOKOHAMA, "--type", "tsunami", "--limit", "2"]);
+  assert.equal(ja.status, 0, ja.stderr);
+  assert.equal(en.status, 0, en.stderr);
+  const hits = (out) => out.split("\n").filter((l) => l.startsWith("- "));
+  assert.deepEqual(hits(ja.stdout), hits(en.stdout));
+});
+
+test("shelters --type rejects unknown Japanese names as a usage error", () => {
+  const r = run(["shelters", ...YOKOHAMA, "--type", "暴風"]);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /不明な災害種別: 暴風/);
+  // The error lists the Japanese choices as well as the English ids.
+  assert.match(r.stderr, /洪水 \| 土砂災害/);
+  assert.match(r.stderr, /flood \| landslide/);
+});
+
+test("help lists the Japanese --type names", () => {
+  const r = run(["--help"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /日本語でも指定できます: 洪水 \| 土砂災害 \| 高潮 \| 地震 \| 津波 \| 火災 \| 内水氾濫 \| 火山/);
+});
+
 test("shelters --pet shows only sourced pet-allowed sites", () => {
   const r = run(["shelters", ...YOKOHAMA, "--pet", "--limit", "5"]);
   assert.equal(r.status, 0, r.stderr);

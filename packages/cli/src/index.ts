@@ -66,6 +66,43 @@ const DISASTER_LABELS: Record<DisasterType, string> = {
   volcano: "火山現象",
 };
 
+/**
+ * Japanese aliases accepted for shelters --type, in addition to the
+ * English DISASTER_TYPES ids. The short forms （土砂災害・火災・火山）
+ * are what users naturally type; the full designation labels
+ * （崖崩れ・土石流・地滑り / 大規模な火事 / 火山現象, as printed in
+ * results and used by the source dataset) are accepted too. Matching
+ * is exact (after trimming): anything else is a usage error, never a
+ * guessed nearest type.
+ */
+const DISASTER_TYPE_ALIASES_JA = new Map<string, DisasterType>([
+  ["洪水", "flood"],
+  ["土砂災害", "landslide"],
+  ["崖崩れ・土石流・地滑り", "landslide"],
+  ["崖崩れ、土石流及び地滑り", "landslide"],
+  ["高潮", "storm-surge"],
+  ["地震", "earthquake"],
+  ["津波", "tsunami"],
+  ["火災", "fire"],
+  ["大規模な火事", "fire"],
+  ["内水氾濫", "inland-flood"],
+  ["火山", "volcano"],
+  ["火山現象", "volcano"],
+]);
+
+/** Short Japanese names for --type, for help and error messages. */
+const DISASTER_TYPE_NAMES_JA =
+  "洪水 | 土砂災害 | 高潮 | 地震 | 津波 | 火災 | 内水氾濫 | 火山";
+
+/** Parse a --type value (English id or Japanese alias); undefined if unknown. */
+function parseDisasterType(raw: string): DisasterType | undefined {
+  const value = raw.trim();
+  if ((DISASTER_TYPES as readonly string[]).includes(value)) {
+    return value as DisasterType;
+  }
+  return DISASTER_TYPE_ALIASES_JA.get(value);
+}
+
 /** Scope label for a sourced pet status （地震時のみ／指定避難所のみ等）. */
 function petScopeLabel(pet: {
   disasterTypes?: DisasterType[];
@@ -321,7 +358,9 @@ function usage(): void {
 
 災害種別 (--type): ${DISASTER_TYPES.join(" | ")}
   flood=洪水 landslide=土砂災害 storm-surge=高潮 earthquake=地震
-  tsunami=津波 fire=大規模な火事 inland-flood=内水氾濫 volcano=火山現象
+  tsunami=津波 fire=大規模な火事（火災） inland-flood=内水氾濫
+  volcano=火山現象（火山）
+  日本語でも指定できます: ${DISASTER_TYPE_NAMES_JA}
 
 --address はCSISシンプルジオコーディング実験を利用
 （https://geocode.csis.u-tokyo.ac.jp/ 、東京大学空間情報科学研究センター）
@@ -700,9 +739,12 @@ export async function main(
   }
 
   if (cmd === "shelters") {
-    const type = opts.get("type") as DisasterType | undefined;
-    if (type && !DISASTER_TYPES.includes(type)) {
-      return usageError(`不明な災害種別: ${type} (${DISASTER_TYPES.join(" | ")})`);
+    const rawType = opts.get("type");
+    const type = rawType === undefined ? undefined : parseDisasterType(rawType);
+    if (rawType !== undefined && type === undefined) {
+      return usageError(
+        `不明な災害種別: ${rawType} (${DISASTER_TYPES.join(" | ")} / ${DISASTER_TYPE_NAMES_JA})`,
+      );
     }
     const limit = numOpt(opts, "limit", { integer: true, min: 1 });
     if (!limit.ok) {
