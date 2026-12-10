@@ -1,38 +1,13 @@
 /**
- * safety-kit-jp offline PWA — service worker.
- *
- * Offline strategy:
- * - App shell (HTML/CSS/JS/manifest/icons) is precached on install, so
- *   the app itself opens with no network.
- * - Prefecture data JSON (~24MB for all 47) is NEVER precached. Each
- *   prefecture file is runtime-cached on first fetch (stale-while-
- *   revalidate): offline search works for prefectures the user actually
- *   loaded while online, and online visits refresh the cached copy.
- *   The small pet-status overlay (data/pet-status.json) uses the same
- *   runtime data cache, so pet display also works offline once loaded.
- * - Only same-origin GET requests are handled. Cross-origin requests
- *   (the explicit, user-pressed CSIS address search and hazard tile
- *   fetches) pass through untouched: never cached, never stored.
- * - data/pet-status.json is network-first and NEVER written to the
- *   cache by this worker: the page validates the overlay (sourced
- *   records only) and only then stores it explicitly, so a corrupt
- *   200 response cannot overwrite the good on-device copy through
- *   stale-while-revalidate. Offline, the page-validated cached copy
- *   is served as-is.
- * - Cache cleanup is scoped to this app's own cache-name prefix
- *   ("safety-kit-jp-"): Cache Storage is shared per origin, and other
- *   apps on the same origin must never lose their caches to us.
- * - Explicit forced refresh: non-navigation requests with
- *   cache:"reload"/"no-store" (sent by the app's refresh button) bypass
- *   the caches and go to the network only. The page validates what it
- *   got and then writes Cache Storage itself, so a failed or corrupt
- *   refresh leaves the previously saved copy untouched and the failure
- *   is reported instead of silently serving stale data as "updated".
+ * Offline shell is installed as one version and never rewritten by a page
+ * or a routine fetch. Data Cache Storage is written only by the page
+ * after validation; the worker can serve saved entries but never save
+ * an unvalidated HTTP 200. Other origins pass through untouched.
  */
 // Keep in sync with the cache constants in logic.js (a test asserts
 // this; a classic service worker cannot import the ES module).
 const CACHE_PREFIX = "safety-kit-jp-";
-const SHELL_CACHE = "safety-kit-jp-shell-v11";
+const SHELL_CACHE = "safety-kit-jp-shell-v12";
 const DATA_CACHE = "safety-kit-jp-data-v1";
 
 const SHELL_FILES = [
@@ -47,13 +22,50 @@ const SHELL_FILES = [
   "icons/icon-512.png",
 ];
 
+const scope = self.registration.scope;
+const SHELL_URLS = SHELL_FILES.map((file) => new URL(file, scope).href);
+
+/** Check before storing any part of the new version. */
+async function readShell(url) {
+  const response = await fetch(url, { cache: "no-store", redirect: "error" });
+  const pathname = new URL(url).pathname;
+  const mime = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+  const expected = pathname.endsWith(".js") ? /^(?:text|application)\/(?:java|ecma)script$/
+    : pathname.endsWith(".css") ? /^text\/css$/
+    : pathname.endsWith(".webmanifest") ? /^application\/(?:manifest\+json|json)$/
+    : pathname.endsWith(".svg") ? /^image\/svg\+xml$/
+    : pathname.endsWith(".png") ? /^image\/png$/
+    : /^text\/html$/;
+  if (response.status !== 200 || response.type !== "basic" || !expected.test(mime ?? "")) {
+    throw new Error("Invalid app shell response: " + pathname);
+  }
+  if (pathname.endsWith(".js") || pathname.endsWith(".css")) {
+    const body = (await response.clone().text()).trimStart();
+    if (!body || body.startsWith("<")) throw new Error("Invalid app shell body: " + pathname);
+  } else if (expected.test("text/html")) {
+    const html = await response.clone().text();
+    // Our own entry point has a search control and loads the app module.
+    // An HTTP-200 hosting error page must not activate a new shell.
+    if (!/<button\s[^>]*\bid=["']search["']/i.test(html) ||
+        !/<script\s[^>]*\btype=["']module["'][^>]*\bsrc=["'](?:\.\/)?app\.js["']/i.test(html)) {
+      throw new Error("Invalid app entry page: " + pathname);
+    }
+  } else if (pathname.endsWith(".webmanifest")) {
+    const manifest = await response.clone().json();
+    if (!manifest || typeof manifest.start_url !== "string") {
+      throw new Error("Invalid app manifest: " + pathname);
+    }
+  }
+  return response;
+}
+
 self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches
-      .open(SHELL_CACHE)
-      .then((cache) => cache.addAll(SHELL_FILES))
-      .then(() => self.skipWaiting()),
-  );
+  event.waitUntil((async () => {
+    const responses = await Promise.all(SHELL_URLS.map(readShell));
+    const cache = await caches.open(SHELL_CACHE);
+    await Promise.all(SHELL_URLS.map((url, i) => cache.put(url, responses[i])));
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener("activate", (event) => {
@@ -78,70 +90,34 @@ self.addEventListener("activate", (event) => {
   );
 });
 
-function isCacheable(response) {
-  return response && response.status === 200 && response.type === "basic";
-}
-
-/** Return the cached copy immediately; refresh it in the background. */
-function staleWhileRevalidate(event, cacheName) {
-  return caches.open(cacheName).then(async (cache) => {
-    const cached = await cache.match(event.request);
-    const network = fetch(event.request)
-      .then((response) => {
-        if (isCacheable(response)) {
-          event.waitUntil(cache.put(event.request, response.clone()));
-        }
-        return response;
-      })
-      .catch(() => cached);
-    return cached ?? network;
-  });
-}
-
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   if (request.method !== "GET") return;
   const url = new URL(request.url);
-  if (url.origin !== self.location.origin) return;
+  if (url.origin !== self.location.origin || !url.href.startsWith(scope)) return;
 
-  if (
-    request.mode !== "navigate" &&
-    (request.cache === "reload" || request.cache === "no-store")
-  ) {
-    // Forced refresh (see header): network only, no cache read/write
-    // here. A network failure rejects, so the page can report it and
-    // keep its previously saved copy.
-    event.respondWith(fetch(request));
-    return;
-  }
-  if (/\/data\/pet-status\.json$/.test(url.pathname)) {
-    // Validate-before-save (see header): network first, no cache
-    // write here; offline falls back to the copy the page stored
-    // after validation. No cached copy -> reject, so the page
-    // reports the overlay as unavailable instead of inventing data.
-    event.respondWith(
-      fetch(request).catch(async (error) => {
+  if (/\/data\/[^/]+\.json$/.test(url.pathname)) {
+    if (request.cache === "reload" || request.cache === "no-store") {
+      event.respondWith(fetch(request));
+      return;
+    }
+    if (/\/data\/pet-status\.json$/.test(url.pathname)) {
+      // Keep the existing overlay policy: network first, offline fallback.
+      event.respondWith(fetch(request).catch(async (error) => {
         const cached = await caches.match(request, { cacheName: DATA_CACHE });
         if (cached) return cached;
         throw error;
-      }),
-    );
+      }));
+    } else {
+      event.respondWith((async () =>
+        (await caches.match(request, { cacheName: DATA_CACHE })) ?? fetch(request))());
+    }
     return;
   }
-  if (/\/data\/[^/]+\.json$/.test(url.pathname)) {
-    // Prefecture data + manifest + pet-status overlay: runtime cache
-    // only, never precached.
-    event.respondWith(staleWhileRevalidate(event, DATA_CACHE));
-    return;
+
+  url.search = "";
+  if (SHELL_URLS.includes(url.href)) {
+    event.respondWith((async () =>
+      (await caches.match(url.href, { cacheName: SHELL_CACHE })) ?? readShell(url.href))());
   }
-  if (request.mode === "navigate") {
-    // App shell navigation: network first, cached shell when offline.
-    event.respondWith(
-      fetch(request).catch(() =>
-        caches.match("index.html", { cacheName: SHELL_CACHE }),
-      ),
-    );
-    return;
-  }
-  event.respondWith(staleWhileRevalidate(event, SHELL_CACHE));
 });

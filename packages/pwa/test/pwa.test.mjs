@@ -314,7 +314,7 @@ test("service worker precaches only the shell, never prefecture data", () => {
     assert.ok(existsSync(join(publicDir, file)), `missing shell file ${file}`);
   }
   assert.ok(!shellBlock.includes("data/"), "prefecture data must not be precached");
-  assert.ok(sw.includes("staleWhileRevalidate"), "data uses runtime cache");
+  assert.ok(!sw.includes("staleWhileRevalidate"), "worker does not overwrite validated data");
   // The service worker duplicates logic.js cache constants (classic
   // script, no imports); they must agree exactly.
   assert.equal(sw.match(/CACHE_PREFIX = "([^"]+)"/)[1], CACHE_PREFIX);
@@ -355,10 +355,9 @@ test("cache cleanup is scoped to this app's prefix, never other apps", () => {
   assert.ok(activate.includes("key !== DATA_CACHE"));
 });
 
-test("refreshPlan covers shell + manifest + pet overlay + selected prefecture only", () => {
+test("refreshPlan contains only data, never the app shell", () => {
   const plan = refreshPlan("14");
-  assert.deepEqual(plan.shell, SHELL_FILES);
-  assert.ok(!plan.shell.some((f) => f.includes("data/")), "no data in shell");
+  assert.equal(plan.shell, undefined);
   assert.equal(plan.manifest, "data/manifest.json");
   assert.equal(plan.pet, "data/pet-status.json");
   assert.equal(plan.prefecture, "data/14.json");
@@ -373,7 +372,6 @@ test("forced refresh bypasses caches, validates before replacing saved data", ()
   // so a refresh can never silently serve the stale copy as "updated".
   assert.ok(sw.includes('request.cache === "reload"'));
   assert.ok(sw.includes('request.cache === "no-store"'));
-  assert.ok(sw.includes('request.mode !== "navigate"'));
 
   const html = readPublic("index.html");
   assert.ok(html.includes('id="refresh-data"'), "refresh button exists");
@@ -389,6 +387,7 @@ test("forced refresh bypasses caches, validates before replacing saved data", ()
   // A pending new service worker is disclosed, not claimed as latest.
   assert.ok(app.includes("registration.waiting"));
   assert.ok(app.includes("再読み込みすると有効になります"));
+  assert.ok(app.includes("検証が完了するまでは現在の版を使います"));
   assert.ok(app.includes("オフラインのため更新できません"), "offline is honest");
   assert.ok(app.includes("保存済みのデータは変更していません"), "failure keeps saved data");
   // Validation must happen before any cache write in the refresh path.
@@ -901,15 +900,12 @@ test("pet overlay load is timeout-bounded, deduped, non-blocking without filter"
     "non-filtered search retries overlay in background");
 });
 
-test("service worker never SWR-overwrites pet-status (validate-before-save)", () => {
-  const sw = readPublic("service-worker.js");
-  const petIdx = sw.indexOf("pet-status\\.json");
-  const dataIdx = sw.indexOf("[^/]+\\.json");
-  assert.ok(petIdx !== -1 && dataIdx !== -1 && petIdx < dataIdx,
-    "pet-status is handled before the generic data SWR rule");
-  const petBlock = sw.slice(petIdx, dataIdx);
-  assert.ok(!petBlock.includes("cache.put"), "SW does not cache pet-status");
-  assert.ok(petBlock.includes("caches.match"), "offline fallback to validated copy");
+test("force refresh cannot write to the versioned shell cache", () => {
+  const app = readPublic("app.js");
+  const refresh = app.slice(app.indexOf("async function onForceRefresh"), app.indexOf("function renderPetLine"));
+  assert.ok(!refresh.includes("SHELL_CACHE"));
+  assert.ok(!refresh.includes("plan.shell"));
+  assert.ok(refresh.includes("アプリ本体の更新は別管理です"));
 });
 
 test("schematic map projects north/east with north up and numbered points", () => {

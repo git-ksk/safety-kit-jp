@@ -275,7 +275,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v11";
+export const SHELL_CACHE = "safety-kit-jp-shell-v12";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 /** App-shell files precached by the service worker (never data files). */
@@ -384,18 +384,17 @@ export function cacheBustingUrl(url, token) {
 }
 
 /**
- * What an explicit forced refresh re-fetches: the whole app shell, the
+ * What an explicit forced data refresh re-fetches: the
  * data manifest (attribution + retrievedAt), the pet-status overlay,
  * and the selected prefecture's data file. Other prefectures already cached on-device
  * are intentionally not refreshed (they update when selected and
- * refreshed, or via stale-while-revalidate on a later visit).
+ * refreshed).
  * Throws on an unknown prefecture code instead of guessing a URL.
  */
 export function refreshPlan(prefectureCode) {
   const pref = PREFECTURES.find((p) => p.code === prefectureCode);
   if (!pref) throw new Error(`不明な都道府県コードです: ${prefectureCode}`);
   return {
-    shell: [...SHELL_FILES],
     manifest: "data/manifest.json",
     pet: "data/pet-status.json",
     prefecture: `data/${pref.code}.json`,
