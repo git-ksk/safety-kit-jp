@@ -13,7 +13,7 @@ timestamps, and never fabricates data on failure.
 
 日本の防災データを開発者が組み込める形にした、オフライン優先の基盤です。
 指定緊急避難場所・指定避難所データは同梱されているため通信なしで検索でき、
-気象庁の警報・注意報・津波警報等と最近の地震情報も取得できます。
+気象庁の警報・注意報・津波警報等・台風解析／進路予報と最近の地震情報も取得できます。
 
 ## 設計原則
 
@@ -66,7 +66,7 @@ timestamps, and never fabricates data on failure.
 
 | パッケージ | 内容 |
 | --- | --- |
-| `@safety-kit-jp/core` | 共通型、気象庁警報・津波警報等クライアント、P2P地震情報クライアント、座標ハザード判定、住所ジオコーディング、標高取得、地震ハザード確率取得 |
+| `@safety-kit-jp/core` | 共通型、気象庁警報・津波警報等・台風情報クライアント、P2P地震情報クライアント、座標ハザード判定、住所ジオコーディング、標高取得、地震ハザード確率取得 |
 | `@safety-kit-jp/data` | 同梱避難所データ（都道府県別JSON）＋更新スクリプト |
 | `@safety-kit-jp/shelters` | オフライン避難所検索（距離順・災害種別フィルタ・ペット同行可否フィルタ） |
 | `@safety-kit-jp/cli` | コマンドラインインターフェース |
@@ -145,6 +145,11 @@ node packages/cli/dist/cli.js quakes --min-scale 3
 node packages/cli/dist/cli.js tsunami
 node packages/cli/dist/cli.js tsunami --area 宮城県
 
+# 台風解析・予報情報（VPTW60〜65。実況・予報円／暴風警戒域。電文なし・
+# 取消・消滅等・鮮度注意は「台風なし／接近なし」とは表示しません。
+# 予報円は中心が入る確率70%の円で台風の大きさではありません）
+node packages/cli/dist/cli.js typhoon
+
 # 座標のハザード判定（洪水・津波・高潮。土砂災害3種は利用条件確認のうえ --include-landslide で有効化）
 # 着色なし・タイルなしは安全を意味しません
 node packages/cli/dist/cli.js hazard --lat 35.4657 --lon 139.6223
@@ -197,7 +202,7 @@ SAFETY_KIT_JP_NTFY_URL=https://ntfy.sh/<your-topic> \
 ## 使い方（ライブラリ）
 
 ```ts
-import { getWarnings, getQuakes, getTsunami, getHazardAt, geocodeAddress, getElevation, getSeismicHazard } from "@safety-kit-jp/core";
+import { getWarnings, getQuakes, getTsunami, getTyphoons, getHazardAt, geocodeAddress, getElevation, getSeismicHazard } from "@safety-kit-jp/core";
 import { searchShelters } from "@safety-kit-jp/shelters";
 
 const shelters = searchShelters({ lat: 35.4657, lon: 139.6223, disasterType: "tsunami" });
@@ -259,6 +264,17 @@ if (tsunami.ok) {
   console.log(tsunami.source); // 出典：気象庁と取得・発表時刻
 }
 
+// 台風解析・予報情報（VPTW60〜65、随時長期フィード extra_l.xml）。
+// 複数台風は typhoons 配列で返る。電文なし（no-bulletin-in-feed）・
+// 取消（cancelled）・消滅（ended）・鮮度注意（stale、発表から6時間超）は
+// 「台風なし／接近なし」ではない。古い電文は staleBulletins に番号・最終発表時刻等のみを返し、
+// 現在の件数に含めません。予報円は中心が70%の確率で入る円
+const typhoons = await getTyphoons();
+if (typhoons.ok) {
+  console.log(typhoons.data.state, typhoons.data.activeCount);
+  console.log(typhoons.source); // 出典：気象庁と取得・発表時刻
+}
+
 const warnings = await getWarnings({ area: "神奈川" });
 if (!warnings.ok) {
   // fail-closed: データをでっち上げず、エラーとして扱う
@@ -295,6 +311,8 @@ AIエージェントから避難所検索・警報・地震・津波警報等・
 ツール: `search_shelters`（オフライン）/ `get_warnings` / `get_quakes` /
 `get_tsunami`（津波警報・注意報・予報。電文なし・取消・期限切れは
 「警報なし」とは表示せず、巨大・高いは数値化しません）/
+`get_typhoons`（台風解析・予報情報。電文なし・取消・消滅等・鮮度注意は
+「台風なし／接近なし」とは表示せず、予報円は中心が入る確率70%の円）/
 `get_hazard`（着色なし・タイルなしは安全を意味しません）/
 `geocode_address`（住所→座標候補。`ambiguous` のときは勝手に選ばない）/
 `get_elevation`（座標の標高。データが無い地点は不明であり0mではない）/
@@ -391,6 +409,12 @@ python3 -m http.server 8080 --directory packages/pwa/dist
   最新の可否・条件は各市町村にご確認ください。
 - **警報・注意報**: 気象庁 防災情報XML（PULL型）
   https://www.data.jma.go.jp/developer/xml/feed/regular.xml
+- **台風解析・予報情報**: 気象庁 防災情報XML（PULL型、随時長期フィード
+  extra_l.xml の電文 VPTW60〜65）
+  https://www.data.jma.go.jp/developer/xml/feed/extra_l.xml
+  出典：気象庁。電文なし・取消・消滅・鮮度注意は「台風なし／接近なし」を
+  意味しません。予報円は中心が70%の確率で入る円で、台風の大きさでは
+  ありません
 - **津波警報・注意報・予報**: 気象庁 防災情報XML（PULL型、地震火山
   長期フィード eqvol_l.xml の電文 VTSE41/VTSE42）
   https://www.data.jma.go.jp/developer/xml/feed/eqvol_l.xml

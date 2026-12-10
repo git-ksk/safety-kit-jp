@@ -23,6 +23,7 @@ import {
   getQuakes,
   getSeismicHazard,
   getTsunami,
+  getTyphoons,
   getWarnings,
   isWarningLocale,
   type DisasterType,
@@ -31,6 +32,8 @@ import {
   type JshisCase,
   type Result,
   type TsunamiGrade,
+  type TyphoonAnalysisPoint,
+  type TyphoonWindArea,
   type SourceInfo,
   type WarningLocale,
 } from "@safety-kit-jp/core";
@@ -172,6 +175,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   warnings: ["area", "municipality", "limit", "lang", "json", "quiet"],
   quakes: ["min-scale", "limit", "json", "quiet"],
   tsunami: ["area", "limit", "json", "quiet"],
+  typhoon: ["limit", "json", "quiet"],
   hazard: ["lat", "lon", "address", "layers", "zoom", "include-landslide", "json", "quiet"],
   elevation: ["lat", "lon", "address", "json", "quiet"],
   seismic: ["lat", "lon", "address", "case", "json", "quiet"],
@@ -335,6 +339,7 @@ function usage(): void {
   safety-kit-jp warnings [--area <地域名またはコード>] [--municipality <市町村名またはコード>] [--limit <件数>] [--lang ja|easy|en] [--json] [--quiet]
   safety-kit-jp quakes [--min-scale <震度>] [--limit <件数>] [--json] [--quiet]
   safety-kit-jp tsunami [--area <津波予報区名またはコード>] [--limit <件数>] [--json] [--quiet]
+  safety-kit-jp typhoon [--limit <件数>] [--json] [--quiet]
   safety-kit-jp hazard (--lat <緯度> --lon <経度> | --address <住所>) [--layers <レイヤー,レイヤー>] [--zoom <2-17>] [--include-landslide] [--json] [--quiet]
   safety-kit-jp elevation (--lat <緯度> --lon <経度> | --address <住所>) [--json] [--quiet]
   safety-kit-jp seismic (--lat <緯度> --lon <経度> | --address <住所>) [--case AVR|MAX] [--json] [--quiet]
@@ -425,6 +430,17 @@ tsunami は気象庁の津波警報・注意報・予報（電文VTSE41/VTSE42�
 --limit で切り詰める場合は深刻度順（区分不明は注意報・予報・解除
 より先）に表示し、省略件数と区分を明記します。
 
+typhoon は気象庁の台風解析・予報情報（電文VPTW60〜65）を随時長期
+フィードの台風ごとの最新通常電文から表示します（訓練・試験電文は
+除きます）。実況・推定1時間後・予報（予報円中心と半径・暴風警戒域）
+を表示し、フィードの確認範囲は常に表示します。電文なし・取消は
+台風が存在しない・接近していないことの証明ではなく、その旨を明記
+します。消滅等（ended）の最終電文と、発表から6時間以上過ぎた電文
+（鮮度注意）は明記し、現在の台風・現在の位置とは表示しません。
+予報円は中心が入る確率70%の円で台風の大きさではありません。
+暴風域・強風域・暴風警戒域の記載がないことは、暴風・強風の危険が
+ないことを意味しません。--limit は表示する電文件数の上限です。
+
 watch は警報・地震の新着をポーリングで検出し、ntfy / Discord /
 macOS通知へ中継します（既定は標準出力、5分間隔・最小60秒）。
 初回はベースラインとして状態を保存するだけで通知しません
@@ -484,13 +500,13 @@ partial として警報・地震の通知を続け、津波の状態は不明と
 送信されず、その旨が表示されます（設定確認にはなりません）。
 
 --json は照会系サブコマンド（shelters / warnings / quakes / tsunami /
-hazard / elevation / seismic）で、Result型（ok / data または error /
+typhoon / hazard / elevation / seismic）で、Result型（ok / data または error /
 source / disclaimer）をそのままJSONで標準出力へ出します。出典・免責は
 JSON内にも保持され、省略されません。エラー時もJSONを標準出力へ出し、
 終了コード（1=取得失敗等、2=使い方の誤り・住所候補が曖昧）で成否を
 判定してください。--address 指定時は住所検索のResultを geocode フィールド
 に併記します。表示専用オプションは黙って無視せずエラーにします
-（warnings / tsunami の --limit、warnings の --lang easy|en は --json と
+（warnings / tsunami / typhoon の --limit、warnings の --lang easy|en は --json と
 併用不可。shelters / quakes の --limit は取得件数自体に効くため併用可）。
 watch（継続的な通知中継）と update-data（データ更新の実行）には
 --json はありません。
@@ -1146,6 +1162,236 @@ export async function main(
       "※ 電文に載っていない沿岸については不明であり、津波警報・注意報が" +
         "ないことを意味しません。",
     );
+    printFooter(res.source, quiet);
+    return 0;
+  }
+
+
+  if (cmd === "typhoon") {
+    const limitOpt = numOpt(opts, "limit", { integer: true, min: 1 });
+    if (!limitOpt.ok) {
+      return usageError(limitOpt.error);
+    }
+    if (json && limitOpt.value !== undefined) {
+      return usageError(
+        "--json では --limit は使えません（表示の切り詰めではなくResult全体を出力します）",
+      );
+    }
+    const res = await getTyphoons();
+    if (json) return emitJsonResult(res);
+    if (!res.ok) return failResult(res, false, quiet);
+    const data = res.data;
+    const coverageLine =
+      `フィード確認: エントリ ${data.feedCoverage.entriesChecked}件、` +
+      `期間 ${data.feedCoverage.oldestEntryUpdated ?? "不明"} 〜 ` +
+      `${data.feedCoverage.newestEntryUpdated ?? "不明"}`;
+    const coord = (c: { lat: number; lon: number }): string =>
+      `${c.lat >= 0 ? "北緯" : "南緯"}${Math.abs(c.lat)}度` +
+      `${c.lon >= 0 ? "東経" : "西経"}${Math.abs(c.lon)}度`;
+    const movement = (p: {
+      movementDirection?: string;
+      movementDirectionCondition?: string;
+      movementSpeedKmh?: number;
+      movementSpeedCondition?: string;
+    }): string => {
+      const dir = p.movementDirection
+        ? `${p.movementDirection}へ`
+        : p.movementDirectionCondition
+          ? `方向${p.movementDirectionCondition}`
+          : "";
+      const speed =
+        p.movementSpeedKmh !== undefined
+          ? `${p.movementSpeedKmh}km/h`
+          : (p.movementSpeedCondition ?? "");
+      const text = [dir, speed].filter(Boolean).join(" ");
+      return text ? `移動 ${text}` : "移動 不明";
+    };
+    const wind = (p: {
+      centralPressureHpa?: number;
+      maxWindSpeedMs?: number;
+      maxWindSpeedCondition?: string;
+      maxGustSpeedMs?: number;
+    }): string =>
+      [
+        p.centralPressureHpa !== undefined
+          ? `中心気圧 ${p.centralPressureHpa}hPa`
+          : "中心気圧 不明",
+        p.maxWindSpeedMs !== undefined
+          ? `最大風速 ${p.maxWindSpeedMs}m/s` +
+            (p.maxWindSpeedCondition ? `（${p.maxWindSpeedCondition}）` : "")
+          : "最大風速 不明",
+        p.maxGustSpeedMs !== undefined
+          ? `最大瞬間風速 ${p.maxGustSpeedMs}m/s`
+          : "最大瞬間風速 不明",
+      ].join(" ");
+    const areaText = (area: TyphoonWindArea): string =>
+      `${area.type}: ` +
+      (area.axes.length > 0
+        ? area.axes
+            .map((axis) => {
+              const where = axis.direction
+                ? `${axis.direction}側`
+                : (axis.condition ?? "方向不明");
+              const radius =
+                axis.radiusKm !== undefined
+                  ? `${axis.radiusKm}km`
+                  : (axis.radiusCondition ?? "半径不明");
+              return `${where} ${radius}`;
+            })
+            .join("、")
+        : "電文に軸の記載なし（不明）");
+    const analysisLine = (
+      label: string,
+      p: TyphoonAnalysisPoint,
+    ): string =>
+      `  ${label} ${p.validTime}: ` +
+      [
+        [p.cycloneClass, p.sizeClass, p.intensityClass]
+          .filter(Boolean)
+          .join(" ") || "階級不明",
+        p.center
+          ? `中心 ${coord(p.center)}` +
+            (p.centerCondition ? `（${p.centerCondition}）` : "")
+          : "中心位置 不明",
+        p.location ?? "存在域 不明",
+        movement(p),
+        wind(p),
+      ].join(" ");
+    console.log(
+      `台風解析・予報情報（VPTW60〜65）: 状態 ${data.state}` +
+        `（電文 ${data.typhoons.length}件: 消滅等フラグなし ${data.activeCount}件、` +
+        `消滅等 ${data.endedCount}件、取消 ${data.cancelledCount}件）`,
+    );
+    console.log(coverageLine);
+    if (data.skippedNonOperational > 0) {
+      console.log(
+        `※ 訓練・試験電文 ${data.skippedNonOperational}件は除きました。`,
+      );
+    }
+    if (data.staleBulletins.length > 0) {
+      console.log("最新状況は未確認（鮮度注意。発表から6時間超）:");
+      for (const b of data.staleBulletins) {
+        const identifier = b.number ? `台風第${b.number}号` : b.eventId ?? "番号不明";
+        console.log(
+          `- ${identifier} 最終発表: ${b.reportDateTime ?? "不明"}` +
+            (b.ended ? "（最終電文では消滅等）" : ""),
+        );
+      }
+    }
+    if (data.stale) {
+      console.log(
+        "⚠ 最新の電文でも発表から6時間以上過ぎています（鮮度注意）。" +
+          "配信の遅延・停止の可能性があるため、現在の状態とは限らないもの" +
+          "として公式情報をご確認ください。",
+      );
+    }
+    if (data.state === "no-bulletin-in-feed") {
+      console.log(
+        "長期フィード内に台風解析・予報情報（VPTW60〜65）の電文がありません。",
+      );
+      console.log(
+        "※ これは台風が存在しない・接近していないことの証明ではありません" +
+          "（フィードの確認範囲は有限で、配信遅延・停止があり得ます）。" +
+          "公式情報をご確認ください。",
+      );
+      printFooter(res.source, quiet);
+      return 0;
+    }
+    if (data.state === "cancelled") {
+      console.log(
+        "※ 最新の電文は取消（InfoType=取消）です。直前の台風情報は取り消されて" +
+          "おり、台風の消滅や接近なしの証明ではありません。現在の状態はこの" +
+          "電文からは分かりません。公式情報をご確認ください。",
+      );
+      printFooter(res.source, quiet);
+      return 0;
+    }
+    const limit = limitOpt.value ?? data.typhoons.length;
+    for (const b of data.typhoons.slice(0, limit)) {
+      const title = [
+        b.number ? `台風第${b.number}号` : "熱帯低気圧等（台風番号なし）",
+        b.name
+          ? b.name + (b.nameKana ? `（${b.nameKana}）` : "")
+          : b.nameKana
+            ? `（${b.nameKana}）`
+            : undefined,
+        b.eventId ? `[${b.eventId}]` : undefined,
+      ]
+        .filter(Boolean)
+        .join(" ");
+      console.log(
+        `- ${title} 発表: ${b.reportDateTime ?? "不明"}` +
+          (b.serial ? ` 情報番号: ${b.serial}` : "") +
+          (b.infoType !== "発表" ? ` （${b.infoType}）` : ""),
+      );
+      if (b.remark) console.log(`  付加事項: ${b.remark}`);
+      if (b.ended) {
+        console.log(
+          "  ※ 消滅等（ended）として発表された最終電文です。現在の台風として" +
+            "扱わず、残存する風雨等の危険がないことも意味しません。",
+        );
+      }
+      if (b.analysis) {
+        console.log(analysisLine("実況", b.analysis));
+        if (b.analysis.windAreas.length > 0) {
+          for (const area of b.analysis.windAreas) {
+            console.log(`  ${areaText(area)}`);
+          }
+        } else {
+          console.log(
+            "  暴風域・強風域: 電文に記載なし" +
+              "（暴風・強風の危険がないことを意味しません）",
+          );
+        }
+      } else {
+        console.log("  実況: 電文に記載なし（不明）");
+      }
+      if (b.estimated1h) {
+        console.log(analysisLine("推定1時間後", b.estimated1h));
+      }
+      if (b.forecasts.length === 0) {
+        console.log(
+          "  予報: 電文に記載なし（今後の進路・接近の有無は不明です）",
+        );
+      }
+      for (const f of b.forecasts) {
+        console.log(
+          `  予報${f.forecastHours}時間後 ${f.validTime}: ` +
+            [
+              [f.cycloneClass, f.intensityClass].filter(Boolean).join(" ") ||
+                "階級不明",
+              f.center
+                ? `予報円中心 ${coord(f.center)}`
+                : "予報円中心 不明",
+              f.forecastCircleRadiusKm !== undefined
+                ? `予報円半径 ${f.forecastCircleRadiusKm}km`
+                : "予報円半径 不明",
+              "（予報円は中心が入る確率70%の円で、台風の大きさではありません）",
+              f.location ?? "存在域 不明",
+              movement(f),
+              wind(f),
+            ].join(" "),
+        );
+        console.log(
+          f.stormWarningArea
+            ? `    ${areaText(f.stormWarningArea)}`
+            : "    暴風警戒域: 電文に記載なし" +
+                "（暴風の危険がないことを意味しません）",
+        );
+      }
+    }
+    if (data.typhoons.length > limit) {
+      console.log(
+        `…ほか ${data.typhoons.length - limit}件の電文を省略` +
+          "（--limit で表示件数を変更。省略した電文の内容は未表示です）",
+      );
+    }
+    if (data.cancelledCount > 0) {
+      console.log(
+        `※ 取消された電文が ${data.cancelledCount}件あります。取消は台風の` +
+          "消滅や接近なしの証明ではありません。公式情報をご確認ください。",
+      );
+    }
     printFooter(res.source, quiet);
     return 0;
   }

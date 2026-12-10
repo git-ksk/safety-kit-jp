@@ -60,6 +60,18 @@ export type {
   WarningsData,
 } from "./warnings.js";
 
+export { getTyphoons } from "./typhoon.js";
+export type {
+  GetTyphoonsOptions,
+  TyphoonAnalysisPoint,
+  TyphoonAreaAxis,
+  TyphoonBulletin,
+  TyphoonForecastPoint,
+  TyphoonWindArea,
+  TyphoonsData,
+  TyphoonsState,
+} from "./typhoon.js";
+
 export { getTsunami } from "./tsunami.js";
 export type {
   GetTsunamiOptions,

@@ -2,7 +2,7 @@
 
 MCP (Model Context Protocol) stdio adapter for safety-kit-jp. Exposes
 offline shelter search, JMA warnings, recent earthquakes, tsunami
-warnings/advisories/forecasts, coordinate
+warnings/advisories/forecasts, typhoon analysis/forecasts, coordinate
 hazard lookup, address geocoding, elevation lookup, and seismic
 hazard probability lookup as MCP tools
 so AI agents can query them directly. Dependency-free: the small JSON-RPC
@@ -19,6 +19,7 @@ implemented directly, keeping the offline-first property intact.
 | `get_warnings` | 気象庁の現在発表中の警報・注意報（`area` / `municipality` / `limit` / `lang`）。`municipality` 指定時は市町村単位の `municipalityWarnings`（各項目に `granularity`、市町村マスタは応答サイズのため返さない）を絞り込み、未知の市町村はエラー。`lang`（`ja` / `easy`=やさしい日本語 / `en`）指定時は辞書変換した `localizedWarnings` / `localizedMunicipalityWarnings`（重大度順、辞書にない警報名は元の日本語＋未翻訳マーカー、地域名は未翻訳）も返す | 必要 |
 | `get_quakes` | 最近の地震（`minScale` / `limit`） | 必要 |
 | `get_tsunami` | 津波警報・注意報・予報（VTSE41/VTSE42）（`area` 予報区名の完全一致・前方一致／コード完全一致、`limit` 既定100・最大1000、深刻度順切り詰め＋省略区分併記）。`state`/`globalState` は電文全体、`filteredState` は絞り込み後。電文なし・取消・区分不明・期限切れ・鮮度注意は「警報なし」ではない | 必要 |
+| `get_typhoons` | 台風解析・予報情報（VPTW60〜65）（`limit` 最大100、省略時全件。消滅等フラグなしを先に返し、切り詰め時は省略件数を併記）。`state` は bulletins-in-feed / cancelled / no-bulletin-in-feed で、電文なし・取消・消滅等（`ended`）・鮮度注意（`stale`、発表から6時間超）は「台風なし／接近なし」ではない。予報円は中心が入る確率70%の円で台風の大きさではない | 必要 |
 | `get_hazard` | 座標のハザード判定（`lat` / `lon` / `layers` / `zoom` / `includeLandslide`）。土砂3種は既定で無効のopt-in（未判定は不明）。`not-colored`・`no-tile` は安全を意味しない | 必要 |
 | `geocode_address` | 住所→座標候補（`address`）。候補リストと `selection` を返し、`ambiguous` では勝手に選ばない。決まった座標を `search_shelters` / `get_hazard` / `get_elevation` / `get_seismic_hazard` に渡す | 必要 |
 | `get_elevation` | 座標の標高（`lat` / `lon`）。`elevationMeters` と `hsrc`（DEMのデータ源）を返す。海上などデータが無い地点は `not-found` エラーで、標高不明（0mではない） | 必要 |
