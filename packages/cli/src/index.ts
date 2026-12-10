@@ -24,6 +24,7 @@ import {
   getSeismicHazard,
   getTsunami,
   getTyphoons,
+  getTornadoBulletins,
   getWarnings,
   isWarningLocale,
   type DisasterType,
@@ -177,6 +178,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   quakes: ["min-scale", "limit", "json", "quiet"],
   tsunami: ["area", "limit", "json", "quiet"],
   typhoon: ["limit", "json", "quiet"],
+  tornado: ["json", "quiet"],
   hazard: ["lat", "lon", "address", "layers", "zoom", "include-landslide", "json", "quiet"],
   elevation: ["lat", "lon", "address", "json", "quiet"],
   seismic: ["lat", "lon", "address", "case", "json", "quiet"],
@@ -342,6 +344,7 @@ function usage(): void {
   safety-kit-jp quakes [--min-scale <震度>] [--limit <件数>] [--json] [--quiet]
   safety-kit-jp tsunami [--area <津波予報区名またはコード>] [--limit <件数>] [--json] [--quiet]
   safety-kit-jp typhoon [--limit <件数>] [--json] [--quiet]
+  safety-kit-jp tornado [--json] [--quiet]
   safety-kit-jp hazard (--lat <緯度> --lon <経度> | --address <住所>) [--layers <レイヤー,レイヤー>] [--zoom <2-17>] [--include-landslide] [--json] [--quiet]
   safety-kit-jp elevation (--lat <緯度> --lon <経度> | --address <住所>) [--json] [--quiet]
   safety-kit-jp seismic (--lat <緯度> --lon <経度> | --address <住所>) [--case AVR|MAX] [--json] [--quiet]
@@ -502,7 +505,7 @@ partial として警報・地震の通知を続け、津波の状態は不明と
 送信されず、その旨が表示されます（設定確認にはなりません）。
 
 --json は照会系サブコマンド（shelters / warnings / quakes / tsunami /
-typhoon / hazard / elevation / seismic）で、Result型（ok / data または error /
+typhoon / tornado / hazard / elevation / seismic）で、Result型（ok / data または error /
 source / disclaimer）をそのままJSONで標準出力へ出します。出典・免責は
 JSON内にも保持され、省略されません。エラー時もJSONを標準出力へ出し、
 終了コード（1=取得失敗等、2=使い方の誤り・住所候補が曖昧）で成否を
@@ -1425,6 +1428,24 @@ export async function main(
           (q.depthKm !== undefined ? ` 深さ${q.depthKm}km` : ""),
       );
     }
+    printFooter(res.source, quiet);
+    return 0;
+  }
+
+  if (cmd === "tornado") {
+    const res = await getTornadoBulletins();
+    if (json) return emitJsonResult(res);
+    if (!res.ok) return failResult(res, false, quiet);
+    const d = res.data;
+    console.log(`竜巻関連の確認: ${d.fetched}/${d.matchingEntries}件、未取得 ${d.uncheckedEntries}件、訓練・試験除外 ${d.skippedNonOperational}件`);
+    if (!d.bulletins.length) console.log("確認範囲に表示できる通常電文なし（最新状況は未確認）");
+    for (const b of d.bulletins) {
+      console.log(`${b.title} | ${b.kind === "correction" ? "訂正" : "発表"} | ${b.disposition === "expired" ? "期限経過" : "記載の期限内"}`);
+      console.log(`発表 ${b.issuedAt} / 電文記載の期限 ${b.validUntil}`);
+      console.log(`発表区域（電文の発表細分。発生地点ではない）: ${b.issuanceAreas.map((a) => a.name).join("、")}`);
+      console.log(`電文: ${b.source.url} / 取得 ${b.source.retrievedAt}`);
+    }
+    console.log(d.interpretation);
     printFooter(res.source, quiet);
     return 0;
   }

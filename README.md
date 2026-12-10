@@ -480,3 +480,8 @@ npm run update-data
 
 MIT（同梱データ・外部サービスの利用条件は上記「データ源と出典」と
 [TERMS.md](./TERMS.md) を参照）
+
+### 竜巻電文の照会（通知なし）
+
+CLIは `safety-kit-jp tornado [--json] [--quiet]`、MCPは `get_tornado_bulletins`（引数なし）。
+[気象庁の随時長期フィード](https://xml.kishou.go.jp/xmlpull.html)から最大8電文を読み取り、通常電文・訂正、発表時刻・期限・取得時刻、確認件数と未取得件数を返します。発表区域は電文の発表細分で、一次細分区域や発生地点と同一とは限りません。未掲載・未取得・期限切れは安全を示しません。通知や常駐状態の変更は行いません。

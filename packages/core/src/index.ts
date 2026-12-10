@@ -150,3 +150,6 @@ export type {
   WarningLevel,
   WarningLocale,
 } from "./i18n.js";
+
+export { getTornadoBulletins } from "./tornado.js";
+export type { TornadoBulletin, TornadoFeedRead } from "./tornado.js";

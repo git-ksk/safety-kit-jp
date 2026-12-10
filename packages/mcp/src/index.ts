@@ -11,6 +11,7 @@ import {
   getSeismicHazard,
   getTsunami,
   getTyphoons,
+  getTornadoBulletins,
   getWarnings,
   isWarningLocale,
   type DisasterType,
@@ -97,6 +98,7 @@ export interface McpDeps {
   getQuakes: (options: GetQuakesOptions) => Promise<Result<Quake[]>>;
   getTsunami: (options: GetTsunamiOptions) => Promise<Result<TsunamiData>>;
   getTyphoons: (options: GetTyphoonsOptions) => Promise<Result<TyphoonsData>>;
+  getTornadoBulletins?: typeof getTornadoBulletins;
   getHazardAt: (options: GetHazardOptions) => Promise<Result<HazardAtPoint>>;
   geocodeAddress: (
     address: string,
@@ -110,6 +112,7 @@ export interface McpDeps {
 }
 
 export const defaultDeps: McpDeps = {
+  getTornadoBulletins,
   searchShelters,
   getWarnings,
   getQuakes,
@@ -267,6 +270,12 @@ export const TOOLS = [
       },
       additionalProperties: false,
     },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  {
+    name: "get_tornado_bulletins",
+    description: "気象庁の随時長期フィードに載る竜巻注意・目撃の電文（VPHW50/51）を最大8件照会。発表・訂正、記載期限と期限経過、発表区域・出典を返す。発表区域は電文の発表細分で、一次細分区域や竜巻の発生地点と同一とは限らない。未掲載・期限経過・未確認分は安全を意味しない。通知は行わない。",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: true },
   },
   {
@@ -788,6 +797,13 @@ async function callTool(
       source: res.source,
       disclaimer: res.disclaimer,
     });
+  }
+
+  if (name === "get_tornado_bulletins") {
+    const checked = checkArgs(rawArgs, []);
+    if ("error" in checked) return toolError("invalid-input", checked.error);
+    if (!deps.getTornadoBulletins) return toolError("unavailable", "bulletin reader dependency unavailable");
+    return resultToTool(await deps.getTornadoBulletins());
   }
 
   if (name === "get_typhoons") {

@@ -1,0 +1,76 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { readTornadoBulletin, getTornadoBulletins } from "../dist/tornado.js";
+const issued="2026-12-08T05:26:00+09:00";
+const expiry="2026-12-08T06:40:00+09:00";
+const now=Date.parse("2026-12-08T06:00:00+09:00");
+const host="https://www.data.jma.go.jp/developer/xml";
+const feedUrl=host+"/feed/extra_l.xml";
+const url=(code="51", seq="0")=>host+"/data/20261207202700_"+seq+"_VPHW"+code+"_130000.xml";
+const source=(link=url())=>({name:"気象庁防災情報XML（加工）",url:link,retrievedAt:new Date(now).toISOString()});
+function sample({title="東京都気象防災速報（竜巻注意）", control="通常", kind="発表", exp=expiry, version="1.1_0", infoKind="竜巻注意情報"}={}){
+ return `<Report xmlns="http://xml.kishou.go.jp/jmaxml1/"><Control><Title>${version==="1.0_0"?"竜巻注意情報":"竜巻注意情報（目撃情報付き）"}</Title><Status>${control}</Status></Control>
+ <Head><Title>${title}</Title><InfoKind>${infoKind}</InfoKind><InfoKindVersion>${version}</InfoKindVersion><ReportDateTime>${issued}</ReportDateTime>
+ <ValidDateTime>${exp}</ValidDateTime><InfoType>${kind}</InfoType><Serial>4</Serial>
+ <Headline><Information type="竜巻注意情報（発表細分）"><Item><Kind><Name>竜巻注意情報</Name><Code>1</Code><Condition>発表</Condition></Kind>
+ <Areas codeType="気象情報／府県予報区・細分区域等"><Area><Name>伊豆諸島北部</Name><Code>130020</Code></Area></Areas></Item></Information>
+ <Information type="竜巻注意情報（目撃情報あり）"><Item><Areas><Area><Name>別地点</Name><Code>130030</Code></Area></Areas></Item></Information></Headline></Head></Report>`;
+}
+function feed(links){
+ return "<feed>"+links.map(h=>`<entry><title>竜巻注意情報（目撃情報付き）</title><updated>${issued}</updated><link href="${h}"/></entry>`).join("")+"</feed>";
+}
+test("label follows Head Title, not VPHW51 Control title or code", ()=>{
+ const read=readTornadoBulletin(sample(),source(),now);
+ assert.equal(read.data.variant,"advisory");
+ assert.equal(read.data.disposition,"unexpired");
+ assert.equal(read.source.publishedAt,issued);
+ assert.deepEqual(read.data.issuanceAreas,[{name:"伊豆諸島北部",code:"130020"}]);
+ assert.equal(readTornadoBulletin(sample().replace("130020","bad"),source(),now).ok,false);
+ const sighting=readTornadoBulletin(sample({title:"東京都気象防災速報（竜巻目撃）",kind:"訂正"}),source(),now);
+ assert.equal(sighting.data.variant,"sighting");
+ assert.equal(sighting.data.kind,"correction");
+ assert.equal(readTornadoBulletin(sample({version:"1.0_0"}),source(url("50")),now).data.code,"VPHW50");
+});
+test("expiry boundary is stale; missing, old label, typo, unsupported cancellation fail closed", ()=>{
+ assert.equal(readTornadoBulletin(sample(),source(),Date.parse(expiry)).data.disposition,"expired");
+ for (const change of [{exp:""},{kind:"取消"},{title:"東京都竜巻注意情報"},{title:"東京都気象防災速報（記録的短時間大雨）"}, {control:"不明"}, {version:"99"}]){
+  assert.equal(readTornadoBulletin(sample(change),source(),now).ok,false);
+ }
+ assert.equal(readTornadoBulletin(sample({control:"訓練"}),source(),now).data,null);
+ assert.equal(readTornadoBulletin(sample({control:"試験"}),source(),now).data,null);
+ assert.equal(readTornadoBulletin(sample(),source(),Date.parse(issued)-1).ok,false);
+});
+test("bounded feed distinguishes no entry and partial coverage; no claims about active hazards",async ()=>{
+ const list=Array.from({length:9},(_,i)=>url("51",i));
+ let calls=[];
+ const r=await getTornadoBulletins({nowMs:now,fetchFn:async(resource)=>{
+  calls.push(resource);
+  return new Response(resource===feedUrl?feed(list):sample());
+ }});
+ assert.equal(r.data.fetched,8);
+ assert.equal(r.data.uncheckedEntries,1);
+ assert.equal(calls.length,9);
+ const empty=await getTornadoBulletins({nowMs:now,fetchFn:async()=>new Response(feed([host+"/data/other.xml"]))});
+ assert.equal(empty.data.state,"no-bulletin-in-feed");
+ assert.match(empty.data.interpretation,/危険がないことを意味しません/);
+ const nonoperation=await getTornadoBulletins({nowMs:now,fetchFn:async(resource)=>new Response(resource===feedUrl?feed([url()]):sample({control:"訓練"}))});
+ assert.equal(nonoperation.data.state,"no-operational-bulletin-inspected");
+});
+test("unexpected upstream host and malformed XML are not absence", async()=>{
+ let calls=0;
+ const malicious=await getTornadoBulletins({nowMs:now,fetchFn:async()=>{calls++;return new Response(feed([url().replace("www.data.jma.go.jp","example.org")]))}});
+ assert.equal(malicious.ok,false);
+ assert.equal(calls,1);
+ const malformed=await getTornadoBulletins({nowMs:now,fetchFn:async()=>new Response("<feed><entry>")});
+ assert.equal(malformed.ok,false);
+});
+
+test("same URL with conflicting updated times cannot select a bulletin", async () => {
+ const link = url();
+ const atom = feed([link, link]).replace(`</entry><entry><title>竜巻注意情報（目撃情報付き）</title><updated>${issued}`, "</entry><entry><title>竜巻注意情報（目撃情報付き）</title><updated>2026-12-08T05:27:00+09:00");
+ let calls = 0;
+ const result = await getTornadoBulletins({nowMs:now,fetchFn:async()=>{calls++;return new Response(atom);}});
+ assert.equal(result.ok, false);
+ assert.match(result.error.message, /conflicting/);
+ assert.equal(calls, 1);
+});
