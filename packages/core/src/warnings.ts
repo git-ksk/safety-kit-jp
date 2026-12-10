@@ -171,7 +171,53 @@ function describeAreas(areas: WarningArea[], cap = 10): string {
  *   MAX_WARNING_AREA_QUERY_MATCHES municipalities is broad.
  * Municipalities without codes cannot be prefecture-scoped; when
  * prefixes are given they are excluded rather than guessed in.
+ * An unknown query that names a ward of a city the bulletin carries
+ * under subdivided area names (e.g. 横浜市港北区 when the master has
+ * 横浜市北部 / 横浜市南部） stays "unknown" — which subdivision a ward
+ * belongs to is never guessed — but the message lists the same-city
+ * areas actually named in the bulletin so the caller can re-specify
+ * by area name or code after checking the official area definition.
  */
+/**
+ * Same-city candidate areas for an unknown query such as a designated
+ * city's ward （横浜市港北区）: bulletin areas whose city stem (the name
+ * up to and including the first 市， e.g. 横浜市北部 -> 横浜市） appears
+ * in the query at the start or right after a prefecture name, with
+ * something after it (the ward part). Only areas the bulletin itself
+ * names are returned; no ward-to-subdivision mapping is inferred.
+ * When several different city stems match, only the longest stem's
+ * areas are kept so candidates never mix cities.
+ */
+function sameCityCandidates(
+  master: WarningArea[],
+  q: string,
+): WarningArea[] {
+  const byStem = new Map<string, WarningArea[]>();
+  for (const area of master) {
+    const cityEnd = area.name.indexOf("市");
+    if (cityEnd < 1) continue; // no city stem (e.g. a 町/村/区 name)
+    const stem = area.name.slice(0, cityEnd + 1);
+    const at = q.indexOf(stem);
+    if (at < 0) continue;
+    const before = q.slice(0, at);
+    const after = q.slice(at + stem.length);
+    if (after.length === 0) continue; // the city itself would have matched
+    if (before.length > 0 && !/[都道府県]$/.test(before)) continue;
+    const list = byStem.get(stem) ?? [];
+    list.push(area);
+    byStem.set(stem, list);
+  }
+  let best: WarningArea[] = [];
+  let bestStemLength = 0;
+  for (const [stem, areas] of byStem) {
+    if (stem.length > bestStemLength) {
+      best = areas;
+      bestStemLength = stem.length;
+    }
+  }
+  return best;
+}
+
 export function resolveMunicipalityQuery(
   master: WarningArea[],
   query: string,
@@ -227,6 +273,20 @@ export function resolveMunicipalityQuery(
           `ありますが、指定された予報区の都道府県（コード先頭` +
           `${prefecturePrefixes.join("/")}）の範囲にはありません。` +
           `予報区と市町村の組み合わせを確認してください`,
+      };
+    }
+    const candidates = sameCityCandidates(scoped(master), q);
+    if (candidates.length > 0) {
+      return {
+        status: "unknown",
+        matched,
+        message:
+          `「${q}」という区域名は集約通報の市町村等にありません` +
+          `（政令市の区などは細分された区域名で載っている場合が` +
+          `あります）。同じ市の区域として集約通報には` +
+          `${describeAreas(candidates)}があります。どの区域に当たるかは` +
+          `推測で割り当てないため、公式の区域定義を確認のうえ` +
+          `区域名または市町村コードで指定してください`,
       };
     }
     return { status: "unknown", matched, message: "" };
@@ -746,13 +806,18 @@ export async function getWarnings(
     if (matchedMunicipalities.length === 0) {
       return err(
         "not-found",
-        (resolution.status !== "ok" && resolution.message
-          ? `unknown municipality: ${resolution.message}。`
-          : `unknown municipality: 「${municipalityQuery}」に一致する市町村等が`) +
-          `気象庁の集約通報にありません（市町村名の誤りか、集約通報の表記と` +
-          `異なる可能性があります。政令市の区など細分された区域名の場合も` +
-          `あります）。警報がないことを意味しません。` +
-          `市町村名（例: 横浜市）または市町村コードの前方一致で指定してください`,
+        resolution.status !== "ok" && resolution.message
+          ? // The resolution message already explains why (same-city
+            // candidates for a ward query, or a prefecture-scope
+            // mismatch); repeating the generic guidance would only
+            // bury the candidates.
+            `unknown municipality: ${resolution.message}。` +
+            `警報がないことを意味しません`
+          : `unknown municipality: 「${municipalityQuery}」に一致する市町村等が` +
+            `気象庁の集約通報にありません（市町村名の誤りか、集約通報の表記と` +
+            `異なる可能性があります。政令市の区など細分された区域名の場合も` +
+            `あります）。警報がないことを意味しません。` +
+            `市町村名（例: 横浜市）または市町村コードの前方一致で指定してください`,
         parsed.source,
         // Configuration error (typo): distinct from bulletin-missing.
         "unknown-municipality",

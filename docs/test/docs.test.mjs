@@ -144,6 +144,48 @@ test("docs: documented API / CLI / MCP surface is present", () => {
   }
 });
 
+test("docs: cli.html usage rows list every flag from the CLI help", () => {
+  // The help text in packages/cli/src/index.ts is the source of truth for
+  // the flag surface. Every --flag on a subcommand's usage line(s) must
+  // appear in that subcommand's row of the cli.html table, so adding a
+  // flag without documenting it fails here instead of drifting silently
+  // (this is how --json/--quiet/--include-landslide went missing).
+  const src = readFileSync(
+    join(docsDir, "..", "packages", "cli", "src", "index.ts"),
+    "utf8",
+  );
+  const usageStart = src.indexOf("使い方:");
+  assert.ok(usageStart >= 0, "cli src: usage block not found");
+  const usageBlock = src.slice(usageStart, src.indexOf("\n\n", usageStart));
+  const flagsByCommand = new Map();
+  let current = null;
+  for (const line of usageBlock.split("\n")) {
+    const m = line.match(/^\s{2}safety-kit-jp ([a-z-]+)\b/);
+    if (m) {
+      current = m[1];
+      flagsByCommand.set(current, new Set());
+    }
+    if (!current) continue;
+    for (const f of line.matchAll(/--[a-z][a-z-]*/g)) {
+      flagsByCommand.get(current).add(f[0]);
+    }
+  }
+  assert.ok(flagsByCommand.size >= 9, "cli src: expected all subcommands");
+  const cli = read("cli.html");
+  for (const [command, flags] of flagsByCommand) {
+    const row = cli.match(
+      new RegExp(`<tr><td><code>${command}</code></td>[\\s\\S]*?</tr>`),
+    );
+    assert.ok(row, `cli.html: no table row for ${command}`);
+    for (const flag of flags) {
+      assert.ok(
+        row[0].includes(flag),
+        `cli.html: ${command} row is missing ${flag} from the CLI help`,
+      );
+    }
+  }
+});
+
 test("docs: stated pet-overlay counts match bundled data by claim kind", () => {
   // Counts are rows, not facilities, and allowed/not-allowed are
   // different claims: 収録N行 must equal the record count, 可N行 the

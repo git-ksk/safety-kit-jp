@@ -324,6 +324,51 @@ test("shelters --type filters to emergency sites for that disaster", () => {
   }
 });
 
+test("shelters --type accepts Japanese disaster names", () => {
+  // Short Japanese name -> label printed in the result header.
+  const cases = [
+    ["洪水", "洪水"],
+    ["土砂災害", "崖崩れ・土石流・地滑り"],
+    ["高潮", "高潮"],
+    ["地震", "地震"],
+    ["津波", "津波"],
+    ["火災", "大規模な火事"],
+    ["内水氾濫", "内水氾濫"],
+    ["火山", "火山現象"],
+    // Full designation labels are accepted too.
+    ["崖崩れ・土石流・地滑り", "崖崩れ・土石流・地滑り"],
+    ["大規模な火事", "大規模な火事"],
+    ["火山現象", "火山現象"],
+  ];
+  for (const [name, label] of cases) {
+    const r = run(["shelters", ...YOKOHAMA, "--type", name, "--limit", "1"]);
+    assert.equal(r.status, 0, `${name}: ${r.stderr}`);
+    assert.match(r.stdout, new RegExp(`/ ${label}対応: \\d+件`), name);
+  }
+  // Japanese and English spellings select the same sites.
+  const ja = run(["shelters", ...YOKOHAMA, "--type", "津波", "--limit", "2"]);
+  const en = run(["shelters", ...YOKOHAMA, "--type", "tsunami", "--limit", "2"]);
+  assert.equal(ja.status, 0, ja.stderr);
+  assert.equal(en.status, 0, en.stderr);
+  const hits = (out) => out.split("\n").filter((l) => l.startsWith("- "));
+  assert.deepEqual(hits(ja.stdout), hits(en.stdout));
+});
+
+test("shelters --type rejects unknown Japanese names as a usage error", () => {
+  const r = run(["shelters", ...YOKOHAMA, "--type", "暴風"]);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /不明な災害種別: 暴風/);
+  // The error lists the Japanese choices as well as the English ids.
+  assert.match(r.stderr, /洪水 \| 土砂災害/);
+  assert.match(r.stderr, /flood \| landslide/);
+});
+
+test("help lists the Japanese --type names", () => {
+  const r = run(["--help"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /日本語でも指定できます: 洪水 \| 土砂災害 \| 高潮 \| 地震 \| 津波 \| 火災 \| 内水氾濫 \| 火山/);
+});
+
 test("shelters --pet shows only sourced pet-allowed sites", () => {
   const r = run(["shelters", ...YOKOHAMA, "--pet", "--limit", "5"]);
   assert.equal(r.status, 0, r.stderr);
@@ -1325,4 +1370,222 @@ test("tsunami shows feed coverage, global/filtered state, severity-order truncat
   assert.equal(none.status, 0, none.stderr);
   assert.match(none.stdout, /判定できません/);
   assert.match(none.stdout, /フィード確認: エントリ/);
+});
+
+// ------------------------------------------------------------------
+// --json output (Result as-is; source/disclaimer never dropped)
+// ------------------------------------------------------------------
+
+function parseJsonRun(r) {
+  assert.equal(r.stderr, "", `stderr must stay empty in --json mode: ${r.stderr}`);
+  return JSON.parse(r.stdout);
+}
+
+test("--json shelters emits the Result with hits, source, disclaimer", () => {
+  const r = run(["shelters", ...YOKOHAMA, "--limit", "2", "--json"]);
+  assert.equal(r.status, 0, r.stderr);
+  const out = parseJsonRun(r);
+  assert.equal(out.ok, true);
+  assert.equal(out.data.hits.length, 2);
+  assert.ok(out.data.hits[0].distanceKm >= 0);
+  assert.match(out.source.name, /国土地理院/);
+  assert.match(out.source.retrievedAt, ISO_TIME);
+  assert.match(out.disclaimer, /公式の緊急速報/);
+  assert.equal(out.geocode, undefined);
+});
+
+test("--json warnings/quakes/tsunami emit data with source and disclaimer", () => {
+  const warnings = run(["warnings", "--area", "神奈川", "--json"], { scenario: "ok" });
+  assert.equal(warnings.status, 0, warnings.stderr);
+  const w = parseJsonRun(warnings);
+  assert.equal(w.ok, true);
+  assert.ok(w.data.warnings.some((x) => x.areaName === "神奈川県" && x.kindName === "大雨警報"));
+  assert.match(w.source.name, /気象庁/);
+  assert.match(w.disclaimer, /公式の緊急速報/);
+
+  const quakes = run(["quakes", "--limit", "2", "--json"], { scenario: "ok" });
+  assert.equal(quakes.status, 0, quakes.stderr);
+  const q = parseJsonRun(quakes);
+  assert.equal(q.ok, true);
+  assert.equal(q.data.length, 2);
+  assert.match(q.source.name, /P2P地震情報/);
+
+  const tsunami = run(["tsunami", "--json"], { scenario: "ok" });
+  assert.equal(tsunami.status, 0, tsunami.stderr);
+  const t = parseJsonRun(tsunami);
+  assert.equal(t.ok, true);
+  assert.equal(t.data.state, "active");
+  assert.ok(t.data.feedCoverage.entriesChecked > 0);
+  assert.match(t.disclaimer, /公式の緊急速報/);
+});
+
+test("--json hazard/elevation/seismic keep domain disclaimers in data", () => {
+  const hazard = run(["hazard", ...YOKOHAMA, "--json"], { scenario: "ok" });
+  assert.equal(hazard.status, 0, hazard.stderr);
+  const h = parseJsonRun(hazard);
+  assert.equal(h.ok, true);
+  assert.ok(h.data.layers.length > 0);
+  assert.match(h.data.disclaimer, /安全を意味しません/);
+
+  const elevation = run(["elevation", ...YOKOHAMA, "--json"], { scenario: "ok" });
+  assert.equal(elevation.status, 0, elevation.stderr);
+  assert.equal(parseJsonRun(elevation).data.elevationMeters, 3.6);
+
+  const seismic = run(["seismic", ...YOKOHAMA, "--json"], { scenario: "ok" });
+  assert.equal(seismic.status, 0, seismic.stderr);
+  const s = parseJsonRun(seismic);
+  assert.equal(s.data.meshcode, "5339145944");
+  assert.match(s.data.disclaimer, /安全を意味しません/);
+});
+
+test("--json fetch failure exits 1 with error Result on stdout", () => {
+  const r = run(["quakes", "--json"], { scenario: "network-error" });
+  assert.equal(r.status, 1);
+  const out = parseJsonRun(r);
+  assert.equal(out.ok, false);
+  assert.ok(out.error.kind);
+  assert.match(out.disclaimer, /公式の緊急速報/);
+});
+
+test("--json usage error exits 2 with JSON error and disclaimer", () => {
+  const r = run(["shelters", ...YOKOHAMA, "--type", "bogus", "--json"]);
+  assert.equal(r.status, 2);
+  const out = parseJsonRun(r);
+  assert.equal(out.ok, false);
+  assert.equal(out.error.kind, "invalid-input");
+  assert.match(out.error.message, /不明な災害種別/);
+  assert.match(out.disclaimer, /公式の緊急速報/);
+});
+
+test("--json display-only options are rejected, never silently ignored", () => {
+  for (const args of [
+    ["warnings", "--limit", "2", "--json"],
+    ["warnings", "--lang", "en", "--json"],
+    ["tsunami", "--limit", "1", "--json"],
+  ]) {
+    const r = run(args, { scenario: "ok" });
+    assert.equal(r.status, 2, args.join(" "));
+    const out = parseJsonRun(r);
+    assert.equal(out.ok, false);
+    assert.match(out.error.message, /--json では/);
+    // Rejected before any fetch.
+    assert.equal(r.requests.length, 0, args.join(" "));
+  }
+});
+
+test("--json --address attaches the geocode Result; ambiguous stays exit 2", () => {
+  const address = "神奈川県横浜市西区高島二丁目16番";
+  const okRun = run(["shelters", "--address", address, "--limit", "1", "--json"], {
+    scenario: "ok",
+  });
+  assert.equal(okRun.status, 0, okRun.stderr);
+  const out = parseJsonRun(okRun);
+  assert.equal(out.ok, true);
+  assert.equal(out.geocode.ok, true);
+  assert.equal(out.geocode.data.selection.kind, "exact");
+  assert.match(out.geocode.source.name, /CSISシンプルジオコーディング実験を利用/);
+
+  const amb = run(["shelters", "--address", "曖昧な横浜", "--json"], { scenario: "ok" });
+  assert.equal(amb.status, 2);
+  const ambOut = parseJsonRun(amb);
+  assert.equal(ambOut.ok, false);
+  assert.equal(ambOut.error.code, "ambiguous-address");
+  assert.ok(ambOut.geocode.data.candidates.length >= 2);
+  assert.match(ambOut.disclaimer, /公式の緊急速報/);
+});
+
+test("--json is rejected for watch and update-data", () => {
+  for (const args of [["watch", "--json"], ["update-data", "--json"]]) {
+    const r = run(args);
+    assert.equal(r.status, 2, args.join(" "));
+    const out = parseJsonRun(r);
+    assert.equal(out.ok, false);
+    assert.match(out.error.message, /使えないフラグです: --json/);
+  }
+});
+
+// ------------------------------------------------------------------
+// --quiet (short general disclaimer; source/timestamps never dropped)
+// ------------------------------------------------------------------
+
+// Phrases that only appear in the full GENERAL_DISCLAIMER.
+const FULL_ONLY = /source\.name だけでは|避難所データは最新でない場合/;
+
+test("--quiet shortens the general disclaimer but keeps source and time", () => {
+  const shelters = run(["shelters", ...YOKOHAMA, "--limit", "2", "--quiet"]);
+  assert.equal(shelters.status, 0, shelters.stderr);
+  assert.match(shelters.stdout, /公式の緊急速報.*代替ではありません/);
+  assert.match(shelters.stdout, /免責の全文は --quiet なしで表示/);
+  assert.match(shelters.stdout, /出典: /);
+  assert.match(shelters.stdout, /データ取得日: /);
+  assert.doesNotMatch(shelters.stdout, FULL_ONLY);
+
+  for (const args of [
+    ["warnings", "--area", "神奈川", "--quiet"],
+    ["quakes", "--limit", "2", "--quiet"],
+    ["tsunami", "--quiet"],
+  ]) {
+    const r = run(args, { scenario: "ok" });
+    assert.equal(r.status, 0, `${args.join(" ")}: ${r.stderr}`);
+    assert.match(r.stdout, /公式の緊急速報.*代替ではありません/, args.join(" "));
+    assert.match(r.stdout, /出典: /, args.join(" "));
+    assert.match(r.stdout, /取得時刻: /, args.join(" "));
+    assert.doesNotMatch(r.stdout, FULL_ONLY, args.join(" "));
+  }
+});
+
+test("--quiet error path keeps attempted source/time and short disclaimer", () => {
+  const r = run(["quakes", "--quiet"], { scenario: "network-error" });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /公式の緊急速報.*代替ではありません/);
+  assert.match(r.stderr, /出典: /);
+  assert.match(r.stderr, /取得試行時刻: /);
+  assert.doesNotMatch(r.stderr, FULL_ONLY);
+});
+
+test("--quiet keeps domain and localized disclaimers in full", () => {
+  const hazard = run(["hazard", ...YOKOHAMA, "--quiet"], { scenario: "ok" });
+  assert.equal(hazard.status, 0, hazard.stderr);
+  assert.match(hazard.stdout, /着色なし・タイルなしは安全を意味しません/);
+  assert.doesNotMatch(hazard.stdout, FULL_ONLY);
+
+  const en = run(["warnings", "--area", "神奈川", "--lang", "en", "--quiet"], {
+    scenario: "ok",
+  });
+  assert.equal(en.status, 0, en.stderr);
+  assert.match(en.stdout, /not a substitute for official emergency alerts/);
+  assert.match(en.stdout, /Source: /);
+  assert.match(en.stdout, /Retrieved: /);
+});
+
+test("--quiet ambiguous --address keeps candidates, source, short disclaimer", () => {
+  const r = run(["shelters", "--address", "曖昧な横浜", "--quiet"], {
+    scenario: "ok",
+  });
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /候補が一意に決まりません/);
+  assert.match(r.stderr, /出典: .*取得時刻: /);
+  assert.match(r.stderr, /公式の緊急速報.*代替ではありません/);
+  assert.doesNotMatch(r.stderr, FULL_ONLY);
+});
+
+test("--quiet is rejected with --json and for watch/update-data", () => {
+  const both = run(["quakes", "--json", "--quiet"], { scenario: "ok" });
+  assert.equal(both.status, 2);
+  const out = parseJsonRun(both);
+  assert.equal(out.ok, false);
+  assert.match(out.error.message, /--json では --quiet は使えません/);
+  assert.match(out.disclaimer, FULL_ONLY);
+  assert.equal(both.requests.length, 0);
+
+  for (const args of [["watch", "--quiet"], ["update-data", "--quiet"]]) {
+    const r = run(args);
+    assert.equal(r.status, 2, args.join(" "));
+    assert.match(r.stderr, /使えないフラグです: --quiet/, args.join(" "));
+  }
+
+  const valued = run(["quakes", "--quiet=true"], { scenario: "ok" });
+  assert.equal(valued.status, 2);
+  assert.match(valued.stderr, /--quiet は値を取りません/);
+  assert.equal(valued.requests.length, 0);
 });

@@ -85,6 +85,21 @@ safety-kit-jp hazard --address 神奈川県横浜市西区高島2丁目
 safety-kit-jp elevation --address 神奈川県横浜市西区高島2丁目
 safety-kit-jp seismic --address 神奈川県横浜市西区高島2丁目
 
+# JSON出力（照会系7サブコマンド共通。Result型 ok/data|error/source/
+# disclaimer をそのまま標準出力へ。エラー時もJSONで、成否は終了コード
+# 1/2 で判定。--address 時は geocode フィールドに住所検索Resultを併記。
+# warnings/tsunami の --limit と warnings の --lang easy|en は表示専用の
+# ため --json と併用不可（黙って無視せずエラー）。watch / update-data
+# には --json なし）
+safety-kit-jp shelters --lat 35.4657 --lon 139.6223 --limit 5 --json
+safety-kit-jp warnings --area 神奈川 --json
+
+# 免責文の短縮表示（照会系7サブコマンド共通。一般免責文だけを短縮し、
+# 「公式の緊急速報の代替ではない」旨と出典・取得／発表時刻は残る。
+# ハザード・地震ハザード確率の分野別免責は全文のまま。--json とは
+# 併用不可、watch / update-data にはなし）
+safety-kit-jp shelters --lat 35.4657 --lon 139.6223 --limit 5 --quiet
+
 # 警報・地震の新着をポーリング検出して中継（詳細は watcher のREADME）
 # 初回はベースライン保存のみ。--once は cron / launchd 用
 safety-kit-jp watch --once --area 神奈川
@@ -102,6 +117,9 @@ safety-kit-jp update-data
 
 災害種別（`--type`）は `flood` / `landslide` / `storm-surge` /
 `earthquake` / `tsunami` / `fire` / `inland-flood` / `volcano` です。
+日本語（洪水・土砂災害・高潮・地震・津波・火災・内水氾濫・火山、
+正式ラベルの崖崩れ・土石流・地滑り／大規模な火事／火山現象も可）
+でも指定できます。不明な値は推測せず使い方エラーになります。
 ハザードレイヤー（`--layers`、カンマ区切り）は `flood-l2` /
 `tsunami` / `storm-surge-l2` / `landslide-debris-flow` /
 `landslide-steep-slope` / `landslide-landslide` です。省略時は土砂を
