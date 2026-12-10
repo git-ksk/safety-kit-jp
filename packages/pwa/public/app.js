@@ -753,7 +753,7 @@ function renderResults(groups, prefName, disasterTypeId, petOnly = false, center
   }
   setStatus(
     els.resultsSummary,
-    `${scope}から近い順に${groups.length}か所を表示しています（同じ学校の指定はまとめ、距離と模式図には最も近い指定を使用。直線距離。実際の避難経路・開設状況は自治体の公式情報を確認してください）。`,
+    `${scope}から近い順に${groups.length}か所を表示しています（同じ施設と確認できる指定はまとめ、距離と模式図には条件に合う最も近い指定を使用。直線距離。実際の避難経路・開設状況は自治体の公式情報を確認してください）。`,
   );
   groups.forEach((group, i) => {
     const li = document.createElement("li");
@@ -763,7 +763,12 @@ function renderResults(groups, prefName, disasterTypeId, petOnly = false, center
     } else {
       const details = document.createElement("details");
       const summary = document.createElement("summary");
-      summary.textContent = `${i + 1}. ${group.name}（${group.members.length}件の指定・最寄り ${formatDistance(group.members[0].distanceKm)}）`;
+      const nearest = group.members[0];
+      summary.textContent = `${i + 1}. ${group.name}（条件に合う指定 ${group.members.length}件）`;
+      const nearestLabel = document.createElement("span");
+      nearestLabel.className = "result-nearest";
+      nearestLabel.textContent = `最寄り：${nearest.name}（${nearest.kindLabel}・${formatDistance(nearest.distanceKm)}）`;
+      summary.append(nearestLabel);
       const entries = document.createElement("ul");
       for (const hit of group.members) {
         const entry = document.createElement("li");
@@ -775,7 +780,14 @@ function renderResults(groups, prefName, disasterTypeId, petOnly = false, center
     }
     els.results.append(li);
   });
-  if (center) renderSchematicMap(groups.map(({ name, members }) => ({ ...members[0], name: members.length === 1 ? members[0].name : name })), center);
+  if (center) renderSchematicMap(groups.map(({ name, members }) => {
+    const nearest = members[0];
+    return {
+      ...nearest,
+      name: members.length === 1 || name === nearest.name ? nearest.name
+        : `${name}（最寄りの指定：${nearest.name}）`,
+    };
+  }), center);
 }
 
 async function onSearch() {
@@ -833,11 +845,15 @@ async function onSearch() {
       lon: coords.lon,
       disasterType: els.disasterType.value || undefined,
       limit: Number(els.limit.value),
-      groupSchoolSites: true,
+      groupFacilities: true,
+      groupSchoolSites: true, // support a v17 logic module during a shell update
       petAccompanied: petOnly,
       petRecords: petData.state === "ready" ? petData.records : null,
     });
-    renderResults(hits, data.prefecture, els.disasterType.value, petOnly, coords);
+    // Older cached logic may return raw hits; display them individually
+    // rather than breaking search or losing a designation.
+    const groups = hits.map((hit) => Array.isArray(hit.members) ? hit : { name: hit.name, members: [hit] });
+    renderResults(groups, data.prefecture, els.disasterType.value, petOnly, coords);
     if (!SHELTERS_ONLY && !petOnly && petData.state !== "ready") {
       setStatus(
         els.searchStatus,

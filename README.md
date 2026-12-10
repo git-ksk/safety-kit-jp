@@ -480,3 +480,18 @@ npm run update-data
 
 MIT（同梱データ・外部サービスの利用条件は上記「データ源と出典」と
 [TERMS.md](./TERMS.md) を参照）
+
+### 竜巻電文の照会（通知なし）
+
+CLIは `safety-kit-jp tornado [--json] [--quiet]`、MCPは `get_tornado_bulletins`（引数なし）。
+[気象庁の随時長期フィード](https://xml.kishou.go.jp/xmlpull.html)から最大8電文を読み取り、通常電文・訂正、発表時刻・期限・取得時刻、確認件数と未取得件数を返します。発表区域は電文の発表細分で、一次細分区域や発生地点と同一とは限りません。未掲載・未取得・期限切れは安全を示しません。通知や常駐状態の変更は行いません。
+
+### 記録的短時間大雨の照会（通知なし）
+
+CLIは `safety-kit-jp short-heavy-rain [--json] [--quiet]`、MCPは `get_short_heavy_rain_bulletins`（引数なし）。
+気象庁のVPBS50とVPOA50は別々に表示します。未取得や重複の可能性は現在の安全を示さず、新旧を同一事象として自動で除外しません。
+
+### 噴火警報・予報の照会（通知なし）
+
+CLIは `safety-kit-jp volcano [--json] [--quiet]`、MCPは `get_volcano_observations`（引数なし）。
+[気象庁の噴火警報・噴火予報（VFVO50）](https://www.data.jma.go.jp/suishin/cgi-bin/catalogue/make_product_page.cgi?id=FunkaKei)の配信履歴を最大4件照会します。対象市町村等は警戒範囲そのものではなく、電文がない場合も現在の警報や安全は判定しません。

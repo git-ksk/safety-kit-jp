@@ -11,6 +11,9 @@ import {
   getSeismicHazard,
   getTsunami,
   getTyphoons,
+  getTornadoBulletins,
+  getShortHeavyRainBulletins,
+  getVolcanoObservations,
   getWarnings,
   isWarningLocale,
   type DisasterType,
@@ -97,6 +100,9 @@ export interface McpDeps {
   getQuakes: (options: GetQuakesOptions) => Promise<Result<Quake[]>>;
   getTsunami: (options: GetTsunamiOptions) => Promise<Result<TsunamiData>>;
   getTyphoons: (options: GetTyphoonsOptions) => Promise<Result<TyphoonsData>>;
+  getTornadoBulletins?: typeof getTornadoBulletins;
+  getShortHeavyRainBulletins?: typeof getShortHeavyRainBulletins;
+  getVolcanoObservations?: typeof getVolcanoObservations;
   getHazardAt: (options: GetHazardOptions) => Promise<Result<HazardAtPoint>>;
   geocodeAddress: (
     address: string,
@@ -110,6 +116,9 @@ export interface McpDeps {
 }
 
 export const defaultDeps: McpDeps = {
+  getTornadoBulletins,
+  getShortHeavyRainBulletins,
+  getVolcanoObservations,
   searchShelters,
   getWarnings,
   getQuakes,
@@ -267,6 +276,24 @@ export const TOOLS = [
       },
       additionalProperties: false,
     },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  {
+    name: "get_tornado_bulletins",
+    description: "気象庁の随時長期フィードに載る竜巻注意・目撃の電文（VPHW50/51）を最大8件照会。発表・訂正、記載期限と期限経過、発表区域・出典を返す。発表区域は電文の発表細分で、一次細分区域や竜巻の発生地点と同一とは限らない。未掲載・期限経過・未確認分は安全を意味しない。通知は行わない。",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  {
+    name: "get_short_heavy_rain_bulletins",
+    description: "気象庁の随時長期フィードの新形式VPBS50と旧形式VPOA50を合わせて最大8件照会し、記録的短時間大雨の発表・訂正・取消を形式別に返す。新形式の観測・解析雨量と旧形式の原文を混ぜず、同一事象かは推定しない。発表区域は雨の観測地点ではなく、未掲載・取消は安全や降雨終了を意味しない。未取得件数・出典を保持。通知は行わない。",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  {
+    name: "get_volcano_observations",
+    description: "気象庁の地震火山長期フィードから噴火警報・予報（VFVO50）の配信履歴を最大4件照会。対象火山、市町村等、発表官署・時刻、出典、未取得範囲を返す。市町村一覧は危険範囲そのものではなく、現在の警報や安全性を判定しない。通知しない。",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: true },
   },
   {
@@ -788,6 +815,27 @@ async function callTool(
       source: res.source,
       disclaimer: res.disclaimer,
     });
+  }
+
+  if (name === "get_tornado_bulletins") {
+    const checked = checkArgs(rawArgs, []);
+    if ("error" in checked) return toolError("invalid-input", checked.error);
+    if (!deps.getTornadoBulletins) return toolError("unavailable", "bulletin reader dependency unavailable");
+    return resultToTool(await deps.getTornadoBulletins());
+  }
+
+  if (name === "get_short_heavy_rain_bulletins") {
+    const checked = checkArgs(rawArgs, []);
+    if ("error" in checked) return toolError("invalid-input", checked.error);
+    if (!deps.getShortHeavyRainBulletins) return toolError("unavailable", "bulletin reader dependency unavailable");
+    return resultToTool(await deps.getShortHeavyRainBulletins());
+  }
+
+  if (name === "get_volcano_observations") {
+    const checked = checkArgs(rawArgs, []);
+    if ("error" in checked) return toolError("invalid-input", checked.error);
+    if (!deps.getVolcanoObservations) return toolError("unavailable", "bulletin reader dependency unavailable");
+    return resultToTool(await deps.getVolcanoObservations());
   }
 
   if (name === "get_typhoons") {

@@ -1166,20 +1166,20 @@ test("school groups preserve designations, apply the limit after grouping, and r
   const other = row(1, "別の中学校", 35.54, 0, "E");
   const opts = { lat: 35.5415, lon: 139.62, limit: 2 };
   const data = [anchor, high, whole, gym, other];
-  const sites = searchRecords(data, { ...opts, groupSchoolSites: true });
+  const sites = searchRecords(data, { ...opts, groupFacilities: true });
   assert.deepEqual(sites.map((g) => g.name), ["新田中学校", "別の中学校"]);
   assert.deepEqual(sites[0].members.map((x) => [x.commonId, x.disasterMask]), [["B", 1], ["A", 0], ["C", 5], ["D", 4]]);
   assert.deepEqual(searchRecords(data, opts).map((r) => r.commonId), ["B", "A"]);
-  const flood = searchRecords(data, { ...opts, groupSchoolSites: true, disasterType: "flood" });
+  const flood = searchRecords(data, { ...opts, groupFacilities: true, disasterType: "flood" });
   assert.deepEqual(flood.map((g) => g.members.map((r) => r.commonId)), [["B", "C"]]);
   for (const separate of [
     row(0, "新田中学校 校舎7", 35.55, 1, "F"),
     row(0, "新田中学校 校舎8", 35.5411, 1, "G", "別住所"),
     row(0, "新田中学校 校舎9", 35.5411, 1, "H", "同じ住所", "川崎市"),
     row(0, "新田中学校 本校とは別の施設", 35.5411, 1, "I"),
-  ]) assert.equal(searchRecords([anchor, separate], { ...opts, groupSchoolSites: true }).length, 2);
+  ]) assert.equal(searchRecords([anchor, separate], { ...opts, groupFacilities: true }).length, 2);
   const duplicateAnchor = row(1, "新田中学校", 35.5414, 0, "J");
-  assert.equal(searchRecords([anchor, duplicateAnchor, high], { ...opts, limit: 10, groupSchoolSites: true }).length, 3);
+  assert.equal(searchRecords([anchor, duplicateAnchor, high], { ...opts, limit: 10, groupFacilities: true }).length, 2);
 });
 
 test("search emphasizes current location and keeps coordinate entry closed by default", () => {
@@ -1198,4 +1198,113 @@ test("search emphasizes current location and keeps coordinate entry closed by de
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("Kitatsunashima school groups all eight bundled designations without hiding flood notes", () => {
+  // December 8 bundled snapshot. Keep the fixture stable across weekly data updates.
+  const names = "横浜市立北綱島小学校";
+  const address = "神奈川県横浜市港北区綱島西5-14-40";
+  const place = (name, lat, lon, mask, id, kind = 0) =>
+    [kind, name, address, lat, lon, mask, "横浜市", id];
+  const rows = [
+    place(names + "　校舎１（２階以上）（※洪水は計画規模）", 35.543853, 139.630763, 11, "E1410000202206"),
+    place(names + "　校舎１（３階以上）（※洪水は最大規模）", 35.543691, 139.630704, 11, "E1410000202205"),
+    place(names + "　校舎１", 35.544014, 139.630817, 15, "E1410000202207"),
+    place(names + "　体育館２", 35.543787, 139.630345, 14, "E1410000202201"),
+    place(names + "　校舎１５", 35.544189, 139.630613, 15, "E1410000202202"),
+    place(names + "　校舎７（３階以上）", 35.543744, 139.631074, 11, "E1410000202203"),
+    place(names + "　校舎７", 35.54391, 139.631133, 15, "E1410000202204"),
+    place(names, 35.543833, 139.630787, 0, "E1410000202111", 1),
+  ];
+  const records = rows.map((row) => parseRow(row, "神奈川県"));
+  const sites = searchRecords(records, { lat: 35.544, lon: 139.631, groupFacilities: true });
+  assert.equal(sites.length, 1);
+  assert.equal(sites[0].name, "横浜市立北綱島小学校");
+  assert.equal(sites[0].members.length, 8);
+  assert.equal(sites[0].members.filter((m) => m.kind === "shelter").length, 1);
+  assert.ok(sites[0].members.some((m) => m.name.includes("２階以上）（※洪水は計画規模）")));
+  assert.ok(sites[0].members.some((m) => m.name.includes("３階以上）（※洪水は最大規模）")));
+  const id = "E1410000202203";
+  const recovered = sites[0].members.find((m) => m.commonId === id);
+  assert.equal(recovered.name, "横浜市立北綱島小学校　校舎７（３階以上）");
+  const raw = rows.find((r) => r[7] === id);
+  assert.equal(recovered.disasterMask, raw[5]);
+  const flood = searchRecords(records, { lat: 35.544, lon: 139.631, groupFacilities: true, disasterType: "flood" });
+  assert.equal(flood.length, 1);
+  assert.ok(flood[0].members.every((m) => m.kind === "emergency" && (m.disasterMask & 1)));
+});
+
+test("facilities: same-name non-school roles group, conflicting or chained sites stay separate", () => {
+  const row = (kind, name, lat, id, address = "共通住所", city = "札幌市") =>
+    parseRow([kind, name, address, lat, 141.48, kind ? 0 : 1, city, id], "北海道");
+  const gym = row(0, "厚別区体育館", 43.04, "E0110000017201");
+  const shelter = row(1, "厚別区体育館", 43.04007, "E0110000017111");
+  const next = row(1, "隣の公民館", 43.041, "E0110000099111");
+  const opts = { lat: 43.04, lon: 141.48, limit: 2, groupFacilities: true };
+  const res = searchRecords([gym, shelter, next], opts);
+  assert.deepEqual(res.map(r => r.name), ["厚別区体育館", "隣の公民館"]);
+  assert.deepEqual(res[0].members.map(r => r.kind), ["emergency", "shelter"]);
+  assert.equal(searchRecords([gym,shelter], { ...opts, disasterType: "flood" })[0].members.length, 1);
+  const b = row(0, "厚別区体育館", 43.04065, "E0110000017202");
+  const c = row(1, "厚別区体育館", 43.04130, "E0110000017111");
+  assert.equal(searchRecords([b,gym,c],{...opts,limit:4}).length,3);
+  for (const different of [
+    row(1, gym.name, 43.04001, "E0110000099111"),
+    row(1, gym.name, 43.04001, shelter.commonId, "別住所"),
+    row(1, gym.name, 43.04001, shelter.commonId, "", ""),
+  ]) assert.equal(searchRecords([gym,different],opts).length,2);
+});
+
+test("facilities: narrow parts require corroboration and keep original hazard detail", () => {
+  const row = (kind,name,lat,id,street="５番地") => parseRow([kind,name,street,35.53,139.60+lat,kind?0:8,"横浜市",id],"神奈川県");
+  const anchor=row(1,"青葉市民センター",0,"E1410000010111");
+  const part=row(0,"青葉市民センター（駐車場）",0.0003,"E1410000010201","5番地");
+  const other=row(0,"青葉市民センター（旧施設）",0.00031,"E1410000010202");
+  const wrongId=row(0,"青葉市民センター（屋上）",0.00028,"E1410000020201");
+  const weird=row(0,"青葉市民センター（運動場",0.00027,"E1410000010203");
+  const opts={lat:35.53,lon:139.60,groupFacilities:true,limit:10};
+  const res=searchRecords([other,wrongId,anchor,weird,part],opts);
+  assert.equal(res.length,4);
+  const group=res.find(g=>g.name===anchor.name);
+  assert.deepEqual(group.members.map(e=>e.name),[anchor.name,part.name]);
+  assert.equal(group.members[1].disasterMask,8);
+  const filter=searchRecords([anchor,part],{...opts,disasterType:"earthquake"});
+  assert.equal(filter[0].name,anchor.name);
+  assert.equal(filter[0].members[0].name,part.name);
+  assert.equal(filter[0].members[0].lon,part.lon);
+});
+
+test("expanded school part beyond 100m requires matching valid GSI address codes", () => {
+  const row=(kind,name,lat,id)=>parseRow([kind,name,"同住所",lat,139.62,kind?0:1,"横浜市",id],"神奈川県");
+  const a=row(1,"北小学校",35.54,"");
+  const far=row(0,"北小学校（駐車場）",35.542,"");
+  const opts={lat:35.54,lon:139.62,groupFacilities:true,limit:10};
+  assert.equal(searchRecords([a,far],opts).length,2);
+  const withId=[row(1,a.name,a.lat,"E1410000120111"),row(0,far.name,far.lat,"E1410000120201")];
+  assert.equal(searchRecords(withId,opts)[0].members.length,2);
+  assert.deepEqual(searchRecords(withId,{...opts,groupFacilities:false,groupSchoolSites:true}),searchRecords(withId,opts));
+  assert.match(readPublic("app.js"),/groupFacilities: true,\s*groupSchoolSites: true/);
+  assert.match(readPublic("app.js"),/Array\.isArray\(hit\.members\)/);
+  assert.match(readPublic("index.html"),/id="results-summary" class="status" role="status"/);
+});
+
+test("unseparated parts need a literal approved suffix, valid matching IDs and a <=100m anchor", () => {
+  const row=(kind,name,lat,id,address="花園町1")=>parseRow([kind,name,address,lat,140,kind?0:1,"小樽市",id],"北海道");
+  const anchor=row(1,"市民センター",43.20,"E0120300100111");
+  const intended=row(0,"市民センター駐車場",43.2003,"E012030010020B");
+  const opts={lat:43.2,lon:140,groupFacilities:true,limit:10};
+  assert.equal(searchRecords([intended,anchor],opts)[0].members.length,2);
+  for(const row2 of [
+    {...intended, commonId:"E0120300100991"},
+    {...intended, commonId:"E0120300200201"},
+    {...intended, lat:43.202},
+    {...intended, name:"市民センター駐車場管理会社"},
+    {...intended, address:"花園町2"},
+  ]) assert.equal(searchRecords([anchor,row2],opts).length,2);
+  // Same valid IDs, fresh designation rows after an address update.
+  assert.equal(searchRecords([anchor,{...intended,address:"花園町2"}],opts)[0].members.length,1);
+  const large=Array.from({length:129},()=>({...anchor}));
+  const safe=searchRecords(large,{...opts,limit:100});
+  assert.equal(safe.length,100);
+  assert.ok(safe.every(g=>g.members.length===1));
 });
