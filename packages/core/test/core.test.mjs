@@ -205,6 +205,55 @@ test("broad area queries are refused, not silently widened", () => {
   );
 });
 
+test("unknown ward query lists same-city bulletin areas, never guesses the subdivision", () => {
+  // Designated-city wards are not bulletin area names: the master
+  // carries subdivisions such as 横浜市北部 / 横浜市南部. The query
+  // stays unknown (no ward-to-subdivision mapping is inferred), but
+  // the message names the same-city areas the bulletin actually
+  // carries so the caller can re-specify after checking the
+  // official area definition.
+  const master = [
+    { name: "横浜市北部", code: "1410010" },
+    { name: "横浜市南部", code: "1410020" },
+    { name: "川崎市", code: "1413050" },
+    { name: "世田谷区", code: "1311210" },
+  ];
+  for (const q of ["横浜市港北区", "神奈川県横浜市港北区"]) {
+    const res = resolveMunicipalityQuery(master, q);
+    assert.equal(res.status, "unknown");
+    assert.deepEqual(res.matched, []);
+    assert.match(res.message, /横浜市北部（コード 1410010）/);
+    assert.match(res.message, /横浜市南部（コード 1410020）/);
+    assert.match(res.message, /推測で割り当てない/);
+    assert.doesNotMatch(res.message, /川崎市/);
+  }
+  // Prefecture scoping applies to the candidates too: scoped to
+  // another prefecture, no Yokohama candidates are offered.
+  const scopedOut = resolveMunicipalityQuery(master, "横浜市港北区", ["13"]);
+  assert.equal(scopedOut.status, "unknown");
+  assert.doesNotMatch(scopedOut.message, /横浜市北部/);
+  // A plain city entry is itself a candidate (broader scope, chosen
+  // explicitly by the caller, never silently substituted).
+  const plain = resolveMunicipalityQuery(
+    [{ name: "横浜市", code: "1410030" }],
+    "横浜市港北区",
+  );
+  assert.equal(plain.status, "unknown");
+  assert.match(plain.message, /横浜市（コード 1410030）/);
+  // No same-city area in the bulletin: bare unknown, no candidates
+  // invented. A ward name alone (no city) likewise gets none, since
+  // ward names repeat across cities.
+  for (const q of ["存在しない市中央区", "港北区", "x横浜市港北区"]) {
+    const res = resolveMunicipalityQuery(master, q);
+    assert.equal(res.status, "unknown");
+    assert.equal(res.message, "");
+  }
+  // The subdivision name itself still resolves normally.
+  const okRes = resolveMunicipalityQuery(master, "横浜市北部");
+  assert.equal(okRes.status, "ok");
+  assert.deepEqual(okRes.matched, [{ name: "横浜市北部", code: "1410010" }]);
+});
+
 test("outbound fetches identify the project in User-Agent", async () => {
   assert.equal(
     USER_AGENT,
@@ -613,6 +662,8 @@ test("getWarnings municipality filter: known, all-clear, typo, unavailable", asy
   assert.equal(typo.error.kind, "not-found");
   assert.equal(typo.error.code, "unknown-municipality");
   assert.match(typo.error.message, /警報がないことを意味しません/);
+  // Same-city candidate is named (not silently substituted).
+  assert.match(typo.error.message, /横浜市（コード 1410030）があります/);
   assert.equal(typo.source.name, "気象庁");
   assert.equal(typo.disclaimer, GENERAL_DISCLAIMER);
 

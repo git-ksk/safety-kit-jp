@@ -2268,7 +2268,9 @@ test("pollOnce places: municipality place diffs municipality warnings, unknown m
     log: () => {},
   });
   assert.equal(typo.status, "partial");
-  assert.match(typo.errors.join("\n"), /matches no municipality/);
+  // The error names the same-city bulletin area as a candidate
+  // (never silently substituted for the typo'd query).
+  assert.match(typo.errors.join("\n"), /横浜市（コード 1410030）があります/);
   assert.deepEqual(typo.nextState.warnings, second.nextState.warnings);
   assert.deepEqual(typo.nextState.quakes, second.nextState.quakes);
 
