@@ -1268,6 +1268,10 @@ export async function main(
         `※ 訓練・試験電文 ${data.skippedNonOperational}件は除きました。`,
       );
     }
+    if (data.feedCoverage.uncheckedSlots.length > 0) {
+      console.log("⚠ 一部未確認（電文取得上限に到達）: " + data.feedCoverage.uncheckedSlots.join("、") +
+        "。表示件数は確認できた電文のみで、未確認の台風がないことは示しません。");
+    }
     if (data.staleBulletins.length > 0) {
       console.log("最新状況は未確認（鮮度注意。発表から6時間超）:");
       for (const b of data.staleBulletins) {

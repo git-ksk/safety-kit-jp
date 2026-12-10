@@ -194,7 +194,7 @@ const deps = {
       cancelledCount: 0,
       staleBulletins: [{ eventId: "TC2604", reportDateTime: "2026-12-09T21:00:00+09:00", ended: false }],
       skippedNonOperational: 0,
-      feedCoverage: { entriesChecked: 400 },
+      feedCoverage: { entriesChecked: 400, bulletinsFetched: 12, uncheckedSlots: ["VPTW62"] },
     },
     source,
     disclaimer: DISCLAIMER,
@@ -784,6 +784,8 @@ test("get_typhoons returns state, bulletins and feed coverage verbatim", async (
   assert.equal(sc.data.activeCount, 2);
   assert.equal(sc.data.endedCount, 1);
   assert.equal(sc.data.feedCoverage.entriesChecked, 400);
+  assert.equal(sc.data.feedCoverage.bulletinsFetched, 12);
+  assert.deepEqual(sc.data.feedCoverage.uncheckedSlots, ["VPTW62"]);
   // Not-ended bulletins come first (newest first within each group),
   // so an ended bulletin never leads the list; nothing is omitted.
   assert.deepEqual(

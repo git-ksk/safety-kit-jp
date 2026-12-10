@@ -301,6 +301,17 @@ const TYPHOON_URL61 =
   "https://www.data.jma.go.jp/developer/xml/data/20260803191000_0_VPTW61_010000.xml";
 
 function typhoonScenario() {
+  if (scenario === "typhoon-partial") {
+    const training = Array.from({ length: 12 }, (_, i) => ({
+      updated: hoursFromNow(-2 - i),
+      link: "https://www.data.jma.go.jp/developer/xml/data/training_VPTW61_" + i + ".xml",
+    }));
+    const bulletin = typhoonBulletinXml().replace("<Status>通常</Status>", "<Status>訓練</Status>");
+    return {
+      feed: typhoonFeedXml([{ updated: hoursFromNow(-1), link: TYPHOON_URL60 }, ...training]),
+      bulletins: { [TYPHOON_URL60]: typhoonBulletinXml(), ...Object.fromEntries(training.map((e) => [e.link, bulletin])) },
+    };
+  }
   if (scenario === "typhoon-none") {
     return {
       feed: typhoonFeedXml([

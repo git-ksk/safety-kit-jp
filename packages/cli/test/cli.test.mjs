@@ -1682,3 +1682,14 @@ test("--quiet is rejected with --json and for watch/update-data", () => {
   assert.match(valued.stderr, /--quiet は値を取りません/);
   assert.equal(valued.requests.length, 0);
 });
+
+test("typhoon discloses partial results in text and JSON", () => {
+  const r = run(["typhoon"], { scenario: "typhoon-partial" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /一部未確認（電文取得上限に到達）: VPTW61/);
+  assert.match(r.stdout, /表示件数は確認できた電文のみ/);
+  const j = parseJsonRun(run(["typhoon", "--json"], { scenario: "typhoon-partial" }));
+  assert.equal(j.ok, true);
+  assert.deepEqual(j.data.feedCoverage.uncheckedSlots, ["VPTW61"]);
+  assert.equal(j.data.activeCount, 1);
+});

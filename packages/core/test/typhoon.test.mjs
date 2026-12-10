@@ -379,3 +379,60 @@ test("getTyphoons: cancellation is its own state; training skipped", async () =>
   assert.equal(training.data.state, "no-bulletin-in-feed");
   assert.equal(training.data.skippedNonOperational, 1);
 });
+
+test("official full-width forecast labels parse without relaxing other types", () => {
+  const xml = bulletinXml({
+    infos: analysisInfo() +
+      forecastInfo(12, "2026-08-04T15:00:00+09:00").replace(/予報\s*12\s*時間後/, "予報　１２時間後"),
+  });
+  assert.match(xml, /予報　１２時間後/);
+  const res = parseTyphoonBulletin(xml, url60);
+  assert.equal(res.ok, true);
+  assert.equal(res.data.forecasts[0].forecastHours, 12);
+});
+
+test("getTyphoons: limit exposes only genuinely uninspected slots", async () => {
+  const report = isoHoursAgo(1);
+  const training = Array.from({ length: 12 }, (_, i) => ({
+    updated: new Date(Date.parse(report) - i * 1000).toISOString(),
+    link: `https://example.invalid/data/training_VPTW61_${i}.xml`,
+  }));
+  const bulletins = Object.fromEntries(training.map((e) =>
+    [e.link, bulletinXml({ reportDateTime: report, status: "訓練" })],
+  ));
+  bulletins[url60] = bulletinXml({ reportDateTime: report });
+  for (const length of [11, 12]) {
+    const feed = feedXml([{ updated: report, link: url60 }, ...training.slice(0, length)]);
+    const res = await getTyphoons({ feedUrl: FEED_URL, fetchFn: fetchFor(feed, bulletins) });
+    assert.equal(res.ok, true);
+    assert.equal(res.data.activeCount, 1);
+    assert.equal(res.data.feedCoverage.bulletinsFetched, 12);
+    assert.deepEqual(res.data.feedCoverage.uncheckedSlots, length === 12 ? ["VPTW61"] : []);
+  }
+});
+
+test("getTyphoons: cancellation does not resurrect an older bulletin for the same slot", async () => {
+  const fresh = isoHoursAgo(1);
+  const old = isoHoursAgo(9);
+  const prior = "https://example.invalid/data/prior_VPTW60_0.xml";
+  const feed = feedXml([
+    { updated: fresh, link: url60 },
+    { updated: old, link: prior },
+    { updated: fresh, link: url61 },
+  ]);
+  const requested = [];
+  const fetch = fetchFor(feed, {
+    [url60]: bulletinXml({ reportDateTime: fresh, infoType: "取消" }),
+    [prior]: bulletinXml({ reportDateTime: old }),
+    [url61]: bulletinXml({ reportDateTime: fresh, eventId: "TC2609" }),
+  });
+  const res = await getTyphoons({
+    feedUrl: FEED_URL,
+    fetchFn: (url) => { requested.push(url); return fetch(url); },
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.data.cancelledCount, 1);
+  assert.deepEqual(res.data.typhoons.map((b) => b.eventId), ["TC2609"]);
+  assert.deepEqual(res.data.staleBulletins, []);
+  assert.ok(!requested.includes(prior));
+});
