@@ -25,6 +25,7 @@ import {
   getTsunami,
   getTyphoons,
   getTornadoBulletins,
+  getShortHeavyRainBulletins,
   getWarnings,
   isWarningLocale,
   type DisasterType,
@@ -179,6 +180,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   tsunami: ["area", "limit", "json", "quiet"],
   typhoon: ["limit", "json", "quiet"],
   tornado: ["json", "quiet"],
+  "short-heavy-rain": ["json", "quiet"],
   hazard: ["lat", "lon", "address", "layers", "zoom", "include-landslide", "json", "quiet"],
   elevation: ["lat", "lon", "address", "json", "quiet"],
   seismic: ["lat", "lon", "address", "case", "json", "quiet"],
@@ -345,6 +347,7 @@ function usage(): void {
   safety-kit-jp tsunami [--area <津波予報区名またはコード>] [--limit <件数>] [--json] [--quiet]
   safety-kit-jp typhoon [--limit <件数>] [--json] [--quiet]
   safety-kit-jp tornado [--json] [--quiet]
+  safety-kit-jp short-heavy-rain [--json] [--quiet]
   safety-kit-jp hazard (--lat <緯度> --lon <経度> | --address <住所>) [--layers <レイヤー,レイヤー>] [--zoom <2-17>] [--include-landslide] [--json] [--quiet]
   safety-kit-jp elevation (--lat <緯度> --lon <経度> | --address <住所>) [--json] [--quiet]
   safety-kit-jp seismic (--lat <緯度> --lon <経度> | --address <住所>) [--case AVR|MAX] [--json] [--quiet]
@@ -505,7 +508,7 @@ partial として警報・地震の通知を続け、津波の状態は不明と
 送信されず、その旨が表示されます（設定確認にはなりません）。
 
 --json は照会系サブコマンド（shelters / warnings / quakes / tsunami /
-typhoon / tornado / hazard / elevation / seismic）で、Result型（ok / data または error /
+typhoon / tornado / short-heavy-rain / hazard / elevation / seismic）で、Result型（ok / data または error /
 source / disclaimer）をそのままJSONで標準出力へ出します。出典・免責は
 JSON内にも保持され、省略されません。エラー時もJSONを標準出力へ出し、
 終了コード（1=取得失敗等、2=使い方の誤り・住所候補が曖昧）で成否を
@@ -1443,6 +1446,37 @@ export async function main(
       console.log(`${b.title} | ${b.kind === "correction" ? "訂正" : "発表"} | ${b.disposition === "expired" ? "期限経過" : "記載の期限内"}`);
       console.log(`発表 ${b.issuedAt} / 電文記載の期限 ${b.validUntil}`);
       console.log(`発表区域（電文の発表細分。発生地点ではない）: ${b.issuanceAreas.map((a) => a.name).join("、")}`);
+      console.log(`電文: ${b.source.url} / 取得 ${b.source.retrievedAt}`);
+    }
+    console.log(d.interpretation);
+    printFooter(res.source, quiet);
+    return 0;
+  }
+
+  if (cmd === "short-heavy-rain") {
+    const res = await getShortHeavyRainBulletins();
+    if (json) return emitJsonResult(res);
+    if (!res.ok) return failResult(res, false, quiet);
+    const d = res.data;
+    console.log(`記録的短時間大雨の確認: 新形式 ${d.fetched}/${d.matchingEntries}件（未取得 ${d.uncheckedEntries}件）、旧形式 ${d.legacyFetched}/${d.legacyMatchingEntries}件（未取得 ${d.uncheckedLegacyEntries}件）`);
+    if (!d.bulletins.length && !d.legacyBulletins.length) console.log("確認範囲に表示できる該当電文なし（最新状況は未確認）");
+    for (const b of d.bulletins) {
+      console.log(`${b.title} | ${b.kind === "cancellation" ? "取消" : b.kind === "correction" ? "訂正" : "発表"} | 発表時刻 ${b.issuedAt}`);
+      if ("issuanceAreas" in b) {
+        console.log(`発表区域（観測地点ではない）: ${b.issuanceAreas.map((a) => a.name).join("、")}`);
+        for (const obs of b.observations) {
+          const area = obs.kind === "analyzed" && obs.location.vicinity ? `${obs.location.name}付近` : obs.location.name;
+          const method = obs.kind === "measured" ? "観測" : "解析";
+          const amount = obs.qualifier === "about" ? `約${obs.millimeters} mm` : obs.qualifier === "at-least" ? `${obs.millimeters} mm以上` : `${obs.millimeters} mm`;
+          console.log(`前1時間雨量（${method}）: ${area} ${amount} / 終了 ${obs.endedAt}`);
+        }
+      }
+      console.log(`電文: ${b.source.url} / 取得 ${b.source.retrievedAt}`);
+    }
+    if (d.crossGenerationIdentity.state === "unresolved") console.log("新旧の同一事象は未確認（個別の電文を表示）");
+    for (const b of d.legacyBulletins) {
+      console.log(`旧形式（VPOA50）: ${b.title} | ${b.kind === "cancellation" ? "取消" : b.kind === "correction" ? "訂正" : "発表"} | 発表時刻 ${b.issuedAt}`);
+      if ("officialHeadline" in b) console.log(`気象庁の原文: ${b.officialHeadline}`);
       console.log(`電文: ${b.source.url} / 取得 ${b.source.retrievedAt}`);
     }
     console.log(d.interpretation);

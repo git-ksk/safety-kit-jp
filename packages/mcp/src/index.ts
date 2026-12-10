@@ -12,6 +12,7 @@ import {
   getTsunami,
   getTyphoons,
   getTornadoBulletins,
+  getShortHeavyRainBulletins,
   getWarnings,
   isWarningLocale,
   type DisasterType,
@@ -99,6 +100,7 @@ export interface McpDeps {
   getTsunami: (options: GetTsunamiOptions) => Promise<Result<TsunamiData>>;
   getTyphoons: (options: GetTyphoonsOptions) => Promise<Result<TyphoonsData>>;
   getTornadoBulletins?: typeof getTornadoBulletins;
+  getShortHeavyRainBulletins?: typeof getShortHeavyRainBulletins;
   getHazardAt: (options: GetHazardOptions) => Promise<Result<HazardAtPoint>>;
   geocodeAddress: (
     address: string,
@@ -113,6 +115,7 @@ export interface McpDeps {
 
 export const defaultDeps: McpDeps = {
   getTornadoBulletins,
+  getShortHeavyRainBulletins,
   searchShelters,
   getWarnings,
   getQuakes,
@@ -275,6 +278,12 @@ export const TOOLS = [
   {
     name: "get_tornado_bulletins",
     description: "気象庁の随時長期フィードに載る竜巻注意・目撃の電文（VPHW50/51）を最大8件照会。発表・訂正、記載期限と期限経過、発表区域・出典を返す。発表区域は電文の発表細分で、一次細分区域や竜巻の発生地点と同一とは限らない。未掲載・期限経過・未確認分は安全を意味しない。通知は行わない。",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  {
+    name: "get_short_heavy_rain_bulletins",
+    description: "気象庁の随時長期フィードの新形式VPBS50と旧形式VPOA50を合わせて最大8件照会し、記録的短時間大雨の発表・訂正・取消を形式別に返す。新形式の観測・解析雨量と旧形式の原文を混ぜず、同一事象かは推定しない。発表区域は雨の観測地点ではなく、未掲載・取消は安全や降雨終了を意味しない。未取得件数・出典を保持。通知は行わない。",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: true },
   },
@@ -804,6 +813,13 @@ async function callTool(
     if ("error" in checked) return toolError("invalid-input", checked.error);
     if (!deps.getTornadoBulletins) return toolError("unavailable", "bulletin reader dependency unavailable");
     return resultToTool(await deps.getTornadoBulletins());
+  }
+
+  if (name === "get_short_heavy_rain_bulletins") {
+    const checked = checkArgs(rawArgs, []);
+    if ("error" in checked) return toolError("invalid-input", checked.error);
+    if (!deps.getShortHeavyRainBulletins) return toolError("unavailable", "bulletin reader dependency unavailable");
+    return resultToTool(await deps.getShortHeavyRainBulletins());
   }
 
   if (name === "get_typhoons") {

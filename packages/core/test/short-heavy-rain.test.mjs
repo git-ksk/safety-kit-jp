@@ -1,0 +1,165 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { getShortHeavyRainBulletins, readLegacyShortHeavyRainBulletin, readShortHeavyRainBulletin } from '../dist/short-heavy-rain.js';
+
+// Official worked VPBS50 and VPOA50 specimens from the JMA 2026-12-09 samples: https://xml.kishou.go.jp/jmaxml_20261209_Samples.zip
+const xml = readFileSync(new URL('./fixtures/jma-vpbs50-record-rain-header.xml', import.meta.url), 'utf8');
+// Synthetic VPBS50-shaped source URL: fixture comes from the archive above, not this URL.
+const source = { name: '気象庁防災情報XML（サンプル・加工）',
+  url: 'https://www.data.jma.go.jp/developer/xml/data/20230713042926_0_VPBS50_013000.xml',
+  retrievedAt: '2026-12-10T15:25:00Z' };
+const now = Date.parse(source.retrievedAt);
+const result = (v = xml) => readShortHeavyRainBulletin(v, source, now);
+
+test('official worked sample preserves geographic code and timestamps without expiry inference', () => {
+  const r = result();
+  assert.equal(r.ok, true);
+  assert.equal(r.data.kind, 'published');
+  assert.equal(r.data.eventId, 'JPSB202307131329_202307131329');
+  assert.deepEqual(r.data.issuanceAreas, [{ name: '網走地方', code: '013010' }]);
+  assert.equal(r.source.publishedAt, '2023-07-13T13:29:26+09:00');
+  assert.equal(r.data.transmittedAt, '2023-07-13T04:29:26Z');
+  assert.equal(r.data.editorialOffice, '網走地方気象台');
+  assert.equal('validUntil' in r.data, false);
+});
+
+test('VPBS50 alone is not rain; mixed titles and tags fail closed', () => {
+  const other = xml.replace('記録的短時間大雨','線状降水帯発生');
+  assert.equal(result(other.replace('記録雨','線状降水帯')).data.kind, 'not-record-short-heavy-rain');
+  assert.equal(result(xml.replace('記録雨','概況 記録雨 注意')).data.kind, 'published');
+  assert.equal(result(xml.replace('記録雨','非記録雨')).ok, false);
+  assert.equal(result(other).ok, false);
+  assert.equal(result(xml.replace('記録雨','線状降水帯')).ok, false);
+});
+
+test('training, test, correction and cancellation are not fresh publications', () => {
+  for (const dataStatus of ['訓練','試験']) {
+    assert.deepEqual(result(xml.replace('>通常<', '>'+dataStatus+'<')).data, {kind:'non-operational',dataStatus});
+  }
+  assert.equal(result(xml.replace('>発表<','>訂正<')).data.kind, 'correction');
+  const cancellation = result(xml.replace('>発表<','>取消<').replace(/<Headline>[\s\S]*?<\/Headline>/u,''));
+  assert.equal(cancellation.data.kind, 'cancellation');
+  assert.equal('issuanceAreas' in cancellation.data, false);
+  assert.equal(result(xml.replace('>発表<','>取消<').replace(/<Title>網走[\s\S]*?<\/Title>/u,'<Title>取消</Title>').replace(/<Headline>[\s\S]*?<\/Headline>/u,'')).ok, false);
+});
+
+test('scope, malformed data, unknown version and impossible dates fail closed', () => {
+  assert.equal(readShortHeavyRainBulletin(xml, {...source, url:source.url.replace('VPBS50','VPOA50')}, now).ok, false);
+  assert.equal(readShortHeavyRainBulletin(xml, {...source, url:source.url.replace('www.data.jma.go.jp','example.org')}, now).ok, false);
+  assert.equal(readShortHeavyRainBulletin(xml, source, Date.parse('2023-07-12T00:00:00Z')).ok, false);
+  assert.equal(result(xml.replaceAll('2023-07-13T13','2023-02-31T13')).ok,false);
+  assert.equal(result(xml.replace('1.5_0','2.0_0')).ok,false);
+  assert.equal(result(xml.replace('013010','unknown')).ok,false);
+  assert.equal(result(xml.replace('jmaxml1/informationBasis1','not-jma')).ok,false);
+  assert.equal(result(xml.replace('<Report', '<!DOCTYPE Report><Report')).ok,false);
+});
+
+test("modern Body keeps measured stations separate from vicinity estimates and their qualifiers", () => {
+  const r = result();
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.data.observations, [
+    { kind: "analyzed", endedAt: "2023-07-13T13:10:00+09:00", millimeters: 100, qualifier: "about", description: "約１００ミリ",
+      location: { name: "美幌町", code: "0154300", vicinity: true } },
+    { kind: "measured", endedAt: "2023-07-13T13:10:00+09:00", millimeters: 93, qualifier: "exact", description: "９３ミリ",
+      location: { name: "美幌", code: "17631", prefecture: "北海道" } },
+  ]);
+  const min = result(xml.replace('description="約１００ミリ"', 'description="１００ミリ以上"').replace('condition="約"', 'condition="以上"'));
+  assert.equal(min.data.observations[0].qualifier, "at-least");
+  for (const unusable of [
+    xml.replace(/<Body[\s\S]+?<\/Body>/u, ''),
+    xml.replace(/unit="mm"/u, 'unit="cm"'),
+    xml.replace('condition="約"', 'condition="確定風"'),
+    xml.replace('前１時間解析雨量', '前１時間降水量'),
+    xml.replace('2023-07-13T13:10:00+09:00', '2023-07-13T14:10:00+09:00'),
+    xml.replace('アメダス地点番号', '自治体コード'),
+    xml.replace('jmaxml1/elementBasis1/', 'not-jma'),
+  ]) assert.equal(result(unusable).ok, false);
+});
+
+test("official VPOA50 retains opaque headline where Body has no measurement", () => {
+  const old = readFileSync(new URL('./fixtures/jma-vpoa50-record-rain.xml', import.meta.url), 'utf8');
+  const src = { ...source, url: source.url.replace('VPBS50','VPOA50') };
+  const decode = (doc = old, info = src) => readLegacyShortHeavyRainBulletin(doc, info, now);
+  const publication = decode();
+  assert.equal(publication.ok, true);
+  assert.equal(publication.data.kind, 'published');
+  assert.deepEqual(publication.data.issuanceAreas, [{ name: '京都府', code: '260000' }]);
+  assert.match(publication.data.officialHeadline, /舞鶴市西部付近で１２０ミリ以上/);
+  assert.match(publication.data.officialHeadline, /上京区付近で約９０ミリ/);
+  assert.ok(Date.parse(publication.data.issuedAt) > Date.parse(publication.data.transmittedAt));
+  assert.equal('observations' in publication.data, false);
+  assert.equal(decode(old.replace('>通常<','>訓練<')).data.kind, 'non-operational');
+  assert.equal(decode(old.replace('>発表<','>訂正<')).data.kind, 'correction');
+  assert.equal(decode(old.replace('>発表<','>取消<').replace(/<Headline>[\s\S]*?<\/Headline>/u, '')).data.kind, 'cancellation');
+  assert.equal(decode(old.replace(/<Headline>[\s\S]*?<\/Headline>/u, '')).ok, false);
+  assert.equal(decode(old, source).ok, false);
+});
+
+
+const legacy = readFileSync(new URL('./fixtures/jma-vpoa50-record-rain.xml', import.meta.url), 'utf8');
+const feedUrl = 'https://www.data.jma.go.jp/developer/xml/feed/extra_l.xml';
+const oldUrl = source.url.replace('VPBS50','VPOA50');
+const readFeed = async (items, loaded = {}) => {
+  const atom = '<feed>' + items.map(([link,at]) =>
+    `<entry><title>気象情報</title><updated>${at}</updated><link href="${link}"/></entry>`).join('') + '</feed>';
+  const requests = [];
+  const result = await getShortHeavyRainBulletins({ nowMs: now, fetchFn: async (query, init) => {
+    const link = String(query);
+    requests.push(link);
+    assert.equal(init.redirect, 'error');
+    if (link === feedUrl) return new Response(atom);
+    if (Object.hasOwn(loaded, link)) return new Response(loaded[link], {status:loaded[link] === null ? 503 : 200});
+    return new Response(link.includes('VPBS50') ? xml : legacy);
+  } });
+  return { result, requests };
+};
+
+test('feed retains each generation without inferred pairing and reads legacy-only coverage', async () => {
+  const at = source.retrievedAt;
+  const mixed = await readFeed([[source.url,at],[oldUrl,at],[oldUrl,at]]);
+  assert.equal(mixed.result.ok,true);
+  assert.equal(mixed.result.data.bulletins[0].observations.length,2);
+  assert.match(mixed.result.data.legacyBulletins[0].officialHeadline,/舞鶴市/);
+  assert.equal(mixed.result.data.legacyMatchingEntries,1);
+  assert.equal(mixed.result.data.legacyFetched,1);
+  assert.equal(mixed.result.data.uncheckedLegacyEntries,0);
+  assert.equal(mixed.requests.length,3);
+  const oldOnly = await readFeed([[oldUrl,at]]);
+  assert.deepEqual([oldOnly.result.data.matchingEntries,oldOnly.result.data.legacyFetched],[0,1]);
+  assert.deepEqual(oldOnly.requests,[feedUrl,oldUrl]);
+  assert.match(oldOnly.result.data.interpretation,/同一事象を照合していません/);
+});
+
+test('mixed generations share one global cap, with separate unchecked counts', async () => {
+  const reports = Array.from({length:10}, (_,i) => [
+    (i%2 ? oldUrl : source.url).replace('_0_','_'+i+'_'), `2026-12-10T15:25:0${i}Z`
+  ]);
+  const {result,requests} = await readFeed(reports);
+  assert.equal(result.ok,true);
+  assert.equal(requests.length,9);
+  assert.deepEqual(requests.slice(1),reports.slice(2).reverse().map(([link])=>link));
+  assert.deepEqual([result.data.matchingEntries,result.data.legacyMatchingEntries,
+    result.data.fetched,result.data.legacyFetched,result.data.uncheckedEntries,result.data.uncheckedLegacyEntries],[5,5,4,4,1,1]);
+  assert.equal(result.data.unsupportedLegacyEntries,1);
+});
+
+test('legacy invalid path, conflicting timestamp and retrieval/read failure fail closed', async () => {
+  const at = source.retrievedAt;
+  for (const items of [
+    [[oldUrl.replace('www.data.jma.go.jp','example.org'),at]],
+    [[oldUrl,at],[oldUrl,'2026-12-10T15:24:00Z']],
+  ]) {
+    const check = await readFeed(items);
+    assert.equal(check.result.ok,false);
+    assert.equal(check.result.error.kind,'parse');
+    assert.deepEqual(check.requests,[feedUrl]);
+  }
+  const failed = await readFeed([[oldUrl,at]],{[oldUrl]:null});
+  assert.equal(failed.result.ok,false);
+  assert.equal(failed.result.error.kind,'http');
+  assert.equal(failed.result.source.url,oldUrl);
+  const unreadable = await readFeed([[oldUrl,at]],{[oldUrl]:'<broken>'});
+  assert.equal(unreadable.result.ok,false);
+  assert.equal(unreadable.result.error.kind,'parse');
+});
