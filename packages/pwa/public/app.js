@@ -753,7 +753,7 @@ function renderResults(groups, prefName, disasterTypeId, petOnly = false, center
   }
   setStatus(
     els.resultsSummary,
-    `${scope}から近い順に${groups.length}か所を表示しています（同じ学校の指定はまとめ、距離と模式図には最も近い指定を使用。直線距離。実際の避難経路・開設状況は自治体の公式情報を確認してください）。`,
+    `${scope}から近い順に${groups.length}か所を表示しています（同じ施設と確認できる指定はまとめ、距離と模式図には条件に合う最も近い指定を使用。直線距離。実際の避難経路・開設状況は自治体の公式情報を確認してください）。`,
   );
   groups.forEach((group, i) => {
     const li = document.createElement("li");
@@ -833,7 +833,7 @@ async function onSearch() {
       lon: coords.lon,
       disasterType: els.disasterType.value || undefined,
       limit: Number(els.limit.value),
-      groupSchoolSites: true,
+      groupFacilities: true,
       petAccompanied: petOnly,
       petRecords: petData.state === "ready" ? petData.records : null,
     });

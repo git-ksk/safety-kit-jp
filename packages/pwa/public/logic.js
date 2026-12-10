@@ -85,19 +85,6 @@ export function haversineKm(lat1, lon1, lat2, lon2) {
   return 2 * R * Math.asin(Math.sqrt(a));
 }
 
-// Verified in the GSI nationwide UTF-8 CSV (common ID E1410000202203,
-// 2026-12-10). Correct this exact corrupted old snapshot on read so that
-// saved/offline data need not be replaced. Do not infer names for other rows.
-function shelterDisplayName(kind, name, address, lat, lon, municipality, commonId) {
-  if (kind === 0 && commonId === "E1410000202203" && municipality === "横浜市" &&
-      name === "横浜��立北綱島小学校　校舎７（３階以上）" &&
-      address === "神奈川県横浜市港北区綱島西5-14-40" &&
-      lat === 35.543744 && lon === 139.631074) {
-    return "横浜市立北綱島小学校　校舎７（３階以上）";
-  }
-  return name;
-}
-
 /**
  * Parse one bundled row:
  * [kind(0=指定緊急避難場所,1=指定避難所), name, address, lat, lon,
@@ -116,7 +103,7 @@ export function parseRow(row, prefecture) {
   return {
     kind: kind === 0 ? "emergency" : "shelter",
     kindLabel: kind === 0 ? "指定緊急避難場所" : "指定避難所",
-    name: shelterDisplayName(kind, name, address, lat, lon, municipality, commonId),
+    name,
     address,
     lat,
     lon,
@@ -172,36 +159,106 @@ export function parsePrefectureData(parsed) {
   return { prefecture: parsed.prefecture, code: parsed.code, records, skipped, retrievedAt };
 }
 
-// Group only records corroborated by a unique school-level designated shelter
-// at the same address and municipality. Ambiguous or far-away rows stay separate.
-function schoolSiteAnchors(records) {
-  const byAddress = new Map();
-  const anchorFor = new Map();
-  const key = (row, name) => JSON.stringify([row.municipality, row.address, name]);
-  const school = /(?:小学校|中学校|高等学校|高校|中等教育学校|義務教育学校)$/u;
-  for (const row of records) {
-    const name = row.name.normalize("NFKC").trim();
-    if (row.kind !== "shelter" || !row.address.trim() || !row.municipality.trim() || !school.test(name)) continue;
-    const id = key(row, name);
-    byAddress.set(id, byAddress.has(id) ? null : row);
+// The GSI common ID includes an address-level code, not a building ID:
+// https://hinanmap.gsi.go.jp/hinanjocp/hinanbasho/pdf/kyotsu_ID.pdf
+// Use it only together with names, addresses and distance, never to merge
+// unrelated facilities that happen to share an address.
+const schoolName = /(?:小学校|中学校|高等学校|高校|中等教育学校|義務教育学校|特別支援学校)$/u;
+const legacySchoolPart = /^\s+(?:校舎|体育館)(?:\s*[0-9]+(?:-[0-9]+)?)?(?:\s*\([※\s]*[0-9]+階以上\))?(?:\s*\(※洪水は(?:計画|最大)規模\))?$/u;
+const facilityPart = /^\s*(?:\(\s*)?(?:体育館(?:等)?|屋内運動場|校舎|校庭|運動場|グラウンド|グランド|駐車場|屋上|[0-9]+階(?:以上|以下|~[0-9]+階)?)(?:\s*[0-9]+(?:-[0-9]+)?)?\s*(?:\))?(?:\s*\([※\s]*[0-9]+階(?:以上|以下)\))?(?:\s*\(※洪水は(?:計画|最大)規模\))?$/u;
+const facilityText = (value) => value.normalize("NFKC").trim().replace(/\s+/gu, " ");
+const officialSite = (row) => /^E[0-9]{13}$/u.test(row.commonId) ? row.commonId.slice(0, 11) : null;
+function balancedFacilityNote(value) {
+  let depth = 0;
+  for (const c of value) {
+    if (c === "(") depth++;
+    if (c === ")" && --depth < 0) return false;
   }
+  return depth === 0;
+}
+function withinAll(rows, maxKm) {
+  return rows.every((a, i) => rows.slice(i + 1).every((b) =>
+    haversineKm(a.lat, a.lon, b.lat, b.lon) <= maxKm));
+}
+function cannotShareCode(rows) {
+  return new Set(rows.map(officialSite).filter(Boolean)).size > 1;
+}
+
+function facilityAnchors(records) {
+  const places = new Map();
+  const anchors = new Map();
   for (const row of records) {
-    const name = row.name.normalize("NFKC").trim();
-    const match = /^(.+?)\s+(?:校舎|体育館)(?:\s*[0-9]+(?:-[0-9]+)?)?(?:\s*\([0-9]+階以上\))?(?:\s*\(※洪水は(?:計画|最大)規模\))?$/u.exec(name);
-    const base = match?.[1] ?? name;
-    const anchor = byAddress.get(key(row, base));
-    if (anchor && haversineKm(row.lat, row.lon, anchor.lat, anchor.lon) <= 0.35) {
-      anchorFor.set(row, anchor);
+    if (!isValidCoordinates(row.lat, row.lon)) continue;
+    const name = facilityText(row.name), city = facilityText(row.municipality);
+    const address = facilityText(row.address), prefecture = facilityText(row.prefecture);
+    if (!name || !address || !city || !prefecture || /\uFFFD/u.test(name + city + address)) continue;
+    const key = JSON.stringify([prefecture, city, address]);
+    if (!places.has(key)) places.set(key, new Map());
+    const names = places.get(key);
+    if (!names.has(name)) names.set(name, []);
+    names.get(name).push(row);
+  }
+  for (const names of places.values()) {
+    if (names.size === 1 && names.values().next().value.length === 1) continue;
+    const exact = new Map();
+    for (const [name, rows] of names) {
+      if (!withinAll(rows, 0.1) || cannotShareCode(rows)) continue;
+      // Exact name/address plus distance for the whole group; never extend a
+      // group through a nearby intermediate point. Prefer the shelter label.
+      const anchor = rows.find((row) => row.kind === "shelter") ?? rows[0];
+      exact.set(name, { anchor, rows });
+      for (const row of rows) anchors.set(row, anchor);
+    }
+    const candidates = new Map();
+    for (const [name, group] of exact) {
+      const parents = [];
+      for (const [base, parent] of exact) {
+        if (name === base || !name.startsWith(base)) continue;
+        const suffix = name.slice(base.length);
+        if (!/^(?:\s|\()/u.test(suffix) || !balancedFacilityNote(suffix) ||
+            (!facilityPart.test(suffix) && !legacySchoolPart.test(suffix))) continue;
+        if (parent.rows.filter((row) => row.kind === "shelter").length > 1) continue;
+        const related = [...parent.rows, ...group.rows];
+        if (cannotShareCode(related)) continue;
+        const legacy = schoolName.test(base) && parent.anchor.kind === "shelter" && legacySchoolPart.test(suffix);
+        const confirmedCampus = schoolName.test(base) && parent.anchor.kind === "shelter";
+        const code = officialSite(parent.anchor);
+        const verified = code && related.every((row) => officialSite(row) === code);
+        const maxKm = legacy || confirmedCampus ? 0.35 : 0.1;
+        if ((confirmedCampus || verified) && withinAll(related, maxKm)) {
+          parents.push({ base, parent, maxKm, confirmedCampus });
+        }
+      }
+      // A corroborated bare school campus is a better display parent than
+      // an intermediate building name; two possible campuses remain separate.
+      const campuses = parents.filter((item) => item.confirmedCampus);
+      const eligible = campuses.length ? campuses : parents;
+      if (eligible.length === 1) candidates.set(name, eligible[0]);
+    }
+    const children = new Map();
+    for (const [name, proposal] of candidates) {
+      // No transitive joins through a sub-facility. Ambiguous parentage stays
+      // separate even if it happens to share a GSI address code.
+      if (candidates.has(proposal.base)) continue;
+      const list = children.get(proposal.base) ?? [];
+      list.push({ rows: exact.get(name).rows, maxKm: proposal.maxKm });
+      children.set(proposal.base, list);
+    }
+    for (const [base, parts] of children) {
+      const parent = exact.get(base);
+      const rows = parent.rows.concat(parts.flatMap((part) => part.rows));
+      if (!withinAll(rows, Math.min(...parts.map((part) => part.maxKm))) || cannotShareCode(rows)) continue;
+      for (const row of rows) anchors.set(row, parent.anchor);
     }
   }
-  return anchorFor;
+  return anchors;
 }
 
 /**
  * Nearest-first search over already-loaded records (one prefecture in
  * this PWA — see README for the prefecture-border limitation).
  * Options: { lat, lon, disasterType?, limit?, radiusKm?,
- *            petAccompanied?, petRecords?, groupSchoolSites? }.
+ *            petAccompanied?, petRecords?, groupFacilities? }.
  * Every hit carries `pet` ({ status, source?, note?, dataAvailable }).
  * petRecords is the parsed pet-status overlay records array; pass
  * null/undefined when the overlay could not be loaded — hits then
@@ -211,7 +268,7 @@ function schoolSiteAnchors(records) {
  * Throws on invalid coordinates or an unknown disaster type.
  */
 export function searchRecords(records, options) {
-  const { lat, lon, disasterType, radiusKm, petAccompanied, petRecords, groupSchoolSites } =
+  const { lat, lon, disasterType, radiusKm, petAccompanied, petRecords, groupFacilities } =
     options ?? {};
   if (!isValidCoordinates(lat, lon)) {
     throw new Error(`座標が不正です: lat=${lat} lon=${lon}`);
@@ -275,7 +332,7 @@ export function searchRecords(records, options) {
     return [...new Set([...byId, ...byName])];
   };
 
-  const anchors = groupSchoolSites ? schoolSiteAnchors(records) : null;
+  const anchors = groupFacilities ? facilityAnchors(records) : null;
   const hits = [];
   for (const record of records) {
     if (typeBit !== 0) {
@@ -322,7 +379,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v17";
+export const SHELL_CACHE = "safety-kit-jp-shell-v18";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 /** App-shell files precached by the service worker (never data files). */
