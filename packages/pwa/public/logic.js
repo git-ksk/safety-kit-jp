@@ -224,7 +224,7 @@ function facilityAnchors(records) {
         const confirmedCampus = schoolName.test(base) && parent.anchor.kind === "shelter";
         const code = officialSite(parent.anchor);
         const verified = code && related.every((row) => officialSite(row) === code);
-        const maxKm = legacy || confirmedCampus ? 0.35 : 0.1;
+        const maxKm = legacy || (confirmedCampus && verified) ? 0.35 : 0.1;
         if ((confirmedCampus || verified) && withinAll(related, maxKm)) {
           parents.push({ base, parent, maxKm, confirmedCampus });
         }
@@ -332,7 +332,9 @@ export function searchRecords(records, options) {
     return [...new Set([...byId, ...byName])];
   };
 
-  const anchors = groupFacilities ? facilityAnchors(records) : null;
+  // The v17 shell used the old option name. Keep the return shape compatible
+  // with cached clients during an asset update.
+  const anchors = groupFacilities || options?.groupSchoolSites ? facilityAnchors(records) : null;
   const hits = [];
   for (const record of records) {
     if (typeBit !== 0) {

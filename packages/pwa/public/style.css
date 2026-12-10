@@ -89,7 +89,8 @@ button.primary {
 }
 .search-details { margin: 0.75rem 0; }
 .search-details > summary { cursor: pointer; font-weight: 600; }
-.results summary { cursor: pointer; font-weight: 700; padding: 0.25rem 0; }
+.results summary { cursor: pointer; font-weight: 700; min-height: 44px; padding: 0.375rem 0; }
+.result-nearest { display: block; font-weight: normal; margin: 0.25rem 0 0 1rem; }
 .results details ul { list-style: none; padding: 0 0 0 0.75rem; border-left: 2px solid var(--border); }
 .results details li { padding: 0.5rem 0; }
 .result-title { font-weight: 700; margin: 0; }

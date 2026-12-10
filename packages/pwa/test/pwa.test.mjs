@@ -1273,3 +1273,17 @@ test("facilities: narrow parts require corroboration and keep original hazard de
   assert.equal(filter[0].members[0].name,part.name);
   assert.equal(filter[0].members[0].lon,part.lon);
 });
+
+test("expanded school part beyond 100m requires matching valid GSI address codes", () => {
+  const row=(kind,name,lat,id)=>parseRow([kind,name,"同住所",lat,139.62,kind?0:1,"横浜市",id],"神奈川県");
+  const a=row(1,"北小学校",35.54,"");
+  const far=row(0,"北小学校（駐車場）",35.542,"");
+  const opts={lat:35.54,lon:139.62,groupFacilities:true,limit:10};
+  assert.equal(searchRecords([a,far],opts).length,2);
+  const withId=[row(1,a.name,a.lat,"E1410000120111"),row(0,far.name,far.lat,"E1410000120201")];
+  assert.equal(searchRecords(withId,opts)[0].members.length,2);
+  assert.deepEqual(searchRecords(withId,{...opts,groupFacilities:false,groupSchoolSites:true}),searchRecords(withId,opts));
+  assert.match(readPublic("app.js"),/groupFacilities: true,\s*groupSchoolSites: true/);
+  assert.match(readPublic("app.js"),/Array\.isArray\(hit\.members\)/);
+  assert.match(readPublic("index.html"),/id="results-summary" class="status" role="status"/);
+});
