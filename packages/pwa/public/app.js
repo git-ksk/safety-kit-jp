@@ -172,7 +172,7 @@ function setStatus(el, text, isError = false) {
 }
 
 function selectedPrefecture() {
-  return PREFECTURES.find((p) => p.code === els.prefecture.value) ?? PREFECTURES[0];
+  return PREFECTURES.find((p) => p.code === els.prefecture.value) ?? null;
 }
 
 function updateNetStatus() {
@@ -362,9 +362,11 @@ async function fetchAndCachePrefecture(pref) {
 
 async function loadPrefectureData() {
   const pref = selectedPrefecture();
+  if (!pref) throw new Error("検索する都道府県を選択してください");
   if (loaded?.code === pref.code) return loaded;
   setStatus(els.dataStatus, `${pref.name}のデータを読み込んでいます…`);
   const { data, saved } = await fetchAndCachePrefecture(pref);
+  if (els.prefecture.value !== pref.code) return data;
   loaded = data;
   showLoadedFreshness(data);
   const skippedNote = data.skipped > 0 ? `（形式不正のため除外した行: ${data.skipped}件）` : "";
@@ -389,6 +391,10 @@ async function onForceRefresh() {
     return;
   }
   const pref = selectedPrefecture();
+  if (!pref) {
+    setStatus(els.refreshStatus, "更新する都道府県を選択してください。", true);
+    return;
+  }
   els.refreshData.disabled = true;
   setStatus(els.refreshStatus, `${pref.name}のデータを更新しています…`);
   try {
@@ -474,6 +480,10 @@ async function onForceRefresh() {
       } catch {
         saved = false; // disclosed below; in-memory data is still new
       }
+    }
+    if (els.prefecture.value !== pref.code) {
+      setStatus(els.refreshStatus, `${pref.name}の更新は完了しました。現在の検索対象とは異なります。`);
+      return;
     }
     loaded = { code: pref.code, prefecture, records, skipped, retrievedAt };
     if (petParsed) {
@@ -762,6 +772,11 @@ async function onSearch() {
     );
     return;
   }
+  if (!selectedPrefecture()) {
+    setStatus(els.searchStatus, "検索する都道府県を選択してください。", true);
+    els.prefecture.focus();
+    return;
+  }
   const generation = searchGeneration;
   const petOnly = !SHELTERS_ONLY && !!els.petOnly?.checked;
   const inputSnapshot = [
@@ -830,12 +845,18 @@ function onGeolocate() {
     (position) => {
       els.lat.value = position.coords.latitude.toFixed(6);
       els.lon.value = position.coords.longitude.toFixed(6);
+      // Coordinates alone do not identify a prefecture. Never apply an old
+      // manual choice to a new GPS position without confirmation.
+      els.prefecture.value = "";
+      loaded = null;
+      setStatus(els.dataStatus, "都道府県を選択してください。保存済みデータはそのまま使えます。");
+      setStatus(els.refreshStatus, "");
       invalidateSearchResults();
       invalidateHazardResults();
       const accuracy = Number.isFinite(position.coords.accuracy)
         ? `（精度 約${Math.round(position.coords.accuracy)}m）`
         : "";
-      setStatus(els.geoStatus, `現在地を入力しました${accuracy}。都道府県が合っているか確認して検索してください。`);
+      setStatus(els.geoStatus, `現在地を入力しました${accuracy}。検索する都道府県を選んでください。`);
     },
     (error) => {
       const reasons = {
@@ -1140,10 +1161,14 @@ function init() {
   els.prefecture.addEventListener("change", () => {
     // Only a prefecture the user picks themselves is remembered;
     // the geocode-derived switch in applyGeocodeCandidate is not.
-    try { localStorage.setItem(PREF_KEY, els.prefecture.value); } catch { /* ignore */ }
+    const pref = selectedPrefecture();
+    try {
+      if (pref) localStorage.setItem(PREF_KEY, pref.code);
+      else localStorage.removeItem(PREF_KEY);
+    } catch { /* ignore */ }
     invalidateSearchResults();
-    if (loaded && loaded.code !== els.prefecture.value) {
-      setStatus(els.dataStatus, `${selectedPrefecture().name}のデータはまだ読み込まれていません。`);
+    if (!pref || loaded?.code !== pref.code) {
+      setStatus(els.dataStatus, pref ? `${pref.name}のデータを読み込めます。` : "都道府県を選択してください。");
     }
   });
   els.disasterType.addEventListener("change", () => {

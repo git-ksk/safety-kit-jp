@@ -32,7 +32,9 @@
       <h2 id="search-heading">検索</h2>
 
       <label for="prefecture">都道府県（検索するデータ）</label>
-      <select id="prefecture"></select>
+      <select id="prefecture" required>
+        <option value="">都道府県を選択</option>
+      </select>
       <p class="note">
         検索対象は選択した都道府県のデータだけです。県境の近くでは、隣の
         都道府県にある避難場所は表示されません。必要に応じて都道府県を
