@@ -1287,3 +1287,24 @@ test("expanded school part beyond 100m requires matching valid GSI address codes
   assert.match(readPublic("app.js"),/Array\.isArray\(hit\.members\)/);
   assert.match(readPublic("index.html"),/id="results-summary" class="status" role="status"/);
 });
+
+test("unseparated parts need a literal approved suffix, valid matching IDs and a <=100m anchor", () => {
+  const row=(kind,name,lat,id,address="花園町1")=>parseRow([kind,name,address,lat,140,kind?0:1,"小樽市",id],"北海道");
+  const anchor=row(1,"市民センター",43.20,"E0120300100111");
+  const intended=row(0,"市民センター駐車場",43.2003,"E012030010020B");
+  const opts={lat:43.2,lon:140,groupFacilities:true,limit:10};
+  assert.equal(searchRecords([intended,anchor],opts)[0].members.length,2);
+  for(const row2 of [
+    {...intended, commonId:"E0120300100991"},
+    {...intended, commonId:"E0120300200201"},
+    {...intended, lat:43.202},
+    {...intended, name:"市民センター駐車場管理会社"},
+    {...intended, address:"花園町2"},
+  ]) assert.equal(searchRecords([anchor,row2],opts).length,2);
+  // Same valid IDs, fresh designation rows after an address update.
+  assert.equal(searchRecords([anchor,{...intended,address:"花園町2"}],opts)[0].members.length,1);
+  const large=Array.from({length:129},()=>({...anchor}));
+  const safe=searchRecords(large,{...opts,limit:100});
+  assert.equal(safe.length,100);
+  assert.ok(safe.every(g=>g.members.length===1));
+});

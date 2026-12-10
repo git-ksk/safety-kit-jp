@@ -167,7 +167,13 @@ const schoolName = /(?:小学校|中学校|高等学校|高校|中等教育学�
 const legacySchoolPart = /^\s+(?:校舎|体育館)(?:\s*[0-9]+(?:-[0-9]+)?)?(?:\s*\([※\s]*[0-9]+階以上\))?(?:\s*\(※洪水は(?:計画|最大)規模\))?$/u;
 const facilityPart = /^\s*(?:\(\s*)?(?:体育館(?:等)?|屋内運動場|校舎|校庭|運動場|グラウンド|グランド|駐車場|屋上|[0-9]+階(?:以上|以下|~[0-9]+階)?)(?:\s*[0-9]+(?:-[0-9]+)?)?\s*(?:\))?(?:\s*\([※\s]*[0-9]+階(?:以上|以下)\))?(?:\s*\(※洪水は(?:計画|最大)規模\))?$/u;
 const facilityText = (value) => value.normalize("NFKC").trim().replace(/\s+/gu, " ");
-const officialSite = (row) => /^E[0-9]{13}$/u.test(row.commonId) ? row.commonId.slice(0, 11) : null;
+const unseparatedPart = /^(?:体育館|屋内運動場|校庭|運動場|グラウンド|グランド|駐車場|屋上)$/u;
+function officialSite(row) {
+  // A–E final sequence values are also observed in the bundled GSI rows.
+  const id = /^(E[0-9]{10})(11|12|20)[0-9A-E]$/u.exec(row.commonId ?? "");
+  if (!id || (row.kind === "emergency" ? id[2] !== "20" : id[2] === "20")) return null;
+  return id[1];
+}
 function balancedFacilityNote(value) {
   let depth = 0;
   for (const c of value) {
@@ -199,7 +205,10 @@ function facilityAnchors(records) {
     names.get(name).push(row);
   }
   for (const names of places.values()) {
-    if (names.size === 1 && names.values().next().value.length === 1) continue;
+    // Fail open as individual results (not missing listings) for unusually
+    // large address buckets, so the pairwise checks cannot stall search.
+    const bucketSize = [...names.values()].reduce((total, rows) => total + rows.length, 0);
+    if (bucketSize < 2 || bucketSize > 128) continue;
     const exact = new Map();
     for (const [name, rows] of names) {
       if (!withinAll(rows, 0.1) || cannotShareCode(rows)) continue;
@@ -215,8 +224,10 @@ function facilityAnchors(records) {
       for (const [base, parent] of exact) {
         if (name === base || !name.startsWith(base)) continue;
         const suffix = name.slice(base.length);
-        if (!/^(?:\s|\()/u.test(suffix) || !balancedFacilityNote(suffix) ||
-            (!facilityPart.test(suffix) && !legacySchoolPart.test(suffix))) continue;
+        const hasSeparator = /^(?:\s|\()/u.test(suffix);
+        if (hasSeparator) {
+          if (!balancedFacilityNote(suffix) || (!facilityPart.test(suffix) && !legacySchoolPart.test(suffix))) continue;
+        } else if (!unseparatedPart.test(suffix)) continue;
         if (parent.rows.filter((row) => row.kind === "shelter").length > 1) continue;
         const related = [...parent.rows, ...group.rows];
         if (cannotShareCode(related)) continue;
@@ -224,8 +235,8 @@ function facilityAnchors(records) {
         const confirmedCampus = schoolName.test(base) && parent.anchor.kind === "shelter";
         const code = officialSite(parent.anchor);
         const verified = code && related.every((row) => officialSite(row) === code);
-        const maxKm = legacy || (confirmedCampus && verified) ? 0.35 : 0.1;
-        if ((confirmedCampus || verified) && withinAll(related, maxKm)) {
+        const maxKm = hasSeparator && (legacy || (confirmedCampus && verified)) ? 0.35 : 0.1;
+        if ((verified || (hasSeparator && confirmedCampus)) && withinAll(related, maxKm)) {
           parents.push({ base, parent, maxKm, confirmedCampus });
         }
       }
