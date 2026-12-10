@@ -1181,3 +1181,21 @@ test("school groups preserve designations, apply the limit after grouping, and r
   const duplicateAnchor = row(1, "新田中学校", 35.5414, 0, "J");
   assert.equal(searchRecords([anchor, duplicateAnchor, high], { ...opts, limit: 10, groupSchoolSites: true }).length, 3);
 });
+
+test("search emphasizes current location and keeps coordinate entry closed by default", () => {
+  const html = readPublic("index.html");
+  assert.ok(html.indexOf('id="geolocate"') < html.indexOf('id="address"'));
+  assert.ok(html.indexOf('id="address"') < html.indexOf('id="prefecture"'));
+  assert.match(html, /<details class="search-details">\s*<summary>[^<]+<\/summary>[\s\S]*?id="lat"[\s\S]*?id="lon"[\s\S]*?<\/details>/);
+  const tmp = mkdtempSync(join(tmpdir(), "safetykit-pwa-search-entry-"));
+  try {
+    const out = join(tmp, "dist");
+    execFileSync(process.execPath, [join(packageDir, "scripts/build.mjs"), "--shelters-only", "--out", out]);
+    const limited = readFileSync(join(out, "index.html"), "utf8");
+    assert.match(limited, /id="geolocate"/);
+    assert.match(limited, /<details class="search-details">/);
+    assert.doesNotMatch(limited, /id="address"|id="geocode"|geocode\.csis|郵便番号/);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});

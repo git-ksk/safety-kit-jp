@@ -31,6 +31,42 @@
     <section aria-labelledby="search-heading">
       <h2 id="search-heading">検索</h2>
 
+      <h3>1. 探す場所を指定</h3>
+      <button id="geolocate" type="button">現在地を取得して探す</button>
+      <p id="geo-status" class="status" role="status"></p>
+
+<!-- full-pwa:start -->
+      <label for="address">住所から探す（オンライン時のみ）</label>
+      <input id="address" autocomplete="off" placeholder="例: 神奈川県横浜市西区高島2丁目">
+      <button id="geocode" type="button">入力した住所を探す</button>
+      <p class="note">
+        このボタンを押したときだけ、入力した住所文字列が東京大学CSISへ
+        送信されます（<a href="https://geocode.csis.u-tokyo.ac.jp/" rel="noopener">CSISシンプルジオコーディング実験を利用</a>）。
+        現在地・緯度経度は送信されず、住所や検索結果が端末に保存されることも
+        ありません。これは実験のため、予告なく制限・停止する場合があります。
+        同名候補で曖昧な場合や下位の住所が一致していない可能性がある場合は
+        勝手に選ばず、候補を表示します。オフラインでは使えません（現在地取得・
+        詳細からの座標手入力はオフラインでも使えます）。
+      </p>
+      <p id="geocode-status" class="status" role="status"></p>
+      <div id="geocode-candidates"></div>
+
+<!-- full-pwa:end -->
+      <details class="search-details">
+        <summary>緯度・経度を手入力（詳細）</summary>
+        <div class="coords">
+          <div>
+            <label for="lat">緯度</label>
+            <input id="lat" inputmode="decimal" autocomplete="off" placeholder="例: 35.4657">
+          </div>
+          <div>
+            <label for="lon">経度</label>
+            <input id="lon" inputmode="decimal" autocomplete="off" placeholder="例: 139.6223">
+          </div>
+        </div>
+      </details>
+
+      <h3>2. 都道府県を選んで検索</h3>
       <label for="prefecture">都道府県（検索するデータ）</label>
       <select id="prefecture" required>
         <option value="">都道府県を選択</option>
@@ -76,36 +112,6 @@
         意味ではありません。最新の可否・条件は各市町村にご確認ください。
       </p>
       <p id="pet-status" class="status" role="status">ペット同行可否データを読み込んでいます…</p>
-
-<!-- full-pwa:end -->
-      <div class="coords">
-        <div>
-          <label for="lat">緯度</label>
-          <input id="lat" inputmode="decimal" autocomplete="off" placeholder="例: 35.4657">
-        </div>
-        <div>
-          <label for="lon">経度</label>
-          <input id="lon" inputmode="decimal" autocomplete="off" placeholder="例: 139.6223">
-        </div>
-      </div>
-      <button id="geolocate" type="button">現在地を取得する</button>
-      <p id="geo-status" class="status" role="status"></p>
-
-<!-- full-pwa:start -->
-      <label for="address">住所から座標を入れる（オンライン時のみ）</label>
-      <input id="address" autocomplete="off" placeholder="例: 神奈川県横浜市西区高島2丁目">
-      <button id="geocode" type="button">住所を検索して座標を入れる</button>
-      <p class="note">
-        このボタンを押したときだけ、入力した住所文字列が東京大学CSISへ
-        送信されます（<a href="https://geocode.csis.u-tokyo.ac.jp/" rel="noopener">CSISシンプルジオコーディング実験を利用</a>）。
-        現在地・緯度経度は送信されず、住所や検索結果が端末に保存されることも
-        ありません。これは実験のため、予告なく制限・停止する場合があります。
-        同名候補で曖昧な場合や下位の住所が一致していない可能性がある場合は
-        勝手に選ばず、候補を表示します。オフラインでは使えません（現在地取得・
-        座標手入力はオフラインでも使えます）。
-      </p>
-      <p id="geocode-status" class="status" role="status"></p>
-      <div id="geocode-candidates"></div>
 
       <label class="checkbox" for="include-landslide">
         <input id="include-landslide" type="checkbox">

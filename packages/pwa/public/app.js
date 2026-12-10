@@ -783,7 +783,7 @@ async function onSearch() {
   if (!coords) {
     setStatus(
       els.searchStatus,
-      "緯度・経度を正しく入力してください（「現在地を取得する」でも入力できます）。座標は端末の外に送信されません。",
+      "緯度・経度を正しく入力してください（「現在地を取得して探す」か、詳細の座標入力を使ってください）。座標は端末の外に送信されません。",
       true,
     );
     return;
@@ -854,7 +854,7 @@ async function onSearch() {
 
 function onGeolocate() {
   if (!("geolocation" in navigator)) {
-    setStatus(els.geoStatus, "このブラウザは現在地取得に対応していません。緯度・経度を手入力してください。", true);
+    setStatus(els.geoStatus, "このブラウザは現在地取得に対応していません。必要なら詳細から緯度・経度を手入力してください。", true);
     return;
   }
   setStatus(els.geoStatus, "現在地を取得しています…（端末の外には送信されません）");
@@ -877,11 +877,11 @@ function onGeolocate() {
     },
     (error) => {
       const reasons = {
-        1: "位置情報の許可がありません。ブラウザの設定で許可するか、緯度・経度を手入力してください。",
-        2: "現在地を取得できませんでした。緯度・経度を手入力してください。",
-        3: "現在地取得がタイムアウトしました。もう一度試すか、緯度・経度を手入力してください。",
+        1: "位置情報の許可がありません。ブラウザの設定で許可するか、必要なら詳細から緯度・経度を手入力してください。",
+        2: "現在地を取得できませんでした。必要なら詳細から緯度・経度を手入力してください。",
+        3: "現在地取得がタイムアウトしました。もう一度試すか、必要なら詳細から緯度・経度を手入力してください。",
       };
-      setStatus(els.geoStatus, reasons[error.code] ?? "現在地を取得できませんでした。緯度・経度を手入力してください。", true);
+      setStatus(els.geoStatus, reasons[error.code] ?? "現在地を取得できませんでした。必要なら詳細から緯度・経度を手入力してください。", true);
     },
     { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 },
   );
@@ -927,7 +927,7 @@ function applyGeocodeCandidate(candidate, retrievedAt, generation) {
   }
   setStatus(
     els.geocodeStatus,
-    `「${candidate.title}」の座標を入力しました。${prefNote}` +
+    `「${candidate.title}」の検索地点に設定しました。${prefNote}` +
     `出典: ${CSIS_GEOCODING_SOURCE_NAME} https://geocode.csis.u-tokyo.ac.jp/ / 取得時刻: ${retrievedAt}。` +
     "住所や結果は端末に保存していません。検索ボタンを押してください。",
   );

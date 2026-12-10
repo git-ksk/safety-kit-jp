@@ -87,6 +87,8 @@ button.primary {
   border-bottom: 1px solid var(--border);
   padding: 0.5rem 0;
 }
+.search-details { margin: 0.75rem 0; }
+.search-details > summary { cursor: pointer; font-weight: 600; }
 .results summary { cursor: pointer; font-weight: 700; padding: 0.25rem 0; }
 .results details ul { list-style: none; padding: 0 0 0 0.75rem; border-left: 2px solid var(--border); }
 .results details li { padding: 0.5rem 0; }
