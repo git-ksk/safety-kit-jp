@@ -1,0 +1,114 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { runInNewContext } from "node:vm";
+import { DATA_CACHE, SHELL_CACHE, SHELL_FILES } from "../public/logic.js";
+
+const source = readFileSync(new URL("../public/service-worker.js", import.meta.url), "utf8");
+const scope = "https://example.invalid/safety-kit-jp/pwa/";
+const absolute = (path) => new URL(path, scope).href;
+
+function boot(fetch) {
+  const handlers = new Map(), storage = new Map(), writes = [];
+  let skipped = 0;
+  const entries = (name) => {
+    if (!storage.has(name)) storage.set(name, new Map());
+    return storage.get(name);
+  };
+  const key = (request) => typeof request === "string" ? request : request.url;
+  runInNewContext(source, {
+    URL, fetch,
+    self: {
+      location: { origin: new URL(scope).origin },
+      registration: { scope },
+      addEventListener: (type, callback) => handlers.set(type, callback),
+      skipWaiting: async () => { skipped++; },
+    },
+    caches: {
+      match: async (request, { cacheName }) => storage.get(cacheName)?.get(key(request))?.clone(),
+      open: async (name) => ({
+        put: async (request, response) => {
+          writes.push([name, key(request)]);
+          entries(name).set(key(request), response.clone());
+        },
+      }),
+    },
+  });
+  const event = (name, properties = {}) => {
+    let result;
+    handlers.get(name)({
+      ...properties,
+      waitUntil: (promise) => { result = promise; },
+      respondWith: (promise) => { result = promise; },
+    });
+    return result;
+  };
+  return { event, storage, writes, entries, skipped: () => skipped };
+}
+
+function shellResponse(url, corruption) {
+  const name = url.split("/").pop();
+  const [type, body] = name.endsWith(".js") ? ["text/javascript", "const good = true;"]
+    : name.endsWith(".css") ? ["text/css", "body{}"]
+    : name.endsWith(".webmanifest") ? ["application/manifest+json", '{"start_url":"."}']
+    : name.endsWith(".svg") ? ["image/svg+xml", "<svg/>"]
+    : name.endsWith(".png") ? ["image/png", "png"]
+    : ["text/html", '<!doctype html><button id="search"></button><script type="module" src="app.js"></script>'];
+  const actual = name === corruption ? ["text/html", "<html>error</html>"] : [type, body];
+  const value = new Response(actual[1], { headers: { "Content-Type": actual[0] } });
+  Object.defineProperty(value, "type", { value: "basic" });
+  return value;
+}
+
+test("valid installation saves a complete shell; corrupted HTTP 200 shell leaves old version intact", async () => {
+  const good = boot(async (url) => shellResponse(url, null));
+  await good.event("install");
+  assert.equal(good.skipped(), 1);
+  assert.deepEqual(good.writes.map(([, url]) => url), SHELL_FILES.map(absolute));
+
+  const bad = boot(async (url) => shellResponse(url, "app.js"));
+  bad.entries("safety-kit-jp-shell-v11").set(absolute("app.js"), new Response("previous working JS"));
+  await assert.rejects(bad.event("install"), /Invalid app shell response: .*app\.js/);
+  assert.equal(bad.skipped(), 0);
+  assert.deepEqual(bad.writes, []);
+  assert.equal(await bad.entries("safety-kit-jp-shell-v11").get(absolute("app.js")).text(), "previous working JS");
+});
+
+test("a correctly typed generic HTML response cannot activate a new app version", async () => {
+  for (const entry of ["", "index.html"]) {
+    const sw = boot(async (url) => shellResponse(url, entry));
+    sw.entries("safety-kit-jp-shell-v11").set(scope, new Response("previous offline page"));
+    await assert.rejects(sw.event("install"), /Invalid app entry page/);
+    assert.equal(sw.skipped(), 0);
+    assert.deepEqual(sw.writes, []);
+    assert.equal(await sw.entries("safety-kit-jp-shell-v11").get(scope).text(), "previous offline page");
+  }
+});
+
+test("saved offline data and shell cannot be overwritten by ordinary HTTP 200 or force fetch", async () => {
+  const good = '{"rows":[["saved"]]}';
+  const broken = '{"rows": [';
+  const requested = [];
+  const sw = boot(async (request) => {
+    requested.push(request.url);
+    return new Response(broken);
+  });
+  const dataUrl = absolute("data/14.json");
+  const shellUrl = absolute("app.js");
+  sw.entries(DATA_CACHE).set(dataUrl, new Response(good));
+  sw.entries(SHELL_CACHE).set(shellUrl, new Response("previous working JS"));
+  sw.entries(SHELL_CACHE).set(scope, new Response("<html>working shell</html>"));
+  const get = (url, options = {}) => sw.event("fetch", { request: new Request(url, options) });
+
+  assert.equal(await (await get(dataUrl)).text(), good);
+  assert.equal(await (await get(shellUrl)).text(), "previous working JS");
+  assert.equal(await (await get(scope)).text(), "<html>working shell</html>");
+  assert.deepEqual(requested, []);
+
+  const freshUrl = dataUrl + "?safety-kit-refresh=test";
+  assert.equal(await (await get(freshUrl, { cache: "reload" })).text(), broken);
+  assert.equal(await (await get(absolute("data/01.json"))).text(), broken);
+  assert.equal(await (await get(dataUrl)).text(), good);
+  assert.deepEqual(requested, [freshUrl, absolute("data/01.json")]);
+  assert.deepEqual(sw.writes, []);
+});

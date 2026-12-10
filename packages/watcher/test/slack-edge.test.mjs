@@ -1,0 +1,85 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createSlackSink, formatEventMessage } from "../dist/index.js";
+
+const url = "https://hooks.slack.com/services/TMOCK/BMOCK/SECRET-MOCK";
+const event = {
+  kind: "warning-new",
+  key: "warning-test",
+  urgency: "critical",
+  locale: "ja",
+  title: "テスト用の警報",
+  body: "",
+  occurredAt: "2026-12-10T11:00:00Z",
+  source: {
+    name: "気象庁",
+    url: "https://example.invalid/bulletin.xml",
+    retrievedAt: "2026-12-10T11:00:10Z",
+  },
+};
+
+test("Slack preserves the exact-limit message and truncates only escaped body after the limit", async () => {
+  const payloads = [];
+  const sink = createSlackSink(url, {
+    fetchFn: async (_url, init) => {
+      payloads.push(JSON.parse(init.body));
+      return new Response("ok");
+    },
+  }).data;
+  const room = 4000 - formatEventMessage(event).length;
+  assert.equal((await sink.send({ ...event, body: "a".repeat(room - 4) + "<" })).ok, true);
+  assert.equal(payloads[0].text.length, 4000);
+  assert.match(payloads[0].text, /&lt;\n/);
+  assert.doesNotMatch(payloads[0].text, /本文を省略/);
+
+  assert.equal((await sink.send({ ...event, body: "😺<".repeat(room) })).ok, true);
+  const { text } = payloads[1];
+  assert.ok(text.length <= 4000);
+  assert.doesNotMatch(text, /[\uD800-\uDFFF]/u);
+  assert.match(text, /【重大】テスト用の警報/);
+  assert.match(text, /本文を省略/);
+  assert.match(text, /発表・発生時刻: 2026-12-10T11:00:00Z/);
+  assert.match(text, /出典: 気象庁 https:\/\/example\.invalid\/bulletin\.xml/);
+  assert.match(text, /取得時刻: 2026-12-10T11:00:10Z/);
+  assert.match(text, /公式の緊急速報の代替ではありません/);
+});
+
+test("Slack never posts events with invalid attribution or invalid locale", async () => {
+  let attempted = 0;
+  const sink = createSlackSink(url, {
+    fetchFn: async () => { attempted++; return new Response("ok"); },
+  }).data;
+  for (const invalid of [
+    { ...event, source: { ...event.source, name: "" } },
+    { ...event, source: { ...event.source, retrievedAt: "invalid" } },
+    { ...event, source: { ...event.source, url: "" } },
+    { ...event, locale: "invalid" },
+  ]) {
+    assert.equal((await sink.send(invalid)).ok, false);
+  }
+  assert.equal(attempted, 0);
+});
+
+test("Slack uses bounded fallback for missing, invalid and overflowing Retry-After", async (t) => {
+  let now = 1_000_000;
+  t.mock.method(Date, "now", () => now);
+  for (const value of [null, "-1", "later", "9".repeat(30)]) {
+    const start = now;
+    let calls = 0;
+    const sink = createSlackSink(url, {
+      fetchFn: async () => {
+        calls++;
+        return calls === 1
+          ? new Response(null, { status: 429, headers: value === null ? {} : { "Retry-After": value } })
+          : new Response("ok");
+      },
+    }).data;
+    assert.equal((await sink.send(event)).ok, false);
+    now = start + 59_999;
+    assert.equal((await sink.send(event)).ok, false);
+    assert.equal(calls, 1);
+    now++;
+    assert.equal((await sink.send(event)).ok, true);
+    assert.equal(calls, 2);
+  }
+});

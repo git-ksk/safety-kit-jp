@@ -221,7 +221,11 @@ export function loadPrefectureRows(
         `got ${JSON.stringify(o.prefecture)}`,
     );
   }
+  if (o.code !== pref.code) {
+    return bad(`embedded prefecture code must be ${JSON.stringify(pref.code)}`);
+  }
   if (!Array.isArray(o.rows)) return bad("rows must be an array");
+  if (o.rows.length === 0) return bad("rows must not be empty");
   for (const [i, row] of o.rows.entries()) {
     if (
       !Array.isArray(row) || row.length < 8 ||
@@ -243,6 +247,22 @@ export function loadPrefectureRows(
   // instead of returning rows with an empty/fabricated retrievedAt.
   const manifestRes = loadManifest(dataDir);
   if (!manifestRes.ok) return manifestRes;
+  const expectedCount = manifestRes.data.prefectureCounts?.[pref.name];
+  if (!Number.isSafeInteger(expectedCount) || expectedCount <= 0) {
+    return bad("manifest does not contain a valid positive prefecture count");
+  }
+  if (o.rows.length !== expectedCount) {
+    return bad(`row count does not match manifest (expected ${expectedCount}, got ${o.rows.length})`);
+  }
+  // Date-less files from the original bundle are still readable.
+  // If a generation is declared, never label it with another's date.
+  if (
+    Object.hasOwn(o, "retrievedAt") &&
+    (typeof o.retrievedAt !== "string" ||
+      Date.parse(o.retrievedAt) !== Date.parse(manifestRes.data.retrievedAt))
+  ) {
+    return bad("retrievedAt must match the manifest generation");
+  }
   return ok(
     { prefecture: pref.name, rows: o.rows as ShelterRow[] },
     manifestRes.source,

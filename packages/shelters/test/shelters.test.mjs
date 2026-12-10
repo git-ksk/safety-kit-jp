@@ -1,5 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PREFECTURES } from "@safety-kit-jp/data";
 import { haversineKm, searchShelters } from "../dist/index.js";
 
 const records = [
@@ -406,4 +410,49 @@ test("searchShelters rejects non-array petStatusRecords and invalid dataDir", ()
     assert.equal(res.error.kind, "invalid-input");
     assert.match(res.error.message, /dataDir must be a non-empty string/);
   }
+});
+
+test("nationwide cache never relabels old shelters after a dataset replacement", (t) => {
+  const dataDir = mkdtempSync(join(tmpdir(), "skj-generation-"));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const oldDate = "2026-12-01T00:00:00Z";
+  const newDate = "2026-12-10T00:00:00Z";
+  function replace(file, value) {
+    writeFileSync(join(dataDir, file + ".new"), JSON.stringify(value));
+    renameSync(join(dataDir, file + ".new"), join(dataDir, file));
+  }
+  function writeManifest(retrievedAt) {
+    replace("manifest.json", {
+      source: { name: "テストデータ", publicPageUrl: "https://example.invalid/gsi" },
+      retrievedAt,
+      prefectureCounts: Object.fromEntries(PREFECTURES.map(({name}) => [name, 1])),
+    });
+  }
+  function writePrefectures(retrievedAt, marker) {
+    for (const { code, name } of PREFECTURES) {
+      replace(code + ".json", {
+        prefecture: name, code, retrievedAt,
+        rows: [[0, marker + code, "", code === "14" ? 35.46 : 40, 139.62, 0, name, code]],
+      });
+    }
+  }
+  const opts = { lat: 35.46, lon: 139.62, limit: 1, dataDir };
+  writePrefectures(oldDate, "old-");
+  writeManifest(oldDate);
+  const before = searchShelters(opts);
+  assert.equal(before.ok, true);
+  assert.equal(before.data.hits[0].name, "old-14");
+  assert.equal(before.source.retrievedAt, oldDate);
+  writeManifest(newDate); // emulate a refresh observed between files
+  const mixed = searchShelters(opts);
+  assert.equal(mixed.ok, false);
+  assert.equal(mixed.error.kind, "parse");
+  assert.match(mixed.error.message, /generation/);
+  writePrefectures(newDate, "new-");
+  assert.equal(searchShelters({ ...opts, prefectures: ["14"] }).data.hits[0].name, "new-14");
+  const after = searchShelters(opts);
+  assert.equal(after.ok, true);
+  assert.equal(after.data.hits[0].name, "new-14");
+  assert.equal(after.data.manifest.retrievedAt, newDate);
+  assert.equal(after.source.retrievedAt, newDate);
 });

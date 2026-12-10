@@ -495,8 +495,6 @@ const MUNICIPALITY_BULLETIN_XML =
   `<Area><Name>川崎市</Name><Code>1413050</Code></Area></Item>` +
   `<Item><Kind><Status>発表警報・注意報はなし</Status></Kind>` +
   `<Area><Name>相模原市</Name><Code>1415020</Code></Area></Item>` +
-  // Named kind without an area name: dropped, never guessed.
-  `<Item><Kind><Name>洪水警報</Name><Code>04</Code><Status>発表</Status></Kind></Item>` +
   `</Warning></Body></Report>`;
 const municipalityFetch = async (url) =>
   new Response(
@@ -980,4 +978,73 @@ test("parseQuakes validates maxScale domain and time, trims strings", () => {
   assert.equal(prompt.data[0].lat, undefined);
   assert.equal(prompt.data[0].lon, undefined);
   assert.equal(prompt.data[0].tsunami, "Unknown");
+});
+
+test("parseWarningBulletin does not confuse malformed Kind or XML with explicit no-warning", () => {
+  const area = "<Area><Name>神奈川県</Name><Code>140000</Code></Area>";
+  const bulletin = (kind) =>
+    '<Report><Body><Warning type="気象警報・注意報（府県予報区等）">' +
+    '<Item>' + kind + area + '</Item></Warning></Body></Report>';
+  const good = bulletin("<Kind><Status>発表警報・注意報はなし</Status></Kind>");
+  const valid = parseWarningBulletin(good, "https://example.invalid/b.xml");
+  assert.equal(valid.ok, true);
+  assert.deepEqual(valid.data.warnings, []);
+  assert.deepEqual(valid.data.areas, [{ name: "神奈川県", code: "140000" }]);
+  for (const malformed of [
+    bulletin(""),
+    bulletin("<Kind/>"),
+    bulletin("<Kind><Status>発表</Status></Kind>"),
+    bulletin("<Kind><Status>解除</Status></Kind>"),
+    good.replace("</Report>", ""),
+  ]) {
+    const result = parseWarningBulletin(malformed, "https://example.invalid/b.xml");
+    assert.equal(result.ok, false);
+    assert.equal(result.error.kind, "parse");
+  }
+  const cancelled = good.replace("<Report>", "<Report><Head><InfoType>取消</InfoType></Head>");
+  assert.equal(parseWarningBulletin(cancelled, "https://example.invalid/b.xml").ok, false);
+});
+
+test("malformed municipality items are unavailable without discarding the valid forecast block", () => {
+  const input = BULLETIN_XML.replace("</Body>",
+    '<Warning type="気象警報・注意報（市町村等）"><Item>' +
+    '<Kind><Status>発表</Status></Kind><Area><Name>横浜市</Name></Area>' +
+    '</Item></Warning></Body>');
+  const result = parseWarningBulletin(input, "https://example.invalid/b.xml");
+  assert.equal(result.ok, true);
+  assert.equal(result.data.warnings[0].kindName, "大雨警報");
+  assert.equal(result.data.municipalities, undefined);
+  assert.equal(result.data.municipalityWarnings, undefined);
+  assert.match(result.data.municipalityUnavailableReason, /不明/);
+});
+
+test("getWarnings orders Atom candidates and refuses a newest training bulletin", async () => {
+  const entry = (path, when) =>
+    '<entry><title>気象警報・注意報（Ｒ０６）（集約通報）</title>' +
+    '<updated>' + when + '</updated><link href="/' + path + '"/></entry>';
+  const old = entry("old.xml", "2026-12-08T09:00:00+09:00");
+  const current = entry("current.xml", "2026-12-09T09:00:00+09:00");
+  const training = BULLETIN_XML.replace("</Control>", "<Status>訓練</Status></Control>");
+  const normal = BULLETIN_XML.replace("</Control>", "<Status>通常</Status></Control>");
+  const seen = [];
+  const get = (feed, replies) => getWarnings({
+    fetchFn: async (url) => {
+      const path = new URL(String(url)).pathname;
+      seen.push(path);
+      return new Response(path.endsWith("/regular.xml") ? "<feed>" + feed + "</feed>" : replies[path]);
+    },
+  });
+  const result = await get(old + current, { "/old.xml": training, "/current.xml": normal });
+  assert.equal(result.ok, true);
+  assert.equal(result.data.warnings[0].kindName, "大雨警報");
+  assert.deepEqual(seen.splice(0), ["/developer/xml/feed/regular.xml", "/current.xml"]);
+
+  const notOperational = await get(current + old, { "/old.xml": normal, "/current.xml": training });
+  assert.equal(notOperational.ok, false);
+  assert.match(notOperational.error.message, /not operational/);
+  assert.deepEqual(seen.splice(0), ["/developer/xml/feed/regular.xml", "/current.xml"]);
+
+  const unordered = await get(entry("unknown.xml", "invalid") + current, {});
+  assert.equal(unordered.ok, false);
+  assert.deepEqual(seen, ["/developer/xml/feed/regular.xml"]);
 });

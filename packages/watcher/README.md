@@ -1,13 +1,13 @@
 # @safety-kit-jp/watcher
 
-警報・地震・津波警報等の新着をポーリングで検出し、ntfy / Discord / macOS通知へ
+警報・地震・津波警報等の新着をポーリングで検出し、ntfy / Discord / Slack / macOS通知へ
 中継するプッシュ中継ウォッチャーです。CLI / MCP は「聞かれたら答える」
 プル型ですが、ウォッチャーは「気づかせる」ための出口です。
 
 Push-relay watcher for safety-kit-jp: polls JMA warnings, P2P
 quakes and JMA tsunami bulletins (VTSE41/VTSE42), diffs against
 persisted state, and relays new/cleared events
-to stdout, ntfy, Discord, or macOS notifications.
+to stdout, ntfy, Discord, Slack, or macOS notifications.
 
 core（取得クライアント、副作用なし）とは別パッケージにしています。
 ウォッチャーは状態ファイル・タイマー・通知先という副作用と認証情報を
@@ -52,6 +52,7 @@ SAFETY_KIT_JP_DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/... \
 | `--stdout` | 標準出力へ通知（通知先未指定時の既定） |
 | `--ntfy <URL>` | ntfy トピックURLへ送信（環境変数 `SAFETY_KIT_JP_NTFY_URL` でも可） |
 | `--discord <URL>` | Discord webhook URLへ送信（環境変数 `SAFETY_KIT_JP_DISCORD_WEBHOOK_URL` でも可） |
+| `--slack <URL>` | Slack Incoming Webhookへ送信（環境変数 `SAFETY_KIT_JP_SLACK_WEBHOOK_URL` を推奨） |
 | `--macos` | macOS通知（osascript）。明示指定時のみ |
 | `--lang <ja\|easy\|en>` | 警報・注意報通知の言語（既定 `ja`、`easy`=やさしい日本語）。辞書変換で、辞書にない警報名は元の日本語＋未翻訳マーカー。地震・津波通知は現状日本語のまま（多言語化は今後の課題）。地域名・出典名は固有名詞のため未翻訳 |
 
@@ -123,12 +124,13 @@ CLI引数か環境変数からだけ受け取り、エラーメッセージや�
   webhook URL等の認証情報は保存しません。
 - すべての通知に出典・発表/発生時刻・取得時刻と、公式緊急速報の
   代替ではない旨の短い免責が含まれます。
-- HTTP通知先（ntfy / Discord）はリダイレクトを追従しません。
+- HTTP通知先（ntfy / Discord / Slack）はリダイレクトを追従しません。
   通知先URLが3xxを返す場合は送信失敗として扱い、
   「リダイレクトしない最終URLを指定してください」というエラーを
   出します。短縮URLやリダイレクトするURLではなく、最終的な
   トピックURL / webhook URLを直接指定してください（リダイレクト先へ
   認証情報であるURLと通知本文を再送しないためです）。
+- Slackは[公式Incoming Webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/)のHTTPS URLのみ受け付け、チャンネルは作成時の設定に従います。メンションとリンクプレビューを無効にし、4,000文字を超える場合は本文のみ省略します。必要な出典・免責が収まらない通知は送信しません。URLを共有したりシェル履歴に残したりしないでください。 Slackが429を返した場合、同じ実行プロセス内では Retry-After の間は再送しません。送信しなかった回は再送回数に数えず、未達分は既存の期限・件数上限内で再送対象に残ります。この待ち時間はプロセス再起動や次の `--once` 呼び出しには引き継がれません。
 - Discordの2000文字上限を超える通知は本文だけを省略し、
   タイトル（【重大】前置含む）・出典・取得時刻・免責は必ず残します。
   登録地点が多い場合は地点名を「他N件」に要約して上限内に収めます。

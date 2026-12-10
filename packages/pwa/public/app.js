@@ -31,7 +31,6 @@ import {
   hazardLayersFor,
   HAZARD_TILE_SIZE_PX,
   PREFECTURES,
-  SHELL_CACHE,
   cacheBustingUrl,
   dataFreshness,
   formatDistance,
@@ -51,7 +50,7 @@ import {
   prefectureForTitle,
   refreshPlan,
   searchRecords,
-  validatePrefectureAgainstManifest,
+  validatePrefectureRefresh,
 } from "./logic.js";
 const PREF_KEY = "safety-kit-jp:prefecture";
 const TYPE_KEY = "safety-kit-jp:disaster-type";
@@ -313,26 +312,50 @@ async function loadPetDataOnce() {
  */
 async function fetchAndCachePrefecture(pref) {
   const url = `data/${pref.code}.json`;
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`データ取得に失敗しました（HTTP ${res.status}）`);
-  const forCache = res.clone();
-  const { prefecture, records, skipped, retrievedAt } = parsePrefectureData(await res.json());
-  if (prefecture !== pref.name) {
-    throw new Error(
-      `データの都道府県（${prefecture}）が選択（${pref.name}）と一致しません。検索を中止しました。`,
-    );
-  }
-  let saved = false;
+  let cache;
   if ("caches" in window) {
-    try {
-      const cache = await caches.open(DATA_CACHE);
-      await cache.put(url, forCache);
-      saved = true;
-    } catch {
-      saved = false; // e.g. quota / private mode — disclosed to the user
-    }
+    try { cache = await caches.open(DATA_CACHE); } catch { /* no storage */ }
   }
-  return { data: { code: pref.code, prefecture, records, skipped, retrievedAt }, saved };
+  if (cache) {
+    try {
+      const saved = await cache.match(url);
+      if (saved) {
+        const data = parsePrefectureData(await saved.json());
+        if (data.prefecture === pref.name && (data.code === undefined || data.code === pref.code)) {
+          return { data: { ...data, code: pref.code }, saved: true };
+        }
+      }
+    } catch { /* a broken old copy may be repaired while online */ }
+  }
+  // New downloads, unlike reading a legacy saved copy, must prove
+  // their region, completeness, and generation together. Bypass any
+  // older worker's SWR before it can cache unvalidated bytes.
+  const token = Date.now().toString(36);
+  const get = (file) => fetch(cacheBustingUrl(file, token), { cache: "no-store" });
+  const [manifestRes, res] = await Promise.all([get("data/manifest.json"), get(url)]);
+  if (!manifestRes.ok || !res.ok) throw new Error("避難所データまたは出典の取得に失敗しました");
+  const manifest = await manifestRes.clone().json();
+  if (typeof manifest?.source?.attribution !== "string" || !manifest.source.attribution.trim()) {
+    throw new Error("manifest.json に出典がありません");
+  }
+  const data = parsePrefectureData(await res.clone().json());
+  validatePrefectureRefresh(manifest, pref, data);
+  let saved = false;
+  if (cache) {
+    try {
+      // Do not replace a good copy added by a simultaneous page/refresh
+      // while the first-load fetch was in flight. Broken old copies can
+      // be fixed with the explicit refresh button.
+      if (!(await cache.match(url))) {
+        await cache.put(url, res);
+        saved = true;
+      }
+      if (!(await cache.match("data/manifest.json"))) {
+        await cache.put("data/manifest.json", manifestRes);
+      }
+    } catch { /* e.g. quota/private mode; disclosed below */ }
+  }
+  return { data, saved };
 }
 
 async function loadPrefectureData() {
@@ -353,17 +376,7 @@ async function loadPrefectureData() {
   return loaded;
 }
 
-/**
- * Explicit forced refresh. Normal visits use stale-while-revalidate,
- * so an update only takes effect from the next visit; this button
- * re-fetches the app shell, the data manifest, and the selected
- * prefecture's data with cache:"reload" (the service worker lets
- * those go straight to the network), validates everything, and only
- * then replaces the on-device caches. Any failure — offline, HTTP
- * error, corrupt or mismatched data — leaves the saved copy and the
- * currently loaded data untouched and is reported as a failure.
- * Other prefectures cached on the device are not refreshed here.
- */
+/** Explicit data refresh; the versioned service worker owns the app shell. */
 async function onForceRefresh() {
   if (!navigator.onLine) {
     setStatus(
@@ -375,24 +388,24 @@ async function onForceRefresh() {
   }
   const pref = selectedPrefecture();
   els.refreshData.disabled = true;
-  setStatus(els.refreshStatus, `${pref.name}のデータとアプリを最新版に更新しています…`);
+  setStatus(els.refreshStatus, `${pref.name}のデータを更新しています…`);
   try {
     // Best-effort service-worker update check; a failure here does not
     // block refreshing the data, but it is disclosed.
-    let swNote = "";
+    let swNote = "（アプリ本体の更新は別管理です）";
     if ("serviceWorker" in navigator) {
       try {
         const registration = await navigator.serviceWorker.getRegistration();
         if (registration) {
           await registration.update();
-          if (registration.waiting || registration.installing) {
-            // A new service worker is pending: this page is still
-            // controlled by the old one. The cache-busting URLs below
-            // keep the data refresh honest, but the app shell itself
-            // only takes over after a reload — say so instead of
-            // claiming everything is latest.
+          if (registration.waiting) {
             swNote =
               "（アプリ本体の新しい版が待機中です。ページを再読み込みすると有効になります）";
+          } else if (registration.installing) {
+            // update() can resolve before the installer rejects corrupt files.
+            // Do not promise that a reload activates this candidate yet.
+            swNote =
+              "（アプリ本体の新しい版を検証中です。検証が完了するまでは現在の版を使います）";
           }
         }
       } catch {
@@ -413,8 +426,6 @@ async function onForceRefresh() {
       return res;
     };
     // Fetch and validate everything before touching any cache.
-    const shellResponses = [];
-    for (const file of plan.shell) shellResponses.push([file, await fetchFresh(file)]);
     const manifestRes = await fetchFresh(plan.manifest);
     const manifest = await manifestRes.clone().json();
     if (
@@ -426,19 +437,9 @@ async function onForceRefresh() {
       throw new Error("manifest.json に出典または取得日がありません");
     }
     const prefRes = await fetchFresh(plan.prefecture);
-    const { prefecture, records, skipped, retrievedAt } = parsePrefectureData(
-      await prefRes.clone().json(),
-    );
-    if (prefecture !== pref.name) {
-      throw new Error(
-        `データの都道府県（${prefecture}）が選択（${pref.name}）と一致しません`,
-      );
-    }
-    // Count cross-check against the manifest fetched with the data:
-    // an empty/truncated/mismatched-generation file must never
-    // replace the good saved copy (parsePrefectureData already
-    // rejects zero records; this catches partial corruption too).
-    validatePrefectureAgainstManifest(manifest, pref.name, records, skipped);
+    const parsedPrefecture = parsePrefectureData(await prefRes.clone().json());
+    validatePrefectureRefresh(manifest, pref, parsedPrefecture);
+    const { prefecture, records, skipped, retrievedAt } = parsedPrefecture;
     // Pet overlay: refresh it too, but a failure here (e.g. an older
     // deployment without pet-status.json) must not block refreshing
     // the shelter data itself. On failure the previously saved pet
@@ -461,8 +462,6 @@ async function onForceRefresh() {
     let saved = false;
     if ("caches" in window) {
       try {
-        const shellCache = await caches.open(SHELL_CACHE);
-        for (const [file, res] of shellResponses) await shellCache.put(file, res);
         const dataCache = await caches.open(DATA_CACHE);
         await dataCache.put(plan.manifest, manifestRes);
         await dataCache.put(plan.prefecture, prefRes);
@@ -495,7 +494,7 @@ async function onForceRefresh() {
     setStatus(
       els.refreshStatus,
       saved
-        ? `最新データに更新し、端末の保存も置き換えました（${when}）。アプリ本体の更新は次回開いたときから有効です。他の都道府県の保存済みデータは更新されていません。${swNote}${petNote}`
+        ? `最新データに更新し、端末の保存も置き換えました（${when}）。他の都道府県の保存済みデータは更新されていません。${swNote}${petNote}`
         : `最新データを取得しましたが、端末への保存に失敗しました（${when}）。オフラインでは古い保存データが使われる可能性があります。${swNote}${petNote}`,
       !saved,
     );

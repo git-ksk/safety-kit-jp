@@ -275,7 +275,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v10";
+export const SHELL_CACHE = "safety-kit-jp-shell-v12";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 /** App-shell files precached by the service worker (never data files). */
@@ -336,6 +336,31 @@ export function validatePrefectureAgainstManifest(
 }
 
 /**
+ * A forced refresh may replace a complete offline copy, so its checks are
+ * stricter than those for reading legacy data already stored by the user.
+ * Verify the selection, generation and every row before writing any cache.
+ */
+export function validatePrefectureRefresh(manifest, pref, data) {
+  if (data?.prefecture !== pref.name || data?.code !== pref.code) {
+    throw new Error("避難所データの都道府県名またはコードが選択と一致しません");
+  }
+  if (data.skipped !== 0) {
+    throw new Error("避難所データに形式不正な行が含まれています");
+  }
+  const asTimestamp = (value) =>
+    typeof value === "string" ? Date.parse(value) : NaN;
+  const manifestAt = asTimestamp(manifest?.retrievedAt);
+  const dataAt = asTimestamp(data.retrievedAt);
+  if (!Number.isFinite(manifestAt) || !Number.isFinite(dataAt)) {
+    throw new Error("manifestまたは避難所データの取得日が不明または不正です");
+  }
+  if (manifestAt !== dataAt) {
+    throw new Error("避難所データの取得日がmanifestと一致しません");
+  }
+  return validatePrefectureAgainstManifest(manifest, pref.name, data.records, 0);
+}
+
+/**
  * Cache-busting URL for forced-refresh fetches. cache:"reload" alone
  * is not enough: if an OLD service worker (from before the reload
  * bypass existed) still controls the page, it can answer the refresh
@@ -359,18 +384,17 @@ export function cacheBustingUrl(url, token) {
 }
 
 /**
- * What an explicit forced refresh re-fetches: the whole app shell, the
+ * What an explicit forced data refresh re-fetches: the
  * data manifest (attribution + retrievedAt), the pet-status overlay,
  * and the selected prefecture's data file. Other prefectures already cached on-device
  * are intentionally not refreshed (they update when selected and
- * refreshed, or via stale-while-revalidate on a later visit).
+ * refreshed).
  * Throws on an unknown prefecture code instead of guessing a URL.
  */
 export function refreshPlan(prefectureCode) {
   const pref = PREFECTURES.find((p) => p.code === prefectureCode);
   if (!pref) throw new Error(`不明な都道府県コードです: ${prefectureCode}`);
   return {
-    shell: [...SHELL_FILES],
     manifest: "data/manifest.json",
     pet: "data/pet-status.json",
     prefecture: `data/${pref.code}.json`,

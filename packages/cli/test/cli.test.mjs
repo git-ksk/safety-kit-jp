@@ -34,7 +34,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -63,6 +63,7 @@ function run(args, options = {}) {
     ...process.env,
     SAFETY_KIT_JP_NTFY_URL: "",
     SAFETY_KIT_JP_DISCORD_WEBHOOK_URL: "",
+    SAFETY_KIT_JP_SLACK_WEBHOOK_URL: "",
     ...options.env,
   };
   const nodeArgs = [];
@@ -1692,4 +1693,74 @@ test("typhoon discloses partial results in text and JSON", () => {
   assert.equal(j.ok, true);
   assert.deepEqual(j.data.feedCoverage.uncheckedSlots, ["VPTW61"]);
   assert.equal(j.data.activeCount, 1);
+});
+
+test("watch Slack CLI and environment opt-in with offline delivery", () => {
+  const url = "https://hooks.slack.com/services/TMOCK/BMOCK/SECRET-MOCK";
+  for (const [flags, env] of [
+    [["--slack", url], {}],
+    [[], { SAFETY_KIT_JP_SLACK_WEBHOOK_URL: url }],
+  ]) {
+    const r = run(["watch", "--test-notification", "--min-urgency", "slack=quiet", ...flags], {
+      scenario: "ok", env,
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(r.requests, [{ method: "POST", url }]);
+    assert.doesNotMatch(r.stdout + r.stderr, /SECRET-MOCK/);
+  }
+});
+
+test("watch Slack dry-run previews new events without creating state or posting", (t) => {
+  const state = stateDir(t);
+  const url = "https://hooks.slack.com/services/TMOCK/BMOCK/SECRET-MOCK";
+  const r = run(
+    ["watch", "--once", "--dry-run", "--notify-initial", "--slack", url, "--state", state],
+    { scenario: "ok" },
+  );
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /通知イベント 8件/);
+  assert.match(r.stdout, /\(dry-run\) would notify:/);
+  assert.ok(r.requests.length > 0, "source fixtures should still be fetched");
+  assert.ok(r.requests.every(({ method, url: requestUrl }) =>
+    method === "GET" && new URL(requestUrl).hostname !== "hooks.slack.com"
+  ));
+  assert.equal(existsSync(state), false);
+  assert.doesNotMatch(r.stdout + r.stderr, /SECRET-MOCK/);
+});
+
+test("watch Slack dry-run neither retries pending deliveries nor mutates existing state", (t) => {
+  const state = stateDir(t);
+  const url = "https://hooks.slack.com/services/TMOCK/BMOCK/SECRET-MOCK";
+  const args = ["watch", "--once", "--state", state];
+  const env = { SAFETY_KIT_JP_SLACK_WEBHOOK_URL: url };
+  // The offline mock fails outbound posts to populate the real Slack outbox.
+  const seed = run([...args, "--notify-initial"], { scenario: "sink-error", env });
+  assert.equal(seed.status, 1, seed.stdout + seed.stderr);
+  assert.equal(seed.requests.filter((q) => q.method === "POST" && q.url === url).length, 8);
+  const before = readFileSync(state);
+  const pending = JSON.parse(before).pending;
+  assert.equal(pending.length, 8);
+  assert.ok(pending.every((delivery) => delivery.sink === "slack"));
+  const markerTime = new Date("2020-01-01T00:00:00Z");
+  utimesSync(state, markerTime, markerTime);
+  const beforeStat = statSync(state);
+  const preview = run([...args, "--dry-run"], { scenario: "ok-v2", env });
+  assert.equal(preview.status, 0, preview.stdout + preview.stderr);
+  assert.match(preview.stdout, /通知イベント 3件/);
+  assert.ok(preview.requests.length > 0);
+  assert.ok(preview.requests.every(({ method, url: requestUrl }) =>
+    method === "GET" && new URL(requestUrl).hostname !== "hooks.slack.com"
+  ));
+  assert.deepEqual(readFileSync(state), before);
+  assert.equal(statSync(state).mtimeMs, beforeStat.mtimeMs);
+  assert.doesNotMatch(preview.stdout + preview.stderr + before.toString(), /SECRET-MOCK/);
+});
+
+test("watch Slack test notification rejects dry-run before sending", () => {
+  const url = "https://hooks.slack.com/services/TMOCK/BMOCK/SECRET-MOCK";
+  const r = run(["watch", "--test-notification", "--dry-run", "--slack", url], { scenario: "ok" });
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.match(r.stderr, /--test-notification は --dry-run と併用できません/);
+  assert.deepEqual(r.requests, []);
+  assert.doesNotMatch(r.stdout + r.stderr, /SECRET-MOCK/);
 });

@@ -45,6 +45,7 @@ export {
   createDiscordSink,
   createMacOsSink,
   createNtfySink,
+  createSlackSink,
   createStdoutSink,
   formatEventMessage,
   isNotificationUrgency,
@@ -300,9 +301,9 @@ export interface PendingNotification {
   /** Name of the sink that must receive this event, e.g. "discord". */
   sink: string;
   event: WatchEvent;
-  /** Delivery attempts so far, including the first failed send. */
+  /** Actual failed sends so far; zero when first queued during a cooldown. */
   attempts: number;
-  /** ISO 8601 time of the first failed send (staleness bound). */
+  /** ISO 8601 time first queued, even if deferred (staleness bound). */
   firstFailedAt: string;
   /** Most recent failure message (never contains the sink URL). */
   lastError: string;
@@ -2272,7 +2273,7 @@ export function parseState(text: string): Result<WatchState> {
         typeof entry.sink !== "string" ||
         entry.sink === "" ||
         !Number.isInteger(entry.attempts) ||
-        (entry.attempts as number) < 1 ||
+        (entry.attempts as number) < 0 ||
         typeof entry.firstFailedAt !== "string" ||
         !Number.isFinite(Date.parse(entry.firstFailedAt)) ||
         typeof entry.lastError !== "string" ||
@@ -3416,18 +3417,21 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   // throw or return nothing; neither may crash the loop or block the
   // other sinks, so normalize everything to an error string, "skipped"
   // (the sink's minUrgency filter declined it — the operator's choice,
-  // so no retry queue, but also never logged as delivered), or null.
+  // so no retry queue, but also never logged as delivered), a deferred
+  // marker (no send was attempted), or null.
+  const deferred = Symbol("delivery deferred");
   const trySend = async (
     sink: NotificationSink,
     event: WatchEvent,
-  ): Promise<string | "skipped" | null> => {
+  ): Promise<string | typeof deferred | null> => {
     try {
       const result = (await sink.send(event)) as
-        | { ok?: unknown; error?: unknown; skipped?: unknown }
+        | { ok?: unknown; error?: unknown; skipped?: unknown; deferred?: unknown }
         | undefined;
       if (result?.ok === true) {
         return result.skipped === "below-min-urgency" ? "skipped" : null;
       }
+      if (result?.ok === false && result.deferred === true) return deferred;
       return typeof result?.error === "string"
         ? result.error
         : "sink returned no result";
@@ -3489,6 +3493,13 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
               `(below its min-urgency filter): "${entry.event.title}"`
             : `[watch] pending notification delivered to sink ${entry.sink} ` +
               `on attempt ${entry.attempts + 1}: "${entry.event.title}"`,
+        );
+        continue;
+      }
+      if (error === deferred) {
+        pending.push(entry);
+        log(
+          `[watch] delivery still deferred for sink ${entry.sink}: "${entry.event.title}"`,
         );
         continue;
       }
@@ -3557,7 +3568,10 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         );
         continue;
       }
-      sinkFailures.push({ sink: sink.name, eventTitle: event.title, error });
+      const reason = error === deferred ? "delivery deferred" : error;
+      if (error !== deferred) {
+        sinkFailures.push({ sink: sink.name, eventTitle: event.title, error });
+      }
       // The same notification may already be queued (e.g. a warning
       // cleared and re-issued); do not queue a second copy.
       const duplicate = pending.some(
@@ -3572,13 +3586,14 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         pending.push({
           sink: sink.name,
           event,
-          attempts: 1,
+          attempts: error === deferred ? 0 : 1,
           firstFailedAt: now.toISOString(),
-          lastError: error,
+          lastError: reason,
         });
       }
       log(
-        `[watch] sink ${sink.name} failed for "${event.title}": ${error}; ` +
+        `[watch] sink ${sink.name} ${error === deferred ? "deferred" : "failed"} ` +
+        `for "${event.title}": ${reason}; ` +
         `queued for retry next cycle`,
       );
     }

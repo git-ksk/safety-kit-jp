@@ -188,6 +188,7 @@ const SURFACE = {
       "createDiscordSink",
       "createMacOsSink",
       "createNtfySink",
+      "createSlackSink",
       "createStdoutSink",
       "diffState",
       "formatEventMessage",

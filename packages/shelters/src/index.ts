@@ -132,7 +132,11 @@ export function haversineKm(
   return 2 * R * Math.asin(Math.sqrt(a));
 }
 
-let cache: { dataDir: string; records: ShelterRecord[] } | null = null;
+let cache: {
+  dataDir: string;
+  generation: string;
+  records: ShelterRecord[];
+} | null = null;
 
 function loadAllRecords(
   dataDir: string,
@@ -154,13 +158,22 @@ function loadAllRecords(
   if (wanted.length === 0) {
     return err("invalid-input", `unknown prefecture(s): ${prefectures?.join(",")}`);
   }
-  if (!prefectures && cache && cache.dataDir === dataDir) {
+  // Use the entire manifest, not just its date: changed counts or
+  // attribution must not reuse records read under a different snapshot.
+  const generation = JSON.stringify(manifest);
+  if (!prefectures && cache?.dataDir === dataDir && cache.generation === generation) {
     return ok(cache.records, source);
   }
+  const changedDuringRead = () =>
+    err<ShelterRecord[]>("parse", "shelter dataset changed during the read; retry after the update completes");
   const records: ShelterRecord[] = [];
   for (const pref of wanted) {
     const res = loadPrefectureRows(pref.code, dataDir);
     if (!res.ok) return res;
+    if (res.source.retrievedAt !== source.retrievedAt ||
+        res.source.name !== source.name || res.source.url !== source.url) {
+      return changedDuringRead();
+    }
     for (const row of res.data.rows) {
       records.push({
         kind: row[0] === 0 ? "emergency" : "shelter",
@@ -175,7 +188,12 @@ function loadAllRecords(
       });
     }
   }
-  if (!prefectures) cache = { dataDir, records };
+  // The updater can replace files while we read. Verify that the
+  // starting manifest is still current before publishing or caching.
+  const latest = loadManifest(dataDir);
+  if (!latest.ok) return latest;
+  if (JSON.stringify(latest.data) !== generation) return changedDuringRead();
+  if (!prefectures) cache = { dataDir, generation, records };
   return ok(records, source);
 }
 
