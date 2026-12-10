@@ -272,7 +272,9 @@ export function formatEventMessage(event: WatchEvent): string {
 
 export type SinkResult =
   | { ok: true; skipped?: "below-min-urgency" }
-  | { ok: false; error: string };
+  // A deferred result means nothing was sent; the outbox keeps it
+  // without charging an attempt. Test notifications still fail.
+  | { ok: false; error: string; deferred?: true };
 
 export interface NotificationSink {
   /** Short sink name for logs, e.g. "stdout" / "ntfy" / "discord" / "macos". */
@@ -657,7 +659,11 @@ export function createSlackSink(
       name: "slack",
       async send(event) {
         if (Date.now() < retryNotBefore) {
-          return sinkErr("Slack webhook delivery deferred by rate limit");
+          return {
+            ok: false,
+            deferred: true,
+            error: "Slack webhook delivery deferred by rate limit",
+          };
         }
         let text: string;
         try {

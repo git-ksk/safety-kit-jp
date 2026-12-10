@@ -910,7 +910,8 @@ test("pollOnce: pending gives up after max attempts, stale and unconfigured hand
       JSON.stringify({ ...snapshotState([], []), pending }),
     ).ok;
   assert.equal(malformed([{ sink: "flaky" }]), false);
-  assert.equal(malformed([pendingEntry({ attempts: 0 })]), false);
+  assert.equal(malformed([pendingEntry({ attempts: -1 })]), false);
+  assert.equal(malformed([pendingEntry({ attempts: 0 })]), true);
   assert.equal(malformed([pendingEntry({ firstFailedAt: "not-a-date" })]), false);
   assert.equal(malformed("nope"), false);
   assert.equal(malformed([pendingEntry()]), true);
@@ -3485,7 +3486,8 @@ test("pollOnce: Slack 429 stops Slack posts for remaining events, not other sink
   assert.equal(first.events.length, 2);
   assert.equal(first.pendingNotifications, 2);
   assert.ok(first.nextState.pending.every((entry) => entry.sink === "slack"));
-  assert.deepEqual(first.sinkFailures.map((failure) => failure.sink), ["slack", "slack"]);
+  assert.deepEqual(first.sinkFailures.map((failure) => failure.sink), ["slack"]);
+  assert.deepEqual(first.nextState.pending.map((entry) => entry.attempts), [1, 0]);
   assert.equal(requests, 1);
   assert.equal(printed.length, 2);
   assert.deepEqual(delivered, []);
@@ -3533,4 +3535,67 @@ test("pollOnce keeps active warnings when the JMA parser detects a missing Kind"
   });
   assert.deepEqual(known.events.map((event) => event.kind), ["warning-cleared"]);
   assert.equal(collected.length, 1);
+});
+
+test("pollOnce: a long Slack Retry-After does not spend the outbox attempts", async (t) => {
+  let now = Date.parse("2026-12-10T12:00:00.000Z");
+  t.mock.method(Date, "now", () => now);
+  const delivered = [];
+  const printed = [];
+  let requests = 0;
+  const slack = createSlackSink(slackTestUrl, {
+    fetchFn: async (_url, init) => {
+      if (++requests === 1) {
+        return new Response(null, {
+          status: 429,
+          headers: { "Retry-After": "7200" },
+        });
+      }
+      delivered.push(JSON.parse(init.body).text);
+      return new Response("ok");
+    },
+  });
+  assert.equal(slack.ok, true);
+  const wrapped = withMinUrgency(slack.data, "quiet");
+  assert.equal(wrapped.ok, true);
+  const config = {
+    sinks: [wrapped.data, createStdoutSink((line) => printed.push(line))],
+    fetchWarnings: okWarnings([heavyRain, strongWind]),
+    fetchQuakes: okQuakes([]),
+    now: () => new Date(now),
+    log: () => {},
+  };
+  let result = await pollOnce({ ...config, prev: snapshotState([], []) });
+  const firstSaved = parseState(serializeState(result.nextState));
+  assert.equal(firstSaved.ok, true);
+  const pending = firstSaved.data.pending;
+  assert.deepEqual(pending.map((entry) => entry.attempts), [1, 0]);
+  assert.equal(result.sinkFailures.length, 1);
+  assert.equal(requests, 1);
+  assert.equal(printed.length, 2);
+
+  // Exercise the actual saved-state parser for every poll (including
+  // the event first queued without a send). 23 polls exceed the 12
+  // attempt cap but land before the two-hour Retry-After expires.
+  for (let i = 0; i < 23; i++) {
+    const saved = parseState(serializeState(result.nextState));
+    assert.equal(saved.ok, true);
+    now += 300_000;
+    result = await pollOnce({ ...config, prev: saved.data });
+    assert.equal(result.sinkFailures.length, 0);
+    assert.equal(result.droppedNotifications, 0);
+    assert.deepEqual(result.nextState.pending, pending);
+    assert.equal(requests, 1);
+  }
+  assert.equal(printed.length, 2);
+  assert.deepEqual(delivered, []);
+
+  now += 300_000;
+  result = await pollOnce({ ...config, prev: result.nextState });
+  assert.equal(result.droppedNotifications, 0);
+  assert.equal(result.pendingNotifications, 0);
+  assert.equal(requests, 3);
+  assert.equal(printed.length, 2);
+  assert.ok(delivered.some((line) => line.includes(heavyRain.kindName)));
+  assert.ok(delivered.some((line) => line.includes(strongWind.kindName)));
 });
