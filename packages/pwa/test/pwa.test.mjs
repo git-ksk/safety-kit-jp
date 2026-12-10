@@ -1155,3 +1155,29 @@ test("hazard: landslide notice matches judged layers (partial / opt-in unused)",
   assert.match(excluded, /土砂災害3レイヤーは未判定/);
   assert.match(excluded, /既定では無効/);
 });
+
+test("school groups preserve designations, apply the limit after grouping, and reject ambiguous matches", () => {
+  const row = (kind, name, lat, mask, id, address = "同じ住所", city = "横浜市") =>
+    parseRow([kind, name, address, lat, 139.62, mask, city, id], "神奈川県");
+  const anchor = row(1, "新田中学校", 35.5412, 0, "A");
+  const high = row(0, "新田中学校　校舎６（３階以上）", 35.5413, 1, "B");
+  const whole = row(0, "新田中学校　校舎６", 35.5411, 5, "C");
+  const gym = row(0, "新田中学校　体育館３０－１", 35.5409, 4, "D");
+  const other = row(1, "別の中学校", 35.54, 0, "E");
+  const opts = { lat: 35.5415, lon: 139.62, limit: 2 };
+  const data = [anchor, high, whole, gym, other];
+  const sites = searchRecords(data, { ...opts, groupSchoolSites: true });
+  assert.deepEqual(sites.map((g) => g.name), ["新田中学校", "別の中学校"]);
+  assert.deepEqual(sites[0].members.map((x) => [x.commonId, x.disasterMask]), [["B", 1], ["A", 0], ["C", 5], ["D", 4]]);
+  assert.deepEqual(searchRecords(data, opts).map((r) => r.commonId), ["B", "A"]);
+  const flood = searchRecords(data, { ...opts, groupSchoolSites: true, disasterType: "flood" });
+  assert.deepEqual(flood.map((g) => g.members.map((r) => r.commonId)), [["B", "C"]]);
+  for (const separate of [
+    row(0, "新田中学校 校舎7", 35.55, 1, "F"),
+    row(0, "新田中学校 校舎8", 35.5411, 1, "G", "別住所"),
+    row(0, "新田中学校 校舎9", 35.5411, 1, "H", "同じ住所", "川崎市"),
+    row(0, "新田中学校 本校とは別の施設", 35.5411, 1, "I"),
+  ]) assert.equal(searchRecords([anchor, separate], { ...opts, groupSchoolSites: true }).length, 2);
+  const duplicateAnchor = row(1, "新田中学校", 35.5414, 0, "J");
+  assert.equal(searchRecords([anchor, duplicateAnchor, high], { ...opts, limit: 10, groupSchoolSites: true }).length, 3);
+});

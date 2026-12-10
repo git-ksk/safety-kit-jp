@@ -706,7 +706,33 @@ function renderSchematicMap(hits, center) {
   els.schematicMap.hidden = false;
 }
 
-function renderResults(hits, prefName, disasterTypeId, petOnly = false, center = null) {
+function renderDesignation(li, hit, number) {
+  const title = document.createElement("p");
+  title.className = "result-title";
+  const badge = document.createElement("span");
+  badge.className = `badge ${hit.kind}`;
+  badge.textContent = hit.kindLabel;
+  title.append(
+    document.createTextNode(number == null ? "" : `${number}. `),
+    badge,
+    document.createTextNode(` ${hit.name}`),
+  );
+
+  const meta = document.createElement("p");
+  meta.className = "result-meta";
+  const types =
+    hit.kind === "emergency" && hit.disasterTypes.length > 0
+      ? ` / 指定災害種別: ${hit.disasterTypes.map((t) => t.label).join("、")}`
+      : "";
+  meta.textContent =
+    `${formatDistance(hit.distanceKm)} / ${hit.address || "住所不明"}` +
+    `${hit.municipality ? `（${hit.municipality}）` : ""}${types}`;
+
+  li.append(title, meta);
+  if (!SHELTERS_ONLY) li.append(renderPetLine(hit));
+}
+
+function renderResults(groups, prefName, disasterTypeId, petOnly = false, center = null) {
   els.results.replaceChildren();
   clearSchematicMap();
   const typeLabel = DISASTER_TYPES.find((t) => t.id === disasterTypeId)?.label;
@@ -714,7 +740,7 @@ function renderResults(hits, prefName, disasterTypeId, petOnly = false, center =
     ? `${prefName}・${typeLabel}に指定された指定緊急避難場所`
     : `${prefName}の指定緊急避難場所・指定避難所`;
   const scope = petOnly ? `${baseScope}のうち公式出典でペット同行可と確認できた場所` : baseScope;
-  if (hits.length === 0) {
+  if (groups.length === 0) {
     setStatus(
       els.resultsSummary,
       petOnly
@@ -726,39 +752,29 @@ function renderResults(hits, prefName, disasterTypeId, petOnly = false, center =
   }
   setStatus(
     els.resultsSummary,
-    `${scope}から近い順に${hits.length}件を表示しています（直線距離。実際の避難経路・開設状況は自治体の公式情報を確認してください）。`,
+    `${scope}から近い順に${groups.length}か所を表示しています（同じ学校の指定はまとめ、距離と模式図には最も近い指定を使用。直線距離。実際の避難経路・開設状況は自治体の公式情報を確認してください）。`,
   );
-  hits.forEach((hit, i) => {
+  groups.forEach((group, i) => {
     const li = document.createElement("li");
 
-    const title = document.createElement("p");
-    title.className = "result-title";
-    const badge = document.createElement("span");
-    badge.className = `badge ${hit.kind}`;
-    badge.textContent = hit.kindLabel;
-    // Explicit number matching the schematic-map marker.
-    title.append(
-      document.createTextNode(`${i + 1}. `),
-      badge,
-      document.createTextNode(` ${hit.name}`),
-    );
-
-    const meta = document.createElement("p");
-    meta.className = "result-meta";
-    const types =
-      hit.kind === "emergency" && hit.disasterTypes.length > 0
-        ? `指定災害種別: ${hit.disasterTypes.map((t) => t.label).join("、")} / `
-        : "";
-    meta.textContent =
-      `${formatDistance(hit.distanceKm)} / ${hit.address || "住所不明"}` +
-      `${hit.municipality ? `（${hit.municipality}）` : ""} / ${types}` +
-      `座標 ${hit.lat.toFixed(6)}, ${hit.lon.toFixed(6)}`;
-
-    li.append(title, meta);
-    if (!SHELTERS_ONLY) li.append(renderPetLine(hit));
+    if (group.members.length === 1) {
+      renderDesignation(li, group.members[0], i + 1);
+    } else {
+      const details = document.createElement("details");
+      const summary = document.createElement("summary");
+      summary.textContent = `${i + 1}. ${group.name}（${group.members.length}件の指定・最寄り ${formatDistance(group.members[0].distanceKm)}）`;
+      const entries = document.createElement("ul");
+      for (const hit of group.members) {
+        const entry = document.createElement("li");
+        renderDesignation(entry, hit, null);
+        entries.append(entry);
+      }
+      details.append(summary, entries);
+      li.append(details);
+    }
     els.results.append(li);
   });
-  if (center) renderSchematicMap(hits, center);
+  if (center) renderSchematicMap(groups.map(({ name, members }) => ({ ...members[0], name: members.length === 1 ? members[0].name : name })), center);
 }
 
 async function onSearch() {
@@ -816,6 +832,7 @@ async function onSearch() {
       lon: coords.lon,
       disasterType: els.disasterType.value || undefined,
       limit: Number(els.limit.value),
+      groupSchoolSites: true,
       petAccompanied: petOnly,
       petRecords: petData.state === "ready" ? petData.records : null,
     });

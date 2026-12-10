@@ -159,11 +159,36 @@ export function parsePrefectureData(parsed) {
   return { prefecture: parsed.prefecture, code: parsed.code, records, skipped, retrievedAt };
 }
 
+// Group only records corroborated by a unique school-level designated shelter
+// at the same address and municipality. Ambiguous or far-away rows stay separate.
+function schoolSiteAnchors(records) {
+  const byAddress = new Map();
+  const anchorFor = new Map();
+  const key = (row, name) => JSON.stringify([row.municipality, row.address, name]);
+  const school = /(?:小学校|中学校|高等学校|高校|中等教育学校|義務教育学校)$/u;
+  for (const row of records) {
+    const name = row.name.normalize("NFKC").trim();
+    if (row.kind !== "shelter" || !row.address.trim() || !row.municipality.trim() || !school.test(name)) continue;
+    const id = key(row, name);
+    byAddress.set(id, byAddress.has(id) ? null : row);
+  }
+  for (const row of records) {
+    const name = row.name.normalize("NFKC").trim();
+    const match = /^(.+?)\s+(?:校舎|体育館)(?:\s*[0-9]+(?:-[0-9]+)?)?(?:\s*\([0-9]+階以上\))?$/u.exec(name);
+    const base = match?.[1] ?? name;
+    const anchor = byAddress.get(key(row, base));
+    if (anchor && haversineKm(row.lat, row.lon, anchor.lat, anchor.lon) <= 0.35) {
+      anchorFor.set(row, anchor);
+    }
+  }
+  return anchorFor;
+}
+
 /**
  * Nearest-first search over already-loaded records (one prefecture in
  * this PWA — see README for the prefecture-border limitation).
  * Options: { lat, lon, disasterType?, limit?, radiusKm?,
- *            petAccompanied?, petRecords? }.
+ *            petAccompanied?, petRecords?, groupSchoolSites? }.
  * Every hit carries `pet` ({ status, source?, note?, dataAvailable }).
  * petRecords is the parsed pet-status overlay records array; pass
  * null/undefined when the overlay could not be loaded — hits then
@@ -173,7 +198,7 @@ export function parsePrefectureData(parsed) {
  * Throws on invalid coordinates or an unknown disaster type.
  */
 export function searchRecords(records, options) {
-  const { lat, lon, disasterType, radiusKm, petAccompanied, petRecords } =
+  const { lat, lon, disasterType, radiusKm, petAccompanied, petRecords, groupSchoolSites } =
     options ?? {};
   if (!isValidCoordinates(lat, lon)) {
     throw new Error(`座標が不正です: lat=${lat} lon=${lon}`);
@@ -237,6 +262,7 @@ export function searchRecords(records, options) {
     return [...new Set([...byId, ...byName])];
   };
 
+  const anchors = groupSchoolSites ? schoolSiteAnchors(records) : null;
   const hits = [];
   for (const record of records) {
     if (typeBit !== 0) {
@@ -260,10 +286,18 @@ export function searchRecords(records, options) {
     // excluded (unknown is not evidence of not-allowed, it is simply
     // not evidence of allowed either).
     if (petAccompanied && pet.status !== "allowed") continue;
-    hits.push({ ...record, distanceKm, pet });
+    hits.push({ row: record, hit: { ...record, distanceKm, pet } });
   }
-  hits.sort((a, b) => a.distanceKm - b.distanceKm);
-  return hits.slice(0, limit);
+  hits.sort((a, b) => a.hit.distanceKm - b.hit.distanceKm);
+  if (!anchors) return hits.slice(0, limit).map(({ hit }) => hit);
+  const groups = new Map();
+  for (const { row, hit } of hits) {
+    const anchor = anchors.get(row);
+    const key = anchor ?? row;
+    if (!groups.has(key)) groups.set(key, { name: anchor?.name ?? hit.name, members: [] });
+    groups.get(key).members.push(hit);
+  }
+  return [...groups.values()].slice(0, limit);
 }
 
 /**
@@ -275,7 +309,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v14";
+export const SHELL_CACHE = "safety-kit-jp-shell-v15";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 /** App-shell files precached by the service worker (never data files). */
