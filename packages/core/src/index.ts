@@ -69,7 +69,6 @@ export type {
   TyphoonForecastPoint,
   TyphoonWindArea,
   TyphoonsData,
-  StaleTyphoonBulletin,
   TyphoonsState,
 } from "./typhoon.js";
 
