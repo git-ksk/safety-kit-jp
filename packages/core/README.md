@@ -1,7 +1,7 @@
 # @safety-kit-jp/core
 
 safety-kit-jp の共通型とデータ取得クライアントです。気象庁の警報・注意報・
-津波警報等、P2P地震情報の最近の地震、座標に対するハザード判定（国土地理院
+津波警報等・台風解析／進路予報、P2P地震情報の最近の地震、座標に対するハザード判定（国土地理院
 ハザードマップポータルの公式タイル）、住所ジオコーディング、
 座標の標高取得（国土地理院・標高API）、地震ハザード確率取得
 （防災科学技術研究所J-SHIS）、警報・注意報のやさしい日本語／英語への
@@ -30,7 +30,7 @@ npm run build
 ## 使い方
 
 ```ts
-import { getWarnings, getTsunami, getQuakes, getHazardAt, geocodeAddress, getElevation, getSeismicHazard, formatWarnings } from "@safety-kit-jp/core";
+import { getWarnings, getTsunami, getTyphoons, getQuakes, getHazardAt, geocodeAddress, getElevation, getSeismicHazard, formatWarnings } from "@safety-kit-jp/core";
 
 // 津波警報・注意報・予報（VTSE41/VTSE42、地震火山長期フィード eqvol_l.xml）。
 // state/globalState は電文全体、filteredState は area 絞り込み後
@@ -42,6 +42,16 @@ const tsunami = await getTsunami({ area: "宮城県" });
 if (tsunami.ok) {
   console.log(tsunami.data.state, tsunami.data.filteredState, tsunami.data.gradeCounts);
   console.log("出典:", tsunami.source.name, tsunami.source.retrievedAt);
+}
+
+// 台風解析・予報情報（VPTW60〜65、随時長期フィード extra_l.xml）。
+// no-bulletin-in-feed / cancelled / ended（消滅）/ stale（発表から
+// 6時間超）は「台風なし／接近なし」ではない。予報円は中心が70%の
+// 確率で入る円であり台風の大きさではない
+const typhoons = await getTyphoons();
+if (typhoons.ok) {
+  console.log(typhoons.data.state, typhoons.data.activeCount);
+  console.log("出典:", typhoons.source.name, typhoons.source.retrievedAt);
 }
 
 // 現在発表中の警報・注意報（地域名の部分一致またはコード前方一致で絞り込み）

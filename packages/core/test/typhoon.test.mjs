@@ -1,0 +1,363 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { getTyphoons } from "../dist/index.js";
+import { parseTyphoonBulletin } from "../dist/typhoon.js";
+
+// Spec-based fixtures (not captured operational bulletins): element
+// names, attributes and value expressions follow the official JMA
+// 電文解説資料「台風解析・予報情報（延長予報）XMLの解説」
+// (rev. 2021-04-23) worked examples — Body/MeteorologicalInfos
+// [@type=台風情報]/MeteorologicalInfo[DateTime[@type]]/Item/Kind/
+// Property[@type=呼称|階級|中心|風] with TyphoonNamePart / ClassPart /
+// CenterPart (Coordinate, ProbabilityCircle) / WindPart +
+// WarningAreaPart. No live VPTW bulletin was in the feed on
+// 2026-12-10 when this client was implemented.
+
+const EB = 'xmlns:jmx_eb="http://xml.kishou.go.jp/jmaxml1/elementBasis1/"';
+
+function analysisInfo({
+  validTime = "2026-08-04T03:00:00+09:00",
+  name = "MORAKOT",
+  nameKana = "モーラコット",
+  number = "2608",
+  remark = "",
+  coordinate = "+27.4+127.7/",
+} = {}) {
+  return `<MeteorologicalInfo>
+    <DateTime type="実況">${validTime}</DateTime>
+    <Item>
+      <Kind><Property><Type>呼称</Type><TyphoonNamePart>
+        <Name>${name}</Name><NameKana>${nameKana}</NameKana>
+        <Number>${number}</Number><Remark>${remark}</Remark>
+      </TyphoonNamePart></Property></Kind>
+      <Kind><Property><Type>階級</Type><ClassPart>
+        <jmx_eb:TyphoonClass ${EB} type="熱帯擾乱種類">台風(TY)</jmx_eb:TyphoonClass>
+        <jmx_eb:AreaClass ${EB} type="大きさ階級">大型</jmx_eb:AreaClass>
+        <jmx_eb:IntensityClass ${EB} type="強さ階級">非常に強い</jmx_eb:IntensityClass>
+      </ClassPart></Property></Kind>
+      <Kind><Property><Type>中心</Type><CenterPart>
+        <jmx_eb:Coordinate ${EB} type="中心位置（度）" condition="正確" description="北緯２７．４度東経１２７．７度">${coordinate}</jmx_eb:Coordinate>
+        <jmx_eb:Coordinate ${EB} type="中心位置（度分）" condition="正確" description="北緯２７度２５分東経１２７度４０分">+2725+12740/</jmx_eb:Coordinate>
+        <Location>与論島の西北西約80km</Location>
+        <jmx_eb:Direction ${EB} type="移動方向" unit="１６方位漢字">北</jmx_eb:Direction>
+        <jmx_eb:Speed ${EB} type="移動速度" description="１４ノット" unit="ノット">14</jmx_eb:Speed>
+        <jmx_eb:Speed ${EB} type="移動速度" description="毎時２５キロ" unit="km/h">25</jmx_eb:Speed>
+        <jmx_eb:Pressure ${EB} type="中心気圧" description="中心気圧９４０ヘクトパスカル" unit="hPa">940</jmx_eb:Pressure>
+      </CenterPart></Property></Kind>
+      <Kind><Property><Type>風</Type>
+        <WindPart>
+          <jmx_eb:WindSpeed ${EB} type="最大風速" condition="中心付近" description="中心付近の最大風速９０ノット" unit="ノット">90</jmx_eb:WindSpeed>
+          <jmx_eb:WindSpeed ${EB} type="最大風速" condition="中心付近" description="中心付近の最大風速４５メートル" unit="m/s">45</jmx_eb:WindSpeed>
+          <jmx_eb:WindSpeed ${EB} type="最大瞬間風速" description="最大瞬間風速６５メートル" unit="m/s">65</jmx_eb:WindSpeed>
+        </WindPart>
+        <WarningAreaPart type="暴風域">
+          <jmx_eb:WindSpeed ${EB} type="風速" condition="以上" description="風速２５メートル以上" unit="m/s">25</jmx_eb:WindSpeed>
+          <jmx_eb:Circle ${EB}><jmx_eb:Axes>
+            <jmx_eb:Axis>
+              <jmx_eb:Direction type="方向" unit="８方位漢字">南東</jmx_eb:Direction>
+              <jmx_eb:Radius description="１９０海里" unit="海里" type="半径">190</jmx_eb:Radius>
+              <jmx_eb:Radius description="３５０キロ" unit="km" type="半径">350</jmx_eb:Radius>
+            </jmx_eb:Axis>
+            <jmx_eb:Axis>
+              <jmx_eb:Direction type="方向" unit="８方位漢字">北西</jmx_eb:Direction>
+              <jmx_eb:Radius description="１９０キロ" unit="km" type="半径">190</jmx_eb:Radius>
+            </jmx_eb:Axis>
+          </jmx_eb:Axes></jmx_eb:Circle>
+        </WarningAreaPart>
+        <WarningAreaPart type="強風域">
+          <jmx_eb:Circle ${EB}><jmx_eb:Axes><jmx_eb:Axis>
+            <jmx_eb:Direction type="方向" unit="８方位漢字">南東</jmx_eb:Direction>
+            <jmx_eb:Radius description="６５０キロ" unit="km" type="半径">650</jmx_eb:Radius>
+          </jmx_eb:Axis></jmx_eb:Axes></jmx_eb:Circle>
+        </WarningAreaPart>
+      </Property></Kind>
+      <Area><Name>熱帯低気圧</Name></Area>
+    </Item>
+  </MeteorologicalInfo>`;
+}
+
+function forecastInfo(hours, validTime) {
+  return `<MeteorologicalInfo>
+    <DateTime type="予報 ${hours} 時間後">${validTime}</DateTime>
+    <Item>
+      <Kind><Property><Type>階級</Type><ClassPart>
+        <jmx_eb:TyphoonClass ${EB} type="熱帯擾乱種類">台風(TY)</jmx_eb:TyphoonClass>
+        <jmx_eb:IntensityClass ${EB} type="強さ階級">強い</jmx_eb:IntensityClass>
+      </ClassPart></Property></Kind>
+      <Kind><Property><Type>中心</Type><CenterPart>
+        <ProbabilityCircle type="予報円">
+          <jmx_eb:BasePoint ${EB} type="中心位置（度）" description="北緯３１．７度東経１３０．５度">+31.7+130.5/</jmx_eb:BasePoint>
+          <jmx_eb:BasePoint ${EB} type="中心位置（度分）" description="北緯３１度４０分東経１３０度３０分">+3140+13030/</jmx_eb:BasePoint>
+          <jmx_eb:Axes><jmx_eb:Axis>
+            <jmx_eb:Direction type="方向" condition="全域" description="全域" unit="８方位漢字"/>
+            <jmx_eb:Radius type="７０パーセント確率半径" description="半径１００海里" unit="海里">100</jmx_eb:Radius>
+            <jmx_eb:Radius type="７０パーセント確率半径" description="半径１９０キロ" unit="km">190</jmx_eb:Radius>
+          </jmx_eb:Axis></jmx_eb:Axes>
+        </ProbabilityCircle>
+        <Location>鹿児島市付近</Location>
+        <jmx_eb:Direction ${EB} type="移動方向" unit="１６方位漢字">北東</jmx_eb:Direction>
+        <jmx_eb:Speed ${EB} type="移動速度" description="毎時３０キロ" unit="km/h">30</jmx_eb:Speed>
+        <jmx_eb:Pressure ${EB} type="中心気圧" description="中心気圧９５０ヘクトパスカル" unit="hPa">950</jmx_eb:Pressure>
+      </CenterPart></Property></Kind>
+      <Kind><Property><Type>風</Type>
+        <WindPart>
+          <jmx_eb:WindSpeed ${EB} type="最大風速" condition="中心付近" description="中心付近の最大風速４０メートル" unit="m/s">40</jmx_eb:WindSpeed>
+          <jmx_eb:WindSpeed ${EB} type="最大瞬間風速" description="最大瞬間風速６０メートル" unit="m/s">60</jmx_eb:WindSpeed>
+        </WindPart>
+        <WarningAreaPart type="暴風警戒域">
+          <jmx_eb:Circle ${EB}><jmx_eb:Axes><jmx_eb:Axis>
+            <jmx_eb:Direction type="方向" unit="８方位漢字">南東</jmx_eb:Direction>
+            <jmx_eb:Radius description="５４０キロ" unit="km" type="半径">540</jmx_eb:Radius>
+          </jmx_eb:Axis></jmx_eb:Axes></jmx_eb:Circle>
+        </WarningAreaPart>
+      </Property></Kind>
+      <Area><Name>熱帯低気圧</Name></Area>
+    </Item>
+  </MeteorologicalInfo>`;
+}
+
+function bulletinXml({
+  status = "通常",
+  infoType = "発表",
+  eventId = "TC2608",
+  serial = "12",
+  reportDateTime = "2026-08-04T03:50:00+09:00",
+  infos = analysisInfo() + forecastInfo(24, "2026-08-05T03:00:00+09:00"),
+} = {}) {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<Report xmlns="http://xml.kishou.go.jp/jmaxml1/">
+  <Control>
+    <Title>台風解析・予報情報（５日予報）（Ｈ３０）</Title>
+    <DateTime>2026-08-03T18:50:00Z</DateTime>
+    <Status>${status}</Status>
+    <EditorialOffice>気象庁本庁</EditorialOffice>
+    <PublishingOffice>気象庁予報部</PublishingOffice>
+  </Control>
+  <Head xmlns="http://xml.kishou.go.jp/jmaxml1/informationBasis1/">
+    <Title>台風解析・予報情報</Title>
+    <ReportDateTime>${reportDateTime}</ReportDateTime>
+    <TargetDateTime>2026-08-04T03:00:00+09:00</TargetDateTime>
+    <TargetDuration>PT120H</TargetDuration>
+    <EventID>${eventId}</EventID>
+    <InfoType>${infoType}</InfoType>
+    <Serial>${serial}</Serial>
+    <InfoKind>台風解析・予報情報（５日予報）</InfoKind>
+    <InfoKindVersion>1.0_2</InfoKindVersion>
+    <Headline><Text></Text></Headline>
+  </Head>
+  <Body xmlns="http://xml.kishou.go.jp/jmaxml1/body/meteorology1/">
+    ${infoType === "取消" ? "<Text>取消</Text>" : `<MeteorologicalInfos type="台風情報">${infos}</MeteorologicalInfos>`}
+  </Body>
+</Report>`;
+}
+
+function feedXml(entries) {
+  const items = entries
+    .map(
+      (e) =>
+        `<entry><title>${e.title ?? "台風解析・予報情報（５日予報）（Ｈ３０）"}</title>` +
+        `<updated>${e.updated}</updated><link href="${e.link}"/></entry>`,
+    )
+    .join("");
+  return `<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">${items}</feed>`;
+}
+
+const FEED_URL = "https://example.invalid/feed/extra_l.xml";
+const url60 = "https://example.invalid/data/20260803185000_0_VPTW60_010000.xml";
+const url61 = "https://example.invalid/data/20260803191000_0_VPTW61_010000.xml";
+
+function fetchFor(feed, bulletins) {
+  return async (url) => {
+    const body = url === FEED_URL ? feed : bulletins[url];
+    if (body === undefined) return new Response("not found", { status: 404 });
+    return new Response(body, { status: 200 });
+  };
+}
+
+function isoHoursAgo(hours) {
+  return new Date(Date.now() - hours * 3600_000).toISOString();
+}
+
+test("parseTyphoonBulletin: analysis + forecast from spec structure", () => {
+  const res = parseTyphoonBulletin(bulletinXml(), url60);
+  assert.equal(res.ok, true);
+  const b = res.data;
+  assert.equal(b.eventId, "TC2608");
+  assert.equal(b.name, "MORAKOT");
+  assert.equal(b.nameKana, "モーラコット");
+  assert.equal(b.number, "2608");
+  assert.equal(b.remark, undefined);
+  assert.equal(b.ended, false);
+  assert.deepEqual(b.analysis.center, { lat: 27.4, lon: 127.7 });
+  assert.equal(b.analysis.centerCondition, "正確");
+  assert.equal(b.analysis.cycloneClass, "台風(TY)");
+  assert.equal(b.analysis.sizeClass, "大型");
+  assert.equal(b.analysis.intensityClass, "非常に強い");
+  assert.equal(b.analysis.location, "与論島の西北西約80km");
+  assert.equal(b.analysis.movementDirection, "北");
+  assert.equal(b.analysis.movementSpeedKmh, 25);
+  assert.equal(b.analysis.centralPressureHpa, 940);
+  assert.equal(b.analysis.maxWindSpeedMs, 45);
+  assert.equal(b.analysis.maxWindSpeedCondition, "中心付近");
+  assert.equal(b.analysis.maxGustSpeedMs, 65);
+  assert.equal(b.analysis.windAreas.length, 2);
+  assert.equal(b.analysis.windAreas[0].type, "暴風域");
+  assert.deepEqual(b.analysis.windAreas[0].axes[0], {
+    direction: "南東",
+    radiusKm: 350,
+  });
+  assert.equal(b.analysis.windAreas[1].type, "強風域");
+  assert.equal(b.forecasts.length, 1);
+  const f = b.forecasts[0];
+  assert.equal(f.forecastHours, 24);
+  assert.equal(f.validTime, "2026-08-05T03:00:00+09:00");
+  assert.deepEqual(f.center, { lat: 31.7, lon: 130.5 });
+  assert.equal(f.forecastCircleRadiusKm, 190);
+  assert.equal(f.centralPressureHpa, 950);
+  assert.equal(f.maxWindSpeedMs, 40);
+  assert.equal(f.stormWarningArea.type, "暴風警戒域");
+  assert.equal(f.stormWarningArea.axes[0].radiusKm, 540);
+  assert.equal(res.source.name, "気象庁");
+  assert.equal(res.source.publishedAt, "2026-08-04T03:50:00+09:00");
+  assert.match(res.disclaimer, /公式の緊急速報/);
+});
+
+test("parseTyphoonBulletin: ended remark flagged, fields stay absent", () => {
+  const res = parseTyphoonBulletin(
+    bulletinXml({
+      infos: analysisInfo({ remark: "台風消滅（温帯低気圧化）" }),
+    }),
+    url60,
+  );
+  assert.equal(res.ok, true);
+  assert.equal(res.data.ended, true);
+  assert.equal(res.data.remark, "台風消滅（温帯低気圧化）");
+});
+
+test("parseTyphoonBulletin: malformed XML / wrong kind / bad coordinate fail closed", () => {
+  assert.equal(parseTyphoonBulletin("<Report><Head>", url60).ok, false);
+  assert.equal(
+    parseTyphoonBulletin(
+      bulletinXml().replace("台風解析・予報情報（５日予報）</InfoKind>", "全般台風情報</InfoKind>"),
+      url60,
+    ).ok,
+    false,
+  );
+  const bad = parseTyphoonBulletin(
+    bulletinXml({ infos: analysisInfo({ coordinate: "north" }) }),
+    url60,
+  );
+  assert.equal(bad.ok, false);
+  assert.equal(bad.error.kind, "parse");
+});
+
+test("getTyphoons: multiple simultaneous typhoons (VPTW60 + VPTW61)", async () => {
+  const report = isoHoursAgo(1);
+  const feed = feedXml([
+    { updated: report, link: url60 },
+    { updated: report, link: url61 },
+    {
+      title: "気象特別警報・警報・注意報",
+      updated: report,
+      link: "https://example.invalid/data/x_VPWW53_130000.xml",
+    },
+  ]);
+  const res = await getTyphoons({
+    feedUrl: FEED_URL,
+    fetchFn: fetchFor(feed, {
+      [url60]: bulletinXml({ reportDateTime: report }),
+      [url61]: bulletinXml({
+        reportDateTime: report,
+        eventId: "TC2609",
+        infos:
+          analysisInfo({ name: "ETAU", nameKana: "アータウ", number: "2609" }) +
+          forecastInfo(24, "2026-08-05T03:00:00+09:00"),
+      }),
+    }),
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.data.state, "bulletins-in-feed");
+  assert.equal(res.data.typhoons.length, 2);
+  assert.equal(res.data.activeCount, 2);
+  assert.equal(res.data.endedCount, 0);
+  assert.equal(res.data.stale, false);
+  assert.deepEqual(
+    res.data.typhoons.map((t) => t.eventId).sort(),
+    ["TC2608", "TC2609"],
+  );
+});
+
+test("getTyphoons: no bulletin in feed is unknown, not 'no typhoon'", async () => {
+  const feed = feedXml([
+    {
+      title: "気象特別警報・警報・注意報",
+      updated: isoHoursAgo(1),
+      link: "https://example.invalid/data/x_VPWW53_130000.xml",
+    },
+  ]);
+  const res = await getTyphoons({
+    feedUrl: FEED_URL,
+    fetchFn: fetchFor(feed, {}),
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.data.state, "no-bulletin-in-feed");
+  assert.equal(res.data.typhoons.length, 0);
+  assert.equal(res.data.activeCount, 0);
+});
+
+test("getTyphoons: fetch failure is an error, never an empty result", async () => {
+  const res = await getTyphoons({
+    feedUrl: FEED_URL,
+    fetchFn: async () => new Response("boom", { status: 500 }),
+  });
+  assert.equal(res.ok, false);
+  assert.equal(res.source.name, "気象庁");
+});
+
+test("getTyphoons: stale bulletin flagged; much older cyclone excluded", async () => {
+  const feed = feedXml([
+    { updated: isoHoursAgo(10), link: url60 },
+    { updated: isoHoursAgo(20), link: url61 },
+  ]);
+  const res = await getTyphoons({
+    feedUrl: FEED_URL,
+    fetchFn: fetchFor(feed, {
+      [url60]: bulletinXml({ reportDateTime: isoHoursAgo(10) }),
+      [url61]: bulletinXml({
+        reportDateTime: isoHoursAgo(20),
+        eventId: "TC2607",
+      }),
+    }),
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.data.state, "bulletins-in-feed");
+  assert.equal(res.data.typhoons.length, 1);
+  assert.equal(res.data.typhoons[0].eventId, "TC2608");
+  assert.equal(res.data.typhoons[0].stale, true);
+  assert.equal(res.data.stale, true);
+  assert.equal(res.data.excludedStaleCount, 1);
+});
+
+test("getTyphoons: cancellation is its own state; training skipped", async () => {
+  const report = isoHoursAgo(1);
+  const cancelled = await getTyphoons({
+    feedUrl: FEED_URL,
+    fetchFn: fetchFor(feedXml([{ updated: report, link: url60 }]), {
+      [url60]: bulletinXml({ reportDateTime: report, infoType: "取消" }),
+    }),
+  });
+  assert.equal(cancelled.ok, true);
+  assert.equal(cancelled.data.state, "cancelled");
+  assert.equal(cancelled.data.cancelledCount, 1);
+  assert.equal(cancelled.data.typhoons.length, 0);
+
+  const training = await getTyphoons({
+    feedUrl: FEED_URL,
+    fetchFn: fetchFor(feedXml([{ updated: report, link: url60 }]), {
+      [url60]: bulletinXml({ reportDateTime: report, status: "訓練" }),
+    }),
+  });
+  assert.equal(training.ok, true);
+  assert.equal(training.data.state, "no-bulletin-in-feed");
+  assert.equal(training.data.skippedNonOperational, 1);
+});
