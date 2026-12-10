@@ -85,6 +85,15 @@ safety-kit-jp hazard --address 神奈川県横浜市西区高島2丁目
 safety-kit-jp elevation --address 神奈川県横浜市西区高島2丁目
 safety-kit-jp seismic --address 神奈川県横浜市西区高島2丁目
 
+# JSON出力（照会系7サブコマンド共通。Result型 ok/data|error/source/
+# disclaimer をそのまま標準出力へ。エラー時もJSONで、成否は終了コード
+# 1/2 で判定。--address 時は geocode フィールドに住所検索Resultを併記。
+# warnings/tsunami の --limit と warnings の --lang easy|en は表示専用の
+# ため --json と併用不可（黙って無視せずエラー）。watch / update-data
+# には --json なし）
+safety-kit-jp shelters --lat 35.4657 --lon 139.6223 --limit 5 --json
+safety-kit-jp warnings --area 神奈川 --json
+
 # 警報・地震の新着をポーリング検出して中継（詳細は watcher のREADME）
 # 初回はベースライン保存のみ。--once は cron / launchd 用
 safety-kit-jp watch --once --area 神奈川

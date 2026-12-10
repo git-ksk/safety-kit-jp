@@ -31,6 +31,10 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
   ファイルは初回取得で再ベースライン）
 - CLI（`shelters` / `warnings` / `quakes` / `tsunami` / `hazard` / `elevation` /
   `seismic` / `watch` / `update-data`）
+- CLI `--json` 出力（照会系7サブコマンド。Result型をそのまま出力し、
+  出典・免責をJSON内にも保持。エラー時もJSON＋終了コードで判定、
+  `--address` 時は `geocode` フィールド併記、表示専用オプションとの
+  併用はエラー。`watch` / `update-data` は対象外）
 - MCP アダプタ（避難所検索・警報・地震・津波警報等・ハザード・住所・標高・
   地震ハザード確率）
 - プッシュ中継ウォッチャー（`@safety-kit-jp/watcher`。ntfy / Discord /
