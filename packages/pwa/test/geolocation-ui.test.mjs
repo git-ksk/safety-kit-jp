@@ -49,6 +49,22 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   assert.equal(el("prefecture").value, "01");
   assert.match(el("geo-status").textContent, /許可がありません/);
 
+  await el("geolocate").emit("click");
+  const staleGps = gps;
+  el("lat").value = "34.2";
+  await el("lat").emit("input");
+  staleGps.success({ coords: { latitude: 43, longitude: 141, accuracy: 10 } });
+  staleGps.error({ code: 1 });
+  assert.equal(el("lat").value, "34.2");
+  assert.equal(el("prefecture").value, "01");
+  assert.equal(el("geo-status").textContent, "");
+
+  await el("geolocate").emit("click");
+  const previousGps = gps;
+  await el("geolocate").emit("click");
+  previousGps.success({ coords: { latitude: 43, longitude: 141, accuracy: 10 } });
+  assert.equal(el("lat").value, "34.2");
+
   el("results").childElementCount = 1;
   await el("geolocate").emit("click");
   gps.success({ coords: { latitude: 35.4657, longitude: 139.6223, accuracy: 20 } });

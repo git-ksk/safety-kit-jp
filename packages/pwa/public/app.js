@@ -123,6 +123,7 @@ const EXTERNAL_FETCH_OPTIONS = {
  */
 let searchGeneration = 0;
 let geocodeGeneration = 0;
+let geolocationGeneration = 0;
 let hazardGeneration = 0;
 
 function clearSchematicMap() {
@@ -157,13 +158,11 @@ function invalidateHazardResults() {
 
 function invalidateGeocodeCandidates() {
   geocodeGeneration++;
-  if (els.geocodeCandidates.childElementCount > 0) {
-    els.geocodeCandidates.replaceChildren();
-    setStatus(
-      els.geocodeStatus,
-      "住所入力が変わったため、前の候補を消しました。検索し直してください。",
-    );
-  }
+  const hadCandidates = els.geocodeCandidates.childElementCount > 0;
+  els.geocodeCandidates.replaceChildren();
+  setStatus(els.geocodeStatus, hadCandidates
+    ? "住所入力が変わったため、前の候補を消しました。検索し直してください。"
+    : "");
 }
 
 function setStatus(el, text, isError = false) {
@@ -482,7 +481,9 @@ async function onForceRefresh() {
       }
     }
     if (els.prefecture.value !== pref.code) {
-      setStatus(els.refreshStatus, `${pref.name}の更新は完了しました。現在の検索対象とは異なります。`);
+      setStatus(els.refreshStatus, saved
+        ? `${pref.name}のデータを更新し、端末に保存しました。現在の検索対象とは異なります。`
+        : `${pref.name}のデータを取得しましたが、端末に保存できませんでした。現在の検索対象は変更していません。`, !saved);
       return;
     }
     loaded = { code: pref.code, prefecture, records, skipped, retrievedAt };
@@ -852,7 +853,20 @@ async function onSearch() {
   }
 }
 
+function supersedeAddressLookup() {
+  geocodeGeneration++;
+  els.geocodeCandidates?.replaceChildren();
+  if (els.geocodeStatus) setStatus(els.geocodeStatus, "");
+}
+
+function supersedeGeolocation() {
+  geolocationGeneration++;
+  setStatus(els.geoStatus, "");
+}
+
 function onGeolocate() {
+  supersedeAddressLookup();
+  const generation = ++geolocationGeneration;
   if (!("geolocation" in navigator)) {
     setStatus(els.geoStatus, "このブラウザは現在地取得に対応していません。必要なら詳細から緯度・経度を手入力してください。", true);
     return;
@@ -860,6 +874,7 @@ function onGeolocate() {
   setStatus(els.geoStatus, "現在地を取得しています…（端末の外には送信されません）");
   navigator.geolocation.getCurrentPosition(
     (position) => {
+      if (generation !== geolocationGeneration) return;
       els.lat.value = position.coords.latitude.toFixed(6);
       els.lon.value = position.coords.longitude.toFixed(6);
       // Coordinates alone do not identify a prefecture. Never apply an old
@@ -876,6 +891,7 @@ function onGeolocate() {
       setStatus(els.geoStatus, `現在地を入力しました${accuracy}。検索する都道府県を選んでください。`);
     },
     (error) => {
+      if (generation !== geolocationGeneration) return;
       const reasons = {
         1: "位置情報の許可がありません。ブラウザの設定で許可するか、必要なら詳細から緯度・経度を手入力してください。",
         2: "現在地を取得できませんでした。必要なら詳細から緯度・経度を手入力してください。",
@@ -890,14 +906,7 @@ function onGeolocate() {
 
 /** Fill lat/lon from a chosen geocode candidate and disclose the match. */
 function applyGeocodeCandidate(candidate, retrievedAt, generation) {
-  if (generation !== undefined && generation !== geocodeGeneration) {
-    setStatus(
-      els.geocodeStatus,
-      "住所入力が変わったため、前の候補は適用しません。検索し直してください。",
-      true,
-    );
-    return;
-  }
+  if (generation !== geocodeGeneration) return;
   els.lat.value = candidate.lat.toFixed(6);
   els.lon.value = candidate.lon.toFixed(6);
   invalidateSearchResults();
@@ -961,7 +970,8 @@ async function onGeocode() {
     );
     return;
   }
-  const generation = geocodeGeneration;
+  supersedeGeolocation();
+  const generation = ++geocodeGeneration;
   els.geocode.disabled = true;
   setStatus(els.geocodeStatus, "住所を検索しています…（入力した住所文字列を東京大学CSISへ送信します。CSISシンプルジオコーディング実験を利用）");
   try {
@@ -978,14 +988,7 @@ async function onGeocode() {
     } finally {
       clearTimeout(timer);
     }
-    if (generation !== geocodeGeneration || els.address.value.trim() !== query) {
-      setStatus(
-        els.geocodeStatus,
-        "住所入力が変わったため、前の入力での検索結果は表示しません。検索し直してください。",
-        true,
-      );
-      return;
-    }
+    if (generation !== geocodeGeneration || els.address.value.trim() !== query) return;
     const retrievedAt = new Date().toISOString();
     const { candidates, selection, caution } = parseGeocodeResponse(text, query);
     if (selection.kind !== "ambiguous") {
@@ -1012,6 +1015,7 @@ async function onGeocode() {
       els.geocodeCandidates.append(button);
     }
   } catch (e) {
+    if (generation !== geocodeGeneration) return;
     setStatus(
       els.geocodeStatus,
       `住所検索できませんでした: ${e.name === "AbortError" ? "タイムアウトしました（10秒）" : e.message}。` +
@@ -1197,6 +1201,8 @@ function init() {
   els.limit.addEventListener("input", invalidateSearchResults);
   for (const coordInput of [els.lat, els.lon]) {
     coordInput.addEventListener("input", () => {
+      supersedeGeolocation();
+      supersedeAddressLookup();
       invalidateSearchResults();
       invalidateHazardResults();
     });
