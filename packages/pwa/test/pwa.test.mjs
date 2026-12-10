@@ -494,6 +494,34 @@ test("build script assembles a complete dist/ with validated data", () => {
   }
 });
 
+test("shelters-only build omits excluded controls and overlay and isolates network and caches", () => {
+  const out = mkdtempSync(join(tmpdir(), "skj-pwa-shelters-release-"));
+  try {
+    execFileSync(process.execPath, [
+      join(packageDir, "scripts", "build.mjs"), "--shelters-only", "--out", out,
+    ], { stdio: "pipe" });
+    const html = readFileSync(join(out, "index.html"), "utf8");
+    assert.match(html, /data-profile="shelters-only"/);
+    assert.match(html, /Content-Security-Policy.*connect-src 'self'/);
+    assert.match(html, /id="search"/);
+    assert.match(html, /id="refresh-data"/);
+    assert.match(html, /hinanmap[.]gsi[.]go[.]jp/);
+    assert.match(html, /取得日|自治体/);
+    assert.doesNotMatch(html, /id="(?:pet-only|geocode|hazard|address|include-landslide)"/);
+    assert.doesNotMatch(html, /CSIS|ペット同行|地図タイルを国土地理院へ送信/);
+    assert.ok(!existsSync(join(out, "data", "pet-status.json")));
+    for (const pref of PREFECTURES) assert.ok(existsSync(join(out, "data", pref.code + ".json")));
+    for (const file of ["service-worker.js", "logic.js"]) {
+      const js = readFileSync(join(out, file), "utf8");
+      assert.match(js, /safety-kit-shelters-shell-/);
+      assert.match(js, /safety-kit-shelters-data-v1/);
+      assert.doesNotMatch(js, /safety-kit-jp-(?:shell|data)-/);
+    }
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+});
+
 test("dataFreshness flags bundled data older than 30 days, null when unknown", () => {
   const now = new Date("2026-12-09T00:00:00.000Z");
   assert.deepEqual(dataFreshness("2026-12-08T00:00:00.000Z", now), { ageDays: 1, stale: false });
@@ -871,7 +899,7 @@ test("stale results are invalidated on input change and races are guarded", () =
     "invalidateSearchResults",
     "invalidateHazardResults",
     "invalidateGeocodeCandidates",
-    'els.address.addEventListener("input", invalidateGeocodeCandidates)',
+    'els.address?.addEventListener("input", invalidateGeocodeCandidates)',
     "generation !== hazardGeneration",
     "generation !== geocodeGeneration",
     "対象座標:",
@@ -896,7 +924,7 @@ test("pet overlay load is timeout-bounded, deduped, non-blocking without filter"
   );
   assert.ok(search.includes("if (petOnly)"));
   assert.ok(search.includes("await loadPetData()"));
-  assert.ok(/else if \(petData\.state !== "ready"\) \{\s*\/\/[^\n]*\n(?:\s*\/\/[^\n]*\n)*\s*loadPetData\(\);/.test(search),
+  assert.ok(/else if \(!SHELTERS_ONLY && petData\.state !== "ready"\) \{\s*\/\/[^\n]*\n(?:\s*\/\/[^\n]*\n)*\s*loadPetData\(\);/.test(search),
     "non-filtered search retries overlay in background");
 });
 

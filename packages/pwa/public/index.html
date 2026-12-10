@@ -18,9 +18,11 @@
       近くの指定緊急避難場所・指定避難所を検索します。一度読み込んだ都道府県の
       データはこの端末に保存され、通信が落ちても検索できます。
       現在地や緯度・経度そのものは端末の外に送信されません（解析・広告なし）。
+<!-- full-pwa:start -->
       例外は明示ボタンの2つだけです。住所検索は入力した住所文字列を
       東京大学CSISへ、ハザード着色確認はおおよその位置が分かる
       タイル座標を国土地理院へ送信します（下記の注意を参照）。
+<!-- full-pwa:end -->
     </p>
     <p id="net-status" class="net-status" role="status">接続状態を確認中…</p>
   </header>
@@ -58,6 +60,7 @@
         （例: 津波のときに通常の避難所へ向かうのは危険なため）。
       </p>
 
+<!-- full-pwa:start -->
       <label class="checkbox" for="pet-only">
         <input id="pet-only" type="checkbox">
         ペット同行可のみ表示する
@@ -72,6 +75,7 @@
       </p>
       <p id="pet-status" class="status" role="status">ペット同行可否データを読み込んでいます…</p>
 
+<!-- full-pwa:end -->
       <div class="coords">
         <div>
           <label for="lat">緯度</label>
@@ -85,6 +89,7 @@
       <button id="geolocate" type="button">現在地を取得する</button>
       <p id="geo-status" class="status" role="status"></p>
 
+<!-- full-pwa:start -->
       <label for="address">住所から座標を入れる（オンライン時のみ）</label>
       <input id="address" autocomplete="off" placeholder="例: 神奈川県横浜市西区高島2丁目">
       <button id="geocode" type="button">住所を検索して座標を入れる</button>
@@ -125,6 +130,7 @@
       <p id="hazard-status" class="status" role="status"></p>
       <ul id="hazard-results"></ul>
 
+<!-- full-pwa:end -->
       <label for="limit">表示件数</label>
       <select id="limit">
         <option value="10">10件</option>
@@ -179,6 +185,8 @@
       出典および編集・加工した旨を明記して利用しています。
     </p>
     <p id="data-date">同梱データの取得日: 読み込み中…</p>
+    <p><a href="https://hinanmap.gsi.go.jp/hinanjocp/hinanbasho/koukaidate.html" rel="noopener">国土地理院の元データ</a> · <a href="https://www.gsi.go.jp/kikakuchousei/kikakuchousei40182.html" rel="noopener">利用規約</a></p>
+<!-- full-pwa:start -->
     <p>
       住所検索は<a href="https://geocode.csis.u-tokyo.ac.jp/" rel="noopener">CSISシンプルジオコーディング実験を利用</a>
       （東京大学空間情報科学研究センター）。実験のため予告なく制限・停止する
@@ -199,6 +207,7 @@
       受入条件（風水害時のみ、ケージ必須など）は状況により変わるため、
       必ず各市町村の最新情報をご確認ください。
     </p>
+<!-- full-pwa:end -->
     <p>
       ⚠️ 本アプリは公式の緊急速報（緊急地震速報・Jアラート等）の代替ではありません。
       緊急時は自治体・気象庁・報道機関の公式情報を確認してください。

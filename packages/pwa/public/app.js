@@ -52,8 +52,10 @@ import {
   searchRecords,
   validatePrefectureRefresh,
 } from "./logic.js";
-const PREF_KEY = "safety-kit-jp:prefecture";
-const TYPE_KEY = "safety-kit-jp:disaster-type";
+const SHELTERS_ONLY = document.documentElement.dataset.profile === "shelters-only";
+const preferencePrefix = SHELTERS_ONLY ? "safety-kit-shelters" : "safety-kit-jp";
+const PREF_KEY = preferencePrefix + ":prefecture";
+const TYPE_KEY = preferencePrefix + ":disaster-type";
 
 const els = {
   prefecture: document.getElementById("prefecture"),
@@ -144,7 +146,7 @@ function invalidateSearchResults() {
 
 function invalidateHazardResults() {
   hazardGeneration++;
-  if (els.hazardResults.childElementCount > 0) {
+  if (els.hazardResults?.childElementCount > 0) {
     els.hazardResults.replaceChildren();
     setStatus(
       els.hazardStatus,
@@ -448,15 +450,17 @@ async function onForceRefresh() {
     let petRes = null;
     let petParsed = null;
     let petNote = "";
-    try {
-      petRes = await fetchFresh(plan.pet);
-      petParsed = parsePetStatusOverlay(await petRes.clone().json());
-    } catch (e) {
-      petRes = null;
-      petParsed = null;
-      petNote =
-        `（ペット同行データは更新できませんでした: ${e.message}。` +
-        "保存済みのペット同行データは変更していません）";
+    if (!SHELTERS_ONLY) {
+      try {
+        petRes = await fetchFresh(plan.pet);
+        petParsed = parsePetStatusOverlay(await petRes.clone().json());
+      } catch (e) {
+        petRes = null;
+        petParsed = null;
+        petNote =
+          `（ペット同行データは更新できませんでした: ${e.message}。` +
+          "保存済みのペット同行データは変更していません）";
+      }
     }
     // All validated: now replace the on-device caches.
     let saved = false;
@@ -740,7 +744,8 @@ function renderResults(hits, prefName, disasterTypeId, petOnly = false, center =
       `${hit.municipality ? `（${hit.municipality}）` : ""} / ${types}` +
       `座標 ${hit.lat.toFixed(6)}, ${hit.lon.toFixed(6)}`;
 
-    li.append(title, meta, renderPetLine(hit));
+    li.append(title, meta);
+    if (!SHELTERS_ONLY) li.append(renderPetLine(hit));
     els.results.append(li);
   });
   if (center) renderSchematicMap(hits, center);
@@ -758,7 +763,7 @@ async function onSearch() {
     return;
   }
   const generation = searchGeneration;
-  const petOnly = els.petOnly.checked;
+  const petOnly = !SHELTERS_ONLY && !!els.petOnly?.checked;
   const inputSnapshot = [
     els.lat.value, els.lon.value, els.prefecture.value,
     els.disasterType.value, String(petOnly), els.limit.value,
@@ -768,7 +773,7 @@ async function onSearch() {
     inputSnapshot !==
       [
         els.lat.value, els.lon.value, els.prefecture.value,
-        els.disasterType.value, String(els.petOnly.checked), els.limit.value,
+        els.disasterType.value, String(!SHELTERS_ONLY && !!els.petOnly?.checked), els.limit.value,
       ].join("|");
   try {
     const data = await loadPrefectureData();
@@ -776,7 +781,7 @@ async function onSearch() {
       // The pet-only filter must fail closed on a missing overlay,
       // so wait for the (timeout-bounded, deduped) load/retry.
       if (petData.state !== "ready") await loadPetData();
-    } else if (petData.state !== "ready") {
+    } else if (!SHELTERS_ONLY && petData.state !== "ready") {
       // Without the filter the overlay must not block shelter
       // search: retry in the background (e.g. the user came back
       // online) and show 不明 for this search; the next search
@@ -800,7 +805,7 @@ async function onSearch() {
       petRecords: petData.state === "ready" ? petData.records : null,
     });
     renderResults(hits, data.prefecture, els.disasterType.value, petOnly, coords);
-    if (!petOnly && petData.state !== "ready") {
+    if (!SHELTERS_ONLY && !petOnly && petData.state !== "ready") {
       setStatus(
         els.searchStatus,
         "ペット同行データはまだ取得できていないため、各結果のペット同行は「不明」と表示しています（不可ではありません）。",
@@ -1145,7 +1150,7 @@ function init() {
     try { localStorage.setItem(TYPE_KEY, els.disasterType.value); } catch { /* ignore */ }
     invalidateSearchResults();
   });
-  els.petOnly.addEventListener("change", invalidateSearchResults);
+  els.petOnly?.addEventListener("change", invalidateSearchResults);
   els.limit.addEventListener("change", invalidateSearchResults);
   els.limit.addEventListener("input", invalidateSearchResults);
   for (const coordInput of [els.lat, els.lon]) {
@@ -1154,7 +1159,7 @@ function init() {
       invalidateHazardResults();
     });
   }
-  els.address.addEventListener("input", invalidateGeocodeCandidates);
+  els.address?.addEventListener("input", invalidateGeocodeCandidates);
   els.loadData.addEventListener("click", () => {
     loadPrefectureData().catch((e) =>
       setStatus(els.dataStatus, `データを読み込めませんでした: ${e.message}`, true),
@@ -1162,16 +1167,16 @@ function init() {
   });
   els.refreshData.addEventListener("click", onForceRefresh);
   els.geolocate.addEventListener("click", onGeolocate);
-  els.geocode.addEventListener("click", onGeocode);
-  els.hazard.addEventListener("click", onHazard);
-  els.includeLandslide.addEventListener("change", invalidateHazardResults);
+  els.geocode?.addEventListener("click", onGeocode);
+  els.hazard?.addEventListener("click", onHazard);
+  els.includeLandslide?.addEventListener("change", invalidateHazardResults);
   els.search.addEventListener("click", onSearch);
 
   window.addEventListener("online", updateNetStatus);
   window.addEventListener("offline", updateNetStatus);
   updateNetStatus();
   loadManifest();
-  loadPetData();
+  if (!SHELTERS_ONLY) loadPetData();
 
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("service-worker.js").catch(() => {
