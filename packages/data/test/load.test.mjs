@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -25,6 +25,7 @@ const manifest = {
     publicPageUrl: "https://example.invalid/source",
   },
   retrievedAt: "2026-12-01T00:00:00.000Z",
+  prefectureCounts: { "神奈川県": 1 },
 };
 const row = [0, "避難場所", "横浜市1-1", 35.46, 139.62, 16, "横浜市", "E1"];
 
@@ -39,7 +40,7 @@ test("loadPrefectureRows rejects non-JIS codes before touching the fs", () => {
 test("loadPrefectureRows returns manifest attribution + retrieval date", () => {
   const dir = dataDirWith({
     "manifest.json": manifest,
-    "14.json": { prefecture: "神奈川県", rows: [row] },
+    "14.json": { prefecture: "神奈川県", code: "14", rows: [row] },
   });
   const res = loadPrefectureRows("14", dir);
   assert.equal(res.ok, true);
@@ -50,19 +51,19 @@ test("loadPrefectureRows returns manifest attribution + retrieval date", () => {
 });
 
 test("loadPrefectureRows fails closed without a readable manifest", () => {
-  const dir = dataDirWith({ "14.json": { prefecture: "神奈川県", rows: [row] } });
+  const dir = dataDirWith({ "14.json": { prefecture: "神奈川県", code: "14", rows: [row] } });
   const res = loadPrefectureRows("14", dir);
   assert.equal(res.ok, false);
 });
 
 test("loadPrefectureRows validates file shape instead of blind-casting", () => {
   const cases = [
-    { prefecture: "東京都", rows: [row] }, // wrong prefecture for code 14
-    { prefecture: "神奈川県" }, // rows missing
-    { prefecture: "神奈川県", rows: "nope" },
-    { prefecture: "神奈川県", rows: [[0, "x"]] }, // truncated row
-    { prefecture: "神奈川県", rows: [[2, "x", "y", 35, 139, 0, "m", "id"]] },
-    { prefecture: "神奈川県", rows: [[0, "x", "y", NaN, 139, 0, "m", "id"]] },
+    { prefecture: "東京都", code: "14", rows: [row] }, // wrong prefecture for code 14
+    { prefecture: "神奈川県", code: "14" }, // rows missing
+    { prefecture: "神奈川県", code: "14", rows: "nope" },
+    { prefecture: "神奈川県", code: "14", rows: [[0, "x"]] }, // truncated row
+    { prefecture: "神奈川県", code: "14", rows: [[2, "x", "y", 35, 139, 0, "m", "id"]] },
+    { prefecture: "神奈川県", code: "14", rows: [[0, "x", "y", NaN, 139, 0, "m", "id"]] },
     "just a string",
   ];
   for (const content of cases) {
@@ -141,5 +142,36 @@ test("data loaders reject an invalid dataDir as invalid-input", () => {
       assert.equal(res.error.kind, "invalid-input");
       assert.match(res.error.message, /dataDir must be a non-empty string/);
     }
+  }
+});
+
+test("loadPrefectureRows rejects generation, identity and count mismatches", (t) => {
+  const base = { prefecture: "神奈川県", code: "14", rows: [row] };
+  const dir = dataDirWith({ "manifest.json": manifest, "14.json": base });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const [content, detail] of [
+    [{ ...base, rows: [] }, /empty/],
+    [{ ...base, rows: [row, row] }, /row count/],
+    [{ ...base, code: "13" }, /prefecture code/],
+    [{ ...base, code: undefined }, /prefecture code/],
+    [{ ...base, retrievedAt: "2000-01-01" }, /generation/],
+    [{ ...base, retrievedAt: "invalid" }, /generation/],
+    [{ ...base, retrievedAt: null }, /generation/],
+  ]) {
+    writeFileSync(join(dir, "14.json"), JSON.stringify(content));
+    const result = loadPrefectureRows("14", dir);
+    assert.equal(result.ok, false, JSON.stringify(content));
+    assert.equal(result.error.kind, "parse");
+    assert.match(result.error.message, detail);
+  }
+  writeFileSync(join(dir, "14.json"), JSON.stringify({
+    ...base, retrievedAt: "2026-12-01T09:00:00+09:00",
+  }));
+  assert.equal(loadPrefectureRows("14", dir).ok, true);
+  for (const prefectureCounts of [undefined, {}, { "神奈川県": 0 }, { "神奈川県": "1" }]) {
+    writeFileSync(join(dir, "manifest.json"), JSON.stringify({ ...manifest, prefectureCounts }));
+    const result = loadPrefectureRows("14", dir);
+    assert.equal(result.ok, false);
+    assert.match(result.error.message, /valid positive prefecture count/);
   }
 });
