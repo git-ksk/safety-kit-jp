@@ -3501,3 +3501,36 @@ test("pollOnce: Slack 429 stops Slack posts for remaining events, not other sink
   assert.ok(delivered.some((line) => line.includes(heavyRain.kindName)));
   assert.ok(delivered.some((line) => line.includes(strongWind.kindName)));
 });
+
+test("pollOnce keeps active warnings when the JMA parser detects a missing Kind", async () => {
+  const { parseWarningBulletin } = await import("../../core/dist/warnings.js");
+  const source = "https://example.invalid/bulletin.xml";
+  const bulletin = (kind) =>
+    '<Report><Body><Warning type="気象警報・注意報（府県予報区等）">' +
+    '<Item>' + kind + '<Area><Name>神奈川県</Name></Area></Item></Warning></Body></Report>';
+  const previous = snapshotState([heavyRain], []);
+  const collected = [];
+  const options = {
+    prev: previous,
+    sinks: [createStdoutSink((line) => collected.push(line))],
+    fetchQuakes: okQuakes([]),
+    log: () => {},
+  };
+  const unknown = await pollOnce({
+    ...options,
+    fetchWarnings: async () => parseWarningBulletin(bulletin(""), source),
+  });
+  assert.equal(unknown.status, "partial");
+  assert.deepEqual(unknown.failedSources, ["warnings"]);
+  assert.deepEqual(unknown.nextState.warnings, previous.warnings);
+  assert.deepEqual(unknown.events, []);
+  assert.deepEqual(collected, []);
+
+  const known = await pollOnce({
+    ...options,
+    fetchWarnings: async () =>
+      parseWarningBulletin(bulletin("<Kind><Status>発表警報・注意報はなし</Status></Kind>"), source),
+  });
+  assert.deepEqual(known.events.map((event) => event.kind), ["warning-cleared"]);
+  assert.equal(collected.length, 1);
+});

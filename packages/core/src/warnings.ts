@@ -1,4 +1,4 @@
-import { XMLParser } from "fast-xml-parser";
+import { XMLParser, XMLValidator } from "fast-xml-parser";
 import {
   err,
   fetchText,
@@ -422,42 +422,44 @@ export function parseFeed(xml: string, feedUrl: string = JMA_FEED_URL): Result<F
 
 const FORECAST_AREA_BLOCK_TYPE = "気象警報・注意報（府県予報区等）";
 const MUNICIPALITY_BLOCK_TYPE = "気象警報・注意報（市町村等）";
+const NO_WARNINGS_STATUS = "発表警報・注意報はなし";
 
 /**
- * Parse the Item list of one Warning block at one declared
- * granularity. Returns the warning items plus every named area
- * (including "発表警報・注意報はなし" areas). A named Kind without an
- * area name is dropped, never attached to a guessed area.
+ * Parse one complete block. Every item must describe a named area and
+ * at least one Kind. Only an explicit, nameless no-warning Kind is an
+ * all-clear; treating missing data as empty would clear active alerts.
  */
 function parseWarningBlock(
   block: any,
   granularity: WarningGranularity,
-): { warnings: WarningItem[]; areas: WarningArea[] } {
+): { warnings: WarningItem[]; areas: WarningArea[] } | null {
   const warnings: WarningItem[] = [];
   const areas: WarningArea[] = [];
   const seenAreas = new Set<string>();
   for (const item of asArray(block.Item)) {
-    const itemAreaName = text(item?.Area?.Name);
-    if (itemAreaName) {
-      const code = text(item?.Area?.Code);
-      const key = `${itemAreaName}\0${code ?? ""}`;
-      if (!seenAreas.has(key)) {
-        seenAreas.add(key);
-        areas.push({ name: itemAreaName, ...(code ? { code } : {}) });
-      }
+    const areaName = text(item?.Area?.Name);
+    const kinds = asArray(item?.Kind);
+    if (!areaName || kinds.length === 0) return null;
+    const areaCode = text(item?.Area?.Code);
+    const key = JSON.stringify([areaName, areaCode]);
+    if (!seenAreas.has(key)) {
+      seenAreas.add(key);
+      areas.push({ name: areaName, ...(areaCode ? { code: areaCode } : {}) });
     }
-    // Kind may repeat when several warnings apply to one area.
-    for (const kind of asArray(item?.Kind)) {
+    for (const kind of kinds) {
       const kindName = text(kind?.Name);
-      if (!kindName) continue; // "発表警報・注意報はなし" has no Name
-      const areaName = itemAreaName;
-      if (!areaName) continue;
+      const status = text(kind?.Status);
+      if (status === NO_WARNINGS_STATUS) {
+        if (kindName || kinds.length !== 1) return null;
+        continue;
+      }
+      if (!kindName) return null;
       warnings.push({
         kindName,
         kindCode: text(kind?.Code),
-        status: text(kind?.Status),
+        status,
         areaName,
-        areaCode: text(item?.Area?.Code),
+        areaCode,
         announcedAt: text(kind?.DateTime),
         granularity,
       });
@@ -496,6 +498,13 @@ export function parseWarningBulletin(
     url: sourceUrl,
     retrievedAt: new Date().toISOString(),
   };
+  // fast-xml-parser can recover data from some non-well-formed XML.
+  // Recovery is not safe for an aggregate bulletin: a missing tail
+  // may contain active warnings that would otherwise appear cleared.
+  const xmlValidation = XMLValidator.validate(xml);
+  if (xmlValidation !== true) {
+    return err("parse", "JMA warning bulletin XML is not well formed", source);
+  }
   let doc: any;
   try {
     doc = parser.parse(xml);
@@ -512,6 +521,21 @@ export function parseWarningBulletin(
 
   const title =
     text(report?.Control?.Title) ?? text(report?.Head?.Title) ?? "気象警報・注意報";
+  const controlStatus = text(report?.Control?.Status);
+  if (controlStatus !== undefined && controlStatus !== "通常") {
+    return err(
+      "parse",
+      "JMA warning bulletin is not operational (Control/Status is not 通常)",
+      source,
+    );
+  }
+  if (text(report?.Head?.InfoType) === "取消") {
+    return err(
+      "parse",
+      "JMA warning bulletin was cancelled; cancellation is not an all-clear",
+      source,
+    );
+  }
   const reportDateTime = text(report?.Head?.ReportDateTime);
   const headlineText = text(report?.Head?.Headline?.Text);
 
@@ -540,14 +564,14 @@ export function parseWarningBulletin(
   }
 
   const forecast = parseWarningBlock(forecastBlocks[0], "forecast-area");
-  if (forecast.areas.length === 0) {
+  if (!forecast || forecast.areas.length === 0) {
     // A real aggregated bulletin always names every forecast area,
     // including all-clear ones. Zero areas means a corrupt/truncated
     // bulletin; reporting it as "no warnings" would fabricate an
     // all-clear (and the watcher would emit false 解除 notices).
     return err(
       "parse",
-      "JMA bulletin named no forecast areas (empty or corrupt bulletin); " +
+      "JMA bulletin had an incomplete forecast-area block (empty or corrupt bulletin); " +
         "refusing to report it as no warnings",
       source,
     );
@@ -571,12 +595,12 @@ export function parseWarningBulletin(
       municipalityBlocks[0],
       "municipality",
     );
-    if (municipality.areas.length === 0) {
+    if (!municipality || municipality.areas.length === 0) {
       // A present-but-empty municipality block is corrupt, not a
       // nationwide municipality-level all-clear; degrade the same
       // way instead of failing forecast-area consumers.
       data.municipalityUnavailableReason =
-        "集約通報の市町村等ブロックに市町村名がなく（空または破損）、" +
+        "集約通報の市町村等ブロックが不完全で（空または破損）、" +
         "市町村単位の警報・注意報は不明です";
     } else {
       data.municipalityWarnings = municipality.warnings;
@@ -672,10 +696,10 @@ export async function getWarnings(
   const feed = parseFeed(feedRes.data, feedUrl);
   if (!feed.ok) return feed;
 
-  const entry = feed.data.find((e) =>
+  const candidates = feed.data.filter((e) =>
     e.title.includes("気象警報・注意報") && e.title.includes("集約通報"),
   );
-  if (!entry) {
+  if (candidates.length === 0) {
     return err(
       "not-found",
       "no 気象警報・注意報（集約通報） bulletin found in JMA feed",
@@ -689,6 +713,30 @@ export async function getWarnings(
       // halt quake notifications / pending retries.
       "bulletin-missing",
     );
+  }
+
+  // Atom entry order is not evidence of chronology. If several
+  // candidates cannot be ordered unambiguously, do not expose an
+  // older bulletin as current (particularly an older all-clear).
+  let entry = candidates[0];
+  if (candidates.length > 1) {
+    const ranked = candidates.map((candidate) => ({
+      candidate,
+      timestamp: Date.parse(candidate.updated ?? ""),
+    }));
+    const ambiguous = () => err<WarningsData>(
+      "parse",
+      "cannot determine the newest JMA warning bulletin from Atom updated timestamps",
+      feed.source,
+    );
+    if (ranked.some((item) => !Number.isFinite(item.timestamp))) return ambiguous();
+    ranked.sort((a, b) => b.timestamp - a.timestamp);
+    if (
+      ranked.some(({ candidate, timestamp }) =>
+        timestamp === ranked[0].timestamp && candidate.link !== ranked[0].candidate.link
+      )
+    ) return ambiguous();
+    entry = ranked[0].candidate;
   }
 
   // The bulletin URL comes from feed content, i.e. from the network:
