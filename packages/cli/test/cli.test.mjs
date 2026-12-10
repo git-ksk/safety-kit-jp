@@ -1458,3 +1458,89 @@ test("--json is rejected for watch and update-data", () => {
     assert.match(out.error.message, /使えないフラグです: --json/);
   }
 });
+
+// ------------------------------------------------------------------
+// --quiet (short general disclaimer; source/timestamps never dropped)
+// ------------------------------------------------------------------
+
+// Phrases that only appear in the full GENERAL_DISCLAIMER.
+const FULL_ONLY = /source\.name だけでは|避難所データは最新でない場合/;
+
+test("--quiet shortens the general disclaimer but keeps source and time", () => {
+  const shelters = run(["shelters", ...YOKOHAMA, "--limit", "2", "--quiet"]);
+  assert.equal(shelters.status, 0, shelters.stderr);
+  assert.match(shelters.stdout, /公式の緊急速報.*代替ではありません/);
+  assert.match(shelters.stdout, /免責の全文は --quiet なしで表示/);
+  assert.match(shelters.stdout, /出典: /);
+  assert.match(shelters.stdout, /データ取得日: /);
+  assert.doesNotMatch(shelters.stdout, FULL_ONLY);
+
+  for (const args of [
+    ["warnings", "--area", "神奈川", "--quiet"],
+    ["quakes", "--limit", "2", "--quiet"],
+    ["tsunami", "--quiet"],
+  ]) {
+    const r = run(args, { scenario: "ok" });
+    assert.equal(r.status, 0, `${args.join(" ")}: ${r.stderr}`);
+    assert.match(r.stdout, /公式の緊急速報.*代替ではありません/, args.join(" "));
+    assert.match(r.stdout, /出典: /, args.join(" "));
+    assert.match(r.stdout, /取得時刻: /, args.join(" "));
+    assert.doesNotMatch(r.stdout, FULL_ONLY, args.join(" "));
+  }
+});
+
+test("--quiet error path keeps attempted source/time and short disclaimer", () => {
+  const r = run(["quakes", "--quiet"], { scenario: "network-error" });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /公式の緊急速報.*代替ではありません/);
+  assert.match(r.stderr, /出典: /);
+  assert.match(r.stderr, /取得試行時刻: /);
+  assert.doesNotMatch(r.stderr, FULL_ONLY);
+});
+
+test("--quiet keeps domain and localized disclaimers in full", () => {
+  const hazard = run(["hazard", ...YOKOHAMA, "--quiet"], { scenario: "ok" });
+  assert.equal(hazard.status, 0, hazard.stderr);
+  assert.match(hazard.stdout, /着色なし・タイルなしは安全を意味しません/);
+  assert.doesNotMatch(hazard.stdout, FULL_ONLY);
+
+  const en = run(["warnings", "--area", "神奈川", "--lang", "en", "--quiet"], {
+    scenario: "ok",
+  });
+  assert.equal(en.status, 0, en.stderr);
+  assert.match(en.stdout, /not a substitute for official emergency alerts/);
+  assert.match(en.stdout, /Source: /);
+  assert.match(en.stdout, /Retrieved: /);
+});
+
+test("--quiet ambiguous --address keeps candidates, source, short disclaimer", () => {
+  const r = run(["shelters", "--address", "曖昧な横浜", "--quiet"], {
+    scenario: "ok",
+  });
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /候補が一意に決まりません/);
+  assert.match(r.stderr, /出典: .*取得時刻: /);
+  assert.match(r.stderr, /公式の緊急速報.*代替ではありません/);
+  assert.doesNotMatch(r.stderr, FULL_ONLY);
+});
+
+test("--quiet is rejected with --json and for watch/update-data", () => {
+  const both = run(["quakes", "--json", "--quiet"], { scenario: "ok" });
+  assert.equal(both.status, 2);
+  const out = parseJsonRun(both);
+  assert.equal(out.ok, false);
+  assert.match(out.error.message, /--json では --quiet は使えません/);
+  assert.match(out.disclaimer, FULL_ONLY);
+  assert.equal(both.requests.length, 0);
+
+  for (const args of [["watch", "--quiet"], ["update-data", "--quiet"]]) {
+    const r = run(args);
+    assert.equal(r.status, 2, args.join(" "));
+    assert.match(r.stderr, /使えないフラグです: --quiet/, args.join(" "));
+  }
+
+  const valued = run(["quakes", "--quiet=true"], { scenario: "ok" });
+  assert.equal(valued.status, 2);
+  assert.match(valued.stderr, /--quiet は値を取りません/);
+  assert.equal(valued.requests.length, 0);
+});

@@ -94,6 +94,12 @@ safety-kit-jp seismic --address 神奈川県横浜市西区高島2丁目
 safety-kit-jp shelters --lat 35.4657 --lon 139.6223 --limit 5 --json
 safety-kit-jp warnings --area 神奈川 --json
 
+# 免責文の短縮表示（照会系7サブコマンド共通。一般免責文だけを短縮し、
+# 「公式の緊急速報の代替ではない」旨と出典・取得／発表時刻は残る。
+# ハザード・地震ハザード確率の分野別免責は全文のまま。--json とは
+# 併用不可、watch / update-data にはなし）
+safety-kit-jp shelters --lat 35.4657 --lon 139.6223 --limit 5 --quiet
+
 # 警報・地震の新着をポーリング検出して中継（詳細は watcher のREADME）
 # 初回はベースライン保存のみ。--once は cron / launchd 用
 safety-kit-jp watch --once --area 神奈川

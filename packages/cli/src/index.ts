@@ -93,7 +93,25 @@ const HAZARD_STATUS_LABELS: Record<HazardStatus, string> = {
   error: "取得エラー（不明・安全を意味しません）",
 };
 
-/** Flags that take no value (watch subcommand). */
+/**
+ * Short form of GENERAL_DISCLAIMER for --quiet (query subcommands
+ * only). It keeps the load-bearing points — not a substitute for
+ * official emergency alerts, check official information — and says
+ * the full text is shown without --quiet. Source and retrieval /
+ * publication timestamps are printed separately and are never
+ * shortened away. Domain-specific disclaimers (hazard coloring,
+ * seismic probability) and the already-short localized warnings
+ * disclaimer stay in full even with --quiet.
+ */
+const SHORT_GENERAL_DISCLAIMER =
+  "公式の緊急速報（緊急地震速報・Jアラート等）の代替ではありません。" +
+  "緊急時は自治体・気象庁・報道機関の公式情報を確認してください" +
+  "（免責の全文は --quiet なしで表示されます）。";
+
+function generalDisclaimer(quiet = false): string {
+  return quiet ? SHORT_GENERAL_DISCLAIMER : GENERAL_DISCLAIMER;
+}
+
 /** Flags that may repeat; values collect in ParsedArgs.multi. */
 const REPEATABLE_FLAGS = new Set(["place"]);
 
@@ -108,17 +126,18 @@ const BOOLEAN_FLAGS = new Set([
   "stdout",
   "include-landslide",
   "json",
+  "quiet",
 ]);
 
 /** Flags accepted by each subcommand; anything else is rejected. */
 const COMMAND_FLAGS: Record<string, readonly string[]> = {
-  shelters: ["lat", "lon", "address", "type", "pet", "limit", "radius", "json"],
-  warnings: ["area", "municipality", "limit", "lang", "json"],
-  quakes: ["min-scale", "limit", "json"],
-  tsunami: ["area", "limit", "json"],
-  hazard: ["lat", "lon", "address", "layers", "zoom", "include-landslide", "json"],
-  elevation: ["lat", "lon", "address", "json"],
-  seismic: ["lat", "lon", "address", "case", "json"],
+  shelters: ["lat", "lon", "address", "type", "pet", "limit", "radius", "json", "quiet"],
+  warnings: ["area", "municipality", "limit", "lang", "json", "quiet"],
+  quakes: ["min-scale", "limit", "json", "quiet"],
+  tsunami: ["area", "limit", "json", "quiet"],
+  hazard: ["lat", "lon", "address", "layers", "zoom", "include-landslide", "json", "quiet"],
+  elevation: ["lat", "lon", "address", "json", "quiet"],
+  seismic: ["lat", "lon", "address", "case", "json", "quiet"],
   watch: [
     "once",
     "interval",
@@ -275,13 +294,13 @@ function usage(): void {
   console.log(`safety-kit-jp — 日本の防災データ基盤 (offline-first)
 
 使い方:
-  safety-kit-jp shelters (--lat <緯度> --lon <経度> | --address <住所>) [--type <災害種別>] [--pet] [--limit <件数>] [--radius <km>] [--json]
-  safety-kit-jp warnings [--area <地域名またはコード>] [--municipality <市町村名またはコード>] [--limit <件数>] [--lang ja|easy|en] [--json]
-  safety-kit-jp quakes [--min-scale <震度>] [--limit <件数>] [--json]
-  safety-kit-jp tsunami [--area <津波予報区名またはコード>] [--limit <件数>] [--json]
-  safety-kit-jp hazard (--lat <緯度> --lon <経度> | --address <住所>) [--layers <レイヤー,レイヤー>] [--zoom <2-17>] [--include-landslide] [--json]
-  safety-kit-jp elevation (--lat <緯度> --lon <経度> | --address <住所>) [--json]
-  safety-kit-jp seismic (--lat <緯度> --lon <経度> | --address <住所>) [--case AVR|MAX] [--json]
+  safety-kit-jp shelters (--lat <緯度> --lon <経度> | --address <住所>) [--type <災害種別>] [--pet] [--limit <件数>] [--radius <km>] [--json] [--quiet]
+  safety-kit-jp warnings [--area <地域名またはコード>] [--municipality <市町村名またはコード>] [--limit <件数>] [--lang ja|easy|en] [--json] [--quiet]
+  safety-kit-jp quakes [--min-scale <震度>] [--limit <件数>] [--json] [--quiet]
+  safety-kit-jp tsunami [--area <津波予報区名またはコード>] [--limit <件数>] [--json] [--quiet]
+  safety-kit-jp hazard (--lat <緯度> --lon <経度> | --address <住所>) [--layers <レイヤー,レイヤー>] [--zoom <2-17>] [--include-landslide] [--json] [--quiet]
+  safety-kit-jp elevation (--lat <緯度> --lon <経度> | --address <住所>) [--json] [--quiet]
+  safety-kit-jp seismic (--lat <緯度> --lon <経度> | --address <住所>) [--case AVR|MAX] [--json] [--quiet]
   safety-kit-jp watch [--once] [--interval <秒>] [--area <地域> | --municipality <市町村>] [--min-scale <震度>] [--lang ja|easy|en]
                       [--place <名前,緯度,経度,予報区[,半径km[,市町村]]>]... [--state <パス>]
                       [--notify-initial] [--dry-run] [--test-notification]
@@ -437,6 +456,14 @@ JSON内にも保持され、省略されません。エラー時もJSONを標準
 watch（継続的な通知中継）と update-data（データ更新の実行）には
 --json はありません。
 
+--quiet は照会系サブコマンドで、毎回表示される一般免責文だけを
+短縮表示にします。「公式の緊急速報の代替ではない」旨と、出典・
+取得／発表時刻の表示は短縮時も残ります。ハザード・地震ハザード
+確率の分野別免責と、warnings の easy/en 用免責（もともと短文）は
+全文のままです。--json とは併用できません（JSON内の免責は省略・
+短縮しません）。watch / update-data には --quiet はありません
+（通知・更新結果の免責は全文表示）。
+
 注意: 本ツールは公式の緊急速報の代替ではありません。避難所データは
 最新でない場合があります。最新の指定状況は各市町村にご確認ください。`);
 }
@@ -471,6 +498,7 @@ function printJson(value: unknown): void {
 async function resolveCoords(
   opts: Map<string, string>,
   json = false,
+  quiet = false,
 ): Promise<ResolvedCoords> {
   const address = opts.get("address");
   const hasLatLon = opts.has("lat") || opts.has("lon");
@@ -485,7 +513,7 @@ async function resolveCoords(
     }
     const res = await geocodeAddress(address);
     if (!res.ok) {
-      return { error: formatResultError(res), code: 1, jsonPayload: res };
+      return { error: formatResultError(res, quiet), code: 1, jsonPayload: res };
     }
     const { selection } = res.data;
     if (selection.kind === "ambiguous") {
@@ -499,7 +527,7 @@ async function resolveCoords(
           `勝手に選ばないため終了します。都道府県から詳しく指定するか、--lat/--lon を使ってください:\n` +
           lines.join("\n") +
           `\n出典: ${res.source.name} ${res.source.url} / 取得時刻: ${res.source.retrievedAt}` +
-          `\n※ ${GENERAL_DISCLAIMER}`,
+          `\n※ ${generalDisclaimer(quiet)}`,
         code: 2,
         // JSON mode: never pick a candidate silently either; the
         // full geocode Result (candidates, caution, source) rides
@@ -557,34 +585,38 @@ function langOpt(opts: Map<string, string>): WarningLocale | undefined {
  * the disclaimer. Pure usage errors (exit 2, nothing fetched) are
  * the only paths without a footer.
  */
-function printFooter(source: SourceInfo): void {
-  console.log(`※ ${GENERAL_DISCLAIMER}`);
+function printFooter(source: SourceInfo, quiet = false): void {
+  console.log(`※ ${generalDisclaimer(quiet)}`);
   console.log(`出典: ${source.name} ${source.url}`);
   console.log(`取得時刻: ${source.retrievedAt}`);
 }
 
-function errorFooterLines<T>(res: Result<T>): string[] {
+function errorFooterLines<T>(res: Result<T>, quiet = false): string[] {
   if (res.ok) return [];
   const lines: string[] = [];
   if (res.source?.name) {
     lines.push(`出典: ${res.source.name} ${res.source.url}`);
     lines.push(`取得試行時刻: ${res.source.retrievedAt}`);
   }
-  lines.push(`※ ${res.disclaimer}`);
+  // Shorten only the general disclaimer; any other disclaimer
+  // text riding on the Result stays in full (fail-closed).
+  lines.push(
+    `※ ${quiet && res.disclaimer === GENERAL_DISCLAIMER ? SHORT_GENERAL_DISCLAIMER : res.disclaimer}`,
+  );
   return lines;
 }
 
-function formatResultError<T>(res: Result<T>): string {
+function formatResultError<T>(res: Result<T>, quiet = false): string {
   if (res.ok) return "";
   return [
     `エラー (${res.error.kind}): ${res.error.message}`,
-    ...errorFooterLines(res),
+    ...errorFooterLines(res, quiet),
   ].join("\n");
 }
 
-function failResult<T>(res: Result<T>, json = false): number {
+function failResult<T>(res: Result<T>, json = false, quiet = false): number {
   if (json) printJson(res);
-  else console.error(formatResultError(res));
+  else console.error(formatResultError(res, quiet));
   return 1;
 }
 
@@ -612,8 +644,11 @@ function failWarningsResult<T>(
   res: Result<T>,
   lang: WarningLocale,
   json = false,
+  quiet = false,
 ): number {
-  if (res.ok || lang === "ja" || json) return failResult(res, json);
+  // easy/en disclaimer is already the short form; --quiet only
+  // shortens the general Japanese disclaimer on the ja path.
+  if (res.ok || lang === "ja" || json) return failResult(res, json, quiet);
   const lines = [`エラー (${res.error.kind}): ${res.error.message}`];
   if (res.source?.name) {
     lines.push(
@@ -638,6 +673,7 @@ export async function main(
 ): Promise<number> {
   const { cmd, opts, multi, error: parseError } = parseArgs(argv);
   const json = opts.has("json");
+  const quiet = opts.has("quiet");
   // Usage errors in --json mode are JSON on stdout too, so a script
   // never has to parse human text; the exit code still says 2.
   const usageError = (message: string): number => {
@@ -657,6 +693,11 @@ export async function main(
     usage();
     return 0;
   }
+  if (json && quiet) {
+    return usageError(
+      "--json では --quiet は使えません（JSON内の免責は省略・短縮しません）",
+    );
+  }
 
   if (cmd === "shelters") {
     const type = opts.get("type") as DisasterType | undefined;
@@ -671,7 +712,7 @@ export async function main(
     if (!radius.ok) {
       return usageError(radius.error);
     }
-    const coords = await resolveCoords(opts, json);
+    const coords = await resolveCoords(opts, json, quiet);
     if ("error" in coords) {
       return coordsError(coords);
     }
@@ -686,7 +727,7 @@ export async function main(
       radiusKm: radius.value,
     });
     if (json) return emitJsonResult(res, coords);
-    if (!res.ok) return failResult(res);
+    if (!res.ok) return failResult(res, false, quiet);
     const { hits, manifest, petCoverage } = res.data;
     console.log(
       `近くの避難場所・避難所 (${lat}, ${lon})${type ? ` / ${DISASTER_LABELS[type]}対応` : ""}${petOnly ? " / ペット同行可（出典あり）" : ""}: ${hits.length}件`,
@@ -728,7 +769,7 @@ export async function main(
         `（可${petCoverage.allowed}行・不可${petCoverage.notAllowed}行）のみです。` +
         "不明・未表示は同行不可を意味しません。最新の指定・可否は各市町村にご確認ください。",
     );
-    console.log(`※ ${GENERAL_DISCLAIMER}`);
+    console.log(`※ ${generalDisclaimer(quiet)}`);
     return 0;
   }
 
@@ -762,7 +803,7 @@ export async function main(
       municipality: opts.get("municipality") || undefined,
     });
     if (json) return emitJsonResult(res);
-    if (!res.ok) return failWarningsResult(res, lang);
+    if (!res.ok) return failWarningsResult(res, lang, false, quiet);
     const limit = limitOpt.value ?? 50;
     // Sections by granularity, never mixed: forecast-area results
     // are shown unless only --municipality was given; the
@@ -892,7 +933,7 @@ export async function main(
         console.log(`…ほか ${section.items.length - list.length}件 (--limit で表示件数を変更)`);
       }
     }
-    printFooter(res.source);
+    printFooter(res.source, quiet);
     return 0;
   }
 
@@ -911,7 +952,7 @@ export async function main(
     }
     const res = await getTsunami({ area: opts.get("area") || undefined });
     if (json) return emitJsonResult(res);
-    if (!res.ok) return failResult(res);
+    if (!res.ok) return failResult(res, false, quiet);
     const { state, bulletin } = res.data;
     const coverageLine =
       `フィード確認: エントリ ${res.data.feedCoverage.entriesChecked}件、` +
@@ -951,7 +992,7 @@ export async function main(
         "※ これは津波警報・注意報が発表されていないことの証明ではありません" +
           "（フィードの配信遅延・停止があり得ます）。公式情報をご確認ください。",
       );
-      printFooter(res.source);
+      printFooter(res.source, quiet);
       return 0;
     }
     console.log(
@@ -991,7 +1032,7 @@ export async function main(
           "電文からは分かりません。公式情報をご確認ください。",
       );
       if (unresolvedLine) console.log(unresolvedLine);
-      printFooter(res.source);
+      printFooter(res.source, quiet);
       return 0;
     }
     if (res.data.areaFilter && !res.data.areaFilter.unresolved) {
@@ -1063,7 +1104,7 @@ export async function main(
       "※ 電文に載っていない沿岸については不明であり、津波警報・注意報が" +
         "ないことを意味しません。",
     );
-    printFooter(res.source);
+    printFooter(res.source, quiet);
     return 0;
   }
 
@@ -1081,7 +1122,7 @@ export async function main(
       limit: limit.value ?? 10,
     });
     if (json) return emitJsonResult(res);
-    if (!res.ok) return failResult(res);
+    if (!res.ok) return failResult(res, false, quiet);
     console.log(`最近の地震: ${res.data.length}件`);
     for (const q of res.data) {
       console.log(
@@ -1090,7 +1131,7 @@ export async function main(
           (q.depthKm !== undefined ? ` 深さ${q.depthKm}km` : ""),
       );
     }
-    printFooter(res.source);
+    printFooter(res.source, quiet);
     return 0;
   }
 
@@ -1125,7 +1166,7 @@ export async function main(
           "未判定は不明であり、安全を意味しません。",
       );
     }
-    const coords = await resolveCoords(opts, json);
+    const coords = await resolveCoords(opts, json, quiet);
     if ("error" in coords) {
       return coordsError(coords);
     }
@@ -1138,7 +1179,7 @@ export async function main(
       includeLandslide,
     });
     if (json) return emitJsonResult(res, coords);
-    if (!res.ok) return failResult(res);
+    if (!res.ok) return failResult(res, false, quiet);
     console.log(`座標 (${lat}, ${lon}) のハザード判定（公表レイヤーの着色）:`);
     for (const l of res.data.layers) {
       const rgba = l.rgba
@@ -1154,12 +1195,12 @@ export async function main(
       );
     }
     console.log(res.data.disclaimer);
-    printFooter(res.source);
+    printFooter(res.source, quiet);
     return 0;
   }
 
   if (cmd === "elevation") {
-    const coords = await resolveCoords(opts, json);
+    const coords = await resolveCoords(opts, json, quiet);
     if ("error" in coords) {
       return coordsError(coords);
     }
@@ -1172,10 +1213,10 @@ export async function main(
           `座標 (${lat}, ${lon}) の標高データがありません（海上または提供範囲外）。` +
             `標高は不明であり、0mではありません。`,
         );
-      for (const line of errorFooterLines(res)) console.error(line);
+      for (const line of errorFooterLines(res, quiet)) console.error(line);
       return 1;
     }
-    if (!res.ok) return failResult(res);
+    if (!res.ok) return failResult(res, false, quiet);
     console.log(
       `座標 (${lat}, ${lon}) の標高: ${res.data.elevationMeters}m（海抜）`,
     );
@@ -1184,7 +1225,7 @@ export async function main(
       "※ 標高は地盤面の値で、建物の高さや浸水時の安全を保証するものではありません。" +
         "津波・洪水時は自治体のハザードマップと避難情報を確認してください。",
     );
-    printFooter(res.source);
+    printFooter(res.source, quiet);
     return 0;
   }
 
@@ -1199,7 +1240,7 @@ export async function main(
       }
       probabilityCase = v;
     }
-    const coords = await resolveCoords(opts, json);
+    const coords = await resolveCoords(opts, json, quiet);
     if ("error" in coords) {
       return coordsError(coords);
     }
@@ -1212,10 +1253,10 @@ export async function main(
           `座標 (${lat}, ${lon}) の地震ハザードデータがありません（提供範囲外など）。` +
             `確率は不明であり、0%ではありません。`,
         );
-      for (const line of errorFooterLines(res)) console.error(line);
+      for (const line of errorFooterLines(res, quiet)) console.error(line);
       return 1;
     }
-    if (!res.ok) return failResult(res);
+    if (!res.ok) return failResult(res, false, quiet);
     const d = res.data;
     console.log(
       `座標 (${lat}, ${lon}) の地震ハザード確率（今後30年間、250mメッシュ ${d.meshcode} の代表値）:`,
@@ -1231,7 +1272,7 @@ export async function main(
       console.log(`- ${p.labelJa}となる確率: ${percent}%`);
     }
     console.log(`※ ${d.disclaimer}`);
-    printFooter(res.source);
+    printFooter(res.source, quiet);
     return 0;
   }
 
