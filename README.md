@@ -145,6 +145,11 @@ node packages/cli/dist/cli.js quakes --min-scale 3
 node packages/cli/dist/cli.js tsunami
 node packages/cli/dist/cli.js tsunami --area 宮城県
 
+# 台風解析・予報情報（VPTW60〜65。実況・予報円／暴風警戒域。電文なし・
+# 取消・消滅等・鮮度注意は「台風なし／接近なし」とは表示しません。
+# 予報円は中心が入る確率70%の円で台風の大きさではありません）
+node packages/cli/dist/cli.js typhoon
+
 # 座標のハザード判定（洪水・津波・高潮。土砂災害3種は利用条件確認のうえ --include-landslide で有効化）
 # 着色なし・タイルなしは安全を意味しません
 node packages/cli/dist/cli.js hazard --lat 35.4657 --lon 139.6223

@@ -18,6 +18,9 @@
 //   ok-v2            like ok, but warnings/quakes changed (watch diff)
 //   warnings-empty   bulletin with only "発表警報・注意報はなし"
 //   tsunami-none     eqvol long feed without any VTSE41/42 entry
+//   typhoon-none     extra long feed without any VPTW60-65 entry
+//   typhoon-ended    one ended (dissipated) + stale VPTW60 bulletin
+//   typhoon-cancelled newest VPTW60 bulletin is a cancellation
 //   hazard-all-error every hazard tile returns HTTP 503
 //   http-error       every fetch returns HTTP 503
 //   network-error    every fetch throws
@@ -176,6 +179,181 @@ const EQVOL_FEED_NO_TSUNAMI_XML =
   `<link href="https://www.data.jma.go.jp/developer/xml/data/20261209000200_0_VXSE53_010000.xml"/></entry>` +
   `</feed>`;
 
+
+// --- JMA typhoon (VPTW60-65) ----------------------------------------
+// Synthetic bulletins mirroring the official spec structure (same
+// shape as packages/core/test/typhoon.test.mjs). Report/valid times
+// are relative to now so staleness (>6h) is deterministic: "ok" has
+// two fresh bulletins, "typhoon-ended" one ended+stale bulletin,
+// "typhoon-cancelled" a cancellation, "typhoon-none" no VPTW entry.
+const EB = 'xmlns:jmx_eb="http://xml.kishou.go.jp/jmaxml1/elementBasis1/"';
+const hoursFromNow = (h) => new Date(Date.now() + h * 3600_000).toISOString();
+
+function typhoonBulletinXml({
+  name = "MORAKOT",
+  nameKana = "モーラコット",
+  number = "2608",
+  eventId = "TC2608",
+  remark = "",
+  infoType = "発表",
+  reportHoursAgo = 1,
+  forecasts = true,
+  stormWarningArea = true,
+} = {}) {
+  const report = hoursFromNow(-reportHoursAgo);
+  const analysis =
+    `<MeteorologicalInfo><DateTime type="実況">${hoursFromNow(-reportHoursAgo - 1)}</DateTime><Item>` +
+    `<Kind><Property><Type>呼称</Type><TyphoonNamePart>` +
+    `<Name>${name}</Name><NameKana>${nameKana}</NameKana>` +
+    `<Number>${number}</Number><Remark>${remark}</Remark>` +
+    `</TyphoonNamePart></Property></Kind>` +
+    `<Kind><Property><Type>階級</Type><ClassPart>` +
+    `<jmx_eb:TyphoonClass ${EB} type="熱帯擾乱種類">台風(TY)</jmx_eb:TyphoonClass>` +
+    `<jmx_eb:AreaClass ${EB} type="大きさ階級">大型</jmx_eb:AreaClass>` +
+    `<jmx_eb:IntensityClass ${EB} type="強さ階級">非常に強い</jmx_eb:IntensityClass>` +
+    `</ClassPart></Property></Kind>` +
+    `<Kind><Property><Type>中心</Type><CenterPart>` +
+    `<jmx_eb:Coordinate ${EB} type="中心位置（度）" condition="正確">+27.4+127.7/</jmx_eb:Coordinate>` +
+    `<Location>与論島の西北西約80km</Location>` +
+    `<jmx_eb:Direction ${EB} type="移動方向" unit="１６方位漢字">北</jmx_eb:Direction>` +
+    `<jmx_eb:Speed ${EB} type="移動速度" unit="km/h">25</jmx_eb:Speed>` +
+    `<jmx_eb:Pressure ${EB} type="中心気圧" unit="hPa">940</jmx_eb:Pressure>` +
+    `</CenterPart></Property></Kind>` +
+    `<Kind><Property><Type>風</Type><WindPart>` +
+    `<jmx_eb:WindSpeed ${EB} type="最大風速" condition="中心付近" unit="m/s">45</jmx_eb:WindSpeed>` +
+    `<jmx_eb:WindSpeed ${EB} type="最大瞬間風速" unit="m/s">65</jmx_eb:WindSpeed>` +
+    `</WindPart>` +
+    `<WarningAreaPart type="暴風域"><jmx_eb:Circle ${EB}><jmx_eb:Axes>` +
+    `<jmx_eb:Axis><jmx_eb:Direction type="方向" unit="８方位漢字">南東</jmx_eb:Direction>` +
+    `<jmx_eb:Radius unit="km" type="半径">350</jmx_eb:Radius></jmx_eb:Axis>` +
+    `<jmx_eb:Axis><jmx_eb:Direction type="方向" unit="８方位漢字">北西</jmx_eb:Direction>` +
+    `<jmx_eb:Radius unit="km" type="半径">190</jmx_eb:Radius></jmx_eb:Axis>` +
+    `</jmx_eb:Axes></jmx_eb:Circle></WarningAreaPart>` +
+    `<WarningAreaPart type="強風域"><jmx_eb:Circle ${EB}><jmx_eb:Axes><jmx_eb:Axis>` +
+    `<jmx_eb:Direction type="方向" unit="８方位漢字">南東</jmx_eb:Direction>` +
+    `<jmx_eb:Radius unit="km" type="半径">650</jmx_eb:Radius>` +
+    `</jmx_eb:Axis></jmx_eb:Axes></jmx_eb:Circle></WarningAreaPart>` +
+    `</Property></Kind><Area><Name>熱帯低気圧</Name></Area></Item></MeteorologicalInfo>`;
+  const forecast = forecasts
+    ? `<MeteorologicalInfo><DateTime type="予報 24 時間後">${hoursFromNow(23)}</DateTime><Item>` +
+      `<Kind><Property><Type>階級</Type><ClassPart>` +
+      `<jmx_eb:TyphoonClass ${EB} type="熱帯擾乱種類">台風(TY)</jmx_eb:TyphoonClass>` +
+      `<jmx_eb:IntensityClass ${EB} type="強さ階級">強い</jmx_eb:IntensityClass>` +
+      `</ClassPart></Property></Kind>` +
+      `<Kind><Property><Type>中心</Type><CenterPart>` +
+      `<ProbabilityCircle type="予報円">` +
+      `<jmx_eb:BasePoint ${EB} type="中心位置（度）">+31.7+130.5/</jmx_eb:BasePoint>` +
+      `<jmx_eb:Axes><jmx_eb:Axis>` +
+      `<jmx_eb:Direction type="方向" condition="全域" unit="８方位漢字"/>` +
+      `<jmx_eb:Radius type="７０パーセント確率半径" unit="km">190</jmx_eb:Radius>` +
+      `</jmx_eb:Axis></jmx_eb:Axes></ProbabilityCircle>` +
+      `<Location>鹿児島市付近</Location>` +
+      `<jmx_eb:Direction ${EB} type="移動方向" unit="１６方位漢字">北東</jmx_eb:Direction>` +
+      `<jmx_eb:Speed ${EB} type="移動速度" unit="km/h">30</jmx_eb:Speed>` +
+      `<jmx_eb:Pressure ${EB} type="中心気圧" unit="hPa">950</jmx_eb:Pressure>` +
+      `</CenterPart></Property></Kind>` +
+      `<Kind><Property><Type>風</Type><WindPart>` +
+      `<jmx_eb:WindSpeed ${EB} type="最大風速" condition="中心付近" unit="m/s">40</jmx_eb:WindSpeed>` +
+      `<jmx_eb:WindSpeed ${EB} type="最大瞬間風速" unit="m/s">60</jmx_eb:WindSpeed>` +
+      `</WindPart>` +
+      (stormWarningArea
+        ? `<WarningAreaPart type="暴風警戒域"><jmx_eb:Circle ${EB}><jmx_eb:Axes><jmx_eb:Axis>` +
+          `<jmx_eb:Direction type="方向" unit="８方位漢字">南東</jmx_eb:Direction>` +
+          `<jmx_eb:Radius unit="km" type="半径">540</jmx_eb:Radius>` +
+          `</jmx_eb:Axis></jmx_eb:Axes></jmx_eb:Circle></WarningAreaPart>`
+        : "") +
+      `</Property></Kind><Area><Name>熱帯低気圧</Name></Area></Item></MeteorologicalInfo>`
+    : "";
+  return (
+    `<?xml version="1.0" encoding="UTF-8"?>` +
+    `<Report xmlns="http://xml.kishou.go.jp/jmaxml1/">` +
+    `<Control><Title>台風解析・予報情報（５日予報）（Ｈ３０）</Title>` +
+    `<Status>通常</Status></Control>` +
+    `<Head xmlns="http://xml.kishou.go.jp/jmaxml1/informationBasis1/">` +
+    `<Title>台風解析・予報情報</Title>` +
+    `<ReportDateTime>${report}</ReportDateTime>` +
+    `<TargetDateTime>${hoursFromNow(-reportHoursAgo - 1)}</TargetDateTime>` +
+    `<EventID>${eventId}</EventID><InfoType>${infoType}</InfoType>` +
+    `<Serial>12</Serial><InfoKind>台風解析・予報情報（５日予報）</InfoKind>` +
+    `<InfoKindVersion>1.0_2</InfoKindVersion></Head>` +
+    `<Body xmlns="http://xml.kishou.go.jp/jmaxml1/body/meteorology1/">` +
+    (infoType === "取消"
+      ? `<Text>取消</Text>`
+      : `<MeteorologicalInfos type="台風情報">${analysis}${forecast}</MeteorologicalInfos>`) +
+    `</Body></Report>`
+  );
+}
+
+function typhoonFeedXml(entries) {
+  const items = entries
+    .map(
+      (e) =>
+        `<entry><title>${e.title ?? "台風解析・予報情報（５日予報）（Ｈ３０）"}</title>` +
+        `<updated>${e.updated}</updated><link href="${e.link}"/></entry>`,
+    )
+    .join("");
+  return `<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">${items}</feed>`;
+}
+
+const TYPHOON_URL60 =
+  "https://www.data.jma.go.jp/developer/xml/data/20260803185000_0_VPTW60_010000.xml";
+const TYPHOON_URL61 =
+  "https://www.data.jma.go.jp/developer/xml/data/20260803191000_0_VPTW61_010000.xml";
+
+function typhoonScenario() {
+  if (scenario === "typhoon-none") {
+    return {
+      feed: typhoonFeedXml([
+        {
+          title: "震源・震度情報",
+          updated: hoursFromNow(-1),
+          link: "https://www.data.jma.go.jp/developer/xml/data/20261209000200_0_VXSE53_010000.xml",
+        },
+      ]),
+      bulletins: {},
+    };
+  }
+  if (scenario === "typhoon-ended") {
+    return {
+      feed: typhoonFeedXml([{ updated: hoursFromNow(-8), link: TYPHOON_URL60 }]),
+      bulletins: {
+        [TYPHOON_URL60]: typhoonBulletinXml({
+          remark: "台風消滅（温帯低気圧化）",
+          reportHoursAgo: 8,
+          forecasts: false,
+        }),
+      },
+    };
+  }
+  if (scenario === "typhoon-cancelled") {
+    return {
+      feed: typhoonFeedXml([{ updated: hoursFromNow(-1), link: TYPHOON_URL60 }]),
+      bulletins: {
+        [TYPHOON_URL60]: typhoonBulletinXml({ infoType: "取消" }),
+      },
+    };
+  }
+  // ok (and watch scenarios): two simultaneous fresh bulletins; the
+  // second forecast omits 暴風警戒域 (absent must not read as safe).
+  return {
+    feed: typhoonFeedXml([
+      { updated: hoursFromNow(-1), link: TYPHOON_URL60 },
+      { updated: hoursFromNow(-2), link: TYPHOON_URL61 },
+    ]),
+    bulletins: {
+      [TYPHOON_URL60]: typhoonBulletinXml(),
+      [TYPHOON_URL61]: typhoonBulletinXml({
+        name: "SAMPLE",
+        nameKana: "サンプル",
+        number: "2609",
+        eventId: "TC2609",
+        reportHoursAgo: 2,
+        stormWarningArea: false,
+      }),
+    },
+  };
+}
+
 // --- P2P quakes -----------------------------------------------------
 
 function quake(time, maxScale, name, magnitude, depth) {
@@ -293,6 +471,14 @@ globalThis.fetch = async (input, init = {}) => {
   }
   if (u.hostname === "www.data.jma.go.jp" && u.pathname.includes("_VTSE41_")) {
     return new Response(TSUNAMI_BULLETIN_XML, { status: 200 });
+  }
+  if (u.hostname === "www.data.jma.go.jp" && u.pathname.endsWith("/extra_l.xml")) {
+    return new Response(typhoonScenario().feed, { status: 200 });
+  }
+  if (u.hostname === "www.data.jma.go.jp" && /_VPTW6[0-5]_/.test(u.pathname)) {
+    const body = typhoonScenario().bulletins[url];
+    if (body !== undefined) return new Response(body, { status: 200 });
+    return new Response("not found", { status: 404 });
   }
 
   // P2P地震情報. Honor ?limit= like the real API.

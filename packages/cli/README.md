@@ -1,7 +1,7 @@
 # @safety-kit-jp/cli
 
 safety-kit-jp のコマンドラインインターフェースです。避難所検索
-（オフライン）、気象庁の警報・注意報・津波警報等、最近の地震、座標・住所の
+（オフライン）、気象庁の警報・注意報・津波警報等・台風解析・予報情報、最近の地震、座標・住所の
 ハザード判定、
 座標・住所の標高取得、座標・住所の地震ハザード確率取得、
 同梱データの更新、警報・地震・津波警報等の新着を中継する
@@ -14,7 +14,8 @@ safety-kit-jp のコマンドラインインターフェースです。避難所
 場合は対象地域名とともにその旨を表示します。
 
 Command-line interface for safety-kit-jp: offline shelter search, JMA
-warnings, tsunami warnings/advisories/forecasts, recent earthquakes,
+warnings, tsunami warnings/advisories/forecasts, typhoon
+analysis/track forecasts, recent earthquakes,
 coordinate hazard lookup, and bundled-data
 updates.
 
@@ -66,6 +67,12 @@ safety-kit-jp quakes --min-scale 30 --limit 5
 safety-kit-jp tsunami
 safety-kit-jp tsunami --area 宮城県
 
+# 台風解析・予報情報（VPTW60〜65。実況・推定1時間後・予報円／暴風警戒域。
+# 電文なし・取消・消滅等・鮮度注意は「台風なし／接近なし」と表示しません。
+# 予報円は中心が入る確率70%の円で台風の大きさではありません）
+safety-kit-jp typhoon
+safety-kit-jp typhoon --limit 1
+
 # 座標のハザード判定（公表レイヤーの着色。着色なし・タイルなしは安全を意味しない）
 safety-kit-jp hazard --lat 35.4657 --lon 139.6223
 safety-kit-jp hazard --lat 35.4657 --lon 139.6223 --layers flood-l2,tsunami
@@ -85,16 +92,16 @@ safety-kit-jp hazard --address 神奈川県横浜市西区高島2丁目
 safety-kit-jp elevation --address 神奈川県横浜市西区高島2丁目
 safety-kit-jp seismic --address 神奈川県横浜市西区高島2丁目
 
-# JSON出力（照会系7サブコマンド共通。Result型 ok/data|error/source/
+# JSON出力（照会系8サブコマンド共通。Result型 ok/data|error/source/
 # disclaimer をそのまま標準出力へ。エラー時もJSONで、成否は終了コード
 # 1/2 で判定。--address 時は geocode フィールドに住所検索Resultを併記。
-# warnings/tsunami の --limit と warnings の --lang easy|en は表示専用の
+# warnings/tsunami/typhoon の --limit と warnings の --lang easy|en は表示専用の
 # ため --json と併用不可（黙って無視せずエラー）。watch / update-data
 # には --json なし）
 safety-kit-jp shelters --lat 35.4657 --lon 139.6223 --limit 5 --json
 safety-kit-jp warnings --area 神奈川 --json
 
-# 免責文の短縮表示（照会系7サブコマンド共通。一般免責文だけを短縮し、
+# 免責文の短縮表示（照会系8サブコマンド共通。一般免責文だけを短縮し、
 # 「公式の緊急速報の代替ではない」旨と出典・取得／発表時刻は残る。
 # ハザード・地震ハザード確率の分野別免責は全文のまま。--json とは
 # 併用不可、watch / update-data にはなし）

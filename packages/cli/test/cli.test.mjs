@@ -1372,6 +1372,98 @@ test("tsunami shows feed coverage, global/filtered state, severity-order truncat
   assert.match(none.stdout, /フィード確認: エントリ/);
 });
 
+
+// ------------------------------------------------------------------
+// typhoon (mocked JMA extra long feed + VPTW60/61 bulletins)
+// ------------------------------------------------------------------
+
+test("typhoon prints analysis, forecast circle caveat, source, disclaimer", () => {
+  const r = run(["typhoon"], { scenario: "ok" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /状態 bulletins-in-feed（電文 2件/);
+  assert.match(r.stdout, /フィード確認: エントリ \d+件、期間 /);
+  assert.match(r.stdout, /台風第2608号 MORAKOT（モーラコット） \[TC2608\]/);
+  assert.match(r.stdout, /実況 .*台風\(TY\) 大型 非常に強い/);
+  assert.match(r.stdout, /中心 北緯27\.4度東経127\.7度（正確） 与論島の西北西約80km/);
+  assert.match(r.stdout, /移動 北へ 25km\/h/);
+  assert.match(r.stdout, /中心気圧 940hPa 最大風速 45m\/s（中心付近） 最大瞬間風速 65m\/s/);
+  assert.match(r.stdout, /暴風域: 南東側 350km、北西側 190km/);
+  assert.match(r.stdout, /強風域: 南東側 650km/);
+  assert.match(r.stdout, /予報24時間後 .*予報円中心 北緯31\.7度東経130\.5度 予報円半径 190km/);
+  assert.match(r.stdout, /予報円は中心が入る確率70%の円で、台風の大きさではありません/);
+  assert.match(r.stdout, /暴風警戒域: 南東側 540km/);
+  // Second bulletin: absent 暴風警戒域 must not read as no storm risk.
+  assert.match(r.stdout, /台風第2609号 SAMPLE/);
+  assert.match(r.stdout, /暴風警戒域: 電文に記載なし（暴風の危険がないことを意味しません）/);
+  assert.match(r.stdout, /出典: 気象庁/);
+  assert.match(r.stdout, /取得時刻: /);
+  assert.match(r.stdout, /公式の緊急速報.*代替ではありません/);
+  const limited = run(["typhoon", "--limit", "1"], { scenario: "ok" });
+  assert.equal(limited.status, 0, limited.stderr);
+  assert.match(limited.stdout, /ほか 1件の電文を省略/);
+});
+
+test("typhoon with no bulletin in feed does not claim no typhoon", () => {
+  const r = run(["typhoon"], { scenario: "typhoon-none" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /状態 no-bulletin-in-feed/);
+  assert.match(r.stdout, /長期フィード内に台風解析・予報情報（VPTW60〜65）の電文がありません/);
+  assert.match(r.stdout, /台風が存在しない・接近していないことの証明ではありません/);
+  assert.match(r.stdout, /フィード確認: エントリ/);
+  assert.doesNotMatch(r.stdout, /台風はありません/);
+  assert.doesNotMatch(r.stdout, /接近していません。/);
+});
+
+test("typhoon ended + stale bulletin is caveated, not shown as current", () => {
+  const r = run(["typhoon"], { scenario: "typhoon-ended" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /消滅等 1件/);
+  assert.match(r.stdout, /付加事項: 台風消滅（温帯低気圧化）/);
+  assert.match(r.stdout, /消滅等（ended）として発表された最終電文です/);
+  assert.match(r.stdout, /鮮度注意/);
+  assert.match(r.stdout, /予報: 電文に記載なし（今後の進路・接近の有無は不明です）/);
+});
+
+test("typhoon cancelled bulletin is not dissipation or all-clear", () => {
+  const r = run(["typhoon"], { scenario: "typhoon-cancelled" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /状態 cancelled/);
+  assert.match(r.stdout, /最新の電文は取消/);
+  assert.match(r.stdout, /台風の消滅や接近なしの証明ではありません/);
+  assert.doesNotMatch(r.stdout, /台風第2608号/);
+});
+
+test("typhoon rejects bad --limit before fetching; fetch failure is an error", () => {
+  for (const bad of ["0", "1.5", "abc"]) {
+    const r = run(["typhoon", "--limit", bad], { scenario: "ok" });
+    assert.equal(r.status, 2, bad);
+    assert.equal(r.requests.length, 0, bad);
+  }
+  const failed = run(["typhoon"], { scenario: "network-error" });
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /エラー \(/);
+  assert.doesNotMatch(failed.stdout, /no-bulletin-in-feed/);
+  const failedJson = run(["typhoon", "--json"], { scenario: "network-error" });
+  assert.equal(failedJson.status, 1);
+  assert.equal(parseJsonRun(failedJson).ok, false);
+});
+
+test("typhoon --json emits data with source and disclaimer", () => {
+  const r = run(["typhoon", "--json"], { scenario: "ok" });
+  assert.equal(r.status, 0, r.stderr);
+  const out = parseJsonRun(r);
+  assert.equal(out.ok, true);
+  assert.equal(out.data.state, "bulletins-in-feed");
+  assert.equal(out.data.typhoons.length, 2);
+  assert.equal(out.data.activeCount, 2);
+  assert.equal(out.data.typhoons[0].analysis.centralPressureHpa, 940);
+  assert.equal(out.data.typhoons[0].forecasts[0].forecastCircleRadiusKm, 190);
+  assert.ok(out.data.feedCoverage.entriesChecked > 0);
+  assert.match(out.source.name, /気象庁/);
+  assert.match(out.source.retrievedAt, ISO_TIME);
+  assert.match(out.disclaimer, /公式の緊急速報/);
+});
+
 // ------------------------------------------------------------------
 // --json output (Result as-is; source/disclaimer never dropped)
 // ------------------------------------------------------------------
@@ -1462,6 +1554,7 @@ test("--json display-only options are rejected, never silently ignored", () => {
     ["warnings", "--limit", "2", "--json"],
     ["warnings", "--lang", "en", "--json"],
     ["tsunami", "--limit", "1", "--json"],
+    ["typhoon", "--limit", "1", "--json"],
   ]) {
     const r = run(args, { scenario: "ok" });
     assert.equal(r.status, 2, args.join(" "));
@@ -1524,6 +1617,7 @@ test("--quiet shortens the general disclaimer but keeps source and time", () => 
     ["warnings", "--area", "神奈川", "--quiet"],
     ["quakes", "--limit", "2", "--quiet"],
     ["tsunami", "--quiet"],
+    ["typhoon", "--quiet"],
   ]) {
     const r = run(args, { scenario: "ok" });
     assert.equal(r.status, 0, `${args.join(" ")}: ${r.stderr}`);

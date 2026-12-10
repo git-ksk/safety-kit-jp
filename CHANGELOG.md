@@ -25,7 +25,9 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
   随時長期フィード extra_l.xml。実況・推定1時間後・5日先までの
   予報円／暴風警戒域を複数台風分返し、電文なし・取消・消滅・
   鮮度注意（発表から6時間超）を「台風なし／接近なし」と区別。
-  CLI/MCP/watcher 対応は今後）
+  CLI `typhoon` サブコマンド（`--limit` / `--json` / `--quiet`）も対応し、
+  予報円が中心の入る確率70%の円で台風の大きさではない旨と、暴風域等の
+  記載なしが危険なしを意味しない旨を明記。MCP/watcher 対応は今後）
 - 津波警報・注意報・予報の取得（core `getTsunami`、電文VTSE41/VTSE42両対応。
   長期フィードの最新通常電文から状態を再構成し、電文なし・取消・期限切れを
   「警報なし」と区別、巨大・高いは数値化せず公式表現を保持）。watcher も
@@ -34,13 +36,14 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
   取消は normal。全国一律で `--area` / `--place` では絞り込まず、取得失敗
   時は partial として警報・地震の通知を継続し前回状態を保持。旧状態
   ファイルは初回取得で再ベースライン）
-- CLI（`shelters` / `warnings` / `quakes` / `tsunami` / `hazard` / `elevation` /
+- CLI（`shelters` / `warnings` / `quakes` / `tsunami` / `typhoon` / `hazard` /
+  `elevation` /
   `seismic` / `watch` / `update-data`）
-- CLI `--json` 出力（照会系7サブコマンド。Result型をそのまま出力し、
+- CLI `--json` 出力（照会系8サブコマンド。Result型をそのまま出力し、
   出典・免責をJSON内にも保持。エラー時もJSON＋終了コードで判定、
   `--address` 時は `geocode` フィールド併記、表示専用オプションとの
   併用はエラー。`watch` / `update-data` は対象外）
-- CLI `--quiet` 短縮免責表示（照会系7サブコマンド。一般免責文だけを
+- CLI `--quiet` 短縮免責表示（照会系8サブコマンド。一般免責文だけを
   短縮し、「公式の緊急速報の代替ではない」旨と出典・取得／発表時刻は
   維持。分野別免責は全文のまま、`--json` との併用と `watch` /
   `update-data` での使用はエラー）
