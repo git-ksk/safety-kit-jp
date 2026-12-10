@@ -1199,3 +1199,45 @@ test("search emphasizes current location and keeps coordinate entry closed by de
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("Kitatsunashima school groups all eight bundled designations without hiding flood notes", () => {
+  // December 8 bundled snapshot. Keep the fixture stable across weekly data updates.
+  const names = "横浜市立北綱島小学校";
+  const address = "神奈川県横浜市港北区綱島西5-14-40";
+  const place = (name, lat, lon, mask, id, kind = 0) =>
+    [kind, name, address, lat, lon, mask, "横浜市", id];
+  const rows = [
+    place(names + "　校舎１（２階以上）（※洪水は計画規模）", 35.543853, 139.630763, 11, "E1410000202206"),
+    place(names + "　校舎１（３階以上）（※洪水は最大規模）", 35.543691, 139.630704, 11, "E1410000202205"),
+    place(names + "　校舎１", 35.544014, 139.630817, 15, "E1410000202207"),
+    place(names + "　体育館２", 35.543787, 139.630345, 14, "E1410000202201"),
+    place(names + "　校舎１５", 35.544189, 139.630613, 15, "E1410000202202"),
+    place("横浜��立北綱島小学校　校舎７（３階以上）", 35.543744, 139.631074, 11, "E1410000202203"),
+    place(names + "　校舎７", 35.54391, 139.631133, 15, "E1410000202204"),
+    place(names, 35.543833, 139.630787, 0, "E1410000202111", 1),
+  ];
+  const records = rows.map((row) => parseRow(row, "神奈川県"));
+  const sites = searchRecords(records, { lat: 35.544, lon: 139.631, groupSchoolSites: true });
+  assert.equal(sites.length, 1);
+  assert.equal(sites[0].name, "横浜市立北綱島小学校");
+  assert.equal(sites[0].members.length, 8);
+  assert.equal(sites[0].members.filter((m) => m.kind === "shelter").length, 1);
+  assert.ok(sites[0].members.some((m) => m.name.includes("２階以上）（※洪水は計画規模）")));
+  assert.ok(sites[0].members.some((m) => m.name.includes("３階以上）（※洪水は最大規模）")));
+  const id = "E1410000202203";
+  const recovered = sites[0].members.find((m) => m.commonId === id);
+  assert.equal(recovered.name, "横浜市立北綱島小学校　校舎７（３階以上）");
+  const raw = rows.find((r) => r[7] === id);
+  assert.equal(recovered.disasterMask, raw[5]);
+  const stale = [...raw];
+  stale[1] = "横浜��立北綱島小学校　校舎７（３階以上）";
+  assert.equal(parseRow(stale, "神奈川県").name, recovered.name);
+  for (const [idx, value] of [[7, "UNRELATED"], [2, "別住所"], [3, 35.54], [0, 1]]) {
+    const mismatched = [...stale];
+    mismatched[idx] = value;
+    assert.equal(parseRow(mismatched, "神奈川県").name, stale[1]);
+  }
+  const flood = searchRecords(records, { lat: 35.544, lon: 139.631, groupSchoolSites: true, disasterType: "flood" });
+  assert.equal(flood.length, 1);
+  assert.ok(flood[0].members.every((m) => m.kind === "emergency" && (m.disasterMask & 1)));
+});

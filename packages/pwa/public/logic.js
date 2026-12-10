@@ -85,6 +85,19 @@ export function haversineKm(lat1, lon1, lat2, lon2) {
   return 2 * R * Math.asin(Math.sqrt(a));
 }
 
+// Verified in the GSI nationwide UTF-8 CSV (common ID E1410000202203,
+// 2026-12-10). Correct this exact corrupted old snapshot on read so that
+// saved/offline data need not be replaced. Do not infer names for other rows.
+function shelterDisplayName(kind, name, address, lat, lon, municipality, commonId) {
+  if (kind === 0 && commonId === "E1410000202203" && municipality === "横浜市" &&
+      name === "横浜��立北綱島小学校　校舎７（３階以上）" &&
+      address === "神奈川県横浜市港北区綱島西5-14-40" &&
+      lat === 35.543744 && lon === 139.631074) {
+    return "横浜市立北綱島小学校　校舎７（３階以上）";
+  }
+  return name;
+}
+
 /**
  * Parse one bundled row:
  * [kind(0=指定緊急避難場所,1=指定避難所), name, address, lat, lon,
@@ -103,7 +116,7 @@ export function parseRow(row, prefecture) {
   return {
     kind: kind === 0 ? "emergency" : "shelter",
     kindLabel: kind === 0 ? "指定緊急避難場所" : "指定避難所",
-    name,
+    name: shelterDisplayName(kind, name, address, lat, lon, municipality, commonId),
     address,
     lat,
     lon,
@@ -174,7 +187,7 @@ function schoolSiteAnchors(records) {
   }
   for (const row of records) {
     const name = row.name.normalize("NFKC").trim();
-    const match = /^(.+?)\s+(?:校舎|体育館)(?:\s*[0-9]+(?:-[0-9]+)?)?(?:\s*\([0-9]+階以上\))?$/u.exec(name);
+    const match = /^(.+?)\s+(?:校舎|体育館)(?:\s*[0-9]+(?:-[0-9]+)?)?(?:\s*\([0-9]+階以上\))?(?:\s*\(※洪水は(?:計画|最大)規模\))?$/u.exec(name);
     const base = match?.[1] ?? name;
     const anchor = byAddress.get(key(row, base));
     if (anchor && haversineKm(row.lat, row.lon, anchor.lat, anchor.lon) <= 0.35) {
@@ -309,7 +322,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v16";
+export const SHELL_CACHE = "safety-kit-jp-shell-v17";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 /** App-shell files precached by the service worker (never data files). */
