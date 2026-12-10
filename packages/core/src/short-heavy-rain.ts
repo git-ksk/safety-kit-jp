@@ -286,7 +286,9 @@ export async function getShortHeavyRainBulletins(options: { fetchFn?: FetchFn; n
   }
   const uncheckedLegacyEntries = legacyMatchingEntries - legacyFetched;
   return ok({
-    state: bulletins.length ? "bulletins-in-feed" : fetched ? "no-record-rain-in-inspected-documents" : "no-supported-bulletin-in-feed",
+    state: bulletins.length || legacyBulletins.length ? "bulletins-in-feed"
+      : fetched || legacyFetched ? "no-record-rain-in-inspected-documents"
+      : "no-supported-bulletin-in-feed",
     bulletins, matchingEntries, fetched, uncheckedEntries: matchingEntries - fetched,
     legacyBulletins, legacyMatchingEntries, legacyFetched, uncheckedLegacyEntries,
     crossGenerationIdentity: assessCrossGenerationRainIdentity(bulletins, legacyBulletins),

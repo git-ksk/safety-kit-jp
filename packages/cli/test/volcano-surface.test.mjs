@@ -33,6 +33,8 @@ test("volcano CLI reads official worked XML with observation provenance and no a
   const parsed = JSON.parse(r.output);
   assert.equal(parsed.data.bulletins[0].bulletin.eventId, "306");
   assert.equal(parsed.data.bulletins[0].source.url, URL_FIXED);
+  assert.equal(parsed.data.bulletins[0].source.publishedAt, "2020-05-22T13:03:00+09:00");
+  assert.equal(parsed.data.bulletins[0].bulletin.issuedAt, "2020-05-22T04:03:25Z");
   assert.match(parsed.data.interpretation, /現在の警報の有無や安全を示しません/);
   assert.ok(parsed.disclaimer);
 });

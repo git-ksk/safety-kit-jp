@@ -23,6 +23,7 @@ test("volcano MCP uses real parser, preserves provenance, and rejects invalid da
   const good = (await query({})).result.structuredContent;
   assert.equal(good.data.bulletins[0].bulletin.eventId, "306");
   assert.equal(good.data.bulletins[0].source.url,url);
+  assert.equal(good.data.bulletins[0].source.publishedAt,"2020-05-22T13:03:00+09:00");
   assert.match(good.data.interpretation,/現在の警報の有無や安全を示しません/);
   response = fixture.replace("<InfoType>発表</InfoType>", "<InfoType>取消</InfoType>");
   const rejected = await query({});

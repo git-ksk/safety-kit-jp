@@ -88,7 +88,15 @@ export async function getVolcanoObservations(options: VolcanoObservationOptions 
     try {
       const bulletin = parseVolcanoBulletin(xml.data);
       if (bulletin.status === "exercise") nonOperationalSkipped++;
-      else bulletins.push({ bulletin, feedUpdatedAt: entry.updated, source: { ...xml.source, name: "気象庁", publishedAt: bulletin.issuedAt } });
+      else bulletins.push({
+        bulletin,
+        feedUpdatedAt: entry.updated,
+        source: {
+          ...xml.source,
+          name: "気象庁",
+          ...(bulletin.status === "withdrawn" ? {} : { publishedAt: bulletin.reportDateTime }),
+        },
+      });
     } catch {
       return err("parse", "Unexpected or malformed JMA VFVO50 bulletin", { ...xml.source, name: "気象庁" }, "volcano-bulletin-invalid");
     }

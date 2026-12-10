@@ -126,9 +126,25 @@ test('feed retains each generation without inferred pairing and reads legacy-onl
   assert.equal(mixed.result.data.uncheckedLegacyEntries,0);
   assert.equal(mixed.requests.length,3);
   const oldOnly = await readFeed([[oldUrl,at]]);
+  assert.equal(oldOnly.result.data.state,"bulletins-in-feed");
   assert.deepEqual([oldOnly.result.data.matchingEntries,oldOnly.result.data.legacyFetched],[0,1]);
   assert.deepEqual(oldOnly.requests,[feedUrl,oldUrl]);
   assert.match(oldOnly.result.data.interpretation,/同一事象を照合していません/);
+});
+
+test('aggregate state counts legacy reports and only inspected non-record documents', async () => {
+  const at = source.retrievedAt;
+  const other = xml.replace('記録的短時間大雨','線状降水帯発生').replace('記録雨','線状降水帯');
+  const { result: mixed } = await readFeed([[source.url,at],[oldUrl,at]], { [source.url]: other });
+  assert.equal(mixed.ok,true);
+  assert.equal(mixed.data.bulletins.length,0);
+  assert.equal(mixed.data.legacyBulletins.length,1);
+  assert.equal(mixed.data.state,"bulletins-in-feed");
+  const { result: exercise } = await readFeed([[oldUrl,at]], { [oldUrl]: legacy.replace('>通常<','>訓練<') });
+  assert.equal(exercise.ok,true);
+  assert.equal(exercise.data.legacyFetched,1);
+  assert.equal(exercise.data.legacyBulletins.length,0);
+  assert.equal(exercise.data.state,"no-record-rain-in-inspected-documents");
 });
 
 test('mixed generations share one global cap, with separate unchecked counts', async () => {
