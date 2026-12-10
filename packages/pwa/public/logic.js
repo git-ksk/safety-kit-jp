@@ -275,7 +275,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v10";
+export const SHELL_CACHE = "safety-kit-jp-shell-v11";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 /** App-shell files precached by the service worker (never data files). */
@@ -333,6 +333,31 @@ export function validatePrefectureAgainstManifest(
     );
   }
   return expected;
+}
+
+/**
+ * A forced refresh may replace a complete offline copy, so its checks are
+ * stricter than those for reading legacy data already stored by the user.
+ * Verify the selection, generation and every row before writing any cache.
+ */
+export function validatePrefectureRefresh(manifest, pref, data) {
+  if (data?.prefecture !== pref.name || data?.code !== pref.code) {
+    throw new Error("避難所データの都道府県名またはコードが選択と一致しません");
+  }
+  if (data.skipped !== 0) {
+    throw new Error("避難所データに形式不正な行が含まれています");
+  }
+  const asTimestamp = (value) =>
+    typeof value === "string" ? Date.parse(value) : NaN;
+  const manifestAt = asTimestamp(manifest?.retrievedAt);
+  const dataAt = asTimestamp(data.retrievedAt);
+  if (!Number.isFinite(manifestAt) || !Number.isFinite(dataAt)) {
+    throw new Error("manifestまたは避難所データの取得日が不明または不正です");
+  }
+  if (manifestAt !== dataAt) {
+    throw new Error("避難所データの取得日がmanifestと一致しません");
+  }
+  return validatePrefectureAgainstManifest(manifest, pref.name, data.records, 0);
 }
 
 /**

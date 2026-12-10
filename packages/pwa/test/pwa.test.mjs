@@ -43,6 +43,7 @@ import {
   selectGeocodeCandidate,
   staleOwnCacheNames,
   validatePrefectureAgainstManifest,
+  validatePrefectureRefresh,
 } from "../public/logic.js";
 
 const packageDir = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -153,6 +154,81 @@ test("validatePrefectureAgainstManifest cross-checks counts before replacing sav
       0,
     ),
   );
+});
+
+const refreshPref = { name: "神奈川県", code: "14" };
+const refreshTime = "2026-10-01T00:00:00.000Z";
+const refreshManifest = {
+  source: { attribution: "fixture" },
+  retrievedAt: refreshTime,
+  prefectureCounts: { [refreshPref.name]: rows.length },
+};
+const refreshData = (overrides = {}) => parsePrefectureData({
+  prefecture: refreshPref.name,
+  code: refreshPref.code,
+  retrievedAt: refreshTime,
+  rows,
+  ...overrides,
+});
+
+test("PWA refresh accepts only the verified count and compares the generation timestamp by instant", () => {
+  assert.equal(
+    validatePrefectureRefresh(refreshManifest, refreshPref, refreshData()),
+    rows.length,
+  );
+  assert.equal(
+    validatePrefectureRefresh(
+      refreshManifest, refreshPref, refreshData({ retrievedAt: "2026-10-01T09:00:00+09:00" }),
+    ),
+    rows.length,
+  );
+});
+
+test("PWA refresh rejects malformed rows even when the wire row count still matches", () => {
+  const broken = refreshData({ rows: [null, ...rows.slice(1)] });
+  assert.equal(broken.skipped, 1);
+  assert.equal(broken.records.length + broken.skipped, rows.length);
+  assert.throws(() => validatePrefectureRefresh(refreshManifest, refreshPref, broken));
+});
+
+test("PWA refresh rejects an incorrect prefecture name or code independently", () => {
+  for (const data of [
+    refreshData({ prefecture: "東京都" }),
+    refreshData({ code: "13" }),
+    refreshData({ code: undefined }),
+  ]) {
+    assert.throws(() => validatePrefectureRefresh(refreshManifest, refreshPref, data));
+  }
+});
+
+test("PWA refresh rejects missing, invalid or mixed-generation retrieval dates", () => {
+  for (const date of [undefined, "", "invalid", "2026-09-01T00:00:00.000Z"]) {
+    assert.throws(() =>
+      validatePrefectureRefresh(refreshManifest, refreshPref, refreshData({ retrievedAt: date })),
+    );
+  }
+  for (const date of [undefined, "", "invalid", "2026-10-02T00:00:00.000Z"]) {
+    assert.throws(() =>
+      validatePrefectureRefresh({ ...refreshManifest, retrievedAt: date }, refreshPref, refreshData()),
+    );
+  }
+});
+
+test("PWA refresh rejects a truncated file or missing verified count", () => {
+  assert.throws(() =>
+    validatePrefectureRefresh(refreshManifest, refreshPref, refreshData({ rows: rows.slice(1) })),
+  );
+  assert.throws(() =>
+    validatePrefectureRefresh({ ...refreshManifest, prefectureCounts: {} }, refreshPref, refreshData()),
+  );
+});
+
+test("legacy saved PWA data keeps its tolerant read path without gaining refresh eligibility", () => {
+  const legacy = refreshData({ retrievedAt: undefined, rows: [...rows, null] });
+  assert.equal(legacy.retrievedAt, null);
+  assert.equal(legacy.skipped, 1);
+  assert.equal(legacy.records.length, rows.length);
+  assert.throws(() => validatePrefectureRefresh(refreshManifest, refreshPref, legacy));
 });
 
 test("cacheBustingUrl makes refresh fetches miss even an old service worker cache", () => {
@@ -325,10 +401,11 @@ test("forced refresh bypasses caches, validates before replacing saved data", ()
     refresh.indexOf("manifest?.source?.attribution") < refresh.indexOf("caches.open"),
     "manifest is checked before caches are touched",
   );
+  const strictValidation = refresh.indexOf("validatePrefectureRefresh(");
+  const firstCacheAccess = refresh.indexOf("caches.open");
   assert.ok(
-    refresh.indexOf("validatePrefectureAgainstManifest") <
-      refresh.indexOf("caches.open"),
-    "count cross-check happens before caches are touched",
+    strictValidation >= 0 && firstCacheAccess > strictValidation,
+    "strict validation must run before caches are touched",
   );
   // Same for the normal load path: a corrupt response must not
   // overwrite the good on-device copy.

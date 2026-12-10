@@ -51,7 +51,7 @@ import {
   prefectureForTitle,
   refreshPlan,
   searchRecords,
-  validatePrefectureAgainstManifest,
+  validatePrefectureRefresh,
 } from "./logic.js";
 const PREF_KEY = "safety-kit-jp:prefecture";
 const TYPE_KEY = "safety-kit-jp:disaster-type";
@@ -426,19 +426,9 @@ async function onForceRefresh() {
       throw new Error("manifest.json に出典または取得日がありません");
     }
     const prefRes = await fetchFresh(plan.prefecture);
-    const { prefecture, records, skipped, retrievedAt } = parsePrefectureData(
-      await prefRes.clone().json(),
-    );
-    if (prefecture !== pref.name) {
-      throw new Error(
-        `データの都道府県（${prefecture}）が選択（${pref.name}）と一致しません`,
-      );
-    }
-    // Count cross-check against the manifest fetched with the data:
-    // an empty/truncated/mismatched-generation file must never
-    // replace the good saved copy (parsePrefectureData already
-    // rejects zero records; this catches partial corruption too).
-    validatePrefectureAgainstManifest(manifest, pref.name, records, skipped);
+    const parsedPrefecture = parsePrefectureData(await prefRes.clone().json());
+    validatePrefectureRefresh(manifest, pref, parsedPrefecture);
+    const { prefecture, records, skipped, retrievedAt } = parsedPrefecture;
     // Pet overlay: refresh it too, but a failure here (e.g. an older
     // deployment without pet-status.json) must not block refreshing
     // the shelter data itself. On failure the previously saved pet
