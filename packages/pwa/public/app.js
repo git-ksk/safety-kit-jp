@@ -52,8 +52,10 @@ import {
   searchRecords,
   validatePrefectureRefresh,
 } from "./logic.js";
-const PREF_KEY = "safety-kit-jp:prefecture";
-const TYPE_KEY = "safety-kit-jp:disaster-type";
+const SHELTERS_ONLY = document.documentElement.dataset.profile === "shelters-only";
+const preferencePrefix = SHELTERS_ONLY ? "safety-kit-shelters" : "safety-kit-jp";
+const PREF_KEY = preferencePrefix + ":prefecture";
+const TYPE_KEY = preferencePrefix + ":disaster-type";
 
 const els = {
   prefecture: document.getElementById("prefecture"),
@@ -121,6 +123,7 @@ const EXTERNAL_FETCH_OPTIONS = {
  */
 let searchGeneration = 0;
 let geocodeGeneration = 0;
+let geolocationGeneration = 0;
 let hazardGeneration = 0;
 
 function clearSchematicMap() {
@@ -144,7 +147,7 @@ function invalidateSearchResults() {
 
 function invalidateHazardResults() {
   hazardGeneration++;
-  if (els.hazardResults.childElementCount > 0) {
+  if (els.hazardResults?.childElementCount > 0) {
     els.hazardResults.replaceChildren();
     setStatus(
       els.hazardStatus,
@@ -155,13 +158,11 @@ function invalidateHazardResults() {
 
 function invalidateGeocodeCandidates() {
   geocodeGeneration++;
-  if (els.geocodeCandidates.childElementCount > 0) {
-    els.geocodeCandidates.replaceChildren();
-    setStatus(
-      els.geocodeStatus,
-      "住所入力が変わったため、前の候補を消しました。検索し直してください。",
-    );
-  }
+  const hadCandidates = els.geocodeCandidates.childElementCount > 0;
+  els.geocodeCandidates.replaceChildren();
+  setStatus(els.geocodeStatus, hadCandidates
+    ? "住所入力が変わったため、前の候補を消しました。検索し直してください。"
+    : "");
 }
 
 function setStatus(el, text, isError = false) {
@@ -170,7 +171,7 @@ function setStatus(el, text, isError = false) {
 }
 
 function selectedPrefecture() {
-  return PREFECTURES.find((p) => p.code === els.prefecture.value) ?? PREFECTURES[0];
+  return PREFECTURES.find((p) => p.code === els.prefecture.value) ?? null;
 }
 
 function updateNetStatus() {
@@ -360,9 +361,11 @@ async function fetchAndCachePrefecture(pref) {
 
 async function loadPrefectureData() {
   const pref = selectedPrefecture();
+  if (!pref) throw new Error("検索する都道府県を選択してください");
   if (loaded?.code === pref.code) return loaded;
   setStatus(els.dataStatus, `${pref.name}のデータを読み込んでいます…`);
   const { data, saved } = await fetchAndCachePrefecture(pref);
+  if (els.prefecture.value !== pref.code) return data;
   loaded = data;
   showLoadedFreshness(data);
   const skippedNote = data.skipped > 0 ? `（形式不正のため除外した行: ${data.skipped}件）` : "";
@@ -387,6 +390,10 @@ async function onForceRefresh() {
     return;
   }
   const pref = selectedPrefecture();
+  if (!pref) {
+    setStatus(els.refreshStatus, "更新する都道府県を選択してください。", true);
+    return;
+  }
   els.refreshData.disabled = true;
   setStatus(els.refreshStatus, `${pref.name}のデータを更新しています…`);
   try {
@@ -448,15 +455,17 @@ async function onForceRefresh() {
     let petRes = null;
     let petParsed = null;
     let petNote = "";
-    try {
-      petRes = await fetchFresh(plan.pet);
-      petParsed = parsePetStatusOverlay(await petRes.clone().json());
-    } catch (e) {
-      petRes = null;
-      petParsed = null;
-      petNote =
-        `（ペット同行データは更新できませんでした: ${e.message}。` +
-        "保存済みのペット同行データは変更していません）";
+    if (!SHELTERS_ONLY) {
+      try {
+        petRes = await fetchFresh(plan.pet);
+        petParsed = parsePetStatusOverlay(await petRes.clone().json());
+      } catch (e) {
+        petRes = null;
+        petParsed = null;
+        petNote =
+          `（ペット同行データは更新できませんでした: ${e.message}。` +
+          "保存済みのペット同行データは変更していません）";
+      }
     }
     // All validated: now replace the on-device caches.
     let saved = false;
@@ -470,6 +479,12 @@ async function onForceRefresh() {
       } catch {
         saved = false; // disclosed below; in-memory data is still new
       }
+    }
+    if (els.prefecture.value !== pref.code) {
+      setStatus(els.refreshStatus, saved
+        ? `${pref.name}のデータを更新し、端末に保存しました。現在の検索対象とは異なります。`
+        : `${pref.name}のデータを取得しましたが、端末に保存できませんでした。現在の検索対象は変更していません。`, !saved);
+      return;
     }
     loaded = { code: pref.code, prefecture, records, skipped, retrievedAt };
     if (petParsed) {
@@ -692,7 +707,33 @@ function renderSchematicMap(hits, center) {
   els.schematicMap.hidden = false;
 }
 
-function renderResults(hits, prefName, disasterTypeId, petOnly = false, center = null) {
+function renderDesignation(li, hit, number) {
+  const title = document.createElement("p");
+  title.className = "result-title";
+  const badge = document.createElement("span");
+  badge.className = `badge ${hit.kind}`;
+  badge.textContent = hit.kindLabel;
+  title.append(
+    document.createTextNode(number == null ? "" : `${number}. `),
+    badge,
+    document.createTextNode(` ${hit.name}`),
+  );
+
+  const meta = document.createElement("p");
+  meta.className = "result-meta";
+  const types =
+    hit.kind === "emergency" && hit.disasterTypes.length > 0
+      ? ` / 指定災害種別: ${hit.disasterTypes.map((t) => t.label).join("、")}`
+      : "";
+  meta.textContent =
+    `${formatDistance(hit.distanceKm)} / ${hit.address || "住所不明"}` +
+    `${hit.municipality ? `（${hit.municipality}）` : ""}${types}`;
+
+  li.append(title, meta);
+  if (!SHELTERS_ONLY) li.append(renderPetLine(hit));
+}
+
+function renderResults(groups, prefName, disasterTypeId, petOnly = false, center = null) {
   els.results.replaceChildren();
   clearSchematicMap();
   const typeLabel = DISASTER_TYPES.find((t) => t.id === disasterTypeId)?.label;
@@ -700,7 +741,7 @@ function renderResults(hits, prefName, disasterTypeId, petOnly = false, center =
     ? `${prefName}・${typeLabel}に指定された指定緊急避難場所`
     : `${prefName}の指定緊急避難場所・指定避難所`;
   const scope = petOnly ? `${baseScope}のうち公式出典でペット同行可と確認できた場所` : baseScope;
-  if (hits.length === 0) {
+  if (groups.length === 0) {
     setStatus(
       els.resultsSummary,
       petOnly
@@ -712,38 +753,29 @@ function renderResults(hits, prefName, disasterTypeId, petOnly = false, center =
   }
   setStatus(
     els.resultsSummary,
-    `${scope}から近い順に${hits.length}件を表示しています（直線距離。実際の避難経路・開設状況は自治体の公式情報を確認してください）。`,
+    `${scope}から近い順に${groups.length}か所を表示しています（同じ学校の指定はまとめ、距離と模式図には最も近い指定を使用。直線距離。実際の避難経路・開設状況は自治体の公式情報を確認してください）。`,
   );
-  hits.forEach((hit, i) => {
+  groups.forEach((group, i) => {
     const li = document.createElement("li");
 
-    const title = document.createElement("p");
-    title.className = "result-title";
-    const badge = document.createElement("span");
-    badge.className = `badge ${hit.kind}`;
-    badge.textContent = hit.kindLabel;
-    // Explicit number matching the schematic-map marker.
-    title.append(
-      document.createTextNode(`${i + 1}. `),
-      badge,
-      document.createTextNode(` ${hit.name}`),
-    );
-
-    const meta = document.createElement("p");
-    meta.className = "result-meta";
-    const types =
-      hit.kind === "emergency" && hit.disasterTypes.length > 0
-        ? `指定災害種別: ${hit.disasterTypes.map((t) => t.label).join("、")} / `
-        : "";
-    meta.textContent =
-      `${formatDistance(hit.distanceKm)} / ${hit.address || "住所不明"}` +
-      `${hit.municipality ? `（${hit.municipality}）` : ""} / ${types}` +
-      `座標 ${hit.lat.toFixed(6)}, ${hit.lon.toFixed(6)}`;
-
-    li.append(title, meta, renderPetLine(hit));
+    if (group.members.length === 1) {
+      renderDesignation(li, group.members[0], i + 1);
+    } else {
+      const details = document.createElement("details");
+      const summary = document.createElement("summary");
+      summary.textContent = `${i + 1}. ${group.name}（${group.members.length}件の指定・最寄り ${formatDistance(group.members[0].distanceKm)}）`;
+      const entries = document.createElement("ul");
+      for (const hit of group.members) {
+        const entry = document.createElement("li");
+        renderDesignation(entry, hit, null);
+        entries.append(entry);
+      }
+      details.append(summary, entries);
+      li.append(details);
+    }
     els.results.append(li);
   });
-  if (center) renderSchematicMap(hits, center);
+  if (center) renderSchematicMap(groups.map(({ name, members }) => ({ ...members[0], name: members.length === 1 ? members[0].name : name })), center);
 }
 
 async function onSearch() {
@@ -752,13 +784,18 @@ async function onSearch() {
   if (!coords) {
     setStatus(
       els.searchStatus,
-      "緯度・経度を正しく入力してください（「現在地を取得する」でも入力できます）。座標は端末の外に送信されません。",
+      "緯度・経度を正しく入力してください（「現在地を取得して探す」か、詳細の座標入力を使ってください）。座標は端末の外に送信されません。",
       true,
     );
     return;
   }
+  if (!selectedPrefecture()) {
+    setStatus(els.searchStatus, "検索する都道府県を選択してください。", true);
+    els.prefecture.focus();
+    return;
+  }
   const generation = searchGeneration;
-  const petOnly = els.petOnly.checked;
+  const petOnly = !SHELTERS_ONLY && !!els.petOnly?.checked;
   const inputSnapshot = [
     els.lat.value, els.lon.value, els.prefecture.value,
     els.disasterType.value, String(petOnly), els.limit.value,
@@ -768,7 +805,7 @@ async function onSearch() {
     inputSnapshot !==
       [
         els.lat.value, els.lon.value, els.prefecture.value,
-        els.disasterType.value, String(els.petOnly.checked), els.limit.value,
+        els.disasterType.value, String(!SHELTERS_ONLY && !!els.petOnly?.checked), els.limit.value,
       ].join("|");
   try {
     const data = await loadPrefectureData();
@@ -776,7 +813,7 @@ async function onSearch() {
       // The pet-only filter must fail closed on a missing overlay,
       // so wait for the (timeout-bounded, deduped) load/retry.
       if (petData.state !== "ready") await loadPetData();
-    } else if (petData.state !== "ready") {
+    } else if (!SHELTERS_ONLY && petData.state !== "ready") {
       // Without the filter the overlay must not block shelter
       // search: retry in the background (e.g. the user came back
       // online) and show 不明 for this search; the next search
@@ -796,11 +833,12 @@ async function onSearch() {
       lon: coords.lon,
       disasterType: els.disasterType.value || undefined,
       limit: Number(els.limit.value),
+      groupSchoolSites: true,
       petAccompanied: petOnly,
       petRecords: petData.state === "ready" ? petData.records : null,
     });
     renderResults(hits, data.prefecture, els.disasterType.value, petOnly, coords);
-    if (!petOnly && petData.state !== "ready") {
+    if (!SHELTERS_ONLY && !petOnly && petData.state !== "ready") {
       setStatus(
         els.searchStatus,
         "ペット同行データはまだ取得できていないため、各結果のペット同行は「不明」と表示しています（不可ではありません）。",
@@ -815,30 +853,51 @@ async function onSearch() {
   }
 }
 
+function supersedeAddressLookup() {
+  geocodeGeneration++;
+  els.geocodeCandidates?.replaceChildren();
+  if (els.geocodeStatus) setStatus(els.geocodeStatus, "");
+}
+
+function supersedeGeolocation() {
+  geolocationGeneration++;
+  setStatus(els.geoStatus, "");
+}
+
 function onGeolocate() {
+  supersedeAddressLookup();
+  const generation = ++geolocationGeneration;
   if (!("geolocation" in navigator)) {
-    setStatus(els.geoStatus, "このブラウザは現在地取得に対応していません。緯度・経度を手入力してください。", true);
+    setStatus(els.geoStatus, "このブラウザは現在地取得に対応していません。必要なら詳細から緯度・経度を手入力してください。", true);
     return;
   }
   setStatus(els.geoStatus, "現在地を取得しています…（端末の外には送信されません）");
   navigator.geolocation.getCurrentPosition(
     (position) => {
+      if (generation !== geolocationGeneration) return;
       els.lat.value = position.coords.latitude.toFixed(6);
       els.lon.value = position.coords.longitude.toFixed(6);
+      // Coordinates alone do not identify a prefecture. Never apply an old
+      // manual choice to a new GPS position without confirmation.
+      els.prefecture.value = "";
+      loaded = null;
+      setStatus(els.dataStatus, "都道府県を選択してください。保存済みデータはそのまま使えます。");
+      setStatus(els.refreshStatus, "");
       invalidateSearchResults();
       invalidateHazardResults();
       const accuracy = Number.isFinite(position.coords.accuracy)
         ? `（精度 約${Math.round(position.coords.accuracy)}m）`
         : "";
-      setStatus(els.geoStatus, `現在地を入力しました${accuracy}。都道府県が合っているか確認して検索してください。`);
+      setStatus(els.geoStatus, `現在地を入力しました${accuracy}。検索する都道府県を選んでください。`);
     },
     (error) => {
+      if (generation !== geolocationGeneration) return;
       const reasons = {
-        1: "位置情報の許可がありません。ブラウザの設定で許可するか、緯度・経度を手入力してください。",
-        2: "現在地を取得できませんでした。緯度・経度を手入力してください。",
-        3: "現在地取得がタイムアウトしました。もう一度試すか、緯度・経度を手入力してください。",
+        1: "位置情報の許可がありません。ブラウザの設定で許可するか、必要なら詳細から緯度・経度を手入力してください。",
+        2: "現在地を取得できませんでした。必要なら詳細から緯度・経度を手入力してください。",
+        3: "現在地取得がタイムアウトしました。もう一度試すか、必要なら詳細から緯度・経度を手入力してください。",
       };
-      setStatus(els.geoStatus, reasons[error.code] ?? "現在地を取得できませんでした。緯度・経度を手入力してください。", true);
+      setStatus(els.geoStatus, reasons[error.code] ?? "現在地を取得できませんでした。必要なら詳細から緯度・経度を手入力してください。", true);
     },
     { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 },
   );
@@ -847,14 +906,7 @@ function onGeolocate() {
 
 /** Fill lat/lon from a chosen geocode candidate and disclose the match. */
 function applyGeocodeCandidate(candidate, retrievedAt, generation) {
-  if (generation !== undefined && generation !== geocodeGeneration) {
-    setStatus(
-      els.geocodeStatus,
-      "住所入力が変わったため、前の候補は適用しません。検索し直してください。",
-      true,
-    );
-    return;
-  }
+  if (generation !== geocodeGeneration) return;
   els.lat.value = candidate.lat.toFixed(6);
   els.lon.value = candidate.lon.toFixed(6);
   invalidateSearchResults();
@@ -884,7 +936,7 @@ function applyGeocodeCandidate(candidate, retrievedAt, generation) {
   }
   setStatus(
     els.geocodeStatus,
-    `「${candidate.title}」の座標を入力しました。${prefNote}` +
+    `「${candidate.title}」の検索地点に設定しました。${prefNote}` +
     `出典: ${CSIS_GEOCODING_SOURCE_NAME} https://geocode.csis.u-tokyo.ac.jp/ / 取得時刻: ${retrievedAt}。` +
     "住所や結果は端末に保存していません。検索ボタンを押してください。",
   );
@@ -918,7 +970,8 @@ async function onGeocode() {
     );
     return;
   }
-  const generation = geocodeGeneration;
+  supersedeGeolocation();
+  const generation = ++geocodeGeneration;
   els.geocode.disabled = true;
   setStatus(els.geocodeStatus, "住所を検索しています…（入力した住所文字列を東京大学CSISへ送信します。CSISシンプルジオコーディング実験を利用）");
   try {
@@ -935,14 +988,7 @@ async function onGeocode() {
     } finally {
       clearTimeout(timer);
     }
-    if (generation !== geocodeGeneration || els.address.value.trim() !== query) {
-      setStatus(
-        els.geocodeStatus,
-        "住所入力が変わったため、前の入力での検索結果は表示しません。検索し直してください。",
-        true,
-      );
-      return;
-    }
+    if (generation !== geocodeGeneration || els.address.value.trim() !== query) return;
     const retrievedAt = new Date().toISOString();
     const { candidates, selection, caution } = parseGeocodeResponse(text, query);
     if (selection.kind !== "ambiguous") {
@@ -969,6 +1015,7 @@ async function onGeocode() {
       els.geocodeCandidates.append(button);
     }
   } catch (e) {
+    if (generation !== geocodeGeneration) return;
     setStatus(
       els.geocodeStatus,
       `住所検索できませんでした: ${e.name === "AbortError" ? "タイムアウトしました（10秒）" : e.message}。` +
@@ -1135,26 +1182,32 @@ function init() {
   els.prefecture.addEventListener("change", () => {
     // Only a prefecture the user picks themselves is remembered;
     // the geocode-derived switch in applyGeocodeCandidate is not.
-    try { localStorage.setItem(PREF_KEY, els.prefecture.value); } catch { /* ignore */ }
+    const pref = selectedPrefecture();
+    try {
+      if (pref) localStorage.setItem(PREF_KEY, pref.code);
+      else localStorage.removeItem(PREF_KEY);
+    } catch { /* ignore */ }
     invalidateSearchResults();
-    if (loaded && loaded.code !== els.prefecture.value) {
-      setStatus(els.dataStatus, `${selectedPrefecture().name}のデータはまだ読み込まれていません。`);
+    if (!pref || loaded?.code !== pref.code) {
+      setStatus(els.dataStatus, pref ? `${pref.name}のデータを読み込めます。` : "都道府県を選択してください。");
     }
   });
   els.disasterType.addEventListener("change", () => {
     try { localStorage.setItem(TYPE_KEY, els.disasterType.value); } catch { /* ignore */ }
     invalidateSearchResults();
   });
-  els.petOnly.addEventListener("change", invalidateSearchResults);
+  els.petOnly?.addEventListener("change", invalidateSearchResults);
   els.limit.addEventListener("change", invalidateSearchResults);
   els.limit.addEventListener("input", invalidateSearchResults);
   for (const coordInput of [els.lat, els.lon]) {
     coordInput.addEventListener("input", () => {
+      supersedeGeolocation();
+      supersedeAddressLookup();
       invalidateSearchResults();
       invalidateHazardResults();
     });
   }
-  els.address.addEventListener("input", invalidateGeocodeCandidates);
+  els.address?.addEventListener("input", invalidateGeocodeCandidates);
   els.loadData.addEventListener("click", () => {
     loadPrefectureData().catch((e) =>
       setStatus(els.dataStatus, `データを読み込めませんでした: ${e.message}`, true),
@@ -1162,16 +1215,16 @@ function init() {
   });
   els.refreshData.addEventListener("click", onForceRefresh);
   els.geolocate.addEventListener("click", onGeolocate);
-  els.geocode.addEventListener("click", onGeocode);
-  els.hazard.addEventListener("click", onHazard);
-  els.includeLandslide.addEventListener("change", invalidateHazardResults);
+  els.geocode?.addEventListener("click", onGeocode);
+  els.hazard?.addEventListener("click", onHazard);
+  els.includeLandslide?.addEventListener("change", invalidateHazardResults);
   els.search.addEventListener("click", onSearch);
 
   window.addEventListener("online", updateNetStatus);
   window.addEventListener("offline", updateNetStatus);
   updateNetStatus();
   loadManifest();
-  loadPetData();
+  if (!SHELTERS_ONLY) loadPetData();
 
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("service-worker.js").catch(() => {

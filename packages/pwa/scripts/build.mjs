@@ -33,16 +33,19 @@ const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const publicDir = join(packageDir, "public");
 
 function parseArgs(argv) {
-  let out = join(packageDir, "dist");
+  let out;
+  let sheltersOnly = false;
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === "--out" && argv[i + 1]) {
       out = resolve(argv[i + 1]);
       i += 1;
+    } else if (argv[i] === "--shelters-only" && !sheltersOnly) {
+      sheltersOnly = true;
     } else {
-      throw new Error(`unknown argument: ${argv[i]} (usage: build.mjs [--out <dir>])`);
+      throw new Error(`unknown argument: ${argv[i]} (usage: build.mjs [--shelters-only] [--out <dir>])`);
     }
   }
-  return out;
+  return { outDir: out ?? join(packageDir, sheltersOnly ? "dist-shelters-only" : "dist"), sheltersOnly };
 }
 
 function resolveDataDir() {
@@ -79,7 +82,7 @@ function readJson(path, label) {
   }
 }
 
-function validateData(dataDir) {
+function validateData(dataDir, sheltersOnly) {
   const manifest = readJson(join(dataDir, "manifest.json"), "data manifest");
   if (!manifest?.source?.attribution || !manifest?.retrievedAt) {
     throw new Error("data manifest lacks source.attribution or retrievedAt");
@@ -110,11 +113,12 @@ function validateData(dataDir) {
         `manifest counts (${JSON.stringify(manifest.counts)})`,
     );
   }
-  // Pet-accompaniment overlay: required and validated with the same
+  // Full build only: the pet-accompaniment overlay is validated with the same
   // fail-closed rules the app applies at runtime (sourced
   // allowed/not-allowed records only; unknown is derived, never
   // stored). Shipping a dist/ whose pet data is missing or malformed
   // would silently downgrade every shelter to 不明.
+  if (sheltersOnly) return { manifest, pet: null };
   const petParsed = readJson(join(dataDir, "pet-status.json"), "pet-status overlay");
   let pet;
   try {
@@ -125,20 +129,56 @@ function validateData(dataDir) {
   return { manifest, pet };
 }
 
+function prepareSheltersOnlyShell(outDir) {
+  const indexPath = join(outDir, "index.html");
+  const html = readFileSync(indexPath, "utf8");
+  const fullOnly = /<!-- full-pwa:start -->.*?<!-- full-pwa:end -->/gs;
+  if ((html.match(fullOnly) || []).length !== 4) {
+    throw new Error("Unexpected number of optional feature UI sections");
+  }
+  const limited = html.replace(fullOnly, "")
+    .replace('<html lang="ja">', '<html lang="ja" data-profile="shelters-only">')
+    .replace('<meta charset="utf-8">', `<meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">`)
+    .replace("データ出典情報・ペット同行データ・選択中の都道府県データ",
+      "データ出典情報と選択中の都道府県データ")
+    .replace('<p id="data-date">', '<p>都道府県のデータを取得すると、配信元にファイルのリクエストとIPアドレスが伝わります。検索の緯度・経度は送信しません。</p>\n    <p id="data-date">');
+  if (!limited.includes('data-profile="shelters-only"') ||
+    !limited.includes("Content-Security-Policy") ||
+    /id="(?:pet-only|geocode|hazard|include-landslide)"/.test(limited) ||
+    /geocode[.]csis|disaportaldata/.test(limited)) {
+    throw new Error("Shelters-only shell contains an excluded feature or lacks its isolation policy");
+  }
+  writeFileSync(indexPath, limited);
+  // Different names prevent either build from replacing the other
+  // build’s data or deleting its caches during activation.
+  for (const name of ["logic.js", "service-worker.js"]) {
+    const file = join(outDir, name);
+    const contents = readFileSync(file, "utf8");
+    if (!contents.includes("safety-kit-jp-shell-") ||
+      !contents.includes("safety-kit-jp-data-")) {
+      throw new Error(`Unexpected cache naming in ${name}`);
+    }
+    writeFileSync(file, contents.replaceAll("safety-kit-jp-", "safety-kit-shelters-"));
+  }
+}
+
 function main() {
-  const outDir = parseArgs(process.argv.slice(2));
+  const { outDir, sheltersOnly } = parseArgs(process.argv.slice(2));
   assertSafeOutDir(outDir);
   const dataDir = resolveDataDir();
-  const { manifest, pet } = validateData(dataDir);
+  const { manifest, pet } = validateData(dataDir, sheltersOnly);
 
   rmSync(outDir, { recursive: true, force: true });
   mkdirSync(join(outDir, "data"), { recursive: true });
   cpSync(publicDir, outDir, { recursive: true });
+  if (sheltersOnly) prepareSheltersOnlyShell(outDir);
   cpSync(join(dataDir, "manifest.json"), join(outDir, "data", "manifest.json"));
-  cpSync(join(dataDir, "pet-status.json"), join(outDir, "data", "pet-status.json"));
-  let dataBytes =
-    statSync(join(outDir, "data", "manifest.json")).size +
-    statSync(join(outDir, "data", "pet-status.json")).size;
+  let dataBytes = statSync(join(outDir, "data", "manifest.json")).size;
+  if (pet) {
+    cpSync(join(dataDir, "pet-status.json"), join(outDir, "data", "pet-status.json"));
+    dataBytes += statSync(join(outDir, "data", "pet-status.json")).size;
+  }
   for (const pref of PREFECTURES) {
     const dest = join(outDir, "data", `${pref.code}.json`);
     // Embed the generation date in each prefecture file itself:
@@ -160,9 +200,9 @@ function main() {
   console.log(
     `built ${outDir}\n` +
       `  app shell: public/ -> ${outDir}\n` +
-      `  data: 47 prefecture files + manifest.json + pet-status.json ` +
-      `(${(dataBytes / 1024 / 1024).toFixed(1)}MB, retrievedAt=${manifest.retrievedAt}, ` +
-      `pet records=${pet.coverage.records} [allowed=${pet.coverage.allowed}, not-allowed=${pet.coverage.notAllowed}])\n` +
+      `  data: 47 prefecture files + manifest.json${pet ? " + pet-status.json" : ""} ` +
+      `(${(dataBytes / 1024 / 1024).toFixed(1)}MB, retrievedAt=${manifest.retrievedAt})\n` +
+      (pet ? `  pet records=${pet.coverage.records} [allowed=${pet.coverage.allowed}, not-allowed=${pet.coverage.notAllowed}]\n` : "") +
       `  serve with any static server, e.g.: python3 -m http.server 8080 --directory ${outDir}`,
   );
 }

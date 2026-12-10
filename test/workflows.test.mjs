@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -41,6 +43,64 @@ test("CI stays read-only", () => {
   assert.equal(block[1], "  contents: read\n");
   assert.doesNotMatch(ci, /: write/);
   assert.match(ci, /persist-credentials: false/);
+});
+
+function runDownloadStep(t, updaterStatus) {
+  const step = dataUpdate.split("      - name: Download and convert latest GSI data\n")[1]
+    ?.split("\n      - name: ")[0];
+  assert.ok(step, "download step must exist");
+  // Match the GitHub runner's real shell template for this step. A
+  // missing explicit shell must reproduce the default runner behavior.
+  const shell = /^        shell: (.+)$/m.exec(step)?.[1];
+  assert.ok(shell === undefined || shell === "bash");
+  assert.doesNotMatch(step, /continue-on-error:/);
+  const run = /^        run: \|\n((?: {10}\S[^\n]*\n?)+)/m.exec(step)?.[1];
+  assert.ok(run, "download step must contain a shell script");
+  const dir = mkdtempSync(join(tmpdir(), "safety-data-workflow-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dataDir = join(dir, "packages/data/data");
+  const bin = join(dir, "bin");
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(bin);
+  writeFileSync(join(dataDir, "manifest.json"), '{ "fixture": true }\n');
+  writeFileSync(
+    join(bin, "npm"),
+    '#!/bin/sh\n[ "$*" = "run update-data" ] || exit 99\n' +
+      'echo "updater output"\necho "updater diagnostic" >&2\nexit "$UPDATER_STATUS"\n',
+    { mode: 0o700 },
+  );
+  // Run the real step body without writing to the machine's shared /tmp.
+  const script = run.replace(/^ {10}/gm, "").replace(
+    /\/tmp\/(old-manifest\.json|update-data\.log)\b/g,
+    (_, name) => '"$WORKFLOW_TEST_TMP/' + name + '"',
+  ) + '\nprintf "downstream reached\\n"\n';
+  const args = shell === "bash" ? ["--noprofile", "--norc", "-eo", "pipefail"] : ["-e"];
+  const result = spawnSync("bash", [...args, "-c", script], {
+    cwd: dir,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      PATH: bin + ":" + process.env.PATH,
+      UPDATER_STATUS: String(updaterStatus),
+      WORKFLOW_TEST_TMP: dir,
+    },
+  });
+  assert.ifError(result.error);
+  assert.match(readFileSync(join(dir, "update-data.log"), "utf8"),
+    /^updater output\nupdater diagnostic\n$/);
+  return result;
+}
+
+test("weekly data download writes its log but stops on updater failure", (t) => {
+  const result = runDownloadStep(t, 17);
+  assert.equal(result.status, 17);
+  assert.doesNotMatch(result.stdout, /downstream reached/);
+});
+
+test("weekly data download still proceeds and writes its log on updater success", (t) => {
+  const result = runDownloadStep(t, 0);
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /downstream reached/);
 });
 
 test("data-update only opens a PR after a real diff and passing build+tests", () => {

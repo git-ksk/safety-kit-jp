@@ -18,9 +18,11 @@
       近くの指定緊急避難場所・指定避難所を検索します。一度読み込んだ都道府県の
       データはこの端末に保存され、通信が落ちても検索できます。
       現在地や緯度・経度そのものは端末の外に送信されません（解析・広告なし）。
+<!-- full-pwa:start -->
       例外は明示ボタンの2つだけです。住所検索は入力した住所文字列を
       東京大学CSISへ、ハザード着色確認はおおよその位置が分かる
       タイル座標を国土地理院へ送信します（下記の注意を参照）。
+<!-- full-pwa:end -->
     </p>
     <p id="net-status" class="net-status" role="status">接続状態を確認中…</p>
   </header>
@@ -29,8 +31,46 @@
     <section aria-labelledby="search-heading">
       <h2 id="search-heading">検索</h2>
 
+      <h3>1. 探す場所を指定</h3>
+      <button id="geolocate" type="button">現在地を取得して探す</button>
+      <p id="geo-status" class="status" role="status"></p>
+
+<!-- full-pwa:start -->
+      <label for="address">住所から探す（オンライン時のみ）</label>
+      <input id="address" autocomplete="off" placeholder="例: 神奈川県横浜市西区高島2丁目">
+      <button id="geocode" type="button">入力した住所を探す</button>
+      <p class="note">
+        このボタンを押したときだけ、入力した住所文字列が東京大学CSISへ
+        送信されます（<a href="https://geocode.csis.u-tokyo.ac.jp/" rel="noopener">CSISシンプルジオコーディング実験を利用</a>）。
+        現在地・緯度経度は送信されず、住所や検索結果が端末に保存されることも
+        ありません。これは実験のため、予告なく制限・停止する場合があります。
+        同名候補で曖昧な場合や下位の住所が一致していない可能性がある場合は
+        勝手に選ばず、候補を表示します。オフラインでは使えません（現在地取得・
+        詳細からの座標手入力はオフラインでも使えます）。
+      </p>
+      <p id="geocode-status" class="status" role="status"></p>
+      <div id="geocode-candidates"></div>
+
+<!-- full-pwa:end -->
+      <details class="search-details">
+        <summary>緯度・経度を手入力（詳細）</summary>
+        <div class="coords">
+          <div>
+            <label for="lat">緯度</label>
+            <input id="lat" inputmode="decimal" autocomplete="off" placeholder="例: 35.4657">
+          </div>
+          <div>
+            <label for="lon">経度</label>
+            <input id="lon" inputmode="decimal" autocomplete="off" placeholder="例: 139.6223">
+          </div>
+        </div>
+      </details>
+
+      <h3>2. 都道府県を選んで検索</h3>
       <label for="prefecture">都道府県（検索するデータ）</label>
-      <select id="prefecture"></select>
+      <select id="prefecture" required>
+        <option value="">都道府県を選択</option>
+      </select>
       <p class="note">
         検索対象は選択した都道府県のデータだけです。県境の近くでは、隣の
         都道府県にある避難場所は表示されません。必要に応じて都道府県を
@@ -58,6 +98,7 @@
         （例: 津波のときに通常の避難所へ向かうのは危険なため）。
       </p>
 
+<!-- full-pwa:start -->
       <label class="checkbox" for="pet-only">
         <input id="pet-only" type="checkbox">
         ペット同行可のみ表示する
@@ -71,34 +112,6 @@
         意味ではありません。最新の可否・条件は各市町村にご確認ください。
       </p>
       <p id="pet-status" class="status" role="status">ペット同行可否データを読み込んでいます…</p>
-
-      <div class="coords">
-        <div>
-          <label for="lat">緯度</label>
-          <input id="lat" inputmode="decimal" autocomplete="off" placeholder="例: 35.4657">
-        </div>
-        <div>
-          <label for="lon">経度</label>
-          <input id="lon" inputmode="decimal" autocomplete="off" placeholder="例: 139.6223">
-        </div>
-      </div>
-      <button id="geolocate" type="button">現在地を取得する</button>
-      <p id="geo-status" class="status" role="status"></p>
-
-      <label for="address">住所から座標を入れる（オンライン時のみ）</label>
-      <input id="address" autocomplete="off" placeholder="例: 神奈川県横浜市西区高島2丁目">
-      <button id="geocode" type="button">住所を検索して座標を入れる</button>
-      <p class="note">
-        このボタンを押したときだけ、入力した住所文字列が東京大学CSISへ
-        送信されます（<a href="https://geocode.csis.u-tokyo.ac.jp/" rel="noopener">CSISシンプルジオコーディング実験を利用</a>）。
-        現在地・緯度経度は送信されず、住所や検索結果が端末に保存されることも
-        ありません。これは実験のため、予告なく制限・停止する場合があります。
-        同名候補で曖昧な場合や下位の住所が一致していない可能性がある場合は
-        勝手に選ばず、候補を表示します。オフラインでは使えません（現在地取得・
-        座標手入力はオフラインでも使えます）。
-      </p>
-      <p id="geocode-status" class="status" role="status"></p>
-      <div id="geocode-candidates"></div>
 
       <label class="checkbox" for="include-landslide">
         <input id="include-landslide" type="checkbox">
@@ -125,6 +138,7 @@
       <p id="hazard-status" class="status" role="status"></p>
       <ul id="hazard-results"></ul>
 
+<!-- full-pwa:end -->
       <label for="limit">表示件数</label>
       <select id="limit">
         <option value="10">10件</option>
@@ -179,6 +193,8 @@
       出典および編集・加工した旨を明記して利用しています。
     </p>
     <p id="data-date">同梱データの取得日: 読み込み中…</p>
+    <p><a href="https://hinanmap.gsi.go.jp/hinanjocp/hinanbasho/koukaidate.html" rel="noopener">国土地理院の元データ</a> · <a href="https://www.gsi.go.jp/kikakuchousei/kikakuchousei40182.html" rel="noopener">利用規約</a></p>
+<!-- full-pwa:start -->
     <p>
       住所検索は<a href="https://geocode.csis.u-tokyo.ac.jp/" rel="noopener">CSISシンプルジオコーディング実験を利用</a>
       （東京大学空間情報科学研究センター）。実験のため予告なく制限・停止する
@@ -199,6 +215,7 @@
       受入条件（風水害時のみ、ケージ必須など）は状況により変わるため、
       必ず各市町村の最新情報をご確認ください。
     </p>
+<!-- full-pwa:end -->
     <p>
       ⚠️ 本アプリは公式の緊急速報（緊急地震速報・Jアラート等）の代替ではありません。
       緊急時は自治体・気象庁・報道機関の公式情報を確認してください。

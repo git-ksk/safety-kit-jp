@@ -83,10 +83,15 @@ button.primary {
 /* Explicit numbers in each title match the schematic-map markers;
    the <ol> numbering would duplicate them. */
 .results { list-style: none; padding-left: 0; }
-.results li {
+.results > li {
   border-bottom: 1px solid var(--border);
   padding: 0.5rem 0;
 }
+.search-details { margin: 0.75rem 0; }
+.search-details > summary { cursor: pointer; font-weight: 600; }
+.results summary { cursor: pointer; font-weight: 700; padding: 0.25rem 0; }
+.results details ul { list-style: none; padding: 0 0 0 0.75rem; border-left: 2px solid var(--border); }
+.results details li { padding: 0.5rem 0; }
 .result-title { font-weight: 700; margin: 0; }
 .result-meta { margin: 0.15rem 0 0; }
 .result-pet { margin: 0.15rem 0 0; }
