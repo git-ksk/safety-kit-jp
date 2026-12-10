@@ -231,6 +231,10 @@ export interface TyphoonsData {
     entriesChecked: number;
     oldestEntryUpdated?: string;
     newestEntryUpdated?: string;
+    /** Number of typhoon bulletins fetched (not the number of feed entries scanned). */
+    bulletinsFetched: number;
+    /** VPTW slots with uninspected candidates when the fetch limit is reached. */
+    uncheckedSlots: string[];
   };
 }
 
@@ -431,7 +435,7 @@ export function parseTyphoonBulletin(
       );
     }
     // Official type strings contain spacing variants （推定 １時間後）.
-    const type = rawType.replace(/[\s　]+/g, "");
+    const type = rawType.replace(/[０-９]/g, (digit) => digit.normalize("NFKC")).replace(/[\s　]+/g, "");
     if (seenTypes.has(type)) {
       return fail(`JMA typhoon bulletin duplicated MeteorologicalInfo type ${rawType}`);
     }
@@ -719,10 +723,12 @@ export async function getTyphoons(
     .map((e) => ({ updated: e.updated, ms: e.updated ? Date.parse(e.updated) : NaN }))
     .filter((e) => e.updated !== undefined && Number.isFinite(e.ms))
     .sort((a, b) => a.ms - b.ms);
-  const feedCoverage = {
+  const feedCoverage: TyphoonsData["feedCoverage"] = {
     entriesChecked: feed.data.length,
     oldestEntryUpdated: dated[0]?.updated,
     newestEntryUpdated: dated[dated.length - 1]?.updated,
+    bulletinsFetched: 0,
+    uncheckedSlots: [],
   };
   const empty = (
     state: TyphoonsState,
@@ -789,6 +795,7 @@ export async function getTyphoons(
   // Round-robin by recency within each slot: first the newest of
   // every slot, then (only where that was 訓練/試験） the next one.
   const resolvedSlots = new Set<string>();
+  const fetchedPerSlot = new Map<string, number>();
   for (let depth = 0; resolvedSlots.size < bySlot.size; depth++) {
     const round = [...bySlot.entries()]
       .filter(([slot, list]) => !resolvedSlots.has(slot) && list[depth] !== undefined)
@@ -815,6 +822,7 @@ export async function getTyphoons(
         );
       }
       fetches++;
+      fetchedPerSlot.set(slot, (fetchedPerSlot.get(slot) ?? 0) + 1);
       const bulletinRes = await fetchText(bulletinUrl, fetchFn, options.timeoutMs);
       if (!bulletinRes.ok)
         return withErrorSource(bulletinRes, "気象庁", bulletinUrl);
@@ -836,8 +844,16 @@ export async function getTyphoons(
     }
   }
 
+  feedCoverage.bulletinsFetched = fetches;
+  feedCoverage.uncheckedSlots = [...bySlot]
+    .filter(([slot, list]) =>
+      !resolvedSlots.has(slot) && (fetchedPerSlot.get(slot) ?? 0) < list.length,
+    )
+    .map(([slot]) => `VPTW${slot}`)
+    .sort();
+
   if (operational.length === 0) {
-    if (skippedNonOperational > 0 && fetches < MAX_BULLETIN_FETCHES) {
+    if (skippedNonOperational > 0 && feedCoverage.uncheckedSlots.length === 0) {
       // Only training/test bulletins in the window.
       return ok(
         empty("no-bulletin-in-feed", { skippedNonOperational }),

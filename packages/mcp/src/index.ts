@@ -283,7 +283,7 @@ export const TOOLS = [
       "暴風・強風の危険がないことを意味しない。ended=true は消滅等として発表された最終電文で現在の台風ではなく、" +
       "残存する風雨等の危険がないことも意味しない。発表から6時間超の電文は staleBulletins に番号・最終発表時刻等のみを返し、" +
       "最新状況は未確認。古い実況や予報を返さず、activeCount / endedCount に含めない。" +
-      "limit は typhoons にのみ適用され、フィード全体の件数や staleBulletins は変わらない。feedCoverage は確認したフィード範囲。" +
+      "limit は typhoons にのみ適用され、フィード全体の件数や staleBulletins は変わらない。feedCoverage は確認したフィード範囲。uncheckedSlots が空でない場合は取得上限による部分結果で、件数は確認できた範囲のみ。" +
       "limit で切り詰める場合もこの順序で残し、totalCount / truncated /" +
       "truncatedCount / omittedActiveCount / omittedEndedCount で省略分を示す。出典：気象庁。",
     inputSchema: {
