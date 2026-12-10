@@ -26,6 +26,7 @@ import {
   getTyphoons,
   getTornadoBulletins,
   getShortHeavyRainBulletins,
+  getVolcanoObservations,
   getWarnings,
   isWarningLocale,
   type DisasterType,
@@ -181,6 +182,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   typhoon: ["limit", "json", "quiet"],
   tornado: ["json", "quiet"],
   "short-heavy-rain": ["json", "quiet"],
+  volcano: ["json", "quiet"],
   hazard: ["lat", "lon", "address", "layers", "zoom", "include-landslide", "json", "quiet"],
   elevation: ["lat", "lon", "address", "json", "quiet"],
   seismic: ["lat", "lon", "address", "case", "json", "quiet"],
@@ -348,6 +350,7 @@ function usage(): void {
   safety-kit-jp typhoon [--limit <件数>] [--json] [--quiet]
   safety-kit-jp tornado [--json] [--quiet]
   safety-kit-jp short-heavy-rain [--json] [--quiet]
+  safety-kit-jp volcano [--json] [--quiet]
   safety-kit-jp hazard (--lat <緯度> --lon <経度> | --address <住所>) [--layers <レイヤー,レイヤー>] [--zoom <2-17>] [--include-landslide] [--json] [--quiet]
   safety-kit-jp elevation (--lat <緯度> --lon <経度> | --address <住所>) [--json] [--quiet]
   safety-kit-jp seismic (--lat <緯度> --lon <経度> | --address <住所>) [--case AVR|MAX] [--json] [--quiet]
@@ -508,7 +511,7 @@ partial として警報・地震の通知を続け、津波の状態は不明と
 送信されず、その旨が表示されます（設定確認にはなりません）。
 
 --json は照会系サブコマンド（shelters / warnings / quakes / tsunami /
-typhoon / tornado / short-heavy-rain / hazard / elevation / seismic）で、Result型（ok / data または error /
+typhoon / tornado / short-heavy-rain / volcano / hazard / elevation / seismic）で、Result型（ok / data または error /
 source / disclaimer）をそのままJSONで標準出力へ出します。出典・免責は
 JSON内にも保持され、省略されません。エラー時もJSONを標準出力へ出し、
 終了コード（1=取得失敗等、2=使い方の誤り・住所候補が曖昧）で成否を
@@ -1478,6 +1481,27 @@ export async function main(
       console.log(`旧形式（VPOA50）: ${b.title} | ${b.kind === "cancellation" ? "取消" : b.kind === "correction" ? "訂正" : "発表"} | 発表時刻 ${b.issuedAt}`);
       if ("officialHeadline" in b) console.log(`気象庁の原文: ${b.officialHeadline}`);
       console.log(`電文: ${b.source.url} / 取得 ${b.source.retrievedAt}`);
+    }
+    console.log(d.interpretation);
+    printFooter(res.source, quiet);
+    return 0;
+  }
+
+  if (cmd === "volcano") {
+    const res = await getVolcanoObservations();
+    if (json) return emitJsonResult(res);
+    if (!res.ok) return failResult(res, false, quiet);
+    const d = res.data;
+    console.log(`噴火警報・予報の配信履歴: ${d.documentsFetched}/${d.matchingDocuments}件、未取得 ${d.matchingDocuments - d.documentsFetched}件、訓練・試験除外 ${d.nonOperationalSkipped}件`);
+    if (!d.bulletins.length) console.log("確認範囲に表示できる通常電文なし（現在の警報は未確認）");
+    for (const { bulletin: b, source } of d.bulletins) {
+      console.log(`${b.title} | ${b.status === "withdrawn" ? "電文取消" : b.status === "corrected" ? "訂正" : "発表"} | 送信時刻 ${b.issuedAt}`);
+      if (b.status !== "withdrawn") {
+        console.log(`発表時刻 ${b.reportDateTime} / 発表官署 ${b.editorialOffice}`);
+        console.log(`対象火山: ${b.volcano.area.name}（${b.volcano.kind.name}）`);
+        for (const m of b.municipalities) console.log(`対象市町村等: ${m.area.name}（${m.kind.name}）`);
+      }
+      console.log(`電文: ${source.url} / 取得 ${source.retrievedAt}`);
     }
     console.log(d.interpretation);
     printFooter(res.source, quiet);

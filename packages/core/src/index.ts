@@ -156,3 +156,6 @@ export type { TornadoBulletin, TornadoFeedRead } from "./tornado.js";
 
 export { getShortHeavyRainBulletins } from "./short-heavy-rain.js";
 export type { ShortHeavyRainFeedRead } from "./short-heavy-rain.js";
+
+export { getVolcanoObservations } from "./volcano-observations.js";
+export type { VolcanoObservationOptions, VolcanoObservations } from "./volcano-observations.js";

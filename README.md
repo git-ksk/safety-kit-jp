@@ -490,3 +490,8 @@ CLIは `safety-kit-jp tornado [--json] [--quiet]`、MCPは `get_tornado_bulletin
 
 CLIは `safety-kit-jp short-heavy-rain [--json] [--quiet]`、MCPは `get_short_heavy_rain_bulletins`（引数なし）。
 気象庁のVPBS50とVPOA50は別々に表示します。未取得や重複の可能性は現在の安全を示さず、新旧を同一事象として自動で除外しません。
+
+### 噴火警報・予報の照会（通知なし）
+
+CLIは `safety-kit-jp volcano [--json] [--quiet]`、MCPは `get_volcano_observations`（引数なし）。
+[気象庁の噴火警報・噴火予報（VFVO50）](https://www.data.jma.go.jp/suishin/cgi-bin/catalogue/make_product_page.cgi?id=FunkaKei)の配信履歴を最大4件照会します。対象市町村等は警戒範囲そのものではなく、電文がない場合も現在の警報や安全は判定しません。

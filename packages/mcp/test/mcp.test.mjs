@@ -312,17 +312,17 @@ test("notifications are not answered; ping and unknown methods behave", async ()
   assert.equal(invalid.error.code, -32600);
 });
 
-test("tools/list exposes the eleven read-only tools with strict schemas", async () => {
+test("tools/list exposes the twelve read-only tools with strict schemas", async () => {
   const res = await handleMessage(req(6, "tools/list"), deps);
   assert.deepEqual(
     res.result.tools.map((t) => t.name),
-    ["search_shelters", "get_warnings", "get_quakes", "get_tsunami", "get_tornado_bulletins", "get_short_heavy_rain_bulletins", "get_typhoons", "get_hazard", "geocode_address", "get_elevation", "get_seismic_hazard"],
+    ["search_shelters", "get_warnings", "get_quakes", "get_tsunami", "get_tornado_bulletins", "get_short_heavy_rain_bulletins", "get_volcano_observations", "get_typhoons", "get_hazard", "geocode_address", "get_elevation", "get_seismic_hazard"],
   );
   for (const tool of res.result.tools) {
     assert.equal(tool.inputSchema.additionalProperties, false);
     assert.equal(tool.annotations.readOnlyHint, true);
   }
-  assert.equal(TOOLS.length, 11);
+  assert.equal(TOOLS.length, 12);
 });
 
 test("search_shelters returns structured data with source and disclaimer", async () => {
@@ -619,7 +619,7 @@ test("stdio server answers initialize/tools/list and an offline shelter search",
   const lines = proc.stdout.trim().split("\n").map((l) => JSON.parse(l));
   assert.equal(lines.length, 3); // notification produced no response
   assert.equal(lines[0].result.serverInfo.name, "safety-kit-jp");
-  assert.equal(lines[1].result.tools.length, 11);
+  assert.equal(lines[1].result.tools.length, 12);
   assert.equal(lines[2].result.isError, false);
   assert.equal(lines[2].result.structuredContent.data.hits.length, 1);
   assert.ok(lines[2].result.structuredContent.source.name.includes("国土地理院"));
