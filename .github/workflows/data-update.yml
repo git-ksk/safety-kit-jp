@@ -55,6 +55,9 @@ jobs:
         run: npm ci
 
       - name: Download and convert latest GSI data
+        # An explicit bash shell enables pipefail: tee must not hide
+        # a download or conversion failure from the following steps.
+        shell: bash
         run: |
           cp packages/data/data/manifest.json /tmp/old-manifest.json
           npm run update-data 2>&1 | tee /tmp/update-data.log
