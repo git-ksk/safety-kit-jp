@@ -22,7 +22,7 @@ test("PRIVACY.md names every outbound route", () => {
     "標高取得",
     "地震ハザード確率",
     "watcher のポーリング",
-    "watcher の通知（ntfy / Discord）",
+    "watcher の通知（ntfy / Discord / Slack）",
     "データ更新",
     "PWA",
     "MCP",

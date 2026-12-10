@@ -25,7 +25,7 @@ node packages/cli/dist/cli.js --help</code></pre>
 <tr><td><code>hazard</code></td><td><code>(--lat &lt;緯度&gt; --lon &lt;経度&gt; | --address &lt;住所&gt;) [--layers &lt;レイヤー,レイヤー&gt;] [--zoom &lt;2-17&gt;] [--include-landslide] [--json] [--quiet]</code></td><td>要（タイル）</td></tr>
 <tr><td><code>elevation</code></td><td><code>(--lat &lt;緯度&gt; --lon &lt;経度&gt; | --address &lt;住所&gt;) [--json] [--quiet]</code></td><td>要</td></tr>
 <tr><td><code>seismic</code></td><td><code>(--lat &lt;緯度&gt; --lon &lt;経度&gt; | --address &lt;住所&gt;) [--case AVR|MAX] [--json] [--quiet]</code></td><td>要</td></tr>
-<tr><td><code>watch</code></td><td><code>[--once] [--interval &lt;秒&gt;] [--area &lt;地域&gt; | --municipality &lt;市町村&gt;] [--place &lt;名前,緯度,経度,予報区[,半径km[,市町村]]&gt;]... [--min-scale &lt;震度&gt;] [--lang ja|easy|en] [--state &lt;パス&gt;] [--notify-initial] [--dry-run] [--test-notification] [--stdout] [--ntfy &lt;URL&gt;] [--discord &lt;URL&gt;] [--macos] [--min-urgency &lt;通知先&gt;=&lt;quiet|normal|critical&gt;[,...]]</code></td><td>要</td></tr>
+<tr><td><code>watch</code></td><td><code>[--once] [--interval &lt;秒&gt;] [--area &lt;地域&gt; | --municipality &lt;市町村&gt;] [--place &lt;名前,緯度,経度,予報区[,半径km[,市町村]]&gt;]... [--min-scale &lt;震度&gt;] [--lang ja|easy|en] [--state &lt;パス&gt;] [--notify-initial] [--dry-run] [--test-notification] [--stdout] [--ntfy &lt;URL&gt;] [--discord &lt;URL&gt;] [--slack &lt;URL&gt;] [--macos] [--min-urgency &lt;通知先&gt;=&lt;quiet|normal|critical&gt;[,...]]</code></td><td>要</td></tr>
 <tr><td><code>update-data</code></td><td>国土地理院から最新データを取得して同梱データを更新</td><td>要</td></tr>
 </table>
 <h2>例</h2>
@@ -65,7 +65,7 @@ node packages/cli/dist/cli.js shelters --lat 35.4657 --lon 139.6223 --limit 5 --
 <h2>--address について</h2>
 <p><a href="https://geocode.csis.u-tokyo.ac.jp/">CSISシンプルジオコーディング実験を利用</a>して座標に変換します。実験のため予告なく制限・停止する場合があります。同名候補で曖昧な場合（iConf=4）や下位の住所が一致していない可能性がある場合（iConf=3）は勝手に選ばず、候補と注意を表示して終了コード2で終了します（都道府県から詳しく指定してください）。<code>--lat/--lon</code> とは併用できません。座標指定時は住所検索の通信をしません。</p>
 <h2>watch について</h2>
-<p>既定5分間隔・最小60秒でポーリングし、警報・地震・津波警報等の新規発表・引き上げ・引き下げ・解除・取消・新しい地震だけを通知します。津波は全国一律に監視し、警報側の設定エラーでも津波通知は止まりません。初回はベースライン保存のみ（<code>--notify-initial</code> で通知）。<code>--once</code> は cron / launchd 用、<code>--dry-run</code> は送信も状態更新もせず内容だけ表示します。通知先URLは環境変数 <code>SAFETY_KIT_JP_NTFY_URL</code> / <code>SAFETY_KIT_JP_DISCORD_WEBHOOK_URL</code> でも指定でき、保存・ログ出力されません。状態ファイルの既定は <code>~/.safety-kit-jp/watch-state.json</code> です。詳細は<a href="guides.html">ウォッチャー / PWA ガイド</a>を参照してください。</p>
+<p>既定5分間隔・最小60秒でポーリングし、警報・地震・津波警報等の新規発表・引き上げ・引き下げ・解除・取消・新しい地震だけを通知します。津波は全国一律に監視し、警報側の設定エラーでも津波通知は止まりません。初回はベースライン保存のみ（<code>--notify-initial</code> で通知）。<code>--once</code> は cron / launchd 用、<code>--dry-run</code> は送信も状態更新もせず内容だけ表示します。通知先URLは環境変数 <code>SAFETY_KIT_JP_NTFY_URL</code> / <code>SAFETY_KIT_JP_DISCORD_WEBHOOK_URL</code> / <code>SAFETY_KIT_JP_SLACK_WEBHOOK_URL</code> でも指定でき、保存・ログ出力されません。状態ファイルの既定は <code>~/.safety-kit-jp/watch-state.json</code> です。詳細は<a href="guides.html">ウォッチャー / PWA ガイド</a>を参照してください。</p>
 
 </main>
 <footer><div class="wrap">

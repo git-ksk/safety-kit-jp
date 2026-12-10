@@ -409,6 +409,7 @@ async function postToSink(
   url: URL,
   init: { headers: Record<string, string>; body: string },
   options: HttpSinkOptions,
+  slackRateLimited?: (retryAfter: string | null) => void,
 ): Promise<SinkResult> {
   const timeout = resolveTimeoutMs(options.timeoutMs);
   if (!timeout.ok) return sinkErr(timeout.error.message);
@@ -432,7 +433,9 @@ async function postToSink(
     });
   } catch (e) {
     // Deliberately no URL here: the target URL is a credential.
-    return sinkErr(`${label} request failed: ${(e as Error)?.message ?? String(e)}`);
+    return sinkErr(slackRateLimited
+      ? `${label} request failed`
+      : `${label} request failed: ${(e as Error)?.message ?? String(e)}`);
   }
   if (typeof res !== "object" || res === null || typeof res.ok !== "boolean") {
     return sinkErr(`${label} request failed: fetch returned a malformed response`);
@@ -448,8 +451,21 @@ async function postToSink(
         "（リダイレクトしない最終URLを指定してください）",
     );
   }
+  if (slackRateLimited && res.status === 429) {
+    slackRateLimited(res.headers?.get?.("Retry-After") ?? null);
+    return sinkErr("Slack webhook request failed: HTTP 429 (rate limited)");
+  }
   if (!res.ok) {
     return sinkErr(`${label} request failed: HTTP ${res.status}`);
+  }
+  if (slackRateLimited) {
+    try {
+      if (res.status !== 200 || (await res.text()).trim() !== "ok") {
+        return sinkErr(`${label} request failed: delivery not acknowledged`);
+      }
+    } catch {
+      return sinkErr(`${label} request failed: delivery not acknowledged`);
+    }
   }
   return sinkOk();
 }
@@ -601,6 +617,89 @@ export function createDiscordSink(
             }),
           },
           options,
+        );
+      },
+    },
+    { name: "", url: "", retrievedAt: new Date().toISOString() },
+  );
+}
+
+/** Slack recommends keeping top-level text below 4,000 characters. */
+const SLACK_TEXT_LIMIT = 4000;
+
+// Escape Slack's control characters before measuring length. In particular,
+// external text like "<!channel>" cannot become an active Slack mention.
+function escapeSlackText(text: string): string {
+  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
+/** Opt-in Slack Incoming Webhook delivery, restricted to Slack HTTPS hosts. */
+export function createSlackSink(
+  webhookUrl: string,
+  options: HttpSinkOptions = {},
+): Result<NotificationSink> {
+  const parsed = parseHttpUrl(webhookUrl, "Slack webhook URL");
+  if (!parsed.ok) return parsed;
+  const url = parsed.data;
+  if (
+    url.protocol !== "https:" ||
+    !["hooks.slack.com", "hooks.slack-gov.com"].includes(url.hostname) ||
+    url.port || url.username || url.password || url.search || url.hash ||
+    !/^\/services\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+$/.test(url.pathname)
+  ) {
+    return err("invalid-input", "Slack webhook URL must be an official HTTPS Incoming Webhook URL");
+  }
+  const validOptions = validateHttpSinkOptions(options);
+  if (!validOptions.ok) return validOptions;
+  let retryNotBefore = 0;
+  return ok(
+    {
+      name: "slack",
+      async send(event) {
+        if (Date.now() < retryNotBefore) {
+          return sinkErr("Slack webhook delivery deferred by rate limit");
+        }
+        let text: string;
+        try {
+          text = escapeSlackText(formatEventMessage(event));
+          if (text.length > SLACK_TEXT_LIMIT) {
+            const parts = formatEventMessageParts(event, DISCORD_PLACES_LIMIT);
+            const marker = "…（本文を省略）";
+            const title = escapeSlackText(parts.title);
+            const tail = escapeSlackText(parts.tail);
+            const minimum = title.length + marker.length + tail.length + 2;
+            if (minimum > SLACK_TEXT_LIMIT) {
+              return sinkErr("Slack sink failed: not sending without title or attribution");
+            }
+            const room = SLACK_TEXT_LIMIT - minimum - 1;
+            let excerpt = "";
+            for (const char of parts.body) {
+              const escaped = escapeSlackText(char);
+              if (excerpt.length + escaped.length > room) break;
+              excerpt += escaped;
+            }
+            text = excerpt ? `${title}\n${excerpt}\n${marker}\n${tail}` : `${title}\n${marker}\n${tail}`;
+          }
+        } catch {
+          return sinkErr("Slack sink failed: invalid notification event");
+        }
+        return postToSink(
+          "Slack webhook",
+          url,
+          {
+            headers: { "content-type": "application/json" },
+            // Omit link_names; disable mrkdwn and all link previews.
+            body: JSON.stringify({ text, mrkdwn: false, unfurl_links: false, unfurl_media: false }),
+          },
+          options,
+          (retryAfter) => {
+            const seconds = retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) : NaN;
+            // An unexpected header still needs a quiet period. Track this
+            // only on this sink instance, never in logs or persistent state.
+            const now = Date.now();
+            const next = now + Math.max(1, seconds) * 1000;
+            retryNotBefore = Number.isSafeInteger(next) ? next : now + 60_000;
+          },
         );
       },
     },

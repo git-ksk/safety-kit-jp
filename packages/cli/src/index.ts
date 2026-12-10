@@ -43,6 +43,7 @@ import {
   createDiscordSink,
   createMacOsSink,
   createNtfySink,
+  createSlackSink,
   createStdoutSink,
   loadStateFile,
   parseRegisteredPlace,
@@ -194,6 +195,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
     "stdout",
     "ntfy",
     "discord",
+    "slack",
     "macos",
     "min-urgency",
   ],
@@ -346,7 +348,7 @@ function usage(): void {
   safety-kit-jp watch [--once] [--interval <秒>] [--area <地域> | --municipality <市町村>] [--min-scale <震度>] [--lang ja|easy|en]
                       [--place <名前,緯度,経度,予報区[,半径km[,市町村]]>]... [--state <パス>]
                       [--notify-initial] [--dry-run] [--test-notification]
-                      [--stdout] [--ntfy <URL>] [--discord <URL>] [--macos]
+                      [--stdout] [--ntfy <URL>] [--discord <URL>] [--slack <URL>] [--macos]
                       [--min-urgency <通知先>=<quiet|normal|critical>[,...]]
   safety-kit-jp update-data
 
@@ -441,7 +443,7 @@ typhoon は気象庁の台風解析・予報情報（電文VPTW60〜65）を随�
 暴風域・強風域・暴風警戒域の記載がないことは、暴風・強風の危険が
 ないことを意味しません。--limit は表示する電文件数の上限です。
 
-watch は警報・地震の新着をポーリングで検出し、ntfy / Discord /
+watch は警報・地震の新着をポーリングで検出し、ntfy / Discord / Slack /
 macOS通知へ中継します（既定は標準出力、5分間隔・最小60秒）。
 初回はベースラインとして状態を保存するだけで通知しません
 （--notify-initial で通知）。--once は cron / launchd 用に1回だけ
@@ -449,7 +451,7 @@ macOS通知へ中継します（既定は標準出力、5分間隔・最小60秒
 --test-notification はポーリングも状態ファイルの読み書きもせず、
 設定した通知先へテスト通知を1回だけ送って終了します（通知先設定の確認用）。
 通知先URLは環境変数 SAFETY_KIT_JP_NTFY_URL /
-SAFETY_KIT_JP_DISCORD_WEBHOOK_URL でも指定できます。状態ファイルの
+SAFETY_KIT_JP_DISCORD_WEBHOOK_URL / SAFETY_KIT_JP_SLACK_WEBHOOK_URL でも指定できます。状態ファイルの
 既定は ~/.safety-kit-jp/watch-state.json です。
 各通知には緊急度 quiet（気象注意報の新規発表・気象警報等の解除・
 震度3以下で津波の心配なし）/ normal（気象警報・震度4・津波注意報・
@@ -1587,6 +1589,16 @@ export async function main(
       opts.get("discord") || process.env.SAFETY_KIT_JP_DISCORD_WEBHOOK_URL;
     if (discordUrl) {
       const sink = createDiscordSink(discordUrl);
+      if (!sink.ok) {
+        console.error(`エラー (${sink.error.kind}): ${sink.error.message}`);
+        return 2;
+      }
+      sinks.push(sink.data);
+    }
+    const slackUrl =
+      opts.get("slack") || process.env.SAFETY_KIT_JP_SLACK_WEBHOOK_URL;
+    if (opts.has("slack") || slackUrl) {
+      const sink = createSlackSink(slackUrl ?? "");
       if (!sink.ok) {
         console.error(`エラー (${sink.error.kind}): ${sink.error.message}`);
         return 2;

@@ -71,7 +71,7 @@ timestamps, and never fabricates data on failure.
 | `@safety-kit-jp/shelters` | オフライン避難所検索（距離順・災害種別フィルタ・ペット同行可否フィルタ） |
 | `@safety-kit-jp/cli` | コマンドラインインターフェース |
 | `@safety-kit-jp/mcp` | MCPアダプタ（避難所検索・警報・地震・津波警報等・ハザード判定・住所ジオコーディング・標高取得・地震ハザード確率をMCPツールとして公開） |
-| `@safety-kit-jp/watcher` | プッシュ中継ウォッチャー（警報・地震・津波警報等の新着をポーリング検出し ntfy / Discord / macOS通知へ中継） |
+| `@safety-kit-jp/watcher` | プッシュ中継ウォッチャー（警報・地震・津波警報等の新着をポーリング検出し ntfy / Discord / Slack / macOS通知へ中継） |
 | `@safety-kit-jp/pwa` | オフラインPWA（同梱避難所データを端末に保存し、通信が落ちても近くの避難場所を検索できるWebアプリ） |
 
 データ更新とコード更新のリリースサイクルを分離するため、データは
@@ -329,13 +329,13 @@ AIエージェントから避難所検索・警報・地震・津波警報等・
 
 CLI / MCP のプル型では「気づかせる」ことができないため、警報・地震の
 新着（新規発表・解除・新しい地震）をポーリングで検出し、ntfy /
-Discord / macOS通知へ中継する `@safety-kit-jp/watcher` を用意しています
+Discord / Slack / macOS通知へ中継する `@safety-kit-jp/watcher` を用意しています
 （CLI の `watch` サブコマンド）。既定5分間隔・最小60秒（P2P地震情報の
 レート制限と気象庁フィードへの配慮）、状態ファイルで差分を取り、
 初回はベースラインとして通知しません。取得に失敗したサイクルは
 状態を変えずにスキップします（fail-closed）。通知先URLはCLI引数か
 環境変数からだけ受け取り、保存・ログ出力しません。HTTP通知先
-（ntfy / Discord）はリダイレクトを追従せず、3xxを返すURLは
+（ntfy / Discord / Slack）はリダイレクトを追従せず、3xxを返すURLは
 送信失敗になるため、リダイレクトしない最終URLを指定してください。各通知には緊急度
 （`quiet` 静かな通知／`normal` 通常／`critical` 重大）が付き、ntfy の
 priority・macOS通知の音・タイトルの【重大】前置で鳴り分けます。

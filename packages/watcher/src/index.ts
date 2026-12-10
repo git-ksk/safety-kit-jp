@@ -45,6 +45,7 @@ export {
   createDiscordSink,
   createMacOsSink,
   createNtfySink,
+  createSlackSink,
   createStdoutSink,
   formatEventMessage,
   isNotificationUrgency,

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   createDiscordSink,
+  createSlackSink,
   createMacOsSink,
   createNtfySink,
   createStdoutSink,
@@ -3326,4 +3327,177 @@ test("parseState: contradictory tsunami snapshot rejected; save/load round-trip 
     mutate(bad.tsunami);
     assert.equal(parseState(JSON.stringify(bad)).ok, false);
   }
+});
+
+const slackTestUrl = "https://hooks.slack.com/services/TMOCK/BMOCK/SECRET-MOCK";
+
+test("slack sink escapes mentions, truncates only body, and retains attribution", async () => {
+  const calls = [];
+  const sink = createSlackSink(slackTestUrl, {
+    fetchFn: async (url, init) => {
+      calls.push({ url, init });
+      return new Response("ok");
+    },
+  });
+  assert.equal(sink.ok, true);
+  const [event] = diffState(null, [heavyRain], [], sources, { notifyInitial: true });
+  assert.equal((await sink.data.send({ ...event, body: "<!channel> @here & " + "😺<".repeat(5000) })).ok, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, slackTestUrl);
+  assert.equal(calls[0].init.redirect, "manual");
+  assert.equal(calls[0].init.method, "POST");
+  const payload = JSON.parse(calls[0].init.body);
+  assert.equal(payload.mrkdwn, false);
+  assert.equal(payload.unfurl_links, false);
+  assert.equal(payload.unfurl_media, false);
+  assert.equal(payload.link_names, undefined);
+  assert.match(payload.text, /&lt;!channel&gt; @here &amp;/);
+  assert.doesNotMatch(payload.text, /<!channel>/);
+  assert.ok(payload.text.length <= 4000);
+  assert.match(payload.text, /本文を省略/);
+  assert.match(payload.text, /出典: 気象庁/);
+  assert.match(payload.text, /公式の緊急速報の代替ではありません/);
+});
+
+test("slack refuses nonofficial URLs, redirects, unacknowledged sends and credential leaks", async () => {
+  for (const bad of [
+    "http://hooks.slack.com/services/T/B/S",
+    "https://hooks.slack.com.evil.invalid/services/T/B/S",
+    "https://hooks.slack.com/services/T/B/S?secret=S",
+    "https://user:pass@hooks.slack.com/services/T/B/S",
+    "https://hooks.slack.com/services/T/B",
+  ]) assert.equal(createSlackSink(bad).ok, false);
+  assert.equal(createSlackSink(slackTestUrl.replace("slack.com", "slack-gov.com")).ok, true);
+
+  const [event] = diffState(null, [heavyRain], [], sources, { notifyInitial: true });
+  for (const fetchFn of [
+    async () => new Response(null, { status: 307, headers: { location: slackTestUrl } }),
+    async () => new Response(slackTestUrl, { status: 400 }),
+    async () => new Response(slackTestUrl, { status: 200 }),
+    async () => { throw new Error(slackTestUrl); },
+  ]) {
+    const result = await createSlackSink(slackTestUrl, { fetchFn }).data.send(event);
+    assert.equal(result.ok, false);
+    assert.doesNotMatch(result.error, /SECRET-MOCK/);
+  }
+  let attempted = 0;
+  const sink = createSlackSink(slackTestUrl, {
+    fetchFn: async () => { attempted++; return new Response("ok"); },
+  });
+  assert.equal((await sink.data.send({ ...event, title: "<".repeat(4000) })).ok, false);
+  assert.equal(attempted, 0);
+});
+
+test("slack honors Retry-After before sending to the same sink again", async (t) => {
+  let now = 100_000;
+  t.mock.method(Date, "now", () => now);
+  let calls = 0;
+  const sink = createSlackSink(slackTestUrl, {
+    fetchFn: async () => {
+      calls++;
+      return calls === 1
+        ? new Response(null, { status: 429, headers: { "Retry-After": "90" } })
+        : new Response("ok");
+    },
+  });
+  const [event] = diffState(null, [heavyRain], [], sources, { notifyInitial: true });
+  const limited = await sink.data.send(event);
+  assert.equal(limited.ok, false);
+  assert.match(limited.error, /429/);
+  now += 89_999;
+  assert.equal((await sink.data.send(event)).ok, false);
+  assert.equal(calls, 1);
+  now++;
+  assert.equal((await sink.data.send(event)).ok, true);
+  assert.equal(calls, 2);
+});
+
+test("pollOnce: only Slack retries after a transport failure, and its webhook stays out of state and logs", async () => {
+  const delivered = [];
+  const printed = [];
+  const logs = [];
+  let attempts = 0;
+  const slack = createSlackSink(slackTestUrl, {
+    fetchFn: async (url, init) => {
+      assert.equal(url, slackTestUrl);
+      assert.equal(init.method, "POST");
+      if (++attempts === 1) throw new Error("failed to connect to " + url);
+      delivered.push(JSON.parse(init.body).text);
+      return new Response("ok");
+    },
+  });
+  assert.equal(slack.ok, true);
+  const config = {
+    sinks: [slack.data, createStdoutSink((line) => printed.push(line))],
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    log: (line) => logs.push(line),
+  };
+  const first = await pollOnce({ ...config, prev: snapshotState([], []) });
+  assert.equal(first.events.length, 1);
+  assert.equal(attempts, 1);
+  assert.equal(printed.length, 1);
+  assert.equal(delivered.length, 0);
+  assert.equal(first.sinkFailures.length, 1);
+  const wire = serializeState(first.nextState);
+  assert.doesNotMatch(wire, /SECRET-MOCK|hooks\.slack\.com/);
+  assert.doesNotMatch(JSON.stringify(first.sinkFailures), /SECRET-MOCK|hooks\.slack\.com/);
+  const disk = parseState(wire);
+  assert.equal(disk.ok, true);
+  assert.deepEqual(disk.data.pending.map((entry) => [entry.sink, entry.attempts]), [["slack", 1]]);
+
+  const second = await pollOnce({ ...config, prev: disk.data });
+  assert.equal(second.events.length, 0);
+  assert.equal(second.sinkFailures.length, 0);
+  assert.equal(second.pendingNotifications, 0);
+  assert.equal(second.nextState.pending, undefined);
+  assert.equal(attempts, 2);
+  assert.equal(printed.length, 1);
+  assert.equal(delivered.length, 1);
+  assert.match(delivered[0], /大雨警報/);
+  assert.doesNotMatch(logs.join("\n"), /SECRET-MOCK|hooks\.slack\.com/);
+});
+
+test("pollOnce: Slack 429 stops Slack posts for remaining events, not other sink deliveries", async (t) => {
+  let now = Date.parse("2026-12-09T12:00:00.000Z");
+  t.mock.method(Date, "now", () => now);
+  const delivered = [];
+  const printed = [];
+  let requests = 0;
+  const slack = createSlackSink(slackTestUrl, {
+    fetchFn: async (_url, init) => {
+      if (++requests === 1) {
+        return new Response(null, { status: 429, headers: { "Retry-After": "90" } });
+      }
+      delivered.push(JSON.parse(init.body).text);
+      return new Response("ok");
+    },
+  });
+  assert.equal(slack.ok, true);
+  const config = {
+    sinks: [slack.data, createStdoutSink((line) => printed.push(line))],
+    fetchWarnings: okWarnings([heavyRain, strongWind]),
+    fetchQuakes: okQuakes([]),
+    now: () => new Date(now),
+    log: () => {},
+  };
+  const first = await pollOnce({ ...config, prev: snapshotState([], []) });
+  assert.equal(first.events.length, 2);
+  assert.equal(first.pendingNotifications, 2);
+  assert.ok(first.nextState.pending.every((entry) => entry.sink === "slack"));
+  assert.deepEqual(first.sinkFailures.map((failure) => failure.sink), ["slack", "slack"]);
+  assert.equal(requests, 1);
+  assert.equal(printed.length, 2);
+  assert.deepEqual(delivered, []);
+
+  now += 90_000;
+  const retry = await pollOnce({ ...config, prev: first.nextState });
+  assert.equal(retry.events.length, 0);
+  assert.equal(retry.pendingNotifications, 0);
+  assert.equal(retry.nextState.pending, undefined);
+  assert.equal(requests, 3);
+  assert.equal(printed.length, 2);
+  assert.equal(delivered.length, 2);
+  assert.ok(delivered.some((line) => line.includes(heavyRain.kindName)));
+  assert.ok(delivered.some((line) => line.includes(strongWind.kindName)));
 });

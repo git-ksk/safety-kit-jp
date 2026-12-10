@@ -10,6 +10,8 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 
 ### 追加
 
+- watcherにSlack Incoming Webhook通知先を追加（CLI `--slack` / 環境変数 `SAFETY_KIT_JP_SLACK_WEBHOOK_URL`）。メンション・リンクプレビュー・リダイレクト無効、出典・免責を保持。
+
 - オフライン避難所検索（`@safety-kit-jp/shelters` + 同梱データ
   `@safety-kit-jp/data`、都道府県別JSON、出典・取得日付き、鮮度表示）
 - 気象庁警報・注意報、P2P地震情報の取得（`@safety-kit-jp/core`、

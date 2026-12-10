@@ -446,7 +446,7 @@ globalThis.fetch = async (input, init = {}) => {
 
   // Notification sinks (ntfy / Discord): tests only ever pass
   // example.invalid URLs. Success unless the scenario says otherwise.
-  if (method === "POST" && u.hostname.endsWith(".invalid")) {
+  if (method === "POST" && (u.hostname.endsWith(".invalid") || url === "https://hooks.slack.com/services/TMOCK/BMOCK/SECRET-MOCK")) {
     return scenario === "sink-error"
       ? new Response("sink error (CLI test stub)", { status: 500 })
       : new Response("ok", { status: 200 });
