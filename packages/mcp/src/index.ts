@@ -281,10 +281,9 @@ export const TOOLS = [
       "予報 forecasts（予報円中心 center・半径 forecastCircleRadiusKm・暴風警戒域 stormWarningArea）を含む。" +
       "予報円は中心が入る確率70%の円で台風の大きさではなく、暴風域・強風域・暴風警戒域の記載がないことは" +
       "暴風・強風の危険がないことを意味しない。ended=true は消滅等として発表された最終電文で現在の台風ではなく、" +
-      "残存する風雨等の危険がないことも意味しない。stale=true は発表から6時間以上過ぎた電文（鮮度注意）で" +
-      "現在の位置・勢力とは限らない。activeCount / endedCount / cancelledCount / excludedStaleCount は" +
-      "フィード全体の件数で、limit で切り詰めても変わらない（excludedStaleCount は最新電文より6時間超古く" +
-      "現在の電文として返さなかった件数で、消滅したとは限らない）。feedCoverage は確認したフィード範囲。" +
+      "残存する風雨等の危険がないことも意味しない。発表から6時間超の電文は staleBulletins に番号・最終発表時刻等のみを返し、" +
+      "最新状況は未確認。古い実況や予報を返さず、activeCount / endedCount に含めない。" +
+      "limit は typhoons にのみ適用され、フィード全体の件数や staleBulletins は変わらない。feedCoverage は確認したフィード範囲。" +
       "limit で切り詰める場合もこの順序で残し、totalCount / truncated /" +
       "truncatedCount / omittedActiveCount / omittedEndedCount で省略分を示す。出典：気象庁。",
     inputSchema: {

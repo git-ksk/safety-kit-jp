@@ -1414,14 +1414,13 @@ test("typhoon with no bulletin in feed does not claim no typhoon", () => {
   assert.doesNotMatch(r.stdout, /接近していません。/);
 });
 
-test("typhoon ended + stale bulletin is caveated, not shown as current", () => {
+test("typhoon lists old final bulletins separately without old forecasts", () => {
   const r = run(["typhoon"], { scenario: "typhoon-ended" });
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /消滅等 1件/);
-  assert.match(r.stdout, /付加事項: 台風消滅（温帯低気圧化）/);
-  assert.match(r.stdout, /消滅等（ended）として発表された最終電文です/);
-  assert.match(r.stdout, /鮮度注意/);
-  assert.match(r.stdout, /予報: 電文に記載なし（今後の進路・接近の有無は不明です）/);
+  assert.match(r.stdout, /消滅等フラグなし 0件/);
+  assert.match(r.stdout, /最新状況は未確認（鮮度注意/);
+  assert.match(r.stdout, /最終発表: .*（最終電文では消滅等）/);
+  assert.doesNotMatch(r.stdout, /予報24時間後|実況 .*中心/);
 });
 
 test("typhoon cancelled bulletin is not dissipation or all-clear", () => {

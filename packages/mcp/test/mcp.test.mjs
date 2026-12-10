@@ -184,15 +184,15 @@ const deps = {
           infoType: "発表",
           eventId: "TC2603",
           ended: false,
-          stale: true,
-          reportDateTime: "2026-12-09T21:00:00+09:00",
+          stale: false,
+          reportDateTime: "2026-12-10T01:00:00+09:00",
           forecasts: [],
         },
       ],
       activeCount: 2,
       endedCount: 1,
       cancelledCount: 0,
-      excludedStaleCount: 0,
+      staleBulletins: [{ eventId: "TC2604", reportDateTime: "2026-12-09T21:00:00+09:00", ended: false }],
       skippedNonOperational: 0,
       feedCoverage: { entriesChecked: 400 },
     },
@@ -818,6 +818,7 @@ test("get_typhoons limit keeps not-ended bulletins first with omitted counts", a
   assert.equal(sc.data.truncatedCount, 2);
   assert.equal(sc.data.omittedActiveCount, 1);
   assert.equal(sc.data.omittedEndedCount, 1);
+  assert.deepEqual(sc.data.staleBulletins, [{ eventId: "TC2604", reportDateTime: "2026-12-09T21:00:00+09:00", ended: false }]);
   // Feed-level counts are unchanged by truncation.
   assert.equal(sc.data.activeCount, 2);
   assert.equal(sc.data.endedCount, 1);

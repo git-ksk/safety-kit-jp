@@ -1268,11 +1268,15 @@ export async function main(
         `※ 訓練・試験電文 ${data.skippedNonOperational}件は除きました。`,
       );
     }
-    if (data.excludedStaleCount > 0) {
-      console.log(
-        `※ 最新の電文より6時間超古い電文 ${data.excludedStaleCount}件は` +
-          "現在の電文として表示していません（消滅したとは限りません）。",
-      );
+    if (data.staleBulletins.length > 0) {
+      console.log("最新状況は未確認（鮮度注意。発表から6時間超）:");
+      for (const b of data.staleBulletins) {
+        const identifier = b.number ? `台風第${b.number}号` : b.eventId ?? "番号不明";
+        console.log(
+          `- ${identifier} 最終発表: ${b.reportDateTime ?? "不明"}` +
+            (b.ended ? "（最終電文では消滅等）" : ""),
+        );
+      }
     }
     if (data.stale) {
       console.log(
@@ -1325,12 +1329,6 @@ export async function main(
         console.log(
           "  ※ 消滅等（ended）として発表された最終電文です。現在の台風として" +
             "扱わず、残存する風雨等の危険がないことも意味しません。",
-        );
-      }
-      if (b.stale) {
-        console.log(
-          "  ⚠ この電文は発表から6時間以上過ぎています（鮮度注意）。" +
-            "現在の位置・勢力とは限らないものとして公式情報をご確認ください。",
         );
       }
       if (b.analysis) {

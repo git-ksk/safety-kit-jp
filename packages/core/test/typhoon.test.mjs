@@ -314,7 +314,7 @@ test("getTyphoons: fetch failure is an error, never an empty result", async () =
   assert.equal(res.source.name, "気象庁");
 });
 
-test("getTyphoons: stale bulletin flagged; much older cyclone excluded", async () => {
+test("getTyphoons: stale bulletins are retained as metadata when all data is old", async () => {
   const feed = feedXml([
     { updated: isoHoursAgo(10), link: url60 },
     { updated: isoHoursAgo(20), link: url61 },
@@ -331,11 +331,29 @@ test("getTyphoons: stale bulletin flagged; much older cyclone excluded", async (
   });
   assert.equal(res.ok, true);
   assert.equal(res.data.state, "bulletins-in-feed");
-  assert.equal(res.data.typhoons.length, 1);
-  assert.equal(res.data.typhoons[0].eventId, "TC2608");
-  assert.equal(res.data.typhoons[0].stale, true);
+  assert.deepEqual(res.data.typhoons, []);
+  assert.equal(res.data.activeCount, 0);
   assert.equal(res.data.stale, true);
-  assert.equal(res.data.excludedStaleCount, 1);
+  assert.deepEqual(res.data.staleBulletins.map((b) => b.eventId), ["TC2608", "TC2607"]);
+  assert.ok(res.data.staleBulletins.every((b) =>
+    b.reportDateTime && !("analysis" in b) && !("forecasts" in b)));
+});
+
+test("getTyphoons: current and stale cyclones stay distinct", async () => {
+  const fresh = isoHoursAgo(2);
+  const old = isoHoursAgo(7);
+  const res = await getTyphoons({
+    feedUrl: FEED_URL,
+    fetchFn: fetchFor(feedXml([{ updated: fresh, link: url60 }, { updated: old, link: url61 }]), {
+      [url60]: bulletinXml({ reportDateTime: fresh }),
+      [url61]: bulletinXml({ reportDateTime: old, eventId: "TC2609" }),
+    }),
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.data.activeCount, 1);
+  assert.equal(res.data.stale, false);
+  assert.deepEqual(res.data.typhoons.map((b) => b.eventId), ["TC2608"]);
+  assert.deepEqual(res.data.staleBulletins.map((b) => [b.eventId, b.reportDateTime]), [["TC2609", old]]);
 });
 
 test("getTyphoons: cancellation is its own state; training skipped", async () => {

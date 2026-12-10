@@ -56,11 +56,9 @@ import { parseFeed } from "./warnings.js";
  *   台風発生の可能性が小さくなった is kept but flagged `ended`;
  *   it is never counted as an active typhoon, and its (possibly
  *   omitted) centre/wind fields stay absent rather than fabricated.
- * - Freshness: a bulletin older than 6h (two missed 3-hourly cycles)
- *   is flagged `stale`. Bulletins more than 6h older than the newest
- *   bulletin in the feed are excluded as no longer current (counted
- *   in `excludedStaleCount`) — an active cyclone would have been
- *   re-issued, but exclusion is not asserted as dissipation.
+ * - Freshness: evaluate each bulletin against the current time. When
+ *   older than 6h, retain identification and publication time separately
+ *   from current results; never present an old track as current.
  * - Numbers are kept only when present, finite and in the official
  *   value range, in the metric unit (km, km/h, m/s, hPa); the
  *   duplicate knot/nautical-mile expressions are not converted.
@@ -203,9 +201,14 @@ export interface TyphoonBulletin {
  * explicitly NOT "no typhoon exists / no approach".
  */
 export type TyphoonsState =
-  | "bulletins-in-feed" // ≥1 current (possibly ended/stale) bulletin
+  | "bulletins-in-feed" // ≥1 non-cancellation bulletin, including stale-only results
   | "cancelled" // only cancellation(s) for the newest cyclone(s)
   | "no-bulletin-in-feed"; // no VPTW60–65 in the long-term feed window
+
+export type StaleTyphoonBulletin = Pick<
+  TyphoonBulletin,
+  "eventId" | "number" | "reportDateTime" | "ended"
+>;
 
 export interface TyphoonsData {
   state: TyphoonsState;
@@ -217,12 +220,9 @@ export interface TyphoonsData {
   endedCount: number;
   /** Cyclones whose newest bulletin is a 取消 (not in `typhoons`). */
   cancelledCount: number;
-  /**
-   * Bulletins excluded for being >6h older than the newest bulletin
-   * (no longer current; NOT asserted to have dissipated).
-   */
-  excludedStaleCount: number;
-  /** True when the newest included bulletin is stale (>6h old). */
+  /** Older bulletins, without positions or forecasts. */
+  staleBulletins: StaleTyphoonBulletin[];
+  /** True if all non-cancellation bulletins are stale (>6h old). */
   stale?: boolean;
   /** Non-operational （訓練/試験） bulletins skipped while searching. */
   skippedNonOperational: number;
@@ -733,7 +733,7 @@ export async function getTyphoons(
     activeCount: 0,
     endedCount: 0,
     cancelledCount: 0,
-    excludedStaleCount: 0,
+    staleBulletins: [],
     skippedNonOperational: 0,
     feedCoverage,
     ...extra,
@@ -867,26 +867,27 @@ export async function getTyphoons(
       byEvent.set(key, b);
     }
   }
-  const newestMs = Math.max(
-    ...[...byEvent.values()].map((b) => Date.parse(b.reportDateTime as string)),
-  );
   const now = Date.now();
   const typhoons: TyphoonBulletin[] = [];
+  const staleBulletins: StaleTyphoonBulletin[] = [];
   let cancelledCount = 0;
-  let excludedStaleCount = 0;
   for (const b of byEvent.values()) {
-    const ms = Date.parse(b.reportDateTime as string);
-    if (newestMs - ms > STALE_BULLETIN_MS) {
-      excludedStaleCount++;
-      continue;
-    }
     if (b.infoType === "取消") {
       cancelledCount++;
-      continue;
+    } else if (now - Date.parse(b.reportDateTime as string) > STALE_BULLETIN_MS) {
+      staleBulletins.push({
+        eventId: b.eventId,
+        number: b.number,
+        reportDateTime: b.reportDateTime,
+        ended: b.ended,
+      });
+    } else {
+      typhoons.push({ ...b, stale: false });
     }
-    b.stale = now - ms > STALE_BULLETIN_MS;
-    typhoons.push(b);
   }
+  staleBulletins.sort((a, b) =>
+    Date.parse(b.reportDateTime as string) - Date.parse(a.reportDateTime as string),
+  );
   typhoons.sort(
     (a, b) =>
       Date.parse(b.reportDateTime as string) -
@@ -895,7 +896,7 @@ export async function getTyphoons(
   const endedCount = typhoons.filter((t) => t.ended).length;
   const data: TyphoonsData = {
     state:
-      typhoons.length > 0
+      typhoons.length + staleBulletins.length > 0
         ? "bulletins-in-feed"
         : cancelledCount > 0
           ? "cancelled"
@@ -904,9 +905,9 @@ export async function getTyphoons(
     activeCount: typhoons.length - endedCount,
     endedCount,
     cancelledCount,
-    excludedStaleCount,
-    ...(typhoons.length > 0
-      ? { stale: now - newestMs > STALE_BULLETIN_MS }
+    staleBulletins,
+    ...(typhoons.length + staleBulletins.length > 0
+      ? { stale: typhoons.length === 0 }
       : {}),
     skippedNonOperational,
     feedCoverage,

@@ -267,7 +267,8 @@ if (tsunami.ok) {
 // 台風解析・予報情報（VPTW60〜65、随時長期フィード extra_l.xml）。
 // 複数台風は typhoons 配列で返る。電文なし（no-bulletin-in-feed）・
 // 取消（cancelled）・消滅（ended）・鮮度注意（stale、発表から6時間超）は
-// 「台風なし／接近なし」ではない。予報円は中心が70%の確率で入る円
+// 「台風なし／接近なし」ではない。古い電文は staleBulletins に番号・最終発表時刻等のみを返し、
+// 現在の件数に含めません。予報円は中心が70%の確率で入る円
 const typhoons = await getTyphoons();
 if (typhoons.ok) {
   console.log(typhoons.data.state, typhoons.data.activeCount);
