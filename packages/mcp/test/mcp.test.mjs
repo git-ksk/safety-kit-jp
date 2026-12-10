@@ -137,6 +137,68 @@ const deps = {
       disclaimer: DISCLAIMER,
     };
   },
+  getTyphoons: async () => ({
+    ok: true,
+    data: {
+      state: "bulletins-in-feed",
+      typhoons: [
+        {
+          title: "台風解析・予報情報",
+          status: "通常",
+          infoType: "発表",
+          eventId: "TC2601",
+          number: "2601",
+          name: "ENDEDONE",
+          remark: "台風消滅（温帯低気圧化）",
+          ended: true,
+          reportDateTime: "2026-12-10T09:00:00+09:00",
+          forecasts: [],
+        },
+        {
+          title: "台風解析・予報情報",
+          status: "通常",
+          infoType: "発表",
+          eventId: "TC2602",
+          number: "2602",
+          name: "ACTIVEONE",
+          ended: false,
+          reportDateTime: "2026-12-10T06:00:00+09:00",
+          analysis: {
+            validTime: "2026-12-10T06:00:00+09:00",
+            cycloneClass: "台風",
+            center: { lat: 20.0, lon: 130.0 },
+            windAreas: [],
+          },
+          forecasts: [
+            {
+              validTime: "2026-12-11T06:00:00+09:00",
+              forecastHours: 24,
+              center: { lat: 22.0, lon: 131.0 },
+              forecastCircleRadiusKm: 120,
+            },
+          ],
+        },
+        {
+          title: "台風解析・予報情報",
+          status: "通常",
+          infoType: "発表",
+          eventId: "TC2603",
+          ended: false,
+          stale: true,
+          reportDateTime: "2026-12-09T21:00:00+09:00",
+          forecasts: [],
+        },
+      ],
+      activeCount: 2,
+      endedCount: 1,
+      cancelledCount: 0,
+      excludedStaleCount: 0,
+      skippedNonOperational: 0,
+      feedCoverage: { entriesChecked: 400 },
+    },
+    source,
+    disclaimer: DISCLAIMER,
+  }),
   getHazardAt: async (opts) => ({
     ok: true,
     data: {
@@ -250,17 +312,17 @@ test("notifications are not answered; ping and unknown methods behave", async ()
   assert.equal(invalid.error.code, -32600);
 });
 
-test("tools/list exposes the eight read-only tools with strict schemas", async () => {
+test("tools/list exposes the nine read-only tools with strict schemas", async () => {
   const res = await handleMessage(req(6, "tools/list"), deps);
   assert.deepEqual(
     res.result.tools.map((t) => t.name),
-    ["search_shelters", "get_warnings", "get_quakes", "get_tsunami", "get_hazard", "geocode_address", "get_elevation", "get_seismic_hazard"],
+    ["search_shelters", "get_warnings", "get_quakes", "get_tsunami", "get_typhoons", "get_hazard", "geocode_address", "get_elevation", "get_seismic_hazard"],
   );
   for (const tool of res.result.tools) {
     assert.equal(tool.inputSchema.additionalProperties, false);
     assert.equal(tool.annotations.readOnlyHint, true);
   }
-  assert.equal(TOOLS.length, 8);
+  assert.equal(TOOLS.length, 9);
 });
 
 test("search_shelters returns structured data with source and disclaimer", async () => {
@@ -557,7 +619,7 @@ test("stdio server answers initialize/tools/list and an offline shelter search",
   const lines = proc.stdout.trim().split("\n").map((l) => JSON.parse(l));
   assert.equal(lines.length, 3); // notification produced no response
   assert.equal(lines[0].result.serverInfo.name, "safety-kit-jp");
-  assert.equal(lines[1].result.tools.length, 8);
+  assert.equal(lines[1].result.tools.length, 9);
   assert.equal(lines[2].result.isError, false);
   assert.equal(lines[2].result.structuredContent.data.hits.length, 1);
   assert.ok(lines[2].result.structuredContent.source.name.includes("国土地理院"));
@@ -709,4 +771,81 @@ test("get_tsunami limit truncates in severity order with omitted counts", async 
   const shelter = tools.result.tools.find((t) => t.name === "search_shelters");
   assert.match(shelter.description, /加工して作成/);
   assert.match(shelter.description, /source\.retrievedAt/);
+});
+
+test("get_typhoons returns state, bulletins and feed coverage verbatim", async () => {
+  const res = await handleMessage(
+    req(50, "tools/call", { name: "get_typhoons", arguments: {} }),
+    deps,
+  );
+  const sc = res.result.structuredContent;
+  assert.equal(sc.ok, true);
+  assert.equal(sc.data.state, "bulletins-in-feed");
+  assert.equal(sc.data.activeCount, 2);
+  assert.equal(sc.data.endedCount, 1);
+  assert.equal(sc.data.feedCoverage.entriesChecked, 400);
+  // Not-ended bulletins come first (newest first within each group),
+  // so an ended bulletin never leads the list; nothing is omitted.
+  assert.deepEqual(
+    sc.data.typhoons.map((b) => b.eventId),
+    ["TC2602", "TC2603", "TC2601"],
+  );
+  assert.equal(sc.data.totalCount, 3);
+  assert.equal(sc.data.truncated, false);
+  assert.equal(sc.data.truncatedCount, 0);
+  assert.equal(sc.data.typhoons[0].forecasts[0].forecastCircleRadiusKm, 120);
+  assert.ok(sc.disclaimer.includes("公式の緊急速報"));
+  assert.equal(sc.source.name, source.name);
+  const tool = TOOLS.find((t) => t.name === "get_typhoons");
+  assert.ok(tool.description.includes("台風が存在しない・接近していない証明ではない"));
+  assert.ok(tool.description.includes("確率70%"));
+});
+
+test("get_typhoons limit keeps not-ended bulletins first with omitted counts", async () => {
+  const res = await handleMessage(
+    req(51, "tools/call", { name: "get_typhoons", arguments: { limit: 1 } }),
+    deps,
+  );
+  const sc = res.result.structuredContent;
+  assert.equal(sc.ok, true);
+  // The newest bulletin is ended; truncation must not keep it while
+  // dropping a current cyclone.
+  assert.deepEqual(
+    sc.data.typhoons.map((b) => b.eventId),
+    ["TC2602"],
+  );
+  assert.equal(sc.data.truncated, true);
+  assert.equal(sc.data.truncatedCount, 2);
+  assert.equal(sc.data.omittedActiveCount, 1);
+  assert.equal(sc.data.omittedEndedCount, 1);
+  // Feed-level counts are unchanged by truncation.
+  assert.equal(sc.data.activeCount, 2);
+  assert.equal(sc.data.endedCount, 1);
+});
+
+test("get_typhoons rejects invalid arguments and passes fetch errors through", async () => {
+  for (const args of [{ limit: 0 }, { limit: 101 }, { limit: 1.5 }, { area: "x" }]) {
+    const res = await handleMessage(
+      req(52, "tools/call", { name: "get_typhoons", arguments: args }),
+      deps,
+    );
+    assert.equal(res.result.isError, true, JSON.stringify(args));
+    assert.equal(res.result.structuredContent.error.kind, "invalid-input");
+  }
+  const failing = {
+    ...deps,
+    getTyphoons: async () => ({
+      ok: false,
+      error: { kind: "network", message: "offline in test" },
+      source,
+      disclaimer: DISCLAIMER,
+    }),
+  };
+  const res = await handleMessage(
+    req(53, "tools/call", { name: "get_typhoons", arguments: {} }),
+    failing,
+  );
+  assert.equal(res.result.isError, true);
+  assert.equal(res.result.structuredContent.error.kind, "network");
+  assert.equal(res.result.structuredContent.source.name, source.name);
 });

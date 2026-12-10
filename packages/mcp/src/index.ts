@@ -10,6 +10,7 @@ import {
   getQuakes,
   getSeismicHazard,
   getTsunami,
+  getTyphoons,
   getWarnings,
   isWarningLocale,
   type DisasterType,
@@ -21,6 +22,7 @@ import {
   type GetQuakesOptions,
   type GetSeismicHazardOptions,
   type GetTsunamiOptions,
+  type GetTyphoonsOptions,
   type GetWarningsOptions,
   type HazardAtPoint,
   type HazardLayerId,
@@ -29,6 +31,7 @@ import {
   type SeismicHazardData,
   type SeismicHazardPoint,
   type TsunamiData,
+  type TyphoonsData,
   type Result,
   type SourceInfo,
   type WarningLocale,
@@ -64,6 +67,10 @@ import {
  * - get_tsunami reports "no-bulletin-in-feed" / "cancelled" /
  *   expired forecast-only bulletins as exactly that, never as an
  *   all-clear; qualitative heights （巨大/高い） stay non-numeric.
+ * - get_typhoons reports "no-bulletin-in-feed" / "cancelled" /
+ *   ended / stale bulletins as exactly that, never as "no typhoon /
+ *   no approach"; the forecast circle is a 70% center-probability
+ *   circle, not the storm's size.
  */
 
 /** Shared general disclaimer (core GENERAL_DISCLAIMER), re-exported. */
@@ -89,6 +96,7 @@ export interface McpDeps {
   getWarnings: (options: GetWarningsOptions) => Promise<Result<WarningsData>>;
   getQuakes: (options: GetQuakesOptions) => Promise<Result<Quake[]>>;
   getTsunami: (options: GetTsunamiOptions) => Promise<Result<TsunamiData>>;
+  getTyphoons: (options: GetTyphoonsOptions) => Promise<Result<TyphoonsData>>;
   getHazardAt: (options: GetHazardOptions) => Promise<Result<HazardAtPoint>>;
   geocodeAddress: (
     address: string,
@@ -106,6 +114,7 @@ export const defaultDeps: McpDeps = {
   getWarnings,
   getQuakes,
   getTsunami,
+  getTyphoons,
   getHazardAt,
   geocodeAddress,
   getElevation,
@@ -255,6 +264,38 @@ export const TOOLS = [
           description: "津波予報区名の完全一致・前方一致または予報区コードの完全一致（複数一致はエラー）",
         },
         limit: { type: "integer", minimum: 1, maximum: 1000, default: 100 },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  {
+    name: "get_typhoons",
+    description:
+      "気象庁の台風解析・予報情報（電文VPTW60〜65、5日予報）の現在状態を取得する" +
+      "（防災情報XML随時長期フィード extra_l.xml の台風ごとの最新通常電文から再構成、要ネットワーク。訓練・試験電文は除く）。" +
+      "state は bulletins-in-feed（現在の電文が1件以上。消滅等・鮮度注意の電文のみの場合を含む）/" +
+      "cancelled（最新電文が取消のみで、消滅とは異なり現在状態は不明）/" +
+      "no-bulletin-in-feed（フィード期間内に電文なし。台風が存在しない・接近していない証明ではない）。" +
+      "typhoons は台風ごとの最新電文で、消滅等フラグなしを先に（各群内は新しい順）返し、実況 analysis・推定1時間後 estimated1h・" +
+      "予報 forecasts（予報円中心 center・半径 forecastCircleRadiusKm・暴風警戒域 stormWarningArea）を含む。" +
+      "予報円は中心が入る確率70%の円で台風の大きさではなく、暴風域・強風域・暴風警戒域の記載がないことは" +
+      "暴風・強風の危険がないことを意味しない。ended=true は消滅等として発表された最終電文で現在の台風ではなく、" +
+      "残存する風雨等の危険がないことも意味しない。stale=true は発表から6時間以上過ぎた電文（鮮度注意）で" +
+      "現在の位置・勢力とは限らない。activeCount / endedCount / cancelledCount / excludedStaleCount は" +
+      "フィード全体の件数で、limit で切り詰めても変わらない（excludedStaleCount は最新電文より6時間超古く" +
+      "現在の電文として返さなかった件数で、消滅したとは限らない）。feedCoverage は確認したフィード範囲。" +
+      "limit で切り詰める場合もこの順序で残し、totalCount / truncated /" +
+      "truncatedCount / omittedActiveCount / omittedEndedCount で省略分を示す。出典：気象庁。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 100,
+          description: "返す電文件数の上限（省略時は全件。消滅等フラグなしを優先して残す）",
+        },
       },
       additionalProperties: false,
     },
@@ -744,6 +785,45 @@ async function callTool(
               omittedGradeCounts,
             }
           : {}),
+      },
+      source: res.source,
+      disclaimer: res.disclaimer,
+    });
+  }
+
+  if (name === "get_typhoons") {
+    const checked = checkArgs(rawArgs, ["limit"]);
+    if ("error" in checked) return toolError("invalid-input", checked.error);
+    const limit = numArg(checked.args, "limit", {
+      integer: true,
+      min: 1,
+      max: 100,
+    });
+    if ("error" in limit) return toolError("invalid-input", limit.error);
+    const res = await deps.getTyphoons({});
+    if (!res.ok) return resultToTool(res);
+    const all = res.data.typhoons;
+    const max = limit.value ?? all.length;
+    // Not-ended bulletins come first (stable within each group, so
+    // core's newest-first order is preserved there): an ended
+    // bulletin never leads the list, and limit never drops a
+    // current cyclone while keeping an ended one. Omitted counts
+    // are reported by ended flag; feed-level counts (activeCount
+    // etc.) stay as core computed them.
+    const ordered = [...all].sort(
+      (a, b) => Number(a.ended) - Number(b.ended),
+    );
+    const omitted = ordered.slice(max);
+    return resultToTool({
+      ok: true,
+      data: {
+        ...res.data,
+        typhoons: ordered.slice(0, max),
+        totalCount: all.length,
+        truncated: all.length > max,
+        truncatedCount: omitted.length,
+        omittedActiveCount: omitted.filter((b) => !b.ended).length,
+        omittedEndedCount: omitted.filter((b) => b.ended).length,
       },
       source: res.source,
       disclaimer: res.disclaimer,
