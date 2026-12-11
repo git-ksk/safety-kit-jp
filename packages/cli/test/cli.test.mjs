@@ -1778,3 +1778,17 @@ test("watch Slack test notification rejects dry-run before sending", () => {
   assert.deepEqual(r.requests, []);
   assert.doesNotMatch(r.stdout + r.stderr, /SECRET-MOCK/);
 });
+
+test("watch --once distinguishes stale-only and incomplete typhoon feeds", (t) => {
+  const state = stateDir(t);
+  const args = ["watch", "--once", "--dry-run", "--state", state];
+  const stale = run(args, { scenario: "typhoon-ended" });
+  assert.equal(stale.status, 0, stale.stderr);
+  assert.match(stale.stdout, /台風 古い電文のみ（現在の活動状況は不明）/);
+  assert.doesNotMatch(stale.stdout, /活動中0件/);
+
+  const partial = run(args, { scenario: "typhoon-partial" });
+  assert.equal(partial.status, 0, partial.stderr);
+  assert.match(partial.stdout, /台風 電文あり（活動中1件）（一部未確認: VPTW61。件数は取得分のみ）/);
+  assert.equal(existsSync(state), false);
+});

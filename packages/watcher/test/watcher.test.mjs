@@ -3980,3 +3980,54 @@ test("typhoon poll: config error and malformed result never silence or fabricate
   const snap = snapshotState([], [], t0, {}, undefined, typhoonsData([]));
   assert.equal(snap.typhoonsCheckedAt, t0.toISOString());
 });
+
+test("typhoon poll: preserve unseen cyclones across incomplete coverage and diff on recovery", async () => {
+  const t0 = new Date("2026-12-11T00:00:00.000Z");
+  const a = typhoonBulletin();
+  const b = typhoonBulletin({ eventId: "TC2611", number: "2611" });
+  const c = typhoonBulletin({ eventId: "TC2612", number: "2612" });
+  const prev = snapshotState([], [], t0, {}, undefined, typhoonsData([a, b, c]));
+  const reportDateTime = "2026-12-11T03:03:00+09:00";
+  const stronger = (bulletin) => ({
+    ...bulletin, serial: "2", reportDateTime,
+    analysis: { ...bulletin.analysis, intensityClass: "非常に強い" },
+  });
+  const base = {
+    sinks: [createStdoutSink(() => {})],
+    fetchWarnings: okWarnings([]), fetchQuakes: okQuakes([]), log: () => {},
+  };
+  const intervalMs = TYPHOON_POLL_INTERVAL_SEC * 1000;
+  const partialData = typhoonsData([stronger(a)], {
+    feedCoverage: { entriesChecked: 20, bulletinsFetched: 12, uncheckedSlots: ["VPTW61"] },
+  });
+  const partial = await pollOnce({
+    ...base, prev, fetchTyphoons: okTyphoons(partialData),
+    now: () => new Date(t0.getTime() + intervalMs),
+  });
+  assert.equal(partial.typhoonCheck, "fetched");
+  assert.equal(partial.typhoonsActiveCount, 1);
+  assert.deepEqual(partial.typhoonsUncheckedSlots, ["VPTW61"]);
+  assert.deepEqual(partial.nextState.typhoons["tc:TC2611"], prev.typhoons["tc:TC2611"]);
+  assert.deepEqual(partial.nextState.typhoons["tc:TC2612"], prev.typhoons["tc:TC2612"]);
+  assert.deepEqual(partial.events.filter((e) => e.kind === "typhoon").map((e) => e.key), ["tc:TC2610|escalated|2"]);
+  const saved = parseState(serializeState(partial.nextState));
+  assert.equal(saved.ok, true);
+
+  const ended = { ...c, ended: true, serial: "2", reportDateTime };
+  const fullData = typhoonsData([stronger(a), stronger(b), ended]);
+  const recovered = await pollOnce({
+    ...base, prev: saved.data, fetchTyphoons: okTyphoons(fullData),
+    now: () => new Date(t0.getTime() + 2 * intervalMs),
+  });
+  assert.deepEqual(recovered.typhoonsUncheckedSlots, []);
+  assert.deepEqual(recovered.events.filter((e) => e.kind === "typhoon").map((e) => e.key), [
+    "tc:TC2611|escalated|2", "tc:TC2612|ended|2",
+  ]);
+
+  const expired = await pollOnce({
+    ...base, prev: recovered.nextState, fetchTyphoons: okTyphoons(typhoonsData([])),
+    now: () => new Date(t0.getTime() + 3 * intervalMs),
+  });
+  assert.deepEqual(expired.nextState.typhoons, {});
+  assert.deepEqual(expired.events.filter((e) => e.kind === "typhoon"), []);
+});

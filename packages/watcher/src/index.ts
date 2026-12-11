@@ -3219,6 +3219,10 @@ export interface PollOutcome {
    * absent unless typhoonCheck is "fetched".
    */
   typhoonsActiveCount?: number;
+  /** Stale-only bulletins do not describe current activity. */
+  typhoonsStaleOnly?: boolean;
+  /** Unchecked slots due to the fetch budget; counts cover fetched bulletins only. */
+  typhoonsUncheckedSlots?: readonly string[];
   /**
   * State to persist. On "fetch-failed" this is the untouched
   * previous state; on "partial" the successful source (and pending
@@ -4092,6 +4096,15 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   if (!typhoonsRes?.ok && options.prev?.typhoons !== undefined) {
     fresh.typhoons = options.prev.typhoons;
   }
+  if (
+    typhoonsRes?.ok &&
+    typhoonsRes.data.feedCoverage.uncheckedSlots.length > 0
+  ) {
+    // Preserve the last known state of cyclones omitted from a
+    // budget-limited fetch. Fresh results still update normally.
+    // Retained entries are for diffing only, not current observations.
+    fresh.typhoons = { ...options.prev?.typhoons, ...fresh.typhoons };
+  }
   if (typhoonsRes !== null) {
     fresh.typhoonsCheckedAt = now.toISOString();
   } else if (options.prev?.typhoonsCheckedAt !== undefined) {
@@ -4432,6 +4445,10 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       ? {
           typhoonsState: typhoonsRes.data.state,
           typhoonsActiveCount: typhoonsRes.data.activeCount,
+          typhoonsStaleOnly:
+            typhoonsRes.data.typhoons.length === 0 &&
+            typhoonsRes.data.staleBulletins.length > 0,
+          typhoonsUncheckedSlots: typhoonsRes.data.feedCoverage.uncheckedSlots,
         }
       : {}),
     warningsCount: warningsUsable ? warnings.length : 0,
@@ -4541,6 +4558,8 @@ export async function watchLoop(
         `tsunami=${outcome.tsunamiState ?? "unknown(fetch-failed)"} ` +
         `typhoons=${outcome.typhoonCheck === "fetched" ? `${outcome.typhoonsState}(active=${outcome.typhoonsActiveCount})` : outcome.typhoonCheck} ` +
         `events=${outcome.events.length}` +
+        `${outcome.typhoonsStaleOnly ? " (typhoons stale-only; current state unknown)" : ""}` +
+        `${outcome.typhoonsUncheckedSlots?.length ? ` (typhoon coverage incomplete: ${outcome.typhoonsUncheckedSlots.join(",")})` : ""}` +
         `${outcome.pendingNotifications ? ` pending=${outcome.pendingNotifications}` : ""}` +
         `${outcome.droppedNotifications ? ` dropped=${outcome.droppedNotifications}` : ""}` +
         `${outcome.baseline ? " (baseline)" : ""}` +

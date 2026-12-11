@@ -1936,15 +1936,20 @@ export async function main(
           ? `前回確認から${TYPHOON_POLL_INTERVAL_SEC / 60}分未満のため未取得`
           : outcome.typhoonCheck === "failed"
             ? "不明（取得失敗）"
-            : outcome.typhoonsState === "bulletins-in-feed"
-              ? `電文あり（活動中${outcome.typhoonsActiveCount}件）`
-              : outcome.typhoonsState === "cancelled"
-                ? "取消電文のみ（台風なしではありません）"
-                : "フィード内に電文なし（台風なしではありません）";
+            : outcome.typhoonsStaleOnly
+              ? "古い電文のみ（現在の活動状況は不明）"
+              : outcome.typhoonsState === "bulletins-in-feed"
+                ? `電文あり（活動中${outcome.typhoonsActiveCount}件）`
+                : outcome.typhoonsState === "cancelled"
+                  ? "取消電文のみ（台風なしではありません）"
+                  : "フィード内に電文なし（台風なしではありません）";
+      const typhoonCoverage = outcome.typhoonsUncheckedSlots?.length
+        ? `（一部未確認: ${outcome.typhoonsUncheckedSlots.join("、")}。件数は取得分のみ）`
+        : "";
       console.log(
         `[watch] 警報・注意報 ${outcome.warningsCount}件 / 地震 ${outcome.quakesCount}件 / ` +
           `津波 ${outcome.tsunamiState ?? "不明（取得失敗）"} / ` +
-          `台風 ${typhoonSummary} / ` +
+          `台風 ${typhoonSummary}${typhoonCoverage} / ` +
           `通知イベント ${outcome.events.length}件` +
           `${outcome.skippedCount ? ` / 最小緊急度フィルタで${common.dryRun ? "送信されない見込み" : "送信されなかった通知"} ${outcome.skippedCount}件（${outcome.skippedNotifications.map((x) => x.sink).join(",")}）` : ""}` +
           `${outcome.pendingNotifications ? ` / 未達通知 ${outcome.pendingNotifications}件（次回再送）` : ""}` +
