@@ -524,6 +524,9 @@ async function onForceRefresh() {
     dataRefreshGenerations.set(pref.code, refreshGenerationFor(pref.code) + 1);
     if (els.savedPrefectures?.open) void updateSavedPrefectures();
     if (els.prefecture.value !== pref.code) {
+      // If the refreshed copy was saved, discard an old retained record for
+      // that prefecture so returning to it reads the new cache entry.
+      if (saved && loaded?.code === pref.code) loaded = null;
       setStatus(els.refreshStatus, saved
         ? `${pref.name}のデータを更新し、端末に保存しました。現在の検索対象とは異なります。`
         : `${pref.name}のデータを取得しましたが、端末に保存できませんでした。現在の検索対象は変更していません。`, !saved);

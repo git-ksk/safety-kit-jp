@@ -215,4 +215,37 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   await previousRead;
   assert.equal(el("data-status").textContent, statusOnReturn);
   assert.doesNotMatch(el("data-date").textContent, /2005-01-01/);
+
+  // Previously loaded data for a different refresh target also cannot
+  // survive a successful cache replacement while another area is selected.
+  el("prefecture").value = "01";
+  await el("prefecture").emit("change");
+  const newest = { ...refreshed, retrievedAt: "2026-12-10T00:00:00Z" };
+  const cachedCopies = new Map();
+  globalThis.caches.open = async () => ({
+    match: async (url) => cachedCopies.get(url)?.clone(),
+    put: async (url, response) => cachedCopies.set(url, response.clone()),
+  });
+  let releaseNewest;
+  globalThis.fetch = async (url, options) => {
+    assert.equal(options.cache, "reload");
+    if (url.includes("manifest.json")) {
+      await new Promise((resolve) => { releaseNewest = resolve; });
+      return Response.json({ source: { attribution: "試験" }, retrievedAt: newest.retrievedAt,
+        prefectureCounts: { 北海道: 1 } });
+    }
+    return Response.json(newest);
+  };
+  const refreshRetained = el("refresh-data").emit("click");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(typeof releaseNewest, "function");
+  el("prefecture").value = "14";
+  await el("prefecture").emit("change");
+  releaseNewest();
+  await refreshRetained;
+  assert.match(el("refresh-status").textContent, /端末に保存しました。現在の検索対象とは異なります/);
+  el("prefecture").value = "01";
+  await el("prefecture").emit("change");
+  await el("load-data").emit("click");
+  assert.match(el("data-date").textContent, /2026-12-10/);
 });
