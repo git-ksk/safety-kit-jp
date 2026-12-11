@@ -36,8 +36,13 @@ function parseArgs(argv) {
   let out;
   let sheltersOnly = false;
   for (let i = 0; i < argv.length; i += 1) {
-    if (argv[i] === "--out" && argv[i + 1]) {
-      out = resolve(argv[i + 1]);
+    if (argv[i] === "--out") {
+      if (out !== undefined) throw new Error("--out may only be specified once");
+      const directory = argv[i + 1];
+      if (!directory?.trim() || directory.trimStart().startsWith("-")) {
+        throw new Error("--out requires a directory path (use ./ before a name that starts with a hyphen)");
+      }
+      out = resolve(directory);
       i += 1;
     } else if (argv[i] === "--shelters-only" && !sheltersOnly) {
       sheltersOnly = true;
