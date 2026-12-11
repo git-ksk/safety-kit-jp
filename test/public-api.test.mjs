@@ -194,6 +194,7 @@ const SURFACE = {
       "MAX_QUAKE_LIMIT",
       "MAX_SEEN_QUAKES",
       "MIN_INTERVAL_SEC",
+      "TYPHOON_POLL_INTERVAL_SEC",
       "URGENCY_RANK",
       "createDiscordSink",
       "createMacOsSink",

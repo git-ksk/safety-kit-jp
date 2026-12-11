@@ -872,13 +872,14 @@ test("watch --once --dry-run baselines without writing state or notifying", (t) 
   assert.equal(r.status, 0, r.stderr);
   assert.match(
     r.stdout,
-    /\[watch\] 警報・注意報 4件 \/ 地震 3件 \/ 津波 active \/ 通知イベント 0件（初回ベースライン）（dry-run: 送信・状態更新なし）/,
+    /\[watch\] 警報・注意報 4件 \/ 地震 3件 \/ 津波 active \/ 台風 電文あり（活動中2件） \/ 通知イベント 0件（初回ベースライン）（dry-run: 送信・状態更新なし）/,
   );
   assert.match(r.stdout, new RegExp(`状態ファイル: ${state.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
   assert.equal(existsSync(state), false);
   // Warnings feed + bulletin, quake window (limit=100), tsunami
-  // feed + VTSE41 bulletin.
-  assert.equal(r.requests.length, 5);
+  // feed + VTSE41 bulletin, typhoon extra_l feed + 2 VPTW bulletins.
+  assert.equal(r.requests.length, 8);
+  assert.ok(r.requests.some((q) => q.url.includes("extra_l.xml")));
   assert.ok(r.requests.some((q) => q.url.includes("VTSE41")));
   const quakeReq = r.requests.find((q) => q.url.includes("p2pquake"));
   assert.equal(new URL(quakeReq.url).searchParams.get("limit"), "100");
@@ -897,16 +898,26 @@ test("watch --once persists baseline, then diffs new/cleared/quake events", (t) 
   assert.equal(Object.keys(saved.warnings).length, 4);
   assert.equal(saved.quakes.length, 3);
   assert.equal(saved.tsunami.state, "active");
+  assert.equal(Object.keys(saved.typhoons).length, 2);
+  assert.match(saved.typhoonsCheckedAt, ISO_TIME);
 
   const second = run(args, { scenario: "ok" });
   assert.equal(second.status, 0, second.stderr);
   assert.match(second.stdout, /通知イベント 0件/);
   assert.doesNotMatch(second.stdout, /初回ベースライン/);
+  // Typhoon checks are throttled to once per 30 minutes: the
+  // immediate second cycle does not refetch extra_l and says so
+  // (never "no typhoon").
+  assert.match(second.stdout, /台風 前回確認から30分未満のため未取得/);
+  assert.equal(
+    second.requests.filter((q) => q.url.includes("extra_l.xml")).length,
+    0,
+  );
 
   // ok-v2: 千葉県 波浪警報 issued, 東京都 洪水警報 cleared, new 震度5強 quake.
   const third = run(args, { scenario: "ok-v2" });
   assert.equal(third.status, 0, third.stderr);
-  assert.match(third.stdout, /警報・注意報 4件 \/ 地震 4件 \/ 津波 active \/ 通知イベント 3件/);
+  assert.match(third.stdout, /警報・注意報 4件 \/ 地震 4件 \/ 津波 active \/ 台風 前回確認から30分未満のため未取得 \/ 通知イベント 3件/);
   assert.match(third.stdout, /警報・注意報: 千葉県: 波浪警報/);
   assert.match(third.stdout, /解除: 東京都: 洪水警報/);
   assert.match(third.stdout, /地震: 震度5強 東京湾/);
@@ -933,8 +944,9 @@ test("watch --once --dry-run --notify-initial shows events, sends nothing", (t) 
     { scenario: "ok" },
   );
   assert.equal(r.status, 0, r.stderr);
-  // 4 warnings + 3 quakes + 1 tsunami bulletin (active fixture).
-  assert.match(r.stdout, /通知イベント 8件/);
+  // 4 warnings + 3 quakes + 1 tsunami bulletin (active fixture)
+  // + 2 typhoon bulletins.
+  assert.match(r.stdout, /通知イベント 10件/);
   assert.match(r.stdout, /\(dry-run\) would notify:/);
   assert.match(r.stdout, /警報・注意報: 神奈川県: 大雨警報/);
   assert.match(r.stdout, /【重大】大津波警報: 宮城県/);
@@ -967,8 +979,9 @@ test("watch --once --area/--min-scale filters counts and events", (t) => {
   );
   assert.equal(r.status, 0, r.stderr);
   // 2 神奈川県 warnings; only the 震度5弱 quake is >= 震度4. The
-  // tsunami bulletin is nationwide and NOT filtered by --area.
-  assert.match(r.stdout, /警報・注意報 2件 \/ 地震 1件 \/ 津波 active \/ 通知イベント 4件/);
+  // tsunami and typhoon bulletins are nationwide and NOT filtered
+  // by --area (1 tsunami + 2 typhoons).
+  assert.match(r.stdout, /警報・注意報 2件 \/ 地震 1件 \/ 津波 active \/ 台風 電文あり（活動中2件） \/ 通知イベント 6件/);
   assert.match(r.stdout, /大津波警報: 宮城県/);
 });
 
@@ -1080,15 +1093,15 @@ test("watch sink failure exits 1, queues pending without leaking the URL, then r
   ];
   const failed = run(args, { scenario: "sink-error" });
   assert.equal(failed.status, 1);
-  assert.match(failed.stdout, /通知イベント 8件 \/ 未達通知 8件（次回再送）/);
+  assert.match(failed.stdout, /通知イベント 10件 \/ 未達通知 10件（次回再送）/);
   assert.doesNotMatch(failed.stdout + failed.stderr, /secret-topic|example\.invalid/);
   const saved = JSON.parse(readFileSync(state, "utf8"));
-  assert.equal(saved.pending.length, 8);
+  assert.equal(saved.pending.length, 10);
   assert.ok(saved.pending.every((p) => p.sink === "ntfy"));
   assert.doesNotMatch(JSON.stringify(saved), /secret-topic|example\.invalid/);
 
   // Next cycle with a healthy sink: pending notifications are
-  // redelivered (8 POSTs), the queue drains, exit returns to 0.
+  // redelivered (10 POSTs), the queue drains, exit returns to 0.
   const retryArgs = [
     "watch",
     "--once",
@@ -1103,7 +1116,7 @@ test("watch sink failure exits 1, queues pending without leaking the URL, then r
   assert.doesNotMatch(retried.stdout, /未達通知/);
   assert.equal(
     retried.requests.filter((q) => q.method === "POST").length,
-    8,
+    10,
   );
   const after = JSON.parse(readFileSync(state, "utf8"));
   assert.equal(after.pending, undefined);
@@ -1265,9 +1278,10 @@ test("watch --once --place notifies only related events, tagged by place name", 
   assert.equal(r.status, 0, r.stderr);
   // Fixture: 神奈川県 warnings x2 (自宅), 東京都 warning x1 (実家),
   // 千葉県 warning matches no place; 3 quakes at 35.4,139.6 are
-  // within 自宅's 50km but outside 実家's 10km. The tsunami bulletin
-  // is not place-filtered: it notifies for both places with a caveat.
-  assert.match(r.stdout, /通知イベント 7件/);
+  // within 自宅's 50km but outside 実家's 10km. The tsunami and
+  // typhoon bulletins are not place-filtered: tsunami notifies for
+  // both places with a caveat, typhoons notify with centre distance.
+  assert.match(r.stdout, /通知イベント 9件/);
   assert.match(r.stdout, /\[自宅・実家\] 大津波警報: 宮城県/);
   assert.match(r.stdout, /登録地点で絞り込まず通知しています/);
   assert.match(r.stdout, /\[自宅\] 警報・注意報: 神奈川県: 大雨警報/);
@@ -1718,7 +1732,7 @@ test("watch Slack dry-run previews new events without creating state or posting"
     { scenario: "ok" },
   );
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /通知イベント 8件/);
+  assert.match(r.stdout, /通知イベント 10件/);
   assert.match(r.stdout, /\(dry-run\) would notify:/);
   assert.ok(r.requests.length > 0, "source fixtures should still be fetched");
   assert.ok(r.requests.every(({ method, url: requestUrl }) =>
@@ -1736,10 +1750,10 @@ test("watch Slack dry-run neither retries pending deliveries nor mutates existin
   // The offline mock fails outbound posts to populate the real Slack outbox.
   const seed = run([...args, "--notify-initial"], { scenario: "sink-error", env });
   assert.equal(seed.status, 1, seed.stdout + seed.stderr);
-  assert.equal(seed.requests.filter((q) => q.method === "POST" && q.url === url).length, 8);
+  assert.equal(seed.requests.filter((q) => q.method === "POST" && q.url === url).length, 10);
   const before = readFileSync(state);
   const pending = JSON.parse(before).pending;
-  assert.equal(pending.length, 8);
+  assert.equal(pending.length, 10);
   assert.ok(pending.every((delivery) => delivery.sink === "slack"));
   const markerTime = new Date("2020-01-01T00:00:00Z");
   utimesSync(state, markerTime, markerTime);

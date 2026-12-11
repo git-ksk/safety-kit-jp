@@ -6,6 +6,7 @@ import {
   GENERAL_DISCLAIMER,
   getQuakes,
   getTsunami,
+  getTyphoons,
   getWarnings,
   isWarningLocale,
   localizeWarning,
@@ -73,13 +74,14 @@ export type {
  * people notice, not to be queried.
  *
  * Fail-closed rules:
- * - Sources are decoupled: if one fetch fails, the other source is
+ * - Sources are decoupled: if one fetch fails, the other sources are
  * still diffed, notified, and advanced, and pending-notification
  * retries still run; the failed source's previous snapshot is kept
  * untouched (never diffed against missing data, so no fabricated
  * "cleared" events) and the cycle reports status "partial" with the
- * error. Only when BOTH fetches fail is the whole cycle skipped with
- * the state untouched. A source that has never been baselined (first
+ * error. Only when every attempted source fails is the whole cycle
+ * skipped with the state untouched (a throttled typhoon check, see
+ * below, is not an attempted source). A source that has never been baselined (first
  * run or configuration change coinciding with its fetch failure) is
  * marked in state.baselined so its first successful fetch baselines
  * silently instead of flooding "new" events. A malformed Result or
@@ -88,8 +90,8 @@ export type {
  * (invalid-input / unknown-area, e.g. an unknown --area) suppresses
  * only warnings/quakes -- their snapshots are kept so a typo can
  * never silently baseline the healthy one and swallow the
- * misconfigured one -- while the tsunami source still diffs,
- * notifies, and advances: a typo must not silence tsunami alerts.
+ * misconfigured one -- while the tsunami and typhoon sources still
+ * diff, notify, and advance: a typo must not silence those alerts.
  * - A corrupt/unreadable state file aborts instead of being treated as
  * a first run, which would flood sinks with "new" events.
  * - The state is bound to the filter configuration (area/minScale)
@@ -169,19 +171,29 @@ export type {
  *   tsunami snapshot: their first successful tsunami fetch baselines
  *   silently (notifyInitial opts in), so upgrading the watcher does
  *   not flood, and later changes diff against that baseline.
- * - Typhoon bulletins (JMA VPTW60-65 via core getTyphoons) are
- *   currently a diff-layer source only: diffState/snapshotState
- *   accept them optionally and WatchState persists per-cyclone
- *   entries, but pollOnce does not fetch them yet (the feed is
- *   hourly and bulletins are 3-hourly, so polling cadence and the
- *   CLI surface are a separate slice). The diff rules are already
- *   fail-closed: only a newly confirmed active cyclone, an
- *   intensity-class escalation / first numbering, and an explicit
- *   ended （消滅等） transition produce events; disappearance from
- *   the feed and "no bulletin in feed" never notify and are never
- *   worded as "no typhoon / no approach". Places never filter
- *   typhoon events; the centre distance is shown as preparation
- *   material without an approach verdict.
+ * - Typhoon bulletins (JMA VPTW60-65 via core getTyphoons) are a
+ *   fourth decoupled source, nationwide like tsunami (places never
+ *   filter typhoon events; the centre distance is shown as
+ *   preparation material without an approach verdict). The feed
+ *   (extra_l.xml) updates hourly and bulletins are issued every
+ *   3 hours, so pollOnce fetches typhoons at most once per
+ *   TYPHOON_POLL_INTERVAL_SEC (30 minutes), tracked by
+ *   state.typhoonsCheckedAt (the last attempt, success or failure,
+ *   on a cycle that advanced state; a fetch-failed cycle leaves the
+ *   state untouched and the next cycle retries). A throttled cycle
+ *   neither fetches nor reports a failure: PollOutcome.typhoonCheck
+ *   says "throttled", which is never worded as "no typhoon". A
+ *   typhoon fetch failure degrades to a partial cycle exactly like
+ *   tsunami: the previous per-cyclone snapshot is kept, the failure
+ *   is reported in failedSources/errors, and it is never read as
+ *   "no typhoon / no approach". The diff rules are fail-closed:
+ *   only a newly confirmed active cyclone, an intensity-class
+ *   escalation / first numbering, and an explicit ended （消滅等）
+ *   transition produce events; disappearance from the feed and
+ *   "no bulletin in feed" never notify. State files written before
+ *   typhoon polling have no typhoon snapshot or checked-at time:
+ *   their first typhoon fetch baselines silently (notifyInitial
+ *   opts in), so upgrading does not flood.
  * - Sink failures are logged and reported, never thrown (a sink that
  * throws is caught and treated as a failure value), and do not block
  * other sinks. The snapshot still advances after a sink failure so a
@@ -204,7 +216,9 @@ export const DEFAULT_INTERVAL_SEC = 300;
  * Minimum polling interval. P2P地震情報 allows 10 requests/minute and
  * the JMA feed is a shared public resource; one cycle is up to 5
  * requests (warnings feed + bulletin, quakes, tsunami feed +
- * bulletin), so 60s keeps us far below both limits.
+ * bulletin) plus, at most once per TYPHOON_POLL_INTERVAL_SEC, the
+ * typhoon feed and its bulletins, so 60s keeps us far below both
+ * limits.
  */
 export const MIN_INTERVAL_SEC = 60;
 /**
@@ -215,6 +229,15 @@ export const MIN_INTERVAL_SEC = 60;
  * disaster watcher, so it is rejected (fail-closed).
  */
 export const MAX_INTERVAL_SEC = 86_400;
+/**
+ * Minimum seconds between typhoon fetch attempts in pollOnce. The
+ * extra_l feed updates hourly and VPTW bulletins are issued every
+ * 3 hours, so checking more often than every 30 minutes only
+ * re-downloads the same feed; 30 minutes bounds the delay after a
+ * feed update to at most 30 minutes while cutting typhoon requests
+ * 6x at the default 5-minute cycle (30x at the 60-second minimum).
+ */
+export const TYPHOON_POLL_INTERVAL_SEC = 1800;
 /** Seen-quake keys retained in state (newest first). */
 export const MAX_SEEN_QUAKES = 200;
 /**
@@ -850,6 +873,16 @@ export interface WatchState {
    */
   typhoons?: Record<string, TyphoonSnapshotEntry>;
   /**
+   * ISO 8601 time of the last typhoon fetch attempt on a cycle that
+   * advanced state (success or failure); pollOnce throttles the
+   * next attempt to TYPHOON_POLL_INTERVAL_SEC after it. Absent in
+   * state files written before typhoon polling (the next cycle
+   * fetches immediately and baselines). A checked-at time in the
+   * future (clock moved backwards) is treated as due, never as a
+   * reason to stop checking.
+   */
+  typhoonsCheckedAt?: string;
+  /**
    * Undelivered notifications awaiting retry (see PendingNotification).
    * Omitted when empty; absent in state files written before the
    * outbox existed, which load as an empty outbox.
@@ -1068,7 +1101,10 @@ export function snapshotState(
     ),
     ...(tsunami !== undefined ? { tsunami: snapshotTsunami(tsunami) } : {}),
     ...(typhoons !== undefined
-      ? { typhoons: snapshotTyphoons(typhoons) }
+      ? {
+          typhoons: snapshotTyphoons(typhoons),
+          typhoonsCheckedAt: now.toISOString(),
+        }
       : {}),
   };
 }
@@ -2439,8 +2475,10 @@ export function diffState(
     /** Treat tsunami as a first run (no trustworthy baseline yet). */
     tsunamiBaseline?: boolean;
     /**
-     * Freshly fetched typhoon state + its attribution. Optional:
-     * omitting it diffs warnings/quakes/tsunami only. Typhoon
+     * Freshly fetched typhoon state + its attribution. Optional
+     * for backward compatibility: omitting it diffs
+     * warnings/quakes/tsunami only (pollOnce fetches it, throttled
+     * to TYPHOON_POLL_INTERVAL_SEC). Typhoon
      * events are never filtered by places/area (see diffTyphoons);
      * registered places are tagged with the centre distance when
      * the bulletin gives a centre.
@@ -2846,6 +2884,13 @@ export function parseState(text: string): Result<WatchState> {
       return err("parse", `state file warning entry ${key} is malformed`);
     }
   }
+  if (
+    s.typhoonsCheckedAt !== undefined &&
+    (typeof s.typhoonsCheckedAt !== "string" ||
+      !Number.isFinite(Date.parse(s.typhoonsCheckedAt)))
+  ) {
+    return err("parse", "state file typhoonsCheckedAt is malformed");
+  }
   if (s.pending !== undefined) {
     if (!Array.isArray(s.pending)) {
       return err("parse", "state file pending outbox is not an array");
@@ -3059,6 +3104,14 @@ export interface PollOptions {
    */
   fetchTsunami?: () => Promise<Result<TsunamiData>>;
   /**
+   * Injectable typhoon fetcher; defaults to core getTyphoons
+   * (nationwide, VPTW60-65 via the extra_l feed). Called at most
+   * once per TYPHOON_POLL_INTERVAL_SEC (see
+   * state.typhoonsCheckedAt); a failure degrades to a partial cycle
+   * and never suppresses the other sources (see module comment).
+   */
+  fetchTyphoons?: () => Promise<Result<TyphoonsData>>;
+  /**
    * Per-source fetch deadline in ms (default 30000). A source that
    * has not settled by then counts as failed for this cycle and the
    * other sources still diff/notify/advance, so one hung source
@@ -3098,7 +3151,7 @@ export interface PollOutcome {
    */
   status: "ok" | "partial" | "fetch-failed";
   /** Sources whose fetch failed this cycle (empty on "ok"). */
-  failedSources: Array<"warnings" | "quakes" | "tsunami">;
+  failedSources: Array<"warnings" | "quakes" | "tsunami" | "typhoons">;
   /** True when this cycle established the baseline (prev was null). */
   baseline: boolean;
   events: WatchEvent[];
@@ -3140,12 +3193,32 @@ export interface PollOutcome {
     warnings?: SourceInfo;
     quakes?: SourceInfo;
     tsunami?: SourceInfo;
+    typhoons?: SourceInfo;
   };
   /**
    * Tsunami state fetched this cycle; absent when the tsunami fetch
    * failed (unknown -- never read absence as "no tsunami").
    */
   tsunamiState?: TsunamiState;
+  /**
+   * Typhoon check this cycle: "fetched" (attempted and succeeded),
+   * "failed" (attempted and failed; also in failedSources), or
+   * "throttled" (not attempted: the previous attempt was less than
+   * TYPHOON_POLL_INTERVAL_SEC ago). "throttled" and "failed" both
+   * mean the current typhoon state is unknown from this cycle --
+   * never read either as "no typhoon".
+   */
+  typhoonCheck: "fetched" | "failed" | "throttled";
+  /**
+   * Typhoon feed state fetched this cycle; absent unless
+   * typhoonCheck is "fetched".
+   */
+  typhoonsState?: TyphoonsState;
+  /**
+   * Active (not ended) cyclones in this cycle's typhoon fetch;
+   * absent unless typhoonCheck is "fetched".
+   */
+  typhoonsActiveCount?: number;
   /**
   * State to persist. On "fetch-failed" this is the untouched
   * previous state; on "partial" the successful source (and pending
@@ -3252,6 +3325,7 @@ function validatePollOptions(options: PollOptions): string | null {
     "fetchWarnings",
     "fetchQuakes",
     "fetchTsunami",
+    "fetchTyphoons",
     "now",
   ] as const) {
     if (options[key] !== undefined && typeof options[key] !== "function") {
@@ -3299,6 +3373,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       configChanged: false,
       quakeWindowGap: false,
       errors: [`invalid configuration: ${invalid}`],
+      typhoonCheck: "throttled",
       nextState: prev,
       warningsCount: 0,
       quakesCount: 0,
@@ -3332,6 +3407,50 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   // weather forecast areas and municipalities, not tsunami forecast
   // areas, so filtering by them would be a guess (module comment).
   const fetchTsunami = options.fetchTsunami ?? (() => getTsunami());
+  // Typhoons are fetched nationwide like tsunami, but throttled:
+  // the extra_l feed is hourly and bulletins are 3-hourly, so an
+  // attempt less than TYPHOON_POLL_INTERVAL_SEC after the previous
+  // one (state.typhoonsCheckedAt) is skipped entirely -- not a
+  // failure, and never worded as "no typhoon". No checked-at time
+  // (first run / pre-typhoon-polling state) or a future checked-at
+  // time (clock moved backwards) is due immediately. The cycle
+  // clock is read once, before fetching, so the throttle decision
+  // and the snapshot timestamp agree; an invalid now() is a
+  // configuration error and nothing is fetched under it.
+  const now = options.now?.() ?? new Date();
+  if (!(now instanceof Date) || !Number.isFinite(now.getTime())) {
+    const message = "now() must return a valid Date; skipping cycle, state unchanged";
+    log(`[watch] invalid configuration: ${message}`);
+    return {
+      status: "fetch-failed",
+      failedSources: [],
+      baseline: options.prev === null,
+      events: [],
+      sinkFailures: [],
+      skippedNotifications: [],
+      skippedCount: 0,
+      pendingNotifications: options.prev?.pending?.length ?? 0,
+      droppedNotifications: 0,
+      configChanged: false,
+      quakeWindowGap: false,
+      errors: [`invalid configuration: ${message}`],
+      typhoonCheck: "throttled",
+      nextState: options.prev,
+      warningsCount: 0,
+      quakesCount: 0,
+    };
+  }
+  const typhoonsCheckedAtMs =
+    options.prev?.typhoonsCheckedAt !== undefined
+      ? Date.parse(options.prev.typhoonsCheckedAt)
+      : Number.NaN;
+  const typhoonDue =
+    !Number.isFinite(typhoonsCheckedAtMs) ||
+    now.getTime() < typhoonsCheckedAtMs ||
+    now.getTime() - typhoonsCheckedAtMs >=
+      TYPHOON_POLL_INTERVAL_SEC * 1000;
+  const fetchTyphoons =
+    options.fetchTyphoons ?? (() => getTyphoons());
 
   // Sources are decoupled at the promise level too: a fetcher that
   // throws/rejects (or hangs past the deadline) is that source's
@@ -3370,11 +3489,16 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       if (timer !== undefined) clearTimeout(timer);
     }
   };
-  const [warningsSettled, quakesSettled, tsunamiSettled] =
+  const [warningsSettled, quakesSettled, tsunamiSettled, typhoonsSettled] =
     await Promise.allSettled([
       settleFetch("warnings", fetchWarnings),
       settleFetch("quakes", fetchQuakes),
       settleFetch("tsunami", fetchTsunami),
+      // Throttled: resolve without calling the fetcher. The null
+      // marks "not attempted" and is never read as data.
+      typhoonDue
+        ? settleFetch("typhoons", fetchTyphoons)
+        : Promise.resolve(null),
     ]);
   const settledValue = <T>(
     settled: PromiseSettledResult<Result<T>>,
@@ -3439,6 +3563,33 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         "tsunami fetcher returned a malformed Result; treating the " +
           "tsunami state as unknown (not as no tsunami)",
       );
+  // Same for typhoons (when attempted): a malformed Result --
+  // including training bulletins or inconsistent counts, which
+  // isTyphoonsData refuses -- is a typhoon source failure; the
+  // previous per-cyclone snapshot is kept (unknown, never
+  // "no typhoon"). Null when throttled (not attempted).
+  const typhoonsResRaw = typhoonDue
+    ? settledValue(
+        typhoonsSettled as PromiseSettledResult<Result<TyphoonsData>>,
+        "typhoons",
+      )
+    : null;
+  const typhoonsRes: Result<TyphoonsData> | null =
+    typhoonsResRaw === null
+      ? null
+      : shapeOk(typhoonsResRaw, isTyphoonsData)
+        ? (typhoonsResRaw as Result<TyphoonsData>)
+        : err(
+            "parse",
+            "typhoons fetcher returned a malformed Result; treating " +
+              "the typhoon state as unknown (not as no typhoon)",
+          );
+  const typhoonCheck: PollOutcome["typhoonCheck"] =
+    typhoonsRes === null
+      ? "throttled"
+      : typhoonsRes.ok
+        ? "fetched"
+        : "failed";
 
   const errors: string[] = [];
   // Error paths carry the same attribution as success paths: which
@@ -3464,10 +3615,19 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         " (津波の状態は不明であり、津波なしではありません)",
     );
   }
-  const failedSources: Array<"warnings" | "quakes" | "tsunami"> = [];
+  if (typhoonsRes !== null && !typhoonsRes.ok) {
+    errors.push(
+      `typhoons fetch failed (${typhoonsRes.error.kind}): ${typhoonsRes.error.message}${attempted(typhoonsRes)}` +
+        " (台風の状態は不明であり、台風なし／接近なしではありません)",
+    );
+  }
+  const failedSources: PollOutcome["failedSources"] = [];
   if (!warningsRes.ok) failedSources.push("warnings");
   if (!quakesRes.ok) failedSources.push("quakes");
   if (!tsunamiRes.ok) failedSources.push("tsunami");
+  if (typhoonsRes !== null && !typhoonsRes.ok) {
+    failedSources.push("typhoons");
+  }
   // A successful earlier baseline under this exact configuration
   // distinguishes "first-run typo" (halt: advancing the healthy
   // source would baseline it while the misconfigured source
@@ -3497,24 +3657,28 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
           res.error.code === "ambiguous-area" ||
           res.error.code === "ambiguous-municipality") &&
         !hasWarningsBaseline);
-  // Tsunami has no user configuration to typo (nationwide fetch), so
-  // its failures -- even invalid-input from a broken injected
-  // fetcher -- degrade to partial instead of halting the cycle.
+  // Tsunami and typhoons have no user configuration to typo
+  // (nationwide fetches), so their failures -- even invalid-input
+  // from a broken injected fetcher -- degrade to partial instead
+  // of halting the cycle.
   // A warnings/quakes configuration error suppresses only those two
   // sources (advancing them would baseline the healthy one while the
   // misconfigured one silently never works; their snapshots are kept
-  // and unbaselined flags are recorded below): the tsunami source
-  // still diffs, notifies, and advances, because a typo'd --area
-  // must never silence a tsunami warning.
+  // and unbaselined flags are recorded below): the tsunami and
+  // typhoon sources still diff, notify, and advance, because a
+  // typo'd --area must never silence those alerts.
   const configError = isConfigError(warningsRes) || isConfigError(quakesRes);
   let suppressWarningsQuakes = configError;
   if (configError) {
     errors.push(
       "configuration error in warnings/quakes fetch; those sources " +
-        "are not advanced this cycle, tsunami still diffs/notifies",
+        "are not advanced this cycle, tsunami/typhoons still diff/notify",
     );
   }
-  if (failedSources.length === 3) {
+  // Every attempted source failed (a throttled typhoon check is not
+  // attempted): skip the cycle with the state untouched, including
+  // typhoonsCheckedAt, so the next cycle retries everything.
+  if (failedSources.length === (typhoonDue ? 4 : 3)) {
     for (const e of errors) log(`[watch] ${e}; skipping cycle, state unchanged`);
     log(`[watch] \u203b${GENERAL_DISCLAIMER}`);
     return {
@@ -3530,6 +3694,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       configChanged: false,
       quakeWindowGap: false,
       errors,
+      typhoonCheck,
       nextState: options.prev,
       warningsCount: 0,
       quakesCount: 0,
@@ -3716,7 +3881,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       // baseline quakes while the warning scope silently never
       // works); after a baseline quakes continue. Either way the
       // tsunami source still diffs/notifies/advances and pending
-      // retries run: a scope typo must not silence tsunami alerts.
+      // retries run: a scope typo must not silence tsunami/typhoon alerts.
       warningsDegraded = true;
       if (!failedSources.includes("warnings")) failedSources.push("warnings");
       if (!hasWarningsBaseline) suppressWarningsQuakes = true;
@@ -3725,7 +3890,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
           (hasWarningsBaseline
             ? ""
             : " (no warnings baseline yet: warnings/quakes not " +
-              "advanced this cycle, tsunami still diffs/notifies)"),
+              "advanced this cycle, tsunami/typhoons still diff/notify)"),
       );
     }
   }
@@ -3749,28 +3914,6 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   const warnings = warningsUsable
     ? (selectedWarnings ?? warningsRes.data.warnings)
     : [];
-  const now = options.now?.() ?? new Date();
-  if (!(now instanceof Date) || !Number.isFinite(now.getTime())) {
-    const message = "now() must return a valid Date; skipping cycle, state unchanged";
-    log(`[watch] invalid configuration: ${message}`);
-    return {
-      status: "fetch-failed",
-      failedSources: [],
-      baseline: options.prev === null,
-      events: [],
-      sinkFailures: [],
-      skippedNotifications: [],
-      skippedCount: 0,
-      pendingNotifications: options.prev?.pending?.length ?? 0,
-      droppedNotifications: 0,
-      configChanged: false,
-      quakeWindowGap: false,
-      errors: [`invalid configuration: ${message}`],
-      nextState: options.prev,
-      warningsCount: 0,
-      quakesCount: 0,
-    };
-  }
   const rawQuakes = quakesUsable ? quakesRes.data : [];
   const quakes =
     config.minScale === undefined
@@ -3878,6 +4021,27 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         "tsunami this cycle instead of diffing",
     );
   }
+  // Typhoons are nationwide and unfiltered like tsunami, so config
+  // changes do not re-baseline them. Only a missing snapshot (state
+  // written before typhoon polling, or a first cycle whose typhoon
+  // fetch failed) or an explicit unbaselined flag baselines them,
+  // silently unless notifyInitial. Logged only when this cycle
+  // actually fetches (a throttled cycle would repeat the line).
+  let typhoonsBaseline = false;
+  if (
+    options.prev &&
+    (options.prev.typhoons === undefined ||
+      options.prev.baselined?.typhoons === false)
+  ) {
+    typhoonsBaseline = true;
+    if (typhoonsRes?.ok) {
+      log(
+        "[watch] typhoons have no baseline yet (state written before " +
+          "typhoon polling or earlier fetch failure); baselining " +
+          "typhoons this cycle instead of diffing",
+      );
+    }
+  }
   const configChanged = warningsBaseline || quakesBaseline;
   // If a source fails again before baselining (first run, unknown or
   // changed configuration, or already unbaselined), the next state
@@ -3889,6 +4053,16 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     !quakesUsable && (options.prev === null || quakesBaseline);
   const tsunamiUnbaselinedNext =
     !tsunamiRes.ok && (options.prev === null || tsunamiBaseline);
+  // A throttled cycle must preserve an existing unbaselined flag
+  // (the previous attempt failed before any baseline and the retry
+  // is not due yet); a successful fetch always baselines.
+  const typhoonsOk = typhoonsRes?.ok === true;
+  const typhoonsUnbaselinedNext =
+    !typhoonsOk &&
+    (options.prev?.baselined?.typhoons === false ||
+      (typhoonsRes !== null &&
+        !typhoonsRes.ok &&
+        (options.prev === null || typhoonsBaseline)));
 
   // Merge previously seen quake keys so a quake that ages out of the
   // fetched window is not "new" again if it reappears; cap the list.
@@ -3900,6 +4074,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     now,
     config,
     tsunamiRes.ok ? tsunamiRes.data : undefined,
+    typhoonsRes?.ok ? typhoonsRes.data : undefined,
   );
   if (!warningsUsable) fresh.warnings = options.prev?.warnings ?? {};
   // Tsunami fetch failed: keep the previous snapshot untouched, so
@@ -3907,6 +4082,20 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   // never recorded as no-bulletin / all-clear.
   if (!tsunamiRes.ok && options.prev?.tsunami !== undefined) {
     fresh.tsunami = options.prev.tsunami;
+  }
+  // Typhoon fetch failed or was throttled: keep the previous
+  // per-cyclone snapshot untouched, so recovery diffs against the
+  // last known bulletins and neither case is recorded as
+  // no-bulletin / no typhoon. An attempted cycle (success or
+  // failure) advances the throttle clock; a throttled cycle keeps
+  // the previous attempt time.
+  if (!typhoonsRes?.ok && options.prev?.typhoons !== undefined) {
+    fresh.typhoons = options.prev.typhoons;
+  }
+  if (typhoonsRes !== null) {
+    fresh.typhoonsCheckedAt = now.toISOString();
+  } else if (options.prev?.typhoonsCheckedAt !== undefined) {
+    fresh.typhoonsCheckedAt = options.prev.typhoonsCheckedAt;
   }
   if (!quakesUsable) {
     fresh.quakes = options.prev?.quakes ?? [];
@@ -3921,12 +4110,14 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   if (
     warningsUnbaselinedNext ||
     quakesUnbaselinedNext ||
-    tsunamiUnbaselinedNext
+    tsunamiUnbaselinedNext ||
+    typhoonsUnbaselinedNext
   ) {
     fresh.baselined = {
       warnings: !warningsUnbaselinedNext,
       quakes: !quakesUnbaselinedNext,
       tsunami: !tsunamiUnbaselinedNext,
+      typhoons: !typhoonsUnbaselinedNext,
     };
   }
 
@@ -3956,6 +4147,15 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       ...diffTsunami(options.prev, tsunamiRes.data, tsunamiRes.source, {
         notifyInitial: options.notifyInitial,
         baseline: tsunamiBaseline,
+        places,
+      }),
+    );
+  }
+  if (typhoonsRes?.ok) {
+    events.push(
+      ...diffTyphoons(options.prev, typhoonsRes.data, typhoonsRes.source, {
+        notifyInitial: options.notifyInitial,
+        baseline: typhoonsBaseline,
         places,
       }),
     );
@@ -4224,8 +4424,16 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       ...(warningsUsable ? { warnings: warningsRes.source } : {}),
       ...(quakesUsable ? { quakes: quakesRes.source } : {}),
       ...(tsunamiRes.ok ? { tsunami: tsunamiRes.source } : {}),
+      ...(typhoonsRes?.ok ? { typhoons: typhoonsRes.source } : {}),
     },
     ...(tsunamiRes.ok ? { tsunamiState: tsunamiRes.data.state } : {}),
+    typhoonCheck,
+    ...(typhoonsRes?.ok
+      ? {
+          typhoonsState: typhoonsRes.data.state,
+          typhoonsActiveCount: typhoonsRes.data.activeCount,
+        }
+      : {}),
     warningsCount: warningsUsable ? warnings.length : 0,
     quakesCount: quakesUsable ? quakes.length : 0,
   };
@@ -4262,7 +4470,7 @@ function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
 /**
  * Polling loop. Loads state (if statePath given), then repeats
  * pollOnce + save until aborted or maxCycles reached. Fetch failures
- * skip (both sources) or partially advance (one source) and keep
+ * skip (every attempted source) or partially advance and keep
  * going; a corrupt state file or an invalid
  * interval aborts before the first poll (fail-closed).
  */
@@ -4331,6 +4539,7 @@ export async function watchLoop(
         `[watch] cycle ${cycles}: warnings=${outcome.warningsCount} ` +
         `quakes=${outcome.quakesCount} ` +
         `tsunami=${outcome.tsunamiState ?? "unknown(fetch-failed)"} ` +
+        `typhoons=${outcome.typhoonCheck === "fetched" ? `${outcome.typhoonsState}(active=${outcome.typhoonsActiveCount})` : outcome.typhoonCheck} ` +
         `events=${outcome.events.length}` +
         `${outcome.pendingNotifications ? ` pending=${outcome.pendingNotifications}` : ""}` +
         `${outcome.droppedNotifications ? ` dropped=${outcome.droppedNotifications}` : ""}` +
