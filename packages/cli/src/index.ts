@@ -57,6 +57,7 @@ import {
   saveStateFile,
   isNotificationUrgency,
   sendTestNotification,
+  TYPHOON_POLL_INTERVAL_SEC,
   watchLoop,
   withMinUrgency,
   type NotificationSink,
@@ -485,6 +486,17 @@ normal）。津波は全国一律に監視し、--area / --municipality / --plac
 partial として警報・地震の通知を続け、津波の状態は不明と表示します
 （津波なしとは表示しません）。津波の公式情報は気象庁・自治体で
 確認してください。
+watch は台風解析・予報情報（電文VPTW60〜65）もポーリングし、
+新規に確認した台風・勢力区分の引き上げ（初回番号付け含む）・
+消滅等への遷移を通知します（定時の再発表・勢力低下・フィードからの
+消失では通知しません）。台風フィードは毎時更新・電文は3時間ごとの
+ため、台風の取得は30分に1回までに間引きます（間引いたサイクルは
+「未取得」と表示し、台風なしとは表示しません）。台風も全国一律に
+監視し、--area / --municipality / --place では絞り込みません
+（登録地点がある場合は実況の中心までの直線距離を併記しますが、
+暴風域に入るかどうかは判定しません）。台風取得に失敗したサイクルは
+partial として他の通知を続け、台風の状態は不明と表示します
+（台風なし／接近なしとは表示しません）。
 --place は登録地点（自宅・実家・職場など）で、複数回指定できます。
 形式は --place 自宅,35.4657,139.6223,神奈川,50 のように
 <名前,緯度,経度,予報区[,半径km[,市町村]]>（半径の既定は100km）です。
@@ -1919,9 +1931,25 @@ export async function main(
       if (!loaded.ok) return failResult(loaded);
       const outcome = await pollOnce({ ...common, prev: loaded.data });
       if (outcome.status === "fetch-failed") return 1;
+      const typhoonSummary =
+        outcome.typhoonCheck === "throttled"
+          ? `前回確認から${TYPHOON_POLL_INTERVAL_SEC / 60}分未満のため未取得`
+          : outcome.typhoonCheck === "failed"
+            ? "不明（取得失敗）"
+            : outcome.typhoonsStaleOnly
+              ? "古い電文のみ（現在の活動状況は不明）"
+              : outcome.typhoonsState === "bulletins-in-feed"
+                ? `電文あり（活動中${outcome.typhoonsActiveCount}件）`
+                : outcome.typhoonsState === "cancelled"
+                  ? "取消電文のみ（台風なしではありません）"
+                  : "フィード内に電文なし（台風なしではありません）";
+      const typhoonCoverage = outcome.typhoonsUncheckedSlots?.length
+        ? `（一部未確認: ${outcome.typhoonsUncheckedSlots.join("、")}。件数は取得分のみ）`
+        : "";
       console.log(
         `[watch] 警報・注意報 ${outcome.warningsCount}件 / 地震 ${outcome.quakesCount}件 / ` +
           `津波 ${outcome.tsunamiState ?? "不明（取得失敗）"} / ` +
+          `台風 ${typhoonSummary}${typhoonCoverage} / ` +
           `通知イベント ${outcome.events.length}件` +
           `${outcome.skippedCount ? ` / 最小緊急度フィルタで${common.dryRun ? "送信されない見込み" : "送信されなかった通知"} ${outcome.skippedCount}件（${outcome.skippedNotifications.map((x) => x.sink).join(",")}）` : ""}` +
           `${outcome.pendingNotifications ? ` / 未達通知 ${outcome.pendingNotifications}件（次回再送）` : ""}` +
@@ -1948,6 +1976,12 @@ export async function main(
         console.log(
           `出典: ${outcome.sources.tsunami.name} ${outcome.sources.tsunami.url}` +
             ` / 取得時刻: ${outcome.sources.tsunami.retrievedAt}`,
+        );
+      }
+      if (outcome.sources?.typhoons) {
+        console.log(
+          `出典: ${outcome.sources.typhoons.name} ${outcome.sources.typhoons.url}` +
+            ` / 取得時刻: ${outcome.sources.typhoons.retrievedAt}`,
         );
       }
       console.log(`※ ${GENERAL_DISCLAIMER}`);

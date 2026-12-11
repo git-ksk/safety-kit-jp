@@ -25,6 +25,7 @@ import {
   sendTestNotification,
   serializeState,
   snapshotState,
+  TYPHOON_POLL_INTERVAL_SEC,
   watchLoop as watchLoopRaw,
   withMinUrgency,
 } from "../dist/index.js";
@@ -65,13 +66,40 @@ const okTsunami = (data = noTsunamiData) => async () => ({
   data,
   source: tsunamiSource,
 });
-// pollOnce/watchLoop now also fetch tsunami by default; existing
-// tests stay offline by injecting a no-bulletin tsunami fetcher
-// unless a test overrides fetchTsunami explicitly.
+const noTyphoonsData = {
+  state: "no-bulletin-in-feed",
+  typhoons: [],
+  activeCount: 0,
+  endedCount: 0,
+  cancelledCount: 0,
+  staleBulletins: [],
+  skippedNonOperational: 0,
+  feedCoverage: { entriesChecked: 10, bulletinsFetched: 0, uncheckedSlots: [] },
+};
+const okTyphoons = (data = noTyphoonsData) => async () => ({
+  ok: true,
+  data,
+  source: {
+    name: "気象庁",
+    url: "https://example.invalid/extra_l.xml",
+    retrievedAt: "2026-12-09T00:05:00.000Z",
+  },
+});
+// pollOnce/watchLoop now also fetch tsunami and (throttled)
+// typhoons by default; existing tests stay offline by injecting
+// no-bulletin fetchers unless a test overrides them explicitly.
 const pollOnce = (options) =>
-  pollOnceRaw({ fetchTsunami: okTsunami(), ...options });
+  pollOnceRaw({
+    fetchTsunami: okTsunami(),
+    fetchTyphoons: okTyphoons(),
+    ...options,
+  });
 const watchLoop = (options) =>
-  watchLoopRaw({ fetchTsunami: okTsunami(), ...options });
+  watchLoopRaw({
+    fetchTsunami: okTsunami(),
+    fetchTyphoons: okTyphoons(),
+    ...options,
+  });
 
 const heavyRain = {
   kindName: "大雨警報",
@@ -483,13 +511,20 @@ test("pollOnce: all sources failing skips cycle and keeps state", async () => {
     fetchWarnings: failFetch(),
     fetchQuakes: failFetch(),
     fetchTsunami: failFetch(),
+    fetchTyphoons: failFetch(),
     log: () => {},
   });
   assert.equal(outcome.status, "fetch-failed");
-  assert.deepEqual(outcome.failedSources, ["warnings", "quakes", "tsunami"]);
+  assert.deepEqual(outcome.failedSources, [
+    "warnings",
+    "quakes",
+    "tsunami",
+    "typhoons",
+  ]);
+  assert.equal(outcome.typhoonCheck, "failed");
   assert.equal(outcome.events.length, 0);
   assert.equal(outcome.nextState, prev);
-  assert.equal(outcome.errors.length, 3);
+  assert.equal(outcome.errors.length, 4);
 });
 
 test("pollOnce: configuration error suppresses warnings/quakes, tsunami still advances", async () => {
@@ -582,11 +617,11 @@ test("pollOnce: first-run partial baselines the failed source on recovery", asyn
   });
   assert.equal(first.status, "partial");
   assert.equal(first.baseline, true);
-  assert.deepEqual(first.nextState.baselined, { warnings: false, quakes: true, tsunami: true });
+  assert.deepEqual(first.nextState.baselined, { warnings: false, quakes: true, tsunami: true, typhoons: true });
   // State round-trips through the file format.
   const parsed = parseState(serializeState(first.nextState));
   assert.equal(parsed.ok, true);
-  assert.deepEqual(parsed.data.baselined, { warnings: false, quakes: true, tsunami: true });
+  assert.deepEqual(parsed.data.baselined, { warnings: false, quakes: true, tsunami: true, typhoons: true });
   // Malformed baselined flags are rejected fail-closed.
   const bad = { ...first.nextState, baselined: { warnings: "no", quakes: true } };
   assert.equal(parseState(serializeState(bad)).ok, false);
@@ -630,7 +665,7 @@ test("pollOnce: config change during a source failure re-baselines on recovery",
     log: () => {},
   });
   assert.equal(partial.status, "partial");
-  assert.deepEqual(partial.nextState.baselined, { warnings: false, quakes: true, tsunami: true });
+  assert.deepEqual(partial.nextState.baselined, { warnings: false, quakes: true, tsunami: true, typhoons: true });
   const recovered = await pollOnce({
     prev: partial.nextState,
     sinks,
@@ -3598,4 +3633,401 @@ test("pollOnce: a long Slack Retry-After does not spend the outbox attempts", as
   assert.equal(printed.length, 2);
   assert.ok(delivered.some((line) => line.includes(heavyRain.kindName)));
   assert.ok(delivered.some((line) => line.includes(strongWind.kindName)));
+});
+
+// --- Typhoon diff layer + pollOnce integration ---
+// diffState/snapshotState options.typhoons pin the diff, snapshot,
+// and state-file contract; pollOnce fetches typhoons throttled to
+// TYPHOON_POLL_INTERVAL_SEC (tests at the end of this section).
+
+const typhoonSource = {
+  name: "気象庁",
+  url: "https://example.invalid/VPTW60.xml",
+  retrievedAt: "2026-12-11T00:05:00.000Z",
+  publishedAt: "2026-12-11T00:03:00+09:00",
+};
+const typhoonBulletin = (overrides = {}) => ({
+  title: "台風解析・予報情報",
+  status: "通常",
+  infoType: "発表",
+  eventId: "TC2610",
+  serial: "1",
+  reportDateTime: "2026-12-11T00:03:00+09:00",
+  name: "MORAKOT",
+  nameKana: "モラコット",
+  number: "2610",
+  ended: false,
+  analysis: {
+    validTime: "2026-12-11T00:00:00+09:00",
+    cycloneClass: "台風(TY)",
+    intensityClass: "強い",
+    center: { lat: 27.4, lon: 127.7 },
+    location: "与論島の西北西約80km",
+    movementDirection: "北北西",
+    movementSpeedKmh: 20,
+    centralPressureHpa: 970,
+    maxWindSpeedMs: 35,
+    maxGustSpeedMs: 50,
+    windAreas: [],
+  },
+  forecasts: [],
+  ...overrides,
+});
+const typhoonsData = (typhoons, overrides = {}) => ({
+  state: typhoons.length > 0 ? "bulletins-in-feed" : "no-bulletin-in-feed",
+  typhoons,
+  activeCount: typhoons.filter((t) => !t.ended).length,
+  endedCount: typhoons.filter((t) => t.ended).length,
+  cancelledCount: 0,
+  staleBulletins: [],
+  skippedNonOperational: 0,
+  feedCoverage: { entriesChecked: 10, bulletinsFetched: typhoons.length, uncheckedSlots: [] },
+  ...overrides,
+});
+const typhoonOpt = (data) => ({ typhoons: { data, source: typhoonSource } });
+
+test("typhoon diff: baseline is silent unless notifyInitial; snapshot round-trips", () => {
+  const data = typhoonsData([typhoonBulletin()]);
+  assert.deepEqual(diffState(null, [], [], sources, typhoonOpt(data)), []);
+  const events = diffState(null, [], [], sources, {
+    notifyInitial: true,
+    ...typhoonOpt(data),
+  });
+  assert.equal(events.length, 1);
+  assert.equal(events[0].kind, "typhoon");
+  assert.equal(events[0].urgency, "normal");
+  assert.match(events[0].title, /台風第10号（MORAKOT／モラコット）/);
+  assert.match(events[0].body, /予報円は中心が入る確率70%/);
+  assert.match(events[0].body, /中心気圧: 970hPa/);
+
+  const state = snapshotState([], [], new Date(), {}, undefined, data);
+  assert.equal(state.typhoons["tc:TC2610"].number, "2610");
+  assert.equal(state.typhoons["tc:TC2610"].intensityClass, "強い");
+  const parsed = parseState(serializeState(state));
+  assert.equal(parsed.ok, true);
+  assert.deepEqual(parsed.data.typhoons, state.typhoons);
+  // Same bulletin again: no re-notification.
+  assert.deepEqual(diffState(state, [], [], sources, typhoonOpt(data)), []);
+});
+
+test("typhoon diff: new, escalation, ended; disappearance never notifies", () => {
+  const empty = snapshotState([], [], new Date(), {}, undefined, typhoonsData([]));
+  assert.deepEqual(empty.typhoons, {});
+
+  let events = diffState(empty, [], [], sources, typhoonOpt(typhoonsData([typhoonBulletin()])));
+  assert.deepEqual(events.map((e) => e.kind), ["typhoon"]);
+  assert.match(events[0].title, /を確認/);
+
+  const active = snapshotState([], [], new Date(), {}, undefined, typhoonsData([typhoonBulletin()]));
+  // Routine reissue and downgrade: silent.
+  const reissue = typhoonBulletin({ serial: "2", reportDateTime: "2026-12-11T03:03:00+09:00" });
+  assert.deepEqual(diffState(active, [], [], sources, typhoonOpt(typhoonsData([reissue]))), []);
+  const weaker = typhoonBulletin({
+    serial: "2",
+    analysis: { ...typhoonBulletin().analysis, intensityClass: undefined },
+  });
+  assert.deepEqual(diffState(active, [], [], sources, typhoonOpt(typhoonsData([weaker]))), []);
+  // Intensity escalation notifies once.
+  const stronger = typhoonBulletin({
+    serial: "2",
+    analysis: { ...typhoonBulletin().analysis, intensityClass: "非常に強い" },
+  });
+  events = diffState(active, [], [], sources, typhoonOpt(typhoonsData([stronger])));
+  assert.equal(events.length, 1);
+  assert.match(events[0].title, /勢力が強まりました/);
+  // Disappearance from the feed is not an ended event.
+  assert.deepEqual(diffState(active, [], [], sources, typhoonOpt(typhoonsData([]))), []);
+  // Explicit ended bulletin notifies, worded as 消滅等, quiet.
+  const ended = typhoonBulletin({ serial: "9", ended: true, remark: "台風消滅（温帯低気圧化）" });
+  events = diffState(active, [], [], sources, typhoonOpt(typhoonsData([ended])));
+  assert.equal(events.length, 1);
+  assert.equal(events[0].urgency, "quiet");
+  assert.match(events[0].title, /消滅等/);
+  assert.match(events[0].body, /危険がないことを意味しません/);
+  // First seen already ended: silent.
+  assert.deepEqual(diffState(empty, [], [], sources, typhoonOpt(typhoonsData([ended]))), []);
+});
+
+test("typhoon diff: places are tagged with centre distance, never filtered", () => {
+  const empty = snapshotState([], [], new Date(), {}, undefined, typhoonsData([]));
+  const places = [{ name: "自宅", lat: 35.44, lon: 139.64, area: "神奈川" }];
+  const events = diffState(empty, [], [], sources, {
+    places,
+    ...typhoonOpt(typhoonsData([typhoonBulletin()])),
+  });
+  assert.equal(events.length, 1);
+  assert.deepEqual(events[0].places, ["自宅"]);
+  assert.match(events[0].body, /自宅: 実況の中心まで直線で約\d+km/);
+  assert.match(events[0].body, /暴風域に入るかどうかは判定していません/);
+  assert.doesNotMatch(events[0].body, /35\.44|139\.64/);
+});
+
+test("typhoon diff: malformed data and malformed state fail closed", () => {
+  const training = typhoonsData([typhoonBulletin({ status: "訓練" })]);
+  assert.throws(
+    () => diffState(null, [], [], sources, typhoonOpt(training)),
+    TypeError,
+  );
+  const badCounts = typhoonsData([typhoonBulletin()], { activeCount: 0 });
+  assert.throws(
+    () => diffState(null, [], [], sources, typhoonOpt(badCounts)),
+    TypeError,
+  );
+  const state = snapshotState([], [], new Date(), {}, undefined, typhoonsData([typhoonBulletin()]));
+  const tampered = JSON.parse(serializeState(state));
+  tampered.typhoons["tc:TC2610"].eventId = "TC9999";
+  assert.equal(parseState(JSON.stringify(tampered)).ok, false);
+  // A pending typhoon event survives the state round-trip.
+  const withPending = {
+    ...state,
+    pending: [{
+      sink: "stdout",
+      attempts: 1,
+      firstFailedAt: "2026-12-11T00:10:00.000Z",
+      lastError: "boom",
+      event: {
+        kind: "typhoon",
+        key: "tc:TC2610|new|1",
+        title: "台風情報",
+        body: "本文",
+        source: typhoonSource,
+        urgency: "normal",
+      },
+    }],
+  };
+  assert.equal(parseState(serializeState(withPending)).ok, true);
+});
+
+test("typhoon diff: stale summary keeps identity without notifying", () => {
+  const staleOnly = typhoonsData([], {
+    state: "bulletins-in-feed",
+    stale: true,
+    staleBulletins: [{ eventId: "TC2610", number: "2610", ended: false, reportDateTime: "2026-12-10T12:03:00+09:00" }],
+  });
+  const state = snapshotState([], [], new Date(), {}, undefined, staleOnly);
+  assert.equal(state.typhoons["tc:TC2610"].stale, true);
+  assert.equal(parseState(serializeState(state)).ok, true);
+  // Fresh bulletin for the stale-known cyclone is not "new".
+  assert.deepEqual(
+    diffState(state, [], [], sources, typhoonOpt(typhoonsData([typhoonBulletin()]))),
+    [],
+  );
+});
+
+test("typhoon poll: baseline, throttle, then due fetch notifies new cyclone", async () => {
+  assert.equal(TYPHOON_POLL_INTERVAL_SEC, 1800);
+  const t0 = new Date("2026-12-11T00:00:00.000Z");
+  let fetches = 0;
+  let data = typhoonsData([]);
+  const fetchTyphoons = async () => {
+    fetches++;
+    return { ok: true, data, source: typhoonSource };
+  };
+  const base = {
+    sinks: [createStdoutSink(() => {})],
+    fetchWarnings: okWarnings([]),
+    fetchQuakes: okQuakes([]),
+    fetchTyphoons,
+    log: () => {},
+  };
+  // First cycle: fetched and baselined silently (no bulletin in
+  // feed is a real baseline, never worded as no typhoon).
+  const first = await pollOnce({ ...base, prev: null, now: () => t0 });
+  assert.equal(first.status, "ok");
+  assert.equal(first.typhoonCheck, "fetched");
+  assert.equal(first.typhoonsState, "no-bulletin-in-feed");
+  assert.equal(first.typhoonsActiveCount, 0);
+  assert.deepEqual(first.nextState.typhoons, {});
+  assert.equal(first.nextState.typhoonsCheckedAt, t0.toISOString());
+  assert.equal(fetches, 1);
+
+  // 29 minutes later: throttled -- fetcher not called, no failure,
+  // snapshot and checked-at carried over, state still round-trips.
+  data = typhoonsData([typhoonBulletin()]);
+  const throttled = await pollOnce({
+    ...base,
+    prev: first.nextState,
+    now: () => new Date(t0.getTime() + 29 * 60 * 1000),
+  });
+  assert.equal(throttled.status, "ok");
+  assert.equal(throttled.typhoonCheck, "throttled");
+  assert.equal(throttled.typhoonsState, undefined);
+  assert.deepEqual(throttled.events, []);
+  assert.equal(fetches, 1);
+  assert.deepEqual(throttled.nextState.typhoons, {});
+  assert.equal(throttled.nextState.typhoonsCheckedAt, t0.toISOString());
+  assert.equal(parseState(serializeState(throttled.nextState)).ok, true);
+
+  // Exactly at the interval: due again; the new cyclone notifies.
+  const due = await pollOnce({
+    ...base,
+    prev: throttled.nextState,
+    now: () => new Date(t0.getTime() + TYPHOON_POLL_INTERVAL_SEC * 1000),
+  });
+  assert.equal(due.typhoonCheck, "fetched");
+  assert.equal(due.typhoonsState, "bulletins-in-feed");
+  assert.equal(due.typhoonsActiveCount, 1);
+  assert.deepEqual(due.events.map((e) => e.kind), ["typhoon"]);
+  assert.equal(fetches, 2);
+  assert.ok(due.sources.typhoons);
+});
+
+test("typhoon poll: failure is partial, keeps snapshot, throttles retry, recovers", async () => {
+  const t0 = new Date("2026-12-11T00:00:00.000Z");
+  const base = {
+    sinks: [createStdoutSink(() => {})],
+    fetchWarnings: okWarnings([]),
+    fetchQuakes: okQuakes([]),
+    log: () => {},
+  };
+  // First cycle with the typhoon feed down: partial, other sources
+  // baseline, typhoons stay unbaselined (never "no typhoon"), and
+  // the attempt time is recorded so the retry is throttled.
+  const first = await pollOnce({
+    ...base,
+    prev: null,
+    fetchTyphoons: failFetch("extra_l down"),
+    now: () => t0,
+  });
+  assert.equal(first.status, "partial");
+  assert.deepEqual(first.failedSources, ["typhoons"]);
+  assert.equal(first.typhoonCheck, "failed");
+  assert.match(first.errors[0], /typhoons fetch failed/);
+  assert.match(first.errors[0], /台風なし／接近なしではありません/);
+  assert.equal(first.nextState.typhoons, undefined);
+  assert.equal(first.nextState.baselined.typhoons, false);
+  assert.equal(first.nextState.typhoonsCheckedAt, t0.toISOString());
+
+  // Throttled cycle: no fetch, no failure, unbaselined flag kept.
+  let fetches = 0;
+  const counting = async () => {
+    fetches++;
+    return { ok: true, data: typhoonsData([typhoonBulletin()]), source: typhoonSource };
+  };
+  const throttled = await pollOnce({
+    ...base,
+    prev: first.nextState,
+    fetchTyphoons: counting,
+    now: () => new Date(t0.getTime() + 5 * 60 * 1000),
+  });
+  assert.equal(throttled.status, "ok");
+  assert.equal(throttled.typhoonCheck, "throttled");
+  assert.equal(fetches, 0);
+  assert.equal(throttled.nextState.baselined.typhoons, false);
+
+  // Due again: recovery baselines silently (the already-active
+  // cyclone does not flood as new), flag clears.
+  const recovered = await pollOnce({
+    ...base,
+    prev: throttled.nextState,
+    fetchTyphoons: counting,
+    now: () => new Date(t0.getTime() + TYPHOON_POLL_INTERVAL_SEC * 1000),
+  });
+  assert.equal(recovered.status, "ok");
+  assert.equal(recovered.typhoonCheck, "fetched");
+  assert.deepEqual(recovered.events, []);
+  assert.equal(recovered.nextState.baselined, undefined);
+  assert.equal(
+    recovered.nextState.typhoons["tc:TC2610"].number,
+    "2610",
+  );
+});
+
+test("typhoon poll: config error and malformed result never silence or fabricate", async () => {
+  const t0 = new Date("2026-12-11T00:00:00.000Z");
+  // Unknown --area suppresses warnings/quakes only; typhoons still
+  // baseline (like tsunami).
+  const outcome = await pollOnce({
+    prev: null,
+    sinks: [createStdoutSink(() => assert.fail("must not notify"))],
+    fetchWarnings: async () => ({
+      ok: false,
+      error: { kind: "not-found", code: "unknown-area", message: "unknown warning area" },
+    }),
+    fetchQuakes: okQuakes([quake1]),
+    fetchTyphoons: okTyphoons(typhoonsData([typhoonBulletin()])),
+    now: () => t0,
+    log: () => {},
+  });
+  assert.equal(outcome.status, "partial");
+  assert.deepEqual(outcome.failedSources, ["warnings"]);
+  assert.equal(outcome.typhoonCheck, "fetched");
+  assert.equal(outcome.nextState.typhoons["tc:TC2610"].number, "2610");
+
+  // Malformed typhoon Result (training bulletin): typhoon source
+  // failure, previous snapshot kept, others still advance.
+  const prev = outcome.nextState;
+  const malformed = await pollOnce({
+    prev,
+    sinks: [createStdoutSink(() => {})],
+    fetchWarnings: okWarnings([]),
+    fetchQuakes: okQuakes([]),
+    fetchTyphoons: okTyphoons(
+      typhoonsData([typhoonBulletin({ status: "訓練" })]),
+    ),
+    now: () => new Date(t0.getTime() + TYPHOON_POLL_INTERVAL_SEC * 1000),
+    log: () => {},
+  });
+  assert.equal(malformed.status, "partial");
+  assert.deepEqual(malformed.failedSources, ["typhoons"]);
+  assert.deepEqual(malformed.nextState.typhoons, prev.typhoons);
+
+  // A malformed checked-at time in the state file fails closed.
+  const tampered = JSON.parse(serializeState(prev));
+  tampered.typhoonsCheckedAt = "not-a-date";
+  assert.equal(parseState(JSON.stringify(tampered)).ok, false);
+  // snapshotState stamps the checked-at time it was taken at.
+  const snap = snapshotState([], [], t0, {}, undefined, typhoonsData([]));
+  assert.equal(snap.typhoonsCheckedAt, t0.toISOString());
+});
+
+test("typhoon poll: preserve unseen cyclones across incomplete coverage and diff on recovery", async () => {
+  const t0 = new Date("2026-12-11T00:00:00.000Z");
+  const a = typhoonBulletin();
+  const b = typhoonBulletin({ eventId: "TC2611", number: "2611" });
+  const c = typhoonBulletin({ eventId: "TC2612", number: "2612" });
+  const prev = snapshotState([], [], t0, {}, undefined, typhoonsData([a, b, c]));
+  const reportDateTime = "2026-12-11T03:03:00+09:00";
+  const stronger = (bulletin) => ({
+    ...bulletin, serial: "2", reportDateTime,
+    analysis: { ...bulletin.analysis, intensityClass: "非常に強い" },
+  });
+  const base = {
+    sinks: [createStdoutSink(() => {})],
+    fetchWarnings: okWarnings([]), fetchQuakes: okQuakes([]), log: () => {},
+  };
+  const intervalMs = TYPHOON_POLL_INTERVAL_SEC * 1000;
+  const partialData = typhoonsData([stronger(a)], {
+    feedCoverage: { entriesChecked: 20, bulletinsFetched: 12, uncheckedSlots: ["VPTW61"] },
+  });
+  const partial = await pollOnce({
+    ...base, prev, fetchTyphoons: okTyphoons(partialData),
+    now: () => new Date(t0.getTime() + intervalMs),
+  });
+  assert.equal(partial.typhoonCheck, "fetched");
+  assert.equal(partial.typhoonsActiveCount, 1);
+  assert.deepEqual(partial.typhoonsUncheckedSlots, ["VPTW61"]);
+  assert.deepEqual(partial.nextState.typhoons["tc:TC2611"], prev.typhoons["tc:TC2611"]);
+  assert.deepEqual(partial.nextState.typhoons["tc:TC2612"], prev.typhoons["tc:TC2612"]);
+  assert.deepEqual(partial.events.filter((e) => e.kind === "typhoon").map((e) => e.key), ["tc:TC2610|escalated|2"]);
+  const saved = parseState(serializeState(partial.nextState));
+  assert.equal(saved.ok, true);
+
+  const ended = { ...c, ended: true, serial: "2", reportDateTime };
+  const fullData = typhoonsData([stronger(a), stronger(b), ended]);
+  const recovered = await pollOnce({
+    ...base, prev: saved.data, fetchTyphoons: okTyphoons(fullData),
+    now: () => new Date(t0.getTime() + 2 * intervalMs),
+  });
+  assert.deepEqual(recovered.typhoonsUncheckedSlots, []);
+  assert.deepEqual(recovered.events.filter((e) => e.kind === "typhoon").map((e) => e.key), [
+    "tc:TC2611|escalated|2", "tc:TC2612|ended|2",
+  ]);
+
+  const expired = await pollOnce({
+    ...base, prev: recovered.nextState, fetchTyphoons: okTyphoons(typhoonsData([])),
+    now: () => new Date(t0.getTime() + 3 * intervalMs),
+  });
+  assert.deepEqual(expired.nextState.typhoons, {});
+  assert.deepEqual(expired.events.filter((e) => e.kind === "typhoon"), []);
 });

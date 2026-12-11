@@ -6,6 +6,7 @@ import {
   GENERAL_DISCLAIMER,
   getQuakes,
   getTsunami,
+  getTyphoons,
   getWarnings,
   isWarningLocale,
   localizeWarning,
@@ -19,6 +20,9 @@ import {
   type TsunamiGrade,
   type TsunamiState,
   type SourceInfo,
+  type TyphoonBulletin,
+  type TyphoonsData,
+  type TyphoonsState,
   type WarningArea,
   type WarningGranularity,
   type WarningItem,
@@ -70,13 +74,14 @@ export type {
  * people notice, not to be queried.
  *
  * Fail-closed rules:
- * - Sources are decoupled: if one fetch fails, the other source is
+ * - Sources are decoupled: if one fetch fails, the other sources are
  * still diffed, notified, and advanced, and pending-notification
  * retries still run; the failed source's previous snapshot is kept
  * untouched (never diffed against missing data, so no fabricated
  * "cleared" events) and the cycle reports status "partial" with the
- * error. Only when BOTH fetches fail is the whole cycle skipped with
- * the state untouched. A source that has never been baselined (first
+ * error. Only when every attempted source fails is the whole cycle
+ * skipped with the state untouched (a throttled typhoon check, see
+ * below, is not an attempted source). A source that has never been baselined (first
  * run or configuration change coinciding with its fetch failure) is
  * marked in state.baselined so its first successful fetch baselines
  * silently instead of flooding "new" events. A malformed Result or
@@ -85,8 +90,8 @@ export type {
  * (invalid-input / unknown-area, e.g. an unknown --area) suppresses
  * only warnings/quakes -- their snapshots are kept so a typo can
  * never silently baseline the healthy one and swallow the
- * misconfigured one -- while the tsunami source still diffs,
- * notifies, and advances: a typo must not silence tsunami alerts.
+ * misconfigured one -- while the tsunami and typhoon sources still
+ * diff, notify, and advance: a typo must not silence those alerts.
  * - A corrupt/unreadable state file aborts instead of being treated as
  * a first run, which would flood sinks with "new" events.
  * - The state is bound to the filter configuration (area/minScale)
@@ -166,6 +171,29 @@ export type {
  *   tsunami snapshot: their first successful tsunami fetch baselines
  *   silently (notifyInitial opts in), so upgrading the watcher does
  *   not flood, and later changes diff against that baseline.
+ * - Typhoon bulletins (JMA VPTW60-65 via core getTyphoons) are a
+ *   fourth decoupled source, nationwide like tsunami (places never
+ *   filter typhoon events; the centre distance is shown as
+ *   preparation material without an approach verdict). The feed
+ *   (extra_l.xml) updates hourly and bulletins are issued every
+ *   3 hours, so pollOnce fetches typhoons at most once per
+ *   TYPHOON_POLL_INTERVAL_SEC (30 minutes), tracked by
+ *   state.typhoonsCheckedAt (the last attempt, success or failure,
+ *   on a cycle that advanced state; a fetch-failed cycle leaves the
+ *   state untouched and the next cycle retries). A throttled cycle
+ *   neither fetches nor reports a failure: PollOutcome.typhoonCheck
+ *   says "throttled", which is never worded as "no typhoon". A
+ *   typhoon fetch failure degrades to a partial cycle exactly like
+ *   tsunami: the previous per-cyclone snapshot is kept, the failure
+ *   is reported in failedSources/errors, and it is never read as
+ *   "no typhoon / no approach". The diff rules are fail-closed:
+ *   only a newly confirmed active cyclone, an intensity-class
+ *   escalation / first numbering, and an explicit ended （消滅等）
+ *   transition produce events; disappearance from the feed and
+ *   "no bulletin in feed" never notify. State files written before
+ *   typhoon polling have no typhoon snapshot or checked-at time:
+ *   their first typhoon fetch baselines silently (notifyInitial
+ *   opts in), so upgrading does not flood.
  * - Sink failures are logged and reported, never thrown (a sink that
  * throws is caught and treated as a failure value), and do not block
  * other sinks. The snapshot still advances after a sink failure so a
@@ -188,7 +216,9 @@ export const DEFAULT_INTERVAL_SEC = 300;
  * Minimum polling interval. P2P地震情報 allows 10 requests/minute and
  * the JMA feed is a shared public resource; one cycle is up to 5
  * requests (warnings feed + bulletin, quakes, tsunami feed +
- * bulletin), so 60s keeps us far below both limits.
+ * bulletin) plus, at most once per TYPHOON_POLL_INTERVAL_SEC, the
+ * typhoon feed and its bulletins, so 60s keeps us far below both
+ * limits.
  */
 export const MIN_INTERVAL_SEC = 60;
 /**
@@ -199,6 +229,15 @@ export const MIN_INTERVAL_SEC = 60;
  * disaster watcher, so it is rejected (fail-closed).
  */
 export const MAX_INTERVAL_SEC = 86_400;
+/**
+ * Minimum seconds between typhoon fetch attempts in pollOnce. The
+ * extra_l feed updates hourly and VPTW bulletins are issued every
+ * 3 hours, so checking more often than every 30 minutes only
+ * re-downloads the same feed; 30 minutes bounds the delay after a
+ * feed update to at most 30 minutes while cutting typhoon requests
+ * 6x at the default 5-minute cycle (30x at the 60-second minimum).
+ */
+export const TYPHOON_POLL_INTERVAL_SEC = 1800;
 /** Seen-quake keys retained in state (newest first). */
 export const MAX_SEEN_QUAKES = 200;
 /**
@@ -289,6 +328,49 @@ export interface TsunamiSnapshotEntry {
     kindName: string;
     grade: TsunamiGrade;
   }>;
+}
+
+/**
+ * Persisted per-cyclone typhoon state: enough to dedupe
+ * notifications and to word transitions, without storing the whole
+ * bulletin (no forecast points, no centre coordinates -- the
+ * bulletin location text is kept instead). Keyed in WatchState by
+ * typhoonKey(). `stale` entries come from core's staleBulletins
+ * (last bulletin over 6h old): they keep the cyclone known so a
+ * later fresh bulletin diffs against it instead of re-notifying as
+ * new, and they never produce events themselves. Absent in state
+ * files written before typhoon support: such a state has no
+ * typhoon baseline yet and baselines on its first successful
+ * fetch. No place names or coordinates are stored here.
+ */
+export interface TyphoonSnapshotEntry {
+  /** TC number, e.g. TC2610, when the bulletin carried one. */
+  eventId?: string;
+  /** 台風番号 as printed, e.g. 2610. Absent before naming. */
+  number?: string;
+  /** 台風の呼名 (Latin), e.g. MORAKOT. */
+  name?: string;
+  /** 台風の呼名 (kana). */
+  nameKana?: string;
+  /** True when the latest bulletin reports dissipation （消滅等）. */
+  ended: boolean;
+  /** True when this entry is core's stale (over-6h-old) summary. */
+  stale?: boolean;
+  reportDateTime?: string;
+  /** 情報番号 (serial within this cyclone's series). */
+  serial?: string;
+  /** 注意事項・付加事項 verbatim, e.g. 台風消滅（温帯低気圧化）. */
+  remark?: string;
+  /** 熱帯擾乱種類 verbatim, e.g. 台風(TY) / 熱帯低気圧(TD). */
+  cycloneClass?: string;
+  /** 大きさ階級 verbatim, e.g. 大型 / 超大型. */
+  sizeClass?: string;
+  /** 強さ階級 verbatim, e.g. 強い / 非常に強い / 猛烈な. */
+  intensityClass?: string;
+  /** 存在域 verbatim, e.g. 与論島の西北西約80km. */
+  location?: string;
+  centralPressureHpa?: number;
+  maxWindSpeedMs?: number;
 }
 
 /**
@@ -760,7 +842,7 @@ export interface WatchState {
    * first run or during a configuration change), so its next
    * successful fetch must baseline instead of diffing.
    */
-  baselined?: { warnings: boolean; quakes: boolean; tsunami?: boolean };
+  baselined?: { warnings: boolean; quakes: boolean; tsunami?: boolean; typhoons?: boolean };
   /** ISO 8601 time this snapshot was taken. */
   updatedAt: string;
   /** Active warnings by warningKey(). */
@@ -780,6 +862,26 @@ export interface WatchState {
    * the next successful fetch baselines instead of diffing.
    */
   tsunami?: TsunamiSnapshotEntry;
+  /**
+   * Latest per-cyclone typhoon state by typhoonKey() (see
+   * TyphoonSnapshotEntry). Absent in state files written before
+   * typhoon support, and after a first cycle whose typhoon fetch
+   * failed before any baseline: the next successful fetch
+   * baselines instead of diffing. An empty record is a real
+   * baseline (feed checked, no cyclone bulletin in it) and is
+   * never worded as "no typhoon exists".
+   */
+  typhoons?: Record<string, TyphoonSnapshotEntry>;
+  /**
+   * ISO 8601 time of the last typhoon fetch attempt on a cycle that
+   * advanced state (success or failure); pollOnce throttles the
+   * next attempt to TYPHOON_POLL_INTERVAL_SEC after it. Absent in
+   * state files written before typhoon polling (the next cycle
+   * fetches immediately and baselines). A checked-at time in the
+   * future (clock moved backwards) is treated as due, never as a
+   * reason to stop checking.
+   */
+  typhoonsCheckedAt?: string;
   /**
    * Undelivered notifications awaiting retry (see PendingNotification).
    * Omitted when empty; absent in state files written before the
@@ -976,6 +1078,7 @@ export function snapshotState(
   now: Date = new Date(),
   config: WatchConfig = {},
   tsunami?: TsunamiData,
+  typhoons?: TyphoonsData,
 ): WatchState {
   const warningMap: Record<string, WarningSnapshotEntry> = {};
   for (const w of warnings) {
@@ -997,6 +1100,12 @@ export function snapshotState(
       MAX_SEEN_QUAKES,
     ),
     ...(tsunami !== undefined ? { tsunami: snapshotTsunami(tsunami) } : {}),
+    ...(typhoons !== undefined
+      ? {
+          typhoons: snapshotTyphoons(typhoons),
+          typhoonsCheckedAt: now.toISOString(),
+        }
+      : {}),
   };
 }
 
@@ -1883,6 +1992,453 @@ function diffTsunami(
   ];
 }
 
+const TYPHOONS_STATES: TyphoonsState[] = [
+  "bulletins-in-feed",
+  "cancelled",
+  "no-bulletin-in-feed",
+];
+
+/**
+ * Identity of one tropical cyclone across bulletins: the TC number
+ * (eventId) when present, else the printed typhoon number, else the
+ * name. A bulletin carrying none of these cannot be deduped
+ * reliably; it keys by report time + serial so it is stored, but
+ * diffTyphoons never notifies it as "new" (a fresh key every
+ * issuance would flood) -- see isIdentifiableTyphoon.
+ */
+function typhoonKey(t: {
+  eventId?: string;
+  number?: string;
+  name?: string;
+  nameKana?: string;
+  reportDateTime?: string;
+  serial?: string;
+}): string {
+  if (t.eventId) return `tc:${t.eventId}`;
+  if (t.number) return `number:${t.number}`;
+  if (t.name) return `name:${t.name}`;
+  if (t.nameKana) return `name-kana:${t.nameKana}`;
+  return `unidentified:${t.reportDateTime ?? ""}:${t.serial ?? ""}`;
+}
+
+function isIdentifiableTyphoon(t: {
+  eventId?: string;
+  number?: string;
+  name?: string;
+  nameKana?: string;
+}): boolean {
+  return Boolean(t.eventId || t.number || t.name || t.nameKana);
+}
+
+/** Snapshot record for freshly fetched typhoon data. */
+function snapshotTyphoons(
+  data: TyphoonsData,
+): Record<string, TyphoonSnapshotEntry> {
+  const record: Record<string, TyphoonSnapshotEntry> = {};
+  for (const b of data.typhoons) {
+    const a = b.analysis;
+    const entry: TyphoonSnapshotEntry = { ended: b.ended };
+    if (b.eventId !== undefined) entry.eventId = b.eventId;
+    if (b.number !== undefined) entry.number = b.number;
+    if (b.name !== undefined) entry.name = b.name;
+    if (b.nameKana !== undefined) entry.nameKana = b.nameKana;
+    if (b.stale !== undefined) entry.stale = b.stale;
+    if (b.reportDateTime !== undefined) {
+      entry.reportDateTime = b.reportDateTime;
+    }
+    if (b.serial !== undefined) entry.serial = b.serial;
+    if (b.remark !== undefined) entry.remark = b.remark;
+    if (a?.cycloneClass !== undefined) entry.cycloneClass = a.cycloneClass;
+    if (a?.sizeClass !== undefined) entry.sizeClass = a.sizeClass;
+    if (a?.intensityClass !== undefined) {
+      entry.intensityClass = a.intensityClass;
+    }
+    if (a?.location !== undefined) entry.location = a.location;
+    if (a?.centralPressureHpa !== undefined) {
+      entry.centralPressureHpa = a.centralPressureHpa;
+    }
+    if (a?.maxWindSpeedMs !== undefined) {
+      entry.maxWindSpeedMs = a.maxWindSpeedMs;
+    }
+    record[typhoonKey(entry)] = entry;
+  }
+  // Stale summaries keep a cyclone known across a feed gap so its
+  // next fresh bulletin diffs instead of re-notifying as new. They
+  // never overwrite a fresh entry for the same cyclone.
+  for (const s of data.staleBulletins) {
+    const entry: TyphoonSnapshotEntry = { ended: s.ended, stale: true };
+    if (s.eventId !== undefined) entry.eventId = s.eventId;
+    if (s.number !== undefined) entry.number = s.number;
+    if (s.reportDateTime !== undefined) {
+      entry.reportDateTime = s.reportDateTime;
+    }
+    const key = typhoonKey(entry);
+    if (!(key in record)) record[key] = entry;
+  }
+  return record;
+}
+
+/**
+ * Shape + consistency check for typhoon data handed to diffState.
+ * Core getTyphoons guarantees this; a hand-built payload that does
+ * not is refused loudly (diffState has no Result channel), never
+ * read as "no typhoon". A non-通常 (training/test) bulletin is
+ * refused: it must never reach a notification as a real typhoon.
+ * Counts must agree with the bulletin list, and the feed state
+ * must agree with what is actually in the list.
+ */
+function isTyphoonsData(d: unknown): d is TyphoonsData {
+  if (typeof d !== "object" || d === null || Array.isArray(d)) return false;
+  const data = d as Partial<TyphoonsData>;
+  const isDate = (v: unknown): boolean =>
+    typeof v === "string" && Number.isFinite(Date.parse(v));
+  const isOptString = (v: unknown): boolean =>
+    v === undefined || typeof v === "string";
+  const isOptBool = (v: unknown): boolean =>
+    v === undefined || typeof v === "boolean";
+  const isCount = (v: unknown): boolean =>
+    Number.isInteger(v) && (v as number) >= 0;
+  if (
+    !TYPHOONS_STATES.includes(data.state as TyphoonsState) ||
+    !Array.isArray(data.typhoons) ||
+    !Array.isArray(data.staleBulletins) ||
+    !isCount(data.activeCount) ||
+    !isCount(data.endedCount) ||
+    !isCount(data.cancelledCount) ||
+    !isCount(data.skippedNonOperational) ||
+    !isOptBool(data.stale) ||
+    typeof data.feedCoverage !== "object" ||
+    data.feedCoverage === null ||
+    !isCount(data.feedCoverage.entriesChecked) ||
+    !isCount(data.feedCoverage.bulletinsFetched) ||
+    !Array.isArray(data.feedCoverage.uncheckedSlots) ||
+    !data.feedCoverage.uncheckedSlots.every(
+      (s) => typeof s === "string",
+    )
+  ) {
+    return false;
+  }
+  const ended = data.typhoons.filter(
+    (t) => (t as Partial<TyphoonBulletin>)?.ended === true,
+  ).length;
+  if (
+    data.endedCount !== ended ||
+    data.activeCount !== data.typhoons.length - ended
+  ) {
+    return false;
+  }
+  if (data.state === "no-bulletin-in-feed") {
+    return (
+      data.typhoons.length === 0 &&
+      data.staleBulletins.length === 0 &&
+      data.cancelledCount === 0
+    );
+  }
+  if (data.state === "cancelled") {
+    return (
+      data.typhoons.length === 0 &&
+      data.staleBulletins.length === 0 &&
+      (data.cancelledCount as number) > 0
+    );
+  }
+  if (data.typhoons.length + data.staleBulletins.length === 0) return false;
+  const seen = new Set<string>();
+  for (const b of data.typhoons) {
+    if (
+      !b ||
+      typeof b !== "object" ||
+      typeof b.title !== "string" ||
+      b.title === "" ||
+      b.status !== "通常" ||
+      !["発表", "訂正"].includes(b.infoType) ||
+      typeof b.ended !== "boolean" ||
+      !isOptBool(b.stale) ||
+      !isOptString(b.eventId) ||
+      !isOptString(b.number) ||
+      !isOptString(b.name) ||
+      !isOptString(b.nameKana) ||
+      !isOptString(b.serial) ||
+      !isOptString(b.remark) ||
+      (b.reportDateTime !== undefined && !isDate(b.reportDateTime)) ||
+      (b.targetDateTime !== undefined && !isDate(b.targetDateTime)) ||
+      !Array.isArray(b.forecasts)
+    ) {
+      return false;
+    }
+    const key = typhoonKey(b);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    const a = b.analysis;
+    if (a !== undefined) {
+      if (
+        typeof a !== "object" ||
+        a === null ||
+        !isDate(a.validTime) ||
+        !Array.isArray(a.windAreas) ||
+        (a.center !== undefined &&
+          (typeof a.center !== "object" ||
+            a.center === null ||
+            !Number.isFinite(a.center.lat) ||
+            a.center.lat < -90 ||
+            a.center.lat > 90 ||
+            !Number.isFinite(a.center.lon) ||
+            a.center.lon < -180 ||
+            a.center.lon > 180)) ||
+        (a.centralPressureHpa !== undefined &&
+          !Number.isFinite(a.centralPressureHpa)) ||
+        (a.maxWindSpeedMs !== undefined &&
+          !Number.isFinite(a.maxWindSpeedMs))
+      ) {
+        return false;
+      }
+    }
+  }
+  for (const s of data.staleBulletins) {
+    if (
+      !s ||
+      typeof s !== "object" ||
+      typeof s.ended !== "boolean" ||
+      !isOptString(s.eventId) ||
+      !isOptString(s.number) ||
+      (s.reportDateTime !== undefined && !isDate(s.reportDateTime))
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Display label for one cyclone, e.g. 台風第10号（MORAKOT／モラコット）. */
+function typhoonLabel(t: {
+  number?: string;
+  name?: string;
+  nameKana?: string;
+  cycloneClass?: string;
+}): string {
+  const names = [t.name, t.nameKana].filter(Boolean).join("／");
+  if (t.number) {
+    // The printed number is YYNN (e.g. 2610); present the NN part
+    // as 第N号 only when it parses that way, else verbatim.
+    const m = /^\d{2}(\d{2})$/.exec(t.number);
+    const label = m ? `台風第${Number(m[1])}号` : `台風（番号 ${t.number}）`;
+    return names ? `${label}（${names}）` : label;
+  }
+  if (names) return `${t.cycloneClass ?? "熱帯低気圧"}（${names}）`;
+  return t.cycloneClass ?? "熱帯低気圧";
+}
+
+/**
+ * Intensity-class rank for escalation detection. Only the official
+ * 強さ階級 wording ranks; an absent or unrecognized class ranks 0,
+ * so an unknown wording never fabricates an escalation (and a
+ * downgrade never re-notifies).
+ */
+function typhoonIntensityRank(intensityClass: string | undefined): number {
+  switch (intensityClass) {
+    case "猛烈な":
+      return 3;
+    case "非常に強い":
+      return 2;
+    case "強い":
+      return 1;
+    default:
+      return 0;
+  }
+}
+
+function typhoonEvent(
+  change: "new" | "escalated" | "ended",
+  b: TyphoonBulletin,
+  source: SourceInfo,
+  places?: RegisteredPlace[],
+): WatchEvent {
+  const a = b.analysis;
+  const label = typhoonLabel({
+    number: b.number,
+    name: b.name,
+    nameKana: b.nameKana,
+    cycloneClass: a?.cycloneClass,
+  });
+  const names = places?.map((place) => place.name);
+  const prefix = names?.length ? `[${names.join("・")}] ` : "";
+  const lines: string[] = [];
+  if (change === "new") {
+    lines.push(`${label}の台風解析・予報情報（５日予報）を確認しました。`);
+  } else if (change === "escalated") {
+    lines.push(
+      `${label}の勢力区分が引き上げられました` +
+        `${a?.intensityClass ? `（${a.intensityClass}）` : ""}。`,
+    );
+  } else {
+    lines.push(
+      `${label}について、消滅等を示す電文を確認しました` +
+        `${b.remark ? `（${b.remark}）` : ""}。` +
+        "これはこの台風の終了を示すもので、他の台風や大雨等の" +
+        "危険がないことを意味しません。",
+    );
+  }
+  const facts: string[] = [];
+  if (a?.cycloneClass) facts.push(a.cycloneClass);
+  if (a?.sizeClass) facts.push(`大きさ: ${a.sizeClass}`);
+  if (a?.intensityClass) facts.push(`強さ: ${a.intensityClass}`);
+  if (a?.location) facts.push(`存在域: ${a.location}`);
+  if (a?.movementDirection || a?.movementDirectionCondition) {
+    facts.push(
+      `移動: ${a.movementDirection ?? a.movementDirectionCondition}` +
+        `${a.movementSpeedKmh !== undefined ? ` ${a.movementSpeedKmh}km/h` : ""}` +
+        `${a.movementSpeedCondition ? `（${a.movementSpeedCondition}）` : ""}`,
+    );
+  }
+  if (a?.centralPressureHpa !== undefined) {
+    facts.push(`中心気圧: ${a.centralPressureHpa}hPa`);
+  }
+  if (a?.maxWindSpeedMs !== undefined) {
+    facts.push(`最大風速: ${a.maxWindSpeedMs}m/s`);
+  }
+  if (a?.maxGustSpeedMs !== undefined) {
+    facts.push(`最大瞬間風速: ${a.maxGustSpeedMs}m/s`);
+  }
+  if (facts.length > 0) lines.push(facts.join(" / "));
+  if (b.reportDateTime) lines.push(`発表時刻: ${b.reportDateTime}`);
+  if (b.stale) {
+    lines.push(
+      "※この電文は発表から6時間以上経過しています。最新の公式情報を確認してください。",
+    );
+  }
+  // Registered places: the centre distance is preparation material
+  // only. It is never turned into an approach / storm-area verdict,
+  // and places are never filtered out (a missing centre must not
+  // silence the notice).
+  if (places?.length) {
+    if (a?.center) {
+      for (const place of places) {
+        const km = Math.round(
+          haversineKm(place.lat, place.lon, a.center.lat, a.center.lon),
+        );
+        lines.push(
+          `- ${place.name}: 実況の中心まで直線で約${km}km` +
+            "（暴風域に入るかどうかは判定していません）",
+        );
+      }
+    } else {
+      lines.push(
+        "登録地点との距離は、電文に中心位置の記載がないため判定できません。",
+      );
+    }
+  }
+  lines.push(
+    "予報円は中心が入る確率70%の円であり、台風の大きさではありません。" +
+      "暴風域等の記載がないことは、危険がないことを意味しません。",
+  );
+  const isTyphoonClass = (a?.cycloneClass ?? "").includes("台風");
+  return {
+    kind: "typhoon",
+    // Identity + change + bulletin serial/time, so each distinct
+    // transition is a distinct event (pending-queue dedupe
+    // included) while re-diffing the same bulletin is not.
+    key:
+      `${typhoonKey(b)}|${change}|` +
+      `${b.serial ?? b.reportDateTime ?? ""}`,
+    ...(names?.length ? { places: names } : {}),
+    title:
+      prefix +
+      (change === "ended"
+        ? `台風情報: ${label}は消滅等`
+        : change === "escalated"
+          ? `台風情報: ${label}の勢力が強まりました`
+          : `台風情報: ${label}を確認`),
+    body: lines.join("\n"),
+    source,
+    occurredAt: b.reportDateTime,
+    // A named typhoon is preparation-relevant (normal); an unnamed
+    // tropical depression and an ended transition are quiet. Never
+    // critical: approach to a specific place is not judged here,
+    // and warnings carry the critical tier.
+    urgency:
+      change === "ended" || !isTyphoonClass ? "quiet" : "normal",
+  };
+}
+
+/**
+ * Diff typhoon bulletins against the previous snapshot.
+ *
+ * Events: a newly confirmed active cyclone, an intensity-class
+ * escalation (or first numbering) of a known active cyclone, and
+ * an active -> ended （消滅等） transition. Deliberately no event
+ * for: a routine 3-hourly reissue, a downgrade, a cyclone first
+ * seen already ended or stale, and -- fail-closed -- a cyclone
+ * disappearing from the feed (feed window, cancellation, or a
+ * stale gap cannot prove it ended; core reports cancellations
+ * only as a count, without identity). "No bulletin in feed"
+ * likewise never notifies and is never worded as "no typhoon".
+ * Places never filter these events (like tsunami): approach to a
+ * place is not judged from the bulletin alone, so suppressing by
+ * distance could silence a preparation-relevant notice; the
+ * centre distance is shown instead.
+ */
+function diffTyphoons(
+  prev: WatchState | null,
+  data: TyphoonsData,
+  source: SourceInfo,
+  options: {
+    notifyInitial?: boolean;
+    baseline?: boolean;
+    places?: RegisteredPlace[];
+  } = {},
+): WatchEvent[] {
+  const baseline =
+    prev === null ||
+    options.baseline === true ||
+    prev.typhoons === undefined ||
+    prev.baselined?.typhoons === false;
+  const events: WatchEvent[] = [];
+  for (const b of data.typhoons) {
+    if (b.ended || b.stale) {
+      // An ended transition notifies only against a known active
+      // snapshot; first-seen-ended and stale bulletins never do.
+      if (!baseline && b.ended && !b.stale && isIdentifiableTyphoon(b)) {
+        const before = prev!.typhoons![typhoonKey(b)];
+        if (before && !before.ended && !before.stale) {
+          events.push(typhoonEvent("ended", b, source, options.places));
+        }
+      }
+      continue;
+    }
+    if (!isIdentifiableTyphoon(b)) continue;
+    if (baseline) {
+      if (options.notifyInitial) {
+        events.push(typhoonEvent("new", b, source, options.places));
+      }
+      continue;
+    }
+    const before = prev!.typhoons![typhoonKey(b)];
+    if (!before || before.stale) {
+      // A cyclone known only from a stale summary that is fresh
+      // again is not "new" if it was already active then; it is
+      // new only when never seen at all.
+      if (!before) {
+        events.push(typhoonEvent("new", b, source, options.places));
+      }
+      continue;
+    }
+    if (before.ended) {
+      // Ended -> active again under the same identity is a
+      // contradiction the bulletin itself resolves: surface it as
+      // a fresh confirmation rather than staying silent.
+      events.push(typhoonEvent("new", b, source, options.places));
+      continue;
+    }
+    const escalated =
+      typhoonIntensityRank(b.analysis?.intensityClass) >
+        typhoonIntensityRank(before.intensityClass) ||
+      (before.number === undefined && b.number !== undefined);
+    if (escalated) {
+      events.push(typhoonEvent("escalated", b, source, options.places));
+    }
+  }
+  return events;
+}
+
 /**
  * Diff a previous snapshot against freshly fetched data.
  * `prev === null` means first run (baseline): no events unless
@@ -1918,6 +2474,18 @@ export function diffState(
     tsunami?: { data: TsunamiData; source: SourceInfo };
     /** Treat tsunami as a first run (no trustworthy baseline yet). */
     tsunamiBaseline?: boolean;
+    /**
+     * Freshly fetched typhoon state + its attribution. Optional
+     * for backward compatibility: omitting it diffs
+     * warnings/quakes/tsunami only (pollOnce fetches it, throttled
+     * to TYPHOON_POLL_INTERVAL_SEC). Typhoon
+     * events are never filtered by places/area (see diffTyphoons);
+     * registered places are tagged with the centre distance when
+     * the bulletin gives a centre.
+     */
+    typhoons?: { data: TyphoonsData; source: SourceInfo };
+    /** Treat typhoons as a first run (no trustworthy baseline yet). */
+    typhoonsBaseline?: boolean;
   } = {},
 ): WatchEvent[] {
   // No Result channel: an unknown lang would crash inside the i18n
@@ -1935,6 +2503,16 @@ export function diffState(
   ) {
     throw new TypeError(
       "options.tsunami must carry well-formed TsunamiData and " +
+        "attribution {name, url, retrievedAt}",
+    );
+  }
+  if (
+    options.typhoons !== undefined &&
+    (!isTyphoonsData(options.typhoons.data) ||
+      !isValidAttribution(options.typhoons.source))
+  ) {
+    throw new TypeError(
+      "options.typhoons must carry well-formed TyphoonsData and " +
         "attribution {name, url, retrievedAt}",
     );
   }
@@ -1972,6 +2550,13 @@ export function diffState(
       ? diffTsunami(prev, options.tsunami.data, options.tsunami.source, {
           notifyInitial: options.notifyInitial,
           baseline: options.tsunamiBaseline,
+          places,
+        })
+      : []),
+    ...(options.typhoons
+      ? diffTyphoons(prev, options.typhoons.data, options.typhoons.source, {
+          notifyInitial: options.notifyInitial,
+          baseline: options.typhoonsBaseline,
           places,
         })
       : []),
@@ -2159,7 +2744,9 @@ export function parseState(text: string): Result<WatchState> {
       typeof b.quakes !== "boolean" ||
       // Absent tsunami flag = state written before tsunami support
       // (no tsunami baseline yet); a present non-boolean is malformed.
-      (b.tsunami !== undefined && typeof b.tsunami !== "boolean")
+      (b.tsunami !== undefined && typeof b.tsunami !== "boolean") ||
+      // Same for the typhoons flag (pre-typhoon-support states).
+      (b.typhoons !== undefined && typeof b.typhoons !== "boolean")
     ) {
       return err("parse", "state file baselined flags are malformed");
     }
@@ -2236,6 +2823,51 @@ export function parseState(text: string): Result<WatchState> {
       return err("parse", "state file tsunami snapshot is malformed");
     }
   }
+  if (s.typhoons !== undefined) {
+    const isDate = (v: unknown): boolean =>
+      typeof v === "string" && Number.isFinite(Date.parse(v));
+    const isOptString = (v: unknown): boolean =>
+      v === undefined || (typeof v === "string" && v !== "");
+    const isOptNumber = (v: unknown): boolean =>
+      v === undefined ||
+      (typeof v === "number" && Number.isFinite(v) && v >= 0);
+    if (
+      !s.typhoons ||
+      typeof s.typhoons !== "object" ||
+      Array.isArray(s.typhoons) ||
+      !Object.entries(s.typhoons).every(([key, entry]) => {
+        const t = entry as Partial<TyphoonSnapshotEntry> | null;
+        return (
+          key !== "" &&
+          !!t &&
+          typeof t === "object" &&
+          !Array.isArray(t) &&
+          typeof t.ended === "boolean" &&
+          (t.stale === undefined || typeof t.stale === "boolean") &&
+          isOptString(t.eventId) &&
+          isOptString(t.number) &&
+          isOptString(t.name) &&
+          isOptString(t.nameKana) &&
+          isOptString(t.serial) &&
+          isOptString(t.remark) &&
+          isOptString(t.cycloneClass) &&
+          isOptString(t.sizeClass) &&
+          isOptString(t.intensityClass) &&
+          isOptString(t.location) &&
+          (t.reportDateTime === undefined || isDate(t.reportDateTime)) &&
+          isOptNumber(t.centralPressureHpa) &&
+          isOptNumber(t.maxWindSpeedMs) &&
+          // The record key must be the identity the entry itself
+          // carries; a mismatched key would corrupt the next diff
+          // (a known cyclone re-notified as new, or an ended
+          // transition silently swallowed).
+          typhoonKey(t) === key
+        );
+      })
+    ) {
+      return err("parse", "state file typhoon snapshot is malformed");
+    }
+  }
   for (const [key, w] of Object.entries(s.warnings)) {
     const entry = w as Partial<WarningSnapshotEntry> | null;
     if (
@@ -2252,6 +2884,13 @@ export function parseState(text: string): Result<WatchState> {
       return err("parse", `state file warning entry ${key} is malformed`);
     }
   }
+  if (
+    s.typhoonsCheckedAt !== undefined &&
+    (typeof s.typhoonsCheckedAt !== "string" ||
+      !Number.isFinite(Date.parse(s.typhoonsCheckedAt)))
+  ) {
+    return err("parse", "state file typhoonsCheckedAt is malformed");
+  }
   if (s.pending !== undefined) {
     if (!Array.isArray(s.pending)) {
       return err("parse", "state file pending outbox is not an array");
@@ -2262,6 +2901,7 @@ export function parseState(text: string): Result<WatchState> {
       "quake-new",
       "quake-gap",
       "tsunami",
+      "typhoon",
     ]);
     for (const [i, p] of s.pending.entries()) {
       const entry = p as Partial<PendingNotification> | null;
@@ -2464,6 +3104,14 @@ export interface PollOptions {
    */
   fetchTsunami?: () => Promise<Result<TsunamiData>>;
   /**
+   * Injectable typhoon fetcher; defaults to core getTyphoons
+   * (nationwide, VPTW60-65 via the extra_l feed). Called at most
+   * once per TYPHOON_POLL_INTERVAL_SEC (see
+   * state.typhoonsCheckedAt); a failure degrades to a partial cycle
+   * and never suppresses the other sources (see module comment).
+   */
+  fetchTyphoons?: () => Promise<Result<TyphoonsData>>;
+  /**
    * Per-source fetch deadline in ms (default 30000). A source that
    * has not settled by then counts as failed for this cycle and the
    * other sources still diff/notify/advance, so one hung source
@@ -2503,7 +3151,7 @@ export interface PollOutcome {
    */
   status: "ok" | "partial" | "fetch-failed";
   /** Sources whose fetch failed this cycle (empty on "ok"). */
-  failedSources: Array<"warnings" | "quakes" | "tsunami">;
+  failedSources: Array<"warnings" | "quakes" | "tsunami" | "typhoons">;
   /** True when this cycle established the baseline (prev was null). */
   baseline: boolean;
   events: WatchEvent[];
@@ -2545,12 +3193,36 @@ export interface PollOutcome {
     warnings?: SourceInfo;
     quakes?: SourceInfo;
     tsunami?: SourceInfo;
+    typhoons?: SourceInfo;
   };
   /**
    * Tsunami state fetched this cycle; absent when the tsunami fetch
    * failed (unknown -- never read absence as "no tsunami").
    */
   tsunamiState?: TsunamiState;
+  /**
+   * Typhoon check this cycle: "fetched" (attempted and succeeded),
+   * "failed" (attempted and failed; also in failedSources), or
+   * "throttled" (not attempted: the previous attempt was less than
+   * TYPHOON_POLL_INTERVAL_SEC ago). "throttled" and "failed" both
+   * mean the current typhoon state is unknown from this cycle --
+   * never read either as "no typhoon".
+   */
+  typhoonCheck: "fetched" | "failed" | "throttled";
+  /**
+   * Typhoon feed state fetched this cycle; absent unless
+   * typhoonCheck is "fetched".
+   */
+  typhoonsState?: TyphoonsState;
+  /**
+   * Active (not ended) cyclones in this cycle's typhoon fetch;
+   * absent unless typhoonCheck is "fetched".
+   */
+  typhoonsActiveCount?: number;
+  /** Stale-only bulletins do not describe current activity. */
+  typhoonsStaleOnly?: boolean;
+  /** Unchecked slots due to the fetch budget; counts cover fetched bulletins only. */
+  typhoonsUncheckedSlots?: readonly string[];
   /**
   * State to persist. On "fetch-failed" this is the untouched
   * previous state; on "partial" the successful source (and pending
@@ -2657,6 +3329,7 @@ function validatePollOptions(options: PollOptions): string | null {
     "fetchWarnings",
     "fetchQuakes",
     "fetchTsunami",
+    "fetchTyphoons",
     "now",
   ] as const) {
     if (options[key] !== undefined && typeof options[key] !== "function") {
@@ -2704,6 +3377,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       configChanged: false,
       quakeWindowGap: false,
       errors: [`invalid configuration: ${invalid}`],
+      typhoonCheck: "throttled",
       nextState: prev,
       warningsCount: 0,
       quakesCount: 0,
@@ -2737,6 +3411,50 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   // weather forecast areas and municipalities, not tsunami forecast
   // areas, so filtering by them would be a guess (module comment).
   const fetchTsunami = options.fetchTsunami ?? (() => getTsunami());
+  // Typhoons are fetched nationwide like tsunami, but throttled:
+  // the extra_l feed is hourly and bulletins are 3-hourly, so an
+  // attempt less than TYPHOON_POLL_INTERVAL_SEC after the previous
+  // one (state.typhoonsCheckedAt) is skipped entirely -- not a
+  // failure, and never worded as "no typhoon". No checked-at time
+  // (first run / pre-typhoon-polling state) or a future checked-at
+  // time (clock moved backwards) is due immediately. The cycle
+  // clock is read once, before fetching, so the throttle decision
+  // and the snapshot timestamp agree; an invalid now() is a
+  // configuration error and nothing is fetched under it.
+  const now = options.now?.() ?? new Date();
+  if (!(now instanceof Date) || !Number.isFinite(now.getTime())) {
+    const message = "now() must return a valid Date; skipping cycle, state unchanged";
+    log(`[watch] invalid configuration: ${message}`);
+    return {
+      status: "fetch-failed",
+      failedSources: [],
+      baseline: options.prev === null,
+      events: [],
+      sinkFailures: [],
+      skippedNotifications: [],
+      skippedCount: 0,
+      pendingNotifications: options.prev?.pending?.length ?? 0,
+      droppedNotifications: 0,
+      configChanged: false,
+      quakeWindowGap: false,
+      errors: [`invalid configuration: ${message}`],
+      typhoonCheck: "throttled",
+      nextState: options.prev,
+      warningsCount: 0,
+      quakesCount: 0,
+    };
+  }
+  const typhoonsCheckedAtMs =
+    options.prev?.typhoonsCheckedAt !== undefined
+      ? Date.parse(options.prev.typhoonsCheckedAt)
+      : Number.NaN;
+  const typhoonDue =
+    !Number.isFinite(typhoonsCheckedAtMs) ||
+    now.getTime() < typhoonsCheckedAtMs ||
+    now.getTime() - typhoonsCheckedAtMs >=
+      TYPHOON_POLL_INTERVAL_SEC * 1000;
+  const fetchTyphoons =
+    options.fetchTyphoons ?? (() => getTyphoons());
 
   // Sources are decoupled at the promise level too: a fetcher that
   // throws/rejects (or hangs past the deadline) is that source's
@@ -2775,11 +3493,16 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       if (timer !== undefined) clearTimeout(timer);
     }
   };
-  const [warningsSettled, quakesSettled, tsunamiSettled] =
+  const [warningsSettled, quakesSettled, tsunamiSettled, typhoonsSettled] =
     await Promise.allSettled([
       settleFetch("warnings", fetchWarnings),
       settleFetch("quakes", fetchQuakes),
       settleFetch("tsunami", fetchTsunami),
+      // Throttled: resolve without calling the fetcher. The null
+      // marks "not attempted" and is never read as data.
+      typhoonDue
+        ? settleFetch("typhoons", fetchTyphoons)
+        : Promise.resolve(null),
     ]);
   const settledValue = <T>(
     settled: PromiseSettledResult<Result<T>>,
@@ -2844,6 +3567,33 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         "tsunami fetcher returned a malformed Result; treating the " +
           "tsunami state as unknown (not as no tsunami)",
       );
+  // Same for typhoons (when attempted): a malformed Result --
+  // including training bulletins or inconsistent counts, which
+  // isTyphoonsData refuses -- is a typhoon source failure; the
+  // previous per-cyclone snapshot is kept (unknown, never
+  // "no typhoon"). Null when throttled (not attempted).
+  const typhoonsResRaw = typhoonDue
+    ? settledValue(
+        typhoonsSettled as PromiseSettledResult<Result<TyphoonsData>>,
+        "typhoons",
+      )
+    : null;
+  const typhoonsRes: Result<TyphoonsData> | null =
+    typhoonsResRaw === null
+      ? null
+      : shapeOk(typhoonsResRaw, isTyphoonsData)
+        ? (typhoonsResRaw as Result<TyphoonsData>)
+        : err(
+            "parse",
+            "typhoons fetcher returned a malformed Result; treating " +
+              "the typhoon state as unknown (not as no typhoon)",
+          );
+  const typhoonCheck: PollOutcome["typhoonCheck"] =
+    typhoonsRes === null
+      ? "throttled"
+      : typhoonsRes.ok
+        ? "fetched"
+        : "failed";
 
   const errors: string[] = [];
   // Error paths carry the same attribution as success paths: which
@@ -2869,10 +3619,19 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         " (津波の状態は不明であり、津波なしではありません)",
     );
   }
-  const failedSources: Array<"warnings" | "quakes" | "tsunami"> = [];
+  if (typhoonsRes !== null && !typhoonsRes.ok) {
+    errors.push(
+      `typhoons fetch failed (${typhoonsRes.error.kind}): ${typhoonsRes.error.message}${attempted(typhoonsRes)}` +
+        " (台風の状態は不明であり、台風なし／接近なしではありません)",
+    );
+  }
+  const failedSources: PollOutcome["failedSources"] = [];
   if (!warningsRes.ok) failedSources.push("warnings");
   if (!quakesRes.ok) failedSources.push("quakes");
   if (!tsunamiRes.ok) failedSources.push("tsunami");
+  if (typhoonsRes !== null && !typhoonsRes.ok) {
+    failedSources.push("typhoons");
+  }
   // A successful earlier baseline under this exact configuration
   // distinguishes "first-run typo" (halt: advancing the healthy
   // source would baseline it while the misconfigured source
@@ -2902,24 +3661,28 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
           res.error.code === "ambiguous-area" ||
           res.error.code === "ambiguous-municipality") &&
         !hasWarningsBaseline);
-  // Tsunami has no user configuration to typo (nationwide fetch), so
-  // its failures -- even invalid-input from a broken injected
-  // fetcher -- degrade to partial instead of halting the cycle.
+  // Tsunami and typhoons have no user configuration to typo
+  // (nationwide fetches), so their failures -- even invalid-input
+  // from a broken injected fetcher -- degrade to partial instead
+  // of halting the cycle.
   // A warnings/quakes configuration error suppresses only those two
   // sources (advancing them would baseline the healthy one while the
   // misconfigured one silently never works; their snapshots are kept
-  // and unbaselined flags are recorded below): the tsunami source
-  // still diffs, notifies, and advances, because a typo'd --area
-  // must never silence a tsunami warning.
+  // and unbaselined flags are recorded below): the tsunami and
+  // typhoon sources still diff, notify, and advance, because a
+  // typo'd --area must never silence those alerts.
   const configError = isConfigError(warningsRes) || isConfigError(quakesRes);
   let suppressWarningsQuakes = configError;
   if (configError) {
     errors.push(
       "configuration error in warnings/quakes fetch; those sources " +
-        "are not advanced this cycle, tsunami still diffs/notifies",
+        "are not advanced this cycle, tsunami/typhoons still diff/notify",
     );
   }
-  if (failedSources.length === 3) {
+  // Every attempted source failed (a throttled typhoon check is not
+  // attempted): skip the cycle with the state untouched, including
+  // typhoonsCheckedAt, so the next cycle retries everything.
+  if (failedSources.length === (typhoonDue ? 4 : 3)) {
     for (const e of errors) log(`[watch] ${e}; skipping cycle, state unchanged`);
     log(`[watch] \u203b${GENERAL_DISCLAIMER}`);
     return {
@@ -2935,6 +3698,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       configChanged: false,
       quakeWindowGap: false,
       errors,
+      typhoonCheck,
       nextState: options.prev,
       warningsCount: 0,
       quakesCount: 0,
@@ -3121,7 +3885,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       // baseline quakes while the warning scope silently never
       // works); after a baseline quakes continue. Either way the
       // tsunami source still diffs/notifies/advances and pending
-      // retries run: a scope typo must not silence tsunami alerts.
+      // retries run: a scope typo must not silence tsunami/typhoon alerts.
       warningsDegraded = true;
       if (!failedSources.includes("warnings")) failedSources.push("warnings");
       if (!hasWarningsBaseline) suppressWarningsQuakes = true;
@@ -3130,7 +3894,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
           (hasWarningsBaseline
             ? ""
             : " (no warnings baseline yet: warnings/quakes not " +
-              "advanced this cycle, tsunami still diffs/notifies)"),
+              "advanced this cycle, tsunami/typhoons still diff/notify)"),
       );
     }
   }
@@ -3154,28 +3918,6 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   const warnings = warningsUsable
     ? (selectedWarnings ?? warningsRes.data.warnings)
     : [];
-  const now = options.now?.() ?? new Date();
-  if (!(now instanceof Date) || !Number.isFinite(now.getTime())) {
-    const message = "now() must return a valid Date; skipping cycle, state unchanged";
-    log(`[watch] invalid configuration: ${message}`);
-    return {
-      status: "fetch-failed",
-      failedSources: [],
-      baseline: options.prev === null,
-      events: [],
-      sinkFailures: [],
-      skippedNotifications: [],
-      skippedCount: 0,
-      pendingNotifications: options.prev?.pending?.length ?? 0,
-      droppedNotifications: 0,
-      configChanged: false,
-      quakeWindowGap: false,
-      errors: [`invalid configuration: ${message}`],
-      nextState: options.prev,
-      warningsCount: 0,
-      quakesCount: 0,
-    };
-  }
   const rawQuakes = quakesUsable ? quakesRes.data : [];
   const quakes =
     config.minScale === undefined
@@ -3283,6 +4025,27 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         "tsunami this cycle instead of diffing",
     );
   }
+  // Typhoons are nationwide and unfiltered like tsunami, so config
+  // changes do not re-baseline them. Only a missing snapshot (state
+  // written before typhoon polling, or a first cycle whose typhoon
+  // fetch failed) or an explicit unbaselined flag baselines them,
+  // silently unless notifyInitial. Logged only when this cycle
+  // actually fetches (a throttled cycle would repeat the line).
+  let typhoonsBaseline = false;
+  if (
+    options.prev &&
+    (options.prev.typhoons === undefined ||
+      options.prev.baselined?.typhoons === false)
+  ) {
+    typhoonsBaseline = true;
+    if (typhoonsRes?.ok) {
+      log(
+        "[watch] typhoons have no baseline yet (state written before " +
+          "typhoon polling or earlier fetch failure); baselining " +
+          "typhoons this cycle instead of diffing",
+      );
+    }
+  }
   const configChanged = warningsBaseline || quakesBaseline;
   // If a source fails again before baselining (first run, unknown or
   // changed configuration, or already unbaselined), the next state
@@ -3294,6 +4057,16 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     !quakesUsable && (options.prev === null || quakesBaseline);
   const tsunamiUnbaselinedNext =
     !tsunamiRes.ok && (options.prev === null || tsunamiBaseline);
+  // A throttled cycle must preserve an existing unbaselined flag
+  // (the previous attempt failed before any baseline and the retry
+  // is not due yet); a successful fetch always baselines.
+  const typhoonsOk = typhoonsRes?.ok === true;
+  const typhoonsUnbaselinedNext =
+    !typhoonsOk &&
+    (options.prev?.baselined?.typhoons === false ||
+      (typhoonsRes !== null &&
+        !typhoonsRes.ok &&
+        (options.prev === null || typhoonsBaseline)));
 
   // Merge previously seen quake keys so a quake that ages out of the
   // fetched window is not "new" again if it reappears; cap the list.
@@ -3305,6 +4078,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     now,
     config,
     tsunamiRes.ok ? tsunamiRes.data : undefined,
+    typhoonsRes?.ok ? typhoonsRes.data : undefined,
   );
   if (!warningsUsable) fresh.warnings = options.prev?.warnings ?? {};
   // Tsunami fetch failed: keep the previous snapshot untouched, so
@@ -3312,6 +4086,29 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   // never recorded as no-bulletin / all-clear.
   if (!tsunamiRes.ok && options.prev?.tsunami !== undefined) {
     fresh.tsunami = options.prev.tsunami;
+  }
+  // Typhoon fetch failed or was throttled: keep the previous
+  // per-cyclone snapshot untouched, so recovery diffs against the
+  // last known bulletins and neither case is recorded as
+  // no-bulletin / no typhoon. An attempted cycle (success or
+  // failure) advances the throttle clock; a throttled cycle keeps
+  // the previous attempt time.
+  if (!typhoonsRes?.ok && options.prev?.typhoons !== undefined) {
+    fresh.typhoons = options.prev.typhoons;
+  }
+  if (
+    typhoonsRes?.ok &&
+    typhoonsRes.data.feedCoverage.uncheckedSlots.length > 0
+  ) {
+    // Preserve the last known state of cyclones omitted from a
+    // budget-limited fetch. Fresh results still update normally.
+    // Retained entries are for diffing only, not current observations.
+    fresh.typhoons = { ...options.prev?.typhoons, ...fresh.typhoons };
+  }
+  if (typhoonsRes !== null) {
+    fresh.typhoonsCheckedAt = now.toISOString();
+  } else if (options.prev?.typhoonsCheckedAt !== undefined) {
+    fresh.typhoonsCheckedAt = options.prev.typhoonsCheckedAt;
   }
   if (!quakesUsable) {
     fresh.quakes = options.prev?.quakes ?? [];
@@ -3326,12 +4123,14 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   if (
     warningsUnbaselinedNext ||
     quakesUnbaselinedNext ||
-    tsunamiUnbaselinedNext
+    tsunamiUnbaselinedNext ||
+    typhoonsUnbaselinedNext
   ) {
     fresh.baselined = {
       warnings: !warningsUnbaselinedNext,
       quakes: !quakesUnbaselinedNext,
       tsunami: !tsunamiUnbaselinedNext,
+      typhoons: !typhoonsUnbaselinedNext,
     };
   }
 
@@ -3361,6 +4160,15 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       ...diffTsunami(options.prev, tsunamiRes.data, tsunamiRes.source, {
         notifyInitial: options.notifyInitial,
         baseline: tsunamiBaseline,
+        places,
+      }),
+    );
+  }
+  if (typhoonsRes?.ok) {
+    events.push(
+      ...diffTyphoons(options.prev, typhoonsRes.data, typhoonsRes.source, {
+        notifyInitial: options.notifyInitial,
+        baseline: typhoonsBaseline,
         places,
       }),
     );
@@ -3629,8 +4437,20 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       ...(warningsUsable ? { warnings: warningsRes.source } : {}),
       ...(quakesUsable ? { quakes: quakesRes.source } : {}),
       ...(tsunamiRes.ok ? { tsunami: tsunamiRes.source } : {}),
+      ...(typhoonsRes?.ok ? { typhoons: typhoonsRes.source } : {}),
     },
     ...(tsunamiRes.ok ? { tsunamiState: tsunamiRes.data.state } : {}),
+    typhoonCheck,
+    ...(typhoonsRes?.ok
+      ? {
+          typhoonsState: typhoonsRes.data.state,
+          typhoonsActiveCount: typhoonsRes.data.activeCount,
+          typhoonsStaleOnly:
+            typhoonsRes.data.typhoons.length === 0 &&
+            typhoonsRes.data.staleBulletins.length > 0,
+          typhoonsUncheckedSlots: typhoonsRes.data.feedCoverage.uncheckedSlots,
+        }
+      : {}),
     warningsCount: warningsUsable ? warnings.length : 0,
     quakesCount: quakesUsable ? quakes.length : 0,
   };
@@ -3667,7 +4487,7 @@ function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
 /**
  * Polling loop. Loads state (if statePath given), then repeats
  * pollOnce + save until aborted or maxCycles reached. Fetch failures
- * skip (both sources) or partially advance (one source) and keep
+ * skip (every attempted source) or partially advance and keep
  * going; a corrupt state file or an invalid
  * interval aborts before the first poll (fail-closed).
  */
@@ -3736,7 +4556,10 @@ export async function watchLoop(
         `[watch] cycle ${cycles}: warnings=${outcome.warningsCount} ` +
         `quakes=${outcome.quakesCount} ` +
         `tsunami=${outcome.tsunamiState ?? "unknown(fetch-failed)"} ` +
+        `typhoons=${outcome.typhoonCheck === "fetched" ? `${outcome.typhoonsState}(active=${outcome.typhoonsActiveCount})` : outcome.typhoonCheck} ` +
         `events=${outcome.events.length}` +
+        `${outcome.typhoonsStaleOnly ? " (typhoons stale-only; current state unknown)" : ""}` +
+        `${outcome.typhoonsUncheckedSlots?.length ? ` (typhoon coverage incomplete: ${outcome.typhoonsUncheckedSlots.join(",")})` : ""}` +
         `${outcome.pendingNotifications ? ` pending=${outcome.pendingNotifications}` : ""}` +
         `${outcome.droppedNotifications ? ` dropped=${outcome.droppedNotifications}` : ""}` +
         `${outcome.baseline ? " (baseline)" : ""}` +
