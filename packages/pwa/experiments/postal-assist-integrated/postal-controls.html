@@ -1,0 +1,13 @@
+      <details id="postal-assist" hidden>
+        <summary>郵便番号で町名の入力を補助する（試作）</summary>
+        <p id="postal-assist-help" class="note">
+          少数の試験用データのみ。候補を選ぶと空の住所欄に町名まで入ります。
+          番地・建物名は住所欄に入力してください。この操作では検索や送信をしません。
+        </p>
+        <label for="postal-assist-code">郵便番号（任意）</label>
+        <input id="postal-assist-code" type="text" inputmode="numeric" autocomplete="off"
+          placeholder="例: 060-0041" aria-describedby="postal-assist-help">
+        <p id="postal-assist-status" class="status" role="status"></p>
+        <ul id="postal-assist-candidates" aria-label="住所欄に入れる町名の候補"></ul>
+        <p id="postal-assist-source" class="note" hidden></p>
+      </details>
