@@ -27,6 +27,7 @@ import {
   DISASTER_TYPES,
   PREFECTURES,
   parsePetStatusOverlay,
+  parseRow,
 } from "../public/logic.js";
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -100,6 +101,27 @@ function assertGeneration(parsed, manifest, code) {
   }
 }
 
+// Treat inputs as build-ready only if every row is displayable in the
+// app and the per-prefecture identity and count match the manifest.
+function readBuildPrefecture(dataDir, manifest, pref) {
+  const parsed = readJson(join(dataDir, `${pref.code}.json`), `${pref.name} data`);
+  if (parsed?.prefecture !== pref.name || parsed?.code !== pref.code) {
+    throw new Error(`${pref.code}.json: prefecture name or code mismatch for ${pref.name}`);
+  }
+  assertGeneration(parsed, manifest, pref.code);
+  const expected = manifest.prefectureCounts?.[pref.name];
+  if (!Array.isArray(parsed.rows) || !Number.isInteger(expected) ||
+      expected <= 0 || parsed.rows.length !== expected) {
+    throw new Error(`${pref.code}.json: row count mismatch for ${pref.name}`);
+  }
+  let emergency = 0;
+  for (const row of parsed.rows) {
+    if (!parseRow(row, pref.name)) throw new Error(`${pref.code}.json: malformed shelter row`);
+    if (row[0] === 0) emergency += 1;
+  }
+  return { parsed, emergency, shelter: parsed.rows.length - emergency };
+}
+
 function validateData(dataDir, sheltersOnly) {
   const manifest = readJson(join(dataDir, "manifest.json"), "data manifest");
   if (!manifest?.source?.attribution || !manifest?.retrievedAt) {
@@ -115,16 +137,9 @@ function validateData(dataDir, sheltersOnly) {
   let emergency = 0;
   let shelter = 0;
   for (const pref of PREFECTURES) {
-    const parsed = readJson(join(dataDir, `${pref.code}.json`), `${pref.name} data`);
-    if (parsed.prefecture !== pref.name || !Array.isArray(parsed.rows)) {
-      throw new Error(`${pref.code}.json: prefecture/rows mismatch for ${pref.name}`);
-    }
-    assertGeneration(parsed, manifest, pref.code);
-    for (const row of parsed.rows) {
-      if (row[0] === 0) emergency += 1;
-      else if (row[0] === 1) shelter += 1;
-      else throw new Error(`${pref.code}.json: unknown row kind ${row[0]}`);
-    }
+    const counts = readBuildPrefecture(dataDir, manifest, pref);
+    emergency += counts.emergency;
+    shelter += counts.shelter;
   }
   if (emergency !== manifest.counts?.emergency || shelter !== manifest.counts?.shelter) {
     throw new Error(
@@ -197,9 +212,7 @@ function assemble(outDir, dataDir, manifest, pet, sheltersOnly) {
     // Embed the generation date in each prefecture file itself:
     // manifest and prefecture data are cached independently on the
     // device, so freshness of the searched data must travel with it.
-    const parsed = readJson(join(dataDir, `${pref.code}.json`), `${pref.name} data`);
-    assertGeneration(parsed, manifest, pref.code);
-    const { prefecture, code, rows } = parsed;
+    const { parsed: { prefecture, code, rows } } = readBuildPrefecture(dataDir, manifest, pref);
     writeFileSync(dest, JSON.stringify({ prefecture, code, retrievedAt: manifest.retrievedAt, rows }));
     dataBytes += statSync(dest).size;
   }

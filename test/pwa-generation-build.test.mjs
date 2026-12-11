@@ -22,7 +22,13 @@ test("PWA build agrees with the updater on which dates belong to one generation"
     const retrievedAt = "2026-12-08T00:00:00.000Z";
     const save = (name, value) => writeFileSync(join(dataDir, name), JSON.stringify(value));
     const prefecture = { prefecture: PREFECTURES[0].name, code: PREFECTURES[0].code, rows: [[0, "架空施設", "架空住所", 35, 139, 1, "", ""]] };
-    const manifest = { source: { attribution: "テスト" }, retrievedAt, counts: { emergency: 47, shelter: 0 }, disasterMaskOrder: DISASTER_TYPES.map(t => t.id) };
+    const manifest = {
+      source: { attribution: "テスト" },
+      retrievedAt,
+      counts: { emergency: 47, shelter: 0 },
+      prefectureCounts: Object.fromEntries(PREFECTURES.map(p => [p.name, 1])),
+      disasterMaskOrder: DISASTER_TYPES.map(t => t.id),
+    };
     save("manifest.json", manifest);
     for (const pref of PREFECTURES) {
       save(`${pref.code}.json`, { ...prefecture, prefecture: pref.name, code: pref.code, retrievedAt });
@@ -39,6 +45,26 @@ test("PWA build agrees with the updater on which dates belong to one generation"
       assert.match(bad.stderr, /mixed-generation data/);
       assert.equal(readFileSync(join(out, "data", "01.json"), "utf8"), old);
     }
+    // Counts can still match globally with unreadable or mislabeled data.
+    for (const [badPrefecture, expected] of [
+      [{ ...prefecture, code: "02" }, /prefecture name or code mismatch/],
+      [{ ...prefecture, rows: [[0, "架空施設", "", 98, 139, 1, "", ""]] }, /malformed shelter row/],
+      [{ ...prefecture, rows: [] }, /row count mismatch/],
+    ]) {
+      save("01.json", { ...badPrefecture, retrievedAt });
+      const bad = spawnSync(process.execPath, args, { encoding: "utf8" });
+      assert.equal(bad.status, 1);
+      assert.match(bad.stderr, expected);
+      assert.equal(readFileSync(join(out, "data", "01.json"), "utf8"), old);
+    }
+    save("01.json", { ...prefecture, retrievedAt });
+    save("manifest.json", { ...manifest, prefectureCounts: { ...manifest.prefectureCounts, [prefecture.prefecture]: 2 } });
+    const wrongCount = spawnSync(process.execPath, args, { encoding: "utf8" });
+    assert.equal(wrongCount.status, 1);
+    assert.match(wrongCount.stderr, /row count mismatch/);
+    assert.equal(readFileSync(join(out, "data", "01.json"), "utf8"), old);
+    save("manifest.json", manifest);
+
     // A late shell validation error must not discard the prior build.
     save("01.json", { ...prefecture, retrievedAt });
     const shelterIndex = readFileSync(join(out, "index.html"), "utf8");
