@@ -159,3 +159,7 @@ export type { ShortHeavyRainFeedRead } from "./short-heavy-rain.js";
 
 export { getVolcanoObservations } from "./volcano-observations.js";
 export type { VolcanoObservationOptions, VolcanoObservations } from "./volcano-observations.js";
+
+export { fetchWbgtObservationMonth } from "./wbgt-observation.js";
+
+export { fetchHeatAlertArchive } from "./wbgt-heat-alert-archive.js";

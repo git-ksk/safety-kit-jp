@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { defaultDeps, handleMessage } from "../../packages/mcp/dist/index.js";
 
 const docsDir = join(dirname(fileURLToPath(import.meta.url)), "..");
 const PAGES = [
@@ -142,6 +143,16 @@ test("docs: documented API / CLI / MCP surface is present", () => {
   for (const s of ["search_shelters", "get_warnings", "get_quakes", "get_tsunami", "get_typhoons", "get_hazard", "geocode_address", "get_elevation", "get_seismic_hazard"]) {
     assert.ok(mcp.includes(s), `mcp.html: missing ${s}`);
   }
+});
+
+test("docs: MCP reference and package guide list exactly the tools exposed by MCP", async () => {
+  const reply = await handleMessage({ jsonrpc: "2.0", id: 1, method: "tools/list" }, defaultDeps);
+  const expected = reply.result.tools.map(tool => tool.name).sort();
+  assert.ok(expected.length > 0);
+  const names = (text, pattern) => [...text.matchAll(pattern)].map(match => match[1]).sort();
+  assert.deepEqual(names(read("mcp.html"), /<tr><td><code>([a-z_]+)<\/code><\/td>/g), expected);
+  const guide = readFileSync(join(docsDir, "..", "packages", "mcp", "README.md"), "utf8");
+  assert.deepEqual(names(guide, /^\| `([a-z_]+)` \|/gm), expected);
 });
 
 test("docs: cli.html usage rows list every flag from the CLI help", () => {

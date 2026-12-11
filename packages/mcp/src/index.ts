@@ -14,6 +14,8 @@ import {
   getTornadoBulletins,
   getShortHeavyRainBulletins,
   getVolcanoObservations,
+  fetchWbgtObservationMonth,
+  fetchHeatAlertArchive,
   getWarnings,
   isWarningLocale,
   type DisasterType,
@@ -95,6 +97,8 @@ const DEFAULT_PROTOCOL_VERSION = "2025-06-18";
 export const QUAKE_SCALES = [10, 20, 30, 40, 45, 50, 55, 60, 70] as const;
 
 export interface McpDeps {
+  fetchWbgtObservationMonth?: typeof fetchWbgtObservationMonth;
+  fetchHeatAlertArchive?: typeof fetchHeatAlertArchive;
   searchShelters: (options: SearchSheltersOptions) => Result<ShelterSearchData>;
   getWarnings: (options: GetWarningsOptions) => Promise<Result<WarningsData>>;
   getQuakes: (options: GetQuakesOptions) => Promise<Result<Quake[]>>;
@@ -116,6 +120,8 @@ export interface McpDeps {
 }
 
 export const defaultDeps: McpDeps = {
+  fetchWbgtObservationMonth,
+  fetchHeatAlertArchive,
   getTornadoBulletins,
   getShortHeavyRainBulletins,
   getVolcanoObservations,
@@ -326,6 +332,30 @@ export const TOOLS = [
       additionalProperties: false,
     },
     annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  {
+    name: "get_wbgt_observations",
+    description: "環境省熱中症予防情報サイトの明示した1地点・終了した過去1か月の暑さ指数実況値を照会。直近から指定枠数を返し、欠測と未掲載を区別。単発照会で、警戒アラートや現在の安全を判定しない。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        stationCode: { type: "string", pattern: "^[0-9]{5}$" },
+        yearMonth: { type: "string", pattern: "^[1-9][0-9]{3}(0[1-9]|1[0-2])$" },
+        limit: { type: "integer", minimum: 1, maximum: 168, default: 24 },
+      },
+      required: ["stationCode", "yearMonth"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  {
+    name: "get_heat_alert_archive",
+    description: "環境省の明示日・配信時刻の過去版だけを照会。発表、特別警戒の評価中、時間外、非発表を区別し、未取得を非発表にしない。差し替えの可能性があり、現在の安全や発表状況は示さない。",
+    inputSchema:{type:"object",properties:{
+      date:{type:"string",pattern:"^[0-9]{4}/[0-9]{2}/[0-9]{2}$"},
+      hour:{type:"string",enum:["05","10","14","17"]},
+    }, required:["date","hour"],additionalProperties:false},
+    annotations:{readOnlyHint:true,openWorldHint:true},
   },
   {
     name: "get_hazard",
@@ -875,6 +905,36 @@ async function callTool(
       source: res.source,
       disclaimer: res.disclaimer,
     });
+  }
+
+  if (name === "get_wbgt_observations") {
+    const checked = checkArgs(rawArgs, ["stationCode", "yearMonth", "limit"]);
+    if ("error" in checked) return toolError("invalid-input", checked.error);
+    const { stationCode, yearMonth } = checked.args;
+    const limit = numArg(checked.args, "limit", { integer: true, min: 1, max: 168 });
+    if ("error" in limit) return toolError("invalid-input", limit.error);
+    if (typeof stationCode !== "string" || !/^[0-9]{5}$/.test(stationCode) ||
+        typeof yearMonth !== "string" || !/^[1-9][0-9]{3}(?:0[1-9]|1[0-2])$/.test(yearMonth)) {
+      return toolError("invalid-input", "5桁の地点番号と年月 (YYYYMM) が必要です。");
+    }
+    if (!deps.fetchWbgtObservationMonth) return toolError("unavailable", "実況値の取得が構成されていません。");
+    const res = await deps.fetchWbgtObservationMonth({ stationCode, yearMonth });
+    if (!res.ok) return resultToTool(res);
+    const totalRows = res.data.rows.length;
+    const rows = res.data.rows.slice(-(limit.value ?? 24));
+    return resultToTool({ ...res, data: { ...res.data, rows, totalRows, omittedRows: totalRows - rows.length } });
+  }
+
+  if (name === "get_heat_alert_archive") {
+    const checked=checkArgs(rawArgs,["date","hour"]);
+    if ("error" in checked) return toolError("invalid-input",checked.error);
+    const {date,hour}=checked.args;
+    if (typeof date!=="string" || !/^\d{4}\/\d{2}\/\d{2}$/u.test(date) ||
+        (hour!=="05" && hour!=="10" && hour!=="14" && hour!=="17")) {
+      return toolError("invalid-input","過去の発表日（YYYY/MM/DD）と配信時刻（05、10、14、17）が必要です。");
+    }
+    if (!deps.fetchHeatAlertArchive) return toolError("unavailable","過去配信の取得が構成されていません。");
+    return resultToTool(await deps.fetchHeatAlertArchive({date,hour}));
   }
 
   if (name === "get_hazard") {
