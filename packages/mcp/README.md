@@ -1,13 +1,10 @@
 # @safety-kit-jp/mcp
 
-MCP (Model Context Protocol) stdio adapter for safety-kit-jp. Exposes
-offline shelter search, JMA warnings, recent earthquakes, tsunami
-warnings/advisories/forecasts, typhoon analysis/forecasts, coordinate
-hazard lookup, address geocoding, elevation lookup, and seismic
-hazard probability lookup as MCP tools
-so AI agents can query them directly. Dependency-free: the small JSON-RPC
-subset MCP needs (`initialize`, `ping`, `tools/list`, `tools/call`) is
-implemented directly, keeping the offline-first property intact.
+MCP (Model Context Protocol) stdio adapter for safety-kit-jp. It offers
+offline shelter search and read-only access to Japanese weather, disaster,
+and historical heat data. The JSON-RPC subset needed by MCP
+(`initialize`, `ping`, `tools/list`, `tools/call`) is implemented
+directly without a separate MCP SDK.
 
 日本の防災データをAIエージェントから引けるようにするMCPアダプタです。
 
@@ -19,7 +16,12 @@ implemented directly, keeping the offline-first property intact.
 | `get_warnings` | 気象庁の現在発表中の警報・注意報（`area` / `municipality` / `limit` / `lang`）。`municipality` 指定時は市町村単位の `municipalityWarnings`（各項目に `granularity`、市町村マスタは応答サイズのため返さない）を絞り込み、未知の市町村はエラー。`lang`（`ja` / `easy`=やさしい日本語 / `en`）指定時は辞書変換した `localizedWarnings` / `localizedMunicipalityWarnings`（重大度順、辞書にない警報名は元の日本語＋未翻訳マーカー、地域名は未翻訳）も返す | 必要 |
 | `get_quakes` | 最近の地震（`minScale` / `limit`） | 必要 |
 | `get_tsunami` | 津波警報・注意報・予報（VTSE41/VTSE42）（`area` 予報区名の完全一致・前方一致／コード完全一致、`limit` 既定100・最大1000、深刻度順切り詰め＋省略区分併記）。`state`/`globalState` は電文全体、`filteredState` は絞り込み後。電文なし・取消・区分不明・期限切れ・鮮度注意は「警報なし」ではない | 必要 |
+| `get_tornado_bulletins` | 竜巻注意・目撃電文の照会（引数なし）。期限や未取得を表示し、安全とは判定しない | 必要 |
+| `get_short_heavy_rain_bulletins` | 記録的短時間大雨の新旧電文を別表示（引数なし）。新旧間の重複を推定しない | 必要 |
+| `get_volcano_observations` | 噴火警報・予報の配信履歴を最大4件取得（引数なし）。現在の警報・安全は判定しない | 必要 |
 | `get_typhoons` | 台風解析・予報情報（VPTW60〜65）（`limit` 最大100、省略時全件。消滅等フラグなしを先に返し、切り詰め時は省略件数を併記）。`state` は bulletins-in-feed / cancelled / no-bulletin-in-feed で、電文なし・取消・消滅等（`ended`）・鮮度注意（`stale`、発表から6時間超）は「台風なし／接近なし」ではない。予報円は中心が入る確率70%の円で台風の大きさではない | 必要 |
+| `get_wbgt_observations` | 暑さ指数の観測履歴。5桁の `stationCode` と日本時間で終了した `yearMonth`（YYYYMM）が必須。`limit` は既定24、最大168。欠測・未掲載を区別 | 必要 |
+| `get_heat_alert_archive` | 過去の熱中症アラート配信版。対象2日が終了済みの `date`（YYYY/MM/DD）と `hour`（05 / 10 / 14 / 17）が必須。未取得は非発表を意味しない | 必要 |
 | `get_hazard` | 座標のハザード判定（`lat` / `lon` / `layers` / `zoom` / `includeLandslide`）。土砂3種は既定で無効のopt-in（未判定は不明）。`not-colored`・`no-tile` は安全を意味しない | 必要 |
 | `geocode_address` | 住所→座標候補（`address`）。候補リストと `selection` を返し、`ambiguous` では勝手に選ばない。決まった座標を `search_shelters` / `get_hazard` / `get_elevation` / `get_seismic_hazard` に渡す | 必要 |
 | `get_elevation` | 座標の標高（`lat` / `lon`）。`elevationMeters` と `hsrc`（DEMのデータ源）を返す。海上などデータが無い地点は `not-found` エラーで、標高不明（0mではない） | 必要 |
