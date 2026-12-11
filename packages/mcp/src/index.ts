@@ -15,6 +15,7 @@ import {
   getShortHeavyRainBulletins,
   getVolcanoObservations,
   fetchWbgtObservationMonth,
+  fetchHeatAlertArchive,
   getWarnings,
   isWarningLocale,
   type DisasterType,
@@ -97,6 +98,7 @@ export const QUAKE_SCALES = [10, 20, 30, 40, 45, 50, 55, 60, 70] as const;
 
 export interface McpDeps {
   fetchWbgtObservationMonth?: typeof fetchWbgtObservationMonth;
+  fetchHeatAlertArchive?: typeof fetchHeatAlertArchive;
   searchShelters: (options: SearchSheltersOptions) => Result<ShelterSearchData>;
   getWarnings: (options: GetWarningsOptions) => Promise<Result<WarningsData>>;
   getQuakes: (options: GetQuakesOptions) => Promise<Result<Quake[]>>;
@@ -119,6 +121,7 @@ export interface McpDeps {
 
 export const defaultDeps: McpDeps = {
   fetchWbgtObservationMonth,
+  fetchHeatAlertArchive,
   getTornadoBulletins,
   getShortHeavyRainBulletins,
   getVolcanoObservations,
@@ -344,6 +347,15 @@ export const TOOLS = [
       additionalProperties: false,
     },
     annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  {
+    name: "get_heat_alert_archive",
+    description: "環境省の明示日・配信時刻の過去版だけを照会。発表、特別警戒の評価中、時間外、非発表を区別し、未取得を非発表にしない。差し替えの可能性があり、現在の安全や発表状況は示さない。",
+    inputSchema:{type:"object",properties:{
+      date:{type:"string",pattern:"^[0-9]{4}/[0-9]{2}/[0-9]{2}$"},
+      hour:{type:"string",enum:["05","10","14","17"]},
+    }, required:["date","hour"],additionalProperties:false},
+    annotations:{readOnlyHint:true,openWorldHint:true},
   },
   {
     name: "get_hazard",
@@ -911,6 +923,18 @@ async function callTool(
     const totalRows = res.data.rows.length;
     const rows = res.data.rows.slice(-(limit.value ?? 24));
     return resultToTool({ ...res, data: { ...res.data, rows, totalRows, omittedRows: totalRows - rows.length } });
+  }
+
+  if (name === "get_heat_alert_archive") {
+    const checked=checkArgs(rawArgs,["date","hour"]);
+    if ("error" in checked) return toolError("invalid-input",checked.error);
+    const {date,hour}=checked.args;
+    if (typeof date!=="string" || !/^\d{4}\/\d{2}\/\d{2}$/u.test(date) ||
+        (hour!=="05" && hour!=="10" && hour!=="14" && hour!=="17")) {
+      return toolError("invalid-input","過去の発表日（YYYY/MM/DD）と配信時刻（05、10、14、17）が必要です。");
+    }
+    if (!deps.fetchHeatAlertArchive) return toolError("unavailable","過去配信の取得が構成されていません。");
+    return resultToTool(await deps.fetchHeatAlertArchive({date,hour}));
   }
 
   if (name === "get_hazard") {

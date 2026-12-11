@@ -105,3 +105,8 @@ CLIは `safety-kit-jp volcano [--json] [--quiet]`、MCPは `get_volcano_observat
 ### 暑さ指数（WBGT）の観測履歴
 
 `safety-kit-jp wbgt --station 43056 --month 202604` または MCP `get_wbgt_observations`（地点番号と日本時間で終了した過去の年月が必須）。[環境省熱中症予防情報サイト](https://www.wbgt.env.go.jp/data_service.php)の地点別CSVを明示した1回だけ取得し、整形して表示します。欠測と未掲載を分け、古い値を現在値と混同しません。実測か推定かはCSVだけでは判別不可。警戒アラート・予測・通知・データ同梱は対象外です。
+
+### 熱中症アラートの過去配信
+
+`safety-kit-jp heat-alert-archive --date 2026/08/29 --hour 05` または MCP `get_heat_alert_archive`。
+[環境省の配信ファイル](https://www.wbgt.env.go.jp/man15NH/R08_wbgt_data_service_manual.pdf)を、日本時間で対象2日が終了した過去版に限って単発取得します。訂正で差し替わることがあり、取得できないことは非発表を示さず、現在情報は判定しません。配信の同梱・再配布は行いません。

@@ -35,6 +35,7 @@ const SURFACE = {
       "clearDefaultHazardTileCache",
       "disasterTypesFromMask",
       "err",
+      "fetchHeatAlertArchive",
       "fetchWbgtObservationMonth",
       "formatWarnings",
       "geocodeAddress",

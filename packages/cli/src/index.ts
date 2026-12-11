@@ -28,6 +28,7 @@ import {
   getShortHeavyRainBulletins,
   getVolcanoObservations,
   fetchWbgtObservationMonth,
+  fetchHeatAlertArchive,
   getWarnings,
   isWarningLocale,
   type DisasterType,
@@ -185,6 +186,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   "short-heavy-rain": ["json", "quiet"],
   volcano: ["json", "quiet"],
   wbgt: ["station", "month", "json", "quiet"],
+  "heat-alert-archive": ["date", "hour", "json", "quiet"],
   hazard: ["lat", "lon", "address", "layers", "zoom", "include-landslide", "json", "quiet"],
   elevation: ["lat", "lon", "address", "json", "quiet"],
   seismic: ["lat", "lon", "address", "case", "json", "quiet"],
@@ -354,6 +356,7 @@ function usage(): void {
   safety-kit-jp short-heavy-rain [--json] [--quiet]
   safety-kit-jp volcano [--json] [--quiet]
   safety-kit-jp wbgt --station <5桁地点番号> --month <YYYYMM> [--json] [--quiet]
+  safety-kit-jp heat-alert-archive --date <YYYY/MM/DD> --hour <05|10|14|17> [--json] [--quiet]
   safety-kit-jp hazard (--lat <緯度> --lon <経度> | --address <住所>) [--layers <レイヤー,レイヤー>] [--zoom <2-17>] [--include-landslide] [--json] [--quiet]
   safety-kit-jp elevation (--lat <緯度> --lon <経度> | --address <住所>) [--json] [--quiet]
   safety-kit-jp seismic (--lat <緯度> --lon <経度> | --address <住所>) [--case AVR|MAX] [--json] [--quiet]
@@ -514,7 +517,7 @@ partial として警報・地震の通知を続け、津波の状態は不明と
 送信されず、その旨が表示されます（設定確認にはなりません）。
 
 --json は照会系サブコマンド（shelters / warnings / quakes / tsunami /
-typhoon / tornado / short-heavy-rain / volcano / hazard / elevation / seismic / wbgt）で、Result型（ok / data または error /
+typhoon / tornado / short-heavy-rain / volcano / hazard / elevation / seismic / wbgt / heat-alert-archive）で、Result型（ok / data または error /
 source / disclaimer）をそのままJSONで標準出力へ出します。出典・免責は
 JSON内にも保持され、省略されません。エラー時もJSONを標準出力へ出し、
 終了コード（1=取得失敗等、2=使い方の誤り・住所候補が曖昧）で成否を
@@ -1532,6 +1535,29 @@ export async function main(
     if (d.latestReading) console.log(`直近の値: ${asJst(d.latestReading.observationTime)} WBGT ${d.latestReading.wbgt}${d.latestReading.freshness === "stale" ? "（過去の値）" : ""}`);
     console.log(d.caveat);
     printFooter(result.source, quiet);
+    return 0;
+  }
+
+  if (cmd === "heat-alert-archive") {
+    const date = opts.get("date");
+    const hour = opts.get("hour");
+    if (!date || !/^\d{4}\/\d{2}\/\d{2}$/u.test(date) ||
+        (hour !== "05" && hour !== "10" && hour !== "14" && hour !== "17")) {
+      return usageError("過去の発表日（YYYY/MM/DD）と配信時刻（05、10、14、17）を指定してください。");
+    }
+    const result = await fetchHeatAlertArchive({date,hour});
+    if (json) return emitJsonResult(result);
+    if (!result.ok) return failResult(result,false,quiet);
+    const data = result.data;
+    console.log(`熱中症アラートの過去配信: ${data.reportAt} / 対象日 ${data.targetDates.join("・")}`);
+    for (const [index,key] of (["dayOne","dayTwo"] as const).entries()) {
+      const ordinary=data.rows.filter(x=>x[key]==="heat-alert-announced").length;
+      const special=data.rows.filter(x=>x[key]==="special-alert-announced").length;
+      const assessing=data.rows.filter(x=>x[key]==="special-alert-assessment").length;
+      console.log(`${data.targetDates[index]}: 発表 ${ordinary}区域、特別警戒の発表 ${special}区域、特別警戒の評価中 ${assessing}区域（確認 ${data.rows.length}区域）`);
+    }
+    console.log(data.disclaimer);
+    printFooter(result.source,quiet);
     return 0;
   }
 
