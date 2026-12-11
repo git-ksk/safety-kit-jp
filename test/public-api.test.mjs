@@ -232,6 +232,7 @@ const SURFACE = {
       "SkippedNotification",
       "TestNotificationResult",
       "TsunamiSnapshotEntry",
+      "TyphoonSnapshotEntry",
       "WarningSnapshotEntry",
       "WatchConfig",
       "WatchEvent",

@@ -3599,3 +3599,181 @@ test("pollOnce: a long Slack Retry-After does not spend the outbox attempts", as
   assert.ok(delivered.some((line) => line.includes(heavyRain.kindName)));
   assert.ok(delivered.some((line) => line.includes(strongWind.kindName)));
 });
+
+// --- Typhoon diff layer (diffState/snapshotState options.typhoons) ---
+// pollOnce does not fetch typhoons yet; these tests pin the diff,
+// snapshot, and state-file contract the polling integration will use.
+
+const typhoonSource = {
+  name: "気象庁",
+  url: "https://example.invalid/VPTW60.xml",
+  retrievedAt: "2026-12-11T00:05:00.000Z",
+  publishedAt: "2026-12-11T00:03:00+09:00",
+};
+const typhoonBulletin = (overrides = {}) => ({
+  title: "台風解析・予報情報",
+  status: "通常",
+  infoType: "発表",
+  eventId: "TC2610",
+  serial: "1",
+  reportDateTime: "2026-12-11T00:03:00+09:00",
+  name: "MORAKOT",
+  nameKana: "モラコット",
+  number: "2610",
+  ended: false,
+  analysis: {
+    validTime: "2026-12-11T00:00:00+09:00",
+    cycloneClass: "台風(TY)",
+    intensityClass: "強い",
+    center: { lat: 27.4, lon: 127.7 },
+    location: "与論島の西北西約80km",
+    movementDirection: "北北西",
+    movementSpeedKmh: 20,
+    centralPressureHpa: 970,
+    maxWindSpeedMs: 35,
+    maxGustSpeedMs: 50,
+    windAreas: [],
+  },
+  forecasts: [],
+  ...overrides,
+});
+const typhoonsData = (typhoons, overrides = {}) => ({
+  state: typhoons.length > 0 ? "bulletins-in-feed" : "no-bulletin-in-feed",
+  typhoons,
+  activeCount: typhoons.filter((t) => !t.ended).length,
+  endedCount: typhoons.filter((t) => t.ended).length,
+  cancelledCount: 0,
+  staleBulletins: [],
+  skippedNonOperational: 0,
+  feedCoverage: { entriesChecked: 10, bulletinsFetched: typhoons.length, uncheckedSlots: [] },
+  ...overrides,
+});
+const typhoonOpt = (data) => ({ typhoons: { data, source: typhoonSource } });
+
+test("typhoon diff: baseline is silent unless notifyInitial; snapshot round-trips", () => {
+  const data = typhoonsData([typhoonBulletin()]);
+  assert.deepEqual(diffState(null, [], [], sources, typhoonOpt(data)), []);
+  const events = diffState(null, [], [], sources, {
+    notifyInitial: true,
+    ...typhoonOpt(data),
+  });
+  assert.equal(events.length, 1);
+  assert.equal(events[0].kind, "typhoon");
+  assert.equal(events[0].urgency, "normal");
+  assert.match(events[0].title, /台風第10号（MORAKOT／モラコット）/);
+  assert.match(events[0].body, /予報円は中心が入る確率70%/);
+  assert.match(events[0].body, /中心気圧: 970hPa/);
+
+  const state = snapshotState([], [], new Date(), {}, undefined, data);
+  assert.equal(state.typhoons["tc:TC2610"].number, "2610");
+  assert.equal(state.typhoons["tc:TC2610"].intensityClass, "強い");
+  const parsed = parseState(serializeState(state));
+  assert.equal(parsed.ok, true);
+  assert.deepEqual(parsed.data.typhoons, state.typhoons);
+  // Same bulletin again: no re-notification.
+  assert.deepEqual(diffState(state, [], [], sources, typhoonOpt(data)), []);
+});
+
+test("typhoon diff: new, escalation, ended; disappearance never notifies", () => {
+  const empty = snapshotState([], [], new Date(), {}, undefined, typhoonsData([]));
+  assert.deepEqual(empty.typhoons, {});
+
+  let events = diffState(empty, [], [], sources, typhoonOpt(typhoonsData([typhoonBulletin()])));
+  assert.deepEqual(events.map((e) => e.kind), ["typhoon"]);
+  assert.match(events[0].title, /を確認/);
+
+  const active = snapshotState([], [], new Date(), {}, undefined, typhoonsData([typhoonBulletin()]));
+  // Routine reissue and downgrade: silent.
+  const reissue = typhoonBulletin({ serial: "2", reportDateTime: "2026-12-11T03:03:00+09:00" });
+  assert.deepEqual(diffState(active, [], [], sources, typhoonOpt(typhoonsData([reissue]))), []);
+  const weaker = typhoonBulletin({
+    serial: "2",
+    analysis: { ...typhoonBulletin().analysis, intensityClass: undefined },
+  });
+  assert.deepEqual(diffState(active, [], [], sources, typhoonOpt(typhoonsData([weaker]))), []);
+  // Intensity escalation notifies once.
+  const stronger = typhoonBulletin({
+    serial: "2",
+    analysis: { ...typhoonBulletin().analysis, intensityClass: "非常に強い" },
+  });
+  events = diffState(active, [], [], sources, typhoonOpt(typhoonsData([stronger])));
+  assert.equal(events.length, 1);
+  assert.match(events[0].title, /勢力が強まりました/);
+  // Disappearance from the feed is not an ended event.
+  assert.deepEqual(diffState(active, [], [], sources, typhoonOpt(typhoonsData([]))), []);
+  // Explicit ended bulletin notifies, worded as 消滅等, quiet.
+  const ended = typhoonBulletin({ serial: "9", ended: true, remark: "台風消滅（温帯低気圧化）" });
+  events = diffState(active, [], [], sources, typhoonOpt(typhoonsData([ended])));
+  assert.equal(events.length, 1);
+  assert.equal(events[0].urgency, "quiet");
+  assert.match(events[0].title, /消滅等/);
+  assert.match(events[0].body, /危険がないことを意味しません/);
+  // First seen already ended: silent.
+  assert.deepEqual(diffState(empty, [], [], sources, typhoonOpt(typhoonsData([ended]))), []);
+});
+
+test("typhoon diff: places are tagged with centre distance, never filtered", () => {
+  const empty = snapshotState([], [], new Date(), {}, undefined, typhoonsData([]));
+  const places = [{ name: "自宅", lat: 35.44, lon: 139.64, area: "神奈川" }];
+  const events = diffState(empty, [], [], sources, {
+    places,
+    ...typhoonOpt(typhoonsData([typhoonBulletin()])),
+  });
+  assert.equal(events.length, 1);
+  assert.deepEqual(events[0].places, ["自宅"]);
+  assert.match(events[0].body, /自宅: 実況の中心まで直線で約\d+km/);
+  assert.match(events[0].body, /暴風域に入るかどうかは判定していません/);
+  assert.doesNotMatch(events[0].body, /35\.44|139\.64/);
+});
+
+test("typhoon diff: malformed data and malformed state fail closed", () => {
+  const training = typhoonsData([typhoonBulletin({ status: "訓練" })]);
+  assert.throws(
+    () => diffState(null, [], [], sources, typhoonOpt(training)),
+    TypeError,
+  );
+  const badCounts = typhoonsData([typhoonBulletin()], { activeCount: 0 });
+  assert.throws(
+    () => diffState(null, [], [], sources, typhoonOpt(badCounts)),
+    TypeError,
+  );
+  const state = snapshotState([], [], new Date(), {}, undefined, typhoonsData([typhoonBulletin()]));
+  const tampered = JSON.parse(serializeState(state));
+  tampered.typhoons["tc:TC2610"].eventId = "TC9999";
+  assert.equal(parseState(JSON.stringify(tampered)).ok, false);
+  // A pending typhoon event survives the state round-trip.
+  const withPending = {
+    ...state,
+    pending: [{
+      sink: "stdout",
+      attempts: 1,
+      firstFailedAt: "2026-12-11T00:10:00.000Z",
+      lastError: "boom",
+      event: {
+        kind: "typhoon",
+        key: "tc:TC2610|new|1",
+        title: "台風情報",
+        body: "本文",
+        source: typhoonSource,
+        urgency: "normal",
+      },
+    }],
+  };
+  assert.equal(parseState(serializeState(withPending)).ok, true);
+});
+
+test("typhoon diff: stale summary keeps identity without notifying", () => {
+  const staleOnly = typhoonsData([], {
+    state: "bulletins-in-feed",
+    stale: true,
+    staleBulletins: [{ eventId: "TC2610", number: "2610", ended: false, reportDateTime: "2026-12-10T12:03:00+09:00" }],
+  });
+  const state = snapshotState([], [], new Date(), {}, undefined, staleOnly);
+  assert.equal(state.typhoons["tc:TC2610"].stale, true);
+  assert.equal(parseState(serializeState(state)).ok, true);
+  // Fresh bulletin for the stale-known cyclone is not "new".
+  assert.deepEqual(
+    diffState(state, [], [], sources, typhoonOpt(typhoonsData([typhoonBulletin()]))),
+    [],
+  );
+});

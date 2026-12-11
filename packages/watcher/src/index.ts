@@ -19,6 +19,9 @@ import {
   type TsunamiGrade,
   type TsunamiState,
   type SourceInfo,
+  type TyphoonBulletin,
+  type TyphoonsData,
+  type TyphoonsState,
   type WarningArea,
   type WarningGranularity,
   type WarningItem,
@@ -166,6 +169,19 @@ export type {
  *   tsunami snapshot: their first successful tsunami fetch baselines
  *   silently (notifyInitial opts in), so upgrading the watcher does
  *   not flood, and later changes diff against that baseline.
+ * - Typhoon bulletins (JMA VPTW60-65 via core getTyphoons) are
+ *   currently a diff-layer source only: diffState/snapshotState
+ *   accept them optionally and WatchState persists per-cyclone
+ *   entries, but pollOnce does not fetch them yet (the feed is
+ *   hourly and bulletins are 3-hourly, so polling cadence and the
+ *   CLI surface are a separate slice). The diff rules are already
+ *   fail-closed: only a newly confirmed active cyclone, an
+ *   intensity-class escalation / first numbering, and an explicit
+ *   ended （消滅等） transition produce events; disappearance from
+ *   the feed and "no bulletin in feed" never notify and are never
+ *   worded as "no typhoon / no approach". Places never filter
+ *   typhoon events; the centre distance is shown as preparation
+ *   material without an approach verdict.
  * - Sink failures are logged and reported, never thrown (a sink that
  * throws is caught and treated as a failure value), and do not block
  * other sinks. The snapshot still advances after a sink failure so a
@@ -289,6 +305,49 @@ export interface TsunamiSnapshotEntry {
     kindName: string;
     grade: TsunamiGrade;
   }>;
+}
+
+/**
+ * Persisted per-cyclone typhoon state: enough to dedupe
+ * notifications and to word transitions, without storing the whole
+ * bulletin (no forecast points, no centre coordinates -- the
+ * bulletin location text is kept instead). Keyed in WatchState by
+ * typhoonKey(). `stale` entries come from core's staleBulletins
+ * (last bulletin over 6h old): they keep the cyclone known so a
+ * later fresh bulletin diffs against it instead of re-notifying as
+ * new, and they never produce events themselves. Absent in state
+ * files written before typhoon support: such a state has no
+ * typhoon baseline yet and baselines on its first successful
+ * fetch. No place names or coordinates are stored here.
+ */
+export interface TyphoonSnapshotEntry {
+  /** TC number, e.g. TC2610, when the bulletin carried one. */
+  eventId?: string;
+  /** 台風番号 as printed, e.g. 2610. Absent before naming. */
+  number?: string;
+  /** 台風の呼名 (Latin), e.g. MORAKOT. */
+  name?: string;
+  /** 台風の呼名 (kana). */
+  nameKana?: string;
+  /** True when the latest bulletin reports dissipation （消滅等）. */
+  ended: boolean;
+  /** True when this entry is core's stale (over-6h-old) summary. */
+  stale?: boolean;
+  reportDateTime?: string;
+  /** 情報番号 (serial within this cyclone's series). */
+  serial?: string;
+  /** 注意事項・付加事項 verbatim, e.g. 台風消滅（温帯低気圧化）. */
+  remark?: string;
+  /** 熱帯擾乱種類 verbatim, e.g. 台風(TY) / 熱帯低気圧(TD). */
+  cycloneClass?: string;
+  /** 大きさ階級 verbatim, e.g. 大型 / 超大型. */
+  sizeClass?: string;
+  /** 強さ階級 verbatim, e.g. 強い / 非常に強い / 猛烈な. */
+  intensityClass?: string;
+  /** 存在域 verbatim, e.g. 与論島の西北西約80km. */
+  location?: string;
+  centralPressureHpa?: number;
+  maxWindSpeedMs?: number;
 }
 
 /**
@@ -760,7 +819,7 @@ export interface WatchState {
    * first run or during a configuration change), so its next
    * successful fetch must baseline instead of diffing.
    */
-  baselined?: { warnings: boolean; quakes: boolean; tsunami?: boolean };
+  baselined?: { warnings: boolean; quakes: boolean; tsunami?: boolean; typhoons?: boolean };
   /** ISO 8601 time this snapshot was taken. */
   updatedAt: string;
   /** Active warnings by warningKey(). */
@@ -780,6 +839,16 @@ export interface WatchState {
    * the next successful fetch baselines instead of diffing.
    */
   tsunami?: TsunamiSnapshotEntry;
+  /**
+   * Latest per-cyclone typhoon state by typhoonKey() (see
+   * TyphoonSnapshotEntry). Absent in state files written before
+   * typhoon support, and after a first cycle whose typhoon fetch
+   * failed before any baseline: the next successful fetch
+   * baselines instead of diffing. An empty record is a real
+   * baseline (feed checked, no cyclone bulletin in it) and is
+   * never worded as "no typhoon exists".
+   */
+  typhoons?: Record<string, TyphoonSnapshotEntry>;
   /**
    * Undelivered notifications awaiting retry (see PendingNotification).
    * Omitted when empty; absent in state files written before the
@@ -976,6 +1045,7 @@ export function snapshotState(
   now: Date = new Date(),
   config: WatchConfig = {},
   tsunami?: TsunamiData,
+  typhoons?: TyphoonsData,
 ): WatchState {
   const warningMap: Record<string, WarningSnapshotEntry> = {};
   for (const w of warnings) {
@@ -997,6 +1067,9 @@ export function snapshotState(
       MAX_SEEN_QUAKES,
     ),
     ...(tsunami !== undefined ? { tsunami: snapshotTsunami(tsunami) } : {}),
+    ...(typhoons !== undefined
+      ? { typhoons: snapshotTyphoons(typhoons) }
+      : {}),
   };
 }
 
@@ -1883,6 +1956,453 @@ function diffTsunami(
   ];
 }
 
+const TYPHOONS_STATES: TyphoonsState[] = [
+  "bulletins-in-feed",
+  "cancelled",
+  "no-bulletin-in-feed",
+];
+
+/**
+ * Identity of one tropical cyclone across bulletins: the TC number
+ * (eventId) when present, else the printed typhoon number, else the
+ * name. A bulletin carrying none of these cannot be deduped
+ * reliably; it keys by report time + serial so it is stored, but
+ * diffTyphoons never notifies it as "new" (a fresh key every
+ * issuance would flood) -- see isIdentifiableTyphoon.
+ */
+function typhoonKey(t: {
+  eventId?: string;
+  number?: string;
+  name?: string;
+  nameKana?: string;
+  reportDateTime?: string;
+  serial?: string;
+}): string {
+  if (t.eventId) return `tc:${t.eventId}`;
+  if (t.number) return `number:${t.number}`;
+  if (t.name) return `name:${t.name}`;
+  if (t.nameKana) return `name-kana:${t.nameKana}`;
+  return `unidentified:${t.reportDateTime ?? ""}:${t.serial ?? ""}`;
+}
+
+function isIdentifiableTyphoon(t: {
+  eventId?: string;
+  number?: string;
+  name?: string;
+  nameKana?: string;
+}): boolean {
+  return Boolean(t.eventId || t.number || t.name || t.nameKana);
+}
+
+/** Snapshot record for freshly fetched typhoon data. */
+function snapshotTyphoons(
+  data: TyphoonsData,
+): Record<string, TyphoonSnapshotEntry> {
+  const record: Record<string, TyphoonSnapshotEntry> = {};
+  for (const b of data.typhoons) {
+    const a = b.analysis;
+    const entry: TyphoonSnapshotEntry = { ended: b.ended };
+    if (b.eventId !== undefined) entry.eventId = b.eventId;
+    if (b.number !== undefined) entry.number = b.number;
+    if (b.name !== undefined) entry.name = b.name;
+    if (b.nameKana !== undefined) entry.nameKana = b.nameKana;
+    if (b.stale !== undefined) entry.stale = b.stale;
+    if (b.reportDateTime !== undefined) {
+      entry.reportDateTime = b.reportDateTime;
+    }
+    if (b.serial !== undefined) entry.serial = b.serial;
+    if (b.remark !== undefined) entry.remark = b.remark;
+    if (a?.cycloneClass !== undefined) entry.cycloneClass = a.cycloneClass;
+    if (a?.sizeClass !== undefined) entry.sizeClass = a.sizeClass;
+    if (a?.intensityClass !== undefined) {
+      entry.intensityClass = a.intensityClass;
+    }
+    if (a?.location !== undefined) entry.location = a.location;
+    if (a?.centralPressureHpa !== undefined) {
+      entry.centralPressureHpa = a.centralPressureHpa;
+    }
+    if (a?.maxWindSpeedMs !== undefined) {
+      entry.maxWindSpeedMs = a.maxWindSpeedMs;
+    }
+    record[typhoonKey(entry)] = entry;
+  }
+  // Stale summaries keep a cyclone known across a feed gap so its
+  // next fresh bulletin diffs instead of re-notifying as new. They
+  // never overwrite a fresh entry for the same cyclone.
+  for (const s of data.staleBulletins) {
+    const entry: TyphoonSnapshotEntry = { ended: s.ended, stale: true };
+    if (s.eventId !== undefined) entry.eventId = s.eventId;
+    if (s.number !== undefined) entry.number = s.number;
+    if (s.reportDateTime !== undefined) {
+      entry.reportDateTime = s.reportDateTime;
+    }
+    const key = typhoonKey(entry);
+    if (!(key in record)) record[key] = entry;
+  }
+  return record;
+}
+
+/**
+ * Shape + consistency check for typhoon data handed to diffState.
+ * Core getTyphoons guarantees this; a hand-built payload that does
+ * not is refused loudly (diffState has no Result channel), never
+ * read as "no typhoon". A non-通常 (training/test) bulletin is
+ * refused: it must never reach a notification as a real typhoon.
+ * Counts must agree with the bulletin list, and the feed state
+ * must agree with what is actually in the list.
+ */
+function isTyphoonsData(d: unknown): d is TyphoonsData {
+  if (typeof d !== "object" || d === null || Array.isArray(d)) return false;
+  const data = d as Partial<TyphoonsData>;
+  const isDate = (v: unknown): boolean =>
+    typeof v === "string" && Number.isFinite(Date.parse(v));
+  const isOptString = (v: unknown): boolean =>
+    v === undefined || typeof v === "string";
+  const isOptBool = (v: unknown): boolean =>
+    v === undefined || typeof v === "boolean";
+  const isCount = (v: unknown): boolean =>
+    Number.isInteger(v) && (v as number) >= 0;
+  if (
+    !TYPHOONS_STATES.includes(data.state as TyphoonsState) ||
+    !Array.isArray(data.typhoons) ||
+    !Array.isArray(data.staleBulletins) ||
+    !isCount(data.activeCount) ||
+    !isCount(data.endedCount) ||
+    !isCount(data.cancelledCount) ||
+    !isCount(data.skippedNonOperational) ||
+    !isOptBool(data.stale) ||
+    typeof data.feedCoverage !== "object" ||
+    data.feedCoverage === null ||
+    !isCount(data.feedCoverage.entriesChecked) ||
+    !isCount(data.feedCoverage.bulletinsFetched) ||
+    !Array.isArray(data.feedCoverage.uncheckedSlots) ||
+    !data.feedCoverage.uncheckedSlots.every(
+      (s) => typeof s === "string",
+    )
+  ) {
+    return false;
+  }
+  const ended = data.typhoons.filter(
+    (t) => (t as Partial<TyphoonBulletin>)?.ended === true,
+  ).length;
+  if (
+    data.endedCount !== ended ||
+    data.activeCount !== data.typhoons.length - ended
+  ) {
+    return false;
+  }
+  if (data.state === "no-bulletin-in-feed") {
+    return (
+      data.typhoons.length === 0 &&
+      data.staleBulletins.length === 0 &&
+      data.cancelledCount === 0
+    );
+  }
+  if (data.state === "cancelled") {
+    return (
+      data.typhoons.length === 0 &&
+      data.staleBulletins.length === 0 &&
+      (data.cancelledCount as number) > 0
+    );
+  }
+  if (data.typhoons.length + data.staleBulletins.length === 0) return false;
+  const seen = new Set<string>();
+  for (const b of data.typhoons) {
+    if (
+      !b ||
+      typeof b !== "object" ||
+      typeof b.title !== "string" ||
+      b.title === "" ||
+      b.status !== "通常" ||
+      !["発表", "訂正"].includes(b.infoType) ||
+      typeof b.ended !== "boolean" ||
+      !isOptBool(b.stale) ||
+      !isOptString(b.eventId) ||
+      !isOptString(b.number) ||
+      !isOptString(b.name) ||
+      !isOptString(b.nameKana) ||
+      !isOptString(b.serial) ||
+      !isOptString(b.remark) ||
+      (b.reportDateTime !== undefined && !isDate(b.reportDateTime)) ||
+      (b.targetDateTime !== undefined && !isDate(b.targetDateTime)) ||
+      !Array.isArray(b.forecasts)
+    ) {
+      return false;
+    }
+    const key = typhoonKey(b);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    const a = b.analysis;
+    if (a !== undefined) {
+      if (
+        typeof a !== "object" ||
+        a === null ||
+        !isDate(a.validTime) ||
+        !Array.isArray(a.windAreas) ||
+        (a.center !== undefined &&
+          (typeof a.center !== "object" ||
+            a.center === null ||
+            !Number.isFinite(a.center.lat) ||
+            a.center.lat < -90 ||
+            a.center.lat > 90 ||
+            !Number.isFinite(a.center.lon) ||
+            a.center.lon < -180 ||
+            a.center.lon > 180)) ||
+        (a.centralPressureHpa !== undefined &&
+          !Number.isFinite(a.centralPressureHpa)) ||
+        (a.maxWindSpeedMs !== undefined &&
+          !Number.isFinite(a.maxWindSpeedMs))
+      ) {
+        return false;
+      }
+    }
+  }
+  for (const s of data.staleBulletins) {
+    if (
+      !s ||
+      typeof s !== "object" ||
+      typeof s.ended !== "boolean" ||
+      !isOptString(s.eventId) ||
+      !isOptString(s.number) ||
+      (s.reportDateTime !== undefined && !isDate(s.reportDateTime))
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Display label for one cyclone, e.g. 台風第10号（MORAKOT／モラコット）. */
+function typhoonLabel(t: {
+  number?: string;
+  name?: string;
+  nameKana?: string;
+  cycloneClass?: string;
+}): string {
+  const names = [t.name, t.nameKana].filter(Boolean).join("／");
+  if (t.number) {
+    // The printed number is YYNN (e.g. 2610); present the NN part
+    // as 第N号 only when it parses that way, else verbatim.
+    const m = /^\d{2}(\d{2})$/.exec(t.number);
+    const label = m ? `台風第${Number(m[1])}号` : `台風（番号 ${t.number}）`;
+    return names ? `${label}（${names}）` : label;
+  }
+  if (names) return `${t.cycloneClass ?? "熱帯低気圧"}（${names}）`;
+  return t.cycloneClass ?? "熱帯低気圧";
+}
+
+/**
+ * Intensity-class rank for escalation detection. Only the official
+ * 強さ階級 wording ranks; an absent or unrecognized class ranks 0,
+ * so an unknown wording never fabricates an escalation (and a
+ * downgrade never re-notifies).
+ */
+function typhoonIntensityRank(intensityClass: string | undefined): number {
+  switch (intensityClass) {
+    case "猛烈な":
+      return 3;
+    case "非常に強い":
+      return 2;
+    case "強い":
+      return 1;
+    default:
+      return 0;
+  }
+}
+
+function typhoonEvent(
+  change: "new" | "escalated" | "ended",
+  b: TyphoonBulletin,
+  source: SourceInfo,
+  places?: RegisteredPlace[],
+): WatchEvent {
+  const a = b.analysis;
+  const label = typhoonLabel({
+    number: b.number,
+    name: b.name,
+    nameKana: b.nameKana,
+    cycloneClass: a?.cycloneClass,
+  });
+  const names = places?.map((place) => place.name);
+  const prefix = names?.length ? `[${names.join("・")}] ` : "";
+  const lines: string[] = [];
+  if (change === "new") {
+    lines.push(`${label}の台風解析・予報情報（５日予報）を確認しました。`);
+  } else if (change === "escalated") {
+    lines.push(
+      `${label}の勢力区分が引き上げられました` +
+        `${a?.intensityClass ? `（${a.intensityClass}）` : ""}。`,
+    );
+  } else {
+    lines.push(
+      `${label}について、消滅等を示す電文を確認しました` +
+        `${b.remark ? `（${b.remark}）` : ""}。` +
+        "これはこの台風の終了を示すもので、他の台風や大雨等の" +
+        "危険がないことを意味しません。",
+    );
+  }
+  const facts: string[] = [];
+  if (a?.cycloneClass) facts.push(a.cycloneClass);
+  if (a?.sizeClass) facts.push(`大きさ: ${a.sizeClass}`);
+  if (a?.intensityClass) facts.push(`強さ: ${a.intensityClass}`);
+  if (a?.location) facts.push(`存在域: ${a.location}`);
+  if (a?.movementDirection || a?.movementDirectionCondition) {
+    facts.push(
+      `移動: ${a.movementDirection ?? a.movementDirectionCondition}` +
+        `${a.movementSpeedKmh !== undefined ? ` ${a.movementSpeedKmh}km/h` : ""}` +
+        `${a.movementSpeedCondition ? `（${a.movementSpeedCondition}）` : ""}`,
+    );
+  }
+  if (a?.centralPressureHpa !== undefined) {
+    facts.push(`中心気圧: ${a.centralPressureHpa}hPa`);
+  }
+  if (a?.maxWindSpeedMs !== undefined) {
+    facts.push(`最大風速: ${a.maxWindSpeedMs}m/s`);
+  }
+  if (a?.maxGustSpeedMs !== undefined) {
+    facts.push(`最大瞬間風速: ${a.maxGustSpeedMs}m/s`);
+  }
+  if (facts.length > 0) lines.push(facts.join(" / "));
+  if (b.reportDateTime) lines.push(`発表時刻: ${b.reportDateTime}`);
+  if (b.stale) {
+    lines.push(
+      "※この電文は発表から6時間以上経過しています。最新の公式情報を確認してください。",
+    );
+  }
+  // Registered places: the centre distance is preparation material
+  // only. It is never turned into an approach / storm-area verdict,
+  // and places are never filtered out (a missing centre must not
+  // silence the notice).
+  if (places?.length) {
+    if (a?.center) {
+      for (const place of places) {
+        const km = Math.round(
+          haversineKm(place.lat, place.lon, a.center.lat, a.center.lon),
+        );
+        lines.push(
+          `- ${place.name}: 実況の中心まで直線で約${km}km` +
+            "（暴風域に入るかどうかは判定していません）",
+        );
+      }
+    } else {
+      lines.push(
+        "登録地点との距離は、電文に中心位置の記載がないため判定できません。",
+      );
+    }
+  }
+  lines.push(
+    "予報円は中心が入る確率70%の円であり、台風の大きさではありません。" +
+      "暴風域等の記載がないことは、危険がないことを意味しません。",
+  );
+  const isTyphoonClass = (a?.cycloneClass ?? "").includes("台風");
+  return {
+    kind: "typhoon",
+    // Identity + change + bulletin serial/time, so each distinct
+    // transition is a distinct event (pending-queue dedupe
+    // included) while re-diffing the same bulletin is not.
+    key:
+      `${typhoonKey(b)}|${change}|` +
+      `${b.serial ?? b.reportDateTime ?? ""}`,
+    ...(names?.length ? { places: names } : {}),
+    title:
+      prefix +
+      (change === "ended"
+        ? `台風情報: ${label}は消滅等`
+        : change === "escalated"
+          ? `台風情報: ${label}の勢力が強まりました`
+          : `台風情報: ${label}を確認`),
+    body: lines.join("\n"),
+    source,
+    occurredAt: b.reportDateTime,
+    // A named typhoon is preparation-relevant (normal); an unnamed
+    // tropical depression and an ended transition are quiet. Never
+    // critical: approach to a specific place is not judged here,
+    // and warnings carry the critical tier.
+    urgency:
+      change === "ended" || !isTyphoonClass ? "quiet" : "normal",
+  };
+}
+
+/**
+ * Diff typhoon bulletins against the previous snapshot.
+ *
+ * Events: a newly confirmed active cyclone, an intensity-class
+ * escalation (or first numbering) of a known active cyclone, and
+ * an active -> ended （消滅等） transition. Deliberately no event
+ * for: a routine 3-hourly reissue, a downgrade, a cyclone first
+ * seen already ended or stale, and -- fail-closed -- a cyclone
+ * disappearing from the feed (feed window, cancellation, or a
+ * stale gap cannot prove it ended; core reports cancellations
+ * only as a count, without identity). "No bulletin in feed"
+ * likewise never notifies and is never worded as "no typhoon".
+ * Places never filter these events (like tsunami): approach to a
+ * place is not judged from the bulletin alone, so suppressing by
+ * distance could silence a preparation-relevant notice; the
+ * centre distance is shown instead.
+ */
+function diffTyphoons(
+  prev: WatchState | null,
+  data: TyphoonsData,
+  source: SourceInfo,
+  options: {
+    notifyInitial?: boolean;
+    baseline?: boolean;
+    places?: RegisteredPlace[];
+  } = {},
+): WatchEvent[] {
+  const baseline =
+    prev === null ||
+    options.baseline === true ||
+    prev.typhoons === undefined ||
+    prev.baselined?.typhoons === false;
+  const events: WatchEvent[] = [];
+  for (const b of data.typhoons) {
+    if (b.ended || b.stale) {
+      // An ended transition notifies only against a known active
+      // snapshot; first-seen-ended and stale bulletins never do.
+      if (!baseline && b.ended && !b.stale && isIdentifiableTyphoon(b)) {
+        const before = prev!.typhoons![typhoonKey(b)];
+        if (before && !before.ended && !before.stale) {
+          events.push(typhoonEvent("ended", b, source, options.places));
+        }
+      }
+      continue;
+    }
+    if (!isIdentifiableTyphoon(b)) continue;
+    if (baseline) {
+      if (options.notifyInitial) {
+        events.push(typhoonEvent("new", b, source, options.places));
+      }
+      continue;
+    }
+    const before = prev!.typhoons![typhoonKey(b)];
+    if (!before || before.stale) {
+      // A cyclone known only from a stale summary that is fresh
+      // again is not "new" if it was already active then; it is
+      // new only when never seen at all.
+      if (!before) {
+        events.push(typhoonEvent("new", b, source, options.places));
+      }
+      continue;
+    }
+    if (before.ended) {
+      // Ended -> active again under the same identity is a
+      // contradiction the bulletin itself resolves: surface it as
+      // a fresh confirmation rather than staying silent.
+      events.push(typhoonEvent("new", b, source, options.places));
+      continue;
+    }
+    const escalated =
+      typhoonIntensityRank(b.analysis?.intensityClass) >
+        typhoonIntensityRank(before.intensityClass) ||
+      (before.number === undefined && b.number !== undefined);
+    if (escalated) {
+      events.push(typhoonEvent("escalated", b, source, options.places));
+    }
+  }
+  return events;
+}
+
 /**
  * Diff a previous snapshot against freshly fetched data.
  * `prev === null` means first run (baseline): no events unless
@@ -1918,6 +2438,16 @@ export function diffState(
     tsunami?: { data: TsunamiData; source: SourceInfo };
     /** Treat tsunami as a first run (no trustworthy baseline yet). */
     tsunamiBaseline?: boolean;
+    /**
+     * Freshly fetched typhoon state + its attribution. Optional:
+     * omitting it diffs warnings/quakes/tsunami only. Typhoon
+     * events are never filtered by places/area (see diffTyphoons);
+     * registered places are tagged with the centre distance when
+     * the bulletin gives a centre.
+     */
+    typhoons?: { data: TyphoonsData; source: SourceInfo };
+    /** Treat typhoons as a first run (no trustworthy baseline yet). */
+    typhoonsBaseline?: boolean;
   } = {},
 ): WatchEvent[] {
   // No Result channel: an unknown lang would crash inside the i18n
@@ -1935,6 +2465,16 @@ export function diffState(
   ) {
     throw new TypeError(
       "options.tsunami must carry well-formed TsunamiData and " +
+        "attribution {name, url, retrievedAt}",
+    );
+  }
+  if (
+    options.typhoons !== undefined &&
+    (!isTyphoonsData(options.typhoons.data) ||
+      !isValidAttribution(options.typhoons.source))
+  ) {
+    throw new TypeError(
+      "options.typhoons must carry well-formed TyphoonsData and " +
         "attribution {name, url, retrievedAt}",
     );
   }
@@ -1972,6 +2512,13 @@ export function diffState(
       ? diffTsunami(prev, options.tsunami.data, options.tsunami.source, {
           notifyInitial: options.notifyInitial,
           baseline: options.tsunamiBaseline,
+          places,
+        })
+      : []),
+    ...(options.typhoons
+      ? diffTyphoons(prev, options.typhoons.data, options.typhoons.source, {
+          notifyInitial: options.notifyInitial,
+          baseline: options.typhoonsBaseline,
           places,
         })
       : []),
@@ -2159,7 +2706,9 @@ export function parseState(text: string): Result<WatchState> {
       typeof b.quakes !== "boolean" ||
       // Absent tsunami flag = state written before tsunami support
       // (no tsunami baseline yet); a present non-boolean is malformed.
-      (b.tsunami !== undefined && typeof b.tsunami !== "boolean")
+      (b.tsunami !== undefined && typeof b.tsunami !== "boolean") ||
+      // Same for the typhoons flag (pre-typhoon-support states).
+      (b.typhoons !== undefined && typeof b.typhoons !== "boolean")
     ) {
       return err("parse", "state file baselined flags are malformed");
     }
@@ -2236,6 +2785,51 @@ export function parseState(text: string): Result<WatchState> {
       return err("parse", "state file tsunami snapshot is malformed");
     }
   }
+  if (s.typhoons !== undefined) {
+    const isDate = (v: unknown): boolean =>
+      typeof v === "string" && Number.isFinite(Date.parse(v));
+    const isOptString = (v: unknown): boolean =>
+      v === undefined || (typeof v === "string" && v !== "");
+    const isOptNumber = (v: unknown): boolean =>
+      v === undefined ||
+      (typeof v === "number" && Number.isFinite(v) && v >= 0);
+    if (
+      !s.typhoons ||
+      typeof s.typhoons !== "object" ||
+      Array.isArray(s.typhoons) ||
+      !Object.entries(s.typhoons).every(([key, entry]) => {
+        const t = entry as Partial<TyphoonSnapshotEntry> | null;
+        return (
+          key !== "" &&
+          !!t &&
+          typeof t === "object" &&
+          !Array.isArray(t) &&
+          typeof t.ended === "boolean" &&
+          (t.stale === undefined || typeof t.stale === "boolean") &&
+          isOptString(t.eventId) &&
+          isOptString(t.number) &&
+          isOptString(t.name) &&
+          isOptString(t.nameKana) &&
+          isOptString(t.serial) &&
+          isOptString(t.remark) &&
+          isOptString(t.cycloneClass) &&
+          isOptString(t.sizeClass) &&
+          isOptString(t.intensityClass) &&
+          isOptString(t.location) &&
+          (t.reportDateTime === undefined || isDate(t.reportDateTime)) &&
+          isOptNumber(t.centralPressureHpa) &&
+          isOptNumber(t.maxWindSpeedMs) &&
+          // The record key must be the identity the entry itself
+          // carries; a mismatched key would corrupt the next diff
+          // (a known cyclone re-notified as new, or an ended
+          // transition silently swallowed).
+          typhoonKey(t) === key
+        );
+      })
+    ) {
+      return err("parse", "state file typhoon snapshot is malformed");
+    }
+  }
   for (const [key, w] of Object.entries(s.warnings)) {
     const entry = w as Partial<WarningSnapshotEntry> | null;
     if (
@@ -2262,6 +2856,7 @@ export function parseState(text: string): Result<WatchState> {
       "quake-new",
       "quake-gap",
       "tsunami",
+      "typhoon",
     ]);
     for (const [i, p] of s.pending.entries()) {
       const entry = p as Partial<PendingNotification> | null;

@@ -39,6 +39,14 @@ export type WatchEventKind =
    * stays on "quake-new" events and is never suppressed by this.
    */
   | "tsunami"
+  /**
+   * JMA typhoon bulletin change (VPTW60-65 via core getTyphoons):
+   * a newly confirmed active cyclone, an intensity-class escalation
+   * (or first numbering), or an ended （消滅等） transition. A cyclone
+   * merely disappearing from the feed never produces this event:
+   * absence is not proof it ended.
+   */
+  | "typhoon"
   /** Operator-requested test notification (never queued in state). */
   | "test";
 
