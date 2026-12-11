@@ -18,7 +18,7 @@
  *   python3 -m http.server 8080 --directory packages/pwa/dist
  * Service workers require HTTPS or localhost.
  */
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -177,13 +177,7 @@ function prepareSheltersOnlyShell(outDir) {
   }
 }
 
-function main() {
-  const { outDir, sheltersOnly } = parseArgs(process.argv.slice(2));
-  assertSafeOutDir(outDir);
-  const dataDir = resolveDataDir();
-  const { manifest, pet } = validateData(dataDir, sheltersOnly);
-
-  rmSync(outDir, { recursive: true, force: true });
+function assemble(outDir, dataDir, manifest, pet, sheltersOnly) {
   mkdirSync(join(outDir, "data"), { recursive: true });
   cpSync(publicDir, outDir, { recursive: true });
   if (sheltersOnly) prepareSheltersOnlyShell(outDir);
@@ -203,6 +197,49 @@ function main() {
     const { prefecture, code, rows } = parsed;
     writeFileSync(dest, JSON.stringify({ prefecture, code, retrievedAt: manifest.retrievedAt, rows }));
     dataBytes += statSync(dest).size;
+  }
+
+  return dataBytes;
+}
+
+function existsEntry(path) {
+  try { lstatSync(path); return true; }
+  catch (error) {
+    if (error.code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+function main() {
+  const { outDir, sheltersOnly } = parseArgs(process.argv.slice(2));
+  assertSafeOutDir(outDir);
+  const dataDir = resolveDataDir();
+  const { manifest, pet } = validateData(dataDir, sheltersOnly);
+  const parent = dirname(outDir);
+  mkdirSync(parent, { recursive: true });
+  const staging = mkdtempSync(join(parent, ".safety-kit-pwa-"));
+  const next = join(staging, "next");
+  const previous = join(staging, "previous");
+  let preservePrevious = false;
+  let dataBytes;
+  try {
+    dataBytes = assemble(next, dataDir, manifest, pet, sheltersOnly);
+    const replacing = existsEntry(outDir);
+    if (replacing) renameSync(outDir, previous);
+    try {
+      renameSync(next, outDir);
+    } catch (error) {
+      if (replacing) {
+        try { renameSync(previous, outDir); }
+        catch (restoreError) {
+          preservePrevious = true;
+          throw new AggregateError([error, restoreError], `Could not replace output or restore it. Previous build retained at ${previous}`);
+        }
+      }
+      throw error;
+    }
+  } finally {
+    if (!preservePrevious) rmSync(staging, { recursive: true, force: true });
   }
 
   console.log(

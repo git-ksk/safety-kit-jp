@@ -39,6 +39,20 @@ test("PWA build agrees with the updater on which dates belong to one generation"
       assert.match(bad.stderr, /mixed-generation data/);
       assert.equal(readFileSync(join(out, "data", "01.json"), "utf8"), old);
     }
+    // A late shell validation error must not discard the prior build.
+    save("01.json", { ...prefecture, retrievedAt });
+    const shelterIndex = readFileSync(join(out, "index.html"), "utf8");
+    const shellPath = join(pwa, "public", "index.html");
+    const shell = readFileSync(shellPath, "utf8");
+    writeFileSync(shellPath, shell.replace("<!-- full-pwa:start -->", "<!-- broken marker -->"));
+    const malformedShell = spawnSync(process.execPath, args, { encoding: "utf8" });
+    assert.equal(malformedShell.status, 1);
+    assert.match(malformedShell.stderr, /Unexpected number of optional feature UI sections/);
+    assert.equal(readFileSync(join(out, "index.html"), "utf8"), shelterIndex);
+    assert.equal(readFileSync(join(out, "data", "01.json"), "utf8"), old);
+    writeFileSync(shellPath, shell.replace("<title>", "<title>再ビルド "));
+    execFileSync(process.execPath, args, { stdio: "pipe" });
+    assert.match(readFileSync(join(out, "index.html"), "utf8"), /<title>再ビルド /);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
