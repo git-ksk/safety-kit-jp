@@ -67,6 +67,12 @@
       </details>
 
       <h3>2. 都道府県を選んで検索</h3>
+      <details id="saved-prefectures">
+        <summary>端末に保存済みの都道府県を確認</summary>
+        <p class="note">この確認では通信しません。保存済みでも、最新の情報や避難先の安全性を示すものではありません。</p>
+        <p id="saved-prefectures-status" role="status"></p>
+        <ul id="saved-prefectures-list" aria-label="都道府県ごとの端末保存状況"></ul>
+      </details>
       <label for="prefecture">都道府県（検索するデータ）</label>
       <select id="prefecture" required>
         <option value="">都道府県を選択</option>
