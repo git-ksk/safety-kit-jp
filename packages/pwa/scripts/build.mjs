@@ -18,15 +18,16 @@
  *   python3 -m http.server 8080 --directory packages/pwa/dist
  * Service workers require HTTPS or localhost.
  */
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
   DISASTER_TYPES,
   PREFECTURES,
   parsePetStatusOverlay,
+  parseRow,
 } from "../public/logic.js";
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -36,8 +37,13 @@ function parseArgs(argv) {
   let out;
   let sheltersOnly = false;
   for (let i = 0; i < argv.length; i += 1) {
-    if (argv[i] === "--out" && argv[i + 1]) {
-      out = resolve(argv[i + 1]);
+    if (argv[i] === "--out") {
+      if (out !== undefined) throw new Error("--out may only be specified once");
+      const directory = argv[i + 1];
+      if (!directory?.trim() || directory.trimStart().startsWith("-")) {
+        throw new Error("--out requires a directory path (use ./ before a name that starts with a hyphen)");
+      }
+      out = resolve(directory);
       i += 1;
     } else if (argv[i] === "--shelters-only" && !sheltersOnly) {
       sheltersOnly = true;
@@ -61,16 +67,73 @@ function resolveDataDir() {
   return join(packageDir, "..", "data", "data");
 }
 
-function assertSafeOutDir(outDir) {
-  const allowedRoots = [packageDir, resolve(tmpdir())];
-  const inside = allowedRoots.some(
-    (root) => outDir === root || outDir.startsWith(root + sep),
-  );
-  if (!inside || outDir === packageDir) {
-    throw new Error(
-      `--out must be inside the pwa package or the OS temp dir, got: ${outDir}`,
-    );
+const isChild = (path, root) => path.startsWith(root + sep);
+const isSameOrChild = (path, root) => path === root || isChild(path, root);
+
+function canonicalPath(path) {
+  const existing = existsEntry(path);
+  if (existing) return realpathSync(path);
+  const parent = dirname(path);
+  return parent === path ? path : join(canonicalPath(parent), basename(path));
+}
+
+// Unknown populated destinations are not build artifacts. Compare with
+// the generated tree layout as well as its markers so extra files are
+// not discarded when a previously generated directory was reused.
+function knownBuildLayout(outDir) {
+  const root = new Set(readdirSync(outDir));
+  if (root.size === 0) return true;
+  if (!["index.html", "service-worker.js", "data"].every(name => root.has(name))) return false;
+  const compare = (dir, source) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isSymbolicLink()) return false;
+      const sourcePath = join(source, entry.name);
+      if (!existsEntry(sourcePath)) return false;
+      const expected = lstatSync(sourcePath);
+      if (entry.isDirectory() && expected.isDirectory()) {
+        if (!compare(join(dir, entry.name), sourcePath)) return false;
+      } else if (!entry.isFile() || !expected.isFile()) return false;
+    }
+    return true;
+  };
+  for (const entry of readdirSync(outDir, { withFileTypes: true })) {
+    if (entry.isSymbolicLink()) return false;
+    if (entry.name === "data" && entry.isDirectory()) {
+      const expected = new Set(["manifest.json", "pet-status.json", ...PREFECTURES.map(p => `${p.code}.json`)]);
+      const files = readdirSync(join(outDir, "data"), { withFileTypes: true });
+      if (!files.some(file => file.name === "manifest.json") ||
+          files.some(file => !file.isFile() || !expected.has(file.name))) return false;
+    } else {
+      const inShell = join(publicDir, entry.name);
+      if (!existsEntry(inShell)) return false;
+      const type = lstatSync(inShell);
+      if (entry.isDirectory() && type.isDirectory()) {
+        if (!compare(join(outDir, entry.name), inShell)) return false;
+      } else if (!entry.isFile() || !type.isFile()) return false;
+    }
   }
+  return true;
+}
+
+function assertSafeOutDir(requestedOut, dataDir) {
+  if (existsEntry(requestedOut) && !lstatSync(requestedOut).isDirectory()) {
+    throw new Error("--out must be a directory, not a file or symbolic link");
+  }
+  const outDir = canonicalPath(requestedOut);
+  const packageRoot = realpathSync(packageDir);
+  const tempRoot = realpathSync(tmpdir());
+  const areas = ["dist", "dist-shelters-only"].map(name => join(packageRoot, name));
+  const insidePackage = isSameOrChild(outDir, packageRoot);
+  const permitted = insidePackage ? areas.includes(outDir) :
+    isChild(outDir, tempRoot) && !isSameOrChild(packageRoot, outDir);
+  const dataRoot = canonicalPath(dataDir);
+  if (!permitted || isSameOrChild(dataRoot, outDir) || isSameOrChild(outDir, dataRoot)) {
+    throw new Error("--out must be a PWA dist directory or a separate subdirectory of the OS temp dir");
+  }
+  if (existsEntry(outDir) && !knownBuildLayout(outDir)) {
+    throw new Error("--out already contains files outside the expected PWA build layout; choose a new directory");
+  }
+  return outDir;
 }
 
 function readJson(path, label) {
@@ -95,6 +158,27 @@ function assertGeneration(parsed, manifest, code) {
   }
 }
 
+// Treat inputs as build-ready only if every row is displayable in the
+// app and the per-prefecture identity and count match the manifest.
+function readBuildPrefecture(dataDir, manifest, pref) {
+  const parsed = readJson(join(dataDir, `${pref.code}.json`), `${pref.name} data`);
+  if (parsed?.prefecture !== pref.name || parsed?.code !== pref.code) {
+    throw new Error(`${pref.code}.json: prefecture name or code mismatch for ${pref.name}`);
+  }
+  assertGeneration(parsed, manifest, pref.code);
+  const expected = manifest.prefectureCounts?.[pref.name];
+  if (!Array.isArray(parsed.rows) || !Number.isInteger(expected) ||
+      expected <= 0 || parsed.rows.length !== expected) {
+    throw new Error(`${pref.code}.json: row count mismatch for ${pref.name}`);
+  }
+  let emergency = 0;
+  for (const row of parsed.rows) {
+    if (!parseRow(row, pref.name)) throw new Error(`${pref.code}.json: malformed shelter row`);
+    if (row[0] === 0) emergency += 1;
+  }
+  return { parsed, emergency, shelter: parsed.rows.length - emergency };
+}
+
 function validateData(dataDir, sheltersOnly) {
   const manifest = readJson(join(dataDir, "manifest.json"), "data manifest");
   if (!manifest?.source?.attribution || !manifest?.retrievedAt) {
@@ -110,29 +194,17 @@ function validateData(dataDir, sheltersOnly) {
   let emergency = 0;
   let shelter = 0;
   for (const pref of PREFECTURES) {
-    const parsed = readJson(join(dataDir, `${pref.code}.json`), `${pref.name} data`);
-    if (parsed.prefecture !== pref.name || !Array.isArray(parsed.rows)) {
-      throw new Error(`${pref.code}.json: prefecture/rows mismatch for ${pref.name}`);
-    }
-    assertGeneration(parsed, manifest, pref.code);
-    for (const row of parsed.rows) {
-      if (row[0] === 0) emergency += 1;
-      else if (row[0] === 1) shelter += 1;
-      else throw new Error(`${pref.code}.json: unknown row kind ${row[0]}`);
-    }
+    const counts = readBuildPrefecture(dataDir, manifest, pref);
+    emergency += counts.emergency;
+    shelter += counts.shelter;
   }
-  if (emergency !== manifest.counts?.emergency || shelter !== manifest.counts?.shelter) {
-    throw new Error(
-      `row counts (emergency=${emergency}, shelter=${shelter}) do not match ` +
-        `manifest counts (${JSON.stringify(manifest.counts)})`,
-    );
-  }
+  assertBuildCounts(manifest, emergency, shelter);
   // Full build only: the pet-accompaniment overlay is validated with the same
   // fail-closed rules the app applies at runtime (sourced
   // allowed/not-allowed records only; unknown is derived, never
   // stored). Shipping a dist/ whose pet data is missing or malformed
   // would silently downgrade every shelter to 不明.
-  if (sheltersOnly) return { manifest, pet: null };
+  if (sheltersOnly) return { manifest, pet: null, petParsed: null };
   const petParsed = readJson(join(dataDir, "pet-status.json"), "pet-status overlay");
   let pet;
   try {
@@ -140,7 +212,16 @@ function validateData(dataDir, sheltersOnly) {
   } catch (e) {
     throw new Error(`pet-status.json is invalid: ${e.message}`);
   }
-  return { manifest, pet };
+  return { manifest, pet, petParsed };
+}
+
+function assertBuildCounts(manifest, emergency, shelter) {
+  if (emergency !== manifest.counts?.emergency || shelter !== manifest.counts?.shelter) {
+    throw new Error(
+      `row counts (emergency=${emergency}, shelter=${shelter}) do not match ` +
+        `manifest counts (${JSON.stringify(manifest.counts)})`,
+    );
+  }
 }
 
 function prepareSheltersOnlyShell(outDir) {
@@ -177,32 +258,76 @@ function prepareSheltersOnlyShell(outDir) {
   }
 }
 
-function main() {
-  const { outDir, sheltersOnly } = parseArgs(process.argv.slice(2));
-  assertSafeOutDir(outDir);
-  const dataDir = resolveDataDir();
-  const { manifest, pet } = validateData(dataDir, sheltersOnly);
-
-  rmSync(outDir, { recursive: true, force: true });
+function assemble(outDir, dataDir, manifest, petParsed, sheltersOnly) {
   mkdirSync(join(outDir, "data"), { recursive: true });
   cpSync(publicDir, outDir, { recursive: true });
   if (sheltersOnly) prepareSheltersOnlyShell(outDir);
-  cpSync(join(dataDir, "manifest.json"), join(outDir, "data", "manifest.json"));
+  writeFileSync(join(outDir, "data", "manifest.json"), JSON.stringify(manifest));
   let dataBytes = statSync(join(outDir, "data", "manifest.json")).size;
-  if (pet) {
-    cpSync(join(dataDir, "pet-status.json"), join(outDir, "data", "pet-status.json"));
+  if (petParsed) {
+    writeFileSync(join(outDir, "data", "pet-status.json"), JSON.stringify(petParsed));
     dataBytes += statSync(join(outDir, "data", "pet-status.json")).size;
   }
+  let emergency = 0;
+  let shelter = 0;
   for (const pref of PREFECTURES) {
     const dest = join(outDir, "data", `${pref.code}.json`);
     // Embed the generation date in each prefecture file itself:
     // manifest and prefecture data are cached independently on the
     // device, so freshness of the searched data must travel with it.
-    const parsed = readJson(join(dataDir, `${pref.code}.json`), `${pref.name} data`);
-    assertGeneration(parsed, manifest, pref.code);
-    const { prefecture, code, rows } = parsed;
+    const checked = readBuildPrefecture(dataDir, manifest, pref);
+    const { prefecture, code, rows } = checked.parsed;
+    emergency += checked.emergency;
+    shelter += checked.shelter;
     writeFileSync(dest, JSON.stringify({ prefecture, code, retrievedAt: manifest.retrievedAt, rows }));
     dataBytes += statSync(dest).size;
+  }
+
+  assertBuildCounts(manifest, emergency, shelter);
+  return dataBytes;
+}
+
+function existsEntry(path) {
+  try { lstatSync(path); return true; }
+  catch (error) {
+    if (error.code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+function main() {
+  const { outDir: requestedOut, sheltersOnly } = parseArgs(process.argv.slice(2));
+  const dataDir = resolveDataDir();
+  const outDir = assertSafeOutDir(requestedOut, dataDir);
+  const { manifest, pet, petParsed } = validateData(dataDir, sheltersOnly);
+  const parent = dirname(outDir);
+  mkdirSync(parent, { recursive: true });
+  const staging = mkdtempSync(join(parent, ".safety-kit-pwa-"));
+  const next = join(staging, "next");
+  const previous = join(staging, "previous");
+  let preservePrevious = false;
+  let dataBytes;
+  try {
+    dataBytes = assemble(next, dataDir, manifest, petParsed, sheltersOnly);
+    if (assertSafeOutDir(requestedOut, dataDir) !== outDir) {
+      throw new Error("--out changed while building; refusing to replace it");
+    }
+    const replacing = existsEntry(outDir);
+    if (replacing) renameSync(outDir, previous);
+    try {
+      renameSync(next, outDir);
+    } catch (error) {
+      if (replacing) {
+        try { renameSync(previous, outDir); }
+        catch (restoreError) {
+          preservePrevious = true;
+          throw new AggregateError([error, restoreError], `Could not replace output or restore it. Previous build retained at ${previous}`);
+        }
+      }
+      throw error;
+    }
+  } finally {
+    if (!preservePrevious) rmSync(staging, { recursive: true, force: true });
   }
 
   console.log(

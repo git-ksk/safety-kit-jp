@@ -392,8 +392,27 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v18";
+export const SHELL_CACHE = "safety-kit-jp-shell-v19";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
+
+// Read from the active data cache only. CacheStorage.match does not create
+// a cache when absent; opening the inventory must not write or fetch.
+export async function readPrefectureStorage(cacheStorage, pref) {
+  try {
+    if (typeof cacheStorage?.match !== "function") return { state: "unknown" };
+    const cached = await cacheStorage.match(`data/${pref.code}.json`, { cacheName: DATA_CACHE });
+    if (!cached) return { state: "missing" };
+    if (!cached.ok) return { state: "unknown" };
+    const data = parsePrefectureData(await cached.json());
+    if (data.prefecture !== pref.name || (data.code !== undefined && data.code !== pref.code) || data.skipped !== 0) {
+      return { state: "unknown" };
+    }
+    return { state: "saved", retrievedAt: data.retrievedAt };
+  } catch {
+    return { state: "unknown" };
+  }
+}
+
 
 /** App-shell files precached by the service worker (never data files). */
 export const SHELL_FILES = [

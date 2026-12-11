@@ -49,6 +49,7 @@ import {
   projectSchematicMap,
   prefectureForTitle,
   refreshPlan,
+  readPrefectureStorage,
   searchRecords,
   validatePrefectureRefresh,
 } from "./logic.js";
@@ -90,7 +91,38 @@ const els = {
   results: document.getElementById("results"),
   attribution: document.getElementById("attribution"),
   dataDate: document.getElementById("data-date"),
+  savedPrefectures: document.getElementById("saved-prefectures"),
+  savedPrefecturesStatus: document.getElementById("saved-prefectures-status"),
+  savedPrefecturesList: document.getElementById("saved-prefectures-list"),
 };
+
+let savedPrefecturesGeneration = 0;
+const savedDateFormat = new Intl.DateTimeFormat("ja-JP", { timeZone: "Asia/Tokyo", dateStyle: "medium" });
+const storageLabels = { saved: "保存済み", missing: "未保存", unknown: "確認不能" };
+
+async function updateSavedPrefectures() {
+  const generation = ++savedPrefecturesGeneration;
+  if (!els.savedPrefectures?.open) return;
+  const status = els.savedPrefecturesStatus;
+  const list = els.savedPrefecturesList;
+  status.textContent = "端末内を確認しています…";
+  list.replaceChildren();
+  let storage;
+  try { storage = window.caches; } catch { /* blocked or unavailable */ }
+  const summary = { saved: 0, missing: 0, unknown: 0 };
+  const items = [];
+  for (const pref of PREFECTURES) {
+    const result = await readPrefectureStorage(storage, pref);
+    if (generation !== savedPrefecturesGeneration || !els.savedPrefectures.open) return;
+    const item = document.createElement("li");
+    const date = result.retrievedAt ? `（取得日: ${savedDateFormat.format(new Date(result.retrievedAt))}）` : "";
+    item.textContent = `${pref.name}：${storageLabels[result.state]}${date}`;
+    items.push(item);
+    summary[result.state] += 1;
+  }
+  list.replaceChildren(...items);
+  status.textContent = `保存済み ${summary.saved}件、未保存 ${summary.missing}件、確認不能 ${summary.unknown}件。`;
+}
 
 /** Currently loaded prefecture dataset: { code, prefecture, records, skipped } */
 let loaded = null;
@@ -365,6 +397,7 @@ async function loadPrefectureData() {
   if (loaded?.code === pref.code) return loaded;
   setStatus(els.dataStatus, `${pref.name}のデータを読み込んでいます…`);
   const { data, saved } = await fetchAndCachePrefecture(pref);
+  if (saved && els.savedPrefectures?.open) void updateSavedPrefectures();
   if (els.prefecture.value !== pref.code) return data;
   loaded = data;
   showLoadedFreshness(data);
@@ -480,6 +513,7 @@ async function onForceRefresh() {
         saved = false; // disclosed below; in-memory data is still new
       }
     }
+    if (els.savedPrefectures?.open) void updateSavedPrefectures();
     if (els.prefecture.value !== pref.code) {
       setStatus(els.refreshStatus, saved
         ? `${pref.name}のデータを更新し、端末に保存しました。現在の検索対象とは異なります。`
@@ -1230,6 +1264,7 @@ function init() {
     );
   });
   els.refreshData.addEventListener("click", onForceRefresh);
+  els.savedPrefectures?.addEventListener("toggle", updateSavedPrefectures);
   els.geolocate.addEventListener("click", onGeolocate);
   els.geocode?.addEventListener("click", onGeocode);
   els.hazard?.addEventListener("click", onHazard);
