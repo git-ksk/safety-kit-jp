@@ -312,17 +312,17 @@ test("notifications are not answered; ping and unknown methods behave", async ()
   assert.equal(invalid.error.code, -32600);
 });
 
-test("tools/list exposes the twelve read-only tools with strict schemas", async () => {
+test("tools/list exposes the thirteen read-only tools with strict schemas", async () => {
   const res = await handleMessage(req(6, "tools/list"), deps);
   assert.deepEqual(
     res.result.tools.map((t) => t.name),
-    ["search_shelters", "get_warnings", "get_quakes", "get_tsunami", "get_tornado_bulletins", "get_short_heavy_rain_bulletins", "get_volcano_observations", "get_typhoons", "get_hazard", "geocode_address", "get_elevation", "get_seismic_hazard"],
+    ["search_shelters", "get_warnings", "get_quakes", "get_tsunami", "get_tornado_bulletins", "get_short_heavy_rain_bulletins", "get_volcano_observations", "get_typhoons", "get_wbgt_observations", "get_hazard", "geocode_address", "get_elevation", "get_seismic_hazard"],
   );
   for (const tool of res.result.tools) {
     assert.equal(tool.inputSchema.additionalProperties, false);
     assert.equal(tool.annotations.readOnlyHint, true);
   }
-  assert.equal(TOOLS.length, 12);
+  assert.equal(TOOLS.length, 13);
 });
 
 test("search_shelters returns structured data with source and disclaimer", async () => {
@@ -619,7 +619,7 @@ test("stdio server answers initialize/tools/list and an offline shelter search",
   const lines = proc.stdout.trim().split("\n").map((l) => JSON.parse(l));
   assert.equal(lines.length, 3); // notification produced no response
   assert.equal(lines[0].result.serverInfo.name, "safety-kit-jp");
-  assert.equal(lines[1].result.tools.length, 12);
+  assert.equal(lines[1].result.tools.length, 13);
   assert.equal(lines[2].result.isError, false);
   assert.equal(lines[2].result.structuredContent.data.hits.length, 1);
   assert.ok(lines[2].result.structuredContent.source.name.includes("国土地理院"));
@@ -851,4 +851,34 @@ test("get_typhoons rejects invalid arguments and passes fetch errors through", a
   assert.equal(res.result.isError, true);
   assert.equal(res.result.structuredContent.error.kind, "network");
   assert.equal(res.result.structuredContent.source.name, source.name);
+});
+
+test("WBGT MCP requires explicit station and month and limits output without changing the latest slot", async () => {
+  const name = "get_wbgt_observations";
+  const source = { name: "環境省熱中症予防情報サイト", url: "https://www.wbgt.env.go.jp/est15WG/dl/wbgt_43056_202604.csv" };
+  const rows = [{ status: "reported", observationTime: "2026-04-30T23:00:00+09:00", wbgt: 18 },
+    { status: "empty", observationTime: "2026-05-01T00:00:00+09:00" }];
+  let calls = 0;
+  const mocks = { ...deps, fetchWbgtObservationMonth: async (input) => {
+    calls++;
+    assert.deepEqual(input, { stationCode: "43056", yearMonth: "202604" });
+    return { ok: true, data: { rows, latestExpectedHour: rows[1] }, source, disclaimer: "参考情報" };
+  } };
+  for (const args of [{}, { stationCode: 43056, yearMonth: "202604" },
+    { stationCode: "43056", yearMonth: "202613" },
+    { stationCode: "43056", yearMonth: "202604", limit: 169 },
+    { stationCode: "43056", yearMonth: "202604", lat: 35 }]) {
+    const bad = await handleMessage(req(200, "tools/call", { name, arguments: args }), mocks);
+    assert.equal(bad.result.isError, true);
+  }
+  assert.equal(calls, 0);
+  const r = await handleMessage(req(201, "tools/call", { name, arguments: { stationCode: "43056", yearMonth: "202604", limit: 1 } }), mocks);
+  assert.equal(calls, 1);
+  const v = JSON.parse(r.result.content[0].text);
+  assert.deepEqual(v.data.rows, [rows[1]]);
+  assert.equal(v.data.totalRows, 2);
+  assert.equal(v.data.omittedRows, 1);
+  assert.deepEqual(v.data.latestExpectedHour, rows[1]);
+  assert.deepEqual(v.source, source);
+  assert.match(v.disclaimer, /公式の緊急速報/);
 });

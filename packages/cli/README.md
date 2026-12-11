@@ -190,3 +190,7 @@ CLIは `safety-kit-jp short-heavy-rain [--json] [--quiet]`、MCPは `get_short_h
 
 CLIは `safety-kit-jp volcano [--json] [--quiet]`、MCPは `get_volcano_observations`（引数なし）。
 [気象庁の噴火警報・噴火予報（VFVO50）](https://www.data.jma.go.jp/suishin/cgi-bin/catalogue/make_product_page.cgi?id=FunkaKei)の配信履歴を最大4件照会します。対象市町村等は警戒範囲そのものではなく、電文がない場合も現在の警報や安全は判定しません。
+
+### 暑さ指数（WBGT）の観測履歴
+
+`safety-kit-jp wbgt --station 43056 --month 202604` または MCP `get_wbgt_observations`（地点番号と日本時間で終了した過去の年月が必須）。[環境省熱中症予防情報サイト](https://www.wbgt.env.go.jp/data_service.php)の地点別CSVを明示した1回だけ取得し、整形して表示します。欠測と未掲載を分け、古い値を現在値と混同しません。実測か推定かはCSVだけでは判別不可。警戒アラート・予測・通知・データ同梱は対象外です。

@@ -14,6 +14,7 @@ import {
   getTornadoBulletins,
   getShortHeavyRainBulletins,
   getVolcanoObservations,
+  fetchWbgtObservationMonth,
   getWarnings,
   isWarningLocale,
   type DisasterType,
@@ -95,6 +96,7 @@ const DEFAULT_PROTOCOL_VERSION = "2025-06-18";
 export const QUAKE_SCALES = [10, 20, 30, 40, 45, 50, 55, 60, 70] as const;
 
 export interface McpDeps {
+  fetchWbgtObservationMonth?: typeof fetchWbgtObservationMonth;
   searchShelters: (options: SearchSheltersOptions) => Result<ShelterSearchData>;
   getWarnings: (options: GetWarningsOptions) => Promise<Result<WarningsData>>;
   getQuakes: (options: GetQuakesOptions) => Promise<Result<Quake[]>>;
@@ -116,6 +118,7 @@ export interface McpDeps {
 }
 
 export const defaultDeps: McpDeps = {
+  fetchWbgtObservationMonth,
   getTornadoBulletins,
   getShortHeavyRainBulletins,
   getVolcanoObservations,
@@ -323,6 +326,21 @@ export const TOOLS = [
           description: "返す電文件数の上限（省略時は全件。消滅等フラグなしを優先して残す）",
         },
       },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  {
+    name: "get_wbgt_observations",
+    description: "環境省熱中症予防情報サイトの明示した1地点・終了した過去1か月の暑さ指数実況値を照会。直近から指定枠数を返し、欠測と未掲載を区別。単発照会で、警戒アラートや現在の安全を判定しない。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        stationCode: { type: "string", pattern: "^[0-9]{5}$" },
+        yearMonth: { type: "string", pattern: "^[1-9][0-9]{3}(0[1-9]|1[0-2])$" },
+        limit: { type: "integer", minimum: 1, maximum: 168, default: 24 },
+      },
+      required: ["stationCode", "yearMonth"],
       additionalProperties: false,
     },
     annotations: { readOnlyHint: true, openWorldHint: true },
@@ -875,6 +893,24 @@ async function callTool(
       source: res.source,
       disclaimer: res.disclaimer,
     });
+  }
+
+  if (name === "get_wbgt_observations") {
+    const checked = checkArgs(rawArgs, ["stationCode", "yearMonth", "limit"]);
+    if ("error" in checked) return toolError("invalid-input", checked.error);
+    const { stationCode, yearMonth } = checked.args;
+    const limit = numArg(checked.args, "limit", { integer: true, min: 1, max: 168 });
+    if ("error" in limit) return toolError("invalid-input", limit.error);
+    if (typeof stationCode !== "string" || !/^[0-9]{5}$/.test(stationCode) ||
+        typeof yearMonth !== "string" || !/^[1-9][0-9]{3}(?:0[1-9]|1[0-2])$/.test(yearMonth)) {
+      return toolError("invalid-input", "5桁の地点番号と年月 (YYYYMM) が必要です。");
+    }
+    if (!deps.fetchWbgtObservationMonth) return toolError("unavailable", "実況値の取得が構成されていません。");
+    const res = await deps.fetchWbgtObservationMonth({ stationCode, yearMonth });
+    if (!res.ok) return resultToTool(res);
+    const totalRows = res.data.rows.length;
+    const rows = res.data.rows.slice(-(limit.value ?? 24));
+    return resultToTool({ ...res, data: { ...res.data, rows, totalRows, omittedRows: totalRows - rows.length } });
   }
 
   if (name === "get_hazard") {
