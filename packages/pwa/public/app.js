@@ -127,7 +127,8 @@ async function updateSavedPrefectures() {
 /** Currently loaded prefecture dataset: { code, prefecture, records, skipped } */
 let loaded = null;
 // A completed refresh must not be replaced by an older in-flight read.
-let dataRefreshGeneration = 0;
+const dataRefreshGenerations = new Map();
+const refreshGenerationFor = (code) => dataRefreshGenerations.get(code) ?? 0;
 
 /**
  * Pet-accompaniment overlay state. "unavailable" (fetch/parse failure,
@@ -398,12 +399,12 @@ async function loadPrefectureData() {
   const pref = selectedPrefecture();
   if (!pref) throw new Error("検索する都道府県を選択してください");
   if (loaded?.code === pref.code) return loaded;
-  const generation = dataRefreshGeneration;
+  const generation = refreshGenerationFor(pref.code);
   setStatus(els.dataStatus, `${pref.name}のデータを読み込んでいます…`);
   const { data, saved } = await fetchAndCachePrefecture(pref);
   if (saved && els.savedPrefectures?.open) void updateSavedPrefectures();
   if (els.prefecture.value !== pref.code) return data;
-  if (generation !== dataRefreshGeneration) return loaded?.code === pref.code ? loaded : data;
+  if (generation !== refreshGenerationFor(pref.code)) return loaded?.code === pref.code ? loaded : data;
   loaded = data;
   showLoadedFreshness(data);
   const skippedNote = data.skipped > 0 ? `（形式不正のため除外した行: ${data.skipped}件）` : "";
@@ -518,6 +519,9 @@ async function onForceRefresh() {
         saved = false; // disclosed below; in-memory data is still new
       }
     }
+    // The refresh affects earlier reads of this prefecture even if another
+    // prefecture is selected now. Other prefectures keep their own generation.
+    dataRefreshGenerations.set(pref.code, refreshGenerationFor(pref.code) + 1);
     if (els.savedPrefectures?.open) void updateSavedPrefectures();
     if (els.prefecture.value !== pref.code) {
       setStatus(els.refreshStatus, saved
@@ -525,7 +529,6 @@ async function onForceRefresh() {
         : `${pref.name}のデータを取得しましたが、端末に保存できませんでした。現在の検索対象は変更していません。`, !saved);
       return;
     }
-    dataRefreshGeneration++;
     invalidateSearchResults();
     loaded = { code: pref.code, prefecture, records, skipped, retrievedAt };
     if (petParsed) {
@@ -1261,12 +1264,12 @@ function init() {
   }
   els.address?.addEventListener("input", invalidateGeocodeCandidates);
   els.loadData.addEventListener("click", async () => {
-    const generation = dataRefreshGeneration;
     const code = els.prefecture.value;
+    const generation = refreshGenerationFor(code);
     try {
       await loadPrefectureData();
     } catch (e) {
-      if (generation !== dataRefreshGeneration || code !== els.prefecture.value) return;
+      if (generation !== refreshGenerationFor(code) || code !== els.prefecture.value) return;
       setStatus(els.dataStatus, `データを読み込めませんでした: ${e.message}`, true);
     }
   });

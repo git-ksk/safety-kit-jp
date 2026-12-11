@@ -181,4 +181,38 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   await olderFailure;
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(el("data-status").textContent, refreshedStatus);
+
+  // Even if the selection changes while the refresh is awaiting its
+  // response, a stale read cannot install data when the user comes back.
+  el("prefecture").value = "14";
+  await el("prefecture").emit("change");
+  const previousRead = el("load-data").emit("click");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(delayedReads.length, 3);
+  let releaseManifest;
+  const kanagawa = { ...refreshed, code: "14", prefecture: "神奈川県" };
+  globalThis.fetch = async (url, options) => {
+    assert.equal(options.cache, "reload");
+    if (url.includes("manifest.json")) {
+      await new Promise((resolve) => { releaseManifest = resolve; });
+      return Response.json({ source: { attribution: "試験" }, retrievedAt: kanagawa.retrievedAt,
+        prefectureCounts: { 神奈川県: 1 } });
+    }
+    return Response.json(kanagawa);
+  };
+  const otherRefresh = el("refresh-data").emit("click");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(typeof releaseManifest, "function");
+  el("prefecture").value = "01";
+  await el("prefecture").emit("change");
+  releaseManifest();
+  await otherRefresh;
+  assert.match(el("refresh-status").textContent, /現在の検索対象とは異なります/);
+  el("prefecture").value = "14";
+  await el("prefecture").emit("change");
+  const statusOnReturn = el("data-status").textContent;
+  delayedReads[2](Response.json({ ...old, code: "14", prefecture: "神奈川県" }));
+  await previousRead;
+  assert.equal(el("data-status").textContent, statusOnReturn);
+  assert.doesNotMatch(el("data-date").textContent, /2005-01-01/);
 });
