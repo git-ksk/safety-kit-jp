@@ -181,6 +181,14 @@ safety-kit-jp のコードは MIT ライセンスです。ただし、扱うデ�
   国土数値情報の利用規約 https://nlftp.mlit.go.jp/ksj/other/agreement.html
   （土砂災害警戒区域データ個別の使用許諾条件は国土数値情報の
   データ個別ページで確認してください）
+- 確認記録（2026-12-12）: 令和7年度版データ個別ページ
+  https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-A33-2025.html
+  で、オープンデータ（CC BY 4.0（一部制限））、商用・再配信可が
+  41都道府県、条件付公開が神奈川・京都・和歌山・広島・長崎・鳥取の
+  6府県であることを再確認しました。条件本文は同ページからリンクされる
+  Excel（A33_permision_R7.xlsx）のみで、本文は未確認のままです。
+  同ページは重要事項説明等の根拠への利用不可、都道府県内の全区域を
+  網羅しないことも明記しています。
 
 ## 住所検索（CSISシンプルジオコーディング実験）
 
@@ -201,6 +209,11 @@ safety-kit-jp のコードは MIT ライセンスです。ただし、扱うデ�
 - 根拠URL: https://geocode.csis.u-tokyo.ac.jp/home/simple-geocoding/simple-geocoding-tems-of-use/
   （シンプルジオコーディング実験 参加規約。リンク先として明記する
   URLは https://geocode.csis.u-tokyo.ac.jp/ ）
+- 実エンドポイント確認（2026-12-12）: CLI `shelters --address` で
+  公共の住所1件を1リクエストだけ照会し、候補1件（iConf=5、level=7、
+  selection=single）と出典・取得時刻が返ることを確認しました。
+  これはNode環境からの確認で、ブラウザからのCORS可否は未確認のままです
+  （配布候補の避難所検索のみ版は住所検索を含みません）。
 
 ## 標高（国土地理院・標高API）
 
@@ -244,6 +257,10 @@ safety-kit-jp のコードは MIT ライセンスです。ただし、扱うデ�
 - 根拠URL: レコードごとの出典URL（`packages/data/data/pet-status.json`）
 
 ## 変更履歴
+
+- 2026-12-12: CSIS実エンドポイントのライブ確認（CLI経由1件、CORSは未確認）と、
+  土砂災害警戒区域データ令和7年度版個別ページの再確認（CC BY 4.0（一部制限）、
+  条件付6府県の条件本文Excelは未確認）を追記。
 
 - 2026-12-09: PR #12。津波警報・注意報・予報（eqvol_l.xml、
   VTSE41/VTSE42）の節を追加し、リクエスト数と watcher 再配信の
