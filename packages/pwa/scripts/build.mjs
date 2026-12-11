@@ -82,6 +82,19 @@ function readJson(path, label) {
   }
 }
 
+// Compare absolute instants like the updater, CLI and browser cache.
+function generationTime(value) {
+  return typeof value === "string" ? Date.parse(value) : NaN;
+}
+
+function assertGeneration(parsed, manifest, code) {
+  const expected = generationTime(manifest.retrievedAt);
+  if (!Number.isFinite(expected) ||
+      (Object.hasOwn(parsed, "retrievedAt") && generationTime(parsed.retrievedAt) !== expected)) {
+    throw new Error(`${code}.json: mismatched or invalid retrievedAt — refusing to build with mixed-generation data`);
+  }
+}
+
 function validateData(dataDir, sheltersOnly) {
   const manifest = readJson(join(dataDir, "manifest.json"), "data manifest");
   if (!manifest?.source?.attribution || !manifest?.retrievedAt) {
@@ -101,6 +114,7 @@ function validateData(dataDir, sheltersOnly) {
     if (parsed.prefecture !== pref.name || !Array.isArray(parsed.rows)) {
       throw new Error(`${pref.code}.json: prefecture/rows mismatch for ${pref.name}`);
     }
+    assertGeneration(parsed, manifest, pref.code);
     for (const row of parsed.rows) {
       if (row[0] === 0) emergency += 1;
       else if (row[0] === 1) shelter += 1;
@@ -185,13 +199,7 @@ function main() {
     // manifest and prefecture data are cached independently on the
     // device, so freshness of the searched data must travel with it.
     const parsed = readJson(join(dataDir, `${pref.code}.json`), `${pref.name} data`);
-    if (parsed.retrievedAt !== undefined && parsed.retrievedAt !== manifest.retrievedAt) {
-      throw new Error(
-        `${pref.code}.json retrievedAt (${parsed.retrievedAt}) does not match ` +
-          `manifest retrievedAt (${manifest.retrievedAt}) — refusing to build ` +
-          `with mixed-generation data`,
-      );
-    }
+    assertGeneration(parsed, manifest, pref.code);
     const { prefecture, code, rows } = parsed;
     writeFileSync(dest, JSON.stringify({ prefecture, code, retrievedAt: manifest.retrievedAt, rows }));
     dataBytes += statSync(dest).size;

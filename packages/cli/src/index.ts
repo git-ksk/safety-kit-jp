@@ -1556,7 +1556,9 @@ export async function main(
       const ordinary=data.rows.filter(x=>x[key]==="heat-alert-announced").length;
       const special=data.rows.filter(x=>x[key]==="special-alert-announced").length;
       const assessing=data.rows.filter(x=>x[key]==="special-alert-assessment").length;
-      console.log(`${data.targetDates[index]}: 発表 ${ordinary}区域、特別警戒の発表 ${special}区域、特別警戒の評価中 ${assessing}区域（確認 ${data.rows.length}区域）`);
+      const notAnnounced = data.rows.filter(x => x[key] === "no-announcement-in-snapshot").length;
+      const offHours = data.rows.filter(x => x[key] === "outside-announcement-hours").length;
+      console.log(`${data.targetDates[index]}: 発表 ${ordinary}行、特別警戒の発表 ${special}行、特別警戒の評価中 ${assessing}行、非発表 ${notAnnounced}行、発表時間外 ${offHours}行（配信ファイル ${data.rows.length}行）`);
     }
     console.log(data.disclaimer);
     printFooter(result.source,quiet);

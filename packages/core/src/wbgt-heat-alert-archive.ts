@@ -24,6 +24,12 @@ function split(line: string): string[] {
 }
 type ArchiveHour = "05" | "10" | "14" | "17";
 
+class NonOperationalArchive extends Error {
+  constructor(readonly status: "訓練" | "試験") {
+    super(`${status}用の配信ファイルのため、通常の発表記録として表示しません。`);
+  }
+}
+
 function archiveAddress(expectedDate: string, expectedHour: ArchiveHour, now: Date) {
   const iso = date(expectedDate);
   const todayJst = new Date(now.getTime() + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
@@ -49,12 +55,15 @@ export function parseHeatAlertArchive(raw: string, expectedDate: string, expecte
   const reportTime = `${expectedHour}:00:00`;
   if (metadata.get("Title") !== "熱中症特別警戒情報・熱中症警戒情報" ||
       metadata.get("Encoding") !== "UTF-8" || metadata.get("TimeZone") !== "+09:00" ||
-      metadata.get("PublishingOffice") !== "環境省" || metadata.get("Status") !== "通常" ||
+      metadata.get("PublishingOffice") !== "環境省" ||
       metadata.get("ReportDate") !== expectedDate || metadata.get("ReportTime") !== reportTime ||
       metadata.get("TargetDate1") !== expectedDate || date(metadata.get("TargetDate2") ?? "") !== tomorrow ||
       metadata.get("TargetTime1") !== "05:00:00" || metadata.get("DurationTime1") !== "19:00:00" ||
       metadata.get("TargetTime2") !== "00:00:00" || metadata.get("DurationTime2") !== "24:00:00")
     throw new Error("Unexpected archive metadata");
+  const status = metadata.get("Status");
+  if (status === "訓練" || status === "試験") throw new NonOperationalArchive(status);
+  if (status !== "通常") throw new Error("Unexpected archive status");
   const codes = new Set<string>();
   const prefectures = new Set<string>();
   const rows = lines.slice(start + 1).map(line => {
@@ -73,7 +82,7 @@ export function parseHeatAlertArchive(raw: string, expectedDate: string, expecte
     reportAt: `${iso}T${reportTime}+09:00`, targetDates: [iso, tomorrow] as const,
     source: "環境省熱中症予防情報サイト（加工）",
     sourceUrl,
-    disclaimer: "過去の配信ファイルです。訂正後に差し替えられる場合があり、現在の発表状況や安全を示しません。",
+    disclaimer: "過去の配信ファイルです。表示はファイル内の行単位で、地域名や区域コードの公式一覧との照合は行っていません。訂正後に差し替えられる場合があり、現在の発表状況や安全を示しません。",
     rows,
   };
 }
@@ -112,7 +121,10 @@ export async function fetchHeatAlertArchive(options: {
   try {
     const result=parseHeatAlertArchive(new TextDecoder("utf-8",{fatal:true}).decode(bytes),options.date,options.hour,now);
     return ok(result,{...source,retrievedAt:now.toISOString(),publishedAt:result.reportAt});
-  } catch {
+  } catch (cause) {
+    if (cause instanceof NonOperationalArchive) {
+      return err("parse", cause.message, source, cause.status === "訓練" ? "training-archive" : "test-archive");
+    }
     return err("parse","過去の配信ファイルの内容・形式を確認できませんでした。現在の警報や安全は未確認です。",source);
   }
 }
