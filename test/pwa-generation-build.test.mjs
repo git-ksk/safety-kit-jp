@@ -79,6 +79,26 @@ test("PWA build agrees with the updater on which dates belong to one generation"
     writeFileSync(shellPath, shell.replace("<title>", "<title>再ビルド "));
     execFileSync(process.execPath, args, { stdio: "pipe" });
     assert.match(readFileSync(join(out, "index.html"), "utf8"), /<title>再ビルド /);
+    writeFileSync(join(out, "notes.txt"), "keep this");
+    const mixed = spawnSync(process.execPath, args, { encoding: "utf8" });
+    assert.equal(mixed.status, 1);
+    assert.match(mixed.stderr, /outside the expected PWA build layout/);
+    assert.equal(readFileSync(join(out, "notes.txt"), "utf8"), "keep this");
+
+    const shellDir = join(pwa, "public");
+    const blocked = spawnSync(process.execPath, [args[0], "--out", shellDir], { encoding: "utf8" });
+    assert.equal(blocked.status, 1);
+    assert.match(blocked.stderr, /separate subdirectory/);
+    assert.match(readFileSync(join(shellDir, "index.html"), "utf8"), /<title>再ビルド /);
+
+    const unrelated = join(root, "separate");
+    mkdirSync(unrelated);
+    writeFileSync(join(unrelated, "notes.txt"), "unrelated");
+    const existing = spawnSync(process.execPath, [args[0], "--out", unrelated], { encoding: "utf8" });
+    assert.equal(existing.status, 1);
+    assert.match(existing.stderr, /outside the expected PWA build layout/);
+    assert.equal(readFileSync(join(unrelated, "notes.txt"), "utf8"), "unrelated");
+
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

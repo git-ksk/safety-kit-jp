@@ -18,9 +18,9 @@
  *   python3 -m http.server 8080 --directory packages/pwa/dist
  * Service workers require HTTPS or localhost.
  */
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -67,16 +67,73 @@ function resolveDataDir() {
   return join(packageDir, "..", "data", "data");
 }
 
-function assertSafeOutDir(outDir) {
-  const allowedRoots = [packageDir, resolve(tmpdir())];
-  const inside = allowedRoots.some(
-    (root) => outDir === root || outDir.startsWith(root + sep),
-  );
-  if (!inside || outDir === packageDir) {
-    throw new Error(
-      `--out must be inside the pwa package or the OS temp dir, got: ${outDir}`,
-    );
+const isChild = (path, root) => path.startsWith(root + sep);
+const isSameOrChild = (path, root) => path === root || isChild(path, root);
+
+function canonicalPath(path) {
+  const existing = existsEntry(path);
+  if (existing) return realpathSync(path);
+  const parent = dirname(path);
+  return parent === path ? path : join(canonicalPath(parent), basename(path));
+}
+
+// Unknown populated destinations are not build artifacts. Compare with
+// the generated tree layout as well as its markers so extra files are
+// not discarded when a previously generated directory was reused.
+function knownBuildLayout(outDir) {
+  const root = new Set(readdirSync(outDir));
+  if (root.size === 0) return true;
+  if (!["index.html", "service-worker.js", "data"].every(name => root.has(name))) return false;
+  const compare = (dir, source) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isSymbolicLink()) return false;
+      const sourcePath = join(source, entry.name);
+      if (!existsEntry(sourcePath)) return false;
+      const expected = lstatSync(sourcePath);
+      if (entry.isDirectory() && expected.isDirectory()) {
+        if (!compare(join(dir, entry.name), sourcePath)) return false;
+      } else if (!entry.isFile() || !expected.isFile()) return false;
+    }
+    return true;
+  };
+  for (const entry of readdirSync(outDir, { withFileTypes: true })) {
+    if (entry.isSymbolicLink()) return false;
+    if (entry.name === "data" && entry.isDirectory()) {
+      const expected = new Set(["manifest.json", "pet-status.json", ...PREFECTURES.map(p => `${p.code}.json`)]);
+      const files = readdirSync(join(outDir, "data"), { withFileTypes: true });
+      if (!files.some(file => file.name === "manifest.json") ||
+          files.some(file => !file.isFile() || !expected.has(file.name))) return false;
+    } else {
+      const inShell = join(publicDir, entry.name);
+      if (!existsEntry(inShell)) return false;
+      const type = lstatSync(inShell);
+      if (entry.isDirectory() && type.isDirectory()) {
+        if (!compare(join(outDir, entry.name), inShell)) return false;
+      } else if (!entry.isFile() || !type.isFile()) return false;
+    }
   }
+  return true;
+}
+
+function assertSafeOutDir(requestedOut, dataDir) {
+  if (existsEntry(requestedOut) && !lstatSync(requestedOut).isDirectory()) {
+    throw new Error("--out must be a directory, not a file or symbolic link");
+  }
+  const outDir = canonicalPath(requestedOut);
+  const packageRoot = realpathSync(packageDir);
+  const tempRoot = realpathSync(tmpdir());
+  const areas = ["dist", "dist-shelters-only"].map(name => join(packageRoot, name));
+  const insidePackage = isSameOrChild(outDir, packageRoot);
+  const permitted = insidePackage ? areas.some(area => isSameOrChild(outDir, area)) :
+    isChild(outDir, tempRoot) && !isSameOrChild(packageRoot, outDir);
+  const dataRoot = canonicalPath(dataDir);
+  if (!permitted || isSameOrChild(dataRoot, outDir) || isSameOrChild(outDir, dataRoot)) {
+    throw new Error("--out must be a PWA dist directory or a separate subdirectory of the OS temp dir");
+  }
+  if (existsEntry(outDir) && !knownBuildLayout(outDir)) {
+    throw new Error("--out already contains files outside the expected PWA build layout; choose a new directory");
+  }
+  return outDir;
 }
 
 function readJson(path, label) {
@@ -229,9 +286,9 @@ function existsEntry(path) {
 }
 
 function main() {
-  const { outDir, sheltersOnly } = parseArgs(process.argv.slice(2));
-  assertSafeOutDir(outDir);
+  const { outDir: requestedOut, sheltersOnly } = parseArgs(process.argv.slice(2));
   const dataDir = resolveDataDir();
+  const outDir = assertSafeOutDir(requestedOut, dataDir);
   const { manifest, pet } = validateData(dataDir, sheltersOnly);
   const parent = dirname(outDir);
   mkdirSync(parent, { recursive: true });

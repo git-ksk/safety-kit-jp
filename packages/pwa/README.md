@@ -47,7 +47,7 @@ Worker のバックグラウンド再検証も同様に配信サーバーへの�
 npm run build:pwa -- --shelters-only
 ```
 
-出力は `packages/pwa/dist-shelters-only/`（任意の `--out` を指定可）。
+出力は `packages/pwa/dist-shelters-only/`（`--out` でPWAの生成先かOSの一時領域内の専用ディレクトリを指定可）。
 住所検索、ハザードの着色判定、ペット同行表示を初版候補から外します。
 ペット同行データは出力せず、接続は同一オリジンに限定します。
 キャッシュは既存の全部入り版と分離。現在地または緯度・経度で
@@ -196,7 +196,8 @@ Service Workerの登録にはHTTPS（またはlocalhost）が必要です。
 
 ```bash
 node packages/pwa/scripts/build.mjs          # dist/ を組み立てる
-node packages/pwa/scripts/build.mjs --out /tmp/pwa-dist
+out_dir="$(mktemp -d)"
+node packages/pwa/scripts/build.mjs --out "$out_dir"
 npm test                                     # ルートから（PWAテスト含む）
 ```
 
