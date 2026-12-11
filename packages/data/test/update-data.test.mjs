@@ -40,17 +40,38 @@ test("manifests with different counts are not equal", () => {
   assert.equal(manifestsEqualIgnoringRetrievedAt(null, manifest()), false);
 });
 
-test("isDataUnchanged requires identical files and manifest", () => {
-  const base = {
-    existingManifest: manifest(),
-    nextManifest: manifest({ retrievedAt: "2026-12-15T00:00:00.000Z" }),
-    existingFiles: ["a", "b"],
-    nextFiles: ["a", "b"],
-  };
-  assert.equal(isDataUnchanged(base), true);
-  assert.equal(isDataUnchanged({ ...base, nextFiles: ["a", "c"] }), false);
-  assert.equal(isDataUnchanged({ ...base, existingFiles: ["a"] }), false);
-  assert.equal(isDataUnchanged({ ...base, existingManifest: null }), false);
+const file = (code, retrievedAt, rows = []) =>
+  JSON.stringify({ code, retrievedAt, rows });
+const nextDate = "2026-12-15T00:00:00.000Z";
+const bundle = {
+  existingManifest: manifest(),
+  nextManifest: manifest({ retrievedAt: nextDate }),
+  existingFiles: ["01", "02"].map(code => file(code, manifest().retrievedAt)),
+  nextFiles: ["01", "02"].map(code => file(code, nextDate)),
+};
+
+test("unchanged rows do not refresh the date of a consistent generation", () => {
+  assert.equal(isDataUnchanged(bundle), true);
+  const equivalent = file("01", "2026-12-08T09:00:00+09:00");
+  const legacy = file("01", undefined);
+  for (const old of [equivalent, legacy]) {
+    assert.equal(isDataUnchanged({ ...bundle, existingFiles: [old, bundle.existingFiles[1]] }), true);
+  }
+  assert.equal(isDataUnchanged({ ...bundle, nextFiles: [file("01", nextDate, [1]), bundle.nextFiles[1]] }), false);
+  assert.equal(isDataUnchanged({ ...bundle, existingFiles: bundle.existingFiles.slice(0, 1) }), false);
+  assert.equal(isDataUnchanged({ ...bundle, existingManifest: null }), false);
+});
+
+test("same-row generation drift requires repair rather than a no-op", () => {
+  for (const wrong of [nextDate, "invalid", null]) {
+    const existingFiles = [bundle.existingFiles[0], file("02", wrong)];
+    assert.equal(isDataUnchanged({ ...bundle, existingFiles }), false, String(wrong));
+  }
+  assert.equal(isDataUnchanged({ ...bundle, existingManifest: manifest({ retrievedAt: "invalid" }) }), false);
+  assert.equal(isDataUnchanged({
+    ...bundle,
+    nextFiles: [file("01", manifest().retrievedAt), bundle.nextFiles[1]],
+  }), false);
 });
 
 test("parseCsv handles quoted fields with commas", () => {

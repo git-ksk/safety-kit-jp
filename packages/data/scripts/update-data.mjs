@@ -393,7 +393,7 @@ export function manifestsEqualIgnoringRetrievedAt(a, b) {
  * True when the freshly converted data is identical to what is already
  * bundled: same per-prefecture file contents and same manifest (ignoring
  * retrievedAt). Used by the scheduled data-update workflow so it only
- * opens a PR when the official data actually changed.
+ * opens a PR for upstream differences or repairs to the bundled data.
  */
 export function isDataUnchanged({
   existingManifest,
@@ -405,22 +405,33 @@ export function isDataUnchanged({
     return false;
   }
   if (existingFiles.length !== nextFiles.length) return false;
-  // Per-prefecture files embed retrievedAt; ignore it like the
-  // manifest's, or every run would look like a data change.
-  const stripFileDate = (content) => {
-    if (typeof content !== "string") return content;
+  // Compare rows across generations only after validating each bundle
+  // against its own manifest. Otherwise an interrupted update can leave
+  // unchanged rows carrying the wrong date and be skipped indefinitely.
+  const generation = (value) => typeof value === "string" ? Date.parse(value) : NaN;
+  const existingDate = generation(existingManifest.retrievedAt);
+  const nextDate = generation(nextManifest.retrievedAt);
+  if (!Number.isFinite(existingDate) || !Number.isFinite(nextDate)) return false;
+  const comparableFile = (content, date, allowLegacy) => {
+    if (typeof content !== "string") return null;
     try {
       const parsed = JSON.parse(content);
-      if (parsed && typeof parsed === "object" && "retrievedAt" in parsed) {
-        const { retrievedAt, ...rest } = parsed;
-        return JSON.stringify(rest);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+      // Match the reader's compatibility with legacy files that predate
+      // the embedded generation. New output must always declare it.
+      if (Object.hasOwn(parsed, "retrievedAt")) {
+        if (generation(parsed.retrievedAt) !== date) return null;
+      } else if (!allowLegacy) {
+        return null;
       }
-    } catch { /* fall through to raw comparison */ }
-    return content;
+      const { retrievedAt, ...rest } = parsed;
+      return JSON.stringify(rest);
+    } catch { return null; }
   };
-  return existingFiles.every(
-    (content, i) => stripFileDate(content) === stripFileDate(nextFiles[i]),
-  );
+  return existingFiles.every((content, i) => {
+    const old = comparableFile(content, existingDate, true);
+    return old !== null && old === comparableFile(nextFiles[i], nextDate, false);
+  });
 }
 
 async function readIfExists(path) {
