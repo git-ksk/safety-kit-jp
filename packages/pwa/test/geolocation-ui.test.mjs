@@ -141,4 +141,44 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   await cached;
   assert.equal(el("search-status").textContent, "");
   assert.doesNotMatch(el("results-summary").textContent, /神奈川県/);
+
+  // A completed manual update remains authoritative over older page reads.
+  const delayedReads = [];
+  globalThis.caches.open = async () => ({
+    match: async () => new Promise((resolve) => { delayedReads.push(resolve); }),
+    put: async () => {},
+  });
+  el("prefecture").value = "01";
+  const olderData = el("load-data").emit("click");
+  const olderFailure = el("load-data").emit("click");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(delayedReads.length, 2);
+  const old = {
+    code: "01", prefecture: "北海道", retrievedAt: "2005-01-01T00:00:00Z",
+    rows: [[1, "旧データの避難所", "試験住所", 43, 141, 0, "試験市", "old"]],
+  };
+  const refreshed = {
+    ...old, retrievedAt: "2026-12-08T00:00:00Z",
+    rows: [[1, "新データの避難所", "試験住所", 43, 141, 0, "試験市", "new"]],
+  };
+  globalThis.fetch = async (url, options) => {
+    if (options.cache !== "reload") throw new Error("前の読み込みは失敗");
+    const body = url.includes("manifest.json")
+      ? { source: { attribution: "試験" }, retrievedAt: refreshed.retrievedAt, prefectureCounts: { 北海道: 1 } }
+      : refreshed;
+    return Response.json(body);
+  };
+  await el("refresh-data").emit("click");
+  assert.match(el("refresh-status").textContent, /最新データに更新/);
+  assert.match(el("data-date").textContent, /2026-12-08/);
+  const refreshedStatus = el("data-status").textContent;
+  delayedReads[0](Response.json(old));
+  await olderData;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match(el("data-date").textContent, /2026-12-08/);
+  assert.equal(el("data-status").textContent, refreshedStatus);
+  delayedReads[1](null);
+  await olderFailure;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(el("data-status").textContent, refreshedStatus);
 });
