@@ -167,6 +167,7 @@ function clearSchematicMap() {
 
 function invalidateSearchResults() {
   searchGeneration++;
+  setStatus(els.searchStatus, "");
   if (els.results.childElementCount > 0 || !els.schematicMap.hidden) {
     els.results.replaceChildren();
     clearSchematicMap();
@@ -825,6 +826,7 @@ function renderResults(groups, prefName, disasterTypeId, petOnly = false, center
 }
 
 async function onSearch() {
+  const generation = ++searchGeneration;
   setStatus(els.searchStatus, "");
   const coords = parseCoordinateInput(els.lat.value, els.lon.value);
   if (!coords) {
@@ -840,7 +842,6 @@ async function onSearch() {
     els.prefecture.focus();
     return;
   }
-  const generation = searchGeneration;
   const petOnly = !SHELTERS_ONLY && !!els.petOnly?.checked;
   const inputSnapshot = [
     els.lat.value, els.lon.value, els.prefecture.value,
@@ -855,6 +856,7 @@ async function onSearch() {
       ].join("|");
   try {
     const data = await loadPrefectureData();
+    if (superseded()) return;
     if (petOnly) {
       // The pet-only filter must fail closed on a missing overlay,
       // so wait for the (timeout-bounded, deduped) load/retry.
@@ -866,14 +868,7 @@ async function onSearch() {
       // picks up the overlay once it arrives.
       loadPetData();
     }
-    if (superseded()) {
-      setStatus(
-        els.searchStatus,
-        "入力が変わったため、前の入力での検索結果は表示しません。検索し直してください。",
-        true,
-      );
-      return;
-    }
+    if (superseded()) return;
     const hits = searchRecords(data.records, {
       lat: coords.lat,
       lon: coords.lon,
@@ -895,6 +890,7 @@ async function onSearch() {
       );
     }
   } catch (e) {
+    if (superseded()) return;
     setStatus(
       els.searchStatus,
       `検索できませんでした: ${e.message}。オフラインの場合は、その都道府県のデータが端末に保存されているか確認してください。`,

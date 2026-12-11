@@ -90,4 +90,55 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   await el("search").emit("click");
   assert.ok(requests.some((url) => String(url).includes("data/14.json")));
   assert.ok(!requests.some((url) => String(url).includes("data/01.json")));
+
+
+  // A delayed older search must not overwrite a newer error, even
+  // when the user pressed Search again with the exact same inputs.
+  const requestsPending = [];
+  globalThis.fetch = (url) => new Promise((_resolve, reject) => {
+    requestsPending.push({ url: String(url), reject });
+  });
+  const older = el("search").emit("click");
+  const newer = el("search").emit("click");
+  const files = requestsPending.filter(({ url }) => url.includes("data/14.json"));
+  assert.equal(files.length, 2);
+  files[1].reject(new Error("今回の検索"));
+  await newer;
+  assert.match(el("search-status").textContent, /今回の検索/);
+  files[0].reject(new Error("前回の検索"));
+  await older;
+  assert.match(el("search-status").textContent, /今回の検索/);
+  assert.doesNotMatch(el("search-status").textContent, /前回の検索/);
+
+  // Even a newer click with invalid inputs owns its validation message.
+  requestsPending.length = 0;
+  const stale = el("search").emit("click");
+  el("lat").value = "";
+  await el("search").emit("click");
+  assert.match(el("search-status").textContent, /緯度・経度/);
+  requestsPending.find(({ url }) => url.includes("data/14.json")).reject(new Error("古い失敗"));
+  await stale;
+  assert.match(el("search-status").textContent, /緯度・経度/);
+
+  // A successfully parsed older cache read is also silent after an input change.
+  el("lat").value = "35.46";
+  let finishRead;
+  Object.defineProperty(globalThis, "caches", { configurable: true, value: {
+    open: async () => ({
+      match: async () => new Promise((resolve) => { finishRead = resolve; }),
+    }),
+  } });
+  globalThis.window.caches = globalThis.caches;
+  const cached = el("search").emit("click");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(typeof finishRead, "function");
+  el("prefecture").value = "01";
+  await el("prefecture").emit("change");
+  finishRead({ json: async () => ({
+    prefecture: "神奈川県", code: "14",
+    rows: [[1, "試験避難所", "試験住所", 35.46, 139.62, 0, "試験市", "fixture"]],
+  }) });
+  await cached;
+  assert.equal(el("search-status").textContent, "");
+  assert.doesNotMatch(el("results-summary").textContent, /神奈川県/);
 });
