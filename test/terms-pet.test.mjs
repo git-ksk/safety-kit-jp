@@ -38,7 +38,7 @@ test("TERMS.md records Kobe pet rows as CC BY and Hamamatsu as unconfirmed", () 
   const start = terms.indexOf("## ペット同行可否");
   const section = terms.slice(start, terms.indexOf("\n## ", start + 1));
   for (const s of [
-    "収録300行中269行",
+    "収録300行中294行",
     "神戸市（10行）",
     "浜松市（33行）",
     "商用を含め利用できます",
@@ -51,9 +51,34 @@ test("TERMS.md records Kobe pet rows as CC BY and Hamamatsu as unconfirmed", () 
   }
 });
 
+// Himeji's catalog terms apply PDL1.0 only to data published on the
+// catalog site, and Kitakyushu's open data is published on its dedicated
+// site while its homepage forbids unauthorized reproduction/transfer
+// (permission via the responsible department). Neither city's pet
+// source PDF is confirmed catalog data, so both stay unconfirmed
+// (verified 2026-12-12).
+test("TERMS.md keeps Himeji/Kitakyushu pet rows unconfirmed for commercial use", () => {
+  const start = terms.indexOf("## ペット同行可否");
+  const section = terms.slice(start, terms.indexOf("\n## ", start + 1));
+  for (const s of [
+    "姫路市（9行）",
+    "北九州市（16行）",
+    "カタログサイトで",
+    "出典PDFがカタログ掲載コンテンツとは",
+    "無断で複製・転用できず、使用許諾は作成部署へ",
+    "https://city.himeji.gkan.jp/gkan/base/doc/Terms_of_use_260316.pdf",
+    "https://www.city.kitakyushu.lg.jp/contents/15300222.html",
+    "https://www.city.kitakyushu.lg.jp/category/file_0003.html",
+  ]) {
+    assert.ok(section.includes(s), `TERMS.md pet section missing: ${s}`);
+  }
+});
+
 test("docs/sources.html matches the pet terms scope", () => {
   assert.ok(sources.includes("船橋市・川口市（計226行）のCC BYはオープンデータカタログ／一覧掲載分のみが対象"));
   assert.ok(sources.includes("未確認のままです（2026-12-12確認）"));
   assert.ok(sources.includes("神戸市（10行）はカタログ掲載データセット自体が出典でCC BY（表示条件付き、商用可）"));
   assert.ok(sources.includes("浜松市（33行）は出典マニュアルPDFが市のオープンデータ利用規約の対象データとは確認できないため未確認のままです"));
+  assert.ok(sources.includes("姫路市（9行）・北九州市（16行）は出典PDFが各市のオープンデータカタログ掲載データとは確認できず"));
+  assert.ok(sources.includes("北九州市ホームページは無断複製・転用不可（使用許諾は作成部署へ事前相談）"));
 });
