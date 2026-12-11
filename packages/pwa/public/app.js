@@ -126,6 +126,9 @@ async function updateSavedPrefectures() {
 
 /** Currently loaded prefecture dataset: { code, prefecture, records, skipped } */
 let loaded = null;
+// A completed refresh must not be replaced by an older in-flight read.
+const dataRefreshGenerations = new Map();
+const refreshGenerationFor = (code) => dataRefreshGenerations.get(code) ?? 0;
 
 /**
  * Pet-accompaniment overlay state. "unavailable" (fetch/parse failure,
@@ -167,6 +170,7 @@ function clearSchematicMap() {
 
 function invalidateSearchResults() {
   searchGeneration++;
+  setStatus(els.searchStatus, "");
   if (els.results.childElementCount > 0 || !els.schematicMap.hidden) {
     els.results.replaceChildren();
     clearSchematicMap();
@@ -395,10 +399,12 @@ async function loadPrefectureData() {
   const pref = selectedPrefecture();
   if (!pref) throw new Error("検索する都道府県を選択してください");
   if (loaded?.code === pref.code) return loaded;
+  const generation = refreshGenerationFor(pref.code);
   setStatus(els.dataStatus, `${pref.name}のデータを読み込んでいます…`);
   const { data, saved } = await fetchAndCachePrefecture(pref);
   if (saved && els.savedPrefectures?.open) void updateSavedPrefectures();
   if (els.prefecture.value !== pref.code) return data;
+  if (generation !== refreshGenerationFor(pref.code)) return loaded?.code === pref.code ? loaded : data;
   loaded = data;
   showLoadedFreshness(data);
   const skippedNote = data.skipped > 0 ? `（形式不正のため除外した行: ${data.skipped}件）` : "";
@@ -513,13 +519,20 @@ async function onForceRefresh() {
         saved = false; // disclosed below; in-memory data is still new
       }
     }
+    // The refresh affects earlier reads of this prefecture even if another
+    // prefecture is selected now. Other prefectures keep their own generation.
+    dataRefreshGenerations.set(pref.code, refreshGenerationFor(pref.code) + 1);
     if (els.savedPrefectures?.open) void updateSavedPrefectures();
     if (els.prefecture.value !== pref.code) {
+      // If the refreshed copy was saved, discard an old retained record for
+      // that prefecture so returning to it reads the new cache entry.
+      if (saved && loaded?.code === pref.code) loaded = null;
       setStatus(els.refreshStatus, saved
         ? `${pref.name}のデータを更新し、端末に保存しました。現在の検索対象とは異なります。`
         : `${pref.name}のデータを取得しましたが、端末に保存できませんでした。現在の検索対象は変更していません。`, !saved);
       return;
     }
+    invalidateSearchResults();
     loaded = { code: pref.code, prefecture, records, skipped, retrievedAt };
     if (petParsed) {
       petData = {
@@ -825,6 +838,7 @@ function renderResults(groups, prefName, disasterTypeId, petOnly = false, center
 }
 
 async function onSearch() {
+  const generation = ++searchGeneration;
   setStatus(els.searchStatus, "");
   const coords = parseCoordinateInput(els.lat.value, els.lon.value);
   if (!coords) {
@@ -840,7 +854,6 @@ async function onSearch() {
     els.prefecture.focus();
     return;
   }
-  const generation = searchGeneration;
   const petOnly = !SHELTERS_ONLY && !!els.petOnly?.checked;
   const inputSnapshot = [
     els.lat.value, els.lon.value, els.prefecture.value,
@@ -855,6 +868,7 @@ async function onSearch() {
       ].join("|");
   try {
     const data = await loadPrefectureData();
+    if (superseded()) return;
     if (petOnly) {
       // The pet-only filter must fail closed on a missing overlay,
       // so wait for the (timeout-bounded, deduped) load/retry.
@@ -866,14 +880,7 @@ async function onSearch() {
       // picks up the overlay once it arrives.
       loadPetData();
     }
-    if (superseded()) {
-      setStatus(
-        els.searchStatus,
-        "入力が変わったため、前の入力での検索結果は表示しません。検索し直してください。",
-        true,
-      );
-      return;
-    }
+    if (superseded()) return;
     const hits = searchRecords(data.records, {
       lat: coords.lat,
       lon: coords.lon,
@@ -895,6 +902,7 @@ async function onSearch() {
       );
     }
   } catch (e) {
+    if (superseded()) return;
     setStatus(
       els.searchStatus,
       `検索できませんでした: ${e.message}。オフラインの場合は、その都道府県のデータが端末に保存されているか確認してください。`,
@@ -1258,10 +1266,15 @@ function init() {
     });
   }
   els.address?.addEventListener("input", invalidateGeocodeCandidates);
-  els.loadData.addEventListener("click", () => {
-    loadPrefectureData().catch((e) =>
-      setStatus(els.dataStatus, `データを読み込めませんでした: ${e.message}`, true),
-    );
+  els.loadData.addEventListener("click", async () => {
+    const code = els.prefecture.value;
+    const generation = refreshGenerationFor(code);
+    try {
+      await loadPrefectureData();
+    } catch (e) {
+      if (generation !== refreshGenerationFor(code) || code !== els.prefecture.value) return;
+      setStatus(els.dataStatus, `データを読み込めませんでした: ${e.message}`, true);
+    }
   });
   els.refreshData.addEventListener("click", onForceRefresh);
   els.savedPrefectures?.addEventListener("toggle", updateSavedPrefectures);

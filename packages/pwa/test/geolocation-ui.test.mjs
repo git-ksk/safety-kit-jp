@@ -90,4 +90,162 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   await el("search").emit("click");
   assert.ok(requests.some((url) => String(url).includes("data/14.json")));
   assert.ok(!requests.some((url) => String(url).includes("data/01.json")));
+
+
+  // A delayed older search must not overwrite a newer error, even
+  // when the user pressed Search again with the exact same inputs.
+  const requestsPending = [];
+  globalThis.fetch = (url) => new Promise((_resolve, reject) => {
+    requestsPending.push({ url: String(url), reject });
+  });
+  const older = el("search").emit("click");
+  const newer = el("search").emit("click");
+  const files = requestsPending.filter(({ url }) => url.includes("data/14.json"));
+  assert.equal(files.length, 2);
+  files[1].reject(new Error("今回の検索"));
+  await newer;
+  assert.match(el("search-status").textContent, /今回の検索/);
+  files[0].reject(new Error("前回の検索"));
+  await older;
+  assert.match(el("search-status").textContent, /今回の検索/);
+  assert.doesNotMatch(el("search-status").textContent, /前回の検索/);
+
+  // Even a newer click with invalid inputs owns its validation message.
+  requestsPending.length = 0;
+  const stale = el("search").emit("click");
+  el("lat").value = "";
+  await el("search").emit("click");
+  assert.match(el("search-status").textContent, /緯度・経度/);
+  requestsPending.find(({ url }) => url.includes("data/14.json")).reject(new Error("古い失敗"));
+  await stale;
+  assert.match(el("search-status").textContent, /緯度・経度/);
+
+  // A successfully parsed older cache read is also silent after an input change.
+  el("lat").value = "35.46";
+  let finishRead;
+  Object.defineProperty(globalThis, "caches", { configurable: true, value: {
+    open: async () => ({
+      match: async () => new Promise((resolve) => { finishRead = resolve; }),
+    }),
+  } });
+  globalThis.window.caches = globalThis.caches;
+  const cached = el("search").emit("click");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(typeof finishRead, "function");
+  el("prefecture").value = "01";
+  await el("prefecture").emit("change");
+  finishRead({ json: async () => ({
+    prefecture: "神奈川県", code: "14",
+    rows: [[1, "試験避難所", "試験住所", 35.46, 139.62, 0, "試験市", "fixture"]],
+  }) });
+  await cached;
+  assert.equal(el("search-status").textContent, "");
+  assert.doesNotMatch(el("results-summary").textContent, /神奈川県/);
+
+  // A completed manual update remains authoritative over older page reads.
+  const delayedReads = [];
+  globalThis.caches.open = async () => ({
+    match: async () => new Promise((resolve) => { delayedReads.push(resolve); }),
+    put: async () => {},
+  });
+  el("prefecture").value = "01";
+  const olderData = el("load-data").emit("click");
+  const olderFailure = el("load-data").emit("click");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(delayedReads.length, 2);
+  const old = {
+    code: "01", prefecture: "北海道", retrievedAt: "2005-01-01T00:00:00Z",
+    rows: [[1, "旧データの避難所", "試験住所", 43, 141, 0, "試験市", "old"]],
+  };
+  const refreshed = {
+    ...old, retrievedAt: "2026-12-08T00:00:00Z",
+    rows: [[1, "新データの避難所", "試験住所", 43, 141, 0, "試験市", "new"]],
+  };
+  globalThis.fetch = async (url, options) => {
+    if (options.cache !== "reload") throw new Error("前の読み込みは失敗");
+    const body = url.includes("manifest.json")
+      ? { source: { attribution: "試験" }, retrievedAt: refreshed.retrievedAt, prefectureCounts: { 北海道: 1 } }
+      : refreshed;
+    return Response.json(body);
+  };
+  await el("refresh-data").emit("click");
+  assert.match(el("refresh-status").textContent, /最新データに更新/);
+  assert.match(el("data-date").textContent, /2026-12-08/);
+  const refreshedStatus = el("data-status").textContent;
+  delayedReads[0](Response.json(old));
+  await olderData;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match(el("data-date").textContent, /2026-12-08/);
+  assert.equal(el("data-status").textContent, refreshedStatus);
+  delayedReads[1](null);
+  await olderFailure;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(el("data-status").textContent, refreshedStatus);
+
+  // Even if the selection changes while the refresh is awaiting its
+  // response, a stale read cannot install data when the user comes back.
+  el("prefecture").value = "14";
+  await el("prefecture").emit("change");
+  const previousRead = el("load-data").emit("click");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(delayedReads.length, 3);
+  let releaseManifest;
+  const kanagawa = { ...refreshed, code: "14", prefecture: "神奈川県" };
+  globalThis.fetch = async (url, options) => {
+    assert.equal(options.cache, "reload");
+    if (url.includes("manifest.json")) {
+      await new Promise((resolve) => { releaseManifest = resolve; });
+      return Response.json({ source: { attribution: "試験" }, retrievedAt: kanagawa.retrievedAt,
+        prefectureCounts: { 神奈川県: 1 } });
+    }
+    return Response.json(kanagawa);
+  };
+  const otherRefresh = el("refresh-data").emit("click");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(typeof releaseManifest, "function");
+  el("prefecture").value = "01";
+  await el("prefecture").emit("change");
+  releaseManifest();
+  await otherRefresh;
+  assert.match(el("refresh-status").textContent, /現在の検索対象とは異なります/);
+  el("prefecture").value = "14";
+  await el("prefecture").emit("change");
+  const statusOnReturn = el("data-status").textContent;
+  delayedReads[2](Response.json({ ...old, code: "14", prefecture: "神奈川県" }));
+  await previousRead;
+  assert.equal(el("data-status").textContent, statusOnReturn);
+  assert.doesNotMatch(el("data-date").textContent, /2005-01-01/);
+
+  // Previously loaded data for a different refresh target also cannot
+  // survive a successful cache replacement while another area is selected.
+  el("prefecture").value = "01";
+  await el("prefecture").emit("change");
+  const newest = { ...refreshed, retrievedAt: "2026-12-10T00:00:00Z" };
+  const cachedCopies = new Map();
+  globalThis.caches.open = async () => ({
+    match: async (url) => cachedCopies.get(url)?.clone(),
+    put: async (url, response) => cachedCopies.set(url, response.clone()),
+  });
+  let releaseNewest;
+  globalThis.fetch = async (url, options) => {
+    assert.equal(options.cache, "reload");
+    if (url.includes("manifest.json")) {
+      await new Promise((resolve) => { releaseNewest = resolve; });
+      return Response.json({ source: { attribution: "試験" }, retrievedAt: newest.retrievedAt,
+        prefectureCounts: { 北海道: 1 } });
+    }
+    return Response.json(newest);
+  };
+  const refreshRetained = el("refresh-data").emit("click");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(typeof releaseNewest, "function");
+  el("prefecture").value = "14";
+  await el("prefecture").emit("change");
+  releaseNewest();
+  await refreshRetained;
+  assert.match(el("refresh-status").textContent, /端末に保存しました。現在の検索対象とは異なります/);
+  el("prefecture").value = "01";
+  await el("prefecture").emit("change");
+  await el("load-data").emit("click");
+  assert.match(el("data-date").textContent, /2026-12-10/);
 });

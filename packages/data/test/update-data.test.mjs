@@ -81,6 +81,20 @@ test("parseCsv handles quoted fields with commas", () => {
   ]);
 });
 
+test("parseCsv preserves quoted newlines and escaped quotes before EOF", () => {
+  assert.deepEqual(parseCsv('id,name\r\n1,"体育館, \r\n第2 ""避難所"""'), [
+    ["id", "name"],
+    ["1", '体育館, \r\n第2 "避難所"'],
+  ]);
+  assert.deepEqual(parseCsv('id,""'), [["id", ""]]);
+});
+
+test("parseCsv rejects input truncated inside a quoted field", () => {
+  for (const csv of ['id,name\n1,"', 'id,name\n1,"避難所', 'id,name\n1,"避難所\r\n別館', 'id,"escaped""']) {
+    assert.throws(() => parseCsv(csv), /CSV ended inside a quoted field/);
+  }
+});
+
 test("downloadCsv bounds the download with a timeout signal", async () => {
   let seen;
   const fetchImpl = async (url, init) => {
