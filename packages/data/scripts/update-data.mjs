@@ -99,6 +99,8 @@ export function parseCsv(text) {
       field += c;
     }
   }
+  // A truncated final record must not be published as a complete feed.
+  if (inQuotes) throw new Error("CSV ended inside a quoted field");
   if (field !== "" || row.length > 0) {
     row.push(field);
     rows.push(row);
