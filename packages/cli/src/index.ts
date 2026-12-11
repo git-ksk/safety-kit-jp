@@ -1522,6 +1522,7 @@ export async function main(
       return usageError("WBGTの実況値照会には --station（5桁）と --month（YYYYMM）が必要です。");
     }
     const result = await fetchWbgtObservationMonth({ stationCode, yearMonth });
+    if (!result.ok && result.error.kind === "invalid-input") return usageError(result.error.message);
     if (json) return emitJsonResult(result);
     if (!result.ok) return failResult(result, false, quiet);
     const d = result.data;
@@ -1546,6 +1547,7 @@ export async function main(
       return usageError("過去の発表日（YYYY/MM/DD）と配信時刻（05、10、14、17）を指定してください。");
     }
     const result = await fetchHeatAlertArchive({date,hour});
+    if (!result.ok && result.error.kind === "invalid-input") return usageError(result.error.message);
     if (json) return emitJsonResult(result);
     if (!result.ok) return failResult(result,false,quiet);
     const data = result.data;

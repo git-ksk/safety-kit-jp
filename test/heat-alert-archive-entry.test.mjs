@@ -23,3 +23,28 @@ test("CLI/MCP distinguish archive not found from an unannounced alert", async t 
   assert.match(fetched.result.structuredContent.error.message,/アラートがなかったことを示すものではありません/);
   assert.equal(req.mock.callCount(),2);
 });
+
+test("CLI rejects nonhistorical periods as usage errors without network access", async t => {
+  const log = t.mock.method(console, "log", () => {});
+  const stderr = t.mock.method(console, "error", () => {});
+  const fetch = t.mock.method(globalThis, "fetch", async () => {
+    throw new Error("Unexpected network request");
+  });
+  const cases = [
+    ["wbgt", "--station", "43056", "--month", "999912"],
+    ["heat-alert-archive", "--date", "2026/02/31", "--hour", "05"],
+    ["heat-alert-archive", "--date", "2099/08/29", "--hour", "05"],
+  ];
+  for (const [i, args] of cases.entries()) {
+    assert.equal(await main([...args, "--json"]), 2, args.join(" "));
+    const result = JSON.parse(log.mock.calls[i].arguments[0]);
+    assert.equal(result.ok, false);
+    assert.equal(result.error.kind, "invalid-input");
+    assert.ok(result.disclaimer);
+    assert.equal(stderr.mock.callCount(), i);
+    assert.equal(await main(args), 2, args.join(" "));
+    assert.equal(stderr.mock.callCount(), i + 1);
+    assert.equal(log.mock.callCount(), i + 1);
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+});
