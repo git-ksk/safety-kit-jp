@@ -91,6 +91,11 @@ test("PWA build agrees with the updater on which dates belong to one generation"
     assert.match(blocked.stderr, /separate subdirectory/);
     assert.match(readFileSync(join(shellDir, "index.html"), "utf8"), /<title>再ビルド /);
 
+    const nestedOutput = join(pwa, "dist", "nested");
+    const nested = spawnSync(process.execPath, [args[0], "--out", nestedOutput], { encoding: "utf8" });
+    assert.equal(nested.status, 1);
+    assert.match(nested.stderr, /separate subdirectory/);
+
     const unrelated = join(root, "separate");
     mkdirSync(unrelated);
     writeFileSync(join(unrelated, "notes.txt"), "unrelated");
