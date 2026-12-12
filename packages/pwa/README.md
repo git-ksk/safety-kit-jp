@@ -94,6 +94,8 @@ https://git-ksk.github.io/safety-kit-jp/app/ です。
 なくなります。実機でのオフライン検索・ホーム画面追加の確認は
 未実施です（HTTPでの公開URL確認まで完了）。
 
+Macの開発用SimulatorでPWAを試験する場合は、[専用端末の運用・後処理](qa/README.md)を参照してください。実iPhoneの受入とは別です。
+
 ## 使い方
 
 ```bash
