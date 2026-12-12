@@ -833,3 +833,95 @@ test("getHazardAt: partial landslide selection notice names judged/unjudged laye
   assert.match(noneJudged.data.landslideNotice, /含まれていないため判定していません/);
   assert.ok(!noneJudged.data.landslideNotice.includes("土砂災害3レイヤーを含みます"));
 });
+
+test("inundationDepthBandForPixel maps exact inland-flood legend colors", () => {
+  // Official inland legend (img/naisui_legend.png): same RGB values as
+  // flood, different low bands. 0-0.1m is not drawn at all.
+  const band = (r, g, b, a = 255) =>
+    inundationDepthBandForPixel("inland-flood", { r, g, b, a });
+  assert.deepEqual(band(255, 255, 179), {
+    labelJa: "0.1m以上0.3m未満", minMeters: 0.1, maxMeters: 0.3,
+  });
+  assert.deepEqual(band(247, 245, 169), {
+    labelJa: "0.1m以上0.5m未満", minMeters: 0.1, maxMeters: 0.5,
+  });
+  assert.equal(band(248, 225, 166).labelJa, "0.5m以上1.0m未満");
+  assert.equal(band(255, 216, 192).labelJa, "0.5m以上3.0m未満");
+  assert.equal(band(255, 183, 183).labelJa, "3.0m以上5.0m未満");
+  assert.equal(band(255, 145, 145).labelJa, "5.0m以上10.0m未満");
+  assert.equal(band(242, 133, 201).labelJa, "10.0m以上20.0m未満");
+  assert.deepEqual(band(220, 122, 220), {
+    labelJa: "20.0m以上", minMeters: 20, maxMeters: null,
+  });
+  // The same colors on flood mean different (wider) bands: the inland
+  // mapping must not leak into flood or vice versa.
+  assert.equal(
+    inundationDepthBandForPixel("flood-l2", { r: 247, g: 245, b: 169, a: 255 }).labelJa,
+    "0.5m未満",
+  );
+  assert.equal(
+    inundationDepthBandForPixel("flood-l2", { r: 255, g: 255, b: 179, a: 255 }).labelJa,
+    "0.3m未満",
+  );
+  // Semi-transparent / unknown colors are never guessed.
+  assert.equal(band(247, 245, 169, 128), undefined);
+  assert.equal(band(1, 2, 3), undefined);
+});
+
+test("getHazardAt: inland-flood is explicit-only, unjudged is 未判定 not safe", async () => {
+  const clear = makeTilePng([0, 0, 0, 0]);
+  // Default: not judged, no inland tile fetched, notice disclosed.
+  const urls = [];
+  const res = await getHazardAt({
+    lat: 35.4657, lon: 139.6223, tileCache: false,
+    fetchFn: async (url) => { urls.push(url); return new Response(clear); },
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.data.layers.length, 3);
+  assert.equal(res.data.inlandFloodIncluded, false);
+  assert.match(res.data.inlandFloodNotice, /内水（雨水出水）浸水想定レイヤーは未判定です（不明。安全を意味しません）/);
+  assert.match(res.data.inlandFloodNotice, /掲載は65市町村のみ/);
+  assert.match(res.data.disclaimer, /内水（雨水出水）浸水想定レイヤーは未判定です/);
+  assert.ok(urls.every((u) => !u.includes("02_naisui")));
+  // includeLandslide does not silently add inland-flood either.
+  const all = await getHazardAt({
+    lat: 35.4657, lon: 139.6223, includeLandslide: true, tileCache: false,
+    fetchFn: async (url) => { urls.push(url); return new Response(clear); },
+  });
+  assert.equal(all.ok, true);
+  assert.equal(all.data.layers.length, 6);
+  assert.equal(all.data.inlandFloodIncluded, false);
+  assert.ok(urls.every((u) => !u.includes("02_naisui")));
+  // Explicit selection judges it, with the inland legend bands and
+  // the coverage / scope limits in the notice.
+  const inlandUrls = [];
+  const explicit = await getHazardAt({
+    lat: 35.4657, lon: 139.6223, tileCache: false,
+    layers: ["inland-flood"],
+    fetchFn: async (url) => {
+      inlandUrls.push(url);
+      return new Response(makeTilePng([247, 245, 169, 255]));
+    },
+  });
+  assert.equal(explicit.ok, true);
+  assert.equal(explicit.data.layers.length, 1);
+  assert.equal(explicit.data.layers[0].layer, "inland-flood");
+  assert.equal(explicit.data.layers[0].labelJa, "内水（雨水出水）浸水想定区域");
+  assert.equal(explicit.data.layers[0].status, "colored");
+  assert.equal(explicit.data.layers[0].depthBand.labelJa, "0.1m以上0.5m未満");
+  assert.match(inlandUrls[0], /02_naisui_data\/17\/116370\/51709\.png$/);
+  assert.equal(explicit.data.inlandFloodIncluded, true);
+  assert.match(explicit.data.inlandFloodNotice, /内水（雨水出水）浸水想定レイヤーを含みます。掲載は65市町村のみ/);
+  assert.match(explicit.data.inlandFloodNotice, /浸水深0m〜0\.1mの範囲は表示されず/);
+  assert.match(explicit.data.inlandFloodNotice, /河川の氾濫・高潮等による浸水は考慮されていません/);
+  assert.match(explicit.data.disclaimer, /着色なし・タイルなしは安全を意味しません/);
+  // A 404 inland tile is no-tile (unknown), never "no inland risk".
+  const noTile = await getHazardAt({
+    lat: 35.4657, lon: 139.6223, tileCache: false,
+    layers: ["inland-flood"],
+    fetchFn: async () => new Response("not found", { status: 404 }),
+  });
+  assert.equal(noTile.ok, true);
+  assert.equal(noTile.data.layers[0].status, "no-tile");
+  assert.equal(noTile.data.layers[0].depthBand, undefined);
+});

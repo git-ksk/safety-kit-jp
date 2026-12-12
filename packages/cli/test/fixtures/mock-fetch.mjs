@@ -570,13 +570,17 @@ globalThis.fetch = async (input, init = {}) => {
     });
   }
 
-  // Hazard-map tiles: flood colored, tsunami clear, the rest no-tile.
+  // Hazard-map tiles: flood colored, inland-flood colored with its
+  // legend color 247,245,169 (0.1-0.5m), tsunami clear, rest no-tile.
   if (u.hostname === "disaportaldata.gsi.go.jp") {
     if (scenario === "hazard-all-error") {
       return new Response("tile error (CLI test stub)", { status: 503 });
     }
     if (u.pathname.includes("01_flood")) {
       return new Response(makeTilePng([255, 0, 0, 200]), { status: 200 });
+    }
+    if (u.pathname.includes("02_naisui")) {
+      return new Response(makeTilePng([247, 245, 169, 255]), { status: 200 });
     }
     if (u.pathname.includes("04_tsunami")) {
       return new Response(makeTilePng([0, 0, 0, 0]), { status: 200 });

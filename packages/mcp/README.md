@@ -22,7 +22,7 @@ directly without a separate MCP SDK.
 | `get_typhoons` | 台風解析・予報情報（VPTW60〜65）（`limit` 最大100、省略時全件。消滅等フラグなしを先に返し、切り詰め時は省略件数を併記）。`state` は bulletins-in-feed / cancelled / no-bulletin-in-feed で、電文なし・取消・消滅等（`ended`）・鮮度注意（`stale`、発表から6時間超）は「台風なし／接近なし」ではない。予報円は中心が入る確率70%の円で台風の大きさではない | 必要 |
 | `get_wbgt_observations` | 暑さ指数の観測履歴。5桁の `stationCode` と日本時間で終了した `yearMonth`（YYYYMM）が必須。`limit` は既定24、最大168。欠測・未掲載を区別 | 必要 |
 | `get_heat_alert_archive` | 過去の熱中症アラート配信版。対象2日が終了済みの `date`（YYYY/MM/DD）と `hour`（05 / 10 / 14 / 17）が必須。未取得は非発表を意味しない | 必要 |
-| `get_hazard` | 座標のハザード判定（`lat` / `lon` / `layers` / `zoom` / `includeLandslide`）。土砂3種は既定で無効のopt-in（未判定は不明）。`not-colored`・`no-tile` は安全を意味しない | 必要 |
+| `get_hazard` | 座標のハザード判定（`lat` / `lon` / `layers` / `zoom` / `includeLandslide`）。土砂3種は既定で無効のopt-in（未判定は不明）。内水（`inland-flood`）は掲載65市町村のみのため `layers` で明示した場合のみ判定し、結果の `inlandFloodIncluded` / `inlandFloodNotice` を併記する。`not-colored`・`no-tile` は安全を意味しない | 必要 |
 | `geocode_address` | 住所→座標候補（`address`）。候補リストと `selection` を返し、`ambiguous` では勝手に選ばない。決まった座標を `search_shelters` / `get_hazard` / `get_elevation` / `get_seismic_hazard` に渡す | 必要 |
 | `get_elevation` | 座標の標高（`lat` / `lon`）。`elevationMeters` と `hsrc`（DEMのデータ源）を返す。海上などデータが無い地点は `not-found` エラーで、標高不明（0mではない） | 必要 |
 | `get_seismic_hazard` | 座標の地震ハザード確率（`lat` / `lon` / `case`）。今後30年間の震度5弱/5強/6弱/6強以上の超過確率を250mメッシュ代表値で返す。確率が低いことは安全を意味せず、データが無い地点は `not-found` エラーで確率不明（0%ではない） | 必要 |

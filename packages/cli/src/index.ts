@@ -369,8 +369,9 @@ function usage(): void {
   safety-kit-jp update-data
 
 ハザードレイヤー (--layers): ${HAZARD_LAYERS.map((l) => l.id).join(" | ")}
-  flood-l2=洪水浸水想定（想定最大規模） tsunami=津波浸水想定
-  storm-surge-l2=高潮浸水想定 landslide-debris-flow=土砂災害警戒区域（土石流）
+  flood-l2=洪水浸水想定（想定最大規模） inland-flood=内水（雨水出水）浸水想定
+  tsunami=津波浸水想定 storm-surge-l2=高潮浸水想定
+  landslide-debris-flow=土砂災害警戒区域（土石流）
   landslide-steep-slope=土砂災害警戒区域（急傾斜地の崩壊）
   landslide-landslide=土砂災害警戒区域（地すべり）
   土砂災害3レイヤーは既定で無効（未判定＝不明で、安全を意味しません）。
@@ -378,6 +379,10 @@ function usage(): void {
   和歌山・広島・長崎・鳥取の6府県は条件付公開（条件本文は未確認）のため
   です。利用条件を確認したうえで --include-landslide を付けた場合のみ
   判定します（--layers で土砂レイヤーを指定する場合も必須）。
+  内水（inland-flood）も既定では判定しません（掲載は65市町村のみで
+  カバレッジが狭く、浸水深0〜0.1mは表示されず、河川の氾濫・高潮等は
+  考慮外のため）。--layers inland-flood と明示した場合のみ判定し、
+  未判定・着色なし・タイルなしは安全を意味しません。
 
 災害種別 (--type): ${DISASTER_TYPES.join(" | ")}
   flood=洪水 landslide=土砂災害 storm-surge=高潮 earthquake=地震

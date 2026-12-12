@@ -27,6 +27,7 @@ import {
   HAZARD_DISCLAIMER,
   HAZARD_LAYERS,
   HAZARD_SOURCE_NAME,
+  inlandFloodNoticeForLayers,
   landslideNoticeForLayers,
   hazardLayersFor,
   HAZARD_TILE_SIZE_PX,
@@ -78,6 +79,7 @@ const els = {
   hazardStatus: document.getElementById("hazard-status"),
   hazardResults: document.getElementById("hazard-results"),
   includeLandslide: document.getElementById("include-landslide"),
+  includeInlandFlood: document.getElementById("include-inland-flood"),
   search: document.getElementById("search"),
   netStatus: document.getElementById("net-status"),
   dataStatus: document.getElementById("data-status"),
@@ -1179,8 +1181,9 @@ async function onHazard() {
   );
   try {
     const includeLandslide = els.includeLandslide.checked === true;
+    const includeInlandFlood = els.includeInlandFlood?.checked === true;
     const results = await Promise.all(
-      hazardLayersFor(includeLandslide).map((layer) =>
+      hazardLayersFor(includeLandslide, includeInlandFlood).map((layer) =>
         hazardLayerResult(layer, tile),
       ),
     );
@@ -1204,6 +1207,7 @@ async function onHazard() {
       els.hazardStatus,
       `${targetNote}。出典: ${HAZARD_SOURCE_NAME} / 取得時刻: ${retrievedAt}。${HAZARD_DISCLAIMER}` +
       landslideNoticeForLayers(results.map((r) => r.layer.id), includeLandslide) +
+      inlandFloodNoticeForLayers(results.map((r) => r.layer.id)) +
       (failed > 0 ? ` ${failed}件のレイヤーは取得に失敗しました（不明です）。` : "") +
       "結果は端末に保存していません。",
       failed === results.length,
@@ -1282,6 +1286,7 @@ function init() {
   els.geocode?.addEventListener("click", onGeocode);
   els.hazard?.addEventListener("click", onHazard);
   els.includeLandslide?.addEventListener("change", invalidateHazardResults);
+  els.includeInlandFlood?.addEventListener("change", invalidateHazardResults);
   els.search.addEventListener("click", onSearch);
 
   window.addEventListener("online", updateNetStatus);

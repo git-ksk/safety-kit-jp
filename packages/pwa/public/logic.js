@@ -392,7 +392,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v22";
+export const SHELL_CACHE = "safety-kit-jp-shell-v23";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create
@@ -1317,7 +1317,11 @@ export function prefectureForTitle(title) {
  * tile cannot be distinguished from "no hazard area in this tile".
  * Legend interpretation (inundation-depth band / landslide zone kind)
  * only on an exact opaque legend-color match, exactly as core; any
- * other color is left uninterpreted rather than guessed.
+ * other color is left uninterpreted rather than guessed. Landslide
+ * layers are opt-in (terms) and the inland-flood layer is opt-in
+ * (only 65 municipalities listed, 0-0.1m not drawn, river flooding /
+ * storm surge out of scope), so neither is judged by default and
+ * both notices are always shown.
  *
  * Privacy: fetching a tile sends its z/x/y to disaportaldata.gsi.go.jp,
  * which reveals the approximate area (a zoom-17 tile is a few hundred
@@ -1343,11 +1347,30 @@ export const LANDSLIDE_EXCLUDED_NOTICE =
   "土砂災害3レイヤーは未判定です（不明。安全を意味しません）。土砂災害警戒区域データは国土数値情報の規約と各都道府県の条件への同意が必要で、神奈川・京都・和歌山・広島・長崎・鳥取の6府県は条件付公開（条件本文は未確認）のため、既定では無効です。有効化する場合は利用条件を確認してください。";
 export const LANDSLIDE_INCLUDED_NOTICE =
   "土砂災害3レイヤーを含みます。土砂災害警戒区域データは国土数値情報の規約と各都道府県の条件への同意が必要です（神奈川・京都・和歌山・広島・長崎・鳥取の6府県は条件付公開で、商用・再配信の可否は都道府県により異なります）。利用条件を確認したうえで利用してください。";
-/** Layers to judge: landslide only on explicit opt-in (core parity). */
-export function hazardLayersFor(includeLandslide) {
-  return includeLandslide === true
-    ? HAZARD_LAYERS
-    : HAZARD_LAYERS.filter((l) => !LANDSLIDE_HAZARD_LAYER_IDS.includes(l.id));
+export const INLAND_FLOOD_HAZARD_LAYER_ID = "inland-flood";
+export const INLAND_FLOOD_EXCLUDED_NOTICE =
+  "内水（雨水出水）浸水想定レイヤーは未判定です（不明。安全を意味しません）。掲載は65市町村のみ（2026-12-12に公式ページで確認）でカバレッジが狭いため、既定では判定せず明示選択時のみ判定します。";
+export const INLAND_FLOOD_INCLUDED_NOTICE =
+  "内水（雨水出水）浸水想定レイヤーを含みます。掲載は65市町村のみ（2026-12-12に公式ページで確認）で、浸水深0m〜0.1mの範囲は表示されず、河川の氾濫・高潮等による浸水は考慮されていません。着色なし・タイルなしは安全を意味しません。";
+/**
+ * Layers to judge: landslide and inland-flood only on explicit
+ * opt-in (core parity). Default is flood / tsunami / storm-surge.
+ */
+export function hazardLayersFor(includeLandslide, includeInlandFlood) {
+  return HAZARD_LAYERS.filter(
+    (l) =>
+      (includeLandslide === true ||
+        !LANDSLIDE_HAZARD_LAYER_IDS.includes(l.id)) &&
+      (includeInlandFlood === true || l.id !== INLAND_FLOOD_HAZARD_LAYER_ID),
+  );
+}
+
+/** Inland-flood notice matching what was judged (core parity). */
+export function inlandFloodNoticeForLayers(selectedLayerIds) {
+  return Array.isArray(selectedLayerIds) &&
+    selectedLayerIds.includes(INLAND_FLOOD_HAZARD_LAYER_ID)
+    ? INLAND_FLOOD_INCLUDED_NOTICE
+    : INLAND_FLOOD_EXCLUDED_NOTICE;
 }
 
 /**
@@ -1386,6 +1409,12 @@ export const HAZARD_LAYERS = [
     labelJa: "洪水浸水想定区域（想定最大規模）",
     urlTemplate:
       "https://disaportaldata.gsi.go.jp/raster/01_flood_l2_shinsuishin_data/{z}/{x}/{y}.png",
+  },
+  {
+    id: "inland-flood",
+    labelJa: "内水（雨水出水）浸水想定区域",
+    urlTemplate:
+      "https://disaportaldata.gsi.go.jp/raster/02_naisui_data/{z}/{x}/{y}.png",
   },
   {
     id: "tsunami",
@@ -1479,15 +1508,18 @@ const depthBand = (labelJa, minMeters, maxMeters) => ({
 // Flood / storm-surge municipalities publish standard or detailed
 // legends where two colors differ, so those use the wider band that is
 // true under both; tsunami is always the detailed 8-band legend.
+// Inland-flood has its own legend (img/naisui_legend.png): same RGB
+// values, but 255,255,179 = 0.1-0.3m and 247,245,169 = 0.1-0.5m
+// (0-0.1m is not drawn), so its low bands differ from flood.
 const DEPTH_BANDS = [
-  { rgb: [255, 255, 179], wide: depthBand("0.3m未満", 0, 0.3), detailed: depthBand("0.3m未満", 0, 0.3) },
-  { rgb: [247, 245, 169], wide: depthBand("0.5m未満", 0, 0.5), detailed: depthBand("0.3m以上0.5m未満", 0.3, 0.5) },
-  { rgb: [248, 225, 166], wide: depthBand("0.5m以上1.0m未満", 0.5, 1), detailed: depthBand("0.5m以上1.0m未満", 0.5, 1) },
-  { rgb: [255, 216, 192], wide: depthBand("0.5m以上3.0m未満", 0.5, 3), detailed: depthBand("1.0m以上3.0m未満", 1, 3) },
-  { rgb: [255, 183, 183], wide: depthBand("3.0m以上5.0m未満", 3, 5), detailed: depthBand("3.0m以上5.0m未満", 3, 5) },
-  { rgb: [255, 145, 145], wide: depthBand("5.0m以上10.0m未満", 5, 10), detailed: depthBand("5.0m以上10.0m未満", 5, 10) },
-  { rgb: [242, 133, 201], wide: depthBand("10.0m以上20.0m未満", 10, 20), detailed: depthBand("10.0m以上20.0m未満", 10, 20) },
-  { rgb: [220, 122, 220], wide: depthBand("20.0m以上", 20, null), detailed: depthBand("20.0m以上", 20, null) },
+  { rgb: [255, 255, 179], wide: depthBand("0.3m未満", 0, 0.3), detailed: depthBand("0.3m未満", 0, 0.3), inland: depthBand("0.1m以上0.3m未満", 0.1, 0.3) },
+  { rgb: [247, 245, 169], wide: depthBand("0.5m未満", 0, 0.5), detailed: depthBand("0.3m以上0.5m未満", 0.3, 0.5), inland: depthBand("0.1m以上0.5m未満", 0.1, 0.5) },
+  { rgb: [248, 225, 166], wide: depthBand("0.5m以上1.0m未満", 0.5, 1), detailed: depthBand("0.5m以上1.0m未満", 0.5, 1), inland: depthBand("0.5m以上1.0m未満", 0.5, 1) },
+  { rgb: [255, 216, 192], wide: depthBand("0.5m以上3.0m未満", 0.5, 3), detailed: depthBand("1.0m以上3.0m未満", 1, 3), inland: depthBand("0.5m以上3.0m未満", 0.5, 3) },
+  { rgb: [255, 183, 183], wide: depthBand("3.0m以上5.0m未満", 3, 5), detailed: depthBand("3.0m以上5.0m未満", 3, 5), inland: depthBand("3.0m以上5.0m未満", 3, 5) },
+  { rgb: [255, 145, 145], wide: depthBand("5.0m以上10.0m未満", 5, 10), detailed: depthBand("5.0m以上10.0m未満", 5, 10), inland: depthBand("5.0m以上10.0m未満", 5, 10) },
+  { rgb: [242, 133, 201], wide: depthBand("10.0m以上20.0m未満", 10, 20), detailed: depthBand("10.0m以上20.0m未満", 10, 20), inland: depthBand("10.0m以上20.0m未満", 10, 20) },
+  { rgb: [220, 122, 220], wide: depthBand("20.0m以上", 20, null), detailed: depthBand("20.0m以上", 20, null), inland: depthBand("20.0m以上", 20, null) },
 ];
 
 function isRgba(rgba) {
@@ -1506,8 +1538,8 @@ function isRgba(rgba) {
  */
 export function inundationDepthBandForPixel(layerId, rgba) {
   if (
-    (layerId !== "flood-l2" && layerId !== "tsunami" &&
-      layerId !== "storm-surge-l2") ||
+    (layerId !== "flood-l2" && layerId !== "inland-flood" &&
+      layerId !== "tsunami" && layerId !== "storm-surge-l2") ||
     !isRgba(rgba) || rgba.a !== 255
   ) {
     return undefined;
@@ -1515,7 +1547,9 @@ export function inundationDepthBandForPixel(layerId, rgba) {
   const entry = DEPTH_BANDS.find(
     (e) => e.rgb[0] === rgba.r && e.rgb[1] === rgba.g && e.rgb[2] === rgba.b,
   );
-  return layerId === "tsunami" ? entry?.detailed : entry?.wide;
+  if (layerId === "tsunami") return entry?.detailed;
+  if (layerId === "inland-flood") return entry?.inland;
+  return entry?.wide;
 }
 
 // Official landslide legend palettes per layer (core parity). The

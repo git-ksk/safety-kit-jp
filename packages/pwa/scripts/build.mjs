@@ -240,7 +240,7 @@ function prepareSheltersOnlyShell(outDir) {
     .replace('<p id="data-date">', '<p>都道府県のデータを取得すると、配信元にファイルのリクエストとIPアドレスが伝わります。検索の緯度・経度は送信しません。</p>\n    <p id="data-date">');
   if (!limited.includes('data-profile="shelters-only"') ||
     !limited.includes("Content-Security-Policy") ||
-    /id="(?:pet-only|geocode|hazard|include-landslide)"/.test(limited) ||
+    /id="(?:pet-only|geocode|hazard|include-landslide|include-inland-flood)"/.test(limited) ||
     /geocode[.]csis|disaportaldata/.test(limited)) {
     throw new Error("Shelters-only shell contains an excluded feature or lacks its isolation policy");
   }

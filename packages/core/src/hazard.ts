@@ -32,9 +32,10 @@ import {
  *   - "error"       fetch/parse failed for that layer (unknown)
  * Callers must present "not-colored"/"no-tile" as "no published hazard
  * coloring found", and direct users to their municipal hazard map.
- * Legend interpretation: for the flood, tsunami and storm-surge layers,
- * an exact legend-color match is additionally reported as an
- * inundation-depth band (see inundationDepthBandForPixel); for the
+ * Legend interpretation: for the flood, inland-flood, tsunami and
+ * storm-surge layers, an exact legend-color match is additionally
+ * reported as an inundation-depth band (see
+ * inundationDepthBandForPixel); for the
  * landslide layers it is reported as a warning-zone kind (see
  * landslideZoneForPixel). The raw RGBA is always returned too, and any
  * color that does not match the official legend exactly is left
@@ -58,6 +59,18 @@ import {
  * explicitly requesting a landslide layer without opt-in is an
  * error prompting a terms check. See TERMS.md.
  *
+ * The inland-flood （内水（雨水出水）浸水想定区域） layer is likewise
+ * excluded from the default selection, but for coverage reasons, not
+ * terms: as of 2026-12-12 the portal lists only 65 municipalities
+ * for it, 0-0.1m inundation is not drawn, and river flooding / storm
+ * surge are out of its simulation scope. Judging it by default would
+ * invite reading "not-colored" as "no inland-flood risk" in the many
+ * municipalities that publish nothing, so it is judged only when
+ * named explicitly in `layers`, and every result carries an
+ * inlandFloodNotice saying whether it was judged. Its legend
+ * (img/naisui_legend.png) reuses the flood palette's RGB values but
+ * with different low-depth bands (see DEPTH_BANDS).
+ *
  * Tile dimensions are validated before any pixel is read (see
  * hazardTilePixelAt): the portal serves 256x256 tiles, and a tile of
  * any other size is an "error" for that layer, never rescaled or read
@@ -77,6 +90,7 @@ export const HAZARD_DISCLAIMER =
 
 export type HazardLayerId =
   | "flood-l2"
+  | "inland-flood"
   | "tsunami"
   | "storm-surge-l2"
   | "landslide-debris-flow"
@@ -96,6 +110,12 @@ export const HAZARD_LAYERS: readonly HazardLayer[] = [
     labelJa: "洪水浸水想定区域（想定最大規模）",
     urlTemplate:
       "https://disaportaldata.gsi.go.jp/raster/01_flood_l2_shinsuishin_data/{z}/{x}/{y}.png",
+  },
+  {
+    id: "inland-flood",
+    labelJa: "内水（雨水出水）浸水想定区域",
+    urlTemplate:
+      "https://disaportaldata.gsi.go.jp/raster/02_naisui_data/{z}/{x}/{y}.png",
   },
   {
     id: "tsunami",
@@ -141,6 +161,17 @@ export const LANDSLIDE_EXCLUDED_NOTICE =
 
 export const LANDSLIDE_INCLUDED_NOTICE =
   "土砂災害3レイヤーを含みます。土砂災害警戒区域データは国土数値情報の規約と各都道府県の条件への同意が必要です（神奈川・京都・和歌山・広島・長崎・鳥取の6府県は条件付公開で、商用・再配信の可否は都道府県により異なります）。利用条件を確認したうえで利用してください。";
+
+/**
+ * Inland-flood layer: explicit selection only (see module header).
+ * Unlike landslide there is no terms opt-in flag; naming the layer
+ * in `layers` is the explicit choice, and the notice below is
+ * attached either way so an unjudged layer is never silent.
+ */
+export const INLAND_FLOOD_EXCLUDED_NOTICE =
+  "内水（雨水出水）浸水想定レイヤーは未判定です（不明。安全を意味しません）。掲載は65市町村のみ（2026-12-12に公式ページで確認）でカバレッジが狭いため、既定では判定せず明示選択時のみ判定します。";
+export const INLAND_FLOOD_INCLUDED_NOTICE =
+  "内水（雨水出水）浸水想定レイヤーを含みます。掲載は65市町村のみ（2026-12-12に公式ページで確認）で、浸水深0m〜0.1mの範囲は表示されず、河川の氾濫・高潮等による浸水は考慮されていません。着色なし・タイルなしは安全を意味しません。";
 
 /**
  * Landslide notice that matches what was actually judged: all 3
@@ -272,6 +303,20 @@ export interface InundationDepthBand {
  * storm-surge uses the same wider bands as flood. The tsunami layer is
  * always the 8-band legend, so the same two colors have exact narrower
  * bands there.
+ *
+ * The inland-flood layer has its own legend image on the same page
+ * (img/naisui_legend.png, verified 2026-12-12): the same 8 RGB values,
+ * but the low bands differ — 255,255,179 = "0.1-0.3m" and
+ * 247,245,169 = "0.1-0.5m" (0-0.1m is not drawn at all, per the
+ * page's note), 248,225,166 = "0.5-1m", 255,216,192 = "0.5-3m", and
+ * the 3m-and-over bands match flood. Sampled live inland tiles
+ * (2026-12-12, z12/z13 around 27 cities; only 16 tiles existed, in
+ * line with the 65-municipality coverage) contained only these exact
+ * opaque colors plus transparency. The detailed-only colors
+ * (255,255,179 / 248,225,166) and the top bands were not in the
+ * sampled tiles but are defined by the official legend, so an exact
+ * match is still interpreted with the inland bands below — never
+ * with the flood bands, which would misstate the low depths.
  */
 const band = (
   labelJa: string,
@@ -283,15 +328,16 @@ const DEPTH_BANDS: readonly {
   rgb: readonly [number, number, number];
   wide: InundationDepthBand;
   detailed: InundationDepthBand;
+  inland: InundationDepthBand;
 }[] = [
-  { rgb: [255, 255, 179], wide: band("0.3m未満", 0, 0.3), detailed: band("0.3m未満", 0, 0.3) },
-  { rgb: [247, 245, 169], wide: band("0.5m未満", 0, 0.5), detailed: band("0.3m以上0.5m未満", 0.3, 0.5) },
-  { rgb: [248, 225, 166], wide: band("0.5m以上1.0m未満", 0.5, 1), detailed: band("0.5m以上1.0m未満", 0.5, 1) },
-  { rgb: [255, 216, 192], wide: band("0.5m以上3.0m未満", 0.5, 3), detailed: band("1.0m以上3.0m未満", 1, 3) },
-  { rgb: [255, 183, 183], wide: band("3.0m以上5.0m未満", 3, 5), detailed: band("3.0m以上5.0m未満", 3, 5) },
-  { rgb: [255, 145, 145], wide: band("5.0m以上10.0m未満", 5, 10), detailed: band("5.0m以上10.0m未満", 5, 10) },
-  { rgb: [242, 133, 201], wide: band("10.0m以上20.0m未満", 10, 20), detailed: band("10.0m以上20.0m未満", 10, 20) },
-  { rgb: [220, 122, 220], wide: band("20.0m以上", 20, null), detailed: band("20.0m以上", 20, null) },
+  { rgb: [255, 255, 179], wide: band("0.3m未満", 0, 0.3), detailed: band("0.3m未満", 0, 0.3), inland: band("0.1m以上0.3m未満", 0.1, 0.3) },
+  { rgb: [247, 245, 169], wide: band("0.5m未満", 0, 0.5), detailed: band("0.3m以上0.5m未満", 0.3, 0.5), inland: band("0.1m以上0.5m未満", 0.1, 0.5) },
+  { rgb: [248, 225, 166], wide: band("0.5m以上1.0m未満", 0.5, 1), detailed: band("0.5m以上1.0m未満", 0.5, 1), inland: band("0.5m以上1.0m未満", 0.5, 1) },
+  { rgb: [255, 216, 192], wide: band("0.5m以上3.0m未満", 0.5, 3), detailed: band("1.0m以上3.0m未満", 1, 3), inland: band("0.5m以上3.0m未満", 0.5, 3) },
+  { rgb: [255, 183, 183], wide: band("3.0m以上5.0m未満", 3, 5), detailed: band("3.0m以上5.0m未満", 3, 5), inland: band("3.0m以上5.0m未満", 3, 5) },
+  { rgb: [255, 145, 145], wide: band("5.0m以上10.0m未満", 5, 10), detailed: band("5.0m以上10.0m未満", 5, 10), inland: band("5.0m以上10.0m未満", 5, 10) },
+  { rgb: [242, 133, 201], wide: band("10.0m以上20.0m未満", 10, 20), detailed: band("10.0m以上20.0m未満", 10, 20), inland: band("10.0m以上20.0m未満", 10, 20) },
+  { rgb: [220, 122, 220], wide: band("20.0m以上", 20, null), detailed: band("20.0m以上", 20, null), inland: band("20.0m以上", 20, null) },
 ];
 
 /**
@@ -306,7 +352,10 @@ export function inundationDepthBandForPixel(
   rgba: Rgba,
 ): InundationDepthBand | undefined {
   if (
-    (layer !== "flood-l2" && layer !== "tsunami" && layer !== "storm-surge-l2") ||
+    (layer !== "flood-l2" &&
+      layer !== "inland-flood" &&
+      layer !== "tsunami" &&
+      layer !== "storm-surge-l2") ||
     rgba.a !== 255
   ) {
     return undefined;
@@ -314,7 +363,9 @@ export function inundationDepthBandForPixel(
   const entry = DEPTH_BANDS.find(
     (e) => e.rgb[0] === rgba.r && e.rgb[1] === rgba.g && e.rgb[2] === rgba.b,
   );
-  return layer === "tsunami" ? entry?.detailed : entry?.wide;
+  if (layer === "tsunami") return entry?.detailed;
+  if (layer === "inland-flood") return entry?.inland;
+  return entry?.wide;
 }
 
 /** Landslide warning-zone kind read from a legend color. */
@@ -660,7 +711,7 @@ export interface HazardLayerResult {
   rgba?: Rgba;
   /**
    * Present only when the pixel exactly matches a verified legend color
-   * (flood, tsunami and storm-surge layers). Absence means
+   * (flood, inland-flood, tsunami and storm-surge layers). Absence means
    * "not interpreted", never "shallow" or "safe".
    */
   depthBand?: InundationDepthBand;
@@ -697,6 +748,13 @@ export interface HazardAtPoint {
   landslideIncluded: boolean;
   /** Terms / 未判定 notice for the landslide layers; always present */
   landslideNotice: string;
+  /**
+   * True when the inland-flood layer was actually judged (only when
+   * named explicitly in `layers`; never in the default selection).
+   */
+  inlandFloodIncluded: boolean;
+  /** Coverage / 未判定 notice for the inland-flood layer; always present */
+  inlandFloodNotice: string;
   disclaimer: string;
 }
 
@@ -840,10 +898,13 @@ export interface GetHazardOptions {
   lat: number;
   lon: number;
   /**
-   * Subset of layers to check. Defaults to the non-landslide
-   * layers, or all HAZARD_LAYERS when includeLandslide is true.
-   * Naming a landslide layer without includeLandslide: true is an
-   * invalid-input error (terms-check prompt), never silently run.
+   * Subset of layers to check. Defaults to flood / tsunami /
+   * storm-surge, plus the landslide layers when includeLandslide is
+   * true. The inland-flood layer is never in the default selection
+   * (65-municipality coverage; see module header) and is judged only
+   * when named here explicitly. Naming a landslide layer without
+   * includeLandslide: true is an invalid-input error (terms-check
+   * prompt), never silently run.
    */
   layers?: HazardLayerId[];
   /**
@@ -915,11 +976,12 @@ export async function getHazardAt(
   }
   const selected = options.layers
     ? HAZARD_LAYERS.filter((l) => options.layers!.includes(l.id))
-    : options.includeLandslide === true
-      ? HAZARD_LAYERS
-      : HAZARD_LAYERS.filter(
-          (l) => !LANDSLIDE_HAZARD_LAYER_IDS.includes(l.id),
-        );
+    : HAZARD_LAYERS.filter(
+        (l) =>
+          l.id !== "inland-flood" &&
+          (options.includeLandslide === true ||
+            !LANDSLIDE_HAZARD_LAYER_IDS.includes(l.id)),
+      );
   const landslideIncluded = selected.some((l) =>
     LANDSLIDE_HAZARD_LAYER_IDS.includes(l.id),
   );
@@ -927,6 +989,10 @@ export async function getHazardAt(
     selected,
     options.includeLandslide,
   );
+  const inlandFloodIncluded = selected.some((l) => l.id === "inland-flood");
+  const inlandFloodNotice = inlandFloodIncluded
+    ? INLAND_FLOOD_INCLUDED_NOTICE
+    : INLAND_FLOOD_EXCLUDED_NOTICE;
   const timeout = resolveTimeoutMs(options.timeoutMs);
   if (!timeout.ok) return timeout;
   if (
@@ -1077,7 +1143,9 @@ export async function getHazardAt(
       layers,
       landslideIncluded,
       landslideNotice,
-      disclaimer: `${HAZARD_DISCLAIMER}${landslideNotice}`,
+      inlandFloodIncluded,
+      inlandFloodNotice,
+      disclaimer: `${HAZARD_DISCLAIMER}${landslideNotice}${inlandFloodNotice}`,
     },
     {
       name: HAZARD_SOURCE_NAME,
