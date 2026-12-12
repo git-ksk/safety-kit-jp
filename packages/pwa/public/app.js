@@ -189,7 +189,7 @@ function invalidateHazardResults() {
     els.hazardResults.replaceChildren();
     setStatus(
       els.hazardStatus,
-      "座標が変わったため、前のハザード着色結果を消しました。確認し直してください（前の結果は新しい座標のものではありません）。",
+      "座標または判定するレイヤーが変わったため、前のハザード着色結果を消しました。確認し直してください。",
     );
   }
 }
@@ -1191,7 +1191,7 @@ async function onHazard() {
       els.hazardResults.replaceChildren();
       setStatus(
         els.hazardStatus,
-        "座標が変わったため、前の座標でのハザード着色結果は表示しません。確認し直してください。",
+        "座標または判定するレイヤーが変わったため、前の条件でのハザード着色結果は表示しません。確認し直してください。",
         true,
       );
       return;

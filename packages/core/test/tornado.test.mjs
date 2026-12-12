@@ -78,7 +78,7 @@ test("same URL with conflicting updated times cannot select a bulletin", async (
 
 test("real VPHW51 bulletin (Tokyo, 2026-12-08) parses as advisory", () => {
   // Trimmed real bulletin (Control+Head) from the JMA long-term
-  // feed, verified 2026-12-12 before enabling watcher polling.
+  // feed, replayed for parser regression; watcher delivery is disabled.
   // 出典: 気象庁防災情報XML（加工）
   const xml = readFileSync(
     new URL("./fixtures/tornado-vphw51-20261208-tokyo.xml", import.meta.url),

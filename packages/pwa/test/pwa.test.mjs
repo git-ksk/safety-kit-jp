@@ -508,7 +508,7 @@ test("shelters-only build omits excluded controls and overlay and isolates netwo
     assert.match(html, /id="refresh-data"/);
     assert.match(html, /hinanmap[.]gsi[.]go[.]jp/);
     assert.match(html, /取得日|自治体/);
-    assert.doesNotMatch(html, /id="(?:pet-only|geocode|hazard|address|include-landslide)"/);
+    assert.doesNotMatch(html, /id="(?:pet-only|geocode|hazard|address|include-landslide|include-inland-flood)"/);
     assert.doesNotMatch(html, /CSIS|ペット同行|地図タイルを国土地理院へ送信/);
     assert.ok(!existsSync(join(out, "data", "pet-status.json")));
     for (const pref of PREFECTURES) assert.ok(existsSync(join(out, "data", pref.code + ".json")));
@@ -1208,10 +1208,12 @@ test("hazard: inland-flood notice matches judged layers", () => {
   assert.equal(inlandFloodNoticeForLayers(null), excluded);
   // The UI checkbox and its narrow-coverage note are present.
   const html = readPublic("index.html");
-  assert.ok(html.includes('id="include-inland-flood"'));
+  assert.ok(html.includes('<input id="include-inland-flood" type="checkbox" autocomplete="off">'));
   assert.match(html, /内水（雨水出水）浸水想定は掲載が65市町村のみ/);
   const app = readPublic("app.js");
   assert.ok(app.includes("inlandFloodNoticeForLayers(results.map"));
+  assert.match(app, /els[.]includeInlandFlood[?][.]addEventListener[(]"change", invalidateHazardResults[)]/);
+  assert.match(app, /座標または判定するレイヤーが変わったため、前の条件/);
 });
 
 test("school groups preserve designations, apply the limit after grouping, and reject ambiguous matches", () => {

@@ -483,15 +483,6 @@ globalThis.fetch = async (input, init = {}) => {
   if (u.hostname === "www.data.jma.go.jp" && u.pathname.includes("_VTSE41_")) {
     return new Response(TSUNAMI_BULLETIN_XML, { status: 200 });
   }
-  if (u.hostname === "www.data.jma.go.jp" && u.pathname.endsWith("/extra.xml")) {
-    // Tornado high-frequency feed: no VPHW50/51 entry in CLI tests.
-    return new Response(
-      "<feed><entry><title>気象特別警報・警報・注意報</title>" +
-        "<updated>2026-12-09T00:00:00Z</updated>" +
-        '<link href="https://www.data.jma.go.jp/developer/xml/data/other.xml"/></entry></feed>',
-      { status: 200 },
-    );
-  }
   if (u.hostname === "www.data.jma.go.jp" && u.pathname.endsWith("/extra_l.xml")) {
     return new Response(typhoonScenario().feed, { status: 200 });
   }
