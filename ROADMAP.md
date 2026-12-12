@@ -182,3 +182,4 @@
 - [x] 保守：PWAで避難所データを手動更新した後に、先に始まった読込が表示中データ・取得日・状態を古い版に戻さないようにする。遅れて成功・失敗する旧読込を回帰テスト。
 - [x] 保守：避難所データ更新で引用符内のまま途切れたCSVを拒否 — 元データの末尾が欠けた場合に変換せず、正規の改行や引用符を含むCSVは従来どおり扱う。
 - [x] 保守：TERMS.mdに内水（雨水出水）浸水想定区域の利用条件・前提を記録（2026-12-12）— core／CLI／MCP／PWAで明示選択時のみ判定できるのにTERMS.mdのハザード節に内水の記載がなかった欠落を埋めた。公式オープンデータ配信ページで再確認：統合版タイル02_naisui_data（ズーム2〜17、2023-12-20提供開始）、掲載65市町村のみ・オープンデータ化を許可する市町村のみ配信、河川氾濫・高潮等は考慮外、想定水深と実際の浸水深が異なる場合あり、浸水深0m〜0.1mは非表示。共通の注意のリクエスト数（最大6→全レイヤー明示時最大7）も修正し、test/terms-inland-flood.test.mjsで固定。
+- [x] 保守：依存パッチ更新と lockfile 同期の固定（2026-12-13）— `@types/node` を宣言範囲 `^22.0.0` 内で 22.20.7→22.20.8 へ更新（TypeScript 7 / @types/node 26 のメジャーは CI の Node 20/22 と合わないため見送り）。更新時に package-lock.json の CLI `bin` が旧 `dist/index.js` のまま package.json の `dist/cli.js` と食い違っていた陳腐化を発見・是正し、root＋全ワークスペースの lock エントリ（name/version/license/engines/bin/dependencies/devDependencies/workspaces）が各 package.json と一致することを test/package-metadata.test.mjs で固定（旧 lock で失敗・新 lock で通過を確認）。

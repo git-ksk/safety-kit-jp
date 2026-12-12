@@ -116,3 +116,29 @@ test("root and pwa stay private with repository metadata", () => {
   assert.equal(pwa.publishConfig, undefined);
   assert.equal(pwa.repository?.directory, "packages/pwa");
 });
+
+test("package-lock workspace entries stay in sync with package.json", () => {
+  // A stale lock entry silently ships the wrong shape to `npm ci`
+  // consumers (e.g. the CLI bin once pointed at dist/index.js in the
+  // lock after package.json moved it to dist/cli.js). npm only
+  // rewrites these entries on install/update, so pin them here.
+  const lock = readJson(join(root, "package-lock.json"));
+  const entries = [["", join(root, "package.json")]];
+  for (const name of [...PUBLISHABLE, "pwa"]) {
+    entries.push([`packages/${name}`, join(root, "packages", name, "package.json")]);
+  }
+  for (const [key, path] of entries) {
+    const pkg = readJson(path);
+    const locked = lock.packages?.[key];
+    assert.ok(locked, `${key || "root"}: missing from package-lock.json`);
+    for (const field of [
+      "name", "version", "license", "engines", "bin",
+      "dependencies", "devDependencies", "workspaces",
+    ]) {
+      assert.deepEqual(
+        locked[field], pkg[field],
+        `${key || "root"}: package-lock ${field} diverges from package.json (run npm install)`,
+      );
+    }
+  }
+});
