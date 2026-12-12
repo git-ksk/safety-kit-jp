@@ -92,7 +92,8 @@ if (warnings.ok) {
 // 最近の地震（震度3以上。minScale: 10=震度1, 30=震度3, 45=震度5弱）
 const quakes = await getQuakes({ minScale: 30, limit: 5 });
 
-// 座標のハザード判定（洪水・津波・高潮。土砂3種は includeLandslide: true のopt-in）
+// 座標のハザード判定（洪水・津波・高潮。土砂3種は includeLandslide: true のopt-in、
+// 内水（雨水出水）は layers: ["inland-flood"] と明示した場合のみ判定）
 const hazard = await getHazardAt({ lat: 35.4657, lon: 139.6223 });
 if (hazard.ok) {
   for (const l of hazard.data.layers)
@@ -132,7 +133,14 @@ if (seismic.ok) {
 `getHazardAt` の `status` は `colored`（着色あり）/ `not-colored`
 （着色なし）/ `no-tile`（タイルなし＝掲載範囲外など）/ `error` の
 いずれかです。掲載範囲は都道府県・市町村により異なるため、
-「着色なし・タイルなし」は安全を意味しません。タイルは
+「着色なし・タイルなし」は安全を意味しません。内水（雨水出水）
+浸水想定レイヤー（`inland-flood`）は掲載が65市町村のみ（2026-12-12
+確認）でカバレッジが狭く、浸水深0〜0.1mは表示されず河川の氾濫・
+高潮等は考慮外のため、既定では判定せず `layers` で明示した場合のみ
+判定します。判定したかどうかは結果の `inlandFloodIncluded` /
+`inlandFloodNotice`（免責文にも含まれます）で必ず確認してください。
+内水の浸水深区分は専用凡例（低水深側は0.1m以上0.3m未満／0.1m以上
+0.5m未満など）で、洪水の区分とは異なります。タイルは
 256x256px 前提で画素を読むため、寸法が異なるタイル（例: 将来
 512px 化された場合）は座標を読み替えたり縮尺換算したりせず、
 そのレイヤーを `error` として fail-closed に扱います。

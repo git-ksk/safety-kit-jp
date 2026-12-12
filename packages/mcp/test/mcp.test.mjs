@@ -484,6 +484,24 @@ test("get_hazard passes layers/zoom through and keeps the not-safe disclaimer", 
   assert.equal(res.result.structuredContent.disclaimer, DISCLAIMER);
 });
 
+test("get_hazard accepts explicit inland-flood and describes its narrow coverage", async () => {
+  const res = await handleMessage(
+    req(16, "tools/call", {
+      name: "get_hazard",
+      arguments: { lat: 35.4657, lon: 139.6223, layers: ["inland-flood"] },
+    }),
+    deps,
+  );
+  assert.equal(res.result.isError, false);
+  assert.deepEqual(res.result.structuredContent.data.requestedLayers, ["inland-flood"]);
+  const tool = TOOLS.find((t) => t.name === "get_hazard");
+  assert.match(tool.description, /内水（雨水出水）浸水想定レイヤーは掲載が65市町村のみ/);
+  assert.match(tool.description, /inlandFloodIncluded \/ inlandFloodNotice を必ず併記/);
+  assert.ok(
+    tool.inputSchema.properties.layers.items.enum.includes("inland-flood"),
+  );
+});
+
 test("geocode_address returns candidates and selection with source and disclaimer", async () => {
   const res = await handleMessage(
     req(13, "tools/call", {

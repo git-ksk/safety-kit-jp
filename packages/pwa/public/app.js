@@ -27,6 +27,7 @@ import {
   HAZARD_DISCLAIMER,
   HAZARD_LAYERS,
   HAZARD_SOURCE_NAME,
+  inlandFloodNoticeForLayers,
   landslideNoticeForLayers,
   hazardLayersFor,
   HAZARD_TILE_SIZE_PX,
@@ -78,6 +79,7 @@ const els = {
   hazardStatus: document.getElementById("hazard-status"),
   hazardResults: document.getElementById("hazard-results"),
   includeLandslide: document.getElementById("include-landslide"),
+  includeInlandFlood: document.getElementById("include-inland-flood"),
   search: document.getElementById("search"),
   netStatus: document.getElementById("net-status"),
   dataStatus: document.getElementById("data-status"),
@@ -187,7 +189,7 @@ function invalidateHazardResults() {
     els.hazardResults.replaceChildren();
     setStatus(
       els.hazardStatus,
-      "座標が変わったため、前のハザード着色結果を消しました。確認し直してください（前の結果は新しい座標のものではありません）。",
+      "座標または判定するレイヤーが変わったため、前のハザード着色結果を消しました。確認し直してください。",
     );
   }
 }
@@ -1179,8 +1181,9 @@ async function onHazard() {
   );
   try {
     const includeLandslide = els.includeLandslide.checked === true;
+    const includeInlandFlood = els.includeInlandFlood?.checked === true;
     const results = await Promise.all(
-      hazardLayersFor(includeLandslide).map((layer) =>
+      hazardLayersFor(includeLandslide, includeInlandFlood).map((layer) =>
         hazardLayerResult(layer, tile),
       ),
     );
@@ -1188,7 +1191,7 @@ async function onHazard() {
       els.hazardResults.replaceChildren();
       setStatus(
         els.hazardStatus,
-        "座標が変わったため、前の座標でのハザード着色結果は表示しません。確認し直してください。",
+        "座標または判定するレイヤーが変わったため、前の条件でのハザード着色結果は表示しません。確認し直してください。",
         true,
       );
       return;
@@ -1204,6 +1207,7 @@ async function onHazard() {
       els.hazardStatus,
       `${targetNote}。出典: ${HAZARD_SOURCE_NAME} / 取得時刻: ${retrievedAt}。${HAZARD_DISCLAIMER}` +
       landslideNoticeForLayers(results.map((r) => r.layer.id), includeLandslide) +
+      inlandFloodNoticeForLayers(results.map((r) => r.layer.id)) +
       (failed > 0 ? ` ${failed}件のレイヤーは取得に失敗しました（不明です）。` : "") +
       "結果は端末に保存していません。",
       failed === results.length,
@@ -1282,6 +1286,7 @@ function init() {
   els.geocode?.addEventListener("click", onGeocode);
   els.hazard?.addEventListener("click", onHazard);
   els.includeLandslide?.addEventListener("change", invalidateHazardResults);
+  els.includeInlandFlood?.addEventListener("change", invalidateHazardResults);
   els.search.addEventListener("click", onSearch);
 
   window.addEventListener("online", updateNetStatus);

@@ -721,6 +721,10 @@ test("hazard reports colored / not-colored / no-tile per layer, never 'safe'", (
   // Landslide layers are opt-in: default judges 3, 未判定 is disclosed.
   assert.equal(layers.length, 3);
   assert.match(r.stdout, /土砂災害3レイヤーは未判定です（不明。安全を意味しません）/);
+  // Inland-flood is explicit-only too: unjudged by default, disclosed.
+  assert.match(r.stdout, /内水（雨水出水）浸水想定レイヤーは未判定です（不明。安全を意味しません）/);
+  assert.ok(!r.stdout.includes("内水（雨水出水）浸水想定区域:"));
+  assert.ok(r.requests.every((req) => !req.url.includes("02_naisui")));
   assert.match(r.stdout, /神奈川・京都・和歌山・広島・長崎・鳥取/);
   assert.match(r.stdout, /洪水浸水想定区域（想定最大規模）: 着色あり/);
   assert.match(r.stdout, /RGBA\(255,0,0,200\)/);
@@ -751,6 +755,26 @@ test("hazard --include-landslide judges all 6 layers with terms notice", () => {
   assert.equal(r.requests.length, 6);
   assert.match(r.stdout, /土砂災害3レイヤーを含みます/);
   assert.match(r.stdout, /条件付公開/);
+  // --include-landslide does not silently add inland-flood.
+  assert.ok(r.requests.every((req) => !req.url.includes("02_naisui")));
+  assert.match(r.stdout, /内水（雨水出水）浸水想定レイヤーは未判定です/);
+});
+
+test("hazard --layers inland-flood judges it explicitly with coverage notice", () => {
+  const r = run(
+    ["hazard", ...YOKOHAMA, "--layers", "inland-flood"],
+    { scenario: "ok" },
+  );
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.split("\n").filter((l) => l.startsWith("- ")).length, 1);
+  assert.equal(r.requests.length, 1);
+  assert.match(r.requests[0].url, /02_naisui_data\/17\/\d+\/\d+\.png$/);
+  // Legend color 247,245,169 is 0.1-0.5m on the inland legend, not
+  // the flood legend's 0.5m未満.
+  assert.match(r.stdout, /内水（雨水出水）浸水想定区域: 着色あり（公表レイヤー上の該当区域） 想定浸水深の目安: 0\.1m以上0\.5m未満/);
+  assert.match(r.stdout, /内水（雨水出水）浸水想定レイヤーを含みます。掲載は65市町村のみ/);
+  assert.match(r.stdout, /浸水深0m〜0\.1mの範囲は表示されず/);
+  assert.match(r.stdout, /河川の氾濫・高潮等による浸水は考慮されていません/);
 });
 
 test("hazard landslide layer without --include-landslide exits 2, no fetch", () => {

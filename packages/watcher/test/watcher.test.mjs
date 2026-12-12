@@ -4946,3 +4946,561 @@ test("normal poll does not deliver or retry diff-only weather events", async () 
     }
   }
 });
+
+// --- Volcano diff layer ---
+// diffState/snapshotState volcano options pin the diff,
+// snapshot, and state-file contract (pollOnce wiring is a later
+// slice, gated on real-bulletin verification + approval).
+// Identity is the bulletin source URL: a correction/withdrawal
+// is a new URL and notifies once as such, and re-fetching the
+// same URL never re-notifies. The layer observes issuances
+// only; it never asserts the current warning state.
+
+const volcanoFeedSource = {
+  name: "気象庁",
+  url: "https://www.data.jma.go.jp/developer/xml/feed/eqvol_l.xml",
+  retrievedAt: "2026-12-12T03:05:00.000Z",
+};
+const volcanoEntry = (overrides = {}) => {
+  const status = overrides.status ?? "issued";
+  const reportDateTime =
+    overrides.reportDateTime ?? "2026-12-12T12:00:00+09:00";
+  const issuedAt = overrides.issuedAt ?? "2026-12-12T03:00:25Z";
+  const url =
+    overrides.url ??
+    "https://www.data.jma.go.jp/developer/xml/data/20261212030025_0_VFVO50_010000.xml";
+  const bulletin = {
+    status,
+    eventId: overrides.eventId ?? "306",
+    title: overrides.title ?? "火山名  浅間山  噴火警報（火口周辺）",
+    issuedAt,
+  };
+  if (status !== "withdrawn") {
+    bulletin.reportDateTime = reportDateTime;
+    bulletin.editorialOffice = overrides.editorialOffice ?? "気象庁本庁";
+    bulletin.volcano = overrides.volcano ?? {
+      area: { name: "浅間山", code: "306" },
+      kind: {
+        name: overrides.kindName ?? "レベル３（入山規制）",
+        code: overrides.kindCode ?? "13",
+      },
+      ...(overrides.lastKind === null
+        ? {}
+        : {
+            lastKind: overrides.lastKind ?? {
+              name: "レベル２（火口周辺規制）",
+              code: "12",
+            },
+          }),
+    };
+    bulletin.municipalities = overrides.municipalities ?? [
+      {
+        area: { name: "群馬県嬬恋村", code: "1042500" },
+        kind: { name: "火口周辺警報：入山規制等", code: "43" },
+      },
+      {
+        area: { name: "長野県小諸市", code: "2020800" },
+        kind: { name: "噴火予報", code: "05" },
+      },
+    ];
+  }
+  return {
+    bulletin,
+    feedUpdatedAt: overrides.feedUpdatedAt ?? issuedAt,
+    source: {
+      name: "気象庁",
+      url,
+      retrievedAt: overrides.retrievedAt ?? "2026-12-12T03:05:00.000Z",
+      ...(status === "withdrawn" ? {} : { publishedAt: reportDateTime }),
+    },
+  };
+};
+const volcanoData = (bulletins = [], overrides = {}) => ({
+  state: bulletins.length ? "bulletins-observed" : "no-bulletin-in-feed",
+  feedEntriesChecked: 10,
+  matchingDocuments: bulletins.length,
+  documentsFetched: bulletins.length,
+  nonOperationalSkipped: 0,
+  truncated: false,
+  interpretation:
+    "最近の配信履歴の一部です。電文未掲載・未取得は現在の警報の有無や安全を示しません。",
+  bulletins,
+  ...overrides,
+});
+const volcanoOpt = (data) => ({ volcano: { data, source: volcanoFeedSource } });
+const volcanoNow = new Date("2026-12-12T03:05:00.000Z");
+const snapshotVolcanoState = (data, prevVolcano, now = volcanoNow) =>
+  snapshotState(
+    [], [], now, {},
+    undefined, undefined, undefined, undefined, undefined, undefined,
+    data, prevVolcano,
+  );
+
+test("volcano diff: baseline silent unless notifyInitial; snapshot round-trips", () => {
+  const entry = volcanoEntry();
+  const data = volcanoData([entry]);
+  assert.deepEqual(diffState(null, [], [], sources, volcanoOpt(data)), []);
+  const events = diffState(null, [], [], sources, {
+    notifyInitial: true,
+    ...volcanoOpt(data),
+  });
+  assert.equal(events.length, 1);
+  assert.equal(events[0].kind, "volcano");
+  assert.equal(events[0].urgency, "normal");
+  assert.match(events[0].title, /^噴火警報・予報: 浅間山 レベル３（入山規制）$/);
+  assert.match(events[0].body, /対象火山: 浅間山（306） \/ 区分: レベル３（入山規制）（コード13）/);
+  assert.match(events[0].body, /前回区分: レベル２（火口周辺規制）（コード12）/);
+  assert.match(events[0].body, /対象市町村等（2件）: 群馬県嬬恋村（火口周辺警報：入山規制等）、長野県小諸市（噴火予報）/);
+  assert.match(events[0].body, /市町村全域が警戒範囲とは限りません/);
+  assert.match(events[0].body, /発表時刻: 2026-12-12T12:00:00\+09:00（気象庁本庁） \/ 電文送信時刻: 2026-12-12T03:00:25Z/);
+  assert.match(events[0].body, /現在の警戒状態や安全を示すものではありません/);
+  assert.match(
+    events[0].body,
+    /出典: 気象庁 https:\/\/www\.data\.jma\.go\.jp\/developer\/xml\/data\/20261212030025_0_VFVO50_010000\.xml/,
+  );
+  assert.equal(events[0].source.url, entry.source.url);
+  assert.equal(events[0].occurredAt, "2026-12-12T12:00:00+09:00");
+
+  const state = snapshotVolcanoState(data);
+  assert.deepEqual(Object.keys(state.volcano), [entry.source.url]);
+  assert.equal(state.volcano[entry.source.url].status, "issued");
+  assert.equal(state.volcano[entry.source.url].municipalityCount, 2);
+  const parsed = parseState(serializeState(state));
+  assert.equal(parsed.ok, true);
+  assert.deepEqual(parsed.data.volcano, state.volcano);
+  // Same bulletin again: no re-notification.
+  assert.deepEqual(diffState(state, [], [], sources, volcanoOpt(data)), []);
+});
+
+test("volcano diff: new, correction, withdrawal notify once; absence never does", () => {
+  const empty = snapshotVolcanoState(volcanoData());
+  assert.deepEqual(empty.volcano, {});
+  const issued = volcanoEntry();
+  let events = diffState(empty, [], [], sources, volcanoOpt(volcanoData([issued])));
+  assert.equal(events.length, 1);
+
+  const active = snapshotVolcanoState(volcanoData([issued]), empty.volcano);
+  // Disappearance, no-bulletin, all-non-operational, and
+  // truncated reads never notify and are never an all-clear.
+  assert.deepEqual(diffState(active, [], [], sources, volcanoOpt(volcanoData())), []);
+  const noOperational = volcanoData([], {
+    state: "no-operational-bulletin-in-sample",
+    matchingDocuments: 2,
+    documentsFetched: 2,
+    nonOperationalSkipped: 2,
+  });
+  assert.deepEqual(diffState(active, [], [], sources, volcanoOpt(noOperational)), []);
+  const truncated = volcanoData([issued], {
+    matchingDocuments: 5,
+    documentsFetched: 1,
+    truncated: true,
+  });
+  assert.deepEqual(diffState(active, [], [], sources, volcanoOpt(truncated)), []);
+
+  // A correction is a new bulletin URL: it notifies once,
+  // marked 訂正, and re-fetching it does not re-notify.
+  const correction = volcanoEntry({
+    status: "corrected",
+    reportDateTime: "2026-12-12T12:20:00+09:00",
+    issuedAt: "2026-12-12T03:20:25Z",
+    retrievedAt: "2026-12-12T03:25:00.000Z",
+    url: "https://www.data.jma.go.jp/developer/xml/data/20261212032025_0_VFVO50_010000.xml",
+  });
+  events = diffState(active, [], [], sources, volcanoOpt(volcanoData([correction])));
+  assert.equal(events.length, 1);
+  assert.match(events[0].title, /^訂正: 噴火警報・予報: 浅間山/);
+  assert.match(events[0].body, /訂正電文を確認しました/);
+  const corrected = snapshotVolcanoState(
+    volcanoData([correction]),
+    active.volcano,
+    new Date("2026-12-12T03:25:00.000Z"),
+  );
+  assert.deepEqual(
+    diffState(corrected, [], [], sources, volcanoOpt(volcanoData([correction]))),
+    [],
+  );
+
+  // A withdrawal notifies once, quiet, and is never worded as
+  // a warning lifted / safe / ended.
+  const withdrawn = volcanoEntry({
+    status: "withdrawn",
+    title: "電文取消",
+    issuedAt: "2026-12-12T03:40:25Z",
+    retrievedAt: "2026-12-12T03:45:00.000Z",
+    url: "https://www.data.jma.go.jp/developer/xml/data/20261212034025_0_VFVO50_010000.xml",
+  });
+  events = diffState(corrected, [], [], sources, volcanoOpt(volcanoData([withdrawn])));
+  assert.equal(events.length, 1);
+  assert.equal(events[0].urgency, "quiet");
+  assert.match(events[0].title, /^噴火警報・予報電文の取消確認: イベント306$/);
+  assert.match(events[0].body, /取消電文を確認しました/);
+  assert.match(events[0].body, /現在の警戒状態を示すものではありません/);
+  assert.doesNotMatch(events[0].title + events[0].body, /警報解除|安全|終了/);
+  const withdrawnState = snapshotVolcanoState(
+    volcanoData([withdrawn]),
+    corrected.volcano,
+    new Date("2026-12-12T03:45:00.000Z"),
+  );
+  assert.deepEqual(
+    diffState(withdrawnState, [], [], sources, volcanoOpt(volcanoData([withdrawn]))),
+    [],
+  );
+  // The withdrawn entry is stored without full-bulletin fields.
+  assert.equal(withdrawnState.volcano[withdrawn.source.url].reportDateTime, undefined);
+  assert.equal(withdrawnState.volcano[withdrawn.source.url].volcanoName, undefined);
+  assert.equal(parseState(serializeState(withdrawnState)).ok, true);
+});
+
+test("volcano snapshot: incomplete reads retain; bounded pruning cannot re-notify", () => {
+  const issued = volcanoEntry();
+  const active = snapshotVolcanoState(volcanoData([issued]));
+  // Empty / no-operational / truncated reads keep the seen entry.
+  for (const data of [
+    volcanoData(),
+    volcanoData([], {
+      state: "no-operational-bulletin-in-sample",
+      matchingDocuments: 3,
+      documentsFetched: 2,
+      nonOperationalSkipped: 2,
+      truncated: true,
+    }),
+    volcanoData([], {
+      state: "no-operational-bulletin-in-sample",
+      matchingDocuments: 1,
+      documentsFetched: 1,
+      nonOperationalSkipped: 1,
+    }),
+  ]) {
+    const next = snapshotVolcanoState(data, active.volcano);
+    assert.deepEqual(next.volcano, active.volcano);
+  }
+  // Truncation is disclosed on events.
+  const other = volcanoEntry({
+    eventId: "315",
+    volcano: {
+      area: { name: "箱根山", code: "315" },
+      kind: { name: "レベル１（活火山であることに留意）", code: "11" },
+    },
+    municipalities: [],
+    reportDateTime: "2026-12-12T12:10:00+09:00",
+    issuedAt: "2026-12-12T03:10:25Z",
+    retrievedAt: "2026-12-12T03:15:00.000Z",
+    url: "https://www.data.jma.go.jp/developer/xml/data/20261212031025_0_VFVO50_010000.xml",
+  });
+  const partial = volcanoData([other], {
+    matchingDocuments: 4,
+    documentsFetched: 1,
+    truncated: true,
+  });
+  const events = diffState(active, [], [], sources, volcanoOpt(partial));
+  assert.equal(events.length, 1);
+  assert.match(events[0].body, /対象4件中1件取得/);
+  assert.match(events[0].body, /他の火山で発表がないとは言えません/);
+  assert.match(events[0].body, /対象市町村等の記載はありません/);
+
+  // Retention window: an entry transmitted over 30 days ago and
+  // not confirmed by the current read is pruned...
+  const later = new Date("2027-01-20T03:05:00.000Z");
+  assert.deepEqual(
+    snapshotVolcanoState(volcanoData(), active.volcano, later).volcano,
+    {},
+  );
+  // ...but a bulletin still confirmed by the current read is
+  // kept however old, so it can never re-notify in a loop.
+  const staleRead = volcanoData([
+    volcanoEntry({ retrievedAt: later.toISOString() }),
+  ]);
+  assert.deepEqual(
+    Object.keys(snapshotVolcanoState(staleRead, active.volcano, later).volcano),
+    [issued.source.url],
+  );
+  // First seen long after transmission (feed residue) never
+  // notifies, not even with notifyInitial at baseline.
+  const empty = snapshotVolcanoState(volcanoData());
+  assert.deepEqual(diffState(empty, [], [], sources, volcanoOpt(staleRead)), []);
+  assert.deepEqual(
+    diffState(null, [], [], sources, { notifyInitial: true, ...volcanoOpt(staleRead) }),
+    [],
+  );
+
+  // Cap: 501 seen entries prune to the 500 most recent, and a
+  // fresh-confirmed entry is kept even when it is the oldest.
+  const prev = {};
+  for (let i = 0; i < 501; i++) {
+    const issuedAt = new Date(Date.parse("2026-12-01T00:00:00Z") + i * 60_000)
+      .toISOString()
+      .replace(".000Z", "Z");
+    const url =
+      `https://www.data.jma.go.jp/developer/xml/data/20261201${String(i).padStart(6, "0")}_0_VFVO50_010000.xml`;
+    prev[url] = {
+      status: "issued",
+      eventId: "306",
+      title: "火山名  浅間山  噴火警報（火口周辺）",
+      issuedAt,
+      feedUpdatedAt: issuedAt,
+      reportDateTime: issuedAt.replace("Z", "+00:00"),
+      editorialOffice: "気象庁本庁",
+      volcanoName: "浅間山",
+      volcanoCode: "306",
+      kindName: "レベル３（入山規制）",
+      kindCode: "13",
+      municipalityCount: 0,
+      sourceUrl: url,
+    };
+  }
+  const capped = snapshotVolcanoState(volcanoData(), prev);
+  assert.equal(Object.keys(capped.volcano).length, 500);
+  assert.equal(
+    capped.volcano[
+      "https://www.data.jma.go.jp/developer/xml/data/20261201000000_0_VFVO50_010000.xml"
+    ],
+    undefined,
+  );
+  const freshOldest = volcanoEntry({
+    reportDateTime: "2026-11-20T12:00:00+09:00",
+    issuedAt: "2026-11-20T03:00:25Z",
+    url: "https://www.data.jma.go.jp/developer/xml/data/20261120030025_0_VFVO50_010000.xml",
+  });
+  const cappedFresh = snapshotVolcanoState(volcanoData([freshOldest]), prev);
+  assert.equal(Object.keys(cappedFresh.volcano).length, 500);
+  assert.ok(cappedFresh.volcano[freshOldest.source.url]);
+});
+
+test("volcano diff: urgency from kind name only; places tagged, never filtered", () => {
+  const empty = snapshotVolcanoState(volcanoData());
+  const cases = [
+    ["レベル５（避難）", "15", "critical"],
+    ["レベル5（避難）", "15", "critical"],
+    ["噴火警報（避難）", "14", "critical"],
+    ["レベル４（高齢者等避難）", "14", "normal"],
+    ["レベル１（活火山であることに留意）", "11", "normal"],
+    ["未知の区分", "99", "normal"],
+  ];
+  cases.forEach(([kindName, kindCode, urgency], i) => {
+    const entry = volcanoEntry({
+      kindName,
+      kindCode,
+      reportDateTime: `2026-12-12T12:0${i}:00+09:00`,
+      issuedAt: `2026-12-12T03:0${i}:25Z`,
+      url: `https://www.data.jma.go.jp/developer/xml/data/20261212030${i}25_0_VFVO50_010000.xml`,
+    });
+    const events = diffState(empty, [], [], sources, volcanoOpt(volcanoData([entry])));
+    assert.equal(events.length, 1, kindName);
+    assert.equal(events[0].urgency, urgency, kindName);
+  });
+
+  const places = [
+    { name: "自宅", lat: 35.44, lon: 139.64, area: "神奈川" },
+    { name: "実家", lat: 36.4, lon: 138.5, area: "長野" },
+  ];
+  const events = diffState(empty, [], [], sources, {
+    places,
+    ...volcanoOpt(volcanoData([volcanoEntry()])),
+  });
+  assert.equal(events.length, 1);
+  assert.deepEqual(events[0].places, ["自宅", "実家"]);
+  assert.match(events[0].body, /登録地点で絞り込まず全地点宛てに通知しています/);
+  assert.doesNotMatch(events[0].body, /35\.44|139\.64|36\.4|138\.5/);
+});
+
+test("volcano diff: legacy state baselines; malformed data/state fail closed", () => {
+  const issued = volcanoEntry();
+  const data = volcanoData([issued]);
+  // State written before volcano support: silent baseline.
+  const legacyState = snapshotState([], [], volcanoNow);
+  assert.equal(legacyState.volcano, undefined);
+  assert.deepEqual(diffState(legacyState, [], [], sources, volcanoOpt(data)), []);
+  assert.equal(
+    diffState(legacyState, [], [], sources, {
+      notifyInitial: true,
+      ...volcanoOpt(data),
+    }).length,
+    1,
+  );
+  const unbaselined = {
+    ...snapshotVolcanoState(volcanoData()),
+    baselined: { warnings: true, quakes: true, volcano: false },
+  };
+  assert.deepEqual(diffState(unbaselined, [], [], sources, volcanoOpt(data)), []);
+  assert.equal(parseState(serializeState(unbaselined)).ok, true);
+
+  const withdrawn = volcanoEntry({
+    status: "withdrawn",
+    title: "電文取消",
+    issuedAt: "2026-12-12T03:40:25Z",
+    retrievedAt: "2026-12-12T03:45:00.000Z",
+    url: "https://www.data.jma.go.jp/developer/xml/data/20261212034025_0_VFVO50_010000.xml",
+  });
+  const malformed = [
+    volcanoData([issued], { matchingDocuments: 2 }), // counts/truncated disagree
+    volcanoData([issued], { truncated: true }), // truncated but complete
+    volcanoData([issued], { state: "no-bulletin-in-feed" }), // state disagrees
+    volcanoData([], { state: "bulletins-observed" }),
+    volcanoData([], {
+      state: "no-operational-bulletin-in-sample",
+      matchingDocuments: 1,
+      documentsFetched: 0,
+      truncated: true,
+    }), // matching but nothing fetched
+    volcanoData([issued], {
+      matchingDocuments: 9,
+      documentsFetched: 9,
+      nonOperationalSkipped: 8,
+    }), // over core's 8-document budget
+    volcanoData([issued], { feedEntriesChecked: 0 }), // fewer checked than matching
+    volcanoData([{ ...issued, bulletin: { ...issued.bulletin, status: "exercise" } }]),
+    volcanoData([{ ...issued, bulletin: { ...issued.bulletin, status: "訓練" } }]),
+    volcanoData([issued, issued]), // duplicate bulletin URL
+    volcanoData([
+      volcanoEntry({
+        url: "https://www.data.jma.go.jp/developer/xml/data/20261212030025_0_VFVO53_010000.xml",
+      }),
+    ]), // wrong bulletin code in URL
+    volcanoData([volcanoEntry({ eventId: "315" })]), // event ID != volcano code
+    volcanoData([
+      volcanoEntry({
+        municipalities: [
+          { area: { name: "群馬県嬬恋村", code: "1042500" }, kind: { name: "噴火予報", code: "05" } },
+          { area: { name: "群馬県嬬恋村", code: "1042500" }, kind: { name: "噴火予報", code: "05" } },
+        ],
+      }),
+    ]), // duplicate municipality code
+    volcanoData([
+      volcanoEntry({
+        municipalities: [
+          { area: { name: "群馬県嬬恋村", code: "104250" }, kind: { name: "噴火予報", code: "05" } },
+        ],
+      }),
+    ]), // municipality code shape
+    volcanoData([volcanoEntry({ kindCode: "1" })]), // kind code shape
+    volcanoData([
+      volcanoEntry({ reportDateTime: "2026-12-12T13:00:00+09:00" }),
+    ]), // report time after transmission
+    volcanoData([
+      volcanoEntry({
+        reportDateTime: "2026-12-12T12:10:00+09:00",
+        issuedAt: "2026-12-12T03:10:25Z",
+        retrievedAt: "2026-12-12T03:05:00.000Z",
+      }),
+    ]), // transmitted after retrieval
+    volcanoData([
+      volcanoEntry({ feedUpdatedAt: "2026-12-12T02:00:00Z" }),
+    ]), // feed entry predates the bulletin
+    volcanoData([
+      volcanoEntry({ reportDateTime: "2026-02-31T12:00:00+09:00" }),
+    ]), // nonexistent calendar date
+    volcanoData([
+      {
+        ...issued,
+        source: { ...issued.source, name: "どこか" },
+      },
+    ]), // attribution is not 気象庁
+    volcanoData([
+      {
+        ...issued,
+        source: { ...issued.source, publishedAt: "2026-12-12T12:01:00+09:00" },
+      },
+    ]), // publishedAt != ReportDateTime
+    volcanoData([
+      {
+        ...withdrawn,
+        bulletin: { ...withdrawn.bulletin, volcano: issued.bulletin.volcano },
+      },
+    ]), // withdrawn carrying full-bulletin fields
+    volcanoData([
+      {
+        ...withdrawn,
+        source: { ...withdrawn.source, publishedAt: "2026-12-12T12:40:00+09:00" },
+      },
+    ]), // withdrawn source with publishedAt
+    volcanoData([
+      (() => {
+        const e = volcanoEntry();
+        delete e.bulletin.municipalities;
+        return e;
+      })(),
+    ]), // issued without municipalities
+    // Bulletins out of core's feed-update order.
+    volcanoData([
+      volcanoEntry({
+        reportDateTime: "2026-12-12T11:00:00+09:00",
+        issuedAt: "2026-12-12T02:00:25Z",
+        url: "https://www.data.jma.go.jp/developer/xml/data/20261212020025_0_VFVO50_010000.xml",
+      }),
+      issued,
+    ]),
+  ];
+  for (const bad of malformed) {
+    assert.throws(() => diffState(null, [], [], sources, volcanoOpt(bad)), TypeError);
+    assert.throws(() => snapshotVolcanoState(bad), TypeError);
+  }
+  // Tampered snapshot entry / key fails the state-file check.
+  const state = snapshotVolcanoState(data);
+  const tampered = JSON.parse(serializeState(state));
+  tampered.volcano[issued.source.url].status = "withdrawn";
+  assert.equal(parseState(JSON.stringify(tampered)).ok, false);
+  const rekeyed = JSON.parse(serializeState(state));
+  rekeyed.volcano = {
+    "https://example.invalid/x.xml": state.volcano[issued.source.url],
+  };
+  assert.equal(parseState(JSON.stringify(rekeyed)).ok, false);
+  // A pending volcano event survives the state round-trip.
+  const withPending = {
+    ...state,
+    pending: [{
+      sink: "stdout",
+      attempts: 1,
+      firstFailedAt: "2026-12-12T03:10:00.000Z",
+      lastError: "boom",
+      event: {
+        kind: "volcano",
+        key: `volcano|${issued.source.url}`,
+        title: "噴火警報・予報: 浅間山",
+        body: "本文",
+        source: issued.source,
+        urgency: "normal",
+      },
+    }],
+  };
+  assert.equal(parseState(serializeState(withPending)).ok, true);
+});
+
+test("normal poll does not deliver or retry diff-only volcano events", async () => {
+  const data = volcanoData([volcanoEntry()]);
+  const [volcanoEvent] = diffState(null, [], [], sources, {
+    notifyInitial: true, ...volcanoOpt(data),
+  });
+  const [ordinaryEvent] = diffState(null, [heavyRain], [], sources, {
+    notifyInitial: true,
+  });
+  assert.ok(volcanoEvent && ordinaryEvent);
+  const prev = {
+    ...snapshotVolcanoState(data),
+    pending: [volcanoEvent, ordinaryEvent].map((event) => ({
+      sink: "stdout", event, attempts: 1, lastError: "not sent",
+      firstFailedAt: volcanoNow.toISOString(),
+    })),
+  };
+  for (const dryRun of [true, false]) {
+    const sent = [];
+    const logs = [];
+    const outcome = await pollOnce({
+      prev, dryRun, notifyInitial: true, now: () => volcanoNow,
+      sinks: [createStdoutSink((line) => sent.push(line))],
+      fetchWarnings: okWarnings([]), fetchQuakes: okQuakes([]),
+      log: (line) => logs.push(line),
+    });
+    assert.ok(outcome.events.every((e) => e.kind !== "volcano"));
+    assert.deepEqual(outcome.nextState.volcano, prev.volcano);
+    assert.equal(
+      logs.filter((line) => line.includes("pending notification for disabled source")).length,
+      1,
+    );
+    if (dryRun) assert.equal(sent.length, 0);
+    else {
+      assert.ok(sent.some((line) => line.includes(ordinaryEvent.title)));
+      assert.ok(sent.every((line) => !line.includes(volcanoEvent.title)));
+      assert.equal(outcome.droppedNotifications, 1);
+    }
+  }
+});

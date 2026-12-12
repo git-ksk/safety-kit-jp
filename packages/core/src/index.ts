@@ -89,6 +89,8 @@ export type { GetQuakesOptions, Quake } from "./quakes.js";
 
 export {
   HAZARD_LAYERS,
+  INLAND_FLOOD_EXCLUDED_NOTICE,
+  INLAND_FLOOD_INCLUDED_NOTICE,
   LANDSLIDE_EXCLUDED_NOTICE,
   LANDSLIDE_HAZARD_LAYER_IDS,
   LANDSLIDE_INCLUDED_NOTICE,
@@ -152,7 +154,7 @@ export type {
 } from "./i18n.js";
 
 export { getTornadoBulletins } from "./tornado.js";
-export type { TornadoBulletin, TornadoFeedRead } from "./tornado.js";
+export type { TornadoBulletin, TornadoFeedKind, TornadoFeedRead } from "./tornado.js";
 
 export { getShortHeavyRainBulletins } from "./short-heavy-rain.js";
 export type { ShortHeavyRainFeedRead } from "./short-heavy-rain.js";

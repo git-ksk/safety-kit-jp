@@ -23,6 +23,7 @@ import {
   hazardResultLabel,
   hazardTilePixelForLatLon,
   hazardTileUrl,
+  inlandFloodNoticeForLayers,
   inundationDepthBandForPixel,
   landslideNoticeForLayers,
   landslideZoneForPixel,
@@ -507,7 +508,7 @@ test("shelters-only build omits excluded controls and overlay and isolates netwo
     assert.match(html, /id="refresh-data"/);
     assert.match(html, /hinanmap[.]gsi[.]go[.]jp/);
     assert.match(html, /取得日|自治体/);
-    assert.doesNotMatch(html, /id="(?:pet-only|geocode|hazard|address|include-landslide)"/);
+    assert.doesNotMatch(html, /id="(?:pet-only|geocode|hazard|address|include-landslide|include-inland-flood)"/);
     assert.doesNotMatch(html, /CSIS|ペット同行|地図タイルを国土地理院へ送信/);
     assert.ok(!existsSync(join(out, "data", "pet-status.json")));
     for (const pref of PREFECTURES) assert.ok(existsSync(join(out, "data", pref.code + ".json")));
@@ -803,12 +804,24 @@ test("hazard: tile pixel + URL mirror core semantics", () => {
   assert.ok(tile.tileX > 0 && tile.tileY > 0);
   assert.ok(tile.pixelX >= 0 && tile.pixelX < 256);
   assert.ok(tile.pixelY >= 0 && tile.pixelY < 256);
-  assert.equal(HAZARD_LAYERS.length, 6);
-  // Landslide layers are opt-in: default 3, opt-in 6.
+  assert.equal(HAZARD_LAYERS.length, 7);
+  // Landslide and inland-flood are opt-in: default 3, each opt-in
+  // adds only its own layers, both opt-ins judge all 7.
   assert.equal(hazardLayersFor(false).length, 3);
   assert.ok(hazardLayersFor(false).every((l) => !l.id.startsWith("landslide-")));
+  assert.ok(hazardLayersFor(false).every((l) => l.id !== "inland-flood"));
   assert.equal(hazardLayersFor(true).length, 6);
+  assert.ok(hazardLayersFor(true).every((l) => l.id !== "inland-flood"));
+  assert.equal(hazardLayersFor(false, true).length, 4);
+  assert.ok(hazardLayersFor(false, true).some((l) => l.id === "inland-flood"));
+  assert.equal(hazardLayersFor(true, true).length, 7);
   assert.equal(hazardLayersFor(undefined).length, 3);
+  const inland = HAZARD_LAYERS.find((l) => l.id === "inland-flood");
+  assert.equal(inland.labelJa, "内水（雨水出水）浸水想定区域");
+  assert.equal(
+    hazardTileUrl(inland, tile),
+    `https://disaportaldata.gsi.go.jp/raster/02_naisui_data/17/${tile.tileX}/${tile.tileY}.png`,
+  );
   const url = hazardTileUrl(HAZARD_LAYERS[0], tile);
   assert.equal(
     url,
@@ -843,6 +856,24 @@ test("hazard: legend interpretation is exact-match only (core parity)", () => {
   assert.equal(
     inundationDepthBandForPixel("flood-l2", opaque(220, 122, 220)).maxMeters,
     null,
+  );
+  // Inland-flood has its own legend: same RGB, different low bands
+  // (0-0.1m is not drawn). Never read with the flood bands.
+  assert.equal(
+    inundationDepthBandForPixel("inland-flood", opaque(247, 245, 169)).labelJa,
+    "0.1m以上0.5m未満",
+  );
+  assert.equal(
+    inundationDepthBandForPixel("inland-flood", opaque(255, 255, 179)).labelJa,
+    "0.1m以上0.3m未満",
+  );
+  assert.equal(
+    inundationDepthBandForPixel("inland-flood", opaque(255, 216, 192)).labelJa,
+    "0.5m以上3.0m未満",
+  );
+  assert.equal(
+    inundationDepthBandForPixel("inland-flood", { r: 247, g: 245, b: 169, a: 128 }),
+    undefined,
   );
   // Semi-transparent, unknown color, wrong layer, malformed: no guess.
   assert.equal(
@@ -1160,6 +1191,29 @@ test("hazard: landslide notice matches judged layers (partial / opt-in unused)",
   );
   assert.match(excluded, /土砂災害3レイヤーは未判定/);
   assert.match(excluded, /既定では無効/);
+});
+
+test("hazard: inland-flood notice matches judged layers", () => {
+  const excluded = inlandFloodNoticeForLayers(
+    hazardLayersFor(false).map((l) => l.id),
+  );
+  assert.match(excluded, /内水（雨水出水）浸水想定レイヤーは未判定です（不明。安全を意味しません）/);
+  assert.match(excluded, /掲載は65市町村のみ/);
+  const included = inlandFloodNoticeForLayers(["flood-l2", "inland-flood"]);
+  assert.match(included, /内水（雨水出水）浸水想定レイヤーを含みます。掲載は65市町村のみ/);
+  assert.match(included, /浸水深0m〜0\.1mの範囲は表示されず/);
+  assert.match(included, /河川の氾濫・高潮等による浸水は考慮されていません/);
+  // Malformed input fails closed to the unjudged notice.
+  assert.equal(inlandFloodNoticeForLayers(undefined), excluded);
+  assert.equal(inlandFloodNoticeForLayers(null), excluded);
+  // The UI checkbox and its narrow-coverage note are present.
+  const html = readPublic("index.html");
+  assert.ok(html.includes('<input id="include-inland-flood" type="checkbox" autocomplete="off">'));
+  assert.match(html, /内水（雨水出水）浸水想定は掲載が65市町村のみ/);
+  const app = readPublic("app.js");
+  assert.ok(app.includes("inlandFloodNoticeForLayers(results.map"));
+  assert.match(app, /els[.]includeInlandFlood[?][.]addEventListener[(]"change", invalidateHazardResults[)]/);
+  assert.match(app, /座標または判定するレイヤーが変わったため、前の条件/);
 });
 
 test("school groups preserve designations, apply the limit after grouping, and reject ambiguous matches", () => {
