@@ -26,6 +26,7 @@ import {
   type TyphoonBulletin,
   type TyphoonsData,
   type TyphoonsState,
+  type VolcanoObservations,
   type WarningArea,
   type WarningGranularity,
   type WarningItem,
@@ -241,6 +242,31 @@ export type {
  *   support have no shortHeavyRain snapshot: their first diff
  *   baselines silently (notifyInitial opts in, recent bulletins
  *   only), so upgrading does not flood.
+ * - Volcano bulletins (JMA VFVO50 via core
+ *   getVolcanoObservations) have a diff/state layer
+ *   (diffState/snapshotState volcano options); pollOnce/CLI
+ *   polling is not wired yet. This layer observes issuances
+ *   only: it never reconstructs the current warning state, so
+ *   a newly confirmed issued/corrected bulletin notifies once
+ *   (identity is the bulletin source URL, a correction is a
+ *   new URL marked 訂正） and a withdrawal notifies quietly,
+ *   never worded as a warning lifted / all-clear / end of
+ *   activity. Disappearance from the feed, "no bulletin in
+ *   feed", an all-non-operational sample, and a truncated read
+ *   never notify and are never worded as safe. These bulletins
+ *   carry no expiry, so the snapshot retains seen URLs under a
+ *   bounded rule (see snapshotVolcano), and a bulletin first
+ *   seen long after transmission (feed residue) never
+ *   notifies. Urgency is critical only when the volcano kind
+ *   name explicitly says レベル5/レベル５ or （避難）;
+ *   unknown kinds are normal, never quiet. Places never filter
+ *   these events: the bulletin names municipalities, but
+ *   whether a place is inside the warned scope cannot be
+ *   judged from that granularity, so every place is tagged
+ *   instead. State files written before volcano support have
+ *   no volcano snapshot: their first diff baselines silently
+ *   (notifyInitial opts in, recent bulletins only), so
+ *   upgrading does not flood.
  * - Sink failures are logged and reported, never thrown (a sink that
  * throws is caught and treated as a failure value), and do not block
  * other sinks. The snapshot still advances after a sink failure so a
@@ -502,6 +528,57 @@ export interface ShortHeavyRainSnapshotEntry {
    * code. Absent for a cancellation, which names no areas.
    */
   issuanceAreas?: Array<{ name: string; code: string }>;
+  /** Bulletin file URL; also the record key in WatchState. */
+  sourceUrl: string;
+}
+
+/**
+ * Persisted per-bulletin volcano state: enough to dedupe
+ * notifications without storing the whole bulletin (no
+ * municipality list, only its count). Keyed in WatchState by
+ * the bulletin source URL: each JMA bulletin file is
+ * immutable, so re-fetching the same URL is the same bulletin
+ * and never re-notifies, while a correction or withdrawal is
+ * issued as a new file/URL and therefore notifies once as
+ * such. These bulletins have no expiry: entries are retained
+ * under the bounded rule in snapshotVolcano (recent window +
+ * cap, fresh-confirmed entries always kept) rather than pruned
+ * on a validUntil. A withdrawn bulletin is minimal in core, so
+ * its entry carries no report time / volcano / kind fields.
+ * Absent in state files written before volcano support: such
+ * a state has no baseline yet and baselines on its first
+ * volcano diff. No place names or coordinates are stored
+ * here.
+ */
+export interface VolcanoSnapshotEntry {
+  /** issued = 発表, corrected = 訂正, withdrawn = 取消. */
+  status: "issued" | "corrected" | "withdrawn";
+  /** EventID verbatim (the volcano code, 3 digits). */
+  eventId: string;
+  /** Bulletin title verbatim. */
+  title: string;
+  /** Control DateTime (ISO 8601, Z): transmission time. */
+  issuedAt: string;
+  /** Feed entry updated time (ISO 8601 with zone). */
+  feedUpdatedAt: string;
+  /** ReportDateTime (ISO 8601 with zone). Absent if withdrawn. */
+  reportDateTime?: string;
+  /** 編集官署 verbatim. Absent if withdrawn. */
+  editorialOffice?: string;
+  /** 対象火山 name. Absent if withdrawn. */
+  volcanoName?: string;
+  /** 対象火山 code; equals eventId. Absent if withdrawn. */
+  volcanoCode?: string;
+  /** Volcano kind name verbatim, e.g. レベル３（入山規制）. */
+  kindName?: string;
+  /** Volcano kind code (2 digits). Absent if withdrawn. */
+  kindCode?: string;
+  /** Previous kind name verbatim, when the bulletin carried one. */
+  lastKindName?: string;
+  /** Previous kind code (2 digits), with lastKindName. */
+  lastKindCode?: string;
+  /** 対象市町村等 count (names are not stored). */
+  municipalityCount?: number;
   /** Bulletin file URL; also the record key in WatchState. */
   sourceUrl: string;
 }
@@ -982,6 +1059,7 @@ export interface WatchState {
     typhoons?: boolean;
     tornado?: boolean;
     shortHeavyRain?: boolean;
+    volcano?: boolean;
   };
   /** ISO 8601 time this snapshot was taken. */
   updatedAt: string;
@@ -1040,6 +1118,15 @@ export interface WatchState {
    * bulletin confirmed) and is never worded as "no rain / safe".
    */
   shortHeavyRain?: Record<string, ShortHeavyRainSnapshotEntry>;
+  /**
+   * Seen volcano bulletins by source URL (see
+   * VolcanoSnapshotEntry). Absent in state files written
+   * before volcano support: the next volcano diff baselines
+   * instead of diffing. An empty record is a real baseline
+   * (feed checked, no bulletin confirmed) and is never worded
+   * as "no volcano warning / safe".
+   */
+  volcano?: Record<string, VolcanoSnapshotEntry>;
   /**
    * Undelivered notifications awaiting retry (see PendingNotification).
    * Omitted when empty; absent in state files written before the
@@ -1241,6 +1328,8 @@ export function snapshotState(
   prevTornado?: Record<string, TornadoSnapshotEntry>,
   shortHeavyRain?: ShortHeavyRainFeedRead,
   prevShortHeavyRain?: Record<string, ShortHeavyRainSnapshotEntry>,
+  volcano?: VolcanoObservations,
+  prevVolcano?: Record<string, VolcanoSnapshotEntry>,
 ): WatchState {
   // No Result channel: malformed tornado data must not advance
   // state (a corrupt snapshot could swallow a real bulletin or
@@ -1280,6 +1369,23 @@ export function snapshotState(
       ))
   ) {
     throw new TypeError("prevShortHeavyRain snapshot is malformed");
+  }
+  // Same fail-closed rule for volcano data / snapshot.
+  if (volcano !== undefined && !isVolcanoObservations(volcano)) {
+    throw new TypeError(
+      "volcano must carry well-formed VolcanoObservations data",
+    );
+  }
+  if (
+    prevVolcano !== undefined &&
+    (typeof prevVolcano !== "object" ||
+      prevVolcano === null ||
+      Array.isArray(prevVolcano) ||
+      !Object.entries(prevVolcano).every(([key, entry]) =>
+        isVolcanoSnapshotEntry(entry, key),
+      ))
+  ) {
+    throw new TypeError("prevVolcano snapshot is malformed");
   }
   const warningMap: Record<string, WarningSnapshotEntry> = {};
   for (const w of warnings) {
@@ -1329,6 +1435,15 @@ export function snapshotState(
             now,
           ),
         }
+      : {}),
+    // prevVolcano is merged in under the bounded retention
+    // rule (seen entries survive an incomplete or empty read);
+    // omitting it snapshots fresh-only, which is the baseline
+    // case. Callers advancing an existing state must pass
+    // prev.volcano so a seen bulletin is never dropped by a
+    // partial fetch and re-notified later.
+    ...(volcano !== undefined
+      ? { volcano: snapshotVolcano(volcano, prevVolcano, now) }
       : {}),
   };
 }
@@ -3700,6 +3815,652 @@ function diffShortHeavyRain(
   return events;
 }
 
+
+type VolcanoBulletinEntry = VolcanoObservations["bulletins"][number];
+type VolcanoBulletin = VolcanoBulletinEntry["bulletin"];
+
+const VOLCANO_STATES: VolcanoObservations["state"][] = [
+  "bulletins-observed",
+  "no-bulletin-in-feed",
+  "no-operational-bulletin-in-sample",
+];
+
+/**
+ * Bulletin file URL shape core getVolcanoObservations accepts.
+ * The URL is the bulletin's identity (see VolcanoSnapshotEntry),
+ * so a bulletin whose source URL is not a JMA VFVO50 file cannot
+ * be deduped reliably and is refused rather than notified under
+ * a guessed identity.
+ */
+const VOLCANO_URL_RE =
+  /^https:\/\/www\.data\.jma\.go\.jp\/developer\/xml\/data\/\d{14}_\d+_VFVO50_\d{6}\.xml$/u;
+
+/**
+ * Slack between a bulletin's source.retrievedAt and its report /
+ * transmission / feed-update times. Core refuses bulletins
+ * stamped in the future at parse time; a small slack avoids
+ * refusing a bulletin whose retrieval stamp was taken just
+ * before its own fetch finished, while a bulletin stamped long
+ * after retrieval is contradictory and refused.
+ */
+const VOLCANO_TIME_SLACK_MS = 60_000;
+
+/**
+ * Retention for seen volcano bulletins. VFVO50 bulletins carry
+ * no expiry (a warning state is superseded by later bulletins,
+ * and this layer observes issuances only -- it never reconstructs
+ * the current warning state), so the snapshot cannot prune on a
+ * validUntil; instead an entry is kept while it is confirmed by
+ * the current read, or was transmitted within this window
+ * before `now`, and the record is capped at the most recent
+ * MAX_SEEN_VOLCANO entries (fresh-confirmed entries are always
+ * kept, so a bulletin still being fetched can never be pruned
+ * and re-notified in a loop). The window is far longer than the
+ * eqvol_l feed's residence time and the cap is far above core's
+ * per-cycle fetch budget (8 documents), so a pruned entry is
+ * one that has long left the feed: pruning cannot cause a
+ * re-notification flood, and the worst case for a bulletin that
+ * somehow reappears after pruning is a single repeat
+ * notification, after which it is recorded again. A bulletin
+ * first seen transmitted longer ago than this window before its
+ * retrieval is feed residue and never notifies (see
+ * diffVolcano).
+ */
+const VOLCANO_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const MAX_SEEN_VOLCANO = 500;
+
+/** Bounded display text as core guarantees it (no control chars). */
+function isVolcanoDisplayText(v: unknown, maxLength = 240): v is string {
+  return (
+    typeof v === "string" &&
+    v.trim().length > 0 &&
+    v.length <= maxLength &&
+    !CONTROL_CHARS.test(v)
+  );
+}
+
+/**
+ * ISO 8601 date-time whose calendar date actually exists.
+ * isIsoDateTime alone accepts e.g. 2026-02-31 (Date.parse rolls
+ * it over), which core refuses; a hand-built payload carrying
+ * one is refused here too.
+ */
+function isVolcanoDateTime(v: unknown): v is string {
+  if (!isIsoDateTime(v)) return false;
+  const year = Number(v.slice(0, 4));
+  const month = Number(v.slice(5, 7));
+  const day = Number(v.slice(8, 10));
+  const hour = Number(v.slice(11, 13));
+  const minute = Number(v.slice(14, 16));
+  const second = v[16] === ":" ? Number(v.slice(17, 19)) : 0;
+  if (hour > 23 || minute > 59 || second > 60) return false;
+  const epoch = Date.UTC(year, month - 1, day);
+  const d = new Date(epoch);
+  return (
+    d.getUTCFullYear() === year &&
+    d.getUTCMonth() === month - 1 &&
+    d.getUTCDate() === day
+  );
+}
+
+/** One Kind / LastKind pair as core guarantees it (2-digit code). */
+function isVolcanoKind(v: unknown): boolean {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
+  const k = v as { name?: unknown; code?: unknown };
+  return (
+    isVolcanoDisplayText(k.name) &&
+    typeof k.code === "string" &&
+    /^\d{2}$/u.test(k.code)
+  );
+}
+
+/**
+ * One area notice (対象火山 / 対象市町村等） as core guarantees
+ * it: area name + code of the expected shape, a kind, and an
+ * optional lastKind.
+ */
+function isVolcanoNotice(v: unknown, codeRe: RegExp): boolean {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
+  const n = v as {
+    area?: { name?: unknown; code?: unknown };
+    kind?: unknown;
+    lastKind?: unknown;
+  };
+  return (
+    typeof n.area === "object" &&
+    n.area !== null &&
+    isVolcanoDisplayText(n.area.name) &&
+    typeof n.area.code === "string" &&
+    codeRe.test(n.area.code) &&
+    isVolcanoKind(n.kind) &&
+    (n.lastKind === undefined || isVolcanoKind(n.lastKind))
+  );
+}
+
+/**
+ * Shared field consistency for a volcano snapshot entry. A
+ * withdrawn bulletin is minimal in core (no report time,
+ * editorial office, volcano, or municipalities), so its entry
+ * must carry none of those fields; an issued/corrected entry
+ * must carry all of them, with the volcano code equal to the
+ * event ID exactly as core requires. Anything else would let a
+ * tampered state file fabricate (or swallow) a bulletin.
+ */
+function isVolcanoSnapshotFields(t: Partial<VolcanoSnapshotEntry>): boolean {
+  if (
+    t.status !== "issued" &&
+    t.status !== "corrected" &&
+    t.status !== "withdrawn"
+  ) {
+    return false;
+  }
+  if (typeof t.eventId !== "string" || !/^\d{3}$/u.test(t.eventId)) {
+    return false;
+  }
+  if (!isVolcanoDisplayText(t.title)) return false;
+  // issuedAt is Control.DateTime: transmission time, UTC, whole
+  // seconds, exactly as core stamps it.
+  if (
+    typeof t.issuedAt !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/u.test(t.issuedAt) ||
+    !isVolcanoDateTime(t.issuedAt)
+  ) {
+    return false;
+  }
+  if (!isVolcanoDateTime(t.feedUpdatedAt)) return false;
+  if (t.status === "withdrawn") {
+    return (
+      t.reportDateTime === undefined &&
+      t.editorialOffice === undefined &&
+      t.volcanoName === undefined &&
+      t.volcanoCode === undefined &&
+      t.kindName === undefined &&
+      t.kindCode === undefined &&
+      t.lastKindName === undefined &&
+      t.lastKindCode === undefined &&
+      t.municipalityCount === undefined
+    );
+  }
+  return (
+    isVolcanoDateTime(t.reportDateTime) &&
+    // The public report time never follows the transmission
+    // time (beyond clock slack): a later report time is
+    // contradictory and refused.
+    Date.parse(t.reportDateTime as string) <=
+      Date.parse(t.issuedAt) + VOLCANO_TIME_SLACK_MS &&
+    isVolcanoDisplayText(t.editorialOffice) &&
+    isVolcanoDisplayText(t.volcanoName) &&
+    t.volcanoCode === t.eventId &&
+    isVolcanoDisplayText(t.kindName) &&
+    typeof t.kindCode === "string" &&
+    /^\d{2}$/u.test(t.kindCode) &&
+    (t.lastKindName === undefined) === (t.lastKindCode === undefined) &&
+    (t.lastKindName === undefined ||
+      (isVolcanoDisplayText(t.lastKindName) &&
+        typeof t.lastKindCode === "string" &&
+        /^\d{2}$/u.test(t.lastKindCode))) &&
+    Number.isInteger(t.municipalityCount) &&
+    (t.municipalityCount as number) >= 0
+  );
+}
+
+/** State-file / prev-snapshot entry check, key included. */
+function isVolcanoSnapshotEntry(
+  entry: unknown,
+  key: string,
+): entry is VolcanoSnapshotEntry {
+  if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+    return false;
+  }
+  const t = entry as Partial<VolcanoSnapshotEntry>;
+  return (
+    typeof t.sourceUrl === "string" &&
+    // The record key must be the identity the entry itself
+    // carries; a mismatched key would corrupt the next diff (a
+    // seen bulletin re-notified, or a new one swallowed).
+    t.sourceUrl === key &&
+    VOLCANO_URL_RE.test(t.sourceUrl) &&
+    isVolcanoSnapshotFields(t)
+  );
+}
+
+/**
+ * Shape + consistency check for volcano data handed to
+ * diffState/snapshotState. Core getVolcanoObservations
+ * guarantees this; a hand-built payload that does not is
+ * refused loudly (neither function has a Result channel), never
+ * read as "no volcano warning" and never allowed to advance
+ * state. Counts must agree (bulletins + nonOperationalSkipped
+ * = documentsFetched, truncated exactly when matchingDocuments
+ * exceeds documentsFetched, core's 8-document fetch budget),
+ * the feed state must agree with what was actually inspected,
+ * bulletins must be in core's feed-update order, and each
+ * bulletin must be internally consistent (event ID = volcano
+ * code, municipality codes unique, report / transmission /
+ * feed-update / retrieval times in order). An exercise
+ * （訓練/試験） bulletin is refused: core excludes them, so one
+ * appearing here must never reach a notification as a real
+ * volcano bulletin.
+ */
+function isVolcanoObservations(d: unknown): d is VolcanoObservations {
+  if (typeof d !== "object" || d === null || Array.isArray(d)) return false;
+  const data = d as Partial<VolcanoObservations>;
+  const isCount = (v: unknown): v is number =>
+    Number.isInteger(v) && (v as number) >= 0;
+  if (
+    !VOLCANO_STATES.includes(data.state as VolcanoObservations["state"]) ||
+    !Array.isArray(data.bulletins) ||
+    !isCount(data.feedEntriesChecked) ||
+    !isCount(data.matchingDocuments) ||
+    !isCount(data.documentsFetched) ||
+    !isCount(data.nonOperationalSkipped) ||
+    typeof data.truncated !== "boolean" ||
+    typeof data.interpretation !== "string" ||
+    data.interpretation.trim() === "" ||
+    CONTROL_CHARS.test(data.interpretation)
+  ) {
+    return false;
+  }
+  if (
+    // Core inspects at most 8 documents per read.
+    data.documentsFetched > 8 ||
+    data.documentsFetched > data.matchingDocuments ||
+    data.matchingDocuments > data.feedEntriesChecked ||
+    data.truncated !== data.matchingDocuments > data.documentsFetched ||
+    data.nonOperationalSkipped > data.documentsFetched ||
+    data.bulletins.length !==
+      data.documentsFetched - data.nonOperationalSkipped ||
+    // A matching document is always fetched at least once
+    // (core's limit is at least 1).
+    (data.matchingDocuments > 0 && data.documentsFetched === 0)
+  ) {
+    return false;
+  }
+  // State must agree with the inspected documents: bulletins
+  // present is the only "bulletins-observed"; no matching
+  // document at all is the only "no-bulletin-in-feed"; matching
+  // documents that were all non-operational is neither, and is
+  // never read as "no warning / safe".
+  const expectedState =
+    data.bulletins.length > 0
+      ? "bulletins-observed"
+      : data.matchingDocuments === 0
+        ? "no-bulletin-in-feed"
+        : "no-operational-bulletin-in-sample";
+  if (data.state !== expectedState) return false;
+  const seen = new Set<string>();
+  let prevFeedUpdatedMs = Number.POSITIVE_INFINITY;
+  for (const entry of data.bulletins) {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+      return false;
+    }
+    const e = entry as Partial<VolcanoBulletinEntry>;
+    const b = e.bulletin as Partial<VolcanoBulletin> | undefined;
+    if (
+      typeof b !== "object" ||
+      b === null ||
+      Array.isArray(b) ||
+      !isVolcanoDateTime(e.feedUpdatedAt) ||
+      !isValidAttribution(e.source) ||
+      // Core stamps every bulletin source as 気象庁.
+      e.source.name !== "気象庁" ||
+      !VOLCANO_URL_RE.test(e.source.url) ||
+      seen.has(e.source.url)
+    ) {
+      return false;
+    }
+    seen.add(e.source.url);
+    // Core returns bulletins in feed-update order (newest
+    // first); a reordered payload is not core output.
+    const feedUpdatedMs = Date.parse(e.feedUpdatedAt);
+    if (feedUpdatedMs > prevFeedUpdatedMs) return false;
+    prevFeedUpdatedMs = feedUpdatedMs;
+    const retrievedMs = Date.parse(e.source.retrievedAt);
+    if (
+      feedUpdatedMs > retrievedMs + VOLCANO_TIME_SLACK_MS ||
+      // Flatten to the snapshot shape and reuse its consistency
+      // rules (status, event ID, title, transmission format,
+      // withdrawn minimality, report/transmission order).
+      !isVolcanoSnapshotFields({
+        status: b.status,
+        eventId: b.eventId,
+        title: b.title,
+        issuedAt: b.issuedAt,
+        feedUpdatedAt: e.feedUpdatedAt,
+        ...(b.status === "withdrawn"
+          ? {}
+          : {
+              reportDateTime: (b as { reportDateTime?: string })
+                .reportDateTime,
+              editorialOffice: (b as { editorialOffice?: string })
+                .editorialOffice,
+              volcanoName: (b as { volcano?: { area?: { name?: string } } })
+                .volcano?.area?.name,
+              volcanoCode: (b as { volcano?: { area?: { code?: string } } })
+                .volcano?.area?.code,
+              kindName: (b as { volcano?: { kind?: { name?: string } } })
+                .volcano?.kind?.name,
+              kindCode: (b as { volcano?: { kind?: { code?: string } } })
+                .volcano?.kind?.code,
+              lastKindName: (
+                b as { volcano?: { lastKind?: { name?: string } } }
+              ).volcano?.lastKind?.name,
+              lastKindCode: (
+                b as { volcano?: { lastKind?: { code?: string } } }
+              ).volcano?.lastKind?.code,
+              municipalityCount: Array.isArray(
+                (b as { municipalities?: unknown }).municipalities,
+              )
+                ? ((b as { municipalities: unknown[] }).municipalities
+                    .length as number)
+                : undefined,
+            }),
+      } as Partial<VolcanoSnapshotEntry>) ||
+      Date.parse(b.issuedAt as string) >
+        retrievedMs + VOLCANO_TIME_SLACK_MS ||
+      // The feed entry cannot predate the bulletin it carries
+      // (beyond clock slack).
+      feedUpdatedMs <
+        Date.parse(b.issuedAt as string) - VOLCANO_TIME_SLACK_MS
+    ) {
+      return false;
+    }
+    if (b.status === "withdrawn") {
+      // Core's withdrawn bulletin is minimal and its source
+      // carries no publishedAt; extra fields would let a
+      // withdrawal masquerade as a full bulletin.
+      const w = b as Record<string, unknown>;
+      if (
+        w.reportDateTime !== undefined ||
+        w.editorialOffice !== undefined ||
+        w.volcano !== undefined ||
+        w.municipalities !== undefined ||
+        e.source.publishedAt !== undefined
+      ) {
+        return false;
+      }
+      continue;
+    }
+    const full = b as Exclude<VolcanoBulletin, { status: "withdrawn" }>;
+    if (
+      // Core stamps the bulletin source with its ReportDateTime.
+      e.source.publishedAt !== full.reportDateTime ||
+      !isVolcanoNotice(full.volcano, /^\d{3}$/u) ||
+      !Array.isArray(full.municipalities)
+    ) {
+      return false;
+    }
+    const municipalityCodes = new Set<string>();
+    for (const m of full.municipalities) {
+      if (!isVolcanoNotice(m, /^\d{7}$/u)) return false;
+      if (municipalityCodes.has(m.area.code)) return false;
+      municipalityCodes.add(m.area.code);
+    }
+  }
+  return true;
+}
+
+/**
+ * Snapshot record for freshly fetched volcano data, merged
+ * over the previous record under the bounded retention rule
+ * (see VOLCANO_RETENTION_MS). Fail-closed retention: a previous
+ * entry inside the window is kept even when this read did not
+ * confirm it again -- disappearance from the feed, an empty
+ * feed, a truncated read, and an all-non-operational read
+ * prove nothing about a seen bulletin, and dropping it would
+ * re-notify it if it reappears. Entries confirmed by this read
+ * are always kept, whatever their age, so pruning can never
+ * make a still-fetched bulletin re-notify.
+ */
+function snapshotVolcano(
+  data: VolcanoObservations,
+  prev: Record<string, VolcanoSnapshotEntry> | undefined,
+  now: Date,
+): Record<string, VolcanoSnapshotEntry> {
+  const nowMs = now.getTime();
+  const fresh = new Set<string>();
+  const record: Record<string, VolcanoSnapshotEntry> = {};
+  for (const { bulletin: b, feedUpdatedAt, source } of data.bulletins) {
+    const entry: VolcanoSnapshotEntry = {
+      status: b.status,
+      eventId: b.eventId,
+      title: b.title,
+      issuedAt: b.issuedAt,
+      feedUpdatedAt,
+      sourceUrl: source.url,
+    };
+    if (b.status !== "withdrawn") {
+      entry.reportDateTime = b.reportDateTime;
+      entry.editorialOffice = b.editorialOffice;
+      entry.volcanoName = b.volcano.area.name;
+      entry.volcanoCode = b.volcano.area.code;
+      entry.kindName = b.volcano.kind.name;
+      entry.kindCode = b.volcano.kind.code;
+      if (b.volcano.lastKind !== undefined) {
+        entry.lastKindName = b.volcano.lastKind.name;
+        entry.lastKindCode = b.volcano.lastKind.code;
+      }
+      entry.municipalityCount = b.municipalities.length;
+    }
+    record[source.url] = entry;
+    fresh.add(source.url);
+  }
+  for (const [key, entry] of Object.entries(prev ?? {})) {
+    if (key in record) continue;
+    if (nowMs - Date.parse(entry.issuedAt) <= VOLCANO_RETENTION_MS) {
+      record[key] = { ...entry };
+    }
+  }
+  const keys = Object.keys(record);
+  if (keys.length > MAX_SEEN_VOLCANO) {
+    // Keep every fresh-confirmed entry plus the most recently
+    // transmitted others, up to the cap. Fresh entries number
+    // at most core's 8-document budget, so the cap always has
+    // room.
+    const others = keys
+      .filter((key) => !fresh.has(key))
+      .sort(
+        (a, b) =>
+          Date.parse(record[b].issuedAt) - Date.parse(record[a].issuedAt) ||
+          a.localeCompare(b),
+      );
+    const keep = new Set([
+      ...fresh,
+      ...others.slice(0, MAX_SEEN_VOLCANO - fresh.size),
+    ]);
+    for (const key of keys) {
+      if (!keep.has(key)) delete record[key];
+    }
+  }
+  return record;
+}
+
+function volcanoEvent(
+  entry: VolcanoBulletinEntry,
+  data: VolcanoObservations,
+  places?: RegisteredPlace[],
+): WatchEvent {
+  const b = entry.bulletin;
+  const names = places?.map((place) => place.name);
+  const prefix = names?.length ? `[${names.join("・")}] ` : "";
+  const lines: string[] = [];
+  let title: string;
+  let urgency: NotificationUrgency;
+  if (b.status === "withdrawn") {
+    // A withdrawal is worded only as a withdrawn bulletin
+    // confirmed: never as a warning lifted, an all-clear, or
+    // an end of activity, none of which this observation can
+    // assert. (The words for those claims are kept out of the
+    // whole event text, not merely negated.)
+    title = `噴火警報・予報電文の取消確認: イベント${b.eventId}`;
+    lines.push(
+      "噴火警報・予報電文の取消電文を確認しました。" +
+        `対象イベントID: ${b.eventId} / 電文タイトル: ${b.title}`,
+    );
+    lines.push(`電文送信時刻: ${b.issuedAt}`);
+    urgency = "quiet";
+  } else {
+    const label = "噴火警報・予報";
+    title =
+      (b.status === "corrected" ? `訂正: ${label}: ` : `${label}: `) +
+      `${b.volcano.area.name} ${b.volcano.kind.name}`;
+    if (b.status === "corrected") {
+      lines.push(
+        `${label}の訂正電文を確認しました。訂正前の内容とは対象火山や` +
+          "区分・対象市町村等が変わっている場合があるため、この電文と" +
+          "最新の公式情報を確認してください。",
+      );
+    }
+    lines.push(
+      `対象火山: ${b.volcano.area.name}（${b.volcano.area.code}） / ` +
+        `区分: ${b.volcano.kind.name}（コード${b.volcano.kind.code}）` +
+        (b.volcano.lastKind !== undefined
+          ? ` / 前回区分: ${b.volcano.lastKind.name}` +
+            `（コード${b.volcano.lastKind.code}）`
+          : ""),
+    );
+    if (b.municipalities.length === 0) {
+      lines.push(
+        "対象市町村等の記載はありません。記載がないことは現在の" +
+          "警戒状態を示すものではありません。",
+      );
+    } else {
+      // Bounded list: name the first few municipalities with
+      // their kind, summarize the rest by count.
+      const shown = b.municipalities.slice(0, 10);
+      const rest = b.municipalities.length - shown.length;
+      lines.push(
+        `対象市町村等（${b.municipalities.length}件）: ` +
+          shown
+            .map((m) => `${m.area.name}（${m.kind.name}）`)
+            .join("、") +
+          (rest > 0 ? `、他${rest}件` : ""),
+      );
+      lines.push(
+        "対象市町村等として記載された区域であり、市町村全域が" +
+          "警戒範囲とは限りません。",
+      );
+    }
+    lines.push(
+      `発表時刻: ${b.reportDateTime}（${b.editorialOffice}） / ` +
+        `電文送信時刻: ${b.issuedAt}`,
+    );
+    // Urgency follows the existing tiers, read only from what
+    // the volcano kind name explicitly says: レベル5/レベル５
+    // or （避難） is the evacuation tier, like a 特別警報 /
+    // 大津波警報 (critical). Everything else -- including an
+    // unknown kind name -- is normal, never quiet: an
+    // unrecognized volcano product must not be silenced, and
+    // no lower tier is guessed from the kind code.
+    urgency = /レベル[\s　]*[5５]|（避難）/u.test(b.volcano.kind.name)
+      ? "critical"
+      : "normal";
+  }
+  if (data.truncated) {
+    lines.push(
+      `※フィード内の噴火警報・予報電文のうち一部のみ確認しています` +
+        `（対象${data.matchingDocuments}件中${data.documentsFetched}件取得）。` +
+        "他の火山で発表がないとは言えません。",
+    );
+  }
+  if (data.nonOperationalSkipped > 0) {
+    lines.push(
+      `※確認した電文のうち訓練・試験等の${data.nonOperationalSkipped}件は` +
+        "対象外として除いています。",
+    );
+  }
+  if (names?.length) {
+    lines.push(
+      "（対象市町村等と登録地点の対応はこの情報では判定できないため、" +
+        "登録地点で絞り込まず全地点宛てに通知しています）",
+    );
+  }
+  lines.push(
+    b.status === "withdrawn"
+      ? "これは取消電文の確認であり、現在の警戒状態を示すものでは" +
+          "ありません。最新の公式情報を確認してください。"
+      : "これは電文の発表を確認したもので、現在の警戒状態や安全を" +
+          "示すものではありません。最新の公式情報を確認してください。",
+  );
+  lines.push(`フィード更新時刻: ${entry.feedUpdatedAt}`);
+  lines.push(`取得時刻: ${entry.source.retrievedAt}`);
+  lines.push(`出典: 気象庁 ${entry.source.url}`);
+  return {
+    kind: "volcano",
+    // Bulletin URL identity: re-diffing the same bulletin is
+    // the same event (pending-queue dedupe included); a
+    // correction/withdrawal arrives under a new URL and is a
+    // distinct event.
+    key: `volcano|${entry.source.url}`,
+    ...(names?.length ? { places: names } : {}),
+    title: prefix + title,
+    body: lines.join("\n"),
+    source: entry.source,
+    occurredAt: b.status === "withdrawn" ? b.issuedAt : b.reportDateTime,
+    urgency,
+  };
+}
+
+/**
+ * Diff volcano bulletins against the previous snapshot.
+ *
+ * Events: only a newly confirmed bulletin (its source URL not
+ * in the previous snapshot) -- an issued bulletin, a correction
+ * (a new URL, marked 訂正）, and a withdrawal (quiet, never
+ * worded as a warning lifted / all-clear / end of activity).
+ * Deliberately no event for: a bulletin first seen transmitted
+ * longer than the retention window before its retrieval (feed
+ * residue; these bulletins have no expiry, so without this an
+ * old bulletin surfacing in the feed would notify as if
+ * current), a bulletin disappearing from the feed, "no
+ * bulletin in feed", an all-non-operational sample, and a
+ * truncated read -- none of those proves anything about the
+ * current warning state, and none is worded as safe. Baseline
+ * (first run, legacy state without a volcano snapshot, or an
+ * unbaselined flag) is silent unless notifyInitial;
+ * notifyInitial notifies the bulletins present at baseline
+ * that are still recent (same residue rule), because the
+ * opt-in asks what was just issued and core's per-cycle fetch
+ * budget (8 documents) bounds any flood. Places never filter
+ * these events: the bulletin names municipalities, but whether
+ * a registered place is inside the warned scope cannot be
+ * judged from that granularity, so suppressing by place could
+ * silence a volcano alert; every place is tagged with that
+ * caveat instead.
+ */
+function diffVolcano(
+  prev: WatchState | null,
+  data: VolcanoObservations,
+  options: {
+    notifyInitial?: boolean;
+    baseline?: boolean;
+    places?: RegisteredPlace[];
+  } = {},
+): WatchEvent[] {
+  const baseline =
+    prev === null ||
+    options.baseline === true ||
+    prev.volcano === undefined ||
+    prev.baselined?.volcano === false;
+  const events: WatchEvent[] = [];
+  for (const entry of data.bulletins) {
+    const ageMs =
+      Date.parse(entry.source.retrievedAt) -
+      Date.parse(entry.bulletin.issuedAt);
+    if (ageMs > VOLCANO_RETENTION_MS) continue;
+    if (baseline) {
+      if (options.notifyInitial) {
+        events.push(volcanoEvent(entry, data, options.places));
+      }
+      continue;
+    }
+    if (!(entry.source.url in prev!.volcano!)) {
+      events.push(volcanoEvent(entry, data, options.places));
+    }
+  }
+  return events;
+}
+
 /**
  * Diff a previous snapshot against freshly fetched data.
  * `prev === null` means first run (baseline): no events unless
@@ -3768,6 +4529,17 @@ export function diffState(
     shortHeavyRain?: { data: ShortHeavyRainFeedRead; source: SourceInfo };
     /** Treat short-heavy-rain as a first run (no baseline yet). */
     shortHeavyRainBaseline?: boolean;
+    /**
+     * Freshly fetched volcano observations + their attribution.
+     * Optional for backward compatibility: omitting it diffs
+     * the other sources only (pollOnce does not fetch it yet).
+     * Events are never filtered by places/area (see
+     * diffVolcano); each event carries its bulletin's own
+     * source.
+     */
+    volcano?: { data: VolcanoObservations; source: SourceInfo };
+    /** Treat volcano as a first run (no baseline yet). */
+    volcanoBaseline?: boolean;
   } = {},
 ): WatchEvent[] {
   // No Result channel: an unknown lang would crash inside the i18n
@@ -3816,6 +4588,16 @@ export function diffState(
     throw new TypeError(
       "options.shortHeavyRain must carry well-formed " +
         "ShortHeavyRainFeedRead and attribution {name, url, retrievedAt}",
+    );
+  }
+  if (
+    options.volcano !== undefined &&
+    (!isVolcanoObservations(options.volcano.data) ||
+      !isValidAttribution(options.volcano.source))
+  ) {
+    throw new TypeError(
+      "options.volcano must carry well-formed " +
+        "VolcanoObservations and attribution {name, url, retrievedAt}",
     );
   }
   if (
@@ -3873,6 +4655,13 @@ export function diffState(
       ? diffShortHeavyRain(prev, options.shortHeavyRain.data, {
           notifyInitial: options.notifyInitial,
           baseline: options.shortHeavyRainBaseline,
+          places,
+        })
+      : []),
+    ...(options.volcano
+      ? diffVolcano(prev, options.volcano.data, {
+          notifyInitial: options.notifyInitial,
+          baseline: options.volcanoBaseline,
           places,
         })
       : []),
@@ -4067,7 +4856,9 @@ export function parseState(text: string): Result<WatchState> {
       (b.tornado !== undefined && typeof b.tornado !== "boolean") ||
       // Same for the shortHeavyRain flag (pre-support states).
       (b.shortHeavyRain !== undefined &&
-        typeof b.shortHeavyRain !== "boolean")
+        typeof b.shortHeavyRain !== "boolean") ||
+      // Same for the volcano flag (pre-support states).
+      (b.volcano !== undefined && typeof b.volcano !== "boolean")
     ) {
       return err("parse", "state file baselined flags are malformed");
     }
@@ -4216,6 +5007,18 @@ export function parseState(text: string): Result<WatchState> {
       );
     }
   }
+  if (s.volcano !== undefined) {
+    if (
+      !s.volcano ||
+      typeof s.volcano !== "object" ||
+      Array.isArray(s.volcano) ||
+      !Object.entries(s.volcano).every(([key, entry]) =>
+        isVolcanoSnapshotEntry(entry, key),
+      )
+    ) {
+      return err("parse", "state file volcano snapshot is malformed");
+    }
+  }
   for (const [key, w] of Object.entries(s.warnings)) {
     const entry = w as Partial<WarningSnapshotEntry> | null;
     if (
@@ -4252,6 +5055,7 @@ export function parseState(text: string): Result<WatchState> {
       "typhoon",
       "tornado",
       "short-heavy-rain",
+      "volcano",
     ]);
     for (const [i, p] of s.pending.entries()) {
       const entry = p as Partial<PendingNotification> | null;
@@ -5436,6 +6240,9 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   if (options.prev?.shortHeavyRain !== undefined) {
     fresh.shortHeavyRain = options.prev.shortHeavyRain;
   }
+  if (options.prev?.volcano !== undefined) {
+    fresh.volcano = options.prev.volcano;
+  }
   if (!warningsUsable) fresh.warnings = options.prev?.warnings ?? {};
   // Tsunami fetch failed: keep the previous snapshot untouched, so
   // recovery diffs against the last known bulletin and a failure is
@@ -5611,7 +6418,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   // Suppress retries as well: neither --notify-initial nor --dry-run
   // may turn a diff-only source into a delivery attempt.
   const carried = (options.prev?.pending ?? []).filter((entry) => {
-    if (entry.event.kind !== "tornado" && entry.event.kind !== "short-heavy-rain") {
+    if (entry.event.kind !== "tornado" && entry.event.kind !== "short-heavy-rain" && entry.event.kind !== "volcano") {
       return true;
     }
     if (!options.dryRun) droppedNotifications++;

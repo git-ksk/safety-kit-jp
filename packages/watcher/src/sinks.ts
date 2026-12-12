@@ -65,6 +65,16 @@ export type WatchEventKind =
    * ended: absence is not proof there is no rain.
    */
   | "short-heavy-rain"
+  /**
+   * JMA volcano bulletin (VFVO50 via core
+   * getVolcanoObservations): a newly confirmed issued /
+   * corrected / withdrawn bulletin, observed as an issuance
+   * only -- never a current warning-state or all-clear
+   * assertion. A bulletin absent from the feed never produces
+   * this event, and a withdrawal is never worded as a warning
+   * lifted / safe / ended.
+   */
+  | "volcano"
   /** Operator-requested test notification (never queued in state). */
   | "test";
 
