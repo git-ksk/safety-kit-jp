@@ -9,9 +9,12 @@ import { parseFeed } from "./warnings.js";
 // https://xml.kishou.go.jp/xmlpull.html
 const FEEDS = {
   "long-term": "https://www.data.jma.go.jp/developer/xml/feed/extra_l.xml",
-  // High-frequency 随時 feed (updated per minute, short residence):
-  // the watcher uses it so a ~1-hour-validity bulletin is not delayed
-  // by the long-term feed's hourly update.
+  // High-frequency 随時 feed (updated per minute, retains at least the
+  // most recent 10 minutes of bulletins): read-only explicit lookup
+  // only. The watcher does not poll tornado bulletins; periodic
+  // fetching and notification stay disabled pending separate approval.
+  // The long-term feed updates hourly, so a ~1-hour-validity bulletin
+  // may only appear there near or after expiry.
   "high-frequency": "https://www.data.jma.go.jp/developer/xml/feed/extra.xml",
 } as const;
 export type TornadoFeedKind = keyof typeof FEEDS;
