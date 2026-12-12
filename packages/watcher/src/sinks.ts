@@ -55,6 +55,16 @@ export type WatchEventKind =
    * event: absence is not proof there is no tornado.
    */
   | "tornado"
+  /**
+   * JMA record short-heavy-rain bulletin (VPBS50 plus parallel
+   * transitional VPOA50, via core getShortHeavyRainBulletins): a
+   * newly confirmed published/correction/cancellation bulletin,
+   * per generation, never paired or merged across generations. A
+   * bulletin absent from the feed never produces this event, and
+   * a cancellation is never worded as safe / all-clear / rain
+   * ended: absence is not proof there is no rain.
+   */
+  | "short-heavy-rain"
   /** Operator-requested test notification (never queued in state). */
   | "test";
 

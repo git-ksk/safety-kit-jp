@@ -228,6 +228,7 @@ const SURFACE = {
       "PollOptions",
       "PollOutcome",
       "RegisteredPlace",
+      "ShortHeavyRainSnapshotEntry",
       "SinkFailure",
       "SinkResult",
       "SkippedNotification",
