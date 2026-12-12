@@ -58,11 +58,21 @@ def main(argv=None, simctl=("/usr/bin/xcrun", "simctl")):
 
 
 def group_exists(pgid):
-    try:
-        os.killpg(pgid, 0)
-        return True
-    except ProcessLookupError:
-        return False
+    # On macOS, signal 0 against a group with only exiting/zombie
+    # members can fail with EPERM. Check live members and ownership
+    # explicitly instead of treating EPERM as either alive or dead.
+    rows = subprocess.check_output(
+        ["/bin/ps", "-axo", "pgid=,uid=,stat="], text=True, timeout=5
+    )
+    live = False
+    for row in rows.splitlines():
+        fields = row.split()
+        if len(fields) != 3 or fields[0] != str(pgid) or fields[2].startswith("Z"):
+            continue
+        if fields[1] != str(os.getuid()):
+            raise RuntimeError("QA process group has an unowned member; not signaling")
+        live = True
+    return live
 
 
 def stop_owned_group(proc, first_signal=signal.SIGTERM):
