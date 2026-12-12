@@ -57,20 +57,21 @@ npm run build:pwa -- --shelters-only
 （`packages/pwa/dist/`）です。どちらのコマンドも公開しません。
 実機・週次更新の受入および公開の判断は別に行います。
 
-### GitHub Pages への配置手順（未公開・手動実行のみ）
+### GitHub Pages への配置手順（マージで自動公開）
 
 `.github/workflows/pages.yml` が、ドキュメントサイト（ルート）と
 避難所検索のみ版PWA（`/app/` 配下）を組み立てて GitHub Pages へ
-配置します。**このファイルがマージされても公開されません。**
-公開には所有者の操作が2つ必要です。
+配置します。所有者の決定（2026-12-12）により、ドキュメント・
+PWA・同梱データ・このワークフローの変更が main にマージされると
+自動で公開されます。手動実行（workflow_dispatch、main のみ）も
+可能です。
 
-1. リポジトリの Settings > Pages > Build and deployment で、
-   公開元を「Deploy from a branch」（現在は main の `/docs`）から
-   「GitHub Actions」へ切り替える。切り替え後はドキュメントの
-   更新もこのワークフロー経由でのみ公開されます。
-2. Actions タブから「GitHub Pages (manual)」を main ブランチで
-   手動実行（workflow_dispatch）する。main 以外からの実行は
-   ワークフロー側で拒否します。
+初回だけ所有者の操作が必要です。リポジトリの Settings > Pages >
+Build and deployment で、公開元を「Deploy from a branch」
+（main の `/docs`）から「GitHub Actions」へ切り替えてください。
+切り替え前は配置ステップが失敗し、従来のドキュメントサイトが
+そのまま公開され続けます。切り替え後はドキュメントの更新も
+このワークフロー経由で公開されます。
 
 実行時は build と全テストを通してから避難所検索のみ版を組み立て、
 ペット同行データが含まれていないこと、同一オリジン接続のみの

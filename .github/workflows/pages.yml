@@ -1,20 +1,27 @@
-name: GitHub Pages (manual)
+name: GitHub Pages
 
 # Publishes the documentation site plus the shelters-only PWA under
-# /app/. MANUAL ONLY: merging this file publishes nothing. A person
-# with write access must dispatch it from main, and the repository
-# Pages source must first be switched by the owner from
-# "Deploy from a branch" (main /docs) to "GitHub Actions"
-# (Settings > Pages > Build and deployment). Until that switch,
-# the deploy step fails and the current branch-based site stays up.
-# After the switch, docs changes also go live only via this workflow;
-# switching the source back to main /docs restores the old site
-# (without /app/) as the rollback.
+# /app/. Owner decision (2026-12-12): merging to main publishes
+# automatically when docs, the PWA, the bundled data, or this
+# workflow change; manual dispatch from main also works.
+# One-time prerequisite: the repository Pages source must be
+# switched by the owner from "Deploy from a branch" (main /docs)
+# to "GitHub Actions" (Settings > Pages > Build and deployment).
+# Until that switch, the deploy step fails and the current
+# branch-based site stays up. Switching the source back to
+# main /docs restores the old site (without /app/) as rollback.
 #
 # Only the shelters-only build is published: no address search, no
 # hazard tiles, no pet-accompaniment data, same-origin connections
 # only. The full PWA stays a local development build.
 on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/**"
+      - "packages/pwa/**"
+      - "packages/data/**"
+      - ".github/workflows/pages.yml"
   workflow_dispatch:
 
 permissions:

@@ -155,11 +155,15 @@ const pages = readFileSync(
   "utf8",
 );
 
-test("pages deploy is manual-only and main-only, so merging publishes nothing", () => {
+test("pages deploy auto-publishes on merge to main (owner decision 2026-12-12)", () => {
   const onBlock = pages.match(/^on:\n((?: {2}.+\n)+)/m);
   assert.ok(onBlock, "top-level on block exists");
-  assert.equal(onBlock[1], "  workflow_dispatch:\n");
-  assert.doesNotMatch(pages, /^\s+(push|schedule|pull_request):/m);
+  assert.match(onBlock[1], /^ {2}push:\n {4}branches: \[main\]\n/);
+  assert.match(onBlock[1], /"docs\/\*\*"/);
+  assert.match(onBlock[1], /"packages\/pwa\/\*\*"/);
+  assert.match(onBlock[1], /"packages\/data\/\*\*"/);
+  assert.match(onBlock[1], / {2}workflow_dispatch:\n$/);
+  assert.doesNotMatch(pages, /^\s+(schedule|pull_request):/m);
   assert.match(pages, /if: github\.ref != 'refs\/heads\/main'/);
   assert.match(pages, /concurrency:\s*\n\s*group: pages/);
   assert.match(pages, /cancel-in-progress: false/);
