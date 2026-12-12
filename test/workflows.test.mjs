@@ -205,6 +205,20 @@ test("pages publishes only the shelters-only PWA under /app/ after build+tests",
   }
 });
 
+test("pages smoke-checks the published root and app after deploy", () => {
+  const deployIdx = pages.indexOf("actions/deploy-pages@");
+  const smokeIdx = pages.indexOf("Smoke-check the published site");
+  assert.ok(deployIdx !== -1 && smokeIdx > deployIdx);
+  assert.match(pages, /PAGE_URL: \$\{\{ steps\.deployment\.outputs\.page_url \}\}/);
+  assert.match(pages, /curl -fsS "\$PAGE_URL"/);
+  assert.match(pages, /curl -fsS "\$\{PAGE_URL\}app\/"/);
+  assert.match(pages, /app\/data\/manifest\.json/);
+  assert.match(pages, /data-profile="shelters-only"/);
+  assert.ok(pages.indexOf("Stamp the published artifact") < pages.indexOf("Upload Pages artifact"));
+  assert.ok(pages.includes('deployment-revision.txt?rev=${GITHUB_SHA}'));
+  assert.ok(pages.includes('grep -Fxq "$GITHUB_SHA" /tmp/pages-revision.txt'));
+});
+
 test("pages workflow documents the owner-only source switch and rollback", () => {
   assert.match(pages, /Settings > Pages/);
   assert.match(pages, /"GitHub Actions"/);
@@ -239,6 +253,26 @@ test("Pages assembly exits before upload when the app shell fails its isolation 
     assert.equal(run('<script src="/app.js"></script>').status, 1);
     assert.equal(run("<script src='/app.js'></script>").status, 1);
     assert.equal(run('<a href="https://disaportaldata.gsi.go.jp/">excluded</a>').status, 1);
+    // Excluded endpoints anywhere in the published app (JS assets,
+    // not only the shell) fail the assembly.
+    writeFileSync(join(app, "app.js"),
+      'const u = "https://geocode.csis.u-tokyo.ac.jp/cgi-bin/simple_geocode.cgi";');
+    assert.equal(run('<script src="./app.js"></script>').status, 1);
+    writeFileSync(join(app, "app.js"), "// shelters only");
+    assert.equal(run('<script src="./app.js"></script>').status, 0);
+    // Docs files the copy step would silently drop fail closed:
+    // nested files and new top-level asset types alike.
+    mkdirSync(join(dir, "docs", "img"));
+    writeFileSync(join(dir, "docs", "img", "map.png"), "");
+    assert.equal(run('<script src="./app.js"></script>').status, 1);
+    rmSync(join(dir, "docs", "img"), { recursive: true, force: true });
+    writeFileSync(join(dir, "docs", "photo.png"), "");
+    assert.equal(run('<script src="./app.js"></script>').status, 1);
+    rmSync(join(dir, "docs", "photo.png"), { force: true });
+    // docs/test stays unpublished and does not trip the guard.
+    mkdirSync(join(dir, "docs", "test"));
+    writeFileSync(join(dir, "docs", "test", "docs.test.mjs"), "");
+    assert.equal(run('<script src="./app.js"></script>').status, 0);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

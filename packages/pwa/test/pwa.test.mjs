@@ -517,6 +517,12 @@ test("shelters-only build omits excluded controls and overlay and isolates netwo
       assert.match(js, /safety-kit-shelters-data-v1/);
       assert.doesNotMatch(js, /safety-kit-jp-(?:shell|data)-/);
     }
+    // No excluded-service endpoint ships in any text asset, even in
+    // runtime-gated code paths copied from the full build.
+    for (const file of ["index.html", "app.js", "logic.js", "service-worker.js", "style.css", "manifest.webmanifest"]) {
+      const text = readFileSync(join(out, file), "utf8");
+      assert.doesNotMatch(text, /geocode[.]csis|disaportaldata/, file);
+    }
   } finally {
     rmSync(out, { recursive: true, force: true });
   }

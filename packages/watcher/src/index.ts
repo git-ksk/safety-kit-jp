@@ -16,10 +16,13 @@ import {
   warningLevelForKind,
   type Quake,
   type Result,
+  type ShortHeavyRainFeedRead,
   type TsunamiData,
   type TsunamiGrade,
   type TsunamiState,
   type SourceInfo,
+  type TornadoBulletin,
+  type TornadoFeedRead,
   type TyphoonBulletin,
   type TyphoonsData,
   type TyphoonsState,
@@ -194,6 +197,50 @@ export type {
  *   typhoon polling have no typhoon snapshot or checked-at time:
  *   their first typhoon fetch baselines silently (notifyInitial
  *   opts in), so upgrading does not flood.
+ * - Tornado bulletins (JMA VPHW50/51 via core getTornadoBulletins)
+ *   currently have only the diff layer (diffState/snapshotState
+ *   `tornado` options); pollOnce/CLI watch do not fetch them yet.
+ *   The diff is fail-closed: only a newly confirmed unexpired
+ *   bulletin (advisory or sighting, corrections included as their
+ *   own bulletin) produces an event. A bulletin first seen already
+ *   expired, disappearance from the feed, "no bulletin in feed",
+ *   unchecked entries, and a feed whose inspected entries were all
+ *   non-operational never notify and are never worded as "no
+ *   tornado / safe", and none of them drops a still-unexpired
+ *   snapshot entry (entries are pruned only once their validUntil
+ *   has passed). Places never filter tornado events: the issuance
+ *   subdivision areas do not line up with a place's forecast area,
+ *   so filtering would be a guess that could silence a
+ *   short-fused alert; every place is tagged instead. State files
+ *   written before tornado support have no tornado snapshot: their
+ *   first tornado diff baselines silently (notifyInitial opts in,
+ *   unexpired bulletins only).
+ * - Record short-heavy-rain bulletins (JMA VPBS50 plus the parallel
+ *   transitional VPOA50, via core getShortHeavyRainBulletins) have a
+ *   diff/state layer (diffState/snapshotState shortHeavyRain
+ *   options); pollOnce/CLI polling is not wired yet. Identity is
+ *   the bulletin source URL, separately per generation: the two
+ *   generations are never paired or merged, and core's
+ *   crossGenerationIdentity clues never suppress a notification
+ *   (core states they are display-only), so a parallel modern and
+ *   legacy bulletin each notify once, labelled by generation. A
+ *   correction/cancellation is a new URL and notifies once as
+ *   such; a cancellation is never worded as safe, all-clear, or
+ *   rain ended. These bulletins carry no expiry, so the snapshot
+ *   retains seen URLs under a bounded rule (see
+ *   snapshotShortHeavyRain) instead of pruning on validUntil, and
+ *   a bulletin first seen long after issuance (feed residue) never
+ *   notifies. Incomplete reads (unchecked entries, no supported
+ *   bulletin in the feed, no record rain in the inspected
+ *   documents) never drop seen entries and are never worded as
+ *   "no rain / safe". Places never filter these events: the
+ *   issuance subdivision areas do not line up with a place's
+ *   forecast area or municipality, so filtering would be a guess
+ *   that could silence an observed extreme-rain report; every
+ *   place is tagged instead. State files written before this
+ *   support have no shortHeavyRain snapshot: their first diff
+ *   baselines silently (notifyInitial opts in, recent bulletins
+ *   only), so upgrading does not flood.
  * - Sink failures are logged and reported, never thrown (a sink that
  * throws is caught and treated as a failure value), and do not block
  * other sinks. The snapshot still advances after a sink failure so a
@@ -371,6 +418,92 @@ export interface TyphoonSnapshotEntry {
   location?: string;
   centralPressureHpa?: number;
   maxWindSpeedMs?: number;
+}
+
+/**
+ * Persisted per-bulletin tornado state: enough to dedupe
+ * notifications without storing the whole bulletin. Keyed in
+ * WatchState by the bulletin source URL, which is the bulletin's
+ * identity: each JMA bulletin file is immutable, so re-fetching
+ * the same URL is the same bulletin and never re-notifies, while
+ * a correction （訂正） is issued as a new file/URL and therefore
+ * notifies once as a correction (its areas/validity may differ;
+ * suppressing it could hide a changed target area). Only
+ * bulletins that were unexpired when snapshotted are stored, and
+ * entries are pruned once validUntil passes, so an expired
+ * bulletin needs no record (it can never notify). Absent in state
+ * files written before tornado support: such a state has no
+ * tornado baseline yet and baselines on its first tornado diff.
+ * No place names or coordinates are stored here.
+ */
+export interface TornadoSnapshotEntry {
+  /** Bulletin code: VPHW50 （竜巻注意） or VPHW51 （目撃情報付き）. */
+  code: TornadoBulletin["code"];
+  /** Bulletin title verbatim, ending in the variant wording. */
+  title: string;
+  /** advisory = 竜巻注意, sighting = 竜巻目撃 (from the title). */
+  variant: TornadoBulletin["variant"];
+  /** published = 発表, correction = 訂正. */
+  kind: TornadoBulletin["kind"];
+  /** ReportDateTime (ISO 8601 with zone). */
+  issuedAt: string;
+  /** ValidDateTime (ISO 8601 with zone); prune after this passes. */
+  validUntil: string;
+  /** 情報番号 (serial), when the bulletin carried one. */
+  serial?: string;
+  /** 発表細分区域 (issuance subdivision areas), name + 6-digit code. */
+  issuanceAreas: Array<{ name: string; code: string }>;
+  /** Bulletin file URL; also the record key in WatchState. */
+  sourceUrl: string;
+}
+
+/**
+ * Persisted per-bulletin record short-heavy-rain state: enough to
+ * dedupe notifications without storing the whole bulletin (no
+ * observations / official headline text). Keyed in WatchState by
+ * the bulletin source URL, separately for the modern VPBS50 and
+ * the parallel transitional VPOA50 generation: each JMA bulletin
+ * file is immutable, so re-fetching the same URL is the same
+ * bulletin and never re-notifies, while a correction or
+ * cancellation is issued as a new file/URL and therefore notifies
+ * once as such. The generations are never paired or merged (core
+ * crossGenerationIdentity is display-only and must not suppress
+ * notifications), so parallel modern/legacy bulletins are two
+ * entries and two events, each labelled by generation. These
+ * bulletins have no expiry: entries are retained under the
+ * bounded rule in snapshotShortHeavyRain (recent window + cap,
+ * fresh-confirmed entries always kept) rather than pruned on a
+ * validUntil. Absent in state files written before short-heavy-
+ * rain support: such a state has no baseline yet and baselines on
+ * its first short-heavy-rain diff. No place names or coordinates
+ * are stored here.
+ */
+export interface ShortHeavyRainSnapshotEntry {
+  /** modern = VPBS50 （気象防災速報）, legacy = VPOA50 （旧形式）. */
+  generation: "modern" | "legacy";
+  /** Bulletin code, matching the source URL: VPBS50 or VPOA50. */
+  code: "VPBS50" | "VPOA50";
+  /** Bulletin title verbatim. */
+  title: string;
+  /** published = 発表, correction = 訂正, cancellation = 取消. */
+  kind: "published" | "correction" | "cancellation";
+  /** EventID verbatim (series identifier within one generation). */
+  eventId: string;
+  /** 情報番号 (serial within the series). */
+  serial: string;
+  /** ReportDateTime (ISO 8601 with zone). */
+  issuedAt: string;
+  /** Control DateTime (ISO 8601, Z). */
+  transmittedAt: string;
+  /** 編集官署 verbatim. */
+  editorialOffice: string;
+  /**
+   * 発表細分区域 (issuance subdivision areas), name + 6-digit
+   * code. Absent for a cancellation, which names no areas.
+   */
+  issuanceAreas?: Array<{ name: string; code: string }>;
+  /** Bulletin file URL; also the record key in WatchState. */
+  sourceUrl: string;
 }
 
 /**
@@ -842,7 +975,14 @@ export interface WatchState {
    * first run or during a configuration change), so its next
    * successful fetch must baseline instead of diffing.
    */
-  baselined?: { warnings: boolean; quakes: boolean; tsunami?: boolean; typhoons?: boolean };
+  baselined?: {
+    warnings: boolean;
+    quakes: boolean;
+    tsunami?: boolean;
+    typhoons?: boolean;
+    tornado?: boolean;
+    shortHeavyRain?: boolean;
+  };
   /** ISO 8601 time this snapshot was taken. */
   updatedAt: string;
   /** Active warnings by warningKey(). */
@@ -882,6 +1022,24 @@ export interface WatchState {
    * reason to stop checking.
    */
   typhoonsCheckedAt?: string;
+  /**
+   * Seen unexpired tornado bulletins by source URL (see
+   * TornadoSnapshotEntry). Absent in state files written before
+   * tornado support: the next tornado diff baselines instead of
+   * diffing. An empty record is a real baseline (feed checked, no
+   * unexpired bulletin confirmed) and is never worded as "no
+   * tornado exists / safe".
+   */
+  tornado?: Record<string, TornadoSnapshotEntry>;
+  /**
+   * Seen record short-heavy-rain bulletins by source URL, both
+   * generations in one record (see ShortHeavyRainSnapshotEntry).
+   * Absent in state files written before short-heavy-rain
+   * support: the next short-heavy-rain diff baselines instead of
+   * diffing. An empty record is a real baseline (feed checked, no
+   * bulletin confirmed) and is never worded as "no rain / safe".
+   */
+  shortHeavyRain?: Record<string, ShortHeavyRainSnapshotEntry>;
   /**
    * Undelivered notifications awaiting retry (see PendingNotification).
    * Omitted when empty; absent in state files written before the
@@ -1079,7 +1237,50 @@ export function snapshotState(
   config: WatchConfig = {},
   tsunami?: TsunamiData,
   typhoons?: TyphoonsData,
+  tornado?: TornadoFeedRead,
+  prevTornado?: Record<string, TornadoSnapshotEntry>,
+  shortHeavyRain?: ShortHeavyRainFeedRead,
+  prevShortHeavyRain?: Record<string, ShortHeavyRainSnapshotEntry>,
 ): WatchState {
+  // No Result channel: malformed tornado data must not advance
+  // state (a corrupt snapshot could swallow a real bulletin or
+  // re-notify a seen one), so refuse it loudly like diffState.
+  if (tornado !== undefined && !isTornadoFeedRead(tornado)) {
+    throw new TypeError(
+      "tornado must carry well-formed TornadoFeedRead data",
+    );
+  }
+  if (
+    prevTornado !== undefined &&
+    (typeof prevTornado !== "object" ||
+      prevTornado === null ||
+      Array.isArray(prevTornado) ||
+      !Object.entries(prevTornado).every(([key, entry]) =>
+        isTornadoSnapshotEntry(entry, key),
+      ))
+  ) {
+    throw new TypeError("prevTornado snapshot is malformed");
+  }
+  // Same fail-closed rule for short-heavy-rain data / snapshot.
+  if (
+    shortHeavyRain !== undefined &&
+    !isShortHeavyRainFeedRead(shortHeavyRain)
+  ) {
+    throw new TypeError(
+      "shortHeavyRain must carry well-formed ShortHeavyRainFeedRead data",
+    );
+  }
+  if (
+    prevShortHeavyRain !== undefined &&
+    (typeof prevShortHeavyRain !== "object" ||
+      prevShortHeavyRain === null ||
+      Array.isArray(prevShortHeavyRain) ||
+      !Object.entries(prevShortHeavyRain).every(([key, entry]) =>
+        isShortHeavyRainSnapshotEntry(entry, key),
+      ))
+  ) {
+    throw new TypeError("prevShortHeavyRain snapshot is malformed");
+  }
   const warningMap: Record<string, WarningSnapshotEntry> = {};
   for (const w of warnings) {
     const entry: WarningSnapshotEntry = { kindName: w.kindName, areaName: w.areaName };
@@ -1104,6 +1305,29 @@ export function snapshotState(
       ? {
           typhoons: snapshotTyphoons(typhoons),
           typhoonsCheckedAt: now.toISOString(),
+        }
+      : {}),
+    // prevTornado is merged in (still-unexpired entries survive an
+    // incomplete or empty read); omitting it snapshots fresh-only,
+    // which is the baseline case. Callers advancing an existing
+    // state must pass prev.tornado so an unexpired bulletin is
+    // never dropped by a partial fetch and re-notified later.
+    ...(tornado !== undefined
+      ? { tornado: snapshotTornado(tornado, prevTornado, now) }
+      : {}),
+    // prevShortHeavyRain is merged in under the bounded retention
+    // rule (seen entries survive an incomplete or empty read);
+    // omitting it snapshots fresh-only, which is the baseline
+    // case. Callers advancing an existing state must pass
+    // prev.shortHeavyRain so a seen bulletin is never dropped by
+    // a partial fetch and re-notified later.
+    ...(shortHeavyRain !== undefined
+      ? {
+          shortHeavyRain: snapshotShortHeavyRain(
+            shortHeavyRain,
+            prevShortHeavyRain,
+            now,
+          ),
         }
       : {}),
   };
@@ -2439,6 +2663,1043 @@ function diffTyphoons(
   return events;
 }
 
+const TORNADO_STATES: TornadoFeedRead["state"][] = [
+  "bulletins-in-feed",
+  "no-bulletin-in-feed",
+  "no-operational-bulletin-inspected",
+];
+
+/**
+ * Bulletin file URL shape core getTornadoBulletins accepts. The
+ * URL is the bulletin's identity (see TornadoSnapshotEntry), so a
+ * bulletin whose source URL is not a JMA VPHW50/51 file -- or whose
+ * code disagrees with the URL -- cannot be deduped reliably and
+ * is refused rather than notified under a guessed identity.
+ */
+const TORNADO_URL_RE =
+  /^https:\/\/www\.data\.jma\.go\.jp\/developer\/xml\/data\/\d{14}_\d+_(VPHW5[01])_\d{6}\.xml$/u;
+
+/** ISO 8601 date-time with an explicit zone (JMA bulletin times). */
+const ISO_DATETIME_RE =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/u;
+
+function isIsoDateTime(v: unknown): v is string {
+  return (
+    typeof v === "string" &&
+    ISO_DATETIME_RE.test(v) &&
+    Number.isFinite(Date.parse(v))
+  );
+}
+
+/**
+ * Slack between a bulletin's source.retrievedAt and the moment
+ * core judged its disposition (the fetch itself). Only used to
+ * avoid refusing a bulletin that expired during its own fetch;
+ * an "expired" claim for a bulletin valid far beyond retrieval,
+ * or an "unexpired" claim already past validUntil at retrieval,
+ * is contradictory and refused.
+ */
+const TORNADO_DISPOSITION_SLACK_MS = 60_000;
+
+function isTornadoAreas(v: unknown): v is TornadoBulletin["issuanceAreas"] {
+  if (!Array.isArray(v) || v.length === 0) return false;
+  const seen = new Set<string>();
+  for (const a of v) {
+    if (
+      typeof a?.name !== "string" ||
+      a.name.trim() === "" ||
+      typeof a?.code !== "string" ||
+      !/^\d{6}$/u.test(a.code) ||
+      seen.has(a.code)
+    ) {
+      return false;
+    }
+    seen.add(a.code);
+  }
+  return true;
+}
+
+/**
+ * Shared field consistency for a tornado bulletin / snapshot
+ * entry: code, variant, kind, title wording, and the
+ * issuedAt < validUntil ordering must all agree. The variant is
+ * read from the title suffix exactly as core does; a title that
+ * does not end in the claimed variant's wording is refused, so a
+ * sighting can never be fabricated (or downgraded) by relabeling.
+ */
+function isTornadoBulletinFields(b: {
+  code?: unknown;
+  title?: unknown;
+  variant?: unknown;
+  kind?: unknown;
+  issuedAt?: unknown;
+  validUntil?: unknown;
+  serial?: unknown;
+  issuanceAreas?: unknown;
+}): boolean {
+  if (b.code !== "VPHW50" && b.code !== "VPHW51") return false;
+  if (b.variant !== "advisory" && b.variant !== "sighting") return false;
+  if (b.kind !== "published" && b.kind !== "correction") return false;
+  const suffix =
+    b.variant === "sighting"
+      ? "気象防災速報（竜巻目撃）"
+      : "気象防災速報（竜巻注意）";
+  if (typeof b.title !== "string" || !b.title.endsWith(suffix)) return false;
+  if (!isIsoDateTime(b.issuedAt) || !isIsoDateTime(b.validUntil)) {
+    return false;
+  }
+  if (Date.parse(b.validUntil) <= Date.parse(b.issuedAt)) return false;
+  if (
+    b.serial !== undefined &&
+    (typeof b.serial !== "string" || !/^\d+$/u.test(b.serial))
+  ) {
+    return false;
+  }
+  return isTornadoAreas(b.issuanceAreas);
+}
+
+/** State-file / prev-snapshot entry check, key included. */
+function isTornadoSnapshotEntry(
+  entry: unknown,
+  key: string,
+): entry is TornadoSnapshotEntry {
+  if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+    return false;
+  }
+  const t = entry as Partial<TornadoSnapshotEntry>;
+  return (
+    typeof t.sourceUrl === "string" &&
+    // The record key must be the identity the entry itself
+    // carries; a mismatched key would corrupt the next diff (a
+    // seen bulletin re-notified, or a new one swallowed).
+    t.sourceUrl === key &&
+    TORNADO_URL_RE.exec(t.sourceUrl)?.[1] === t.code &&
+    isTornadoBulletinFields(t)
+  );
+}
+
+/**
+ * Shape + consistency check for tornado data handed to
+ * diffState/snapshotState. Core getTornadoBulletins guarantees
+ * this; a hand-built payload that does not is refused loudly
+ * (neither function has a Result channel), never read as "no
+ * tornado" and never allowed to advance state. Counts must agree
+ * with the bulletin list (bulletins + skippedNonOperational =
+ * fetched, fetched + uncheckedEntries = matchingEntries), the
+ * feed state must agree with what was actually inspected, and
+ * each bulletin's disposition must agree with its validUntil at
+ * retrieval time. A non-通常 (training/test) bulletin is refused:
+ * core excludes them, so one appearing here must never reach a
+ * notification as a real tornado bulletin.
+ */
+function isTornadoFeedRead(d: unknown): d is TornadoFeedRead {
+  if (typeof d !== "object" || d === null || Array.isArray(d)) return false;
+  const data = d as Partial<TornadoFeedRead>;
+  const isCount = (v: unknown): v is number =>
+    Number.isInteger(v) && (v as number) >= 0;
+  if (
+    !TORNADO_STATES.includes(data.state as TornadoFeedRead["state"]) ||
+    !Array.isArray(data.bulletins) ||
+    !isCount(data.matchingEntries) ||
+    !isCount(data.fetched) ||
+    !isCount(data.uncheckedEntries) ||
+    !isCount(data.skippedNonOperational) ||
+    typeof data.interpretation !== "string" ||
+    data.interpretation.trim() === ""
+  ) {
+    return false;
+  }
+  if (
+    data.fetched > data.matchingEntries ||
+    data.uncheckedEntries !== data.matchingEntries - data.fetched ||
+    data.skippedNonOperational > data.fetched ||
+    data.bulletins.length !== data.fetched - data.skippedNonOperational
+  ) {
+    return false;
+  }
+  // State must agree with the inspected entries: bulletins present
+  // is the only "bulletins-in-feed"; no matching entries at all is
+  // the only "no-bulletin-in-feed"; matching entries that were all
+  // non-operational (or unchecked) is neither of those.
+  const expectedState =
+    data.bulletins.length > 0
+      ? "bulletins-in-feed"
+      : data.matchingEntries === 0
+        ? "no-bulletin-in-feed"
+        : "no-operational-bulletin-inspected";
+  if (data.state !== expectedState) return false;
+  const seen = new Set<string>();
+  for (const b of data.bulletins) {
+    if (typeof b !== "object" || b === null || Array.isArray(b)) {
+      return false;
+    }
+    const bulletin = b as Partial<TornadoBulletin> & { status?: unknown };
+    if (
+      !isTornadoBulletinFields(bulletin) ||
+      (bulletin.disposition !== "unexpired" &&
+        bulletin.disposition !== "expired") ||
+      // Core drops 訓練/試験 bulletins before they can appear
+      // here; a status field claiming otherwise is refused.
+      (bulletin.status !== undefined && bulletin.status !== "通常") ||
+      !isValidAttribution(bulletin.source) ||
+      // Core stamps the bulletin source with its ReportDateTime.
+      bulletin.source.publishedAt !== bulletin.issuedAt ||
+      TORNADO_URL_RE.exec(bulletin.source.url)?.[1] !== bulletin.code ||
+      seen.has(bulletin.source.url)
+    ) {
+      return false;
+    }
+    seen.add(bulletin.source.url);
+    const retrievedMs = Date.parse(bulletin.source.retrievedAt);
+    const issuedMs = Date.parse(bulletin.issuedAt as string);
+    const validMs = Date.parse(bulletin.validUntil as string);
+    if (issuedMs > retrievedMs + TORNADO_DISPOSITION_SLACK_MS) {
+      return false;
+    }
+    if (bulletin.disposition === "unexpired" && validMs <= retrievedMs) {
+      return false;
+    }
+    if (
+      bulletin.disposition === "expired" &&
+      validMs > retrievedMs + TORNADO_DISPOSITION_SLACK_MS
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Snapshot record for freshly fetched tornado data, merged over
+ * the previous record. Fail-closed retention: a previous entry
+ * whose validUntil has not passed at `now` is kept even when this
+ * read did not confirm it again -- disappearance from the feed,
+ * an empty feed, unchecked entries, and an all-non-operational
+ * read prove nothing about a still-valid bulletin, and dropping
+ * it would re-notify it if it reappears. Entries are pruned only
+ * once validUntil has passed (or this read confirms the same
+ * bulletin expired). Fresh expired bulletins are not stored:
+ * they never notify, so they need no dedupe record.
+ */
+function snapshotTornado(
+  data: TornadoFeedRead,
+  prev: Record<string, TornadoSnapshotEntry> | undefined,
+  now: Date,
+): Record<string, TornadoSnapshotEntry> {
+  const nowMs = now.getTime();
+  const record: Record<string, TornadoSnapshotEntry> = {};
+  for (const [key, entry] of Object.entries(prev ?? {})) {
+    if (Date.parse(entry.validUntil) > nowMs) {
+      record[key] = {
+        ...entry,
+        issuanceAreas: entry.issuanceAreas.map((a) => ({ ...a })),
+      };
+    }
+  }
+  for (const b of data.bulletins) {
+    const key = b.source.url;
+    if (b.disposition === "expired" || Date.parse(b.validUntil) <= nowMs) {
+      delete record[key];
+      continue;
+    }
+    const entry: TornadoSnapshotEntry = {
+      code: b.code,
+      title: b.title,
+      variant: b.variant,
+      kind: b.kind,
+      issuedAt: b.issuedAt,
+      validUntil: b.validUntil,
+      issuanceAreas: b.issuanceAreas.map((a) => ({ ...a })),
+      sourceUrl: b.source.url,
+    };
+    if (b.serial !== undefined) entry.serial = b.serial;
+    record[key] = entry;
+  }
+  return record;
+}
+
+function tornadoEvent(
+  b: TornadoBulletin,
+  data: TornadoFeedRead,
+  places?: RegisteredPlace[],
+): WatchEvent {
+  const names = places?.map((place) => place.name);
+  const prefix = names?.length ? `[${names.join("・")}] ` : "";
+  const sighting = b.variant === "sighting";
+  const label = sighting
+    ? "気象防災速報（竜巻目撃）"
+    : "気象防災速報（竜巻注意）";
+  // Titles stay bounded (Discord): list a few areas, summarize rest.
+  const areaNames = b.issuanceAreas.map((a) => a.name);
+  const areaList =
+    areaNames.length > 5
+      ? `${areaNames.slice(0, 5).join("、")}、他${areaNames.length - 5}件`
+      : areaNames.join("、");
+  const lines: string[] = [];
+  if (b.kind === "correction") {
+    lines.push(
+      `${label}の訂正電文を確認しました。訂正前の内容とは対象区域や` +
+        "有効期限が変わっている場合があるため、この電文と最新の" +
+        "公式情報を確認してください。",
+    );
+  }
+  lines.push(
+    sighting
+      ? "発表細分区域内で竜巻が目撃されたとの情報です。頑丈な建物の中など" +
+          "安全な場所へ避難し、窓から離れてください。"
+      : "竜巻が発生しやすい気象状況になっています。空の様子に注意し、" +
+          "頑丈な建物の中など安全な場所へ避難できるよう備えてください。",
+  );
+  lines.push(
+    `発表細分区域: ${b.issuanceAreas
+      .map((a) => `${a.name}（${a.code}）`)
+      .join("、")}`,
+  );
+  lines.push(
+    "発表細分区域は竜巻の発生地点そのものではありません。区域内の" +
+      "どこで発生するか（目撃の場合はどこで目撃されたか）はこの" +
+      "情報では特定できません。",
+  );
+  lines.push(`発表時刻: ${b.issuedAt} / 有効期限: ${b.validUntil}`);
+  lines.push(
+    "有効期限を過ぎるとこの電文は失効します。継続する場合は" +
+      "再発表されます。期限切れ・未掲載・未取得は危険がないことを" +
+      "意味しません。",
+  );
+  if (data.uncheckedEntries > 0) {
+    lines.push(
+      `※フィード内の竜巻電文のうち${data.uncheckedEntries}件は` +
+        "未確認です。他の区域で発表がないとは言えません。",
+    );
+  }
+  if (names?.length) {
+    lines.push(
+      "（発表細分区域と登録地点の対応はこの情報では判定できないため、" +
+        "登録地点で絞り込まず通知しています）",
+    );
+  }
+  lines.push(`取得時刻: ${b.source.retrievedAt}`);
+  return {
+    kind: "tornado",
+    // Bulletin URL identity: re-diffing the same bulletin is the
+    // same event (pending-queue dedupe included); a correction
+    // arrives under a new URL and is a distinct event.
+    key: `tornado|${b.source.url}`,
+    ...(names?.length ? { places: names } : {}),
+    title:
+      prefix +
+      (b.kind === "correction" ? `訂正: ${label}: ${areaList}` : `${label}: ${areaList}`),
+    body: lines.join("\n"),
+    source: b.source,
+    occurredAt: b.issuedAt,
+    // Urgency follows the existing tiers: a sighting is a
+    // confirmed occurrence, like a 津波警報 / 特別警報 (critical);
+    // an advisory says conditions favour formation, short-fused
+    // (~1h validity) unlike a routine 注意報 (quiet), so it sits
+    // with 警報 / 津波注意報 (normal). Nationwide and unfiltered
+    // like tsunami, so distance to a place never lowers it.
+    urgency: sighting ? "critical" : "normal",
+  };
+}
+
+/**
+ * Diff tornado bulletins against the previous snapshot.
+ *
+ * Events: only a newly confirmed unexpired bulletin (its source
+ * URL not in the previous snapshot). A correction is a new URL,
+ * so it notifies once as a correction. Deliberately no event
+ * for: a bulletin first seen already expired, a bulletin
+ * disappearing from the feed, "no bulletin in feed", unchecked
+ * entries, and a read whose inspected entries were all
+ * non-operational -- none of those proves there is no tornado,
+ * and none is worded as safe. Baseline (first run, legacy state
+ * without a tornado snapshot, or an unbaselined flag) is silent
+ * unless notifyInitial, and then only for unexpired bulletins.
+ * Places never filter these events: the issuance subdivision
+ * areas do not correspond to a place's forecast area, so
+ * suppressing by place could silence a short-fused alert; every
+ * place is tagged with that caveat instead.
+ */
+function diffTornado(
+  prev: WatchState | null,
+  data: TornadoFeedRead,
+  options: {
+    notifyInitial?: boolean;
+    baseline?: boolean;
+    places?: RegisteredPlace[];
+  } = {},
+): WatchEvent[] {
+  const baseline =
+    prev === null ||
+    options.baseline === true ||
+    prev.tornado === undefined ||
+    prev.baselined?.tornado === false;
+  const events: WatchEvent[] = [];
+  for (const b of data.bulletins) {
+    if (b.disposition !== "unexpired") continue;
+    if (baseline) {
+      if (options.notifyInitial) {
+        events.push(tornadoEvent(b, data, options.places));
+      }
+      continue;
+    }
+    if (!(b.source.url in prev!.tornado!)) {
+      events.push(tornadoEvent(b, data, options.places));
+    }
+  }
+  return events;
+}
+
+type ModernRainBulletin = ShortHeavyRainFeedRead["bulletins"][number];
+type LegacyRainBulletin = ShortHeavyRainFeedRead["legacyBulletins"][number];
+type AnyRainBulletin = ModernRainBulletin | LegacyRainBulletin;
+type RainGeneration = ShortHeavyRainSnapshotEntry["generation"];
+
+const SHORT_HEAVY_RAIN_STATES: ShortHeavyRainFeedRead["state"][] = [
+  "bulletins-in-feed",
+  "no-record-rain-in-inspected-documents",
+  "no-supported-bulletin-in-feed",
+];
+
+/**
+ * Bulletin file URL shapes core getShortHeavyRainBulletins
+ * accepts. The URL is the bulletin's identity (see
+ * ShortHeavyRainSnapshotEntry), separately per generation, so a
+ * bulletin whose source URL is not a JMA VPBS50/VPOA50 file of
+ * the claimed generation cannot be deduped reliably and is
+ * refused rather than notified under a guessed identity.
+ */
+const SHORT_HEAVY_RAIN_URL_RE: Record<RainGeneration, RegExp> = {
+  modern:
+    /^https:\/\/www\.data\.jma\.go\.jp\/developer\/xml\/data\/\d{14}_\d+_VPBS50_\d{6}\.xml$/u,
+  legacy:
+    /^https:\/\/www\.data\.jma\.go\.jp\/developer\/xml\/data\/\d{14}_\d+_VPOA50_\d{6}\.xml$/u,
+};
+
+const SHORT_HEAVY_RAIN_TITLE_SUFFIX: Record<RainGeneration, string> = {
+  modern: "気象防災速報（記録的短時間大雨）",
+  legacy: "記録的短時間大雨情報",
+};
+
+/**
+ * Slack between a bulletin's source.retrievedAt and its issued /
+ * transmitted times. Core refuses bulletins stamped in the future
+ * at parse time; a small slack avoids refusing a bulletin whose
+ * retrieval stamp was taken just before its own fetch finished,
+ * while a bulletin issued long after retrieval is contradictory
+ * and refused.
+ */
+const SHORT_HEAVY_RAIN_TIME_SLACK_MS = 60_000;
+
+/**
+ * Retention for seen short-heavy-rain bulletins. Unlike tornado
+ * bulletins these carry no expiry, so the snapshot cannot prune
+ * on validUntil; instead an entry is kept while it is confirmed
+ * by the current read, or was issued within this window before
+ * `now`, and the record is capped at the most recent
+ * MAX_SEEN_SHORT_HEAVY_RAIN entries (fresh-confirmed entries are
+ * always kept, so a bulletin still being fetched can never be
+ * pruned and re-notified in a loop). The window is far longer
+ * than the extra_l feed's residence time and the cap is far
+ * above core's per-cycle fetch budget (8 documents across both
+ * generations), so a pruned entry is one that has long left the
+ * feed: pruning cannot cause a re-notification flood, and the
+ * worst case for a bulletin that somehow reappears after pruning
+ * is a single repeat notification, after which it is recorded
+ * again. A bulletin first seen issued longer ago than this
+ * window before its retrieval is feed residue and never
+ * notifies (see diffShortHeavyRain).
+ */
+const SHORT_HEAVY_RAIN_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const MAX_SEEN_SHORT_HEAVY_RAIN = 500;
+
+/** Bounded display text as core guarantees it (no control chars). */
+function isRainDisplayText(v: unknown, maxLength = 240): v is string {
+  return (
+    typeof v === "string" &&
+    v.trim().length > 0 &&
+    v.length <= maxLength &&
+    !CONTROL_CHARS.test(v)
+  );
+}
+
+function isRainAreas(v: unknown): v is Array<{ name: string; code: string }> {
+  if (!Array.isArray(v) || v.length === 0) return false;
+  const seen = new Set<string>();
+  for (const a of v) {
+    if (
+      !isRainDisplayText(a?.name) ||
+      typeof a?.code !== "string" ||
+      !/^\d{6}$/u.test(a.code) ||
+      seen.has(a.code)
+    ) {
+      return false;
+    }
+    seen.add(a.code);
+  }
+  return true;
+}
+
+/**
+ * Shared field consistency for a short-heavy-rain bulletin /
+ * snapshot entry: generation, code, kind, title wording, serial,
+ * and timestamps must all agree. The title must end in the
+ * claimed generation's product wording exactly as core requires,
+ * so a bulletin of another VPBS50 product (e.g. 線状降水帯） or
+ * the other generation can never be relabelled as record rain.
+ * A cancellation names no issuance areas; a published/correction
+ * bulletin must name them.
+ */
+function isShortHeavyRainFields(b: {
+  generation?: unknown;
+  code?: unknown;
+  title?: unknown;
+  kind?: unknown;
+  eventId?: unknown;
+  serial?: unknown;
+  issuedAt?: unknown;
+  transmittedAt?: unknown;
+  editorialOffice?: unknown;
+  issuanceAreas?: unknown;
+}): boolean {
+  if (b.generation !== "modern" && b.generation !== "legacy") return false;
+  if (b.code !== (b.generation === "modern" ? "VPBS50" : "VPOA50")) {
+    return false;
+  }
+  if (
+    b.kind !== "published" &&
+    b.kind !== "correction" &&
+    b.kind !== "cancellation"
+  ) {
+    return false;
+  }
+  if (
+    typeof b.title !== "string" ||
+    !b.title.endsWith(SHORT_HEAVY_RAIN_TITLE_SUFFIX[b.generation]) ||
+    !isRainDisplayText(b.title)
+  ) {
+    return false;
+  }
+  if (!isRainDisplayText(b.eventId) || !isRainDisplayText(b.editorialOffice)) {
+    return false;
+  }
+  if (typeof b.serial !== "string" || !/^[1-9]\d*$/u.test(b.serial)) {
+    return false;
+  }
+  if (!isIsoDateTime(b.issuedAt) || !isIsoDateTime(b.transmittedAt)) {
+    return false;
+  }
+  // Core stamps transmission in UTC for both generations, and a
+  // modern bulletin's report time never follows its transmission
+  // (the legacy sample does, so legacy order is not required).
+  if (!(b.transmittedAt as string).endsWith("Z")) return false;
+  if (
+    b.generation === "modern" &&
+    Date.parse(b.issuedAt as string) > Date.parse(b.transmittedAt as string)
+  ) {
+    return false;
+  }
+  return b.kind === "cancellation"
+    ? b.issuanceAreas === undefined
+    : isRainAreas(b.issuanceAreas);
+}
+
+/** State-file / prev-snapshot entry check, key included. */
+function isShortHeavyRainSnapshotEntry(
+  entry: unknown,
+  key: string,
+): entry is ShortHeavyRainSnapshotEntry {
+  if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+    return false;
+  }
+  const t = entry as Partial<ShortHeavyRainSnapshotEntry>;
+  return (
+    typeof t.sourceUrl === "string" &&
+    // The record key must be the identity the entry itself
+    // carries; a mismatched key would corrupt the next diff (a
+    // seen bulletin re-notified, or a new one swallowed).
+    t.sourceUrl === key &&
+    (t.generation === "modern" || t.generation === "legacy") &&
+    SHORT_HEAVY_RAIN_URL_RE[t.generation].test(t.sourceUrl) &&
+    isShortHeavyRainFields(t)
+  );
+}
+
+/** One modern observation as core guarantees it (see core types). */
+function isRainObservation(v: unknown, issuedAt: string): boolean {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
+  const o = v as Record<string, unknown>;
+  if (
+    !isIsoDateTime(o.endedAt) ||
+    Date.parse(o.endedAt) > Date.parse(issuedAt) ||
+    typeof o.millimeters !== "number" ||
+    !Number.isFinite(o.millimeters) ||
+    o.millimeters < 0 ||
+    o.millimeters > 10_000 ||
+    !isRainDisplayText(o.description)
+  ) {
+    return false;
+  }
+  const location = o.location as Record<string, unknown> | null;
+  if (typeof location !== "object" || location === null) return false;
+  if (o.kind === "analyzed") {
+    // Analyzed rainfall is never exact and names a municipality
+    // (7-digit code), optionally as its vicinity （付近）.
+    return (
+      (o.qualifier === "about" || o.qualifier === "at-least") &&
+      isRainDisplayText(location.name) &&
+      typeof location.code === "string" &&
+      /^\d{7}$/u.test(location.code) &&
+      typeof location.vicinity === "boolean"
+    );
+  }
+  if (o.kind === "measured") {
+    // A station measurement is exact and names an AMeDAS station
+    // (5-digit number) with its prefecture.
+    return (
+      o.qualifier === "exact" &&
+      isRainDisplayText(location.name) &&
+      typeof location.code === "string" &&
+      /^\d{5}$/u.test(location.code) &&
+      isRainDisplayText(location.prefecture)
+    );
+  }
+  return false;
+}
+
+function isShortHeavyRainBulletin(
+  b: unknown,
+  generation: RainGeneration,
+  seen: Set<string>,
+): b is AnyRainBulletin {
+  if (typeof b !== "object" || b === null || Array.isArray(b)) return false;
+  const bulletin = b as Partial<AnyRainBulletin> & {
+    status?: unknown;
+    dataStatus?: unknown;
+    observations?: unknown;
+    officialHeadline?: unknown;
+  };
+  if (
+    !isShortHeavyRainFields({ ...bulletin, generation, code: generation === "modern" ? "VPBS50" : "VPOA50" }) ||
+    // Core drops 訓練/試験 bulletins before they can appear here;
+    // a status claim otherwise must never reach a notification as
+    // a real record-rain bulletin.
+    (bulletin.status !== undefined && bulletin.status !== "通常") ||
+    bulletin.dataStatus !== undefined ||
+    !isValidAttribution(bulletin.source) ||
+    // Core stamps the bulletin source with its ReportDateTime.
+    bulletin.source.publishedAt !== bulletin.issuedAt ||
+    !SHORT_HEAVY_RAIN_URL_RE[generation].test(bulletin.source.url) ||
+    seen.has(bulletin.source.url)
+  ) {
+    return false;
+  }
+  const retrievedMs = Date.parse(bulletin.source.retrievedAt);
+  if (
+    Date.parse(bulletin.issuedAt as string) >
+      retrievedMs + SHORT_HEAVY_RAIN_TIME_SLACK_MS ||
+    Date.parse(bulletin.transmittedAt as string) >
+      retrievedMs + SHORT_HEAVY_RAIN_TIME_SLACK_MS
+  ) {
+    return false;
+  }
+  if (bulletin.kind === "cancellation") {
+    // A cancellation carries no areas, observations, or headline.
+    if (
+      bulletin.observations !== undefined ||
+      bulletin.officialHeadline !== undefined
+    ) {
+      return false;
+    }
+  } else if (generation === "modern") {
+    if (
+      bulletin.officialHeadline !== undefined ||
+      !Array.isArray(bulletin.observations) ||
+      bulletin.observations.length === 0 ||
+      !bulletin.observations.every((o) =>
+        isRainObservation(o, bulletin.issuedAt as string),
+      )
+    ) {
+      return false;
+    }
+  } else if (
+    bulletin.observations !== undefined ||
+    typeof bulletin.officialHeadline !== "string" ||
+    bulletin.officialHeadline.trim() === "" ||
+    bulletin.officialHeadline.length > 6000 ||
+    /[\u0000-\u0008\u000b-\u001f\u007f]/u.test(bulletin.officialHeadline)
+  ) {
+    return false;
+  }
+  seen.add(bulletin.source.url);
+  return true;
+}
+
+/**
+ * Shape + consistency check for short-heavy-rain data handed to
+ * diffState/snapshotState. Core getShortHeavyRainBulletins
+ * guarantees this; a hand-built payload that does not is refused
+ * loudly (neither function has a Result channel), never read as
+ * "no rain" and never allowed to advance state. Counts must agree
+ * per generation (fetched + unchecked = matching, bulletins are a
+ * subset of fetched documents -- the rest were other VPBS50
+ * products or non-operational), the shared 8-document fetch
+ * budget must hold, the feed state must agree with what was
+ * actually inspected, the deprecated unsupportedLegacyEntries
+ * alias must equal uncheckedLegacyEntries, and
+ * crossGenerationIdentity must agree with which generations were
+ * observed (its pairs, when present, must reference bulletins in
+ * this read; they are display-only and never suppress events).
+ * A non-通常 (training/test) bulletin is refused.
+ */
+function isShortHeavyRainFeedRead(d: unknown): d is ShortHeavyRainFeedRead {
+  if (typeof d !== "object" || d === null || Array.isArray(d)) return false;
+  const data = d as Partial<ShortHeavyRainFeedRead>;
+  const isCount = (v: unknown): v is number =>
+    Number.isInteger(v) && (v as number) >= 0;
+  if (
+    !SHORT_HEAVY_RAIN_STATES.includes(
+      data.state as ShortHeavyRainFeedRead["state"],
+    ) ||
+    !Array.isArray(data.bulletins) ||
+    !Array.isArray(data.legacyBulletins) ||
+    !isCount(data.matchingEntries) ||
+    !isCount(data.fetched) ||
+    !isCount(data.uncheckedEntries) ||
+    !isCount(data.legacyMatchingEntries) ||
+    !isCount(data.legacyFetched) ||
+    !isCount(data.uncheckedLegacyEntries) ||
+    !isCount(data.unsupportedLegacyEntries) ||
+    typeof data.interpretation !== "string" ||
+    data.interpretation.trim() === ""
+  ) {
+    return false;
+  }
+  if (
+    data.fetched > data.matchingEntries ||
+    data.uncheckedEntries !== data.matchingEntries - data.fetched ||
+    data.legacyFetched > data.legacyMatchingEntries ||
+    data.uncheckedLegacyEntries !==
+      data.legacyMatchingEntries - data.legacyFetched ||
+    data.unsupportedLegacyEntries !== data.uncheckedLegacyEntries ||
+    // Core inspects at most 8 documents across both generations.
+    data.fetched + data.legacyFetched > 8 ||
+    data.bulletins.length > data.fetched ||
+    data.legacyBulletins.length > data.legacyFetched
+  ) {
+    return false;
+  }
+  // State must agree with the inspected documents: any bulletin
+  // is the only "bulletins-in-feed"; inspected documents with no
+  // record-rain bulletin is "no-record-rain-in-inspected-
+  // documents" (never "no rain"); nothing inspected at all is
+  // "no-supported-bulletin-in-feed".
+  const expectedState =
+    data.bulletins.length + data.legacyBulletins.length > 0
+      ? "bulletins-in-feed"
+      : data.fetched + data.legacyFetched > 0
+        ? "no-record-rain-in-inspected-documents"
+        : "no-supported-bulletin-in-feed";
+  if (data.state !== expectedState) return false;
+  const seen = new Set<string>();
+  for (const b of data.bulletins) {
+    if (!isShortHeavyRainBulletin(b, "modern", seen)) return false;
+  }
+  for (const b of data.legacyBulletins) {
+    if (!isShortHeavyRainBulletin(b, "legacy", seen)) return false;
+  }
+  const identity = data.crossGenerationIdentity as
+    | ShortHeavyRainFeedRead["crossGenerationIdentity"]
+    | undefined;
+  if (typeof identity !== "object" || identity === null) return false;
+  if (data.bulletins.length === 0 || data.legacyBulletins.length === 0) {
+    return identity.state === "one-or-both-formats-unobserved";
+  }
+  if (identity.state !== "unresolved" || !Array.isArray(identity.sharedMetadata)) {
+    return false;
+  }
+  const modernUrls = new Set(data.bulletins.map((b) => b.source.url));
+  const legacyUrls = new Set(data.legacyBulletins.map((b) => b.source.url));
+  const pairs = new Set<string>();
+  for (const pair of identity.sharedMetadata) {
+    if (
+      typeof pair?.modernUrl !== "string" ||
+      typeof pair?.legacyUrl !== "string" ||
+      !modernUrls.has(pair.modernUrl) ||
+      !legacyUrls.has(pair.legacyUrl) ||
+      pairs.has(pair.modernUrl + "\0" + pair.legacyUrl)
+    ) {
+      return false;
+    }
+    pairs.add(pair.modernUrl + "\0" + pair.legacyUrl);
+  }
+  return true;
+}
+
+/**
+ * Snapshot record for freshly fetched short-heavy-rain data,
+ * merged over the previous record under the bounded retention
+ * rule (see SHORT_HEAVY_RAIN_RETENTION_MS). Fail-closed
+ * retention: a previous entry inside the window is kept even
+ * when this read did not confirm it again -- disappearance from
+ * the feed, an empty feed, unchecked entries, and a
+ * no-record/no-supported read prove nothing about a seen
+ * bulletin, and dropping it would re-notify it if it reappears.
+ * Entries confirmed by this read are always kept, whatever their
+ * age, so pruning can never make a still-fetched bulletin
+ * re-notify.
+ */
+function snapshotShortHeavyRain(
+  data: ShortHeavyRainFeedRead,
+  prev: Record<string, ShortHeavyRainSnapshotEntry> | undefined,
+  now: Date,
+): Record<string, ShortHeavyRainSnapshotEntry> {
+  const nowMs = now.getTime();
+  const fresh = new Set<string>();
+  const record: Record<string, ShortHeavyRainSnapshotEntry> = {};
+  const add = (
+    b: AnyRainBulletin,
+    generation: RainGeneration,
+  ): void => {
+    const entry: ShortHeavyRainSnapshotEntry = {
+      generation,
+      code: generation === "modern" ? "VPBS50" : "VPOA50",
+      title: b.title,
+      kind: b.kind,
+      eventId: b.eventId,
+      serial: b.serial,
+      issuedAt: b.issuedAt,
+      transmittedAt: b.transmittedAt,
+      editorialOffice: b.editorialOffice,
+      sourceUrl: b.source.url,
+    };
+    if (b.kind !== "cancellation") {
+      entry.issuanceAreas = b.issuanceAreas.map((a) => ({ ...a }));
+    }
+    record[b.source.url] = entry;
+    fresh.add(b.source.url);
+  };
+  for (const b of data.bulletins) add(b, "modern");
+  for (const b of data.legacyBulletins) add(b, "legacy");
+  for (const [key, entry] of Object.entries(prev ?? {})) {
+    if (key in record) continue;
+    if (nowMs - Date.parse(entry.issuedAt) <= SHORT_HEAVY_RAIN_RETENTION_MS) {
+      record[key] = {
+        ...entry,
+        ...(entry.issuanceAreas
+          ? { issuanceAreas: entry.issuanceAreas.map((a) => ({ ...a })) }
+          : {}),
+      };
+    }
+  }
+  const keys = Object.keys(record);
+  if (keys.length > MAX_SEEN_SHORT_HEAVY_RAIN) {
+    // Keep every fresh-confirmed entry plus the most recently
+    // issued others, up to the cap. Fresh entries number at most
+    // core's 8-document budget, so the cap always has room.
+    const others = keys
+      .filter((key) => !fresh.has(key))
+      .sort(
+        (a, b) =>
+          Date.parse(record[b].issuedAt) - Date.parse(record[a].issuedAt) ||
+          a.localeCompare(b),
+      );
+    const keep = new Set([
+      ...fresh,
+      ...others.slice(0, MAX_SEEN_SHORT_HEAVY_RAIN - fresh.size),
+    ]);
+    for (const key of keys) {
+      if (!keep.has(key)) delete record[key];
+    }
+  }
+  return record;
+}
+
+function shortHeavyRainEvent(
+  b: AnyRainBulletin,
+  generation: RainGeneration,
+  data: ShortHeavyRainFeedRead,
+  places?: RegisteredPlace[],
+): WatchEvent {
+  const names = places?.map((place) => place.name);
+  const prefix = names?.length ? `[${names.join("・")}] ` : "";
+  const label =
+    generation === "modern"
+      ? "気象防災速報（記録的短時間大雨）"
+      : "記録的短時間大雨情報（旧形式VPOA50）";
+  const areas = b.kind === "cancellation" ? [] : b.issuanceAreas;
+  // Titles stay bounded (Discord): list a few areas, summarize rest.
+  const areaNames = areas.map((a) => a.name);
+  const areaList =
+    areaNames.length > 5
+      ? `${areaNames.slice(0, 5).join("、")}、他${areaNames.length - 5}件`
+      : areaNames.join("、");
+  const lines: string[] = [];
+  if (b.kind === "correction") {
+    lines.push(
+      `${label}の訂正電文を確認しました。訂正前の内容とは対象区域や` +
+        "観測内容が変わっている場合があるため、この電文と最新の" +
+        "公式情報を確認してください。",
+    );
+  }
+  if (b.kind === "cancellation") {
+    lines.push(
+      `${label}の取消電文を確認しました。取消は安全・降雨の終了・` +
+        "警報の解除を意味しません。最新の公式情報を確認してください。",
+    );
+  } else {
+    lines.push(
+      "記録的な短時間の大雨が観測されたとの速報です。浸水・洪水・" +
+        "土砂災害に警戒し、自治体・気象庁の公式情報を確認してください。",
+    );
+    lines.push(
+      `発表細分区域: ${areas.map((a) => `${a.name}（${a.code}）`).join("、")}`,
+    );
+    if (generation === "modern") {
+      for (const o of (b as ModernRainBulletin & { kind: "published" | "correction" })
+        .observations) {
+        const amount =
+          o.qualifier === "about"
+            ? `約${o.millimeters}mm`
+            : o.qualifier === "at-least"
+              ? `${o.millimeters}mm以上`
+              : `${o.millimeters}mm`;
+        lines.push(
+          o.kind === "analyzed"
+            ? `解析雨量: ${o.location.name}${o.location.vicinity ? "付近" : ""}で` +
+                `${o.endedAt}までの1時間に${amount}（${o.description}）`
+            : `観測値: ${o.location.prefecture} ${o.location.name}` +
+                `（アメダス${o.location.code}）で${o.endedAt}までの1時間に` +
+                `${amount}（${o.description}）`,
+        );
+      }
+    } else {
+      lines.push(
+        `公式発表文: ${(b as LegacyRainBulletin & { kind: "published" | "correction" }).officialHeadline}`,
+      );
+    }
+    lines.push(
+      "発表細分区域は観測地点そのものではなく、区域内のどこが" +
+        "危険か・現在の降雨状況はこの情報では特定できません。",
+    );
+  }
+  lines.push(`発表時刻: ${b.issuedAt}（${b.editorialOffice}）`);
+  lines.push(
+    "この電文に有効期限はありません。未掲載・取消・未取得は安全や" +
+      "降雨の終了を意味しません。",
+  );
+  lines.push(
+    "新形式（VPBS50）と旧形式（VPOA50）は並行配信されており、" +
+      "同一事象かどうかは照合せず別電文として通知しています。",
+  );
+  const unchecked = data.uncheckedEntries + data.uncheckedLegacyEntries;
+  if (unchecked > 0) {
+    lines.push(
+      `※フィード内の記録的短時間大雨関連電文のうち${unchecked}件は` +
+        "未確認です。他の区域で発表がないとは言えません。",
+    );
+  }
+  if (names?.length) {
+    lines.push(
+      "（発表細分区域と登録地点の対応はこの情報では判定できないため、" +
+        "登録地点で絞り込まず通知しています）",
+    );
+  }
+  lines.push(`取得時刻: ${b.source.retrievedAt}`);
+  return {
+    kind: "short-heavy-rain",
+    // Bulletin URL identity, per generation: re-diffing the same
+    // bulletin is the same event (pending-queue dedupe included);
+    // a correction/cancellation, and the parallel other-generation
+    // bulletin, arrive under new URLs and are distinct events.
+    key: `short-heavy-rain|${b.source.url}`,
+    ...(names?.length ? { places: names } : {}),
+    title:
+      prefix +
+      (b.kind === "correction"
+        ? `訂正: ${label}: ${areaList}`
+        : b.kind === "cancellation"
+          ? `取消: ${label}`
+          : `${label}: ${areaList}`),
+    body: lines.join("\n"),
+    source: b.source,
+    occurredAt: b.issuedAt,
+    // Urgency follows the existing tiers: a published/correction
+    // bulletin reports observed extreme rain (~100mm/h class),
+    // like a 大雨警報 / 竜巻注意 (normal). It is not critical like
+    // a 竜巻目撃 / 特別警報: it is an observation report for a
+    // subdivision area, nationwide and unfiltered, with the
+    // parallel generation notifying separately, so the strongest
+    // tier would double-ring for every bulletin while the
+    // accompanying warnings carry their own tiers. A cancellation
+    // is one step calmer (quiet, like a cleared warning) and is
+    // never worded as an all-clear.
+    urgency: b.kind === "cancellation" ? "quiet" : "normal",
+  };
+}
+
+/**
+ * Diff record short-heavy-rain bulletins against the previous
+ * snapshot.
+ *
+ * Events: only a newly confirmed bulletin (its source URL not in
+ * the previous snapshot), per generation -- a correction and a
+ * cancellation are new URLs and notify once as such, and the
+ * parallel modern/legacy bulletins each notify once labelled by
+ * generation (crossGenerationIdentity never suppresses either).
+ * Deliberately no event for: a bulletin first seen issued longer
+ * than the retention window before its retrieval (feed residue;
+ * these bulletins have no expiry, so without this an old bulletin
+ * surfacing in the feed would notify as if current), a bulletin
+ * disappearing from the feed, "no supported bulletin in feed",
+ * "no record rain in inspected documents", and unchecked
+ * entries -- none of those proves there is no rain, and none is
+ * worded as safe. Baseline (first run, legacy state without a
+ * shortHeavyRain snapshot, or an unbaselined flag) is silent
+ * unless notifyInitial; notifyInitial notifies the bulletins
+ * present at baseline that are still recent (same residue rule),
+ * because the opt-in asks what is happening now and a recent
+ * observed extreme-rain report is still relevant, while the
+ * per-cycle fetch budget (8 documents) bounds any flood. Places
+ * never filter these events: the issuance subdivision areas do
+ * not correspond to a place's forecast area or municipality, so
+ * suppressing by place could silence an observed extreme-rain
+ * report; every place is tagged with that caveat instead.
+ */
+function diffShortHeavyRain(
+  prev: WatchState | null,
+  data: ShortHeavyRainFeedRead,
+  options: {
+    notifyInitial?: boolean;
+    baseline?: boolean;
+    places?: RegisteredPlace[];
+  } = {},
+): WatchEvent[] {
+  const baseline =
+    prev === null ||
+    options.baseline === true ||
+    prev.shortHeavyRain === undefined ||
+    prev.baselined?.shortHeavyRain === false;
+  const events: WatchEvent[] = [];
+  const consider = (b: AnyRainBulletin, generation: RainGeneration): void => {
+    const ageMs =
+      Date.parse(b.source.retrievedAt) - Date.parse(b.issuedAt);
+    if (ageMs > SHORT_HEAVY_RAIN_RETENTION_MS) return;
+    if (baseline) {
+      if (options.notifyInitial) {
+        events.push(shortHeavyRainEvent(b, generation, data, options.places));
+      }
+      return;
+    }
+    if (!(b.source.url in prev!.shortHeavyRain!)) {
+      events.push(shortHeavyRainEvent(b, generation, data, options.places));
+    }
+  };
+  for (const b of data.bulletins) consider(b, "modern");
+  for (const b of data.legacyBulletins) consider(b, "legacy");
+  return events;
+}
+
 /**
  * Diff a previous snapshot against freshly fetched data.
  * `prev === null` means first run (baseline): no events unless
@@ -2486,6 +3747,27 @@ export function diffState(
     typhoons?: { data: TyphoonsData; source: SourceInfo };
     /** Treat typhoons as a first run (no trustworthy baseline yet). */
     typhoonsBaseline?: boolean;
+    /**
+     * Freshly fetched tornado feed read + its attribution.
+     * Optional for backward compatibility: omitting it diffs the
+     * other sources only (pollOnce does not fetch tornadoes yet).
+     * Tornado events are never filtered by places/area (see
+     * diffTornado); each event carries its bulletin's own source.
+     */
+    tornado?: { data: TornadoFeedRead; source: SourceInfo };
+    /** Treat tornado as a first run (no trustworthy baseline yet). */
+    tornadoBaseline?: boolean;
+    /**
+     * Freshly fetched record short-heavy-rain feed read + its
+     * attribution. Optional for backward compatibility: omitting
+     * it diffs the other sources only (pollOnce does not fetch it
+     * yet). Events are never filtered by places/area (see
+     * diffShortHeavyRain); each event carries its bulletin's own
+     * source.
+     */
+    shortHeavyRain?: { data: ShortHeavyRainFeedRead; source: SourceInfo };
+    /** Treat short-heavy-rain as a first run (no baseline yet). */
+    shortHeavyRainBaseline?: boolean;
   } = {},
 ): WatchEvent[] {
   // No Result channel: an unknown lang would crash inside the i18n
@@ -2514,6 +3796,26 @@ export function diffState(
     throw new TypeError(
       "options.typhoons must carry well-formed TyphoonsData and " +
         "attribution {name, url, retrievedAt}",
+    );
+  }
+  if (
+    options.tornado !== undefined &&
+    (!isTornadoFeedRead(options.tornado.data) ||
+      !isValidAttribution(options.tornado.source))
+  ) {
+    throw new TypeError(
+      "options.tornado must carry well-formed TornadoFeedRead and " +
+        "attribution {name, url, retrievedAt}",
+    );
+  }
+  if (
+    options.shortHeavyRain !== undefined &&
+    (!isShortHeavyRainFeedRead(options.shortHeavyRain.data) ||
+      !isValidAttribution(options.shortHeavyRain.source))
+  ) {
+    throw new TypeError(
+      "options.shortHeavyRain must carry well-formed " +
+        "ShortHeavyRainFeedRead and attribution {name, url, retrievedAt}",
     );
   }
   if (
@@ -2557,6 +3859,20 @@ export function diffState(
       ? diffTyphoons(prev, options.typhoons.data, options.typhoons.source, {
           notifyInitial: options.notifyInitial,
           baseline: options.typhoonsBaseline,
+          places,
+        })
+      : []),
+    ...(options.tornado
+      ? diffTornado(prev, options.tornado.data, {
+          notifyInitial: options.notifyInitial,
+          baseline: options.tornadoBaseline,
+          places,
+        })
+      : []),
+    ...(options.shortHeavyRain
+      ? diffShortHeavyRain(prev, options.shortHeavyRain.data, {
+          notifyInitial: options.notifyInitial,
+          baseline: options.shortHeavyRainBaseline,
           places,
         })
       : []),
@@ -2746,7 +4062,12 @@ export function parseState(text: string): Result<WatchState> {
       // (no tsunami baseline yet); a present non-boolean is malformed.
       (b.tsunami !== undefined && typeof b.tsunami !== "boolean") ||
       // Same for the typhoons flag (pre-typhoon-support states).
-      (b.typhoons !== undefined && typeof b.typhoons !== "boolean")
+      (b.typhoons !== undefined && typeof b.typhoons !== "boolean") ||
+      // Same for the tornado flag (pre-tornado-support states).
+      (b.tornado !== undefined && typeof b.tornado !== "boolean") ||
+      // Same for the shortHeavyRain flag (pre-support states).
+      (b.shortHeavyRain !== undefined &&
+        typeof b.shortHeavyRain !== "boolean")
     ) {
       return err("parse", "state file baselined flags are malformed");
     }
@@ -2868,6 +4189,33 @@ export function parseState(text: string): Result<WatchState> {
       return err("parse", "state file typhoon snapshot is malformed");
     }
   }
+  if (s.tornado !== undefined) {
+    if (
+      !s.tornado ||
+      typeof s.tornado !== "object" ||
+      Array.isArray(s.tornado) ||
+      !Object.entries(s.tornado).every(([key, entry]) =>
+        isTornadoSnapshotEntry(entry, key),
+      )
+    ) {
+      return err("parse", "state file tornado snapshot is malformed");
+    }
+  }
+  if (s.shortHeavyRain !== undefined) {
+    if (
+      !s.shortHeavyRain ||
+      typeof s.shortHeavyRain !== "object" ||
+      Array.isArray(s.shortHeavyRain) ||
+      !Object.entries(s.shortHeavyRain).every(([key, entry]) =>
+        isShortHeavyRainSnapshotEntry(entry, key),
+      )
+    ) {
+      return err(
+        "parse",
+        "state file short-heavy-rain snapshot is malformed",
+      );
+    }
+  }
   for (const [key, w] of Object.entries(s.warnings)) {
     const entry = w as Partial<WarningSnapshotEntry> | null;
     if (
@@ -2902,6 +4250,8 @@ export function parseState(text: string): Result<WatchState> {
       "quake-gap",
       "tsunami",
       "typhoon",
+      "tornado",
+      "short-heavy-rain",
     ]);
     for (const [i, p] of s.pending.entries()) {
       const entry = p as Partial<PendingNotification> | null;
@@ -4080,6 +5430,12 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     tsunamiRes.ok ? tsunamiRes.data : undefined,
     typhoonsRes?.ok ? typhoonsRes.data : undefined,
   );
+  // These sources are diff-only until live notification is accepted.
+  // An unrelated poll must not clear an explicitly saved snapshot.
+  if (options.prev?.tornado !== undefined) fresh.tornado = options.prev.tornado;
+  if (options.prev?.shortHeavyRain !== undefined) {
+    fresh.shortHeavyRain = options.prev.shortHeavyRain;
+  }
   if (!warningsUsable) fresh.warnings = options.prev?.warnings ?? {};
   // Tsunami fetch failed: keep the previous snapshot untouched, so
   // recovery diffs against the last known bulletin and a failure is
@@ -4250,7 +5606,18 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
 
   // Retry the outbox first (oldest first) so a recovered sink receives
   // events in the order they happened, before this cycle's new events.
-  const carried = options.prev?.pending ?? [];
+  // A state file saved by a preview build or a diff consumer can
+  // contain these events even though normal polling does not emit them.
+  // Suppress retries as well: neither --notify-initial nor --dry-run
+  // may turn a diff-only source into a delivery attempt.
+  const carried = (options.prev?.pending ?? []).filter((entry) => {
+    if (entry.event.kind !== "tornado" && entry.event.kind !== "short-heavy-rain") {
+      return true;
+    }
+    if (!options.dryRun) droppedNotifications++;
+    log(`[watch] ${options.dryRun ? "(dry-run) would discard" : "discarding"} pending notification for disabled source: ${entry.event.kind}`);
+    return false;
+  });
   if (options.dryRun) {
     for (const entry of carried) {
       const sink = options.sinks.find((s) => s.name === entry.sink);

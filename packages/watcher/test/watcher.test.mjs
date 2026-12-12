@@ -4031,3 +4031,918 @@ test("typhoon poll: preserve unseen cyclones across incomplete coverage and diff
   assert.deepEqual(expired.nextState.typhoons, {});
   assert.deepEqual(expired.events.filter((e) => e.kind === "typhoon"), []);
 });
+
+// --- Tornado diff layer (pollOnce/CLI integration is a later slice) ---
+// diffState/snapshotState tornado options pin the diff, snapshot,
+// and state-file contract. Identity is the bulletin source URL: a
+// correction arrives under a new URL and notifies once as a
+// correction; re-fetching the same URL never re-notifies.
+
+const tornadoFeedSource = {
+  name: "気象庁防災情報XML（加工）",
+  url: "https://www.data.jma.go.jp/developer/xml/feed/extra_l.xml",
+  retrievedAt: "2026-12-12T03:05:00.000Z",
+};
+const tornadoBulletin = (overrides = {}) => {
+  const issuedAt = overrides.issuedAt ?? "2026-12-12T12:00:00+09:00";
+  const code = overrides.code ?? "VPHW50";
+  const variant = overrides.variant ?? "advisory";
+  return {
+    code,
+    title:
+      variant === "sighting"
+        ? "神奈川県気象防災速報（竜巻目撃）"
+        : "神奈川県気象防災速報（竜巻注意）",
+    variant,
+    kind: "published",
+    disposition: "unexpired",
+    issuedAt,
+    validUntil: "2026-12-12T13:00:00+09:00",
+    serial: "1",
+    issuanceAreas: [{ name: "神奈川県東部", code: "140010" }],
+    source: {
+      name: "気象庁防災情報XML（加工）",
+      url: `https://www.data.jma.go.jp/developer/xml/data/20261212120000_0_${code}_140000.xml`,
+      retrievedAt: "2026-12-12T03:05:00.000Z",
+      publishedAt: issuedAt,
+    },
+    ...overrides,
+  };
+};
+const tornadoData = (bulletins, overrides = {}) => ({
+  state: bulletins.length > 0 ? "bulletins-in-feed" : "no-bulletin-in-feed",
+  bulletins,
+  matchingEntries: bulletins.length,
+  fetched: bulletins.length,
+  uncheckedEntries: 0,
+  skippedNonOperational: 0,
+  interpretation:
+    "随時長期フィードで確認できた電文です。未掲載・未取得・期限切れは危険がないことを意味しません。",
+  ...overrides,
+});
+const tornadoOpt = (data) => ({ tornado: { data, source: tornadoFeedSource } });
+const tornadoNow = new Date("2026-12-12T03:05:00.000Z");
+const snapshotTornadoState = (data, prevTornado, now = tornadoNow) =>
+  snapshotState([], [], now, {}, undefined, undefined, data, prevTornado);
+
+test("tornado diff: baseline is silent unless notifyInitial; snapshot round-trips", () => {
+  const advisory = tornadoBulletin();
+  const sighting = tornadoBulletin({
+    code: "VPHW51",
+    variant: "sighting",
+    source: {
+      name: "気象庁防災情報XML（加工）",
+      url: "https://www.data.jma.go.jp/developer/xml/data/20261212120100_0_VPHW51_140000.xml",
+      retrievedAt: "2026-12-12T03:05:00.000Z",
+      publishedAt: "2026-12-12T12:00:00+09:00",
+    },
+  });
+  const expired = tornadoBulletin({
+    disposition: "expired",
+    issuedAt: "2026-12-12T10:00:00+09:00",
+    validUntil: "2026-12-12T11:00:00+09:00",
+    source: {
+      name: "気象庁防災情報XML（加工）",
+      url: "https://www.data.jma.go.jp/developer/xml/data/20261212100000_0_VPHW50_140000.xml",
+      retrievedAt: "2026-12-12T03:05:00.000Z",
+      publishedAt: "2026-12-12T10:00:00+09:00",
+    },
+  });
+  const data = tornadoData([advisory, sighting, expired]);
+  assert.deepEqual(diffState(null, [], [], sources, tornadoOpt(data)), []);
+  const events = diffState(null, [], [], sources, {
+    notifyInitial: true,
+    ...tornadoOpt(data),
+  });
+  // Expired first-seen never notifies, even with notifyInitial.
+  assert.equal(events.length, 2);
+  assert.deepEqual(events.map((e) => e.kind), ["tornado", "tornado"]);
+  assert.equal(events[0].urgency, "normal");
+  assert.equal(events[1].urgency, "critical");
+  assert.match(events[0].title, /気象防災速報（竜巻注意）: 神奈川県東部/);
+  assert.match(events[1].title, /気象防災速報（竜巻目撃）/);
+  assert.match(events[0].body, /発表細分区域: 神奈川県東部（140010）/);
+  assert.match(events[0].body, /発生地点そのものではありません/);
+  assert.match(events[0].body, /発表時刻: 2026-12-12T12:00:00\+09:00/);
+  assert.match(events[0].body, /有効期限: 2026-12-12T13:00:00\+09:00/);
+  assert.equal(events[0].source.url, advisory.source.url);
+  assert.equal(events[0].occurredAt, advisory.issuedAt);
+
+  const state = snapshotTornadoState(data);
+  // Only unexpired bulletins are stored, keyed by source URL.
+  assert.deepEqual(
+    Object.keys(state.tornado).sort(),
+    [advisory.source.url, sighting.source.url].sort(),
+  );
+  const parsed = parseState(serializeState(state));
+  assert.equal(parsed.ok, true);
+  assert.deepEqual(parsed.data.tornado, state.tornado);
+  // Same bulletins again: no re-notification.
+  assert.deepEqual(diffState(state, [], [], sources, tornadoOpt(data)), []);
+});
+
+test("tornado diff: new and correction notify once; absence never does", () => {
+  const empty = snapshotTornadoState(tornadoData([]));
+  assert.deepEqual(empty.tornado, {});
+  const advisory = tornadoBulletin();
+  let events = diffState(empty, [], [], sources, tornadoOpt(tornadoData([advisory])));
+  assert.equal(events.length, 1);
+  assert.match(events[0].title, /竜巻注意/);
+
+  const active = snapshotTornadoState(tornadoData([advisory]), empty.tornado);
+  // Disappearance, empty feed, all-non-operational, and unchecked
+  // entries never notify and are never an all-clear.
+  assert.deepEqual(diffState(active, [], [], sources, tornadoOpt(tornadoData([]))), []);
+  const noOperational = tornadoData([], {
+    state: "no-operational-bulletin-inspected",
+    matchingEntries: 2,
+    fetched: 2,
+    skippedNonOperational: 2,
+  });
+  assert.deepEqual(diffState(active, [], [], sources, tornadoOpt(noOperational)), []);
+  const uncheckedOnly = tornadoData([], {
+    state: "no-operational-bulletin-inspected",
+    matchingEntries: 3,
+    fetched: 1,
+    uncheckedEntries: 2,
+    skippedNonOperational: 1,
+  });
+  assert.deepEqual(diffState(active, [], [], sources, tornadoOpt(uncheckedOnly)), []);
+
+  // A correction is a new bulletin URL: it notifies once, worded
+  // as a correction, and re-fetching it does not re-notify.
+  const correction = tornadoBulletin({
+    kind: "correction",
+    issuedAt: "2026-12-12T12:10:00+09:00",
+    issuanceAreas: [
+      { name: "神奈川県東部", code: "140010" },
+      { name: "神奈川県西部", code: "140020" },
+    ],
+    source: {
+      name: "気象庁防災情報XML（加工）",
+      url: "https://www.data.jma.go.jp/developer/xml/data/20261212121000_0_VPHW50_140000.xml",
+      retrievedAt: "2026-12-12T03:15:00.000Z",
+      publishedAt: "2026-12-12T12:10:00+09:00",
+    },
+  });
+  events = diffState(active, [], [], sources, tornadoOpt(tornadoData([correction])));
+  assert.equal(events.length, 1);
+  assert.match(events[0].title, /^訂正: 気象防災速報（竜巻注意）/);
+  assert.match(events[0].body, /訂正電文を確認しました/);
+  const corrected = snapshotTornadoState(
+    tornadoData([correction]),
+    active.tornado,
+    new Date("2026-12-12T03:15:00.000Z"),
+  );
+  assert.deepEqual(
+    diffState(corrected, [], [], sources, tornadoOpt(tornadoData([correction]))),
+    [],
+  );
+  // First seen already expired after a baseline: silent.
+  const expired = tornadoBulletin({
+    disposition: "expired",
+    issuedAt: "2026-12-12T10:00:00+09:00",
+    validUntil: "2026-12-12T11:00:00+09:00",
+    source: {
+      name: "気象庁防災情報XML（加工）",
+      url: "https://www.data.jma.go.jp/developer/xml/data/20261212100000_0_VPHW50_140000.xml",
+      retrievedAt: "2026-12-12T03:05:00.000Z",
+      publishedAt: "2026-12-12T10:00:00+09:00",
+    },
+  });
+  assert.deepEqual(
+    diffState(empty, [], [], sources, tornadoOpt(tornadoData([expired]))),
+    [],
+  );
+});
+
+test("tornado snapshot: incomplete reads preserve unexpired entries until expiry", () => {
+  const advisory = tornadoBulletin();
+  const active = snapshotTornadoState(tornadoData([advisory]));
+  // Empty / no-operational / unchecked reads keep the entry.
+  for (const data of [
+    tornadoData([]),
+    tornadoData([], {
+      state: "no-operational-bulletin-inspected",
+      matchingEntries: 1,
+      fetched: 1,
+      skippedNonOperational: 1,
+    }),
+    tornadoData([], {
+      state: "no-operational-bulletin-inspected",
+      matchingEntries: 4,
+      fetched: 1,
+      uncheckedEntries: 3,
+      skippedNonOperational: 1,
+    }),
+  ]) {
+    const next = snapshotTornadoState(data, active.tornado);
+    assert.deepEqual(next.tornado, active.tornado);
+  }
+  // A partial read adds the fresh bulletin and keeps the unseen one,
+  // so the unseen bulletin does not re-notify when it reappears.
+  const other = tornadoBulletin({
+    source: {
+      name: "気象庁防災情報XML（加工）",
+      url: "https://www.data.jma.go.jp/developer/xml/data/20261212120500_0_VPHW50_130000.xml",
+      retrievedAt: "2026-12-12T03:05:00.000Z",
+      publishedAt: "2026-12-12T12:00:00+09:00",
+    },
+  });
+  const partial = tornadoData([other], {
+    matchingEntries: 5,
+    fetched: 1,
+    uncheckedEntries: 4,
+  });
+  const merged = snapshotTornadoState(partial, active.tornado);
+  assert.deepEqual(
+    Object.keys(merged.tornado).sort(),
+    [advisory.source.url, other.source.url].sort(),
+  );
+  assert.deepEqual(
+    diffState(merged, [], [], sources, tornadoOpt(tornadoData([advisory, other]))),
+    [],
+  );
+  // Unchecked coverage is disclosed on the event itself.
+  const events = diffState(active, [], [], sources, tornadoOpt(partial));
+  assert.equal(events.length, 1);
+  assert.match(events[0].body, /4件は未確認です/);
+  assert.match(events[0].body, /発表がないとは言えません/);
+  // Once validUntil has passed the entry is pruned; a fresh expired
+  // confirmation of the same bulletin prunes it immediately.
+  const afterExpiry = snapshotTornadoState(
+    tornadoData([]),
+    active.tornado,
+    new Date("2026-12-12T04:00:01.000Z"),
+  );
+  assert.deepEqual(afterExpiry.tornado, {});
+  const expiredSame = tornadoBulletin({
+    disposition: "expired",
+    source: {
+      ...advisory.source,
+      retrievedAt: "2026-12-12T04:05:00.000Z",
+    },
+  });
+  const pruned = snapshotTornadoState(
+    tornadoData([expiredSame]),
+    active.tornado,
+    new Date("2026-12-12T03:30:00.000Z"),
+  );
+  assert.deepEqual(pruned.tornado, {});
+});
+
+test("tornado diff: places are tagged, never filtered", () => {
+  const empty = snapshotTornadoState(tornadoData([]));
+  const places = [{ name: "自宅", lat: 35.44, lon: 139.64, area: "神奈川" }];
+  const events = diffState(empty, [], [], sources, {
+    places,
+    ...tornadoOpt(tornadoData([tornadoBulletin()])),
+  });
+  assert.equal(events.length, 1);
+  assert.deepEqual(events[0].places, ["自宅"]);
+  assert.match(events[0].body, /登録地点で絞り込まず通知しています/);
+  assert.doesNotMatch(events[0].body, /35\.44|139\.64/);
+});
+
+test("tornado diff: legacy state baselines; malformed data/state fail closed", () => {
+  const advisory = tornadoBulletin();
+  const data = tornadoData([advisory]);
+  // State written before tornado support: silent baseline.
+  const legacy = snapshotState([], [], tornadoNow);
+  assert.equal(legacy.tornado, undefined);
+  assert.deepEqual(diffState(legacy, [], [], sources, tornadoOpt(data)), []);
+  assert.equal(
+    diffState(legacy, [], [], sources, { notifyInitial: true, ...tornadoOpt(data) })
+      .length,
+    1,
+  );
+  const unbaselined = {
+    ...snapshotTornadoState(tornadoData([])),
+    baselined: { warnings: true, quakes: true, tornado: false },
+  };
+  assert.deepEqual(diffState(unbaselined, [], [], sources, tornadoOpt(data)), []);
+  assert.equal(parseState(serializeState(unbaselined)).ok, true);
+
+  const malformed = [
+    tornadoData([advisory], { matchingEntries: 2 }), // counts disagree
+    tornadoData([advisory], { state: "no-bulletin-in-feed" }), // state disagrees
+    tornadoData([], { state: "bulletins-in-feed" }),
+    tornadoData([{ ...advisory, status: "訓練" }]), // training bulletin
+    tornadoData([{ ...advisory, status: "試験" }]),
+    // Unexpired claim already past validUntil at retrieval.
+    tornadoData([{ ...advisory, validUntil: "2026-12-12T12:04:00+09:00" }]),
+    // Expired claim while still valid long after retrieval.
+    tornadoData([{ ...advisory, disposition: "expired" }]),
+    // Variant relabeled against the title wording.
+    tornadoData([{ ...advisory, variant: "sighting" }]),
+    // Code disagrees with the bulletin URL.
+    tornadoData([{ ...advisory, code: "VPHW51" }]),
+    // Duplicate bulletin URL.
+    tornadoData([advisory, advisory]),
+    // Duplicate issuance area code.
+    tornadoData([
+      {
+        ...advisory,
+        issuanceAreas: [
+          { name: "神奈川県東部", code: "140010" },
+          { name: "神奈川県東部", code: "140010" },
+        ],
+      },
+    ]),
+    // Source publishedAt disagrees with issuedAt.
+    tornadoData([
+      {
+        ...advisory,
+        source: { ...advisory.source, publishedAt: "2026-12-12T12:01:00+09:00" },
+      },
+    ]),
+  ];
+  for (const bad of malformed) {
+    assert.throws(() => diffState(null, [], [], sources, tornadoOpt(bad)), TypeError);
+    assert.throws(() => snapshotTornadoState(bad), TypeError);
+  }
+  // Tampered snapshot key / entry fails the state-file check.
+  const state = snapshotTornadoState(data);
+  const tampered = JSON.parse(serializeState(state));
+  tampered.tornado[advisory.source.url].validUntil = "not-a-date";
+  assert.equal(parseState(JSON.stringify(tampered)).ok, false);
+  const rekeyed = JSON.parse(serializeState(state));
+  rekeyed.tornado = { "https://example.invalid/x.xml": state.tornado[advisory.source.url] };
+  assert.equal(parseState(JSON.stringify(rekeyed)).ok, false);
+  // A pending tornado event survives the state round-trip.
+  const withPending = {
+    ...state,
+    pending: [{
+      sink: "stdout",
+      attempts: 1,
+      firstFailedAt: "2026-12-12T03:10:00.000Z",
+      lastError: "boom",
+      event: {
+        kind: "tornado",
+        key: `tornado|${advisory.source.url}`,
+        title: "気象防災速報（竜巻注意）",
+        body: "本文",
+        source: advisory.source,
+        urgency: "normal",
+      },
+    }],
+  };
+  assert.equal(parseState(serializeState(withPending)).ok, true);
+});
+
+// --- Record short-heavy-rain diff layer ---
+// diffState/snapshotState shortHeavyRain options pin the diff,
+// snapshot, and state-file contract (pollOnce wiring is a later
+// slice). Identity is the bulletin source URL per generation:
+// modern VPBS50 and legacy VPOA50 are never paired or merged, a
+// correction/cancellation is a new URL and notifies once as such,
+// and re-fetching the same URL never re-notifies.
+
+const rainFeedSource = {
+  name: "気象庁防災情報XML（加工）",
+  url: "https://www.data.jma.go.jp/developer/xml/feed/extra_l.xml",
+  retrievedAt: "2026-12-12T03:05:00.000Z",
+};
+const rainSource = (url, issuedAt, retrievedAt = "2026-12-12T03:05:00.000Z") => ({
+  name: "気象庁防災情報XML（加工）",
+  url,
+  retrievedAt,
+  publishedAt: issuedAt,
+});
+const modernRainBulletin = (overrides = {}) => {
+  const issuedAt = overrides.issuedAt ?? "2026-12-12T12:00:00+09:00";
+  const base = {
+    title: "神奈川県気象防災速報（記録的短時間大雨）",
+    eventId: "JPSB-20261212-140000",
+    serial: "1",
+    issuedAt,
+    transmittedAt: "2026-12-12T03:01:00Z",
+    editorialOffice: "横浜地方気象台",
+    kind: "published",
+    issuanceAreas: [{ name: "神奈川県東部", code: "140010" }],
+    observations: [
+      {
+        kind: "analyzed",
+        endedAt: "2026-12-12T11:50:00+09:00",
+        millimeters: 110,
+        qualifier: "about",
+        description: "約110ミリ",
+        location: { name: "横浜市", code: "1410030", vicinity: true },
+      },
+      {
+        kind: "measured",
+        endedAt: "2026-12-12T11:50:00+09:00",
+        millimeters: 102.5,
+        qualifier: "exact",
+        description: "102.5ミリ",
+        location: { name: "横浜", code: "46106", prefecture: "神奈川県" },
+      },
+    ],
+    source: rainSource(
+      "https://www.data.jma.go.jp/developer/xml/data/20261212120100_0_VPBS50_140000.xml",
+      issuedAt,
+    ),
+  };
+  const merged = { ...base, ...overrides };
+  if (merged.kind === "cancellation" && overrides.issuanceAreas === undefined) {
+    delete merged.issuanceAreas;
+    delete merged.observations;
+  }
+  return merged;
+};
+const legacyRainBulletin = (overrides = {}) => {
+  const issuedAt = overrides.issuedAt ?? "2026-12-12T12:00:00+09:00";
+  const base = {
+    title: "神奈川県記録的短時間大雨情報",
+    eventId: "JPOA-20261212-140000",
+    serial: "1",
+    issuedAt,
+    transmittedAt: "2026-12-12T03:01:00Z",
+    editorialOffice: "横浜地方気象台",
+    kind: "published",
+    issuanceAreas: [{ name: "神奈川県東部", code: "140010" }],
+    officialHeadline: "神奈川県東部では、記録的短時間大雨が観測されました。",
+    source: rainSource(
+      "https://www.data.jma.go.jp/developer/xml/data/20261212120100_0_VPOA50_140000.xml",
+      issuedAt,
+    ),
+  };
+  const merged = { ...base, ...overrides };
+  if (merged.kind === "cancellation" && overrides.issuanceAreas === undefined) {
+    delete merged.issuanceAreas;
+    delete merged.officialHeadline;
+  }
+  return merged;
+};
+const rainData = (bulletins = [], legacyBulletins = [], overrides = {}) => ({
+  state:
+    bulletins.length + legacyBulletins.length > 0
+      ? "bulletins-in-feed"
+      : "no-supported-bulletin-in-feed",
+  bulletins,
+  matchingEntries: bulletins.length,
+  fetched: bulletins.length,
+  uncheckedEntries: 0,
+  legacyBulletins,
+  legacyMatchingEntries: legacyBulletins.length,
+  legacyFetched: legacyBulletins.length,
+  uncheckedLegacyEntries: 0,
+  unsupportedLegacyEntries: 0,
+  crossGenerationIdentity:
+    bulletins.length && legacyBulletins.length
+      ? { state: "unresolved", sharedMetadata: [] }
+      : { state: "one-or-both-formats-unobserved" },
+  interpretation:
+    "確認できた随時長期フィードの発表・訂正・取消を表示します。未掲載・取消は安全や降雨の終了を意味しません。",
+  ...overrides,
+});
+const rainOpt = (data) => ({ shortHeavyRain: { data, source: rainFeedSource } });
+const rainNow = new Date("2026-12-12T03:05:00.000Z");
+const snapshotRainState = (data, prevRain, now = rainNow) =>
+  snapshotState(
+    [], [], now, {}, undefined, undefined, undefined, undefined, data, prevRain,
+  );
+
+test("short-heavy-rain diff: baseline silent unless notifyInitial; generations separate", () => {
+  const modern = modernRainBulletin();
+  const legacy = legacyRainBulletin();
+  const data = rainData([modern], [legacy]);
+  assert.deepEqual(diffState(null, [], [], sources, rainOpt(data)), []);
+  const events = diffState(null, [], [], sources, {
+    notifyInitial: true,
+    ...rainOpt(data),
+  });
+  // Parallel generations each notify once, labelled, never merged
+  // or suppressed by crossGenerationIdentity clues.
+  assert.equal(events.length, 2);
+  assert.deepEqual(events.map((e) => e.kind), [
+    "short-heavy-rain",
+    "short-heavy-rain",
+  ]);
+  assert.deepEqual(events.map((e) => e.urgency), ["normal", "normal"]);
+  assert.match(events[0].title, /気象防災速報（記録的短時間大雨）: 神奈川県東部/);
+  assert.match(events[1].title, /記録的短時間大雨情報（旧形式VPOA50）: 神奈川県東部/);
+  assert.match(events[0].body, /発表細分区域: 神奈川県東部（140010）/);
+  assert.match(events[0].body, /解析雨量: 横浜市付近で.*約110mm/);
+  assert.match(events[0].body, /観測値: 神奈川県 横浜（アメダス46106）で.*102\.5mm/);
+  assert.match(events[1].body, /公式発表文: 神奈川県東部では/);
+  assert.match(events[0].body, /同一事象かどうかは照合せず別電文として通知/);
+  assert.match(events[0].body, /未掲載・取消・未取得は安全や降雨の終了を意味しません/);
+  assert.equal(events[0].source.url, modern.source.url);
+  assert.equal(events[0].occurredAt, modern.issuedAt);
+  assert.notEqual(events[0].key, events[1].key);
+
+  const state = snapshotRainState(data);
+  assert.deepEqual(
+    Object.keys(state.shortHeavyRain).sort(),
+    [modern.source.url, legacy.source.url].sort(),
+  );
+  assert.equal(state.shortHeavyRain[modern.source.url].generation, "modern");
+  assert.equal(state.shortHeavyRain[legacy.source.url].code, "VPOA50");
+  const parsed = parseState(serializeState(state));
+  assert.equal(parsed.ok, true);
+  assert.deepEqual(parsed.data.shortHeavyRain, state.shortHeavyRain);
+  // Same bulletins again: no re-notification.
+  assert.deepEqual(diffState(state, [], [], sources, rainOpt(data)), []);
+});
+
+test("short-heavy-rain diff: new, correction, cancellation notify once; absence never does", () => {
+  const empty = snapshotRainState(rainData());
+  assert.deepEqual(empty.shortHeavyRain, {});
+  const modern = modernRainBulletin();
+  let events = diffState(empty, [], [], sources, rainOpt(rainData([modern])));
+  assert.equal(events.length, 1);
+
+  const active = snapshotRainState(rainData([modern]), empty.shortHeavyRain);
+  // Disappearance, no-supported, and no-record reads never notify
+  // and are never an all-clear.
+  assert.deepEqual(diffState(active, [], [], sources, rainOpt(rainData())), []);
+  const noRecord = rainData([], [], {
+    state: "no-record-rain-in-inspected-documents",
+    matchingEntries: 3,
+    fetched: 3,
+    legacyMatchingEntries: 1,
+    legacyFetched: 1,
+  });
+  assert.deepEqual(diffState(active, [], [], sources, rainOpt(noRecord)), []);
+
+  // A correction is a new bulletin URL: it notifies once, worded
+  // as a correction, and re-fetching it does not re-notify.
+  const correction = modernRainBulletin({
+    kind: "correction",
+    serial: "2",
+    issuedAt: "2026-12-12T12:20:00+09:00",
+    transmittedAt: "2026-12-12T03:21:00Z",
+    source: rainSource(
+      "https://www.data.jma.go.jp/developer/xml/data/20261212122100_0_VPBS50_140000.xml",
+      "2026-12-12T12:20:00+09:00",
+      "2026-12-12T03:25:00.000Z",
+    ),
+  });
+  events = diffState(active, [], [], sources, rainOpt(rainData([correction])));
+  assert.equal(events.length, 1);
+  assert.match(events[0].title, /^訂正: 気象防災速報（記録的短時間大雨）/);
+  assert.match(events[0].body, /訂正電文を確認しました/);
+  const corrected = snapshotRainState(
+    rainData([correction]),
+    active.shortHeavyRain,
+    new Date("2026-12-12T03:25:00.000Z"),
+  );
+  assert.deepEqual(
+    diffState(corrected, [], [], sources, rainOpt(rainData([correction]))),
+    [],
+  );
+
+  // A cancellation notifies once, quiet, and is never worded as
+  // safe / all-clear / rain ended.
+  const cancellation = modernRainBulletin({
+    kind: "cancellation",
+    serial: "3",
+    issuedAt: "2026-12-12T12:40:00+09:00",
+    transmittedAt: "2026-12-12T03:41:00Z",
+    source: rainSource(
+      "https://www.data.jma.go.jp/developer/xml/data/20261212124100_0_VPBS50_140000.xml",
+      "2026-12-12T12:40:00+09:00",
+      "2026-12-12T03:45:00.000Z",
+    ),
+  });
+  events = diffState(
+    corrected, [], [], sources, rainOpt(rainData([cancellation])),
+  );
+  assert.equal(events.length, 1);
+  assert.equal(events[0].urgency, "quiet");
+  assert.match(events[0].title, /^取消: 気象防災速報（記録的短時間大雨）$/);
+  assert.match(events[0].body, /取消は安全・降雨の終了・警報の解除を意味しません/);
+  assert.doesNotMatch(events[0].body, /安全です|降雨は終了しました|解除されました/);
+  const cancelled = snapshotRainState(
+    rainData([cancellation]),
+    corrected.shortHeavyRain,
+    new Date("2026-12-12T03:45:00.000Z"),
+  );
+  assert.deepEqual(
+    diffState(cancelled, [], [], sources, rainOpt(rainData([cancellation]))),
+    [],
+  );
+  // The cancellation entry is stored without issuance areas.
+  assert.equal(
+    cancelled.shortHeavyRain[cancellation.source.url].issuanceAreas,
+    undefined,
+  );
+  assert.equal(parseState(serializeState(cancelled)).ok, true);
+});
+
+test("short-heavy-rain snapshot: incomplete reads retain; bounded pruning cannot re-notify", () => {
+  const modern = modernRainBulletin();
+  const active = snapshotRainState(rainData([modern]));
+  // Empty / no-record / unchecked reads keep the seen entry.
+  for (const data of [
+    rainData(),
+    rainData([], [], {
+      state: "no-record-rain-in-inspected-documents",
+      matchingEntries: 2,
+      fetched: 2,
+    }),
+    rainData([], [], {
+      state: "no-record-rain-in-inspected-documents",
+      matchingEntries: 5,
+      fetched: 1,
+      uncheckedEntries: 4,
+      legacyMatchingEntries: 2,
+      legacyFetched: 0,
+      uncheckedLegacyEntries: 2,
+      unsupportedLegacyEntries: 2,
+    }),
+  ]) {
+    const next = snapshotRainState(data, active.shortHeavyRain);
+    assert.deepEqual(next.shortHeavyRain, active.shortHeavyRain);
+  }
+  // Unchecked coverage (both generations) is disclosed on events.
+  const legacy = legacyRainBulletin();
+  const partial = rainData([], [legacy], {
+    matchingEntries: 4,
+    fetched: 0,
+    uncheckedEntries: 4,
+    legacyMatchingEntries: 3,
+    legacyFetched: 1,
+    uncheckedLegacyEntries: 2,
+    unsupportedLegacyEntries: 2,
+  });
+  const events = diffState(active, [], [], sources, rainOpt(partial));
+  assert.equal(events.length, 1);
+  assert.match(events[0].body, /6件は未確認です/);
+  assert.match(events[0].body, /発表がないとは言えません/);
+
+  // Retention window: an entry issued over 30 days ago and not
+  // confirmed by the current read is pruned...
+  const later = new Date("2027-01-20T03:05:00.000Z");
+  assert.deepEqual(
+    snapshotRainState(rainData(), active.shortHeavyRain, later).shortHeavyRain,
+    {},
+  );
+  // ...but a bulletin still confirmed by the current read is kept
+  // however old, so it can never re-notify in a loop.
+  const staleRead = rainData([
+    modernRainBulletin({
+      source: rainSource(modern.source.url, modern.issuedAt, later.toISOString()),
+    }),
+  ]);
+  assert.deepEqual(
+    Object.keys(
+      snapshotRainState(staleRead, active.shortHeavyRain, later).shortHeavyRain,
+    ),
+    [modern.source.url],
+  );
+  // First seen long after issuance (feed residue) never notifies,
+  // not even with notifyInitial at baseline.
+  const empty = snapshotRainState(rainData());
+  assert.deepEqual(diffState(empty, [], [], sources, rainOpt(staleRead)), []);
+  assert.deepEqual(
+    diffState(null, [], [], sources, { notifyInitial: true, ...rainOpt(staleRead) }),
+    [],
+  );
+
+  // Cap: 501 seen entries prune to the 500 most recent, and a
+  // fresh-confirmed entry is kept even when it is the oldest.
+  const prev = {};
+  for (let i = 0; i < 501; i++) {
+    const issuedAt = new Date(Date.parse("2026-12-01T00:00:00Z") + i * 60_000)
+      .toISOString()
+      .replace("Z", "+00:00");
+    const url =
+      `https://www.data.jma.go.jp/developer/xml/data/20261201${String(i).padStart(6, "0")}_0_VPBS50_140000.xml`;
+    prev[url] = {
+      generation: "modern",
+      code: "VPBS50",
+      title: "神奈川県気象防災速報（記録的短時間大雨）",
+      kind: "published",
+      eventId: `JPSB-${i}`,
+      serial: "1",
+      issuedAt,
+      transmittedAt: issuedAt.replace("+00:00", "Z"),
+      editorialOffice: "横浜地方気象台",
+      issuanceAreas: [{ name: "神奈川県東部", code: "140010" }],
+      sourceUrl: url,
+    };
+  }
+  const capped = snapshotRainState(rainData(), prev);
+  assert.equal(Object.keys(capped.shortHeavyRain).length, 500);
+  assert.equal(
+    capped.shortHeavyRain[
+      "https://www.data.jma.go.jp/developer/xml/data/20261201000000_0_VPBS50_140000.xml"
+    ],
+    undefined,
+  );
+  const freshOldest = modernRainBulletin({
+    issuedAt: "2026-11-20T12:00:00+09:00",
+    transmittedAt: "2026-11-20T03:01:00Z",
+    observations: [
+      {
+        kind: "analyzed",
+        endedAt: "2026-11-20T11:50:00+09:00",
+        millimeters: 110,
+        qualifier: "about",
+        description: "約110ミリ",
+        location: { name: "横浜市", code: "1410030", vicinity: true },
+      },
+    ],
+    source: rainSource(
+      "https://www.data.jma.go.jp/developer/xml/data/20261120120100_0_VPBS50_140000.xml",
+      "2026-11-20T12:00:00+09:00",
+    ),
+  });
+  const cappedFresh = snapshotRainState(rainData([freshOldest]), prev);
+  assert.equal(Object.keys(cappedFresh.shortHeavyRain).length, 500);
+  assert.ok(cappedFresh.shortHeavyRain[freshOldest.source.url]);
+});
+
+test("short-heavy-rain diff: places are tagged, never filtered", () => {
+  const empty = snapshotRainState(rainData());
+  const places = [{ name: "自宅", lat: 35.44, lon: 139.64, area: "神奈川" }];
+  const events = diffState(empty, [], [], sources, {
+    places,
+    ...rainOpt(rainData([modernRainBulletin()])),
+  });
+  assert.equal(events.length, 1);
+  assert.deepEqual(events[0].places, ["自宅"]);
+  assert.match(events[0].body, /登録地点で絞り込まず通知しています/);
+  assert.doesNotMatch(events[0].body, /35\.44|139\.64/);
+});
+
+test("short-heavy-rain diff: legacy state baselines; malformed data/state fail closed", () => {
+  const modern = modernRainBulletin();
+  const legacy = legacyRainBulletin();
+  const data = rainData([modern], [legacy]);
+  // State written before short-heavy-rain support: silent baseline.
+  const legacyState = snapshotState([], [], rainNow);
+  assert.equal(legacyState.shortHeavyRain, undefined);
+  assert.deepEqual(diffState(legacyState, [], [], sources, rainOpt(data)), []);
+  assert.equal(
+    diffState(legacyState, [], [], sources, {
+      notifyInitial: true,
+      ...rainOpt(data),
+    }).length,
+    2,
+  );
+  const unbaselined = {
+    ...snapshotRainState(rainData()),
+    baselined: { warnings: true, quakes: true, shortHeavyRain: false },
+  };
+  assert.deepEqual(diffState(unbaselined, [], [], sources, rainOpt(data)), []);
+  assert.equal(parseState(serializeState(unbaselined)).ok, true);
+
+  const malformed = [
+    rainData([modern], [], { matchingEntries: 2 }), // counts disagree
+    rainData([modern], [], { state: "no-supported-bulletin-in-feed" }),
+    rainData([], [], { state: "bulletins-in-feed" }),
+    rainData([], [], {
+      state: "no-record-rain-in-inspected-documents",
+      matchingEntries: 1,
+      fetched: 0,
+      uncheckedEntries: 1,
+    }), // nothing inspected is not no-record
+    rainData([modern], [legacy], { unsupportedLegacyEntries: 1 }), // alias
+    rainData([modern], [], { matchingEntries: 9, fetched: 9 }), // budget
+    rainData([{ ...modern, status: "訓練" }]), // training bulletin
+    rainData([{ ...modern, status: "試験" }]),
+    rainData([{ ...modern, dataStatus: "訓練" }]),
+    // Other VPBS50 product / other generation relabelled by title.
+    rainData([{ ...modern, title: "神奈川県気象防災速報（線状降水帯）" }]),
+    rainData([{ ...modern, title: "神奈川県記録的短時間大雨情報" }]),
+    // Legacy bulletin presented as modern (URL generation mismatch).
+    rainData([legacy]),
+    rainData([], [modern]),
+    // Duplicate bulletin URL.
+    rainData([modern, modern]),
+    // Cancellation carrying areas/observations.
+    rainData([
+      {
+        ...modernRainBulletin({ kind: "cancellation" }),
+        issuanceAreas: [{ name: "神奈川県東部", code: "140010" }],
+      },
+    ]),
+    // Published modern bulletin without observations.
+    rainData([{ ...modern, observations: [] }]),
+    // Analyzed rainfall claimed exact; measured claimed approximate.
+    rainData([
+      {
+        ...modern,
+        observations: [{ ...modern.observations[0], qualifier: "exact" }],
+      },
+    ]),
+    rainData([
+      {
+        ...modern,
+        observations: [{ ...modern.observations[1], qualifier: "about" }],
+      },
+    ]),
+    // Observation ending after issuance.
+    rainData([
+      {
+        ...modern,
+        observations: [
+          { ...modern.observations[0], endedAt: "2026-12-12T12:10:00+09:00" },
+        ],
+      },
+    ]),
+    // Legacy published bulletin without its official headline.
+    rainData([], [{ ...legacy, officialHeadline: "  " }]),
+    // Serial / transmission / attribution inconsistencies.
+    rainData([{ ...modern, serial: "0" }]),
+    rainData([{ ...modern, transmittedAt: "2026-12-12T12:01:00+09:00" }]),
+    rainData([
+      {
+        ...modern,
+        source: { ...modern.source, publishedAt: "2026-12-12T12:01:00+09:00" },
+      },
+    ]),
+    // crossGenerationIdentity disagreeing with observed generations.
+    rainData([modern], [], {
+      crossGenerationIdentity: { state: "unresolved", sharedMetadata: [] },
+    }),
+    rainData([modern], [legacy], {
+      crossGenerationIdentity: {
+        state: "unresolved",
+        sharedMetadata: [
+          { modernUrl: modern.source.url, legacyUrl: modern.source.url },
+        ],
+      },
+    }),
+  ];
+  for (const bad of malformed) {
+    assert.throws(() => diffState(null, [], [], sources, rainOpt(bad)), TypeError);
+    assert.throws(() => snapshotRainState(bad), TypeError);
+  }
+  // Tampered snapshot entry / key fails the state-file check.
+  const state = snapshotRainState(data);
+  const tampered = JSON.parse(serializeState(state));
+  tampered.shortHeavyRain[modern.source.url].kind = "cancellation";
+  assert.equal(parseState(JSON.stringify(tampered)).ok, false);
+  const rekeyed = JSON.parse(serializeState(state));
+  rekeyed.shortHeavyRain = {
+    "https://example.invalid/x.xml": state.shortHeavyRain[modern.source.url],
+  };
+  assert.equal(parseState(JSON.stringify(rekeyed)).ok, false);
+  // A pending short-heavy-rain event survives the state round-trip.
+  const withPending = {
+    ...state,
+    pending: [{
+      sink: "stdout",
+      attempts: 1,
+      firstFailedAt: "2026-12-12T03:10:00.000Z",
+      lastError: "boom",
+      event: {
+        kind: "short-heavy-rain",
+        key: `short-heavy-rain|${modern.source.url}`,
+        title: "気象防災速報（記録的短時間大雨）",
+        body: "本文",
+        source: modern.source,
+        urgency: "normal",
+      },
+    }],
+  };
+  assert.equal(parseState(serializeState(withPending)).ok, true);
+});
+
+test("normal poll does not deliver or retry diff-only weather events", async () => {
+  const tornado = tornadoData([tornadoBulletin()]);
+  const rain = rainData([modernRainBulletin()]);
+  const [tornadoEvent] = diffState(null, [], [], sources, {
+    notifyInitial: true, ...tornadoOpt(tornado),
+  });
+  const [rainEvent] = diffState(null, [], [], sources, {
+    notifyInitial: true, ...rainOpt(rain),
+  });
+  const [ordinaryEvent] = diffState(null, [heavyRain], [], sources, {
+    notifyInitial: true,
+  });
+  assert.ok(tornadoEvent && rainEvent && ordinaryEvent);
+  const prev = {
+    ...snapshotTornadoState(tornado),
+    shortHeavyRain: snapshotRainState(rain).shortHeavyRain,
+    pending: [tornadoEvent, rainEvent, ordinaryEvent].map((event) => ({
+      sink: "stdout", event, attempts: 1, lastError: "not sent",
+      firstFailedAt: tornadoNow.toISOString(),
+    })),
+  };
+  for (const dryRun of [true, false]) {
+    const sent = [];
+    const logs = [];
+    const outcome = await pollOnce({
+      prev, dryRun, notifyInitial: true, now: () => tornadoNow,
+      sinks: [createStdoutSink((line) => sent.push(line))],
+      fetchWarnings: okWarnings([]), fetchQuakes: okQuakes([]),
+      log: (line) => logs.push(line),
+    });
+    assert.ok(outcome.events.every((e) => e.kind !== "tornado" && e.kind !== "short-heavy-rain"));
+    assert.deepEqual(outcome.nextState.tornado, prev.tornado);
+    assert.deepEqual(outcome.nextState.shortHeavyRain, prev.shortHeavyRain);
+    assert.equal(logs.filter((line) => line.includes("pending notification for disabled source")).length, 2);
+    assert.equal(logs.filter((line) => line.includes("would retry pending notification")).length, dryRun ? 1 : 0);
+    if (dryRun) assert.equal(sent.length, 0);
+    else {
+      assert.ok(sent.some((line) => line.includes(ordinaryEvent.title)));
+      assert.ok(sent.every((line) => !line.includes(tornadoEvent.title) && !line.includes(rainEvent.title)));
+      assert.equal(outcome.droppedNotifications, 2);
+    }
+  }
+});

@@ -47,6 +47,24 @@ export type WatchEventKind =
    * absence is not proof it ended.
    */
   | "typhoon"
+  /**
+   * JMA tornado bulletin (VPHW50/51 via core getTornadoBulletins):
+   * a newly confirmed unexpired 竜巻注意 / 竜巻目撃 bulletin,
+   * corrections included as their own bulletin. A bulletin first
+   * seen expired, or absent from the feed, never produces this
+   * event: absence is not proof there is no tornado.
+   */
+  | "tornado"
+  /**
+   * JMA record short-heavy-rain bulletin (VPBS50 plus parallel
+   * transitional VPOA50, via core getShortHeavyRainBulletins): a
+   * newly confirmed published/correction/cancellation bulletin,
+   * per generation, never paired or merged across generations. A
+   * bulletin absent from the feed never produces this event, and
+   * a cancellation is never worded as safe / all-clear / rain
+   * ended: absence is not proof there is no rain.
+   */
+  | "short-heavy-rain"
   /** Operator-requested test notification (never queued in state). */
   | "test";
 

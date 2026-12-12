@@ -92,10 +92,14 @@ python3 -m http.server 8080 --directory docs
 # ブラウザで http://localhost:8080/ を開く
 ```
 
-GitHub Pages で公開済みです（2026-12-09 有効化・ビルド確認済み）:
+GitHub Pages で公開済みです:
 https://git-ksk.github.io/safety-kit-jp/
-配信元は `main` ブランチの `/docs` で、`.nojekyll` 済みのため
-Jekyll 処理なしでそのまま配信されます。
+避難所検索のみの限定版PWAも公開しています（住所検索・ハザード確認・
+ペット同行表示は含みません）:
+https://git-ksk.github.io/safety-kit-jp/app/
+公開元は GitHub Actions で、`main` への対象変更（docs・PWA・同梱
+データ・ワークフロー）で、ビルド・全テスト・隔離条件の確認後に
+自動配置されます。
 
 ## 使い方（CLI）
 
