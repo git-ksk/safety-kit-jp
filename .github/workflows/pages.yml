@@ -1,0 +1,100 @@
+name: GitHub Pages (manual)
+
+# Publishes the documentation site plus the shelters-only PWA under
+# /app/. MANUAL ONLY: merging this file publishes nothing. A person
+# with write access must dispatch it from main, and the repository
+# Pages source must first be switched by the owner from
+# "Deploy from a branch" (main /docs) to "GitHub Actions"
+# (Settings > Pages > Build and deployment). Until that switch,
+# the deploy step fails and the current branch-based site stays up.
+# After the switch, docs changes also go live only via this workflow;
+# switching the source back to main /docs restores the old site
+# (without /app/) as the rollback.
+#
+# Only the shelters-only build is published: no address search, no
+# hazard tiles, no pet-accompaniment data, same-origin connections
+# only. The full PWA stays a local development build.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: build docs + shelters-only PWA and deploy to Pages
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Refuse to publish from a branch other than main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Pages deploys must be dispatched from main (got ${{ github.ref }})"
+          exit 1
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Test
+        run: npm test
+
+      - name: Build shelters-only PWA
+        run: npm run build:pwa -- --shelters-only
+
+      - name: Assemble and verify the Pages site
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf _site
+          mkdir -p _site/app
+          # Documentation at the root. docs/test is not published.
+          cp docs/.nojekyll docs/*.html docs/*.css docs/*.svg _site/
+          cp -R packages/pwa/dist-shelters-only/. _site/app/
+          test -f _site/index.html
+          test -f _site/sources.html
+          test -f _site/app/index.html
+          test -f _site/app/service-worker.js
+          test -f _site/app/manifest.webmanifest
+          test -f _site/app/data/manifest.json
+          # 47 prefecture files + manifest, and no pet overlay.
+          [ "$(find _site/app/data -name '*.json' | wc -l | tr -d ' ')" -eq 48 ]
+          test ! -e _site/app/data/pet-status.json
+          test ! -e _site/test
+          # The published app must be the isolated shelters-only shell,
+          # with relative asset paths so it works under /app/.
+          grep -q 'data-profile="shelters-only"' _site/app/index.html
+          grep -q "connect-src 'self'" _site/app/index.html
+          ! grep -Eq '(href|src)="/' _site/app/index.html
+          ! grep -Eq 'geocode\.csis|disaportaldata' _site/app/index.html
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

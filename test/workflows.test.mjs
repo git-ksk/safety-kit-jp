@@ -149,3 +149,61 @@ test("data-update write token is absent until the final push/PR step", () => {
   assert.match(dataUpdate, /Per-prefecture count deltas/);
   assert.match(dataUpdate, /grep '\^sanity:' \/tmp\/update-data\.log/);
 });
+
+const pages = readFileSync(
+  join(root, ".github/workflows/pages.yml"),
+  "utf8",
+);
+
+test("pages deploy is manual-only and main-only, so merging publishes nothing", () => {
+  const onBlock = pages.match(/^on:\n((?: {2}.+\n)+)/m);
+  assert.ok(onBlock, "top-level on block exists");
+  assert.equal(onBlock[1], "  workflow_dispatch:\n");
+  assert.doesNotMatch(pages, /^\s+(push|schedule|pull_request):/m);
+  assert.match(pages, /if: github\.ref != 'refs\/heads\/main'/);
+  assert.match(pages, /concurrency:\s*\n\s*group: pages/);
+  assert.match(pages, /cancel-in-progress: false/);
+});
+
+test("pages token permissions are exactly contents read + pages/id-token write", () => {
+  const block = pages.match(/^permissions:\n((?: {2}.+\n)+)/m);
+  assert.ok(block, "top-level permissions block exists");
+  assert.equal(
+    block[1],
+    "  contents: read\n  pages: write\n  id-token: write\n",
+  );
+  assert.equal(pages.match(/^\s+[\w-]+: write$/gm).length, 2);
+  assert.match(pages, /persist-credentials: false/);
+  assert.doesNotMatch(pages, /persist-credentials: true/);
+});
+
+test("pages publishes only the shelters-only PWA under /app/ after build+tests", () => {
+  const buildIdx = pages.indexOf("npm run build\n");
+  const testIdx = pages.indexOf("npm test");
+  const pwaIdx = pages.indexOf("npm run build:pwa -- --shelters-only");
+  const uploadIdx = pages.indexOf("actions/upload-pages-artifact@");
+  const deployIdx = pages.indexOf("actions/deploy-pages@");
+  assert.ok(buildIdx !== -1 && testIdx !== -1 && pwaIdx !== -1);
+  assert.ok(uploadIdx !== -1 && deployIdx !== -1);
+  assert.ok(buildIdx < testIdx && testIdx < pwaIdx);
+  assert.ok(pwaIdx < uploadIdx && uploadIdx < deployIdx);
+  // Docs at the root, app under /app/, docs tests never published.
+  assert.match(pages, /cp docs\/\.nojekyll docs\/\*\.html docs\/\*\.css docs\/\*\.svg _site\//);
+  assert.match(pages, /cp -R packages\/pwa\/dist-shelters-only\/\. _site\/app\//);
+  assert.match(pages, /test ! -e _site\/test/);
+  // No pet overlay, and the shell must prove it is the isolated build.
+  assert.match(pages, /test ! -e _site\/app\/data\/pet-status\.json/);
+  assert.match(pages, /data-profile="shelters-only"/);
+  assert.match(pages, /connect-src 'self'/);
+  // Every action is pinned to a full commit SHA, like CI/data-update.
+  for (const line of pages.match(/^\s+uses: .+$/gm)) {
+    assert.match(line, /uses: [\w-]+\/[\w-]+@[0-9a-f]{40} # v/);
+  }
+});
+
+test("pages workflow documents the owner-only source switch and rollback", () => {
+  assert.match(pages, /Settings > Pages/);
+  assert.match(pages, /"GitHub Actions"/);
+  assert.match(pages, /main \/docs/);
+  assert.match(pages, /rollback/);
+});

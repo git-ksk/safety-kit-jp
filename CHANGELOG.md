@@ -10,6 +10,11 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 
 ### 追加
 
+- GitHub Pages配置ワークフロー（手動実行のみ、未公開）を追加。
+  ドキュメントと避難所検索のみ版PWA（`/app/`）を組み立て、
+  build・全テスト・隔離条件の検証後に配置する。公開には所有者による
+  Pages公開元の切り替えと手動実行が必要で、マージだけでは公開されない。
+
 - watcherにSlack Incoming Webhook通知先を追加（CLI `--slack` / 環境変数 `SAFETY_KIT_JP_SLACK_WEBHOOK_URL`）。メンション・リンクプレビュー・リダイレクト無効、出典・免責を保持。
 
 - オフライン避難所検索（`@safety-kit-jp/shelters` + 同梱データ
