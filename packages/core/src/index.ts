@@ -154,7 +154,7 @@ export type {
 } from "./i18n.js";
 
 export { getTornadoBulletins } from "./tornado.js";
-export type { TornadoBulletin, TornadoFeedRead } from "./tornado.js";
+export type { TornadoBulletin, TornadoFeedKind, TornadoFeedRead } from "./tornado.js";
 
 export { getShortHeavyRainBulletins } from "./short-heavy-rain.js";
 export type { ShortHeavyRainFeedRead } from "./short-heavy-rain.js";

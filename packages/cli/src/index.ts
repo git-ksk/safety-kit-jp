@@ -502,6 +502,17 @@ watch は台風解析・予報情報（電文VPTW60〜65）もポーリングし
 暴風域に入るかどうかは判定しません）。台風取得に失敗したサイクルは
 partial として他の通知を続け、台風の状態は不明と表示します
 （台風なし／接近なしとは表示しません）。
+watch は竜巻の気象防災速報（電文VPHW50/51）もポーリングし、
+新規に確認した未失効の電文（訂正含む）を通知します（目撃は
+critical、注意は normal。初見で失効済み・フィードからの消失・
+電文なしでは通知せず、竜巻なし／安全とは表示しません）。
+有効期間が約1時間のため随時高頻度フィード（extra.xml）で
+取得します。竜巻も全国一律に監視し、--area / --municipality /
+--place では絞り込みません（発表細分区域と予報区・市町村の
+粒度が合わず、推測で消すと速報を黙らせるため。登録地点が
+ある場合は全地点宛てにその旨を明記して通知します）。
+竜巻取得に失敗したサイクルは partial として他の通知を続け、
+竜巻の状態は不明と表示します。
 --place は登録地点（自宅・実家・職場など）で、複数回指定できます。
 形式は --place 自宅,35.4657,139.6223,神奈川,50 のように
 <名前,緯度,経度,予報区[,半径km[,市町村]]>（半径の既定は100km）です。
@@ -1951,10 +1962,22 @@ export async function main(
       const typhoonCoverage = outcome.typhoonsUncheckedSlots?.length
         ? `（一部未確認: ${outcome.typhoonsUncheckedSlots.join("、")}。件数は取得分のみ）`
         : "";
+      const tornadoSummary =
+        outcome.tornadoState === undefined
+          ? "不明（取得失敗）"
+          : outcome.tornadoState === "bulletins-in-feed"
+            ? `未失効電文${outcome.tornadoUnexpiredCount}件`
+            : outcome.tornadoState === "no-operational-bulletin-inspected"
+              ? "通常電文を確認できず（竜巻なしではありません）"
+              : "フィード内に電文なし（竜巻なしではありません）";
+      const tornadoCoverage = outcome.tornadoUncheckedEntries
+        ? `（一部未確認: ${outcome.tornadoUncheckedEntries}件。件数は取得分のみ）`
+        : "";
       console.log(
         `[watch] 警報・注意報 ${outcome.warningsCount}件 / 地震 ${outcome.quakesCount}件 / ` +
           `津波 ${outcome.tsunamiState ?? "不明（取得失敗）"} / ` +
           `台風 ${typhoonSummary}${typhoonCoverage} / ` +
+          `竜巻 ${tornadoSummary}${tornadoCoverage} / ` +
           `通知イベント ${outcome.events.length}件` +
           `${outcome.skippedCount ? ` / 最小緊急度フィルタで${common.dryRun ? "送信されない見込み" : "送信されなかった通知"} ${outcome.skippedCount}件（${outcome.skippedNotifications.map((x) => x.sink).join(",")}）` : ""}` +
           `${outcome.pendingNotifications ? ` / 未達通知 ${outcome.pendingNotifications}件（次回再送）` : ""}` +
@@ -1987,6 +2010,12 @@ export async function main(
         console.log(
           `出典: ${outcome.sources.typhoons.name} ${outcome.sources.typhoons.url}` +
             ` / 取得時刻: ${outcome.sources.typhoons.retrievedAt}`,
+        );
+      }
+      if (outcome.sources?.tornado) {
+        console.log(
+          `出典: ${outcome.sources.tornado.name} ${outcome.sources.tornado.url}` +
+            ` / 取得時刻: ${outcome.sources.tornado.retrievedAt}`,
         );
       }
       console.log(`※ ${GENERAL_DISCLAIMER}`);

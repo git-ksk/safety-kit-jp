@@ -101,6 +101,7 @@ const SURFACE = {
       "SourceInfo",
       "TilePixel",
       "TornadoBulletin",
+      "TornadoFeedKind",
       "TornadoFeedRead",
       "TsunamiBulletin",
       "TsunamiData",

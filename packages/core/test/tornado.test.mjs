@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { readTornadoBulletin, getTornadoBulletins } from "../dist/tornado.js";
 const issued="2026-12-08T05:26:00+09:00";
@@ -73,4 +74,43 @@ test("same URL with conflicting updated times cannot select a bulletin", async (
  assert.equal(result.ok, false);
  assert.match(result.error.message, /conflicting/);
  assert.equal(calls, 1);
+});
+
+test("real VPHW51 bulletin (Tokyo, 2026-12-08) parses as advisory", () => {
+  // Trimmed real bulletin (Control+Head) from the JMA long-term
+  // feed, verified 2026-12-12 before enabling watcher polling.
+  // 出典: 気象庁防災情報XML（加工）
+  const xml = readFileSync(
+    new URL("./fixtures/tornado-vphw51-20261208-tokyo.xml", import.meta.url),
+    "utf8",
+  );
+  const read = readTornadoBulletin(xml, source(), now);
+  assert.equal(read.ok, true);
+  assert.equal(read.data.code, "VPHW51");
+  assert.equal(read.data.title, "東京都気象防災速報（竜巻注意）");
+  assert.equal(read.data.variant, "advisory");
+  assert.equal(read.data.kind, "published");
+  assert.equal(read.data.disposition, "unexpired");
+  assert.equal(read.data.issuedAt, issued);
+  assert.equal(read.data.validUntil, expiry);
+  assert.deepEqual(read.data.issuanceAreas, [
+    { name: "伊豆諸島北部", code: "130020" },
+    { name: "伊豆諸島南部", code: "130030" },
+  ]);
+});
+test("high-frequency feed option fetches extra.xml; unknown feed fails closed", async () => {
+  const calls = [];
+  const r = await getTornadoBulletins({
+    nowMs: now,
+    feed: "high-frequency",
+    fetchFn: async (resource) => {
+      calls.push(resource);
+      return new Response(feed([host+"/data/other.xml"]));
+    },
+  });
+  assert.equal(r.ok, true);
+  assert.deepEqual(calls, [host + "/feed/extra.xml"]);
+  assert.match(r.data.interpretation, /随時高頻度フィード/);
+  const bad = await getTornadoBulletins({ nowMs: now, feed: "weekly" });
+  assert.equal(bad.ok, false);
 });

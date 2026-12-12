@@ -7,7 +7,14 @@ import { parseFeed } from "./warnings.js";
 // Head format: https://xml.kishou.go.jp/jmaxml_guide_20261209_head_control_list.pdf
 // The long 随時 feed is finite, delayed or unavailable:
 // https://xml.kishou.go.jp/xmlpull.html
-const feed = "https://www.data.jma.go.jp/developer/xml/feed/extra_l.xml";
+const FEEDS = {
+  "long-term": "https://www.data.jma.go.jp/developer/xml/feed/extra_l.xml",
+  // High-frequency 随時 feed (updated per minute, short residence):
+  // the watcher uses it so a ~1-hour-validity bulletin is not delayed
+  // by the long-term feed's hourly update.
+  "high-frequency": "https://www.data.jma.go.jp/developer/xml/feed/extra.xml",
+} as const;
+export type TornadoFeedKind = keyof typeof FEEDS;
 const SOURCE = "気象庁防災情報XML（加工）";
 const maxFetch = 8;
 const parser = new XMLParser({ ignoreAttributes: false, removeNSPrefix: true, parseTagValue: false, processEntities: false });
@@ -37,7 +44,8 @@ export interface TornadoFeedRead {
   interpretation: string;
 }
 const array = <T>(v: T | T[] | undefined): T[] => v === undefined ? [] : Array.isArray(v) ? v : [v];
-const caveat = "随時長期フィードで確認できた電文です。未掲載・未取得・期限切れは危険がないことを意味しません。現行の発表状況は気象庁をご確認ください。";
+const caveat = (kind: TornadoFeedKind) =>
+  `${kind === "high-frequency" ? "随時高頻度" : "随時長期"}フィードで確認できた電文です。未掲載・未取得・期限切れは危険がないことを意味しません。現行の発表状況は気象庁をご確認ください。`;
 function isoTime(time: string): number {
   const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|[+-](\d{2}):(\d{2}))$/u.exec(time ?? "");
   if (!m) return NaN;
@@ -118,7 +126,12 @@ export function readTornadoBulletin(
 }
 
 /** Bounded, read-only feed sample. This is not an active-alert state machine. */
-export async function getTornadoBulletins(options: { fetchFn?: FetchFn; nowMs?: number } = {}): Promise<Result<TornadoFeedRead>> {
+export async function getTornadoBulletins(options: { fetchFn?: FetchFn; nowMs?: number; feed?: TornadoFeedKind } = {}): Promise<Result<TornadoFeedRead>> {
+  const feedKind = options.feed ?? "long-term";
+  if (!(feedKind in FEEDS)) {
+    return err("invalid-input", `feed must be "long-term" or "high-frequency", got ${String(options.feed)}`);
+  }
+  const feed = FEEDS[feedKind];
   const transport = options.fetchFn ?? fetch;
   const fetchFn: FetchFn = (input, init) => transport(input, { ...init, redirect: "error" });
   const atom = withErrorSource(await fetchText(feed, fetchFn), SOURCE, feed);
@@ -159,5 +172,5 @@ export async function getTornadoBulletins(options: { fetchFn?: FetchFn; nowMs?: 
   // Deliberately retain distinct formats/serials as source observations.
   // Deduplication, geographic matching and cancellation reconciliation need a separate state model.
   return ok({ state: bulletins.length ? "bulletins-in-feed" : entries.length ? "no-operational-bulletin-inspected" : "no-bulletin-in-feed",
-    bulletins, matchingEntries: entries.length, fetched, uncheckedEntries: entries.length - fetched, skippedNonOperational, interpretation: caveat }, attribution);
+    bulletins, matchingEntries: entries.length, fetched, uncheckedEntries: entries.length - fetched, skippedNonOperational, interpretation: caveat(feedKind) }, attribution);
 }
