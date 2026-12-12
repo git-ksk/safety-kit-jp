@@ -214,6 +214,9 @@ test("pages smoke-checks the published root and app after deploy", () => {
   assert.match(pages, /curl -fsS "\$\{PAGE_URL\}app\/"/);
   assert.match(pages, /app\/data\/manifest\.json/);
   assert.match(pages, /data-profile="shelters-only"/);
+  assert.ok(pages.indexOf("Stamp the published artifact") < pages.indexOf("Upload Pages artifact"));
+  assert.ok(pages.includes('deployment-revision.txt?rev=${GITHUB_SHA}'));
+  assert.ok(pages.includes('grep -Fxq "$GITHUB_SHA" /tmp/pages-revision.txt'));
 });
 
 test("pages workflow documents the owner-only source switch and rollback", () => {

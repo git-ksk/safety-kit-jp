@@ -429,7 +429,7 @@ warnings / watch の --area は、気象庁の集約通報に載っている予�
 日本語 / en=英語）。辞書変換のためオフラインで決定的に変換され、辞書に
 ない警報名は推測せず元の日本語に未翻訳マーカーを付けて表示します。
 地域名は固有名詞のため翻訳しません。行動の目安は一般的な注意であり、
-公式の避難指示ではありません。watch の地震・津波・竜巻通知は日本語のままです。
+公式の避難指示ではありません。watch の地震・津波通知は日本語のままです。
 
 tsunami は気象庁の津波警報・注意報・予報（電文VTSE41/VTSE42）を長期
 フィードの最新通常電文から表示します（訓練・試験電文は除きます）。
@@ -472,9 +472,8 @@ SAFETY_KIT_JP_DISCORD_WEBHOOK_URL / SAFETY_KIT_JP_SLACK_WEBHOOK_URL でも指定
 各通知には緊急度 quiet（気象注意報の新規発表・気象警報等の解除・
 震度3以下で津波の心配なし）/ normal（気象警報・震度4・津波注意報・
 津波予報への切替・津波警報等の解除・取消・区分不明・津波確認中/不明
-の地震・気象防災速報（竜巻注意））/ critical（特別警報・震度5弱以上・
-大津波警報・津波警報・地震情報で津波警報/注意報発表中・
-気象防災速報（竜巻目撃））が付きます。
+の地震）/ critical（特別警報・震度5弱以上・大津波警報・津波警報・
+地震情報で津波警報/注意報発表中）が付きます。
 watch は津波警報・注意報・予報（電文VTSE41/VTSE42）もポーリングし、
 新規発表・引き上げ・津波予報への切替・解除・取消を対象沿岸・予想高さ
 （公式表現）・第一波到達予想（予報区内最速）付きで通知します
@@ -498,17 +497,6 @@ watch は台風解析・予報情報（電文VPTW60〜65）もポーリングし
 暴風域に入るかどうかは判定しません）。台風取得に失敗したサイクルは
 partial として他の通知を続け、台風の状態は不明と表示します
 （台風なし／接近なしとは表示しません）。
-watch は気象防災速報（竜巻注意／竜巻目撃、電文VPHW50/51）も
-毎サイクルポーリングし、新規に確認した未失効の電文（訂正電文は
-新しい電文として1回）を発表細分区域・発表時刻・有効期限付きで
-通知します（目撃は critical、注意は normal。初見で失効済みの
-電文・フィードからの消失・電文なし・未確認ありでは通知しません）。
-竜巻も全国一律に監視し、--area / --municipality / --place では
-絞り込みません（発表細分区域と登録地点の対応は判定できないため、
-登録地点がある場合は全地点宛てにその旨を明記して通知します。
-発表細分区域は竜巻の発生地点そのものではありません）。
-竜巻取得に失敗したサイクルは partial として他の通知を続け、
-竜巻の状態は不明と表示します（竜巻なし／安全とは表示しません）。
 --place は登録地点（自宅・実家・職場など）で、複数回指定できます。
 形式は --place 自宅,35.4657,139.6223,神奈川,50 のように
 <名前,緯度,経度,予報区[,半径km[,市町村]]>（半径の既定は100km）です。
@@ -1958,25 +1946,10 @@ export async function main(
       const typhoonCoverage = outcome.typhoonsUncheckedSlots?.length
         ? `（一部未確認: ${outcome.typhoonsUncheckedSlots.join("、")}。件数は取得分のみ）`
         : "";
-      const tornadoSummary =
-        outcome.tornadoState === undefined
-          ? "不明（取得失敗）"
-          : outcome.tornadoState === "no-bulletin-in-feed"
-            ? "フィード内に電文なし（竜巻なし／安全ではありません）"
-            : outcome.tornadoState ===
-                "no-operational-bulletin-inspected"
-              ? "通常電文を確認できず（竜巻なし／安全ではありません）"
-              : (outcome.tornadoUnexpiredCount ?? 0) > 0
-                ? `未失効電文あり（${outcome.tornadoUnexpiredCount}件）`
-                : "期限切れ電文のみ（現在の状況は不明で、竜巻なし／安全ではありません）";
-      const tornadoCoverage = outcome.tornadoUncheckedEntries
-        ? `（一部未確認: ${outcome.tornadoUncheckedEntries}件。件数は取得分のみ）`
-        : "";
       console.log(
         `[watch] 警報・注意報 ${outcome.warningsCount}件 / 地震 ${outcome.quakesCount}件 / ` +
           `津波 ${outcome.tsunamiState ?? "不明（取得失敗）"} / ` +
           `台風 ${typhoonSummary}${typhoonCoverage} / ` +
-          `竜巻 ${tornadoSummary}${tornadoCoverage} / ` +
           `通知イベント ${outcome.events.length}件` +
           `${outcome.skippedCount ? ` / 最小緊急度フィルタで${common.dryRun ? "送信されない見込み" : "送信されなかった通知"} ${outcome.skippedCount}件（${outcome.skippedNotifications.map((x) => x.sink).join(",")}）` : ""}` +
           `${outcome.pendingNotifications ? ` / 未達通知 ${outcome.pendingNotifications}件（次回再送）` : ""}` +
@@ -2009,12 +1982,6 @@ export async function main(
         console.log(
           `出典: ${outcome.sources.typhoons.name} ${outcome.sources.typhoons.url}` +
             ` / 取得時刻: ${outcome.sources.typhoons.retrievedAt}`,
-        );
-      }
-      if (outcome.sources?.tornado) {
-        console.log(
-          `出典: ${outcome.sources.tornado.name} ${outcome.sources.tornado.url}` +
-            ` / 取得時刻: ${outcome.sources.tornado.retrievedAt}`,
         );
       }
       console.log(`※ ${GENERAL_DISCLAIMER}`);

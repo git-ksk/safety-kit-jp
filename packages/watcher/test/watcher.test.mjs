@@ -85,40 +85,19 @@ const okTyphoons = (data = noTyphoonsData) => async () => ({
     retrievedAt: "2026-12-09T00:05:00.000Z",
   },
 });
-const noTornadoData = {
-  state: "no-bulletin-in-feed",
-  bulletins: [],
-  matchingEntries: 0,
-  fetched: 0,
-  uncheckedEntries: 0,
-  skippedNonOperational: 0,
-  interpretation:
-    "随時長期フィードで確認できた電文です。未掲載・未取得・期限切れは危険がないことを意味しません。",
-};
-const okTornado = (data = noTornadoData) => async () => ({
-  ok: true,
-  data,
-  source: {
-    name: "気象庁防災情報XML（加工）",
-    url: "https://www.data.jma.go.jp/developer/xml/feed/extra_l.xml",
-    retrievedAt: "2026-12-09T00:05:00.000Z",
-  },
-});
-// pollOnce/watchLoop now also fetch tsunami, (throttled) typhoons,
-// and tornado by default; existing tests stay offline by injecting
+// pollOnce/watchLoop now also fetch tsunami and (throttled)
+// typhoons by default; existing tests stay offline by injecting
 // no-bulletin fetchers unless a test overrides them explicitly.
 const pollOnce = (options) =>
   pollOnceRaw({
     fetchTsunami: okTsunami(),
     fetchTyphoons: okTyphoons(),
-    fetchTornado: okTornado(),
     ...options,
   });
 const watchLoop = (options) =>
   watchLoopRaw({
     fetchTsunami: okTsunami(),
     fetchTyphoons: okTyphoons(),
-    fetchTornado: okTornado(),
     ...options,
   });
 
@@ -533,7 +512,6 @@ test("pollOnce: all sources failing skips cycle and keeps state", async () => {
     fetchQuakes: failFetch(),
     fetchTsunami: failFetch(),
     fetchTyphoons: failFetch(),
-    fetchTornado: failFetch(),
     log: () => {},
   });
   assert.equal(outcome.status, "fetch-failed");
@@ -542,13 +520,11 @@ test("pollOnce: all sources failing skips cycle and keeps state", async () => {
     "quakes",
     "tsunami",
     "typhoons",
-    "tornado",
   ]);
   assert.equal(outcome.typhoonCheck, "failed");
-  assert.equal(outcome.tornadoState, undefined);
   assert.equal(outcome.events.length, 0);
   assert.equal(outcome.nextState, prev);
-  assert.equal(outcome.errors.length, 5);
+  assert.equal(outcome.errors.length, 4);
 });
 
 test("pollOnce: configuration error suppresses warnings/quakes, tsunami still advances", async () => {
@@ -641,11 +617,11 @@ test("pollOnce: first-run partial baselines the failed source on recovery", asyn
   });
   assert.equal(first.status, "partial");
   assert.equal(first.baseline, true);
-  assert.deepEqual(first.nextState.baselined, { warnings: false, quakes: true, tsunami: true, typhoons: true, tornado: true });
+  assert.deepEqual(first.nextState.baselined, { warnings: false, quakes: true, tsunami: true, typhoons: true });
   // State round-trips through the file format.
   const parsed = parseState(serializeState(first.nextState));
   assert.equal(parsed.ok, true);
-  assert.deepEqual(parsed.data.baselined, { warnings: false, quakes: true, tsunami: true, typhoons: true, tornado: true });
+  assert.deepEqual(parsed.data.baselined, { warnings: false, quakes: true, tsunami: true, typhoons: true });
   // Malformed baselined flags are rejected fail-closed.
   const bad = { ...first.nextState, baselined: { warnings: "no", quakes: true } };
   assert.equal(parseState(serializeState(bad)).ok, false);
@@ -689,7 +665,7 @@ test("pollOnce: config change during a source failure re-baselines on recovery",
     log: () => {},
   });
   assert.equal(partial.status, "partial");
-  assert.deepEqual(partial.nextState.baselined, { warnings: false, quakes: true, tsunami: true, typhoons: true, tornado: true });
+  assert.deepEqual(partial.nextState.baselined, { warnings: false, quakes: true, tsunami: true, typhoons: true });
   const recovered = await pollOnce({
     prev: partial.nextState,
     sinks,
@@ -4056,7 +4032,7 @@ test("typhoon poll: preserve unseen cyclones across incomplete coverage and diff
   assert.deepEqual(expired.events.filter((e) => e.kind === "typhoon"), []);
 });
 
-// --- Tornado diff layer + pollOnce integration ---
+// --- Tornado diff layer (pollOnce/CLI integration is a later slice) ---
 // diffState/snapshotState tornado options pin the diff, snapshot,
 // and state-file contract. Identity is the bulletin source URL: a
 // correction arrives under a new URL and notifies once as a
@@ -4412,144 +4388,6 @@ test("tornado diff: legacy state baselines; malformed data/state fail closed", (
     }],
   };
   assert.equal(parseState(serializeState(withPending)).ok, true);
-});
-
-test("tornado poll: baseline, new bulletin notifies once, failure is partial", async () => {
-  const advisory = tornadoBulletin();
-  const base = {
-    sinks: [createStdoutSink(() => {})],
-    fetchWarnings: okWarnings([]),
-    fetchQuakes: okQuakes([]),
-    log: () => {},
-    now: () => tornadoNow,
-  };
-  // First cycle baselines silently; outcome reports the read
-  // without claiming safety, and the snapshot is stored.
-  const first = await pollOnce({
-    ...base,
-    prev: null,
-    fetchTornado: okTornado(tornadoData([advisory])),
-  });
-  assert.equal(first.status, "ok");
-  assert.equal(first.tornadoState, "bulletins-in-feed");
-  assert.equal(first.tornadoUnexpiredCount, 1);
-  assert.equal(first.tornadoUncheckedEntries, 0);
-  assert.deepEqual(first.events, []);
-  assert.deepEqual(Object.keys(first.nextState.tornado), [advisory.source.url]);
-  assert.ok(first.sources.tornado);
-
-  // Same bulletin again: no re-notification. Empty feed after
-  // that: still no event, and the unexpired entry is retained.
-  const again = await pollOnce({
-    ...base,
-    prev: first.nextState,
-    fetchTornado: okTornado(tornadoData([advisory])),
-  });
-  assert.deepEqual(again.events, []);
-  const empty = await pollOnce({
-    ...base,
-    prev: again.nextState,
-    fetchTornado: okTornado(tornadoData([])),
-  });
-  assert.equal(empty.tornadoState, "no-bulletin-in-feed");
-  assert.equal(empty.tornadoUnexpiredCount, 0);
-  assert.deepEqual(empty.events, []);
-  assert.deepEqual(empty.nextState.tornado, first.nextState.tornado);
-
-  // A genuinely new sighting notifies (critical), once.
-  const sighting = tornadoBulletin({
-    code: "VPHW51",
-    variant: "sighting",
-    source: {
-      name: "気象庁防災情報XML（加工）",
-      url: "https://www.data.jma.go.jp/developer/xml/data/20261212120100_0_VPHW51_140000.xml",
-      retrievedAt: "2026-12-12T03:05:00.000Z",
-      publishedAt: "2026-12-12T12:00:00+09:00",
-    },
-  });
-  const sighted = await pollOnce({
-    ...base,
-    prev: empty.nextState,
-    fetchTornado: okTornado(tornadoData([advisory, sighting])),
-  });
-  assert.deepEqual(sighted.events.map((e) => e.kind), ["tornado"]);
-  assert.equal(sighted.events[0].urgency, "critical");
-  assert.equal(sighted.tornadoUnexpiredCount, 2);
-
-  // Fetch failure: partial, other sources advance, snapshot kept,
-  // state reported unknown -- never "no tornado / safe".
-  const failed = await pollOnce({
-    ...base,
-    prev: sighted.nextState,
-    fetchWarnings: okWarnings([heavyRain]),
-    fetchTornado: failFetch("extra_l down"),
-  });
-  assert.equal(failed.status, "partial");
-  assert.deepEqual(failed.failedSources, ["tornado"]);
-  assert.equal(failed.tornadoState, undefined);
-  assert.equal(failed.tornadoUnexpiredCount, undefined);
-  assert.match(failed.errors[0], /tornado fetch failed/);
-  assert.match(failed.errors[0], /竜巻なし／安全ではありません/);
-  assert.deepEqual(failed.nextState.tornado, sighted.nextState.tornado);
-  assert.deepEqual(failed.events.map((e) => e.kind), ["warning-new"]);
-});
-
-test("tornado poll: first-run failure baselines on recovery; config error does not silence", async () => {
-  const advisory = tornadoBulletin();
-  const base = {
-    sinks: [createStdoutSink(() => {})],
-    fetchWarnings: okWarnings([]),
-    fetchQuakes: okQuakes([]),
-    log: () => {},
-    now: () => tornadoNow,
-  };
-  const first = await pollOnce({
-    ...base,
-    prev: null,
-    fetchTornado: failFetch("extra_l down"),
-  });
-  assert.equal(first.status, "partial");
-  assert.equal(first.nextState.tornado, undefined);
-  assert.equal(first.nextState.baselined.tornado, false);
-  // Recovery baselines silently (already-active bulletin does not
-  // flood), and the unbaselined flag clears.
-  const recovered = await pollOnce({
-    ...base,
-    prev: first.nextState,
-    fetchTornado: okTornado(tornadoData([advisory])),
-  });
-  assert.equal(recovered.status, "ok");
-  assert.deepEqual(recovered.events, []);
-  assert.equal(recovered.nextState.baselined, undefined);
-  assert.deepEqual(Object.keys(recovered.nextState.tornado), [advisory.source.url]);
-
-  // Unknown --area suppresses warnings/quakes only; tornado still
-  // baselines (like tsunami/typhoons).
-  const typo = await pollOnce({
-    ...base,
-    prev: null,
-    fetchWarnings: async () => ({
-      ok: false,
-      error: { kind: "not-found", code: "unknown-area", message: "unknown warning area" },
-    }),
-    fetchQuakes: okQuakes([quake1]),
-    fetchTornado: okTornado(tornadoData([advisory])),
-  });
-  assert.equal(typo.status, "partial");
-  assert.deepEqual(typo.failedSources, ["warnings"]);
-  assert.equal(typo.tornadoState, "bulletins-in-feed");
-  assert.deepEqual(Object.keys(typo.nextState.tornado), [advisory.source.url]);
-
-  // Malformed tornado Result (training bulletin): tornado source
-  // failure, previous snapshot kept, others still advance.
-  const malformed = await pollOnce({
-    ...base,
-    prev: recovered.nextState,
-    fetchTornado: okTornado(tornadoData([{ ...advisory, status: "訓練" }])),
-  });
-  assert.equal(malformed.status, "partial");
-  assert.deepEqual(malformed.failedSources, ["tornado"]);
-  assert.deepEqual(malformed.nextState.tornado, recovered.nextState.tornado);
 });
 
 // --- Record short-heavy-rain diff layer ---
@@ -5063,4 +4901,48 @@ test("short-heavy-rain diff: legacy state baselines; malformed data/state fail c
     }],
   };
   assert.equal(parseState(serializeState(withPending)).ok, true);
+});
+
+test("normal poll does not deliver or retry diff-only weather events", async () => {
+  const tornado = tornadoData([tornadoBulletin()]);
+  const rain = rainData([modernRainBulletin()]);
+  const [tornadoEvent] = diffState(null, [], [], sources, {
+    notifyInitial: true, ...tornadoOpt(tornado),
+  });
+  const [rainEvent] = diffState(null, [], [], sources, {
+    notifyInitial: true, ...rainOpt(rain),
+  });
+  const [ordinaryEvent] = diffState(null, [heavyRain], [], sources, {
+    notifyInitial: true,
+  });
+  assert.ok(tornadoEvent && rainEvent && ordinaryEvent);
+  const prev = {
+    ...snapshotTornadoState(tornado),
+    shortHeavyRain: snapshotRainState(rain).shortHeavyRain,
+    pending: [tornadoEvent, rainEvent, ordinaryEvent].map((event) => ({
+      sink: "stdout", event, attempts: 1, lastError: "not sent",
+      firstFailedAt: tornadoNow.toISOString(),
+    })),
+  };
+  for (const dryRun of [true, false]) {
+    const sent = [];
+    const logs = [];
+    const outcome = await pollOnce({
+      prev, dryRun, notifyInitial: true, now: () => tornadoNow,
+      sinks: [createStdoutSink((line) => sent.push(line))],
+      fetchWarnings: okWarnings([]), fetchQuakes: okQuakes([]),
+      log: (line) => logs.push(line),
+    });
+    assert.ok(outcome.events.every((e) => e.kind !== "tornado" && e.kind !== "short-heavy-rain"));
+    assert.deepEqual(outcome.nextState.tornado, prev.tornado);
+    assert.deepEqual(outcome.nextState.shortHeavyRain, prev.shortHeavyRain);
+    assert.equal(logs.filter((line) => line.includes("pending notification for disabled source")).length, 2);
+    assert.equal(logs.filter((line) => line.includes("would retry pending notification")).length, dryRun ? 1 : 0);
+    if (dryRun) assert.equal(sent.length, 0);
+    else {
+      assert.ok(sent.some((line) => line.includes(ordinaryEvent.title)));
+      assert.ok(sent.every((line) => !line.includes(tornadoEvent.title) && !line.includes(rainEvent.title)));
+      assert.equal(outcome.droppedNotifications, 2);
+    }
+  }
 });
