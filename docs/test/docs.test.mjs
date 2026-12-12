@@ -255,3 +255,27 @@ test("docs: stated pet-overlay counts match bundled data by claim kind", () => {
   assert.ok(claims.allowed >= 5, `expected several allowed claims, found ${claims.allowed}`);
   assert.ok(claims.notAllowed >= 5, `expected several not-allowed claims, found ${claims.notAllowed}`);
 });
+
+test("docs: public shelters-only PWA is linked and labelled as limited", () => {
+  const appUrl = "https://git-ksk.github.io/safety-kit-jp/app/";
+  for (const page of ["index.html", "guides.html"]) {
+    const html = read(page);
+    assert.ok(html.includes(`href="${appUrl}"`), `${page}: missing public PWA link`);
+    assert.ok(html.includes("避難所検索のみの限定版"), `${page}: limited-edition label missing`);
+    assert.ok(
+      html.includes("住所検索・ハザード確認・ペット同行表示は含みません"),
+      `${page}: excluded features not stated`,
+    );
+  }
+  const readme = readFileSync(join(docsDir, "..", "README.md"), "utf8");
+  assert.ok(readme.includes(appUrl), "README.md: missing public PWA URL");
+  const pwaReadme = readFileSync(
+    join(docsDir, "..", "packages", "pwa", "README.md"),
+    "utf8",
+  );
+  assert.ok(pwaReadme.includes(appUrl), "packages/pwa/README.md: missing public PWA URL");
+  assert.ok(
+    !pwaReadme.includes("未公開のため現時点では開けません"),
+    "packages/pwa/README.md: stale unpublished claim",
+  );
+});
