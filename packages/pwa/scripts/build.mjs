@@ -256,6 +256,24 @@ function prepareSheltersOnlyShell(outDir) {
     }
     writeFileSync(file, contents.replaceAll("safety-kit-jp-", "safety-kit-shelters-"));
   }
+  // The full build's address-search and hazard-tile code is copied
+  // verbatim and only gated at runtime, so its endpoint strings would
+  // otherwise ship in the published artifact. Neutralize them in the
+  // shelters-only build (fail-closed if gated code ever runs: the
+  // replacement is not a fetchable URL, and CSP blocks it anyway),
+  // then prove no excluded host remains in any text asset.
+  for (const name of ["app.js", "logic.js", "service-worker.js", "style.css", "manifest.webmanifest"]) {
+    const file = join(outDir, name);
+    const neutralized = readFileSync(file, "utf8")
+      .replaceAll("https://geocode.csis.u-tokyo.ac.jp", "about:invalid#geocoding-disabled")
+      .replaceAll("geocode.csis.u-tokyo.ac.jp", "geocoding-disabled.invalid")
+      .replaceAll("https://disaportaldata.gsi.go.jp", "about:invalid#hazard-tiles-disabled")
+      .replaceAll("disaportaldata.gsi.go.jp", "hazard-tiles-disabled.invalid");
+    if (/geocode[.]csis|disaportaldata/.test(neutralized)) {
+      throw new Error(`Excluded service endpoint remains in shelters-only ${name}`);
+    }
+    writeFileSync(file, neutralized);
+  }
 }
 
 function assemble(outDir, dataDir, manifest, petParsed, sheltersOnly) {

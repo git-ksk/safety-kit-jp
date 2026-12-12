@@ -79,6 +79,15 @@ jobs:
           rm -rf _site
           mkdir -p _site/app
           # Documentation at the root. docs/test is not published.
+          # Fail closed instead of silently dropping docs files the
+          # copy below would miss (nested files, new asset types):
+          # publishing them needs an explicit copy-scope change.
+          unexpected="$(find docs -mindepth 2 -type f ! -path 'docs/test/*' -print; find docs -maxdepth 1 -type f ! -name '.nojekyll' ! -name '*.html' ! -name '*.css' ! -name '*.svg' -print)"
+          if [ -n "$unexpected" ]; then
+            echo "::error::Docs files outside the published copy scope (extend pages.yml deliberately):"
+            echo "$unexpected"
+            exit 1
+          fi
           cp docs/.nojekyll docs/*.html docs/*.css docs/*.svg _site/
           cp -R packages/pwa/dist-shelters-only/. _site/app/
           test -f _site/index.html
@@ -99,8 +108,11 @@ jobs:
             echo "::error::The app shell must use relative asset paths"
             exit 1
           fi
-          if grep -Eq 'geocode[.]csis|disaportaldata' _site/app/index.html; then
-            echo "::error::Excluded service reference in the app shell"
+          # Whole published app, not just the shell: JS/CSS/manifest/
+          # data assets must not carry excluded service endpoints.
+          if grep -REq 'geocode[.]csis|disaportaldata' _site/app --include='*.html' --include='*.js' --include='*.css' --include='*.webmanifest' --include='*.svg' --include='*.json'; then
+            echo "::error::Excluded service reference in the published app"
+            grep -REn 'geocode[.]csis|disaportaldata' _site/app --include='*.html' --include='*.js' --include='*.css' --include='*.webmanifest' --include='*.svg' --include='*.json' | head -20
             exit 1
           fi
 
@@ -112,3 +124,33 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+      - name: Smoke-check the published site
+        env:
+          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The deployment can lag the workflow; retry briefly, then
+          # fail the run rather than reporting a silent bad publish.
+          for attempt in 1 2 3 4 5 6; do
+            if curl -fsS "$PAGE_URL" -o /tmp/pages-root.html \
+              && curl -fsS "${PAGE_URL}app/" -o /tmp/pages-app.html \
+              && curl -fsS "${PAGE_URL}app/data/manifest.json" -o /tmp/pages-manifest.json; then
+              break
+            fi
+            if [ "$attempt" -eq 6 ]; then
+              echo "::error::Published site did not respond at $PAGE_URL"
+              exit 1
+            fi
+            sleep 10
+          done
+          grep -q 'safety-kit-jp' /tmp/pages-root.html
+          grep -q 'data-profile="shelters-only"' /tmp/pages-app.html
+          grep -q "connect-src 'self'" /tmp/pages-app.html
+          grep -Eq '出典|取得日' /tmp/pages-app.html
+          grep -q '"retrievedAt"' /tmp/pages-manifest.json
+          if grep -Eq 'geocode[.]csis|disaportaldata' /tmp/pages-app.html; then
+            echo "::error::Excluded service reference on the published app page"
+            exit 1
+          fi
