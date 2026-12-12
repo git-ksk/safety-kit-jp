@@ -29,6 +29,9 @@ test("TERMS.md records WBGT electronic-service terms as PDL1.0-excluded", () => 
     "アラート発表情報はこの WebAPI の対象外",
     "https://www.wbgt.env.go.jp/data_service.php",
     "https://www.wbgt.env.go.jp/tos.php",
+    "値ごとの定義表は仕様書のどこにもありません",
+    "10倍整数",
+    "wbgt_data_api_service_manual.pdf",
   ]) {
     assert.ok(section.includes(s), `TERMS.md WBGT section missing: ${s}`);
   }
