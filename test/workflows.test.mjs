@@ -149,3 +149,97 @@ test("data-update write token is absent until the final push/PR step", () => {
   assert.match(dataUpdate, /Per-prefecture count deltas/);
   assert.match(dataUpdate, /grep '\^sanity:' \/tmp\/update-data\.log/);
 });
+
+const pages = readFileSync(
+  join(root, ".github/workflows/pages.yml"),
+  "utf8",
+);
+
+test("pages deploy auto-publishes on merge to main (owner decision 2026-12-12)", () => {
+  const onBlock = pages.match(/^on:\n((?: {2}.+\n)+)/m);
+  assert.ok(onBlock, "top-level on block exists");
+  assert.match(onBlock[1], /^ {2}push:\n {4}branches: \[main\]\n/);
+  assert.match(onBlock[1], /"docs\/\*\*"/);
+  assert.match(onBlock[1], /"packages\/pwa\/\*\*"/);
+  assert.match(onBlock[1], /"packages\/data\/\*\*"/);
+  assert.match(onBlock[1], / {2}workflow_dispatch:\n$/);
+  assert.doesNotMatch(pages, /^\s+(schedule|pull_request):/m);
+  assert.match(pages, /if: github\.ref != 'refs\/heads\/main'/);
+  assert.match(pages, /concurrency:\s*\n\s*group: pages/);
+  assert.match(pages, /cancel-in-progress: false/);
+});
+
+test("pages token permissions are exactly contents read + pages/id-token write", () => {
+  const block = pages.match(/^permissions:\n((?: {2}.+\n)+)/m);
+  assert.ok(block, "top-level permissions block exists");
+  assert.equal(
+    block[1],
+    "  contents: read\n  pages: write\n  id-token: write\n",
+  );
+  assert.equal(pages.match(/^\s+[\w-]+: write$/gm).length, 2);
+  assert.match(pages, /persist-credentials: false/);
+  assert.doesNotMatch(pages, /persist-credentials: true/);
+});
+
+test("pages publishes only the shelters-only PWA under /app/ after build+tests", () => {
+  const buildIdx = pages.indexOf("npm run build\n");
+  const testIdx = pages.indexOf("npm test");
+  const pwaIdx = pages.indexOf("npm run build:pwa -- --shelters-only");
+  const uploadIdx = pages.indexOf("actions/upload-pages-artifact@");
+  const deployIdx = pages.indexOf("actions/deploy-pages@");
+  assert.ok(buildIdx !== -1 && testIdx !== -1 && pwaIdx !== -1);
+  assert.ok(uploadIdx !== -1 && deployIdx !== -1);
+  assert.ok(buildIdx < testIdx && testIdx < pwaIdx);
+  assert.ok(pwaIdx < uploadIdx && uploadIdx < deployIdx);
+  // Docs at the root, app under /app/, docs tests never published.
+  assert.match(pages, /cp docs\/\.nojekyll docs\/\*\.html docs\/\*\.css docs\/\*\.svg _site\//);
+  assert.match(pages, /cp -R packages\/pwa\/dist-shelters-only\/\. _site\/app\//);
+  assert.match(pages, /test ! -e _site\/test/);
+  // No pet overlay, and the shell must prove it is the isolated build.
+  assert.match(pages, /test ! -e _site\/app\/data\/pet-status\.json/);
+  assert.match(pages, /data-profile="shelters-only"/);
+  assert.match(pages, /connect-src 'self'/);
+  // Every action is pinned to a full commit SHA, like CI/data-update.
+  for (const line of pages.match(/^\s+uses: .+$/gm)) {
+    assert.match(line, /uses: [\w-]+\/[\w-]+@[0-9a-f]{40} # v/);
+  }
+});
+
+test("pages workflow documents the owner-only source switch and rollback", () => {
+  assert.match(pages, /Settings > Pages/);
+  assert.match(pages, /"GitHub Actions"/);
+  assert.match(pages, /main \/docs/);
+  assert.match(pages, /rollback/);
+});
+
+test("Pages assembly exits before upload when the app shell fails its isolation checks", () => {
+  const step = pages.match(/- name: Assemble and verify the Pages site\n +shell: bash\n +run: \|\n((?: {10}.*\n)+)/);
+  assert.ok(step, "assemble step exists");
+  const script = step[1].split("\n").map((line) => line.slice(10)).join("\n");
+  const dir = mkdtempSync(join(tmpdir(), "pages-assembly-"));
+  try {
+    mkdirSync(join(dir, "docs"));
+    for (const name of [".nojekyll", "index.html", "sources.html", "style.css", "icon.svg"]) {
+      writeFileSync(join(dir, "docs", name), "");
+    }
+    const app = join(dir, "packages", "pwa", "dist-shelters-only");
+    mkdirSync(join(app, "data"), { recursive: true });
+    for (const name of ["service-worker.js", "manifest.webmanifest", "data/manifest.json"]) {
+      writeFileSync(join(app, name), "{}");
+    }
+    for (let i = 1; i <= 47; i++) {
+      writeFileSync(join(app, "data", String(i).padStart(2, "0") + ".json"), "{}");
+    }
+    const run = (extra) => {
+      writeFileSync(join(app, "index.html"),
+        `<html data-profile="shelters-only"><meta content="connect-src 'self'">${extra}</html>`);
+      return spawnSync("bash", ["-c", script], { cwd: dir, encoding: "utf8" });
+    };
+    assert.equal(run('<script src="./app.js"></script>').status, 0);
+    assert.equal(run('<script src="/app.js"></script>').status, 1);
+    assert.equal(run("<script src='/app.js'></script>").status, 1);
+    assert.equal(run('<a href="https://disaportaldata.gsi.go.jp/">excluded</a>').status, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
