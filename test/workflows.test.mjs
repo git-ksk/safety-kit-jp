@@ -211,3 +211,35 @@ test("pages workflow documents the owner-only source switch and rollback", () =>
   assert.match(pages, /main \/docs/);
   assert.match(pages, /rollback/);
 });
+
+test("Pages assembly exits before upload when the app shell fails its isolation checks", () => {
+  const step = pages.match(/- name: Assemble and verify the Pages site\n +shell: bash\n +run: \|\n((?: {10}.*\n)+)/);
+  assert.ok(step, "assemble step exists");
+  const script = step[1].split("\n").map((line) => line.slice(10)).join("\n");
+  const dir = mkdtempSync(join(tmpdir(), "pages-assembly-"));
+  try {
+    mkdirSync(join(dir, "docs"));
+    for (const name of [".nojekyll", "index.html", "sources.html", "style.css", "icon.svg"]) {
+      writeFileSync(join(dir, "docs", name), "");
+    }
+    const app = join(dir, "packages", "pwa", "dist-shelters-only");
+    mkdirSync(join(app, "data"), { recursive: true });
+    for (const name of ["service-worker.js", "manifest.webmanifest", "data/manifest.json"]) {
+      writeFileSync(join(app, name), "{}");
+    }
+    for (let i = 1; i <= 47; i++) {
+      writeFileSync(join(app, "data", String(i).padStart(2, "0") + ".json"), "{}");
+    }
+    const run = (extra) => {
+      writeFileSync(join(app, "index.html"),
+        `<html data-profile="shelters-only"><meta content="connect-src 'self'">${extra}</html>`);
+      return spawnSync("bash", ["-c", script], { cwd: dir, encoding: "utf8" });
+    };
+    assert.equal(run('<script src="./app.js"></script>').status, 0);
+    assert.equal(run('<script src="/app.js"></script>').status, 1);
+    assert.equal(run("<script src='/app.js'></script>").status, 1);
+    assert.equal(run('<a href="https://disaportaldata.gsi.go.jp/">excluded</a>').status, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
