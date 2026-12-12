@@ -872,13 +872,14 @@ test("watch --once --dry-run baselines without writing state or notifying", (t) 
   assert.equal(r.status, 0, r.stderr);
   assert.match(
     r.stdout,
-    /\[watch\] 警報・注意報 4件 \/ 地震 3件 \/ 津波 active \/ 台風 電文あり（活動中2件） \/ 通知イベント 0件（初回ベースライン）（dry-run: 送信・状態更新なし）/,
+    /\[watch\] 警報・注意報 4件 \/ 地震 3件 \/ 津波 active \/ 台風 電文あり（活動中2件） \/ 竜巻 フィード内に電文なし（竜巻なし／安全ではありません） \/ 通知イベント 0件（初回ベースライン）（dry-run: 送信・状態更新なし）/,
   );
   assert.match(r.stdout, new RegExp(`状態ファイル: ${state.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
   assert.equal(existsSync(state), false);
   // Warnings feed + bulletin, quake window (limit=100), tsunami
-  // feed + VTSE41 bulletin, typhoon extra_l feed + 2 VPTW bulletins.
-  assert.equal(r.requests.length, 8);
+  // feed + VTSE41 bulletin, typhoon extra_l feed + 2 VPTW bulletins,
+  // tornado extra_l feed (no VPHW entry in this scenario).
+  assert.equal(r.requests.length, 9);
   assert.ok(r.requests.some((q) => q.url.includes("extra_l.xml")));
   assert.ok(r.requests.some((q) => q.url.includes("VTSE41")));
   const quakeReq = r.requests.find((q) => q.url.includes("p2pquake"));
@@ -900,24 +901,26 @@ test("watch --once persists baseline, then diffs new/cleared/quake events", (t) 
   assert.equal(saved.tsunami.state, "active");
   assert.equal(Object.keys(saved.typhoons).length, 2);
   assert.match(saved.typhoonsCheckedAt, ISO_TIME);
+  assert.deepEqual(saved.tornado, {});
 
   const second = run(args, { scenario: "ok" });
   assert.equal(second.status, 0, second.stderr);
   assert.match(second.stdout, /通知イベント 0件/);
   assert.doesNotMatch(second.stdout, /初回ベースライン/);
   // Typhoon checks are throttled to once per 30 minutes: the
-  // immediate second cycle does not refetch extra_l and says so
-  // (never "no typhoon").
+  // immediate second cycle says so (never "no typhoon"). Tornado
+  // is fetched every cycle, so extra_l is still read once.
   assert.match(second.stdout, /台風 前回確認から30分未満のため未取得/);
+  assert.match(second.stdout, /竜巻 フィード内に電文なし（竜巻なし／安全ではありません）/);
   assert.equal(
     second.requests.filter((q) => q.url.includes("extra_l.xml")).length,
-    0,
+    1,
   );
 
   // ok-v2: 千葉県 波浪警報 issued, 東京都 洪水警報 cleared, new 震度5強 quake.
   const third = run(args, { scenario: "ok-v2" });
   assert.equal(third.status, 0, third.stderr);
-  assert.match(third.stdout, /警報・注意報 4件 \/ 地震 4件 \/ 津波 active \/ 台風 前回確認から30分未満のため未取得 \/ 通知イベント 3件/);
+  assert.match(third.stdout, /警報・注意報 4件 \/ 地震 4件 \/ 津波 active \/ 台風 前回確認から30分未満のため未取得 \/ 竜巻 フィード内に電文なし（竜巻なし／安全ではありません） \/ 通知イベント 3件/);
   assert.match(third.stdout, /警報・注意報: 千葉県: 波浪警報/);
   assert.match(third.stdout, /解除: 東京都: 洪水警報/);
   assert.match(third.stdout, /地震: 震度5強 東京湾/);
@@ -945,7 +948,7 @@ test("watch --once --dry-run --notify-initial shows events, sends nothing", (t) 
   );
   assert.equal(r.status, 0, r.stderr);
   // 4 warnings + 3 quakes + 1 tsunami bulletin (active fixture)
-  // + 2 typhoon bulletins.
+  // + 2 typhoon bulletins (no tornado bulletin in this scenario).
   assert.match(r.stdout, /通知イベント 10件/);
   assert.match(r.stdout, /\(dry-run\) would notify:/);
   assert.match(r.stdout, /警報・注意報: 神奈川県: 大雨警報/);
@@ -981,7 +984,7 @@ test("watch --once --area/--min-scale filters counts and events", (t) => {
   // 2 神奈川県 warnings; only the 震度5弱 quake is >= 震度4. The
   // tsunami and typhoon bulletins are nationwide and NOT filtered
   // by --area (1 tsunami + 2 typhoons).
-  assert.match(r.stdout, /警報・注意報 2件 \/ 地震 1件 \/ 津波 active \/ 台風 電文あり（活動中2件） \/ 通知イベント 6件/);
+  assert.match(r.stdout, /警報・注意報 2件 \/ 地震 1件 \/ 津波 active \/ 台風 電文あり（活動中2件） \/ 竜巻 フィード内に電文なし（竜巻なし／安全ではありません） \/ 通知イベント 6件/);
   assert.match(r.stdout, /大津波警報: 宮城県/);
 });
 
@@ -1791,4 +1794,25 @@ test("watch --once distinguishes stale-only and incomplete typhoon feeds", (t) =
   assert.equal(partial.status, 0, partial.stderr);
   assert.match(partial.stdout, /台風 電文あり（活動中1件）（一部未確認: VPTW61。件数は取得分のみ）/);
   assert.equal(existsSync(state), false);
+});
+
+test("watch --once shows tornado state and never reads failure as safe", (t) => {
+  const state = stateDir(t);
+  const args = ["watch", "--once", "--dry-run", "--state", state];
+  const active = run([...args, "--notify-initial"], { scenario: "tornado-watch" });
+  assert.equal(active.status, 0, active.stderr);
+  assert.match(active.stdout, /竜巻 未失効電文あり（1件）/);
+  assert.match(active.stdout, /気象防災速報（竜巻注意）: 神奈川県東部/);
+  assert.match(active.stdout, /発表細分区域は竜巻の発生地点そのものではありません/);
+  assert.ok(active.requests.some((q) => q.url.includes("_VPHW50_")));
+  assert.equal(existsSync(state), false);
+
+  // Tornado bulletin fetch 404s: partial cycle (exit 1), other
+  // sources still shown, tornado state unknown -- never safe.
+  const broken = run(args, { scenario: "tornado-broken" });
+  assert.equal(broken.status, 1);
+  assert.match(broken.stdout, /警報・注意報 4件/);
+  assert.match(broken.stdout, /竜巻 不明（取得失敗）/);
+  assert.match(broken.stdout, /一部取得失敗: tornado/);
+  assert.doesNotMatch(broken.stdout, /竜巻なし／安全です/);
 });

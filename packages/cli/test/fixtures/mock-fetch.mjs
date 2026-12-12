@@ -21,6 +21,8 @@
 //   typhoon-none     extra long feed without any VPTW60-65 entry
 //   typhoon-ended    one ended (dissipated) + stale VPTW60 bulletin
 //   typhoon-cancelled newest VPTW60 bulletin is a cancellation
+//   tornado-watch    extra long feed also carries a fresh VPHW50
+//   tornado-broken   VPHW50 entry whose bulletin fetch 404s
 //   hazard-all-error every hazard tile returns HTTP 503
 //   http-error       every fetch returns HTTP 503
 //   network-error    every fetch throws
@@ -299,6 +301,26 @@ const TYPHOON_URL60 =
   "https://www.data.jma.go.jp/developer/xml/data/20260803185000_0_VPTW60_010000.xml";
 const TYPHOON_URL61 =
   "https://www.data.jma.go.jp/developer/xml/data/20260803191000_0_VPTW61_010000.xml";
+const TORNADO_URL =
+  "https://www.data.jma.go.jp/developer/xml/data/20261212120000_0_VPHW50_140000.xml";
+
+function tornadoBulletinXml() {
+  return (
+    `<?xml version="1.0" encoding="UTF-8"?>` +
+    `<Report xmlns="http://xml.kishou.go.jp/jmaxml1/">` +
+    `<Control><Title>竜巻注意情報</Title><Status>通常</Status></Control>` +
+    `<Head><Title>神奈川県気象防災速報（竜巻注意）</Title>` +
+    `<InfoKind>竜巻注意情報</InfoKind><InfoKindVersion>1.0_0</InfoKindVersion>` +
+    `<ReportDateTime>${hoursFromNow(-1 / 6)}</ReportDateTime>` +
+    `<ValidDateTime>${hoursFromNow(5 / 6)}</ValidDateTime>` +
+    `<InfoType>発表</InfoType><Serial>1</Serial>` +
+    `<Headline><Information type="竜巻注意情報（発表細分）"><Item>` +
+    `<Kind><Name>竜巻注意情報</Name><Code>1</Code><Condition>発表</Condition></Kind>` +
+    `<Areas codeType="気象情報／府県予報区・細分区域等">` +
+    `<Area><Name>神奈川県東部</Name><Code>140010</Code></Area></Areas>` +
+    `</Item></Information></Headline></Head></Report>`
+  );
+}
 
 function typhoonScenario() {
   if (scenario === "typhoon-partial") {
@@ -346,10 +368,16 @@ function typhoonScenario() {
   }
   // ok (and watch scenarios): two simultaneous fresh bulletins; the
   // second forecast omits 暴風警戒域 (absent must not read as safe).
+  // Tornado scenarios add a VPHW50 entry to the same extra_l feed
+  // (tornado-broken omits its bulletin so that fetch 404s).
+  const tornado = scenario === "tornado-watch" || scenario === "tornado-broken";
   return {
     feed: typhoonFeedXml([
       { updated: hoursFromNow(-1), link: TYPHOON_URL60 },
       { updated: hoursFromNow(-2), link: TYPHOON_URL61 },
+      ...(tornado
+        ? [{ title: "竜巻注意情報", updated: hoursFromNow(-1 / 6), link: TORNADO_URL }]
+        : []),
     ]),
     bulletins: {
       [TYPHOON_URL60]: typhoonBulletinXml(),
@@ -361,6 +389,9 @@ function typhoonScenario() {
         reportHoursAgo: 2,
         stormWarningArea: false,
       }),
+      ...(scenario === "tornado-watch"
+        ? { [TORNADO_URL]: tornadoBulletinXml() }
+        : {}),
     },
   };
 }
@@ -485,6 +516,11 @@ globalThis.fetch = async (input, init = {}) => {
   }
   if (u.hostname === "www.data.jma.go.jp" && u.pathname.endsWith("/extra_l.xml")) {
     return new Response(typhoonScenario().feed, { status: 200 });
+  }
+  if (u.hostname === "www.data.jma.go.jp" && /_VPHW5[01]_/.test(u.pathname)) {
+    const body = typhoonScenario().bulletins[url];
+    if (body !== undefined) return new Response(body, { status: 200 });
+    return new Response("not found", { status: 404 });
   }
   if (u.hostname === "www.data.jma.go.jp" && /_VPTW6[0-5]_/.test(u.pathname)) {
     const body = typhoonScenario().bulletins[url];
