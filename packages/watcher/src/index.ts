@@ -20,6 +20,8 @@ import {
   type TsunamiGrade,
   type TsunamiState,
   type SourceInfo,
+  type TornadoBulletin,
+  type TornadoFeedRead,
   type TyphoonBulletin,
   type TyphoonsData,
   type TyphoonsState,
@@ -194,6 +196,24 @@ export type {
  *   typhoon polling have no typhoon snapshot or checked-at time:
  *   their first typhoon fetch baselines silently (notifyInitial
  *   opts in), so upgrading does not flood.
+ * - Tornado bulletins (JMA VPHW50/51 via core getTornadoBulletins)
+ *   currently have only the diff layer (diffState/snapshotState
+ *   `tornado` options); pollOnce/CLI watch do not fetch them yet.
+ *   The diff is fail-closed: only a newly confirmed unexpired
+ *   bulletin (advisory or sighting, corrections included as their
+ *   own bulletin) produces an event. A bulletin first seen already
+ *   expired, disappearance from the feed, "no bulletin in feed",
+ *   unchecked entries, and a feed whose inspected entries were all
+ *   non-operational never notify and are never worded as "no
+ *   tornado / safe", and none of them drops a still-unexpired
+ *   snapshot entry (entries are pruned only once their validUntil
+ *   has passed). Places never filter tornado events: the issuance
+ *   subdivision areas do not line up with a place's forecast area,
+ *   so filtering would be a guess that could silence a
+ *   short-fused alert; every place is tagged instead. State files
+ *   written before tornado support have no tornado snapshot: their
+ *   first tornado diff baselines silently (notifyInitial opts in,
+ *   unexpired bulletins only).
  * - Sink failures are logged and reported, never thrown (a sink that
  * throws is caught and treated as a failure value), and do not block
  * other sinks. The snapshot still advances after a sink failure so a
@@ -371,6 +391,43 @@ export interface TyphoonSnapshotEntry {
   location?: string;
   centralPressureHpa?: number;
   maxWindSpeedMs?: number;
+}
+
+/**
+ * Persisted per-bulletin tornado state: enough to dedupe
+ * notifications without storing the whole bulletin. Keyed in
+ * WatchState by the bulletin source URL, which is the bulletin's
+ * identity: each JMA bulletin file is immutable, so re-fetching
+ * the same URL is the same bulletin and never re-notifies, while
+ * a correction （訂正） is issued as a new file/URL and therefore
+ * notifies once as a correction (its areas/validity may differ;
+ * suppressing it could hide a changed target area). Only
+ * bulletins that were unexpired when snapshotted are stored, and
+ * entries are pruned once validUntil passes, so an expired
+ * bulletin needs no record (it can never notify). Absent in state
+ * files written before tornado support: such a state has no
+ * tornado baseline yet and baselines on its first tornado diff.
+ * No place names or coordinates are stored here.
+ */
+export interface TornadoSnapshotEntry {
+  /** Bulletin code: VPHW50 （竜巻注意） or VPHW51 （目撃情報付き）. */
+  code: TornadoBulletin["code"];
+  /** Bulletin title verbatim, ending in the variant wording. */
+  title: string;
+  /** advisory = 竜巻注意, sighting = 竜巻目撃 (from the title). */
+  variant: TornadoBulletin["variant"];
+  /** published = 発表, correction = 訂正. */
+  kind: TornadoBulletin["kind"];
+  /** ReportDateTime (ISO 8601 with zone). */
+  issuedAt: string;
+  /** ValidDateTime (ISO 8601 with zone); prune after this passes. */
+  validUntil: string;
+  /** 情報番号 (serial), when the bulletin carried one. */
+  serial?: string;
+  /** 発表細分区域 (issuance subdivision areas), name + 6-digit code. */
+  issuanceAreas: Array<{ name: string; code: string }>;
+  /** Bulletin file URL; also the record key in WatchState. */
+  sourceUrl: string;
 }
 
 /**
@@ -842,7 +899,13 @@ export interface WatchState {
    * first run or during a configuration change), so its next
    * successful fetch must baseline instead of diffing.
    */
-  baselined?: { warnings: boolean; quakes: boolean; tsunami?: boolean; typhoons?: boolean };
+  baselined?: {
+    warnings: boolean;
+    quakes: boolean;
+    tsunami?: boolean;
+    typhoons?: boolean;
+    tornado?: boolean;
+  };
   /** ISO 8601 time this snapshot was taken. */
   updatedAt: string;
   /** Active warnings by warningKey(). */
@@ -882,6 +945,15 @@ export interface WatchState {
    * reason to stop checking.
    */
   typhoonsCheckedAt?: string;
+  /**
+   * Seen unexpired tornado bulletins by source URL (see
+   * TornadoSnapshotEntry). Absent in state files written before
+   * tornado support: the next tornado diff baselines instead of
+   * diffing. An empty record is a real baseline (feed checked, no
+   * unexpired bulletin confirmed) and is never worded as "no
+   * tornado exists / safe".
+   */
+  tornado?: Record<string, TornadoSnapshotEntry>;
   /**
    * Undelivered notifications awaiting retry (see PendingNotification).
    * Omitted when empty; absent in state files written before the
@@ -1079,7 +1151,28 @@ export function snapshotState(
   config: WatchConfig = {},
   tsunami?: TsunamiData,
   typhoons?: TyphoonsData,
+  tornado?: TornadoFeedRead,
+  prevTornado?: Record<string, TornadoSnapshotEntry>,
 ): WatchState {
+  // No Result channel: malformed tornado data must not advance
+  // state (a corrupt snapshot could swallow a real bulletin or
+  // re-notify a seen one), so refuse it loudly like diffState.
+  if (tornado !== undefined && !isTornadoFeedRead(tornado)) {
+    throw new TypeError(
+      "tornado must carry well-formed TornadoFeedRead data",
+    );
+  }
+  if (
+    prevTornado !== undefined &&
+    (typeof prevTornado !== "object" ||
+      prevTornado === null ||
+      Array.isArray(prevTornado) ||
+      !Object.entries(prevTornado).every(([key, entry]) =>
+        isTornadoSnapshotEntry(entry, key),
+      ))
+  ) {
+    throw new TypeError("prevTornado snapshot is malformed");
+  }
   const warningMap: Record<string, WarningSnapshotEntry> = {};
   for (const w of warnings) {
     const entry: WarningSnapshotEntry = { kindName: w.kindName, areaName: w.areaName };
@@ -1105,6 +1198,14 @@ export function snapshotState(
           typhoons: snapshotTyphoons(typhoons),
           typhoonsCheckedAt: now.toISOString(),
         }
+      : {}),
+    // prevTornado is merged in (still-unexpired entries survive an
+    // incomplete or empty read); omitting it snapshots fresh-only,
+    // which is the baseline case. Callers advancing an existing
+    // state must pass prev.tornado so an unexpired bulletin is
+    // never dropped by a partial fetch and re-notified later.
+    ...(tornado !== undefined
+      ? { tornado: snapshotTornado(tornado, prevTornado, now) }
       : {}),
   };
 }
@@ -2439,6 +2540,393 @@ function diffTyphoons(
   return events;
 }
 
+const TORNADO_STATES: TornadoFeedRead["state"][] = [
+  "bulletins-in-feed",
+  "no-bulletin-in-feed",
+  "no-operational-bulletin-inspected",
+];
+
+/**
+ * Bulletin file URL shape core getTornadoBulletins accepts. The
+ * URL is the bulletin's identity (see TornadoSnapshotEntry), so a
+ * bulletin whose source URL is not a JMA VPHW50/51 file -- or whose
+ * code disagrees with the URL -- cannot be deduped reliably and
+ * is refused rather than notified under a guessed identity.
+ */
+const TORNADO_URL_RE =
+  /^https:\/\/www\.data\.jma\.go\.jp\/developer\/xml\/data\/\d{14}_\d+_(VPHW5[01])_\d{6}\.xml$/u;
+
+/** ISO 8601 date-time with an explicit zone (JMA bulletin times). */
+const ISO_DATETIME_RE =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/u;
+
+function isIsoDateTime(v: unknown): v is string {
+  return (
+    typeof v === "string" &&
+    ISO_DATETIME_RE.test(v) &&
+    Number.isFinite(Date.parse(v))
+  );
+}
+
+/**
+ * Slack between a bulletin's source.retrievedAt and the moment
+ * core judged its disposition (the fetch itself). Only used to
+ * avoid refusing a bulletin that expired during its own fetch;
+ * an "expired" claim for a bulletin valid far beyond retrieval,
+ * or an "unexpired" claim already past validUntil at retrieval,
+ * is contradictory and refused.
+ */
+const TORNADO_DISPOSITION_SLACK_MS = 60_000;
+
+function isTornadoAreas(v: unknown): v is TornadoBulletin["issuanceAreas"] {
+  if (!Array.isArray(v) || v.length === 0) return false;
+  const seen = new Set<string>();
+  for (const a of v) {
+    if (
+      typeof a?.name !== "string" ||
+      a.name.trim() === "" ||
+      typeof a?.code !== "string" ||
+      !/^\d{6}$/u.test(a.code) ||
+      seen.has(a.code)
+    ) {
+      return false;
+    }
+    seen.add(a.code);
+  }
+  return true;
+}
+
+/**
+ * Shared field consistency for a tornado bulletin / snapshot
+ * entry: code, variant, kind, title wording, and the
+ * issuedAt < validUntil ordering must all agree. The variant is
+ * read from the title suffix exactly as core does; a title that
+ * does not end in the claimed variant's wording is refused, so a
+ * sighting can never be fabricated (or downgraded) by relabeling.
+ */
+function isTornadoBulletinFields(b: {
+  code?: unknown;
+  title?: unknown;
+  variant?: unknown;
+  kind?: unknown;
+  issuedAt?: unknown;
+  validUntil?: unknown;
+  serial?: unknown;
+  issuanceAreas?: unknown;
+}): boolean {
+  if (b.code !== "VPHW50" && b.code !== "VPHW51") return false;
+  if (b.variant !== "advisory" && b.variant !== "sighting") return false;
+  if (b.kind !== "published" && b.kind !== "correction") return false;
+  const suffix =
+    b.variant === "sighting"
+      ? "気象防災速報（竜巻目撃）"
+      : "気象防災速報（竜巻注意）";
+  if (typeof b.title !== "string" || !b.title.endsWith(suffix)) return false;
+  if (!isIsoDateTime(b.issuedAt) || !isIsoDateTime(b.validUntil)) {
+    return false;
+  }
+  if (Date.parse(b.validUntil) <= Date.parse(b.issuedAt)) return false;
+  if (
+    b.serial !== undefined &&
+    (typeof b.serial !== "string" || !/^\d+$/u.test(b.serial))
+  ) {
+    return false;
+  }
+  return isTornadoAreas(b.issuanceAreas);
+}
+
+/** State-file / prev-snapshot entry check, key included. */
+function isTornadoSnapshotEntry(
+  entry: unknown,
+  key: string,
+): entry is TornadoSnapshotEntry {
+  if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+    return false;
+  }
+  const t = entry as Partial<TornadoSnapshotEntry>;
+  return (
+    typeof t.sourceUrl === "string" &&
+    // The record key must be the identity the entry itself
+    // carries; a mismatched key would corrupt the next diff (a
+    // seen bulletin re-notified, or a new one swallowed).
+    t.sourceUrl === key &&
+    TORNADO_URL_RE.exec(t.sourceUrl)?.[1] === t.code &&
+    isTornadoBulletinFields(t)
+  );
+}
+
+/**
+ * Shape + consistency check for tornado data handed to
+ * diffState/snapshotState. Core getTornadoBulletins guarantees
+ * this; a hand-built payload that does not is refused loudly
+ * (neither function has a Result channel), never read as "no
+ * tornado" and never allowed to advance state. Counts must agree
+ * with the bulletin list (bulletins + skippedNonOperational =
+ * fetched, fetched + uncheckedEntries = matchingEntries), the
+ * feed state must agree with what was actually inspected, and
+ * each bulletin's disposition must agree with its validUntil at
+ * retrieval time. A non-通常 (training/test) bulletin is refused:
+ * core excludes them, so one appearing here must never reach a
+ * notification as a real tornado bulletin.
+ */
+function isTornadoFeedRead(d: unknown): d is TornadoFeedRead {
+  if (typeof d !== "object" || d === null || Array.isArray(d)) return false;
+  const data = d as Partial<TornadoFeedRead>;
+  const isCount = (v: unknown): v is number =>
+    Number.isInteger(v) && (v as number) >= 0;
+  if (
+    !TORNADO_STATES.includes(data.state as TornadoFeedRead["state"]) ||
+    !Array.isArray(data.bulletins) ||
+    !isCount(data.matchingEntries) ||
+    !isCount(data.fetched) ||
+    !isCount(data.uncheckedEntries) ||
+    !isCount(data.skippedNonOperational) ||
+    typeof data.interpretation !== "string" ||
+    data.interpretation.trim() === ""
+  ) {
+    return false;
+  }
+  if (
+    data.fetched > data.matchingEntries ||
+    data.uncheckedEntries !== data.matchingEntries - data.fetched ||
+    data.skippedNonOperational > data.fetched ||
+    data.bulletins.length !== data.fetched - data.skippedNonOperational
+  ) {
+    return false;
+  }
+  // State must agree with the inspected entries: bulletins present
+  // is the only "bulletins-in-feed"; no matching entries at all is
+  // the only "no-bulletin-in-feed"; matching entries that were all
+  // non-operational (or unchecked) is neither of those.
+  const expectedState =
+    data.bulletins.length > 0
+      ? "bulletins-in-feed"
+      : data.matchingEntries === 0
+        ? "no-bulletin-in-feed"
+        : "no-operational-bulletin-inspected";
+  if (data.state !== expectedState) return false;
+  const seen = new Set<string>();
+  for (const b of data.bulletins) {
+    if (typeof b !== "object" || b === null || Array.isArray(b)) {
+      return false;
+    }
+    const bulletin = b as Partial<TornadoBulletin> & { status?: unknown };
+    if (
+      !isTornadoBulletinFields(bulletin) ||
+      (bulletin.disposition !== "unexpired" &&
+        bulletin.disposition !== "expired") ||
+      // Core drops 訓練/試験 bulletins before they can appear
+      // here; a status field claiming otherwise is refused.
+      (bulletin.status !== undefined && bulletin.status !== "通常") ||
+      !isValidAttribution(bulletin.source) ||
+      // Core stamps the bulletin source with its ReportDateTime.
+      bulletin.source.publishedAt !== bulletin.issuedAt ||
+      TORNADO_URL_RE.exec(bulletin.source.url)?.[1] !== bulletin.code ||
+      seen.has(bulletin.source.url)
+    ) {
+      return false;
+    }
+    seen.add(bulletin.source.url);
+    const retrievedMs = Date.parse(bulletin.source.retrievedAt);
+    const issuedMs = Date.parse(bulletin.issuedAt as string);
+    const validMs = Date.parse(bulletin.validUntil as string);
+    if (issuedMs > retrievedMs + TORNADO_DISPOSITION_SLACK_MS) {
+      return false;
+    }
+    if (bulletin.disposition === "unexpired" && validMs <= retrievedMs) {
+      return false;
+    }
+    if (
+      bulletin.disposition === "expired" &&
+      validMs > retrievedMs + TORNADO_DISPOSITION_SLACK_MS
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Snapshot record for freshly fetched tornado data, merged over
+ * the previous record. Fail-closed retention: a previous entry
+ * whose validUntil has not passed at `now` is kept even when this
+ * read did not confirm it again -- disappearance from the feed,
+ * an empty feed, unchecked entries, and an all-non-operational
+ * read prove nothing about a still-valid bulletin, and dropping
+ * it would re-notify it if it reappears. Entries are pruned only
+ * once validUntil has passed (or this read confirms the same
+ * bulletin expired). Fresh expired bulletins are not stored:
+ * they never notify, so they need no dedupe record.
+ */
+function snapshotTornado(
+  data: TornadoFeedRead,
+  prev: Record<string, TornadoSnapshotEntry> | undefined,
+  now: Date,
+): Record<string, TornadoSnapshotEntry> {
+  const nowMs = now.getTime();
+  const record: Record<string, TornadoSnapshotEntry> = {};
+  for (const [key, entry] of Object.entries(prev ?? {})) {
+    if (Date.parse(entry.validUntil) > nowMs) {
+      record[key] = {
+        ...entry,
+        issuanceAreas: entry.issuanceAreas.map((a) => ({ ...a })),
+      };
+    }
+  }
+  for (const b of data.bulletins) {
+    const key = b.source.url;
+    if (b.disposition === "expired" || Date.parse(b.validUntil) <= nowMs) {
+      delete record[key];
+      continue;
+    }
+    const entry: TornadoSnapshotEntry = {
+      code: b.code,
+      title: b.title,
+      variant: b.variant,
+      kind: b.kind,
+      issuedAt: b.issuedAt,
+      validUntil: b.validUntil,
+      issuanceAreas: b.issuanceAreas.map((a) => ({ ...a })),
+      sourceUrl: b.source.url,
+    };
+    if (b.serial !== undefined) entry.serial = b.serial;
+    record[key] = entry;
+  }
+  return record;
+}
+
+function tornadoEvent(
+  b: TornadoBulletin,
+  data: TornadoFeedRead,
+  places?: RegisteredPlace[],
+): WatchEvent {
+  const names = places?.map((place) => place.name);
+  const prefix = names?.length ? `[${names.join("・")}] ` : "";
+  const sighting = b.variant === "sighting";
+  const label = sighting
+    ? "気象防災速報（竜巻目撃）"
+    : "気象防災速報（竜巻注意）";
+  // Titles stay bounded (Discord): list a few areas, summarize rest.
+  const areaNames = b.issuanceAreas.map((a) => a.name);
+  const areaList =
+    areaNames.length > 5
+      ? `${areaNames.slice(0, 5).join("、")}、他${areaNames.length - 5}件`
+      : areaNames.join("、");
+  const lines: string[] = [];
+  if (b.kind === "correction") {
+    lines.push(
+      `${label}の訂正電文を確認しました。訂正前の内容とは対象区域や` +
+        "有効期限が変わっている場合があるため、この電文と最新の" +
+        "公式情報を確認してください。",
+    );
+  }
+  lines.push(
+    sighting
+      ? "発表細分区域内で竜巻が目撃されたとの情報です。頑丈な建物の中など" +
+          "安全な場所へ避難し、窓から離れてください。"
+      : "竜巻が発生しやすい気象状況になっています。空の様子に注意し、" +
+          "頑丈な建物の中など安全な場所へ避難できるよう備えてください。",
+  );
+  lines.push(
+    `発表細分区域: ${b.issuanceAreas
+      .map((a) => `${a.name}（${a.code}）`)
+      .join("、")}`,
+  );
+  lines.push(
+    "発表細分区域は竜巻の発生地点そのものではありません。区域内の" +
+      "どこで発生するか（目撃の場合はどこで目撃されたか）はこの" +
+      "情報では特定できません。",
+  );
+  lines.push(`発表時刻: ${b.issuedAt} / 有効期限: ${b.validUntil}`);
+  lines.push(
+    "有効期限を過ぎるとこの電文は失効します。継続する場合は" +
+      "再発表されます。期限切れ・未掲載・未取得は危険がないことを" +
+      "意味しません。",
+  );
+  if (data.uncheckedEntries > 0) {
+    lines.push(
+      `※フィード内の竜巻電文のうち${data.uncheckedEntries}件は` +
+        "未確認です。他の区域で発表がないとは言えません。",
+    );
+  }
+  if (names?.length) {
+    lines.push(
+      "（発表細分区域と登録地点の対応はこの情報では判定できないため、" +
+        "登録地点で絞り込まず通知しています）",
+    );
+  }
+  lines.push(`取得時刻: ${b.source.retrievedAt}`);
+  return {
+    kind: "tornado",
+    // Bulletin URL identity: re-diffing the same bulletin is the
+    // same event (pending-queue dedupe included); a correction
+    // arrives under a new URL and is a distinct event.
+    key: `tornado|${b.source.url}`,
+    ...(names?.length ? { places: names } : {}),
+    title:
+      prefix +
+      (b.kind === "correction" ? `訂正: ${label}: ${areaList}` : `${label}: ${areaList}`),
+    body: lines.join("\n"),
+    source: b.source,
+    occurredAt: b.issuedAt,
+    // Urgency follows the existing tiers: a sighting is a
+    // confirmed occurrence, like a 津波警報 / 特別警報 (critical);
+    // an advisory says conditions favour formation, short-fused
+    // (~1h validity) unlike a routine 注意報 (quiet), so it sits
+    // with 警報 / 津波注意報 (normal). Nationwide and unfiltered
+    // like tsunami, so distance to a place never lowers it.
+    urgency: sighting ? "critical" : "normal",
+  };
+}
+
+/**
+ * Diff tornado bulletins against the previous snapshot.
+ *
+ * Events: only a newly confirmed unexpired bulletin (its source
+ * URL not in the previous snapshot). A correction is a new URL,
+ * so it notifies once as a correction. Deliberately no event
+ * for: a bulletin first seen already expired, a bulletin
+ * disappearing from the feed, "no bulletin in feed", unchecked
+ * entries, and a read whose inspected entries were all
+ * non-operational -- none of those proves there is no tornado,
+ * and none is worded as safe. Baseline (first run, legacy state
+ * without a tornado snapshot, or an unbaselined flag) is silent
+ * unless notifyInitial, and then only for unexpired bulletins.
+ * Places never filter these events: the issuance subdivision
+ * areas do not correspond to a place's forecast area, so
+ * suppressing by place could silence a short-fused alert; every
+ * place is tagged with that caveat instead.
+ */
+function diffTornado(
+  prev: WatchState | null,
+  data: TornadoFeedRead,
+  options: {
+    notifyInitial?: boolean;
+    baseline?: boolean;
+    places?: RegisteredPlace[];
+  } = {},
+): WatchEvent[] {
+  const baseline =
+    prev === null ||
+    options.baseline === true ||
+    prev.tornado === undefined ||
+    prev.baselined?.tornado === false;
+  const events: WatchEvent[] = [];
+  for (const b of data.bulletins) {
+    if (b.disposition !== "unexpired") continue;
+    if (baseline) {
+      if (options.notifyInitial) {
+        events.push(tornadoEvent(b, data, options.places));
+      }
+      continue;
+    }
+    if (!(b.source.url in prev!.tornado!)) {
+      events.push(tornadoEvent(b, data, options.places));
+    }
+  }
+  return events;
+}
+
 /**
  * Diff a previous snapshot against freshly fetched data.
  * `prev === null` means first run (baseline): no events unless
@@ -2486,6 +2974,16 @@ export function diffState(
     typhoons?: { data: TyphoonsData; source: SourceInfo };
     /** Treat typhoons as a first run (no trustworthy baseline yet). */
     typhoonsBaseline?: boolean;
+    /**
+     * Freshly fetched tornado feed read + its attribution.
+     * Optional for backward compatibility: omitting it diffs the
+     * other sources only (pollOnce does not fetch tornadoes yet).
+     * Tornado events are never filtered by places/area (see
+     * diffTornado); each event carries its bulletin's own source.
+     */
+    tornado?: { data: TornadoFeedRead; source: SourceInfo };
+    /** Treat tornado as a first run (no trustworthy baseline yet). */
+    tornadoBaseline?: boolean;
   } = {},
 ): WatchEvent[] {
   // No Result channel: an unknown lang would crash inside the i18n
@@ -2513,6 +3011,16 @@ export function diffState(
   ) {
     throw new TypeError(
       "options.typhoons must carry well-formed TyphoonsData and " +
+        "attribution {name, url, retrievedAt}",
+    );
+  }
+  if (
+    options.tornado !== undefined &&
+    (!isTornadoFeedRead(options.tornado.data) ||
+      !isValidAttribution(options.tornado.source))
+  ) {
+    throw new TypeError(
+      "options.tornado must carry well-formed TornadoFeedRead and " +
         "attribution {name, url, retrievedAt}",
     );
   }
@@ -2557,6 +3065,13 @@ export function diffState(
       ? diffTyphoons(prev, options.typhoons.data, options.typhoons.source, {
           notifyInitial: options.notifyInitial,
           baseline: options.typhoonsBaseline,
+          places,
+        })
+      : []),
+    ...(options.tornado
+      ? diffTornado(prev, options.tornado.data, {
+          notifyInitial: options.notifyInitial,
+          baseline: options.tornadoBaseline,
           places,
         })
       : []),
@@ -2746,7 +3261,9 @@ export function parseState(text: string): Result<WatchState> {
       // (no tsunami baseline yet); a present non-boolean is malformed.
       (b.tsunami !== undefined && typeof b.tsunami !== "boolean") ||
       // Same for the typhoons flag (pre-typhoon-support states).
-      (b.typhoons !== undefined && typeof b.typhoons !== "boolean")
+      (b.typhoons !== undefined && typeof b.typhoons !== "boolean") ||
+      // Same for the tornado flag (pre-tornado-support states).
+      (b.tornado !== undefined && typeof b.tornado !== "boolean")
     ) {
       return err("parse", "state file baselined flags are malformed");
     }
@@ -2868,6 +3385,18 @@ export function parseState(text: string): Result<WatchState> {
       return err("parse", "state file typhoon snapshot is malformed");
     }
   }
+  if (s.tornado !== undefined) {
+    if (
+      !s.tornado ||
+      typeof s.tornado !== "object" ||
+      Array.isArray(s.tornado) ||
+      !Object.entries(s.tornado).every(([key, entry]) =>
+        isTornadoSnapshotEntry(entry, key),
+      )
+    ) {
+      return err("parse", "state file tornado snapshot is malformed");
+    }
+  }
   for (const [key, w] of Object.entries(s.warnings)) {
     const entry = w as Partial<WarningSnapshotEntry> | null;
     if (
@@ -2902,6 +3431,7 @@ export function parseState(text: string): Result<WatchState> {
       "quake-gap",
       "tsunami",
       "typhoon",
+      "tornado",
     ]);
     for (const [i, p] of s.pending.entries()) {
       const entry = p as Partial<PendingNotification> | null;

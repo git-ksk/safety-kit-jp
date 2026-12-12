@@ -232,6 +232,7 @@ const SURFACE = {
       "SinkResult",
       "SkippedNotification",
       "TestNotificationResult",
+      "TornadoSnapshotEntry",
       "TsunamiSnapshotEntry",
       "TyphoonSnapshotEntry",
       "WarningSnapshotEntry",

@@ -47,6 +47,14 @@ export type WatchEventKind =
    * absence is not proof it ended.
    */
   | "typhoon"
+  /**
+   * JMA tornado bulletin (VPHW50/51 via core getTornadoBulletins):
+   * a newly confirmed unexpired 竜巻注意 / 竜巻目撃 bulletin,
+   * corrections included as their own bulletin. A bulletin first
+   * seen expired, or absent from the feed, never produces this
+   * event: absence is not proof there is no tornado.
+   */
+  | "tornado"
   /** Operator-requested test notification (never queued in state). */
   | "test";
 

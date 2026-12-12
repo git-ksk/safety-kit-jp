@@ -4031,3 +4031,361 @@ test("typhoon poll: preserve unseen cyclones across incomplete coverage and diff
   assert.deepEqual(expired.nextState.typhoons, {});
   assert.deepEqual(expired.events.filter((e) => e.kind === "typhoon"), []);
 });
+
+// --- Tornado diff layer (pollOnce/CLI integration is a later slice) ---
+// diffState/snapshotState tornado options pin the diff, snapshot,
+// and state-file contract. Identity is the bulletin source URL: a
+// correction arrives under a new URL and notifies once as a
+// correction; re-fetching the same URL never re-notifies.
+
+const tornadoFeedSource = {
+  name: "気象庁防災情報XML（加工）",
+  url: "https://www.data.jma.go.jp/developer/xml/feed/extra_l.xml",
+  retrievedAt: "2026-12-12T03:05:00.000Z",
+};
+const tornadoBulletin = (overrides = {}) => {
+  const issuedAt = overrides.issuedAt ?? "2026-12-12T12:00:00+09:00";
+  const code = overrides.code ?? "VPHW50";
+  const variant = overrides.variant ?? "advisory";
+  return {
+    code,
+    title:
+      variant === "sighting"
+        ? "神奈川県気象防災速報（竜巻目撃）"
+        : "神奈川県気象防災速報（竜巻注意）",
+    variant,
+    kind: "published",
+    disposition: "unexpired",
+    issuedAt,
+    validUntil: "2026-12-12T13:00:00+09:00",
+    serial: "1",
+    issuanceAreas: [{ name: "神奈川県東部", code: "140010" }],
+    source: {
+      name: "気象庁防災情報XML（加工）",
+      url: `https://www.data.jma.go.jp/developer/xml/data/20261212120000_0_${code}_140000.xml`,
+      retrievedAt: "2026-12-12T03:05:00.000Z",
+      publishedAt: issuedAt,
+    },
+    ...overrides,
+  };
+};
+const tornadoData = (bulletins, overrides = {}) => ({
+  state: bulletins.length > 0 ? "bulletins-in-feed" : "no-bulletin-in-feed",
+  bulletins,
+  matchingEntries: bulletins.length,
+  fetched: bulletins.length,
+  uncheckedEntries: 0,
+  skippedNonOperational: 0,
+  interpretation:
+    "随時長期フィードで確認できた電文です。未掲載・未取得・期限切れは危険がないことを意味しません。",
+  ...overrides,
+});
+const tornadoOpt = (data) => ({ tornado: { data, source: tornadoFeedSource } });
+const tornadoNow = new Date("2026-12-12T03:05:00.000Z");
+const snapshotTornadoState = (data, prevTornado, now = tornadoNow) =>
+  snapshotState([], [], now, {}, undefined, undefined, data, prevTornado);
+
+test("tornado diff: baseline is silent unless notifyInitial; snapshot round-trips", () => {
+  const advisory = tornadoBulletin();
+  const sighting = tornadoBulletin({
+    code: "VPHW51",
+    variant: "sighting",
+    source: {
+      name: "気象庁防災情報XML（加工）",
+      url: "https://www.data.jma.go.jp/developer/xml/data/20261212120100_0_VPHW51_140000.xml",
+      retrievedAt: "2026-12-12T03:05:00.000Z",
+      publishedAt: "2026-12-12T12:00:00+09:00",
+    },
+  });
+  const expired = tornadoBulletin({
+    disposition: "expired",
+    issuedAt: "2026-12-12T10:00:00+09:00",
+    validUntil: "2026-12-12T11:00:00+09:00",
+    source: {
+      name: "気象庁防災情報XML（加工）",
+      url: "https://www.data.jma.go.jp/developer/xml/data/20261212100000_0_VPHW50_140000.xml",
+      retrievedAt: "2026-12-12T03:05:00.000Z",
+      publishedAt: "2026-12-12T10:00:00+09:00",
+    },
+  });
+  const data = tornadoData([advisory, sighting, expired]);
+  assert.deepEqual(diffState(null, [], [], sources, tornadoOpt(data)), []);
+  const events = diffState(null, [], [], sources, {
+    notifyInitial: true,
+    ...tornadoOpt(data),
+  });
+  // Expired first-seen never notifies, even with notifyInitial.
+  assert.equal(events.length, 2);
+  assert.deepEqual(events.map((e) => e.kind), ["tornado", "tornado"]);
+  assert.equal(events[0].urgency, "normal");
+  assert.equal(events[1].urgency, "critical");
+  assert.match(events[0].title, /気象防災速報（竜巻注意）: 神奈川県東部/);
+  assert.match(events[1].title, /気象防災速報（竜巻目撃）/);
+  assert.match(events[0].body, /発表細分区域: 神奈川県東部（140010）/);
+  assert.match(events[0].body, /発生地点そのものではありません/);
+  assert.match(events[0].body, /発表時刻: 2026-12-12T12:00:00\+09:00/);
+  assert.match(events[0].body, /有効期限: 2026-12-12T13:00:00\+09:00/);
+  assert.equal(events[0].source.url, advisory.source.url);
+  assert.equal(events[0].occurredAt, advisory.issuedAt);
+
+  const state = snapshotTornadoState(data);
+  // Only unexpired bulletins are stored, keyed by source URL.
+  assert.deepEqual(
+    Object.keys(state.tornado).sort(),
+    [advisory.source.url, sighting.source.url].sort(),
+  );
+  const parsed = parseState(serializeState(state));
+  assert.equal(parsed.ok, true);
+  assert.deepEqual(parsed.data.tornado, state.tornado);
+  // Same bulletins again: no re-notification.
+  assert.deepEqual(diffState(state, [], [], sources, tornadoOpt(data)), []);
+});
+
+test("tornado diff: new and correction notify once; absence never does", () => {
+  const empty = snapshotTornadoState(tornadoData([]));
+  assert.deepEqual(empty.tornado, {});
+  const advisory = tornadoBulletin();
+  let events = diffState(empty, [], [], sources, tornadoOpt(tornadoData([advisory])));
+  assert.equal(events.length, 1);
+  assert.match(events[0].title, /竜巻注意/);
+
+  const active = snapshotTornadoState(tornadoData([advisory]), empty.tornado);
+  // Disappearance, empty feed, all-non-operational, and unchecked
+  // entries never notify and are never an all-clear.
+  assert.deepEqual(diffState(active, [], [], sources, tornadoOpt(tornadoData([]))), []);
+  const noOperational = tornadoData([], {
+    state: "no-operational-bulletin-inspected",
+    matchingEntries: 2,
+    fetched: 2,
+    skippedNonOperational: 2,
+  });
+  assert.deepEqual(diffState(active, [], [], sources, tornadoOpt(noOperational)), []);
+  const uncheckedOnly = tornadoData([], {
+    state: "no-operational-bulletin-inspected",
+    matchingEntries: 3,
+    fetched: 1,
+    uncheckedEntries: 2,
+    skippedNonOperational: 1,
+  });
+  assert.deepEqual(diffState(active, [], [], sources, tornadoOpt(uncheckedOnly)), []);
+
+  // A correction is a new bulletin URL: it notifies once, worded
+  // as a correction, and re-fetching it does not re-notify.
+  const correction = tornadoBulletin({
+    kind: "correction",
+    issuedAt: "2026-12-12T12:10:00+09:00",
+    issuanceAreas: [
+      { name: "神奈川県東部", code: "140010" },
+      { name: "神奈川県西部", code: "140020" },
+    ],
+    source: {
+      name: "気象庁防災情報XML（加工）",
+      url: "https://www.data.jma.go.jp/developer/xml/data/20261212121000_0_VPHW50_140000.xml",
+      retrievedAt: "2026-12-12T03:15:00.000Z",
+      publishedAt: "2026-12-12T12:10:00+09:00",
+    },
+  });
+  events = diffState(active, [], [], sources, tornadoOpt(tornadoData([correction])));
+  assert.equal(events.length, 1);
+  assert.match(events[0].title, /^訂正: 気象防災速報（竜巻注意）/);
+  assert.match(events[0].body, /訂正電文を確認しました/);
+  const corrected = snapshotTornadoState(
+    tornadoData([correction]),
+    active.tornado,
+    new Date("2026-12-12T03:15:00.000Z"),
+  );
+  assert.deepEqual(
+    diffState(corrected, [], [], sources, tornadoOpt(tornadoData([correction]))),
+    [],
+  );
+  // First seen already expired after a baseline: silent.
+  const expired = tornadoBulletin({
+    disposition: "expired",
+    issuedAt: "2026-12-12T10:00:00+09:00",
+    validUntil: "2026-12-12T11:00:00+09:00",
+    source: {
+      name: "気象庁防災情報XML（加工）",
+      url: "https://www.data.jma.go.jp/developer/xml/data/20261212100000_0_VPHW50_140000.xml",
+      retrievedAt: "2026-12-12T03:05:00.000Z",
+      publishedAt: "2026-12-12T10:00:00+09:00",
+    },
+  });
+  assert.deepEqual(
+    diffState(empty, [], [], sources, tornadoOpt(tornadoData([expired]))),
+    [],
+  );
+});
+
+test("tornado snapshot: incomplete reads preserve unexpired entries until expiry", () => {
+  const advisory = tornadoBulletin();
+  const active = snapshotTornadoState(tornadoData([advisory]));
+  // Empty / no-operational / unchecked reads keep the entry.
+  for (const data of [
+    tornadoData([]),
+    tornadoData([], {
+      state: "no-operational-bulletin-inspected",
+      matchingEntries: 1,
+      fetched: 1,
+      skippedNonOperational: 1,
+    }),
+    tornadoData([], {
+      state: "no-operational-bulletin-inspected",
+      matchingEntries: 4,
+      fetched: 1,
+      uncheckedEntries: 3,
+      skippedNonOperational: 1,
+    }),
+  ]) {
+    const next = snapshotTornadoState(data, active.tornado);
+    assert.deepEqual(next.tornado, active.tornado);
+  }
+  // A partial read adds the fresh bulletin and keeps the unseen one,
+  // so the unseen bulletin does not re-notify when it reappears.
+  const other = tornadoBulletin({
+    source: {
+      name: "気象庁防災情報XML（加工）",
+      url: "https://www.data.jma.go.jp/developer/xml/data/20261212120500_0_VPHW50_130000.xml",
+      retrievedAt: "2026-12-12T03:05:00.000Z",
+      publishedAt: "2026-12-12T12:00:00+09:00",
+    },
+  });
+  const partial = tornadoData([other], {
+    matchingEntries: 5,
+    fetched: 1,
+    uncheckedEntries: 4,
+  });
+  const merged = snapshotTornadoState(partial, active.tornado);
+  assert.deepEqual(
+    Object.keys(merged.tornado).sort(),
+    [advisory.source.url, other.source.url].sort(),
+  );
+  assert.deepEqual(
+    diffState(merged, [], [], sources, tornadoOpt(tornadoData([advisory, other]))),
+    [],
+  );
+  // Unchecked coverage is disclosed on the event itself.
+  const events = diffState(active, [], [], sources, tornadoOpt(partial));
+  assert.equal(events.length, 1);
+  assert.match(events[0].body, /4件は未確認です/);
+  assert.match(events[0].body, /発表がないとは言えません/);
+  // Once validUntil has passed the entry is pruned; a fresh expired
+  // confirmation of the same bulletin prunes it immediately.
+  const afterExpiry = snapshotTornadoState(
+    tornadoData([]),
+    active.tornado,
+    new Date("2026-12-12T04:00:01.000Z"),
+  );
+  assert.deepEqual(afterExpiry.tornado, {});
+  const expiredSame = tornadoBulletin({
+    disposition: "expired",
+    source: {
+      ...advisory.source,
+      retrievedAt: "2026-12-12T04:05:00.000Z",
+    },
+  });
+  const pruned = snapshotTornadoState(
+    tornadoData([expiredSame]),
+    active.tornado,
+    new Date("2026-12-12T03:30:00.000Z"),
+  );
+  assert.deepEqual(pruned.tornado, {});
+});
+
+test("tornado diff: places are tagged, never filtered", () => {
+  const empty = snapshotTornadoState(tornadoData([]));
+  const places = [{ name: "自宅", lat: 35.44, lon: 139.64, area: "神奈川" }];
+  const events = diffState(empty, [], [], sources, {
+    places,
+    ...tornadoOpt(tornadoData([tornadoBulletin()])),
+  });
+  assert.equal(events.length, 1);
+  assert.deepEqual(events[0].places, ["自宅"]);
+  assert.match(events[0].body, /登録地点で絞り込まず通知しています/);
+  assert.doesNotMatch(events[0].body, /35\.44|139\.64/);
+});
+
+test("tornado diff: legacy state baselines; malformed data/state fail closed", () => {
+  const advisory = tornadoBulletin();
+  const data = tornadoData([advisory]);
+  // State written before tornado support: silent baseline.
+  const legacy = snapshotState([], [], tornadoNow);
+  assert.equal(legacy.tornado, undefined);
+  assert.deepEqual(diffState(legacy, [], [], sources, tornadoOpt(data)), []);
+  assert.equal(
+    diffState(legacy, [], [], sources, { notifyInitial: true, ...tornadoOpt(data) })
+      .length,
+    1,
+  );
+  const unbaselined = {
+    ...snapshotTornadoState(tornadoData([])),
+    baselined: { warnings: true, quakes: true, tornado: false },
+  };
+  assert.deepEqual(diffState(unbaselined, [], [], sources, tornadoOpt(data)), []);
+  assert.equal(parseState(serializeState(unbaselined)).ok, true);
+
+  const malformed = [
+    tornadoData([advisory], { matchingEntries: 2 }), // counts disagree
+    tornadoData([advisory], { state: "no-bulletin-in-feed" }), // state disagrees
+    tornadoData([], { state: "bulletins-in-feed" }),
+    tornadoData([{ ...advisory, status: "訓練" }]), // training bulletin
+    tornadoData([{ ...advisory, status: "試験" }]),
+    // Unexpired claim already past validUntil at retrieval.
+    tornadoData([{ ...advisory, validUntil: "2026-12-12T12:04:00+09:00" }]),
+    // Expired claim while still valid long after retrieval.
+    tornadoData([{ ...advisory, disposition: "expired" }]),
+    // Variant relabeled against the title wording.
+    tornadoData([{ ...advisory, variant: "sighting" }]),
+    // Code disagrees with the bulletin URL.
+    tornadoData([{ ...advisory, code: "VPHW51" }]),
+    // Duplicate bulletin URL.
+    tornadoData([advisory, advisory]),
+    // Duplicate issuance area code.
+    tornadoData([
+      {
+        ...advisory,
+        issuanceAreas: [
+          { name: "神奈川県東部", code: "140010" },
+          { name: "神奈川県東部", code: "140010" },
+        ],
+      },
+    ]),
+    // Source publishedAt disagrees with issuedAt.
+    tornadoData([
+      {
+        ...advisory,
+        source: { ...advisory.source, publishedAt: "2026-12-12T12:01:00+09:00" },
+      },
+    ]),
+  ];
+  for (const bad of malformed) {
+    assert.throws(() => diffState(null, [], [], sources, tornadoOpt(bad)), TypeError);
+    assert.throws(() => snapshotTornadoState(bad), TypeError);
+  }
+  // Tampered snapshot key / entry fails the state-file check.
+  const state = snapshotTornadoState(data);
+  const tampered = JSON.parse(serializeState(state));
+  tampered.tornado[advisory.source.url].validUntil = "not-a-date";
+  assert.equal(parseState(JSON.stringify(tampered)).ok, false);
+  const rekeyed = JSON.parse(serializeState(state));
+  rekeyed.tornado = { "https://example.invalid/x.xml": state.tornado[advisory.source.url] };
+  assert.equal(parseState(JSON.stringify(rekeyed)).ok, false);
+  // A pending tornado event survives the state round-trip.
+  const withPending = {
+    ...state,
+    pending: [{
+      sink: "stdout",
+      attempts: 1,
+      firstFailedAt: "2026-12-12T03:10:00.000Z",
+      lastError: "boom",
+      event: {
+        kind: "tornado",
+        key: `tornado|${advisory.source.url}`,
+        title: "気象防災速報（竜巻注意）",
+        body: "本文",
+        source: advisory.source,
+        urgency: "normal",
+      },
+    }],
+  };
+  assert.equal(parseState(serializeState(withPending)).ok, true);
+});

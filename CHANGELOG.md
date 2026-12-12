@@ -22,6 +22,21 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 
 - watcherにSlack Incoming Webhook通知先を追加（CLI `--slack` / 環境変数 `SAFETY_KIT_JP_SLACK_WEBHOOK_URL`）。メンション・リンクプレビュー・リダイレクト無効、出典・免責を保持。
 
+- 気象防災速報（竜巻注意／竜巻目撃、VPHW50/51）の取得
+  （core `getTornadoBulletins`、随時長期フィード extra_l.xml。
+  注意と目撃を電文タイトルで区別し、発表細分区域・発表時刻・
+  有効期限・失効判定・未確認件数を返し、電文なし・通常電文を
+  確認できなかったこと・期限切れを「竜巻なし／安全」と区別。
+  CLI `tornado` / MCP `get_tornado_bulletins` も対応）。
+  watcher は差分層（`diffState` / `snapshotState` の `tornado`
+  オプション、状態ファイル保存）まで対応し、新規確認した
+  未失効の電文だけを通知対象として（同一性は出典URL、訂正電文は
+  新しい電文として1回通知、目撃は critical・注意は normal、
+  登録地点では絞り込まない）、初見で失効済みの電文・フィード
+  からの消失・電文なし・未確認ありでは通知せず、未失効の
+  スナップショットも保持する。watcher `pollOnce` / CLI `watch`
+  での定期取得は未対応（次スライス）。
+
 - オフライン避難所検索（`@safety-kit-jp/shelters` + 同梱データ
   `@safety-kit-jp/data`、都道府県別JSON、出典・取得日付き、鮮度表示）
 - 気象庁警報・注意報、P2P地震情報の取得（`@safety-kit-jp/core`、
