@@ -203,6 +203,11 @@ def isolated_run(root, args, command, simctl):
                     print("QA command left descendants; stopped its group.", file=sys.stderr)
                     rc = 1
 
+            if child is not None:
+                # A group with only zombies has no live members, but the
+                # direct child still needs to be reaped for its real status.
+                child.wait(timeout=5)
+
             if receipt["udid"] and safe_to_delete:
                 last_state = device().get("state")
                 evidence_ok = not body_started

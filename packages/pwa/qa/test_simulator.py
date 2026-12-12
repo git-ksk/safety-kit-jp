@@ -110,6 +110,7 @@ class Lifecycle(unittest.TestCase):
             one.send_signal(signal.SIGTERM)
             self.assertNotIn(ID, self.finish(one, 143))
             self.assertEqual(self.records()[0]["result"], "deleted")
+            self.assertEqual(self.records()[0]["qaExit"], -signal.SIGTERM)
         finally:
             if one.poll() is None:
                 one.terminate()
