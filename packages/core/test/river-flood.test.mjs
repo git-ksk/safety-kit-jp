@@ -1,0 +1,243 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  readRiverFloodBulletin,
+  getRiverFloodForecasts,
+} from "../dist/river-flood.js";
+
+// Synthetic fixtures modeled on real VXKO bulletins inspected in the
+// JMA long-term feed on 2026-12-13 (2026-12-06 bulletins: Kind Code
+// 10/20/21/30, 12-digit forecast-area code, 10-digit river codes,
+// 6-digit prefecture codes, InfoKindVersion 1.1_1, empty Body).
+// River/area names and codes below are invented.
+const host = "https://www.data.jma.go.jp/developer/xml";
+const feedUrl = host + "/feed/extra_l.xml";
+const now = Date.parse("2026-12-13T09:00:00+09:00");
+const url = (seq = "0", code = "54") =>
+  host + "/data/20261213080000_" + seq + "_VXKO" + code + "_400000.xml";
+const source = (link = url()) => ({
+  name: "気象庁防災情報XML（加工）",
+  url: link,
+  retrievedAt: new Date(now).toISOString(),
+});
+const KINDS = {
+  "10": ["レベル２氾濫注意報解除", "レベル２氾濫注意報解除"],
+  "20": ["レベル２氾濫注意報", "レベル２氾濫注意報（発表）"],
+  "21": ["レベル２氾濫注意報", "レベル２氾濫注意報"],
+  "30": ["レベル３氾濫警報", "レベル３氾濫警報（発表）"],
+  "41": ["レベル４氾濫危険警報", "レベル４氾濫危険警報"],
+  "53": ["レベル５氾濫特別警報（氾濫水の予報）", "レベル５氾濫特別警報"],
+};
+function sample({
+  kindCode = "20",
+  kindName,
+  kindCondition,
+  status = "通常",
+  infoType = "発表",
+  issued = "2026-12-13T08:00:00+09:00",
+  transmitted = issued,
+  office = "例地方気象台",
+  serial = "1",
+  areaName = "例川上流部",
+  areaCode = "890000000100",
+  rivers = [["例川", "8900000001"], ["支例川", "8900000120"]],
+  version = "1.1_1",
+} = {}) {
+  const [name, condition] = KINDS[kindCode] ?? ["不明", "不明"];
+  const kind = `<Kind><Name>${kindName ?? name}</Name><Code>${kindCode}</Code><Condition>${kindCondition ?? condition}</Condition></Kind>`;
+  const areas = (list) =>
+    list.map(([n, c]) => `<Area><Name>${n}</Name><Code>${c}</Code></Area>`).join("");
+  return `<Report xmlns="http://xml.kishou.go.jp/jmaxml1/"><Control><Title>指定河川洪水予報</Title><Status>${status}</Status><DateTime>${transmitted}</DateTime><EditorialOffice>${office}</EditorialOffice><PublishingOffice>例川河川事務所 例地方気象台</PublishingOffice></Control>
+<Head><Title>${areaName}${kindName ?? name}</Title><ReportDateTime>${issued}</ReportDateTime><EventID>${areaCode}</EventID><InfoType>${infoType}</InfoType><Serial>${serial}</Serial><InfoKind>指定河川洪水予報</InfoKind><InfoKindVersion>${version}</InfoKindVersion>
+<Headline><Text>${areaName}では、氾濫注意水位に到達</Text>
+<Information type="指定河川洪水予報（予報区域）"><Item>${kind}<Areas codeType="指定河川洪水予報（予報区域）">${areas([[areaName, areaCode]])}</Areas></Item></Information>
+<Information type="指定河川洪水予報（河川）"><Item>${kind}<Areas codeType="河川">${areas(rivers)}</Areas></Item></Information>
+<Information type="指定河川洪水予報（府県予報区等）"><Item>${kind}<Areas codeType="気象情報／府県予報区・細分区域等">${areas([["例岡県", "400000"]])}</Areas></Item></Information>
+</Headline></Head><Body/></Report>`;
+}
+function feed(links, updated = "2026-12-13T08:00:00+09:00") {
+  return "<feed>" + links.map((h) =>
+    `<entry><title>指定河川洪水予報</title><updated>${updated}</updated><link href="${h}"/></entry>`).join("") + "</feed>";
+}
+const fetchFrom = (map) => async (resource) => {
+  assert.ok(map.has(resource), `unexpected fetch ${resource}`);
+  return new Response(map.get(resource));
+};
+
+test("parses level/kind/areas from the exact official kind table", () => {
+  const read = readRiverFloodBulletin(sample(), source(), now);
+  assert.equal(read.ok, true);
+  assert.equal(read.data.level, 2);
+  assert.equal(read.data.kindStatus, "new");
+  assert.deepEqual(read.data.forecastArea, { name: "例川上流部", code: "890000000100" });
+  assert.deepEqual(read.data.rivers.map((r) => r.name), ["例川", "支例川"]);
+  assert.deepEqual(read.data.prefectures, [{ name: "例岡県", code: "400000" }]);
+  assert.equal(read.source.publishedAt, "2026-12-13T08:00:00+09:00");
+  const cancel = readRiverFloodBulletin(sample({ kindCode: "10", serial: "4" }), source(), now);
+  assert.equal(cancel.data.kindStatus, "level2-cancelled");
+  assert.equal(readRiverFloodBulletin(sample({ kindCode: "53" }), source(), now).data.level, 5);
+  assert.equal(readRiverFloodBulletin(sample({ kindCode: "53" }), source(), now).data.kindStatus, "floodwater-forecast");
+});
+
+test("unknown kind, mismatched name/condition, bad codes, future issue fail closed", () => {
+  for (const change of [
+    { kindCode: "99" },
+    { kindCode: "20", kindName: "レベル３氾濫警報" },
+    { kindCode: "20", kindCondition: "レベル２氾濫注意報" },
+    { areaCode: "89000000010" },
+    { rivers: [["例川", "bad"]] },
+    { version: "9.9_9" },
+    { infoType: "不明" },
+    { issued: "2026-12-13T10:00:00+09:00" },
+  ]) {
+    assert.equal(readRiverFloodBulletin(sample(change), source(), now).ok, false, JSON.stringify(change));
+  }
+  assert.equal(readRiverFloodBulletin(sample({ status: "訓練" }), source(), now).data, null);
+  assert.equal(readRiverFloodBulletin(sample({ status: "試験" }), source(), now).data, null);
+  assert.equal(readRiverFloodBulletin(sample({ status: "不明" }), source(), now).ok, false);
+});
+
+test("latest bulletin per forecast area is the current-state candidate", async () => {
+  const links = [url("1"), url("2"), url("3")];
+  const map = new Map([
+    [feedUrl, feed(links)],
+    [links[0], sample({ kindCode: "20", serial: "1", issued: "2026-12-13T06:00:00+09:00" })],
+    [links[1], sample({ kindCode: "30", serial: "2", issued: "2026-12-13T07:00:00+09:00" })],
+    [links[2], sample({ kindCode: "10", serial: "3", issued: "2026-12-13T08:00:00+09:00" })],
+  ]);
+  const r = await getRiverFloodForecasts({ nowMs: now, fetchFn: fetchFrom(map) });
+  assert.equal(r.ok, true);
+  assert.equal(r.data.state, "bulletins-in-feed");
+  assert.equal(r.data.bulletins.length, 3);
+  assert.equal(r.data.currentStates.length, 1);
+  assert.equal(r.data.currentStates[0].latest.kindCode, "10");
+  assert.equal(r.data.currentStates[0].stale, false);
+  assert.equal(r.data.staleOnly, false);
+  assert.match(r.data.interpretation, /他河川・流域全体の安全を意味しません/);
+  assert.match(r.data.coverage, /水位周知河川/);
+  assert.match(r.data.coverage, /対象外/);
+});
+
+test("river and areaCode filters; no match is unknown, never an all-clear", async () => {
+  const links = [url("1"), url("2")];
+  const map = new Map([
+    [feedUrl, feed(links)],
+    [links[0], sample({ kindCode: "30" })],
+    [links[1], sample({
+      kindCode: "20", areaName: "別例川", areaCode: "890000000200",
+      rivers: [["別例川", "8900000002"]],
+    })],
+  ]);
+  const byRiver = await getRiverFloodForecasts({ nowMs: now, river: "支例川", fetchFn: fetchFrom(map) });
+  assert.deepEqual(byRiver.data.currentStates.map((s) => s.forecastArea.code), ["890000000100"]);
+  const byCode = await getRiverFloodForecasts({ nowMs: now, areaCode: "890000000200", fetchFn: fetchFrom(map) });
+  assert.deepEqual(byCode.data.currentStates.map((s) => s.latest.level), [2]);
+  const none = await getRiverFloodForecasts({ nowMs: now, river: "存在しない川", fetchFn: fetchFrom(map) });
+  assert.equal(none.data.state, "no-matching-bulletin-in-feed");
+  assert.match(none.data.interpretation, /安全.*意味しません/);
+  for (const bad of [{ areaCode: "123" }, { river: "  " }, { river: 3 }, { timeoutMs: 0 }]) {
+    const r = await getRiverFloodForecasts({ nowMs: now, fetchFn: fetchFrom(map), ...bad });
+    assert.equal(r.ok, false);
+    assert.equal(r.error.kind, "invalid-input");
+  }
+});
+
+test("no bulletin, training-only, stale-only, and bounded incomplete reads", async () => {
+  const empty = await getRiverFloodForecasts({
+    nowMs: now,
+    fetchFn: async () => new Response(feed([host + "/data/other.xml"])),
+  });
+  assert.equal(empty.data.state, "no-bulletin-in-feed");
+  assert.match(empty.data.interpretation, /氾濫警報なし/);
+
+  const training = await getRiverFloodForecasts({
+    nowMs: now,
+    fetchFn: fetchFrom(new Map([[feedUrl, feed([url()])], [url(), sample({ status: "訓練" })]])),
+  });
+  assert.equal(training.data.state, "no-operational-bulletin-inspected");
+  assert.equal(training.data.skippedNonOperational, 1);
+
+  const stale = await getRiverFloodForecasts({
+    nowMs: now,
+    fetchFn: fetchFrom(new Map([
+      [feedUrl, feed([url()])],
+      [url(), sample({ kindCode: "41", issued: "2026-12-06T08:00:00+09:00" })],
+    ])),
+  });
+  assert.equal(stale.data.currentStates[0].stale, true);
+  assert.equal(stale.data.staleOnly, true);
+  assert.equal(stale.data.currentStates[0].latest.level, 4);
+
+  const many = Array.from({ length: 33 }, (_, i) => url(String(i)));
+  const map = new Map([[feedUrl, feed(many)], ...many.map((l) => [l, sample()])]);
+  const bounded = await getRiverFloodForecasts({ nowMs: now, fetchFn: fetchFrom(map) });
+  assert.equal(bounded.data.fetched, 32);
+  assert.equal(bounded.data.uncheckedEntries, 1);
+  assert.equal(bounded.data.incomplete, true);
+});
+
+test("malformed VXKO URL and conflicting feed timestamps fail closed", async () => {
+  const badHost = await getRiverFloodForecasts({
+    nowMs: now,
+    fetchFn: async () => new Response(feed([url().replace("www.data.jma.go.jp", "example.org")])),
+  });
+  assert.equal(badHost.ok, false);
+  const link = url();
+  const atom = feed([link, link]).replace(
+    "</entry><entry><title>指定河川洪水予報</title><updated>2026-12-13T08:00:00+09:00",
+    "</entry><entry><title>指定河川洪水予報</title><updated>2026-12-13T08:01:00+09:00");
+  const conflict = await getRiverFloodForecasts({
+    nowMs: now, fetchFn: async () => new Response(atom),
+  });
+  assert.equal(conflict.ok, false);
+  assert.match(conflict.error.message, /conflicting/);
+});
+
+test("transmission time orders same-time reports; serial does not override a correction", async () => {
+  const links = [url("1"), url("2")];
+  const map = new Map([
+    [feedUrl, feed(links)],
+    [links[0], sample({ kindCode: "30", serial: "99" })],
+    [links[1], sample({ kindCode: "20", infoType: "訂正",
+      transmitted: "2026-12-13T08:08:00+09:00", serial: "1" })],
+  ]);
+  const r = await getRiverFloodForecasts({ nowMs: now, fetchFn: fetchFrom(map) });
+  assert.equal(r.data.currentStates[0].latest.infoType, "correction");
+  assert.equal(r.data.currentStates[0].latest.level, 2);
+  map.set(links[1], sample({ kindCode: "20", infoType: "訂正", serial: "1" }));
+  assert.equal((await getRiverFloodForecasts({ nowMs: now, fetchFn: fetchFrom(map) })).ok, false);
+  map.set(links[1], sample({ kindCode: "20", office: "別地方気象台" }));
+  assert.equal((await getRiverFloodForecasts({ nowMs: now, fetchFn: fetchFrom(map) })).ok, false);
+});
+
+test("cancellation is not a warning or an all-clear and never resurrects history", async () => {
+  const links = [url("1"), url("2"), url("3")];
+  const map = new Map([
+    [feedUrl, feed(links)],
+    [links[0], sample({ kindCode: "30" })],
+    [links[1], sample({ kindCode: "30", infoType: "取消",
+      transmitted: "2026-12-13T08:08:00+09:00" })],
+    [links[2], sample({ areaCode: "890000000200", areaName: "別例川", rivers: [["別例川", "8900000002"]] })],
+  ]);
+  const read = () => getRiverFloodForecasts({ nowMs: now, areaCode: "890000000100", fetchFn: fetchFrom(map) });
+  const r = await read();
+  assert.equal(r.data.state, "cancellation-only");
+  assert.equal(r.data.currentStates.length, 0);
+  assert.equal(r.data.cancelledAreas[0].infoType, "cancellation");
+  const other = await getRiverFloodForecasts({ nowMs: now, areaCode: "890000000200", fetchFn: fetchFrom(map) });
+  assert.equal(other.data.currentStates.length, 1);
+  assert.equal(other.data.cancelledAreas.length, 0);
+  map.set(links[1], sample({ infoType: "訂正", transmitted: "2026-12-13T08:08:00+09:00",
+    areaName: "修正川上流", rivers: [["修正川", "8900000001"]] }));
+  const filtered = await getRiverFloodForecasts({ nowMs: now, river: "支例川", fetchFn: fetchFrom(map) });
+  assert.equal(filtered.data.state, "no-matching-bulletin-in-feed");
+  assert.equal(filtered.data.currentStates.length, 0);
+});
+
+test("malformed transmission metadata and mismatched series fail closed", () => {
+  for (const xml of [
+    sample({ transmitted: "invalid" }),
+    sample({ office: "" }),
+    sample().replace("<EventID>890000000100", "<EventID>890000000200"),
+  ]) assert.equal(readRiverFloodBulletin(xml, source(), now).ok, false);
+});

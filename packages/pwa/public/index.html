@@ -32,7 +32,14 @@
       <h2 id="search-heading">検索</h2>
 
       <h3>1. 探す場所を指定</h3>
-      <button id="geolocate" type="button">現在地を取得して探す</button>
+      <button id="geolocate" type="button">現在地を取得する</button>
+      <p class="note">
+        このボタンは現在地の緯度・経度を入力するだけで、検索は始めません。
+        取得できたら、下で検索する都道府県を確認してから
+        「近くの避難場所を検索」を押してください。前回選んだ都道府県は
+        自動では適用されません。現在地が取得できないときは、下の
+        「市区町村・施設名で一覧を見る」で座標なしに閲覧できます。
+      </p>
       <p id="geo-status" class="status" role="status"></p>
 
 <!-- full-pwa:start -->
@@ -165,6 +172,20 @@
 
       <button id="search" type="button" class="primary">近くの避難場所を検索</button>
       <p id="search-status" class="status" role="status"></p>
+
+      <h3>座標が分からないとき（市区町村・施設名で閲覧）</h3>
+      <label for="browse-query">市区町村名または施設名</label>
+      <input id="browse-query" autocomplete="off" placeholder="例: 横浜市 / ○○小学校">
+      <button id="browse" type="button">市区町村・施設名で一覧を見る</button>
+      <p class="note">
+        現在地が取得できないときの閲覧用です。上で選んだ都道府県の
+        データ（端末に保存済みの分。未保存ならオンラインで読み込みます）から、
+        市区町村名・施設名に一致する場所を端末の中だけで探します。
+        入力した文字は端末の外に送信されず、保存もされません。
+        現在地からの距離は分からないため、これは最寄り検索ではなく、
+        近い順でもありません（市区町村・施設名の順に表示します）。
+      </p>
+      <p id="browse-status" class="status" role="status"></p>
     </section>
 
     <section aria-labelledby="results-heading">

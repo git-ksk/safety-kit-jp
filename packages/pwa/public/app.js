@@ -17,7 +17,11 @@
  * location never leaves the device. Neither result is stored, and the
  * service worker neither handles nor caches cross-origin requests.
  * Only the chosen prefecture and disaster type are remembered
- * (localStorage); coordinates and addresses are not.
+ * (localStorage); coordinates, addresses and the municipality /
+ * facility-name browse query are not. Browsing by municipality or
+ * facility name (the coordinate-free fallback when geolocation is
+ * denied or unavailable) runs entirely on the loaded prefecture
+ * data on-device and never estimates a position.
  */
 import {
   DATA_CACHE,
@@ -32,6 +36,7 @@ import {
   hazardLayersFor,
   HAZARD_TILE_SIZE_PX,
   PREFECTURES,
+  browseRecords,
   cacheBustingUrl,
   dataFreshness,
   formatDistance,
@@ -81,6 +86,9 @@ const els = {
   includeLandslide: document.getElementById("include-landslide"),
   includeInlandFlood: document.getElementById("include-inland-flood"),
   search: document.getElementById("search"),
+  browseQuery: document.getElementById("browse-query"),
+  browse: document.getElementById("browse"),
+  browseStatus: document.getElementById("browse-status"),
   netStatus: document.getElementById("net-status"),
   dataStatus: document.getElementById("data-status"),
   geoStatus: document.getElementById("geo-status"),
@@ -774,8 +782,11 @@ function renderDesignation(li, hit, number) {
     hit.kind === "emergency" && hit.disasterTypes.length > 0
       ? ` / 指定災害種別: ${hit.disasterTypes.map((t) => t.label).join("、")}`
       : "";
+  const distanceLabel = Number.isFinite(hit.distanceKm)
+    ? formatDistance(hit.distanceKm)
+    : "距離不明（現在地からの距離は分かりません）";
   meta.textContent =
-    `${formatDistance(hit.distanceKm)} / ${hit.address || "住所不明"}` +
+    `${distanceLabel} / ${hit.address || "住所不明"}` +
     `${hit.municipality ? `（${hit.municipality}）` : ""}${types}`;
 
   li.append(title, meta);
@@ -846,7 +857,7 @@ async function onSearch() {
   if (!coords) {
     setStatus(
       els.searchStatus,
-      "緯度・経度を正しく入力してください（「現在地を取得して探す」か、詳細の座標入力を使ってください）。座標は端末の外に送信されません。",
+      "緯度・経度を正しく入力してください（「現在地を取得する」か、詳細の座標入力を使ってください）。座標は端末の外に送信されません。座標が分からないときは、下の「市区町村・施設名で一覧を見る」で選んだ都道府県のデータを閲覧できます（距離不明の一覧で、最寄り検索ではありません）。",
       true,
     );
     return;
@@ -913,6 +924,113 @@ async function onSearch() {
   }
 }
 
+/**
+ * Coordinate-free browsing results. Deliberately NOT the nearest
+ * list: no schematic map, no distances, municipality/name order,
+ * and the summary says so, so a distance-unknown list can never be
+ * mistaken for "nearest shelters".
+ */
+function renderBrowseResults(result, prefName, disasterTypeId, petOnly, query) {
+  els.results.replaceChildren();
+  clearSchematicMap();
+  const typeLabel = DISASTER_TYPES.find((t) => t.id === disasterTypeId)?.label;
+  const baseScope = typeLabel
+    ? `${prefName}・${typeLabel}に指定された指定緊急避難場所`
+    : `${prefName}の指定緊急避難場所・指定避難所`;
+  const scope = petOnly ? `${baseScope}のうち公式出典でペット同行可と確認できた場所` : baseScope;
+  if (result.total === 0) {
+    setStatus(
+      els.resultsSummary,
+      `距離不明の一覧（最寄り検索ではありません）: ${scope}で「${query}」に一致する市区町村・施設名は見つかりませんでした。安全な場所が無いという意味ではありません。表記や都道府県・災害種別を変えて確認し、自治体の公式情報も確認してください。`,
+      true,
+    );
+    return;
+  }
+  setStatus(
+    els.resultsSummary,
+    `距離不明の一覧（最寄り検索ではありません）: ${scope}で「${query}」に一致した${result.total.toLocaleString("ja-JP")}件のうち${result.hits.length.toLocaleString("ja-JP")}件を、市区町村・施設名の順に指定ごとに表示しています。現在地からの距離や近さの順序は分かりません。実際の避難経路・開設状況は自治体の公式情報を確認してください。`,
+  );
+  result.hits.forEach((hit, i) => {
+    const li = document.createElement("li");
+    renderDesignation(li, hit, i + 1);
+    els.results.append(li);
+  });
+}
+
+/**
+ * Browse the selected prefecture's (saved) data by municipality /
+ * facility name without coordinates — the fallback when geolocation
+ * is denied, times out, or is unavailable. Same data loading and
+ * stale-result guards as onSearch; the query never leaves the
+ * device and is not stored.
+ */
+async function onBrowse() {
+  const generation = ++searchGeneration;
+  setStatus(els.browseStatus, "");
+  const query = els.browseQuery.value.trim();
+  if (!query) {
+    setStatus(els.browseStatus, "市区町村名または施設名を入力してください。", true);
+    els.browseQuery.focus();
+    return;
+  }
+  if (query.length > 100) {
+    setStatus(els.browseStatus, "市区町村名・施設名が長すぎます（100文字まで）。", true);
+    return;
+  }
+  if (!selectedPrefecture()) {
+    setStatus(
+      els.browseStatus,
+      "閲覧する都道府県を選択してください（選んだ都道府県の保存データを市区町村・施設名で閲覧できます）。",
+      true,
+    );
+    els.prefecture.focus();
+    return;
+  }
+  const petOnly = !SHELTERS_ONLY && !!els.petOnly?.checked;
+  const inputSnapshot = [
+    query, els.prefecture.value,
+    els.disasterType.value, String(petOnly), els.limit.value,
+  ].join("|");
+  const superseded = () =>
+    generation !== searchGeneration ||
+    inputSnapshot !==
+      [
+        els.browseQuery.value.trim(), els.prefecture.value,
+        els.disasterType.value, String(!SHELTERS_ONLY && !!els.petOnly?.checked), els.limit.value,
+      ].join("|");
+  try {
+    const data = await loadPrefectureData();
+    if (superseded()) return;
+    if (petOnly) {
+      if (petData.state !== "ready") await loadPetData();
+    } else if (!SHELTERS_ONLY && petData.state !== "ready") {
+      loadPetData();
+    }
+    if (superseded()) return;
+    const result = browseRecords(data.records, {
+      query,
+      disasterType: els.disasterType.value || undefined,
+      limit: Number(els.limit.value),
+      petAccompanied: petOnly,
+      petRecords: petData.state === "ready" ? petData.records : null,
+    });
+    renderBrowseResults(result, data.prefecture, els.disasterType.value, petOnly, query);
+    if (!SHELTERS_ONLY && !petOnly && petData.state !== "ready") {
+      setStatus(
+        els.browseStatus,
+        "ペット同行データはまだ取得できていないため、各結果のペット同行は「不明」と表示しています（不可ではありません）。",
+      );
+    }
+  } catch (e) {
+    if (superseded()) return;
+    setStatus(
+      els.browseStatus,
+      `閲覧できませんでした: ${e.message}。オフラインの場合は、その都道府県のデータが端末に保存されているか確認してください。`,
+      true,
+    );
+  }
+}
+
 function supersedeAddressLookup() {
   geocodeGeneration++;
   els.geocodeCandidates?.replaceChildren();
@@ -928,7 +1046,7 @@ function onGeolocate() {
   supersedeAddressLookup();
   const generation = ++geolocationGeneration;
   if (!("geolocation" in navigator)) {
-    setStatus(els.geoStatus, "このブラウザは現在地取得に対応していません。必要なら詳細から緯度・経度を手入力してください。", true);
+    setStatus(els.geoStatus, "このブラウザは現在地取得に対応していません。必要なら詳細から緯度・経度を手入力してください。座標が分からなくても、下の「市区町村・施設名で一覧を見る」で、選んだ都道府県の保存データを閲覧できます（距離不明の一覧で、最寄り検索ではありません）。", true);
     return;
   }
   setStatus(els.geoStatus, "現在地を取得しています…（端末の外には送信されません）");
@@ -948,16 +1066,22 @@ function onGeolocate() {
       const accuracy = Number.isFinite(position.coords.accuracy)
         ? `（精度 約${Math.round(position.coords.accuracy)}m）`
         : "";
-      setStatus(els.geoStatus, `現在地を入力しました${accuracy}。検索する都道府県を選んでください。`);
+      setStatus(
+        els.geoStatus,
+        `現在地を入力しました${accuracy}。次に、検索する都道府県を確認してから「近くの避難場所を検索」を押してください。前回選んだ都道府県は自動で適用していません（保存済みデータはそのまま使えます）。`,
+      );
+      els.prefecture.focus();
     },
     (error) => {
       if (generation !== geolocationGeneration) return;
+      const browseGuide =
+        "座標が分からなくても、下の「市区町村・施設名で一覧を見る」で、選んだ都道府県の保存データを市区町村・施設名で閲覧できます（距離不明の一覧で、最寄り検索ではありません）。";
       const reasons = {
-        1: "位置情報の許可がありません。ブラウザの設定で許可するか、必要なら詳細から緯度・経度を手入力してください。",
-        2: "現在地を取得できませんでした。必要なら詳細から緯度・経度を手入力してください。",
-        3: "現在地取得がタイムアウトしました。もう一度試すか、必要なら詳細から緯度・経度を手入力してください。",
+        1: `位置情報の許可がありません。ブラウザの設定で許可するか、必要なら詳細から緯度・経度を手入力してください。${browseGuide}`,
+        2: `現在地を取得できませんでした。必要なら詳細から緯度・経度を手入力してください。${browseGuide}`,
+        3: `現在地取得がタイムアウトしました。もう一度試すか、必要なら詳細から緯度・経度を手入力してください。${browseGuide}`,
       };
-      setStatus(els.geoStatus, reasons[error.code] ?? "現在地を取得できませんでした。必要なら詳細から緯度・経度を手入力してください。", true);
+      setStatus(els.geoStatus, reasons[error.code] ?? `現在地を取得できませんでした。必要なら詳細から緯度・経度を手入力してください。${browseGuide}`, true);
     },
     { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 },
   );
@@ -1288,6 +1412,11 @@ function init() {
   els.includeLandslide?.addEventListener("change", invalidateHazardResults);
   els.includeInlandFlood?.addEventListener("change", invalidateHazardResults);
   els.search.addEventListener("click", onSearch);
+  els.browse.addEventListener("click", onBrowse);
+  els.browseQuery.addEventListener("input", () => {
+    invalidateSearchResults();
+    setStatus(els.browseStatus, "");
+  });
 
   window.addEventListener("online", updateNetStatus);
   window.addEventListener("offline", updateNetStatus);

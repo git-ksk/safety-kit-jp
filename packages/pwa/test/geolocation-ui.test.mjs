@@ -6,10 +6,11 @@ class Element {
   textContent = "";
   hidden = true;
   childElementCount = 0;
+  children = [];
   events = new Map();
   classList = { toggle() {} };
-  append() {}
-  replaceChildren() { this.childElementCount = 0; }
+  append(...nodes) { this.children.push(...nodes); this.childElementCount = this.children.length; }
+  replaceChildren(...nodes) { this.children = [...nodes]; this.childElementCount = this.children.length; }
   focus() { this.focused = true; }
   addEventListener(type, handler) { this.events.set(type, handler); }
   async emit(type) { return this.events.get(type)?.(); }
@@ -29,6 +30,7 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
     documentElement: { dataset: { profile: "shelters-only" } },
     getElementById: el,
     createElement: () => new Element(),
+    createTextNode: (text) => ({ textContent: text }),
   };
   globalThis.window = { addEventListener() {} };
   Object.defineProperty(globalThis, "navigator", { configurable: true, value: {
@@ -44,10 +46,53 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
 
   await import("../public/app.js");
   assert.equal(el("prefecture").value, "01");
+  // Denied: the previous prefecture choice stays selected and the
+  // coordinate-free browse fallback is explained.
   await el("geolocate").emit("click");
   gps.error({ code: 1 });
   assert.equal(el("prefecture").value, "01");
   assert.match(el("geo-status").textContent, /許可がありません/);
+  assert.match(el("geo-status").textContent, /市区町村・施設名で一覧を見る/);
+  assert.match(el("geo-status").textContent, /距離不明の一覧で、最寄り検索ではありません/);
+
+  // Without any coordinates, the selected prefecture's data can be
+  // browsed by municipality / facility name. The query stays
+  // on-device: only the same-origin prefecture data is requested.
+  assert.equal(el("lat").value, "");
+  assert.equal(el("lon").value, "");
+  const browseData = {
+    code: "01", prefecture: "北海道", retrievedAt: "2026-12-08T00:00:00Z",
+    rows: [
+      [1, "札幌市立試験小学校", "札幌市中央区1-1", 43.06, 141.35, 0, "札幌市", "fixture-1"],
+      [1, "函館市立試験中学校", "函館市2-2", 41.77, 140.73, 0, "函館市", "fixture-2"],
+    ],
+  };
+  globalThis.fetch = async (url) => {
+    requests.push(url);
+    const body = String(url).includes("manifest.json")
+      ? { source: { attribution: "試験" }, retrievedAt: browseData.retrievedAt,
+          prefectureCounts: { 北海道: 2 } }
+      : browseData;
+    return Response.json(body);
+  };
+  el("browse-query").value = "札幌市";
+  await el("browse-query").emit("input");
+  await el("browse").emit("click");
+  assert.match(el("results-summary").textContent, /距離不明の一覧（最寄り検索ではありません）/);
+  assert.match(el("results-summary").textContent, /一致した1件のうち1件/);
+  assert.equal(el("results").childElementCount, 1);
+  assert.match(el("results").children[0].children[1].textContent, /距離不明/);
+  assert.ok(requests.every((url) => String(url).startsWith("data/")),
+    "browse query must not leave the device");
+  assert.ok(!requests.some((url) => String(url).includes("札幌")));
+  globalThis.fetch = async (url) => { requests.push(url); return { ok: false, status: 404 }; };
+
+  // Timeout: same fallback guidance, selection untouched.
+  await el("geolocate").emit("click");
+  gps.error({ code: 3 });
+  assert.equal(el("prefecture").value, "01");
+  assert.match(el("geo-status").textContent, /タイムアウト/);
+  assert.match(el("geo-status").textContent, /市区町村・施設名で一覧を見る/);
 
   await el("geolocate").emit("click");
   const staleGps = gps;
@@ -73,8 +118,11 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   assert.equal(el("prefecture").value, "");
   assert.equal(storage.get(key), "01");
   assert.equal(el("results").childElementCount, 0);
-  assert.match(el("geo-status").textContent, /都道府県を選んで/);
+  assert.match(el("geo-status").textContent, /都道府県を確認してから「近くの避難場所を検索」/);
+  assert.match(el("geo-status").textContent, /前回選んだ都道府県は自動で適用していません/);
+  assert.equal(el("prefecture").focused, true);
 
+  const requestsBeforeConfirm = requests.length;
   await el("search").emit("click");
   await el("load-data").emit("click");
   await el("refresh-data").emit("click");
@@ -82,14 +130,17 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   assert.match(el("data-status").textContent, /都道府県を選択/);
   assert.match(el("refresh-status").textContent, /都道府県を選択/);
   assert.equal(el("prefecture").focused, true);
-  assert.deepEqual(requests, ["data/manifest.json"]);
+  assert.equal(requests.length, requestsBeforeConfirm,
+    "no prefecture data is fetched until the user confirms a prefecture");
 
   el("prefecture").value = "14";
   await el("prefecture").emit("change");
   assert.equal(storage.get(key), "14");
   await el("search").emit("click");
-  assert.ok(requests.some((url) => String(url).includes("data/14.json")));
-  assert.ok(!requests.some((url) => String(url).includes("data/01.json")));
+  const afterConfirm = requests.slice(requestsBeforeConfirm);
+  assert.ok(afterConfirm.some((url) => String(url).includes("data/14.json")));
+  assert.ok(!afterConfirm.some((url) => String(url).includes("data/01.json")),
+    "searching the newly confirmed prefecture must not fetch the previous one");
 
 
   // A delayed older search must not overwrite a newer error, even

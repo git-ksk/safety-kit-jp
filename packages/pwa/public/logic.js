@@ -265,6 +265,128 @@ function facilityAnchors(records) {
   return anchors;
 }
 
+function disasterTypeBit(disasterType) {
+  if (disasterType === undefined || disasterType === null || disasterType === "") return 0;
+  const type = DISASTER_TYPES.find((t) => t.id === disasterType);
+  if (!type) throw new Error(`不明な災害種別です: ${disasterType}`);
+  return type.bit;
+}
+
+function validatePetFilter(petAccompanied, petRecords) {
+  if (petAccompanied !== undefined && typeof petAccompanied !== "boolean") {
+    throw new Error(`ペット同行フィルタ指定が不正です: ${petAccompanied}`);
+  }
+  if (
+    petRecords !== undefined && petRecords !== null &&
+    !Array.isArray(petRecords)
+  ) {
+    throw new Error("ペット同行データの形式が不正です（配列ではありません）");
+  }
+  if (petAccompanied && !Array.isArray(petRecords)) {
+    // Filtering on data we do not have would either hide every shelter
+    // or (worse) pass unfiltered ones off as pet-allowed. Fail closed.
+    throw new Error(
+      "ペット同行データを取得できていないため「ペット同行可のみ」で絞り込めません。オンラインで再読み込みするか、絞り込みを外して検索してください（不明は不可ではありません）",
+    );
+  }
+}
+
+// Index the overlay once (commonId and name) instead of scanning
+// every pet record for every shelter row; candidates are exactly
+// the records petStatusForShelter could match or be poisoned by,
+// so semantics (incl. contradiction -> unknown) are unchanged.
+function petCandidateIndex(petRecords) {
+  const petByCommonId = new Map();
+  const petByName = new Map();
+  if (Array.isArray(petRecords)) {
+    for (const rec of petRecords) {
+      if (typeof rec !== "object" || rec === null) continue;
+      if (typeof rec.commonId === "string" && rec.commonId) {
+        const bucket = petByCommonId.get(rec.commonId) ?? [];
+        bucket.push(rec);
+        petByCommonId.set(rec.commonId, bucket);
+      }
+      if (typeof rec.name === "string") {
+        const bucket = petByName.get(rec.name) ?? [];
+        bucket.push(rec);
+        petByName.set(rec.name, bucket);
+      }
+    }
+  }
+  return (record) => {
+    const byId = record.commonId ? petByCommonId.get(record.commonId) : undefined;
+    const byName = petByName.get(record.name);
+    if (!byId) return byName ?? [];
+    if (!byName) return byId;
+    return [...new Set([...byId, ...byName])];
+  };
+}
+
+function petStatusForRecord(record, petRecords, petCandidates, disasterType) {
+  return Array.isArray(petRecords)
+    ? {
+        ...petStatusForShelter(record, petCandidates(record), {
+          disasterType: disasterType || undefined,
+        }),
+        dataAvailable: true,
+      }
+    : { status: "unknown", dataAvailable: false };
+}
+
+const browseText = (value) =>
+  String(value ?? "").normalize("NFKC").toLowerCase().replace(/\s+/gu, "");
+
+/**
+ * Coordinate-free browsing over already-loaded records (one
+ * prefecture): match every whitespace-separated query term against
+ * the municipality or the facility name, on-device only. This is
+ * the fallback when geolocation is denied/unavailable — it never
+ * estimates a position, so hits carry `distanceKm: null` and are
+ * ordered by municipality, then facility name, NEVER nearest-first.
+ * Callers must present the list as distance-unknown, not as a
+ * nearest search. Returns { total, hits } so the caller can
+ * disclose truncation by `limit`. Disaster-type and pet filters
+ * keep exactly the searchRecords semantics (fail-closed).
+ * Throws on an empty/overlong query or an unknown disaster type.
+ */
+export function browseRecords(records, options) {
+  const { query, disasterType, petAccompanied, petRecords } = options ?? {};
+  if (!Array.isArray(records)) {
+    throw new Error("避難所データの形式が不正です（配列ではありません）");
+  }
+  if (typeof query !== "string" || query.trim() === "") {
+    throw new Error("市区町村名または施設名を入力してください");
+  }
+  if (query.length > 100) {
+    throw new Error("市区町村名・施設名が長すぎます（100文字まで）");
+  }
+  const terms = query.trim().split(/\s+/u).map(browseText).filter(Boolean);
+  const typeBit = disasterTypeBit(disasterType);
+  validatePetFilter(petAccompanied, petRecords);
+  const limit = Math.min(Math.max(options.limit ?? 20, 1), 100);
+  const petCandidates = petCandidateIndex(petRecords);
+  const hits = [];
+  for (const record of records) {
+    if (typeBit !== 0) {
+      if (record.kind !== "emergency") continue;
+      if ((record.disasterMask & typeBit) === 0) continue;
+    }
+    const municipality = browseText(record.municipality);
+    const name = browseText(record.name);
+    if (!terms.every((term) => municipality.includes(term) || name.includes(term))) continue;
+    const pet = petStatusForRecord(record, petRecords, petCandidates, disasterType);
+    if (petAccompanied && pet.status !== "allowed") continue;
+    hits.push({ ...record, distanceKm: null, pet });
+  }
+  const byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+  hits.sort((a, b) =>
+    byText(a.municipality, b.municipality) ||
+    byText(a.name, b.name) ||
+    byText(a.kind, b.kind) ||
+    byText(a.address, b.address));
+  return { total: hits.length, hits: hits.slice(0, limit) };
+}
+
 /**
  * Nearest-first search over already-loaded records (one prefecture in
  * this PWA — see README for the prefecture-border limitation).
@@ -284,64 +406,17 @@ export function searchRecords(records, options) {
   if (!isValidCoordinates(lat, lon)) {
     throw new Error(`座標が不正です: lat=${lat} lon=${lon}`);
   }
-  let typeBit = 0;
-  if (disasterType !== undefined && disasterType !== null && disasterType !== "") {
-    const type = DISASTER_TYPES.find((t) => t.id === disasterType);
-    if (!type) throw new Error(`不明な災害種別です: ${disasterType}`);
-    typeBit = type.bit;
-  }
+  const typeBit = disasterTypeBit(disasterType);
   if (
     radiusKm !== undefined &&
     !(typeof radiusKm === "number" && Number.isFinite(radiusKm) && radiusKm > 0)
   ) {
     throw new Error(`検索半径が不正です: ${radiusKm}`);
   }
-  if (petAccompanied !== undefined && typeof petAccompanied !== "boolean") {
-    throw new Error(`ペット同行フィルタ指定が不正です: ${petAccompanied}`);
-  }
-  if (
-    petRecords !== undefined && petRecords !== null &&
-    !Array.isArray(petRecords)
-  ) {
-    throw new Error("ペット同行データの形式が不正です（配列ではありません）");
-  }
-  if (petAccompanied && !Array.isArray(petRecords)) {
-    // Filtering on data we do not have would either hide every shelter
-    // or (worse) pass unfiltered ones off as pet-allowed. Fail closed.
-    throw new Error(
-      "ペット同行データを取得できていないため「ペット同行可のみ」で絞り込めません。オンラインで再読み込みするか、絞り込みを外して検索してください（不明は不可ではありません）",
-    );
-  }
+  validatePetFilter(petAccompanied, petRecords);
   const limit = Math.min(Math.max(options.limit ?? 20, 1), 100);
 
-  // Index the overlay once (commonId and name) instead of scanning
-  // every pet record for every shelter row; candidates are exactly
-  // the records petStatusForShelter could match or be poisoned by,
-  // so semantics (incl. contradiction -> unknown) are unchanged.
-  const petByCommonId = new Map();
-  const petByName = new Map();
-  if (Array.isArray(petRecords)) {
-    for (const rec of petRecords) {
-      if (typeof rec !== "object" || rec === null) continue;
-      if (typeof rec.commonId === "string" && rec.commonId) {
-        const bucket = petByCommonId.get(rec.commonId) ?? [];
-        bucket.push(rec);
-        petByCommonId.set(rec.commonId, bucket);
-      }
-      if (typeof rec.name === "string") {
-        const bucket = petByName.get(rec.name) ?? [];
-        bucket.push(rec);
-        petByName.set(rec.name, bucket);
-      }
-    }
-  }
-  const petCandidates = (record) => {
-    const byId = record.commonId ? petByCommonId.get(record.commonId) : undefined;
-    const byName = petByName.get(record.name);
-    if (!byId) return byName ?? [];
-    if (!byName) return byId;
-    return [...new Set([...byId, ...byName])];
-  };
+  const petCandidates = petCandidateIndex(petRecords);
 
   // The v17 shell used the old option name. Keep the return shape compatible
   // with cached clients during an asset update.
@@ -356,14 +431,7 @@ export function searchRecords(records, options) {
     }
     const distanceKm = haversineKm(lat, lon, record.lat, record.lon);
     if (radiusKm !== undefined && distanceKm > radiusKm) continue;
-    const pet = Array.isArray(petRecords)
-      ? {
-          ...petStatusForShelter(record, petCandidates(record), {
-            disasterType: disasterType || undefined,
-          }),
-          dataAvailable: true,
-        }
-      : { status: "unknown", dataAvailable: false };
+    const pet = petStatusForRecord(record, petRecords, petCandidates, disasterType);
     // Same semantics as @safety-kit-jp/shelters petAccompanied:true —
     // only a sourced "allowed" passes; unknown and not-allowed are
     // excluded (unknown is not evidence of not-allowed, it is simply
@@ -392,7 +460,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v23";
+export const SHELL_CACHE = "safety-kit-jp-shell-v24";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create
