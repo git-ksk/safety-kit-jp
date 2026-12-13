@@ -84,7 +84,7 @@ export type {
   TsunamiState,
 } from "./tsunami.js";
 
-export { getQuakes } from "./quakes.js";
+export { QUAKE_SCALES, getQuakes } from "./quakes.js";
 export type { GetQuakesOptions, Quake } from "./quakes.js";
 
 export {

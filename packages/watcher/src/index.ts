@@ -6073,10 +6073,15 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     ? (selectedWarnings ?? warningsRes.data.warnings)
     : [];
   const rawQuakes = quakesUsable ? quakesRes.data : [];
+  // Unknown-intensity quakes (maxScale -1, e.g. a ScalePrompt first
+  // report) stay under a minScale filter: unknown is not below the
+  // threshold, and dropping one could silence a large quake.
   const quakes =
     config.minScale === undefined
       ? rawQuakes
-      : rawQuakes.filter((q) => q.maxScale >= config.minScale!);
+      : rawQuakes.filter(
+          (q) => q.maxScale === -1 || q.maxScale >= config.minScale!,
+        );
 
   // Bind the snapshot to its filter configuration. If the previous
   // state was taken under different filters, diffing across them

@@ -136,6 +136,47 @@ test("getQuakes fails closed when an entry lacks numeric maxScale", async () => 
   assert.deepEqual(empty.data, []);
 });
 
+test("quake scale domain is discrete; unknown intensity survives minScale", async () => {
+  const entry = (maxScale, time = "2026/12/09 12:00:00") => ({
+    earthquake: { time, maxScale, domesticTsunami: "None" },
+  });
+  // In-between integers have no intensity meaning: 46 must not rank
+  // above 震度5弱 (45) in numeric comparisons, 0 not below 震度1.
+  for (const bad of [0, 15, 35, 46, 65, 71, -2, 40.5]) {
+    const res = parseQuakes(
+      JSON.stringify([entry(bad)]),
+      "https://api.p2pquake.net/v2/jma/quake?limit=1",
+    );
+    assert.equal(res.ok, false, `maxScale ${bad}`);
+    assert.equal(res.error.kind, "parse", `maxScale ${bad}`);
+  }
+  // -1 is the documented unknown (ScalePrompt first report).
+  const unknown = parseQuakes(
+    JSON.stringify([entry(-1)]),
+    "https://api.p2pquake.net/v2/jma/quake?limit=1",
+  );
+  assert.equal(unknown.ok, true);
+  assert.equal(unknown.data[0].maxScale, -1);
+  assert.equal(unknown.data[0].maxScaleLabel, "震度不明");
+  assert.equal(scaleLabel(-1), "震度不明");
+  // minScale keeps the unknown quake: it cannot be shown to be below
+  // the threshold. The known 震度3 quake is filtered out.
+  const doc = [
+    entry(-1, "2026/12/09 12:02:00"),
+    entry(30, "2026/12/09 12:01:00"),
+    entry(45, "2026/12/09 12:00:00"),
+  ];
+  const res = await getQuakes({
+    minScale: 40,
+    fetchFn: async () => new Response(JSON.stringify(doc)),
+  });
+  assert.equal(res.ok, true);
+  assert.deepEqual(
+    res.data.map((q) => q.maxScale),
+    [-1, 45],
+  );
+});
+
 test("parseQuakes drops malformed optional fields instead of passing them through", () => {
   // JSON text (not JSON.stringify) so 1e999 reaches the parser and
   // becomes Infinity, as a drifted/hostile upstream could send.
@@ -416,7 +457,9 @@ test("invalid options fail closed before any fetch (no silent empty ok)", async 
   for (const opts of [
     { limit: NaN }, { limit: Infinity }, { limit: 0 }, { limit: -1 },
     { limit: 1.5 }, { minScale: NaN }, { minScale: Infinity },
-    { minScale: -10 }, { minScale: "30" },
+    { minScale: -10 }, { minScale: "30" }, { minScale: 0 },
+    { minScale: 4.5 }, { minScale: 35 }, { minScale: 46 },
+    { minScale: 71 }, { minScale: 999 },
   ]) {
     const res = await getQuakes({ ...opts, fetchFn });
     assert.equal(res.ok, false, JSON.stringify(opts));
@@ -698,8 +741,10 @@ test("scaleLabel maps every P2P scale value and never guesses unknown ones", () 
     [70, "震度7"],
   ]);
   for (const [scale, label] of expected) assert.equal(scaleLabel(scale), label);
-  // Off-table values stay explicitly unknown, with the raw value shown.
-  for (const scale of [0, -1, 15, 46, 80]) {
+  // -1 is the documented unknown intensity.
+  assert.equal(scaleLabel(-1), "震度不明");
+  // Other off-table values stay explicitly unknown, raw value shown.
+  for (const scale of [0, 15, 46, 80]) {
     assert.equal(scaleLabel(scale), `震度不明(${scale})`);
   }
 });
@@ -905,7 +950,7 @@ test("parseQuakes validates maxScale domain and time, trims strings", () => {
   const valid = { time: "2026/12/09 12:00:00", maxScale: 40 };
   // Out-of-domain maxScale is schema drift: fail closed, never a
   // partial list. 1e999 needs raw JSON text (parses to Infinity).
-  for (const maxScale of [-2, 71, 40.5, "40", null]) {
+  for (const maxScale of [-2, 0, 35, 46, 71, 40.5, "40", null]) {
     const res = parseQuakes(doc({ ...valid, maxScale }), url);
     assert.equal(res.ok, false, String(maxScale));
     assert.equal(res.error.kind, "parse");
@@ -917,7 +962,7 @@ test("parseQuakes validates maxScale domain and time, trims strings", () => {
   assert.equal(inf.ok, false);
   assert.equal(inf.error.kind, "parse");
   // -1 (unknown scale) and 70 （震度7) are real domain values.
-  for (const maxScale of [-1, 0, 70]) {
+  for (const maxScale of [-1, 70]) {
     const res = parseQuakes(doc({ ...valid, maxScale }), url);
     assert.equal(res.ok, true, String(maxScale));
     assert.equal(res.data[0].maxScale, maxScale);

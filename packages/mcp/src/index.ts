@@ -2,6 +2,7 @@ import {
   DISASTER_TYPES,
   GENERAL_DISCLAIMER,
   HAZARD_LAYERS,
+  QUAKE_SCALES,
   WARNING_LOCALES,
   formatWarnings,
   geocodeAddress,
@@ -100,8 +101,8 @@ export const SUPPORTED_PROTOCOL_VERSIONS = [
 
 const DEFAULT_PROTOCOL_VERSION = "2025-06-18";
 
-/** P2P地震情報 scale values accepted by get_quakes. */
-export const QUAKE_SCALES = [10, 20, 30, 40, 45, 50, 55, 60, 70] as const;
+/** P2P地震情報 scale values accepted by get_quakes (defined in core). */
+export { QUAKE_SCALES };
 
 export interface McpDeps {
   fetchWbgtObservationMonth?: typeof fetchWbgtObservationMonth;
@@ -250,6 +251,7 @@ export const TOOLS = [
     description:
       "最近の地震情報を取得する（P2P地震情報API、要ネットワーク。レート制限のため1回1リクエスト）。" +
       "minScale は P2P の震度スケール値（10=震度1, 30=震度3, 45=震度5弱, 50=震度5強, 55=震度6弱, 60=震度6強, 70=震度7）。" +
+      "震度不明（maxScale -1）の地震は閾値未満と断定できないため、minScale 指定時も除外しない。" +
       "出典：P2P地震情報。",
     inputSchema: {
       type: "object",

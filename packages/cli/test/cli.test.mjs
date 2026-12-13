@@ -240,6 +240,14 @@ test("invalid inputs for every subcommand exit 2 with zero fetches", () => {
     // quakes
     [["quakes", "--min-scale", "0"], /不明な数値: --min-scale 0/],
     [["quakes", "--min-scale=-1"], /不明な数値: --min-scale -1/],
+    // 5/6 are ambiguous （弱/強）: never silently 震度5強/6強.
+    [["quakes", "--min-scale", "5"], /震度5弱は45/],
+    [["quakes", "--min-scale", "6"], /6弱は55/],
+    [["quakes", "--min-scale", "8"], /不明な数値: --min-scale 8/],
+    [["quakes", "--min-scale", "4.5"], /不明な数値: --min-scale 4\.5/],
+    [["quakes", "--min-scale", "46"], /不明な数値: --min-scale 46/],
+    [["quakes", "--min-scale", "999"], /不明な数値: --min-scale 999/],
+    [["watch", "--once", "--min-scale", "5"], /震度5弱は45/],
     // hazard
     [["hazard", ...YOKOHAMA, "--layers", "bogus"], /不明なハザードレイヤー: bogus/],
     [["hazard", ...YOKOHAMA, "--layers="], /不明なハザードレイヤー: \(空\)/],
@@ -700,7 +708,9 @@ test("quakes --min-scale accepts 震度 and P2P scale values; --limit reaches th
   const byScale = run(["quakes", "--min-scale", "45"], { scenario: "ok" });
   assert.match(byScale.stdout, /最近の地震: 1件/);
 
-  const none = run(["quakes", "--min-scale", "5"], { scenario: "ok" });
+  // --min-scale 50 （震度5強） is above every fixture quake: a
+  // legitimate empty result, still with source attribution.
+  const none = run(["quakes", "--min-scale", "50"], { scenario: "ok" });
   assert.equal(none.status, 0, none.stderr);
   assert.match(none.stdout, /最近の地震: 0件/);
   assert.match(none.stdout, /出典: P2P地震情報/);

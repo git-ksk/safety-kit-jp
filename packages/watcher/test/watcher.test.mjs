@@ -1053,6 +1053,30 @@ test("config binding: minScale change re-baselines quakes, warnings still diff",
   assert.deepEqual(again.events, []);
 });
 
+test("minScale keeps unknown-intensity quakes (not below threshold)", async () => {
+  // A ScalePrompt first report (maxScale -1) cannot be shown to be
+  // below minScale; filtering it out could silence a large quake.
+  const unknown = {
+    ...quake1,
+    time: "2026-12-09 02:03:00",
+    maxScale: -1,
+    maxScaleLabel: "震度不明",
+    tsunami: "Checking",
+  };
+  const prev = snapshotState([], [quake1], new Date(), { minScale: 40 });
+  const outcome = await pollOnce({
+    prev,
+    sinks: [createStdoutSink(() => {})],
+    minScale: 40,
+    fetchWarnings: okWarnings([]),
+    fetchQuakes: okQuakes([unknown, quake1]),
+    log: () => {},
+  });
+  assert.equal(outcome.quakesCount, 1);
+  assert.deepEqual(outcome.events.map((e) => e.kind), ["quake-new"]);
+  assert.match(outcome.events[0].title, /震度不明/);
+});
+
 test("config binding: legacy state without config re-baselines once", async () => {
   const logs = [];
   const legacy = { ...snapshotState([heavyRain], [quake1]) };
