@@ -462,8 +462,10 @@ test("area semantics: exact/prefix name, exact code, ambiguous, cancelled/no-bul
 });
 
 test("freshness/coverage/userinfo: stale flag, epoch-sorted coverage, userinfo rejected", async () => {
+  const staleUrl =
+    "https://example.invalid/data/20261201020100_0_VTSE41_010000.xml";
   const feed = feedXml([
-    { title: "津波警報・注意報・予報", updated: "2026-12-09T00:01:00Z", link: BULLETIN_URL },
+    { title: "津波警報・注意報・予報", updated: "2026-12-01T00:01:00Z", link: staleUrl },
     { title: "震源・震度に関する情報", updated: "2026-12-09T10:00:00+09:00",
       link: "https://example.invalid/data/20261209010000_0_VXSE53_010000.xml" },
     { title: "震源・震度に関する情報", updated: "2026-12-08T20:00:00Z",
@@ -473,13 +475,13 @@ test("freshness/coverage/userinfo: stale flag, epoch-sorted coverage, userinfo r
     "2026-12-09T09:00:00+09:00</ReportDateTime>",
     "2026-12-01T09:00:00+09:00</ReportDateTime>");
   const res = await getTsunami({ feedUrl: FEED_URL, fetchFn: fetchFor(feed, {
-    [BULLETIN_URL]: staleXml,
+    [staleUrl]: staleXml,
   }) });
   assert.equal(res.ok, true);
   assert.equal(res.data.stale, true);
-  // 10:00+09:00 = 01:00Z is newest; 2026-12-08T20:00Z is oldest.
+  // 10:00+09:00 = 01:00Z is newest; the Dec 1 tsunami entry is oldest.
   assert.equal(res.data.feedCoverage.newestEntryUpdated, "2026-12-09T10:00:00+09:00");
-  assert.equal(res.data.feedCoverage.oldestEntryUpdated, "2026-12-08T20:00:00Z");
+  assert.equal(res.data.feedCoverage.oldestEntryUpdated, "2026-12-01T00:01:00Z");
   const userinfo = await getTsunami({
     feedUrl: "https://user:pass@example.invalid/feed/eqvol_l.xml",
     fetchFn: fetchFor(feed, {}),
@@ -495,4 +497,65 @@ test("freshness/coverage/userinfo: stale flag, epoch-sorted coverage, userinfo r
     ]), {}),
   });
   assert.equal(linkUserinfo.ok, false);
+});
+
+test("non-well-formed tsunami bulletin/feed never reads as cleared (Q-01)", async () => {
+  const cleared = bulletinXml({ items: mkItem("岩手県", "210", "警報解除", "50") });
+  assert.equal(parseTsunamiBulletin(cleared, BULLETIN_URL).ok, true);
+  for (const malformed of [
+    // Truncated tail may hold areas still under warning.
+    cleared.replace("</Report>", ""),
+    cleared.replace("</Body>", "</Wrong>"),
+    // Entity expansion must never rewrite a Kind name/code.
+    cleared.replace("<Report", '<!DOCTYPE Report [<!ENTITY x "警報解除">]><Report'),
+  ]) {
+    const result = parseTsunamiBulletin(malformed, BULLETIN_URL);
+    assert.equal(result.ok, false);
+    assert.equal(result.error.kind, "parse");
+  }
+  // End to end: a feed truncated after an old cleared entry must not
+  // present that entry's bulletin as the current (cleared) state.
+  const feed = feedXml([
+    { title: "津波警報・注意報・予報", updated: "2026-12-09T00:01:00Z", link: BULLETIN_URL },
+  ]).replace("</feed>", "");
+  const res = await getTsunami({
+    feedUrl: FEED_URL,
+    fetchFn: fetchFor(feed, { [BULLETIN_URL]: cleared }),
+  });
+  assert.equal(res.ok, false);
+  assert.equal(res.error.kind, "parse");
+});
+
+test("old cleared and cancelled bulletins are stale despite distinct issuance and transmission clocks", async () => {
+  const oldBulletin = bulletinXml({
+    items: mkItem("岩手県", "210", "警報解除", "50"),
+  }).replace(
+    "2026-12-09T09:00:00+09:00</ReportDateTime>",
+    "2026-12-01T09:00:00+09:00</ReportDateTime>");
+  // An old 解除/取消 bulletin is returned, but flagged
+  // stale like an old active one: it does not prove the coast is
+  // clear now if the feed is delayed or stopped.
+  const oldUrl =
+    "https://example.invalid/data/20261201020100_0_VTSE41_010000.xml";
+  const oldFeed = feedXml([
+    { title: "津波警報・注意報・予報", updated: "2026-12-01T02:01:00Z", link: oldUrl },
+  ]);
+  const oldCleared = await getTsunami({
+    feedUrl: FEED_URL,
+    fetchFn: fetchFor(oldFeed, { [oldUrl]: oldBulletin }),
+  });
+  assert.equal(oldCleared.ok, true);
+  assert.equal(oldCleared.data.state, "cleared");
+  assert.equal(oldCleared.data.stale, true);
+  const oldCancelled = await getTsunami({
+    feedUrl: FEED_URL,
+    fetchFn: fetchFor(oldFeed, {
+      [oldUrl]: bulletinXml({ infoType: "取消", items: "" }).replace(
+        "2026-12-09T09:00:00+09:00</ReportDateTime>",
+        "2026-12-01T09:00:00+09:00</ReportDateTime>"),
+    }),
+  });
+  assert.equal(oldCancelled.ok, true);
+  assert.equal(oldCancelled.data.state, "cancelled");
+  assert.equal(oldCancelled.data.stale, true);
 });

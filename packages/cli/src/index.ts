@@ -16,6 +16,7 @@ import {
   HAZARD_LAYERS,
   JSHIS_CASE_LABELS_JA,
   LOCALIZED_WARNINGS_DISCLAIMER,
+  QUAKE_SCALES,
   formatWarnings,
   geocodeAddress,
   getElevation,
@@ -341,12 +342,34 @@ function numOpt(
   return { ok: true, value };
 }
 
-/** Parse --min-scale (震度 1-7 or P2P scale value >=10). */
+/**
+ * Parse --min-scale: a P2P scale value (QUAKE_SCALES), or the 震度
+ * shorthand where it is unambiguous (1-4 and 7). 5 and 6 split into
+ * 弱/強, so a bare 5/6 must not silently mean 震度5強/6強 and drop
+ * 震度5弱/6弱 quakes; fractions and off-domain values (8, 46, 999)
+ * must not silently widen or empty the list either.
+ */
 function minScaleOpt(opts: Map<string, string>): NumOpt {
-  const parsed = numOpt(opts, "min-scale", { min: 0, exclusiveMin: true });
+  const parsed = numOpt(opts, "min-scale", {
+    integer: true,
+    min: 0,
+    exclusiveMin: true,
+  });
   if (!parsed.ok || parsed.value === undefined) return parsed;
   const v = parsed.value;
-  return { ok: true, value: v >= 10 ? v : v * 10 };
+  if ((QUAKE_SCALES as readonly number[]).includes(v)) {
+    return { ok: true, value: v };
+  }
+  if (v === 1 || v === 2 || v === 3 || v === 4 || v === 7) {
+    return { ok: true, value: v * 10 };
+  }
+  return {
+    ok: false,
+    error:
+      `不明な数値: --min-scale ${v}` +
+      `（震度1〜4・7、またはP2P scale値 ${QUAKE_SCALES.join("/")} で` +
+      "指定してください。震度5弱は45、5強は50、6弱は55、6強は60）",
+  };
 }
 
 function usage(): void {
@@ -1964,7 +1987,13 @@ export async function main(
       console.error(`エラー (${interval.error.kind}): ${interval.error.message}`);
       return 2;
     }
-    const minScaleParsed = minScaleOpt(opts);
+    // Keep existing watcher thresholds stable; strict parsing is for
+    // the read-only quakes command, not a notification migration.
+    const watchScale = numOpt(opts, "min-scale", { min: 0, exclusiveMin: true });
+    const minScaleParsed =
+      !watchScale.ok || watchScale.value === undefined
+        ? watchScale
+        : { ok: true as const, value: watchScale.value >= 10 ? watchScale.value : watchScale.value * 10 };
     if (!minScaleParsed.ok) {
       console.error(minScaleParsed.error);
       return 2;

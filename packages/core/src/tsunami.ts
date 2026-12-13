@@ -1,4 +1,4 @@
-import { XMLParser } from "fast-xml-parser";
+import { XMLParser, XMLValidator } from "fast-xml-parser";
 import {
   err,
   fetchText,
@@ -190,10 +190,12 @@ export interface TsunamiData {
    */
   expired?: boolean;
   /**
-   * True when an active/forecast bulletin is old (ReportDateTime more
-   * than 24h ago with no future ValidDateTime): the PULL feed may be
-   * delayed/stopped, so presenters must caveat freshness. Heuristic
-   * only; false/absent never proves the state is current.
+   * True when the bulletin is old (ReportDateTime more than 24h ago
+   * with no future ValidDateTime), whatever its state -- including
+   * "cleared" and "cancelled": the PULL feed may be delayed/stopped,
+   * so an old all-clear does not prove the coast is clear now and
+   * presenters must caveat freshness. Heuristic only; false/absent
+   * never proves the state is current.
    */
   stale?: boolean;
   /** Non-operational （訓練/試験） bulletins skipped while searching. */
@@ -288,6 +290,19 @@ export function parseTsunamiBulletin(
     url: sourceUrl,
     retrievedAt: new Date().toISOString(),
   };
+  // fast-xml-parser can recover items from non-well-formed XML.
+  // Recovery is not safe for a tsunami bulletin: a truncated tail
+  // may hold coastal areas still under warning, and recovering only
+  // the cleared/forecast areas would fabricate an all-clear.
+  // DOCTYPE/ENTITY declarations are refused likewise: entity
+  // expansion must never rewrite a Kind name/code grade keys on.
+  if (XMLValidator.validate(xml) !== true || /<!DOCTYPE|<!ENTITY/u.test(xml)) {
+    return err(
+      "parse",
+      "JMA tsunami bulletin XML is not well formed",
+      source,
+    );
+  }
   let doc: any;
   try {
     doc = parser.parse(xml);
@@ -555,7 +570,7 @@ export interface GetTsunamiOptions {
 /** Cap on bulletin fetches while skipping 訓練/試験 bulletins. */
 const MAX_BULLETIN_FETCHES = 5;
 
-/** Active/forecast bulletin older than this is flagged stale. */
+/** Bulletin older than this is flagged stale, in any state. */
 const STALE_BULLETIN_MS = 24 * 60 * 60 * 1000;
 
 /**
@@ -754,8 +769,11 @@ export async function getTsunami(
     if (bulletin.validDateTime) {
       data.expired = Date.parse(bulletin.validDateTime) < Date.now();
     }
+    // Stale applies to every state: an old 解除/取消 bulletin in a
+    // delayed or stopped feed is not proof of the current state
+    // either, so cleared/cancelled get the same freshness caveat as
+    // active/forecast/unknown.
     if (
-      (state === "active" || state === "forecast-only" || state === "unknown") &&
       bulletin.reportDateTime &&
       Date.now() - Date.parse(bulletin.reportDateTime) > STALE_BULLETIN_MS &&
       !(

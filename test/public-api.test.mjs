@@ -32,6 +32,7 @@ const SURFACE = {
       "LANDSLIDE_INCLUDED_NOTICE",
       "LOCALIZED_WARNINGS_DISCLAIMER",
       "MAX_WARNING_AREA_QUERY_MATCHES",
+      "QUAKE_SCALES",
       "USER_AGENT",
       "WARNING_LOCALES",
       "clearDefaultHazardTileCache",

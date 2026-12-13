@@ -19,6 +19,7 @@ import { fetchText } from "../dist/types.js";
 import { parseQuakes, scaleLabel } from "../dist/quakes.js";
 import {
   MAX_WARNING_AREA_QUERY_MATCHES,
+  parseFeed,
   parseWarningBulletin,
   resolveForecastAreaQuery,
   resolveMunicipalityQuery,
@@ -133,6 +134,47 @@ test("getQuakes fails closed when an entry lacks numeric maxScale", async () => 
   });
   assert.equal(empty.ok, true);
   assert.deepEqual(empty.data, []);
+});
+
+test("quake scale domain is discrete; unknown intensity survives minScale", async () => {
+  const entry = (maxScale, time = "2026/12/09 12:00:00") => ({
+    earthquake: { time, maxScale, domesticTsunami: "None" },
+  });
+  // In-between integers have no intensity meaning: 46 must not rank
+  // above 震度5弱 (45) in numeric comparisons, 0 not below 震度1.
+  for (const bad of [0, 15, 35, 46, 65, 71, -2, 40.5]) {
+    const res = parseQuakes(
+      JSON.stringify([entry(bad)]),
+      "https://api.p2pquake.net/v2/jma/quake?limit=1",
+    );
+    assert.equal(res.ok, false, `maxScale ${bad}`);
+    assert.equal(res.error.kind, "parse", `maxScale ${bad}`);
+  }
+  // -1 is the documented unknown (ScalePrompt first report).
+  const unknown = parseQuakes(
+    JSON.stringify([entry(-1)]),
+    "https://api.p2pquake.net/v2/jma/quake?limit=1",
+  );
+  assert.equal(unknown.ok, true);
+  assert.equal(unknown.data[0].maxScale, -1);
+  assert.equal(unknown.data[0].maxScaleLabel, "震度不明");
+  assert.equal(scaleLabel(-1), "震度不明");
+  // minScale keeps the unknown quake: it cannot be shown to be below
+  // the threshold. The known 震度3 quake is filtered out.
+  const doc = [
+    entry(-1, "2026/12/09 12:02:00"),
+    entry(30, "2026/12/09 12:01:00"),
+    entry(45, "2026/12/09 12:00:00"),
+  ];
+  const res = await getQuakes({
+    minScale: 40,
+    fetchFn: async () => new Response(JSON.stringify(doc)),
+  });
+  assert.equal(res.ok, true);
+  assert.deepEqual(
+    res.data.map((q) => q.maxScale),
+    [-1, 45],
+  );
 });
 
 test("parseQuakes drops malformed optional fields instead of passing them through", () => {
@@ -309,7 +351,7 @@ test("parseWarningBulletin fails closed when the bulletin names no areas", () =>
   // watcher would fabricate 解除 notices for every active warning.
   const emptyBlock =
     `<?xml version="1.0" encoding="UTF-8"?>` +
-    `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title></Control>` +
+    `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title><Status>通常</Status></Control>` +
     `<Head><ReportDateTime>2026-12-09T08:30:00+09:00</ReportDateTime></Head>` +
     `<Body><Warning type="気象警報・注意報（府県予報区等）"></Warning></Body></Report>`;
   const res = parseWarningBulletin(emptyBlock, "https://example.invalid/b.xml");
@@ -338,7 +380,7 @@ const FEED_XML =
   `<link href="https://www.data.jma.go.jp/developer/xml/data/test_VPWS50.xml"/></entry></feed>`;
 const BULLETIN_XML =
   `<?xml version="1.0" encoding="UTF-8"?>` +
-  `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title></Control>` +
+  `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title><Status>通常</Status></Control>` +
   `<Head><Title>集約</Title><ReportDateTime>2026-12-09T08:30:00+09:00</ReportDateTime></Head>` +
   `<Body><Warning type="気象警報・注意報（府県予報区等）">` +
   `<Item><Kind><Name>大雨警報</Name><Code>03</Code><Status>発表</Status></Kind>` +
@@ -415,7 +457,9 @@ test("invalid options fail closed before any fetch (no silent empty ok)", async 
   for (const opts of [
     { limit: NaN }, { limit: Infinity }, { limit: 0 }, { limit: -1 },
     { limit: 1.5 }, { minScale: NaN }, { minScale: Infinity },
-    { minScale: -10 }, { minScale: "30" },
+    { minScale: -10 }, { minScale: "30" }, { minScale: 0 },
+    { minScale: 4.5 }, { minScale: 35 }, { minScale: 46 },
+    { minScale: 71 }, { minScale: 999 },
   ]) {
     const res = await getQuakes({ ...opts, fetchFn });
     assert.equal(res.ok, false, JSON.stringify(opts));
@@ -472,7 +516,7 @@ test("core entries reject null/non-object options as invalid-input, never throw"
 // and explicit 発表警報・注意報はなし items for all-clear municipalities.
 const MUNICIPALITY_BULLETIN_XML =
   `<?xml version="1.0" encoding="UTF-8"?>` +
-  `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title></Control>` +
+  `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title><Status>通常</Status></Control>` +
   `<Head><Title>集約</Title><ReportDateTime>2026-12-09T15:10:00+09:00</ReportDateTime></Head>` +
   `<Body>` +
   `<Warning type="気象警報・注意報（府県予報区等）">` +
@@ -553,7 +597,9 @@ test("parseWarningBulletin: absent municipality block stays absent, malformed bl
   assert.equal(noMuni.data.municipalities, undefined);
 
   const wrap = (body) =>
-    `<Report><Head><ReportDateTime>2026-12-09T15:10:00+09:00</ReportDateTime></Head>` +
+    `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title>` +
+    `<Status>通常</Status></Control>` +
+    `<Head><ReportDateTime>2026-12-09T15:10:00+09:00</ReportDateTime></Head>` +
     `<Body>${body}</Body></Report>`;
   const forecast =
     `<Warning type="気象警報・注意報（府県予報区等）">` +
@@ -563,7 +609,7 @@ test("parseWarningBulletin: absent municipality block stays absent, malformed bl
   const muniOnly = parseWarningBulletin(
     wrap(
       `<Warning type="気象警報・注意報（市町村等）">` +
-        `<Item><Kind><Name>大雨警報</Name><Code>03</Code></Kind>` +
+        `<Item><Kind><Name>大雨警報</Name><Code>03</Code><Status>発表</Status></Kind>` +
         `<Area><Name>横浜市</Name><Code>1410030</Code></Area></Item></Warning>`,
     ),
     "https://example.invalid/b.xml",
@@ -697,8 +743,10 @@ test("scaleLabel maps every P2P scale value and never guesses unknown ones", () 
     [70, "震度7"],
   ]);
   for (const [scale, label] of expected) assert.equal(scaleLabel(scale), label);
-  // Off-table values stay explicitly unknown, with the raw value shown.
-  for (const scale of [0, -1, 15, 46, 80]) {
+  // -1 is the documented unknown intensity.
+  assert.equal(scaleLabel(-1), "震度不明");
+  // Other off-table values stay explicitly unknown, raw value shown.
+  for (const scale of [0, 15, 46, 80]) {
     assert.equal(scaleLabel(scale), `震度不明(${scale})`);
   }
 });
@@ -726,7 +774,7 @@ test("warningAreaMatches matches name substring or code prefix only", () => {
 // silently matched together.
 const DUPLICATE_NAME_BULLETIN_XML =
   `<?xml version="1.0" encoding="UTF-8"?>` +
-  `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title></Control>` +
+  `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title><Status>通常</Status></Control>` +
   `<Head><Title>集約</Title><ReportDateTime>2026-12-09T15:10:00+09:00</ReportDateTime></Head>` +
   `<Body>` +
   `<Warning type="気象警報・注意報（府県予報区等）">` +
@@ -904,7 +952,7 @@ test("parseQuakes validates maxScale domain and time, trims strings", () => {
   const valid = { time: "2026/12/09 12:00:00", maxScale: 40 };
   // Out-of-domain maxScale is schema drift: fail closed, never a
   // partial list. 1e999 needs raw JSON text (parses to Infinity).
-  for (const maxScale of [-2, 71, 40.5, "40", null]) {
+  for (const maxScale of [-2, 0, 35, 46, 71, 40.5, "40", null]) {
     const res = parseQuakes(doc({ ...valid, maxScale }), url);
     assert.equal(res.ok, false, String(maxScale));
     assert.equal(res.error.kind, "parse");
@@ -916,7 +964,7 @@ test("parseQuakes validates maxScale domain and time, trims strings", () => {
   assert.equal(inf.ok, false);
   assert.equal(inf.error.kind, "parse");
   // -1 (unknown scale) and 70 （震度7) are real domain values.
-  for (const maxScale of [-1, 0, 70]) {
+  for (const maxScale of [-1, 70]) {
     const res = parseQuakes(doc({ ...valid, maxScale }), url);
     assert.equal(res.ok, true, String(maxScale));
     assert.equal(res.data[0].maxScale, maxScale);
@@ -983,7 +1031,10 @@ test("parseQuakes validates maxScale domain and time, trims strings", () => {
 test("parseWarningBulletin does not confuse malformed Kind or XML with explicit no-warning", () => {
   const area = "<Area><Name>神奈川県</Name><Code>140000</Code></Area>";
   const bulletin = (kind) =>
-    '<Report><Body><Warning type="気象警報・注意報（府県予報区等）">' +
+    '<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title>' +
+    '<Status>通常</Status></Control>' +
+    '<Head><ReportDateTime>2026-12-13T09:00:00+09:00</ReportDateTime></Head>' +
+    '<Body><Warning type="気象警報・注意報（府県予報区等）">' +
     '<Item>' + kind + area + '</Item></Warning></Body></Report>';
   const good = bulletin("<Kind><Status>発表警報・注意報はなし</Status></Kind>");
   const valid = parseWarningBulletin(good, "https://example.invalid/b.xml");
@@ -1001,7 +1052,7 @@ test("parseWarningBulletin does not confuse malformed Kind or XML with explicit 
     assert.equal(result.ok, false);
     assert.equal(result.error.kind, "parse");
   }
-  const cancelled = good.replace("<Report>", "<Report><Head><InfoType>取消</InfoType></Head>");
+  const cancelled = good.replace("<Head>", "<Head><InfoType>取消</InfoType>");
   assert.equal(parseWarningBulletin(cancelled, "https://example.invalid/b.xml").ok, false);
 });
 
@@ -1024,8 +1075,8 @@ test("getWarnings orders Atom candidates and refuses a newest training bulletin"
     '<updated>' + when + '</updated><link href="/' + path + '"/></entry>';
   const old = entry("old.xml", "2026-12-08T09:00:00+09:00");
   const current = entry("current.xml", "2026-12-09T09:00:00+09:00");
-  const training = BULLETIN_XML.replace("</Control>", "<Status>訓練</Status></Control>");
-  const normal = BULLETIN_XML.replace("</Control>", "<Status>通常</Status></Control>");
+  const training = BULLETIN_XML.replace("<Status>通常</Status>", "<Status>訓練</Status>");
+  const normal = BULLETIN_XML;
   const seen = [];
   const get = (feed, replies) => getWarnings({
     fetchFn: async (url) => {
@@ -1047,4 +1098,155 @@ test("getWarnings orders Atom candidates and refuses a newest training bulletin"
   const unordered = await get(entry("unknown.xml", "invalid") + current, {});
   assert.equal(unordered.ok, false);
   assert.deepEqual(seen, ["/developer/xml/feed/regular.xml"]);
+});
+
+test("parseFeed refuses non-well-formed XML instead of recovering older entries (Q-01)", () => {
+  const entry =
+    "<entry><title>気象警報・注意報（Ｒ０６）（集約通報）</title>" +
+    "<updated>2026-12-13T00:00:00Z</updated>" +
+    '<link href="https://example.invalid/old.xml"/></entry>';
+  const good = parseFeed(`<feed>${entry}</feed>`);
+  assert.equal(good.ok, true);
+  assert.equal(good.data.length, 1);
+  for (const malformed of [
+    // Truncated after a complete older entry: the missing tail may
+    // hold the newest bulletin; recovering only the old entry would
+    // let a stale bulletin masquerade as current.
+    `<feed>${entry}`,
+    `<feed>${entry}</wrong></feed>`,
+    // Entity expansion must never rewrite a title/link.
+    `<!DOCTYPE feed [<!ENTITY x "気象警報・注意報（Ｒ０６）（集約通報）">]>` +
+      `<feed><entry><title>&x;</title>` +
+      '<link href="https://example.invalid/old.xml"/></entry></feed>',
+  ]) {
+    const result = parseFeed(malformed);
+    assert.equal(result.ok, false);
+    assert.equal(result.error.kind, "parse");
+  }
+});
+
+test("parseWarningBulletin rejects cleared/unknown Kind Status and contradictory items (Q-01)", () => {
+  const item = (kind, name = "神奈川県", code = "140000") =>
+    `<Item>${kind}<Area><Name>${name}</Name><Code>${code}</Code></Area></Item>`;
+  const named = (status, name = "大雨警報", code = "03") =>
+    `<Kind><Name>${name}</Name><Code>${code}</Code>` +
+    (status === undefined ? "" : `<Status>${status}</Status>`) +
+    `</Kind>`;
+  const none = "<Kind><Status>発表警報・注意報はなし</Status></Kind>";
+  const bulletin = (items, head = "", control = undefined) =>
+    "<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title>" +
+    (control ?? "<Status>通常</Status>") +
+    "</Control><Head>" +
+    head +
+    "<ReportDateTime>2026-12-13T09:00:00+09:00</ReportDateTime></Head>" +
+    '<Body><Warning type="気象警報・注意報（府県予報区等）">' +
+    items +
+    "</Warning></Body></Report>";
+  const parse = (xml) => parseWarningBulletin(xml, "https://example.invalid/b.xml");
+
+  // Active statuses and several kinds for one area (separate items) stay valid.
+  const active = parse(
+    bulletin(
+      item(named("発表")) +
+        item(named("継続", "強風注意報", "15")) +
+        item(none, "上川地方", "012010"),
+    ),
+  );
+  assert.equal(active.ok, true);
+  assert.deepEqual(
+    active.data.warnings.map((w) => [w.kindName, w.status]),
+    [
+      ["大雨警報", "発表"],
+      ["強風注意報", "継続"],
+    ],
+  );
+
+  for (const malformed of [
+    // 解除 must not be presented as an active warning.
+    bulletin(item(named("解除"))),
+    // Missing / unknown status: current state cannot be guessed.
+    bulletin(item(named(undefined))),
+    bulletin(item(named("切替"))),
+    // No-warning for an area that also carries a named warning (either order).
+    bulletin(item(none) + item(named("発表"))),
+    bulletin(item(named("発表")) + item(none)),
+    // The same kind twice for one area, and a duplicated no-warning item.
+    bulletin(item(named("発表")) + item(named("継続"))),
+    bulletin(item(none) + item(none)),
+    // One area code under two names.
+    bulletin(item(none) + item(none, "神奈川地方")),
+    // No-warning Kind carrying a phenomenon code.
+    bulletin(item("<Kind><Code>03</Code><Status>発表警報・注意報はなし</Status></Kind>")),
+    // Unparseable announcement time.
+    bulletin(
+      item(
+        "<Kind><Name>大雨警報</Name><Code>03</Code><Status>発表</Status>" +
+          "<DateTime>not-a-time</DateTime></Kind>",
+      ),
+    ),
+  ]) {
+    const result = parse(malformed);
+    assert.equal(result.ok, false, malformed);
+    assert.equal(result.error.kind, "parse");
+  }
+
+  // A malformed municipality block (解除 kind) degrades only that
+  // granularity; forecast-area data stays usable, municipality unknown.
+  const degraded = parse(
+    bulletin(item(named("発表"))).replace(
+      "</Body>",
+      '<Warning type="気象警報・注意報（市町村等）">' +
+        item(named("解除"), "横浜市", "1410030") +
+        "</Warning></Body>",
+    ),
+  );
+  assert.equal(degraded.ok, true);
+  assert.equal(degraded.data.warnings.length, 1);
+  assert.equal(degraded.data.municipalityWarnings, undefined);
+  assert.match(degraded.data.municipalityUnavailableReason, /不明/);
+});
+
+test("parseWarningBulletin requires aggregate identity and report time (Q-01)", () => {
+  const body =
+    '<Body><Warning type="気象警報・注意報（府県予報区等）">' +
+    "<Item><Kind><Status>発表警報・注意報はなし</Status></Kind>" +
+    "<Area><Name>神奈川県</Name><Code>140000</Code></Area></Item>" +
+    "</Warning></Body>";
+  const head = (inner) => `<Head>${inner}</Head>`;
+  const reportTime =
+    "<ReportDateTime>2026-12-13T09:00:00+09:00</ReportDateTime>";
+  const control = (title, status) =>
+    `<Control><Title>${title}</Title>${status}</Control>`;
+  const aggregate = "気象警報・注意報（Ｒ０６）（集約通報）";
+  const parse = (xml) => parseWarningBulletin(xml, "https://example.invalid/b.xml");
+
+  const valid = parse(
+    `<Report>${control(aggregate, "<Status>通常</Status>")}` +
+      `${head(`<InfoType>訂正</InfoType>${reportTime}`)}${body}</Report>`,
+  );
+  assert.equal(valid.ok, true);
+  assert.equal(valid.data.title, aggregate);
+  assert.equal(valid.data.reportDateTime, "2026-12-13T09:00:00+09:00");
+  assert.deepEqual(valid.data.warnings, []);
+
+  for (const malformed of [
+    // Not the nationwide aggregate (per-prefecture bulletin shape).
+    `<Report>${control("気象警報・注意報（Ｒ０６）", "<Status>通常</Status>")}${head(reportTime)}${body}</Report>`,
+    // No Control identity at all.
+    `<Report>${head(reportTime)}${body}</Report>`,
+    // Missing Control/Status is not assumed operational.
+    `<Report>${control(aggregate, "")}${head(reportTime)}${body}</Report>`,
+    // Unknown InfoType.
+    `<Report>${control(aggregate, "<Status>通常</Status>")}${head(`<InfoType>試験</InfoType>${reportTime}`)}${body}</Report>`,
+    // Missing / unparseable report time: freshness unknown.
+    `<Report>${control(aggregate, "<Status>通常</Status>")}${head("")}${body}</Report>`,
+    `<Report>${control(aggregate, "<Status>通常</Status>")}${head("<ReportDateTime>soon</ReportDateTime>")}${body}</Report>`,
+    // Entity expansion must never rewrite identity or Status.
+    `<!DOCTYPE Report [<!ENTITY x "集約通報">]>` +
+      `<Report>${control("気象警報・注意報（Ｒ０６）（&x;）", "<Status>通常</Status>")}${head(reportTime)}${body}</Report>`,
+  ]) {
+    const result = parse(malformed);
+    assert.equal(result.ok, false, malformed);
+    assert.equal(result.error.kind, "parse");
+  }
 });

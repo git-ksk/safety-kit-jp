@@ -1765,7 +1765,9 @@ function tsunamiSnapshotKey(data: TsunamiData): string {
     // change users need re-notified about. The expiry flip itself
     // (expired false -> true) still re-notifies via the next field.
     data.expired === true,
-    data.stale === true,
+    // Old cleared/cancelled reads expose freshness, but ageing a
+    // known resolution is not a new event and must not re-notify.
+    data.state !== "cleared" && data.state !== "cancelled" && data.stale === true,
     items,
   ]);
   return createHash("sha256").update(canonical).digest("hex");

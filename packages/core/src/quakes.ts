@@ -17,6 +17,16 @@ import {
 
 export const P2P_QUAKE_URL = "https://api.p2pquake.net/v2/jma/quake";
 
+/**
+ * P2P scale values for known intensities (10=震度1 ... 70=震度7).
+ * The only other value the API reports is -1 (震度不明, e.g. a
+ * ScalePrompt first report); anything else is schema drift.
+ */
+export const QUAKE_SCALES = [10, 20, 30, 40, 45, 50, 55, 60, 70] as const;
+
+/** P2P maxScale value meaning the intensity is not yet known. */
+const UNKNOWN_MAX_SCALE = -1;
+
 export interface Quake {
   /** ISO 8601-ish occurrence time as reported by the API */
   time: string;
@@ -45,6 +55,7 @@ const SCALE_LABELS: Record<number, string> = {
 };
 
 export function scaleLabel(scale: number): string {
+  if (scale === UNKNOWN_MAX_SCALE) return "震度不明";
   return SCALE_LABELS[scale] ?? `震度不明(${scale})`;
 }
 
@@ -92,21 +103,24 @@ export function parseQuakes(jsonText: string, sourceUrl: string): Result<Quake[]
     if (
       !eq ||
       typeof eq.maxScale !== "number" ||
-      !Number.isInteger(eq.maxScale) ||
-      eq.maxScale < -1 ||
-      eq.maxScale > 70
+      (eq.maxScale !== UNKNOWN_MAX_SCALE &&
+        !(QUAKE_SCALES as readonly number[]).includes(eq.maxScale))
     ) {
       // This endpoint returns quake entries only, so an entry without a
       // valid maxScale means schema drift. Dropping it silently would
       // present an incomplete list as complete (worst case: an empty ok
       // that reads as "no earthquakes"), so fail closed instead.
-      // Valid range is the P2P scale domain: -1 (unknown, e.g. a
-      // ScalePrompt first report) through 70 （震度7), integers only;
-      // 1e999 (Infinity), fractions and out-of-range values are drift.
+      // The P2P scale domain is discrete: -1 (unknown, e.g. a
+      // ScalePrompt first report) or one of QUAKE_SCALES. In-between
+      // integers (0, 35, 46, 65, ...) have no intensity meaning, yet
+      // numeric comparisons downstream would rank 46 above 震度5弱
+      // and 0 below 震度1, so they are drift, not data. Fractions,
+      // 1e999 (Infinity) and out-of-range values are drift too.
       return err(
         "parse",
         "P2P quake entry had no valid earthquake.maxScale " +
-          "(integer -1..70); refusing to return a partial list",
+          `(-1 or one of ${QUAKE_SCALES.join(", ")}); ` +
+          "refusing to return a partial list",
         source,
       );
     }
@@ -154,7 +168,12 @@ export function parseQuakes(jsonText: string, sourceUrl: string): Result<Quake[]
 }
 
 export interface GetQuakesOptions {
-  /** Minimum P2P scale value (10=震度1, 30=震度3, 45=震度5弱, ...) */
+  /**
+   * Minimum intensity, as a P2P scale value: one of QUAKE_SCALES
+   * (10=震度1, 30=震度3, 45=震度5弱, ...). Quakes whose intensity
+   * is not yet known (maxScale -1) are kept: unknown is not below
+   * the threshold.
+   */
   minScale?: number;
   limit?: number;
   fetchFn?: FetchFn;
@@ -185,12 +204,15 @@ export async function getQuakes(
   }
   if (
     options.minScale !== undefined &&
-    (typeof options.minScale !== "number" ||
-      !Number.isFinite(options.minScale) || options.minScale < 0)
+    !(QUAKE_SCALES as readonly number[]).includes(options.minScale)
   ) {
+    // A threshold outside the discrete scale domain (0, 4.5, 46,
+    // 999, NaN, ...) would silently widen or empty the list; an
+    // empty ok then reads as "no earthquakes".
     return err(
       "invalid-input",
-      `minScale must be a finite number >= 0, got ${options.minScale}`,
+      `minScale must be one of: ${QUAKE_SCALES.join(", ")}, ` +
+        `got ${options.minScale}`,
     );
   }
   const fetchFn = options.fetchFn ?? fetch;
@@ -202,7 +224,12 @@ export async function getQuakes(
   const parsed = parseQuakes(res.data, url);
   if (!parsed.ok) return parsed;
   if (options.minScale !== undefined) {
-    parsed.data = parsed.data.filter((q) => q.maxScale >= options.minScale!);
+    // Keep unknown-intensity quakes (maxScale -1, e.g. a ScalePrompt
+    // first report): they cannot be shown to be below the threshold,
+    // and dropping one would hide a possibly large quake.
+    parsed.data = parsed.data.filter(
+      (q) => q.maxScale === UNKNOWN_MAX_SCALE || q.maxScale >= options.minScale!,
+    );
   }
   return parsed;
 }

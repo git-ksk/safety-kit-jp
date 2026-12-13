@@ -240,6 +240,13 @@ test("invalid inputs for every subcommand exit 2 with zero fetches", () => {
     // quakes
     [["quakes", "--min-scale", "0"], /不明な数値: --min-scale 0/],
     [["quakes", "--min-scale=-1"], /不明な数値: --min-scale -1/],
+    // 5/6 are ambiguous （弱/強）: never silently 震度5強/6強.
+    [["quakes", "--min-scale", "5"], /震度5弱は45/],
+    [["quakes", "--min-scale", "6"], /6弱は55/],
+    [["quakes", "--min-scale", "8"], /不明な数値: --min-scale 8/],
+    [["quakes", "--min-scale", "4.5"], /不明な数値: --min-scale 4\.5/],
+    [["quakes", "--min-scale", "46"], /不明な数値: --min-scale 46/],
+    [["quakes", "--min-scale", "999"], /不明な数値: --min-scale 999/],
     // hazard
     [["hazard", ...YOKOHAMA, "--layers", "bogus"], /不明なハザードレイヤー: bogus/],
     [["hazard", ...YOKOHAMA, "--layers="], /不明なハザードレイヤー: \(空\)/],
@@ -700,7 +707,9 @@ test("quakes --min-scale accepts 震度 and P2P scale values; --limit reaches th
   const byScale = run(["quakes", "--min-scale", "45"], { scenario: "ok" });
   assert.match(byScale.stdout, /最近の地震: 1件/);
 
-  const none = run(["quakes", "--min-scale", "5"], { scenario: "ok" });
+  // --min-scale 50 （震度5強） is above every fixture quake: a
+  // legitimate empty result, still with source attribution.
+  const none = run(["quakes", "--min-scale", "50"], { scenario: "ok" });
   assert.equal(none.status, 0, none.stderr);
   assert.match(none.stdout, /最近の地震: 0件/);
   assert.match(none.stdout, /出典: P2P地震情報/);
@@ -1015,6 +1024,15 @@ test("watch --once --area/--min-scale filters counts and events", (t) => {
   // by --area (1 tsunami + 2 typhoons).
   assert.match(r.stdout, /警報・注意報 2件 \/ 地震 1件 \/ 津波 active \/ 台風 電文あり（活動中2件） \/ 通知イベント 6件/);
   assert.match(r.stdout, /大津波警報: 宮城県/);
+});
+
+test("watch preserves the legacy --min-scale 5 threshold", (t) => {
+  const r = run(
+    ["watch", "--once", "--dry-run", "--notify-initial", "--min-scale", "5", "--state", stateDir(t)],
+    { scenario: "ok" },
+  );
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /地震 0件/);
 });
 
 test("watch --once --municipality watches municipality level only", (t) => {
