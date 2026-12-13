@@ -55,6 +55,7 @@ import {
   projectSchematicMap,
   prefectureForTitle,
   refreshPlan,
+  readAppShellStorage,
   readPrefectureStorage,
   searchRecords,
   validatePrefectureRefresh,
@@ -104,6 +105,8 @@ const els = {
   savedPrefectures: document.getElementById("saved-prefectures"),
   savedPrefecturesStatus: document.getElementById("saved-prefectures-status"),
   savedPrefecturesList: document.getElementById("saved-prefectures-list"),
+  offlineShellStatus: document.getElementById("offline-shell-status"),
+  offlineDataStatus: document.getElementById("offline-data-status"),
 };
 
 let savedPrefecturesGeneration = 0;
@@ -132,6 +135,54 @@ async function updateSavedPrefectures() {
   }
   list.replaceChildren(...items);
   status.textContent = `保存済み ${summary.saved}件、未保存 ${summary.missing}件、確認不能 ${summary.unknown}件。`;
+}
+
+/**
+ * Offline readiness, shown as two separate facts (PWA-UX-2): the
+ * app shell saved on-device and the prefecture data saved
+ * on-device. Neither one alone means the app can be reopened and
+ * searched offline, and an unconfirmed/unknown state is never
+ * presented as usable. This check only reads Cache Storage; it
+ * does not fetch, and normal search still loads the selected
+ * prefecture on demand.
+ */
+let offlineReadinessGeneration = 0;
+async function updateOfflineReadiness() {
+  const generation = ++offlineReadinessGeneration;
+  const shellEl = els.offlineShellStatus;
+  const dataEl = els.offlineDataStatus;
+  if (!shellEl || !dataEl) return;
+  let storage;
+  try { storage = window.caches; } catch { /* blocked or unavailable */ }
+  const shell = await readAppShellStorage(storage);
+  if (generation !== offlineReadinessGeneration) return;
+  setStatus(
+    shellEl,
+    shell.state === "saved"
+      ? `アプリ本体：端末内に保存を確認しました（${shell.present}/${shell.total}ファイル）。県データの保存とは別で、通信なしで開き直せることの保証ではありません。`
+      : shell.state === "incomplete"
+        ? `アプリ本体：保存が不完全です（${shell.present}/${shell.total}ファイル）。通信できるうちに開き直して確認してください。オフラインで開けるとは限りません。`
+        : "アプリ本体：保存状態を確認できませんでした。オフラインで開けるかどうかは不明です（利用できるとは断定しません）。",
+    shell.state !== "saved",
+  );
+  const summary = { saved: 0, missing: 0, unknown: 0 };
+  const selected = selectedPrefecture();
+  let selectedState = null;
+  for (const pref of PREFECTURES) {
+    const result = await readPrefectureStorage(storage, pref);
+    if (generation !== offlineReadinessGeneration) return;
+    summary[result.state] += 1;
+    if (selected && pref.code === selected.code) selectedState = result.state;
+  }
+  const selectedText = selected
+    ? `選択中の${selected.name}は${storageLabels[selectedState]}です。`
+    : "都道府県を選ぶと、その県の保存状態も表示します。";
+  setStatus(
+    dataEl,
+    `県データ：保存済み ${summary.saved}件、未保存 ${summary.missing}件、確認不能 ${summary.unknown}件。${selectedText}` +
+      "アプリ本体の保存とは別です。未保存・確認不能の県はオフラインで検索できるとは限りません。",
+    summary.unknown > 0 || selectedState !== "saved",
+  );
 }
 
 /** Currently loaded prefecture dataset: { code, prefecture, records, skipped } */
@@ -408,11 +459,15 @@ async function fetchAndCachePrefecture(pref) {
 async function loadPrefectureData() {
   const pref = selectedPrefecture();
   if (!pref) throw new Error("検索する都道府県を選択してください");
-  if (loaded?.code === pref.code) return loaded;
+  if (loaded?.code === pref.code) {
+    void updateOfflineReadiness();
+    return loaded;
+  }
   const generation = refreshGenerationFor(pref.code);
   setStatus(els.dataStatus, `${pref.name}のデータを読み込んでいます…`);
   const { data, saved } = await fetchAndCachePrefecture(pref);
   if (saved && els.savedPrefectures?.open) void updateSavedPrefectures();
+  void updateOfflineReadiness();
   if (els.prefecture.value !== pref.code) return data;
   if (generation !== refreshGenerationFor(pref.code)) return loaded?.code === pref.code ? loaded : data;
   loaded = data;
@@ -578,6 +633,7 @@ async function onForceRefresh() {
     );
   } finally {
     els.refreshData.disabled = false;
+    void updateOfflineReadiness();
   }
 }
 
@@ -1374,6 +1430,7 @@ function init() {
       else localStorage.removeItem(PREF_KEY);
     } catch { /* ignore */ }
     invalidateSearchResults();
+    void updateOfflineReadiness();
     if (!pref || loaded?.code !== pref.code) {
       setStatus(els.dataStatus, pref ? `${pref.name}のデータを読み込めます。` : "都道府県を選択してください。");
     }
@@ -1424,6 +1481,7 @@ function init() {
   loadManifest();
   if (!SHELTERS_ONLY) loadPetData();
 
+  void updateOfflineReadiness();
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("service-worker.js").catch(() => {
       setStatus(
@@ -1431,7 +1489,13 @@ function init() {
         "オフライン用Service Workerを登録できませんでした（HTTPSまたはlocalhostで開いてください）。オンライン検索は使えます。",
         true,
       );
+      void updateOfflineReadiness();
     });
+    // The shell cache is filled by the installing worker; re-check
+    // once it is active so a first visit does not stay "incomplete".
+    navigator.serviceWorker.ready
+      .then(() => updateOfflineReadiness())
+      .catch(() => {});
   }
 }
 

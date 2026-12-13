@@ -460,7 +460,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v24";
+export const SHELL_CACHE = "safety-kit-jp-shell-v25";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create
@@ -494,6 +494,42 @@ export const SHELL_FILES = [
   "icons/icon-192.png",
   "icons/icon-512.png",
 ];
+
+/**
+ * Read-only check of the app-shell cache, kept separate from the
+ * prefecture-data cache: saved data alone does not mean the app
+ * itself can reopen offline, and vice versa. Never opens (creates)
+ * a cache and never fetches. "saved" only means every shell file
+ * was found in the current shell cache; it is not a guarantee
+ * that the browser will reopen the app offline (service-worker
+ * control and storage eviction are outside this check), so
+ * callers must not present it as such. Any storage failure or a
+ * non-OK entry is "unknown", never "saved" or "missing".
+ */
+export async function readAppShellStorage(cacheStorage) {
+  const total = SHELL_FILES.length;
+  try {
+    if (typeof cacheStorage?.match !== "function") {
+      return { state: "unknown", present: 0, total, missing: [] };
+    }
+    const missing = [];
+    let present = 0;
+    for (const file of SHELL_FILES) {
+      const cached = await cacheStorage.match(file, { cacheName: SHELL_CACHE });
+      if (!cached) missing.push(file);
+      else if (!cached.ok) return { state: "unknown", present, total, missing: [] };
+      else present += 1;
+    }
+    return {
+      state: missing.length === 0 ? "saved" : "incomplete",
+      present,
+      total,
+      missing,
+    };
+  } catch {
+    return { state: "unknown", present: 0, total, missing: [] };
+  }
+}
 
 export function isOwnCacheName(name) {
   return typeof name === "string" && name.startsWith(CACHE_PREFIX);
