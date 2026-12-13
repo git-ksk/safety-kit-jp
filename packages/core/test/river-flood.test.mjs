@@ -35,6 +35,8 @@ function sample({
   status = "通常",
   infoType = "発表",
   issued = "2026-12-13T08:00:00+09:00",
+  transmitted = issued,
+  office = "例地方気象台",
   serial = "1",
   areaName = "例川上流部",
   areaCode = "890000000100",
@@ -45,7 +47,7 @@ function sample({
   const kind = `<Kind><Name>${kindName ?? name}</Name><Code>${kindCode}</Code><Condition>${kindCondition ?? condition}</Condition></Kind>`;
   const areas = (list) =>
     list.map(([n, c]) => `<Area><Name>${n}</Name><Code>${c}</Code></Area>`).join("");
-  return `<Report xmlns="http://xml.kishou.go.jp/jmaxml1/"><Control><Title>指定河川洪水予報</Title><Status>${status}</Status><PublishingOffice>例川河川事務所 例地方気象台</PublishingOffice></Control>
+  return `<Report xmlns="http://xml.kishou.go.jp/jmaxml1/"><Control><Title>指定河川洪水予報</Title><Status>${status}</Status><DateTime>${transmitted}</DateTime><EditorialOffice>${office}</EditorialOffice><PublishingOffice>例川河川事務所 例地方気象台</PublishingOffice></Control>
 <Head><Title>${areaName}${kindName ?? name}</Title><ReportDateTime>${issued}</ReportDateTime><EventID>${areaCode}</EventID><InfoType>${infoType}</InfoType><Serial>${serial}</Serial><InfoKind>指定河川洪水予報</InfoKind><InfoKindVersion>${version}</InfoKindVersion>
 <Headline><Text>${areaName}では、氾濫注意水位に到達</Text>
 <Information type="指定河川洪水予報（予報区域）"><Item>${kind}<Areas codeType="指定河川洪水予報（予報区域）">${areas([[areaName, areaCode]])}</Areas></Item></Information>
@@ -189,4 +191,53 @@ test("malformed VXKO URL and conflicting feed timestamps fail closed", async () 
   });
   assert.equal(conflict.ok, false);
   assert.match(conflict.error.message, /conflicting/);
+});
+
+test("transmission time orders same-time reports; serial does not override a correction", async () => {
+  const links = [url("1"), url("2")];
+  const map = new Map([
+    [feedUrl, feed(links)],
+    [links[0], sample({ kindCode: "30", serial: "99" })],
+    [links[1], sample({ kindCode: "20", infoType: "訂正",
+      transmitted: "2026-12-13T08:08:00+09:00", serial: "1" })],
+  ]);
+  const r = await getRiverFloodForecasts({ nowMs: now, fetchFn: fetchFrom(map) });
+  assert.equal(r.data.currentStates[0].latest.infoType, "correction");
+  assert.equal(r.data.currentStates[0].latest.level, 2);
+  map.set(links[1], sample({ kindCode: "20", infoType: "訂正", serial: "1" }));
+  assert.equal((await getRiverFloodForecasts({ nowMs: now, fetchFn: fetchFrom(map) })).ok, false);
+  map.set(links[1], sample({ kindCode: "20", office: "別地方気象台" }));
+  assert.equal((await getRiverFloodForecasts({ nowMs: now, fetchFn: fetchFrom(map) })).ok, false);
+});
+
+test("cancellation is not a warning or an all-clear and never resurrects history", async () => {
+  const links = [url("1"), url("2"), url("3")];
+  const map = new Map([
+    [feedUrl, feed(links)],
+    [links[0], sample({ kindCode: "30" })],
+    [links[1], sample({ kindCode: "30", infoType: "取消",
+      transmitted: "2026-12-13T08:08:00+09:00" })],
+    [links[2], sample({ areaCode: "890000000200", areaName: "別例川", rivers: [["別例川", "8900000002"]] })],
+  ]);
+  const read = () => getRiverFloodForecasts({ nowMs: now, areaCode: "890000000100", fetchFn: fetchFrom(map) });
+  const r = await read();
+  assert.equal(r.data.state, "cancellation-only");
+  assert.equal(r.data.currentStates.length, 0);
+  assert.equal(r.data.cancelledAreas[0].infoType, "cancellation");
+  const other = await getRiverFloodForecasts({ nowMs: now, areaCode: "890000000200", fetchFn: fetchFrom(map) });
+  assert.equal(other.data.currentStates.length, 1);
+  assert.equal(other.data.cancelledAreas.length, 0);
+  map.set(links[1], sample({ infoType: "訂正", transmitted: "2026-12-13T08:08:00+09:00",
+    areaName: "修正川上流", rivers: [["修正川", "8900000001"]] }));
+  const filtered = await getRiverFloodForecasts({ nowMs: now, river: "支例川", fetchFn: fetchFrom(map) });
+  assert.equal(filtered.data.state, "no-matching-bulletin-in-feed");
+  assert.equal(filtered.data.currentStates.length, 0);
+});
+
+test("malformed transmission metadata and mismatched series fail closed", () => {
+  for (const xml of [
+    sample({ transmitted: "invalid" }),
+    sample({ office: "" }),
+    sample().replace("<EventID>890000000100", "<EventID>890000000200"),
+  ]) assert.equal(readRiverFloodBulletin(xml, source(), now).ok, false);
 });

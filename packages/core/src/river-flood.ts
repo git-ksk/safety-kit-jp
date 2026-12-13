@@ -74,6 +74,9 @@ export interface RiverFloodBulletin {
   kindCondition: string;
   kindStatus: KindStatus;
   issuedAt: string;
+  /** Control.DateTime, the transmission time that orders the same JMA series. */
+  transmittedAt: string;
+  editorialOffice: string;
   serial?: string;
   eventId?: string;
   headlineText?: string;
@@ -100,11 +103,14 @@ export interface RiverFloodFeedRead {
     | "bulletins-in-feed"
     | "no-bulletin-in-feed"
     | "no-operational-bulletin-inspected"
+    | "cancellation-only"
     | "no-matching-bulletin-in-feed";
   /** Inspected operational bulletins (after the river/areaCode filter), newest first. */
   bulletins: RiverFloodBulletin[];
   /** Latest bulletin per forecast area (after filtering): current-state candidates. */
   currentStates: RiverFloodAreaState[];
+  /** Latest cancellation per matching area; never an all-clear. */
+  cancelledAreas: RiverFloodBulletin[];
   matchingEntries: number;
   fetched: number;
   /** VXKO entries not fetched because of the bounded fetch cap. */
@@ -148,7 +154,8 @@ const INTERPRETATION =
   "絞り込みに一致しないこと・古い電文しかないことは「氾濫警報なし」「安全」を意味しません" +
   "（掲載期間外・取得上限・配信遅延・指定河川以外は対象外）。予報区域ごとの最新電文は" +
   "現在状態の候補に過ぎません。レベル２氾濫注意報解除はその予報区域の当該レベル解除で" +
-  "あって、他河川・流域全体の安全を意味しません。現行の発表状況は気象庁・川の防災情報を" +
+  "あって、他河川・流域全体の安全を意味しません。電文の取消は予報の解除や安全を意味しません。" +
+  "現行の発表状況は気象庁・川の防災情報を" +
   "ご確認ください。";
 
 function isoTime(time: string): number {
@@ -231,6 +238,10 @@ export function readRiverFloodBulletin(
         Date.parse(head.ReportDateTime) > nowMs) {
       return bad("missing/invalid publication time or bulletin type");
     }
+    if (!iso(control.DateTime) || typeof control.EditorialOffice !== "string" ||
+        !control.EditorialOffice.trim()) {
+      return bad("missing/invalid transmission time or editorial office");
+    }
     const blocks = array(head.Headline?.Information);
     const pick = (type: string) => blocks.filter((i: any) => i?.["@_type"] === type);
     const forecastBlocks = pick("指定河川洪水予報（予報区域）");
@@ -267,6 +278,9 @@ export function readRiverFloodBulletin(
     const eventId =
       typeof head.EventID === "string" && head.EventID.trim()
         ? head.EventID.trim() : undefined;
+    if (eventId !== forecastAreas[0].code) {
+      return bad("JMA river-flood EventID does not match the forecast area");
+    }
     const headlineText =
       typeof head.Headline?.Text === "string" && head.Headline.Text.trim()
         ? head.Headline.Text.trim() : undefined;
@@ -283,6 +297,8 @@ export function readRiverFloodBulletin(
       kindCondition: kind.condition,
       kindStatus: kind.status,
       issuedAt: head.ReportDateTime,
+      transmittedAt: control.DateTime,
+      editorialOffice: control.EditorialOffice.trim(),
       ...(serial ? { serial } : {}),
       ...(eventId ? { eventId } : {}),
       ...(headlineText ? { headlineText } : {}),
@@ -368,27 +384,33 @@ export async function getRiverFloodForecasts(
     (options.areaCode === undefined || b.forecastArea.code === options.areaCode) &&
     (river === undefined || b.forecastArea.name.includes(river) ||
       b.rivers.some((r) => r.name.includes(river)));
-  const bulletins = inspected.filter(matches).sort((a, b) =>
-    Date.parse(b.issuedAt) - Date.parse(a.issuedAt) ||
-    Number(b.serial ?? 0) - Number(a.serial ?? 0));
-  // Latest bulletin per forecast area. An exact issuedAt+serial tie with a
-  // different kind cannot be ordered: fail closed instead of picking one.
+  const newestFirst = (a: RiverFloodBulletin, b: RiverFloodBulletin) =>
+    Date.parse(b.transmittedAt) - Date.parse(a.transmittedAt);
+  const bulletins = inspected.filter(matches).sort(newestFirst);
+  // JMA's Control/Head operations table and FAQ: EventID identifies the
+  // forecast area, but the editorial office also identifies the series
+  // (Control.Title and Status are already constrained by the decoder).
+  // Select the latest BEFORE filtering by river name so a correction
+  // changing the name cannot revive a superseded announcement.
   const byArea = new Map<string, RiverFloodBulletin>();
-  for (const b of bulletins) {
+  for (const b of [...inspected].sort(newestFirst)) {
+    if (options.areaCode && b.forecastArea.code !== options.areaCode) continue;
     const current = byArea.get(b.forecastArea.code);
     if (!current) {
       byArea.set(b.forecastArea.code, b);
-    } else if (Date.parse(b.issuedAt) === Date.parse(current.issuedAt) &&
-               Number(b.serial ?? 0) === Number(current.serial ?? 0) &&
-               (b.kindCode !== current.kindCode || b.infoType !== current.infoType)) {
-      return err(
-        "parse",
-        "ambiguous latest JMA river-flood bulletin for a forecast area",
-        attribution,
-      );
+    } else if (
+      b.editorialOffice !== current.editorialOffice ||
+      (newestFirst(b, current) === 0 &&
+        JSON.stringify({ ...b, source: undefined }) !==
+        JSON.stringify({ ...current, source: undefined }))
+    ) {
+      return err("parse", "ambiguous latest JMA river-flood bulletin for a forecast area", attribution);
     }
   }
-  const currentStates: RiverFloodAreaState[] = [...byArea.values()]
+  const latestMatching = [...byArea.values()].filter(matches);
+  const cancelledAreas = latestMatching.filter((b) => b.infoType === "cancellation");
+  const currentStates: RiverFloodAreaState[] = latestMatching
+    .filter((b) => b.infoType !== "cancellation")
     .sort((a, b) => b.level - a.level ||
       Date.parse(b.issuedAt) - Date.parse(a.issuedAt))
     .map((latestBulletin) => ({
@@ -400,6 +422,7 @@ export async function getRiverFloodForecasts(
   const hasFilter = river !== undefined || options.areaCode !== undefined;
   const state: RiverFloodFeedRead["state"] =
     currentStates.length ? "bulletins-in-feed" :
+    cancelledAreas.length ? "cancellation-only" :
     entries.length === 0 ? "no-bulletin-in-feed" :
     hasFilter && inspected.length ? "no-matching-bulletin-in-feed" :
     "no-operational-bulletin-inspected";
@@ -407,6 +430,7 @@ export async function getRiverFloodForecasts(
     state,
     bulletins,
     currentStates,
+    cancelledAreas,
     matchingEntries: entries.length,
     fetched,
     uncheckedEntries,

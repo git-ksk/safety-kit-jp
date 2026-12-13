@@ -59,6 +59,8 @@ if (typhoons.ok) {
 // 予報区域名の部分一致）/ areaCode（12桁予報区域コード完全一致）で絞り込み。
 // no-bulletin-in-feed / no-matching-bulletin-in-feed / staleOnly /
 // incomplete（取得上限で未確認あり）は「氾濫警報なし／安全」ではない。
+// 発表時刻と別に発信時刻を返し、同じ区域の電文は発信時刻で比較。
+// 最新が「取消」の区域は cancelledAreas に分け、警報の解除・安全とはみなさない。
 // レベル２解除はその予報区域の当該レベル解除のみを意味する
 const riverFlood = await getRiverFloodForecasts({ river: "筑後川" });
 if (riverFlood.ok) {
