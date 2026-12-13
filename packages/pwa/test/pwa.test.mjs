@@ -14,6 +14,7 @@ import {
   SHELL_CACHE,
   SHELL_FILES,
   bearingDirectionLabel,
+  browseRecords,
   cacheBustingUrl,
   dataFreshness,
   formatDistance,
@@ -279,6 +280,50 @@ test("searchRecords fails closed on invalid input", () => {
   assert.throws(() => searchRecords(records, { lat: 35, lon: 139, radiusKm: -1 }));
 });
 
+test("browseRecords matches municipality/facility name without coordinates, distance unknown", () => {
+  const browseRows = [
+    [1, "横浜市立カタカナ小学校", "横浜市西区1-1", 35.466, 139.623, 0, "横浜市", "B1"],
+    [0, "川崎の津波避難場所", "川崎市川崎区2-2", 35.53, 139.70, 16, "川崎市", "B2"],
+    [1, "横浜市立あおぞら中学校", "横浜市中区3-3", 35.44, 139.64, 0, "横浜市", "B3"],
+  ];
+  const browseData = browseRows.map((r) => parseRow(r, "神奈川県"));
+  // Municipality match: both Yokohama rows, name order, no distance.
+  const byCity = browseRecords(browseData, { query: "横浜市" });
+  assert.equal(byCity.total, 2);
+  assert.deepEqual(byCity.hits.map((h) => h.name),
+    ["横浜市立あおぞら中学校", "横浜市立カタカナ小学校"]);
+  assert.ok(byCity.hits.every((h) => h.distanceKm === null),
+    "browse hits must never carry a fabricated distance");
+  // Facility-name match, incl. halfwidth-kana query via NFKC.
+  assert.equal(browseRecords(browseData, { query: "ｶﾀｶﾅ小学校" }).total, 1);
+  // Multiple terms must all match (municipality + facility name).
+  assert.equal(browseRecords(browseData, { query: "横浜市 中学校" }).total, 1);
+  assert.equal(browseRecords(browseData, { query: "川崎市 中学校" }).total, 0);
+  // Order is municipality/name, never nearest-first: the Kawasaki
+  // row sorts before Yokohama rows regardless of any position.
+  const all = browseRecords(browseData, { query: "市" });
+  assert.equal(all.hits[0].municipality, "川崎市");
+  // Truncation is disclosed through total vs hits.
+  const limited = browseRecords(browseData, { query: "市", limit: 2 });
+  assert.equal(limited.total, 3);
+  assert.equal(limited.hits.length, 2);
+  // No match is an empty list, not an error and not "safe".
+  assert.deepEqual(browseRecords(browseData, { query: "存在しない市" }),
+    { total: 0, hits: [] });
+});
+
+test("browseRecords keeps disaster/pet filters fail-closed", () => {
+  // Disaster-type filter: only designated emergency sites, as search.
+  const tsunami = browseRecords(records, { query: "横浜市", disasterType: "tsunami" });
+  assert.deepEqual(tsunami.hits.map((h) => h.name), ["近い津波避難場所"]);
+  assert.throws(() => browseRecords(records, { query: "" }));
+  assert.throws(() => browseRecords(records, { query: "  " }));
+  assert.throws(() => browseRecords(records, { query: "横浜市", disasterType: "meteor" }));
+  assert.throws(() => browseRecords(records, { query: "横浜市", petAccompanied: true, petRecords: null }));
+  const hits = browseRecords(records, { query: "横浜市", petRecords: null });
+  assert.ok(hits.hits.every((h) => h.pet.status === "unknown" && h.pet.dataAvailable === false));
+});
+
 test("parseCoordinateInput rejects empty/non-numeric text", () => {
   assert.deepEqual(parseCoordinateInput("35.4657", "139.6223"), {
     lat: 35.4657, lon: 139.6223,
@@ -442,6 +487,21 @@ test("UI shows attribution/disclaimer; external calls are explicit buttons only"
   assert.ok(html.includes("出典：ハザードマップポータルサイト（国土地理院）"));
   assert.ok(!app.includes("localStorage.setItem(PREF_KEY, els.address"), "address not persisted");
   assert.ok(!app.includes("localStorage.setItem(PREF_KEY, els.lat"), "coords not persisted");
+  // PWA-UX-1: the geolocation button only fills coordinates, so its
+  // label must not promise a search; after a fix the user confirms
+  // the prefecture (the previous choice is never auto-applied), and
+  // without coordinates the saved prefecture data stays browsable by
+  // municipality / facility name as a distance-unknown list.
+  assert.ok(html.includes('id="geolocate" type="button">現在地を取得する</button>'));
+  assert.ok(!html.includes("現在地を取得して探す"));
+  assert.ok(html.includes("都道府県を確認してから"));
+  assert.ok(html.includes("前回選んだ都道府県は"));
+  assert.ok(html.includes('id="browse-query"'), "browse query input exists");
+  assert.ok(html.includes('id="browse" type="button">市区町村・施設名で一覧を見る</button>'));
+  assert.ok(html.includes("最寄り検索ではなく"), "browse list distinguished from nearest search");
+  assert.ok(app.includes("browseRecords"), "browse uses on-device logic");
+  assert.ok(app.includes("前回選んだ都道府県は自動で適用していません"));
+  assert.ok(app.includes("距離不明の一覧（最寄り検索ではありません）"));
   assert.equal(PREFECTURES.length, 47);
   assert.equal(PREFECTURES[13].name, "神奈川県");
 });
@@ -506,6 +566,12 @@ test("shelters-only build omits excluded controls and overlay and isolates netwo
     assert.match(html, /Content-Security-Policy.*connect-src 'self'/);
     assert.match(html, /id="search"/);
     assert.match(html, /id="refresh-data"/);
+    // The coordinate-free browse fallback is part of shelter search,
+    // so the shelters-only build keeps it (and the honest GPS label).
+    assert.match(html, /id="geolocate" type="button">現在地を取得する<\/button>/);
+    assert.match(html, /id="browse-query"/);
+    assert.match(html, /id="browse" type="button">市区町村・施設名で一覧を見る<\/button>/);
+    assert.match(html, /最寄り検索ではなく/);
     assert.match(html, /hinanmap[.]gsi[.]go[.]jp/);
     assert.match(html, /取得日|自治体/);
     assert.doesNotMatch(html, /id="(?:pet-only|geocode|hazard|address|include-landslide|include-inland-flood)"/);
