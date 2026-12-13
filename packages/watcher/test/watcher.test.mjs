@@ -1960,6 +1960,30 @@ test("places: far quake suppressed; unknown hypocenter and tsunami Warning notif
   assert.match(tsunamiEvent.body, /距離によらず通知/);
 });
 
+test("places: unknown tsunami assessment is not silenced by radius", () => {
+  // "Unknown" (e.g. a ScalePrompt first report), a missing value and
+  // an unrecognized value are all "not known to be safe": like
+  // Checking, they must reach every registered place even when the
+  // hypocenter is far away. Only an explicit None / NonEffective
+  // assessment lets the radius suppress a far quake.
+  for (const tsunami of ["Unknown", undefined, "SomethingNew"]) {
+    const [event] = diffState(null, [], [{ ...farQuake, tsunami }], sources, {
+      notifyInitial: true,
+      places: [home, parents],
+    });
+    assert.deepEqual(event.places, ["自宅", "実家"], String(tsunami));
+    assert.match(event.body, /津波情報が不明のため、登録地点からの距離によらず通知/);
+    assert.match(event.body, /津波なしではありません/);
+  }
+  assert.deepEqual(
+    diffState(null, [], [{ ...farQuake, tsunami: "NonEffective" }], sources, {
+      notifyInitial: true,
+      places: [home],
+    }),
+    [],
+  );
+});
+
 test("places: invalid configuration is rejected, never notify-all", async () => {
   const invalidLists = [
     [],

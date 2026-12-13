@@ -866,10 +866,13 @@ function warningPlaceNames(
 /**
  * Places a quake is related to, or undefined when no places are
  * configured. An empty names list means "related to no place":
- * suppress the notification. Unknown hypocenter coordinates and a
- * tsunami Warning / Watch / Checking assessment match every place
- * with an explanatory note (fail-closed: the affected coasts are
- * unknown or still being confirmed, so distance cannot be judged
+ * suppress the notification. Unknown hypocenter coordinates and any
+ * tsunami assessment other than an explicit "None" (no tsunami
+ * concern) or "NonEffective" (slight sea-level change only) match
+ * every place with an explanatory note (fail-closed: Warning /
+ * Watch / Checking name no affected coasts in this field, and an
+ * "Unknown", missing or unrecognized assessment is not "no
+ * tsunami", so distance from the hypocenter cannot judge safety
  * and the event must not be silenced by a radius it may actually
  * be inside). This bypasses the radius only; the minScale filter
  * (AND) has already been applied by pollOnce before diffing.
@@ -879,17 +882,15 @@ function quakePlaceMatch(
   q: Quake,
 ): { names: string[]; note?: string } | undefined {
   if (!places) return undefined;
-  if (
-    q.tsunami === "Warning" ||
-    q.tsunami === "Watch" ||
-    q.tsunami === "Checking"
-  ) {
+  if (q.tsunami !== "None" && q.tsunami !== "NonEffective") {
     const what =
       q.tsunami === "Warning"
         ? "津波警報・注意報が発表中"
         : q.tsunami === "Watch"
           ? "津波注意報が発表中"
-          : "津波の有無が確認中";
+          : q.tsunami === "Checking"
+            ? "津波の有無が確認中"
+            : "津波情報が不明";
     return {
       names: places.map((place) => place.name),
       note:
