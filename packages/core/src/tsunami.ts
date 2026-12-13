@@ -1,4 +1,4 @@
-import { XMLParser } from "fast-xml-parser";
+import { XMLParser, XMLValidator } from "fast-xml-parser";
 import {
   err,
   fetchText,
@@ -288,6 +288,19 @@ export function parseTsunamiBulletin(
     url: sourceUrl,
     retrievedAt: new Date().toISOString(),
   };
+  // fast-xml-parser can recover items from non-well-formed XML.
+  // Recovery is not safe for a tsunami bulletin: a truncated tail
+  // may hold coastal areas still under warning, and recovering only
+  // the cleared/forecast areas would fabricate an all-clear.
+  // DOCTYPE/ENTITY declarations are refused likewise: entity
+  // expansion must never rewrite a Kind name/code grade keys on.
+  if (XMLValidator.validate(xml) !== true || /<!DOCTYPE|<!ENTITY/u.test(xml)) {
+    return err(
+      "parse",
+      "JMA tsunami bulletin XML is not well formed",
+      source,
+    );
+  }
   let doc: any;
   try {
     doc = parser.parse(xml);

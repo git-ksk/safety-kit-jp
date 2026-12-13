@@ -386,6 +386,16 @@ export function parseFeed(xml: string, feedUrl: string = JMA_FEED_URL): Result<F
     url: feedUrl,
     retrievedAt: new Date().toISOString(),
   };
+  // fast-xml-parser can recover entries from non-well-formed XML.
+  // Recovery is not safe for a feed: a truncated tail may hold the
+  // newest bulletin (e.g. a fresh warning), and recovering only the
+  // older entries would let a stale all-clear masquerade as current.
+  // DOCTYPE/ENTITY declarations are refused for the same reason as
+  // in the other JMA parsers: entity expansion must never rewrite a
+  // title or link that candidate selection keys on.
+  if (XMLValidator.validate(xml) !== true || /<!DOCTYPE|<!ENTITY/u.test(xml)) {
+    return err("parse", "JMA feed XML is not well formed", source);
+  }
   let doc: any;
   try {
     doc = parser.parse(xml);

@@ -496,3 +496,30 @@ test("freshness/coverage/userinfo: stale flag, epoch-sorted coverage, userinfo r
   });
   assert.equal(linkUserinfo.ok, false);
 });
+
+test("non-well-formed tsunami bulletin/feed never reads as cleared (Q-01)", async () => {
+  const cleared = bulletinXml({ items: mkItem("岩手県", "210", "警報解除", "50") });
+  assert.equal(parseTsunamiBulletin(cleared, BULLETIN_URL).ok, true);
+  for (const malformed of [
+    // Truncated tail may hold areas still under warning.
+    cleared.replace("</Report>", ""),
+    cleared.replace("</Body>", "</Wrong>"),
+    // Entity expansion must never rewrite a Kind name/code.
+    cleared.replace("<Report", '<!DOCTYPE Report [<!ENTITY x "警報解除">]><Report'),
+  ]) {
+    const result = parseTsunamiBulletin(malformed, BULLETIN_URL);
+    assert.equal(result.ok, false);
+    assert.equal(result.error.kind, "parse");
+  }
+  // End to end: a feed truncated after an old cleared entry must not
+  // present that entry's bulletin as the current (cleared) state.
+  const feed = feedXml([
+    { title: "津波警報・注意報・予報", updated: "2026-12-09T00:01:00Z", link: BULLETIN_URL },
+  ]).replace("</feed>", "");
+  const res = await getTsunami({
+    feedUrl: FEED_URL,
+    fetchFn: fetchFor(feed, { [BULLETIN_URL]: cleared }),
+  });
+  assert.equal(res.ok, false);
+  assert.equal(res.error.kind, "parse");
+});

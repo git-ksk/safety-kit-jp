@@ -19,6 +19,7 @@ import { fetchText } from "../dist/types.js";
 import { parseQuakes, scaleLabel } from "../dist/quakes.js";
 import {
   MAX_WARNING_AREA_QUERY_MATCHES,
+  parseFeed,
   parseWarningBulletin,
   resolveForecastAreaQuery,
   resolveMunicipalityQuery,
@@ -1047,4 +1048,29 @@ test("getWarnings orders Atom candidates and refuses a newest training bulletin"
   const unordered = await get(entry("unknown.xml", "invalid") + current, {});
   assert.equal(unordered.ok, false);
   assert.deepEqual(seen, ["/developer/xml/feed/regular.xml"]);
+});
+
+test("parseFeed refuses non-well-formed XML instead of recovering older entries (Q-01)", () => {
+  const entry =
+    "<entry><title>気象警報・注意報（Ｒ０６）（集約通報）</title>" +
+    "<updated>2026-12-13T00:00:00Z</updated>" +
+    '<link href="https://example.invalid/old.xml"/></entry>';
+  const good = parseFeed(`<feed>${entry}</feed>`);
+  assert.equal(good.ok, true);
+  assert.equal(good.data.length, 1);
+  for (const malformed of [
+    // Truncated after a complete older entry: the missing tail may
+    // hold the newest bulletin; recovering only the old entry would
+    // let a stale bulletin masquerade as current.
+    `<feed>${entry}`,
+    `<feed>${entry}</wrong></feed>`,
+    // Entity expansion must never rewrite a title/link.
+    `<!DOCTYPE feed [<!ENTITY x "気象警報・注意報（Ｒ０６）（集約通報）">]>` +
+      `<feed><entry><title>&x;</title>` +
+      '<link href="https://example.invalid/old.xml"/></entry></feed>',
+  ]) {
+    const result = parseFeed(malformed);
+    assert.equal(result.ok, false);
+    assert.equal(result.error.kind, "parse");
+  }
 });
