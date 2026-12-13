@@ -11,6 +11,7 @@ import {
   getSeismicHazard,
   getTsunami,
   getTyphoons,
+  getRiverFloodForecasts,
   getTornadoBulletins,
   getShortHeavyRainBulletins,
   getVolcanoObservations,
@@ -76,6 +77,11 @@ import {
  *   ended / stale bulletins as exactly that, never as "no typhoon /
  *   no approach"; the forecast circle is a 70% center-probability
  *   circle, not the storm's size.
+ * - get_river_flood_forecasts reports no-bulletin / no-match /
+ *   stale-only / incomplete reads and bulletin cancellations as
+ *   exactly that, never as "no flood warning / safe"; the latest
+ *   bulletin per forecast area is a current-state candidate only,
+ *   and only designated rivers are covered.
  */
 
 /** Shared general disclaimer (core GENERAL_DISCLAIMER), re-exported. */
@@ -104,6 +110,7 @@ export interface McpDeps {
   getQuakes: (options: GetQuakesOptions) => Promise<Result<Quake[]>>;
   getTsunami: (options: GetTsunamiOptions) => Promise<Result<TsunamiData>>;
   getTyphoons: (options: GetTyphoonsOptions) => Promise<Result<TyphoonsData>>;
+  getRiverFloodForecasts?: typeof getRiverFloodForecasts;
   getTornadoBulletins?: typeof getTornadoBulletins;
   getShortHeavyRainBulletins?: typeof getShortHeavyRainBulletins;
   getVolcanoObservations?: typeof getVolcanoObservations;
@@ -130,6 +137,7 @@ export const defaultDeps: McpDeps = {
   getQuakes,
   getTsunami,
   getTyphoons,
+  getRiverFloodForecasts,
   getHazardAt,
   geocodeAddress,
   getElevation,
@@ -327,6 +335,42 @@ export const TOOLS = [
           minimum: 1,
           maximum: 100,
           description: "返す電文件数の上限（省略時は全件。消滅等フラグなしを優先して残す）",
+        },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  {
+    name: "get_river_flood_forecasts",
+    description:
+      "気象庁と国土交通省・都道府県が共同発表する指定河川洪水予報（レベル２氾濫注意報〜レベル５氾濫特別警報、電文VXKO50〜89）の照会" +
+      "（防災情報XML随時長期フィード extra_l.xml、要ネットワーク。訓練・試験電文は除く）。" +
+      "river は河川名・予報区域名の部分一致、areaCode は12桁予報区域コードの完全一致で絞り込める" +
+      "（市町村・現在地との対応は推測しない）。" +
+      "state は bulletins-in-feed（確認できた電文あり）/ no-bulletin-in-feed（フィード期間内に電文なし）/" +
+      "no-matching-bulletin-in-feed（絞り込みに一致する電文なし）/" +
+      "no-operational-bulletin-inspected（通常電文を確認できていない）/" +
+      "cancellation-only（最新が電文取消のみ）で、電文なし・一致なし・取消はいずれも「氾濫警報なし」「安全」を意味しない。" +
+      "currentStates は予報区域ごとの最新電文で現在状態の候補に過ぎず、stale=true（発表から24時間超）は鮮度注意、" +
+      "staleOnly=true は候補が全て古い電文のみ。incomplete=true は取得上限（最大32件）で未確認の電文が残る部分結果" +
+      "（uncheckedEntries 件）で、件数は確認できた範囲のみ。" +
+      "レベル２氾濫注意報解除はその予報区域の当該レベル解除であって他河川・流域全体の安全を意味せず、" +
+      "電文の取消（cancelledAreas）は予報の解除や安全を意味しない。" +
+      "対象は指定河川の予報区域のみで、水位周知河川の水位到達情報（レベル２〜５氾濫情報）は別情報であり対象外。" +
+      "結果の coverage / interpretation を必ず併記すること。通知は行わない。出典：気象庁防災情報XML（加工）。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        river: {
+          type: "string",
+          maxLength: 100,
+          description: "河川名・予報区域名の部分一致（前後の空白は除去。空文字はエラー）",
+        },
+        areaCode: {
+          type: "string",
+          pattern: "^[0-9]{12}$",
+          description: "12桁予報区域コードの完全一致",
         },
       },
       additionalProperties: false,
@@ -868,6 +912,34 @@ async function callTool(
     if ("error" in checked) return toolError("invalid-input", checked.error);
     if (!deps.getVolcanoObservations) return toolError("unavailable", "bulletin reader dependency unavailable");
     return resultToTool(await deps.getVolcanoObservations());
+  }
+
+  if (name === "get_river_flood_forecasts") {
+    const checked = checkArgs(rawArgs, ["river", "areaCode"]);
+    if ("error" in checked) return toolError("invalid-input", checked.error);
+    const args = checked.args;
+    // Validate before any fetch, mirroring core's limits: an invalid
+    // filter must never reach the network or read as "no match".
+    let river: string | undefined;
+    if (args.river !== undefined) {
+      if (typeof args.river !== "string" || args.river.trim().length === 0 || args.river.trim().length > 100) {
+        return toolError("invalid-input", "river must be a non-empty string of at most 100 characters");
+      }
+      river = args.river.trim();
+    }
+    if (
+      args.areaCode !== undefined &&
+      (typeof args.areaCode !== "string" || !/^\d{12}$/u.test(args.areaCode))
+    ) {
+      return toolError("invalid-input", "areaCode must be an exact 12-digit forecast-area code");
+    }
+    if (!deps.getRiverFloodForecasts) return toolError("unavailable", "bulletin reader dependency unavailable");
+    return resultToTool(
+      await deps.getRiverFloodForecasts({
+        river,
+        areaCode: args.areaCode as string | undefined,
+      }),
+    );
   }
 
   if (name === "get_typhoons") {

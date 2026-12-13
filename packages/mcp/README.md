@@ -20,6 +20,7 @@ directly without a separate MCP SDK.
 | `get_short_heavy_rain_bulletins` | 記録的短時間大雨の新旧電文を別表示（引数なし）。新旧間の重複を推定しない | 必要 |
 | `get_volcano_observations` | 噴火警報・予報の配信履歴を最大4件取得（引数なし）。現在の警報・安全は判定しない | 必要 |
 | `get_typhoons` | 台風解析・予報情報（VPTW60〜65）（`limit` 最大100、省略時全件。消滅等フラグなしを先に返し、切り詰め時は省略件数を併記）。`state` は bulletins-in-feed / cancelled / no-bulletin-in-feed で、電文なし・取消・消滅等（`ended`）・鮮度注意（`stale`、発表から6時間超）は「台風なし／接近なし」ではない。予報円は中心が入る確率70%の円で台風の大きさではない | 必要 |
+| `get_river_flood_forecasts` | 指定河川洪水予報（レベル２〜５、VXKO50〜89）（`river` 河川名・予報区域名の部分一致、`areaCode` 12桁予報区域コード完全一致。市町村・現在地との対応は推測しない）。`state` は bulletins-in-feed / no-bulletin-in-feed / no-matching-bulletin-in-feed / no-operational-bulletin-inspected / cancellation-only で、電文なし・一致なし・取消・鮮度注意（`stale`、発表から24時間超）・取得上限による未確認（`incomplete`）は「氾濫警報なし／安全」ではない。予報区域ごとの最新電文（`currentStates`）は現在状態の候補のみ。対象は指定河川のみで水位周知河川の水位到達情報は対象外。`coverage` / `interpretation` を併記 | 必要 |
 | `get_wbgt_observations` | 暑さ指数の観測履歴。5桁の `stationCode` と日本時間で終了した `yearMonth`（YYYYMM）が必須。`limit` は既定24、最大168。欠測・未掲載を区別 | 必要 |
 | `get_heat_alert_archive` | 過去の熱中症アラート配信版。対象2日が終了済みの `date`（YYYY/MM/DD）と `hour`（05 / 10 / 14 / 17）が必須。未取得は非発表を意味しない | 必要 |
 | `get_hazard` | 座標のハザード判定（`lat` / `lon` / `layers` / `zoom` / `includeLandslide`）。土砂3種は既定で無効のopt-in（未判定は不明）。内水（`inland-flood`）は掲載65市町村のみのため `layers` で明示した場合のみ判定し、結果の `inlandFloodIncluded` / `inlandFloodNotice` を併記する。`not-colored`・`no-tile` は安全を意味しない | 必要 |

@@ -31,7 +31,10 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
   する。CLI `river-flood`（`--river` 部分一致・`--area-code`
   12桁完全一致・`--json` / `--quiet`）を追加し、予報区域ごとの
   最新電文・鮮度注意・電文取消・確認範囲を fail-closed に表示する。
-  MCP／watcher 連携は未了。
+  MCP `get_river_flood_forecasts`（`river` 部分一致・`areaCode`
+  12桁完全一致、不正な絞り込みは通信せずエラー、coverage /
+  interpretation を常時併記）も追加した。watcher 連携は未了
+  （実電文検証と明示承認後に分離）。
 
 - ハザード判定に内水（雨水出水）浸水想定レイヤー（`inland-flood`）を
   追加（core `getHazardAt` / CLI `hazard --layers inland-flood` /
