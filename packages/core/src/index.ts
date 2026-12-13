@@ -153,6 +153,15 @@ export type {
   WarningLocale,
 } from "./i18n.js";
 
+export { getRiverFloodForecasts } from "./river-flood.js";
+export type {
+  GetRiverFloodForecastsOptions,
+  RiverFloodAreaState,
+  RiverFloodBulletin,
+  RiverFloodFeedRead,
+  RiverFloodLevel,
+} from "./river-flood.js";
+
 export { getTornadoBulletins } from "./tornado.js";
 export type { TornadoBulletin, TornadoFeedKind, TornadoFeedRead } from "./tornado.js";
 

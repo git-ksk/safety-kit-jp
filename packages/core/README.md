@@ -4,7 +4,7 @@ safety-kit-jp の共通型とデータ取得クライアントです。気象庁
 津波警報等・台風解析／進路予報、P2P地震情報の最近の地震、座標に対するハザード判定（国土地理院
 ハザードマップポータルの公式タイル）、住所ジオコーディング、
 座標の標高取得（国土地理院・標高API）、地震ハザード確率取得
-（防災科学技術研究所J-SHIS）、警報・注意報のやさしい日本語／英語への
+（防災科学技術研究所J-SHIS）、指定河川洪水予報（VXKO）の照会、警報・注意報のやさしい日本語／英語への
 辞書変換（`localizeWarning` / `formatWarnings`、オフライン・決定的で
 外部翻訳APIは使いません）を提供します。すべての取得は
 fail-closed な `Result<T>` 型で返り、成功時には出典（`source`：出典名・
@@ -30,7 +30,7 @@ npm run build
 ## 使い方
 
 ```ts
-import { getWarnings, getTsunami, getTyphoons, getQuakes, getHazardAt, geocodeAddress, getElevation, getSeismicHazard, formatWarnings } from "@safety-kit-jp/core";
+import { getWarnings, getTsunami, getTyphoons, getRiverFloodForecasts, getQuakes, getHazardAt, geocodeAddress, getElevation, getSeismicHazard, formatWarnings } from "@safety-kit-jp/core";
 
 // 津波警報・注意報・予報（VTSE41/VTSE42、地震火山長期フィード eqvol_l.xml）。
 // state/globalState は電文全体、filteredState は area 絞り込み後
@@ -52,6 +52,20 @@ const typhoons = await getTyphoons();
 if (typhoons.ok) {
   console.log(typhoons.data.state, typhoons.data.activeCount);
   console.log("出典:", typhoons.source.name, typhoons.source.retrievedAt);
+}
+
+// 指定河川洪水予報（VXKO、随時長期フィード extra_l.xml）。対象は指定河川の
+// 予報区域のみで、水位周知河川の水位到達情報は対象外。river（河川名・
+// 予報区域名の部分一致）/ areaCode（12桁予報区域コード完全一致）で絞り込み。
+// no-bulletin-in-feed / no-matching-bulletin-in-feed / staleOnly /
+// incomplete（取得上限で未確認あり）は「氾濫警報なし／安全」ではない。
+// レベル２解除はその予報区域の当該レベル解除のみを意味する
+const riverFlood = await getRiverFloodForecasts({ river: "筑後川" });
+if (riverFlood.ok) {
+  for (const s of riverFlood.data.currentStates) {
+    console.log(s.forecastArea.name, s.latest.level, s.latest.issuedAt, s.stale);
+  }
+  console.log("出典:", riverFlood.source.name, riverFlood.source.retrievedAt);
 }
 
 // 現在発表中の警報・注意報（地域名の部分一致またはコード前方一致で絞り込み）
@@ -162,7 +176,7 @@ LRUキャッシュ、最大256タイル・TTL 24時間）。同じタイル内�
 
 ## データ源と出典
 
-- 警報・注意報：気象庁防災情報XML（PULL型フィード）
+- 警報・注意報・指定河川洪水予報（VXKO）：気象庁防災情報XML（PULL型フィード）
 - 地震：P2P地震情報 API（https://api.p2pquake.net/）
 - ハザード判定：ハザードマップポータルサイト（国土地理院）
   オープンデータ配信タイル
