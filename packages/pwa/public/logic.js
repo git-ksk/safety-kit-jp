@@ -186,19 +186,53 @@ function withinAll(rows, maxKm) {
   return rows.every((a, i) => rows.slice(i + 1).every((b) =>
     haversineKm(a.lat, a.lon, b.lat, b.lon) <= maxKm));
 }
-function cannotShareCode(rows) {
-  return new Set(rows.map(officialSite).filter(Boolean)).size > 1;
+function cannotShareCode(rows, selfAnnotated = new Set()) {
+  // A self-annotated row's GSI code was minted for the annotated address
+  // string, so it cannot corroborate or refute sharing the base address;
+  // the annotation itself (below) is the evidence for those rows.
+  return new Set(
+    rows.filter((row) => !selfAnnotated.has(row)).map(officialSite).filter(Boolean),
+  ).size > 1;
+}
+
+// Some bundled rows repeat the facility's own name as a parenthetical
+// annotation at the end of a specific street address, e.g.
+// "…綱島東3-1-30(横浜市立綱島東小学校 校舎5(2階以上))" (the closing
+// parenthesis is sometimes missing in the source). That is the same
+// school building designation at the same numbered address, not a
+// different facility, so grouping may use the base address. Narrow on
+// purpose: the base must end in a digit (a coarse locality such as
+// "串本町串本(…)" is not a specific address), the annotation must be
+// exactly this row's own name (ignoring a flood-scale note), and it
+// must be a school building part. Anything else keeps its literal
+// address and stays separate unless the existing rules corroborate it.
+function selfAnnotatedSchoolAddress(name, address) {
+  const open = address.indexOf("(");
+  if (open < 0) return null;
+  const base = address.slice(0, open);
+  if (!/[0-9]$/u.test(base)) return null;
+  const annotation = address.slice(open + 1);
+  const bareName = name.replace(/\(※洪水は(?:計画|最大)規模\)$/u, "");
+  if (annotation !== bareName && annotation !== `${bareName})`) return null;
+  const part = /^(.+?)\s+((?:校舎|体育館).*)$/u.exec(bareName);
+  if (!part || !schoolName.test(part[1]) || !legacySchoolPart.test(` ${part[2]}`)) {
+    return null;
+  }
+  return base;
 }
 
 function facilityAnchors(records) {
   const places = new Map();
   const anchors = new Map();
+  const selfAnnotated = new Set();
   for (const row of records) {
     if (!isValidCoordinates(row.lat, row.lon)) continue;
     const name = facilityText(row.name), city = facilityText(row.municipality);
     const address = facilityText(row.address), prefecture = facilityText(row.prefecture);
     if (!name || !address || !city || !prefecture || /\uFFFD/u.test(name + city + address)) continue;
-    const key = JSON.stringify([prefecture, city, address]);
+    const annotatedBase = selfAnnotatedSchoolAddress(name, address);
+    if (annotatedBase) selfAnnotated.add(row);
+    const key = JSON.stringify([prefecture, city, annotatedBase ?? address]);
     if (!places.has(key)) places.set(key, new Map());
     const names = places.get(key);
     if (!names.has(name)) names.set(name, []);
@@ -211,7 +245,7 @@ function facilityAnchors(records) {
     if (bucketSize < 2 || bucketSize > 128) continue;
     const exact = new Map();
     for (const [name, rows] of names) {
-      if (!withinAll(rows, 0.1) || cannotShareCode(rows)) continue;
+      if (!withinAll(rows, 0.1) || cannotShareCode(rows, selfAnnotated)) continue;
       // Exact name/address plus distance for the whole group; never extend a
       // group through a nearby intermediate point. Prefer the shelter label.
       const anchor = rows.find((row) => row.kind === "shelter") ?? rows[0];
@@ -230,7 +264,7 @@ function facilityAnchors(records) {
         } else if (!unseparatedPart.test(suffix)) continue;
         if (parent.rows.filter((row) => row.kind === "shelter").length > 1) continue;
         const related = [...parent.rows, ...group.rows];
-        if (cannotShareCode(related)) continue;
+        if (cannotShareCode(related, selfAnnotated)) continue;
         const legacy = schoolName.test(base) && parent.anchor.kind === "shelter" && legacySchoolPart.test(suffix);
         const confirmedCampus = schoolName.test(base) && parent.anchor.kind === "shelter";
         const code = officialSite(parent.anchor);
@@ -258,7 +292,7 @@ function facilityAnchors(records) {
     for (const [base, parts] of children) {
       const parent = exact.get(base);
       const rows = parent.rows.concat(parts.flatMap((part) => part.rows));
-      if (!withinAll(rows, Math.min(...parts.map((part) => part.maxKm))) || cannotShareCode(rows)) continue;
+      if (!withinAll(rows, Math.min(...parts.map((part) => part.maxKm))) || cannotShareCode(rows, selfAnnotated)) continue;
       for (const row of rows) anchors.set(row, parent.anchor);
     }
   }
@@ -445,7 +479,13 @@ export function searchRecords(records, options) {
   for (const { row, hit } of hits) {
     const anchor = anchors.get(row);
     const key = anchor ?? row;
-    if (!groups.has(key)) groups.set(key, { name: anchor?.name ?? hit.name, members: [] });
+    if (!groups.has(key)) {
+      groups.set(key, {
+        name: anchor?.name ?? hit.name,
+        address: anchor?.address ?? hit.address,
+        members: [],
+      });
+    }
     groups.get(key).members.push(hit);
   }
   return [...groups.values()].slice(0, limit);
@@ -460,7 +500,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v24";
+export const SHELL_CACHE = "safety-kit-jp-shell-v26";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create
@@ -494,6 +534,42 @@ export const SHELL_FILES = [
   "icons/icon-192.png",
   "icons/icon-512.png",
 ];
+
+/**
+ * Read-only check of the app-shell cache, kept separate from the
+ * prefecture-data cache: saved data alone does not mean the app
+ * itself can reopen offline, and vice versa. Never opens (creates)
+ * a cache and never fetches. "saved" only means every shell file
+ * was found in the current shell cache; it is not a guarantee
+ * that the browser will reopen the app offline (service-worker
+ * control and storage eviction are outside this check), so
+ * callers must not present it as such. Any storage failure or a
+ * non-OK entry is "unknown", never "saved" or "missing".
+ */
+export async function readAppShellStorage(cacheStorage) {
+  const total = SHELL_FILES.length;
+  try {
+    if (typeof cacheStorage?.match !== "function") {
+      return { state: "unknown", present: 0, total, missing: [] };
+    }
+    const missing = [];
+    let present = 0;
+    for (const file of SHELL_FILES) {
+      const cached = await cacheStorage.match(file, { cacheName: SHELL_CACHE });
+      if (!cached) missing.push(file);
+      else if (!cached.ok) return { state: "unknown", present, total, missing: [] };
+      else present += 1;
+    }
+    return {
+      state: missing.length === 0 ? "saved" : "incomplete",
+      present,
+      total,
+      missing,
+    };
+  } catch {
+    return { state: "unknown", present: 0, total, missing: [] };
+  }
+}
 
 export function isOwnCacheName(name) {
   return typeof name === "string" && name.startsWith(CACHE_PREFIX);

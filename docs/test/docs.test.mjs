@@ -140,7 +140,7 @@ test("docs: documented API / CLI / MCP surface is present", () => {
     assert.ok(cli.includes(s), `cli.html: missing ${s}`);
   }
   const mcp = read("mcp.html");
-  for (const s of ["search_shelters", "get_warnings", "get_quakes", "get_tsunami", "get_typhoons", "get_hazard", "geocode_address", "get_elevation", "get_seismic_hazard"]) {
+  for (const s of ["search_shelters", "get_warnings", "get_quakes", "get_tsunami", "get_typhoons", "get_river_flood_forecasts", "get_hazard", "geocode_address", "get_elevation", "get_seismic_hazard"]) {
     assert.ok(mcp.includes(s), `mcp.html: missing ${s}`);
   }
 });

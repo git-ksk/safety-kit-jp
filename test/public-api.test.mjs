@@ -58,6 +58,7 @@ const SURFACE = {
       "resolveForecastAreaQuery",
       "resolveMunicipalityQuery",
       "resolveTimeoutMs",
+      "selectWarningsForLimit",
       "warningLevelForKind",
     ],
     types: [
@@ -130,6 +131,7 @@ const SURFACE = {
       "WarningGranularity",
       "WarningItem",
       "WarningLevel",
+      "WarningLimitSelection",
       "WarningLocale",
       "WarningsData",
     ],

@@ -74,12 +74,6 @@
       </details>
 
       <h3>2. 都道府県を選んで検索</h3>
-      <details id="saved-prefectures">
-        <summary>端末に保存済みの都道府県を確認</summary>
-        <p class="note">この確認では通信しません。保存済みでも、データが完全・最新であることや、避難先の安全性は保証されません。</p>
-        <p id="saved-prefectures-status" role="status"></p>
-        <ul id="saved-prefectures-list" aria-label="都道府県ごとの端末保存状況"></ul>
-      </details>
       <label for="prefecture">都道府県（検索するデータ）</label>
       <select id="prefecture" required>
         <option value="">都道府県を選択</option>
@@ -89,17 +83,34 @@
         都道府県にある避難場所は表示されません。必要に応じて都道府県を
         切り替えて検索してください。
       </p>
-      <button id="load-data" type="button">この都道府県のデータを読み込む（端末に保存）</button>
-      <p id="data-status" class="status" role="status">データはまだ読み込まれていません。</p>
-      <button id="refresh-data" type="button">最新データに強制更新する（オンライン時）</button>
-      <p class="note">
-        通常の再訪では保存済みデータを使います。このボタンは
-        データ出典情報・ペット同行データ・選択中の都道府県データを再取得し、
-        内容を検証してから端末の保存を置き換えます。アプリ本体の更新は別に確認します。
-        オフラインや取得失敗のときは保存済みデータを変更せず、その旨を表示します。
-        他の都道府県の保存済みデータは更新されません。
-      </p>
-      <p id="refresh-status" class="status" role="status"></p>
+      <div class="offline-readiness">
+        <h4>オフライン準備</h4>
+        <p class="note">
+          アプリ本体の保存と都道府県データの保存は別々です。どちらか一方だけでは、
+          通信なしで開いて検索できるとは限りません。未確認・確認不能のときは
+          利用できると断定しません。事前の保存と強制更新はここにまとめています
+          （通常の検索でも、選んだ都道府県のデータは読み込めます）。
+        </p>
+        <p id="offline-shell-status" class="status" role="status">アプリ本体：未確認です（利用できるとは断定しません）。</p>
+        <p id="offline-data-status" class="status" role="status">県データ：未確認です（利用できるとは断定しません）。</p>
+        <details id="saved-prefectures">
+          <summary>端末に保存済みの都道府県を確認</summary>
+          <p class="note">この確認では通信しません。保存済みでも、データが完全・最新であることや、避難先の安全性は保証されません。</p>
+          <p id="saved-prefectures-status" role="status"></p>
+          <ul id="saved-prefectures-list" aria-label="都道府県ごとの端末保存状況"></ul>
+        </details>
+        <button id="load-data" type="button">この都道府県のデータを読み込む（端末に保存）</button>
+        <p id="data-status" class="status" role="status">データはまだ読み込まれていません。</p>
+        <button id="refresh-data" type="button">最新データに強制更新する（オンライン時）</button>
+        <p class="note">
+          通常の再訪では保存済みデータを使います。このボタンは
+          データ出典情報・ペット同行データ・選択中の都道府県データを再取得し、
+          内容を検証してから端末の保存を置き換えます。アプリ本体の更新は別に確認します。
+          オフラインや取得失敗のときは保存済みデータを変更せず、その旨を表示します。
+          他の都道府県の保存済みデータは更新されません。
+        </p>
+        <p id="refresh-status" class="status" role="status"></p>
+      </div>
 
       <label for="disaster-type">災害種別（任意）</label>
       <select id="disaster-type">
@@ -191,11 +202,12 @@
     <section aria-labelledby="results-heading">
       <h2 id="results-heading">検索結果</h2>
       <p id="results-summary" class="status" role="status">まだ検索していません。</p>
+      <ol id="results" class="results"></ol>
       <figure id="schematic-map" class="schematic-map" hidden>
         <figcaption>
           <strong>相対位置の模式図</strong>（地図ではありません）。
           中心が検索地点、上が北で、円は検索地点からの直線距離、
-          番号は下の一覧の順番に対応します。複数の指定をまとめた点は、検索条件に合う最も近い指定の位置です。道路・地形・建物・
+          番号は上の一覧の順番に対応します。複数の指定をまとめた点は、検索条件に合う最も近い指定の位置です。道路・地形・建物・
           避難経路は表示されません。外部の地図タイルは取得せず、
           端末の中だけで描くためオフラインでも表示でき、位置情報が
           端末の外に送信されることもありません。実際の経路や
@@ -208,7 +220,6 @@
           <ol id="schematic-map-text"></ol>
         </details>
       </figure>
-      <ol id="results" class="results"></ol>
     </section>
 
     <section aria-labelledby="offline-heading">
@@ -218,6 +229,7 @@
         <li>ブラウザの「ホーム画面に追加」でアプリとして保存できます。</li>
         <li>通信が落ちても、保存済みの都道府県は検索できます。保存していない都道府県はオフラインでは読み込めません。</li>
         <li>平時にオンラインで開いたら、「最新データに強制更新する」で選択中の都道府県を最新化しておくと安心です。</li>
+        <li>「オフライン準備」でアプリ本体と県データの両方の保存を確認し、平時に機内モードで開き直して検索できるか試してください。確認できない場合は、通信なしで使えるとは限りません。</li>
       </ol>
     </section>
   </main>

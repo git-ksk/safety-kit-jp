@@ -1434,3 +1434,76 @@ test("unseparated parts need a literal approved suffix, valid matching IDs and a
   assert.equal(safe.length,100);
   assert.ok(safe.every(g=>g.members.length===1));
 });
+
+test("Tsunashima-higashi school groups self-annotated address rows, keeping details", () => {
+  // Bundled snapshot: three designations carry the facility's own name
+  // as a parenthetical annotation on the same numbered address (one
+  // missing its closing parenthesis) and a different GSI site code.
+  // They are the same school, so all 13 designations form one group;
+  // each member keeps its original name, address and disaster mask.
+  const name = "横浜市立綱島東小学校";
+  const address = "神奈川県横浜市港北区綱島東3-1-30";
+  const rows = [
+    [0, name + "　校舎３（２階以上）（※洪水は計画規模）", address, 35.537707, 139.640447, 11, "横浜市", "E1410000203207"],
+    [0, name + "　校舎５", address, 35.537825, 139.640683, 15, "横浜市", "E1410000203209"],
+    [0, name + "　校舎３（３階以上）（※洪水は最大規模）", address, 35.537773, 139.640581, 11, "横浜市", "E1410000203208"],
+    [0, name + "　校舎２", address, 35.537446, 139.640372, 15, "横浜市", "E1410000203201"],
+    [0, name + "　校舎２（２階以上）（※洪水は計画規模）", address, 35.537319, 139.640463, 11, "横浜市", "E1410000203202"],
+    [0, name + "　校舎２（３階以上）（※洪水は最大規模）", address, 35.537219, 139.640544, 11, "横浜市", "E1410000203203"],
+    [0, name + "　校舎２０", address, 35.537358, 139.640571, 15, "横浜市", "E1410000203204"],
+    [0, name + "　校舎２０（２階以上）（※洪水は計画規模）", address, 35.53728, 139.640619, 11, "横浜市", "E1410000203205"],
+    [0, name + "　校舎３", address, 35.537655, 139.640318, 15, "横浜市", "E1410000203206"],
+    [0, name + "　校舎５（２階以上）（※洪水は計画規模）", "神奈川県横浜市港北区綱島東３－１－３０（横浜市立綱島東小学校　校舎５（２階以上））", 35.537878, 139.640796, 11, "横浜市", "E1410000597201"],
+    [0, name + "　校舎５（３階以上）（※洪水は最大規模）", "神奈川県横浜市港北区綱島東３－１－３０（横浜市立綱島東小学校　校舎５（３階以上）", 35.53793, 139.640908, 11, "横浜市", "E1410000598201"],
+    [0, name + "　体育館４", "神奈川県横浜市港北区綱島東３－１－３０（横浜市立綱島東小学校　体育館４）", 35.537118, 139.640774, 10, "横浜市", "E1410000599201"],
+    [1, name, address, 35.53776, 139.64049, 0, "横浜市", "E1410000203111"],
+  ];
+  const records = rows.map((row) => parseRow(row, "神奈川県"));
+  const sites = searchRecords(records, { lat: 35.5378, lon: 139.6405, groupFacilities: true });
+  assert.equal(sites.length, 1);
+  assert.equal(sites[0].name, name);
+  assert.equal(sites[0].address, address);
+  assert.equal(sites[0].members.length, 13);
+  const gym = sites[0].members.find((m) => m.commonId === "E1410000599201");
+  assert.equal(gym.name, name + "　体育館４");
+  assert.ok(gym.address.includes("（横浜市立綱島東小学校　体育館４）"));
+  assert.equal(gym.disasterMask, 10);
+  const flood = searchRecords(records, { lat: 35.5378, lon: 139.6405, groupFacilities: true, disasterType: "flood" });
+  assert.equal(flood.length, 1);
+  assert.equal(flood[0].members.length, 11);
+  assert.ok(flood[0].members.every((m) => m.kind === "emergency" && (m.disasterMask & 1)));
+});
+
+test("self-annotated addresses do not merge distinct or ambiguous facilities", () => {
+  const row = (kind, name, address, lat, id) =>
+    parseRow([kind, name, address, lat, 139.6405, kind ? 0 : 11, "横浜市", id], "神奈川県");
+  const anchor = row(1, "横浜市立綱島東小学校", "神奈川県横浜市港北区綱島東3-1-30", 35.53776, "E1410000203111");
+  const opts = { lat: 35.5378, lon: 139.6405, limit: 10, groupFacilities: true };
+  for (const separate of [
+    // Annotation names a different school: not this row's own name.
+    row(0, "横浜市立綱島東小学校　校舎９", "神奈川県横浜市港北区綱島東3-1-30（横浜市立別の小学校　校舎９）", 35.5378, "E1410000597201"),
+    // Self-annotated but far from the school anchor.
+    row(0, "横浜市立綱島東小学校　校舎９", "神奈川県横浜市港北区綱島東3-1-30（横浜市立綱島東小学校　校舎９）", 35.5478, "E1410000597201"),
+    // Distinct nearby facility at the same address.
+    row(1, "横浜市立綱島東保育園", "神奈川県横浜市港北区綱島東3-1-30", 35.5378, "E1410000204111"),
+    // Non-school part with a self-annotated address and a different
+    // site code: no corroboration, stays separate.
+    row(0, "綱島地区センター（駐車場）", "神奈川県横浜市港北区綱島東3-1-30（綱島地区センター（駐車場））", 35.5378, "E1410000597201"),
+  ]) assert.equal(searchRecords([anchor, separate], opts).length, 2, separate.name);
+  // A coarse locality (no street number) is not a specific address,
+  // even when the annotation repeats the row's own school-part name.
+  const coarseAnchor = row(1, "横浜市立綱島東小学校", "神奈川県横浜市港北区綱島東", 35.53776, "E1410000203111");
+  const coarsePart = row(0, "横浜市立綱島東小学校　校舎９", "神奈川県横浜市港北区綱島東（横浜市立綱島東小学校　校舎９）", 35.5378, "E1410000597201");
+  assert.equal(searchRecords([coarseAnchor, coarsePart], opts).length, 2);
+});
+
+test("facility list with name and address comes before the schematic map", () => {
+  const html = readPublic("index.html");
+  assert.ok(html.indexOf('id="results"') < html.indexOf('id="schematic-map"'));
+  assert.ok(html.includes("番号は上の一覧の順番に対応します"));
+  assert.ok(html.includes("地図ではありません"));
+  assert.ok(html.includes("避難経路は表示されません"));
+  const app = readPublic("app.js");
+  assert.match(app, /住所：\$\{group\.address/);
+  assert.ok(!app.includes("下の一覧"));
+});

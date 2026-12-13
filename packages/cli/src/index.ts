@@ -27,10 +27,12 @@ import {
   getTornadoBulletins,
   getShortHeavyRainBulletins,
   getVolcanoObservations,
+  getRiverFloodForecasts,
   fetchWbgtObservationMonth,
   fetchHeatAlertArchive,
   getWarnings,
   isWarningLocale,
+  selectWarningsForLimit,
   type DisasterType,
   type HazardLayerId,
   type HazardStatus,
@@ -40,6 +42,8 @@ import {
   type TyphoonAnalysisPoint,
   type TyphoonWindArea,
   type SourceInfo,
+  type WarningLevel,
+  type WarningLimitSelection,
   type WarningLocale,
 } from "@safety-kit-jp/core";
 import { searchShelters } from "@safety-kit-jp/shelters";
@@ -186,6 +190,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   tornado: ["json", "quiet"],
   "short-heavy-rain": ["json", "quiet"],
   volcano: ["json", "quiet"],
+  "river-flood": ["river", "area-code", "json", "quiet"],
   wbgt: ["station", "month", "json", "quiet"],
   "heat-alert-archive": ["date", "hour", "json", "quiet"],
   hazard: ["lat", "lon", "address", "layers", "zoom", "include-landslide", "json", "quiet"],
@@ -356,6 +361,7 @@ function usage(): void {
   safety-kit-jp tornado [--json] [--quiet]
   safety-kit-jp short-heavy-rain [--json] [--quiet]
   safety-kit-jp volcano [--json] [--quiet]
+  safety-kit-jp river-flood [--river <河川名または予報区域名>] [--area-code <12桁予報区域コード>] [--json] [--quiet]
   safety-kit-jp wbgt --station <5桁地点番号> --month <YYYYMM> [--json] [--quiet]
   safety-kit-jp heat-alert-archive --date <YYYY/MM/DD> --hour <05|10|14|17> [--json] [--quiet]
   safety-kit-jp hazard (--lat <緯度> --lon <経度> | --address <住所>) [--layers <レイヤー,レイヤー>] [--zoom <2-17>] [--include-landslide] [--json] [--quiet]
@@ -464,6 +470,15 @@ typhoon は気象庁の台風解析・予報情報（電文VPTW60〜65）を随�
 暴風域・強風域・暴風警戒域の記載がないことは、暴風・強風の危険が
 ないことを意味しません。--limit は表示する電文件数の上限です。
 
+river-flood は指定河川洪水予報（レベル２〜５氾濫警報等、電文VXKO）を
+随時長期フィードから読み取り、予報区域ごとの最新通常電文を現在状態の
+候補として表示します。--river は河川名・予報区域名の部分一致、
+--area-code は12桁予報区域コードの完全一致で、市町村や現在地との
+対応は推測しません。電文なし・一致なし・古い電文のみ・未確認ありは
+「氾濫警報なし」「安全」を意味しません。レベル２氾濫注意報解除は
+その予報区域の当該レベル解除のみで、他河川・流域全体の安全を
+意味しません。水位周知河川の水位到達情報は対象外です。
+
 watch は警報・地震の新着をポーリングで検出し、ntfy / Discord / Slack /
 macOS通知へ中継します（既定は標準出力、5分間隔・最小60秒）。
 初回はベースラインとして状態を保存するだけで通知しません
@@ -534,7 +549,7 @@ partial として他の通知を続け、台風の状態は不明と表示しま
 送信されず、その旨が表示されます（設定確認にはなりません）。
 
 --json は照会系サブコマンド（shelters / warnings / quakes / tsunami /
-typhoon / tornado / short-heavy-rain / volcano / hazard / elevation / seismic / wbgt / heat-alert-archive）で、Result型（ok / data または error /
+typhoon / tornado / short-heavy-rain / volcano / river-flood / hazard / elevation / seismic / wbgt / heat-alert-archive）で、Result型（ok / data または error /
 source / disclaimer）をそのままJSONで標準出力へ出します。出典・免責は
 JSON内にも保持され、省略されません。エラー時もJSONを標準出力へ出し、
 終了コード（1=取得失敗等、2=使い方の誤り・住所候補が曖昧）で成否を
@@ -929,6 +944,40 @@ export async function main(
       });
     }
     const multiSection = sections.length > 1;
+    // Severity-first retention for --limit (special > warning >
+    // unknown > advisory, kept items in source order): source-order
+    // slicing could hide a late-bulletin special warning behind
+    // advisories. The omitted note names the omitted levels so a
+    // truncated list never reads as the whole picture.
+    const omittedNote = (selection: WarningLimitSelection): string => {
+      const labels: Record<WarningLevel, string> =
+        lang === "en"
+          ? {
+              "special-warning": "special warnings",
+              warning: "warnings",
+              unknown: "unknown-level",
+              advisory: "advisories",
+            }
+          : {
+              "special-warning": "特別警報",
+              warning: "警報",
+              unknown: "区分不明",
+              advisory: "注意報",
+            };
+      const parts = (
+        Object.entries(selection.omittedLevelCounts) as [
+          WarningLevel,
+          number,
+        ][]
+      )
+        .filter(([, n]) => n > 0)
+        .map(([level, n]) =>
+          lang === "en" ? `${labels[level]}: ${n}` : `${labels[level]}${n}件`,
+        );
+      return lang === "en"
+        ? `...and ${selection.omitted.length} more (${parts.join(", ")}; use --limit)`
+        : `…ほか ${selection.omitted.length}件（${parts.join("・")}、--limit で表示件数を変更）`;
+    };
     if (lang !== "ja") {
       // Localized view: severity order （特別警報 first), dictionary
       // conversion, untranslated kinds keep the original Japanese
@@ -939,7 +988,8 @@ export async function main(
           : `気象庁のお知らせ（発表: ${res.data.reportDateTime ?? "不明"}）`,
       );
       for (const section of sections) {
-        const localized = formatWarnings(section.items, lang).slice(0, limit);
+        const selection = selectWarningsForLimit(section.items, limit);
+        const localized = formatWarnings(selection.items, lang);
         if (section.granularity === "municipality") {
           console.log(
             lang === "en"
@@ -972,12 +1022,8 @@ export async function main(
           console.log(`- ${w.headline}`);
           if (w.guidance) console.log(`  ${w.guidance}`);
         }
-        if (section.items.length > localized.length) {
-          console.log(
-            lang === "en"
-              ? `...and ${section.items.length - localized.length} more (use --limit)`
-              : `…ほか ${section.items.length - localized.length}件 (--limit で表示件数を変更)`,
-          );
+        if (selection.omitted.length > 0) {
+          console.log(omittedNote(selection));
         }
       }
       console.log(LOCALIZED_WARNINGS_DISCLAIMER[lang]);
@@ -995,7 +1041,8 @@ export async function main(
     }
     console.log(`${res.data.title} (発表: ${res.data.reportDateTime ?? "不明"})`);
     for (const section of sections) {
-      const list = section.items.slice(0, limit);
+      const selection = selectWarningsForLimit(section.items, limit);
+      const list = selection.items;
       if (section.granularity === "municipality") {
         console.log(`市町村単位（対象市町村: ${section.matchedNames}）:`);
       } else if (section.matchedNames) {
@@ -1021,8 +1068,8 @@ export async function main(
           `- ${w.areaName}${w.granularity === "municipality" && w.areaCode ? `（コード ${w.areaCode}）` : ""}: ${w.kindName}${w.status ? ` (${w.status})` : ""}`,
         );
       }
-      if (section.items.length > list.length) {
-        console.log(`…ほか ${section.items.length - list.length}件 (--limit で表示件数を変更)`);
+      if (selection.omitted.length > 0) {
+        console.log(omittedNote(selection));
       }
     }
     printFooter(res.source, quiet);
@@ -1526,6 +1573,67 @@ export async function main(
       }
       console.log(`電文: ${source.url} / 取得 ${source.retrievedAt}`);
     }
+    console.log(d.interpretation);
+    printFooter(res.source, quiet);
+    return 0;
+  }
+
+  if (cmd === "river-flood") {
+    const river = opts.get("river");
+    const areaCode = opts.get("area-code");
+    if (river !== undefined && river.trim() === "") {
+      return usageError("--river には河川名または予報区域名が必要です");
+    }
+    if (areaCode !== undefined && !/^\d{12}$/.test(areaCode)) {
+      return usageError("--area-code には12桁の予報区域コードが必要です");
+    }
+    const res = await getRiverFloodForecasts({
+      ...(river !== undefined ? { river: river.trim() } : {}),
+      ...(areaCode !== undefined ? { areaCode } : {}),
+    });
+    if (!res.ok && res.error.kind === "invalid-input") {
+      return usageError(res.error.message);
+    }
+    if (json) return emitJsonResult(res);
+    if (!res.ok) return failResult(res, false, quiet);
+    const d = res.data;
+    console.log(
+      `指定河川洪水予報の確認: ${d.fetched}/${d.matchingEntries}件、未取得 ${d.uncheckedEntries}件、訓練・試験除外 ${d.skippedNonOperational}件`,
+    );
+    if (d.incomplete) {
+      console.log("取得上限のため未確認の電文があります（確認は不完全です）");
+    }
+    if (d.filter) {
+      console.log(
+        `絞り込み: ${[
+          d.filter.river ? `河川・予報区域名「${d.filter.river}」` : "",
+          d.filter.areaCode ? `予報区域コード ${d.filter.areaCode}` : "",
+        ].filter(Boolean).join(" / ")}`,
+      );
+    }
+    if (!d.currentStates.length) {
+      console.log(
+        "確認範囲に表示できる通常電文なし（氾濫警報なし・安全とは言えません。最新状況は未確認）",
+      );
+    }
+    for (const { forecastArea, latest: b, stale } of d.currentStates) {
+      console.log(
+        `${forecastArea.name}（予報区域コード ${forecastArea.code}）: ${b.kindName}（レベル${b.level}）| ${b.infoType === "correction" ? "訂正" : "発表"} | 発表時刻 ${b.issuedAt}${stale ? "（24時間以上前の電文。現在の状態とは限りません）" : ""}`,
+      );
+      if (b.headlineText) console.log(`見出し: ${b.headlineText}`);
+      console.log(`対象河川: ${b.rivers.map((r) => r.name).join("、")}`);
+      console.log(
+        `関係府県等: ${b.prefectures.map((p) => p.name).join("、")} / 発表官署 ${b.editorialOffice}`,
+      );
+      console.log(`電文: ${b.source.url} / 取得 ${b.source.retrievedAt}`);
+    }
+    for (const b of d.cancelledAreas) {
+      console.log(
+        `電文取消: ${b.forecastArea.name}（予報区域コード ${b.forecastArea.code}）| 発表時刻 ${b.issuedAt}（電文の取消であり、予報の解除や安全を意味しません）`,
+      );
+      console.log(`電文: ${b.source.url} / 取得 ${b.source.retrievedAt}`);
+    }
+    console.log(d.coverage);
     console.log(d.interpretation);
     printFooter(res.source, quiet);
     return 0;

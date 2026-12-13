@@ -46,6 +46,14 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
 
   await import("../public/app.js");
   assert.equal(el("prefecture").value, "01");
+  // Offline readiness (PWA-UX-2): with no Cache Storage / service
+  // worker in this harness, both the app shell and the prefecture
+  // data must be reported separately as unconfirmed, never usable.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.match(el("offline-shell-status").textContent, /アプリ本体：保存状態を確認できませんでした/);
+  assert.match(el("offline-shell-status").textContent, /利用できるとは断定しません/);
+  assert.match(el("offline-data-status").textContent, /県データ：保存済み 0件、未保存 0件、確認不能 47件/);
+  assert.match(el("offline-data-status").textContent, /選択中の北海道は確認不能です/);
   // Denied: the previous prefecture choice stays selected and the
   // coordinate-free browse fallback is explained.
   await el("geolocate").emit("click");
