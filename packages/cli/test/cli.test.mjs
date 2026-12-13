@@ -247,7 +247,6 @@ test("invalid inputs for every subcommand exit 2 with zero fetches", () => {
     [["quakes", "--min-scale", "4.5"], /不明な数値: --min-scale 4\.5/],
     [["quakes", "--min-scale", "46"], /不明な数値: --min-scale 46/],
     [["quakes", "--min-scale", "999"], /不明な数値: --min-scale 999/],
-    [["watch", "--once", "--min-scale", "5"], /震度5弱は45/],
     // hazard
     [["hazard", ...YOKOHAMA, "--layers", "bogus"], /不明なハザードレイヤー: bogus/],
     [["hazard", ...YOKOHAMA, "--layers="], /不明なハザードレイヤー: \(空\)/],
@@ -1025,6 +1024,15 @@ test("watch --once --area/--min-scale filters counts and events", (t) => {
   // by --area (1 tsunami + 2 typhoons).
   assert.match(r.stdout, /警報・注意報 2件 \/ 地震 1件 \/ 津波 active \/ 台風 電文あり（活動中2件） \/ 通知イベント 6件/);
   assert.match(r.stdout, /大津波警報: 宮城県/);
+});
+
+test("watch preserves the legacy --min-scale 5 threshold", (t) => {
+  const r = run(
+    ["watch", "--once", "--dry-run", "--notify-initial", "--min-scale", "5", "--state", stateDir(t)],
+    { scenario: "ok" },
+  );
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /地震 0件/);
 });
 
 test("watch --once --municipality watches municipality level only", (t) => {

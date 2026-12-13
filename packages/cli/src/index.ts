@@ -1987,7 +1987,13 @@ export async function main(
       console.error(`エラー (${interval.error.kind}): ${interval.error.message}`);
       return 2;
     }
-    const minScaleParsed = minScaleOpt(opts);
+    // Keep existing watcher thresholds stable; strict parsing is for
+    // the read-only quakes command, not a notification migration.
+    const watchScale = numOpt(opts, "min-scale", { min: 0, exclusiveMin: true });
+    const minScaleParsed =
+      !watchScale.ok || watchScale.value === undefined
+        ? watchScale
+        : { ok: true as const, value: watchScale.value >= 10 ? watchScale.value : watchScale.value * 10 };
     if (!minScaleParsed.ok) {
       console.error(minScaleParsed.error);
       return 2;

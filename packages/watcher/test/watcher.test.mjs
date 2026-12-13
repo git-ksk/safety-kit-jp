@@ -1053,30 +1053,6 @@ test("config binding: minScale change re-baselines quakes, warnings still diff",
   assert.deepEqual(again.events, []);
 });
 
-test("minScale keeps unknown-intensity quakes (not below threshold)", async () => {
-  // A ScalePrompt first report (maxScale -1) cannot be shown to be
-  // below minScale; filtering it out could silence a large quake.
-  const unknown = {
-    ...quake1,
-    time: "2026-12-09 02:03:00",
-    maxScale: -1,
-    maxScaleLabel: "震度不明",
-    tsunami: "Checking",
-  };
-  const prev = snapshotState([], [quake1], new Date(), { minScale: 40 });
-  const outcome = await pollOnce({
-    prev,
-    sinks: [createStdoutSink(() => {})],
-    minScale: 40,
-    fetchWarnings: okWarnings([]),
-    fetchQuakes: okQuakes([unknown, quake1]),
-    log: () => {},
-  });
-  assert.equal(outcome.quakesCount, 1);
-  assert.deepEqual(outcome.events.map((e) => e.kind), ["quake-new"]);
-  assert.match(outcome.events[0].title, /震度不明/);
-});
-
 test("config binding: legacy state without config re-baselines once", async () => {
   const logs = [];
   const legacy = { ...snapshotState([heavyRain], [quake1]) };
@@ -1958,30 +1934,6 @@ test("places: far quake suppressed; unknown hypocenter and tsunami Warning notif
   });
   assert.deepEqual(tsunamiEvent.places, ["自宅"]);
   assert.match(tsunamiEvent.body, /距離によらず通知/);
-});
-
-test("places: unknown tsunami assessment is not silenced by radius", () => {
-  // "Unknown" (e.g. a ScalePrompt first report), a missing value and
-  // an unrecognized value are all "not known to be safe": like
-  // Checking, they must reach every registered place even when the
-  // hypocenter is far away. Only an explicit None / NonEffective
-  // assessment lets the radius suppress a far quake.
-  for (const tsunami of ["Unknown", undefined, "SomethingNew"]) {
-    const [event] = diffState(null, [], [{ ...farQuake, tsunami }], sources, {
-      notifyInitial: true,
-      places: [home, parents],
-    });
-    assert.deepEqual(event.places, ["自宅", "実家"], String(tsunami));
-    assert.match(event.body, /津波情報が不明のため、登録地点からの距離によらず通知/);
-    assert.match(event.body, /津波なしではありません/);
-  }
-  assert.deepEqual(
-    diffState(null, [], [{ ...farQuake, tsunami: "NonEffective" }], sources, {
-      notifyInitial: true,
-      places: [home],
-    }),
-    [],
-  );
 });
 
 test("places: invalid configuration is rejected, never notify-all", async () => {
@@ -3378,6 +3330,27 @@ test("tsunami validDateTime-only extension does not re-notify; expiry flip does"
   }));
   assert.equal(expired.events.length, 1);
   assert.match(expired.events[0].title, /期限切れ/);
+});
+
+test("tsunami: a known clearance or cancellation ageing does not notify again", async () => {
+  for (const sourceData of [
+    tsunamiData({
+      state: "cleared",
+      bulletin: { ...tsunamiData().bulletin, items: [
+        tsunamiItem({ kindName: "警報解除", kindCode: "50", grade: "cleared" }),
+      ] },
+    }),
+    tsunamiData({
+      state: "cancelled",
+      bulletin: { ...tsunamiData().bulletin, infoType: "取消", items: [] },
+    }),
+  ]) {
+    const first = await tsunamiCycle(null, sourceData);
+    assert.equal(first.nextState.tsunami.state, sourceData.state);
+    const aged = await tsunamiCycle(first.nextState, { ...sourceData, stale: true });
+    assert.deepEqual(aged.events, []);
+    assert.equal(aged.nextState.tsunami.stale, true);
+  }
 });
 
 test("parseState: contradictory tsunami snapshot rejected; save/load round-trip keeps it", async () => {

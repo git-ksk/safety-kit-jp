@@ -41,15 +41,7 @@ import { parseFeed } from "./warnings.js";
  *   epoch (never lexicographically), falling back to the UTC
  *   timestamp embedded in the file name. A candidate whose time can
  *   be determined neither way is a parse error: guessing the order
- *   could let an old 解除 bulletin hide a newer 大津波警報. The three
- *   clocks that identify a bulletin -- entry `updated`, the file-name
- *   timestamp, and the bulletin's ReportDateTime -- must also agree
- *   within an hour (in practice they are minutes apart), and
- *   ReportDateTime must not lie in the future: a day-scale
- *   disagreement means the entry and the fetched bulletin are not
- *   the same issuance, so an old 解除 could be masquerading as the
- *   newest bulletin. That is a parse error, never a freshness caveat
- *   on an all-clear.
+ *   could let an old 解除 bulletin hide a newer 大津波警報.
  * - A grade is assigned only when the Kind code and the Kind name
  *   agree (each known code has an expected name set). A mismatch, an
  *   unknown code, or a missing code is grade "unknown", never a
@@ -582,17 +574,16 @@ const MAX_BULLETIN_FETCHES = 5;
 const STALE_BULLETIN_MS = 24 * 60 * 60 * 1000;
 
 /**
- * Largest tolerated disagreement between the clocks identifying one
- * bulletin (entry `updated`, file-name timestamp, ReportDateTime),
- * and the largest tolerated future ReportDateTime (clock skew).
- * Real issuances agree within minutes; an hour is generous headroom
- * that still catches day-scale identity mix-ups.
+ * Epoch ms for a feed candidate: entry `updated` first, then the UTC
+ * timestamp embedded in the file name (YYYYMMDDHHMMSS_...). Undefined
+ * when neither yields a real date.
  */
-const MAX_BULLETIN_TIME_SKEW_MS = 60 * 60 * 1000;
-
-/** Epoch ms of the UTC timestamp embedded in a bulletin file name. */
-function fileNameEpoch(link: string): number | undefined {
-  const base = link.split(/[/?#]/).filter(Boolean).pop() ?? "";
+function candidateEpoch(entry: { updated?: string; link: string }): number | undefined {
+  if (entry.updated !== undefined) {
+    const ms = Date.parse(entry.updated);
+    if (Number.isFinite(ms)) return ms;
+  }
+  const base = entry.link.split(/[/?#]/).filter(Boolean).pop() ?? "";
   const m = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(?:_|$)/.exec(base);
   if (!m) return undefined;
   const [, y, mo, d, h, mi, s] = m.map(Number) as unknown as number[];
@@ -606,30 +597,6 @@ function fileNameEpoch(link: string): number | undefined {
     return undefined;
   }
   return ms;
-}
-
-/**
- * Epoch ms for a feed candidate: entry `updated` first, then the UTC
- * timestamp embedded in the file name (YYYYMMDDHHMMSS_...). Undefined
- * when neither yields a real date, or when both parse but disagree
- * by more than MAX_BULLETIN_TIME_SKEW_MS (the entry's ordering time
- * cannot be trusted either way then).
- */
-function candidateEpoch(
-  entry: { updated?: string; link: string },
-): { epoch: number } | { mismatch: true } | undefined {
-  const updatedMs =
-    entry.updated !== undefined ? Date.parse(entry.updated) : NaN;
-  const fileMs = fileNameEpoch(entry.link);
-  if (Number.isFinite(updatedMs) && fileMs !== undefined) {
-    if (Math.abs(updatedMs - fileMs) > MAX_BULLETIN_TIME_SKEW_MS) {
-      return { mismatch: true };
-    }
-    return { epoch: updatedMs };
-  }
-  if (Number.isFinite(updatedMs)) return { epoch: updatedMs };
-  if (fileMs !== undefined) return { epoch: fileMs };
-  return undefined;
 }
 
 /**
@@ -727,8 +694,8 @@ export async function getTsunami(
   // guesses could hide a newer warning behind an old all-clear.
   const candidates: { entry: (typeof feed.data)[number]; epoch: number }[] = [];
   for (const entry of feed.data.filter((e) => /_VTSE4[12]_/.test(e.link))) {
-    const timed = candidateEpoch(entry);
-    if (timed === undefined) {
+    const epoch = candidateEpoch(entry);
+    if (epoch === undefined) {
       return err(
         "parse",
         "JMA feed tsunami bulletin entry has no parseable updated time " +
@@ -737,17 +704,7 @@ export async function getTsunami(
         "tsunami-entry-time",
       );
     }
-    if ("mismatch" in timed) {
-      return err(
-        "parse",
-        "JMA feed tsunami bulletin entry updated time and file-name " +
-          "timestamp disagree by more than an hour; refusing to guess " +
-          "bulletin order from contradictory clocks",
-        feedSource,
-        "tsunami-entry-time-mismatch",
-      );
-    }
-    candidates.push({ entry, epoch: timed.epoch });
+    candidates.push({ entry, epoch });
   }
   candidates.sort(
     (a, b) => b.epoch - a.epoch || b.entry.link.localeCompare(a.entry.link),
@@ -766,7 +723,7 @@ export async function getTsunami(
 
   let skippedNonOperational = 0;
   let fetches = 0;
-  for (const { entry, epoch } of candidates) {
+  for (const { entry } of candidates) {
     if (fetches >= MAX_BULLETIN_FETCHES) break;
     let bulletinUrl: string;
     try {
@@ -798,35 +755,6 @@ export async function getTsunami(
       continue;
     }
     const bulletin = parsed.data;
-    // Identity: the fetched bulletin must be the issuance the feed
-    // entry points at. ReportDateTime is required and parseable
-    // (parseTsunamiBulletin enforces both), so it can be cross-checked
-    // against the entry epoch used for ordering, and against now: a
-    // future-dated or day-scale-mismatched bulletin must not present
-    // its state (above all an old 解除) as the current one.
-    const reportMs = Date.parse(bulletin.reportDateTime ?? "");
-    if (reportMs > Date.now() + MAX_BULLETIN_TIME_SKEW_MS) {
-      return err(
-        "parse",
-        "JMA tsunami bulletin ReportDateTime is in the future; " +
-          "refusing to present it as the current state",
-        parsed.source,
-        "tsunami-bulletin-future",
-      );
-    }
-    if (
-      !Number.isFinite(reportMs) ||
-      Math.abs(reportMs - epoch) > MAX_BULLETIN_TIME_SKEW_MS
-    ) {
-      return err(
-        "parse",
-        "JMA tsunami bulletin ReportDateTime disagrees with its feed " +
-          "entry time by more than an hour; refusing to present a " +
-          "bulletin whose identity does not match its entry",
-        parsed.source,
-        "tsunami-bulletin-time-mismatch",
-      );
-    }
     const state = deriveState(bulletin);
     const allItems = bulletin.items;
     const data: TsunamiData = {

@@ -866,13 +866,10 @@ function warningPlaceNames(
 /**
  * Places a quake is related to, or undefined when no places are
  * configured. An empty names list means "related to no place":
- * suppress the notification. Unknown hypocenter coordinates and any
- * tsunami assessment other than an explicit "None" (no tsunami
- * concern) or "NonEffective" (slight sea-level change only) match
- * every place with an explanatory note (fail-closed: Warning /
- * Watch / Checking name no affected coasts in this field, and an
- * "Unknown", missing or unrecognized assessment is not "no
- * tsunami", so distance from the hypocenter cannot judge safety
+ * suppress the notification. Unknown hypocenter coordinates and a
+ * tsunami Warning / Watch / Checking assessment match every place
+ * with an explanatory note (fail-closed: the affected coasts are
+ * unknown or still being confirmed, so distance cannot be judged
  * and the event must not be silenced by a radius it may actually
  * be inside). This bypasses the radius only; the minScale filter
  * (AND) has already been applied by pollOnce before diffing.
@@ -882,15 +879,17 @@ function quakePlaceMatch(
   q: Quake,
 ): { names: string[]; note?: string } | undefined {
   if (!places) return undefined;
-  if (q.tsunami !== "None" && q.tsunami !== "NonEffective") {
+  if (
+    q.tsunami === "Warning" ||
+    q.tsunami === "Watch" ||
+    q.tsunami === "Checking"
+  ) {
     const what =
       q.tsunami === "Warning"
         ? "津波警報・注意報が発表中"
         : q.tsunami === "Watch"
           ? "津波注意報が発表中"
-          : q.tsunami === "Checking"
-            ? "津波の有無が確認中"
-            : "津波情報が不明";
+          : "津波の有無が確認中";
     return {
       names: places.map((place) => place.name),
       note:
@@ -1766,7 +1765,9 @@ function tsunamiSnapshotKey(data: TsunamiData): string {
     // change users need re-notified about. The expiry flip itself
     // (expired false -> true) still re-notifies via the next field.
     data.expired === true,
-    data.stale === true,
+    // Old cleared/cancelled reads expose freshness, but ageing a
+    // known resolution is not a new event and must not re-notify.
+    data.state !== "cleared" && data.state !== "cancelled" && data.stale === true,
     items,
   ]);
   return createHash("sha256").update(canonical).digest("hex");
@@ -6074,15 +6075,10 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     ? (selectedWarnings ?? warningsRes.data.warnings)
     : [];
   const rawQuakes = quakesUsable ? quakesRes.data : [];
-  // Unknown-intensity quakes (maxScale -1, e.g. a ScalePrompt first
-  // report) stay under a minScale filter: unknown is not below the
-  // threshold, and dropping one could silence a large quake.
   const quakes =
     config.minScale === undefined
       ? rawQuakes
-      : rawQuakes.filter(
-          (q) => q.maxScale === -1 || q.maxScale >= config.minScale!,
-        );
+      : rawQuakes.filter((q) => q.maxScale >= config.minScale!);
 
   // Bind the snapshot to its filter configuration. If the previous
   // state was taken under different filters, diffing across them

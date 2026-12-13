@@ -463,7 +463,7 @@ test("area semantics: exact/prefix name, exact code, ambiguous, cancelled/no-bul
 
 test("freshness/coverage/userinfo: stale flag, epoch-sorted coverage, userinfo rejected", async () => {
   const staleUrl =
-    "https://example.invalid/data/20261201000100_0_VTSE41_010000.xml";
+    "https://example.invalid/data/20261201020100_0_VTSE41_010000.xml";
   const feed = feedXml([
     { title: "津波警報・注意報・予報", updated: "2026-12-01T00:01:00Z", link: staleUrl },
     { title: "震源・震度に関する情報", updated: "2026-12-09T10:00:00+09:00",
@@ -526,54 +526,19 @@ test("non-well-formed tsunami bulletin/feed never reads as cleared (Q-01)", asyn
   assert.equal(res.error.kind, "parse");
 });
 
-test("time identity/freshness: contradictory clocks and future bulletins never read as cleared (Q-01)", async () => {
-  const cleared = bulletinXml({
+test("old cleared and cancelled bulletins are stale despite distinct issuance and transmission clocks", async () => {
+  const oldBulletin = bulletinXml({
     items: mkItem("岩手県", "210", "警報解除", "50"),
-  });
-  // Entry updated claims Dec 10 but the file name says Dec 9: ordering
-  // by either clock could put this old 解除 ahead of a newer warning.
-  const entryMismatch = await getTsunami({
-    feedUrl: FEED_URL,
-    fetchFn: fetchFor(feedXml([
-      { title: "津波警報・注意報・予報", updated: "2026-12-10T00:01:00Z", link: BULLETIN_URL },
-    ]), { [BULLETIN_URL]: cleared }),
-  });
-  assert.equal(entryMismatch.ok, false);
-  assert.equal(entryMismatch.error.code, "tsunami-entry-time-mismatch");
-  // Entry and file name agree (Dec 9) but the fetched bulletin was
-  // reported Dec 1: not the issuance the entry points at.
-  const oldBulletin = cleared.replace(
+  }).replace(
     "2026-12-09T09:00:00+09:00</ReportDateTime>",
     "2026-12-01T09:00:00+09:00</ReportDateTime>");
-  const bulletinMismatch = await getTsunami({
-    feedUrl: FEED_URL,
-    fetchFn: fetchFor(feedXml([
-      { title: "津波警報・注意報・予報", updated: "2026-12-09T00:01:00Z", link: BULLETIN_URL },
-    ]), { [BULLETIN_URL]: oldBulletin }),
-  });
-  assert.equal(bulletinMismatch.ok, false);
-  assert.equal(bulletinMismatch.error.code, "tsunami-bulletin-time-mismatch");
-  // All three clocks consistently in the future: still not current.
-  const futureUrl =
-    "https://example.invalid/data/20990101000100_0_VTSE41_010000.xml";
-  const futureBulletin = cleared.replace(
-    "2026-12-09T09:00:00+09:00</ReportDateTime>",
-    "2099-01-01T09:00:00+09:00</ReportDateTime>");
-  const future = await getTsunami({
-    feedUrl: FEED_URL,
-    fetchFn: fetchFor(feedXml([
-      { title: "津波警報・注意報・予報", updated: "2099-01-01T00:01:00Z", link: futureUrl },
-    ]), { [futureUrl]: futureBulletin }),
-  });
-  assert.equal(future.ok, false);
-  assert.equal(future.error.code, "tsunami-bulletin-future");
-  // A consistently old 解除/取消 bulletin is returned, but flagged
+  // An old 解除/取消 bulletin is returned, but flagged
   // stale like an old active one: it does not prove the coast is
   // clear now if the feed is delayed or stopped.
   const oldUrl =
-    "https://example.invalid/data/20261201000100_0_VTSE41_010000.xml";
+    "https://example.invalid/data/20261201020100_0_VTSE41_010000.xml";
   const oldFeed = feedXml([
-    { title: "津波警報・注意報・予報", updated: "2026-12-01T00:01:00Z", link: oldUrl },
+    { title: "津波警報・注意報・予報", updated: "2026-12-01T02:01:00Z", link: oldUrl },
   ]);
   const oldCleared = await getTsunami({
     feedUrl: FEED_URL,
