@@ -313,7 +313,12 @@ test("shelters prints nearest hits in distance order with attribution", () => {
     assert.match(hit, /\[(指定緊急避難場所|指定避難所)\]/);
     // Unknown pet status is labeled unknown, never implied not-allowed.
     assert.match(hit, /ペット同行: (不明（未確認）|可|不可)/);
+    // Legacy bundled rows carry no condition columns: 未収録 (unknown),
+    // never 記載なし (which would claim the source field was blank).
+    assert.match(hit, /備考: 未収録/);
+    assert.doesNotMatch(hit, /記載なし/);
   }
+  assert.match(r.stdout, /記載なし・未収録は条件がないことや開設中を意味しません/);
   assert.match(r.stdout, /出典: .*国土地理院/);
   assert.match(r.stdout, new RegExp(`データ取得日: ${ISO_TIME.source}`));
   assert.match(r.stdout, /不明・未表示は同行不可を意味しません/);

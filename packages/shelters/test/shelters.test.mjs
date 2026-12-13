@@ -456,3 +456,68 @@ test("nationwide cache never relabels old shelters after a dataset replacement",
   assert.equal(after.data.manifest.retrievedAt, newDate);
   assert.equal(after.source.retrievedAt, newDate);
 });
+
+test("hits always carry designation conditions; absence is not-collected", () => {
+  const res = searchShelters({ lat: 35.4657, lon: 139.6223, records });
+  assert.equal(res.ok, true);
+  const emergency = res.data.hits.find((h) => h.commonId === "E1");
+  assert.deepEqual(emergency.conditions, {
+    remarks: { status: "not-collected" },
+    acceptedPersons: { status: "not-applicable" },
+    mayorNotes: { status: "not-applicable" },
+  });
+  const shelter = res.data.hits.find((h) => h.commonId === "S1");
+  assert.deepEqual(shelter.conditions, {
+    remarks: { status: "not-collected" },
+    acceptedPersons: { status: "not-collected" },
+    mayorNotes: { status: "not-collected" },
+  });
+});
+
+test("stated conditions pass through verbatim and are not aliased", () => {
+  const conditions = {
+    remarks: { status: "stated", text: "洪水時は2階以上" },
+    acceptedPersons: { status: "not-applicable" },
+    mayorNotes: { status: "not-applicable" },
+  };
+  const injected = [{ ...records[0], conditions }];
+  const res = searchShelters({ lat: 35.4657, lon: 139.6223, records: injected });
+  assert.equal(res.ok, true);
+  assert.deepEqual(res.data.hits[0].conditions, conditions);
+  res.data.hits[0].conditions.remarks.text = "改変";
+  assert.equal(conditions.remarks.text, "洪水時は2階以上");
+});
+
+test("malformed injected conditions are invalid-input, never 記載なし", () => {
+  const badConditions = [
+    { remarks: { status: "stated", text: "  " }, acceptedPersons: { status: "not-applicable" }, mayorNotes: { status: "not-applicable" } },
+    { remarks: { status: "not-stated", text: "x" }, acceptedPersons: { status: "not-applicable" }, mayorNotes: { status: "not-applicable" } },
+    { remarks: { status: "unknown" }, acceptedPersons: { status: "not-applicable" }, mayorNotes: { status: "not-applicable" } },
+    // Emergency designation cannot claim shelter-only fields.
+    { remarks: { status: "not-stated" }, acceptedPersons: { status: "stated", text: "要配慮者" }, mayorNotes: { status: "not-applicable" } },
+    "備考テキスト",
+  ];
+  for (const conditions of badConditions) {
+    const res = searchShelters({
+      lat: 35.4657, lon: 139.6223,
+      records: [{ ...records[0], conditions }],
+    });
+    assert.equal(res.ok, false, JSON.stringify(conditions));
+    assert.equal(res.error.kind, "invalid-input");
+    assert.match(res.error.message, /conditions/);
+  }
+  // Shelter designation hiding behind not-applicable is rejected too.
+  const shelterRes = searchShelters({
+    lat: 35.4657, lon: 139.6223,
+    records: [{
+      ...records[2],
+      conditions: {
+        remarks: { status: "not-stated" },
+        acceptedPersons: { status: "not-applicable" },
+        mayorNotes: { status: "not-stated" },
+      },
+    }],
+  });
+  assert.equal(shelterRes.ok, false);
+  assert.equal(shelterRes.error.kind, "invalid-input");
+});

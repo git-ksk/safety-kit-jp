@@ -32,7 +32,10 @@ export {
   USER_AGENT,
   disasterTypesFromMask,
   err,
+  isShelterConditions,
+  notCollectedShelterConditions,
   ok,
+  resolveShelterConditions,
   resolveTimeoutMs,
 } from "./types.js";
 export type {
@@ -40,6 +43,8 @@ export type {
   FetchError,
   FetchFn,
   Result,
+  ShelterConditionField,
+  ShelterConditions,
   ShelterKind,
   ShelterRecord,
   SourceInfo,

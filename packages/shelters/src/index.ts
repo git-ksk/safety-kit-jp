@@ -3,9 +3,12 @@ import {
   DISASTER_TYPE_BIT,
   disasterTypesFromMask,
   err,
+  isShelterConditions,
   ok,
+  resolveShelterConditions,
   type DisasterType,
   type Result,
+  type ShelterConditions,
   type ShelterRecord,
   type SourceInfo,
 } from "@safety-kit-jp/core";
@@ -16,12 +19,17 @@ import {
   loadPetStatus,
   loadPrefectureRows,
   petStatusForShelter,
+  shelterConditionsFromRow,
   type DataManifest,
   type PetAccompaniment,
   type PetStatusRecord,
 } from "@safety-kit-jp/data";
 
-export type { SourceInfo } from "@safety-kit-jp/core";
+export type {
+  ShelterConditionField,
+  ShelterConditions,
+  SourceInfo,
+} from "@safety-kit-jp/core";
 export type {
   PetAccompaniment,
   PetAccompanimentStatus,
@@ -40,6 +48,18 @@ export type {
 
 export interface ShelterHit extends ShelterRecord {
   distanceKm: number;
+  /**
+   * Designation conditions （備考・受入対象者・その他市町村長が
+   * 必要と認める事項） of this designation, always present on a hit:
+   * "stated" carries the verbatim source text, "not-stated" is a
+   * blank source field （記載なし — not "no condition" and not
+   * "open"), "not-applicable" is a field the official schema does
+   * not have for this kind, and "not-collected" means this dataset
+   * generation did not carry the field (unknown). Conditions are
+   * per designation: hits sharing a facility or commonId keep
+   * separate conditions and must not be merged by commonId alone.
+   */
+  conditions: ShelterConditions;
   /**
    * Pet-accompaniment （ペット同行） status from the sourced overlay in
    * @safety-kit-jp/data. "unknown" means no official record was found —
@@ -185,6 +205,7 @@ function loadAllRecords(
         prefecture: res.data.prefecture,
         municipality: row[6],
         commonId: row[7],
+        conditions: shelterConditionsFromRow(row),
       });
     }
   }
@@ -310,6 +331,13 @@ export function searchShelters(
           (t) => !(DISASTER_TYPES as readonly string[]).includes(t),
         )
       ) return bad("disasterTypes");
+      // Conditions, when injected, must be a valid shape for the
+      // kind: a malformed field must not read as 記載なし or hide an
+      // acceptance limit behind not-applicable.
+      if (
+        r.conditions !== undefined &&
+        !isShelterConditions(r.conditions, r.kind)
+      ) return bad("conditions");
     }
   }
   if (
@@ -464,8 +492,16 @@ export function searchShelters(
     if (options.petAccompanied && pet.status !== "allowed") continue;
     // Copy disasterTypes: hits must not alias the (possibly cached
     // or caller-owned) record array, or mutating a hit would
-    // rewrite the designation later searches filter on.
-    hits.push({ ...r, disasterTypes: [...r.disasterTypes], distanceKm, pet });
+    // rewrite the designation later searches filter on. Conditions
+    // are likewise resolved to a fresh copy, with absence becoming
+    // explicit not-collected (never 記載なし）.
+    hits.push({
+      ...r,
+      disasterTypes: [...r.disasterTypes],
+      conditions: resolveShelterConditions(r),
+      distanceKm,
+      pet,
+    });
   }
   hits.sort((a, b) => a.distanceKm - b.distanceKm);
 

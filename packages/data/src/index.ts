@@ -4,9 +4,12 @@ import { fileURLToPath } from "node:url";
 import {
   DISASTER_TYPES,
   err,
+  notCollectedShelterConditions,
   ok,
   type DisasterType,
   type Result,
+  type ShelterConditionField,
+  type ShelterConditions,
   type ShelterKind,
   type SourceInfo,
 } from "@safety-kit-jp/core";
@@ -37,8 +40,60 @@ export const PREFECTURES: readonly Readonly<{ code: string; name: string }>[] =
     ),
   );
 
-/** [kind(0=emergency,1=shelter), name, address, lat, lon, disasterMask, municipality, commonId] */
-export type ShelterRow = [number, string, string, number, number, number, string, string];
+/**
+ * Bundled shelter row, versioned by length. The first 8 columns keep
+ * their legacy meaning in every version, so older readers that only
+ * know v1 keep working on v2 files (they ignore the tail):
+ *   v1 (8):  [kind, name, address, lat, lon, disasterMask, municipality, commonId]
+ *   v2 (11): v1 + [remarks, acceptedPersons, mayorNotes]
+ * kind: 0 = 指定緊急避難場所 (emergency), 1 = 指定避難所 (shelter).
+ *
+ * The three v2 condition columns carry the official CSV fields
+ * 備考 / 受入対象者 / その他市町村長が必要と認める事項 verbatim:
+ * a non-blank string is the stated text, "" is a blank source field
+ * （記載なし）, and null is not-applicable (the column does not exist
+ * for that designation kind: acceptedPersons/mayorNotes are
+ * 指定避難所-only, so emergency rows carry null there). A v1 row has
+ * no condition columns at all: its conditions are not-collected
+ * (unknown), never 記載なし. See shelterConditionsFromRow.
+ */
+export type ShelterRowV1 = [number, string, string, number, number, number, string, string];
+export type ShelterRowV2 = [
+  number, string, string, number, number, number, string, string,
+  string, string | null, string | null,
+];
+export type ShelterRow = ShelterRowV1 | ShelterRowV2;
+
+/** Row-format version of a row: 1 = legacy 8 columns, 2 = + conditions. */
+export function shelterRowFormatVersion(row: ShelterRow): 1 | 2 {
+  return row.length === 11 ? 2 : 1;
+}
+
+function conditionFieldFromColumn(
+  value: string | null,
+): ShelterConditionField {
+  if (value === null) return { status: "not-applicable" };
+  if (value.trim().length === 0) return { status: "not-stated" };
+  // Verbatim: presenters must not trim, interpret or widen the text.
+  return { status: "stated", text: value };
+}
+
+/**
+ * Designation conditions carried by one bundled row. Legacy v1 rows
+ * yield not-collected for every applicable field (schema-absent
+ * fields stay not-applicable); v2 rows distinguish stated text,
+ * blank （記載なし） and not-applicable per column. Conditions belong
+ * to this designation row alone: never merge rows by commonId.
+ */
+export function shelterConditionsFromRow(row: ShelterRow): ShelterConditions {
+  const kind: ShelterKind = row[0] === 1 ? "shelter" : "emergency";
+  if (row.length !== 11) return notCollectedShelterConditions(kind);
+  return {
+    remarks: conditionFieldFromColumn(row[8]),
+    acceptedPersons: conditionFieldFromColumn(row[9]),
+    mayorNotes: conditionFieldFromColumn(row[10]),
+  };
+}
 
 export interface DataManifest {
   source: {
@@ -57,6 +112,14 @@ export interface DataManifest {
     skippedShelter: number;
   };
   prefectureCounts: Record<string, number>;
+  /**
+   * Bundled row-format version (1 = legacy 8 columns without
+   * designation conditions, 2 = 11 columns with verbatim condition
+   * fields). Absent in legacy manifests and means 1. A prefecture
+   * file whose rows disagree with the manifest version is a
+   * generation mismatch and fails closed in loadPrefectureRows.
+   */
+  rowFormatVersion?: number;
   rowFormat: string;
   disasterMaskOrder: string[];
 }
@@ -102,12 +165,16 @@ export function loadManifest(dataDir: string = getDataDir()): Result<DataManifes
       typeof manifest.source?.publicPageUrl !== "string" ||
       !manifest.source.publicPageUrl ||
       typeof manifest.retrievedAt !== "string" ||
-      Number.isNaN(Date.parse(manifest.retrievedAt))
+      Number.isNaN(Date.parse(manifest.retrievedAt)) ||
+      (manifest.rowFormatVersion !== undefined &&
+        manifest.rowFormatVersion !== 1 &&
+        manifest.rowFormatVersion !== 2)
     ) {
       return err(
         "parse",
-        `manifest at ${path} lacks source.name, source.publicPageUrl ` +
-          `or a valid retrievedAt date`,
+        `manifest at ${path} lacks source.name, source.publicPageUrl, ` +
+          `a valid retrievedAt date, or declares an unknown ` +
+          `rowFormatVersion (expected 1 or 2)`,
         bundledSource(path),
       );
     }
@@ -226,9 +293,14 @@ export function loadPrefectureRows(
   }
   if (!Array.isArray(o.rows)) return bad("rows must be an array");
   if (o.rows.length === 0) return bad("rows must not be empty");
+  // Row format is versioned by length (8 = v1 legacy, 11 = v2 with
+  // verbatim condition columns). Any other length is an unknown
+  // version: fail closed instead of guessing which columns mean
+  // what. One file is one generation, so lengths must be uniform.
+  let rowVersion: 1 | 2 | null = null;
   for (const [i, row] of o.rows.entries()) {
     if (
-      !Array.isArray(row) || row.length < 8 ||
+      !Array.isArray(row) || (row.length !== 8 && row.length !== 11) ||
       (row[0] !== 0 && row[0] !== 1) ||
       typeof row[1] !== "string" || typeof row[2] !== "string" ||
       typeof row[3] !== "number" || !Number.isFinite(row[3]) ||
@@ -240,6 +312,42 @@ export function loadPrefectureRows(
     ) {
       return bad(`rows[${i}] is not a valid shelter row`);
     }
+    const version = row.length === 11 ? 2 : 1;
+    if (rowVersion === null) rowVersion = version;
+    if (version !== rowVersion) {
+      return bad(
+        `rows mix row-format versions (v${rowVersion} and v${version}); ` +
+          `one prefecture file must be one generation`,
+      );
+    }
+    if (version === 2) {
+      // Condition columns: remarks is always a string ("" = blank);
+      // acceptedPersons/mayorNotes exist only for 指定避難所 rows, so
+      // emergency rows must carry null (not-applicable) there and
+      // shelter rows must carry strings. A null where the field
+      // applies would silently hide an acceptance limit.
+      const [remarks, acceptedPersons, mayorNotes] = row.slice(8) as unknown[];
+      const conditionOk =
+        typeof remarks === "string" &&
+        (row[0] === 0
+          ? acceptedPersons === null && mayorNotes === null
+          : typeof acceptedPersons === "string" &&
+            typeof mayorNotes === "string");
+      if (!conditionOk) {
+        return bad(`rows[${i}] has invalid condition columns for its kind`);
+      }
+    }
+  }
+  // A declared file version must match the rows it contains; an
+  // unknown declared version is never guessed at.
+  if (
+    Object.hasOwn(o, "rowFormatVersion") &&
+    o.rowFormatVersion !== rowVersion
+  ) {
+    return bad(
+      `rowFormatVersion ${JSON.stringify(o.rowFormatVersion)} does not ` +
+        `match the rows (v${rowVersion})`,
+    );
   }
   // Freshness attribution comes from the manifest: its retrievedAt is
   // when the bundled data was retrieved from GSI. Without a readable
@@ -262,6 +370,17 @@ export function loadPrefectureRows(
       Date.parse(o.retrievedAt) !== Date.parse(manifestRes.data.retrievedAt))
   ) {
     return bad("retrievedAt must match the manifest generation");
+  }
+  // Same-generation check for the row format: v2 rows under a legacy
+  // (or v1) manifest, or v1 rows under a v2 manifest, mean a partial
+  // update mixed generations. Reading either as-is could present
+  // not-collected conditions as 記載なし or drop stated ones.
+  const manifestVersion = manifestRes.data.rowFormatVersion ?? 1;
+  if (rowVersion !== manifestVersion) {
+    return bad(
+      `row format v${rowVersion} does not match the manifest ` +
+        `generation (v${manifestVersion})`,
+    );
   }
   return ok(
     { prefecture: pref.name, rows: o.rows as ShelterRow[] },
