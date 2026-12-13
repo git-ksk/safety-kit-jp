@@ -196,6 +196,11 @@ CLIは `safety-kit-jp short-heavy-rain [--json] [--quiet]`、MCPは `get_short_h
 CLIは `safety-kit-jp volcano [--json] [--quiet]`、MCPは `get_volcano_observations`（引数なし）。
 [気象庁の噴火警報・噴火予報（VFVO50）](https://www.data.jma.go.jp/suishin/cgi-bin/catalogue/make_product_page.cgi?id=FunkaKei)の配信履歴を最大4件照会します。対象市町村等は警戒範囲そのものではなく、電文がない場合も現在の警報や安全は判定しません。
 
+### 指定河川洪水予報の照会（通知なし）
+
+CLIは `safety-kit-jp river-flood [--river <河川名または予報区域名>] [--area-code <12桁予報区域コード>] [--json] [--quiet]`。
+気象庁の随時長期フィードから指定河川洪水予報（レベル２〜５氾濫警報等、VXKO）を読み取り、予報区域ごとの最新通常電文を現在状態の候補として、レベル・発表時刻・対象河川・出典・確認範囲とともに表示します。市町村や現在地との対応は推測しません。電文なし・一致なし・古い電文のみ・未確認ありは「氾濫警報なし」「安全」を意味せず、レベル２解除はその予報区域の当該レベル解除のみです。水位周知河川の水位到達情報は対象外です。通知は行いません。
+
 ### 暑さ指数（WBGT）の観測履歴
 
 `safety-kit-jp wbgt --station 43056 --month 202604` または MCP `get_wbgt_observations`（地点番号と日本時間で終了した過去の年月が必須）。[環境省熱中症予防情報サイト](https://www.wbgt.env.go.jp/data_service.php)の地点別CSVを明示した1回だけ取得し、整形して表示します。欠測と未掲載を分け、古い値を現在値と混同しません。実測か推定かはCSVだけでは判別不可。警戒アラート・予測・通知・データ同梱は対象外です。

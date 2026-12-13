@@ -28,7 +28,10 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
   取得上限による未確認あり（incomplete）を「氾濫警報なし／安全」と
   区別し、レベル２解除はその予報区域の当該レベル解除のみを意味する
   旨と、水位周知河川の水位到達情報が対象外である旨を結果に必ず併記
-  する。CLI／MCP／watcher 連携は未了。
+  する。CLI `river-flood`（`--river` 部分一致・`--area-code`
+  12桁完全一致・`--json` / `--quiet`）を追加し、予報区域ごとの
+  最新電文・鮮度注意・電文取消・確認範囲を fail-closed に表示する。
+  MCP／watcher 連携は未了。
 
 - ハザード判定に内水（雨水出水）浸水想定レイヤー（`inland-flood`）を
   追加（core `getHazardAt` / CLI `hazard --layers inland-flood` /
