@@ -700,7 +700,7 @@ function renderSchematicMap(hits, center) {
     els.schematicMap.hidden = false;
     setStatus(
       els.schematicMapNote,
-      `模式図を表示できませんでした: ${e.message}。下の一覧で方角・距離を確認してください。`,
+      `模式図を表示できませんでした: ${e.message}。上の一覧で方角・距離を確認してください。`,
       true,
     );
     return;
@@ -716,7 +716,7 @@ function renderSchematicMap(hits, center) {
       `避難場所の相対位置の模式図。中心が検索地点、上が北、` +
       `外側の円は直線距離${formatDistance(map.scaleKm)}。` +
       `番号付きマーカー${map.points.length}か所（検索結果${hits.length}件）が` +
-      `下の一覧の順番に対応します。道路や地形は表示されません。` +
+      `上の一覧の順番に対応します。道路や地形は表示されません。` +
       `方角と距離は「模式図のテキスト表示」でも確認できます。`,
   });
   // North indicator (north is up by construction).
@@ -797,7 +797,7 @@ function renderSchematicMap(hits, center) {
     els.schematicMapText.append(li);
   }
   const notes = [
-    `外側の円は直線距離${formatDistance(map.scaleKm)}です。番号は下の一覧の順番に対応します。`,
+    `外側の円は直線距離${formatDistance(map.scaleKm)}です。番号は上の一覧の順番に対応します。`,
   ];
   const clampedCount = map.entries.filter((e) => e.clamped).length;
   if (clampedCount > 0) {
@@ -883,7 +883,9 @@ function renderResults(groups, prefName, disasterTypeId, petOnly = false, center
       summary.textContent = `${i + 1}. ${group.name}（条件に合う指定 ${group.members.length}件）`;
       const nearestLabel = document.createElement("span");
       nearestLabel.className = "result-nearest";
-      nearestLabel.textContent = `最寄り：${nearest.name}（${nearest.kindLabel}・${formatDistance(nearest.distanceKm)}）`;
+      nearestLabel.textContent =
+        `住所：${group.address || nearest.address || "住所不明"}／` +
+        `最寄り：${nearest.name}（${nearest.kindLabel}・${formatDistance(nearest.distanceKm)}）`;
       summary.append(nearestLabel);
       const entries = document.createElement("ul");
       for (const hit of group.members) {
