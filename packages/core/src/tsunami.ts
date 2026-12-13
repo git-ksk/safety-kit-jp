@@ -41,7 +41,15 @@ import { parseFeed } from "./warnings.js";
  *   epoch (never lexicographically), falling back to the UTC
  *   timestamp embedded in the file name. A candidate whose time can
  *   be determined neither way is a parse error: guessing the order
- *   could let an old 解除 bulletin hide a newer 大津波警報.
+ *   could let an old 解除 bulletin hide a newer 大津波警報. The three
+ *   clocks that identify a bulletin -- entry `updated`, the file-name
+ *   timestamp, and the bulletin's ReportDateTime -- must also agree
+ *   within an hour (in practice they are minutes apart), and
+ *   ReportDateTime must not lie in the future: a day-scale
+ *   disagreement means the entry and the fetched bulletin are not
+ *   the same issuance, so an old 解除 could be masquerading as the
+ *   newest bulletin. That is a parse error, never a freshness caveat
+ *   on an all-clear.
  * - A grade is assigned only when the Kind code and the Kind name
  *   agree (each known code has an expected name set). A mismatch, an
  *   unknown code, or a missing code is grade "unknown", never a
@@ -190,10 +198,12 @@ export interface TsunamiData {
    */
   expired?: boolean;
   /**
-   * True when an active/forecast bulletin is old (ReportDateTime more
-   * than 24h ago with no future ValidDateTime): the PULL feed may be
-   * delayed/stopped, so presenters must caveat freshness. Heuristic
-   * only; false/absent never proves the state is current.
+   * True when the bulletin is old (ReportDateTime more than 24h ago
+   * with no future ValidDateTime), whatever its state -- including
+   * "cleared" and "cancelled": the PULL feed may be delayed/stopped,
+   * so an old all-clear does not prove the coast is clear now and
+   * presenters must caveat freshness. Heuristic only; false/absent
+   * never proves the state is current.
    */
   stale?: boolean;
   /** Non-operational （訓練/試験） bulletins skipped while searching. */
@@ -568,20 +578,21 @@ export interface GetTsunamiOptions {
 /** Cap on bulletin fetches while skipping 訓練/試験 bulletins. */
 const MAX_BULLETIN_FETCHES = 5;
 
-/** Active/forecast bulletin older than this is flagged stale. */
+/** Bulletin older than this is flagged stale, in any state. */
 const STALE_BULLETIN_MS = 24 * 60 * 60 * 1000;
 
 /**
- * Epoch ms for a feed candidate: entry `updated` first, then the UTC
- * timestamp embedded in the file name (YYYYMMDDHHMMSS_...). Undefined
- * when neither yields a real date.
+ * Largest tolerated disagreement between the clocks identifying one
+ * bulletin (entry `updated`, file-name timestamp, ReportDateTime),
+ * and the largest tolerated future ReportDateTime (clock skew).
+ * Real issuances agree within minutes; an hour is generous headroom
+ * that still catches day-scale identity mix-ups.
  */
-function candidateEpoch(entry: { updated?: string; link: string }): number | undefined {
-  if (entry.updated !== undefined) {
-    const ms = Date.parse(entry.updated);
-    if (Number.isFinite(ms)) return ms;
-  }
-  const base = entry.link.split(/[/?#]/).filter(Boolean).pop() ?? "";
+const MAX_BULLETIN_TIME_SKEW_MS = 60 * 60 * 1000;
+
+/** Epoch ms of the UTC timestamp embedded in a bulletin file name. */
+function fileNameEpoch(link: string): number | undefined {
+  const base = link.split(/[/?#]/).filter(Boolean).pop() ?? "";
   const m = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(?:_|$)/.exec(base);
   if (!m) return undefined;
   const [, y, mo, d, h, mi, s] = m.map(Number) as unknown as number[];
@@ -595,6 +606,30 @@ function candidateEpoch(entry: { updated?: string; link: string }): number | und
     return undefined;
   }
   return ms;
+}
+
+/**
+ * Epoch ms for a feed candidate: entry `updated` first, then the UTC
+ * timestamp embedded in the file name (YYYYMMDDHHMMSS_...). Undefined
+ * when neither yields a real date, or when both parse but disagree
+ * by more than MAX_BULLETIN_TIME_SKEW_MS (the entry's ordering time
+ * cannot be trusted either way then).
+ */
+function candidateEpoch(
+  entry: { updated?: string; link: string },
+): { epoch: number } | { mismatch: true } | undefined {
+  const updatedMs =
+    entry.updated !== undefined ? Date.parse(entry.updated) : NaN;
+  const fileMs = fileNameEpoch(entry.link);
+  if (Number.isFinite(updatedMs) && fileMs !== undefined) {
+    if (Math.abs(updatedMs - fileMs) > MAX_BULLETIN_TIME_SKEW_MS) {
+      return { mismatch: true };
+    }
+    return { epoch: updatedMs };
+  }
+  if (Number.isFinite(updatedMs)) return { epoch: updatedMs };
+  if (fileMs !== undefined) return { epoch: fileMs };
+  return undefined;
 }
 
 /**
@@ -692,8 +727,8 @@ export async function getTsunami(
   // guesses could hide a newer warning behind an old all-clear.
   const candidates: { entry: (typeof feed.data)[number]; epoch: number }[] = [];
   for (const entry of feed.data.filter((e) => /_VTSE4[12]_/.test(e.link))) {
-    const epoch = candidateEpoch(entry);
-    if (epoch === undefined) {
+    const timed = candidateEpoch(entry);
+    if (timed === undefined) {
       return err(
         "parse",
         "JMA feed tsunami bulletin entry has no parseable updated time " +
@@ -702,7 +737,17 @@ export async function getTsunami(
         "tsunami-entry-time",
       );
     }
-    candidates.push({ entry, epoch });
+    if ("mismatch" in timed) {
+      return err(
+        "parse",
+        "JMA feed tsunami bulletin entry updated time and file-name " +
+          "timestamp disagree by more than an hour; refusing to guess " +
+          "bulletin order from contradictory clocks",
+        feedSource,
+        "tsunami-entry-time-mismatch",
+      );
+    }
+    candidates.push({ entry, epoch: timed.epoch });
   }
   candidates.sort(
     (a, b) => b.epoch - a.epoch || b.entry.link.localeCompare(a.entry.link),
@@ -721,7 +766,7 @@ export async function getTsunami(
 
   let skippedNonOperational = 0;
   let fetches = 0;
-  for (const { entry } of candidates) {
+  for (const { entry, epoch } of candidates) {
     if (fetches >= MAX_BULLETIN_FETCHES) break;
     let bulletinUrl: string;
     try {
@@ -753,6 +798,35 @@ export async function getTsunami(
       continue;
     }
     const bulletin = parsed.data;
+    // Identity: the fetched bulletin must be the issuance the feed
+    // entry points at. ReportDateTime is required and parseable
+    // (parseTsunamiBulletin enforces both), so it can be cross-checked
+    // against the entry epoch used for ordering, and against now: a
+    // future-dated or day-scale-mismatched bulletin must not present
+    // its state (above all an old 解除) as the current one.
+    const reportMs = Date.parse(bulletin.reportDateTime ?? "");
+    if (reportMs > Date.now() + MAX_BULLETIN_TIME_SKEW_MS) {
+      return err(
+        "parse",
+        "JMA tsunami bulletin ReportDateTime is in the future; " +
+          "refusing to present it as the current state",
+        parsed.source,
+        "tsunami-bulletin-future",
+      );
+    }
+    if (
+      !Number.isFinite(reportMs) ||
+      Math.abs(reportMs - epoch) > MAX_BULLETIN_TIME_SKEW_MS
+    ) {
+      return err(
+        "parse",
+        "JMA tsunami bulletin ReportDateTime disagrees with its feed " +
+          "entry time by more than an hour; refusing to present a " +
+          "bulletin whose identity does not match its entry",
+        parsed.source,
+        "tsunami-bulletin-time-mismatch",
+      );
+    }
     const state = deriveState(bulletin);
     const allItems = bulletin.items;
     const data: TsunamiData = {
@@ -767,8 +841,11 @@ export async function getTsunami(
     if (bulletin.validDateTime) {
       data.expired = Date.parse(bulletin.validDateTime) < Date.now();
     }
+    // Stale applies to every state: an old 解除/取消 bulletin in a
+    // delayed or stopped feed is not proof of the current state
+    // either, so cleared/cancelled get the same freshness caveat as
+    // active/forecast/unknown.
     if (
-      (state === "active" || state === "forecast-only" || state === "unknown") &&
       bulletin.reportDateTime &&
       Date.now() - Date.parse(bulletin.reportDateTime) > STALE_BULLETIN_MS &&
       !(
