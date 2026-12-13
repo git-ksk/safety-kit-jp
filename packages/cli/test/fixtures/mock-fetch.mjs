@@ -112,7 +112,7 @@ function bulletinXml(items, municipalityItems = MUNICIPALITY_ITEMS) {
         `<Area><Name>横浜市</Name><Code>1410030</Code></Area></Item>`);
   return (
     `<?xml version="1.0" encoding="UTF-8"?>` +
-    `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title></Control>` +
+    `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title><Status>通常</Status></Control>` +
     `<Head><Title>警戒・注意事項集約定時通報</Title>` +
     `<ReportDateTime>2026-12-09T08:30:00+09:00</ReportDateTime></Head>` +
     `<Body><Warning type="気象警報・注意報（府県予報区等）">` +

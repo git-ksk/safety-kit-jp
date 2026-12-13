@@ -351,7 +351,7 @@ test("parseWarningBulletin fails closed when the bulletin names no areas", () =>
   // watcher would fabricate 解除 notices for every active warning.
   const emptyBlock =
     `<?xml version="1.0" encoding="UTF-8"?>` +
-    `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title></Control>` +
+    `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title><Status>通常</Status></Control>` +
     `<Head><ReportDateTime>2026-12-09T08:30:00+09:00</ReportDateTime></Head>` +
     `<Body><Warning type="気象警報・注意報（府県予報区等）"></Warning></Body></Report>`;
   const res = parseWarningBulletin(emptyBlock, "https://example.invalid/b.xml");
@@ -380,7 +380,7 @@ const FEED_XML =
   `<link href="https://www.data.jma.go.jp/developer/xml/data/test_VPWS50.xml"/></entry></feed>`;
 const BULLETIN_XML =
   `<?xml version="1.0" encoding="UTF-8"?>` +
-  `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title></Control>` +
+  `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title><Status>通常</Status></Control>` +
   `<Head><Title>集約</Title><ReportDateTime>2026-12-09T08:30:00+09:00</ReportDateTime></Head>` +
   `<Body><Warning type="気象警報・注意報（府県予報区等）">` +
   `<Item><Kind><Name>大雨警報</Name><Code>03</Code><Status>発表</Status></Kind>` +
@@ -516,7 +516,7 @@ test("core entries reject null/non-object options as invalid-input, never throw"
 // and explicit 発表警報・注意報はなし items for all-clear municipalities.
 const MUNICIPALITY_BULLETIN_XML =
   `<?xml version="1.0" encoding="UTF-8"?>` +
-  `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title></Control>` +
+  `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title><Status>通常</Status></Control>` +
   `<Head><Title>集約</Title><ReportDateTime>2026-12-09T15:10:00+09:00</ReportDateTime></Head>` +
   `<Body>` +
   `<Warning type="気象警報・注意報（府県予報区等）">` +
@@ -597,7 +597,9 @@ test("parseWarningBulletin: absent municipality block stays absent, malformed bl
   assert.equal(noMuni.data.municipalities, undefined);
 
   const wrap = (body) =>
-    `<Report><Head><ReportDateTime>2026-12-09T15:10:00+09:00</ReportDateTime></Head>` +
+    `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title>` +
+    `<Status>通常</Status></Control>` +
+    `<Head><ReportDateTime>2026-12-09T15:10:00+09:00</ReportDateTime></Head>` +
     `<Body>${body}</Body></Report>`;
   const forecast =
     `<Warning type="気象警報・注意報（府県予報区等）">` +
@@ -607,7 +609,7 @@ test("parseWarningBulletin: absent municipality block stays absent, malformed bl
   const muniOnly = parseWarningBulletin(
     wrap(
       `<Warning type="気象警報・注意報（市町村等）">` +
-        `<Item><Kind><Name>大雨警報</Name><Code>03</Code></Kind>` +
+        `<Item><Kind><Name>大雨警報</Name><Code>03</Code><Status>発表</Status></Kind>` +
         `<Area><Name>横浜市</Name><Code>1410030</Code></Area></Item></Warning>`,
     ),
     "https://example.invalid/b.xml",
@@ -772,7 +774,7 @@ test("warningAreaMatches matches name substring or code prefix only", () => {
 // silently matched together.
 const DUPLICATE_NAME_BULLETIN_XML =
   `<?xml version="1.0" encoding="UTF-8"?>` +
-  `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title></Control>` +
+  `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title><Status>通常</Status></Control>` +
   `<Head><Title>集約</Title><ReportDateTime>2026-12-09T15:10:00+09:00</ReportDateTime></Head>` +
   `<Body>` +
   `<Warning type="気象警報・注意報（府県予報区等）">` +
@@ -1029,7 +1031,10 @@ test("parseQuakes validates maxScale domain and time, trims strings", () => {
 test("parseWarningBulletin does not confuse malformed Kind or XML with explicit no-warning", () => {
   const area = "<Area><Name>神奈川県</Name><Code>140000</Code></Area>";
   const bulletin = (kind) =>
-    '<Report><Body><Warning type="気象警報・注意報（府県予報区等）">' +
+    '<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title>' +
+    '<Status>通常</Status></Control>' +
+    '<Head><ReportDateTime>2026-12-13T09:00:00+09:00</ReportDateTime></Head>' +
+    '<Body><Warning type="気象警報・注意報（府県予報区等）">' +
     '<Item>' + kind + area + '</Item></Warning></Body></Report>';
   const good = bulletin("<Kind><Status>発表警報・注意報はなし</Status></Kind>");
   const valid = parseWarningBulletin(good, "https://example.invalid/b.xml");
@@ -1047,7 +1052,7 @@ test("parseWarningBulletin does not confuse malformed Kind or XML with explicit 
     assert.equal(result.ok, false);
     assert.equal(result.error.kind, "parse");
   }
-  const cancelled = good.replace("<Report>", "<Report><Head><InfoType>取消</InfoType></Head>");
+  const cancelled = good.replace("<Head>", "<Head><InfoType>取消</InfoType>");
   assert.equal(parseWarningBulletin(cancelled, "https://example.invalid/b.xml").ok, false);
 });
 
@@ -1070,8 +1075,8 @@ test("getWarnings orders Atom candidates and refuses a newest training bulletin"
     '<updated>' + when + '</updated><link href="/' + path + '"/></entry>';
   const old = entry("old.xml", "2026-12-08T09:00:00+09:00");
   const current = entry("current.xml", "2026-12-09T09:00:00+09:00");
-  const training = BULLETIN_XML.replace("</Control>", "<Status>訓練</Status></Control>");
-  const normal = BULLETIN_XML.replace("</Control>", "<Status>通常</Status></Control>");
+  const training = BULLETIN_XML.replace("<Status>通常</Status>", "<Status>訓練</Status>");
+  const normal = BULLETIN_XML;
   const seen = [];
   const get = (feed, replies) => getWarnings({
     fetchFn: async (url) => {
@@ -1116,6 +1121,132 @@ test("parseFeed refuses non-well-formed XML instead of recovering older entries 
   ]) {
     const result = parseFeed(malformed);
     assert.equal(result.ok, false);
+    assert.equal(result.error.kind, "parse");
+  }
+});
+
+test("parseWarningBulletin rejects cleared/unknown Kind Status and contradictory items (Q-01)", () => {
+  const item = (kind, name = "神奈川県", code = "140000") =>
+    `<Item>${kind}<Area><Name>${name}</Name><Code>${code}</Code></Area></Item>`;
+  const named = (status, name = "大雨警報", code = "03") =>
+    `<Kind><Name>${name}</Name><Code>${code}</Code>` +
+    (status === undefined ? "" : `<Status>${status}</Status>`) +
+    `</Kind>`;
+  const none = "<Kind><Status>発表警報・注意報はなし</Status></Kind>";
+  const bulletin = (items, head = "", control = undefined) =>
+    "<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title>" +
+    (control ?? "<Status>通常</Status>") +
+    "</Control><Head>" +
+    head +
+    "<ReportDateTime>2026-12-13T09:00:00+09:00</ReportDateTime></Head>" +
+    '<Body><Warning type="気象警報・注意報（府県予報区等）">' +
+    items +
+    "</Warning></Body></Report>";
+  const parse = (xml) => parseWarningBulletin(xml, "https://example.invalid/b.xml");
+
+  // Active statuses and several kinds for one area (separate items) stay valid.
+  const active = parse(
+    bulletin(
+      item(named("発表")) +
+        item(named("継続", "強風注意報", "15")) +
+        item(none, "上川地方", "012010"),
+    ),
+  );
+  assert.equal(active.ok, true);
+  assert.deepEqual(
+    active.data.warnings.map((w) => [w.kindName, w.status]),
+    [
+      ["大雨警報", "発表"],
+      ["強風注意報", "継続"],
+    ],
+  );
+
+  for (const malformed of [
+    // 解除 must not be presented as an active warning.
+    bulletin(item(named("解除"))),
+    // Missing / unknown status: current state cannot be guessed.
+    bulletin(item(named(undefined))),
+    bulletin(item(named("切替"))),
+    // No-warning for an area that also carries a named warning (either order).
+    bulletin(item(none) + item(named("発表"))),
+    bulletin(item(named("発表")) + item(none)),
+    // The same kind twice for one area, and a duplicated no-warning item.
+    bulletin(item(named("発表")) + item(named("継続"))),
+    bulletin(item(none) + item(none)),
+    // One area code under two names.
+    bulletin(item(none) + item(none, "神奈川地方")),
+    // No-warning Kind carrying a phenomenon code.
+    bulletin(item("<Kind><Code>03</Code><Status>発表警報・注意報はなし</Status></Kind>")),
+    // Unparseable announcement time.
+    bulletin(
+      item(
+        "<Kind><Name>大雨警報</Name><Code>03</Code><Status>発表</Status>" +
+          "<DateTime>not-a-time</DateTime></Kind>",
+      ),
+    ),
+  ]) {
+    const result = parse(malformed);
+    assert.equal(result.ok, false, malformed);
+    assert.equal(result.error.kind, "parse");
+  }
+
+  // A malformed municipality block (解除 kind) degrades only that
+  // granularity; forecast-area data stays usable, municipality unknown.
+  const degraded = parse(
+    bulletin(item(named("発表"))).replace(
+      "</Body>",
+      '<Warning type="気象警報・注意報（市町村等）">' +
+        item(named("解除"), "横浜市", "1410030") +
+        "</Warning></Body>",
+    ),
+  );
+  assert.equal(degraded.ok, true);
+  assert.equal(degraded.data.warnings.length, 1);
+  assert.equal(degraded.data.municipalityWarnings, undefined);
+  assert.match(degraded.data.municipalityUnavailableReason, /不明/);
+});
+
+test("parseWarningBulletin requires aggregate identity and report time (Q-01)", () => {
+  const body =
+    '<Body><Warning type="気象警報・注意報（府県予報区等）">' +
+    "<Item><Kind><Status>発表警報・注意報はなし</Status></Kind>" +
+    "<Area><Name>神奈川県</Name><Code>140000</Code></Area></Item>" +
+    "</Warning></Body>";
+  const head = (inner) => `<Head>${inner}</Head>`;
+  const reportTime =
+    "<ReportDateTime>2026-12-13T09:00:00+09:00</ReportDateTime>";
+  const control = (title, status) =>
+    `<Control><Title>${title}</Title>${status}</Control>`;
+  const aggregate = "気象警報・注意報（Ｒ０６）（集約通報）";
+  const parse = (xml) => parseWarningBulletin(xml, "https://example.invalid/b.xml");
+
+  const valid = parse(
+    `<Report>${control(aggregate, "<Status>通常</Status>")}` +
+      `${head(`<InfoType>訂正</InfoType>${reportTime}`)}${body}</Report>`,
+  );
+  assert.equal(valid.ok, true);
+  assert.equal(valid.data.title, aggregate);
+  assert.equal(valid.data.reportDateTime, "2026-12-13T09:00:00+09:00");
+  assert.deepEqual(valid.data.warnings, []);
+
+  for (const malformed of [
+    // Not the nationwide aggregate (per-prefecture bulletin shape).
+    `<Report>${control("気象警報・注意報（Ｒ０６）", "<Status>通常</Status>")}${head(reportTime)}${body}</Report>`,
+    // No Control identity at all.
+    `<Report>${head(reportTime)}${body}</Report>`,
+    // Missing Control/Status is not assumed operational.
+    `<Report>${control(aggregate, "")}${head(reportTime)}${body}</Report>`,
+    // Unknown InfoType.
+    `<Report>${control(aggregate, "<Status>通常</Status>")}${head(`<InfoType>試験</InfoType>${reportTime}`)}${body}</Report>`,
+    // Missing / unparseable report time: freshness unknown.
+    `<Report>${control(aggregate, "<Status>通常</Status>")}${head("")}${body}</Report>`,
+    `<Report>${control(aggregate, "<Status>通常</Status>")}${head("<ReportDateTime>soon</ReportDateTime>")}${body}</Report>`,
+    // Entity expansion must never rewrite identity or Status.
+    `<!DOCTYPE Report [<!ENTITY x "集約通報">]>` +
+      `<Report>${control("気象警報・注意報（Ｒ０６）（&x;）", "<Status>通常</Status>")}${head(reportTime)}${body}</Report>`,
+  ]) {
+    const result = parse(malformed);
+    assert.equal(result.ok, false, malformed);
     assert.equal(result.error.kind, "parse");
   }
 });

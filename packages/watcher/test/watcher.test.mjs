@@ -3567,7 +3567,10 @@ test("pollOnce keeps active warnings when the JMA parser detects a missing Kind"
   const { parseWarningBulletin } = await import("../../core/dist/warnings.js");
   const source = "https://example.invalid/bulletin.xml";
   const bulletin = (kind) =>
-    '<Report><Body><Warning type="気象警報・注意報（府県予報区等）">' +
+    '<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title>' +
+    '<Status>通常</Status></Control>' +
+    '<Head><ReportDateTime>2026-12-13T09:00:00+09:00</ReportDateTime></Head>' +
+    '<Body><Warning type="気象警報・注意報（府県予報区等）">' +
     '<Item>' + kind + '<Area><Name>神奈川県</Name></Area></Item></Warning></Body></Report>';
   const previous = snapshotState([heavyRain], []);
   const collected = [];

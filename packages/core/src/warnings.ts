@@ -46,7 +46,11 @@ export interface WarningItem {
   /** e.g. 大雨警報, 強風注意報 */
   kindName: string;
   kindCode?: string;
-  /** e.g. 発表 / 継続 */
+  /**
+   * 発表 / 継続. parseWarningBulletin rejects any other Kind Status
+   * (解除, missing, unknown): a cleared or unrecognized kind must
+   * never be presented as an active warning.
+   */
   status?: string;
   areaName: string;
   areaCode?: string;
@@ -69,7 +73,12 @@ export interface WarningArea {
 
 export interface WarningsData {
   title: string;
-  /** ISO 8601 report time from the bulletin head */
+  /**
+   * ISO 8601 report time from the bulletin head. Always set (and
+   * validated as parseable) by parseWarningBulletin: a bulletin
+   * whose freshness cannot be established is a parse error, never
+   * presented as current. Optional in the type for hand-built data.
+   */
   reportDateTime?: string;
   headlineText?: string;
   warnings: WarningItem[];
@@ -434,10 +443,21 @@ const FORECAST_AREA_BLOCK_TYPE = "気象警報・注意報（府県予報区等�
 const MUNICIPALITY_BLOCK_TYPE = "気象警報・注意報（市町村等）";
 const NO_WARNINGS_STATUS = "発表警報・注意報はなし";
 
+const ACTIVE_WARNING_STATUSES = new Set(["発表", "継続"]);
+
 /**
  * Parse one complete block. Every item must describe a named area and
  * at least one Kind. Only an explicit, nameless no-warning Kind is an
  * all-clear; treating missing data as empty would clear active alerts.
+ * A named Kind is an active warning only with Status 発表 / 継続: a
+ * 解除 (cleared), missing or unknown Status is malformed here, never
+ * an active warning (the watcher would keep notifying it as current
+ * and never emit its 解除) and never an all-clear either. Contradictory
+ * items for one area (no-warning alongside a named warning, the same
+ * kind twice, one area code under two names) are likewise malformed:
+ * picking either side would fabricate the area's state. The same area
+ * may still appear in several items with different kinds, and
+ * same-named areas with different codes stay distinct.
  */
 function parseWarningBlock(
   block: any,
@@ -445,32 +465,69 @@ function parseWarningBlock(
 ): { warnings: WarningItem[]; areas: WarningArea[] } | null {
   const warnings: WarningItem[] = [];
   const areas: WarningArea[] = [];
-  const seenAreas = new Set<string>();
+  const areaState = new Map<
+    string,
+    { noWarnings: boolean; kindNames: Set<string> }
+  >();
+  const nameByCode = new Map<string, string>();
   for (const item of asArray(block.Item)) {
     const areaName = text(item?.Area?.Name);
     const kinds = asArray(item?.Kind);
     if (!areaName || kinds.length === 0) return null;
     const areaCode = text(item?.Area?.Code);
+    if (areaCode !== undefined) {
+      const knownName = nameByCode.get(areaCode);
+      if (knownName !== undefined && knownName !== areaName) return null;
+      nameByCode.set(areaCode, areaName);
+    }
     const key = JSON.stringify([areaName, areaCode]);
-    if (!seenAreas.has(key)) {
-      seenAreas.add(key);
+    let state = areaState.get(key);
+    if (!state) {
+      state = { noWarnings: false, kindNames: new Set() };
+      areaState.set(key, state);
       areas.push({ name: areaName, ...(areaCode ? { code: areaCode } : {}) });
     }
     for (const kind of kinds) {
       const kindName = text(kind?.Name);
+      const kindCode = text(kind?.Code);
       const status = text(kind?.Status);
+      const announcedAt = text(kind?.DateTime);
+      if (
+        announcedAt !== undefined &&
+        !Number.isFinite(Date.parse(announcedAt))
+      ) {
+        return null;
+      }
       if (status === NO_WARNINGS_STATUS) {
-        if (kindName || kinds.length !== 1) return null;
+        if (
+          kindName ||
+          kindCode ||
+          kinds.length !== 1 ||
+          state.noWarnings ||
+          state.kindNames.size > 0
+        ) {
+          return null;
+        }
+        state.noWarnings = true;
         continue;
       }
-      if (!kindName) return null;
+      if (
+        !kindName ||
+        status === undefined ||
+        !ACTIVE_WARNING_STATUSES.has(status) ||
+        state.noWarnings ||
+        state.kindNames.has(kindName)
+      ) {
+        return null;
+      }
+      state.kindNames.add(kindName);
       warnings.push({
         kindName,
-        kindCode: text(kind?.Code),
+        kindCode,
         status,
         areaName,
         areaCode,
-        announcedAt: text(kind?.DateTime),
+        announcedAt,
         granularity,
       });
     }
@@ -511,8 +568,11 @@ export function parseWarningBulletin(
   // fast-xml-parser can recover data from some non-well-formed XML.
   // Recovery is not safe for an aggregate bulletin: a missing tail
   // may contain active warnings that would otherwise appear cleared.
+  // DOCTYPE/ENTITY declarations are refused as in parseFeed: entity
+  // expansion must never rewrite a Kind Status (e.g. 解除) or title
+  // that the identity checks below key on.
   const xmlValidation = XMLValidator.validate(xml);
-  if (xmlValidation !== true) {
+  if (xmlValidation !== true || /<!DOCTYPE|<!ENTITY/u.test(xml)) {
     return err("parse", "JMA warning bulletin XML is not well formed", source);
   }
   let doc: any;
@@ -529,24 +589,69 @@ export function parseWarningBulletin(
   if (!report)
     return err("parse", "JMA bulletin had no Report element", source);
 
-  const title =
-    text(report?.Control?.Title) ?? text(report?.Head?.Title) ?? "気象警報・注意報";
+  // Bulletin identity: this parser presents its input as the
+  // nationwide 集約通報 aggregate, so the bulletin itself must say so.
+  // A per-prefecture or otherwise different bulletin carrying the same
+  // Warning block type would otherwise read as nationwide coverage
+  // (areas it never mentions looking like all-clears), and a missing
+  // Control/Status cannot be assumed operational (通常).
+  const title = text(report?.Control?.Title);
+  if (
+    title === undefined ||
+    !title.includes("気象警報・注意報") ||
+    !title.includes("集約通報")
+  ) {
+    return err(
+      "parse",
+      "JMA bulletin is not identified as a 気象警報・注意報（集約通報） " +
+        "bulletin (Control/Title); refusing to present it as the " +
+        "nationwide aggregate",
+      source,
+    );
+  }
   const controlStatus = text(report?.Control?.Status);
-  if (controlStatus !== undefined && controlStatus !== "通常") {
+  if (controlStatus !== "通常") {
     return err(
       "parse",
       "JMA warning bulletin is not operational (Control/Status is not 通常)",
       source,
     );
   }
-  if (text(report?.Head?.InfoType) === "取消") {
+  const infoType = text(report?.Head?.InfoType);
+  if (infoType === "取消") {
     return err(
       "parse",
       "JMA warning bulletin was cancelled; cancellation is not an all-clear",
       source,
     );
   }
+  if (
+    infoType !== undefined &&
+    infoType !== "発表" &&
+    infoType !== "訂正"
+  ) {
+    return err(
+      "parse",
+      "JMA warning bulletin has an unknown Head/InfoType; " +
+        "refusing to guess whether it is current",
+      source,
+    );
+  }
   const reportDateTime = text(report?.Head?.ReportDateTime);
+  if (
+    reportDateTime === undefined ||
+    !Number.isFinite(Date.parse(reportDateTime))
+  ) {
+    // Freshness is part of the claim "currently active": without a
+    // parseable report time this bulletin cannot be told apart from
+    // a stale aggregate whose all-clears have since been superseded.
+    return err(
+      "parse",
+      "JMA warning bulletin has no parseable Head/ReportDateTime; " +
+        "its freshness is unknown",
+      source,
+    );
+  }
   const headlineText = text(report?.Head?.Headline?.Text);
 
   const warningBlocks = asArray(report?.Body?.Warning);
