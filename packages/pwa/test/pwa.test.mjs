@@ -17,6 +17,7 @@ import {
   browseRecords,
   cacheBustingUrl,
   dataFreshness,
+  designationConditionsLabel,
   formatDistance,
   formatSchematicMapText,
   haversineKm,
@@ -85,6 +86,141 @@ test("parseRow rejects malformed rows instead of guessing", () => {
   assert.equal(parseRow([0, "x", "y", 35, 139, 256, "m", "id"], "神奈川県"), null);
   assert.equal(parseRow([0, "x", "y", 35, 139, 1.5, "m", "id"], "神奈川県"), null);
   assert.equal(parseRow("nope", "神奈川県"), null);
+});
+
+test("parseRow carries designation conditions, v1 rows are not-collected", () => {
+  // v1 (legacy 8 columns): conditions unknown （未収録）, never 記載なし;
+  // the 指定避難所-only fields are not-applicable for emergency sites.
+  assert.deepEqual(records[0].conditions, {
+    remarks: { status: "not-collected" },
+    acceptedPersons: { status: "not-applicable" },
+    mayorNotes: { status: "not-applicable" },
+  });
+  assert.deepEqual(records[2].conditions, {
+    remarks: { status: "not-collected" },
+    acceptedPersons: { status: "not-collected" },
+    mayorNotes: { status: "not-collected" },
+  });
+  // v2 (11 columns): stated text verbatim, "" is 記載なし, null is
+  // not-applicable. Fixed examples mirror the ROADMAP acceptance rows.
+  const muroran = parseRow(
+    [0, "室蘭市防災センター", "室蘭市東町4-29-1", 42.34, 141.0, 16, "室蘭市", "E9", "津波時3階以上", null, null],
+    "北海道",
+  );
+  assert.deepEqual(muroran.conditions.remarks, {
+    status: "stated",
+    text: "津波時3階以上",
+  });
+  const welfare = parseRow(
+    [1, "旭川市立北光小学校保健室", "旭川市北門町15", 43.79, 142.36, 0, "旭川市", "S9", "", "要配慮者", "  "],
+    "北海道",
+  );
+  assert.deepEqual(welfare.conditions, {
+    remarks: { status: "not-stated" },
+    acceptedPersons: { status: "stated", text: "要配慮者" },
+    mayorNotes: { status: "not-stated" },
+  });
+  // Condition columns contradicting the kind are malformed: a null
+  // where the field applies could hide an acceptance limit, and a
+  // string where the schema has no column invents a field.
+  assert.equal(
+    parseRow([1, "x", "y", 35, 139, 0, "m", "id", "", null, ""], "神奈川県"),
+    null,
+  );
+  assert.equal(
+    parseRow([0, "x", "y", 35, 139, 0, "m", "id", "", "全員", null], "神奈川県"),
+    null,
+  );
+  assert.equal(
+    parseRow([0, "x", "y", 35, 139, 0, "m", "id", 3, null, null], "神奈川県"),
+    null,
+  );
+  // Unknown row lengths are not guessed at.
+  assert.equal(
+    parseRow([0, "x", "y", 35, 139, 0, "m", "id", "備考"], "神奈川県"),
+    null,
+  );
+  assert.equal(
+    parseRow([0, "x", "y", 35, 139, 0, "m", "id", "", null, null, "余分"], "神奈川県"),
+    null,
+  );
+});
+
+test("designationConditionsLabel keeps stated / 記載なし / 未収録 distinct", () => {
+  assert.equal(
+    designationConditionsLabel(records[0]),
+    "備考: 未収録（このデータ版では条件欄を収録していません）",
+  );
+  assert.equal(
+    designationConditionsLabel(records[2]),
+    "備考: 未収録（このデータ版では条件欄を収録していません）／" +
+      "受入対象者: 未収録（このデータ版では条件欄を収録していません）／" +
+      "その他市町村長が必要と認める事項: 未収録（このデータ版では条件欄を収録していません）",
+  );
+  const stated = parseRow(
+    [1, "帯広市北高校", "帯広市西17条北2-1", 42.93, 143.18, 0, "帯広市", "S8", "洪水時2階以上", "", ""],
+    "北海道",
+  );
+  assert.equal(
+    designationConditionsLabel(stated),
+    "備考: 洪水時2階以上／受入対象者: 記載なし／その他市町村長が必要と認める事項: 記載なし",
+  );
+  assert.equal(
+    designationConditionsLabel(stated, { statedOnly: true }),
+    "備考: 洪水時2階以上",
+  );
+  assert.equal(designationConditionsLabel(records[0], { statedOnly: true }), "");
+  // Absent or malformed conditions (older cached logic) read as
+  // 未収録, never as 記載なし or an unconditional claim.
+  assert.equal(
+    designationConditionsLabel({ kind: "shelter" }),
+    designationConditionsLabel(records[2]),
+  );
+  assert.equal(
+    designationConditionsLabel({
+      kind: "emergency",
+      conditions: {
+        remarks: { status: "stated", text: "  " },
+        acceptedPersons: { status: "not-applicable" },
+        mayorNotes: { status: "not-applicable" },
+      },
+    }),
+    "備考: 未収録（このデータ版では条件欄を収録していません）",
+  );
+});
+
+test("parsePrefectureData rejects mixed row-format generations", () => {
+  const v2 = [0, "新しい行", "住所", 35.4, 139.6, 16, "横浜市", "E7", "津波時3階以上", null, null];
+  // v1 + v2 in one file: a partial update mixed generations; reading
+  // it could present 未収録 as 記載なし, so it fails closed.
+  assert.throws(() =>
+    parsePrefectureData({ prefecture: "神奈川県", code: "14", rows: [...rows, v2] }),
+  );
+  // A declared version contradicting the rows is likewise rejected,
+  // including an unknown declared version.
+  assert.throws(() =>
+    parsePrefectureData({
+      prefecture: "神奈川県", code: "14", rowFormatVersion: 2, rows,
+    }),
+  );
+  assert.throws(() =>
+    parsePrefectureData({
+      prefecture: "神奈川県", code: "14", rowFormatVersion: 3, rows: [v2],
+    }),
+  );
+  const parsed = parsePrefectureData({
+    prefecture: "神奈川県", code: "14", rowFormatVersion: 2, rows: [v2],
+  });
+  assert.equal(parsed.records[0].conditions.remarks.text, "津波時3階以上");
+});
+
+test("app renders designation conditions as plain text per designation", () => {
+  const app = readPublic("app.js");
+  assert.match(app, /designationConditionsLabel\(hit\)/);
+  assert.match(app, /conditions\.textContent = designationConditionsLabel/);
+  assert.match(app, /記載なし・未収録は条件がないことや開設中を意味しません/);
+  // Stated source text must never be injected as HTML.
+  assert.doesNotMatch(app, /innerHTML[^\n]*[Cc]ondition/);
 });
 
 test("parsePrefectureData fails closed on structure, counts skipped rows", () => {

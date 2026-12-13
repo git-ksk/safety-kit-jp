@@ -86,22 +86,158 @@ export function haversineKm(lat1, lon1, lat2, lon2) {
 }
 
 /**
- * Parse one bundled row:
- * [kind(0=指定緊急避難場所,1=指定避難所), name, address, lat, lon,
- *  disasterMask, municipality, commonId]
- * Returns a record, or null for a malformed row (counted as skipped by
- * parsePrefectureData so the UI can disclose it instead of hiding it).
+ * Designation conditions （備考・受入対象者・その他市町村長が必要と
+ * 認める事項） of one designation, mirroring the core contract
+ * (ShelterConditions in @safety-kit-jp/core). Four states are never
+ * collapsed: "stated" (verbatim source text, shown uninterpreted),
+ * "not-stated" (the source field exists but is blank: 記載なし),
+ * "not-applicable" (the official schema has no such column for this
+ * kind: 受入対象者・その他事項 are 指定避難所-only), and
+ * "not-collected" (this dataset generation carried no condition
+ * columns: 未収録, unknown). None of them means "no condition",
+ * "anyone may enter" or "currently open".
+ */
+function conditionFieldFromColumn(value) {
+  if (value === null) return { status: "not-applicable" };
+  if (value.trim().length === 0) return { status: "not-stated" };
+  // Verbatim: never trim, interpret or widen the stated text.
+  return { status: "stated", text: value };
+}
+
+function notCollectedConditions(kind) {
+  const shelterOnly =
+    kind === "shelter"
+      ? { status: "not-collected" }
+      : { status: "not-applicable" };
+  return {
+    remarks: { status: "not-collected" },
+    acceptedPersons: { ...shelterOnly },
+    mayorNotes: { ...shelterOnly },
+  };
+}
+
+function isConditionField(value, allowNotApplicable) {
+  if (typeof value !== "object" || value === null) return false;
+  switch (value.status) {
+    case "stated":
+      return typeof value.text === "string" && value.text.trim().length > 0;
+    case "not-stated":
+    case "not-collected":
+      return value.text === undefined;
+    case "not-applicable":
+      return allowNotApplicable && value.text === undefined;
+    default:
+      return false;
+  }
+}
+
+/**
+ * The conditions to present for a record: its own when structurally
+ * valid for its kind, otherwise the not-collected form. Absence
+ * (legacy rows, an older cached logic module) and malformed shapes
+ * both resolve to 未収録 (unknown), never to 記載なし.
+ */
+function resolveConditions(record) {
+  const kind = record?.kind === "shelter" ? "shelter" : "emergency";
+  const c = record?.conditions;
+  const shelter = kind === "shelter";
+  if (
+    typeof c === "object" && c !== null &&
+    isConditionField(c.remarks, false) &&
+    isConditionField(c.acceptedPersons, !shelter) &&
+    isConditionField(c.mayorNotes, !shelter) &&
+    (shelter
+      ? c.acceptedPersons.status !== "not-applicable" &&
+        c.mayorNotes.status !== "not-applicable"
+      : c.acceptedPersons.status === "not-applicable" &&
+        c.mayorNotes.status === "not-applicable")
+  ) {
+    return c;
+  }
+  return notCollectedConditions(kind);
+}
+
+/**
+ * One-line designation-condition label for a search/browse hit, shown
+ * on the hit itself so a floor restriction （津波時3階以上） or an
+ * acceptance limit is visible without opening any detail. Wording
+ * matches the CLI: stated text verbatim (plain text only), blank
+ * fields 記載なし, fields this data generation did not carry
+ * 未収録（このデータ版では条件欄を収録していません）;
+ * not-applicable fields are omitted. With { statedOnly: true } only
+ * stated fields are returned ("" when none), for compact summaries
+ * that must not hide a stated condition of the nearest designation.
+ */
+export function designationConditionsLabel(record, options) {
+  const conditions = resolveConditions(record);
+  const fields = [
+    ["備考", conditions.remarks],
+    ["受入対象者", conditions.acceptedPersons],
+    ["その他市町村長が必要と認める事項", conditions.mayorNotes],
+  ];
+  const parts = fields
+    .filter(([, f]) =>
+      options?.statedOnly
+        ? f.status === "stated"
+        : f.status !== "not-applicable",
+    )
+    .map(([label, f]) =>
+      f.status === "stated"
+        ? `${label}: ${f.text}`
+        : f.status === "not-stated"
+          ? `${label}: 記載なし`
+          : `${label}: 未収録（このデータ版では条件欄を収録していません）`,
+    );
+  return parts.join("／");
+}
+
+/**
+ * Parse one bundled row, versioned by length (first 8 columns keep
+ * their legacy meaning in every version):
+ *   v1 (8):  [kind(0=指定緊急避難場所,1=指定避難所), name, address,
+ *             lat, lon, disasterMask, municipality, commonId]
+ *   v2 (11): v1 + [remarks, acceptedPersons, mayorNotes] verbatim;
+ *             "" is a blank source field （記載なし） and null is
+ *             not-applicable (emergency rows carry null for the two
+ *             指定避難所-only columns; shelter rows carry strings).
+ * A v1 record's conditions are not-collected （未収録）, never
+ * 記載なし. Returns a record, or null for a malformed row (counted
+ * as skipped by parsePrefectureData so the UI can disclose it
+ * instead of hiding it); a row whose condition columns contradict
+ * its kind is malformed, because reading it could hide an
+ * acceptance limit.
  */
 export function parseRow(row, prefecture) {
-  if (!Array.isArray(row) || row.length < 8) return null;
+  if (!Array.isArray(row) || (row.length !== 8 && row.length !== 11)) {
+    return null;
+  }
   const [kind, name, address, lat, lon, mask, municipality, commonId] = row;
   if (kind !== 0 && kind !== 1) return null;
   if (typeof name !== "string" || name === "") return null;
   if (typeof address !== "string") return null;
   if (!isValidCoordinates(lat, lon)) return null;
   if (!Number.isInteger(mask) || mask < 0 || mask > 0xff) return null;
+  const kindName = kind === 0 ? "emergency" : "shelter";
+  let conditions;
+  if (row.length === 8) {
+    conditions = notCollectedConditions(kindName);
+  } else {
+    const [remarks, acceptedPersons, mayorNotes] = row.slice(8);
+    const conditionOk =
+      typeof remarks === "string" &&
+      (kind === 0
+        ? acceptedPersons === null && mayorNotes === null
+        : typeof acceptedPersons === "string" &&
+          typeof mayorNotes === "string");
+    if (!conditionOk) return null;
+    conditions = {
+      remarks: conditionFieldFromColumn(remarks),
+      acceptedPersons: conditionFieldFromColumn(acceptedPersons),
+      mayorNotes: conditionFieldFromColumn(mayorNotes),
+    };
+  }
   return {
-    kind: kind === 0 ? "emergency" : "shelter",
+    kind: kindName,
     kindLabel: kind === 0 ? "指定緊急避難場所" : "指定避難所",
     name,
     address,
@@ -112,6 +248,7 @@ export function parseRow(row, prefecture) {
     prefecture: typeof prefecture === "string" ? prefecture : "",
     municipality: typeof municipality === "string" ? municipality : "",
     commonId: typeof commonId === "string" ? commonId : "",
+    conditions,
   };
 }
 
@@ -130,6 +267,31 @@ export function parsePrefectureData(parsed) {
   }
   if (!Array.isArray(parsed.rows)) {
     throw new Error("避難所データの形式が不正です（rows が配列ではありません）");
+  }
+  // One prefecture file is one data generation: mixing v1 (no
+  // condition columns) and v2 rows, or rows that contradict a
+  // declared rowFormatVersion, means a partial update mixed
+  // generations. Reading that as-is could present 未収録 conditions
+  // as 記載なし or drop stated ones, so fail closed (the caller
+  // keeps the saved copy) instead of skipping rows silently.
+  const rowVersions = new Set(
+    parsed.rows
+      .filter((row) => Array.isArray(row) && (row.length === 8 || row.length === 11))
+      .map((row) => (row.length === 11 ? 2 : 1)),
+  );
+  if (rowVersions.size > 1) {
+    throw new Error(
+      "避難所データの形式が不正です（行形式の版が混在しています。保存済みデータは置き換えません）",
+    );
+  }
+  const rowFormatVersion = rowVersions.size === 1 ? [...rowVersions][0] : null;
+  if (
+    Object.hasOwn(parsed, "rowFormatVersion") &&
+    parsed.rowFormatVersion !== rowFormatVersion
+  ) {
+    throw new Error(
+      "避難所データの形式が不正です（rowFormatVersion が行と一致しません。保存済みデータは置き換えません）",
+    );
   }
   const records = [];
   let skipped = 0;
@@ -500,7 +662,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v26";
+export const SHELL_CACHE = "safety-kit-jp-shell-v27";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create

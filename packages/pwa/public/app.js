@@ -39,6 +39,7 @@ import {
   browseRecords,
   cacheBustingUrl,
   dataFreshness,
+  designationConditionsLabel,
   formatDistance,
   formatSchematicMapText,
   hazardResultLabel,
@@ -845,7 +846,16 @@ function renderDesignation(li, hit, number) {
     `${distanceLabel} / ${hit.address || "住所不明"}` +
     `${hit.municipality ? `（${hit.municipality}）` : ""}${types}`;
 
-  li.append(title, meta);
+  // Designation conditions （備考・受入対象者・その他事項） belong to
+  // this designation alone and are shown on the hit itself, as plain
+  // text, so a floor restriction or acceptance limit is visible
+  // without opening any detail. 記載なし (blank source field) and
+  // 未収録 (this data generation carried no condition columns) are
+  // kept distinct; neither means "no condition" or "currently open".
+  const conditions = document.createElement("p");
+  conditions.className = "result-conditions";
+  conditions.textContent = designationConditionsLabel(hit);
+  li.append(title, meta, conditions);
   if (!SHELTERS_ONLY) li.append(renderPetLine(hit));
 }
 
@@ -869,7 +879,7 @@ function renderResults(groups, prefName, disasterTypeId, petOnly = false, center
   }
   setStatus(
     els.resultsSummary,
-    `${scope}から近い順に${groups.length}か所を表示しています（同じ施設と確認できる指定はまとめ、距離と模式図には条件に合う最も近い指定を使用。直線距離。実際の避難経路・開設状況は自治体の公式情報を確認してください）。`,
+    `${scope}から近い順に${groups.length}か所を表示しています（同じ施設と確認できる指定はまとめ、距離と模式図には条件に合う最も近い指定を使用。直線距離。備考・受入対象者などの条件は指定ごとに表示します。記載なし・未収録は条件がないことや開設中を意味しません。実際の避難経路・開設状況は自治体の公式情報を確認してください）。`,
   );
   groups.forEach((group, i) => {
     const li = document.createElement("li");
@@ -883,9 +893,16 @@ function renderResults(groups, prefName, disasterTypeId, petOnly = false, center
       summary.textContent = `${i + 1}. ${group.name}（条件に合う指定 ${group.members.length}件）`;
       const nearestLabel = document.createElement("span");
       nearestLabel.className = "result-nearest";
+      // A stated condition of the nearest designation (e.g. a floor
+      // restriction) stays visible in the summary; every member's
+      // full conditions are listed per designation inside.
+      const nearestStated = designationConditionsLabel(nearest, {
+        statedOnly: true,
+      });
       nearestLabel.textContent =
         `住所：${group.address || nearest.address || "住所不明"}／` +
-        `最寄り：${nearest.name}（${nearest.kindLabel}・${formatDistance(nearest.distanceKm)}）`;
+        `最寄り：${nearest.name}（${nearest.kindLabel}・${formatDistance(nearest.distanceKm)}）` +
+        (nearestStated ? `／最寄りの指定の条件：${nearestStated}` : "");
       summary.append(nearestLabel);
       const entries = document.createElement("ul");
       for (const hit of group.members) {
@@ -1006,7 +1023,7 @@ function renderBrowseResults(result, prefName, disasterTypeId, petOnly, query) {
   }
   setStatus(
     els.resultsSummary,
-    `距離不明の一覧（最寄り検索ではありません）: ${scope}で「${query}」に一致した${result.total.toLocaleString("ja-JP")}件のうち${result.hits.length.toLocaleString("ja-JP")}件を、市区町村・施設名の順に指定ごとに表示しています。現在地からの距離や近さの順序は分かりません。実際の避難経路・開設状況は自治体の公式情報を確認してください。`,
+    `距離不明の一覧（最寄り検索ではありません）: ${scope}で「${query}」に一致した${result.total.toLocaleString("ja-JP")}件のうち${result.hits.length.toLocaleString("ja-JP")}件を、市区町村・施設名の順に指定ごとに表示しています。現在地からの距離や近さの順序は分かりません。備考・受入対象者などの条件は指定ごとに表示します。記載なし・未収録は条件がないことや開設中を意味しません。実際の避難経路・開設状況は自治体の公式情報を確認してください。`,
   );
   result.hits.forEach((hit, i) => {
     const li = document.createElement("li");
