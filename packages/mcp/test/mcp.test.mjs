@@ -394,6 +394,68 @@ test("get_warnings slices to limit and reports truncation honestly", async () =>
   assert.equal(res.result.structuredContent.data.warnings.length, 2);
   assert.equal(res.result.structuredContent.data.totalCount, 3);
   assert.equal(res.result.structuredContent.data.truncated, true);
+  assert.equal(res.result.structuredContent.data.truncatedCount, 1);
+  assert.deepEqual(res.result.structuredContent.data.omittedLevelCounts, {
+    "special-warning": 0,
+    warning: 0,
+    unknown: 0,
+    advisory: 1,
+  });
+});
+
+test("get_warnings limit keeps severe/unknown items late in the bulletin", async () => {
+  const severeDeps = {
+    ...deps,
+    getWarnings: async () => ({
+      ok: true,
+      data: {
+        title: "気象警報・注意報",
+        warnings: [
+          { kindName: "雷注意報", areaName: "A", granularity: "forecast-area" },
+          { kindName: "強風注意報", areaName: "B", granularity: "forecast-area" },
+          { kindName: "何か情報", areaName: "C", granularity: "forecast-area" },
+          { kindName: "暴風特別警報", areaName: "D", granularity: "forecast-area" },
+        ],
+        municipalityWarnings: [
+          { kindName: "雷注意報", areaName: "横浜市", areaCode: "1410030", granularity: "municipality" },
+          { kindName: "大雨警報", areaName: "横浜市", areaCode: "1410030", granularity: "municipality" },
+        ],
+        areas: [],
+      },
+      source,
+      disclaimer: DISCLAIMER,
+    }),
+  };
+  const res = await handleMessage(
+    req(90, "tools/call", {
+      name: "get_warnings",
+      arguments: { limit: 3, lang: "en" },
+    }),
+    severeDeps,
+  );
+  assert.equal(res.result.isError, false);
+  const data = res.result.structuredContent.data;
+  // Source-order slicing would have kept A/B/C and dropped the
+  // special warning D; severity retention keeps A/C/D in source order.
+  assert.deepEqual(data.warnings.map((x) => x.areaName), ["A", "C", "D"]);
+  assert.equal(data.truncatedCount, 1);
+  assert.deepEqual(data.omittedLevelCounts, {
+    "special-warning": 0,
+    warning: 0,
+    unknown: 0,
+    advisory: 1,
+  });
+  // Municipality selection keeps the warning over the advisory.
+  assert.deepEqual(
+    data.municipalityWarnings.map((x) => x.kindName),
+    ["雷注意報", "大雨警報"],
+  );
+  assert.equal(data.municipalityTruncatedCount, 0);
+  // localizedWarnings covers the same selected set, not a different one.
+  assert.deepEqual(
+    data.localizedWarnings.map((x) => x.areaName).sort(),
+    ["A", "C", "D"],
+  );
 });
 
 test("get_warnings municipality: sliced, master dropped, unknown is a tool error", async () => {

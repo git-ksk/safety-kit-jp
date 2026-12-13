@@ -145,11 +145,13 @@ export {
   formatWarnings,
   isWarningLocale,
   localizeWarning,
+  selectWarningsForLimit,
   warningLevelForKind,
 } from "./i18n.js";
 export type {
   LocalizedWarning,
   WarningLevel,
+  WarningLimitSelection,
   WarningLocale,
 } from "./i18n.js";
 

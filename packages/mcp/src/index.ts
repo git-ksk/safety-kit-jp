@@ -19,6 +19,7 @@ import {
   fetchHeatAlertArchive,
   getWarnings,
   isWarningLocale,
+  selectWarningsForLimit,
   type DisasterType,
   type ElevationData,
   type ElevationPoint,
@@ -216,7 +217,13 @@ export const TOOLS = [
       "municipalityFilter.matchedMunicipalities で対象を示す。" +
       "lang（ja/easy=やさしい日本語/en）を指定すると辞書変換した localizedWarnings も返す" +
       "（重大度順、辞書にない警報名は元の日本語＋未翻訳マーカーで推測しない。" +
-      "地域名は固有名詞のため未翻訳。guidance は一般的な注意で公式の避難指示ではない）。出典：気象庁。",
+      "地域名は固有名詞のため未翻訳。guidance は一般的な注意で公式の避難指示ではない）。" +
+      "limit（既定200、最大1000）で切り詰める場合は特別警報＞警報＞区分不明＞注意報の順に残し" +
+      "（同順位は電文順、返却順は電文順。市町村単位・localizedWarnings も同じ選別）、" +
+      "totalCount / truncated / truncatedCount / omittedLevelCounts" +
+      "（市町村は municipalityTotalCount / municipalityTruncated / municipalityTruncatedCount /" +
+      " municipalityOmittedLevelCounts）で省略分を示す。" +
+      "切り詰められた結果を対象地域の全件・警報なし・安全と読んではならない。出典：気象庁。",
     inputSchema: {
       type: "object",
       properties: {
@@ -759,6 +766,16 @@ async function callTool(
     if (!res.ok) return resultToTool(res);
     const max = limit.value ?? 200;
     const totalCount = res.data.warnings.length;
+    // Severity-first retention (special > warning > unknown >
+    // advisory) so limit never drops a severe or unknown-level
+    // item that sits late in the bulletin while keeping advisories;
+    // kept items stay in source order. localizedWarnings below is
+    // formatted from the same selection, never a different set.
+    const selection = selectWarningsForLimit(res.data.warnings, max);
+    const municipalitySelection =
+      res.data.municipalityWarnings !== undefined
+        ? selectWarningsForLimit(res.data.municipalityWarnings, max)
+        : undefined;
     // The municipality master (~1,800 entries) is dropped from the
     // tool response for size; municipalityFilter still names what
     // was checked, and municipalityWarnings is sliced like warnings
@@ -771,17 +788,19 @@ async function callTool(
       ok: true,
       data: {
         ...restData,
-        warnings: res.data.warnings.slice(0, max),
+        warnings: selection.items,
         totalCount,
         truncated: totalCount > max,
-        ...(res.data.municipalityWarnings !== undefined
+        truncatedCount: selection.omitted.length,
+        omittedLevelCounts: selection.omittedLevelCounts,
+        ...(municipalitySelection !== undefined
           ? {
-              municipalityWarnings: res.data.municipalityWarnings.slice(
-                0,
-                max,
-              ),
+              municipalityWarnings: municipalitySelection.items,
               municipalityTotalCount,
               municipalityTruncated: (municipalityTotalCount ?? 0) > max,
+              municipalityTruncatedCount: municipalitySelection.omitted.length,
+              municipalityOmittedLevelCounts:
+                municipalitySelection.omittedLevelCounts,
             }
           : {}),
         ...(lang
@@ -789,16 +808,13 @@ async function callTool(
               locale: lang,
               // Severity order （特別警報 first); original `warnings`
               // above keeps source order and wording unchanged.
-              localizedWarnings: formatWarnings(res.data.warnings, lang).slice(
-                0,
-                max,
-              ),
-              ...(res.data.municipalityWarnings !== undefined
+              localizedWarnings: formatWarnings(selection.items, lang),
+              ...(municipalitySelection !== undefined
                 ? {
                     localizedMunicipalityWarnings: formatWarnings(
-                      res.data.municipalityWarnings,
+                      municipalitySelection.items,
                       lang,
-                    ).slice(0, max),
+                    ),
                   }
                 : {}),
             }

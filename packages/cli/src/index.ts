@@ -32,6 +32,7 @@ import {
   fetchHeatAlertArchive,
   getWarnings,
   isWarningLocale,
+  selectWarningsForLimit,
   type DisasterType,
   type HazardLayerId,
   type HazardStatus,
@@ -41,6 +42,8 @@ import {
   type TyphoonAnalysisPoint,
   type TyphoonWindArea,
   type SourceInfo,
+  type WarningLevel,
+  type WarningLimitSelection,
   type WarningLocale,
 } from "@safety-kit-jp/core";
 import { searchShelters } from "@safety-kit-jp/shelters";
@@ -941,6 +944,40 @@ export async function main(
       });
     }
     const multiSection = sections.length > 1;
+    // Severity-first retention for --limit (special > warning >
+    // unknown > advisory, kept items in source order): source-order
+    // slicing could hide a late-bulletin special warning behind
+    // advisories. The omitted note names the omitted levels so a
+    // truncated list never reads as the whole picture.
+    const omittedNote = (selection: WarningLimitSelection): string => {
+      const labels: Record<WarningLevel, string> =
+        lang === "en"
+          ? {
+              "special-warning": "special warnings",
+              warning: "warnings",
+              unknown: "unknown-level",
+              advisory: "advisories",
+            }
+          : {
+              "special-warning": "特別警報",
+              warning: "警報",
+              unknown: "区分不明",
+              advisory: "注意報",
+            };
+      const parts = (
+        Object.entries(selection.omittedLevelCounts) as [
+          WarningLevel,
+          number,
+        ][]
+      )
+        .filter(([, n]) => n > 0)
+        .map(([level, n]) =>
+          lang === "en" ? `${labels[level]}: ${n}` : `${labels[level]}${n}件`,
+        );
+      return lang === "en"
+        ? `...and ${selection.omitted.length} more (${parts.join(", ")}; use --limit)`
+        : `…ほか ${selection.omitted.length}件（${parts.join("・")}、--limit で表示件数を変更）`;
+    };
     if (lang !== "ja") {
       // Localized view: severity order （特別警報 first), dictionary
       // conversion, untranslated kinds keep the original Japanese
@@ -951,7 +988,8 @@ export async function main(
           : `気象庁のお知らせ（発表: ${res.data.reportDateTime ?? "不明"}）`,
       );
       for (const section of sections) {
-        const localized = formatWarnings(section.items, lang).slice(0, limit);
+        const selection = selectWarningsForLimit(section.items, limit);
+        const localized = formatWarnings(selection.items, lang);
         if (section.granularity === "municipality") {
           console.log(
             lang === "en"
@@ -984,12 +1022,8 @@ export async function main(
           console.log(`- ${w.headline}`);
           if (w.guidance) console.log(`  ${w.guidance}`);
         }
-        if (section.items.length > localized.length) {
-          console.log(
-            lang === "en"
-              ? `...and ${section.items.length - localized.length} more (use --limit)`
-              : `…ほか ${section.items.length - localized.length}件 (--limit で表示件数を変更)`,
-          );
+        if (selection.omitted.length > 0) {
+          console.log(omittedNote(selection));
         }
       }
       console.log(LOCALIZED_WARNINGS_DISCLAIMER[lang]);
@@ -1007,7 +1041,8 @@ export async function main(
     }
     console.log(`${res.data.title} (発表: ${res.data.reportDateTime ?? "不明"})`);
     for (const section of sections) {
-      const list = section.items.slice(0, limit);
+      const selection = selectWarningsForLimit(section.items, limit);
+      const list = selection.items;
       if (section.granularity === "municipality") {
         console.log(`市町村単位（対象市町村: ${section.matchedNames}）:`);
       } else if (section.matchedNames) {
@@ -1033,8 +1068,8 @@ export async function main(
           `- ${w.areaName}${w.granularity === "municipality" && w.areaCode ? `（コード ${w.areaCode}）` : ""}: ${w.kindName}${w.status ? ` (${w.status})` : ""}`,
         );
       }
-      if (section.items.length > list.length) {
-        console.log(`…ほか ${section.items.length - list.length}件 (--limit で表示件数を変更)`);
+      if (selection.omitted.length > 0) {
+        console.log(omittedNote(selection));
       }
     }
     printFooter(res.source, quiet);

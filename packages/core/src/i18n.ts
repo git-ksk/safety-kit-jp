@@ -563,3 +563,82 @@ export function formatWarnings(
     .map((w) => localizeWarning(w, locale))
     .sort((a, b) => b.severity - a.severity);
 }
+
+/** Result of selectWarningsForLimit: kept and omitted items, both in source order. */
+export interface WarningLimitSelection {
+  items: WarningItem[];
+  omitted: WarningItem[];
+  /** Omitted count per warning level (all four levels always present). */
+  omittedLevelCounts: Record<WarningLevel, number>;
+}
+
+/**
+ * Retention rank for limit truncation. Unknown level ranks ABOVE
+ * advisory (fail-closed, mirroring get_tsunami's unknown-above-
+ * advisory order): a kind whose level cannot be read might be
+ * severe, so it must not be dropped while known advisories stay.
+ * This is a retention rank only; WARNING_LEVEL_SEVERITY (display
+ * severity, unknown last) is unchanged.
+ */
+const WARNING_LIMIT_RANK: Record<WarningLevel, number> = {
+  "special-warning": 3,
+  warning: 2,
+  unknown: 1,
+  advisory: 0,
+};
+
+/**
+ * Choose which warnings survive a display/response limit so that
+ * truncation never drops a special warning, warning, or
+ * unknown-level item while keeping a known advisory (source-order
+ * slicing did exactly that when severe items sat late in the
+ * bulletin). Level is read by warningLevelForKind (suffix-based),
+ * so an untranslated 未知現象特別警報 is retained as a special
+ * warning even though localization cannot translate it. Kept and
+ * omitted items both keep source order; equal ranks keep source
+ * order. The input array is not mutated.
+ */
+export function selectWarningsForLimit(
+  warnings: WarningItem[],
+  limit: number,
+): WarningLimitSelection {
+  if (!Array.isArray(warnings)) {
+    throw new TypeError(
+      `warnings must be an array, got ${warnings === null ? "null" : typeof warnings}`,
+    );
+  }
+  if (!Number.isInteger(limit) || limit < 1) {
+    throw new RangeError(`limit must be a positive integer, got ${limit}`);
+  }
+  const ranked = warnings.map((warning, index) => ({
+    index,
+    level: warningLevelForKind(warning.kindName),
+  }));
+  const keep = new Set(
+    [...ranked]
+      .sort(
+        (a, b) =>
+          WARNING_LIMIT_RANK[b.level] - WARNING_LIMIT_RANK[a.level] ||
+          a.index - b.index,
+      )
+      .slice(0, limit)
+      .map((r) => r.index),
+  );
+  const items: WarningItem[] = [];
+  const omitted: WarningItem[] = [];
+  const omittedLevelCounts: Record<WarningLevel, number> = {
+    "special-warning": 0,
+    warning: 0,
+    unknown: 0,
+    advisory: 0,
+  };
+  warnings.forEach((warning, index) => {
+    if (keep.has(index)) {
+      items.push(warning);
+    } else {
+      omitted.push(warning);
+      omittedLevelCounts[ranked[index].level] += 1;
+    }
+  });
+  return { items, omitted, omittedLevelCounts };
+}

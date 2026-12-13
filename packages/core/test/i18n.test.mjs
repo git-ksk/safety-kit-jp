@@ -6,6 +6,7 @@ import {
   formatWarnings,
   isWarningLocale,
   localizeWarning,
+  selectWarningsForLimit,
   warningLevelForKind,
 } from "../dist/index.js";
 // Internal helpers, not part of the public API (see public-api.test.mjs).
@@ -225,4 +226,49 @@ test("inherited property names are unknown kinds, never dictionary hits", () => 
   }
   assert.equal(warningLevelForKind("toString警報"), "warning");
   assert.equal(localizeWarning(w("toString警報"), "en").translated, false);
+});
+
+test("selectWarningsForLimit never drops severe/unknown behind advisories", () => {
+  const input = [
+    w("雷注意報", { areaName: "A" }),
+    w("強風注意報", { areaName: "B" }),
+    w("何か情報", { areaName: "C" }),
+    w("大雨警報", { areaName: "D" }),
+    w("未知現象特別警報", { areaName: "E" }),
+    w("洪水警報", { areaName: "F" }),
+  ];
+  const sel = selectWarningsForLimit(input, 4);
+  // Special > warning > unknown > advisory; kept in source order.
+  assert.deepEqual(sel.items.map((x) => x.areaName), ["C", "D", "E", "F"]);
+  assert.deepEqual(sel.omitted.map((x) => x.areaName), ["A", "B"]);
+  assert.deepEqual(sel.omittedLevelCounts, {
+    "special-warning": 0,
+    warning: 0,
+    unknown: 0,
+    advisory: 2,
+  });
+  // Input array is not mutated.
+  assert.deepEqual(input.map((x) => x.areaName), ["A", "B", "C", "D", "E", "F"]);
+});
+
+test("selectWarningsForLimit: equal ranks keep source order; full fit omits none", () => {
+  const input = [
+    w("大雨警報", { areaName: "A" }),
+    w("洪水警報", { areaName: "B" }),
+    w("雷注意報", { areaName: "C" }),
+  ];
+  const one = selectWarningsForLimit(input, 1);
+  assert.deepEqual(one.items.map((x) => x.areaName), ["A"]);
+  assert.deepEqual(one.omittedLevelCounts, {
+    "special-warning": 0,
+    warning: 1,
+    unknown: 0,
+    advisory: 1,
+  });
+  const all = selectWarningsForLimit(input, 99);
+  assert.deepEqual(all.items.map((x) => x.areaName), ["A", "B", "C"]);
+  assert.deepEqual(all.omitted, []);
+  assert.throws(() => selectWarningsForLimit(input, 0), RangeError);
+  assert.throws(() => selectWarningsForLimit(input, 1.5), RangeError);
+  assert.throws(() => selectWarningsForLimit(null, 1), TypeError);
 });

@@ -469,7 +469,15 @@ test("warnings --area filters by name and by area-code prefix; --limit truncates
   const limited = run(["warnings", "--limit", "2"], { scenario: "ok" });
   assert.equal(limited.status, 0, limited.stderr);
   assert.equal(limited.stdout.split("\n").filter((l) => l.startsWith("- ")).length, 2);
-  assert.match(limited.stdout, /…ほか 2件 \(--limit で表示件数を変更\)/);
+  // Severity-first retention: both shown 警報 stay; a third 警報 and the 注意報 are the
+  // omitted ones (source order would have hidden 洪水警報 behind 強風注意報).
+  assert.match(limited.stdout, /- 神奈川県: 大雨警報/);
+  assert.match(limited.stdout, /- 東京都: 洪水警報/);
+  assert.doesNotMatch(limited.stdout, /強風注意報/);
+  assert.match(
+    limited.stdout,
+    /…ほか 2件（警報1件・注意報1件、--limit で表示件数を変更）/,
+  );
 });
 
 test("warnings with no matching items reports none, exit 0, source kept", () => {
