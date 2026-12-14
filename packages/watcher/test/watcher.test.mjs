@@ -6716,3 +6716,28 @@ test("B2: legacy pending clear without generation is held, active proof drops it
     false,
   );
 });
+
+test("B2: persisted pending clears are invalidated only for the reissued warning", async () => {
+  const { sink, delivered } = b2Sink();
+  const initial = await b2Cycle(null, sink, [heavyRain, strongWind], "10");
+  sink.down = true;
+  const queued = await b2Cycle(initial.nextState, sink, [], "11");
+  assert.equal(queued.pendingNotifications, 2);
+  const saved = parseState(serializeState(queued.nextState));
+  assert.equal(saved.ok, true);
+
+  sink.down = false;
+  const recovered = await b2Cycle(saved.data, sink, [heavyRain], "12");
+  assert.equal(recovered.droppedNotificationsByReason.superseded, 1);
+  assert.equal(recovered.droppedNotifications, 1);
+  assert.equal(recovered.pendingNotifications, 0);
+  assert.equal(delivered.length, 2);
+  assert.equal(delivered.filter((title) => title === "解除: 神奈川県: 強風注意報").length, 1);
+  assert.equal(delivered.filter((title) => !title.startsWith("解除") && title.includes("大雨警報")).length, 1);
+
+  const deliveredOnce = [...delivered];
+  const afterRestart = parseState(serializeState(recovered.nextState));
+  assert.equal(afterRestart.ok, true);
+  assert.equal((await b2Cycle(afterRestart.data, sink, [heavyRain], "13")).pendingNotifications, 0);
+  assert.deepEqual(delivered, deliveredOnce);
+});

@@ -1879,3 +1879,38 @@ test("watch --once distinguishes stale-only and incomplete typhoon feeds", (t) =
   assert.match(partial.stdout, /台風 電文あり（活動中1件）（一部未確認: VPTW61。件数は取得分のみ）/);
   assert.equal(existsSync(state), false);
 });
+
+test("--json warnings keeps local zero, unknown municipality, and upstream outage distinct", () => {
+  const query = (municipality, scenario) =>
+    run(["warnings", "--area", "神奈川", "--municipality", municipality, "--json"], { scenario });
+  const known = query("相模原市", "ok");
+  assert.equal(known.status, 0);
+  const scoped = parseJsonRun(known);
+  assert.equal(scoped.ok, true);
+  assert.deepEqual(scoped.data.municipalityFilter.matchedMunicipalities, [{ name: "相模原市", code: "1415020" }]);
+  assert.deepEqual(scoped.data.municipalityWarnings, []);
+  assert.ok(scoped.data.warnings.some((item) =>
+    item.areaName === "神奈川県" && item.kindName === "大雨警報"));
+  assert.match(scoped.source.url, /test_VPWS50\.xml$/);
+  assert.equal(scoped.source.publishedAt, "2026-12-09T08:30:00+09:00");
+
+  const noMatch = query("存在しない市", "ok");
+  const outage = query("相模原市", "http-error");
+  for (const reply of [noMatch, outage]) assert.equal(reply.status, 1);
+  const unknown = parseJsonRun(noMatch);
+  const failed = parseJsonRun(outage);
+  assert.equal(unknown.error.kind, "not-found");
+  assert.equal(unknown.error.code, "unknown-municipality");
+  assert.equal(failed.error.kind, "http");
+  assert.match(unknown.source.url, /test_VPWS50\.xml$/);
+  assert.match(failed.source.url, /regular\.xml$/);
+  for (const failure of [unknown, failed]) {
+    assert.equal(failure.ok, false);
+    assert.equal(Object.hasOwn(failure, "data"), false);
+  }
+  for (const answer of [scoped, unknown, failed]) {
+    assert.match(answer.source.name, /気象庁/);
+    assert.match(answer.source.retrievedAt, ISO_TIME);
+    assert.match(answer.disclaimer, /公式の緊急速報/);
+  }
+});

@@ -338,3 +338,50 @@ test("Pages assembly exits before upload when the app shell fails its isolation 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("real verifier step preserves a failed comparison through tee and never reaches the success summary", (t) => {
+  const step = dataUpdate.split("      - name: Verify generated data against source CSVs\n")[1]
+    ?.split("\n      - name: ")[0];
+  assert.ok(step, "verification step must exist");
+  const shell = /^        shell: (.+)$/m.exec(step)?.[1];
+  assert.equal(shell, "bash");
+  assert.doesNotMatch(step, /continue-on-error:/);
+  const scriptBody = step.split("        run: |\n")[1];
+  assert.ok(scriptBody);
+  const dir = mkdtempSync(join(tmpdir(), "safety-data-verifier-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const log = join(dir, "verify-data.log");
+  const summary = join(dir, "summary");
+  writeFileSync(join(dir, "npm"),
+    '#!/bin/sh\n[ "$1 $2" = "run verify-data" ] || exit 99\n' +
+    'printf "verify-data: fixture output\\n"\nexit "$VERIFIER_STATUS"\n',
+    { mode: 0o700 },
+  );
+  const script = scriptBody.replace(/^ {10}/gm, "")
+    .replaceAll("/tmp/verify-data.log", '"$VERIFY_LOG"')
+    .replaceAll("/tmp/verify-data-report.json", '"$VERIFY_JSON"')
+    .replaceAll("/tmp/gsi-source-csv/", '"$FIXTURE_CSV_DIR/"') +
+    '\nprintf "downstream reached\\n"\n';
+  for (const status of [17, 0]) {
+    writeFileSync(summary, "");
+    const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script], {
+      cwd: dir, encoding: "utf8",
+      env: {
+        ...process.env, PATH: dir + ":" + process.env.PATH,
+        GITHUB_STEP_SUMMARY: summary, VERIFY_LOG: log,
+        VERIFY_JSON: join(dir, "verification.json"), FIXTURE_CSV_DIR: dir,
+        VERIFIER_STATUS: String(status),
+      },
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, status, result.stderr);
+    assert.match(readFileSync(log, "utf8"), /^verify-data: fixture output\n$/);
+    if (status === 0) {
+      assert.match(result.stdout, /downstream reached/);
+      assert.match(readFileSync(summary, "utf8"), /Independent verification/);
+    } else {
+      assert.doesNotMatch(result.stdout, /downstream reached/);
+      assert.equal(readFileSync(summary, "utf8"), "");
+    }
+  }
+});

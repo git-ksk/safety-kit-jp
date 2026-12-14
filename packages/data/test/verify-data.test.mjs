@@ -214,3 +214,20 @@ test("verify-data CLI catches unexpected prefecture files and malformed source b
   assert.equal(invalid.status, 1);
   assert.match(invalid.stderr, /UTF-8/i);
 });
+
+test("matching per-column totals cannot hide a condition reassigned to another designation", () => {
+  const reordered = verifyGeneration(makeGeneration(({ files }) => {
+    files.get("01").rows.reverse();
+  }));
+  assert.equal(reordered.ok, true, "source row order is not identity");
+
+  const reassigned = verifyGeneration(makeGeneration(({ files }) => {
+    const rows = files.get("01").rows;
+    [rows[2][9], rows[3][9]] = [rows[3][9], rows[2][9]];
+  }));
+  assert.deepEqual(reassigned.conditionCounts.actual, reassigned.conditionCounts.expected);
+  assert.equal(reassigned.prefectures["北海道"].actual, 4);
+  assert.equal(reassigned.prefectures["北海道"].missing, 2);
+  assert.equal(reassigned.prefectures["北海道"].extra, 2);
+  assert.equal(reassigned.ok, false);
+});

@@ -1758,3 +1758,28 @@ test("facility list with name and address comes before the schematic map", () =>
   assert.match(app, /住所：\$\{group\.address/);
   assert.ok(!app.includes("下の一覧"));
 });
+
+test("v2 facility summary keeps a non-nearest restriction after hazard filtering and a one-facility limit", () => {
+  const row = (kind, name, lat, mask, id, remarks, accepted = null) =>
+    parseRow([
+      kind, name, "同じ住所", lat, 139.62, mask, "横浜市", id,
+      remarks, accepted, kind === 0 ? null : "",
+    ], "神奈川県");
+  const records = [
+    row(1, "新田中学校", 35.5412, 0, "A", "", "要配慮者"),
+    row(0, "新田中学校 校舎６", 35.5413, 1, "B", ""),
+    row(0, "新田中学校 校舎６（３階以上）", 35.5411, 5, "C", "洪水は３階以上"),
+    row(0, "新田中学校 体育館３０－１", 35.5409, 4, "D", "高潮時は体育館の指定のみ"),
+  ];
+  const options = { lat: 35.5415, lon: 139.62, limit: 1, groupFacilities: true };
+  const [flood] = searchRecords(records, { ...options, disasterType: "flood" });
+  assert.deepEqual(flood.members.map((r) => r.commonId), ["B", "C"]);
+  assert.equal(groupConditionsSummaryLabel(flood.members), "備考: 洪水は３階以上");
+
+  const [all] = searchRecords(records, options);
+  assert.deepEqual(all.members.map((r) => r.commonId).sort(), ["A", "B", "C", "D"]);
+  const summary = groupConditionsSummaryLabel(all.members);
+  for (const label of ["洪水は３階以上", "高潮時は体育館の指定のみ", "要配慮者"]) {
+    assert.ok(summary.includes(label), label);
+  }
+});
