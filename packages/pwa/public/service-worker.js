@@ -7,7 +7,7 @@
 // Keep in sync with the cache constants in logic.js (a test asserts
 // this; a classic service worker cannot import the ES module).
 const CACHE_PREFIX = "safety-kit-jp-";
-const SHELL_CACHE = "safety-kit-jp-shell-v29";
+const SHELL_CACHE = "safety-kit-jp-shell-v30";
 const DATA_CACHE = "safety-kit-jp-data-v1";
 
 const SHELL_FILES = [
@@ -96,7 +96,11 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin || !url.href.startsWith(scope)) return;
 
-  if (/\/data\/[^/]+\.json$/.test(url.pathname)) {
+  // Data files: legacy data/<file>.json and the v2 generation under
+  // data/v2/<file>.json get identical treatment (served from the
+  // data cache when saved, never written by the worker, never shell
+  // assets). The pet overlay only exists at the legacy path.
+  if (/\/data\/(?:v2\/)?[^/]+\.json$/.test(url.pathname)) {
     if (request.cache === "reload" || request.cache === "no-store") {
       event.respondWith(fetch(request));
       return;

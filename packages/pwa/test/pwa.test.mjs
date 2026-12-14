@@ -637,14 +637,24 @@ test("cache cleanup is scoped to this app's prefix, never other apps", () => {
 });
 
 test("refreshPlan contains only data, never the app shell", () => {
+  // Default generation is v2 (data/v2/); legacy is the explicit
+  // fallback generation. Manifest and prefecture always share one
+  // generation path; the pet overlay never moves into data/v2/.
   const plan = refreshPlan("14");
   assert.equal(plan.shell, undefined);
-  assert.equal(plan.manifest, "data/manifest.json");
+  assert.equal(plan.generation, "v2");
+  assert.equal(plan.manifest, "data/v2/manifest.json");
   assert.equal(plan.pet, "data/pet-status.json");
-  assert.equal(plan.prefecture, "data/14.json");
+  assert.equal(plan.prefecture, "data/v2/14.json");
+  const legacy = refreshPlan("14", "legacy");
+  assert.equal(legacy.generation, "legacy");
+  assert.equal(legacy.manifest, "data/manifest.json");
+  assert.equal(legacy.pet, "data/pet-status.json");
+  assert.equal(legacy.prefecture, "data/14.json");
   assert.throws(() => refreshPlan("99"));
   assert.throws(() => refreshPlan(""));
   assert.throws(() => refreshPlan(undefined));
+  assert.throws(() => refreshPlan("14", "v3"));
 });
 
 test("forced refresh bypasses caches, validates before replacing saved data", () => {
@@ -672,27 +682,32 @@ test("forced refresh bypasses caches, validates before replacing saved data", ()
   assert.ok(app.includes("オフラインのため更新できません"), "offline is honest");
   assert.ok(app.includes("保存済みのデータは変更していません"), "failure keeps saved data");
   // Validation must happen before any cache write in the refresh path.
+  // fetchValidatedPrefecture (logic.js) fetches one generation only
+  // and runs the strict manifest/prefecture validation; the refresh
+  // path must complete it before touching any cache.
   const refresh = app.slice(app.indexOf("async function onForceRefresh"));
-  assert.ok(
-    refresh.indexOf("parsePrefectureData") < refresh.indexOf("caches.open"),
-    "prefecture data is validated before caches are touched",
-  );
-  assert.ok(
-    refresh.indexOf("manifest?.source?.attribution") < refresh.indexOf("caches.open"),
-    "manifest is checked before caches are touched",
-  );
-  const strictValidation = refresh.indexOf("validatePrefectureRefresh(");
+  const strictValidation = refresh.indexOf("fetchValidatedPrefecture(");
   const firstCacheAccess = refresh.indexOf("caches.open");
   assert.ok(
     strictValidation >= 0 && firstCacheAccess > strictValidation,
     "strict validation must run before caches are touched",
   );
+  const logic = readPublic("logic.js");
+  const fetchValidated = logic.slice(
+    logic.indexOf("export async function fetchValidatedPrefecture"),
+    logic.indexOf("export async function fetchDataManifest"),
+  );
+  assert.ok(fetchValidated.includes("validatePrefectureRefresh(manifest, pref, data)"));
+  assert.ok(fetchValidated.includes("manifestRes.status === 404"));
   // Same for the normal load path: a corrupt response must not
-  // overwrite the good on-device copy.
+  // overwrite the good on-device copy, and saved copies of both
+  // generations are read before any download.
   const load = app.slice(
     app.indexOf("async function fetchAndCachePrefecture"),
     app.indexOf("async function loadPrefectureData"),
   );
+  assert.ok(load.indexOf("savedPrefecturePaths(pref.code)") >= 0);
+  assert.ok(load.indexOf("fetchValidatedPrefecture(") < load.indexOf("cache.put"));
   assert.ok(load.indexOf("parsePrefectureData") < load.indexOf("cache.put"));
 });
 
@@ -988,11 +1003,12 @@ test("UI exposes pet display/filter with unknown-is-not-not-allowed wording", ()
   assert.ok(loadPet.indexOf("parsePetStatusOverlay") < loadPet.indexOf("cache.put"));
   assert.ok(app.includes("ペット同行データを取得できませんでした"), "fetch failure is disclosed");
   assert.ok(app.includes("取得日:"), "sourced hits show the source retrievedAt date");
-  // Service worker runtime-caches data/*.json but never precaches it;
+  // Service worker data-cache handling covers data/*.json and the
+  // v2 generation data/v2/*.json but never precaches either;
   // pet-status.json is excluded from SWR overwrite (validate-before-save,
   // covered by its own test below).
   const sw = readPublic("service-worker.js");
-  assert.ok(sw.includes("\\/data\\/[^/]+\\.json$"), "data runtime cache covers pet overlay");
+  assert.ok(sw.includes("\\/data\\/(?:v2\\/)?[^/]+\\.json$"), "data runtime cache covers pet overlay and v2 generation");
   const shellBlock = sw.match(/SHELL_FILES = \[([\s\S]*?)\]/)[1];
   assert.ok(!shellBlock.includes("pet-status"), "pet overlay is not precached");
 });
