@@ -6567,6 +6567,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   // legacy snapshot keeps the historical diff (core bulletins
   // always carry a parseable ReportDateTime).
   let warningsSuppressCleared = false;
+  let warningsSameBulletinForRetry = false;
   let warningsClearedKeys: Set<string> | undefined;
   // Coverage proof for an arbitrary warning identity in this
   // cycle's bulletin (B1 hasCoverage), reused by the B2 pending
@@ -6665,6 +6666,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         } else {
           // Re-reading the same partial bulletin must keep, not lose, unresolved carryover.
           warningsSuppressCleared = true;
+          warningsSameBulletinForRetry = warningsRes.source.url === prevBulletin.sourceUrl;
           warningsRetained = Object.fromEntries(missing);
         }
       } else {
@@ -7193,10 +7195,14 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         matches.length === 0 &&
         !retainedMatch &&
         !warningsBaseline &&
-        !warningsSuppressCleared &&
-        (warningsClearedKeys === undefined ||
-          warningsClearedKeys.has(entry.event.key) ||
-          (identity !== null &&
+        ((!warningsSuppressCleared &&
+          (warningsClearedKeys === undefined ||
+            warningsClearedKeys.has(entry.event.key) ||
+            (identity !== null &&
+              warningsCoverageProof?.(identity) === true))) ||
+          // An unchanged covering bulletin can prove the queued
+          // clearance; it cannot create a new clearance event.
+          (cleared && warningsSameBulletinForRetry && identity !== null &&
             warningsCoverageProof?.(identity) === true));
       if (provenAbsent) {
         if (!cleared) {
@@ -7287,6 +7293,14 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     if (!options.dryRun) recordDrop("disabled-source");
     log(`[watch] ${options.dryRun ? "(dry-run) would discard" : "discarding"} pending notification for disabled source: ${entry.event.kind}`);
     return false;
+  }).map((entry) => {
+    if (!warningsBaseline || entry.event.kind !== "warning-cleared" ||
+        entry.transition === undefined) return entry;
+    // A new baseline breaks the chain of observations for earlier
+    // clearances. Keep age and attempts but no longer trust their
+    // generation, even if the old scope is restored.
+    const { transition: _unproven, ...held } = entry;
+    return held;
   });
   if (options.dryRun) {
     for (const entry of carried) {

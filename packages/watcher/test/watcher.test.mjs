@@ -6497,6 +6497,61 @@ test("B2: normal pending clear retry delivers exactly once", async () => {
   assert.equal(again.pendingNotifications, 0);
 });
 
+test("B2: reread of a covering bulletin retries a proven clear once; unproven rereads hold", async () => {
+  const { sink, delivered } = b2Sink();
+  const base = await b2Cycle(null, sink, [heavyRain], "10");
+  sink.down = true;
+  const cleared = await b2Cycle(base.nextState, sink, [], "11");
+  sink.down = false;
+  const time = "2026-12-14T11:00:00+09:00";
+  for (const fetchWarnings of [
+    bulletinWarnings([], time, []),
+    bulletinWarnings([heavyRain], time, [kanagawaArea]),
+    async () => {
+      const result = await bulletinWarnings([], time, [kanagawaArea])();
+      return { ...result, source: { ...result.source, url: "https://example.test/other.xml" } };
+    },
+  ]) {
+    const held = await b2Cycle(cleared.nextState, sink, [], "11", { fetchWarnings });
+    assert.deepEqual(held.events, []);
+    assert.equal(held.pendingNotifications, 1);
+    assert.equal(held.nextState.pending[0].attempts, 1);
+  }
+  assert.deepEqual(delivered, []);
+  const retried = await b2Cycle(cleared.nextState, sink, [], "11");
+  assert.deepEqual(retried.events, []);
+  assert.equal(retried.pendingNotifications, 0);
+  await b2Cycle(retried.nextState, sink, [], "11");
+  assert.deepEqual(delivered, ["解除: 神奈川県: 大雨警報"]);
+});
+
+test("B2: monitor scope change holds old clearance after restart and return to the original scope", async () => {
+  const kanagawa = { area: "神奈川県" };
+  const { sink, delivered } = b2Sink();
+  const base = await b2Cycle(null, sink, [heavyRain], "10", kanagawa);
+  sink.down = true;
+  const queued = await b2Cycle(base.nextState, sink, [], "11", kanagawa);
+  assert.equal(queued.nextState.pending[0].transition.direction, "cleared");
+  sink.down = false;
+  // Tokyo-scoped findings omit active Kanagawa warnings even when
+  // its unfiltered forecast-area master still lists Kanagawa.
+  const shifted = (prev, hour) => b2Cycle(prev, sink, [], hour, {
+    area: "東京都",
+    fetchWarnings: bulletinWarnings([], `2026-12-14T${hour}:00:00+09:00`, [tokyoArea, kanagawaArea]),
+  });
+  const switched = await shifted(queued.nextState, "12");
+  assert.equal(switched.configChanged, true);
+  const restored = parseState(serializeState(switched.nextState));
+  assert.equal(restored.ok, true);
+  const later = await shifted(restored.data, "13");
+  assert.equal(later.pendingNotifications, 1);
+  const back = await b2Cycle(later.nextState, sink, [], "14", kanagawa);
+  const next = await b2Cycle(back.nextState, sink, [], "15", kanagawa);
+  assert.equal(next.pendingNotifications, 1);
+  assert.equal(next.nextState.pending[0].attempts, 1);
+  assert.deepEqual(delivered, []);
+});
+
 test("B2: pending issued superseded by a proven clear is dropped, clear delivered", async () => {
   const { sink, delivered } = b2Sink();
   const base = await b2Cycle(null, sink, [], "10");
