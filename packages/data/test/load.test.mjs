@@ -10,6 +10,8 @@ import {
   loadPetStatus,
   loadPrefectureRows,
   parsePetStatusOverlay,
+  shelterConditionsFromRow,
+  shelterRowFormatVersion,
 } from "../dist/index.js";
 
 function dataDirWith(files) {
@@ -174,4 +176,74 @@ test("loadPrefectureRows rejects generation, identity and count mismatches", (t)
     assert.equal(result.ok, false);
     assert.match(result.error.message, /valid positive prefecture count/);
   }
+});
+
+// --- A1: designation conditions (row format v2 reader) ---
+
+const emergencyV2 = [0, "室蘭市防災センター", "室蘭市1-1", 42.31, 140.97, 16, "室蘭市", "E9", "津波時は3階以上", null, null];
+const shelterV2 = [1, "旭川市立北光小学校保健室", "旭川市2-2", 43.77, 142.36, 0, "旭川市", "S9", "", "要配慮者", "  "];
+
+test("shelterConditionsFromRow distinguishes stated / blank / not-applicable / not-collected", () => {
+  assert.equal(shelterRowFormatVersion(row), 1);
+  assert.equal(shelterRowFormatVersion(emergencyV2), 2);
+  // Legacy emergency row: remarks unknown, shelter-only fields absent by schema.
+  assert.deepEqual(shelterConditionsFromRow(row), {
+    remarks: { status: "not-collected" },
+    acceptedPersons: { status: "not-applicable" },
+    mayorNotes: { status: "not-applicable" },
+  });
+  // Legacy shelter row: all three unknown, never 記載なし.
+  assert.deepEqual(shelterConditionsFromRow([1, "x", "y", 35, 139, 0, "m", "S1"]), {
+    remarks: { status: "not-collected" },
+    acceptedPersons: { status: "not-collected" },
+    mayorNotes: { status: "not-collected" },
+  });
+  assert.deepEqual(shelterConditionsFromRow(emergencyV2), {
+    remarks: { status: "stated", text: "津波時は3階以上" },
+    acceptedPersons: { status: "not-applicable" },
+    mayorNotes: { status: "not-applicable" },
+  });
+  assert.deepEqual(shelterConditionsFromRow(shelterV2), {
+    remarks: { status: "not-stated" },
+    acceptedPersons: { status: "stated", text: "要配慮者" },
+    mayorNotes: { status: "not-stated" },
+  });
+});
+
+test("loadPrefectureRows accepts v2 rows only under a v2 manifest generation", () => {
+  const manifestV2 = { ...manifest, rowFormatVersion: 2, prefectureCounts: { "神奈川県": 2 } };
+  const fileV2 = { prefecture: "神奈川県", code: "14", rowFormatVersion: 2, rows: [emergencyV2, shelterV2] };
+  const okDir = dataDirWith({ "manifest.json": manifestV2, "14.json": fileV2 });
+  const res = loadPrefectureRows("14", okDir);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.deepEqual(res.data.rows[0].slice(8), ["津波時は3階以上", null, null]);
+  for (const [m, f, detail] of [
+    // v2 rows under a legacy manifest: mixed generation.
+    [{ ...manifest, prefectureCounts: { "神奈川県": 2 } }, fileV2, /does not match the manifest generation/],
+    // v1 rows under a v2 manifest: mixed generation the other way.
+    [{ ...manifest, rowFormatVersion: 2 }, { prefecture: "神奈川県", code: "14", rows: [row] }, /does not match the manifest generation/],
+    // Declared file version disagrees with its rows.
+    [manifestV2, { ...fileV2, rowFormatVersion: 1 }, /does not match the rows/],
+    // Unknown declared version is never guessed.
+    [manifestV2, { ...fileV2, rowFormatVersion: 3 }, /does not match the rows/],
+    // Mixed lengths in one file.
+    [manifestV2, { ...fileV2, rows: [emergencyV2, row] }, /mix row-format versions/],
+    // Unknown row length.
+    [manifest, { prefecture: "神奈川県", code: "14", rows: [[...row, "備考"]] }, /not a valid shelter row/],
+    // Emergency row claiming a shelter-only field.
+    [manifestV2, { ...fileV2, rows: [[...emergencyV2.slice(0, 9), "要配慮者", null], shelterV2] }, /invalid condition columns/],
+    // Shelter row hiding acceptance limits behind null.
+    [manifestV2, { ...fileV2, rows: [emergencyV2, [...shelterV2.slice(0, 9), null, ""]] }, /invalid condition columns/],
+    // Non-string remarks.
+    [manifestV2, { ...fileV2, rows: [[...emergencyV2.slice(0, 8), 3, null, null], shelterV2] }, /invalid condition columns/],
+  ]) {
+    const dir = dataDirWith({ "manifest.json": m, "14.json": f });
+    const r = loadPrefectureRows("14", dir);
+    assert.equal(r.ok, false, JSON.stringify(f));
+    assert.equal(r.error.kind, "parse");
+    assert.match(r.error.message, detail);
+  }
+  // Unknown manifest version fails at manifest load.
+  const badManifest = dataDirWith({ "manifest.json": { ...manifest, rowFormatVersion: 3 } });
+  assert.equal(loadManifest(badManifest).ok, false);
 });

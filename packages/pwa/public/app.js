@@ -3,9 +3,10 @@
  *
  * Privacy: coordinates (geolocation or manual input) never leave the
  * device for shelter search, and there is no analytics. Same-origin
- * fetches are the app shell, data/manifest.json, data/pet-status.json
- * and data/<prefecture code>.json (the forced-refresh button
- * re-fetches exactly those), kept on the device for offline search.
+ * fetches are the app shell, the data manifest and prefecture file
+ * (data/v2/ when shipped, else the legacy data/ generation),
+ * and data/pet-status.json (the forced-refresh button re-fetches
+ * exactly those), kept on the device for offline search.
  * External requests happen only on explicit button presses:
  * (1) address geocoding sends the typed address string to CSIS
  * (CSISシンプルジオコーディング実験を利用, https://geocode.csis.u-tokyo.ac.jp/);
@@ -39,8 +40,10 @@ import {
   browseRecords,
   cacheBustingUrl,
   dataFreshness,
+  designationConditionsLabel,
   formatDistance,
   formatSchematicMapText,
+  groupConditionsSummaryLabel,
   hazardResultLabel,
   hazardTilePixelForLatLon,
   hazardTileUrl,
@@ -54,11 +57,12 @@ import {
   petStatusLabel,
   projectSchematicMap,
   prefectureForTitle,
-  refreshPlan,
+  fetchDataManifest,
+  fetchValidatedPrefecture,
   readAppShellStorage,
   readPrefectureStorage,
+  savedPrefecturePaths,
   searchRecords,
-  validatePrefectureRefresh,
 } from "./logic.js";
 const SHELTERS_ONLY = document.documentElement.dataset.profile === "shelters-only";
 const preferencePrefix = SHELTERS_ONLY ? "safety-kit-shelters" : "safety-kit-jp";
@@ -324,9 +328,12 @@ function showLoadedFreshness(data) {
 
 async function loadManifest() {
   try {
-    const res = await fetch("data/manifest.json");
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    applyManifest(await res.json());
+    // Prefer the v2 generation's manifest; legacy only when v2 is
+    // not shipped (404) or unreachable offline with a legacy copy
+    // saved. A present-but-broken v2 manifest shows as unknown
+    // instead of silently downgrading (see fetchDataManifest).
+    const { manifest } = await fetchDataManifest((url) => fetch(url));
+    applyManifest(manifest);
   } catch {
     // Fail-closed: keep the static attribution in the HTML and say the
     // date is unknown instead of inventing one.
@@ -409,47 +416,51 @@ async function loadPetDataOnce() {
  * copy already saved on the device. Returns { data, saved }.
  */
 async function fetchAndCachePrefecture(pref) {
-  const url = `data/${pref.code}.json`;
   let cache;
   if ("caches" in window) {
     try { cache = await caches.open(DATA_CACHE); } catch { /* no storage */ }
   }
   if (cache) {
-    try {
-      const saved = await cache.match(url);
-      if (saved) {
+    // Saved copies first, v2 before legacy: a prefecture saved by an
+    // older shell under data/<code>.json stays usable offline after
+    // the update (conditions shown as not-collected), and a broken
+    // entry in one generation does not hide a usable copy in the
+    // other. Saved entries are never deleted here.
+    for (const path of savedPrefecturePaths(pref.code)) {
+      try {
+        const saved = await cache.match(path);
+        if (!saved) continue;
         const data = parsePrefectureData(await saved.json());
         if (data.prefecture === pref.name && (data.code === undefined || data.code === pref.code)) {
           return { data: { ...data, code: pref.code }, saved: true };
         }
-      }
-    } catch { /* a broken old copy may be repaired while online */ }
+      } catch { /* a broken old copy may be repaired while online */ }
+    }
   }
   // New downloads, unlike reading a legacy saved copy, must prove
-  // their region, completeness, and generation together. Bypass any
-  // older worker's SWR before it can cache unvalidated bytes.
+  // their region, completeness, and generation together. Prefer the
+  // data/v2/ generation; only a 404 there (v2 not shipped) falls
+  // back to legacy data/, and manifest + prefecture always come
+  // from the same generation (see fetchValidatedPrefecture). Bypass
+  // any older worker before it can cache unvalidated bytes.
   const token = Date.now().toString(36);
   const get = (file) => fetch(cacheBustingUrl(file, token), { cache: "no-store" });
-  const [manifestRes, res] = await Promise.all([get("data/manifest.json"), get(url)]);
-  if (!manifestRes.ok || !res.ok) throw new Error("避難所データまたは出典の取得に失敗しました");
-  const manifest = await manifestRes.clone().json();
-  if (typeof manifest?.source?.attribution !== "string" || !manifest.source.attribution.trim()) {
-    throw new Error("manifest.json に出典がありません");
-  }
-  const data = parsePrefectureData(await res.clone().json());
-  validatePrefectureRefresh(manifest, pref, data);
+  const { plan, manifestRes, prefRes: res, data } =
+    await fetchValidatedPrefecture(pref, get);
   let saved = false;
   if (cache) {
     try {
       // Do not replace a good copy added by a simultaneous page/refresh
       // while the first-load fetch was in flight. Broken old copies can
-      // be fixed with the explicit refresh button.
-      if (!(await cache.match(url))) {
-        await cache.put(url, res);
+      // be fixed with the explicit refresh button. New saves go under
+      // the path they were fetched from; a saved legacy entry for the
+      // same prefecture is left in place, not deleted.
+      if (!(await cache.match(plan.prefecture))) {
+        await cache.put(plan.prefecture, res);
         saved = true;
       }
-      if (!(await cache.match("data/manifest.json"))) {
-        await cache.put("data/manifest.json", manifestRes);
+      if (!(await cache.match(plan.manifest))) {
+        await cache.put(plan.manifest, manifestRes);
       }
     } catch { /* e.g. quota/private mode; disclosed below */ }
   }
@@ -523,33 +534,22 @@ async function onForceRefresh() {
         swNote = "（Service Workerの更新確認は失敗しました）";
       }
     }
-    const plan = refreshPlan(pref.code);
     // Unique query per refresh: even if an old service worker that
     // predates the cache:"reload" bypass still controls this page, it
     // cannot answer these from its stale cache (see cacheBustingUrl).
-    // Responses are stored below under their canonical URLs.
+    // Responses are stored below under their canonical URLs. The raw
+    // response is returned so fetchValidatedPrefecture can tell a
+    // 404 (v2 generation not shipped -> legacy fallback) apart from a
+    // present-but-broken v2 generation (no downgrade, saved data
+    // untouched).
     const refreshToken = Date.now().toString(36);
-    const fetchFresh = async (url) => {
-      const res = await fetch(cacheBustingUrl(url, refreshToken), {
-        cache: "reload",
-      });
-      if (!res.ok) throw new Error(`${url} の取得に失敗しました（HTTP ${res.status}）`);
-      return res;
-    };
-    // Fetch and validate everything before touching any cache.
-    const manifestRes = await fetchFresh(plan.manifest);
-    const manifest = await manifestRes.clone().json();
-    if (
-      typeof manifest?.source?.attribution !== "string" ||
-      manifest.source.attribution === "" ||
-      typeof manifest?.retrievedAt !== "string" ||
-      manifest.retrievedAt === ""
-    ) {
-      throw new Error("manifest.json に出典または取得日がありません");
-    }
-    const prefRes = await fetchFresh(plan.prefecture);
-    const parsedPrefecture = parsePrefectureData(await prefRes.clone().json());
-    validatePrefectureRefresh(manifest, pref, parsedPrefecture);
+    const fetchFresh = (url) =>
+      fetch(cacheBustingUrl(url, refreshToken), { cache: "reload" });
+    // Fetch and validate everything (one generation only: data/v2/
+    // preferred, legacy data/ only when v2 is absent) before
+    // touching any cache.
+    const { plan, manifest, manifestRes, prefRes, data: parsedPrefecture } =
+      await fetchValidatedPrefecture(pref, fetchFresh);
     const { prefecture, records, skipped, retrievedAt } = parsedPrefecture;
     // Pet overlay: refresh it too, but a failure here (e.g. an older
     // deployment without pet-status.json) must not block refreshing
@@ -562,6 +562,7 @@ async function onForceRefresh() {
     if (!SHELTERS_ONLY) {
       try {
         petRes = await fetchFresh(plan.pet);
+        if (!petRes.ok) throw new Error(`${plan.pet} の取得に失敗しました（HTTP ${petRes.status}）`);
         petParsed = parsePetStatusOverlay(await petRes.clone().json());
       } catch (e) {
         petRes = null;
@@ -598,7 +599,7 @@ async function onForceRefresh() {
       return;
     }
     invalidateSearchResults();
-    loaded = { code: pref.code, prefecture, records, skipped, retrievedAt };
+    loaded = { code: pref.code, prefecture, records, skipped, retrievedAt, rowFormatVersion: parsedPrefecture.rowFormatVersion };
     if (petParsed) {
       petData = {
         state: "ready",
@@ -845,7 +846,16 @@ function renderDesignation(li, hit, number) {
     `${distanceLabel} / ${hit.address || "住所不明"}` +
     `${hit.municipality ? `（${hit.municipality}）` : ""}${types}`;
 
-  li.append(title, meta);
+  // Designation conditions （備考・受入対象者・その他事項） belong to
+  // this designation alone and are shown on the hit itself, as plain
+  // text, so a floor restriction or acceptance limit is visible
+  // without opening any detail. 記載なし (blank source field) and
+  // 未収録 (this data generation carried no condition columns) are
+  // kept distinct; neither means "no condition" or "currently open".
+  const conditions = document.createElement("p");
+  conditions.className = "result-conditions";
+  conditions.textContent = designationConditionsLabel(hit);
+  li.append(title, meta, conditions);
   if (!SHELTERS_ONLY) li.append(renderPetLine(hit));
 }
 
@@ -869,7 +879,7 @@ function renderResults(groups, prefName, disasterTypeId, petOnly = false, center
   }
   setStatus(
     els.resultsSummary,
-    `${scope}から近い順に${groups.length}か所を表示しています（同じ施設と確認できる指定はまとめ、距離と模式図には条件に合う最も近い指定を使用。直線距離。実際の避難経路・開設状況は自治体の公式情報を確認してください）。`,
+    `${scope}から近い順に${groups.length}か所を表示しています（同じ施設と確認できる指定はまとめ、距離と模式図には条件に合う最も近い指定を使用。直線距離。備考・受入対象者などの条件は指定ごとに表示します。記載なし・未収録は条件がないことや開設中を意味しません。実際の避難経路・開設状況は自治体の公式情報を確認してください）。`,
   );
   groups.forEach((group, i) => {
     const li = document.createElement("li");
@@ -883,9 +893,19 @@ function renderResults(groups, prefName, disasterTypeId, petOnly = false, center
       summary.textContent = `${i + 1}. ${group.name}（条件に合う指定 ${group.members.length}件）`;
       const nearestLabel = document.createElement("span");
       nearestLabel.className = "result-nearest";
+      // Stated conditions of every designation in the group stay
+      // visible in the summary, not only the nearest one's: another
+      // designation may carry a floor restriction or acceptance
+      // limit the nearest lacks. The summary does not claim any
+      // condition applies facility-wide; each text is bound to its
+      // designation in the detail below.
+      const groupConditions = groupConditionsSummaryLabel(group.members);
       nearestLabel.textContent =
         `住所：${group.address || nearest.address || "住所不明"}／` +
-        `最寄り：${nearest.name}（${nearest.kindLabel}・${formatDistance(nearest.distanceKm)}）`;
+        `最寄り：${nearest.name}（${nearest.kindLabel}・${formatDistance(nearest.distanceKm)}）` +
+        (groupConditions
+          ? `／指定ごとの条件（どの指定の条件かは明細で確認）：${groupConditions}`
+          : "");
       summary.append(nearestLabel);
       const entries = document.createElement("ul");
       for (const hit of group.members) {
@@ -1006,7 +1026,7 @@ function renderBrowseResults(result, prefName, disasterTypeId, petOnly, query) {
   }
   setStatus(
     els.resultsSummary,
-    `距離不明の一覧（最寄り検索ではありません）: ${scope}で「${query}」に一致した${result.total.toLocaleString("ja-JP")}件のうち${result.hits.length.toLocaleString("ja-JP")}件を、市区町村・施設名の順に指定ごとに表示しています。現在地からの距離や近さの順序は分かりません。実際の避難経路・開設状況は自治体の公式情報を確認してください。`,
+    `距離不明の一覧（最寄り検索ではありません）: ${scope}で「${query}」に一致した${result.total.toLocaleString("ja-JP")}件のうち${result.hits.length.toLocaleString("ja-JP")}件を、市区町村・施設名の順に指定ごとに表示しています。現在地からの距離や近さの順序は分かりません。備考・受入対象者などの条件は指定ごとに表示します。記載なし・未収録は条件がないことや開設中を意味しません。実際の避難経路・開設状況は自治体の公式情報を確認してください。`,
   );
   result.hits.forEach((hit, i) => {
     const li = document.createElement("li");

@@ -157,6 +157,143 @@ export function disasterTypesFromMask(mask: number): DisasterType[] {
 
 export type ShelterKind = "emergency" | "shelter";
 
+/**
+ * One designation-condition field from the official GSI shelter CSVs
+ * （備考 / 受入対象者 / その他市町村長が必要と認める事項）.
+ *
+ * The four states must never be collapsed into each other:
+ * - "stated": the source row carries this verbatim text (e.g. a floor
+ *   restriction such as 「津波時3階以上」 or an accepted-persons limit
+ *   for a designated welfare shelter). Presenters show it as plain
+ *   text, uninterpreted: never auto-infer or widen a condition.
+ * - "not-stated": the field exists for this designation kind but the
+ *   source row left it blank （記載なし）. Blank does NOT mean "no
+ *   condition", "anyone may enter" or "currently open".
+ * - "not-applicable": the field does not exist for this designation
+ *   kind in the official schema （受入対象者 and
+ *   その他市町村長が必要と認める事項 are 指定避難所-only columns;
+ *   指定緊急避難場所 rows have only 備考）.
+ * - "not-collected": this dataset generation did not carry the field
+ *   at all (legacy bundled rows), so whether a condition exists is
+ *   unknown. Never present it as 記載なし.
+ * None of the four states says the site is usable or currently open;
+ * opening status is decided by the municipality at disaster time.
+ */
+export type ShelterConditionField =
+  | { status: "stated"; text: string }
+  | { status: "not-stated" }
+  | { status: "not-applicable" }
+  | { status: "not-collected" };
+
+/** Designation conditions of one shelter designation (not a facility). */
+export interface ShelterConditions {
+  /** 備考 (both kinds) */
+  remarks: ShelterConditionField;
+  /** 受入対象者 （指定避難所 only; not-applicable for emergency sites) */
+  acceptedPersons: ShelterConditionField;
+  /** その他市町村長が必要と認める事項 （指定避難所 only) */
+  mayorNotes: ShelterConditionField;
+}
+
+function isShelterConditionField(
+  value: unknown,
+  allowNotApplicable: boolean,
+): value is ShelterConditionField {
+  if (typeof value !== "object" || value === null) return false;
+  const f = value as Record<string, unknown>;
+  switch (f.status) {
+    case "stated":
+      return typeof f.text === "string" && f.text.trim().length > 0;
+    case "not-stated":
+    case "not-collected":
+      return f.text === undefined;
+    case "not-applicable":
+      return allowNotApplicable && f.text === undefined;
+    default:
+      return false;
+  }
+}
+
+/**
+ * Structural validity of a conditions object for a designation kind.
+ * Entry points that accept conditions from outside (bundled-data
+ * loader, injected records) reject invalid shapes instead of letting
+ * a malformed field read as "no condition".
+ */
+export function isShelterConditions(
+  value: unknown,
+  kind: ShelterKind,
+): value is ShelterConditions {
+  if (typeof value !== "object" || value === null) return false;
+  const c = value as Record<string, unknown>;
+  const shelterOnlyApplicable = kind === "shelter";
+  return (
+    isShelterConditionField(c.remarks, false) &&
+    isShelterConditionField(c.acceptedPersons, !shelterOnlyApplicable) &&
+    isShelterConditionField(c.mayorNotes, !shelterOnlyApplicable) &&
+    // A shelter row claiming the shelter-only fields are
+    // not-applicable would hide real acceptance limits; an emergency
+    // row claiming anything but not-applicable invents a field the
+    // official schema does not have for that kind.
+    (kind === "shelter"
+      ? (c.acceptedPersons as ShelterConditionField).status !==
+          "not-applicable" &&
+        (c.mayorNotes as ShelterConditionField).status !== "not-applicable"
+      : (c.acceptedPersons as ShelterConditionField).status ===
+          "not-applicable" &&
+        (c.mayorNotes as ShelterConditionField).status === "not-applicable")
+  );
+}
+
+/**
+ * Conditions for a designation whose source generation did not carry
+ * them: applicable fields are "not-collected" (unknown, never
+ * 記載なし）, schema-absent fields stay "not-applicable".
+ */
+export function notCollectedShelterConditions(
+  kind: ShelterKind,
+): ShelterConditions {
+  return {
+    remarks: { status: "not-collected" },
+    acceptedPersons:
+      kind === "shelter"
+        ? { status: "not-collected" }
+        : { status: "not-applicable" },
+    mayorNotes:
+      kind === "shelter"
+        ? { status: "not-collected" }
+        : { status: "not-applicable" },
+  };
+}
+
+/**
+ * The conditions to present for a record: a deep copy of its own
+ * conditions when valid, otherwise the not-collected form. Absence
+ * (legacy/injected records) and malformed shapes both resolve to
+ * "unknown", never to 記載なし or an unconditional claim.
+ */
+export function resolveShelterConditions(record: {
+  kind: ShelterKind;
+  conditions?: ShelterConditions;
+}): ShelterConditions {
+  if (
+    typeof record === "object" && record !== null &&
+    (record.kind === "emergency" || record.kind === "shelter") &&
+    isShelterConditions(record.conditions, record.kind)
+  ) {
+    const copy = (f: ShelterConditionField): ShelterConditionField =>
+      f.status === "stated" ? { status: "stated", text: f.text } : { ...f };
+    return {
+      remarks: copy(record.conditions.remarks),
+      acceptedPersons: copy(record.conditions.acceptedPersons),
+      mayorNotes: copy(record.conditions.mayorNotes),
+    };
+  }
+  return notCollectedShelterConditions(
+    record?.kind === "shelter" ? "shelter" : "emergency",
+  );
+}
+
 export interface ShelterRecord {
   kind: ShelterKind;
   name: string;
@@ -169,6 +306,16 @@ export interface ShelterRecord {
   municipality: string;
   /** 全国共通避難所・避難場所ID */
   commonId: string;
+  /**
+   * Designation conditions （備考・受入対象者・その他市町村長が
+   * 必要と認める事項） for THIS designation. Optional for legacy /
+   * injected records: absence means not-collected (unknown), never
+   * 記載なし. Use resolveShelterConditions to present. Conditions
+   * belong to a designation, not a facility: two designations at
+   * one facility (or sharing a commonId) keep separate conditions
+   * and must not be merged by commonId alone.
+   */
+  conditions?: ShelterConditions;
 }
 
 export type FetchFn = typeof fetch;

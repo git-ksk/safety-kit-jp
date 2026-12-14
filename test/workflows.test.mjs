@@ -117,6 +117,14 @@ test("data-update only opens a PR after a real diff and passing build+tests", ()
   );
 });
 
+test("data-update tests but does not propose non-legacy data while A2 is staged", () => {
+  const testIdx = dataUpdate.indexOf("npm test");
+  const guardIdx = dataUpdate.indexOf('if [ "$generated_version" != "1" ]; then');
+  const pushIdx = dataUpdate.indexOf('git push origin');
+  assert.ok(testIdx >= 0 && testIdx < guardIdx && guardIdx < pushIdx);
+  assert.match(dataUpdate.slice(guardIdx, pushIdx), /ROADMAP A2[\s\S]+exit 0/);
+});
+
 test("data-update never merges and skips when a data-update PR is open", () => {
   assert.doesNotMatch(dataUpdate, /gh pr merge/);
   assert.match(dataUpdate, /gh pr list --state open --search "data-update in:title"/);
@@ -272,6 +280,21 @@ test("Pages assembly exits before upload when the app shell fails its isolation 
     // docs/test stays unpublished and does not trip the guard.
     mkdirSync(join(dir, "docs", "test"));
     writeFileSync(join(dir, "docs", "test", "docs.test.mjs"), "");
+    assert.equal(run('<script src="./app.js"></script>').status, 0);
+    // A v2 generation ships a second complete set under data/v2/;
+    // a partial v2 set (or any other extra JSON) fails closed.
+    mkdirSync(join(app, "data", "v2"), { recursive: true });
+    writeFileSync(join(app, "data", "v2", "manifest.json"), "{}");
+    for (let i = 1; i <= 47; i++) {
+      writeFileSync(join(app, "data", "v2", String(i).padStart(2, "0") + ".json"), "{}");
+    }
+    assert.equal(run('<script src="./app.js"></script>').status, 0);
+    rmSync(join(app, "data", "v2", "47.json"));
+    assert.equal(run('<script src="./app.js"></script>').status, 1);
+    writeFileSync(join(app, "data", "v2", "47.json"), "{}");
+    writeFileSync(join(app, "data", "extra.json"), "{}");
+    assert.equal(run('<script src="./app.js"></script>').status, 1);
+    rmSync(join(app, "data", "extra.json"));
     assert.equal(run('<script src="./app.js"></script>').status, 0);
   } finally {
     rmSync(dir, { recursive: true, force: true });

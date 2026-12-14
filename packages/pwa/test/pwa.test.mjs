@@ -17,8 +17,10 @@ import {
   browseRecords,
   cacheBustingUrl,
   dataFreshness,
+  designationConditionsLabel,
   formatDistance,
   formatSchematicMapText,
+  groupConditionsSummaryLabel,
   haversineKm,
   hazardLayersFor,
   hazardResultLabel,
@@ -85,6 +87,194 @@ test("parseRow rejects malformed rows instead of guessing", () => {
   assert.equal(parseRow([0, "x", "y", 35, 139, 256, "m", "id"], "神奈川県"), null);
   assert.equal(parseRow([0, "x", "y", 35, 139, 1.5, "m", "id"], "神奈川県"), null);
   assert.equal(parseRow("nope", "神奈川県"), null);
+});
+
+test("parseRow carries designation conditions, v1 rows are not-collected", () => {
+  // v1 (legacy 8 columns): conditions unknown （未収録）, never 記載なし;
+  // the 指定避難所-only fields are not-applicable for emergency sites.
+  assert.deepEqual(records[0].conditions, {
+    remarks: { status: "not-collected" },
+    acceptedPersons: { status: "not-applicable" },
+    mayorNotes: { status: "not-applicable" },
+  });
+  assert.deepEqual(records[2].conditions, {
+    remarks: { status: "not-collected" },
+    acceptedPersons: { status: "not-collected" },
+    mayorNotes: { status: "not-collected" },
+  });
+  // v2 (11 columns): stated text verbatim, "" is 記載なし, null is
+  // not-applicable. Fixed examples mirror the ROADMAP acceptance rows.
+  const muroran = parseRow(
+    [0, "室蘭市防災センター", "室蘭市東町4-29-1", 42.34, 141.0, 16, "室蘭市", "E9", "津波時3階以上", null, null],
+    "北海道",
+  );
+  assert.deepEqual(muroran.conditions.remarks, {
+    status: "stated",
+    text: "津波時3階以上",
+  });
+  const welfare = parseRow(
+    [1, "旭川市立北光小学校保健室", "旭川市北門町15", 43.79, 142.36, 0, "旭川市", "S9", "", "要配慮者", "  "],
+    "北海道",
+  );
+  assert.deepEqual(welfare.conditions, {
+    remarks: { status: "not-stated" },
+    acceptedPersons: { status: "stated", text: "要配慮者" },
+    mayorNotes: { status: "not-stated" },
+  });
+  // Condition columns contradicting the kind are malformed: a null
+  // where the field applies could hide an acceptance limit, and a
+  // string where the schema has no column invents a field.
+  assert.equal(
+    parseRow([1, "x", "y", 35, 139, 0, "m", "id", "", null, ""], "神奈川県"),
+    null,
+  );
+  assert.equal(
+    parseRow([0, "x", "y", 35, 139, 0, "m", "id", "", "全員", null], "神奈川県"),
+    null,
+  );
+  assert.equal(
+    parseRow([0, "x", "y", 35, 139, 0, "m", "id", 3, null, null], "神奈川県"),
+    null,
+  );
+  // Unknown row lengths are not guessed at.
+  assert.equal(
+    parseRow([0, "x", "y", 35, 139, 0, "m", "id", "備考"], "神奈川県"),
+    null,
+  );
+  assert.equal(
+    parseRow([0, "x", "y", 35, 139, 0, "m", "id", "", null, null, "余分"], "神奈川県"),
+    null,
+  );
+});
+
+test("designationConditionsLabel keeps stated / 記載なし / 未収録 distinct", () => {
+  assert.equal(
+    designationConditionsLabel(records[0]),
+    "備考: 未収録（このデータ版では条件欄を収録していません）",
+  );
+  assert.equal(
+    designationConditionsLabel(records[2]),
+    "備考: 未収録（このデータ版では条件欄を収録していません）／" +
+      "受入対象者: 未収録（このデータ版では条件欄を収録していません）／" +
+      "その他市町村長が必要と認める事項: 未収録（このデータ版では条件欄を収録していません）",
+  );
+  const stated = parseRow(
+    [1, "帯広市北高校", "帯広市西17条北2-1", 42.93, 143.18, 0, "帯広市", "S8", "洪水時2階以上", "", ""],
+    "北海道",
+  );
+  assert.equal(
+    designationConditionsLabel(stated),
+    "備考: 洪水時2階以上／受入対象者: 記載なし／その他市町村長が必要と認める事項: 記載なし",
+  );
+  assert.equal(
+    designationConditionsLabel(stated, { statedOnly: true }),
+    "備考: 洪水時2階以上",
+  );
+  assert.equal(designationConditionsLabel(records[0], { statedOnly: true }), "");
+  // Absent or malformed conditions (older cached logic) read as
+  // 未収録, never as 記載なし or an unconditional claim.
+  assert.equal(
+    designationConditionsLabel({ kind: "shelter" }),
+    designationConditionsLabel(records[2]),
+  );
+  assert.equal(
+    designationConditionsLabel({
+      kind: "emergency",
+      conditions: {
+        remarks: { status: "stated", text: "  " },
+        acceptedPersons: { status: "not-applicable" },
+        mayorNotes: { status: "not-applicable" },
+      },
+    }),
+    "備考: 未収録（このデータ版では条件欄を収録していません）",
+  );
+});
+
+test("groupConditionsSummaryLabel surfaces every designation's stated conditions", () => {
+  const blank = parseRow(
+    [0, "最寄り指定", "住所1", 35.4, 139.6, 16, "横浜市", "G1", "", null, null],
+    "神奈川県",
+  );
+  const floor = parseRow(
+    [0, "津波指定", "住所1", 35.4, 139.6, 16, "横浜市", "G2", "津波災害は３階以上", null, null],
+    "神奈川県",
+  );
+  const floorAgain = parseRow(
+    [0, "別棟指定", "住所1", 35.4, 139.6, 8, "横浜市", "G3", "津波災害は３階以上", null, null],
+    "神奈川県",
+  );
+  const welfare = parseRow(
+    [1, "福祉指定", "住所1", 35.4, 139.6, 0, "横浜市", "G4", "", "要配慮者", ""],
+    "神奈川県",
+  );
+  // The nearest designation stating nothing must not hide another
+  // designation's floor restriction behind the detail toggle.
+  assert.equal(
+    groupConditionsSummaryLabel([blank, floor]),
+    "備考: 津波災害は３階以上",
+  );
+  // Identical field+text pairs collapse to one entry with the count
+  // of designations carrying them; distinct fields stay distinct.
+  assert.equal(
+    groupConditionsSummaryLabel([floor, welfare, floorAgain]),
+    "備考: 津波災害は３階以上（2件の指定）／受入対象者: 要配慮者",
+  );
+  // Not-collected designations are counted as unknown, never dropped
+  // silently next to stated conditions.
+  assert.equal(
+    groupConditionsSummaryLabel([records[0], floor, records[2]]),
+    "備考: 津波災害は３階以上／条件欄未収録の指定 2件（条件は不明）",
+  );
+  // Malformed/absent conditions resolve to not-collected, as in the
+  // per-designation label.
+  assert.equal(
+    groupConditionsSummaryLabel([{ kind: "shelter" }]),
+    "条件欄未収録の指定 1件（条件は不明）",
+  );
+  // All applicable fields blank: nothing for the heading (the detail
+  // still shows 記載なし per designation).
+  assert.equal(groupConditionsSummaryLabel([blank]), "");
+  assert.equal(groupConditionsSummaryLabel([]), "");
+  assert.equal(groupConditionsSummaryLabel(null), "");
+});
+
+test("parsePrefectureData rejects mixed row-format generations", () => {
+  const v2 = [0, "新しい行", "住所", 35.4, 139.6, 16, "横浜市", "E7", "津波時3階以上", null, null];
+  // v1 + v2 in one file: a partial update mixed generations; reading
+  // it could present 未収録 as 記載なし, so it fails closed.
+  assert.throws(() =>
+    parsePrefectureData({ prefecture: "神奈川県", code: "14", rows: [...rows, v2] }),
+  );
+  // A declared version contradicting the rows is likewise rejected,
+  // including an unknown declared version.
+  assert.throws(() =>
+    parsePrefectureData({
+      prefecture: "神奈川県", code: "14", rowFormatVersion: 2, rows,
+    }),
+  );
+  assert.throws(() =>
+    parsePrefectureData({
+      prefecture: "神奈川県", code: "14", rowFormatVersion: 3, rows: [v2],
+    }),
+  );
+  const parsed = parsePrefectureData({
+    prefecture: "神奈川県", code: "14", rowFormatVersion: 2, rows: [v2],
+  });
+  assert.equal(parsed.records[0].conditions.remarks.text, "津波時3階以上");
+});
+
+test("app renders designation conditions as plain text per designation", () => {
+  const app = readPublic("app.js");
+  assert.match(app, /designationConditionsLabel\(hit\)/);
+  // The group heading summarises all members' conditions, not only
+  // the nearest designation's, and points at the detail for which
+  // designation each condition belongs to.
+  assert.match(app, /groupConditionsSummaryLabel\(group\.members\)/);
+  assert.match(app, /どの指定の条件かは明細で確認/);
+  assert.match(app, /conditions\.textContent = designationConditionsLabel/);
+  assert.match(app, /記載なし・未収録は条件がないことや開設中を意味しません/);
+  // Stated source text must never be injected as HTML.
+  assert.doesNotMatch(app, /innerHTML[^\n]*[Cc]ondition/);
 });
 
 test("parsePrefectureData fails closed on structure, counts skipped rows", () => {
@@ -223,6 +413,51 @@ test("PWA refresh rejects a truncated file or missing verified count", () => {
   assert.throws(() =>
     validatePrefectureRefresh({ ...refreshManifest, prefectureCounts: {} }, refreshPref, refreshData()),
   );
+});
+
+test("PWA refresh rejects row-format generation mismatch with the manifest", () => {
+  const v2Rows = rows.map((r) =>
+    r[0] === 0 ? [...r, "備考", null, null] : [...r, "", "要配慮者", ""],
+  );
+  const v2Data = refreshData({ rows: v2Rows });
+  assert.equal(refreshData().rowFormatVersion, 1);
+  assert.equal(v2Data.rowFormatVersion, 2);
+  // A matching v2 generation passes with the same date and count.
+  assert.equal(
+    validatePrefectureRefresh(
+      { ...refreshManifest, rowFormatVersion: 2 }, refreshPref, v2Data,
+    ),
+    rows.length,
+  );
+  // v1 rows under a v2 manifest would downgrade stated conditions
+  // to 未収録; v2 rows under a legacy (absent) or explicit v1
+  // manifest cannot be described by that manifest. Same retrieval
+  // date and row count must not let either replace the saved copy.
+  assert.throws(
+    () => validatePrefectureRefresh(
+      { ...refreshManifest, rowFormatVersion: 2 }, refreshPref, refreshData(),
+    ),
+    /行形式/,
+  );
+  assert.throws(
+    () => validatePrefectureRefresh(refreshManifest, refreshPref, v2Data),
+    /行形式/,
+  );
+  assert.throws(
+    () => validatePrefectureRefresh(
+      { ...refreshManifest, rowFormatVersion: 1 }, refreshPref, v2Data,
+    ),
+    /行形式/,
+  );
+  // An unknown manifest version is never guessed at.
+  for (const version of [3, "2", null]) {
+    assert.throws(
+      () => validatePrefectureRefresh(
+        { ...refreshManifest, rowFormatVersion: version }, refreshPref, refreshData(),
+      ),
+      /rowFormatVersion/,
+    );
+  }
 });
 
 test("legacy saved PWA data keeps its tolerant read path without gaining refresh eligibility", () => {
@@ -402,14 +637,24 @@ test("cache cleanup is scoped to this app's prefix, never other apps", () => {
 });
 
 test("refreshPlan contains only data, never the app shell", () => {
+  // Default generation is v2 (data/v2/); legacy is the explicit
+  // fallback generation. Manifest and prefecture always share one
+  // generation path; the pet overlay never moves into data/v2/.
   const plan = refreshPlan("14");
   assert.equal(plan.shell, undefined);
-  assert.equal(plan.manifest, "data/manifest.json");
+  assert.equal(plan.generation, "v2");
+  assert.equal(plan.manifest, "data/v2/manifest.json");
   assert.equal(plan.pet, "data/pet-status.json");
-  assert.equal(plan.prefecture, "data/14.json");
+  assert.equal(plan.prefecture, "data/v2/14.json");
+  const legacy = refreshPlan("14", "legacy");
+  assert.equal(legacy.generation, "legacy");
+  assert.equal(legacy.manifest, "data/manifest.json");
+  assert.equal(legacy.pet, "data/pet-status.json");
+  assert.equal(legacy.prefecture, "data/14.json");
   assert.throws(() => refreshPlan("99"));
   assert.throws(() => refreshPlan(""));
   assert.throws(() => refreshPlan(undefined));
+  assert.throws(() => refreshPlan("14", "v3"));
 });
 
 test("forced refresh bypasses caches, validates before replacing saved data", () => {
@@ -437,27 +682,32 @@ test("forced refresh bypasses caches, validates before replacing saved data", ()
   assert.ok(app.includes("オフラインのため更新できません"), "offline is honest");
   assert.ok(app.includes("保存済みのデータは変更していません"), "failure keeps saved data");
   // Validation must happen before any cache write in the refresh path.
+  // fetchValidatedPrefecture (logic.js) fetches one generation only
+  // and runs the strict manifest/prefecture validation; the refresh
+  // path must complete it before touching any cache.
   const refresh = app.slice(app.indexOf("async function onForceRefresh"));
-  assert.ok(
-    refresh.indexOf("parsePrefectureData") < refresh.indexOf("caches.open"),
-    "prefecture data is validated before caches are touched",
-  );
-  assert.ok(
-    refresh.indexOf("manifest?.source?.attribution") < refresh.indexOf("caches.open"),
-    "manifest is checked before caches are touched",
-  );
-  const strictValidation = refresh.indexOf("validatePrefectureRefresh(");
+  const strictValidation = refresh.indexOf("fetchValidatedPrefecture(");
   const firstCacheAccess = refresh.indexOf("caches.open");
   assert.ok(
     strictValidation >= 0 && firstCacheAccess > strictValidation,
     "strict validation must run before caches are touched",
   );
+  const logic = readPublic("logic.js");
+  const fetchValidated = logic.slice(
+    logic.indexOf("export async function fetchValidatedPrefecture"),
+    logic.indexOf("export async function fetchDataManifest"),
+  );
+  assert.ok(fetchValidated.includes("validatePrefectureRefresh(manifest, pref, data)"));
+  assert.ok(fetchValidated.includes("manifestRes.status === 404"));
   // Same for the normal load path: a corrupt response must not
-  // overwrite the good on-device copy.
+  // overwrite the good on-device copy, and saved copies of both
+  // generations are read before any download.
   const load = app.slice(
     app.indexOf("async function fetchAndCachePrefecture"),
     app.indexOf("async function loadPrefectureData"),
   );
+  assert.ok(load.indexOf("savedPrefecturePaths(pref.code)") >= 0);
+  assert.ok(load.indexOf("fetchValidatedPrefecture(") < load.indexOf("cache.put"));
   assert.ok(load.indexOf("parsePrefectureData") < load.indexOf("cache.put"));
 });
 
@@ -753,11 +1003,12 @@ test("UI exposes pet display/filter with unknown-is-not-not-allowed wording", ()
   assert.ok(loadPet.indexOf("parsePetStatusOverlay") < loadPet.indexOf("cache.put"));
   assert.ok(app.includes("ペット同行データを取得できませんでした"), "fetch failure is disclosed");
   assert.ok(app.includes("取得日:"), "sourced hits show the source retrievedAt date");
-  // Service worker runtime-caches data/*.json but never precaches it;
+  // Service worker data-cache handling covers data/*.json and the
+  // v2 generation data/v2/*.json but never precaches either;
   // pet-status.json is excluded from SWR overwrite (validate-before-save,
   // covered by its own test below).
   const sw = readPublic("service-worker.js");
-  assert.ok(sw.includes("\\/data\\/[^/]+\\.json$"), "data runtime cache covers pet overlay");
+  assert.ok(sw.includes("\\/data\\/(?:v2\\/)?[^/]+\\.json$"), "data runtime cache covers pet overlay and v2 generation");
   const shellBlock = sw.match(/SHELL_FILES = \[([\s\S]*?)\]/)[1];
   assert.ok(!shellBlock.includes("pet-status"), "pet overlay is not precached");
 });

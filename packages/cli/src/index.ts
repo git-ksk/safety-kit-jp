@@ -39,6 +39,7 @@ import {
   type HazardStatus,
   type JshisCase,
   type Result,
+  type ShelterConditions,
   type TsunamiGrade,
   type TyphoonAnalysisPoint,
   type TyphoonWindArea,
@@ -135,6 +136,34 @@ function petScopeLabel(pet: {
   }
   if (pet.appliesTo === "shelter") parts.push("指定避難所のみ");
   if (pet.appliesTo === "emergency") parts.push("指定緊急避難場所のみ");
+  return parts.join("／");
+}
+
+/**
+ * Designation-condition label for one shelter hit, shown on the hit
+ * line itself so a floor restriction or acceptance limit is visible
+ * without opening any detail. Stated text is the verbatim source
+ * wording (plain text, never interpreted or widened); blank source
+ * fields read 記載なし and fields this dataset generation did not
+ * carry read 未収録 — the two are never collapsed, and neither means
+ * "no condition" or "currently open". Not-applicable fields (the
+ * official schema has no such column for this kind) are omitted.
+ */
+function shelterConditionsLabel(conditions: ShelterConditions): string {
+  const fields: [string, ShelterConditions[keyof ShelterConditions]][] = [
+    ["備考", conditions.remarks],
+    ["受入対象者", conditions.acceptedPersons],
+    ["その他市町村長が必要と認める事項", conditions.mayorNotes],
+  ];
+  const parts = fields
+    .filter(([, f]) => f.status !== "not-applicable")
+    .map(([label, f]) =>
+      f.status === "stated"
+        ? `${label}: ${f.text}`
+        : f.status === "not-stated"
+          ? `${label}: 記載なし`
+          : `${label}: 未収録（このデータ版では条件欄を収録していません）`,
+    );
   return parts.join("／");
 }
 
@@ -876,6 +905,7 @@ export async function main(
       console.log(
         `- ${h.distanceKm.toFixed(2)}km ${h.name} [${kindLabel}] ${h.address}` +
           (types ? ` (対応: ${types})` : "") +
+          ` [${shelterConditionsLabel(h.conditions)}]` +
           ` [${petLabel}]`,
       );
     }
@@ -894,6 +924,11 @@ export async function main(
         );
       }
     }
+    console.log(
+      "※ 備考・受入対象者・その他市町村長が必要と認める事項は指定ごとの原文です。" +
+        "記載なし・未収録は条件がないことや開設中を意味しません。" +
+        "開設状況と最新の指定は各市町村にご確認ください。",
+    );
     console.log(
       `※ ペット同行可否の収録は公式出典のある${petCoverage.records}行` +
         `（可${petCoverage.allowed}行・不可${petCoverage.notAllowed}行）のみです。` +

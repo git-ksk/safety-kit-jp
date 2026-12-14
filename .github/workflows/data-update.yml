@@ -85,6 +85,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # A2 staging: let CI convert and test v2, but do not open a data
+          # adoption PR until the new PWA reader and offline migration pass.
+          generated_version="$(jq -er 'if has("rowFormatVersion") then .rowFormatVersion else 1 end' packages/data/data/manifest.json)" || exit 1
+          if [ "$generated_version" != "1" ]; then
+            echo "::notice::Data adoption blocked pending the v2 reader and offline acceptance (ROADMAP A2)."
+            echo "Data adoption held: the v2 reader and offline acceptance are not complete (ROADMAP A2)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           existing="$(gh pr list --state open --search "data-update in:title" --json url --jq '.[0].url // empty')"
           if [ -n "$existing" ]; then
             echo "An open data-update PR already exists, skipping: $existing" >> "$GITHUB_STEP_SUMMARY"

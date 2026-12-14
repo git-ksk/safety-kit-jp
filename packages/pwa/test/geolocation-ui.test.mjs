@@ -77,6 +77,9 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   };
   globalThis.fetch = async (url) => {
     requests.push(url);
+    // v1-bundled deployment: the v2 generation is not shipped (404),
+    // so the shell falls back to the legacy data/ generation below.
+    if (String(url).includes("data/v2/")) return new Response("nope", { status: 404 });
     const body = String(url).includes("manifest.json")
       ? { source: { attribution: "試験" }, retrievedAt: browseData.retrievedAt,
           prefectureCounts: { 北海道: 2 } }
@@ -146,8 +149,10 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   assert.equal(storage.get(key), "14");
   await el("search").emit("click");
   const afterConfirm = requests.slice(requestsBeforeConfirm);
-  assert.ok(afterConfirm.some((url) => String(url).includes("data/14.json")));
-  assert.ok(!afterConfirm.some((url) => String(url).includes("data/01.json")),
+  // The confirmed prefecture's load probes the v2 generation first
+  // (404 here, then legacy); the previous prefecture is never fetched.
+  assert.ok(afterConfirm.some((url) => String(url).includes("data/v2/manifest.json")));
+  assert.ok(!afterConfirm.some((url) => String(url).includes("01.json")),
     "searching the newly confirmed prefecture must not fetch the previous one");
 
 
@@ -159,7 +164,7 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   });
   const older = el("search").emit("click");
   const newer = el("search").emit("click");
-  const files = requestsPending.filter(({ url }) => url.includes("data/14.json"));
+  const files = requestsPending.filter(({ url }) => url.includes("data/v2/manifest.json"));
   assert.equal(files.length, 2);
   files[1].reject(new Error("今回の検索"));
   await newer;
@@ -175,7 +180,7 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   el("lat").value = "";
   await el("search").emit("click");
   assert.match(el("search-status").textContent, /緯度・経度/);
-  requestsPending.find(({ url }) => url.includes("data/14.json")).reject(new Error("古い失敗"));
+  requestsPending.find(({ url }) => url.includes("data/v2/manifest.json")).reject(new Error("古い失敗"));
   await stale;
   assert.match(el("search-status").textContent, /緯度・経度/);
 
@@ -222,6 +227,7 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   };
   globalThis.fetch = async (url, options) => {
     if (options.cache !== "reload") throw new Error("前の読み込みは失敗");
+    if (url.includes("data/v2/")) return new Response("nope", { status: 404 });
     const body = url.includes("manifest.json")
       ? { source: { attribution: "試験" }, retrievedAt: refreshed.retrievedAt, prefectureCounts: { 北海道: 1 } }
       : refreshed;
@@ -237,6 +243,9 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   assert.match(el("data-date").textContent, /2026-12-08/);
   assert.equal(el("data-status").textContent, refreshedStatus);
   delayedReads[1](null);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(delayedReads.length, 3);
+  delayedReads[2](null);
   await olderFailure;
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(el("data-status").textContent, refreshedStatus);
@@ -247,11 +256,12 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   await el("prefecture").emit("change");
   const previousRead = el("load-data").emit("click");
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(delayedReads.length, 3);
+  assert.equal(delayedReads.length, 4);
   let releaseManifest;
   const kanagawa = { ...refreshed, code: "14", prefecture: "神奈川県" };
   globalThis.fetch = async (url, options) => {
     assert.equal(options.cache, "reload");
+    if (url.includes("data/v2/")) return new Response("nope", { status: 404 });
     if (url.includes("manifest.json")) {
       await new Promise((resolve) => { releaseManifest = resolve; });
       return Response.json({ source: { attribution: "試験" }, retrievedAt: kanagawa.retrievedAt,
@@ -270,7 +280,7 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   el("prefecture").value = "14";
   await el("prefecture").emit("change");
   const statusOnReturn = el("data-status").textContent;
-  delayedReads[2](Response.json({ ...old, code: "14", prefecture: "神奈川県" }));
+  delayedReads[3](Response.json({ ...old, code: "14", prefecture: "神奈川県" }));
   await previousRead;
   assert.equal(el("data-status").textContent, statusOnReturn);
   assert.doesNotMatch(el("data-date").textContent, /2005-01-01/);
@@ -288,6 +298,7 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   let releaseNewest;
   globalThis.fetch = async (url, options) => {
     assert.equal(options.cache, "reload");
+    if (url.includes("data/v2/")) return new Response("nope", { status: 404 });
     if (url.includes("manifest.json")) {
       await new Promise((resolve) => { releaseNewest = resolve; });
       return Response.json({ source: { attribution: "試験" }, retrievedAt: newest.retrievedAt,

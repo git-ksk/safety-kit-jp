@@ -112,3 +112,34 @@ test("saved offline data and shell cannot be overwritten by ordinary HTTP 200 or
   assert.deepEqual(requested, [freshUrl, absolute("data/01.json")]);
   assert.deepEqual(sw.writes, []);
 });
+
+test("v2 generation data gets the same data-cache treatment, never shell treatment", async () => {
+  const good = '{"rows":[["saved-v2"]]}';
+  const broken = '{"rows": [';
+  const requested = [];
+  const sw = boot(async (request) => {
+    requested.push(request.url);
+    return new Response(broken);
+  });
+  const v2Url = absolute("data/v2/14.json");
+  const v2ManifestUrl = absolute("data/v2/manifest.json");
+  sw.entries(DATA_CACHE).set(v2Url, new Response(good));
+  sw.entries(DATA_CACHE).set(v2ManifestUrl, new Response('{"rowFormatVersion":2}'));
+  // Even a same-named entry in the shell cache must not be served
+  // for a data request.
+  sw.entries(SHELL_CACHE).set(v2Url, new Response("shell copy"));
+  const get = (url, options = {}) => sw.event("fetch", { request: new Request(url, options) });
+
+  assert.equal(await (await get(v2Url)).text(), good);
+  assert.equal(await (await get(v2ManifestUrl)).text(), '{"rowFormatVersion":2}');
+  assert.deepEqual(requested, []);
+
+  // Cache-busting refresh fetches bypass the saved v2 copy and the
+  // worker still writes nothing itself.
+  const freshUrl = v2Url + "?safety-kit-refresh=test";
+  assert.equal(await (await get(freshUrl, { cache: "no-store" })).text(), broken);
+  assert.equal(await (await get(absolute("data/v2/01.json"))).text(), broken);
+  assert.equal(await (await get(v2Url)).text(), good);
+  assert.deepEqual(requested, [freshUrl, absolute("data/v2/01.json")]);
+  assert.deepEqual(sw.writes, []);
+});

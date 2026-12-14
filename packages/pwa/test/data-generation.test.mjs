@@ -1,0 +1,174 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  fetchDataManifest,
+  fetchValidatedPrefecture,
+  refreshPlan,
+  savedPrefecturePaths,
+} from "../public/logic.js";
+
+// A2 slice 4: the new shell prefers the data/v2/ generation and
+// falls back to legacy data/ only when v2 is provably absent
+// (HTTP 404 on data/v2/manifest.json). A present-but-broken v2
+// generation must never silently downgrade or mix generations.
+
+const pref = { name: "神奈川県", code: "14" };
+const retrievedAt = "2026-12-14T00:00:00.000Z";
+const v1Row = [1, "架空避難所", "横浜市西区1-1", 35.466, 139.623, 1, "横浜市", "E1"];
+const v2Row = [...v1Row, "備考原文", "要配慮者", ""];
+
+const manifest = (version) => ({
+  source: { attribution: "fixture" },
+  retrievedAt,
+  prefectureCounts: { [pref.name]: 1 },
+  ...(version === undefined ? {} : { rowFormatVersion: version }),
+});
+const prefFile = (version) => ({
+  prefecture: pref.name,
+  code: pref.code,
+  retrievedAt,
+  rowFormatVersion: version,
+  rows: [version === 2 ? v2Row : v1Row],
+});
+const json = (body) => () => Response.json(body);
+const status = (code) => () => new Response("nope", { status: code });
+
+// routes: url -> () => Response, or an Error to throw. Any other URL
+// is an unexpected fetch and fails the test.
+function stubFetch(routes) {
+  const urls = [];
+  const fetchFn = async (url) => {
+    urls.push(url);
+    const route = routes[url];
+    if (route === undefined) throw new Error(`unexpected fetch: ${url}`);
+    if (route instanceof Error) throw route;
+    return route();
+  };
+  return { fetchFn, urls };
+}
+
+test("v2 generation present: manifest and prefecture both come from data/v2/", async () => {
+  const { fetchFn, urls } = stubFetch({
+    "data/v2/manifest.json": json(manifest(2)),
+    "data/v2/14.json": json(prefFile(2)),
+  });
+  const result = await fetchValidatedPrefecture(pref, fetchFn);
+  assert.deepEqual(urls, ["data/v2/manifest.json", "data/v2/14.json"]);
+  assert.equal(result.plan.generation, "v2");
+  assert.equal(result.plan.pet, "data/pet-status.json");
+  assert.equal(result.data.rowFormatVersion, 2);
+  assert.equal(result.data.records[0].conditions.remarks.text, "備考原文");
+});
+
+test("v2 absent (404): legacy fallback, conditions not-collected, no v2 prefecture fetch", async () => {
+  for (const legacyManifest of [manifest(undefined), manifest(1)]) {
+    const { fetchFn, urls } = stubFetch({
+      "data/v2/manifest.json": status(404),
+      "data/manifest.json": json(legacyManifest),
+      "data/14.json": json(prefFile(1)),
+    });
+    const result = await fetchValidatedPrefecture(pref, fetchFn);
+    assert.deepEqual(urls, ["data/v2/manifest.json", "data/manifest.json", "data/14.json"]);
+    assert.equal(result.plan.generation, "legacy");
+    assert.equal(result.plan.pet, "data/pet-status.json");
+    assert.equal(result.data.rowFormatVersion, 1);
+    assert.equal(result.data.records[0].conditions.remarks.status, "not-collected");
+  }
+});
+
+test("present-but-broken v2 never downgrades to legacy and never mixes generations", async () => {
+  const cases = [
+    // Other HTTP status: present but failing, not absent.
+    { "data/v2/manifest.json": status(500) },
+    // Unparseable manifest body (e.g. an HTML error page with 200).
+    { "data/v2/manifest.json": () => new Response("<html>error</html>") },
+    // Unknown / wrong version declared at the v2 path.
+    { "data/v2/manifest.json": json(manifest(3)) },
+    { "data/v2/manifest.json": json(manifest(1)) },
+    { "data/v2/manifest.json": json(manifest(undefined)) },
+    // Manifest fine but the v2 prefecture file is missing: broken
+    // generation, not a reason to pair it with the legacy file.
+    {
+      "data/v2/manifest.json": json(manifest(2)),
+      "data/v2/14.json": status(404),
+    },
+    // v1 rows under the v2 manifest: generation mismatch.
+    {
+      "data/v2/manifest.json": json(manifest(2)),
+      "data/v2/14.json": json(prefFile(1)),
+    },
+    // Network failure cannot prove v2 is absent.
+    { "data/v2/manifest.json": new Error("network down") },
+  ];
+  for (const routes of cases) {
+    const { fetchFn, urls } = stubFetch(routes);
+    await assert.rejects(fetchValidatedPrefecture(pref, fetchFn));
+    assert.ok(
+      !urls.includes("data/manifest.json") && !urls.includes("data/14.json"),
+      `legacy paths must not be fetched for broken v2: ${urls}`,
+    );
+  }
+});
+
+test("legacy generation is still validated as one generation after fallback", async () => {
+  // A v2-declaring manifest at the legacy path is not guessed at.
+  const wrongVersion = stubFetch({
+    "data/v2/manifest.json": status(404),
+    "data/manifest.json": json(manifest(2)),
+  });
+  await assert.rejects(fetchValidatedPrefecture(pref, wrongVersion.fetchFn));
+  assert.deepEqual(wrongVersion.urls, ["data/v2/manifest.json", "data/manifest.json"]);
+
+  // v2 rows under a legacy manifest are rejected, not mixed.
+  const mixed = stubFetch({
+    "data/v2/manifest.json": status(404),
+    "data/manifest.json": json(manifest(1)),
+    "data/14.json": json(prefFile(2)),
+  });
+  await assert.rejects(fetchValidatedPrefecture(pref, mixed.fetchFn), /行形式/);
+});
+
+test("saved prefecture paths prefer v2 and keep the legacy key readable", () => {
+  assert.deepEqual(savedPrefecturePaths("14"), ["data/v2/14.json", "data/14.json"]);
+  assert.throws(() => savedPrefecturePaths("99"));
+  assert.equal(refreshPlan("14").manifest, "data/v2/manifest.json");
+  assert.equal(refreshPlan("14", "legacy").manifest, "data/manifest.json");
+});
+
+test("display manifest: v2 preferred, 404 falls back, broken v2 does not", async () => {
+  const v2 = stubFetch({ "data/v2/manifest.json": json(manifest(2)) });
+  assert.equal((await fetchDataManifest(v2.fetchFn)).generation, "v2");
+  assert.deepEqual(v2.urls, ["data/v2/manifest.json"]);
+
+  const absent = stubFetch({
+    "data/v2/manifest.json": status(404),
+    "data/manifest.json": json(manifest(1)),
+  });
+  assert.equal((await fetchDataManifest(absent.fetchFn)).generation, "legacy");
+
+  for (const routes of [
+    { "data/v2/manifest.json": status(500) },
+    { "data/v2/manifest.json": () => new Response("<html>error</html>") },
+    { "data/v2/manifest.json": json(manifest(3)) },
+  ]) {
+    const broken = stubFetch(routes);
+    await assert.rejects(fetchDataManifest(broken.fetchFn));
+    assert.deepEqual(broken.urls, ["data/v2/manifest.json"]);
+  }
+});
+
+test("display manifest offline: network failure may read the saved legacy manifest", async () => {
+  // Read-only display path only: offline with a legacy manifest saved
+  // (served from the data cache) must still show attribution/date.
+  const offline = stubFetch({
+    "data/v2/manifest.json": new Error("offline"),
+    "data/manifest.json": json(manifest(undefined)),
+  });
+  assert.equal((await fetchDataManifest(offline.fetchFn)).generation, "legacy");
+
+  const nothing = stubFetch({
+    "data/v2/manifest.json": new Error("offline"),
+    "data/manifest.json": new Error("offline"),
+  });
+  await assert.rejects(fetchDataManifest(nothing.fetchFn));
+});

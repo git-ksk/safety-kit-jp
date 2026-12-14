@@ -309,11 +309,33 @@ test("shelters prints nearest hits in distance order with attribution", () => {
   assert.equal(hits.length, 3);
   const distances = hits.map((l) => Number(l.match(/^- ([\d.]+)km /)[1]));
   assert.deepEqual(distances, [...distances].sort((a, b) => a - b));
-  for (const hit of hits) {
+  const json = run(["shelters", ...YOKOHAMA, "--limit", "3", "--json"]);
+  assert.equal(json.status, 0, json.stderr);
+  const report = JSON.parse(json.stdout);
+  const manifest = JSON.parse(readFileSync(
+    join(here, "../../data/data/manifest.json"), "utf8",
+  ));
+  const version = manifest.rowFormatVersion ?? 1;
+  assert.ok(version === 1 || version === 2);
+  assert.equal(report.data.hits.length, hits.length);
+  for (const [i, hit] of hits.entries()) {
     assert.match(hit, /\[(指定緊急避難場所|指定避難所)\]/);
     // Unknown pet status is labeled unknown, never implied not-allowed.
     assert.match(hit, /ペット同行: (不明（未確認）|可|不可)/);
+    const { remarks } = report.data.hits[i].conditions;
+    if (version === 1) {
+      assert.equal(remarks.status, "not-collected");
+      assert.match(hit, /備考: 未収録/);
+      assert.doesNotMatch(hit, /備考: 記載なし/);
+    } else {
+      assert.ok(remarks.status === "not-stated" || remarks.status === "stated");
+      assert.ok(r.stdout.includes(
+        remarks.status === "stated" ? "備考: " + remarks.text : "備考: 記載なし",
+      ));
+      assert.doesNotMatch(hit, /備考: 未収録/);
+    }
   }
+  assert.match(r.stdout, /記載なし・未収録は条件がないことや開設中を意味しません/);
   assert.match(r.stdout, /出典: .*国土地理院/);
   assert.match(r.stdout, new RegExp(`データ取得日: ${ISO_TIME.source}`));
   assert.match(r.stdout, /不明・未表示は同行不可を意味しません/);

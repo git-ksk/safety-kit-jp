@@ -9,9 +9,17 @@
  *   指定緊急避難場所:   https://hinanmap.gsi.go.jp/hinanjocp/defaultFtpData/csv/mergeFromCity_2.csv
  * Public page: https://hinanmap.gsi.go.jp/hinanjocp/hinanbasho/koukaidate.html
  *
- * Row format (array rows to save size):
- *   [kind, name, address, lat, lon, disasterMask, municipality, commonId]
+ * Row format v2 (array rows to save size; first 8 columns keep the
+ * legacy v1 meaning, so v1 readers ignore the tail):
+ *   [kind, name, address, lat, lon, disasterMask, municipality, commonId,
+ *    remarks, acceptedPersons, mayorNotes]
  *   kind: 0 = 指定緊急避難場所 (emergency), 1 = 指定避難所 (shelter)
+ *   remarks / acceptedPersons / mayorNotes are the official CSV fields
+ *   備考 / 受入対象者 / その他市町村長が必要と認める事項 verbatim
+ *   ("" = blank in the source, i.e. 記載なし; null = the column does
+ *   not exist for that kind: acceptedPersons/mayorNotes are
+ *   指定避難所-only, so emergency rows carry null there). Conditions
+ *   are never trimmed, interpreted or widened here.
  *   disasterMask bits (emergency sites only):
  *     1 flood 洪水 / 2 landslide 崖崩れ・土石流・地滑り / 4 storm-surge 高潮
  *     8 earthquake 地震 / 16 tsunami 津波 / 32 fire 大規模な火事
@@ -63,6 +71,31 @@ const DISASTER_COLUMNS = [
   "内水氾濫",
   "火山現象",
 ];
+
+/**
+ * Official national-CSV headers per kind, in the order the GSI
+ * download page lists them (checked 2026-12-14:
+ * https://hinanmap.gsi.go.jp/hinanjocp/hinanbasho/koukaidate.html
+ * "CSVファイル内のデータ項目の並び順"). The two kinds have different
+ * schemas: only emergency sites carry the disaster columns, and only
+ * shelters carry 受入対象者 / その他市町村長が必要と認める事項.
+ * convertCsv reads by header name but requires exactly this column
+ * set: a missing, duplicated or unexpected column means the upstream
+ * schema changed, and generation fails closed for human review
+ * instead of silently dropping (or misreading) a condition column.
+ */
+export const EXPECTED_CSV_HEADERS = {
+  emergency: [
+    "NO", "共通ID", "都道府県名及び市町村名", "施設・場所名", "住所",
+    ...DISASTER_COLUMNS,
+    "指定避難所との住所同一", "緯度", "経度", "備考",
+  ],
+  shelter: [
+    "NO", "共通ID", "都道府県名及び市町村名", "施設・場所名", "住所",
+    "指定緊急避難場所との住所同一", "その他市町村長が必要と認める事項",
+    "受入対象者", "緯度", "経度", "備考",
+  ],
+};
 
 /** Minimal RFC 4180 CSV parser (handles quoted fields with commas/newlines). */
 export function parseCsv(text) {
@@ -199,19 +232,53 @@ export const COORDINATE_BOUNDS = {
 };
 
 export function convertCsv(csvText, kind, expectedDisasterCols) {
+  const kindName = kind === 0 ? "emergency" : kind === 1 ? "shelter" : null;
+  if (kindName === null) {
+    throw new Error(`unknown shelter kind: ${JSON.stringify(kind)} (expected 0 or 1)`);
+  }
+  // The disaster columns exist only in the emergency schema; a caller
+  // asking for them on shelter rows (or vice versa) has the kinds
+  // mixed up, and converting anyway would fabricate zero masks.
+  if (Boolean(expectedDisasterCols) !== (kindName === "emergency")) {
+    throw new Error(
+      `expectedDisasterCols=${Boolean(expectedDisasterCols)} does not match kind=${kind} (${kindName})`,
+    );
+  }
   const rows = parseCsv(csvText);
   const header = rows[0];
-  const idx = (name) => {
-    const i = header.indexOf(name);
-    if (i === -1) throw new Error(`expected column not found: ${name} (header: ${header.join(",")})`);
-    return i;
-  };
+  if (!header) throw new Error(`${kindName} CSV is empty (no header row)`);
+  const expected = EXPECTED_CSV_HEADERS[kindName];
+  const seen = new Set();
+  for (const name of header) {
+    if (seen.has(name)) {
+      throw new Error(`${kindName} CSV header duplicates column: ${name}`);
+    }
+    seen.add(name);
+  }
+  const missing = expected.filter((name) => !seen.has(name));
+  if (missing.length > 0) {
+    throw new Error(
+      `${kindName} CSV is missing required column(s): ${missing.join(", ")} ` +
+        `(header: ${header.join(",")})`,
+    );
+  }
+  const unexpected = header.filter((name) => !expected.includes(name));
+  if (unexpected.length > 0) {
+    throw new Error(
+      `${kindName} CSV has unexpected column(s): ${unexpected.join(", ")} ` +
+        `(upstream schema change? refusing to guess their meaning)`,
+    );
+  }
+  const idx = (name) => header.indexOf(name);
   const iId = idx("共通ID");
   const iPrefCity = idx("都道府県名及び市町村名");
   const iName = idx("施設・場所名");
   const iAddr = idx("住所");
   const iLat = idx("緯度");
   const iLon = idx("経度");
+  const iRemarks = idx("備考");
+  const iAccepted = kindName === "shelter" ? idx("受入対象者") : -1;
+  const iMayor = kindName === "shelter" ? idx("その他市町村長が必要と認める事項") : -1;
   const iDisaster = expectedDisasterCols ? DISASTER_COLUMNS.map(idx) : [];
 
   const byPref = new Map();
@@ -220,7 +287,25 @@ export function convertCsv(csvText, kind, expectedDisasterCols) {
   let invalidDisasterValues = 0;
   let zeroMask = 0;
   const maskBitCounts = DISASTER_COLUMNS.map(() => 0);
-  for (const r of rows.slice(1)) {
+  // Non-blank condition counts over the rows actually published, so a
+  // reviewer (and the data-update PR) can see that the condition
+  // columns carried text through the conversion. null = the column
+  // does not exist for this kind (not "zero stated").
+  const conditionCounts = {
+    remarks: 0,
+    acceptedPersons: kindName === "shelter" ? 0 : null,
+    mayorNotes: kindName === "shelter" ? 0 : null,
+  };
+  for (const [offset, r] of rows.slice(1).entries()) {
+    // A short (or long) record cannot be aligned to the header: the
+    // tail columns are exactly the condition fields, so padding or
+    // truncating would silently turn stated conditions into blank.
+    if (r.length !== header.length) {
+      throw new Error(
+        `${kindName} CSV record ${offset + 2} has ${r.length} fields, ` +
+          `expected ${header.length} (refusing to pad or truncate)`,
+      );
+    }
     const lat = Number(r[iLat]);
     const lon = Number(r[iLon]);
     const split = splitPrefecture(r[iPrefCity] ?? "");
@@ -247,6 +332,16 @@ export function convertCsv(csvText, kind, expectedDisasterCols) {
       }
     });
     if (expectedDisasterCols && mask === 0) zeroMask++;
+    const remarks = r[iRemarks];
+    const acceptedPersons = kindName === "shelter" ? r[iAccepted] : null;
+    const mayorNotes = kindName === "shelter" ? r[iMayor] : null;
+    if (remarks.trim().length > 0) conditionCounts.remarks++;
+    if (acceptedPersons !== null && acceptedPersons.trim().length > 0) {
+      conditionCounts.acceptedPersons++;
+    }
+    if (mayorNotes !== null && mayorNotes.trim().length > 0) {
+      conditionCounts.mayorNotes++;
+    }
     const row = [
       kind,
       r[iName] ?? "",
@@ -256,6 +351,9 @@ export function convertCsv(csvText, kind, expectedDisasterCols) {
       mask,
       split.municipality,
       r[iId] ?? "",
+      remarks,
+      acceptedPersons,
+      mayorNotes,
     ];
     if (!byPref.has(split.prefecture)) byPref.set(split.prefecture, []);
     byPref.get(split.prefecture).push(row);
@@ -268,6 +366,7 @@ export function convertCsv(csvText, kind, expectedDisasterCols) {
     invalidDisasterValues,
     zeroMask,
     maskBitCounts,
+    conditionCounts,
   };
 }
 
@@ -361,6 +460,11 @@ export function validateSanity({ emergency, shelter, prefectureCounts, existingM
     `sanity: disasterMask zero=${emergency.zeroMask} ` +
       `bitCounts=${emergency.maskBitCounts.join(",")} ` +
       `(order: ${["flood","landslide","storm-surge","earthquake","tsunami","fire","inland-flood","volcano"].join(",")})`,
+    `sanity: condition non-blank emergency.remarks=${emergency.conditionCounts.remarks} ` +
+      `shelter.remarks=${shelter.conditionCounts.remarks} ` +
+      `shelter.acceptedPersons=${shelter.conditionCounts.acceptedPersons} ` +
+      `shelter.mayorNotes=${shelter.conditionCounts.mayorNotes} ` +
+      `(blank = 記載なし in the source; emergency acceptedPersons/mayorNotes are not-applicable)`,
     changed.length === 0
       ? "sanity: per-prefecture counts unchanged"
       : "sanity: per-prefecture deltas: " +
@@ -498,7 +602,9 @@ async function main() {
     // Embed the generation date in each file: consumers cache files
     // independently of the manifest, and freshness must travel with
     // the data actually searched.
-    const json = JSON.stringify({ prefecture: pref, code, retrievedAt, rows });
+    const json = JSON.stringify({
+      prefecture: pref, code, retrievedAt, rowFormatVersion: 2, rows,
+    });
     totalBytes += Buffer.byteLength(json);
     nextFiles.push(json);
   }
@@ -517,8 +623,12 @@ async function main() {
     retrievedAt,
     counts,
     prefectureCounts,
+    rowFormatVersion: 2,
     rowFormat:
-      "[kind(0=指定緊急避難場所,1=指定避難所), name, address, lat, lon, disasterMask, municipality, commonId]",
+      "[kind(0=指定緊急避難場所,1=指定避難所), name, address, lat, lon, disasterMask, municipality, commonId, " +
+      "remarks(備考), acceptedPersons(受入対象者, 指定避難所のみ・他はnull), " +
+      "mayorNotes(その他市町村長が必要と認める事項, 指定避難所のみ・他はnull)] " +
+      "条件3列は出典CSVの原文（空文字=原票空欄・記載なし、null=制度上項目なし）",
     disasterMaskOrder: [
       "flood","landslide","storm-surge","earthquake","tsunami","fire","inland-flood","volcano",
     ],

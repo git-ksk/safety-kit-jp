@@ -86,22 +86,208 @@ export function haversineKm(lat1, lon1, lat2, lon2) {
 }
 
 /**
- * Parse one bundled row:
- * [kind(0=指定緊急避難場所,1=指定避難所), name, address, lat, lon,
- *  disasterMask, municipality, commonId]
- * Returns a record, or null for a malformed row (counted as skipped by
- * parsePrefectureData so the UI can disclose it instead of hiding it).
+ * Designation conditions （備考・受入対象者・その他市町村長が必要と
+ * 認める事項） of one designation, mirroring the core contract
+ * (ShelterConditions in @safety-kit-jp/core). Four states are never
+ * collapsed: "stated" (verbatim source text, shown uninterpreted),
+ * "not-stated" (the source field exists but is blank: 記載なし),
+ * "not-applicable" (the official schema has no such column for this
+ * kind: 受入対象者・その他事項 are 指定避難所-only), and
+ * "not-collected" (this dataset generation carried no condition
+ * columns: 未収録, unknown). None of them means "no condition",
+ * "anyone may enter" or "currently open".
+ */
+function conditionFieldFromColumn(value) {
+  if (value === null) return { status: "not-applicable" };
+  if (value.trim().length === 0) return { status: "not-stated" };
+  // Verbatim: never trim, interpret or widen the stated text.
+  return { status: "stated", text: value };
+}
+
+function notCollectedConditions(kind) {
+  const shelterOnly =
+    kind === "shelter"
+      ? { status: "not-collected" }
+      : { status: "not-applicable" };
+  return {
+    remarks: { status: "not-collected" },
+    acceptedPersons: { ...shelterOnly },
+    mayorNotes: { ...shelterOnly },
+  };
+}
+
+function isConditionField(value, allowNotApplicable) {
+  if (typeof value !== "object" || value === null) return false;
+  switch (value.status) {
+    case "stated":
+      return typeof value.text === "string" && value.text.trim().length > 0;
+    case "not-stated":
+    case "not-collected":
+      return value.text === undefined;
+    case "not-applicable":
+      return allowNotApplicable && value.text === undefined;
+    default:
+      return false;
+  }
+}
+
+/**
+ * The conditions to present for a record: its own when structurally
+ * valid for its kind, otherwise the not-collected form. Absence
+ * (legacy rows, an older cached logic module) and malformed shapes
+ * both resolve to 未収録 (unknown), never to 記載なし.
+ */
+function resolveConditions(record) {
+  const kind = record?.kind === "shelter" ? "shelter" : "emergency";
+  const c = record?.conditions;
+  const shelter = kind === "shelter";
+  if (
+    typeof c === "object" && c !== null &&
+    isConditionField(c.remarks, false) &&
+    isConditionField(c.acceptedPersons, !shelter) &&
+    isConditionField(c.mayorNotes, !shelter) &&
+    (shelter
+      ? c.acceptedPersons.status !== "not-applicable" &&
+        c.mayorNotes.status !== "not-applicable"
+      : c.acceptedPersons.status === "not-applicable" &&
+        c.mayorNotes.status === "not-applicable")
+  ) {
+    return c;
+  }
+  return notCollectedConditions(kind);
+}
+
+/**
+ * One-line designation-condition label for a search/browse hit, shown
+ * on the hit itself so a floor restriction （津波時3階以上） or an
+ * acceptance limit is visible without opening any detail. Wording
+ * matches the CLI: stated text verbatim (plain text only), blank
+ * fields 記載なし, fields this data generation did not carry
+ * 未収録（このデータ版では条件欄を収録していません）;
+ * not-applicable fields are omitted. With { statedOnly: true } only
+ * stated fields are returned ("" when none), for compact summaries
+ * that must not hide a stated condition of the nearest designation.
+ */
+export function designationConditionsLabel(record, options) {
+  const conditions = resolveConditions(record);
+  const fields = [
+    ["備考", conditions.remarks],
+    ["受入対象者", conditions.acceptedPersons],
+    ["その他市町村長が必要と認める事項", conditions.mayorNotes],
+  ];
+  const parts = fields
+    .filter(([, f]) =>
+      options?.statedOnly
+        ? f.status === "stated"
+        : f.status !== "not-applicable",
+    )
+    .map(([label, f]) =>
+      f.status === "stated"
+        ? `${label}: ${f.text}`
+        : f.status === "not-stated"
+          ? `${label}: 記載なし`
+          : `${label}: 未収録（このデータ版では条件欄を収録していません）`,
+    );
+  return parts.join("／");
+}
+
+/**
+ * Compact condition summary for a facility group heading: every
+ * stated condition of every designation in the group, not only the
+ * nearest one's. A group must never be represented by its nearest
+ * designation alone — another designation in the same search may
+ * carry a floor restriction or an acceptance limit （要配慮者） that
+ * the nearest does not, and hiding it behind the detail toggle
+ * would read as if the facility had no such condition. Identical
+ * field+text pairs are shown once with the number of designations
+ * carrying them; the summary never claims a condition applies to
+ * the whole facility (the per-designation detail binds each text
+ * to its designation). Designations whose condition columns were
+ * not collected are counted as unknown, never silently dropped.
+ * Returns "" only when every designation's applicable fields are
+ * blank （記載なし, shown in the detail) or not-applicable.
+ */
+export function groupConditionsSummaryLabel(members) {
+  if (!Array.isArray(members) || members.length === 0) return "";
+  const stated = new Map();
+  let notCollected = 0;
+  for (const member of members) {
+    const conditions = resolveConditions(member);
+    const fields = [
+      ["備考", conditions.remarks],
+      ["受入対象者", conditions.acceptedPersons],
+      ["その他市町村長が必要と認める事項", conditions.mayorNotes],
+    ];
+    let memberNotCollected = false;
+    for (const [label, field] of fields) {
+      if (field.status === "stated") {
+        const key = `${label}\0${field.text}`;
+        const entry = stated.get(key) ?? { label, text: field.text, count: 0 };
+        entry.count += 1;
+        stated.set(key, entry);
+      } else if (field.status === "not-collected") {
+        memberNotCollected = true;
+      }
+    }
+    if (memberNotCollected) notCollected += 1;
+  }
+  const parts = [...stated.values()].map(
+    ({ label, text, count }) =>
+      `${label}: ${text}` + (count > 1 ? `（${count}件の指定）` : ""),
+  );
+  if (notCollected > 0) {
+    parts.push(`条件欄未収録の指定 ${notCollected}件（条件は不明）`);
+  }
+  return parts.join("／");
+}
+
+/**
+ * Parse one bundled row, versioned by length (first 8 columns keep
+ * their legacy meaning in every version):
+ *   v1 (8):  [kind(0=指定緊急避難場所,1=指定避難所), name, address,
+ *             lat, lon, disasterMask, municipality, commonId]
+ *   v2 (11): v1 + [remarks, acceptedPersons, mayorNotes] verbatim;
+ *             "" is a blank source field （記載なし） and null is
+ *             not-applicable (emergency rows carry null for the two
+ *             指定避難所-only columns; shelter rows carry strings).
+ * A v1 record's conditions are not-collected （未収録）, never
+ * 記載なし. Returns a record, or null for a malformed row (counted
+ * as skipped by parsePrefectureData so the UI can disclose it
+ * instead of hiding it); a row whose condition columns contradict
+ * its kind is malformed, because reading it could hide an
+ * acceptance limit.
  */
 export function parseRow(row, prefecture) {
-  if (!Array.isArray(row) || row.length < 8) return null;
+  if (!Array.isArray(row) || (row.length !== 8 && row.length !== 11)) {
+    return null;
+  }
   const [kind, name, address, lat, lon, mask, municipality, commonId] = row;
   if (kind !== 0 && kind !== 1) return null;
   if (typeof name !== "string" || name === "") return null;
   if (typeof address !== "string") return null;
   if (!isValidCoordinates(lat, lon)) return null;
   if (!Number.isInteger(mask) || mask < 0 || mask > 0xff) return null;
+  const kindName = kind === 0 ? "emergency" : "shelter";
+  let conditions;
+  if (row.length === 8) {
+    conditions = notCollectedConditions(kindName);
+  } else {
+    const [remarks, acceptedPersons, mayorNotes] = row.slice(8);
+    const conditionOk =
+      typeof remarks === "string" &&
+      (kind === 0
+        ? acceptedPersons === null && mayorNotes === null
+        : typeof acceptedPersons === "string" &&
+          typeof mayorNotes === "string");
+    if (!conditionOk) return null;
+    conditions = {
+      remarks: conditionFieldFromColumn(remarks),
+      acceptedPersons: conditionFieldFromColumn(acceptedPersons),
+      mayorNotes: conditionFieldFromColumn(mayorNotes),
+    };
+  }
   return {
-    kind: kind === 0 ? "emergency" : "shelter",
+    kind: kindName,
     kindLabel: kind === 0 ? "指定緊急避難場所" : "指定避難所",
     name,
     address,
@@ -112,6 +298,7 @@ export function parseRow(row, prefecture) {
     prefecture: typeof prefecture === "string" ? prefecture : "",
     municipality: typeof municipality === "string" ? municipality : "",
     commonId: typeof commonId === "string" ? commonId : "",
+    conditions,
   };
 }
 
@@ -130,6 +317,31 @@ export function parsePrefectureData(parsed) {
   }
   if (!Array.isArray(parsed.rows)) {
     throw new Error("避難所データの形式が不正です（rows が配列ではありません）");
+  }
+  // One prefecture file is one data generation: mixing v1 (no
+  // condition columns) and v2 rows, or rows that contradict a
+  // declared rowFormatVersion, means a partial update mixed
+  // generations. Reading that as-is could present 未収録 conditions
+  // as 記載なし or drop stated ones, so fail closed (the caller
+  // keeps the saved copy) instead of skipping rows silently.
+  const rowVersions = new Set(
+    parsed.rows
+      .filter((row) => Array.isArray(row) && (row.length === 8 || row.length === 11))
+      .map((row) => (row.length === 11 ? 2 : 1)),
+  );
+  if (rowVersions.size > 1) {
+    throw new Error(
+      "避難所データの形式が不正です（行形式の版が混在しています。保存済みデータは置き換えません）",
+    );
+  }
+  const rowFormatVersion = rowVersions.size === 1 ? [...rowVersions][0] : null;
+  if (
+    Object.hasOwn(parsed, "rowFormatVersion") &&
+    parsed.rowFormatVersion !== rowFormatVersion
+  ) {
+    throw new Error(
+      "避難所データの形式が不正です（rowFormatVersion が行と一致しません。保存済みデータは置き換えません）",
+    );
   }
   const records = [];
   let skipped = 0;
@@ -156,7 +368,14 @@ export function parsePrefectureData(parsed) {
     !Number.isNaN(Date.parse(parsed.retrievedAt))
       ? parsed.retrievedAt
       : null;
-  return { prefecture: parsed.prefecture, code: parsed.code, records, skipped, retrievedAt };
+  return {
+    prefecture: parsed.prefecture,
+    code: parsed.code,
+    records,
+    skipped,
+    retrievedAt,
+    rowFormatVersion,
+  };
 }
 
 // The GSI common ID includes an address-level code, not a building ID:
@@ -500,22 +719,48 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v26";
+export const SHELL_CACHE = "safety-kit-jp-shell-v30";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create
 // a cache when absent; opening the inventory must not write or fetch.
+// Both saved generations count: a v2 copy (data/v2/<code>.json) is
+// preferred, and a legacy copy saved by an older shell
+// (data/<code>.json, conditions not-collected) stays usable offline
+// after the shell update and is never deleted here. A broken entry in
+// one generation does not hide a usable copy in the other; "unknown"
+// means something was present (or storage failed) but nothing usable
+// was found, never "missing".
 export async function readPrefectureStorage(cacheStorage, pref) {
   try {
     if (typeof cacheStorage?.match !== "function") return { state: "unknown" };
-    const cached = await cacheStorage.match(`data/${pref.code}.json`, { cacheName: DATA_CACHE });
-    if (!cached) return { state: "missing" };
-    if (!cached.ok) return { state: "unknown" };
-    const data = parsePrefectureData(await cached.json());
-    if (data.prefecture !== pref.name || (data.code !== undefined && data.code !== pref.code) || data.skipped !== 0) {
-      return { state: "unknown" };
+    let sawUnusable = false;
+    for (const path of savedPrefecturePaths(pref.code)) {
+      let cached;
+      try {
+        cached = await cacheStorage.match(path, { cacheName: DATA_CACHE });
+      } catch {
+        sawUnusable = true;
+        continue;
+      }
+      if (!cached) continue;
+      if (!cached.ok) { sawUnusable = true; continue; }
+      try {
+        const data = parsePrefectureData(await cached.json());
+        if (data.prefecture !== pref.name || (data.code !== undefined && data.code !== pref.code) || data.skipped !== 0) {
+          sawUnusable = true;
+          continue;
+        }
+        return {
+          state: "saved",
+          retrievedAt: data.retrievedAt,
+          generation: path.startsWith("data/v2/") ? "v2" : "legacy",
+        };
+      } catch {
+        sawUnusable = true;
+      }
     }
-    return { state: "saved", retrievedAt: data.retrievedAt };
+    return { state: sawUnusable ? "unknown" : "missing" };
   } catch {
     return { state: "unknown" };
   }
@@ -637,6 +882,25 @@ export function validatePrefectureRefresh(manifest, pref, data) {
   if (manifestAt !== dataAt) {
     throw new Error("避難所データの取得日がmanifestと一致しません");
   }
+  // Same-generation check for the row format (mirrors the data
+  // package reader): v1 rows under a v2 manifest would silently
+  // downgrade stated conditions to 未収録, and v2 rows under a
+  // legacy/v1 manifest mean the manifest cannot describe them,
+  // even when the retrieval date and row count happen to match.
+  // An absent manifest version is the legacy v1 generation; an
+  // unknown version is never guessed at.
+  const manifestVersion =
+    manifest?.rowFormatVersion === undefined ? 1 : manifest.rowFormatVersion;
+  if (manifestVersion !== 1 && manifestVersion !== 2) {
+    throw new Error(
+      "manifest.json の rowFormatVersion が不明な版です（保存済みデータは置き換えません）",
+    );
+  }
+  if (data.rowFormatVersion !== manifestVersion) {
+    throw new Error(
+      `避難所データの行形式（v${data.rowFormatVersion}）が manifest の世代（v${manifestVersion}）と一致しません。保存済みデータは置き換えません`,
+    );
+  }
   return validatePrefectureAgainstManifest(manifest, pref.name, data.records, 0);
 }
 
@@ -664,21 +928,148 @@ export function cacheBustingUrl(url, token) {
 }
 
 /**
- * What an explicit forced data refresh re-fetches: the
- * data manifest (attribution + retrievedAt), the pet-status overlay,
- * and the selected prefecture's data file. Other prefectures already cached on-device
- * are intentionally not refreshed (they update when selected and
- * refreshed).
- * Throws on an unknown prefecture code instead of guessing a URL.
+ * Data paths for one distribution generation. The v2 generation
+ * (full condition columns) ships under data/v2/; the legacy v1
+ * projection ships under data/ for old shells. Manifest and
+ * prefecture file always come from the SAME generation path — mixing
+ * a v2 manifest with a legacy prefecture file (or vice versa) would
+ * silently downgrade stated conditions to 未収録 or present rows the
+ * manifest cannot describe. The pet-status overlay is not part of
+ * the v2 distribution and always stays at data/pet-status.json.
+ * Throws on an unknown prefecture code or generation instead of
+ * guessing a URL.
  */
-export function refreshPlan(prefectureCode) {
+export function refreshPlan(prefectureCode, generation = "v2") {
   const pref = PREFECTURES.find((p) => p.code === prefectureCode);
   if (!pref) throw new Error(`不明な都道府県コードです: ${prefectureCode}`);
+  if (generation !== "v2" && generation !== "legacy") {
+    throw new Error(`不明なデータ世代です: ${generation}`);
+  }
+  const dir = generation === "v2" ? "data/v2" : "data";
   return {
-    manifest: "data/manifest.json",
+    generation,
+    manifest: `${dir}/manifest.json`,
     pet: "data/pet-status.json",
-    prefecture: `data/${pref.code}.json`,
+    prefecture: `${dir}/${pref.code}.json`,
   };
+}
+
+/**
+ * Saved-prefecture cache keys in preference order (v2 first, then the
+ * legacy key older shells saved under). Saved legacy entries are
+ * read, never deleted, by the new shell.
+ */
+export function savedPrefecturePaths(prefectureCode) {
+  return [
+    refreshPlan(prefectureCode, "v2").prefecture,
+    refreshPlan(prefectureCode, "legacy").prefecture,
+  ];
+}
+
+function assertManifestGeneration(manifest, plan) {
+  const version = manifest?.rowFormatVersion;
+  if (plan.generation === "v2" && version !== 2) {
+    throw new Error(
+      `${plan.manifest} の rowFormatVersion が v2 世代と一致しません（保存済みデータは置き換えません）`,
+    );
+  }
+  if (plan.generation === "legacy" && version !== undefined && version !== 1) {
+    throw new Error(
+      `${plan.manifest} の rowFormatVersion が不明な版です（保存済みデータは置き換えません）`,
+    );
+  }
+}
+
+async function readManifestResponse(res, plan) {
+  if (!res.ok) {
+    throw new Error(
+      `${plan.manifest} の取得に失敗しました（HTTP ${res.status}）。保存済みデータは置き換えません`,
+    );
+  }
+  let manifest;
+  try {
+    manifest = await res.clone().json();
+  } catch {
+    throw new Error(
+      `${plan.manifest} を読み取れませんでした（保存済みデータは置き換えません）`,
+    );
+  }
+  assertManifestGeneration(manifest, plan);
+  return manifest;
+}
+
+/**
+ * Fetch and validate one prefecture file with its manifest, as one
+ * generation, preferring data/v2/. fetchFresh(url) must return the
+ * raw Response (callers bypass caches); nothing is written here, so
+ * a failure leaves every saved copy untouched.
+ *
+ * Absent vs broken v2 — the exact rule: only an HTTP 404 from
+ * data/v2/manifest.json proves the v2 generation is not shipped
+ * (the current v1-bundled state) and falls back to the legacy data/
+ * generation, whose conditions display as not-collected. Any other
+ * outcome — another HTTP status, an unparseable manifest, a
+ * rowFormatVersion that is not 2, a missing/mismatched prefecture
+ * file, or a network failure (which cannot prove absence) — is
+ * "v2 present but broken / unproven": it throws, never silently
+ * downgrades to legacy, and never replaces saved data. Once a
+ * generation is chosen, the prefecture file is fetched only from
+ * that generation's path and cross-checked with
+ * validatePrefectureRefresh.
+ */
+export async function fetchValidatedPrefecture(pref, fetchFresh) {
+  let plan = refreshPlan(pref.code, "v2");
+  let manifestRes = await fetchFresh(plan.manifest);
+  if (manifestRes.status === 404) {
+    plan = refreshPlan(pref.code, "legacy");
+    manifestRes = await fetchFresh(plan.manifest);
+  }
+  const manifest = await readManifestResponse(manifestRes, plan);
+  if (
+    typeof manifest?.source?.attribution !== "string" ||
+    manifest.source.attribution.trim() === "" ||
+    typeof manifest?.retrievedAt !== "string" ||
+    manifest.retrievedAt === ""
+  ) {
+    throw new Error("manifest.json に出典または取得日がありません（保存済みデータは置き換えません）");
+  }
+  const prefRes = await fetchFresh(plan.prefecture);
+  if (!prefRes.ok) {
+    throw new Error(
+      `${plan.prefecture} の取得に失敗しました（HTTP ${prefRes.status}）。保存済みデータは置き換えません`,
+    );
+  }
+  const data = parsePrefectureData(await prefRes.clone().json());
+  validatePrefectureRefresh(manifest, pref, data);
+  return { plan, manifest, manifestRes, prefRes, data };
+}
+
+/**
+ * Read-only manifest for display (attribution + bundled date),
+ * preferring data/v2/. Same absent-vs-broken rule as
+ * fetchValidatedPrefecture (404 = not shipped, fall back to legacy;
+ * other HTTP errors / unparseable / wrong version = broken, throw
+ * instead of silently showing the legacy generation), with one
+ * display-only exception: a network failure also falls back to
+ * legacy, because offline with only a legacy manifest saved the v2
+ * fetch cannot reach the network, and this path never writes or
+ * replaces saved data. If the legacy fetch also fails, that error
+ * propagates and the caller shows the date as unknown.
+ */
+export async function fetchDataManifest(fetchFn) {
+  const v2Plan = { generation: "v2", manifest: "data/v2/manifest.json" };
+  let v2Res = null;
+  try {
+    v2Res = await fetchFn(v2Plan.manifest);
+  } catch {
+    v2Res = null; // offline/unreachable: legacy saved copy may answer
+  }
+  if (v2Res && v2Res.status !== 404) {
+    return { generation: "v2", manifest: await readManifestResponse(v2Res, v2Plan) };
+  }
+  const legacyPlan = { generation: "legacy", manifest: "data/manifest.json" };
+  const legacyRes = await fetchFn(legacyPlan.manifest);
+  return { generation: "legacy", manifest: await readManifestResponse(legacyRes, legacyPlan) };
 }
 
 /** Days after which bundled data is flagged stale (mirrors @safety-kit-jp/data). */
