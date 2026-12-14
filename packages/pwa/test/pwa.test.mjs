@@ -706,9 +706,9 @@ test("forced refresh bypasses caches, validates before replacing saved data", ()
     app.indexOf("async function fetchAndCachePrefecture"),
     app.indexOf("async function loadPrefectureData"),
   );
-  assert.ok(load.indexOf("savedPrefecturePaths(pref.code)") >= 0);
-  assert.ok(load.indexOf("fetchValidatedPrefecture(") < load.indexOf("cache.put"));
-  assert.ok(load.indexOf("parsePrefectureData") < load.indexOf("cache.put"));
+  assert.ok(load.indexOf("selectSavedPrefecture(") < load.indexOf("fetchValidatedPrefecture("));
+  assert.ok(load.indexOf("fetchValidatedPrefecture(") < load.indexOf("saveRefreshedPrefecture("));
+  assert.ok(load.includes("selectSavedPrefecture(pref, (path) => cache.match(path))"));
 });
 
 test("UI shows attribution/disclaimer; external calls are explicit buttons only", () => {

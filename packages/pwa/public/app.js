@@ -52,7 +52,6 @@ import {
   parseCoordinateInput,
   parseGeocodeResponse,
   parsePetStatusOverlay,
-  parsePrefectureData,
   petScopeLabel,
   petStatusLabel,
   projectSchematicMap,
@@ -61,7 +60,8 @@ import {
   fetchValidatedPrefecture,
   readAppShellStorage,
   readPrefectureStorage,
-  savedPrefecturePaths,
+  selectSavedPrefecture,
+  saveRefreshedPrefecture,
   searchRecords,
 } from "./logic.js";
 const SHELTERS_ONLY = document.documentElement.dataset.profile === "shelters-only";
@@ -421,20 +421,9 @@ async function fetchAndCachePrefecture(pref) {
     try { cache = await caches.open(DATA_CACHE); } catch { /* no storage */ }
   }
   if (cache) {
-    // Saved copies first, v2 before legacy: a prefecture saved by an
-    // older shell under data/<code>.json stays usable offline after
-    // the update (conditions shown as not-collected), and a broken
-    // entry in one generation does not hide a usable copy in the
-    // other. Saved entries are never deleted here.
-    for (const path of savedPrefecturePaths(pref.code)) {
-      try {
-        const saved = await cache.match(path);
-        if (!saved) continue;
-        const data = parsePrefectureData(await saved.json());
-        if (data.prefecture === pref.name && (data.code === undefined || data.code === pref.code)) {
-          return { data: { ...data, code: pref.code }, saved: true };
-        }
-      } catch { /* a broken old copy may be repaired while online */ }
+    const stored = await selectSavedPrefecture(pref, (path) => cache.match(path));
+    if (stored.state === "saved") {
+      return { data: { ...stored.data, code: pref.code }, saved: true };
     }
   }
   // New downloads, unlike reading a legacy saved copy, must prove
@@ -450,17 +439,13 @@ async function fetchAndCachePrefecture(pref) {
   let saved = false;
   if (cache) {
     try {
-      // Do not replace a good copy added by a simultaneous page/refresh
-      // while the first-load fetch was in flight. Broken old copies can
-      // be fixed with the explicit refresh button. New saves go under
-      // the path they were fetched from; a saved legacy entry for the
-      // same prefecture is left in place, not deleted.
-      if (!(await cache.match(plan.prefecture))) {
-        await cache.put(plan.prefecture, res);
+      // Recheck storage before replacing an unusable or missing copy.
+      const stored = await selectSavedPrefecture(pref, (path) => cache.match(path));
+      if (stored.state !== "saved") {
+        await saveRefreshedPrefecture(cache, pref, { plan, manifestRes, prefRes: res });
         saved = true;
-      }
-      if (!(await cache.match(plan.manifest))) {
-        await cache.put(plan.manifest, manifestRes);
+      } else {
+        return { data: { ...stored.data, code: pref.code }, saved: true };
       }
     } catch { /* e.g. quota/private mode; disclosed below */ }
   }
@@ -577,8 +562,7 @@ async function onForceRefresh() {
     if ("caches" in window) {
       try {
         const dataCache = await caches.open(DATA_CACHE);
-        await dataCache.put(plan.manifest, manifestRes);
-        await dataCache.put(plan.prefecture, prefRes);
+        await saveRefreshedPrefecture(dataCache, pref, { plan, manifestRes, prefRes });
         if (petRes) await dataCache.put(plan.pet, petRes);
         saved = true;
       } catch {

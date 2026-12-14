@@ -189,7 +189,7 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   let finishRead;
   Object.defineProperty(globalThis, "caches", { configurable: true, value: {
     open: async () => ({
-      match: async () => new Promise((resolve) => { finishRead = resolve; }),
+      match: async (url) => url.startsWith("data/v2/") ? null : new Promise((resolve) => { finishRead = resolve; }),
     }),
   } });
   globalThis.window.caches = globalThis.caches;
@@ -198,10 +198,10 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   assert.equal(typeof finishRead, "function");
   el("prefecture").value = "01";
   await el("prefecture").emit("change");
-  finishRead({ json: async () => ({
+  finishRead(Response.json({
     prefecture: "神奈川県", code: "14",
     rows: [[1, "試験避難所", "試験住所", 35.46, 139.62, 0, "試験市", "fixture"]],
-  }) });
+  }));
   await cached;
   assert.equal(el("search-status").textContent, "");
   assert.doesNotMatch(el("results-summary").textContent, /神奈川県/);
@@ -211,6 +211,7 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   globalThis.caches.open = async () => ({
     match: async () => new Promise((resolve) => { delayedReads.push(resolve); }),
     put: async () => {},
+    delete: async () => false,
   });
   el("prefecture").value = "01";
   const olderData = el("load-data").emit("click");
@@ -237,7 +238,8 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   assert.match(el("refresh-status").textContent, /最新データに更新/);
   assert.match(el("data-date").textContent, /2026-12-08/);
   const refreshedStatus = el("data-status").textContent;
-  delayedReads[0](Response.json(old));
+  const oldV2 = { ...old, rowFormatVersion: 2, rows: old.rows.map((row) => [...row, "", "", ""]) };
+  delayedReads[0](Response.json(oldV2));
   await olderData;
   await new Promise((resolve) => setImmediate(resolve));
   assert.match(el("data-date").textContent, /2026-12-08/);
@@ -280,7 +282,7 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   el("prefecture").value = "14";
   await el("prefecture").emit("change");
   const statusOnReturn = el("data-status").textContent;
-  delayedReads[3](Response.json({ ...old, code: "14", prefecture: "神奈川県" }));
+  delayedReads[3](Response.json({ ...oldV2, code: "14", prefecture: "神奈川県" }));
   await previousRead;
   assert.equal(el("data-status").textContent, statusOnReturn);
   assert.doesNotMatch(el("data-date").textContent, /2005-01-01/);
@@ -294,6 +296,7 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   globalThis.caches.open = async () => ({
     match: async (url) => cachedCopies.get(url)?.clone(),
     put: async (url, response) => cachedCopies.set(url, response.clone()),
+    delete: async (url) => cachedCopies.delete(url),
   });
   let releaseNewest;
   globalThis.fetch = async (url, options) => {

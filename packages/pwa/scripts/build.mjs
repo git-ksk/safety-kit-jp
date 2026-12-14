@@ -23,6 +23,7 @@
  */
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -338,11 +339,8 @@ function assemble(outDir, dataDir, manifest, petParsed, sheltersOnly) {
     : manifest;
   writeFileSync(join(outDir, "data", "manifest.json"), JSON.stringify(legacyManifest));
   let dataBytes = statSync(join(outDir, "data", "manifest.json")).size;
-  if (manifestVersion === 2) {
-    mkdirSync(join(outDir, "data", "v2"), { recursive: true });
-    writeFileSync(join(outDir, "data", "v2", "manifest.json"), JSON.stringify(manifest));
-    dataBytes += statSync(join(outDir, "data", "v2", "manifest.json")).size;
-  }
+  const prefectureSha256 = {};
+  if (manifestVersion === 2) mkdirSync(join(outDir, "data", "v2"), { recursive: true });
   if (petParsed) {
     writeFileSync(join(outDir, "data", "pet-status.json"), JSON.stringify(petParsed));
     dataBytes += statSync(join(outDir, "data", "pet-status.json")).size;
@@ -368,18 +366,27 @@ function assemble(outDir, dataDir, manifest, petParsed, sheltersOnly) {
     dataBytes += statSync(dest).size;
     if (manifestVersion === 2) {
       const v2Dest = join(outDir, "data", "v2", `${pref.code}.json`);
-      writeFileSync(v2Dest, JSON.stringify({
+      const content = JSON.stringify({
         prefecture,
         code,
         retrievedAt: manifest.retrievedAt,
         rowFormatVersion: 2,
         rows,
-      }));
+      });
+      prefectureSha256[code] = createHash("sha256").update(content).digest("hex");
+      writeFileSync(v2Dest, content);
       dataBytes += statSync(v2Dest).size;
     }
   }
 
   assertBuildCounts(manifest, emergency, shelter);
+  if (manifestVersion === 2) {
+    // The manifest identifies the exact distributed bytes, rather than
+    // assuming that a timestamp and row count uniquely identify the data.
+    const v2Manifest = join(outDir, "data", "v2", "manifest.json");
+    writeFileSync(v2Manifest, JSON.stringify({ ...manifest, prefectureSha256 }));
+    dataBytes += statSync(v2Manifest).size;
+  }
   return dataBytes;
 }
 

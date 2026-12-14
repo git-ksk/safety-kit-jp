@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { createHash } from "node:crypto";
 import {
   fetchDataManifest,
   fetchValidatedPrefecture,
@@ -22,6 +23,9 @@ const manifest = (version) => ({
   retrievedAt,
   prefectureCounts: { [pref.name]: 1 },
   ...(version === undefined ? {} : { rowFormatVersion: version }),
+  ...(version === 2 ? { prefectureSha256: {
+    [pref.code]: createHash("sha256").update(JSON.stringify(prefFile(2))).digest("hex"),
+  } } : {}),
 });
 const prefFile = (version) => ({
   prefecture: pref.name,
@@ -171,4 +175,14 @@ test("display manifest offline: network failure may read the saved legacy manife
     "data/manifest.json": new Error("offline"),
   });
   await assert.rejects(fetchDataManifest(nothing.fetchFn));
+});
+
+test("v2 rejects a different condition even if version, date and row counts match", async () => {
+  const changed = { ...prefFile(2), rows: [[...v1Row, "別の備考", "要配慮者", ""]] };
+  const { fetchFn, urls } = stubFetch({
+    "data/v2/manifest.json": json(manifest(2)),
+    "data/v2/14.json": json(changed),
+  });
+  await assert.rejects(fetchValidatedPrefecture(pref, fetchFn), /SHA-256が一致しません/);
+  assert.deepEqual(urls, ["data/v2/manifest.json", "data/v2/14.json"]);
 });
