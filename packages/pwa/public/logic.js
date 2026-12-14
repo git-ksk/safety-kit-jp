@@ -719,7 +719,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v31";
+export const SHELL_CACHE = "safety-kit-jp-shell-v32";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create
@@ -768,8 +768,9 @@ export async function readPrefectureStorage(cacheStorage, pref) {
 // previous copy until its replacement is written; retire only this prefecture.
 export async function saveRefreshedPrefecture(cache, pref, result) {
   const { plan, manifestRes, prefRes } = result;
-  await cache.put(plan.prefecture, prefRes);
+  // Commit the searchable prefecture only after saving its manifest.
   await cache.put(plan.manifest, manifestRes);
+  await cache.put(plan.prefecture, prefRes);
   if (plan.generation === "legacy") {
     const { prefecture } = refreshPlan(pref.code, "v2");
     await cache.delete(prefecture);
