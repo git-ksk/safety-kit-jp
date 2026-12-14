@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DATA_CACHE, PREFECTURES, readPrefectureStorage } from "../public/logic.js";
+import { DATA_CACHE, PREFECTURES, readPrefectureStorage, selectSavedPrefecture, fetchValidatedPrefecture, saveRefreshedPrefecture } from "../public/logic.js";
 
 const pref = PREFECTURES[0];
 const v2Path = `data/v2/${pref.code}.json`;
@@ -20,7 +20,7 @@ function cacheWith(entries) {
       assert.deepEqual(options, { cacheName: DATA_CACHE });
       const result = entries[url];
       if (result instanceof Error) throw result;
-      return result;
+      return result?.clone();
     },
   };
 }
@@ -87,4 +87,54 @@ test("wrong region, damaged data and storage errors are unknown, not unsaved", a
     );
   }
   assert.deepEqual(await readPrefectureStorage(undefined, pref), { state: "unknown" });
+});
+
+test("the inventory and search select the same complete generation", async () => {
+  for (const bad of [
+    Response.json({ ...savedV2, rows: [v2Row, [0]] }),
+    Response.json(savedLegacy), // well-formed content at the wrong version path
+    new Response("service unavailable", { status: 503 }),
+  ]) {
+    const entries = { [v2Path]: bad, [legacyPath]: Response.json(savedLegacy) };
+    const inventory = await readPrefectureStorage(cacheWith(entries), pref);
+    const search = await selectSavedPrefecture(pref, async (path) => entries[path]?.clone());
+    assert.equal(inventory.generation, "legacy");
+    assert.equal(search.generation, inventory.generation);
+    assert.equal(search.data.retrievedAt, inventory.retrievedAt);
+  }
+});
+
+test("verified 404 rollback with an explicit refresh cannot resurrect the saved v2 on restart", async () => {
+  const otherV2 = "data/v2/02.json";
+  const entries = new Map([[v2Path, Response.json(savedV2)], [otherV2, new Response("other prefecture")]]);
+  const cache = {
+    match: async (path) => entries.get(path)?.clone(),
+    put: async (path, value) => entries.set(path, value.clone()),
+    delete: async (path) => entries.delete(path),
+  };
+  const oldManifest = { source: { attribution: "試験" }, retrievedAt: savedLegacy.retrievedAt,
+    prefectureCounts: { [pref.name]: 1 } };
+  const get = async (url) => {
+    if (url === "data/v2/manifest.json") return new Response("", { status: 404 });
+    if (url === "data/manifest.json") return Response.json(oldManifest);
+    if (url === legacyPath) return Response.json(savedLegacy);
+    throw new Error("unexpected request");
+  };
+  assert.equal((await selectSavedPrefecture(pref, cache.match)).generation, "v2");
+  const rollback = await fetchValidatedPrefecture(pref, get);
+  await assert.rejects(saveRefreshedPrefecture({
+    ...cache, put: async () => { throw new Error("quota"); },
+  }, pref, rollback), /quota/);
+  assert.equal((await selectSavedPrefecture(pref, cache.match)).generation, "v2");
+  await saveRefreshedPrefecture(cache, pref, rollback);
+  assert.equal((await selectSavedPrefecture(pref, cache.match)).generation, "legacy");
+  assert.equal(entries.has(v2Path), false);
+  assert.equal(entries.has(otherV2), true);
+});
+
+test("server failure is not evidence of v2 withdrawal", async () => {
+  await assert.rejects(fetchValidatedPrefecture(pref, async (url) => {
+    assert.equal(url, "data/v2/manifest.json");
+    return new Response("", { status: 503 });
+  }), /503/);
 });

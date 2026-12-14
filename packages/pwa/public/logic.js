@@ -719,7 +719,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v30";
+export const SHELL_CACHE = "safety-kit-jp-shell-v31";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create
@@ -731,41 +731,50 @@ export const DATA_CACHE = "safety-kit-jp-data-v1";
 // one generation does not hide a usable copy in the other; "unknown"
 // means something was present (or storage failed) but nothing usable
 // was found, never "missing".
-export async function readPrefectureStorage(cacheStorage, pref) {
-  try {
-    if (typeof cacheStorage?.match !== "function") return { state: "unknown" };
-    let sawUnusable = false;
-    for (const path of savedPrefecturePaths(pref.code)) {
-      let cached;
-      try {
-        cached = await cacheStorage.match(path, { cacheName: DATA_CACHE });
-      } catch {
+// Shared by the saved-data inventory and the actual offline search.
+export async function selectSavedPrefecture(pref, match) {
+  let sawUnusable = false;
+  for (const [i, path] of savedPrefecturePaths(pref.code).entries()) {
+    try {
+      const cached = await match(path);
+      if (!cached) continue;
+      if (!cached.ok) { sawUnusable = true; continue; }
+      const data = parsePrefectureData(await cached.json());
+      const version = i === 0 ? 2 : 1;
+      if (data.prefecture !== pref.name ||
+          (data.code !== undefined && data.code !== pref.code) ||
+          data.skipped !== 0 || data.rowFormatVersion !== version) {
         sawUnusable = true;
         continue;
       }
-      if (!cached) continue;
-      if (!cached.ok) { sawUnusable = true; continue; }
-      try {
-        const data = parsePrefectureData(await cached.json());
-        if (data.prefecture !== pref.name || (data.code !== undefined && data.code !== pref.code) || data.skipped !== 0) {
-          sawUnusable = true;
-          continue;
-        }
-        return {
-          state: "saved",
-          retrievedAt: data.retrievedAt,
-          generation: path.startsWith("data/v2/") ? "v2" : "legacy",
-        };
-      } catch {
-        sawUnusable = true;
-      }
+      return { state: "saved", data, generation: version === 2 ? "v2" : "legacy" };
+    } catch {
+      sawUnusable = true;
     }
-    return { state: sawUnusable ? "unknown" : "missing" };
-  } catch {
-    return { state: "unknown" };
   }
+  return { state: sawUnusable ? "unknown" : "missing" };
 }
 
+export async function readPrefectureStorage(cacheStorage, pref) {
+  if (typeof cacheStorage?.match !== "function") return { state: "unknown" };
+  const selected = await selectSavedPrefecture(pref,
+    (path) => cacheStorage.match(path, { cacheName: DATA_CACHE }));
+  if (selected.state !== "saved") return selected;
+  return { state: "saved", retrievedAt: selected.data.retrievedAt, generation: selected.generation };
+}
+
+// The caller supplies only a fully validated network generation. A legacy
+// plan is possible only after a fresh 404 for the v2 manifest. Keep the
+// previous copy until its replacement is written; retire only this prefecture.
+export async function saveRefreshedPrefecture(cache, pref, result) {
+  const { plan, manifestRes, prefRes } = result;
+  await cache.put(plan.prefecture, prefRes);
+  await cache.put(plan.manifest, manifestRes);
+  if (plan.generation === "legacy") {
+    const { prefecture } = refreshPlan(pref.code, "v2");
+    await cache.delete(prefecture);
+  }
+}
 
 /** App-shell files precached by the service worker (never data files). */
 export const SHELL_FILES = [
@@ -1038,6 +1047,18 @@ export async function fetchValidatedPrefecture(pref, fetchFresh) {
     throw new Error(
       `${plan.prefecture} の取得に失敗しました（HTTP ${prefRes.status}）。保存済みデータは置き換えません`,
     );
+  }
+  if (plan.generation === "v2") {
+    const expected = manifest.prefectureSha256?.[pref.code];
+    if (typeof expected !== "string" || !/^[0-9a-f]{64}$/.test(expected) || !globalThis.crypto?.subtle) {
+      throw new Error("v2県データのSHA-256を確認できません（保存済みデータは置き換えません）");
+    }
+    const bytes = await prefRes.clone().arrayBuffer();
+    const hash = await globalThis.crypto.subtle.digest("SHA-256", bytes);
+    const actual = Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    if (actual !== expected) {
+      throw new Error("v2県データのSHA-256が一致しません（保存済みデータは置き換えません）");
+    }
   }
   const data = parsePrefectureData(await prefRes.clone().json());
   validatePrefectureRefresh(manifest, pref, data);
