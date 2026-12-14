@@ -147,6 +147,20 @@ npm run verify-data -- --emergency <mergeFromCity_2.csv> \
   [--json-out <照合レポート.json>]
 ```
 
+同じ取得のCSVを残すには、更新時に保存先を指定します（ダウンロード
+した生バイトのまま `mergeFromCity_2.csv` / `mergeFromCity_1.csv` を
+保存し、保存に失敗したら同梱データを置き換える前に止まります）。
+週次データ更新ワークフローはこの形で生成し、差分判定・ビルド・
+PR作成の前に必ず独立照合を通します（不一致ならジョブ失敗。
+データ無変更でも照合し、CSVのSHA-256と条件欄の非空件数を
+ステップサマリとPR本文に証跡として残します）。
+
+```bash
+npm run update-data -- --csv-out-dir <保存先>
+npm run verify-data -- --emergency <保存先>/mergeFromCity_2.csv \
+  --shelter <保存先>/mergeFromCity_1.csv
+```
+
 ## データ源と出典
 
 出典：国土地理院 指定緊急避難場所・指定避難所データ

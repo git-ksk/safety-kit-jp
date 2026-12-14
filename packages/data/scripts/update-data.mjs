@@ -24,6 +24,15 @@
  *     1 flood 洪水 / 2 landslide 崖崩れ・土石流・地滑り / 4 storm-surge 高潮
  *     8 earthquake 地震 / 16 tsunami 津波 / 32 fire 大規模な火事
  *     64 inland-flood 内水氾濫 / 128 volcano 火山現象
+ *
+ * Usage:
+ *   node packages/data/scripts/update-data.mjs [--csv-out-dir <dir>]
+ * With --csv-out-dir, the exact downloaded CSV bytes are saved as
+ * mergeFromCity_2.csv / mergeFromCity_1.csv in that directory before
+ * any bundled data is replaced, so scripts/verify-data.mjs can
+ * independently reconcile the generation against the same retrieval
+ * (never a second download, which could be a different generation).
+ * Saving failure aborts the update before data is touched.
  */
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -156,8 +165,8 @@ export const DOWNLOAD_TIMEOUT_MS = 60_000;
 // complete.
 export const MAX_CSV_BYTES = 64 * 1024 * 1024;
 
-/** Read a response body as text with a hard byte cap (streaming). */
-export async function readBoundedText(res, maxBytes) {
+/** Read a response body as bytes with a hard byte cap (streaming). */
+export async function readBoundedBytes(res, maxBytes) {
   const declared = Number(res.headers?.get?.("content-length"));
   if (Number.isFinite(declared) && declared > maxBytes) {
     await res.body?.cancel?.().catch(() => undefined);
@@ -167,11 +176,11 @@ export async function readBoundedText(res, maxBytes) {
   }
   if (!res.body?.getReader) {
     // Hand-built mocks / non-streaming responses: still enforce cap.
-    const text = await res.text();
-    if (new TextEncoder().encode(text).byteLength > maxBytes) {
+    const bytes = new TextEncoder().encode(await res.text());
+    if (bytes.byteLength > maxBytes) {
       throw new Error(`response body exceeded ${maxBytes} bytes`);
     }
-    return text;
+    return bytes;
   }
   const reader = res.body.getReader();
   const chunks = [];
@@ -192,10 +201,15 @@ export async function readBoundedText(res, maxBytes) {
     bytes.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return new TextDecoder().decode(bytes);
+  return bytes;
 }
 
-export async function downloadCsv(url, fetchImpl = fetch) {
+/** Read a response body as text with a hard byte cap (streaming). */
+export async function readBoundedText(res, maxBytes) {
+  return new TextDecoder().decode(await readBoundedBytes(res, maxBytes));
+}
+
+export async function downloadCsvBytes(url, fetchImpl = fetch) {
   const res = await fetchImpl(url, {
     headers: {
       "user-agent":
@@ -208,7 +222,43 @@ export async function downloadCsv(url, fetchImpl = fetch) {
     redirect: "error",
   });
   if (!res.ok) throw new Error(`HTTP ${res.status} downloading ${url}`);
-  return await readBoundedText(res, MAX_CSV_BYTES);
+  return await readBoundedBytes(res, MAX_CSV_BYTES);
+}
+
+export async function downloadCsv(url, fetchImpl = fetch) {
+  return new TextDecoder().decode(await downloadCsvBytes(url, fetchImpl));
+}
+
+/** Strict CLI parsing: only --csv-out-dir <dir>, at most once. */
+export function parseUpdateDataArgs(argv) {
+  let csvOutDir = null;
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] !== "--csv-out-dir") {
+      throw new Error(
+        `unknown argument: ${argv[i]} ` +
+          "(usage: update-data.mjs [--csv-out-dir <dir>])",
+      );
+    }
+    if (csvOutDir !== null) throw new Error("--csv-out-dir given twice");
+    const value = argv[++i];
+    if (!value) throw new Error("--csv-out-dir requires a value");
+    csvOutDir = value;
+  }
+  return { csvOutDir };
+}
+
+/**
+ * Save the exact downloaded source CSV bytes for independent
+ * verification. Called before conversion/data replacement, so a
+ * save failure leaves the bundled generation untouched.
+ */
+export async function saveSourceCsvs(dir, { emergencyBytes, shelterBytes }) {
+  await mkdir(dir, { recursive: true });
+  const emergencyPath = join(dir, "mergeFromCity_2.csv");
+  const shelterPath = join(dir, "mergeFromCity_1.csv");
+  await writeFile(emergencyPath, emergencyBytes);
+  await writeFile(shelterPath, shelterBytes);
+  return { emergencyPath, shelterPath };
 }
 
 function splitPrefecture(prefAndCity) {
@@ -549,14 +599,28 @@ async function readIfExists(path) {
 }
 
 async function main() {
+  // Parse before any download or write: a typo must not fetch data
+  // or touch the bundled generation.
+  const { csvOutDir } = parseUpdateDataArgs(process.argv.slice(2));
   const here = dirname(fileURLToPath(import.meta.url));
   const dataDir = join(here, "..", "data");
   await mkdir(dataDir, { recursive: true });
 
   console.log(`downloading ${EMERGENCY_CSV_URL}`);
-  const emergencyCsv = await downloadCsv(EMERGENCY_CSV_URL);
+  const emergencyBytes = await downloadCsvBytes(EMERGENCY_CSV_URL);
   console.log(`downloading ${SHELTER_CSV_URL}`);
-  const shelterCsv = await downloadCsv(SHELTER_CSV_URL);
+  const shelterBytes = await downloadCsvBytes(SHELTER_CSV_URL);
+  if (csvOutDir) {
+    const saved = await saveSourceCsvs(csvOutDir, {
+      emergencyBytes,
+      shelterBytes,
+    });
+    console.log(
+      `source CSVs saved for verification: ${saved.emergencyPath}, ${saved.shelterPath}`,
+    );
+  }
+  const emergencyCsv = new TextDecoder().decode(emergencyBytes);
+  const shelterCsv = new TextDecoder().decode(shelterBytes);
 
   const emergency = convertCsv(emergencyCsv, 0, true);
   const shelter = convertCsv(shelterCsv, 1, false);
