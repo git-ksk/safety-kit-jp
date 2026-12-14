@@ -171,6 +171,22 @@ function readBuildPrefecture(dataDir, manifest, pref) {
       expected <= 0 || parsed.rows.length !== expected) {
     throw new Error(`${pref.code}.json: row count mismatch for ${pref.name}`);
   }
+  // One generation per build: rows (and a declared file version,
+  // when present) must match the manifest's row format. Mixed or
+  // mismatched rows could present 未収録 conditions as 記載なし or
+  // drop stated ones, so refuse instead of shipping them.
+  const manifestVersion =
+    manifest.rowFormatVersion === undefined ? 1 : manifest.rowFormatVersion;
+  const expectedRowLength = manifestVersion === 2 ? 11 : 8;
+  if (
+    (Object.hasOwn(parsed, "rowFormatVersion") &&
+      parsed.rowFormatVersion !== manifestVersion) ||
+    parsed.rows.some((row) => !Array.isArray(row) || row.length !== expectedRowLength)
+  ) {
+    throw new Error(
+      `${pref.code}.json: row format does not match manifest generation (v${manifestVersion}) — refusing to build with mixed-generation data`,
+    );
+  }
   let emergency = 0;
   for (const row of parsed.rows) {
     if (!parseRow(row, pref.name)) throw new Error(`${pref.code}.json: malformed shelter row`);
@@ -183,6 +199,15 @@ function validateData(dataDir, sheltersOnly) {
   const manifest = readJson(join(dataDir, "manifest.json"), "data manifest");
   if (!manifest?.source?.attribution || !manifest?.retrievedAt) {
     throw new Error("data manifest lacks source.attribution or retrievedAt");
+  }
+  // An absent rowFormatVersion is the legacy v1 generation; an
+  // unknown version is never guessed at (mirrors the data reader).
+  const manifestVersion =
+    manifest.rowFormatVersion === undefined ? 1 : manifest.rowFormatVersion;
+  if (manifestVersion !== 1 && manifestVersion !== 2) {
+    throw new Error(
+      `data manifest rowFormatVersion ${JSON.stringify(manifest.rowFormatVersion)} is unknown (expected 1 or 2)`,
+    );
   }
   const expectedOrder = DISASTER_TYPES.map((t) => t.id);
   if (JSON.stringify(manifest.disasterMaskOrder) !== JSON.stringify(expectedOrder)) {
@@ -297,7 +322,13 @@ function assemble(outDir, dataDir, manifest, petParsed, sheltersOnly) {
     const { prefecture, code, rows } = checked.parsed;
     emergency += checked.emergency;
     shelter += checked.shelter;
-    writeFileSync(dest, JSON.stringify({ prefecture, code, retrievedAt: manifest.retrievedAt, rows }));
+    writeFileSync(dest, JSON.stringify({
+      prefecture,
+      code,
+      retrievedAt: manifest.retrievedAt,
+      rowFormatVersion: manifest.rowFormatVersion === undefined ? 1 : manifest.rowFormatVersion,
+      rows,
+    }));
     dataBytes += statSync(dest).size;
   }
 

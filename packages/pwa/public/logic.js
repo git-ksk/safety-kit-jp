@@ -368,7 +368,14 @@ export function parsePrefectureData(parsed) {
     !Number.isNaN(Date.parse(parsed.retrievedAt))
       ? parsed.retrievedAt
       : null;
-  return { prefecture: parsed.prefecture, code: parsed.code, records, skipped, retrievedAt };
+  return {
+    prefecture: parsed.prefecture,
+    code: parsed.code,
+    records,
+    skipped,
+    retrievedAt,
+    rowFormatVersion,
+  };
 }
 
 // The GSI common ID includes an address-level code, not a building ID:
@@ -712,7 +719,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v28";
+export const SHELL_CACHE = "safety-kit-jp-shell-v29";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create
@@ -848,6 +855,25 @@ export function validatePrefectureRefresh(manifest, pref, data) {
   }
   if (manifestAt !== dataAt) {
     throw new Error("避難所データの取得日がmanifestと一致しません");
+  }
+  // Same-generation check for the row format (mirrors the data
+  // package reader): v1 rows under a v2 manifest would silently
+  // downgrade stated conditions to 未収録, and v2 rows under a
+  // legacy/v1 manifest mean the manifest cannot describe them,
+  // even when the retrieval date and row count happen to match.
+  // An absent manifest version is the legacy v1 generation; an
+  // unknown version is never guessed at.
+  const manifestVersion =
+    manifest?.rowFormatVersion === undefined ? 1 : manifest.rowFormatVersion;
+  if (manifestVersion !== 1 && manifestVersion !== 2) {
+    throw new Error(
+      "manifest.json の rowFormatVersion が不明な版です（保存済みデータは置き換えません）",
+    );
+  }
+  if (data.rowFormatVersion !== manifestVersion) {
+    throw new Error(
+      `避難所データの行形式（v${data.rowFormatVersion}）が manifest の世代（v${manifestVersion}）と一致しません。保存済みデータは置き換えません`,
+    );
   }
   return validatePrefectureAgainstManifest(manifest, pref.name, data.records, 0);
 }

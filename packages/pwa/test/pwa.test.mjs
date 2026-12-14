@@ -415,6 +415,51 @@ test("PWA refresh rejects a truncated file or missing verified count", () => {
   );
 });
 
+test("PWA refresh rejects row-format generation mismatch with the manifest", () => {
+  const v2Rows = rows.map((r) =>
+    r[0] === 0 ? [...r, "備考", null, null] : [...r, "", "要配慮者", ""],
+  );
+  const v2Data = refreshData({ rows: v2Rows });
+  assert.equal(refreshData().rowFormatVersion, 1);
+  assert.equal(v2Data.rowFormatVersion, 2);
+  // A matching v2 generation passes with the same date and count.
+  assert.equal(
+    validatePrefectureRefresh(
+      { ...refreshManifest, rowFormatVersion: 2 }, refreshPref, v2Data,
+    ),
+    rows.length,
+  );
+  // v1 rows under a v2 manifest would downgrade stated conditions
+  // to 未収録; v2 rows under a legacy (absent) or explicit v1
+  // manifest cannot be described by that manifest. Same retrieval
+  // date and row count must not let either replace the saved copy.
+  assert.throws(
+    () => validatePrefectureRefresh(
+      { ...refreshManifest, rowFormatVersion: 2 }, refreshPref, refreshData(),
+    ),
+    /行形式/,
+  );
+  assert.throws(
+    () => validatePrefectureRefresh(refreshManifest, refreshPref, v2Data),
+    /行形式/,
+  );
+  assert.throws(
+    () => validatePrefectureRefresh(
+      { ...refreshManifest, rowFormatVersion: 1 }, refreshPref, v2Data,
+    ),
+    /行形式/,
+  );
+  // An unknown manifest version is never guessed at.
+  for (const version of [3, "2", null]) {
+    assert.throws(
+      () => validatePrefectureRefresh(
+        { ...refreshManifest, rowFormatVersion: version }, refreshPref, refreshData(),
+      ),
+      /rowFormatVersion/,
+    );
+  }
+});
+
 test("legacy saved PWA data keeps its tolerant read path without gaining refresh eligibility", () => {
   const legacy = refreshData({ retrievedAt: undefined, rows: [...rows, null] });
   assert.equal(legacy.retrievedAt, null);
