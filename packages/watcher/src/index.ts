@@ -37,6 +37,7 @@ import {
   URGENCY_RANK,
   formatEventMessage,
   isNotificationUrgency,
+  isValidSinkDestinationId,
   isValidAttribution,
   type NotificationSink,
   type NotificationUrgency,
@@ -352,6 +353,30 @@ export const MAX_PLACE_RADIUS_KM = 2000;
 /** Registered places accepted in one configuration. */
 const MAX_REGISTERED_PLACES = 50;
 
+/** Identity of the warnings bulletin a snapshot was taken from. */
+export interface WarningsBulletinSnapshot {
+  /** Head/ReportDateTime of the aggregate bulletin (ISO 8601). */
+  reportDateTime: string;
+  /** Bulletin URL the snapshot was fetched from. */
+  sourceUrl: string;
+}
+
+/** Shape check shared by parseState / snapshotState / diffState. */
+function isWarningsBulletinSnapshot(
+  value: unknown,
+): value is WarningsBulletinSnapshot {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  const b = value as Partial<WarningsBulletinSnapshot>;
+  return (
+    typeof b.reportDateTime === "string" &&
+    Number.isFinite(Date.parse(b.reportDateTime)) &&
+    typeof b.sourceUrl === "string" &&
+    b.sourceUrl !== ""
+  );
+}
+
 export interface WarningSnapshotEntry {
   kindName: string;
   kindCode?: string;
@@ -585,13 +610,27 @@ export interface VolcanoSnapshotEntry {
 
 /**
  * One undelivered notification in the state's outbox: the event plus
- * the name of the sink that failed to receive it. The sink is matched
- * by name on retry, so credentials (webhook/topic URLs) are never
- * stored in state. Entries are retried oldest first.
+ * the name of the sink that failed to receive it and, when the sink
+ * declared one, its opaque destinationId. A retry is delivered only
+ * to a same-name sink with a proven identical destination, so
+ * credentials (webhook/topic URLs) are never stored in state and a
+ * destination change under the same sink name cannot redirect old
+ * queued notifications. Entries are retried oldest first.
  */
 export interface PendingNotification {
   /** Name of the sink that must receive this event, e.g. "discord". */
   sink: string;
+  /**
+   * Destination identity recorded from the sink when queued (see
+   * NotificationSink.destinationId; a hash, never the raw URL).
+   * Absent on legacy entries queued before destination identity
+   * existed, and for custom sinks that declare none. A legacy entry
+   * is held (not delivered) when the same-name sink now declares a
+   * destinationId, because its original destination is unproven; it
+   * keeps name-only matching only against a sink that also declares
+   * none.
+   */
+  sinkDestinationId?: string;
   event: WatchEvent;
   /** Actual failed sends so far; zero when first queued during a cooldown. */
   attempts: number;
@@ -1066,6 +1105,16 @@ export interface WatchState {
   /** Active warnings by warningKey(). */
   warnings: Record<string, WarningSnapshotEntry>;
   /**
+   * Bulletin the warnings snapshot was taken from (B1). Absent in
+   * state files written before bulletin tracking: the first cycle
+   * that carries a bulletin time re-baselines only the cleared
+   * side (no first 解除 from an uncomparable snapshot), while new
+   * warnings still notify. Once present, a missing/older bulletin
+   * or a same-time bulletin with a different warning set is held
+   * as unknown instead of fabricating cleared/new events.
+   */
+  warningsBulletin?: WarningsBulletinSnapshot;
+  /**
    * Seen quake entries: quakeKey() plus the strongest severity seen
    * for that quake ("#rev:<maxScale>,<tsunamiRank>", see
    * seenQuakeEntry), newest first, capped. Entries written before
@@ -1330,6 +1379,13 @@ export function snapshotState(
   prevShortHeavyRain?: Record<string, ShortHeavyRainSnapshotEntry>,
   volcano?: VolcanoObservations,
   prevVolcano?: Record<string, VolcanoSnapshotEntry>,
+  /**
+   * Bulletin the warnings list was taken from (B1). Recorded as
+   * state.warningsBulletin so a later diffState call can compare
+   * bulletin identity before emitting 解除. Omitting it keeps the
+   * legacy snapshot shape (no bulletin identity).
+   */
+  warningsBulletin?: WarningsBulletinSnapshot,
 ): WatchState {
   // No Result channel: malformed tornado data must not advance
   // state (a corrupt snapshot could swallow a real bulletin or
@@ -1370,6 +1426,15 @@ export function snapshotState(
   ) {
     throw new TypeError("prevShortHeavyRain snapshot is malformed");
   }
+  if (
+    warningsBulletin !== undefined &&
+    !isWarningsBulletinSnapshot(warningsBulletin)
+  ) {
+    throw new TypeError(
+      "warningsBulletin must carry {reportDateTime, sourceUrl} with a " +
+        "parseable report time and a non-empty source URL",
+    );
+  }
   // Same fail-closed rule for volcano data / snapshot.
   if (volcano !== undefined && !isVolcanoObservations(volcano)) {
     throw new TypeError(
@@ -1402,6 +1467,14 @@ export function snapshotState(
     config: normalizeWatchConfig(config),
     updatedAt: now.toISOString(),
     warnings: warningMap,
+    ...(warningsBulletin !== undefined
+      ? {
+          warningsBulletin: {
+            reportDateTime: warningsBulletin.reportDateTime,
+            sourceUrl: warningsBulletin.sourceUrl,
+          },
+        }
+      : {}),
     quakes: mergeSeenQuakes(quakes.map(seenQuakeEntry), []).slice(
       0,
       MAX_SEEN_QUAKES,
@@ -4467,6 +4540,22 @@ function diffVolcano(
  * Diff a previous snapshot against freshly fetched data.
  * `prev === null` means first run (baseline): no events unless
  * `notifyInitial` is set, so starting the watcher does not flood.
+ *
+ * Warnings bulletin identity (B1): pass the current bulletin as
+ * `options.warningsBulletin` and record it with
+ * `snapshotState(..., warningsBulletin)` so the next diff can
+ * compare. When the previous snapshot carries an identity, a
+ * missing current identity, an older bulletin, or a same-time
+ * bulletin whose warning set differs is held as unknown: no
+ * warning-new / warning-cleared events at all (other sources
+ * still diff), never an all-clear. A legacy snapshot without an
+ * identity re-baselines only the cleared side against the first
+ * identified bulletin (new warnings still notify). Passing no
+ * identity on either side keeps the historical diff for backward
+ * compatibility. The `warnings` array must be the complete set
+ * for the same selection scope as the previous snapshot;
+ * identity proves comparability in time, not area coverage
+ * (pollOnce additionally proves coverage from the area master).
  */
 export function diffState(
   prev: WatchState | null,
@@ -4483,6 +4572,13 @@ export function diffState(
     warningsBaseline?: boolean;
     /** Same as warningsBaseline, for quakes. */
     quakesBaseline?: boolean;
+    /**
+     * Identity of the bulletin the `warnings` list was taken from
+     * (B1, see the diffState doc). Optional for backward
+     * compatibility; required to clear warnings recorded under a
+     * bulletin identity.
+     */
+    warningsBulletin?: WarningsBulletinSnapshot;
     /**
      * Registered places: only events related to a place are
      * returned, tagged with the matched place name(s) as one event
@@ -4619,14 +4715,66 @@ export function diffState(
     if (invalid) throw new TypeError(invalid);
     places = normalizePlaces(options.places);
   }
+  if (
+    options.warningsBulletin !== undefined &&
+    !isWarningsBulletinSnapshot(options.warningsBulletin)
+  ) {
+    throw new TypeError(
+      "options.warningsBulletin must carry {reportDateTime, sourceUrl} " +
+        "with a parseable report time and a non-empty source URL",
+    );
+  }
+  if (
+    prev?.warningsBulletin !== undefined &&
+    !isWarningsBulletinSnapshot(prev.warningsBulletin)
+  ) {
+    throw new TypeError(
+      "prev.warningsBulletin is malformed: expected {reportDateTime, " +
+        "sourceUrl} with a parseable report time and a non-empty source URL",
+    );
+  }
+  // B1 bulletin-identity gate for direct diffState use (pollOnce
+  // applies its own gate, including area-coverage proof, before
+  // calling diffWarnings). Hold = emit no warning events and let
+  // the caller keep the previous snapshot; it is never worded as
+  // an all-clear. Baseline cycles are exempt, as in pollOnce.
+  let warningsHeld = false;
+  let warningsSuppressCleared = false;
+  if (prev !== null && options.warningsBaseline !== true) {
+    const prevBulletin = prev.warningsBulletin;
+    const currentBulletin = options.warningsBulletin;
+    if (prevBulletin !== undefined && currentBulletin === undefined) {
+      warningsHeld = true;
+    } else if (prevBulletin !== undefined && currentBulletin !== undefined) {
+      const prevMs = Date.parse(prevBulletin.reportDateTime);
+      const currentMs = Date.parse(currentBulletin.reportDateTime);
+      if (currentMs < prevMs) {
+        warningsHeld = true;
+      } else if (currentMs === prevMs) {
+        const currentKeys = new Set(warnings.map((w) => warningKey(w)));
+        const prevKeys = Object.keys(prev.warnings);
+        if (
+          currentKeys.size !== prevKeys.length ||
+          prevKeys.some((key) => !currentKeys.has(key))
+        ) {
+          warningsHeld = true;
+        }
+      }
+    } else if (prevBulletin === undefined && currentBulletin !== undefined) {
+      warningsSuppressCleared = true;
+    }
+  }
   const lang = options.lang ?? "ja";
   return [
-    ...diffWarnings(prev, warnings, sources.warnings, {
-      notifyInitial: options.notifyInitial,
-      lang,
-      baseline: options.warningsBaseline,
-      places,
-    }),
+    ...(warningsHeld
+      ? []
+      : diffWarnings(prev, warnings, sources.warnings, {
+          notifyInitial: options.notifyInitial,
+          lang,
+          baseline: options.warningsBaseline,
+          places,
+          suppressCleared: warningsSuppressCleared,
+        })),
     ...diffQuakes(prev, quakes, sources.quakes, {
       notifyInitial: options.notifyInitial,
       baseline: options.quakesBaseline,
@@ -4670,6 +4818,44 @@ export function diffState(
   ];
 }
 
+// Missing optional JMA codes can change a key without changing the warning.
+function warningKeyTransitions(
+  prev: Record<string, WarningSnapshotEntry>,
+  current: Map<string, WarningItem>,
+): { coveredOld: Set<string>; continuedNew: Set<string>; ambiguousOld: Set<string> } {
+  const candidates = new Map<string, string[]>();
+  const newMatches = new Map<string, number>();
+  const sameIdentity = (aCode: string | undefined, bCode: string | undefined, a: string, b: string) =>
+    aCode !== undefined && bCode !== undefined ? aCode === bCode : a === b;
+  for (const [oldKey, old] of Object.entries(prev)) {
+    if (current.has(oldKey)) continue;
+    for (const [newKey, item] of current) {
+      if (
+        (old.granularity ?? "forecast-area") === (item.granularity ?? "forecast-area") &&
+        sameIdentity(old.areaCode, item.areaCode, old.areaName, item.areaName) &&
+        sameIdentity(old.kindCode, item.kindCode, old.kindName, item.kindName)
+      ) {
+        const matches = candidates.get(oldKey) ?? [];
+        matches.push(newKey);
+        candidates.set(oldKey, matches);
+        newMatches.set(newKey, (newMatches.get(newKey) ?? 0) + 1);
+      }
+    }
+  }
+  const coveredOld = new Set(candidates.keys());
+  const continuedNew = new Set<string>();
+  const ambiguousOld = new Set<string>();
+  for (const [oldKey, matches] of candidates) {
+    const newKey = matches[0];
+    if (matches.length === 1 && newKey !== undefined && newMatches.get(newKey) === 1 &&
+        !Object.hasOwn(prev, newKey) &&
+        // A name alone must not silently reassign any geographic code.
+        prev[oldKey]?.areaCode === current.get(newKey)?.areaCode) continuedNew.add(newKey);
+    else ambiguousOld.add(oldKey);
+  }
+  return { coveredOld, continuedNew, ambiguousOld };
+}
+
 /** Warning-only diff (pollOnce uses it when the quake fetch failed). */
 function diffWarnings(
   prev: WatchState | null,
@@ -4682,6 +4868,14 @@ function diffWarnings(
     places?: RegisteredPlace[];
     /** Municipality codes per place, resolved/scoped by pollOnce. */
     placeMunicipalityCodes?: Map<string, Set<string>>;
+    /** Suppress every cleared event (legacy snapshot re-baseline). */
+    suppressCleared?: boolean;
+    /**
+     * When present, only these previous keys may clear: pollOnce
+     * includes a key only when the newer bulletin proves it covers
+     * that area at that granularity (B1).
+     */
+    clearedKeys?: Set<string>;
   } = {},
 ): WatchEvent[] {
   const lang = options.lang ?? "ja";
@@ -4706,11 +4900,18 @@ function diffWarnings(
     }
     return events;
   }
+  const transitions = warningKeyTransitions(prev.warnings, currentWarnings);
   for (const [key, w] of currentWarnings) {
-    if (!(key in prev.warnings)) push("warning-new", key, w);
+    if (!Object.hasOwn(prev.warnings, key) && !transitions.continuedNew.has(key)) {
+      push("warning-new", key, w);
+    }
   }
-  for (const [key, w] of Object.entries(prev.warnings)) {
-    if (!currentWarnings.has(key)) push("warning-cleared", key, w);
+  if (!options.suppressCleared) {
+    for (const [key, w] of Object.entries(prev.warnings)) {
+      if (currentWarnings.has(key) || transitions.coveredOld.has(key)) continue;
+      if (options.clearedKeys && !options.clearedKeys.has(key)) continue;
+      push("warning-cleared", key, w);
+    }
   }
   return events;
 }
@@ -5021,6 +5222,12 @@ export function parseState(text: string): Result<WatchState> {
       return err("parse", "state file volcano snapshot is malformed");
     }
   }
+  if (
+    s.warningsBulletin !== undefined &&
+    !isWarningsBulletinSnapshot(s.warningsBulletin)
+  ) {
+    return err("parse", "state file warnings bulletin snapshot is malformed");
+  }
   for (const [key, w] of Object.entries(s.warnings)) {
     const entry = w as Partial<WarningSnapshotEntry> | null;
     if (
@@ -5068,6 +5275,11 @@ export function parseState(text: string): Result<WatchState> {
         typeof entry !== "object" ||
         typeof entry.sink !== "string" ||
         entry.sink === "" ||
+        // Absent sinkDestinationId is a legacy entry (identity
+        // unproven, held against identified sinks at retry time);
+        // a present-but-malformed value is corrupt, fail-closed.
+        (entry.sinkDestinationId !== undefined &&
+          !isValidSinkDestinationId(entry.sinkDestinationId)) ||
         !Number.isInteger(entry.attempts) ||
         (entry.attempts as number) < 0 ||
         typeof entry.firstFailedAt !== "string" ||
@@ -5387,6 +5599,8 @@ export interface PollOutcome {
   */
   nextState: WatchState | null;
   warningsCount: number;
+  /** Previous warnings not confirmed by the latest partial bulletin. */
+  warningsUnconfirmedCount?: number;
   quakesCount: number;
 }
 
@@ -5394,6 +5608,50 @@ export interface PollOutcome {
  * Run one polling cycle: fetch, diff, dispatch to sinks.
  * Never throws for fetch/sink problems; see fail-closed rules above.
  */
+/**
+ * How a pending outbox entry resolves against this run's sinks.
+ * "held" entries stay in the outbox (no send, no attempt charged)
+ * until the staleness bound drops them: delivering them would send
+ * an old notification to a destination it was never queued for.
+ */
+type PendingSinkResolution =
+  | { kind: "match"; sink: NotificationSink }
+  | { kind: "unconfigured" }
+  | { kind: "held"; reason: "destination-changed" | "legacy-unproven" };
+
+/**
+ * Match a pending entry to a sink by name AND proven destination.
+ * - Entry carries sinkDestinationId: only a same-name sink with the
+ *   identical destinationId may receive it. A same-name sink with a
+ *   different or missing identity means the destination changed (or
+ *   can no longer be proven): held, never redirected.
+ * - Legacy entry without identity: if every same-name sink declares
+ *   a destinationId, the entry's original destination is unproven
+ *   (it may predate a webhook/topic change): held. Only a same-name
+ *   sink that also declares no identity keeps the legacy name-only
+ *   matching, so custom library sinks without destinationId behave
+ *   as before.
+ */
+function resolvePendingSink(
+  entry: PendingNotification,
+  sinks: NotificationSink[],
+): PendingSinkResolution {
+  const sameName = sinks.filter((s) => s.name === entry.sink);
+  if (sameName.length === 0) return { kind: "unconfigured" };
+  if (entry.sinkDestinationId !== undefined) {
+    const match = sameName.find(
+      (s) => s.destinationId === entry.sinkDestinationId,
+    );
+    return match
+      ? { kind: "match", sink: match }
+      : { kind: "held", reason: "destination-changed" };
+  }
+  const legacy = sameName.find((s) => s.destinationId === undefined);
+  return legacy
+    ? { kind: "match", sink: legacy }
+    : { kind: "held", reason: "legacy-unproven" };
+}
+
 /**
  * Validate PollOptions for a wrong-typed JS caller. Returns a message
  * or null. Every defect here would otherwise crash the cycle or --
@@ -5412,6 +5670,8 @@ function validatePollOptions(options: PollOptions): string | null {
         typeof s !== "object" || s === null ||
         typeof s.name !== "string" || s.name.length === 0 ||
         typeof s.send !== "function" ||
+        (s.destinationId !== undefined &&
+          !isValidSinkDestinationId(s.destinationId)) ||
         (s.minUrgency !== undefined && !isNotificationUrgency(s.minUrgency)),
     )
   ) {
@@ -5694,9 +5954,35 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   const warningsRaw = settledValue(warningsSettled, "warnings");
   const quakesRaw = settledValue(quakesSettled, "quakes");
   const tsunamiResRaw = settledValue(tsunamiSettled, "tsunami");
-  const warningsRes: Result<WarningsData> = shapeOk(warningsRaw, (d) =>
-    Array.isArray((d as WarningsData | null)?.warnings),
-  )
+  const validAreaList = (value: unknown): boolean =>
+    value === undefined || (Array.isArray(value) && value.every((v: unknown) => {
+      if (typeof v !== "object" || v === null) return false;
+      const area = v as Partial<WarningArea>;
+      return typeof area.name === "string" &&
+        (area.code === undefined || typeof area.code === "string");
+    }));
+  const optionalFilter = (value: unknown, key: string): boolean =>
+    value === undefined || (typeof value === "object" && value !== null &&
+      Array.isArray((value as Record<string, unknown>)[key]) &&
+      validAreaList((value as Record<string, unknown>)[key]));
+  const validWarningList = (value: unknown): boolean =>
+    Array.isArray(value) && value.every((v: unknown) => {
+      if (typeof v !== "object" || v === null) return false;
+      const item = v as Partial<WarningItem>;
+      return typeof item.kindName === "string" && typeof item.areaName === "string" &&
+        (item.kindCode === undefined || typeof item.kindCode === "string") &&
+        (item.areaCode === undefined || typeof item.areaCode === "string") &&
+        (item.granularity === undefined || item.granularity === "forecast-area" ||
+          item.granularity === "municipality");
+    });
+  const warningsRes: Result<WarningsData> = shapeOk(warningsRaw, (d) => {
+    const data = d as WarningsData | null;
+    return !!data && validWarningList(data.warnings) &&
+      (data.municipalityWarnings === undefined || validWarningList(data.municipalityWarnings)) &&
+      validAreaList(data.areas) && validAreaList(data.municipalities) &&
+      optionalFilter(data.areaFilter, "matchedAreas") &&
+      optionalFilter(data.municipalityFilter, "matchedMunicipalities");
+  })
     ? (warningsRaw as Result<WarningsData>)
     : err(
         "parse",
@@ -6054,6 +6340,148 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       );
     }
   }
+  // B1: cleared events need a comparable, newer bulletin that
+  // proves coverage of the area. The snapshot records the bulletin
+  // it came from; absence in a missing/older/same-time-contradictory
+  // bulletin is unknown, never a 解除. A legacy snapshot without
+  // bulletin identity re-baselines only the cleared side on the
+  // first timed bulletin (new warnings still notify). Config-change
+  // and unbaselined cycles baseline as before and simply record the
+  // current bulletin. Injected data without a report time and a
+  // legacy snapshot keeps the historical diff (core bulletins
+  // always carry a parseable ReportDateTime).
+  let warningsSuppressCleared = false;
+  let warningsClearedKeys: Set<string> | undefined;
+  let warningsRetained: Record<string, WarningSnapshotEntry> = {};
+  const prevConfigEarly = options.prev?.config
+    ? normalizeWatchConfig(options.prev.config)
+    : undefined;
+  const warningsWillBaseline =
+    options.prev !== null &&
+    (options.prev.config === undefined ||
+      options.prev.baselined?.warnings === false ||
+      (prevConfigEarly !== undefined &&
+        (prevConfigEarly.area !== config.area ||
+          prevConfigEarly.municipality !== config.municipality ||
+          prevConfigEarly.placesHash !== config.placesHash)));
+  if (
+    warningsRes.ok &&
+    !warningsDegraded &&
+    !suppressWarningsQuakes &&
+    options.prev !== null &&
+    !warningsWillBaseline
+  ) {
+    const data = warningsRes.data;
+    const currentWarnings = selectedWarnings ?? data.warnings;
+    const currentMs =
+      typeof data.reportDateTime === "string"
+        ? Date.parse(data.reportDateTime)
+        : Number.NaN;
+    const prevBulletin = options.prev.warningsBulletin;
+    const holdWarnings = (reason: string) => {
+      warningsDegraded = true;
+      if (!failedSources.includes("warnings")) failedSources.push("warnings");
+      errors.push(
+        `warnings bulletin held as unknown: ${reason}; ` +
+          "previous warnings snapshot kept (not an all-clear)",
+      );
+    };
+    const proof = (
+      master: WarningArea[] | undefined,
+      matched: WarningArea[] | undefined,
+      granularity: WarningGranularity,
+      w: WarningSnapshotEntry,
+    ): boolean => {
+      const entries = [...(master ?? []), ...(matched ?? [])];
+      if (w.areaCode !== undefined) {
+        if (entries.some((a) => a.code === w.areaCode)) return true;
+      } else if (entries.some((a) => a.code === undefined && a.name === w.areaName) &&
+        !entries.some((a) => a.code !== undefined && a.name === w.areaName)) {
+        // A single coded name in a partial bulletin does not identify a
+        // previously uncoded area, especially for same-name municipalities.
+        return true;
+      }
+      return currentWarnings.some(
+        (c) =>
+          (c.granularity ?? "forecast-area") === granularity &&
+          (w.areaCode !== undefined
+            ? c.areaCode === w.areaCode
+            : c.areaCode === undefined && c.areaName === w.areaName &&
+              !entries.some((a) => a.code !== undefined && a.name === w.areaName)),
+      );
+    };
+    const hasCoverage = (w: WarningSnapshotEntry): boolean => {
+      const granularity = w.granularity ?? "forecast-area";
+      return granularity === "municipality"
+        ? proof(data.municipalities, data.municipalityFilter?.matchedMunicipalities, granularity, w)
+        : proof(data.areas, data.areaFilter?.matchedAreas, granularity, w);
+    };
+    if (prevBulletin !== undefined) {
+      const prevMs = Date.parse(prevBulletin.reportDateTime);
+      if (!Number.isFinite(currentMs)) {
+        holdWarnings(
+          "current bulletin has no parseable report time to compare " +
+            `against the snapshot bulletin ${prevBulletin.reportDateTime}`,
+        );
+      } else if (currentMs < prevMs) {
+        holdWarnings(
+          `current bulletin ${data.reportDateTime} is older than the ` +
+            `snapshot bulletin ${prevBulletin.reportDateTime}`,
+        );
+      } else if (currentMs === prevMs) {
+        const currentKeys = new Set(currentWarnings.map((w) => warningKey(w)));
+        const missing = Object.entries(options.prev.warnings).filter(([key]) => !currentKeys.has(key));
+        if (
+          [...currentKeys].some((key) => !Object.hasOwn(options.prev!.warnings, key)) ||
+          missing.some(([, warning]) => hasCoverage(warning))
+        ) {
+          holdWarnings(
+            `same report time ${data.reportDateTime} as the snapshot ` +
+              "bulletin but a different warning set (contradiction)",
+          );
+        } else {
+          // Re-reading the same partial bulletin must keep, not lose, unresolved carryover.
+          warningsSuppressCleared = true;
+          warningsRetained = Object.fromEntries(missing);
+        }
+      } else {
+        // Newer bulletin: a previous warning may clear only when
+        // this bulletin proves it covers that area at that
+        // granularity -- the area master names it (explicit
+        // no-warning entry included), a filter matched it, or a
+        // current warning for the same area remains. Unproven
+        // entries are retained for the next bulletin, not cleared.
+        warningsClearedKeys = new Set();
+        const currentMap = new Map(currentWarnings.map((w) => [warningKey(w), w]));
+        const transitions = warningKeyTransitions(options.prev.warnings, currentMap);
+        for (const [key, w] of Object.entries(options.prev.warnings)) {
+          if (currentMap.has(key)) continue;
+          if (transitions.coveredOld.has(key)) {
+            if (transitions.ambiguousOld.has(key)) warningsRetained[key] = w;
+            continue;
+          }
+          if (hasCoverage(w)) warningsClearedKeys.add(key);
+          else warningsRetained[key] = w;
+        }
+        if (Object.keys(warningsRetained).length > 0) {
+          log(
+            `[watch] ${Object.keys(warningsRetained).length} previous ` +
+              "warning(s) not covered by the newer bulletin at their " +
+              "granularity; keeping them as unknown instead of " +
+              "notifying 解除",
+          );
+        }
+      }
+    } else if (Number.isFinite(currentMs)) {
+      warningsSuppressCleared = true;
+      log(
+        "[watch] previous warnings snapshot has no bulletin identity " +
+          "(written before bulletin tracking); re-baselining the " +
+          "cleared side this cycle (no first 解除), new warnings " +
+          "still notify",
+      );
+    }
+  }
   const warningsUsable =
     warningsRes.ok && !warningsDegraded && !suppressWarningsQuakes;
   const quakesUsable = quakesRes.ok && !suppressWarningsQuakes;
@@ -6246,6 +6674,31 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     fresh.volcano = options.prev.volcano;
   }
   if (!warningsUsable) fresh.warnings = options.prev?.warnings ?? {};
+  // B1 bulletin identity: advance only on a usable timed bulletin;
+  // a held/failed cycle keeps the previous identity so recovery is
+  // still compared against the last trusted bulletin. Retained
+  // (coverage-unproven) warnings merge under the fresh snapshot.
+  if (
+    warningsUsable &&
+    typeof warningsRes.data.reportDateTime === "string" &&
+    Number.isFinite(Date.parse(warningsRes.data.reportDateTime))
+  ) {
+    const prevBulletin = options.prev?.warningsBulletin;
+    fresh.warningsBulletin =
+      prevBulletin !== undefined &&
+      Date.parse(prevBulletin.reportDateTime) ===
+        Date.parse(warningsRes.data.reportDateTime)
+        ? prevBulletin
+        : {
+            reportDateTime: warningsRes.data.reportDateTime,
+            sourceUrl: warningsRes.source.url,
+          };
+  } else if (options.prev?.warningsBulletin !== undefined) {
+    fresh.warningsBulletin = options.prev.warningsBulletin;
+  }
+  if (warningsUsable && Object.keys(warningsRetained).length > 0) {
+    fresh.warnings = { ...warningsRetained, ...fresh.warnings };
+  }
   // Tsunami fetch failed: keep the previous snapshot untouched, so
   // recovery diffs against the last known bulletin and a failure is
   // never recorded as no-bulletin / all-clear.
@@ -6308,6 +6761,8 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         baseline: warningsBaseline,
         places,
         placeMunicipalityCodes,
+        suppressCleared: warningsSuppressCleared,
+        clearedKeys: warningsClearedKeys,
       }),
     );
   }
@@ -6429,8 +6884,24 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   });
   if (options.dryRun) {
     for (const entry of carried) {
-      const sink = options.sinks.find((s) => s.name === entry.sink);
-      if (sink && wouldSkip(sink, entry.event)) {
+      const resolution = resolvePendingSink(entry, options.sinks);
+      if (resolution.kind === "held") {
+        log(
+          `[watch] (dry-run) would hold pending notification for sink ` +
+            `${entry.sink} (${resolution.reason === "legacy-unproven"
+              ? "legacy entry without destination identity; " +
+                "original destination unproven"
+              : "sink destination changed or unproven"}; ` +
+            `not delivered to a different destination): ` +
+            `"${entry.event.title}"`,
+        );
+      } else if (resolution.kind === "unconfigured") {
+        log(
+          `[watch] (dry-run) would keep pending notification for sink ` +
+            `${entry.sink} (sink not configured this run): ` +
+            `"${entry.event.title}"`,
+        );
+      } else if (wouldSkip(resolution.sink, entry.event)) {
         recordSkipped(entry.sink, entry.event);
         log(
           `[watch] (dry-run) would skip pending notification for sink ` +
@@ -6447,6 +6918,8 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     pending.push(...carried);
   } else {
     let unconfigured = 0;
+    let held = 0;
+    const heldSinks = new Set<string>();
     for (const entry of carried) {
       const ageMs = now.getTime() - Date.parse(entry.firstFailedAt);
       if (!Number.isFinite(ageMs) || ageMs > MAX_PENDING_AGE_MS) {
@@ -6457,14 +6930,26 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         );
         continue;
       }
-      const sink = options.sinks.find((s) => s.name === entry.sink);
-      if (!sink) {
+      const resolution = resolvePendingSink(entry, options.sinks);
+      if (resolution.kind === "unconfigured") {
         // Sink removed from the configuration: keep the entry (it may
         // come back) until the staleness bound drops it.
         unconfigured++;
         pending.push(entry);
         continue;
       }
+      if (resolution.kind === "held") {
+        // Same sink name, but the destination changed or the entry's
+        // original destination is unproven (legacy queue): never
+        // deliver to a different destination. Keep the entry without
+        // charging an attempt until the staleness bound drops it (or
+        // the original destination is configured again).
+        held++;
+        heldSinks.add(entry.sink);
+        pending.push(entry);
+        continue;
+      }
+      const sink = resolution.sink;
       const error = await trySend(sink, entry.event);
       if (error === "skipped") recordSkipped(entry.sink, entry.event);
       if (error === null || error === "skipped") {
@@ -6507,6 +6992,14 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       log(
         `[watch] ${unconfigured} pending notification(s) kept: ` +
         `their sink is not configured this run`,
+      );
+    }
+    if (held > 0) {
+      log(
+        `[watch] ${held} pending notification(s) held for sink(s) ` +
+        `${[...heldSinks].join(", ")}: destination changed or ` +
+        `identity unproven; not delivered to a different destination ` +
+        `(kept until the staleness bound drops them)`,
       );
     }
   }
@@ -6557,10 +7050,14 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         sinkFailures.push({ sink: sink.name, eventTitle: event.title, error });
       }
       // The same notification may already be queued (e.g. a warning
-      // cleared and re-issued); do not queue a second copy.
+      // cleared and re-issued); do not queue a second copy. The
+      // destination identity is part of the match: an entry queued
+      // for destination A must not suppress queueing for destination
+      // B under the same sink name.
       const duplicate = pending.some(
         (entry) =>
           entry.sink === sink.name &&
+          entry.sinkDestinationId === sink.destinationId &&
           entry.event.kind === event.kind &&
           entry.event.key === event.key &&
           entry.event.occurredAt === event.occurredAt &&
@@ -6569,6 +7066,9 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       if (!duplicate) {
         pending.push({
           sink: sink.name,
+          ...(sink.destinationId !== undefined
+            ? { sinkDestinationId: sink.destinationId }
+            : {}),
           event,
           attempts: error === deferred ? 0 : 1,
           firstFailedAt: now.toISOString(),
@@ -6628,6 +7128,9 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         }
       : {}),
     warningsCount: warningsUsable ? warnings.length : 0,
+    ...(Object.keys(warningsRetained).length > 0
+      ? { warningsUnconfirmedCount: Object.keys(warningsRetained).length }
+      : {}),
     quakesCount: quakesUsable ? quakes.length : 0,
   };
 }
@@ -6729,7 +7232,8 @@ export async function watchLoop(
     cycles++;
     if (outcome.status !== "fetch-failed") {
       log(
-        `[watch] cycle ${cycles}: warnings=${outcome.warningsCount} ` +
+        `[watch] cycle ${cycles}: warnings=${outcome.failedSources.includes("warnings") ? "unknown" : outcome.warningsCount} ` +
+        `${outcome.warningsUnconfirmedCount ? `previous-warnings-unconfirmed=${outcome.warningsUnconfirmedCount} ` : ""}` +
         `quakes=${outcome.quakesCount} ` +
         `tsunami=${outcome.tsunamiState ?? "unknown(fetch-failed)"} ` +
         `typhoons=${outcome.typhoonCheck === "fetched" ? `${outcome.typhoonsState}(active=${outcome.typhoonsActiveCount})` : outcome.typhoonCheck} ` +

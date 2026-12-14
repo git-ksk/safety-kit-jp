@@ -27,6 +27,7 @@ import {
   snapshotState,
   TYPHOON_POLL_INTERVAL_SEC,
   watchLoop as watchLoopRaw,
+  warningKey,
   withMinUrgency,
 } from "../dist/index.js";
 // Internal helpers, not part of the public API.
@@ -578,6 +579,7 @@ test("pollOnce: pending retries run during a partial cycle", async () => {
   const prev = snapshotState([heavyRain], [quake1]);
   prev.pending = [{
     sink: "stdout",
+    sinkDestinationId: createStdoutSink(() => {}).destinationId,
     attempts: 1,
     firstFailedAt: "2026-12-09T00:00:00.000Z",
     lastError: "boom",
@@ -964,6 +966,237 @@ test("pollOnce: dry-run does not retry pending notifications", async () => {
   });
   assert.equal(outcome.pendingNotifications, 1);
   assert.equal(outcome.nextState, prev);
+});
+
+test("pending destination identity: changed webhook holds, original delivers once", async () => {
+  const urlA = "https://discord.example.invalid/webhook/SECRET-A";
+  const urlB = "https://discord.example.invalid/webhook/SECRET-B";
+  let status = 500;
+  const callsA = [];
+  const callsB = [];
+  const fetchFor = (calls) => async (url) => {
+    calls.push(url);
+    return new Response("x", { status });
+  };
+  const sinkA = createDiscordSink(urlA, { fetchFn: fetchFor(callsA) }).data;
+  const sinkB = createDiscordSink(urlB, { fetchFn: fetchFor(callsB) }).data;
+  // Opaque sha256 identity: stable per destination, distinct across
+  // destinations, and never the raw credential URL.
+  assert.match(sinkA.destinationId, /^[0-9a-f]{64}$/);
+  assert.equal(
+    createDiscordSink(urlA, { fetchFn: fetchFor([]) }).data.destinationId,
+    sinkA.destinationId,
+  );
+  assert.notEqual(sinkB.destinationId, sinkA.destinationId);
+
+  const logs = [];
+  const first = await pollOnce({
+    prev: snapshotState([], []),
+    sinks: [sinkA],
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    now: at("2026-12-09T00:00:00.000Z"),
+    log: (line) => logs.push(line),
+  });
+  assert.equal(first.pendingNotifications, 1);
+  assert.equal(first.nextState.pending[0].sink, "discord");
+  assert.equal(first.nextState.pending[0].sinkDestinationId, sinkA.destinationId);
+  assert.equal(first.nextState.pending[0].attempts, 1);
+  // Neither state nor logs carry the webhook URL / secret.
+  assert.doesNotMatch(serializeState(first.nextState), /SECRET-A/);
+  assert.doesNotMatch(logs.join("\n"), /SECRET-A/);
+  const parsed = parseState(serializeState(first.nextState));
+  assert.equal(parsed.ok, true);
+  assert.deepEqual(parsed.data.pending, first.nextState.pending);
+
+  // Same sink name, different destination: held, not delivered, no
+  // attempt charged, no failure recorded.
+  status = 200;
+  logs.length = 0;
+  const held = await pollOnce({
+    prev: first.nextState,
+    sinks: [sinkB],
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    now: at("2026-12-09T01:00:00.000Z"),
+    log: (line) => logs.push(line),
+  });
+  assert.equal(callsB.length, 0);
+  assert.equal(held.pendingNotifications, 1);
+  assert.equal(held.sinkFailures.length, 0);
+  assert.equal(held.nextState.pending[0].attempts, 1);
+  assert.equal(held.nextState.pending[0].sinkDestinationId, sinkA.destinationId);
+  assert.match(logs.join("\n"), /held.*destination changed or identity unproven/);
+  assert.doesNotMatch(logs.join("\n"), /SECRET/);
+
+  // Dry-run says would-hold, never would-retry, for a held entry.
+  logs.length = 0;
+  const dry = await pollOnce({
+    prev: held.nextState,
+    sinks: [sinkB],
+    dryRun: true,
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    now: at("2026-12-09T01:30:00.000Z"),
+    log: (line) => logs.push(line),
+  });
+  assert.equal(dry.pendingNotifications, 1);
+  assert.match(logs.join("\n"), /would hold pending notification/);
+  assert.doesNotMatch(logs.join("\n"), /would retry pending notification/);
+  assert.equal(callsB.length, 0);
+
+  // Original destination configured again: delivered exactly once.
+  const callsBefore = callsA.length;
+  const delivered = await pollOnce({
+    prev: held.nextState,
+    sinks: [sinkA],
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    now: at("2026-12-09T02:00:00.000Z"),
+    log: () => {},
+  });
+  assert.equal(callsA.length, callsBefore + 1);
+  assert.equal(delivered.pendingNotifications, 0);
+  assert.equal(delivered.nextState.pending, undefined);
+});
+
+test("pending destination identity: legacy queue held, custom sink compat, malformed rejected", async () => {
+  const prevWith = (entry) => ({
+    ...snapshotState([heavyRain], []),
+    pending: [entry],
+  });
+
+  // Legacy entry (no sinkDestinationId) against a built-in sink that
+  // declares an identity: original destination unproven, so held.
+  const calls = [];
+  const discord = createDiscordSink(
+    "https://discord.example.invalid/webhook/SECRET",
+    { fetchFn: recordingFetch(calls) },
+  ).data;
+  const logs = [];
+  const held = await pollOnce({
+    prev: prevWith(pendingEntry({ sink: "discord" })),
+    sinks: [discord],
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    now: at("2026-12-09T01:00:00.000Z"),
+    log: (line) => logs.push(line),
+  });
+  assert.equal(calls.length, 0);
+  assert.equal(held.pendingNotifications, 1);
+  assert.equal(held.nextState.pending[0].attempts, 1);
+  assert.match(logs.join("\n"), /held.*identity unproven/);
+
+  // Entry with an identity against a same-name sink declaring none:
+  // also held (identity cannot be proven).
+  let customCalls = 0;
+  const unidentified = {
+    name: "flaky",
+    send: async () => {
+      customCalls++;
+      return { ok: true };
+    },
+  };
+  const heldCustom = await pollOnce({
+    prev: prevWith(pendingEntry({ sinkDestinationId: "a".repeat(64) })),
+    sinks: [unidentified],
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    now: at("2026-12-09T01:00:00.000Z"),
+    log: () => {},
+  });
+  assert.equal(customCalls, 0);
+  assert.equal(heldCustom.pendingNotifications, 1);
+
+  // Legacy entry + custom sink without identity: name-only matching
+  // is preserved for compatibility.
+  const delivered = await pollOnce({
+    prev: prevWith(pendingEntry()),
+    sinks: [unidentified],
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    now: at("2026-12-09T01:00:00.000Z"),
+    log: () => {},
+  });
+  assert.equal(customCalls, 1);
+  assert.equal(delivered.pendingNotifications, 0);
+
+  // Malformed sinkDestinationId in state is corrupt, fail-closed;
+  // a well-formed one (and its absence) parses.
+  const malformed = (pending) =>
+    parseState(JSON.stringify({ ...snapshotState([], []), pending })).ok;
+  assert.equal(malformed([pendingEntry({ sinkDestinationId: "abc" })]), true);
+  assert.equal(malformed([pendingEntry({ sinkDestinationId: "" })]), false);
+  assert.equal(malformed([pendingEntry({ sinkDestinationId: "bad\nid" })]), false);
+  assert.equal(
+    malformed([pendingEntry({ sinkDestinationId: "x".repeat(129) })]),
+    false,
+  );
+  assert.equal(malformed([pendingEntry({ sinkDestinationId: 42 })]), false);
+
+  // withMinUrgency preserves the identity and rejects a malformed one.
+  const wrapped = withMinUrgency(discord, "normal");
+  assert.equal(wrapped.ok, true);
+  assert.equal(wrapped.data.destinationId, discord.destinationId);
+  assert.equal(
+    withMinUrgency(
+      { name: "x", destinationId: "bad\nid", send: async () => ({ ok: true }) },
+      "normal",
+    ).ok,
+    false,
+  );
+
+  // Built-in identities: uniform sha256 hex, topic-sensitive for ntfy.
+  const ntfyA = createNtfySink("https://ntfy.example.invalid/topic-a", {
+    fetchFn: recordingFetch([]),
+  }).data;
+  const ntfyB = createNtfySink("https://ntfy.example.invalid/topic-b", {
+    fetchFn: recordingFetch([]),
+  }).data;
+  assert.match(ntfyA.destinationId, /^[0-9a-f]{64}$/);
+  assert.notEqual(ntfyA.destinationId, ntfyB.destinationId);
+  assert.match(createStdoutSink(() => {}).destinationId, /^[0-9a-f]{64}$/);
+  assert.match(
+    createMacOsSink(async () => ({ code: 0, stderr: "" })).destinationId,
+    /^[0-9a-f]{64}$/,
+  );
+  const slack = createSlackSink(
+    "https://hooks.slack.com/services/TMOCK/BMOCK/SECRET-MOCK",
+    { fetchFn: recordingFetch([]) },
+  ).data;
+  assert.match(slack.destinationId, /^[0-9a-f]{64}$/);
+});
+
+test("pending destination identity: queued entry for destination A does not suppress B", async () => {
+  const idA = "a".repeat(64);
+  const idB = "b".repeat(64);
+  // The same event is already queued for destination A (held this
+  // cycle: only B is configured) and is newly emitted + fails for B.
+  // Both entries must coexist; dedupe is per destination.
+  const prev = {
+    ...snapshotState([], []),
+    pending: [
+      pendingEntry({ sink: "discord", sinkDestinationId: idA }),
+    ],
+  };
+  const sinkB = {
+    name: "discord",
+    destinationId: idB,
+    send: async () => ({ ok: false, error: "HTTP 500" }),
+  };
+  const outcome = await pollOnce({
+    prev,
+    sinks: [sinkB],
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    now: at("2026-12-09T01:00:00.000Z"),
+    log: () => {},
+  });
+  assert.equal(outcome.pendingNotifications, 2);
+  assert.deepEqual(
+    outcome.nextState.pending.map((entry) => entry.sinkDestinationId),
+    [idA, idB],
+  );
 });
 
 test("config binding: area change re-baselines warnings, quakes still diff", async () => {
@@ -3568,8 +3801,16 @@ test("pollOnce keeps active warnings when the JMA parser detects a missing Kind"
     '<Status>通常</Status></Control>' +
     '<Head><ReportDateTime>2026-12-13T09:00:00+09:00</ReportDateTime></Head>' +
     '<Body><Warning type="気象警報・注意報（府県予報区等）">' +
-    '<Item>' + kind + '<Area><Name>神奈川県</Name></Area></Item></Warning></Body></Report>';
-  const previous = snapshotState([heavyRain], []);
+    '<Item>' + kind + '<Area><Name>神奈川県</Name><Code>140000</Code></Area></Item></Warning></Body></Report>';
+  // B1: the previous snapshot names its (earlier) bulletin, so the
+  // explicit all-clear in the newer bulletin may clear it.
+  const previous = {
+    ...snapshotState([heavyRain], []),
+    warningsBulletin: {
+      reportDateTime: "2026-12-13T08:00:00+09:00",
+      sourceUrl: source,
+    },
+  };
   const collected = [];
   const options = {
     prev: previous,
@@ -4944,7 +5185,9 @@ test("normal poll does not deliver or retry diff-only weather events", async () 
     ...snapshotTornadoState(tornado),
     shortHeavyRain: snapshotRainState(rain).shortHeavyRain,
     pending: [tornadoEvent, rainEvent, ordinaryEvent].map((event) => ({
-      sink: "stdout", event, attempts: 1, lastError: "not sent",
+      sink: "stdout",
+      sinkDestinationId: createStdoutSink(() => {}).destinationId,
+      event, attempts: 1, lastError: "not sent",
       firstFailedAt: tornadoNow.toISOString(),
     })),
   };
@@ -5501,7 +5744,9 @@ test("normal poll does not deliver or retry diff-only volcano events", async () 
   const prev = {
     ...snapshotVolcanoState(data),
     pending: [volcanoEvent, ordinaryEvent].map((event) => ({
-      sink: "stdout", event, attempts: 1, lastError: "not sent",
+      sink: "stdout",
+      sinkDestinationId: createStdoutSink(() => {}).destinationId,
+      event, attempts: 1, lastError: "not sent",
       firstFailedAt: volcanoNow.toISOString(),
     })),
   };
@@ -5527,4 +5772,410 @@ test("normal poll does not deliver or retry diff-only volcano events", async () 
       assert.equal(outcome.droppedNotifications, 1);
     }
   }
+});
+
+// B1: a cleared warning needs a comparable newer bulletin proving
+// coverage of that area at that granularity.
+const bulletinWarnings = (warnings, reportDateTime, areas) => async () => ({
+  ok: true,
+  data: {
+    title: "気象警報・注意報（集約通報）",
+    reportDateTime,
+    warnings,
+    areas,
+  },
+  source: { ...warnSource, publishedAt: reportDateTime },
+});
+const kanagawaArea = { name: "神奈川県", code: "140000" };
+const b1TokyoWarning = {
+  kindName: "大雨警報", kindCode: "03", status: "発表",
+  areaName: "東京都", areaCode: "130000",
+};
+const tokyoArea = { name: "東京都", code: "130000" };
+
+test("B1: legacy snapshot re-baselines cleared side, then clears once", async () => {
+  const prev = snapshotState([heavyRain], [quake1]);
+  const logs = [];
+  const first = await pollOnce({
+    prev, sinks: [], log: (l) => logs.push(l),
+    fetchWarnings: bulletinWarnings(
+      [strongWind], "2026-12-14T10:00:00+09:00", [kanagawaArea],
+    ),
+    fetchQuakes: okQuakes([quake1]),
+  });
+  // Heavy rain vanished against an uncomparable legacy snapshot:
+  // no first 解除; the new strong-wind advisory still notifies.
+  assert.deepEqual(first.events.map((e) => e.kind), ["warning-new"]);
+  assert.equal(
+    first.nextState.warningsBulletin.reportDateTime,
+    "2026-12-14T10:00:00+09:00",
+  );
+  assert.ok(logs.some((l) => l.includes("no bulletin identity")));
+
+  const second = await pollOnce({
+    prev: first.nextState, sinks: [], log: () => {},
+    fetchWarnings: bulletinWarnings(
+      [], "2026-12-14T11:00:00+09:00", [kanagawaArea],
+    ),
+    fetchQuakes: okQuakes([quake1]),
+  });
+  assert.deepEqual(second.events.map((e) => e.kind), ["warning-cleared"]);
+
+  // Same bulletin again: no repeated cleared event.
+  const third = await pollOnce({
+    prev: second.nextState, sinks: [], log: () => {},
+    fetchWarnings: bulletinWarnings(
+      [], "2026-12-14T11:00:00+09:00", [kanagawaArea],
+    ),
+    fetchQuakes: okQuakes([quake1]),
+  });
+  assert.deepEqual(third.events, []);
+  assert.equal(third.status, "ok");
+});
+
+test("B1: older or same-time contradictory bulletin is held unknown", async () => {
+  const base = await pollOnce({
+    prev: null, sinks: [], log: () => {},
+    fetchWarnings: bulletinWarnings(
+      [heavyRain], "2026-12-14T11:00:00+09:00", [kanagawaArea],
+    ),
+    fetchQuakes: okQuakes([quake1]),
+  });
+  assert.equal(base.nextState.warningsBulletin.reportDateTime,
+    "2026-12-14T11:00:00+09:00");
+
+  // A 2020 all-clear must not clear a 2026 warning.
+  const stale = await pollOnce({
+    prev: base.nextState, sinks: [], log: () => {},
+    fetchWarnings: bulletinWarnings(
+      [], "2020-01-01T00:00:00+09:00", [kanagawaArea],
+    ),
+    fetchQuakes: okQuakes([quake1]),
+  });
+  assert.equal(stale.status, "partial");
+  assert.deepEqual(stale.failedSources, ["warnings"]);
+  assert.deepEqual(stale.events, []);
+  assert.deepEqual(stale.nextState.warnings, base.nextState.warnings);
+  assert.deepEqual(
+    stale.nextState.warningsBulletin, base.nextState.warningsBulletin,
+  );
+  assert.match(stale.errors.join("\n"), /older than the snapshot bulletin/);
+
+  // Same report time, different set: contradiction, held.
+  const conflict = await pollOnce({
+    prev: base.nextState, sinks: [], log: () => {},
+    fetchWarnings: bulletinWarnings(
+      [strongWind], "2026-12-14T11:00:00+09:00", [kanagawaArea],
+    ),
+    fetchQuakes: okQuakes([quake1]),
+  });
+  assert.equal(conflict.status, "partial");
+  assert.deepEqual(conflict.events, []);
+  assert.deepEqual(conflict.nextState.warnings, base.nextState.warnings);
+
+  // Missing report time after bulletin tracking: held, not cleared.
+  const untimed = await pollOnce({
+    prev: base.nextState, sinks: [], log: () => {},
+    fetchWarnings: okWarnings([]),
+    fetchQuakes: okQuakes([quake1]),
+  });
+  assert.equal(untimed.status, "partial");
+  assert.deepEqual(untimed.events, []);
+  assert.deepEqual(untimed.nextState.warnings, base.nextState.warnings);
+});
+
+test("B1: newer bulletin clears only areas it proves it covers", async () => {
+  const base = await pollOnce({
+    prev: null, sinks: [], log: () => {},
+    fetchWarnings: bulletinWarnings(
+      [heavyRain, b1TokyoWarning], "2026-12-14T10:00:00+09:00",
+      [kanagawaArea, tokyoArea],
+    ),
+    fetchQuakes: okQuakes([quake1]),
+  });
+  // Newer bulletin names only Tokyo (partial coverage): Tokyo
+  // clears, Kanagawa is retained as unknown, never cleared.
+  const partial = await pollOnce({
+    prev: base.nextState, sinks: [], log: () => {},
+    fetchWarnings: bulletinWarnings(
+      [], "2026-12-14T11:00:00+09:00", [tokyoArea],
+    ),
+    fetchQuakes: okQuakes([quake1]),
+  });
+  assert.deepEqual(
+    partial.events.map((e) => `${e.kind}:${e.title}`),
+    ["warning-cleared:解除: 東京都: 大雨警報"],
+  );
+  assert.deepEqual(Object.keys(partial.nextState.warnings), ["140000|03"]);
+
+  // A later bulletin covering Kanagawa with no warning clears it.
+  const recovered = await pollOnce({
+    prev: partial.nextState, sinks: [], log: () => {},
+    fetchWarnings: bulletinWarnings(
+      [], "2026-12-14T12:00:00+09:00", [kanagawaArea, tokyoArea],
+    ),
+    fetchQuakes: okQuakes([quake1]),
+  });
+  assert.deepEqual(recovered.events.map((e) => e.kind), ["warning-cleared"]);
+  assert.deepEqual(recovered.nextState.warnings, {});
+});
+
+test("B1: malformed warnings bulletin snapshot is rejected", () => {
+  const state = snapshotState([heavyRain], [quake1]);
+  for (const warningsBulletin of [
+    { reportDateTime: "garbage", sourceUrl: "https://example.invalid/x" },
+    { reportDateTime: "2026-12-14T10:00:00+09:00", sourceUrl: "" },
+    { reportDateTime: "2026-12-14T10:00:00+09:00" },
+    "2026-12-14T10:00:00+09:00",
+  ]) {
+    const parsed = parseState(
+      serializeState({ ...state, warningsBulletin }),
+    );
+    assert.equal(parsed.ok, false, JSON.stringify(warningsBulletin));
+  }
+  const good = parseState(serializeState({
+    ...state,
+    warningsBulletin: {
+      reportDateTime: "2026-12-14T10:00:00+09:00",
+      sourceUrl: "https://example.invalid/bulletin.xml",
+    },
+  }));
+  assert.equal(good.ok, true);
+});
+
+// B1 slice 2: direct diffState/snapshotState use carries the same
+// bulletin-identity guarantee as the pollOnce path.
+const bulletinAt = (reportDateTime) => ({
+  reportDateTime,
+  sourceUrl: "https://example.invalid/bulletin.xml",
+});
+const snapshotWithBulletin = (warnings, quakes, bulletin) =>
+  snapshotState(
+    warnings, quakes, new Date(), {},
+    undefined, undefined, undefined, undefined,
+    undefined, undefined, undefined, undefined,
+    bulletin,
+  );
+
+test("B1 direct diffState: older/same-time/missing bulletin is held", () => {
+  const prev = snapshotWithBulletin(
+    [heavyRain], [quake1], bulletinAt("2026-12-14T11:00:00+09:00"),
+  );
+  assert.deepEqual(
+    prev.warningsBulletin, bulletinAt("2026-12-14T11:00:00+09:00"),
+  );
+  assert.equal(parseState(serializeState(prev)).ok, true);
+
+  // A 2020 all-clear must not clear a 2026 warning, and a warning
+  // appearing only in the older bulletin must not notify as new.
+  // Other sources still diff (the new quake notifies).
+  const stale = diffState(prev, [strongWind], [quake1, quake2], sources, {
+    warningsBulletin: bulletinAt("2020-01-01T00:00:00+09:00"),
+  });
+  assert.deepEqual(stale.map((e) => e.kind), ["quake-new"]);
+
+  // Same report time, different warning set: contradiction, held.
+  assert.deepEqual(
+    diffState(prev, [], [quake1], sources, {
+      warningsBulletin: bulletinAt("2026-12-14T11:00:00+09:00"),
+    }),
+    [],
+  );
+  assert.deepEqual(
+    diffState(prev, [strongWind], [quake1], sources, {
+      warningsBulletin: bulletinAt("2026-12-14T11:00:00+09:00"),
+    }),
+    [],
+  );
+
+  // No current identity against an identified snapshot: held,
+  // never read as an all-clear.
+  assert.deepEqual(diffState(prev, [], [quake1], sources), []);
+  assert.deepEqual(diffState(prev, [strongWind], [quake1], sources), []);
+
+  // Same bulletin, same set: no events (no repeated 解除 either).
+  assert.deepEqual(
+    diffState(prev, [heavyRain], [quake1], sources, {
+      warningsBulletin: bulletinAt("2026-12-14T11:00:00+09:00"),
+    }),
+    [],
+  );
+});
+
+test("B1 direct diffState: newer all-clear clears once, repeat is silent", () => {
+  const prev = snapshotWithBulletin(
+    [heavyRain], [quake1], bulletinAt("2026-12-14T11:00:00+09:00"),
+  );
+  const cleared = diffState(prev, [], [quake1], sources, {
+    warningsBulletin: bulletinAt("2026-12-14T12:00:00+09:00"),
+  });
+  assert.deepEqual(cleared.map((e) => e.kind), ["warning-cleared"]);
+
+  // Recording the newer bulletin makes the same all-clear a no-op.
+  const next = snapshotWithBulletin(
+    [], [quake1], bulletinAt("2026-12-14T12:00:00+09:00"),
+  );
+  assert.deepEqual(
+    diffState(next, [], [quake1], sources, {
+      warningsBulletin: bulletinAt("2026-12-14T12:00:00+09:00"),
+    }),
+    [],
+  );
+  // And a still-newer all-clear does not re-clear.
+  assert.deepEqual(
+    diffState(next, [], [quake1], sources, {
+      warningsBulletin: bulletinAt("2026-12-14T13:00:00+09:00"),
+    }),
+    [],
+  );
+
+  // A newer bulletin can also carry a genuinely new warning.
+  const fresh = diffState(prev, [heavyRain, strongWind], [quake1], sources, {
+    warningsBulletin: bulletinAt("2026-12-14T12:00:00+09:00"),
+  });
+  assert.deepEqual(fresh.map((e) => e.kind), ["warning-new"]);
+});
+
+test("B1 direct diffState: legacy snapshot re-baselines cleared side", () => {
+  // No identity on either side: the historical diff is unchanged.
+  const legacy = snapshotState([heavyRain], [quake1]);
+  assert.deepEqual(
+    diffState(legacy, [], [quake1], sources).map((e) => e.kind),
+    ["warning-cleared"],
+  );
+
+  // First identified bulletin against a legacy snapshot: no first
+  // 解除 from an uncomparable snapshot, new warnings still notify.
+  const first = diffState(legacy, [strongWind], [quake1], sources, {
+    warningsBulletin: bulletinAt("2026-12-14T11:00:00+09:00"),
+  });
+  assert.deepEqual(first.map((e) => e.kind), ["warning-new"]);
+
+  // Once the identity is recorded, a newer all-clear clears once.
+  const recorded = snapshotWithBulletin(
+    [strongWind], [quake1], bulletinAt("2026-12-14T11:00:00+09:00"),
+  );
+  assert.deepEqual(
+    diffState(recorded, [], [quake1], sources, {
+      warningsBulletin: bulletinAt("2026-12-14T12:00:00+09:00"),
+    }).map((e) => e.kind),
+    ["warning-cleared"],
+  );
+});
+
+test("B1 direct diffState: malformed bulletin identity is refused", () => {
+  const prev = snapshotWithBulletin(
+    [heavyRain], [quake1], bulletinAt("2026-12-14T11:00:00+09:00"),
+  );
+  for (const warningsBulletin of [
+    { reportDateTime: "garbage", sourceUrl: "https://example.invalid/x" },
+    { reportDateTime: "2026-12-14T12:00:00+09:00", sourceUrl: "" },
+    { reportDateTime: "2026-12-14T12:00:00+09:00" },
+    "2026-12-14T12:00:00+09:00",
+  ]) {
+    assert.throws(
+      () => diffState(prev, [], [quake1], sources, { warningsBulletin }),
+      TypeError,
+      JSON.stringify(warningsBulletin),
+    );
+    assert.throws(
+      () => snapshotWithBulletin([], [quake1], warningsBulletin),
+      TypeError,
+      JSON.stringify(warningsBulletin),
+    );
+  }
+  // A malformed identity already inside prev is refused loudly,
+  // never silently treated as a legacy snapshot.
+  const corrupt = { ...prev, warningsBulletin: { reportDateTime: "garbage" } };
+  assert.throws(
+    () => diffState(corrupt, [], [quake1], sources, {
+      warningsBulletin: bulletinAt("2026-12-14T12:00:00+09:00"),
+    }),
+    TypeError,
+  );
+});
+
+test("B1: a warning changing only optional codes does not issue or clear again", async () => {
+  const cycle = (prev, warnings, hour, areas = [kanagawaArea]) => pollOnce({
+    prev, sinks: [], log: () => {},
+    fetchWarnings: bulletinWarnings(warnings, `2026-12-14T${hour}:00:00+09:00`, areas),
+    fetchQuakes: okQuakes([quake1]),
+  });
+  const baseline = await cycle(null, [heavyRain], "10");
+  const codeOmitted = { ...heavyRain, kindCode: undefined, status: "継続" };
+  const missing = await cycle(baseline.nextState, [codeOmitted, strongWind], "11");
+  assert.deepEqual(missing.events.map((e) => e.kind), ["warning-new"]);
+  assert.match(missing.events[0].title, /強風/);
+  const restored = await cycle(missing.nextState, [heavyRain, strongWind], "12");
+  assert.deepEqual(restored.events, []);
+  const cleared = await cycle(restored.nextState, [strongWind], "13");
+  assert.deepEqual(cleared.events.map((e) => e.kind), ["warning-cleared"]);
+  assert.match(cleared.events[0].title, /大雨/);
+  assert.deepEqual(diffState(baseline.nextState, [codeOmitted], [quake1], sources, {
+    warningsBulletin: { reportDateTime: "2026-12-14T11:00:00+09:00", sourceUrl: warnSource.url },
+  }), []);
+});
+
+test("B1: invalid coverage is a partial failure; repeated partial coverage preserves state", async () => {
+  const cycle = (prev, hour, areas, warnings = []) => pollOnce({
+    prev, sinks: [], log: () => {},
+    fetchWarnings: bulletinWarnings(warnings, `2026-12-14T${hour}:00:00+09:00`, areas),
+    fetchQuakes: okQuakes(prev ? [quake1, quake2] : [quake1]),
+  });
+  const baseline = await cycle(null, "10", [kanagawaArea], [heavyRain]);
+  for (const areas of [{}, [null]]) {
+    const malformed = await cycle(baseline.nextState, "11", areas);
+    assert.deepEqual(malformed.failedSources, ["warnings"]);
+    assert.deepEqual(malformed.nextState.warnings, baseline.nextState.warnings);
+    assert.ok(malformed.events.some((e) => e.kind === "quake-new"));
+  }
+  const invalidWarnings = await cycle(baseline.nextState, "11", [kanagawaArea], [null]);
+  assert.deepEqual(invalidWarnings.failedSources, ["warnings"]);
+  assert.deepEqual(invalidWarnings.nextState.warnings, baseline.nextState.warnings);
+  const partial = await cycle(baseline.nextState, "11", [tokyoArea]);
+  const repeated = await cycle(partial.nextState, "11", [tokyoArea]);
+  assert.equal(repeated.warningsCount, 0);
+  assert.equal(repeated.warningsUnconfirmedCount, 1);
+  assert.deepEqual(repeated.failedSources, []);
+  assert.deepEqual(repeated.events, []);
+  assert.deepEqual(repeated.nextState.warnings, baseline.nextState.warnings);
+});
+
+test("B1: missing geographic codes cannot suppress new warnings in a same-name area", async () => {
+  const poll = (prev, item, hour) => pollOnce({
+    prev, sinks: [], log: () => {},
+    fetchWarnings: bulletinWarnings([item], `2026-12-14T${hour}:00:00+09:00`, [
+      { name: item.areaName, code: item.areaCode },
+    ]),
+    fetchQuakes: okQuakes([quake1]),
+  });
+  const first = await poll(null, heavyRain, "10");
+  const uncertain = await poll(first.nextState, { ...heavyRain, areaCode: undefined }, "11");
+  assert.equal(uncertain.warningsUnconfirmedCount, 1);
+  assert.ok(Object.hasOwn(uncertain.nextState.warnings, warningKey(heavyRain)));
+  assert.ok(uncertain.events.every((event) => event.kind !== "warning-cleared"));
+  const other = { ...heavyRain, areaCode: "150000" };
+  const next = await poll(uncertain.nextState, other, "12");
+  assert.deepEqual(next.events.map((event) => event.kind), ["warning-new"]);
+  assert.equal(next.events[0].key, warningKey(other));
+  assert.ok(Object.hasOwn(next.nextState.warnings, warningKey(heavyRain)));
+});
+
+test("B1: a coded area in a partial bulletin cannot clear an uncoded same-name warning", async () => {
+  const old = { ...heavyRain, areaCode: undefined };
+  const baseline = await pollOnce({
+    prev: null, sinks: [], log: () => {},
+    fetchWarnings: bulletinWarnings([old], "2026-12-14T10:00:00+09:00", [
+      { name: old.areaName },
+    ]),
+    fetchQuakes: okQuakes([quake1]),
+  });
+  const later = await pollOnce({
+    prev: baseline.nextState, sinks: [], log: () => {},
+    fetchWarnings: bulletinWarnings([strongWind], "2026-12-14T11:00:00+09:00", [kanagawaArea]),
+    fetchQuakes: okQuakes([quake1]),
+  });
+  assert.deepEqual(later.events.map((event) => event.kind), ["warning-new"]);
+  assert.equal(later.warningsUnconfirmedCount, 1);
+  assert.ok(Object.hasOwn(later.nextState.warnings, warningKey(old)));
 });

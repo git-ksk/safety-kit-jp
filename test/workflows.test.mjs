@@ -65,7 +65,7 @@ function runDownloadStep(t, updaterStatus) {
   writeFileSync(join(dataDir, "manifest.json"), '{ "fixture": true }\n');
   writeFileSync(
     join(bin, "npm"),
-    '#!/bin/sh\n[ "$*" = "run update-data" ] || exit 99\n' +
+    '#!/bin/sh\n[ "$*" = "run update-data -- --csv-out-dir /tmp/gsi-source-csv" ] || exit 99\n' +
       'echo "updater output"\necho "updater diagnostic" >&2\nexit "$UPDATER_STATUS"\n',
     { mode: 0o700 },
   );
@@ -115,6 +115,44 @@ test("data-update only opens a PR after a real diff and passing build+tests", ()
     dataUpdate.match(/if: steps\.diff\.outputs\.changed == 'true'/g).length,
     2,
   );
+});
+
+test("data-update independently verifies the generation against the same retrieval", () => {
+  // The converter saves the exact CSV bytes it downloaded, and the
+  // independent verifier reconciles against those files (never a
+  // second download) before the diff/build/test/PR steps. A
+  // mismatch must fail the job: no continue-on-error, no diff gate
+  // (unchanged data is verified too).
+  const downloadIdx = dataUpdate.indexOf(
+    "npm run update-data -- --csv-out-dir /tmp/gsi-source-csv",
+  );
+  const verifyIdx = dataUpdate.indexOf("npm run verify-data --");
+  const diffIdx = dataUpdate.indexOf("git status --porcelain -- packages/data/data");
+  const buildIdx = dataUpdate.indexOf("npm run build");
+  const prIdx = dataUpdate.indexOf("\n          gh pr create");
+  assert.ok(downloadIdx !== -1 && verifyIdx !== -1);
+  assert.ok(downloadIdx < verifyIdx && verifyIdx < diffIdx);
+  assert.ok(verifyIdx < buildIdx && verifyIdx < prIdx);
+  assert.match(
+    dataUpdate,
+    /--emergency \/tmp\/gsi-source-csv\/mergeFromCity_2\.csv/,
+  );
+  assert.match(
+    dataUpdate,
+    /--shelter \/tmp\/gsi-source-csv\/mergeFromCity_1\.csv/,
+  );
+  assert.match(dataUpdate, /--json-out \/tmp\/verify-data-report\.json/);
+  const verifyStep = dataUpdate
+    .split("      - name: Verify generated data against source CSVs\n")[1]
+    ?.split("\n      - name: ")[0];
+  assert.ok(verifyStep, "verify step must exist");
+  assert.doesNotMatch(verifyStep, /continue-on-error:/);
+  assert.doesNotMatch(verifyStep, /if: steps\.diff/);
+  assert.match(verifyStep, /shell: bash/);
+  // Evidence reaches the step summary and, when a PR is opened, its body.
+  assert.match(dataUpdate, /csv sha256/);
+  assert.match(dataUpdate, /Independent verification summary:/);
+  assert.match(dataUpdate, /cat \/tmp\/verify\.md/);
 });
 
 test("data-update tests but does not propose non-legacy data while A2 is staged", () => {

@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   LOCALIZED_WARNINGS_DISCLAIMER,
   err,
@@ -21,7 +22,10 @@ import {
  * Notification targets (ntfy topic URL, Discord webhook URL) are
  * credentials in practice: they come only from the caller (CLI args /
  * environment), are never stored in state, and are never included in
- * error messages or logs produced here.
+ * error messages or logs produced here. A sink may carry an opaque
+ * destinationId (for the built-ins, a sha256 of the canonical target)
+ * so the pending-notification outbox can prove a retry still goes to
+ * the same destination without persisting the secret itself.
  */
 
 export type WatchEventKind =
@@ -312,9 +316,57 @@ export type SinkResult =
   // without charging an attempt. Test notifications still fail.
   | { ok: false; error: string; deferred?: true };
 
+/** Upper bound for a sink destinationId (built-ins use 64-char sha256 hex). */
+export const MAX_SINK_DESTINATION_ID_LENGTH = 128;
+
+const DESTINATION_ID_CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+
+/**
+ * A destinationId must be a non-empty, control-char-free string within
+ * the length cap. Anything else is malformed and rejected fail-closed:
+ * a corrupt identity must never silently degrade retry matching to
+ * name-only.
+ */
+export function isValidSinkDestinationId(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= MAX_SINK_DESTINATION_ID_LENGTH &&
+    !DESTINATION_ID_CONTROL_CHARS.test(value)
+  );
+}
+
+/** Opaque destination identity: sha256 hex of a canonical target string. */
+function destinationIdFor(canonical: string): string {
+  return createHash("sha256").update(canonical).digest("hex");
+}
+
+/**
+ * Destination identity for a URL target. The fragment is dropped (it is
+ * never sent to the server, so it is not part of the destination);
+ * everything else, including any query, distinguishes destinations.
+ * The raw URL itself is never stored or logged.
+ */
+function urlDestinationId(kind: string, url: URL): string {
+  const canonical = new URL(url.toString());
+  canonical.hash = "";
+  return destinationIdFor(`${kind}\0${canonical.toString()}`);
+}
+
 export interface NotificationSink {
   /** Short sink name for logs, e.g. "stdout" / "ntfy" / "discord" / "macos". */
   name: string;
+  /**
+   * Opaque, stable, non-secret identity of the actual destination
+   * (built-ins: sha256 hex of the canonical target; never the raw
+   * webhook/topic URL). The pending outbox records it when queueing
+   * and a retry is delivered only to a same-name sink whose
+   * destinationId matches, so changing the webhook URL / topic under
+   * the same sink name cannot redirect old queued notifications to
+   * the new destination. Custom sinks may omit it; their queued
+   * entries then keep legacy name-only matching (see pollOnce).
+   */
+  destinationId?: string;
   /** Minimum urgency this sink accepts, when filtered (withMinUrgency). */
   minUrgency?: NotificationUrgency;
   send(event: WatchEvent): Promise<SinkResult>;
@@ -340,7 +392,9 @@ export function withMinUrgency(
   if (
     typeof sink !== "object" || sink === null ||
     typeof sink.name !== "string" || sink.name.length === 0 ||
-    typeof sink.send !== "function"
+    typeof sink.send !== "function" ||
+    (sink.destinationId !== undefined &&
+      !isValidSinkDestinationId(sink.destinationId))
   ) {
     return err("invalid-input", "sink must have a name and a send function");
   }
@@ -353,6 +407,11 @@ export function withMinUrgency(
   return ok(
     {
       name: sink.name,
+      // Preserve the destination identity: filtering by urgency must
+      // not make queued retries unprovable (and therefore held).
+      ...(sink.destinationId !== undefined
+        ? { destinationId: sink.destinationId }
+        : {}),
       minUrgency,
       async send(event) {
         if (event?.urgency !== undefined && !isNotificationUrgency(event.urgency)) {
@@ -390,6 +449,7 @@ export function createStdoutSink(
   }
   return {
     name: "stdout",
+    destinationId: destinationIdFor("stdout"),
     async send(event) {
       // Sink failures are values, never throws (see module comment).
       try {
@@ -525,6 +585,7 @@ export function createNtfySink(
   return ok(
     {
       name: "ntfy",
+      destinationId: urlDestinationId("ntfy", url),
       async send(event) {
         if (
           event?.urgency !== undefined &&
@@ -592,6 +653,7 @@ export function createDiscordSink(
   return ok(
     {
       name: "discord",
+      destinationId: urlDestinationId("discord", url),
       async send(event) {
         // Sink failures are values, never throws (see module comment):
         // a malformed event must not crash the loop via this sink.
@@ -693,6 +755,7 @@ export function createSlackSink(
   return ok(
     {
       name: "slack",
+      destinationId: urlDestinationId("slack", url),
       async send(event) {
         if (Date.now() < retryNotBefore) {
           return {
@@ -782,6 +845,7 @@ export function createMacOsSink(
   }
   return {
     name: "macos",
+    destinationId: destinationIdFor("macos"),
     async send(event) {
       if (
         event?.urgency !== undefined &&
@@ -869,7 +933,9 @@ export async function sendTestNotification(
     if (
       typeof sink !== "object" || sink === null ||
       typeof sink.name !== "string" || sink.name.length === 0 ||
-      typeof sink.send !== "function"
+      typeof sink.send !== "function" ||
+      (sink.destinationId !== undefined &&
+        !isValidSinkDestinationId(sink.destinationId))
     ) {
       return err("invalid-input", `sinks[${i}] must have a name and a send function`);
     }

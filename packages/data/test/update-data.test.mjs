@@ -1,12 +1,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   DOWNLOAD_TIMEOUT_MS,
   MAX_CSV_BYTES,
   EXPECTED_CSV_HEADERS,
   convertCsv,
   downloadCsv,
+  downloadCsvBytes,
+  parseUpdateDataArgs,
   readBoundedText,
+  saveSourceCsvs,
   isDataUnchanged,
   manifestsEqualIgnoringRetrievedAt,
   parseCsv,
@@ -393,4 +399,58 @@ test("validateSanity reports condition non-blank counts per kind/field", () => {
     summary.lines.join("\n"),
     /condition non-blank emergency\.remarks=1 shelter\.remarks=0 shelter\.acceptedPersons=1 shelter\.mayorNotes=1/,
   );
+});
+
+test("parseUpdateDataArgs accepts only an optional --csv-out-dir", () => {
+  assert.deepEqual(parseUpdateDataArgs([]), { csvOutDir: null });
+  assert.deepEqual(parseUpdateDataArgs(["--csv-out-dir", "/tmp/csv"]), {
+    csvOutDir: "/tmp/csv",
+  });
+  assert.throws(() => parseUpdateDataArgs(["--csv-out-dir"]), /requires a value/);
+  assert.throws(
+    () => parseUpdateDataArgs(["--csv-out-dir", "/a", "--csv-out-dir", "/b"]),
+    /given twice/,
+  );
+  assert.throws(() => parseUpdateDataArgs(["--out", "/tmp/csv"]), /unknown argument/);
+  assert.throws(() => parseUpdateDataArgs(["extra"]), /unknown argument/);
+});
+
+test("saveSourceCsvs writes the exact downloaded bytes for verification", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "skj-source-csv-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // BOM + CRLF + non-ASCII: byte-for-byte, no decoding/normalising,
+  // so the verify report's SHA-256 is over the retrieved bytes.
+  const emergencyBytes = new Uint8Array([
+    0xef, 0xbb, 0xbf, ...new TextEncoder().encode("備考\r\n3階以上\r\n"),
+  ]);
+  const shelterBytes = new TextEncoder().encode("受入対象者\n要配慮者\n");
+  const saved = await saveSourceCsvs(join(dir, "nested"), {
+    emergencyBytes,
+    shelterBytes,
+  });
+  assert.equal(saved.emergencyPath, join(dir, "nested", "mergeFromCity_2.csv"));
+  assert.equal(saved.shelterPath, join(dir, "nested", "mergeFromCity_1.csv"));
+  assert.deepEqual(readFileSync(saved.emergencyPath), Buffer.from(emergencyBytes));
+  assert.deepEqual(readFileSync(saved.shelterPath), Buffer.from(shelterBytes));
+});
+
+test("downloadCsvBytes preserves raw bytes and downloadCsv decodes them", async () => {
+  const bytes = new Uint8Array([0xef, 0xbb, 0xbf, 0x61, 0x0a]);
+  const fetchImpl = async () => ({
+    ok: true,
+    status: 200,
+    headers: { get: () => String(bytes.byteLength) },
+    body: new ReadableStream({
+      start(controller) {
+        controller.enqueue(bytes);
+        controller.close();
+      },
+    }),
+  });
+  assert.deepEqual(
+    await downloadCsvBytes("https://example.invalid/x.csv", fetchImpl),
+    bytes,
+  );
+  const text = await downloadCsv("https://example.invalid/x.csv", fetchImpl);
+  assert.equal(text.replace(/^\uFEFF/, ""), "a\n");
 });
