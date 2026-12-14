@@ -138,3 +138,26 @@ test("server failure is not evidence of v2 withdrawal", async () => {
     return new Response("", { status: 503 });
   }), /503/);
 });
+
+test("either Cache Storage put failing preserves the previous searchable copy", async () => {
+  const newerV2 = { ...savedV2, retrievedAt: "2026-12-15T00:00:00Z" };
+  const manifestPath = "data/v2/manifest.json";
+  for (const failPath of [manifestPath, v2Path]) {
+    const entries = new Map([[v2Path, Response.json(savedV2)]]);
+    const cache = {
+      match: async (path) => entries.get(path)?.clone(),
+      put: async (path, response) => {
+        if (path === failPath) throw new Error("quota");
+        entries.set(path, response.clone());
+      },
+      delete: async () => assert.fail("no delete during v2 refresh"),
+    };
+    await assert.rejects(saveRefreshedPrefecture(cache, pref, {
+      plan: { generation: "v2", manifest: manifestPath, prefecture: v2Path },
+      manifestRes: Response.json({ retrievedAt: newerV2.retrievedAt }),
+      prefRes: Response.json(newerV2),
+    }), /quota/);
+    const saved = await selectSavedPrefecture(pref, cache.match);
+    assert.equal(saved.data.retrievedAt, savedV2.retrievedAt);
+  }
+});
