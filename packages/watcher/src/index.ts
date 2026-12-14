@@ -279,6 +279,16 @@ export type {
  * state's pending outbox and retried on later cycles, oldest first,
  * until it is delivered, exhausts MAX_PENDING_ATTEMPTS, or goes stale
  * (MAX_PENDING_AGE_MS). Giving up is always logged, never silent.
+ * Warning transitions in the outbox carry an event key and a
+ * generation (B2): once a newer transition for the same warning is
+ * observed -- or the current bulletin proves the queued assertion
+ * stale (a queued 解除 for a warning that is active again, a queued
+ * 発表 for one proven cleared) -- the entry is dropped as superseded
+ * instead of being delivered late. A queued 解除 whose current
+ * state is unknown (warnings fetch failed, coverage unproven) is
+ * held without charging an attempt until the state is known or the
+ * staleness bound drops it; a false all-clear is the dangerous
+ * direction, so it is never sent on unproven current state.
  *
  * Why a separate package instead of a core module: core is fetch
  * clients with no side effects; the watcher owns state files, timers,
@@ -634,6 +644,38 @@ export interface PendingNotification {
    * none.
    */
   sinkDestinationId?: string;
+  /**
+   * Warning-transition identity (B2 slice 2), present on entries
+   * queued by pollOnce for warning-new / warning-cleared events:
+   * the stable event key (warningKey), the direction, a monotonic
+   * generation (state.warningTransitionSeq at emission), and the
+   * area/kind identity the diff matched on. A retry is dropped as
+   * superseded once a newer generation for the same key is
+   * observed or the current bulletin proves the assertion stale,
+   * and a cleared entry is held while the current state is
+   * unknown. Absent on legacy entries queued before transition
+   * identity existed (and on non-warning events): a legacy cleared
+   * entry's generation is unproven -- it may predate a re-issue
+   * whose newer clear was already delivered -- so it is held
+   * until the staleness bound instead of risking a stale 解除,
+   * unless the warning is proven active again, in which case it
+   * is dropped as superseded. Legacy issued entries keep the
+   * historical retry unconditionally (only the all-clear
+   * direction is held on unproven generation).
+   */
+  transition?: {
+    source: "warnings";
+    /** Stable event key: warningKey() of the warning. */
+    key: string;
+    direction: "issued" | "cleared";
+    /** Monotonic per-state generation assigned at emission. */
+    generation: number;
+    kindName: string;
+    kindCode?: string;
+    areaName: string;
+    areaCode?: string;
+    granularity?: WarningGranularity;
+  };
   event: WatchEvent;
   /** Actual failed sends so far; zero when first queued during a cooldown. */
   attempts: number;
@@ -1117,6 +1159,15 @@ export interface WatchState {
    * as unknown instead of fabricating cleared/new events.
    */
   warningsBulletin?: WarningsBulletinSnapshot;
+  /**
+   * Last warning-transition generation assigned by pollOnce (B2).
+   * Monotonic across restarts so a pending entry's generation can
+   * always be ordered against newer transitions for the same
+   * warning key. Absent in state files written before transition
+   * generations existed (treated as 0; their pending entries are
+   * legacy entries without transition identity).
+   */
+  warningTransitionSeq?: number;
   /**
    * Seen quake entries: quakeKey() plus the strongest severity seen
    * for that quake ("#rev:<maxScale>,<tsunamiRank>", see
@@ -5039,6 +5090,46 @@ function diffQuakes(
   return events;
 }
 
+/**
+ * Shape check for a pending entry's warning-transition identity:
+ * absent is a legacy entry (valid, held at retry time when it
+ * asserts a clear); present must agree with the event it rides on
+ * (kind direction, event key, and warningKey of the identity), so
+ * a tampered identity cannot redirect supersession to another
+ * warning.
+ */
+function isValidPendingWarningTransition(
+  value: unknown,
+  event: Partial<WatchEvent> | undefined,
+): boolean {
+  if (value === undefined) return true;
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  const t = value as NonNullable<PendingNotification["transition"]>;
+  const nameOk = (v: unknown): v is string =>
+    typeof v === "string" && v.trim() !== "" && !CONTROL_CHARS.test(v);
+  const codeOk = (v: unknown): boolean =>
+    v === undefined || nameOk(v);
+  return (
+    t.source === "warnings" &&
+    ((t.direction === "issued" && event?.kind === "warning-new") ||
+      (t.direction === "cleared" && event?.kind === "warning-cleared")) &&
+    typeof t.key === "string" &&
+    t.key === event?.key &&
+    Number.isInteger(t.generation) &&
+    t.generation >= 1 &&
+    nameOk(t.kindName) &&
+    nameOk(t.areaName) &&
+    codeOk(t.kindCode) &&
+    codeOk(t.areaCode) &&
+    (t.granularity === undefined ||
+      t.granularity === "forecast-area" ||
+      t.granularity === "municipality") &&
+    warningKey(t) === t.key
+  );
+}
+
 /** Serialize state for the state file. */
 export function serializeState(state: WatchState): string {
   return `${JSON.stringify(state, null, 2)}\n`;
@@ -5288,6 +5379,13 @@ export function parseState(text: string): Result<WatchState> {
   ) {
     return err("parse", "state file warnings bulletin snapshot is malformed");
   }
+  if (
+    s.warningTransitionSeq !== undefined &&
+    (!Number.isInteger(s.warningTransitionSeq) ||
+      (s.warningTransitionSeq as number) < 0)
+  ) {
+    return err("parse", "state file warning transition sequence is malformed");
+  }
   for (const [key, w] of Object.entries(s.warnings)) {
     const entry = w as Partial<WarningSnapshotEntry> | null;
     if (
@@ -5340,6 +5438,16 @@ export function parseState(text: string): Result<WatchState> {
         // a present-but-malformed value is corrupt, fail-closed.
         (entry.sinkDestinationId !== undefined &&
           !isValidSinkDestinationId(entry.sinkDestinationId)) ||
+        // Absent transition is a legacy entry (generation unproven,
+        // held at retry time for cleared events); a present-but-
+        // malformed or event-inconsistent one is corrupt.
+        !isValidPendingWarningTransition(entry.transition, event) ||
+        // A transition identity is only ever written together with
+        // the state sequence that assigned its generation; one
+        // without (or ahead of) that sequence is inconsistent.
+        (entry.transition !== undefined &&
+          (typeof s.warningTransitionSeq !== "number" ||
+            entry.transition.generation > s.warningTransitionSeq)) ||
         !Number.isInteger(entry.attempts) ||
         (entry.attempts as number) < 0 ||
         typeof entry.firstFailedAt !== "string" ||
@@ -5570,6 +5678,39 @@ export interface SkippedNotification {
   urgency?: NotificationUrgency;
 }
 
+/**
+ * Why a pending notification was given up on this cycle:
+ * "disabled-source" (diff-only source whose delivery is gated off),
+ * "stale" (older than MAX_PENDING_AGE_MS), "superseded" (a newer
+ * warning transition makes it moot), "attempts-exhausted"
+ * (MAX_PENDING_ATTEMPTS reached), "queue-full" (oldest entry pushed
+ * out at MAX_PENDING_NOTIFICATIONS). Held entries (destination
+ * changed / current state unknown / sink unconfigured) are NOT
+ * drops: they stay queued and are not counted here.
+ */
+export type DroppedNotificationReason =
+  | "disabled-source"
+  | "stale"
+  | "superseded"
+  | "attempts-exhausted"
+  | "queue-full";
+
+/** Per-reason drop counts; every reason is always present. */
+export type DroppedNotificationsByReason = Record<
+  DroppedNotificationReason,
+  number
+>;
+
+function noDroppedNotifications(): DroppedNotificationsByReason {
+  return {
+    "disabled-source": 0,
+    stale: 0,
+    superseded: 0,
+    "attempts-exhausted": 0,
+    "queue-full": 0,
+  };
+}
+
 export interface PollOutcome {
   /**
    * "ok": all sources fetched. "partial": at least one source
@@ -5595,6 +5736,12 @@ export interface PollOutcome {
   pendingNotifications: number;
   /** Pending notifications given up on this cycle (always logged). */
   droppedNotifications: number;
+  /**
+   * droppedNotifications broken down by reason; the values always
+   * sum to droppedNotifications. Dry-run drops nothing (would-drop
+   * is only logged), so every count is 0 there.
+   */
+  droppedNotificationsByReason: DroppedNotificationsByReason;
   /**
    * True when the previous state was taken under a different
    * area/minScale configuration (or a pre-binding state with unknown
@@ -5850,6 +5997,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       skippedCount: 0,
       pendingNotifications: Array.isArray(prev?.pending) ? prev.pending.length : 0,
       droppedNotifications: 0,
+      droppedNotificationsByReason: noDroppedNotifications(),
       configChanged: false,
       quakeWindowGap: false,
       errors: [`invalid configuration: ${invalid}`],
@@ -5911,6 +6059,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       skippedCount: 0,
       pendingNotifications: options.prev?.pending?.length ?? 0,
       droppedNotifications: 0,
+      droppedNotificationsByReason: noDroppedNotifications(),
       configChanged: false,
       quakeWindowGap: false,
       errors: [`invalid configuration: ${message}`],
@@ -6203,6 +6352,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       skippedCount: 0,
       pendingNotifications: options.prev?.pending?.length ?? 0,
       droppedNotifications: 0,
+      droppedNotificationsByReason: noDroppedNotifications(),
       configChanged: false,
       quakeWindowGap: false,
       errors,
@@ -6417,7 +6567,14 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   // legacy snapshot keeps the historical diff (core bulletins
   // always carry a parseable ReportDateTime).
   let warningsSuppressCleared = false;
+  let warningsSameBulletinForRetry = false;
   let warningsClearedKeys: Set<string> | undefined;
+  // Coverage proof for an arbitrary warning identity in this
+  // cycle's bulletin (B1 hasCoverage), reused by the B2 pending
+  // supersession check; set only when the B1 comparison ran.
+  let warningsCoverageProof:
+    | ((w: WarningSnapshotEntry) => boolean)
+    | undefined;
   let warningsRetained: Record<string, WarningSnapshotEntry> = {};
   const prevConfigEarly = options.prev?.config
     ? normalizeWatchConfig(options.prev.config)
@@ -6482,6 +6639,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         ? proof(data.municipalities, data.municipalityFilter?.matchedMunicipalities, granularity, w)
         : proof(data.areas, data.areaFilter?.matchedAreas, granularity, w);
     };
+    warningsCoverageProof = hasCoverage;
     if (prevBulletin !== undefined) {
       const prevMs = Date.parse(prevBulletin.reportDateTime);
       if (!Number.isFinite(currentMs)) {
@@ -6508,6 +6666,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         } else {
           // Re-reading the same partial bulletin must keep, not lose, unresolved carryover.
           warningsSuppressCleared = true;
+          warningsSameBulletinForRetry = warningsRes.source.url === prevBulletin.sourceUrl;
           warningsRetained = Object.fromEntries(missing);
         }
       } else {
@@ -6890,6 +7049,186 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     );
   }
 
+  // B2 slice 2: assign each warning transition this cycle a
+  // generation from the persisted monotonic sequence, and remember
+  // its identity so a failed send queues it with the entry and a
+  // carried entry from an older generation of the same warning can
+  // be expired before any retry is attempted. The sequence is
+  // carried in fresh state even on cycles with no warning events,
+  // so generations never repeat across restarts. (On dry-run fresh
+  // is discarded and nothing is consumed.)
+  let warningTransitionSeq = options.prev?.warningTransitionSeq ?? 0;
+  const eventTransitions = new Map<
+    WatchEvent,
+    NonNullable<PendingNotification["transition"]>
+  >();
+  for (const event of events) {
+    if (event.kind !== "warning-new" && event.kind !== "warning-cleared") {
+      continue;
+    }
+    warningTransitionSeq++;
+    const entry =
+      event.kind === "warning-new"
+        ? fresh.warnings[event.key]
+        : options.prev?.warnings[event.key];
+    // Only attach an identity that provably names this event's
+    // warning; anything else queues as a legacy entry and is held
+    // at retry time rather than superseded on a guess.
+    if (entry && warningKey(entry) === event.key) {
+      eventTransitions.set(event, {
+        source: "warnings",
+        key: event.key,
+        direction: event.kind === "warning-new" ? "issued" : "cleared",
+        generation: warningTransitionSeq,
+        kindName: entry.kindName,
+        ...(entry.kindCode !== undefined
+          ? { kindCode: entry.kindCode }
+          : {}),
+        areaName: entry.areaName,
+        ...(entry.areaCode !== undefined
+          ? { areaCode: entry.areaCode }
+          : {}),
+        ...(entry.granularity !== undefined
+          ? { granularity: entry.granularity }
+          : {}),
+      });
+    }
+  }
+  if (warningTransitionSeq > 0) {
+    fresh.warningTransitionSeq = warningTransitionSeq;
+  }
+
+  // B2 slice 2 verdict for one carried pending entry, judged
+  // before sink resolution so a superseded entry expires even
+  // when its sink is unconfigured or destination-held, and before
+  // this cycle's new events are dispatched so a re-issue can
+  // never be followed by the stale clear it replaced.
+  // - drop: a newer transition for the same key was observed this
+  //   cycle, or the current bulletin proves the queued assertion
+  //   stale (cleared but active again; issued but proven cleared).
+  // - hold: a cleared assertion whose current state is unknown
+  //   (fetch failed / degraded / baseline / coverage unproven /
+  //   ambiguous identity match), or a legacy cleared entry whose
+  //   generation is unproven. No send, no attempt charged; the
+  //   staleness bound eventually drops it.
+  // - retry: everything else, including issued entries under
+  //   unknown current state (the historical partial-cycle retry;
+  //   only the all-clear direction is held on unknown state).
+  const pendingTransitionVerdict = (
+    entry: PendingNotification,
+  ): { action: "retry" | "drop" | "hold"; reason?: string } => {
+    if (
+      entry.event.kind !== "warning-new" &&
+      entry.event.kind !== "warning-cleared"
+    ) {
+      return { action: "retry" };
+    }
+    const cleared = entry.event.kind === "warning-cleared";
+    const transition = entry.transition;
+    // Legacy issued entries keep the historical retry
+    // unconditionally (slice-1 compatibility): only the
+    // all-clear direction is held/expired on unproven generation.
+    if (!cleared && transition === undefined) {
+      return { action: "retry" };
+    }
+    for (const newer of eventTransitions.values()) {
+      if (
+        newer.key === entry.event.key &&
+        (transition === undefined ||
+          newer.generation > transition.generation)
+      ) {
+        return {
+          action: "drop",
+          reason: "superseded by a newer warning transition",
+        };
+      }
+    }
+    if (warningsUsable) {
+      const identity = transition ?? null;
+      const matchesIdentity = (w: {
+        kindName: string;
+        kindCode?: string;
+        areaName: string;
+        areaCode?: string;
+        granularity?: WarningGranularity;
+      }): boolean => {
+        if (identity === null) return warningKey(w) === entry.event.key;
+        const same = (
+          aCode: string | undefined,
+          bCode: string | undefined,
+          a: string,
+          b: string,
+        ) =>
+          aCode !== undefined && bCode !== undefined
+            ? aCode === bCode
+            : a === b;
+        return (
+          (identity.granularity ?? "forecast-area") ===
+            (w.granularity ?? "forecast-area") &&
+          same(identity.areaCode, w.areaCode, identity.areaName, w.areaName) &&
+          same(identity.kindCode, w.kindCode, identity.kindName, w.kindName)
+        );
+      };
+      const matches = warnings.filter(matchesIdentity);
+      const active =
+        matches.length === 1 ||
+        matches.some((w) => warningKey(w) === entry.event.key);
+      if (active) {
+        return cleared
+          ? {
+              action: "drop",
+              reason: "superseded: the warning is active again",
+            }
+          : { action: "retry" };
+      }
+      const retainedMatch = Object.values(warningsRetained).some(
+        matchesIdentity,
+      );
+      // Absence is proof only when this cycle's bulletin is known
+      // to cover the warning's area at its granularity: the B1
+      // coverage proof / cleared-key set for identified bulletins,
+      // or the historical complete-list diff when neither side
+      // carries bulletin identity. A baseline (configuration
+      // change) or a suppressed cleared side proves nothing about
+      // the scope the entry was queued under.
+      const provenAbsent =
+        matches.length === 0 &&
+        !retainedMatch &&
+        !warningsBaseline &&
+        ((!warningsSuppressCleared &&
+          (warningsClearedKeys === undefined ||
+            warningsClearedKeys.has(entry.event.key) ||
+            (identity !== null &&
+              warningsCoverageProof?.(identity) === true))) ||
+          // An unchanged covering bulletin can prove the queued
+          // clearance; it cannot create a new clearance event.
+          (cleared && warningsSameBulletinForRetry && identity !== null &&
+            warningsCoverageProof?.(identity) === true));
+      if (provenAbsent) {
+        if (!cleared) {
+          return {
+            action: "drop",
+            reason: "superseded: the warning has since cleared",
+          };
+        }
+        return transition !== undefined
+          ? { action: "retry" }
+          : {
+              action: "hold",
+              reason:
+                "legacy entry without transition generation; " +
+                "its place in the transition order is unproven",
+            };
+      }
+    }
+    return cleared
+      ? {
+          action: "hold",
+          reason: "current warning state unknown",
+        }
+      : { action: "retry" };
+  };
+
   const sinkFailures: SinkFailure[] = [];
   const skippedNotifications: SkippedNotification[] = [];
   const recordSkipped = (sinkName: string, event: WatchEvent) => {
@@ -6907,6 +7246,11 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     event.urgency !== undefined &&
     URGENCY_RANK[event.urgency] < URGENCY_RANK[sink.minUrgency];
   let droppedNotifications = 0;
+  const droppedNotificationsByReason = noDroppedNotifications();
+  const recordDrop = (reason: DroppedNotificationReason) => {
+    droppedNotifications++;
+    droppedNotificationsByReason[reason]++;
+  };
   const pending: PendingNotification[] = [];
 
   // A sink must return failures as values, but a buggy/custom sink may
@@ -6946,12 +7290,37 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     if (entry.event.kind !== "tornado" && entry.event.kind !== "short-heavy-rain" && entry.event.kind !== "volcano") {
       return true;
     }
-    if (!options.dryRun) droppedNotifications++;
+    if (!options.dryRun) recordDrop("disabled-source");
     log(`[watch] ${options.dryRun ? "(dry-run) would discard" : "discarding"} pending notification for disabled source: ${entry.event.kind}`);
     return false;
+  }).map((entry) => {
+    if (!warningsBaseline || entry.event.kind !== "warning-cleared" ||
+        entry.transition === undefined) return entry;
+    // A new baseline breaks the chain of observations for earlier
+    // clearances. Keep age and attempts but no longer trust their
+    // generation, even if the old scope is restored.
+    const { transition: _unproven, ...held } = entry;
+    return held;
   });
   if (options.dryRun) {
     for (const entry of carried) {
+      const verdict = pendingTransitionVerdict(entry);
+      if (verdict.action === "drop") {
+        log(
+          `[watch] (dry-run) would drop superseded pending notification ` +
+            `for sink ${entry.sink} (${verdict.reason}): ` +
+            `"${entry.event.title}"`,
+        );
+        continue;
+      }
+      if (verdict.action === "hold") {
+        log(
+          `[watch] (dry-run) would hold pending notification for sink ` +
+            `${entry.sink} (${verdict.reason}; not delivered): ` +
+            `"${entry.event.title}"`,
+        );
+        continue;
+      }
       const resolution = resolvePendingSink(entry, options.sinks);
       if (resolution.kind === "held") {
         log(
@@ -6988,14 +7357,38 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     let unconfigured = 0;
     let held = 0;
     const heldSinks = new Set<string>();
+    let heldUnknown = 0;
+    const heldUnknownSinks = new Set<string>();
     for (const entry of carried) {
       const ageMs = now.getTime() - Date.parse(entry.firstFailedAt);
       if (!Number.isFinite(ageMs) || ageMs > MAX_PENDING_AGE_MS) {
-        droppedNotifications++;
+        recordDrop("stale");
         log(
           `[watch] dropping stale pending notification for sink ${entry.sink} ` +
           `"${entry.event.title}" (first failed ${entry.firstFailedAt})`,
         );
+        continue;
+      }
+      const verdict = pendingTransitionVerdict(entry);
+      if (verdict.action === "drop") {
+        // Superseded by a newer transition / proven stale against
+        // the current bulletin: expire it without a delivery
+        // attempt, whatever the sink configuration is now.
+        recordDrop("superseded");
+        log(
+          `[watch] dropping superseded pending notification for sink ` +
+            `${entry.sink} (${verdict.reason}): "${entry.event.title}"`,
+        );
+        continue;
+      }
+      if (verdict.action === "hold") {
+        // A queued 解除 is never sent while the current state is
+        // unknown (or its generation is unproven): keep it without
+        // charging an attempt until the state is known or the
+        // staleness bound drops it.
+        heldUnknown++;
+        heldUnknownSinks.add(entry.sink);
+        pending.push(entry);
         continue;
       }
       const resolution = resolvePendingSink(entry, options.sinks);
@@ -7043,7 +7436,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       const attempts = entry.attempts + 1;
       sinkFailures.push({ sink: entry.sink, eventTitle: entry.event.title, error });
       if (attempts >= MAX_PENDING_ATTEMPTS) {
-        droppedNotifications++;
+        recordDrop("attempts-exhausted");
         log(
           `[watch] giving up on notification to sink ${entry.sink} ` +
           `"${entry.event.title}" after ${attempts} attempts: ${error}`,
@@ -7068,6 +7461,15 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         `${[...heldSinks].join(", ")}: destination changed or ` +
         `identity unproven; not delivered to a different destination ` +
         `(kept until the staleness bound drops them)`,
+      );
+    }
+    if (heldUnknown > 0) {
+      log(
+        `[watch] ${heldUnknown} pending notification(s) held for sink(s) ` +
+        `${[...heldUnknownSinks].join(", ")}: current warning state ` +
+        `unknown or transition generation unproven; a queued ` +
+        `解除 is not delivered on unproven state ` +
+        `(kept until the state is known or the staleness bound drops them)`,
       );
     }
   }
@@ -7122,6 +7524,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       // destination identity is part of the match: an entry queued
       // for destination A must not suppress queueing for destination
       // B under the same sink name.
+      const transition = eventTransitions.get(event);
       const duplicate = pending.some(
         (entry) =>
           entry.sink === sink.name &&
@@ -7129,7 +7532,12 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
           entry.event.kind === event.kind &&
           entry.event.key === event.key &&
           entry.event.occurredAt === event.occurredAt &&
-          entry.event.title === event.title,
+          entry.event.title === event.title &&
+          // A newer generation of the same transition (cleared,
+          // re-issued, cleared again) is a distinct notification:
+          // it must queue even when title/occurredAt coincide, and
+          // the older entry then expires as superseded.
+          entry.transition?.generation === transition?.generation,
       );
       if (!duplicate) {
         pending.push({
@@ -7137,6 +7545,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
           ...(sink.destinationId !== undefined
             ? { sinkDestinationId: sink.destinationId }
             : {}),
+          ...(transition !== undefined ? { transition } : {}),
           event,
           attempts: error === deferred ? 0 : 1,
           firstFailedAt: now.toISOString(),
@@ -7154,7 +7563,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   if (!options.dryRun) {
     while (pending.length > MAX_PENDING_NOTIFICATIONS) {
       const dropped = pending.shift() as PendingNotification;
-      droppedNotifications++;
+      recordDrop("queue-full");
       log(
         `[watch] pending queue full (${MAX_PENDING_NOTIFICATIONS}); dropping ` +
         `oldest notification for sink ${dropped.sink} "${dropped.event.title}"`,
@@ -7173,6 +7582,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     skippedCount: skippedNotifications.length,
     pendingNotifications: options.dryRun ? carried.length : pending.length,
     droppedNotifications,
+    droppedNotificationsByReason,
     configChanged,
     quakeWindowGap,
     errors,
@@ -7309,7 +7719,7 @@ export async function watchLoop(
         `${outcome.typhoonsStaleOnly ? " (typhoons stale-only; current state unknown)" : ""}` +
         `${outcome.typhoonsUncheckedSlots?.length ? ` (typhoon coverage incomplete: ${outcome.typhoonsUncheckedSlots.join(",")})` : ""}` +
         `${outcome.pendingNotifications ? ` pending=${outcome.pendingNotifications}` : ""}` +
-        `${outcome.droppedNotifications ? ` dropped=${outcome.droppedNotifications}` : ""}` +
+        `${outcome.droppedNotifications ? ` dropped=${outcome.droppedNotifications}(${Object.entries(outcome.droppedNotificationsByReason).filter(([, n]) => n > 0).map(([reason, n]) => `${reason}=${n}`).join(",")})` : ""}` +
         `${outcome.baseline ? " (baseline)" : ""}` +
         `${outcome.configChanged ? " (config-changed, re-baselined)" : ""}` +
         `${outcome.quakeWindowGap ? " (quake-window-gap)" : ""}` +

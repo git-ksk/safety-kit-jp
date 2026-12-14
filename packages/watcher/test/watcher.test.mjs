@@ -16,6 +16,7 @@ import {
   formatEventMessage,
   loadStateFile,
   MAX_PENDING_ATTEMPTS,
+  MAX_PENDING_NOTIFICATIONS,
   normalizeWatchConfig,
   parseRegisteredPlace,
   parseState,
@@ -816,6 +817,12 @@ const pendingEntry = (over = {}) => {
   };
 };
 const at = (iso) => () => new Date(iso);
+// B2: per-reason drop counts must always sum to the total.
+const droppedReasonSum = (outcome) =>
+  Object.values(outcome.droppedNotificationsByReason).reduce(
+    (sum, n) => sum + n,
+    0,
+  );
 
 test("pollOnce: failed notification is queued and retried only to the failed sink", async () => {
   let down = true;
@@ -911,6 +918,8 @@ test("pollOnce: pending gives up after max attempts, stale and unconfigured hand
     log: () => {},
   });
   assert.equal(gaveUp.droppedNotifications, 1);
+  assert.equal(gaveUp.droppedNotificationsByReason["attempts-exhausted"], 1);
+  assert.equal(droppedReasonSum(gaveUp), gaveUp.droppedNotifications);
   assert.equal(gaveUp.pendingNotifications, 0);
   assert.equal(gaveUp.sinkFailures.length, 1);
   assert.equal(gaveUp.nextState.pending, undefined);
@@ -939,7 +948,34 @@ test("pollOnce: pending gives up after max attempts, stale and unconfigured hand
     log: () => {},
   });
   assert.equal(stale.droppedNotifications, 1);
+  assert.equal(stale.droppedNotificationsByReason.stale, 1);
+  assert.equal(droppedReasonSum(stale), stale.droppedNotifications);
   assert.equal(stale.pendingNotifications, 0);
+
+  // Queue cap: an over-full outbox (sink unconfigured, so nothing
+  // retries) drops the oldest entries, counted as queue-full.
+  const overFull = await pollOnce({
+    prev: {
+      ...snapshotState([heavyRain], []),
+      pending: Array.from(
+        { length: MAX_PENDING_NOTIFICATIONS + 2 },
+        (_, i) => {
+          const entry = pendingEntry();
+          return { ...entry, event: { ...entry.event, title: `queued-${i}` } };
+        },
+      ),
+    },
+    sinks: [createStdoutSink(() => {})],
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    now: at("2026-12-09T01:00:00.000Z"),
+    log: () => {},
+  });
+  assert.equal(overFull.pendingNotifications, MAX_PENDING_NOTIFICATIONS);
+  assert.equal(overFull.droppedNotifications, 2);
+  assert.equal(overFull.droppedNotificationsByReason["queue-full"], 2);
+  assert.equal(droppedReasonSum(overFull), overFull.droppedNotifications);
+  assert.equal(overFull.nextState.pending[0].event.title, "queued-2");
 
   // Malformed outbox entries are a corrupt state file, fail-closed.
   const malformed = (pending) =>
@@ -5390,6 +5426,13 @@ test("normal poll does not deliver or retry diff-only weather events", async () 
       assert.ok(sent.some((line) => line.includes(ordinaryEvent.title)));
       assert.ok(sent.every((line) => !line.includes(tornadoEvent.title) && !line.includes(rainEvent.title)));
       assert.equal(outcome.droppedNotifications, 2);
+      assert.equal(outcome.droppedNotificationsByReason["disabled-source"], 2);
+      assert.equal(droppedReasonSum(outcome), outcome.droppedNotifications);
+    }
+    if (dryRun) {
+      // Dry-run would-drop is logged only; nothing is counted.
+      assert.equal(outcome.droppedNotifications, 0);
+      assert.equal(droppedReasonSum(outcome), 0);
     }
   }
 });
@@ -6358,4 +6401,318 @@ test("B1: a coded area in a partial bulletin cannot clear an uncoded same-name w
   assert.deepEqual(later.events.map((event) => event.kind), ["warning-new"]);
   assert.equal(later.warningsUnconfirmedCount, 1);
   assert.ok(Object.hasOwn(later.nextState.warnings, warningKey(old)));
+});
+
+// B2 slice 2: superseded pending warning transitions expire, and a
+// queued 解除 is held while the current state is unknown.
+const b2Sink = () => {
+  const delivered = [];
+  const sink = {
+    name: "flaky",
+    down: false,
+    send: async (event) => {
+      if (sink.down) return { ok: false, error: "HTTP 500" };
+      delivered.push(event.title);
+      return { ok: true };
+    },
+  };
+  return { sink, delivered };
+};
+const b2Cycle = (prev, sink, warnings, hour, over = {}) =>
+  pollOnce({
+    prev,
+    sinks: [sink],
+    fetchWarnings: bulletinWarnings(
+      warnings,
+      `2026-12-14T${hour}:00:00+09:00`,
+      [kanagawaArea],
+    ),
+    fetchQuakes: okQuakes([quake1]),
+    now: at(`2026-12-14T${hour}:05:00.000Z`),
+    log: () => {},
+    ...over,
+  });
+
+test("B2: clear fails twice, re-issue succeeds, stale clear never delivered after restart", async () => {
+  const { sink, delivered } = b2Sink();
+  const base = await b2Cycle(null, sink, [heavyRain], "10");
+  assert.deepEqual(delivered, []);
+
+  // 解除 fails twice: queued with transition identity + generation.
+  sink.down = true;
+  const cleared = await b2Cycle(base.nextState, sink, [], "11");
+  assert.deepEqual(cleared.events.map((e) => e.kind), ["warning-cleared"]);
+  assert.equal(cleared.pendingNotifications, 1);
+  assert.equal(cleared.nextState.pending[0].attempts, 1);
+  assert.equal(cleared.nextState.pending[0].transition.key, "140000|03");
+  assert.equal(cleared.nextState.pending[0].transition.direction, "cleared");
+  assert.ok(cleared.nextState.pending[0].transition.generation >= 1);
+  const retry = await b2Cycle(cleared.nextState, sink, [], "12");
+  assert.equal(retry.pendingNotifications, 1);
+  assert.equal(retry.nextState.pending[0].attempts, 2);
+  assert.deepEqual(delivered, []);
+
+  // Re-issue succeeds: the stale clear expires before any retry,
+  // so only the re-issue is delivered, exactly once.
+  sink.down = false;
+  const logs = [];
+  const reissued = await b2Cycle(retry.nextState, sink, [heavyRain], "13", {
+    log: (line) => logs.push(line),
+  });
+  assert.deepEqual(reissued.events.map((e) => e.kind), ["warning-new"]);
+  assert.deepEqual(delivered, ["警報・注意報: 神奈川県: 大雨警報"]);
+  assert.equal(reissued.pendingNotifications, 0);
+  assert.equal(reissued.nextState.pending, undefined);
+  assert.equal(reissued.droppedNotifications, 1);
+  assert.equal(reissued.droppedNotificationsByReason.superseded, 1);
+  assert.equal(droppedReasonSum(reissued), reissued.droppedNotifications);
+  assert.match(logs.join("\n"), /dropping superseded pending notification/);
+
+  // Restart from the persisted state: the old clear stays gone.
+  const restored = parseState(serializeState(reissued.nextState));
+  assert.equal(restored.ok, true);
+  const after = await b2Cycle(restored.data, sink, [heavyRain], "14");
+  assert.deepEqual(after.events, []);
+  assert.deepEqual(delivered, ["警報・注意報: 神奈川県: 大雨警報"]);
+  assert.equal(after.pendingNotifications, 0);
+});
+
+test("B2: normal pending clear retry delivers exactly once", async () => {
+  const { sink, delivered } = b2Sink();
+  const base = await b2Cycle(null, sink, [heavyRain], "10");
+  sink.down = true;
+  const cleared = await b2Cycle(base.nextState, sink, [], "11");
+  assert.equal(cleared.pendingNotifications, 1);
+
+  // Still cleared in a newer covering bulletin: retry delivers.
+  sink.down = false;
+  const retried = await b2Cycle(cleared.nextState, sink, [], "12");
+  assert.deepEqual(delivered, ["解除: 神奈川県: 大雨警報"]);
+  assert.equal(retried.pendingNotifications, 0);
+  assert.equal(retried.droppedNotifications, 0);
+
+  // No duplicate on later cycles.
+  const again = await b2Cycle(retried.nextState, sink, [], "13");
+  assert.deepEqual(delivered, ["解除: 神奈川県: 大雨警報"]);
+  assert.equal(again.pendingNotifications, 0);
+});
+
+test("B2: reread of a covering bulletin retries a proven clear once; unproven rereads hold", async () => {
+  const { sink, delivered } = b2Sink();
+  const base = await b2Cycle(null, sink, [heavyRain], "10");
+  sink.down = true;
+  const cleared = await b2Cycle(base.nextState, sink, [], "11");
+  sink.down = false;
+  const time = "2026-12-14T11:00:00+09:00";
+  for (const fetchWarnings of [
+    bulletinWarnings([], time, []),
+    bulletinWarnings([heavyRain], time, [kanagawaArea]),
+    async () => {
+      const result = await bulletinWarnings([], time, [kanagawaArea])();
+      return { ...result, source: { ...result.source, url: "https://example.test/other.xml" } };
+    },
+  ]) {
+    const held = await b2Cycle(cleared.nextState, sink, [], "11", { fetchWarnings });
+    assert.deepEqual(held.events, []);
+    assert.equal(held.pendingNotifications, 1);
+    assert.equal(held.nextState.pending[0].attempts, 1);
+  }
+  assert.deepEqual(delivered, []);
+  const retried = await b2Cycle(cleared.nextState, sink, [], "11");
+  assert.deepEqual(retried.events, []);
+  assert.equal(retried.pendingNotifications, 0);
+  await b2Cycle(retried.nextState, sink, [], "11");
+  assert.deepEqual(delivered, ["解除: 神奈川県: 大雨警報"]);
+});
+
+test("B2: monitor scope change holds old clearance after restart and return to the original scope", async () => {
+  const kanagawa = { area: "神奈川県" };
+  const { sink, delivered } = b2Sink();
+  const base = await b2Cycle(null, sink, [heavyRain], "10", kanagawa);
+  sink.down = true;
+  const queued = await b2Cycle(base.nextState, sink, [], "11", kanagawa);
+  assert.equal(queued.nextState.pending[0].transition.direction, "cleared");
+  sink.down = false;
+  // Tokyo-scoped findings omit active Kanagawa warnings even when
+  // its unfiltered forecast-area master still lists Kanagawa.
+  const shifted = (prev, hour) => b2Cycle(prev, sink, [], hour, {
+    area: "東京都",
+    fetchWarnings: bulletinWarnings([], `2026-12-14T${hour}:00:00+09:00`, [tokyoArea, kanagawaArea]),
+  });
+  const switched = await shifted(queued.nextState, "12");
+  assert.equal(switched.configChanged, true);
+  const restored = parseState(serializeState(switched.nextState));
+  assert.equal(restored.ok, true);
+  const later = await shifted(restored.data, "13");
+  assert.equal(later.pendingNotifications, 1);
+  const back = await b2Cycle(later.nextState, sink, [], "14", kanagawa);
+  const next = await b2Cycle(back.nextState, sink, [], "15", kanagawa);
+  assert.equal(next.pendingNotifications, 1);
+  assert.equal(next.nextState.pending[0].attempts, 1);
+  assert.deepEqual(delivered, []);
+});
+
+test("B2: pending issued superseded by a proven clear is dropped, clear delivered", async () => {
+  const { sink, delivered } = b2Sink();
+  const base = await b2Cycle(null, sink, [], "10");
+  sink.down = true;
+  const issued = await b2Cycle(base.nextState, sink, [heavyRain], "11");
+  assert.equal(issued.pendingNotifications, 1);
+  assert.equal(issued.nextState.pending[0].transition.direction, "issued");
+
+  sink.down = false;
+  const cleared = await b2Cycle(issued.nextState, sink, [], "12");
+  // The stale 発表 never arrives after the warning has cleared;
+  // only the 解除 is delivered.
+  assert.deepEqual(delivered, ["解除: 神奈川県: 大雨警報"]);
+  assert.equal(cleared.pendingNotifications, 0);
+  assert.equal(cleared.droppedNotifications, 1);
+});
+
+test("B2: unknown current state holds pending clear, recovery delivers it", async () => {
+  const { sink, delivered } = b2Sink();
+  const base = await b2Cycle(null, sink, [heavyRain], "10");
+  sink.down = true;
+  const cleared = await b2Cycle(base.nextState, sink, [], "11");
+  assert.equal(cleared.nextState.pending[0].attempts, 1);
+
+  // Warnings fetch fails (partial cycle): the queued 解除 is held
+  // -- not sent, not dropped, no attempt charged -- even though
+  // the sink is back.
+  sink.down = false;
+  const logs = [];
+  const unknown = await pollOnce({
+    prev: cleared.nextState,
+    sinks: [sink],
+    fetchWarnings: failFetch(),
+    fetchQuakes: okQuakes([quake1]),
+    now: at("2026-12-14T12:05:00.000Z"),
+    log: (line) => logs.push(line),
+  });
+  assert.equal(unknown.status, "partial");
+  assert.deepEqual(delivered, []);
+  assert.equal(unknown.pendingNotifications, 1);
+  assert.equal(unknown.nextState.pending[0].attempts, 1);
+  assert.equal(unknown.droppedNotifications, 0);
+  assert.match(logs.join("\n"), /held.*current warning state unknown/);
+
+  // Recovery with a covering all-clear bulletin: delivered once.
+  const recovered = await b2Cycle(unknown.nextState, sink, [], "13");
+  assert.deepEqual(delivered, ["解除: 神奈川県: 大雨警報"]);
+  assert.equal(recovered.pendingNotifications, 0);
+});
+
+test("B2: legacy pending clear without generation is held, active proof drops it", async () => {
+  const [clearEvent] = diffState(
+    snapshotState([heavyRain], []),
+    [],
+    [],
+    sources,
+  );
+  assert.equal(clearEvent.kind, "warning-cleared");
+  const legacyEntry = {
+    sink: "flaky",
+    event: clearEvent,
+    attempts: 1,
+    firstFailedAt: "2026-12-14T11:00:00.000Z",
+    lastError: "HTTP 500",
+  };
+  const prevWith = () => ({
+    ...snapshotState([], []),
+    pending: [legacyEntry],
+  });
+  // Legacy state still parses (no transition field).
+  assert.equal(parseState(serializeState(prevWith())).ok, true);
+
+  // Even with a proven all-clear, a legacy clear's generation is
+  // unproven (it may predate a re-issue whose newer clear already
+  // delivered): held until the staleness bound, never delivered.
+  const { sink, delivered } = b2Sink();
+  const logs = [];
+  const held = await pollOnce({
+    prev: prevWith(),
+    sinks: [sink],
+    fetchWarnings: okWarnings([]),
+    fetchQuakes: okQuakes([]),
+    now: at("2026-12-14T12:00:00.000Z"),
+    log: (line) => logs.push(line),
+  });
+  assert.deepEqual(delivered, []);
+  assert.equal(held.pendingNotifications, 1);
+  assert.equal(held.nextState.pending[0].attempts, 1);
+  assert.equal(held.droppedNotifications, 0);
+  assert.match(logs.join("\n"), /held.*generation unproven/);
+
+  // Proven active again: dropped as superseded; only the fresh
+  // 発表 event is delivered, the legacy 解除 never is.
+  const active = await pollOnce({
+    prev: prevWith(),
+    sinks: [sink],
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    now: at("2026-12-14T12:00:00.000Z"),
+    log: () => {},
+  });
+  assert.deepEqual(delivered, ["警報・注意報: 神奈川県: 大雨警報"]);
+  assert.equal(active.pendingNotifications, 0);
+  assert.equal(active.droppedNotifications, 1);
+
+  // Malformed / event-inconsistent transition identity is corrupt
+  // state, fail-closed; a consistent one parses.
+  const malformed = (pending) =>
+    parseState(
+      JSON.stringify({
+        ...snapshotState([], []),
+        warningTransitionSeq: 1,
+        pending,
+      }),
+    ).ok;
+  const identity = {
+    source: "warnings",
+    key: "140000|03",
+    direction: "issued",
+    generation: 1,
+    kindName: "大雨警報",
+    kindCode: "03",
+    areaName: "神奈川県",
+    areaCode: "140000",
+  };
+  assert.equal(malformed([pendingEntry({ transition: identity })]), true);
+  // A transition without the state sequence that assigned it (or
+  // ahead of it) is inconsistent state, fail-closed.
+  assert.equal(
+    parseState(
+      JSON.stringify({
+        ...snapshotState([], []),
+        pending: [pendingEntry({ transition: identity })],
+      }),
+    ).ok,
+    false,
+  );
+  assert.equal(
+    malformed([
+      pendingEntry({ transition: { ...identity, generation: 2 } }),
+    ]),
+    false,
+  );
+  assert.equal(
+    malformed([pendingEntry({ transition: { ...identity, generation: 0 } })]),
+    false,
+  );
+  assert.equal(
+    malformed([
+      pendingEntry({ transition: { ...identity, direction: "cleared" } }),
+    ]),
+    false,
+  );
+  assert.equal(
+    malformed([pendingEntry({ transition: { ...identity, key: "130000|03" } })]),
+    false,
+  );
+  assert.equal(
+    malformed([
+      pendingEntry({ transition: { ...identity, areaCode: "130000" } }),
+    ]),
+    false,
+  );
 });
