@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   DOWNLOAD_TIMEOUT_MS,
   MAX_CSV_BYTES,
+  EXPECTED_CSV_HEADERS,
   convertCsv,
   downloadCsv,
   readBoundedText,
@@ -142,9 +143,10 @@ test("readBoundedText rejects a streamed body over the cap", async () => {
 });
 
 // --- sanity checks (fail-closed beyond empty/>50% drop) ---
-const HEADER =
-  "共通ID,都道府県名及び市町村名,施設・場所名,住所,緯度,経度," +
-  "洪水,崖崩れ、土石流及び地滑り,高潮,地震,津波,大規模な火事,内水氾濫,火山現象";
+// Fixtures use the official per-kind national CSV headers (GSI
+// download page, checked 2026-12-14): emergency rows carry the
+// disaster columns and 備考 only; shelter rows carry
+// その他市町村長が必要と認める事項 / 受入対象者 / 備考 instead.
 const PREFS = [
   "北海道","青森県","岩手県","宮城県","秋田県","山形県","福島県","茨城県","栃木県","群馬県",
   "埼玉県","千葉県","東京都","神奈川県","新潟県","富山県","石川県","福井県","山梨県","長野県",
@@ -152,18 +154,28 @@ const PREFS = [
   "鳥取県","島根県","岡山県","広島県","山口県","徳島県","香川県","愛媛県","高知県","福岡県",
   "佐賀県","長崎県","熊本県","大分県","宮崎県","鹿児島県","沖縄県",
 ];
-const csvFor = (mutate = () => {}) => {
+const csvFor = (kindName = "emergency", mutate = () => {}) => {
+  const header = EXPECTED_CSV_HEADERS[kindName];
   const rows = PREFS.map((pref, i) => {
-    const cells = [
-      `id${i}`, `${pref}市`, `施設${i}`, "住所", "35.0", "139.0",
-      "1", "1", "1", "1", "1", "1", "1", "1",
-    ];
+    const cells = Object.fromEntries(header.map((name) => [name, ""]));
+    Object.assign(cells, {
+      "NO": String(i + 1),
+      "共通ID": `id${i}`,
+      "都道府県名及び市町村名": `${pref}市`,
+      "施設・場所名": `施設${i}`,
+      "住所": "住所",
+      "緯度": "35.0",
+      "経度": "139.0",
+    });
+    if (kindName === "emergency") {
+      for (const name of header.slice(5, 13)) cells[name] = "1";
+    }
     mutate(cells, pref, i);
-    return cells.join(",");
+    return header.map((name) => cells[name]).join(",");
   });
-  return [HEADER, ...rows].join("\n");
+  return [header.join(","), ...rows].join("\n");
 };
-const sanityInput = (emergencyCsv, shelterCsv = csvFor(), existingManifest = null) => {
+const sanityInput = (emergencyCsv, shelterCsv = csvFor("shelter"), existingManifest = null) => {
   const emergency = convertCsv(emergencyCsv, 0, true);
   const shelter = convertCsv(shelterCsv, 1, false);
   const prefectureCounts = {};
@@ -180,7 +192,7 @@ test("validateSanity passes plausible data and reports deltas/skipped/mask", () 
     counts: { emergency: 47, shelter: 47 },
     prefectureCounts: Object.fromEntries(PREFS.map((p) => [p, 2])),
   };
-  const summary = validateSanity(sanityInput(csvFor(), csvFor(), existing));
+  const summary = validateSanity(sanityInput(csvFor(), csvFor("shelter"), existing));
   assert.equal(summary.counts.emergency, 47);
   assert.match(summary.lines.join("\n"), /skippedEmergency=0/);
   assert.match(summary.lines.join("\n"), /disasterMask zero=0/);
@@ -188,9 +200,9 @@ test("validateSanity passes plausible data and reports deltas/skipped/mask", () 
 });
 
 test("validateSanity refuses a vanished/shrunken prefecture", () => {
-  const noTokyo = (cells, pref) => { if (pref === "東京都") cells[1] = "不明市"; };
+  const noTokyo = (cells, pref) => { if (pref === "東京都") cells["都道府県名及び市町村名"] = "不明市"; };
   assert.throws(
-    () => validateSanity(sanityInput(csvFor(noTokyo), csvFor(noTokyo))),
+    () => validateSanity(sanityInput(csvFor("emergency", noTokyo), csvFor("shelter", noTokyo))),
     /東京都 has 0 rows/,
   );
   const existing = {
@@ -200,25 +212,27 @@ test("validateSanity refuses a vanished/shrunken prefecture", () => {
     ),
   };
   assert.throws(
-    () => validateSanity(sanityInput(csvFor(), csvFor(), existing)),
+    () => validateSanity(sanityInput(csvFor(), csvFor("shelter"), existing)),
     /東京都 dropped from 200 to 2/,
   );
 });
 
 test("validateSanity refuses skipped/coordinate/mask format shifts", () => {
-  const swapped = (cells) => { cells[4] = "139.0"; cells[5] = "35.0"; };
+  const swapped = (cells) => { cells["緯度"] = "139.0"; cells["経度"] = "35.0"; };
   assert.throws(
-    () => validateSanity(sanityInput(csvFor(swapped))),
+    () => validateSanity(sanityInput(csvFor("emergency", swapped))),
     /skipped rows surged|dataset is empty/,
   );
-  const circled = (cells) => { for (let i = 6; i < 14; i++) cells[i] = "○"; };
+  const circled = (cells) => {
+    for (const name of EXPECTED_CSV_HEADERS.emergency.slice(5, 13)) cells[name] = "○";
+  };
   assert.throws(
-    () => validateSanity(sanityInput(csvFor(circled))),
+    () => validateSanity(sanityInput(csvFor("emergency", circled))),
     /other than "1"\/"0"\/blank|disasterMask=0 surged|0 designated sites/,
   );
-  const noVolcano = (cells) => { cells[13] = ""; };
+  const noVolcano = (cells) => { cells["火山現象"] = ""; };
   assert.throws(
-    () => validateSanity(sanityInput(csvFor(noVolcano))),
+    () => validateSanity(sanityInput(csvFor("emergency", noVolcano))),
     /火山現象 has 0 designated sites/,
   );
 });
@@ -255,5 +269,128 @@ test("readBoundedText boundary: exactly at cap passes, cap+1 fails", async () =>
       100,
     ),
     /exceeded 100 bytes/,
+  );
+});
+
+// --- A2: kind-specific headers and v2 condition columns ---
+const oneRow = (kindName, fields) => {
+  const header = EXPECTED_CSV_HEADERS[kindName];
+  const cells = Object.fromEntries(header.map((name) => [name, ""]));
+  Object.assign(cells, {
+    "NO": "1",
+    "共通ID": "id-1",
+    "都道府県名及び市町村名": "北海道室蘭市",
+    "施設・場所名": "室蘭市防災センター",
+    "住所": "住所",
+    "緯度": "42.3",
+    "経度": "141.0",
+  }, fields);
+  if (kindName === "emergency") cells["津波"] = "1";
+  // Quote every field so commas/quotes in condition text round-trip.
+  const quote = (v) => `"${String(v).replaceAll('"', '""')}"`;
+  return [header.join(","), header.map((name) => quote(cells[name])).join(",")].join("\n");
+};
+
+test("convertCsv emits v2 rows with verbatim conditions (emergency nulls)", () => {
+  const emergency = convertCsv(
+    oneRow("emergency", { "備考": "津波時は3階以上, 屋上へ" }), 0, true,
+  );
+  const row = emergency.byPref.get("北海道")[0];
+  assert.equal(row.length, 11);
+  assert.deepEqual(row.slice(0, 8), [0, "室蘭市防災センター", "住所", 42.3, 141, 16, "室蘭市", "id-1"]);
+  assert.deepEqual(row.slice(8), ["津波時は3階以上, 屋上へ", null, null]);
+  assert.deepEqual(emergency.conditionCounts, {
+    remarks: 1, acceptedPersons: null, mayorNotes: null,
+  });
+
+  // CSV order is その他… before 受入対象者; the v2 row order is
+  // remarks / acceptedPersons / mayorNotes. Blank stays "" (記載なし),
+  // whitespace-only text is preserved verbatim but not counted stated.
+  const shelter = convertCsv(
+    oneRow("shelter", {
+      "備考": " ",
+      "受入対象者": "要配慮者",
+      "その他市町村長が必要と認める事項": "",
+    }), 1, false,
+  );
+  const shelterRow = shelter.byPref.get("北海道")[0];
+  assert.deepEqual(shelterRow.slice(8), [" ", "要配慮者", ""]);
+  assert.deepEqual(shelter.conditionCounts, {
+    remarks: 0, acceptedPersons: 1, mayorNotes: 0,
+  });
+});
+
+test("convertCsv reads by header name even if columns are reordered", () => {
+  const header = [...EXPECTED_CSV_HEADERS.shelter].reverse();
+  const cells = Object.fromEntries(header.map((name) => [name, ""]));
+  Object.assign(cells, {
+    "共通ID": "id-2", "都道府県名及び市町村名": "北海道旭川市",
+    "施設・場所名": "旭川市立北光小学校保健室", "住所": "住所",
+    "緯度": "43.7", "経度": "142.3", "受入対象者": "要配慮者",
+  });
+  const csv = [header.join(","), header.map((name) => cells[name]).join(",")].join("\n");
+  const row = convertCsv(csv, 1, false).byPref.get("北海道")[0];
+  assert.deepEqual(row.slice(8), ["", "要配慮者", ""]);
+});
+
+test("convertCsv fails closed on missing/duplicated/unexpected columns", () => {
+  const drop = (kindName, name) => {
+    const header = EXPECTED_CSV_HEADERS[kindName].filter((n) => n !== name);
+    return [header.join(","), header.map(() => "").join(",")].join("\n");
+  };
+  assert.throws(
+    () => convertCsv(drop("emergency", "備考"), 0, true),
+    /missing required column.*備考/,
+  );
+  assert.throws(
+    () => convertCsv(drop("shelter", "受入対象者"), 1, false),
+    /missing required column.*受入対象者/,
+  );
+  // The shelter schema fed as emergency (and vice versa) is a kind
+  // mix-up, not data to convert with zero masks / dropped conditions.
+  assert.throws(() => convertCsv(csvFor("shelter"), 0, true), /missing required column/);
+  assert.throws(() => convertCsv(csvFor("emergency"), 1, false), /missing required column|unexpected column/);
+  const dupHeader = [...EXPECTED_CSV_HEADERS.shelter, "備考"];
+  assert.throws(
+    () => convertCsv([dupHeader.join(","), dupHeader.map(() => "").join(",")].join("\n"), 1, false),
+    /duplicates column: 備考/,
+  );
+  const extraHeader = [...EXPECTED_CSV_HEADERS.shelter, "新しい項目"];
+  assert.throws(
+    () => convertCsv([extraHeader.join(","), extraHeader.map(() => "").join(",")].join("\n"), 1, false),
+    /unexpected column.*新しい項目/,
+  );
+  assert.throws(() => convertCsv("", 0, true), /no header row/);
+  assert.throws(() => convertCsv(csvFor(), 2, false), /unknown shelter kind/);
+  assert.throws(() => convertCsv(csvFor("shelter"), 1, true), /does not match kind/);
+});
+
+test("convertCsv fails closed on short or long records", () => {
+  const header = EXPECTED_CSV_HEADERS.emergency;
+  const cells = header.map(() => "");
+  assert.throws(
+    () => convertCsv([header.join(","), cells.slice(0, -1).join(",")].join("\n"), 0, true),
+    /record 2 has 16 fields, expected 17/,
+  );
+  assert.throws(
+    () => convertCsv([header.join(","), [...cells, "余分"].join(",")].join("\n"), 0, true),
+    /record 2 has 18 fields, expected 17/,
+  );
+});
+
+test("validateSanity reports condition non-blank counts per kind/field", () => {
+  const emergencyCsv = csvFor("emergency", (cells, pref) => {
+    if (pref === "北海道") cells["備考"] = "3階以上";
+  });
+  const shelterCsv = csvFor("shelter", (cells, pref) => {
+    if (pref === "北海道") {
+      cells["受入対象者"] = "要配慮者";
+      cells["その他市町村長が必要と認める事項"] = "市長が認める者";
+    }
+  });
+  const summary = validateSanity(sanityInput(emergencyCsv, shelterCsv));
+  assert.match(
+    summary.lines.join("\n"),
+    /condition non-blank emergency\.remarks=1 shelter\.remarks=0 shelter\.acceptedPersons=1 shelter\.mayorNotes=1/,
   );
 });

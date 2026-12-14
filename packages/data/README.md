@@ -39,10 +39,19 @@ const kanagawa = loadPrefectureRows("14");
 if (kanagawa.ok) console.log(kanagawa.data.prefecture, kanagawa.data.rows.length);
 ```
 
-行フォーマットは
+行フォーマットは版付きです。先頭8列
 `[kind(0=指定緊急避難場所, 1=指定避難所), 名称, 住所, 緯度, 経度, 災害種別マスク, 市区町村, 全国共通ID]`
-です。詳細は `data/manifest.json` の `rowFormat` / `disasterMaskOrder`
-を参照してください。
+の意味は全版で共通で、v2（11列）では末尾に指定ごとの条件
+`[備考, 受入対象者, その他市町村長が必要と認める事項]` が出典CSVの
+原文のまま付きます（空文字＝原票空欄で「記載なし」、`null`＝その
+指定種別に項目自体がない制度上の対象外。受入対象者とその他事項は
+指定避難所のみ）。現在同梱中のデータは v1（条件未収録）で、更新
+スクリプト（`scripts/update-data.mjs`）は種類別の公式ヘッダーを
+検証したうえで v2 を生成します。版は `data/manifest.json` の
+`rowFormatVersion` / `rowFormat` と各県ファイルの
+`rowFormatVersion` で宣言され、manifest と県ファイルの世代が
+食い違うデータは読み込み時に拒否されます。条件の原文は利用可否や
+開設中を意味しません。
 
 ## ペット同行可否オーバーレイ（`data/pet-status.json`）
 
