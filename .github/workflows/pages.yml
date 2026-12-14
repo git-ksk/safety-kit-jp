@@ -96,8 +96,17 @@ jobs:
           test -f _site/app/service-worker.js
           test -f _site/app/manifest.webmanifest
           test -f _site/app/data/manifest.json
-          # 47 prefecture files + manifest, and no pet overlay.
-          [ "$(find _site/app/data -name '*.json' | wc -l | tr -d ' ')" -eq 48 ]
+          # Legacy path: 47 prefecture files + manifest, and no pet
+          # overlay. A v2 generation additionally ships the same set
+          # under data/v2/ (old shells keep reading the v1 legacy
+          # path); anything else under data/ fails closed.
+          [ "$(find _site/app/data -maxdepth 1 -name '*.json' | wc -l | tr -d ' ')" -eq 48 ]
+          if [ -d _site/app/data/v2 ]; then
+            [ "$(find _site/app/data/v2 -maxdepth 1 -name '*.json' | wc -l | tr -d ' ')" -eq 48 ]
+            [ "$(find _site/app/data -name '*.json' | wc -l | tr -d ' ')" -eq 96 ]
+          else
+            [ "$(find _site/app/data -name '*.json' | wc -l | tr -d ' ')" -eq 48 ]
+          fi
           test ! -e _site/app/data/pet-status.json
           test ! -e _site/test
           # The published app must be the isolated shelters-only shell,

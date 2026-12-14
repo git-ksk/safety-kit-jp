@@ -128,8 +128,11 @@ test("PWA build agrees with the updater on which dates belong to one generation"
     assert.match(existing.stderr, /outside the expected PWA build layout/);
     assert.equal(readFileSync(join(unrelated, "notes.txt"), "utf8"), "unrelated");
 
-    // A matching v2 generation builds, and each prefecture file
-    // carries its row-format version alongside the generation date.
+    // A matching v2 generation builds generation-separated (A2):
+    // full 11-column rows under data/v2/, while the legacy data/
+    // path old shells fetch carries only the v1 projection of the
+    // same generation (condition columns dropped, never rewritten
+    // as 記載なし), with matching counts and retrievedAt.
     for (const pref of PREFECTURES) {
       save(`${pref.code}.json`, {
         prefecture: pref.name, code: pref.code, retrievedAt, rowFormatVersion: 2,
@@ -139,10 +142,28 @@ test("PWA build agrees with the updater on which dates belong to one generation"
     save("manifest.json", { ...manifest, rowFormatVersion: 2 });
     const outV2 = join(root, "output-v2");
     execFileSync(process.execPath, [args[0], "--shelters-only", "--out", outV2], { stdio: "pipe" });
-    const builtV2 = JSON.parse(readFileSync(join(outV2, "data", "01.json"), "utf8"));
+    const builtV2 = JSON.parse(readFileSync(join(outV2, "data", "v2", "01.json"), "utf8"));
     assert.equal(builtV2.rowFormatVersion, 2);
     assert.equal(builtV2.rows[0].length, 11);
     assert.equal(builtV2.rows[0][8], "備考");
+    const builtLegacy = JSON.parse(readFileSync(join(outV2, "data", "01.json"), "utf8"));
+    assert.equal(builtLegacy.rowFormatVersion, 1);
+    assert.deepEqual(builtLegacy.rows, [[0, "架空施設", "架空住所", 35, 139, 1, "", ""]]);
+    assert.equal(builtLegacy.retrievedAt, retrievedAt);
+    const legacyManifest = JSON.parse(readFileSync(join(outV2, "data", "manifest.json"), "utf8"));
+    assert.equal(legacyManifest.rowFormatVersion, 1);
+    assert.equal(legacyManifest.retrievedAt, retrievedAt);
+    assert.deepEqual(legacyManifest.counts, manifest.counts);
+    const v2ManifestBuilt = JSON.parse(readFileSync(join(outV2, "data", "v2", "manifest.json"), "utf8"));
+    assert.equal(v2ManifestBuilt.rowFormatVersion, 2);
+    // Rebuilding over a v2 output is a known layout; a stray file
+    // inside data/v2/ is not, and must not be silently discarded.
+    execFileSync(process.execPath, [args[0], "--shelters-only", "--out", outV2], { stdio: "pipe" });
+    writeFileSync(join(outV2, "data", "v2", "notes.txt"), "keep this");
+    const strayV2 = spawnSync(process.execPath, [args[0], "--shelters-only", "--out", outV2], { encoding: "utf8" });
+    assert.equal(strayV2.status, 1);
+    assert.match(strayV2.stderr, /outside the expected PWA build layout/);
+    assert.equal(readFileSync(join(outV2, "data", "v2", "notes.txt"), "utf8"), "keep this");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

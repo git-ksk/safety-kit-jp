@@ -4,6 +4,9 @@
  *   dist/index.html, app.js, logic.js, style.css, manifest.webmanifest,
  *   service-worker.js, icons/   (app shell, from ../public)
  *   dist/data/manifest.json + dist/data/01.json..47.json
+ *                               (legacy v1 path old shells fetch)
+ *   dist/data/v2/manifest.json + dist/data/v2/01.json..47.json
+ *                               (only for a v2 generation; full rows)
  *   dist/data/pet-status.json   (pet-accompaniment overlay)
  *                               (copied from @safety-kit-jp/data)
  *
@@ -102,7 +105,17 @@ function knownBuildLayout(outDir) {
       const expected = new Set(["manifest.json", "pet-status.json", ...PREFECTURES.map(p => `${p.code}.json`)]);
       const files = readdirSync(join(outDir, "data"), { withFileTypes: true });
       if (!files.some(file => file.name === "manifest.json") ||
-          files.some(file => !file.isFile() || !expected.has(file.name))) return false;
+          files.some(file => file.name === "v2"
+            ? !file.isDirectory()
+            : !file.isFile() || !expected.has(file.name))) return false;
+      // A previous v2 build's versioned set is a known layout only
+      // when complete: manifest + 47 prefecture files, nothing else.
+      if (files.some(file => file.name === "v2")) {
+        const v2Expected = new Set(["manifest.json", ...PREFECTURES.map(p => `${p.code}.json`)]);
+        const v2Files = readdirSync(join(outDir, "data", "v2"), { withFileTypes: true });
+        if (v2Files.length !== v2Expected.size ||
+            v2Files.some(file => !file.isFile() || !v2Expected.has(file.name))) return false;
+      }
     } else {
       const inShell = join(publicDir, entry.name);
       if (!existsEntry(inShell)) return false;
@@ -305,8 +318,31 @@ function assemble(outDir, dataDir, manifest, petParsed, sheltersOnly) {
   mkdirSync(join(outDir, "data"), { recursive: true });
   cpSync(publicDir, outDir, { recursive: true });
   if (sheltersOnly) prepareSheltersOnlyShell(outDir);
-  writeFileSync(join(outDir, "data", "manifest.json"), JSON.stringify(manifest));
+  const manifestVersion =
+    manifest.rowFormatVersion === undefined ? 1 : manifest.rowFormatVersion;
+  // Generation-separated distribution (A2): data/ is the legacy path
+  // old shells fetch, so it always carries v1 rows. A v2 generation
+  // additionally ships its full rows under data/v2/; the legacy copy
+  // is a projection that drops only the condition columns (old
+  // shells read them as 未収録, never as 記載なし), so an old shell
+  // can never be handed 11-column rows it cannot describe. Counts,
+  // attribution and retrievedAt stay identical across both paths:
+  // they describe the same generation.
+  const legacyManifest = manifestVersion === 2
+    ? {
+        ...manifest,
+        rowFormatVersion: 1,
+        rowFormat:
+          "[kind(0=指定緊急避難場所,1=指定避難所), name, address, lat, lon, disasterMask, municipality, commonId]",
+      }
+    : manifest;
+  writeFileSync(join(outDir, "data", "manifest.json"), JSON.stringify(legacyManifest));
   let dataBytes = statSync(join(outDir, "data", "manifest.json")).size;
+  if (manifestVersion === 2) {
+    mkdirSync(join(outDir, "data", "v2"), { recursive: true });
+    writeFileSync(join(outDir, "data", "v2", "manifest.json"), JSON.stringify(manifest));
+    dataBytes += statSync(join(outDir, "data", "v2", "manifest.json")).size;
+  }
   if (petParsed) {
     writeFileSync(join(outDir, "data", "pet-status.json"), JSON.stringify(petParsed));
     dataBytes += statSync(join(outDir, "data", "pet-status.json")).size;
@@ -326,10 +362,21 @@ function assemble(outDir, dataDir, manifest, petParsed, sheltersOnly) {
       prefecture,
       code,
       retrievedAt: manifest.retrievedAt,
-      rowFormatVersion: manifest.rowFormatVersion === undefined ? 1 : manifest.rowFormatVersion,
-      rows,
+      rowFormatVersion: 1,
+      rows: manifestVersion === 2 ? rows.map((row) => row.slice(0, 8)) : rows,
     }));
     dataBytes += statSync(dest).size;
+    if (manifestVersion === 2) {
+      const v2Dest = join(outDir, "data", "v2", `${pref.code}.json`);
+      writeFileSync(v2Dest, JSON.stringify({
+        prefecture,
+        code,
+        retrievedAt: manifest.retrievedAt,
+        rowFormatVersion: 2,
+        rows,
+      }));
+      dataBytes += statSync(v2Dest).size;
+    }
   }
 
   assertBuildCounts(manifest, emergency, shelter);
