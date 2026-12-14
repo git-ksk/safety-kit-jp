@@ -16,6 +16,7 @@ import {
   formatEventMessage,
   loadStateFile,
   MAX_PENDING_ATTEMPTS,
+  MAX_PENDING_NOTIFICATIONS,
   normalizeWatchConfig,
   parseRegisteredPlace,
   parseState,
@@ -816,6 +817,12 @@ const pendingEntry = (over = {}) => {
   };
 };
 const at = (iso) => () => new Date(iso);
+// B2: per-reason drop counts must always sum to the total.
+const droppedReasonSum = (outcome) =>
+  Object.values(outcome.droppedNotificationsByReason).reduce(
+    (sum, n) => sum + n,
+    0,
+  );
 
 test("pollOnce: failed notification is queued and retried only to the failed sink", async () => {
   let down = true;
@@ -911,6 +918,8 @@ test("pollOnce: pending gives up after max attempts, stale and unconfigured hand
     log: () => {},
   });
   assert.equal(gaveUp.droppedNotifications, 1);
+  assert.equal(gaveUp.droppedNotificationsByReason["attempts-exhausted"], 1);
+  assert.equal(droppedReasonSum(gaveUp), gaveUp.droppedNotifications);
   assert.equal(gaveUp.pendingNotifications, 0);
   assert.equal(gaveUp.sinkFailures.length, 1);
   assert.equal(gaveUp.nextState.pending, undefined);
@@ -939,7 +948,34 @@ test("pollOnce: pending gives up after max attempts, stale and unconfigured hand
     log: () => {},
   });
   assert.equal(stale.droppedNotifications, 1);
+  assert.equal(stale.droppedNotificationsByReason.stale, 1);
+  assert.equal(droppedReasonSum(stale), stale.droppedNotifications);
   assert.equal(stale.pendingNotifications, 0);
+
+  // Queue cap: an over-full outbox (sink unconfigured, so nothing
+  // retries) drops the oldest entries, counted as queue-full.
+  const overFull = await pollOnce({
+    prev: {
+      ...snapshotState([heavyRain], []),
+      pending: Array.from(
+        { length: MAX_PENDING_NOTIFICATIONS + 2 },
+        (_, i) => {
+          const entry = pendingEntry();
+          return { ...entry, event: { ...entry.event, title: `queued-${i}` } };
+        },
+      ),
+    },
+    sinks: [createStdoutSink(() => {})],
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    now: at("2026-12-09T01:00:00.000Z"),
+    log: () => {},
+  });
+  assert.equal(overFull.pendingNotifications, MAX_PENDING_NOTIFICATIONS);
+  assert.equal(overFull.droppedNotifications, 2);
+  assert.equal(overFull.droppedNotificationsByReason["queue-full"], 2);
+  assert.equal(droppedReasonSum(overFull), overFull.droppedNotifications);
+  assert.equal(overFull.nextState.pending[0].event.title, "queued-2");
 
   // Malformed outbox entries are a corrupt state file, fail-closed.
   const malformed = (pending) =>
@@ -5390,6 +5426,13 @@ test("normal poll does not deliver or retry diff-only weather events", async () 
       assert.ok(sent.some((line) => line.includes(ordinaryEvent.title)));
       assert.ok(sent.every((line) => !line.includes(tornadoEvent.title) && !line.includes(rainEvent.title)));
       assert.equal(outcome.droppedNotifications, 2);
+      assert.equal(outcome.droppedNotificationsByReason["disabled-source"], 2);
+      assert.equal(droppedReasonSum(outcome), outcome.droppedNotifications);
+    }
+    if (dryRun) {
+      // Dry-run would-drop is logged only; nothing is counted.
+      assert.equal(outcome.droppedNotifications, 0);
+      assert.equal(droppedReasonSum(outcome), 0);
     }
   }
 });
@@ -6421,6 +6464,8 @@ test("B2: clear fails twice, re-issue succeeds, stale clear never delivered afte
   assert.equal(reissued.pendingNotifications, 0);
   assert.equal(reissued.nextState.pending, undefined);
   assert.equal(reissued.droppedNotifications, 1);
+  assert.equal(reissued.droppedNotificationsByReason.superseded, 1);
+  assert.equal(droppedReasonSum(reissued), reissued.droppedNotifications);
   assert.match(logs.join("\n"), /dropping superseded pending notification/);
 
   // Restart from the persisted state: the old clear stays gone.

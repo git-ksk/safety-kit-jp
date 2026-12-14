@@ -244,6 +244,8 @@ const SURFACE = {
     ],
     types: [
       "CommandRunner",
+      "DroppedNotificationReason",
+      "DroppedNotificationsByReason",
       "HttpSinkOptions",
       "NotificationSink",
       "NotificationUrgency",

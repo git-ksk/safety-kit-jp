@@ -5678,6 +5678,39 @@ export interface SkippedNotification {
   urgency?: NotificationUrgency;
 }
 
+/**
+ * Why a pending notification was given up on this cycle:
+ * "disabled-source" (diff-only source whose delivery is gated off),
+ * "stale" (older than MAX_PENDING_AGE_MS), "superseded" (a newer
+ * warning transition makes it moot), "attempts-exhausted"
+ * (MAX_PENDING_ATTEMPTS reached), "queue-full" (oldest entry pushed
+ * out at MAX_PENDING_NOTIFICATIONS). Held entries (destination
+ * changed / current state unknown / sink unconfigured) are NOT
+ * drops: they stay queued and are not counted here.
+ */
+export type DroppedNotificationReason =
+  | "disabled-source"
+  | "stale"
+  | "superseded"
+  | "attempts-exhausted"
+  | "queue-full";
+
+/** Per-reason drop counts; every reason is always present. */
+export type DroppedNotificationsByReason = Record<
+  DroppedNotificationReason,
+  number
+>;
+
+function noDroppedNotifications(): DroppedNotificationsByReason {
+  return {
+    "disabled-source": 0,
+    stale: 0,
+    superseded: 0,
+    "attempts-exhausted": 0,
+    "queue-full": 0,
+  };
+}
+
 export interface PollOutcome {
   /**
    * "ok": all sources fetched. "partial": at least one source
@@ -5703,6 +5736,12 @@ export interface PollOutcome {
   pendingNotifications: number;
   /** Pending notifications given up on this cycle (always logged). */
   droppedNotifications: number;
+  /**
+   * droppedNotifications broken down by reason; the values always
+   * sum to droppedNotifications. Dry-run drops nothing (would-drop
+   * is only logged), so every count is 0 there.
+   */
+  droppedNotificationsByReason: DroppedNotificationsByReason;
   /**
    * True when the previous state was taken under a different
    * area/minScale configuration (or a pre-binding state with unknown
@@ -5958,6 +5997,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       skippedCount: 0,
       pendingNotifications: Array.isArray(prev?.pending) ? prev.pending.length : 0,
       droppedNotifications: 0,
+      droppedNotificationsByReason: noDroppedNotifications(),
       configChanged: false,
       quakeWindowGap: false,
       errors: [`invalid configuration: ${invalid}`],
@@ -6019,6 +6059,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       skippedCount: 0,
       pendingNotifications: options.prev?.pending?.length ?? 0,
       droppedNotifications: 0,
+      droppedNotificationsByReason: noDroppedNotifications(),
       configChanged: false,
       quakeWindowGap: false,
       errors: [`invalid configuration: ${message}`],
@@ -6311,6 +6352,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       skippedCount: 0,
       pendingNotifications: options.prev?.pending?.length ?? 0,
       droppedNotifications: 0,
+      droppedNotificationsByReason: noDroppedNotifications(),
       configChanged: false,
       quakeWindowGap: false,
       errors,
@@ -7198,6 +7240,11 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     event.urgency !== undefined &&
     URGENCY_RANK[event.urgency] < URGENCY_RANK[sink.minUrgency];
   let droppedNotifications = 0;
+  const droppedNotificationsByReason = noDroppedNotifications();
+  const recordDrop = (reason: DroppedNotificationReason) => {
+    droppedNotifications++;
+    droppedNotificationsByReason[reason]++;
+  };
   const pending: PendingNotification[] = [];
 
   // A sink must return failures as values, but a buggy/custom sink may
@@ -7237,7 +7284,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     if (entry.event.kind !== "tornado" && entry.event.kind !== "short-heavy-rain" && entry.event.kind !== "volcano") {
       return true;
     }
-    if (!options.dryRun) droppedNotifications++;
+    if (!options.dryRun) recordDrop("disabled-source");
     log(`[watch] ${options.dryRun ? "(dry-run) would discard" : "discarding"} pending notification for disabled source: ${entry.event.kind}`);
     return false;
   });
@@ -7301,7 +7348,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     for (const entry of carried) {
       const ageMs = now.getTime() - Date.parse(entry.firstFailedAt);
       if (!Number.isFinite(ageMs) || ageMs > MAX_PENDING_AGE_MS) {
-        droppedNotifications++;
+        recordDrop("stale");
         log(
           `[watch] dropping stale pending notification for sink ${entry.sink} ` +
           `"${entry.event.title}" (first failed ${entry.firstFailedAt})`,
@@ -7313,7 +7360,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         // Superseded by a newer transition / proven stale against
         // the current bulletin: expire it without a delivery
         // attempt, whatever the sink configuration is now.
-        droppedNotifications++;
+        recordDrop("superseded");
         log(
           `[watch] dropping superseded pending notification for sink ` +
             `${entry.sink} (${verdict.reason}): "${entry.event.title}"`,
@@ -7375,7 +7422,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       const attempts = entry.attempts + 1;
       sinkFailures.push({ sink: entry.sink, eventTitle: entry.event.title, error });
       if (attempts >= MAX_PENDING_ATTEMPTS) {
-        droppedNotifications++;
+        recordDrop("attempts-exhausted");
         log(
           `[watch] giving up on notification to sink ${entry.sink} ` +
           `"${entry.event.title}" after ${attempts} attempts: ${error}`,
@@ -7502,7 +7549,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   if (!options.dryRun) {
     while (pending.length > MAX_PENDING_NOTIFICATIONS) {
       const dropped = pending.shift() as PendingNotification;
-      droppedNotifications++;
+      recordDrop("queue-full");
       log(
         `[watch] pending queue full (${MAX_PENDING_NOTIFICATIONS}); dropping ` +
         `oldest notification for sink ${dropped.sink} "${dropped.event.title}"`,
@@ -7521,6 +7568,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     skippedCount: skippedNotifications.length,
     pendingNotifications: options.dryRun ? carried.length : pending.length,
     droppedNotifications,
+    droppedNotificationsByReason,
     configChanged,
     quakeWindowGap,
     errors,
@@ -7657,7 +7705,7 @@ export async function watchLoop(
         `${outcome.typhoonsStaleOnly ? " (typhoons stale-only; current state unknown)" : ""}` +
         `${outcome.typhoonsUncheckedSlots?.length ? ` (typhoon coverage incomplete: ${outcome.typhoonsUncheckedSlots.join(",")})` : ""}` +
         `${outcome.pendingNotifications ? ` pending=${outcome.pendingNotifications}` : ""}` +
-        `${outcome.droppedNotifications ? ` dropped=${outcome.droppedNotifications}` : ""}` +
+        `${outcome.droppedNotifications ? ` dropped=${outcome.droppedNotifications}(${Object.entries(outcome.droppedNotificationsByReason).filter(([, n]) => n > 0).map(([reason, n]) => `${reason}=${n}`).join(",")})` : ""}` +
         `${outcome.baseline ? " (baseline)" : ""}` +
         `${outcome.configChanged ? " (config-changed, re-baselined)" : ""}` +
         `${outcome.quakeWindowGap ? " (quake-window-gap)" : ""}` +
