@@ -454,3 +454,22 @@ test("downloadCsvBytes preserves raw bytes and downloadCsv decodes them", async 
   const text = await downloadCsv("https://example.invalid/x.csv", fetchImpl);
   assert.equal(text.replace(/^\uFEFF/, ""), "a\n");
 });
+
+test("v2 change detection treats changes to each original condition as an update", () => {
+  const original = [1, "合成施設", "合成住所", 43, 141, 0, "合成市", "S1", "3階以上", "要配慮者", "事前連絡"];
+  const datedBundle = {
+    existingManifest: manifest({ rowFormatVersion: 2, counts: { emergency: 0, shelter: 1 } }),
+    nextManifest: manifest({ retrievedAt: nextDate, rowFormatVersion: 2, counts: { emergency: 0, shelter: 1 } }),
+  };
+  const encoded = (retrievedAt, rows) => JSON.stringify({ code: "01", retrievedAt, rowFormatVersion: 2, rows });
+  const existingFiles = [encoded(datedBundle.existingManifest.retrievedAt, [original])];
+  const isUnchanged = (row) => isDataUnchanged({
+    ...datedBundle, existingFiles, nextFiles: [encoded(nextDate, [row])],
+  });
+  assert.equal(isUnchanged(original), true, "timestamps alone do not update data");
+  for (const [column, text] of [[8, "4階以上"], [9, "高齢者"], [10, "事前登録"]]) {
+    const edited = [...original];
+    edited[column] = text;
+    assert.equal(isUnchanged(edited), false, "changed condition column " + column);
+  }
+});

@@ -1067,3 +1067,38 @@ test("get_river_flood_forecasts rejects invalid arguments without fetching and p
   assert.equal(missing.result.isError, true);
   assert.equal(missing.result.structuredContent.error.kind, "unavailable");
 });
+
+test("get_tsunami distinguishes an unresolved local result from an unavailable operational bulletin", async () => {
+  const data = {
+    state: "no-bulletin-in-feed",
+    globalState: "no-bulletin-in-feed",
+    filteredState: "unknown",
+    areaFilter: {
+      query: "宮城県", matchedAreas: [], state: "unknown",
+      gradeCounts: {}, unresolved: true,
+    },
+    hasUnknownGrade: false,
+    gradeCounts: {},
+    skippedNonOperational: 1,
+    feedCoverage: { entriesChecked: 2 },
+  };
+  const error = { kind: "parse", code: "tsunami-bulletin-unavailable", message: "Fixture bulletin unavailable" };
+  const request = req(42, "tools/call", { name: "get_tsunami", arguments: { area: "宮城県", limit: 1 } });
+  for (const result of [
+    { ok: true, data, source, disclaimer: DISCLAIMER },
+    { ok: false, error, source, disclaimer: DISCLAIMER },
+  ]) {
+    const { result: tool } = await handleMessage(
+      request, {
+        ...deps,
+        getTsunami: async (options) => {
+          assert.deepEqual(options, { area: "宮城県" });
+          return structuredClone(result);
+        },
+      },
+    );
+    assert.equal(tool.isError, !result.ok);
+    assert.deepEqual(tool.structuredContent, result);
+    assert.deepEqual(JSON.parse(tool.content[0].text), result);
+  }
+});

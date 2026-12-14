@@ -1095,6 +1095,14 @@ test("getWarnings orders Atom candidates and refuses a newest training bulletin"
   assert.match(notOperational.error.message, /not operational/);
   assert.deepEqual(seen.splice(0), ["/developer/xml/feed/regular.xml", "/current.xml"]);
 
+  const tied = entry("other.xml", "2026-12-09T00:00:00Z");
+  for (const feed of [current + tied, tied + current]) {
+    const conflict = await get(feed, { "/current.xml": normal, "/other.xml": normal });
+    assert.equal(conflict.ok, false);
+    assert.equal(conflict.error.kind, "parse");
+    assert.deepEqual(seen.splice(0), ["/developer/xml/feed/regular.xml"]);
+  }
+
   const unordered = await get(entry("unknown.xml", "invalid") + current, {});
   assert.equal(unordered.ok, false);
   assert.deepEqual(seen, ["/developer/xml/feed/regular.xml"]);
