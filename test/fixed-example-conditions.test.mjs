@@ -9,10 +9,9 @@
 // merged by facility or commonId) and the v1 projection of the same row
 // reads 未収録, never 記載なし.
 //
-// Expectations are derived from the bundled row itself (exact verbatim
-// text must reach each surface), plus a key substring per example
-// （階以上 / 要配慮者） so a data update that drops or waters down the
-// condition fails here for human review instead of passing silently.
+// Freeze the accepted source text independently of the bundle. An official
+// correction may require updating this evidence after checking its source;
+// words like 「階以上」 alone do not protect the hazard or floor.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -38,26 +37,26 @@ const cli = join(root, "packages/cli/dist/cli.js");
 // source, proving conditions are not smeared across designations.
 const EXAMPLES = [
   {
-    code: "01", kind: 0, name: "室蘭市防災センター", municipality: "室蘭市",
-    field: "remarks", column: 8, label: "備考", key: "階以上",
+    code: "01", kind: 0, name: "室蘭市防災センター", id: "E0120500143201", municipality: "室蘭市",
+    field: "remarks", column: 8, label: "備考", expected: "津波災害は３階以上",
   },
   {
-    code: "01", kind: 0, name: "北高校（体育館等）", municipality: "帯広市",
-    field: "remarks", column: 8, label: "備考", key: "階以上",
+    code: "01", kind: 0, name: "北高校（体育館等）", id: "E0120700005202", municipality: "帯広市",
+    field: "remarks", column: 8, label: "備考", expected: "洪水時：２階以上に避難",
     sibling: "北高校（校庭）",
   },
   {
-    code: "01", kind: 1, name: "旭川市立北光小学校（保健室）", municipality: "旭川市",
-    field: "acceptedPersons", column: 9, label: "受入対象者", key: "要配慮者",
+    code: "01", kind: 1, name: "旭川市立北光小学校（保健室）", id: "E0120400062121", municipality: "旭川市",
+    field: "acceptedPersons", column: 9, label: "受入対象者", expected: "要配慮者",
     sibling: "旭川市立北光小学校",
   },
   {
-    code: "07", kind: 1, nameIncludes: "ときわ荘", municipality: "田村市",
-    field: "acceptedPersons", column: 9, label: "受入対象者", key: "要配慮者",
+    code: "07", kind: 1, nameIncludes: "ときわ荘", id: "E0721100056121", municipality: "田村市",
+    field: "acceptedPersons", column: 9, label: "受入対象者", expected: "要配慮者",
   },
   {
-    code: "07", kind: 1, nameIncludes: "花音", municipality: "田村市",
-    field: "acceptedPersons", column: 9, label: "受入対象者", key: "要配慮者",
+    code: "07", kind: 1, nameIncludes: "花音", id: "E0721100057121", municipality: "田村市",
+    field: "acceptedPersons", column: 9, label: "受入対象者", expected: "要配慮者",
   },
 ];
 
@@ -100,14 +99,11 @@ function runCli(row, extra) {
 for (const example of EXAMPLES) {
   test(`fixed example ${example.municipality} ${example.name ?? example.nameIncludes} keeps its ${example.label} on CLI/MCP/PWA`, async () => {
     const row = findRow(example);
+    assert.equal(row[7], example.id, "the official designation ID must not silently change");
     assert.equal(row.length, 11, "bundled row must be v2 (condition columns present)");
     const text = row[example.column];
-    assert.equal(typeof text, "string");
-    assert.ok(
-      text.includes(example.key),
-      `${row[1]}: ${example.label} ${JSON.stringify(text)} must still state ${example.key}`,
-    );
-    const stated = { status: "stated", text };
+    assert.equal(text, example.expected, `${row[1]}: source condition changed; verify the current official CSV before updating this expectation`);
+    const stated = { status: "stated", text: example.expected };
     const siblingRow = example.sibling ? findRow(example, example.sibling) : null;
     if (siblingRow) {
       assert.equal(
@@ -152,6 +148,11 @@ for (const example of EXAMPLES) {
     );
     assert.ok(mcpHit, `MCP must return ${row[1]} (${row[7]})`);
     assert.deepEqual(mcpHit.conditions[example.field], stated);
+    if (siblingRow) {
+      const siblingHit = res.result.structuredContent.data.hits.find((h) => h.commonId === siblingRow[7]);
+      assert.ok(siblingHit, `MCP must return sibling ${example.sibling}`);
+      assert.deepEqual(siblingHit.conditions[example.field], { status: "not-stated" });
+    }
 
     // PWA: GPS search, facility-group heading, and GPS-less browse over
     // the real prefecture file.
@@ -161,6 +162,12 @@ for (const example of EXAMPLES) {
     const pwaHit = hits.find((h) => h.commonId === row[7]);
     assert.ok(pwaHit, `PWA search must return ${row[1]} (${row[7]})`);
     assert.deepEqual(pwaHit.conditions[example.field], stated);
+    if (siblingRow) {
+      const siblingHit = hits.find((h) => h.commonId === siblingRow[7]);
+      assert.ok(siblingHit, `PWA search must return sibling ${example.sibling}`);
+      assert.deepEqual(siblingHit.conditions[example.field], { status: "not-stated" });
+      assert.ok(!designationConditionsLabel(siblingHit).includes(text));
+    }
     assert.ok(
       designationConditionsLabel(pwaHit).includes(`${example.label}: ${text}`),
       "PWA hit label must show the verbatim condition",
@@ -172,7 +179,7 @@ for (const example of EXAMPLES) {
     assert.ok(group, `PWA grouped search must include ${row[1]}`);
     assert.ok(
       groupConditionsSummaryLabel(group.members).includes(`${example.label}: ${text}`),
-      "PWA group heading must surface the condition even if another designation is nearest",
+      "PWA group heading must surface the condition for the fixture search",
     );
     const browse = browseRecords(records, {
       query: `${example.municipality} ${row[1]}`, limit: 20,
