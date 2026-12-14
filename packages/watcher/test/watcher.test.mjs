@@ -3009,6 +3009,23 @@ test("tsunami: new active bulletin notifies once, dedupes on re-poll, qualitativ
   assert.deepEqual((await tsunamiCycle(second.nextState, reissued)).events, []);
 });
 
+test("tsunami: keep over-10m wording; do not infer an upper bound for raw 10", async () => {
+  const baseline = await tsunamiCycle(null, noTsunamiData);
+  for (const maxHeight of [{ valueMeters: 10, description: "１０ｍ超" }, { valueMeters: 10 }]) {
+    const data = tsunamiData();
+    data.bulletin.items = [tsunamiItem({
+      kindName: "大津波警報：発表", kindCode: "53", grade: "major-warning", maxHeight,
+    })];
+    const result = await tsunamiCycle(baseline.nextState, data);
+    assert.equal(result.events.length, 1);
+    const { body } = result.events[0];
+    assert.match(body, maxHeight.description
+      ? /予想高さ: １０ｍ超（公式表現）/
+      : /予想高さ: 不明（公式表現の記載なし）/);
+    assert.doesNotMatch(body, /上限|10m/);
+  }
+});
+
 test("tsunami: escalation re-notifies; advisory is normal, warning critical", async () => {
   const advisory = tsunamiData({
     bulletin: {
@@ -3032,7 +3049,9 @@ test("tsunami: escalation re-notifies; advisory is normal, warning critical", as
   // Arrival time carries the forecast-area-fastest caveat.
   assert.match(adv.events[0].body, /予報区内で最も早い第一波/);
 
-  const escalated = await tsunamiCycle(adv.nextState, tsunamiData());
+  const escalated = await tsunamiCycle(adv.nextState, tsunamiData({
+    bulletin: { ...tsunamiData().bulletin, reportDateTime: "2026-12-09T00:04:00+09:00" },
+  }));
   assert.equal(escalated.events.length, 1);
   assert.equal(escalated.events[0].urgency, "critical");
   assert.match(escalated.events[0].title, /津波警報: 宮城県/);
@@ -3112,12 +3131,14 @@ test("tsunami: no-bulletin and unknown never notify as safe; unknown bulletin no
   // Bulletin aging out of the feed window is not an all-clear.
   const gone = await tsunamiCycle(base.nextState, noTsunamiData);
   assert.deepEqual(gone.events, []);
-  assert.equal(gone.nextState.tsunami.state, "no-bulletin-in-feed");
+  assert.equal(gone.tsunamiState, "no-bulletin-in-feed");
+  assert.deepEqual(gone.nextState.tsunami, base.nextState.tsunami);
 
   const unknown = tsunamiData({
     state: "unknown",
     bulletin: {
       ...tsunamiData().bulletin,
+      reportDateTime: "2026-12-09T00:04:00+09:00",
       items: [
         tsunamiItem({ kindName: "未知の区分", kindCode: "99", grade: "unknown" }),
       ],
@@ -3128,6 +3149,164 @@ test("tsunami: no-bulletin and unknown never notify as safe; unknown bulletin no
   assert.equal(un.events[0].urgency, "normal");
   assert.match(un.events[0].title, /状態不明/);
   assert.match(un.events[0].body, /津波なし・安全・解除という意味ではありません/);
+});
+
+const tsunamiRelease = (reportDateTime) => tsunamiData({
+  state: "cleared",
+  bulletin: {
+    ...tsunamiData().bulletin,
+    reportDateTime,
+    items: [tsunamiItem({
+      kindName: "警報解除", kindCode: "50", grade: "cleared",
+      firstHeight: undefined, maxHeight: undefined,
+    })],
+  },
+});
+
+test("tsunami: out-of-order clear cannot overwrite a warning across an empty feed or restart", async () => {
+  const active = tsunamiData({
+    bulletin: { ...tsunamiData().bulletin, reportDateTime: "2026-12-09T10:03:00+09:00" },
+  });
+  const base = await tsunamiCycle(null, active);
+  const gap = await tsunamiCycle(base.nextState, noTsunamiData);
+  const restart = parseState(serializeState(gap.nextState));
+  assert.equal(restart.ok, true);
+  const older = tsunamiRelease("2026-12-09T10:02:00+09:00");
+  const source = {
+    ...tsunamiSource, url: "https://example.invalid/20991231_VTSE41_latest.xml",
+    publishedAt: older.bulletin.reportDateTime, retrievedAt: "2026-12-09T10:05:00+09:00",
+  };
+  for (const prev of [base.nextState, restart.data]) {
+    assert.deepEqual(diffState(prev, [], [], sources, {
+      tsunami: { data: older, source },
+    }), []);
+    const failed = await tsunamiCycle(prev, older, {
+      fetchWarnings: okWarnings([heavyRain]), fetchQuakes: okQuakes([quake1]),
+      fetchTsunami: async () => ({ ok: true, data: older, source }),
+    });
+    assert.equal(failed.status, "partial");
+    assert.deepEqual(failed.failedSources, ["tsunami"]);
+    assert.equal(failed.tsunamiState, undefined);
+    assert.deepEqual(failed.events.map(e => e.kind).sort(), ["quake-new", "warning-new"]);
+    assert.deepEqual(failed.nextState.tsunami, base.nextState.tsunami);
+    assert.match(failed.errors.join(" "), /predates.*津波の状態は不明/);
+    assert.ok(failed.errors.join(" ").includes(source.url));
+    assert.ok(failed.errors.join(" ").includes(source.retrievedAt));
+  }
+  const repeat = await tsunamiCycle(restart.data, active);
+  assert.deepEqual(repeat.events, []);
+  // Newer in UTC, despite sorting earlier as a string.
+  const newer = tsunamiRelease("2026-12-09T01:04:00Z");
+  const released = await tsunamiCycle(repeat.nextState, newer);
+  assert.equal(released.events.length, 1);
+  assert.match(released.events[0].title, /^解除:/);
+  assert.equal(released.nextState.tsunami.state, "cleared");
+  const oldActive = await tsunamiCycle(released.nextState, active);
+  assert.deepEqual(oldActive.events, []);
+  assert.deepEqual(oldActive.nextState.tsunami, released.nextState.tsunami);
+  const next = await tsunamiCycle(oldActive.nextState, tsunamiData({
+    bulletin: { ...active.bulletin, reportDateTime: "2026-12-09T10:05:00+09:00", eventIds: ["new"] },
+  }));
+  assert.equal(next.events.length, 1);
+  assert.equal(next.nextState.tsunami.state, "active");
+});
+
+test("tsunami: silent reissue advances ordering; older, untimed and same-time conflicting reports do not", async () => {
+  const first = await tsunamiCycle(null, tsunamiData());
+  const later = tsunamiData({
+    bulletin: { ...tsunamiData().bulletin, reportDateTime: "2026-12-09T00:05:00+09:00" },
+  });
+  const reissue = await tsunamiCycle(first.nextState, later);
+  assert.deepEqual(reissue.events, []);
+  assert.equal(reissue.nextState.tsunami.reportDateTime, later.bulletin.reportDateTime);
+  for (const data of [
+    tsunamiData(), // even identical older content cannot regress the time
+    tsunamiRelease("2026-12-09T00:04:00+09:00"),
+    tsunamiRelease("2026-12-08T15:05:00Z"),
+    tsunamiRelease(undefined),
+    tsunamiData({
+      state: "cancelled",
+      bulletin: { ...later.bulletin, infoType: "取消", items: [] },
+    }),
+  ]) {
+    const outcome = await tsunamiCycle(reissue.nextState, data);
+    assert.equal(outcome.status, "partial");
+    assert.deepEqual(outcome.failedSources, ["tsunami"]);
+    assert.deepEqual(outcome.nextState.tsunami, reissue.nextState.tsunami);
+    assert.deepEqual(outcome.events, []);
+    assert.deepEqual(diffState(reissue.nextState, [], [], sources, {
+      tsunami: { data, source: tsunamiSource },
+    }), []);
+  }
+});
+
+test("tsunami: untimed legacy snapshot cannot be resolved without a timed baseline", async () => {
+  const base = await tsunamiCycle(null, tsunamiData());
+  const saved = JSON.parse(serializeState(base.nextState));
+  delete saved.tsunami.reportDateTime;
+  const legacy = parseState(JSON.stringify(saved));
+  assert.equal(legacy.ok, true);
+  const release = tsunamiRelease("2026-12-09T00:02:00+09:00");
+  for (const data of [
+    release,
+    tsunamiData({
+      state: "cancelled",
+      bulletin: { ...release.bulletin, infoType: "取消", items: [] },
+    }),
+    tsunamiData({
+      state: "forecast-only",
+      bulletin: { ...release.bulletin, items: [
+        tsunamiItem({ kindName: "津波予報", kindCode: "73", grade: "forecast" }),
+      ] },
+    }),
+    { ...tsunamiData(), stale: true },
+  ]) {
+    const outcome = await tsunamiCycle(legacy.data, data, { notifyInitial: true });
+    assert.equal(outcome.status, "partial");
+    assert.deepEqual(outcome.failedSources, ["tsunami"]);
+    assert.equal(outcome.tsunamiState, undefined);
+    assert.deepEqual(outcome.nextState.tsunami, legacy.data.tsunami);
+    assert.deepEqual(outcome.events, []);
+    assert.deepEqual(diffState(legacy.data, [], [], sources, {
+      notifyInitial: true, tsunami: { data, source: tsunamiSource },
+    }), []);
+  }
+  // A timed warning with identical content establishes the ordering
+  // baseline without a duplicate alert. A subsequent real release works.
+  const recovered = await tsunamiCycle(legacy.data, tsunamiData());
+  assert.equal(recovered.tsunamiState, "active");
+  assert.deepEqual(recovered.events, []);
+  assert.equal(recovered.nextState.tsunami.reportDateTime, tsunamiData().bulletin.reportDateTime);
+  const released = await tsunamiCycle(recovered.nextState, tsunamiRelease("2026-12-09T00:04:00+09:00"));
+  assert.equal(released.events.length, 1);
+  assert.match(released.events[0].title, /^解除:/);
+
+  const newWarning = tsunamiData({
+    bulletin: {
+      ...tsunamiData().bulletin,
+      headlineText: "岩手県の警報を解除しました",
+      items: [
+        tsunamiItem({ kindName: "津波注意報", kindCode: "62", grade: "advisory" }),
+        tsunamiItem({ areaName: "岩手県", areaCode: "211", kindName: "警報解除", kindCode: "50", grade: "cleared" }),
+      ],
+    },
+  });
+  const firstTimed = await tsunamiCycle(legacy.data, newWarning);
+  assert.equal(firstTimed.events.length, 1);
+  assert.deepEqual(firstTimed.events[0].source, tsunamiSource);
+  assert.equal(firstTimed.tsunamiState, "active");
+  assert.deepEqual(firstTimed.nextState.tsunami.areas.map((a) => a.grade), ["advisory", "cleared"]);
+  const initial = diffState(legacy.data, [], [], sources, {
+    tsunamiBaseline: true, notifyInitial: true,
+    tsunami: { data: newWarning, source: tsunamiSource },
+  });
+  assert.equal(initial.length, 1);
+  for (const [event] of [firstTimed.events, initial]) {
+    assert.match(event.title, /津波注意報/);
+    assert.match(event.body, /宮城県: 津波注意報/);
+    assert.match(event.body, /1件を省略。省略した予報区の状況は不明/);
+    assert.doesNotMatch(event.body, /岩手県|引き下げ・一部解除/);
+  }
 });
 
 test("tsunami: fetch failure preserves previous state and other notifications", async () => {
@@ -3209,6 +3388,7 @@ test("tsunami: initial baseline silent unless notifyInitial; legacy state baseli
     state: "cleared",
     bulletin: {
       ...tsunamiData().bulletin,
+      reportDateTime: "2026-12-09T00:04:00+09:00",
       items: [
         tsunamiItem({
           kindName: "警報解除",
@@ -3466,7 +3646,7 @@ test("tsunami unknown mixed: active keeps unknown explicit; forecast+unknown is 
   const unknownState = await tsunamiCycle(mixed.nextState, tsunamiData({
     state: "unknown",
     hasUnknownGrade: true,
-    bulletin: { ...bulletin, items: [
+    bulletin: { ...bulletin, reportDateTime: "2026-12-09T00:04:00+09:00", items: [
       tsunamiItem({ kindName: "津波予報（若干の海面変動）", kindCode: "71", grade: "forecast" }),
       tsunamiItem({ areaName: "岩手県", areaCode: "211", kindName: "未知の区分", grade: "unknown" }),
     ] },
@@ -3534,7 +3714,7 @@ test("tsunami transitions: downgrade/partial release, escalation, removed area w
     ] },
   }));
   const second = await tsunamiCycle(first.nextState, tsunamiData({
-    bulletin: { ...bulletin, items: [
+    bulletin: { ...bulletin, reportDateTime: "2026-12-09T00:04:00+09:00", items: [
       tsunamiItem({ kindName: "大津波警報", kindCode: "52", grade: "major-warning" }),
       tsunamiItem({ areaName: "岩手県", areaCode: "211", kindName: "警報解除", kindCode: "50", grade: "cleared" }),
     ] },

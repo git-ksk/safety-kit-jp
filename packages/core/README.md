@@ -37,7 +37,9 @@ import { getWarnings, getTsunami, getTyphoons, getRiverFloodForecasts, getQuakes
 // （予報区名の完全一致・前方一致／コード完全一致、複数一致はエラー）。
 // no-bulletin-in-feed / cancelled / unknown（hasUnknownGrade）/ expired /
 // stale（発表から24時間超の鮮度注意）は「警報なし」ではない。巨大・高いは
-// 数値化せず公式表現を保持する
+// 数値化せず公式表現を保持する。maxHeight.valueMeters は電文の数値で点予測ではない。
+// 同じ 10 でも「１０ｍ」と「１０ｍ超」の両方があるため、表示は必ず
+// maxHeight.description を使い、記載がなければ高さ区分は不明とする。
 const tsunami = await getTsunami({ area: "宮城県" });
 if (tsunami.ok) {
   console.log(tsunami.data.state, tsunami.data.filteredState, tsunami.data.gradeCounts);

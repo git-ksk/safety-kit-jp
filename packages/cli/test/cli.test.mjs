@@ -1413,6 +1413,21 @@ test("tsunami prints grades, qualitative height verbatim, source, disclaimer", (
   assert.match(r.stdout, /公式の緊急速報.*代替ではありません/);
 });
 
+test("tsunami: 10m, over 10m and an unlabeled 10 must not share an upper bound", () => {
+  const show = (scenario) => {
+    const r = run(["tsunami", "--area", "宮城県"], { scenario });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout;
+  };
+  assert.match(show("tsunami-10"), /予想高さ: １０ｍ（区分の上限表現/);
+  const over = show("tsunami-over-10");
+  assert.match(over, /予想高さ: １０ｍ超（公式表現。点予測ではありません）/);
+  assert.doesNotMatch(over, /上限/);
+  const missing = show("tsunami-no-band");
+  assert.match(missing, /予想高さ: 不明（公式表現の記載なし）/);
+  assert.doesNotMatch(missing, /上限|10m|１０ｍ/);
+});
+
 test("tsunami --area filters to a named forecast area; unknown area errors", () => {
   const hit = run(["tsunami", "--area", "宮城"], { scenario: "ok" });
   assert.equal(hit.status, 0, hit.stderr);

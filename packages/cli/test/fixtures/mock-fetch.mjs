@@ -17,6 +17,7 @@
 //   ok               synthetic success responses for every endpoint
 //   ok-v2            like ok, but warnings/quakes changed (watch diff)
 //   warnings-empty   bulletin with only "発表警報・注意報はなし"
+//   tsunami-10 / tsunami-over-10 / tsunami-no-band   same 10, different labels
 //   tsunami-none     eqvol long feed without any VTSE41/42 entry
 //   typhoon-none     extra long feed without any VPTW60-65 entry
 //   typhoon-ended    one ended (dissipated) + stale VPTW60 bulletin
@@ -484,7 +485,15 @@ globalThis.fetch = async (input, init = {}) => {
     );
   }
   if (u.hostname === "www.data.jma.go.jp" && u.pathname.includes("_VTSE41_")) {
-    return new Response(TSUNAMI_BULLETIN_XML, { status: 200 });
+    const numericBand = {
+      "tsunami-10": 'description="１０ｍ">10',
+      "tsunami-over-10": 'description="１０ｍ超">10',
+      "tsunami-no-band": '>10',
+    }[scenario];
+    const xml = numericBand
+      ? TSUNAMI_BULLETIN_XML.replace('condition="不明" description="巨大">NaN', numericBand)
+      : TSUNAMI_BULLETIN_XML;
+    return new Response(xml, { status: 200 });
   }
   if (u.hostname === "www.data.jma.go.jp" && u.pathname.endsWith("/extra_l.xml")) {
     return new Response(typhoonScenario().feed, { status: 200 });

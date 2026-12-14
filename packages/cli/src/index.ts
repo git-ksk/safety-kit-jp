@@ -41,6 +41,7 @@ import {
   type Result,
   type ShelterConditions,
   type TsunamiGrade,
+  type TsunamiMaxHeight,
   type TyphoonAnalysisPoint,
   type TyphoonWindArea,
   type SourceInfo,
@@ -399,6 +400,20 @@ function minScaleOpt(opts: Map<string, string>): NumOpt {
       `（震度1〜4・7、またはP2P scale値 ${QUAKE_SCALES.join("/")} で` +
       "指定してください。震度5弱は45、5強は50、6弱は55、6強は60）",
   };
+}
+
+function tsunamiHeightLabel(height?: TsunamiMaxHeight): string {
+  const description = height?.description;
+  if (!description) return "予想高さ: 不明（公式表現の記載なし）";
+  const label = `予想高さ: ${description}`;
+  if (height?.condition === "不明" || description === "巨大" || description === "高い") {
+    return label + "（定性表現・数値未発表）";
+  }
+  // Only the four closed-top JMA warning bands have this meaning.
+  // Never infer it from valueMeters: １０ｍ and １０ｍ超 both carry 10.
+  return label + (/^(?:1|3|5|10)m$/.test(description.normalize("NFKC"))
+    ? "（区分の上限表現で、点予測ではありません）"
+    : "（公式表現。点予測ではありません）");
 }
 
 function usage(): void {
@@ -1259,17 +1274,7 @@ export async function main(
     );
     const limit = limitOpt.value ?? 100;
     for (const item of items.slice(0, limit)) {
-      const height = item.maxHeight?.description
-        ? ` 予想高さ: ${item.maxHeight.description}` +
-          (item.maxHeight.condition === "不明" ||
-          item.maxHeight.description === "巨大" ||
-          item.maxHeight.description === "高い"
-            ? "（定性表現・数値未発表）"
-            : "（区分の上限表現で、点予測ではありません）")
-        : item.maxHeight?.valueMeters !== undefined
-          ? ` 予想高さ区分の上限: ${item.maxHeight.valueMeters}m` +
-            "（公式表現の記載なし。区分の上限であり点予測ではありません）"
-          : " 予想高さ: 不明（公式表現の記載なし）";
+      const height = " " + tsunamiHeightLabel(item.maxHeight);
       const first = item.firstHeight
         ? item.firstHeight.condition
           ? ` 到達予想: ${item.firstHeight.condition}` +

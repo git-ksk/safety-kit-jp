@@ -54,9 +54,9 @@ import { parseFeed } from "./warnings.js";
  *   description text is preserved verbatim. A numeric value is kept
  *   only when unit="m", the value is finite and non-negative, and
  *   neither condition="不明" nor a qualitative description is
- *   present. Numeric values are the upper bound of a height band
- *   (e.g. 10 with description １０ｍ超）, not a point prediction, so
- *   presenters must show the description.
+ *   present. The raw number 10 can accompany either １０ｍ or １０ｍ超.
+ *   Use the official description, never the number alone, for display.
+ *   https://www.jma.go.jp/jma/kishou/know/jishin/joho/tsunamiinfo.html
  * - FirstHeight arrival times are the earliest first-wave time in the
  *   forecast area; qualitative conditions （ただちに津波来襲と予測 etc.)
  *   are preserved as text, never converted to a time.
@@ -103,11 +103,12 @@ export interface TsunamiFirstHeight {
 
 export interface TsunamiMaxHeight {
   /**
-   * Band upper bound in metres, only when the bulletin gives a finite
+   * Raw TsunamiHeight in metres, only when the bulletin gives a finite
    * non-negative number with unit="m" and no qualitative wording.
    * Absent for qualitative heights （巨大/高い, NaN, condition=不明）.
-   * This is NOT a point prediction; `description` is the official
-   * wording.
+   * NOT a point prediction or necessarily an upper bound: 10 is the
+   * inclusive upper bound for １０ｍ but an exclusive lower bound for
+   * １０ｍ超. Without `description`, the band is unknown.
    */
   valueMeters?: number;
   /** Official wording verbatim, e.g. １０ｍ超 / 巨大 / 高い / ０．２ｍ未満. */
