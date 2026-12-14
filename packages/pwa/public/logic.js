@@ -719,22 +719,48 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v29";
+export const SHELL_CACHE = "safety-kit-jp-shell-v30";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create
 // a cache when absent; opening the inventory must not write or fetch.
+// Both saved generations count: a v2 copy (data/v2/<code>.json) is
+// preferred, and a legacy copy saved by an older shell
+// (data/<code>.json, conditions not-collected) stays usable offline
+// after the shell update and is never deleted here. A broken entry in
+// one generation does not hide a usable copy in the other; "unknown"
+// means something was present (or storage failed) but nothing usable
+// was found, never "missing".
 export async function readPrefectureStorage(cacheStorage, pref) {
   try {
     if (typeof cacheStorage?.match !== "function") return { state: "unknown" };
-    const cached = await cacheStorage.match(`data/${pref.code}.json`, { cacheName: DATA_CACHE });
-    if (!cached) return { state: "missing" };
-    if (!cached.ok) return { state: "unknown" };
-    const data = parsePrefectureData(await cached.json());
-    if (data.prefecture !== pref.name || (data.code !== undefined && data.code !== pref.code) || data.skipped !== 0) {
-      return { state: "unknown" };
+    let sawUnusable = false;
+    for (const path of savedPrefecturePaths(pref.code)) {
+      let cached;
+      try {
+        cached = await cacheStorage.match(path, { cacheName: DATA_CACHE });
+      } catch {
+        sawUnusable = true;
+        continue;
+      }
+      if (!cached) continue;
+      if (!cached.ok) { sawUnusable = true; continue; }
+      try {
+        const data = parsePrefectureData(await cached.json());
+        if (data.prefecture !== pref.name || (data.code !== undefined && data.code !== pref.code) || data.skipped !== 0) {
+          sawUnusable = true;
+          continue;
+        }
+        return {
+          state: "saved",
+          retrievedAt: data.retrievedAt,
+          generation: path.startsWith("data/v2/") ? "v2" : "legacy",
+        };
+      } catch {
+        sawUnusable = true;
+      }
     }
-    return { state: "saved", retrievedAt: data.retrievedAt };
+    return { state: sawUnusable ? "unknown" : "missing" };
   } catch {
     return { state: "unknown" };
   }
@@ -902,21 +928,148 @@ export function cacheBustingUrl(url, token) {
 }
 
 /**
- * What an explicit forced data refresh re-fetches: the
- * data manifest (attribution + retrievedAt), the pet-status overlay,
- * and the selected prefecture's data file. Other prefectures already cached on-device
- * are intentionally not refreshed (they update when selected and
- * refreshed).
- * Throws on an unknown prefecture code instead of guessing a URL.
+ * Data paths for one distribution generation. The v2 generation
+ * (full condition columns) ships under data/v2/; the legacy v1
+ * projection ships under data/ for old shells. Manifest and
+ * prefecture file always come from the SAME generation path — mixing
+ * a v2 manifest with a legacy prefecture file (or vice versa) would
+ * silently downgrade stated conditions to 未収録 or present rows the
+ * manifest cannot describe. The pet-status overlay is not part of
+ * the v2 distribution and always stays at data/pet-status.json.
+ * Throws on an unknown prefecture code or generation instead of
+ * guessing a URL.
  */
-export function refreshPlan(prefectureCode) {
+export function refreshPlan(prefectureCode, generation = "v2") {
   const pref = PREFECTURES.find((p) => p.code === prefectureCode);
   if (!pref) throw new Error(`不明な都道府県コードです: ${prefectureCode}`);
+  if (generation !== "v2" && generation !== "legacy") {
+    throw new Error(`不明なデータ世代です: ${generation}`);
+  }
+  const dir = generation === "v2" ? "data/v2" : "data";
   return {
-    manifest: "data/manifest.json",
+    generation,
+    manifest: `${dir}/manifest.json`,
     pet: "data/pet-status.json",
-    prefecture: `data/${pref.code}.json`,
+    prefecture: `${dir}/${pref.code}.json`,
   };
+}
+
+/**
+ * Saved-prefecture cache keys in preference order (v2 first, then the
+ * legacy key older shells saved under). Saved legacy entries are
+ * read, never deleted, by the new shell.
+ */
+export function savedPrefecturePaths(prefectureCode) {
+  return [
+    refreshPlan(prefectureCode, "v2").prefecture,
+    refreshPlan(prefectureCode, "legacy").prefecture,
+  ];
+}
+
+function assertManifestGeneration(manifest, plan) {
+  const version = manifest?.rowFormatVersion;
+  if (plan.generation === "v2" && version !== 2) {
+    throw new Error(
+      `${plan.manifest} の rowFormatVersion が v2 世代と一致しません（保存済みデータは置き換えません）`,
+    );
+  }
+  if (plan.generation === "legacy" && version !== undefined && version !== 1) {
+    throw new Error(
+      `${plan.manifest} の rowFormatVersion が不明な版です（保存済みデータは置き換えません）`,
+    );
+  }
+}
+
+async function readManifestResponse(res, plan) {
+  if (!res.ok) {
+    throw new Error(
+      `${plan.manifest} の取得に失敗しました（HTTP ${res.status}）。保存済みデータは置き換えません`,
+    );
+  }
+  let manifest;
+  try {
+    manifest = await res.clone().json();
+  } catch {
+    throw new Error(
+      `${plan.manifest} を読み取れませんでした（保存済みデータは置き換えません）`,
+    );
+  }
+  assertManifestGeneration(manifest, plan);
+  return manifest;
+}
+
+/**
+ * Fetch and validate one prefecture file with its manifest, as one
+ * generation, preferring data/v2/. fetchFresh(url) must return the
+ * raw Response (callers bypass caches); nothing is written here, so
+ * a failure leaves every saved copy untouched.
+ *
+ * Absent vs broken v2 — the exact rule: only an HTTP 404 from
+ * data/v2/manifest.json proves the v2 generation is not shipped
+ * (the current v1-bundled state) and falls back to the legacy data/
+ * generation, whose conditions display as not-collected. Any other
+ * outcome — another HTTP status, an unparseable manifest, a
+ * rowFormatVersion that is not 2, a missing/mismatched prefecture
+ * file, or a network failure (which cannot prove absence) — is
+ * "v2 present but broken / unproven": it throws, never silently
+ * downgrades to legacy, and never replaces saved data. Once a
+ * generation is chosen, the prefecture file is fetched only from
+ * that generation's path and cross-checked with
+ * validatePrefectureRefresh.
+ */
+export async function fetchValidatedPrefecture(pref, fetchFresh) {
+  let plan = refreshPlan(pref.code, "v2");
+  let manifestRes = await fetchFresh(plan.manifest);
+  if (manifestRes.status === 404) {
+    plan = refreshPlan(pref.code, "legacy");
+    manifestRes = await fetchFresh(plan.manifest);
+  }
+  const manifest = await readManifestResponse(manifestRes, plan);
+  if (
+    typeof manifest?.source?.attribution !== "string" ||
+    manifest.source.attribution.trim() === "" ||
+    typeof manifest?.retrievedAt !== "string" ||
+    manifest.retrievedAt === ""
+  ) {
+    throw new Error("manifest.json に出典または取得日がありません（保存済みデータは置き換えません）");
+  }
+  const prefRes = await fetchFresh(plan.prefecture);
+  if (!prefRes.ok) {
+    throw new Error(
+      `${plan.prefecture} の取得に失敗しました（HTTP ${prefRes.status}）。保存済みデータは置き換えません`,
+    );
+  }
+  const data = parsePrefectureData(await prefRes.clone().json());
+  validatePrefectureRefresh(manifest, pref, data);
+  return { plan, manifest, manifestRes, prefRes, data };
+}
+
+/**
+ * Read-only manifest for display (attribution + bundled date),
+ * preferring data/v2/. Same absent-vs-broken rule as
+ * fetchValidatedPrefecture (404 = not shipped, fall back to legacy;
+ * other HTTP errors / unparseable / wrong version = broken, throw
+ * instead of silently showing the legacy generation), with one
+ * display-only exception: a network failure also falls back to
+ * legacy, because offline with only a legacy manifest saved the v2
+ * fetch cannot reach the network, and this path never writes or
+ * replaces saved data. If the legacy fetch also fails, that error
+ * propagates and the caller shows the date as unknown.
+ */
+export async function fetchDataManifest(fetchFn) {
+  const v2Plan = { generation: "v2", manifest: "data/v2/manifest.json" };
+  let v2Res = null;
+  try {
+    v2Res = await fetchFn(v2Plan.manifest);
+  } catch {
+    v2Res = null; // offline/unreachable: legacy saved copy may answer
+  }
+  if (v2Res && v2Res.status !== 404) {
+    return { generation: "v2", manifest: await readManifestResponse(v2Res, v2Plan) };
+  }
+  const legacyPlan = { generation: "legacy", manifest: "data/manifest.json" };
+  const legacyRes = await fetchFn(legacyPlan.manifest);
+  return { generation: "legacy", manifest: await readManifestResponse(legacyRes, legacyPlan) };
 }
 
 /** Days after which bundled data is flagged stale (mirrors @safety-kit-jp/data). */

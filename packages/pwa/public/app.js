@@ -3,9 +3,10 @@
  *
  * Privacy: coordinates (geolocation or manual input) never leave the
  * device for shelter search, and there is no analytics. Same-origin
- * fetches are the app shell, data/manifest.json, data/pet-status.json
- * and data/<prefecture code>.json (the forced-refresh button
- * re-fetches exactly those), kept on the device for offline search.
+ * fetches are the app shell, the data manifest and prefecture file
+ * (data/v2/ when shipped, else the legacy data/ generation),
+ * and data/pet-status.json (the forced-refresh button re-fetches
+ * exactly those), kept on the device for offline search.
  * External requests happen only on explicit button presses:
  * (1) address geocoding sends the typed address string to CSIS
  * (CSISシンプルジオコーディング実験を利用, https://geocode.csis.u-tokyo.ac.jp/);
@@ -56,11 +57,12 @@ import {
   petStatusLabel,
   projectSchematicMap,
   prefectureForTitle,
-  refreshPlan,
+  fetchDataManifest,
+  fetchValidatedPrefecture,
   readAppShellStorage,
   readPrefectureStorage,
+  savedPrefecturePaths,
   searchRecords,
-  validatePrefectureRefresh,
 } from "./logic.js";
 const SHELTERS_ONLY = document.documentElement.dataset.profile === "shelters-only";
 const preferencePrefix = SHELTERS_ONLY ? "safety-kit-shelters" : "safety-kit-jp";
@@ -326,9 +328,12 @@ function showLoadedFreshness(data) {
 
 async function loadManifest() {
   try {
-    const res = await fetch("data/manifest.json");
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    applyManifest(await res.json());
+    // Prefer the v2 generation's manifest; legacy only when v2 is
+    // not shipped (404) or unreachable offline with a legacy copy
+    // saved. A present-but-broken v2 manifest shows as unknown
+    // instead of silently downgrading (see fetchDataManifest).
+    const { manifest } = await fetchDataManifest((url) => fetch(url));
+    applyManifest(manifest);
   } catch {
     // Fail-closed: keep the static attribution in the HTML and say the
     // date is unknown instead of inventing one.
@@ -411,47 +416,51 @@ async function loadPetDataOnce() {
  * copy already saved on the device. Returns { data, saved }.
  */
 async function fetchAndCachePrefecture(pref) {
-  const url = `data/${pref.code}.json`;
   let cache;
   if ("caches" in window) {
     try { cache = await caches.open(DATA_CACHE); } catch { /* no storage */ }
   }
   if (cache) {
-    try {
-      const saved = await cache.match(url);
-      if (saved) {
+    // Saved copies first, v2 before legacy: a prefecture saved by an
+    // older shell under data/<code>.json stays usable offline after
+    // the update (conditions shown as not-collected), and a broken
+    // entry in one generation does not hide a usable copy in the
+    // other. Saved entries are never deleted here.
+    for (const path of savedPrefecturePaths(pref.code)) {
+      try {
+        const saved = await cache.match(path);
+        if (!saved) continue;
         const data = parsePrefectureData(await saved.json());
         if (data.prefecture === pref.name && (data.code === undefined || data.code === pref.code)) {
           return { data: { ...data, code: pref.code }, saved: true };
         }
-      }
-    } catch { /* a broken old copy may be repaired while online */ }
+      } catch { /* a broken old copy may be repaired while online */ }
+    }
   }
   // New downloads, unlike reading a legacy saved copy, must prove
-  // their region, completeness, and generation together. Bypass any
-  // older worker's SWR before it can cache unvalidated bytes.
+  // their region, completeness, and generation together. Prefer the
+  // data/v2/ generation; only a 404 there (v2 not shipped) falls
+  // back to legacy data/, and manifest + prefecture always come
+  // from the same generation (see fetchValidatedPrefecture). Bypass
+  // any older worker before it can cache unvalidated bytes.
   const token = Date.now().toString(36);
   const get = (file) => fetch(cacheBustingUrl(file, token), { cache: "no-store" });
-  const [manifestRes, res] = await Promise.all([get("data/manifest.json"), get(url)]);
-  if (!manifestRes.ok || !res.ok) throw new Error("避難所データまたは出典の取得に失敗しました");
-  const manifest = await manifestRes.clone().json();
-  if (typeof manifest?.source?.attribution !== "string" || !manifest.source.attribution.trim()) {
-    throw new Error("manifest.json に出典がありません");
-  }
-  const data = parsePrefectureData(await res.clone().json());
-  validatePrefectureRefresh(manifest, pref, data);
+  const { plan, manifestRes, prefRes: res, data } =
+    await fetchValidatedPrefecture(pref, get);
   let saved = false;
   if (cache) {
     try {
       // Do not replace a good copy added by a simultaneous page/refresh
       // while the first-load fetch was in flight. Broken old copies can
-      // be fixed with the explicit refresh button.
-      if (!(await cache.match(url))) {
-        await cache.put(url, res);
+      // be fixed with the explicit refresh button. New saves go under
+      // the path they were fetched from; a saved legacy entry for the
+      // same prefecture is left in place, not deleted.
+      if (!(await cache.match(plan.prefecture))) {
+        await cache.put(plan.prefecture, res);
         saved = true;
       }
-      if (!(await cache.match("data/manifest.json"))) {
-        await cache.put("data/manifest.json", manifestRes);
+      if (!(await cache.match(plan.manifest))) {
+        await cache.put(plan.manifest, manifestRes);
       }
     } catch { /* e.g. quota/private mode; disclosed below */ }
   }
@@ -525,33 +534,22 @@ async function onForceRefresh() {
         swNote = "（Service Workerの更新確認は失敗しました）";
       }
     }
-    const plan = refreshPlan(pref.code);
     // Unique query per refresh: even if an old service worker that
     // predates the cache:"reload" bypass still controls this page, it
     // cannot answer these from its stale cache (see cacheBustingUrl).
-    // Responses are stored below under their canonical URLs.
+    // Responses are stored below under their canonical URLs. The raw
+    // response is returned so fetchValidatedPrefecture can tell a
+    // 404 (v2 generation not shipped -> legacy fallback) apart from a
+    // present-but-broken v2 generation (no downgrade, saved data
+    // untouched).
     const refreshToken = Date.now().toString(36);
-    const fetchFresh = async (url) => {
-      const res = await fetch(cacheBustingUrl(url, refreshToken), {
-        cache: "reload",
-      });
-      if (!res.ok) throw new Error(`${url} の取得に失敗しました（HTTP ${res.status}）`);
-      return res;
-    };
-    // Fetch and validate everything before touching any cache.
-    const manifestRes = await fetchFresh(plan.manifest);
-    const manifest = await manifestRes.clone().json();
-    if (
-      typeof manifest?.source?.attribution !== "string" ||
-      manifest.source.attribution === "" ||
-      typeof manifest?.retrievedAt !== "string" ||
-      manifest.retrievedAt === ""
-    ) {
-      throw new Error("manifest.json に出典または取得日がありません");
-    }
-    const prefRes = await fetchFresh(plan.prefecture);
-    const parsedPrefecture = parsePrefectureData(await prefRes.clone().json());
-    validatePrefectureRefresh(manifest, pref, parsedPrefecture);
+    const fetchFresh = (url) =>
+      fetch(cacheBustingUrl(url, refreshToken), { cache: "reload" });
+    // Fetch and validate everything (one generation only: data/v2/
+    // preferred, legacy data/ only when v2 is absent) before
+    // touching any cache.
+    const { plan, manifest, manifestRes, prefRes, data: parsedPrefecture } =
+      await fetchValidatedPrefecture(pref, fetchFresh);
     const { prefecture, records, skipped, retrievedAt } = parsedPrefecture;
     // Pet overlay: refresh it too, but a failure here (e.g. an older
     // deployment without pet-status.json) must not block refreshing
@@ -564,6 +562,7 @@ async function onForceRefresh() {
     if (!SHELTERS_ONLY) {
       try {
         petRes = await fetchFresh(plan.pet);
+        if (!petRes.ok) throw new Error(`${plan.pet} の取得に失敗しました（HTTP ${petRes.status}）`);
         petParsed = parsePetStatusOverlay(await petRes.clone().json());
       } catch (e) {
         petRes = null;
@@ -600,7 +599,7 @@ async function onForceRefresh() {
       return;
     }
     invalidateSearchResults();
-    loaded = { code: pref.code, prefecture, records, skipped, retrievedAt };
+    loaded = { code: pref.code, prefecture, records, skipped, retrievedAt, rowFormatVersion: parsedPrefecture.rowFormatVersion };
     if (petParsed) {
       petData = {
         state: "ready",
