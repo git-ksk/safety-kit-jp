@@ -117,6 +117,14 @@ test("data-update only opens a PR after a real diff and passing build+tests", ()
   );
 });
 
+test("data-update tests but does not propose non-legacy data while A2 is staged", () => {
+  const testIdx = dataUpdate.indexOf("npm test");
+  const guardIdx = dataUpdate.indexOf('if [ "$generated_version" != "1" ]; then');
+  const pushIdx = dataUpdate.indexOf('git push origin');
+  assert.ok(testIdx >= 0 && testIdx < guardIdx && guardIdx < pushIdx);
+  assert.match(dataUpdate.slice(guardIdx, pushIdx), /ROADMAP A2[\s\S]+exit 0/);
+});
+
 test("data-update never merges and skips when a data-update PR is open", () => {
   assert.doesNotMatch(dataUpdate, /gh pr merge/);
   assert.match(dataUpdate, /gh pr list --state open --search "data-update in:title"/);
