@@ -5705,3 +5705,155 @@ test("B1: malformed warnings bulletin snapshot is rejected", () => {
   }));
   assert.equal(good.ok, true);
 });
+
+// B1 slice 2: direct diffState/snapshotState use carries the same
+// bulletin-identity guarantee as the pollOnce path.
+const bulletinAt = (reportDateTime) => ({
+  reportDateTime,
+  sourceUrl: "https://example.invalid/bulletin.xml",
+});
+const snapshotWithBulletin = (warnings, quakes, bulletin) =>
+  snapshotState(
+    warnings, quakes, new Date(), {},
+    undefined, undefined, undefined, undefined,
+    undefined, undefined, undefined, undefined,
+    bulletin,
+  );
+
+test("B1 direct diffState: older/same-time/missing bulletin is held", () => {
+  const prev = snapshotWithBulletin(
+    [heavyRain], [quake1], bulletinAt("2026-12-14T11:00:00+09:00"),
+  );
+  assert.deepEqual(
+    prev.warningsBulletin, bulletinAt("2026-12-14T11:00:00+09:00"),
+  );
+  assert.equal(parseState(serializeState(prev)).ok, true);
+
+  // A 2020 all-clear must not clear a 2026 warning, and a warning
+  // appearing only in the older bulletin must not notify as new.
+  // Other sources still diff (the new quake notifies).
+  const stale = diffState(prev, [strongWind], [quake1, quake2], sources, {
+    warningsBulletin: bulletinAt("2020-01-01T00:00:00+09:00"),
+  });
+  assert.deepEqual(stale.map((e) => e.kind), ["quake-new"]);
+
+  // Same report time, different warning set: contradiction, held.
+  assert.deepEqual(
+    diffState(prev, [], [quake1], sources, {
+      warningsBulletin: bulletinAt("2026-12-14T11:00:00+09:00"),
+    }),
+    [],
+  );
+  assert.deepEqual(
+    diffState(prev, [strongWind], [quake1], sources, {
+      warningsBulletin: bulletinAt("2026-12-14T11:00:00+09:00"),
+    }),
+    [],
+  );
+
+  // No current identity against an identified snapshot: held,
+  // never read as an all-clear.
+  assert.deepEqual(diffState(prev, [], [quake1], sources), []);
+  assert.deepEqual(diffState(prev, [strongWind], [quake1], sources), []);
+
+  // Same bulletin, same set: no events (no repeated 解除 either).
+  assert.deepEqual(
+    diffState(prev, [heavyRain], [quake1], sources, {
+      warningsBulletin: bulletinAt("2026-12-14T11:00:00+09:00"),
+    }),
+    [],
+  );
+});
+
+test("B1 direct diffState: newer all-clear clears once, repeat is silent", () => {
+  const prev = snapshotWithBulletin(
+    [heavyRain], [quake1], bulletinAt("2026-12-14T11:00:00+09:00"),
+  );
+  const cleared = diffState(prev, [], [quake1], sources, {
+    warningsBulletin: bulletinAt("2026-12-14T12:00:00+09:00"),
+  });
+  assert.deepEqual(cleared.map((e) => e.kind), ["warning-cleared"]);
+
+  // Recording the newer bulletin makes the same all-clear a no-op.
+  const next = snapshotWithBulletin(
+    [], [quake1], bulletinAt("2026-12-14T12:00:00+09:00"),
+  );
+  assert.deepEqual(
+    diffState(next, [], [quake1], sources, {
+      warningsBulletin: bulletinAt("2026-12-14T12:00:00+09:00"),
+    }),
+    [],
+  );
+  // And a still-newer all-clear does not re-clear.
+  assert.deepEqual(
+    diffState(next, [], [quake1], sources, {
+      warningsBulletin: bulletinAt("2026-12-14T13:00:00+09:00"),
+    }),
+    [],
+  );
+
+  // A newer bulletin can also carry a genuinely new warning.
+  const fresh = diffState(prev, [heavyRain, strongWind], [quake1], sources, {
+    warningsBulletin: bulletinAt("2026-12-14T12:00:00+09:00"),
+  });
+  assert.deepEqual(fresh.map((e) => e.kind), ["warning-new"]);
+});
+
+test("B1 direct diffState: legacy snapshot re-baselines cleared side", () => {
+  // No identity on either side: the historical diff is unchanged.
+  const legacy = snapshotState([heavyRain], [quake1]);
+  assert.deepEqual(
+    diffState(legacy, [], [quake1], sources).map((e) => e.kind),
+    ["warning-cleared"],
+  );
+
+  // First identified bulletin against a legacy snapshot: no first
+  // 解除 from an uncomparable snapshot, new warnings still notify.
+  const first = diffState(legacy, [strongWind], [quake1], sources, {
+    warningsBulletin: bulletinAt("2026-12-14T11:00:00+09:00"),
+  });
+  assert.deepEqual(first.map((e) => e.kind), ["warning-new"]);
+
+  // Once the identity is recorded, a newer all-clear clears once.
+  const recorded = snapshotWithBulletin(
+    [strongWind], [quake1], bulletinAt("2026-12-14T11:00:00+09:00"),
+  );
+  assert.deepEqual(
+    diffState(recorded, [], [quake1], sources, {
+      warningsBulletin: bulletinAt("2026-12-14T12:00:00+09:00"),
+    }).map((e) => e.kind),
+    ["warning-cleared"],
+  );
+});
+
+test("B1 direct diffState: malformed bulletin identity is refused", () => {
+  const prev = snapshotWithBulletin(
+    [heavyRain], [quake1], bulletinAt("2026-12-14T11:00:00+09:00"),
+  );
+  for (const warningsBulletin of [
+    { reportDateTime: "garbage", sourceUrl: "https://example.invalid/x" },
+    { reportDateTime: "2026-12-14T12:00:00+09:00", sourceUrl: "" },
+    { reportDateTime: "2026-12-14T12:00:00+09:00" },
+    "2026-12-14T12:00:00+09:00",
+  ]) {
+    assert.throws(
+      () => diffState(prev, [], [quake1], sources, { warningsBulletin }),
+      TypeError,
+      JSON.stringify(warningsBulletin),
+    );
+    assert.throws(
+      () => snapshotWithBulletin([], [quake1], warningsBulletin),
+      TypeError,
+      JSON.stringify(warningsBulletin),
+    );
+  }
+  // A malformed identity already inside prev is refused loudly,
+  // never silently treated as a legacy snapshot.
+  const corrupt = { ...prev, warningsBulletin: { reportDateTime: "garbage" } };
+  assert.throws(
+    () => diffState(corrupt, [], [quake1], sources, {
+      warningsBulletin: bulletinAt("2026-12-14T12:00:00+09:00"),
+    }),
+    TypeError,
+  );
+});

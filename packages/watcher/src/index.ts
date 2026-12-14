@@ -360,6 +360,22 @@ export interface WarningsBulletinSnapshot {
   sourceUrl: string;
 }
 
+/** Shape check shared by parseState / snapshotState / diffState. */
+function isWarningsBulletinSnapshot(
+  value: unknown,
+): value is WarningsBulletinSnapshot {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  const b = value as Partial<WarningsBulletinSnapshot>;
+  return (
+    typeof b.reportDateTime === "string" &&
+    Number.isFinite(Date.parse(b.reportDateTime)) &&
+    typeof b.sourceUrl === "string" &&
+    b.sourceUrl !== ""
+  );
+}
+
 export interface WarningSnapshotEntry {
   kindName: string;
   kindCode?: string;
@@ -1348,6 +1364,13 @@ export function snapshotState(
   prevShortHeavyRain?: Record<string, ShortHeavyRainSnapshotEntry>,
   volcano?: VolcanoObservations,
   prevVolcano?: Record<string, VolcanoSnapshotEntry>,
+  /**
+   * Bulletin the warnings list was taken from (B1). Recorded as
+   * state.warningsBulletin so a later diffState call can compare
+   * bulletin identity before emitting 解除. Omitting it keeps the
+   * legacy snapshot shape (no bulletin identity).
+   */
+  warningsBulletin?: WarningsBulletinSnapshot,
 ): WatchState {
   // No Result channel: malformed tornado data must not advance
   // state (a corrupt snapshot could swallow a real bulletin or
@@ -1388,6 +1411,15 @@ export function snapshotState(
   ) {
     throw new TypeError("prevShortHeavyRain snapshot is malformed");
   }
+  if (
+    warningsBulletin !== undefined &&
+    !isWarningsBulletinSnapshot(warningsBulletin)
+  ) {
+    throw new TypeError(
+      "warningsBulletin must carry {reportDateTime, sourceUrl} with a " +
+        "parseable report time and a non-empty source URL",
+    );
+  }
   // Same fail-closed rule for volcano data / snapshot.
   if (volcano !== undefined && !isVolcanoObservations(volcano)) {
     throw new TypeError(
@@ -1420,6 +1452,14 @@ export function snapshotState(
     config: normalizeWatchConfig(config),
     updatedAt: now.toISOString(),
     warnings: warningMap,
+    ...(warningsBulletin !== undefined
+      ? {
+          warningsBulletin: {
+            reportDateTime: warningsBulletin.reportDateTime,
+            sourceUrl: warningsBulletin.sourceUrl,
+          },
+        }
+      : {}),
     quakes: mergeSeenQuakes(quakes.map(seenQuakeEntry), []).slice(
       0,
       MAX_SEEN_QUAKES,
@@ -4485,6 +4525,22 @@ function diffVolcano(
  * Diff a previous snapshot against freshly fetched data.
  * `prev === null` means first run (baseline): no events unless
  * `notifyInitial` is set, so starting the watcher does not flood.
+ *
+ * Warnings bulletin identity (B1): pass the current bulletin as
+ * `options.warningsBulletin` and record it with
+ * `snapshotState(..., warningsBulletin)` so the next diff can
+ * compare. When the previous snapshot carries an identity, a
+ * missing current identity, an older bulletin, or a same-time
+ * bulletin whose warning set differs is held as unknown: no
+ * warning-new / warning-cleared events at all (other sources
+ * still diff), never an all-clear. A legacy snapshot without an
+ * identity re-baselines only the cleared side against the first
+ * identified bulletin (new warnings still notify). Passing no
+ * identity on either side keeps the historical diff for backward
+ * compatibility. The `warnings` array must be the complete set
+ * for the same selection scope as the previous snapshot;
+ * identity proves comparability in time, not area coverage
+ * (pollOnce additionally proves coverage from the area master).
  */
 export function diffState(
   prev: WatchState | null,
@@ -4501,6 +4557,13 @@ export function diffState(
     warningsBaseline?: boolean;
     /** Same as warningsBaseline, for quakes. */
     quakesBaseline?: boolean;
+    /**
+     * Identity of the bulletin the `warnings` list was taken from
+     * (B1, see the diffState doc). Optional for backward
+     * compatibility; required to clear warnings recorded under a
+     * bulletin identity.
+     */
+    warningsBulletin?: WarningsBulletinSnapshot;
     /**
      * Registered places: only events related to a place are
      * returned, tagged with the matched place name(s) as one event
@@ -4637,14 +4700,66 @@ export function diffState(
     if (invalid) throw new TypeError(invalid);
     places = normalizePlaces(options.places);
   }
+  if (
+    options.warningsBulletin !== undefined &&
+    !isWarningsBulletinSnapshot(options.warningsBulletin)
+  ) {
+    throw new TypeError(
+      "options.warningsBulletin must carry {reportDateTime, sourceUrl} " +
+        "with a parseable report time and a non-empty source URL",
+    );
+  }
+  if (
+    prev?.warningsBulletin !== undefined &&
+    !isWarningsBulletinSnapshot(prev.warningsBulletin)
+  ) {
+    throw new TypeError(
+      "prev.warningsBulletin is malformed: expected {reportDateTime, " +
+        "sourceUrl} with a parseable report time and a non-empty source URL",
+    );
+  }
+  // B1 bulletin-identity gate for direct diffState use (pollOnce
+  // applies its own gate, including area-coverage proof, before
+  // calling diffWarnings). Hold = emit no warning events and let
+  // the caller keep the previous snapshot; it is never worded as
+  // an all-clear. Baseline cycles are exempt, as in pollOnce.
+  let warningsHeld = false;
+  let warningsSuppressCleared = false;
+  if (prev !== null && options.warningsBaseline !== true) {
+    const prevBulletin = prev.warningsBulletin;
+    const currentBulletin = options.warningsBulletin;
+    if (prevBulletin !== undefined && currentBulletin === undefined) {
+      warningsHeld = true;
+    } else if (prevBulletin !== undefined && currentBulletin !== undefined) {
+      const prevMs = Date.parse(prevBulletin.reportDateTime);
+      const currentMs = Date.parse(currentBulletin.reportDateTime);
+      if (currentMs < prevMs) {
+        warningsHeld = true;
+      } else if (currentMs === prevMs) {
+        const currentKeys = new Set(warnings.map((w) => warningKey(w)));
+        const prevKeys = Object.keys(prev.warnings);
+        if (
+          currentKeys.size !== prevKeys.length ||
+          prevKeys.some((key) => !currentKeys.has(key))
+        ) {
+          warningsHeld = true;
+        }
+      }
+    } else if (prevBulletin === undefined && currentBulletin !== undefined) {
+      warningsSuppressCleared = true;
+    }
+  }
   const lang = options.lang ?? "ja";
   return [
-    ...diffWarnings(prev, warnings, sources.warnings, {
-      notifyInitial: options.notifyInitial,
-      lang,
-      baseline: options.warningsBaseline,
-      places,
-    }),
+    ...(warningsHeld
+      ? []
+      : diffWarnings(prev, warnings, sources.warnings, {
+          notifyInitial: options.notifyInitial,
+          lang,
+          baseline: options.warningsBaseline,
+          places,
+          suppressCleared: warningsSuppressCleared,
+        })),
     ...diffQuakes(prev, quakes, sources.quakes, {
       notifyInitial: options.notifyInitial,
       baseline: options.quakesBaseline,
@@ -5051,19 +5166,11 @@ export function parseState(text: string): Result<WatchState> {
       return err("parse", "state file volcano snapshot is malformed");
     }
   }
-  if (s.warningsBulletin !== undefined) {
-    const b = s.warningsBulletin as Partial<WarningsBulletinSnapshot> | null;
-    if (
-      !b ||
-      typeof b !== "object" ||
-      Array.isArray(b) ||
-      typeof b.reportDateTime !== "string" ||
-      !Number.isFinite(Date.parse(b.reportDateTime)) ||
-      typeof b.sourceUrl !== "string" ||
-      b.sourceUrl === ""
-    ) {
-      return err("parse", "state file warnings bulletin snapshot is malformed");
-    }
+  if (
+    s.warningsBulletin !== undefined &&
+    !isWarningsBulletinSnapshot(s.warningsBulletin)
+  ) {
+    return err("parse", "state file warnings bulletin snapshot is malformed");
   }
   for (const [key, w] of Object.entries(s.warnings)) {
     const entry = w as Partial<WarningSnapshotEntry> | null;

@@ -261,6 +261,7 @@ const SURFACE = {
       "TyphoonSnapshotEntry",
       "VolcanoSnapshotEntry",
       "WarningSnapshotEntry",
+      "WarningsBulletinSnapshot",
       "WatchConfig",
       "WatchEvent",
       "WatchEventKind",
