@@ -3568,8 +3568,16 @@ test("pollOnce keeps active warnings when the JMA parser detects a missing Kind"
     '<Status>通常</Status></Control>' +
     '<Head><ReportDateTime>2026-12-13T09:00:00+09:00</ReportDateTime></Head>' +
     '<Body><Warning type="気象警報・注意報（府県予報区等）">' +
-    '<Item>' + kind + '<Area><Name>神奈川県</Name></Area></Item></Warning></Body></Report>';
-  const previous = snapshotState([heavyRain], []);
+    '<Item>' + kind + '<Area><Name>神奈川県</Name><Code>140000</Code></Area></Item></Warning></Body></Report>';
+  // B1: the previous snapshot names its (earlier) bulletin, so the
+  // explicit all-clear in the newer bulletin may clear it.
+  const previous = {
+    ...snapshotState([heavyRain], []),
+    warningsBulletin: {
+      reportDateTime: "2026-12-13T08:00:00+09:00",
+      sourceUrl: source,
+    },
+  };
   const collected = [];
   const options = {
     prev: previous,
@@ -5527,4 +5535,173 @@ test("normal poll does not deliver or retry diff-only volcano events", async () 
       assert.equal(outcome.droppedNotifications, 1);
     }
   }
+});
+
+// B1: a cleared warning needs a comparable newer bulletin proving
+// coverage of that area at that granularity.
+const bulletinWarnings = (warnings, reportDateTime, areas) => async () => ({
+  ok: true,
+  data: {
+    title: "気象警報・注意報（集約通報）",
+    reportDateTime,
+    warnings,
+    areas,
+  },
+  source: { ...warnSource, publishedAt: reportDateTime },
+});
+const kanagawaArea = { name: "神奈川県", code: "140000" };
+const b1TokyoWarning = {
+  kindName: "大雨警報", kindCode: "03", status: "発表",
+  areaName: "東京都", areaCode: "130000",
+};
+const tokyoArea = { name: "東京都", code: "130000" };
+
+test("B1: legacy snapshot re-baselines cleared side, then clears once", async () => {
+  const prev = snapshotState([heavyRain], [quake1]);
+  const logs = [];
+  const first = await pollOnce({
+    prev, sinks: [], log: (l) => logs.push(l),
+    fetchWarnings: bulletinWarnings(
+      [strongWind], "2026-12-14T10:00:00+09:00", [kanagawaArea],
+    ),
+    fetchQuakes: okQuakes([quake1]),
+  });
+  // Heavy rain vanished against an uncomparable legacy snapshot:
+  // no first 解除; the new strong-wind advisory still notifies.
+  assert.deepEqual(first.events.map((e) => e.kind), ["warning-new"]);
+  assert.equal(
+    first.nextState.warningsBulletin.reportDateTime,
+    "2026-12-14T10:00:00+09:00",
+  );
+  assert.ok(logs.some((l) => l.includes("no bulletin identity")));
+
+  const second = await pollOnce({
+    prev: first.nextState, sinks: [], log: () => {},
+    fetchWarnings: bulletinWarnings(
+      [], "2026-12-14T11:00:00+09:00", [kanagawaArea],
+    ),
+    fetchQuakes: okQuakes([quake1]),
+  });
+  assert.deepEqual(second.events.map((e) => e.kind), ["warning-cleared"]);
+
+  // Same bulletin again: no repeated cleared event.
+  const third = await pollOnce({
+    prev: second.nextState, sinks: [], log: () => {},
+    fetchWarnings: bulletinWarnings(
+      [], "2026-12-14T11:00:00+09:00", [kanagawaArea],
+    ),
+    fetchQuakes: okQuakes([quake1]),
+  });
+  assert.deepEqual(third.events, []);
+  assert.equal(third.status, "ok");
+});
+
+test("B1: older or same-time contradictory bulletin is held unknown", async () => {
+  const base = await pollOnce({
+    prev: null, sinks: [], log: () => {},
+    fetchWarnings: bulletinWarnings(
+      [heavyRain], "2026-12-14T11:00:00+09:00", [kanagawaArea],
+    ),
+    fetchQuakes: okQuakes([quake1]),
+  });
+  assert.equal(base.nextState.warningsBulletin.reportDateTime,
+    "2026-12-14T11:00:00+09:00");
+
+  // A 2020 all-clear must not clear a 2026 warning.
+  const stale = await pollOnce({
+    prev: base.nextState, sinks: [], log: () => {},
+    fetchWarnings: bulletinWarnings(
+      [], "2020-01-01T00:00:00+09:00", [kanagawaArea],
+    ),
+    fetchQuakes: okQuakes([quake1]),
+  });
+  assert.equal(stale.status, "partial");
+  assert.deepEqual(stale.failedSources, ["warnings"]);
+  assert.deepEqual(stale.events, []);
+  assert.deepEqual(stale.nextState.warnings, base.nextState.warnings);
+  assert.deepEqual(
+    stale.nextState.warningsBulletin, base.nextState.warningsBulletin,
+  );
+  assert.match(stale.errors.join("\n"), /older than the snapshot bulletin/);
+
+  // Same report time, different set: contradiction, held.
+  const conflict = await pollOnce({
+    prev: base.nextState, sinks: [], log: () => {},
+    fetchWarnings: bulletinWarnings(
+      [strongWind], "2026-12-14T11:00:00+09:00", [kanagawaArea],
+    ),
+    fetchQuakes: okQuakes([quake1]),
+  });
+  assert.equal(conflict.status, "partial");
+  assert.deepEqual(conflict.events, []);
+  assert.deepEqual(conflict.nextState.warnings, base.nextState.warnings);
+
+  // Missing report time after bulletin tracking: held, not cleared.
+  const untimed = await pollOnce({
+    prev: base.nextState, sinks: [], log: () => {},
+    fetchWarnings: okWarnings([]),
+    fetchQuakes: okQuakes([quake1]),
+  });
+  assert.equal(untimed.status, "partial");
+  assert.deepEqual(untimed.events, []);
+  assert.deepEqual(untimed.nextState.warnings, base.nextState.warnings);
+});
+
+test("B1: newer bulletin clears only areas it proves it covers", async () => {
+  const base = await pollOnce({
+    prev: null, sinks: [], log: () => {},
+    fetchWarnings: bulletinWarnings(
+      [heavyRain, b1TokyoWarning], "2026-12-14T10:00:00+09:00",
+      [kanagawaArea, tokyoArea],
+    ),
+    fetchQuakes: okQuakes([quake1]),
+  });
+  // Newer bulletin names only Tokyo (partial coverage): Tokyo
+  // clears, Kanagawa is retained as unknown, never cleared.
+  const partial = await pollOnce({
+    prev: base.nextState, sinks: [], log: () => {},
+    fetchWarnings: bulletinWarnings(
+      [], "2026-12-14T11:00:00+09:00", [tokyoArea],
+    ),
+    fetchQuakes: okQuakes([quake1]),
+  });
+  assert.deepEqual(
+    partial.events.map((e) => `${e.kind}:${e.title}`),
+    ["warning-cleared:解除: 東京都: 大雨警報"],
+  );
+  assert.deepEqual(Object.keys(partial.nextState.warnings), ["140000|03"]);
+
+  // A later bulletin covering Kanagawa with no warning clears it.
+  const recovered = await pollOnce({
+    prev: partial.nextState, sinks: [], log: () => {},
+    fetchWarnings: bulletinWarnings(
+      [], "2026-12-14T12:00:00+09:00", [kanagawaArea, tokyoArea],
+    ),
+    fetchQuakes: okQuakes([quake1]),
+  });
+  assert.deepEqual(recovered.events.map((e) => e.kind), ["warning-cleared"]);
+  assert.deepEqual(recovered.nextState.warnings, {});
+});
+
+test("B1: malformed warnings bulletin snapshot is rejected", () => {
+  const state = snapshotState([heavyRain], [quake1]);
+  for (const warningsBulletin of [
+    { reportDateTime: "garbage", sourceUrl: "https://example.invalid/x" },
+    { reportDateTime: "2026-12-14T10:00:00+09:00", sourceUrl: "" },
+    { reportDateTime: "2026-12-14T10:00:00+09:00" },
+    "2026-12-14T10:00:00+09:00",
+  ]) {
+    const parsed = parseState(
+      serializeState({ ...state, warningsBulletin }),
+    );
+    assert.equal(parsed.ok, false, JSON.stringify(warningsBulletin));
+  }
+  const good = parseState(serializeState({
+    ...state,
+    warningsBulletin: {
+      reportDateTime: "2026-12-14T10:00:00+09:00",
+      sourceUrl: "https://example.invalid/bulletin.xml",
+    },
+  }));
+  assert.equal(good.ok, true);
 });

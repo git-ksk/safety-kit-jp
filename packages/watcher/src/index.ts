@@ -352,6 +352,14 @@ export const MAX_PLACE_RADIUS_KM = 2000;
 /** Registered places accepted in one configuration. */
 const MAX_REGISTERED_PLACES = 50;
 
+/** Identity of the warnings bulletin a snapshot was taken from. */
+export interface WarningsBulletinSnapshot {
+  /** Head/ReportDateTime of the aggregate bulletin (ISO 8601). */
+  reportDateTime: string;
+  /** Bulletin URL the snapshot was fetched from. */
+  sourceUrl: string;
+}
+
 export interface WarningSnapshotEntry {
   kindName: string;
   kindCode?: string;
@@ -1065,6 +1073,16 @@ export interface WatchState {
   updatedAt: string;
   /** Active warnings by warningKey(). */
   warnings: Record<string, WarningSnapshotEntry>;
+  /**
+   * Bulletin the warnings snapshot was taken from (B1). Absent in
+   * state files written before bulletin tracking: the first cycle
+   * that carries a bulletin time re-baselines only the cleared
+   * side (no first 解除 from an uncomparable snapshot), while new
+   * warnings still notify. Once present, a missing/older bulletin
+   * or a same-time bulletin with a different warning set is held
+   * as unknown instead of fabricating cleared/new events.
+   */
+  warningsBulletin?: WarningsBulletinSnapshot;
   /**
    * Seen quake entries: quakeKey() plus the strongest severity seen
    * for that quake ("#rev:<maxScale>,<tsunamiRank>", see
@@ -4682,6 +4700,14 @@ function diffWarnings(
     places?: RegisteredPlace[];
     /** Municipality codes per place, resolved/scoped by pollOnce. */
     placeMunicipalityCodes?: Map<string, Set<string>>;
+    /** Suppress every cleared event (legacy snapshot re-baseline). */
+    suppressCleared?: boolean;
+    /**
+     * When present, only these previous keys may clear: pollOnce
+     * includes a key only when the newer bulletin proves it covers
+     * that area at that granularity (B1).
+     */
+    clearedKeys?: Set<string>;
   } = {},
 ): WatchEvent[] {
   const lang = options.lang ?? "ja";
@@ -4709,8 +4735,12 @@ function diffWarnings(
   for (const [key, w] of currentWarnings) {
     if (!(key in prev.warnings)) push("warning-new", key, w);
   }
-  for (const [key, w] of Object.entries(prev.warnings)) {
-    if (!currentWarnings.has(key)) push("warning-cleared", key, w);
+  if (!options.suppressCleared) {
+    for (const [key, w] of Object.entries(prev.warnings)) {
+      if (currentWarnings.has(key)) continue;
+      if (options.clearedKeys && !options.clearedKeys.has(key)) continue;
+      push("warning-cleared", key, w);
+    }
   }
   return events;
 }
@@ -5019,6 +5049,20 @@ export function parseState(text: string): Result<WatchState> {
       )
     ) {
       return err("parse", "state file volcano snapshot is malformed");
+    }
+  }
+  if (s.warningsBulletin !== undefined) {
+    const b = s.warningsBulletin as Partial<WarningsBulletinSnapshot> | null;
+    if (
+      !b ||
+      typeof b !== "object" ||
+      Array.isArray(b) ||
+      typeof b.reportDateTime !== "string" ||
+      !Number.isFinite(Date.parse(b.reportDateTime)) ||
+      typeof b.sourceUrl !== "string" ||
+      b.sourceUrl === ""
+    ) {
+      return err("parse", "state file warnings bulletin snapshot is malformed");
     }
   }
   for (const [key, w] of Object.entries(s.warnings)) {
@@ -6054,6 +6098,145 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       );
     }
   }
+  // B1: cleared events need a comparable, newer bulletin that
+  // proves coverage of the area. The snapshot records the bulletin
+  // it came from; absence in a missing/older/same-time-contradictory
+  // bulletin is unknown, never a 解除. A legacy snapshot without
+  // bulletin identity re-baselines only the cleared side on the
+  // first timed bulletin (new warnings still notify). Config-change
+  // and unbaselined cycles baseline as before and simply record the
+  // current bulletin. Injected data without a report time and a
+  // legacy snapshot keeps the historical diff (core bulletins
+  // always carry a parseable ReportDateTime).
+  let warningsSuppressCleared = false;
+  let warningsClearedKeys: Set<string> | undefined;
+  let warningsRetained: Record<string, WarningSnapshotEntry> = {};
+  const prevConfigEarly = options.prev?.config
+    ? normalizeWatchConfig(options.prev.config)
+    : undefined;
+  const warningsWillBaseline =
+    options.prev !== null &&
+    (options.prev.config === undefined ||
+      options.prev.baselined?.warnings === false ||
+      (prevConfigEarly !== undefined &&
+        (prevConfigEarly.area !== config.area ||
+          prevConfigEarly.municipality !== config.municipality ||
+          prevConfigEarly.placesHash !== config.placesHash)));
+  if (
+    warningsRes.ok &&
+    !warningsDegraded &&
+    !suppressWarningsQuakes &&
+    options.prev !== null &&
+    !warningsWillBaseline
+  ) {
+    const data = warningsRes.data;
+    const currentWarnings = selectedWarnings ?? data.warnings;
+    const currentMs =
+      typeof data.reportDateTime === "string"
+        ? Date.parse(data.reportDateTime)
+        : Number.NaN;
+    const prevBulletin = options.prev.warningsBulletin;
+    const holdWarnings = (reason: string) => {
+      warningsDegraded = true;
+      if (!failedSources.includes("warnings")) failedSources.push("warnings");
+      errors.push(
+        `warnings bulletin held as unknown: ${reason}; ` +
+          "previous warnings snapshot kept (not an all-clear)",
+      );
+    };
+    if (prevBulletin !== undefined) {
+      const prevMs = Date.parse(prevBulletin.reportDateTime);
+      if (!Number.isFinite(currentMs)) {
+        holdWarnings(
+          "current bulletin has no parseable report time to compare " +
+            `against the snapshot bulletin ${prevBulletin.reportDateTime}`,
+        );
+      } else if (currentMs < prevMs) {
+        holdWarnings(
+          `current bulletin ${data.reportDateTime} is older than the ` +
+            `snapshot bulletin ${prevBulletin.reportDateTime}`,
+        );
+      } else if (currentMs === prevMs) {
+        const currentKeys = new Set(currentWarnings.map((w) => warningKey(w)));
+        const prevKeys = Object.keys(options.prev.warnings);
+        if (
+          currentKeys.size !== prevKeys.length ||
+          prevKeys.some((key) => !currentKeys.has(key))
+        ) {
+          holdWarnings(
+            `same report time ${data.reportDateTime} as the snapshot ` +
+              "bulletin but a different warning set (contradiction)",
+          );
+        }
+      } else {
+        // Newer bulletin: a previous warning may clear only when
+        // this bulletin proves it covers that area at that
+        // granularity -- the area master names it (explicit
+        // no-warning entry included), a filter matched it, or a
+        // current warning for the same area remains. Unproven
+        // entries are retained for the next bulletin, not cleared.
+        const proof = (
+          master: WarningArea[] | undefined,
+          matched: WarningArea[] | undefined,
+          granularity: WarningGranularity,
+          w: WarningSnapshotEntry,
+        ): boolean => {
+          const entries = [...(master ?? []), ...(matched ?? [])];
+          if (w.areaCode !== undefined) {
+            if (entries.some((a) => a.code === w.areaCode)) return true;
+          } else {
+            const named = entries.filter((a) => a.name === w.areaName);
+            if (named.length === 1) return true;
+          }
+          return currentWarnings.some(
+            (c) =>
+              (c.granularity ?? "forecast-area") === granularity &&
+              (w.areaCode !== undefined
+                ? c.areaCode === w.areaCode
+                : c.areaCode === undefined && c.areaName === w.areaName),
+          );
+        };
+        warningsClearedKeys = new Set();
+        const currentKeys = new Set(currentWarnings.map((w) => warningKey(w)));
+        for (const [key, w] of Object.entries(options.prev.warnings)) {
+          if (currentKeys.has(key)) continue;
+          const granularity = w.granularity ?? "forecast-area";
+          const proven =
+            granularity === "municipality"
+              ? proof(
+                  data.municipalities,
+                  data.municipalityFilter?.matchedMunicipalities,
+                  granularity,
+                  w,
+                )
+              : proof(
+                  data.areas,
+                  data.areaFilter?.matchedAreas,
+                  granularity,
+                  w,
+                );
+          if (proven) warningsClearedKeys.add(key);
+          else warningsRetained[key] = w;
+        }
+        if (Object.keys(warningsRetained).length > 0) {
+          log(
+            `[watch] ${Object.keys(warningsRetained).length} previous ` +
+              "warning(s) not covered by the newer bulletin at their " +
+              "granularity; keeping them as unknown instead of " +
+              "notifying 解除",
+          );
+        }
+      }
+    } else if (Number.isFinite(currentMs)) {
+      warningsSuppressCleared = true;
+      log(
+        "[watch] previous warnings snapshot has no bulletin identity " +
+          "(written before bulletin tracking); re-baselining the " +
+          "cleared side this cycle (no first 解除), new warnings " +
+          "still notify",
+      );
+    }
+  }
   const warningsUsable =
     warningsRes.ok && !warningsDegraded && !suppressWarningsQuakes;
   const quakesUsable = quakesRes.ok && !suppressWarningsQuakes;
@@ -6246,6 +6429,31 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     fresh.volcano = options.prev.volcano;
   }
   if (!warningsUsable) fresh.warnings = options.prev?.warnings ?? {};
+  // B1 bulletin identity: advance only on a usable timed bulletin;
+  // a held/failed cycle keeps the previous identity so recovery is
+  // still compared against the last trusted bulletin. Retained
+  // (coverage-unproven) warnings merge under the fresh snapshot.
+  if (
+    warningsUsable &&
+    typeof warningsRes.data.reportDateTime === "string" &&
+    Number.isFinite(Date.parse(warningsRes.data.reportDateTime))
+  ) {
+    const prevBulletin = options.prev?.warningsBulletin;
+    fresh.warningsBulletin =
+      prevBulletin !== undefined &&
+      Date.parse(prevBulletin.reportDateTime) ===
+        Date.parse(warningsRes.data.reportDateTime)
+        ? prevBulletin
+        : {
+            reportDateTime: warningsRes.data.reportDateTime,
+            sourceUrl: warningsRes.source.url,
+          };
+  } else if (options.prev?.warningsBulletin !== undefined) {
+    fresh.warningsBulletin = options.prev.warningsBulletin;
+  }
+  if (warningsUsable && Object.keys(warningsRetained).length > 0) {
+    fresh.warnings = { ...warningsRetained, ...fresh.warnings };
+  }
   // Tsunami fetch failed: keep the previous snapshot untouched, so
   // recovery diffs against the last known bulletin and a failure is
   // never recorded as no-bulletin / all-clear.
@@ -6308,6 +6516,8 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         baseline: warningsBaseline,
         places,
         placeMunicipalityCodes,
+        suppressCleared: warningsSuppressCleared,
+        clearedKeys: warningsClearedKeys,
       }),
     );
   }
