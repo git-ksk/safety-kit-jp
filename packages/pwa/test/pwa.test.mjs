@@ -20,6 +20,7 @@ import {
   designationConditionsLabel,
   formatDistance,
   formatSchematicMapText,
+  groupConditionsSummaryLabel,
   haversineKm,
   hazardLayersFor,
   hazardResultLabel,
@@ -189,6 +190,54 @@ test("designationConditionsLabel keeps stated / 記載なし / 未収録 distinc
   );
 });
 
+test("groupConditionsSummaryLabel surfaces every designation's stated conditions", () => {
+  const blank = parseRow(
+    [0, "最寄り指定", "住所1", 35.4, 139.6, 16, "横浜市", "G1", "", null, null],
+    "神奈川県",
+  );
+  const floor = parseRow(
+    [0, "津波指定", "住所1", 35.4, 139.6, 16, "横浜市", "G2", "津波災害は３階以上", null, null],
+    "神奈川県",
+  );
+  const floorAgain = parseRow(
+    [0, "別棟指定", "住所1", 35.4, 139.6, 8, "横浜市", "G3", "津波災害は３階以上", null, null],
+    "神奈川県",
+  );
+  const welfare = parseRow(
+    [1, "福祉指定", "住所1", 35.4, 139.6, 0, "横浜市", "G4", "", "要配慮者", ""],
+    "神奈川県",
+  );
+  // The nearest designation stating nothing must not hide another
+  // designation's floor restriction behind the detail toggle.
+  assert.equal(
+    groupConditionsSummaryLabel([blank, floor]),
+    "備考: 津波災害は３階以上",
+  );
+  // Identical field+text pairs collapse to one entry with the count
+  // of designations carrying them; distinct fields stay distinct.
+  assert.equal(
+    groupConditionsSummaryLabel([floor, welfare, floorAgain]),
+    "備考: 津波災害は３階以上（2件の指定）／受入対象者: 要配慮者",
+  );
+  // Not-collected designations are counted as unknown, never dropped
+  // silently next to stated conditions.
+  assert.equal(
+    groupConditionsSummaryLabel([records[0], floor, records[2]]),
+    "備考: 津波災害は３階以上／条件欄未収録の指定 2件（条件は不明）",
+  );
+  // Malformed/absent conditions resolve to not-collected, as in the
+  // per-designation label.
+  assert.equal(
+    groupConditionsSummaryLabel([{ kind: "shelter" }]),
+    "条件欄未収録の指定 1件（条件は不明）",
+  );
+  // All applicable fields blank: nothing for the heading (the detail
+  // still shows 記載なし per designation).
+  assert.equal(groupConditionsSummaryLabel([blank]), "");
+  assert.equal(groupConditionsSummaryLabel([]), "");
+  assert.equal(groupConditionsSummaryLabel(null), "");
+});
+
 test("parsePrefectureData rejects mixed row-format generations", () => {
   const v2 = [0, "新しい行", "住所", 35.4, 139.6, 16, "横浜市", "E7", "津波時3階以上", null, null];
   // v1 + v2 in one file: a partial update mixed generations; reading
@@ -217,6 +266,11 @@ test("parsePrefectureData rejects mixed row-format generations", () => {
 test("app renders designation conditions as plain text per designation", () => {
   const app = readPublic("app.js");
   assert.match(app, /designationConditionsLabel\(hit\)/);
+  // The group heading summarises all members' conditions, not only
+  // the nearest designation's, and points at the detail for which
+  // designation each condition belongs to.
+  assert.match(app, /groupConditionsSummaryLabel\(group\.members\)/);
+  assert.match(app, /どの指定の条件かは明細で確認/);
   assert.match(app, /conditions\.textContent = designationConditionsLabel/);
   assert.match(app, /記載なし・未収録は条件がないことや開設中を意味しません/);
   // Stated source text must never be injected as HTML.

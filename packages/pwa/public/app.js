@@ -42,6 +42,7 @@ import {
   designationConditionsLabel,
   formatDistance,
   formatSchematicMapText,
+  groupConditionsSummaryLabel,
   hazardResultLabel,
   hazardTilePixelForLatLon,
   hazardTileUrl,
@@ -893,16 +894,19 @@ function renderResults(groups, prefName, disasterTypeId, petOnly = false, center
       summary.textContent = `${i + 1}. ${group.name}（条件に合う指定 ${group.members.length}件）`;
       const nearestLabel = document.createElement("span");
       nearestLabel.className = "result-nearest";
-      // A stated condition of the nearest designation (e.g. a floor
-      // restriction) stays visible in the summary; every member's
-      // full conditions are listed per designation inside.
-      const nearestStated = designationConditionsLabel(nearest, {
-        statedOnly: true,
-      });
+      // Stated conditions of every designation in the group stay
+      // visible in the summary, not only the nearest one's: another
+      // designation may carry a floor restriction or acceptance
+      // limit the nearest lacks. The summary does not claim any
+      // condition applies facility-wide; each text is bound to its
+      // designation in the detail below.
+      const groupConditions = groupConditionsSummaryLabel(group.members);
       nearestLabel.textContent =
         `住所：${group.address || nearest.address || "住所不明"}／` +
         `最寄り：${nearest.name}（${nearest.kindLabel}・${formatDistance(nearest.distanceKm)}）` +
-        (nearestStated ? `／最寄りの指定の条件：${nearestStated}` : "");
+        (groupConditions
+          ? `／指定ごとの条件（どの指定の条件かは明細で確認）：${groupConditions}`
+          : "");
       summary.append(nearestLabel);
       const entries = document.createElement("ul");
       for (const hit of group.members) {

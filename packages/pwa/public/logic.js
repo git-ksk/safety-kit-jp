@@ -192,6 +192,56 @@ export function designationConditionsLabel(record, options) {
 }
 
 /**
+ * Compact condition summary for a facility group heading: every
+ * stated condition of every designation in the group, not only the
+ * nearest one's. A group must never be represented by its nearest
+ * designation alone — another designation in the same search may
+ * carry a floor restriction or an acceptance limit （要配慮者） that
+ * the nearest does not, and hiding it behind the detail toggle
+ * would read as if the facility had no such condition. Identical
+ * field+text pairs are shown once with the number of designations
+ * carrying them; the summary never claims a condition applies to
+ * the whole facility (the per-designation detail binds each text
+ * to its designation). Designations whose condition columns were
+ * not collected are counted as unknown, never silently dropped.
+ * Returns "" only when every designation's applicable fields are
+ * blank （記載なし, shown in the detail) or not-applicable.
+ */
+export function groupConditionsSummaryLabel(members) {
+  if (!Array.isArray(members) || members.length === 0) return "";
+  const stated = new Map();
+  let notCollected = 0;
+  for (const member of members) {
+    const conditions = resolveConditions(member);
+    const fields = [
+      ["備考", conditions.remarks],
+      ["受入対象者", conditions.acceptedPersons],
+      ["その他市町村長が必要と認める事項", conditions.mayorNotes],
+    ];
+    let memberNotCollected = false;
+    for (const [label, field] of fields) {
+      if (field.status === "stated") {
+        const key = `${label}\0${field.text}`;
+        const entry = stated.get(key) ?? { label, text: field.text, count: 0 };
+        entry.count += 1;
+        stated.set(key, entry);
+      } else if (field.status === "not-collected") {
+        memberNotCollected = true;
+      }
+    }
+    if (memberNotCollected) notCollected += 1;
+  }
+  const parts = [...stated.values()].map(
+    ({ label, text, count }) =>
+      `${label}: ${text}` + (count > 1 ? `（${count}件の指定）` : ""),
+  );
+  if (notCollected > 0) {
+    parts.push(`条件欄未収録の指定 ${notCollected}件（条件は不明）`);
+  }
+  return parts.join("／");
+}
+
+/**
  * Parse one bundled row, versioned by length (first 8 columns keep
  * their legacy meaning in every version):
  *   v1 (8):  [kind(0=指定緊急避難場所,1=指定避難所), name, address,
@@ -662,7 +712,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v27";
+export const SHELL_CACHE = "safety-kit-jp-shell-v28";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create
