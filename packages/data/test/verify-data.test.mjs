@@ -1,5 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   VERIFY_PREFECTURES,
   parseCsvForVerify,
@@ -181,4 +186,31 @@ test("independent CSV parser handles quotes, CRLF and truncation", () => {
     [["a", "b"], ['x,"y"', "z"]],
   );
   assert.throws(() => parseCsvForVerify('a\n"unterminated'), /quoted field/);
+});
+
+test("verify-data CLI catches unexpected prefecture files and malformed source bytes", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "gsi-verify-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { manifest, files } = makeGeneration();
+  for (const [code, file] of files) writeFileSync(join(dir, `${code}.json`), JSON.stringify(file));
+  writeFileSync(join(dir, "manifest.json"), JSON.stringify(manifest));
+  writeFileSync(join(dir, "pet-status.json"), "{}");
+  const emergency = join(dir, "emergency.csv");
+  const shelter = join(dir, "shelter.csv");
+  writeFileSync(emergency, emergencyCsv);
+  writeFileSync(shelter, shelterCsv);
+  const run = () => spawnSync(process.execPath, [
+    fileURLToPath(new URL("../scripts/verify-data.mjs", import.meta.url)),
+    "--emergency", emergency, "--shelter", shelter, "--data-dir", dir,
+  ], { encoding: "utf8" });
+  assert.equal(run().status, 0);
+  writeFileSync(join(dir, "48.json"), "{}");
+  const extra = run();
+  assert.equal(extra.status, 1);
+  assert.match(extra.stderr, /unexpected prefecture file code: 48/);
+  rmSync(join(dir, "48.json"));
+  writeFileSync(emergency, Buffer.concat([Buffer.from(emergencyCsv), Buffer.from([0xff])]));
+  const invalid = run();
+  assert.equal(invalid.status, 1);
+  assert.match(invalid.stderr, /UTF-8/i);
 });

@@ -82,6 +82,7 @@ const MUNICIPALITY_ITEMS_V2 = [
 const MUNICIPALITY_NONE = ["相模原市", "1415020"];
 
 function bulletinXml(items, municipalityItems = MUNICIPALITY_ITEMS) {
+  const next = items === WARNING_ITEMS_V2;
   const itemXml = items
     .map(
       (w) => `<Item><Kind><Name>${w.kind}</Name><Code>${w.code}</Code>` +
@@ -92,7 +93,9 @@ function bulletinXml(items, municipalityItems = MUNICIPALITY_ITEMS) {
     .join("");
   const noneXml =
     `<Item><Kind><Status>発表警報・注意報はなし</Status></Kind>` +
-    `<Area><Name>上川地方</Name><Code>012010</Code></Area></Item>`;
+    `<Area><Name>上川地方</Name><Code>012010</Code></Area></Item>` +
+    (next ? `<Item><Kind><Status>発表警報・注意報はなし</Status></Kind>` +
+      `<Area><Name>東京都</Name><Code>130000</Code></Area></Item>` : "");
   const municipalityXml = municipalityItems
     .map(
       (w) => `<Item><Kind><Name>${w.kind}</Name><Code>${w.code}</Code>` +
@@ -114,7 +117,7 @@ function bulletinXml(items, municipalityItems = MUNICIPALITY_ITEMS) {
     `<?xml version="1.0" encoding="UTF-8"?>` +
     `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title><Status>通常</Status></Control>` +
     `<Head><Title>警戒・注意事項集約定時通報</Title>` +
-    `<ReportDateTime>2026-12-09T08:30:00+09:00</ReportDateTime></Head>` +
+    `<ReportDateTime>2026-12-09T${next ? "09:30" : "08:30"}:00+09:00</ReportDateTime></Head>` +
     `<Body><Warning type="気象警報・注意報（府県予報区等）">` +
     `${itemXml}${noneXml}</Warning>` +
     `<Warning type="気象警報・注意報（市町村等）">` +

@@ -4818,6 +4818,44 @@ export function diffState(
   ];
 }
 
+// Missing optional JMA codes can change a key without changing the warning.
+function warningKeyTransitions(
+  prev: Record<string, WarningSnapshotEntry>,
+  current: Map<string, WarningItem>,
+): { coveredOld: Set<string>; continuedNew: Set<string>; ambiguousOld: Set<string> } {
+  const candidates = new Map<string, string[]>();
+  const newMatches = new Map<string, number>();
+  const sameIdentity = (aCode: string | undefined, bCode: string | undefined, a: string, b: string) =>
+    aCode !== undefined && bCode !== undefined ? aCode === bCode : a === b;
+  for (const [oldKey, old] of Object.entries(prev)) {
+    if (current.has(oldKey)) continue;
+    for (const [newKey, item] of current) {
+      if (
+        (old.granularity ?? "forecast-area") === (item.granularity ?? "forecast-area") &&
+        sameIdentity(old.areaCode, item.areaCode, old.areaName, item.areaName) &&
+        sameIdentity(old.kindCode, item.kindCode, old.kindName, item.kindName)
+      ) {
+        const matches = candidates.get(oldKey) ?? [];
+        matches.push(newKey);
+        candidates.set(oldKey, matches);
+        newMatches.set(newKey, (newMatches.get(newKey) ?? 0) + 1);
+      }
+    }
+  }
+  const coveredOld = new Set(candidates.keys());
+  const continuedNew = new Set<string>();
+  const ambiguousOld = new Set<string>();
+  for (const [oldKey, matches] of candidates) {
+    const newKey = matches[0];
+    if (matches.length === 1 && newKey !== undefined && newMatches.get(newKey) === 1 &&
+        !Object.hasOwn(prev, newKey) &&
+        // A name alone must not silently reassign any geographic code.
+        prev[oldKey]?.areaCode === current.get(newKey)?.areaCode) continuedNew.add(newKey);
+    else ambiguousOld.add(oldKey);
+  }
+  return { coveredOld, continuedNew, ambiguousOld };
+}
+
 /** Warning-only diff (pollOnce uses it when the quake fetch failed). */
 function diffWarnings(
   prev: WatchState | null,
@@ -4862,12 +4900,15 @@ function diffWarnings(
     }
     return events;
   }
+  const transitions = warningKeyTransitions(prev.warnings, currentWarnings);
   for (const [key, w] of currentWarnings) {
-    if (!(key in prev.warnings)) push("warning-new", key, w);
+    if (!Object.hasOwn(prev.warnings, key) && !transitions.continuedNew.has(key)) {
+      push("warning-new", key, w);
+    }
   }
   if (!options.suppressCleared) {
     for (const [key, w] of Object.entries(prev.warnings)) {
-      if (currentWarnings.has(key)) continue;
+      if (currentWarnings.has(key) || transitions.coveredOld.has(key)) continue;
       if (options.clearedKeys && !options.clearedKeys.has(key)) continue;
       push("warning-cleared", key, w);
     }
@@ -5558,6 +5599,8 @@ export interface PollOutcome {
   */
   nextState: WatchState | null;
   warningsCount: number;
+  /** Previous warnings not confirmed by the latest partial bulletin. */
+  warningsUnconfirmedCount?: number;
   quakesCount: number;
 }
 
@@ -5911,9 +5954,35 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   const warningsRaw = settledValue(warningsSettled, "warnings");
   const quakesRaw = settledValue(quakesSettled, "quakes");
   const tsunamiResRaw = settledValue(tsunamiSettled, "tsunami");
-  const warningsRes: Result<WarningsData> = shapeOk(warningsRaw, (d) =>
-    Array.isArray((d as WarningsData | null)?.warnings),
-  )
+  const validAreaList = (value: unknown): boolean =>
+    value === undefined || (Array.isArray(value) && value.every((v: unknown) => {
+      if (typeof v !== "object" || v === null) return false;
+      const area = v as Partial<WarningArea>;
+      return typeof area.name === "string" &&
+        (area.code === undefined || typeof area.code === "string");
+    }));
+  const optionalFilter = (value: unknown, key: string): boolean =>
+    value === undefined || (typeof value === "object" && value !== null &&
+      Array.isArray((value as Record<string, unknown>)[key]) &&
+      validAreaList((value as Record<string, unknown>)[key]));
+  const validWarningList = (value: unknown): boolean =>
+    Array.isArray(value) && value.every((v: unknown) => {
+      if (typeof v !== "object" || v === null) return false;
+      const item = v as Partial<WarningItem>;
+      return typeof item.kindName === "string" && typeof item.areaName === "string" &&
+        (item.kindCode === undefined || typeof item.kindCode === "string") &&
+        (item.areaCode === undefined || typeof item.areaCode === "string") &&
+        (item.granularity === undefined || item.granularity === "forecast-area" ||
+          item.granularity === "municipality");
+    });
+  const warningsRes: Result<WarningsData> = shapeOk(warningsRaw, (d) => {
+    const data = d as WarningsData | null;
+    return !!data && validWarningList(data.warnings) &&
+      (data.municipalityWarnings === undefined || validWarningList(data.municipalityWarnings)) &&
+      validAreaList(data.areas) && validAreaList(data.municipalities) &&
+      optionalFilter(data.areaFilter, "matchedAreas") &&
+      optionalFilter(data.municipalityFilter, "matchedMunicipalities");
+  })
     ? (warningsRaw as Result<WarningsData>)
     : err(
         "parse",
@@ -6317,6 +6386,36 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
           "previous warnings snapshot kept (not an all-clear)",
       );
     };
+    const proof = (
+      master: WarningArea[] | undefined,
+      matched: WarningArea[] | undefined,
+      granularity: WarningGranularity,
+      w: WarningSnapshotEntry,
+    ): boolean => {
+      const entries = [...(master ?? []), ...(matched ?? [])];
+      if (w.areaCode !== undefined) {
+        if (entries.some((a) => a.code === w.areaCode)) return true;
+      } else if (entries.some((a) => a.code === undefined && a.name === w.areaName) &&
+        !entries.some((a) => a.code !== undefined && a.name === w.areaName)) {
+        // A single coded name in a partial bulletin does not identify a
+        // previously uncoded area, especially for same-name municipalities.
+        return true;
+      }
+      return currentWarnings.some(
+        (c) =>
+          (c.granularity ?? "forecast-area") === granularity &&
+          (w.areaCode !== undefined
+            ? c.areaCode === w.areaCode
+            : c.areaCode === undefined && c.areaName === w.areaName &&
+              !entries.some((a) => a.code !== undefined && a.name === w.areaName)),
+      );
+    };
+    const hasCoverage = (w: WarningSnapshotEntry): boolean => {
+      const granularity = w.granularity ?? "forecast-area";
+      return granularity === "municipality"
+        ? proof(data.municipalities, data.municipalityFilter?.matchedMunicipalities, granularity, w)
+        : proof(data.areas, data.areaFilter?.matchedAreas, granularity, w);
+    };
     if (prevBulletin !== undefined) {
       const prevMs = Date.parse(prevBulletin.reportDateTime);
       if (!Number.isFinite(currentMs)) {
@@ -6331,15 +6430,19 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         );
       } else if (currentMs === prevMs) {
         const currentKeys = new Set(currentWarnings.map((w) => warningKey(w)));
-        const prevKeys = Object.keys(options.prev.warnings);
+        const missing = Object.entries(options.prev.warnings).filter(([key]) => !currentKeys.has(key));
         if (
-          currentKeys.size !== prevKeys.length ||
-          prevKeys.some((key) => !currentKeys.has(key))
+          [...currentKeys].some((key) => !Object.hasOwn(options.prev!.warnings, key)) ||
+          missing.some(([, warning]) => hasCoverage(warning))
         ) {
           holdWarnings(
             `same report time ${data.reportDateTime} as the snapshot ` +
               "bulletin but a different warning set (contradiction)",
           );
+        } else {
+          // Re-reading the same partial bulletin must keep, not lose, unresolved carryover.
+          warningsSuppressCleared = true;
+          warningsRetained = Object.fromEntries(missing);
         }
       } else {
         // Newer bulletin: a previous warning may clear only when
@@ -6348,47 +6451,16 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         // no-warning entry included), a filter matched it, or a
         // current warning for the same area remains. Unproven
         // entries are retained for the next bulletin, not cleared.
-        const proof = (
-          master: WarningArea[] | undefined,
-          matched: WarningArea[] | undefined,
-          granularity: WarningGranularity,
-          w: WarningSnapshotEntry,
-        ): boolean => {
-          const entries = [...(master ?? []), ...(matched ?? [])];
-          if (w.areaCode !== undefined) {
-            if (entries.some((a) => a.code === w.areaCode)) return true;
-          } else {
-            const named = entries.filter((a) => a.name === w.areaName);
-            if (named.length === 1) return true;
-          }
-          return currentWarnings.some(
-            (c) =>
-              (c.granularity ?? "forecast-area") === granularity &&
-              (w.areaCode !== undefined
-                ? c.areaCode === w.areaCode
-                : c.areaCode === undefined && c.areaName === w.areaName),
-          );
-        };
         warningsClearedKeys = new Set();
-        const currentKeys = new Set(currentWarnings.map((w) => warningKey(w)));
+        const currentMap = new Map(currentWarnings.map((w) => [warningKey(w), w]));
+        const transitions = warningKeyTransitions(options.prev.warnings, currentMap);
         for (const [key, w] of Object.entries(options.prev.warnings)) {
-          if (currentKeys.has(key)) continue;
-          const granularity = w.granularity ?? "forecast-area";
-          const proven =
-            granularity === "municipality"
-              ? proof(
-                  data.municipalities,
-                  data.municipalityFilter?.matchedMunicipalities,
-                  granularity,
-                  w,
-                )
-              : proof(
-                  data.areas,
-                  data.areaFilter?.matchedAreas,
-                  granularity,
-                  w,
-                );
-          if (proven) warningsClearedKeys.add(key);
+          if (currentMap.has(key)) continue;
+          if (transitions.coveredOld.has(key)) {
+            if (transitions.ambiguousOld.has(key)) warningsRetained[key] = w;
+            continue;
+          }
+          if (hasCoverage(w)) warningsClearedKeys.add(key);
           else warningsRetained[key] = w;
         }
         if (Object.keys(warningsRetained).length > 0) {
@@ -7056,6 +7128,9 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         }
       : {}),
     warningsCount: warningsUsable ? warnings.length : 0,
+    ...(Object.keys(warningsRetained).length > 0
+      ? { warningsUnconfirmedCount: Object.keys(warningsRetained).length }
+      : {}),
     quakesCount: quakesUsable ? quakes.length : 0,
   };
 }
@@ -7157,7 +7232,8 @@ export async function watchLoop(
     cycles++;
     if (outcome.status !== "fetch-failed") {
       log(
-        `[watch] cycle ${cycles}: warnings=${outcome.warningsCount} ` +
+        `[watch] cycle ${cycles}: warnings=${outcome.failedSources.includes("warnings") ? "unknown" : outcome.warningsCount} ` +
+        `${outcome.warningsUnconfirmedCount ? `previous-warnings-unconfirmed=${outcome.warningsUnconfirmedCount} ` : ""}` +
         `quakes=${outcome.quakesCount} ` +
         `tsunami=${outcome.tsunamiState ?? "unknown(fetch-failed)"} ` +
         `typhoons=${outcome.typhoonCheck === "fetched" ? `${outcome.typhoonsState}(active=${outcome.typhoonsActiveCount})` : outcome.typhoonCheck} ` +

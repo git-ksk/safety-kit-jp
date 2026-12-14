@@ -33,7 +33,7 @@
  * Sources: https://hinanmap.gsi.go.jp/hinanjocp/hinanbasho/koukaidate.html
  */
 import { createHash } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, readdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -528,19 +528,22 @@ async function main() {
     manifest = null;
   }
   const files = new Map();
-  for (let i = 0; i < VERIFY_PREFECTURES.length; i++) {
-    const code = String(i + 1).padStart(2, "0");
+  for (const name of (await readdir(dataDir)).sort()) {
+    // Non-prefecture assets (e.g. pet-status.json) are independent.
+    if (!/^\d+\.json$/.test(name)) continue;
+    const code = name.slice(0, -5);
     try {
-      files.set(code, JSON.parse(await readFile(join(dataDir, `${code}.json`), "utf8")));
+      files.set(code, JSON.parse(await readFile(join(dataDir, name), "utf8")));
     } catch {
       files.set(code, null);
     }
   }
 
+  const decoder = new TextDecoder("utf-8", { fatal: true });
   const report = {
     ...verifyGeneration({
-      emergencyCsv: emergencyBytes.toString("utf8"),
-      shelterCsv: shelterBytes.toString("utf8"),
+      emergencyCsv: decoder.decode(emergencyBytes),
+      shelterCsv: decoder.decode(shelterBytes),
       manifest,
       files,
     }),

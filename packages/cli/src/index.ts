@@ -2123,8 +2123,14 @@ export async function main(
       const typhoonCoverage = outcome.typhoonsUncheckedSlots?.length
         ? `（一部未確認: ${outcome.typhoonsUncheckedSlots.join("、")}。件数は取得分のみ）`
         : "";
+      const warningsSummary = outcome.failedSources.includes("warnings")
+        ? "不明（取得・照合できず）"
+        : `${outcome.warningsCount}件` +
+          (outcome.warningsUnconfirmedCount
+            ? `（取得分のみ・前回の${outcome.warningsUnconfirmedCount}件は未確認）`
+            : "");
       console.log(
-        `[watch] 警報・注意報 ${outcome.warningsCount}件 / 地震 ${outcome.quakesCount}件 / ` +
+        `[watch] 警報・注意報 ${warningsSummary} / 地震 ${outcome.quakesCount}件 / ` +
           `津波 ${outcome.tsunamiState ?? "不明（取得失敗）"} / ` +
           `台風 ${typhoonSummary}${typhoonCoverage} / ` +
           `通知イベント ${outcome.events.length}件` +

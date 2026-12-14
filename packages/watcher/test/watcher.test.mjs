@@ -27,6 +27,7 @@ import {
   snapshotState,
   TYPHOON_POLL_INTERVAL_SEC,
   watchLoop as watchLoopRaw,
+  warningKey,
   withMinUrgency,
 } from "../dist/index.js";
 // Internal helpers, not part of the public API.
@@ -6092,4 +6093,89 @@ test("B1 direct diffState: malformed bulletin identity is refused", () => {
     }),
     TypeError,
   );
+});
+
+test("B1: a warning changing only optional codes does not issue or clear again", async () => {
+  const cycle = (prev, warnings, hour, areas = [kanagawaArea]) => pollOnce({
+    prev, sinks: [], log: () => {},
+    fetchWarnings: bulletinWarnings(warnings, `2026-12-14T${hour}:00:00+09:00`, areas),
+    fetchQuakes: okQuakes([quake1]),
+  });
+  const baseline = await cycle(null, [heavyRain], "10");
+  const codeOmitted = { ...heavyRain, kindCode: undefined, status: "継続" };
+  const missing = await cycle(baseline.nextState, [codeOmitted, strongWind], "11");
+  assert.deepEqual(missing.events.map((e) => e.kind), ["warning-new"]);
+  assert.match(missing.events[0].title, /強風/);
+  const restored = await cycle(missing.nextState, [heavyRain, strongWind], "12");
+  assert.deepEqual(restored.events, []);
+  const cleared = await cycle(restored.nextState, [strongWind], "13");
+  assert.deepEqual(cleared.events.map((e) => e.kind), ["warning-cleared"]);
+  assert.match(cleared.events[0].title, /大雨/);
+  assert.deepEqual(diffState(baseline.nextState, [codeOmitted], [quake1], sources, {
+    warningsBulletin: { reportDateTime: "2026-12-14T11:00:00+09:00", sourceUrl: warnSource.url },
+  }), []);
+});
+
+test("B1: invalid coverage is a partial failure; repeated partial coverage preserves state", async () => {
+  const cycle = (prev, hour, areas, warnings = []) => pollOnce({
+    prev, sinks: [], log: () => {},
+    fetchWarnings: bulletinWarnings(warnings, `2026-12-14T${hour}:00:00+09:00`, areas),
+    fetchQuakes: okQuakes(prev ? [quake1, quake2] : [quake1]),
+  });
+  const baseline = await cycle(null, "10", [kanagawaArea], [heavyRain]);
+  for (const areas of [{}, [null]]) {
+    const malformed = await cycle(baseline.nextState, "11", areas);
+    assert.deepEqual(malformed.failedSources, ["warnings"]);
+    assert.deepEqual(malformed.nextState.warnings, baseline.nextState.warnings);
+    assert.ok(malformed.events.some((e) => e.kind === "quake-new"));
+  }
+  const invalidWarnings = await cycle(baseline.nextState, "11", [kanagawaArea], [null]);
+  assert.deepEqual(invalidWarnings.failedSources, ["warnings"]);
+  assert.deepEqual(invalidWarnings.nextState.warnings, baseline.nextState.warnings);
+  const partial = await cycle(baseline.nextState, "11", [tokyoArea]);
+  const repeated = await cycle(partial.nextState, "11", [tokyoArea]);
+  assert.equal(repeated.warningsCount, 0);
+  assert.equal(repeated.warningsUnconfirmedCount, 1);
+  assert.deepEqual(repeated.failedSources, []);
+  assert.deepEqual(repeated.events, []);
+  assert.deepEqual(repeated.nextState.warnings, baseline.nextState.warnings);
+});
+
+test("B1: missing geographic codes cannot suppress new warnings in a same-name area", async () => {
+  const poll = (prev, item, hour) => pollOnce({
+    prev, sinks: [], log: () => {},
+    fetchWarnings: bulletinWarnings([item], `2026-12-14T${hour}:00:00+09:00`, [
+      { name: item.areaName, code: item.areaCode },
+    ]),
+    fetchQuakes: okQuakes([quake1]),
+  });
+  const first = await poll(null, heavyRain, "10");
+  const uncertain = await poll(first.nextState, { ...heavyRain, areaCode: undefined }, "11");
+  assert.equal(uncertain.warningsUnconfirmedCount, 1);
+  assert.ok(Object.hasOwn(uncertain.nextState.warnings, warningKey(heavyRain)));
+  assert.ok(uncertain.events.every((event) => event.kind !== "warning-cleared"));
+  const other = { ...heavyRain, areaCode: "150000" };
+  const next = await poll(uncertain.nextState, other, "12");
+  assert.deepEqual(next.events.map((event) => event.kind), ["warning-new"]);
+  assert.equal(next.events[0].key, warningKey(other));
+  assert.ok(Object.hasOwn(next.nextState.warnings, warningKey(heavyRain)));
+});
+
+test("B1: a coded area in a partial bulletin cannot clear an uncoded same-name warning", async () => {
+  const old = { ...heavyRain, areaCode: undefined };
+  const baseline = await pollOnce({
+    prev: null, sinks: [], log: () => {},
+    fetchWarnings: bulletinWarnings([old], "2026-12-14T10:00:00+09:00", [
+      { name: old.areaName },
+    ]),
+    fetchQuakes: okQuakes([quake1]),
+  });
+  const later = await pollOnce({
+    prev: baseline.nextState, sinks: [], log: () => {},
+    fetchWarnings: bulletinWarnings([strongWind], "2026-12-14T11:00:00+09:00", [kanagawaArea]),
+    fetchQuakes: okQuakes([quake1]),
+  });
+  assert.deepEqual(later.events.map((event) => event.kind), ["warning-new"]);
+  assert.equal(later.warningsUnconfirmedCount, 1);
+  assert.ok(Object.hasOwn(later.nextState.warnings, warningKey(old)));
 });

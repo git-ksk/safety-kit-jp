@@ -206,7 +206,7 @@ export async function readBoundedBytes(res, maxBytes) {
 
 /** Read a response body as text with a hard byte cap (streaming). */
 export async function readBoundedText(res, maxBytes) {
-  return new TextDecoder().decode(await readBoundedBytes(res, maxBytes));
+  return new TextDecoder("utf-8", { fatal: true }).decode(await readBoundedBytes(res, maxBytes));
 }
 
 export async function downloadCsvBytes(url, fetchImpl = fetch) {
@@ -226,7 +226,7 @@ export async function downloadCsvBytes(url, fetchImpl = fetch) {
 }
 
 export async function downloadCsv(url, fetchImpl = fetch) {
-  return new TextDecoder().decode(await downloadCsvBytes(url, fetchImpl));
+  return new TextDecoder("utf-8", { fatal: true }).decode(await downloadCsvBytes(url, fetchImpl));
 }
 
 /** Strict CLI parsing: only --csv-out-dir <dir>, at most once. */
@@ -619,8 +619,8 @@ async function main() {
       `source CSVs saved for verification: ${saved.emergencyPath}, ${saved.shelterPath}`,
     );
   }
-  const emergencyCsv = new TextDecoder().decode(emergencyBytes);
-  const shelterCsv = new TextDecoder().decode(shelterBytes);
+  const emergencyCsv = new TextDecoder("utf-8", { fatal: true }).decode(emergencyBytes);
+  const shelterCsv = new TextDecoder("utf-8", { fatal: true }).decode(shelterBytes);
 
   const emergency = convertCsv(emergencyCsv, 0, true);
   const shelter = convertCsv(shelterCsv, 1, false);
