@@ -292,7 +292,9 @@ export const TOOLS = [
       "truncatedCount と omittedGradeCounts で省略分を示す。" +
       "各項目の grade（major-warning/warning/advisory/forecast/cleared/none/unknown）と" +
       "kindName（公式表現そのまま）、maxHeight.description（巨大/高い/１０ｍ超など公式表現。" +
-      "valueMeters は区分の上限値で点予測ではなく、巨大/高いでは付かない）、" +
+      "valueMeters は電文の数値で点予測ではなく、巨大/高いでは付かない。" +
+      "同じ数値10でも「１０ｍ」は5m超10m以下の区分、「１０ｍ超」は10mを超える区分。" +
+      "必ず公式表現をそのまま示し、description がなければ高さ区分は不明）、" +
       "firstHeight（到達予想は予報区内で最も早い第一波の時刻、または定性表現 condition そのまま）を返す。" +
       "電文に載っていない沿岸は不明であり安全を意味しない。出典：気象庁。",
     inputSchema: {

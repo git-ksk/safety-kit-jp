@@ -389,6 +389,19 @@ test("bulletin strictness: InfoType/InfoKindVersion whitelist, dates must parse"
   assert.equal(bad(bulletinXml({ items: dup })), false);
 });
 
+test("height: the same raw 10 preserves distinct official wording or no description", () => {
+  for (const description of ["１０ｍ", "１０ｍ超", undefined]) {
+    const attrs = 'unit="m"' + (description ? ` description="${description}"` : "");
+    const result = parseTsunamiBulletin(
+      bulletinXml({ items: heightItem(attrs, "10") }), BULLETIN_URL,
+    );
+    assert.equal(result.ok, true);
+    const height = result.data.items[0].maxHeight;
+    assert.equal(height.valueMeters, 10);
+    assert.equal(height.description, description);
+  }
+});
+
 test("height: numeric value only for unit=m, finite, non-negative, non-qualitative", () => {
   const value = (attrs, v) =>
     parseTsunamiBulletin(bulletinXml({ items: heightItem(attrs, v) }), BULLETIN_URL)

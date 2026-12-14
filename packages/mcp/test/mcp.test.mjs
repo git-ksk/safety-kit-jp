@@ -781,6 +781,24 @@ test("get_tsunami returns state, grades and qualitative height verbatim", async 
   assert.equal(res.result.structuredContent.disclaimer, DISCLAIMER);
 });
 
+test("get_tsunami treats raw 10 as ambiguous without the official height wording", async () => {
+  const tools = await handleMessage(req(34, "tools/list"), deps);
+  const tool = tools.result.tools.find((t) => t.name === "get_tsunami");
+  assert.match(tool.description, /「１０ｍ」は5m超10m以下.*「１０ｍ超」は10mを超える/);
+  assert.match(tool.description, /description がなければ高さ区分は不明/);
+  assert.doesNotMatch(tool.description, /valueMeters は区分の上限/);
+  for (const maxHeight of [{ valueMeters: 10, description: "１０ｍ超" }, { valueMeters: 10 }]) {
+    const result = await deps.getTsunami({});
+    result.data.bulletin.items[0].maxHeight = maxHeight;
+    const res = await handleMessage(
+      req(35, "tools/call", { name: "get_tsunami", arguments: {} }),
+      { ...deps, getTsunami: async () => result },
+    );
+    assert.equal(res.result.isError, false);
+    assert.deepEqual(res.result.structuredContent.data.bulletin.items[0].maxHeight, maxHeight);
+  }
+});
+
 test("get_tsunami unknown area is an error, limit truncates with counts", async () => {
   const miss = await handleMessage(
     req(31, "tools/call", { name: "get_tsunami", arguments: { area: "神奈川県" } }),
