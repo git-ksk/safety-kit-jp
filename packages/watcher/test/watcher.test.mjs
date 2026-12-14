@@ -578,6 +578,7 @@ test("pollOnce: pending retries run during a partial cycle", async () => {
   const prev = snapshotState([heavyRain], [quake1]);
   prev.pending = [{
     sink: "stdout",
+    sinkDestinationId: createStdoutSink(() => {}).destinationId,
     attempts: 1,
     firstFailedAt: "2026-12-09T00:00:00.000Z",
     lastError: "boom",
@@ -964,6 +965,237 @@ test("pollOnce: dry-run does not retry pending notifications", async () => {
   });
   assert.equal(outcome.pendingNotifications, 1);
   assert.equal(outcome.nextState, prev);
+});
+
+test("pending destination identity: changed webhook holds, original delivers once", async () => {
+  const urlA = "https://discord.example.invalid/webhook/SECRET-A";
+  const urlB = "https://discord.example.invalid/webhook/SECRET-B";
+  let status = 500;
+  const callsA = [];
+  const callsB = [];
+  const fetchFor = (calls) => async (url) => {
+    calls.push(url);
+    return new Response("x", { status });
+  };
+  const sinkA = createDiscordSink(urlA, { fetchFn: fetchFor(callsA) }).data;
+  const sinkB = createDiscordSink(urlB, { fetchFn: fetchFor(callsB) }).data;
+  // Opaque sha256 identity: stable per destination, distinct across
+  // destinations, and never the raw credential URL.
+  assert.match(sinkA.destinationId, /^[0-9a-f]{64}$/);
+  assert.equal(
+    createDiscordSink(urlA, { fetchFn: fetchFor([]) }).data.destinationId,
+    sinkA.destinationId,
+  );
+  assert.notEqual(sinkB.destinationId, sinkA.destinationId);
+
+  const logs = [];
+  const first = await pollOnce({
+    prev: snapshotState([], []),
+    sinks: [sinkA],
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    now: at("2026-12-09T00:00:00.000Z"),
+    log: (line) => logs.push(line),
+  });
+  assert.equal(first.pendingNotifications, 1);
+  assert.equal(first.nextState.pending[0].sink, "discord");
+  assert.equal(first.nextState.pending[0].sinkDestinationId, sinkA.destinationId);
+  assert.equal(first.nextState.pending[0].attempts, 1);
+  // Neither state nor logs carry the webhook URL / secret.
+  assert.doesNotMatch(serializeState(first.nextState), /SECRET-A/);
+  assert.doesNotMatch(logs.join("\n"), /SECRET-A/);
+  const parsed = parseState(serializeState(first.nextState));
+  assert.equal(parsed.ok, true);
+  assert.deepEqual(parsed.data.pending, first.nextState.pending);
+
+  // Same sink name, different destination: held, not delivered, no
+  // attempt charged, no failure recorded.
+  status = 200;
+  logs.length = 0;
+  const held = await pollOnce({
+    prev: first.nextState,
+    sinks: [sinkB],
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    now: at("2026-12-09T01:00:00.000Z"),
+    log: (line) => logs.push(line),
+  });
+  assert.equal(callsB.length, 0);
+  assert.equal(held.pendingNotifications, 1);
+  assert.equal(held.sinkFailures.length, 0);
+  assert.equal(held.nextState.pending[0].attempts, 1);
+  assert.equal(held.nextState.pending[0].sinkDestinationId, sinkA.destinationId);
+  assert.match(logs.join("\n"), /held.*destination changed or identity unproven/);
+  assert.doesNotMatch(logs.join("\n"), /SECRET/);
+
+  // Dry-run says would-hold, never would-retry, for a held entry.
+  logs.length = 0;
+  const dry = await pollOnce({
+    prev: held.nextState,
+    sinks: [sinkB],
+    dryRun: true,
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    now: at("2026-12-09T01:30:00.000Z"),
+    log: (line) => logs.push(line),
+  });
+  assert.equal(dry.pendingNotifications, 1);
+  assert.match(logs.join("\n"), /would hold pending notification/);
+  assert.doesNotMatch(logs.join("\n"), /would retry pending notification/);
+  assert.equal(callsB.length, 0);
+
+  // Original destination configured again: delivered exactly once.
+  const callsBefore = callsA.length;
+  const delivered = await pollOnce({
+    prev: held.nextState,
+    sinks: [sinkA],
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    now: at("2026-12-09T02:00:00.000Z"),
+    log: () => {},
+  });
+  assert.equal(callsA.length, callsBefore + 1);
+  assert.equal(delivered.pendingNotifications, 0);
+  assert.equal(delivered.nextState.pending, undefined);
+});
+
+test("pending destination identity: legacy queue held, custom sink compat, malformed rejected", async () => {
+  const prevWith = (entry) => ({
+    ...snapshotState([heavyRain], []),
+    pending: [entry],
+  });
+
+  // Legacy entry (no sinkDestinationId) against a built-in sink that
+  // declares an identity: original destination unproven, so held.
+  const calls = [];
+  const discord = createDiscordSink(
+    "https://discord.example.invalid/webhook/SECRET",
+    { fetchFn: recordingFetch(calls) },
+  ).data;
+  const logs = [];
+  const held = await pollOnce({
+    prev: prevWith(pendingEntry({ sink: "discord" })),
+    sinks: [discord],
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    now: at("2026-12-09T01:00:00.000Z"),
+    log: (line) => logs.push(line),
+  });
+  assert.equal(calls.length, 0);
+  assert.equal(held.pendingNotifications, 1);
+  assert.equal(held.nextState.pending[0].attempts, 1);
+  assert.match(logs.join("\n"), /held.*identity unproven/);
+
+  // Entry with an identity against a same-name sink declaring none:
+  // also held (identity cannot be proven).
+  let customCalls = 0;
+  const unidentified = {
+    name: "flaky",
+    send: async () => {
+      customCalls++;
+      return { ok: true };
+    },
+  };
+  const heldCustom = await pollOnce({
+    prev: prevWith(pendingEntry({ sinkDestinationId: "a".repeat(64) })),
+    sinks: [unidentified],
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    now: at("2026-12-09T01:00:00.000Z"),
+    log: () => {},
+  });
+  assert.equal(customCalls, 0);
+  assert.equal(heldCustom.pendingNotifications, 1);
+
+  // Legacy entry + custom sink without identity: name-only matching
+  // is preserved for compatibility.
+  const delivered = await pollOnce({
+    prev: prevWith(pendingEntry()),
+    sinks: [unidentified],
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    now: at("2026-12-09T01:00:00.000Z"),
+    log: () => {},
+  });
+  assert.equal(customCalls, 1);
+  assert.equal(delivered.pendingNotifications, 0);
+
+  // Malformed sinkDestinationId in state is corrupt, fail-closed;
+  // a well-formed one (and its absence) parses.
+  const malformed = (pending) =>
+    parseState(JSON.stringify({ ...snapshotState([], []), pending })).ok;
+  assert.equal(malformed([pendingEntry({ sinkDestinationId: "abc" })]), true);
+  assert.equal(malformed([pendingEntry({ sinkDestinationId: "" })]), false);
+  assert.equal(malformed([pendingEntry({ sinkDestinationId: "bad\nid" })]), false);
+  assert.equal(
+    malformed([pendingEntry({ sinkDestinationId: "x".repeat(129) })]),
+    false,
+  );
+  assert.equal(malformed([pendingEntry({ sinkDestinationId: 42 })]), false);
+
+  // withMinUrgency preserves the identity and rejects a malformed one.
+  const wrapped = withMinUrgency(discord, "normal");
+  assert.equal(wrapped.ok, true);
+  assert.equal(wrapped.data.destinationId, discord.destinationId);
+  assert.equal(
+    withMinUrgency(
+      { name: "x", destinationId: "bad\nid", send: async () => ({ ok: true }) },
+      "normal",
+    ).ok,
+    false,
+  );
+
+  // Built-in identities: uniform sha256 hex, topic-sensitive for ntfy.
+  const ntfyA = createNtfySink("https://ntfy.example.invalid/topic-a", {
+    fetchFn: recordingFetch([]),
+  }).data;
+  const ntfyB = createNtfySink("https://ntfy.example.invalid/topic-b", {
+    fetchFn: recordingFetch([]),
+  }).data;
+  assert.match(ntfyA.destinationId, /^[0-9a-f]{64}$/);
+  assert.notEqual(ntfyA.destinationId, ntfyB.destinationId);
+  assert.match(createStdoutSink(() => {}).destinationId, /^[0-9a-f]{64}$/);
+  assert.match(
+    createMacOsSink(async () => ({ code: 0, stderr: "" })).destinationId,
+    /^[0-9a-f]{64}$/,
+  );
+  const slack = createSlackSink(
+    "https://hooks.slack.com/services/TMOCK/BMOCK/SECRET-MOCK",
+    { fetchFn: recordingFetch([]) },
+  ).data;
+  assert.match(slack.destinationId, /^[0-9a-f]{64}$/);
+});
+
+test("pending destination identity: queued entry for destination A does not suppress B", async () => {
+  const idA = "a".repeat(64);
+  const idB = "b".repeat(64);
+  // The same event is already queued for destination A (held this
+  // cycle: only B is configured) and is newly emitted + fails for B.
+  // Both entries must coexist; dedupe is per destination.
+  const prev = {
+    ...snapshotState([], []),
+    pending: [
+      pendingEntry({ sink: "discord", sinkDestinationId: idA }),
+    ],
+  };
+  const sinkB = {
+    name: "discord",
+    destinationId: idB,
+    send: async () => ({ ok: false, error: "HTTP 500" }),
+  };
+  const outcome = await pollOnce({
+    prev,
+    sinks: [sinkB],
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    now: at("2026-12-09T01:00:00.000Z"),
+    log: () => {},
+  });
+  assert.equal(outcome.pendingNotifications, 2);
+  assert.deepEqual(
+    outcome.nextState.pending.map((entry) => entry.sinkDestinationId),
+    [idA, idB],
+  );
 });
 
 test("config binding: area change re-baselines warnings, quakes still diff", async () => {
@@ -4952,7 +5184,9 @@ test("normal poll does not deliver or retry diff-only weather events", async () 
     ...snapshotTornadoState(tornado),
     shortHeavyRain: snapshotRainState(rain).shortHeavyRain,
     pending: [tornadoEvent, rainEvent, ordinaryEvent].map((event) => ({
-      sink: "stdout", event, attempts: 1, lastError: "not sent",
+      sink: "stdout",
+      sinkDestinationId: createStdoutSink(() => {}).destinationId,
+      event, attempts: 1, lastError: "not sent",
       firstFailedAt: tornadoNow.toISOString(),
     })),
   };
@@ -5509,7 +5743,9 @@ test("normal poll does not deliver or retry diff-only volcano events", async () 
   const prev = {
     ...snapshotVolcanoState(data),
     pending: [volcanoEvent, ordinaryEvent].map((event) => ({
-      sink: "stdout", event, attempts: 1, lastError: "not sent",
+      sink: "stdout",
+      sinkDestinationId: createStdoutSink(() => {}).destinationId,
+      event, attempts: 1, lastError: "not sent",
       firstFailedAt: volcanoNow.toISOString(),
     })),
   };

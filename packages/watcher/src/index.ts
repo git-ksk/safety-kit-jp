@@ -37,6 +37,7 @@ import {
   URGENCY_RANK,
   formatEventMessage,
   isNotificationUrgency,
+  isValidSinkDestinationId,
   isValidAttribution,
   type NotificationSink,
   type NotificationUrgency,
@@ -609,13 +610,27 @@ export interface VolcanoSnapshotEntry {
 
 /**
  * One undelivered notification in the state's outbox: the event plus
- * the name of the sink that failed to receive it. The sink is matched
- * by name on retry, so credentials (webhook/topic URLs) are never
- * stored in state. Entries are retried oldest first.
+ * the name of the sink that failed to receive it and, when the sink
+ * declared one, its opaque destinationId. A retry is delivered only
+ * to a same-name sink with a proven identical destination, so
+ * credentials (webhook/topic URLs) are never stored in state and a
+ * destination change under the same sink name cannot redirect old
+ * queued notifications. Entries are retried oldest first.
  */
 export interface PendingNotification {
   /** Name of the sink that must receive this event, e.g. "discord". */
   sink: string;
+  /**
+   * Destination identity recorded from the sink when queued (see
+   * NotificationSink.destinationId; a hash, never the raw URL).
+   * Absent on legacy entries queued before destination identity
+   * existed, and for custom sinks that declare none. A legacy entry
+   * is held (not delivered) when the same-name sink now declares a
+   * destinationId, because its original destination is unproven; it
+   * keeps name-only matching only against a sink that also declares
+   * none.
+   */
+  sinkDestinationId?: string;
   event: WatchEvent;
   /** Actual failed sends so far; zero when first queued during a cooldown. */
   attempts: number;
@@ -5219,6 +5234,11 @@ export function parseState(text: string): Result<WatchState> {
         typeof entry !== "object" ||
         typeof entry.sink !== "string" ||
         entry.sink === "" ||
+        // Absent sinkDestinationId is a legacy entry (identity
+        // unproven, held against identified sinks at retry time);
+        // a present-but-malformed value is corrupt, fail-closed.
+        (entry.sinkDestinationId !== undefined &&
+          !isValidSinkDestinationId(entry.sinkDestinationId)) ||
         !Number.isInteger(entry.attempts) ||
         (entry.attempts as number) < 0 ||
         typeof entry.firstFailedAt !== "string" ||
@@ -5546,6 +5566,50 @@ export interface PollOutcome {
  * Never throws for fetch/sink problems; see fail-closed rules above.
  */
 /**
+ * How a pending outbox entry resolves against this run's sinks.
+ * "held" entries stay in the outbox (no send, no attempt charged)
+ * until the staleness bound drops them: delivering them would send
+ * an old notification to a destination it was never queued for.
+ */
+type PendingSinkResolution =
+  | { kind: "match"; sink: NotificationSink }
+  | { kind: "unconfigured" }
+  | { kind: "held"; reason: "destination-changed" | "legacy-unproven" };
+
+/**
+ * Match a pending entry to a sink by name AND proven destination.
+ * - Entry carries sinkDestinationId: only a same-name sink with the
+ *   identical destinationId may receive it. A same-name sink with a
+ *   different or missing identity means the destination changed (or
+ *   can no longer be proven): held, never redirected.
+ * - Legacy entry without identity: if every same-name sink declares
+ *   a destinationId, the entry's original destination is unproven
+ *   (it may predate a webhook/topic change): held. Only a same-name
+ *   sink that also declares no identity keeps the legacy name-only
+ *   matching, so custom library sinks without destinationId behave
+ *   as before.
+ */
+function resolvePendingSink(
+  entry: PendingNotification,
+  sinks: NotificationSink[],
+): PendingSinkResolution {
+  const sameName = sinks.filter((s) => s.name === entry.sink);
+  if (sameName.length === 0) return { kind: "unconfigured" };
+  if (entry.sinkDestinationId !== undefined) {
+    const match = sameName.find(
+      (s) => s.destinationId === entry.sinkDestinationId,
+    );
+    return match
+      ? { kind: "match", sink: match }
+      : { kind: "held", reason: "destination-changed" };
+  }
+  const legacy = sameName.find((s) => s.destinationId === undefined);
+  return legacy
+    ? { kind: "match", sink: legacy }
+    : { kind: "held", reason: "legacy-unproven" };
+}
+
+/**
  * Validate PollOptions for a wrong-typed JS caller. Returns a message
  * or null. Every defect here would otherwise crash the cycle or --
  * worse -- silently misreport: NaN minScale filters out every quake,
@@ -5563,6 +5627,8 @@ function validatePollOptions(options: PollOptions): string | null {
         typeof s !== "object" || s === null ||
         typeof s.name !== "string" || s.name.length === 0 ||
         typeof s.send !== "function" ||
+        (s.destinationId !== undefined &&
+          !isValidSinkDestinationId(s.destinationId)) ||
         (s.minUrgency !== undefined && !isNotificationUrgency(s.minUrgency)),
     )
   ) {
@@ -6746,8 +6812,24 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   });
   if (options.dryRun) {
     for (const entry of carried) {
-      const sink = options.sinks.find((s) => s.name === entry.sink);
-      if (sink && wouldSkip(sink, entry.event)) {
+      const resolution = resolvePendingSink(entry, options.sinks);
+      if (resolution.kind === "held") {
+        log(
+          `[watch] (dry-run) would hold pending notification for sink ` +
+            `${entry.sink} (${resolution.reason === "legacy-unproven"
+              ? "legacy entry without destination identity; " +
+                "original destination unproven"
+              : "sink destination changed or unproven"}; ` +
+            `not delivered to a different destination): ` +
+            `"${entry.event.title}"`,
+        );
+      } else if (resolution.kind === "unconfigured") {
+        log(
+          `[watch] (dry-run) would keep pending notification for sink ` +
+            `${entry.sink} (sink not configured this run): ` +
+            `"${entry.event.title}"`,
+        );
+      } else if (wouldSkip(resolution.sink, entry.event)) {
         recordSkipped(entry.sink, entry.event);
         log(
           `[watch] (dry-run) would skip pending notification for sink ` +
@@ -6764,6 +6846,8 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     pending.push(...carried);
   } else {
     let unconfigured = 0;
+    let held = 0;
+    const heldSinks = new Set<string>();
     for (const entry of carried) {
       const ageMs = now.getTime() - Date.parse(entry.firstFailedAt);
       if (!Number.isFinite(ageMs) || ageMs > MAX_PENDING_AGE_MS) {
@@ -6774,14 +6858,26 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         );
         continue;
       }
-      const sink = options.sinks.find((s) => s.name === entry.sink);
-      if (!sink) {
+      const resolution = resolvePendingSink(entry, options.sinks);
+      if (resolution.kind === "unconfigured") {
         // Sink removed from the configuration: keep the entry (it may
         // come back) until the staleness bound drops it.
         unconfigured++;
         pending.push(entry);
         continue;
       }
+      if (resolution.kind === "held") {
+        // Same sink name, but the destination changed or the entry's
+        // original destination is unproven (legacy queue): never
+        // deliver to a different destination. Keep the entry without
+        // charging an attempt until the staleness bound drops it (or
+        // the original destination is configured again).
+        held++;
+        heldSinks.add(entry.sink);
+        pending.push(entry);
+        continue;
+      }
+      const sink = resolution.sink;
       const error = await trySend(sink, entry.event);
       if (error === "skipped") recordSkipped(entry.sink, entry.event);
       if (error === null || error === "skipped") {
@@ -6824,6 +6920,14 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       log(
         `[watch] ${unconfigured} pending notification(s) kept: ` +
         `their sink is not configured this run`,
+      );
+    }
+    if (held > 0) {
+      log(
+        `[watch] ${held} pending notification(s) held for sink(s) ` +
+        `${[...heldSinks].join(", ")}: destination changed or ` +
+        `identity unproven; not delivered to a different destination ` +
+        `(kept until the staleness bound drops them)`,
       );
     }
   }
@@ -6874,10 +6978,14 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         sinkFailures.push({ sink: sink.name, eventTitle: event.title, error });
       }
       // The same notification may already be queued (e.g. a warning
-      // cleared and re-issued); do not queue a second copy.
+      // cleared and re-issued); do not queue a second copy. The
+      // destination identity is part of the match: an entry queued
+      // for destination A must not suppress queueing for destination
+      // B under the same sink name.
       const duplicate = pending.some(
         (entry) =>
           entry.sink === sink.name &&
+          entry.sinkDestinationId === sink.destinationId &&
           entry.event.kind === event.kind &&
           entry.event.key === event.key &&
           entry.event.occurredAt === event.occurredAt &&
@@ -6886,6 +6994,9 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       if (!duplicate) {
         pending.push({
           sink: sink.name,
+          ...(sink.destinationId !== undefined
+            ? { sinkDestinationId: sink.destinationId }
+            : {}),
           event,
           attempts: error === deferred ? 0 : 1,
           firstFailedAt: now.toISOString(),
