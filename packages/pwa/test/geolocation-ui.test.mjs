@@ -117,9 +117,12 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
 
   await el("geolocate").emit("click");
   const previousGps = gps;
+  // Re-acquiring clears the old coordinates up front (C1): the
+  // manually entered 34.2 must not survive as a silent fallback.
+  assert.equal(el("lat").value, "");
   await el("geolocate").emit("click");
   previousGps.success({ coords: { latitude: 43, longitude: 141, accuracy: 10 } });
-  assert.equal(el("lat").value, "34.2");
+  assert.equal(el("lat").value, "");
 
   el("results").childElementCount = 1;
   await el("geolocate").emit("click");

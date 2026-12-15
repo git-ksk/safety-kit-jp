@@ -224,6 +224,7 @@ const EXTERNAL_FETCH_OPTIONS = {
 let searchGeneration = 0;
 let geocodeGeneration = 0;
 let geolocationGeneration = 0;
+let geolocationPending = false;
 let hazardGeneration = 0;
 
 function clearSchematicMap() {
@@ -913,6 +914,7 @@ function renderResults(groups, prefName, disasterTypeId, petOnly = false, center
 }
 
 async function onSearch() {
+  supersedePendingGeolocation();
   const generation = ++searchGeneration;
   setStatus(els.searchStatus, "");
   const coords = parseCoordinateInput(els.lat.value, els.lon.value);
@@ -1027,6 +1029,7 @@ function renderBrowseResults(result, prefName, disasterTypeId, petOnly, query) {
  * device and is not stored.
  */
 async function onBrowse() {
+  supersedePendingGeolocation();
   const generation = ++searchGeneration;
   setStatus(els.browseStatus, "");
   const query = els.browseQuery.value.trim();
@@ -1101,20 +1104,44 @@ function supersedeAddressLookup() {
 
 function supersedeGeolocation() {
   geolocationGeneration++;
+  geolocationPending = false;
   setStatus(els.geoStatus, "");
+}
+
+/**
+ * A manual search/browse the user started themselves wins over a
+ * still-pending GPS request: its late answer must not overwrite the
+ * coordinates or results the user just asked for. When no request is
+ * pending the previous GPS status message is left alone.
+ */
+function supersedePendingGeolocation() {
+  if (geolocationPending) supersedeGeolocation();
 }
 
 function onGeolocate() {
   supersedeAddressLookup();
   const generation = ++geolocationGeneration;
+  // Re-acquiring starts from unknown, never from the previous fix:
+  // clear the old coordinates, displayed results and any in-flight
+  // search up front, so a denial / timeout / unavailable fix cannot
+  // silently fall back to where the user was before. The chosen
+  // prefecture and its saved data stay, so the coordinate-free
+  // browse fallback remains available either way.
+  els.lat.value = "";
+  els.lon.value = "";
+  invalidateSearchResults();
+  invalidateHazardResults();
   if (!("geolocation" in navigator)) {
-    setStatus(els.geoStatus, "このブラウザは現在地取得に対応していません。必要なら詳細から緯度・経度を手入力してください。座標が分からなくても、下の「市区町村・施設名で一覧を見る」で、選んだ都道府県の保存データを閲覧できます（距離不明の一覧で、最寄り検索ではありません）。", true);
+    geolocationPending = false;
+    setStatus(els.geoStatus, "このブラウザは現在地取得に対応していません。前の座標と検索結果は消しました（古い現在地には戻しません）。必要なら詳細から緯度・経度を手入力してください。座標が分からなくても、下の「市区町村・施設名で一覧を見る」で、選んだ都道府県の保存データを閲覧できます（距離不明の一覧で、最寄り検索ではありません）。", true);
     return;
   }
-  setStatus(els.geoStatus, "現在地を取得しています…（端末の外には送信されません）");
+  geolocationPending = true;
+  setStatus(els.geoStatus, "現在地を取得しています…前の座標と検索結果は消しました（端末の外には送信されません）。");
   navigator.geolocation.getCurrentPosition(
     (position) => {
       if (generation !== geolocationGeneration) return;
+      geolocationPending = false;
       els.lat.value = position.coords.latitude.toFixed(6);
       els.lon.value = position.coords.longitude.toFixed(6);
       // Coordinates alone do not identify a prefecture. Never apply an old
@@ -1136,8 +1163,9 @@ function onGeolocate() {
     },
     (error) => {
       if (generation !== geolocationGeneration) return;
+      geolocationPending = false;
       const browseGuide =
-        "座標が分からなくても、下の「市区町村・施設名で一覧を見る」で、選んだ都道府県の保存データを市区町村・施設名で閲覧できます（距離不明の一覧で、最寄り検索ではありません）。";
+        "前の座標と検索結果は消したままで、古い現在地には戻していません。座標が分からなくても、下の「市区町村・施設名で一覧を見る」で、選んだ都道府県の保存データを市区町村・施設名で閲覧できます（距離不明の一覧で、最寄り検索ではありません）。";
       const reasons = {
         1: `位置情報の許可がありません。ブラウザの設定で許可するか、必要なら詳細から緯度・経度を手入力してください。${browseGuide}`,
         2: `現在地を取得できませんでした。必要なら詳細から緯度・経度を手入力してください。${browseGuide}`,
@@ -1145,7 +1173,9 @@ function onGeolocate() {
       };
       setStatus(els.geoStatus, reasons[error.code] ?? `現在地を取得できませんでした。必要なら詳細から緯度・経度を手入力してください。${browseGuide}`, true);
     },
-    { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 },
+    // maximumAge 0: a re-acquire must measure again, not silently
+    // reuse a cached fix from before the user moved.
+    { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
   );
 }
 
