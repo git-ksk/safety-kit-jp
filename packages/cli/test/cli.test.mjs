@@ -1722,6 +1722,8 @@ test("--json usage errors stay structured even when parsing fails before --json"
   // none of these may fall back to human text on stdout/stderr.
   const cases = [
     [["bogus-command", "--json"], /不明なサブコマンド: bogus-command/],
+    [["toString", "--json"], /不明なサブコマンド: toString/],
+    [["", "--json"], /不明なサブコマンド: （空文字）/],
     [["shelters", "extra", "--json"], /不明な引数: extra/],
     [["shelters", "--type", "--json"], /--type には値が必要です/],
     [["--json=true", "shelters"], /--json は値を取りません/],

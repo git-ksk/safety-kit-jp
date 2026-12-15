@@ -300,13 +300,13 @@ function parseArgs(argv: string[]): ParsedArgs {
         put(name, next);
         i++;
       }
-    } else if (!cmd) {
+    } else if (cmd === undefined) {
       cmd = a;
     } else {
       return { cmd, opts, multi, error: `不明な引数: ${a}` };
     }
   }
-  if (cmd !== undefined && cmd in COMMAND_FLAGS) {
+  if (cmd !== undefined && Object.hasOwn(COMMAND_FLAGS, cmd)) {
     const allowed = new Set([...COMMAND_FLAGS[cmd], "help"]);
     for (const name of [...opts.keys(), ...multi.keys()]) {
       if (!allowed.has(name)) {
@@ -2280,11 +2280,11 @@ export async function main(
     return r.status ?? 1;
   }
 
-  if (cmd) {
+  if (cmd !== undefined) {
     // Unknown subcommand: human callers get the full usage text,
     // but a --json caller gets the same structured error as every
     // other usage error instead of text it cannot parse.
-    if (jsonRequested) return usageError(`不明なサブコマンド: ${cmd}`);
+    if (jsonRequested) return usageError(`不明なサブコマンド: ${cmd || "（空文字）"}`);
     usage();
     return 2;
   }
