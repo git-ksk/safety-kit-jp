@@ -17,6 +17,8 @@
 //   ok               synthetic success responses for every endpoint
 //   ok-v2            like ok, but warnings/quakes changed (watch diff)
 //   warnings-empty   bulletin with only "発表警報・注意報はなし"
+//   warnings-no-municipality  bulletin without a municipality block
+//   warnings-dup-municipality bulletin with duplicate municipality blocks
 //   tsunami-10 / tsunami-over-10 / tsunami-no-band   same 10, different labels
 //   tsunami-none     eqvol long feed without any VTSE41/42 entry
 //   typhoon-none     extra long feed without any VPTW60-65 entry
@@ -43,6 +45,23 @@ import { deflateSync } from "node:zlib";
 
 const scenario = process.env.SKJ_CLI_TEST_SCENARIO ?? "ok";
 const requestLog = process.env.SKJ_CLI_TEST_REQUEST_LOG;
+// Opt-in child-process clock for bulletin-age assertions; leave
+// all other scenarios and explicit timestamps unchanged.
+const fixedNow = process.env.SKJ_CLI_TEST_NOW;
+if (fixedNow !== undefined) {
+  const now = Date.parse(fixedNow);
+  if (!Number.isFinite(now)) throw new Error("invalid SKJ_CLI_TEST_NOW");
+  globalThis.Date = new Proxy(Date, {
+    construct(target, args, newTarget) {
+      return Reflect.construct(target, args.length ? args : [now], newTarget);
+    },
+    apply(target) { return new target(now).toString(); },
+    get(target, key, receiver) {
+      return key === "now" ? () => now : Reflect.get(target, key, receiver);
+    },
+  });
+}
+
 
 function logRequest(method, url) {
   if (requestLog) {
@@ -82,7 +101,11 @@ const MUNICIPALITY_ITEMS_V2 = [
 ];
 const MUNICIPALITY_NONE = ["相模原市", "1415020"];
 
-function bulletinXml(items, municipalityItems = MUNICIPALITY_ITEMS) {
+function bulletinXml(
+  items,
+  municipalityItems = MUNICIPALITY_ITEMS,
+  municipalityBlocks = 1,
+) {
   const next = items === WARNING_ITEMS_V2;
   const itemXml = items
     .map(
@@ -97,7 +120,7 @@ function bulletinXml(items, municipalityItems = MUNICIPALITY_ITEMS) {
     `<Area><Name>上川地方</Name><Code>012010</Code></Area></Item>` +
     (next ? `<Item><Kind><Status>発表警報・注意報はなし</Status></Kind>` +
       `<Area><Name>東京都</Name><Code>130000</Code></Area></Item>` : "");
-  const municipalityXml = municipalityItems
+  const municipalityXml = (municipalityItems ?? [])
     .map(
       (w) => `<Item><Kind><Name>${w.kind}</Name><Code>${w.code}</Code>` +
         `<Status>${w.status}</Status>` +
@@ -110,7 +133,7 @@ function bulletinXml(items, municipalityItems = MUNICIPALITY_ITEMS) {
     `<Area><Name>${MUNICIPALITY_NONE[0]}</Name>` +
     `<Code>${MUNICIPALITY_NONE[1]}</Code></Area></Item>` +
     // 横浜市 stays a known municipality in ok-v2 (cleared there).
-    (municipalityItems.some((w) => w.area === "横浜市")
+    ((municipalityItems ?? []).some((w) => w.area === "横浜市")
       ? ""
       : `<Item><Kind><Status>発表警報・注意報はなし</Status></Kind>` +
         `<Area><Name>横浜市</Name><Code>1410030</Code></Area></Item>`);
@@ -121,8 +144,12 @@ function bulletinXml(items, municipalityItems = MUNICIPALITY_ITEMS) {
     `<ReportDateTime>2026-12-09T${next ? "09:30" : "08:30"}:00+09:00</ReportDateTime></Head>` +
     `<Body><Warning type="気象警報・注意報（府県予報区等）">` +
     `${itemXml}${noneXml}</Warning>` +
-    `<Warning type="気象警報・注意報（市町村等）">` +
-    `${municipalityXml}${municipalityNoneXml}</Warning></Body></Report>`
+    (municipalityItems === null
+      ? ""
+      : `<Warning type="気象警報・注意報（市町村等）">${municipalityXml}${municipalityNoneXml}</Warning>`.repeat(
+          municipalityBlocks,
+        )) +
+    `</Body></Report>`
   );
 }
 
@@ -470,12 +497,17 @@ globalThis.fetch = async (input, init = {}) => {
     const municipalityItems =
       scenario === "warnings-empty"
         ? []
-        : scenario === "ok-v2"
-          ? MUNICIPALITY_ITEMS_V2
-          : MUNICIPALITY_ITEMS;
-    return new Response(bulletinXml(items, municipalityItems), {
-      status: 200,
-    });
+        : scenario === "warnings-no-municipality"
+          ? null
+          : scenario === "ok-v2"
+            ? MUNICIPALITY_ITEMS_V2
+            : MUNICIPALITY_ITEMS;
+    const municipalityBlocks =
+      scenario === "warnings-dup-municipality" ? 2 : 1;
+    return new Response(
+      bulletinXml(items, municipalityItems, municipalityBlocks),
+      { status: 200 },
+    );
   }
 
   if (u.hostname === "www.data.jma.go.jp" && u.pathname.endsWith("/eqvol_l.xml")) {
