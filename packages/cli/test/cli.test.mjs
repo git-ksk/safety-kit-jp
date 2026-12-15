@@ -1716,6 +1716,29 @@ test("--json usage error exits 2 with JSON error and disclaimer", () => {
   assert.match(out.disclaimer, /公式の緊急速報/);
 });
 
+test("--json usage errors stay structured even when parsing fails before --json", () => {
+  // Unknown subcommand, an extra positional before --json, a flag
+  // whose missing value is --json itself, and --json with a value:
+  // none of these may fall back to human text on stdout/stderr.
+  const cases = [
+    [["bogus-command", "--json"], /不明なサブコマンド: bogus-command/],
+    [["toString", "--json"], /不明なサブコマンド: toString/],
+    [["", "--json"], /不明なサブコマンド: （空文字）/],
+    [["shelters", "extra", "--json"], /不明な引数: extra/],
+    [["shelters", "--type", "--json"], /--type には値が必要です/],
+    [["--json=true", "shelters"], /--json は値を取りません/],
+  ];
+  for (const [args, message] of cases) {
+    const r = run(args);
+    assert.equal(r.status, 2, args.join(" "));
+    const out = parseJsonRun(r);
+    assert.equal(out.ok, false, args.join(" "));
+    assert.equal(out.error.kind, "invalid-input", args.join(" "));
+    assert.match(out.error.message, message, args.join(" "));
+    assert.match(out.disclaimer, /公式の緊急速報/, args.join(" "));
+  }
+});
+
 test("--json display-only options are rejected, never silently ignored", () => {
   for (const args of [
     ["warnings", "--limit", "2", "--json"],
