@@ -4,6 +4,8 @@ import { test } from "node:test";
 import {
   PREFECTURES,
   assertRefreshNotRolledBack,
+  assertLegacyWithdrawalStillCurrent,
+  withPrefectureCacheWrite,
   parsePrefectureData,
 } from "../public/logic.js";
 
@@ -199,4 +201,86 @@ test("force refresh runs the rollback guard before any cache write", () => {
   const write = refresh.indexOf("saveRefreshedPrefecture(");
   assert.ok(validated >= 0 && guard > validated, "guard after validation");
   assert.ok(write > guard, "guard before cache write");
+});
+
+test("a transient cached response body read failure prevents rollback", async () => {
+  for (const path of [v2Path, legacyPath]) {
+    await assert.rejects(
+      assertRefreshNotRolledBack(
+        pref,
+        candidate([v2Row], "2026-12-10T00:00:00Z", "v2"),
+        async (key) => key === path ? new Response(new ReadableStream({
+          start(controller) { controller.error(new TypeError("read failed")); },
+        })) : undefined,
+      ),
+      /データ本文を読み取れず/,
+    );
+  }
+});
+
+test("a waiting writer rechecks the stored generation after a newer save", async () => {
+  for (const useWebLock of [false, true]) {
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    let stored;
+    let lockRequests = 0;
+    const locks = useWebLock ? { request(name, fn) {
+      assert.equal(name, "safety-kit-jp-prefecture-cache-write");
+      lockRequests++;
+      return fn();
+    } } : undefined;
+    const newer = withPrefectureCacheWrite(locks, async () => {
+      await gate;
+      stored = savedV2("2026-12-14T00:00:00Z");
+    });
+    const older = withPrefectureCacheWrite(locks, async () => {
+      await assertRefreshNotRolledBack(
+        pref,
+        candidate([v2Row], "2026-12-10T00:00:00Z", "v2"),
+        matchWith({ [v2Path]: stored }),
+      );
+      assert.fail("must not write the older data");
+    });
+    release();
+    await newer;
+    await assert.rejects(older, /巻戻り/);
+    assert.equal((await stored.json()).retrievedAt, "2026-12-14T00:00:00Z");
+    assert.equal(lockRequests, useWebLock ? 2 : 0);
+  }
+});
+
+test("an earlier 404 cannot retire v2 that is available at the final write", async () => {
+  const legacy = { generation: "legacy" };
+  const path = "data/v2/manifest.json";
+  for (const status of [200, 500]) {
+    await assert.rejects(
+      assertLegacyWithdrawalStillCurrent(pref, legacy, async (url) => {
+        assert.equal(url, path);
+        return new Response(null, { status });
+      }),
+      /取り下げを確認できない/,
+    );
+  }
+  await assertLegacyWithdrawalStillCurrent(pref, legacy, async (url) => {
+    assert.equal(url, path);
+    return new Response(null, { status: 404 });
+  });
+  await assertLegacyWithdrawalStillCurrent(pref, { generation: "v2" }, async () => {
+    assert.fail("v2 candidates do not recheck a withdrawal");
+  });
+});
+
+test("both cache writers recheck legacy withdrawal in the write window", () => {
+  const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const normal = app.slice(
+    app.indexOf("async function fetchAndCachePrefecture"),
+    app.indexOf("async function loadPrefectureData"),
+  );
+  const force = app.slice(app.indexOf("async function onForceRefresh"));
+  for (const writer of [normal, force]) {
+    const lock = writer.indexOf("withPrefectureCacheWrite(");
+    const recheck = writer.indexOf("await reconfirmLegacyWithdrawal(");
+    const write = writer.indexOf("await saveRefreshedPrefecture(");
+    assert.ok(lock >= 0 && recheck > lock && write > recheck);
+  }
 });
