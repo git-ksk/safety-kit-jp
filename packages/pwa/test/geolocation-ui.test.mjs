@@ -388,7 +388,7 @@ test("a late shell check cannot overwrite a same-prefecture refresh after save f
   }
 });
 
-async function setupShellStatusTest(state) {
+async function setupShellStatusTest(state, { saveSucceeds = false } = {}) {
   const { SHELL_CACHE, refreshPlan } = await import("../public/logic.js");
   const manifestRequests = [];
   const plan = refreshPlan("01", "legacy");
@@ -406,10 +406,16 @@ async function setupShellStatusTest(state) {
     rows: [...old.rows, [1, "新データの避難所", "新住所", 43, 141, 0, "試験市", "new"]],
   };
   const pendingShells = [];
+  const stored = new Map();
   const cache = {
-    match: async (path) => path === plan.prefecture ? Response.json(old) : undefined,
-    put: async () => { throw new Error("quota"); },
-    delete: async () => false,
+    match: async (path) =>
+      stored.get(path)?.clone() ??
+      (path === plan.prefecture ? Response.json(old) : undefined),
+    put: async (path, response) => {
+      if (!saveSucceeds) throw new Error("quota");
+      stored.set(path, response.clone());
+    },
+    delete: async (path) => stored.delete(path),
   };
   const storage = new Map([["safety-kit-shelters:prefecture", "01"]]);
   globalThis.document = {
@@ -450,20 +456,55 @@ async function setupShellStatusTest(state) {
     }
     return Response.json(next);
   };
-  await import(`../public/app.js?shell-status=${state}`);
+  await import(
+    `../public/app.js?shell-status=${state}-${saveSucceeds ? "save" : "quota"}`,
+  );
   await new Promise((resolve) => setImmediate(resolve));
   return {
     el, manifestRequests,
-    delayShell() {
+    delayShell(count = 2) {
       let enter;
       let release;
       const entered = new Promise((resolve) => { enter = resolve; });
       const reply = new Promise((resolve) => { release = resolve; });
-      pendingShells.push({ enter, reply }, { enter, reply });
+      for (let i = 0; i < count; i++) pendingShells.push({ enter, reply });
       return { entered, release };
     },
   };
 }
+
+test("forced refresh save reports shell readiness like the normal load (C2)", async () => {
+  for (const state of ["incomplete", "unknown", "saved"]) {
+    const { el } = await setupShellStatusTest(state, { saveSucceeds: true });
+    await el("refresh-data").emit("click");
+    await new Promise((resolve) => setImmediate(resolve));
+    const status = el("refresh-status").textContent;
+    assert.match(status, /最新データに更新し、端末の保存も置き換えました/);
+    assert.doesNotMatch(status, /オフラインでも検索できます/);
+    if (state === "incomplete") {
+      // Shell 0/9 + prefecture saved must not read as usable offline,
+      // in the refresh message or in the readiness panel.
+      assert.match(status, /アプリ本体の保存が不完全です（0\/9ファイル）/);
+      assert.match(
+        status,
+        /県データだけでは、通信なしで開き直して検索できるとは限りません/,
+      );
+      assert.match(
+        el("offline-shell-status").textContent,
+        /保存が不完全です（0\/9ファイル）/,
+      );
+      assert.match(
+        el("offline-data-status").textContent,
+        /選択中の北海道は保存済みです/,
+      );
+    } else if (state === "unknown") {
+      assert.match(status, /アプリ本体の保存状態を確認できませんでした/);
+      assert.match(status, /県データだけでは/);
+    } else {
+      assert.match(status, /アプリ本体の保存も確認しました.*保証ではありません/);
+    }
+  }
+});
 
 test("startup checks the delivered nationwide manifest, not an earlier service worker copy", async () => {
   const { el, manifestRequests } = await setupShellStatusTest("manifest-network");
@@ -471,4 +512,50 @@ test("startup checks the delivered nationwide manifest, not an earlier service w
     ["data/v2/manifest.json", "no-store"], ["data/manifest.json", "no-store"],
   ]);
   assert.match(el("manifest-date").textContent, /2026-12-08/);
+});
+
+test("GPS and manual selection clear a delayed post-refresh shell note", async () => {
+  for (const method of ["gps", "manual"]) {
+    const { el, delayShell } = await setupShellStatusTest("refresh-change-" + method, { saveSucceeds: true });
+    const { entered, release } = delayShell(1);
+    try {
+      await el("refresh-data").emit("click");
+      await entered;
+      assert.match(el("refresh-status").textContent, /北海道.*保存も置き換えました.*確認中/);
+      if (method === "gps") {
+        navigator.geolocation = { getCurrentPosition(ok) {
+          ok({ coords: { latitude: 35, longitude: 139, accuracy: 5 } });
+        } };
+        await el("geolocate").emit("click");
+        assert.equal(el("prefecture").value, "");
+      } else {
+        el("prefecture").value = "02";
+        await el("prefecture").emit("change");
+      }
+      assert.equal(el("refresh-status").textContent, "");
+      release();
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(el("refresh-status").textContent, "");
+    } finally {
+      release();
+    }
+  }
+});
+
+test("a later failed refresh keeps its warning when an older shell check finishes", async () => {
+  const { el, delayShell } = await setupShellStatusTest("refresh-later-failure", { saveSucceeds: true });
+  const { entered, release } = delayShell(1);
+  try {
+    await el("refresh-data").emit("click");
+    await entered;
+    navigator.onLine = false;
+    await el("refresh-data").emit("click");
+    const warning = el("refresh-status").textContent;
+    assert.match(warning, /オフラインのため更新できません/);
+    release();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(el("refresh-status").textContent, warning);
+  } finally {
+    release();
+  }
 });
