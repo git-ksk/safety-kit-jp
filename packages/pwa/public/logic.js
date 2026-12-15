@@ -719,7 +719,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v37";
+export const SHELL_CACHE = "safety-kit-jp-shell-v38";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create
@@ -864,6 +864,62 @@ export async function readAppShellStorage(cacheStorage) {
   } catch {
     return { state: "unknown", present: 0, total, missing: [] };
   }
+}
+
+/**
+ * Single wording for the app-shell storage state, shared by the
+ * offline-readiness panel, the normal prefecture load and the forced
+ * refresh (C2): a saved prefecture alone never means the app can be
+ * reopened and searched offline, and even a fully saved shell is not
+ * a guarantee of reopening. A "saved" claim that does not account
+ * for every shell file, or an "incomplete" claim outside the
+ * possible range, is inconsistent evidence and is reported as
+ * unknown (fail-closed), never as usable.
+ */
+export function describeAppShellStorage(shell) {
+  const total =
+    Number.isInteger(shell?.total) && shell.total > 0
+      ? shell.total
+      : SHELL_FILES.length;
+  const present = Number.isInteger(shell?.present) ? shell.present : -1;
+  const state =
+    shell?.state === "saved" && present === total
+      ? "saved"
+      : shell?.state === "incomplete" && present >= 0 && present < total
+        ? "incomplete"
+        : "unknown";
+  const caveat =
+    "県データだけでは、通信なしで開き直して検索できるとは限りません。";
+  if (state === "saved") {
+    return {
+      state,
+      warn: false,
+      panelText:
+        `アプリ本体：端末内に保存を確認しました（${present}/${total}ファイル）。` +
+        "県データの保存とは別で、通信なしで開き直せることの保証ではありません。",
+      savedDataNote:
+        "アプリ本体の保存も確認しました。通信なしで開き直せることの保証ではありません。",
+    };
+  }
+  if (state === "incomplete") {
+    return {
+      state,
+      warn: true,
+      panelText:
+        `アプリ本体：保存が不完全です（${present}/${total}ファイル）。` +
+        "通信できるうちに開き直して確認してください。オフラインで開けるとは限りません。",
+      savedDataNote:
+        `アプリ本体の保存が不完全です（${present}/${total}ファイル）。${caveat}`,
+    };
+  }
+  return {
+    state,
+    warn: true,
+    panelText:
+      "アプリ本体：保存状態を確認できませんでした。" +
+      "オフラインで開けるかどうかは不明です（利用できるとは断定しません）。",
+    savedDataNote: `アプリ本体の保存状態を確認できませんでした。${caveat}`,
+  };
 }
 
 export function isOwnCacheName(name) {

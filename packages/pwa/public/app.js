@@ -63,6 +63,7 @@ import {
   assertV2OfferStillCurrent,
   withPrefectureCacheWrite,
   readAppShellStorage,
+  describeAppShellStorage,
   readPrefectureStorage,
   selectSavedPrefecture,
   saveRefreshedPrefecture,
@@ -165,15 +166,8 @@ async function updateOfflineReadiness() {
   try { storage = window.caches; } catch { /* blocked or unavailable */ }
   const shell = await readAppShellStorage(storage);
   if (generation !== offlineReadinessGeneration) return;
-  setStatus(
-    shellEl,
-    shell.state === "saved"
-      ? `アプリ本体：端末内に保存を確認しました（${shell.present}/${shell.total}ファイル）。県データの保存とは別で、通信なしで開き直せることの保証ではありません。`
-      : shell.state === "incomplete"
-        ? `アプリ本体：保存が不完全です（${shell.present}/${shell.total}ファイル）。通信できるうちに開き直して確認してください。オフラインで開けるとは限りません。`
-        : "アプリ本体：保存状態を確認できませんでした。オフラインで開けるかどうかは不明です（利用できるとは断定しません）。",
-    shell.state !== "saved",
-  );
+  const shellText = describeAppShellStorage(shell);
+  setStatus(shellEl, shellText.panelText, shellText.warn);
   const summary = { saved: 0, missing: 0, unknown: 0 };
   const selected = selectedPrefecture();
   let selectedState = null;
@@ -193,6 +187,33 @@ async function updateOfflineReadiness() {
     summary.unknown > 0 || selectedState !== "saved",
   );
 }
+
+/**
+ * Forced-refresh shell note (C2): saving prefecture data in a forced
+ * refresh must not read as "usable offline" when the app shell
+ * itself is incomplete (e.g. 0/9 files) or unconfirmed. The shell
+ * check is advisory and asynchronous, like the normal load, so it
+ * never blocks the refresh result; a newer refresh supersedes a
+ * pending note instead of being overwritten by it.
+ */
+let forceRefreshGeneration = 0;
+function appendShellNoteToRefreshStatus(generation, baseText) {
+  void (async () => {
+    let storage;
+    try { storage = window.caches; } catch { /* blocked or unavailable */ }
+    const shellText = describeAppShellStorage(
+      await readAppShellStorage(storage),
+    );
+    if (generation !== forceRefreshGeneration) return;
+    setStatus(
+      els.refreshStatus,
+      `${baseText}${shellText.savedDataNote}`,
+      shellText.warn,
+    );
+  })();
+}
+const SHELL_CHECKING_NOTE =
+  "アプリ本体は確認中です。県データだけでは、通信なしで開き直して検索できるとは限りません。";
 
 /** Currently loaded prefecture dataset: { code, prefecture, records, skipped } */
 let loaded = null;
@@ -549,18 +570,19 @@ async function loadPrefectureData() {
     const shell = await readAppShellStorage(storage);
     if (els.prefecture.value !== pref.code ||
         generation !== refreshGenerationFor(pref.code) || loaded !== data) return;
-    const note = shell.state === "incomplete"
-      ? `アプリ本体の保存が不完全です（${shell.present}/${shell.total}ファイル）。${caveat}`
-      : shell.state === "saved"
-        ? "アプリ本体の保存も確認しました。通信なしで開き直せることの保証ではありません。"
-        : `アプリ本体の保存状態を確認できませんでした。${caveat}`;
-    setStatus(els.dataStatus, `${savedStatus}${note}${skippedNote}`, shell.state !== "saved");
+    const shellText = describeAppShellStorage(shell);
+    setStatus(
+      els.dataStatus,
+      `${savedStatus}${shellText.savedDataNote}${skippedNote}`,
+      shellText.warn,
+    );
   })();
   return loaded;
 }
 
 /** Explicit data refresh; the versioned service worker owns the app shell. */
 async function onForceRefresh() {
+  const generation = ++forceRefreshGeneration;
   if (!navigator.onLine) {
     setStatus(
       els.refreshStatus,
@@ -669,9 +691,18 @@ async function onForceRefresh() {
       // If the refreshed copy was saved, discard an old retained record for
       // that prefecture so returning to it reads the new cache entry.
       if (saved && loaded?.code === pref.code) loaded = null;
-      setStatus(els.refreshStatus, saved
-        ? `${pref.name}のデータを更新し、端末に保存しました。現在の検索対象とは異なります。`
-        : `${pref.name}のデータを取得しましたが、端末に保存できませんでした。現在の検索対象は変更していません。`, !saved);
+      if (saved) {
+        const baseText =
+          `${pref.name}のデータを更新し、端末に保存しました。現在の検索対象とは異なります。`;
+        setStatus(els.refreshStatus, `${baseText}${SHELL_CHECKING_NOTE}`, true);
+        appendShellNoteToRefreshStatus(generation, baseText);
+      } else {
+        setStatus(
+          els.refreshStatus,
+          `${pref.name}のデータを取得しましたが、端末に保存できませんでした。現在の検索対象は変更していません。`,
+          true,
+        );
+      }
       return;
     }
     invalidateSearchResults();
@@ -695,13 +726,19 @@ async function onForceRefresh() {
       els.dataStatus,
       `${pref.name}: ${records.length.toLocaleString("ja-JP")}件（${when}に更新）${skippedNote}`,
     );
-    setStatus(
-      els.refreshStatus,
-      saved
-        ? `最新データに更新し、端末の保存も置き換えました（${when}）。他の都道府県の保存済みデータは更新されていません。${swNote}${petNote}`
-        : `最新データを取得しましたが、端末への保存に失敗しました（${when}）。オフラインでは古い保存データが使われる可能性があります。${swNote}${petNote}`,
-      !saved,
-    );
+    if (saved) {
+      const baseText =
+        `最新データに更新し、端末の保存も置き換えました（${when}）。` +
+        `他の都道府県の保存済みデータは更新されていません。${swNote}${petNote}`;
+      setStatus(els.refreshStatus, `${baseText}${SHELL_CHECKING_NOTE}`, true);
+      appendShellNoteToRefreshStatus(generation, baseText);
+    } else {
+      setStatus(
+        els.refreshStatus,
+        `最新データを取得しましたが、端末への保存に失敗しました（${when}）。オフラインでは古い保存データが使われる可能性があります。${swNote}${petNote}`,
+        true,
+      );
+    }
   } catch (e) {
     setStatus(
       els.refreshStatus,

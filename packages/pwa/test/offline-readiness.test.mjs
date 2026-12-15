@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { SHELL_CACHE, SHELL_FILES, readAppShellStorage } from "../public/logic.js";
+import {
+  SHELL_CACHE,
+  SHELL_FILES,
+  describeAppShellStorage,
+  readAppShellStorage,
+} from "../public/logic.js";
 
 function shellCache(present, { failAt = null, notOkAt = null } = {}) {
   const calls = [];
@@ -54,9 +59,59 @@ test("storage failure, a broken entry and no Cache Storage are unknown", async (
   });
 });
 
+test("shell wording is shared and never claims offline reopening (C2)", async () => {
+  // Initial shell 0/9 with prefecture data saved: the note attached
+  // to a data-save success must say the data alone is not enough.
+  const empty = describeAppShellStorage(
+    await readAppShellStorage(shellCache([])),
+  );
+  assert.equal(empty.state, "incomplete");
+  assert.equal(empty.warn, true);
+  assert.match(empty.panelText, /保存が不完全です（0\/9ファイル）/);
+  assert.match(empty.savedDataNote, /保存が不完全です（0\/9ファイル）/);
+  assert.match(
+    empty.savedDataNote,
+    /県データだけでは、通信なしで開き直して検索できるとは限りません/,
+  );
+
+  const saved = describeAppShellStorage({
+    state: "saved",
+    present: SHELL_FILES.length,
+    total: SHELL_FILES.length,
+  });
+  assert.equal(saved.warn, false);
+  assert.match(saved.panelText, /通信なしで開き直せることの保証ではありません/);
+  assert.match(saved.savedDataNote, /保証ではありません/);
+
+  const unknown = describeAppShellStorage(undefined);
+  assert.equal(unknown.state, "unknown");
+  assert.equal(unknown.warn, true);
+  assert.match(unknown.panelText, /利用できるとは断定しません/);
+  assert.match(unknown.savedDataNote, /県データだけでは/);
+
+  // Inconsistent claims are unknown, never usable.
+  for (const bogus of [
+    { state: "saved", present: 0, total: 9 },
+    { state: "saved", present: 8, total: 9 },
+    { state: "incomplete", present: 9, total: 9 },
+    { state: "incomplete", present: -1, total: 9 },
+    { state: "saved" },
+    { state: "usable", present: 9, total: 9 },
+  ]) {
+    const described = describeAppShellStorage(bogus);
+    assert.equal(described.state, "unknown", JSON.stringify(bogus));
+    assert.equal(described.warn, true);
+  }
+  for (const described of [empty, saved, unknown]) {
+    assert.doesNotMatch(described.panelText, /オフラインでも検索できます/);
+    assert.doesNotMatch(described.savedDataNote, /オフラインでも検索できます/);
+  }
+});
+
 test("offline readiness shows shell and prefecture data separately", async () => {
   const html = await readFile(new URL("../public/index.html", import.meta.url), "utf8");
   const app = await readFile(new URL("../public/app.js", import.meta.url), "utf8");
+  const logic = await readFile(new URL("../public/logic.js", import.meta.url), "utf8");
   // Initial state is unconfirmed for both, never presented as usable.
   assert.ok(html.includes('id="offline-shell-status"'));
   assert.ok(html.includes("アプリ本体：未確認です（利用できるとは断定しません）"));
@@ -74,6 +129,9 @@ test("offline readiness shows shell and prefecture data separately", async () =>
   // The check is read-only and re-run after load / refresh / selection.
   assert.ok(app.includes("readAppShellStorage"));
   assert.ok(app.includes("updateOfflineReadiness"));
-  assert.ok(app.includes("オフラインで開けるかどうかは不明です（利用できるとは断定しません）"));
+  assert.ok(logic.includes("オフラインで開けるかどうかは不明です（利用できるとは断定しません）"));
   assert.ok(app.includes("未保存・確認不能の県はオフラインで検索できるとは限りません"));
+  // Panel, normal load and forced refresh share one shell wording.
+  assert.ok(app.includes("describeAppShellStorage"));
+  assert.ok(app.includes("appendShellNoteToRefreshStatus"));
 });
