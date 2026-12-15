@@ -218,7 +218,9 @@ export const TOOLS = [
       "municipalityWarnings に絞り込める（市町村名の部分一致または" +
       "市町村コード前方一致、area と併用可。同名市町村が複数都道府県に" +
       "ある場合や広すぎる指定は、一致名とコードを示すエラーになる。" +
-      "area と併用すると都道府県で絞り込まれる）。未知の市町村や市町村ブロックが" +
+      "area との併用で確認できるのは都道府県コードの一致までで、予報区への所属は保証しない。" +
+      "県の一致を確認できなければ市町村の範囲は unknown であり、0件を警報なしと読まない）。" +
+      "未知の市町村や市町村ブロックが" +
       "ない場合は予報区単位の結果で代用せずエラーになる。各項目の granularity" +
       "（forecast-area / municipality）が粒度を示す。市町村マスタ" +
       "（municipalities、約1800件）は応答サイズのため返さず、" +
@@ -231,7 +233,16 @@ export const TOOLS = [
       "totalCount / truncated / truncatedCount / omittedLevelCounts" +
       "（市町村は municipalityTotalCount / municipalityTruncated / municipalityTruncatedCount /" +
       " municipalityOmittedLevelCounts）で省略分を示す。" +
-      "切り詰められた結果を対象地域の全件・警報なし・安全と読んではならない。出典：気象庁。",
+      "切り詰められた結果を対象地域の全件・警報なし・安全と読んではならない。" +
+      "scope が各配列・件数・省略数の範囲を示す（warnings / totalCount 等は " +
+      "scope.warnings、municipalityWarnings / municipalityTotalCount 等は " +
+      "scope.municipalityWarnings、areas は scope.areas）。kind=nationwide は全国、" +
+      "filtered は指定地域への絞り込み（query と一致した予報区／市町村付き）、" +
+      "unavailable はその粒度のデータ自体がなく不明（0件・警報なしではない）、" +
+      "unknown は絞り込みの証明がなく範囲を断定できないことを示す。" +
+      "area のみ指定では市町村単位は全国のまま、municipality のみ指定では" +
+      "予報区単位は全国のままなので、他地域の特別警報等を地元のものと読まないこと。" +
+      "出典：気象庁。",
     inputSchema: {
       type: "object",
       properties: {
@@ -795,11 +806,86 @@ async function callTool(
     // list that would read as a municipality-level all-clear.
     const { municipalities: _municipalities, ...restData } = res.data;
     const municipalityTotalCount = res.data.municipalityWarnings?.length;
+    // Scope labels for every array/count/omission figure below
+    // (B4): the two granularities filter independently in core —
+    // `area` alone leaves municipalityWarnings nationwide, and
+    // `municipality` alone leaves warnings nationwide — so a bare
+    // totalCount must never be readable as "the whole country" or
+    // as "only my area". The label is derived from the filter
+    // proof core returns, not from the request alone: a requested
+    // filter without its matching proof is "unknown", never
+    // asserted as filtered, and absent municipality data is
+    // "unavailable" (unknown), never a zero count. `areas` is
+    // always the bulletin-wide master, filtered or not.
+    const areaQuery =
+      typeof args.area === "string" ? args.area.trim() : undefined;
+    const municipalityQuery =
+      typeof args.municipality === "string"
+        ? args.municipality.trim()
+        : undefined;
+    const warningsScope =
+      res.data.areaFilter !== undefined &&
+      (areaQuery === undefined ||
+        res.data.areaFilter.query.trim() === areaQuery)
+        ? {
+            kind: "filtered",
+            query: res.data.areaFilter.query,
+            matchedAreas: res.data.areaFilter.matchedAreas,
+          }
+        : areaQuery !== undefined
+          ? { kind: "unknown", query: areaQuery }
+          : { kind: "nationwide" };
+    // Core can resolve a city nationwide when forecast-area codes
+    // are missing. A city match alone does not prove the joint scope.
+    const prefecturePrefix = (code: string | undefined) =>
+      typeof code === "string" && /^(?:0[1-9]|[1-3][0-9]|4[0-7])[0-9]+$/.test(code)
+        ? code.slice(0, 2)
+        : undefined;
+    const areasForMunicipality = res.data.areaFilter?.matchedAreas ?? [];
+    const cities = res.data.municipalityFilter?.matchedMunicipalities ?? [];
+    const prefixes = areasForMunicipality.map((a) => prefecturePrefix(a.code));
+    const combined = areaQuery !== undefined && municipalityQuery !== undefined;
+    const prefectureScopeProven =
+      warningsScope.kind === "filtered" &&
+      prefixes.length > 0 &&
+      prefixes.every((prefix) => prefix !== undefined) &&
+      cities.length > 0 &&
+      cities.every((city) => {
+        const prefix = prefecturePrefix(city.code);
+        return prefix !== undefined && prefixes.includes(prefix);
+      });
+    const municipalityScope =
+      res.data.municipalityWarnings === undefined
+        ? { kind: "unavailable" }
+        : res.data.municipalityFilter !== undefined &&
+            (municipalityQuery === undefined ||
+              res.data.municipalityFilter.query.trim() ===
+                municipalityQuery) &&
+            (!combined || prefectureScopeProven)
+          ? {
+              kind: "filtered",
+              query: res.data.municipalityFilter.query,
+              ...(combined ? { areaConstraint: "prefecture-prefix-only" } : {}),
+              matchedMunicipalities:
+                res.data.municipalityFilter.matchedMunicipalities,
+            }
+          : municipalityQuery !== undefined
+            ? { kind: "unknown", query: municipalityQuery }
+            : { kind: "nationwide" };
+    const scope = {
+      warnings: warningsScope,
+      municipalityWarnings: municipalityScope,
+      areas:
+        res.data.areas !== undefined
+          ? { kind: "nationwide" }
+          : { kind: "unavailable" },
+    };
     return resultToTool({
       ok: true,
       data: {
         ...restData,
         warnings: selection.items,
+        scope,
         totalCount,
         truncated: totalCount > max,
         truncatedCount: selection.omitted.length,
