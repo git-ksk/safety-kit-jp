@@ -719,7 +719,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v34";
+export const SHELL_CACHE = "safety-kit-jp-shell-v35";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create
@@ -912,6 +912,121 @@ export function validatePrefectureRefresh(manifest, pref, data) {
     );
   }
   return validatePrefectureAgainstManifest(manifest, pref.name, data.records, 0);
+}
+
+/**
+ * Rollback guard for an explicit refresh (C2): a candidate that
+ * passed validatePrefectureRefresh is internally consistent, but it
+ * can still be an OLDER generation than the copy already on the
+ * device (stale CDN / old service worker / rolled-back deployment).
+ * Replacing the saved copy with it would silently lose newer
+ * shelters and stated conditions while claiming "updated", so
+ * compare the candidate against every usable current copy — both
+ * saved generations and the in-memory loaded data for this
+ * prefecture — before anything is written or displayed as new.
+ *
+ * Rules per current copy with a known retrievedAt:
+ * - candidate older than current: reject, with one designed
+ *   exception — a legacy candidate after a verified v2-manifest 404
+ *   (plan.generation "legacy") may retire a saved v2 copy even when
+ *   its date is older (v2 withdrawal). It is still checked against
+ *   any saved legacy copy, so it cannot roll that back.
+ * - candidate with the same retrievedAt: it claims to be the same
+ *   generation, so the record count must match (also across the
+ *   v1-projection/v2 pair, whose counts are identical by design),
+ *   and within the same row format the records themselves must be
+ *   identical — same date and count with different conditions is a
+ *   mixed/tampered generation, not an update.
+ * - candidate newer: allowed even when the count decreased
+ *   (shelters are legitimately removed between generations).
+ * A current copy whose retrievedAt is unknown cannot prove a
+ * rollback; a validated, dated candidate may replace it. A broken
+ * saved entry is not a usable current copy and does not block the
+ * refresh, but a storage read failure means the saved state is
+ * unknown, so the refresh aborts instead of guessing.
+ * match(path) reads the data cache like selectSavedPrefecture's;
+ * pass null when Cache Storage is unavailable (only the loaded
+ * copy is then compared).
+ */
+export async function assertRefreshNotRolledBack(pref, result, match, loadedData = null) {
+  const candidate = result?.data;
+  const candidateAt =
+    typeof candidate?.retrievedAt === "string"
+      ? Date.parse(candidate.retrievedAt)
+      : NaN;
+  if (!Number.isFinite(candidateAt) || !Array.isArray(candidate?.records)) {
+    throw new Error(
+      "取得データの取得日が不明なため、保存済みデータとの新旧を比較できません（保存済みデータは置き換えません）",
+    );
+  }
+  const currents = [];
+  if (
+    loadedData?.code === pref.code &&
+    Array.isArray(loadedData.records) &&
+    loadedData.skipped === 0
+  ) {
+    currents.push(loadedData);
+  }
+  if (typeof match === "function") {
+    for (const [i, path] of savedPrefecturePaths(pref.code).entries()) {
+      let cached;
+      try {
+        cached = await match(path);
+      } catch {
+        throw new Error(
+          "保存済みデータを読み取れず新旧を比較できないため、更新を中止しました（保存済みデータは置き換えません）",
+        );
+      }
+      if (!cached || !cached.ok) continue;
+      try {
+        const data = parsePrefectureData(await cached.json());
+        const version = i === 0 ? 2 : 1;
+        if (
+          data.prefecture === pref.name &&
+          (data.code === undefined || data.code === pref.code) &&
+          data.skipped === 0 &&
+          data.rowFormatVersion === version
+        ) {
+          currents.push(data);
+        }
+      } catch {
+        // Broken entry: not a usable current copy; replacing it is
+        // the refresh's job, so it does not block here.
+      }
+    }
+  }
+  for (const current of currents) {
+    const currentAt =
+      typeof current.retrievedAt === "string"
+        ? Date.parse(current.retrievedAt)
+        : NaN;
+    if (!Number.isFinite(currentAt)) continue;
+    const withdrawal =
+      result.plan?.generation === "legacy" &&
+      current.rowFormatVersion === 2 &&
+      candidate.rowFormatVersion === 1;
+    if (candidateAt < currentAt) {
+      if (withdrawal) continue;
+      throw new Error(
+        `取得データ（${candidate.retrievedAt}）が保存済みデータ（${current.retrievedAt}）より古いため、巻戻りとして更新を中止しました（保存済みデータは置き換えません）`,
+      );
+    }
+    if (candidateAt === currentAt) {
+      if (candidate.records.length !== current.records.length) {
+        throw new Error(
+          `取得データと保存済みデータの取得日が同じ（${candidate.retrievedAt}）なのに件数が異なります（取得: ${candidate.records.length}件 / 保存済み: ${current.records.length}件）。世代が混在している可能性があるため更新を中止しました（保存済みデータは置き換えません）`,
+        );
+      }
+      if (
+        candidate.rowFormatVersion === current.rowFormatVersion &&
+        JSON.stringify(candidate.records) !== JSON.stringify(current.records)
+      ) {
+        throw new Error(
+          `取得データと保存済みデータの取得日・件数が同じ（${candidate.retrievedAt}、${candidate.records.length}件）なのに内容が異なります。世代が混在している可能性があるため更新を中止しました（保存済みデータは置き換えません）`,
+        );
+      }
+    }
+  }
 }
 
 /**

@@ -237,7 +237,15 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
       : refreshed;
     return Response.json(body);
   };
-  await el("refresh-data").emit("click");
+  const refreshing = el("refresh-data").emit("click");
+  await new Promise((resolve) => setImmediate(resolve));
+  // Rollback guard reads the saved v2 then legacy copies first.
+  assert.equal(delayedReads.length, 3);
+  delayedReads[2](null);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(delayedReads.length, 4);
+  delayedReads[3](null);
+  await refreshing;
   assert.match(el("refresh-status").textContent, /最新データに更新/);
   assert.match(el("prefecture-data-date").textContent, /2026-12-08/);
   const refreshedStatus = el("data-status").textContent;
@@ -249,8 +257,8 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   assert.equal(el("data-status").textContent, refreshedStatus);
   delayedReads[1](null);
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(delayedReads.length, 3);
-  delayedReads[2](null);
+  assert.equal(delayedReads.length, 5);
+  delayedReads[4](null);
   await olderFailure;
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(el("data-status").textContent, refreshedStatus);
@@ -261,7 +269,7 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   await el("prefecture").emit("change");
   const previousRead = el("load-data").emit("click");
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(delayedReads.length, 4);
+  assert.equal(delayedReads.length, 6);
   let releaseManifest;
   const kanagawa = { ...refreshed, code: "14", prefecture: "神奈川県" };
   globalThis.fetch = async (url, options) => {
@@ -280,12 +288,19 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   el("prefecture").value = "01";
   await el("prefecture").emit("change");
   releaseManifest();
+  await new Promise((resolve) => setImmediate(resolve));
+  // Rollback guard reads the saved v2 then legacy copies first.
+  assert.equal(delayedReads.length, 7);
+  delayedReads[6](null);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(delayedReads.length, 8);
+  delayedReads[7](null);
   await otherRefresh;
   assert.match(el("refresh-status").textContent, /現在の検索対象とは異なります/);
   el("prefecture").value = "14";
   await el("prefecture").emit("change");
   const statusOnReturn = el("data-status").textContent;
-  delayedReads[3](Response.json({ ...oldV2, code: "14", prefecture: "神奈川県" }));
+  delayedReads[5](Response.json({ ...oldV2, code: "14", prefecture: "神奈川県" }));
   await previousRead;
   assert.equal(el("data-status").textContent, statusOnReturn);
   assert.doesNotMatch(el("prefecture-data-date").textContent, /2005-01-01/);

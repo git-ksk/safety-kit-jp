@@ -58,6 +58,7 @@ import {
   prefectureForTitle,
   fetchDataManifest,
   fetchValidatedPrefecture,
+  assertRefreshNotRolledBack,
   readAppShellStorage,
   readPrefectureStorage,
   selectSavedPrefecture,
@@ -556,6 +557,23 @@ async function onForceRefresh() {
     const { plan, manifest, manifestRes, prefRes, data: parsedPrefecture } =
       await fetchValidatedPrefecture(pref, fetchFresh);
     const { prefecture, records, skipped, retrievedAt } = parsedPrefecture;
+    // Rollback guard: an internally consistent candidate can still
+    // be older than the saved/loaded copy (stale CDN, old worker,
+    // rolled-back deployment). Compare before writing any cache or
+    // presenting it as the latest data; a rejection keeps every
+    // saved copy untouched via the catch below.
+    const matchSaved =
+      "caches" in window
+        ? await caches
+            .open(DATA_CACHE)
+            .then((cache) => (path) => cache.match(path))
+        : null;
+    await assertRefreshNotRolledBack(
+      pref,
+      { plan, data: parsedPrefecture },
+      matchSaved,
+      loaded,
+    );
     // Pet overlay: refresh it too, but a failure here (e.g. an older
     // deployment without pet-status.json) must not block refreshing
     // the shelter data itself. On failure the previously saved pet
