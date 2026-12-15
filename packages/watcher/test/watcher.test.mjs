@@ -6594,7 +6594,7 @@ test("B2: unknown current state holds pending clear, recovery delivers it", asyn
   assert.equal(unknown.pendingNotifications, 1);
   assert.equal(unknown.nextState.pending[0].attempts, 1);
   assert.equal(unknown.droppedNotifications, 0);
-  assert.match(logs.join("\n"), /held.*current warning state unknown/);
+  assert.match(logs.join("\n"), /held.*state unknown/);
 
   // Recovery with a covering all-clear bulletin: delivered once.
   const recovered = await b2Cycle(unknown.nextState, sink, [], "13");
@@ -6740,4 +6740,347 @@ test("B2: persisted pending clears are invalidated only for the reissued warning
   assert.equal(afterRestart.ok, true);
   assert.equal((await b2Cycle(afterRestart.data, sink, [heavyRain], "13")).pendingNotifications, 0);
   assert.deepEqual(delivered, deliveredOnce);
+});
+
+// B2 slice 4: superseded pending tsunami transitions expire, and a
+// queued tsunami 解除 is held while the current state is unknown.
+// Tsunami is one nationwide stream, so every newer generation
+// supersedes every older queued entry.
+const b2TsunamiAt = (hour) => `2026-12-15T${hour}:03:00+09:00`;
+const b2TsunamiActive = (hour) =>
+  tsunamiData({
+    bulletin: { ...tsunamiData().bulletin, reportDateTime: b2TsunamiAt(hour) },
+  });
+const b2TsunamiCleared = (hour) =>
+  tsunamiData({
+    state: "cleared",
+    bulletin: {
+      ...tsunamiData().bulletin,
+      reportDateTime: b2TsunamiAt(hour),
+      items: [
+        tsunamiItem({
+          kindName: "警報解除",
+          kindCode: "50",
+          grade: "cleared",
+          firstHeight: undefined,
+          maxHeight: undefined,
+        }),
+      ],
+    },
+  });
+const b2TsunamiForecast = (hour) =>
+  tsunamiData({
+    state: "forecast-only",
+    bulletin: {
+      ...tsunamiData().bulletin,
+      reportDateTime: b2TsunamiAt(hour),
+      items: [
+        tsunamiItem({
+          kindName: "津波予報（若干の海面変動）",
+          kindCode: "73",
+          grade: "forecast",
+          firstHeight: undefined,
+          maxHeight: { valueMeters: 0.2, description: "０．２ｍ未満" },
+        }),
+      ],
+    },
+  });
+const b2TsunamiCycle = (prev, sink, data, hour, over = {}) =>
+  pollOnce({
+    prev,
+    sinks: [sink],
+    fetchWarnings: okWarnings([]),
+    fetchQuakes: okQuakes([]),
+    fetchTsunami: typeof data === "function" ? data : okTsunami(data),
+    now: at(`2026-12-15T${hour}:05:00.000Z`),
+    log: () => {},
+    ...over,
+  });
+
+test("B2 tsunami: clear fails twice, re-issue succeeds, stale clear never delivered after restart", async () => {
+  const { sink, delivered } = b2Sink();
+  const base = await b2TsunamiCycle(null, sink, b2TsunamiActive("10"), "01");
+  assert.deepEqual(delivered, []);
+
+  // 解除 fails twice: queued with transition identity + generation.
+  sink.down = true;
+  const cleared = await b2TsunamiCycle(
+    base.nextState, sink, b2TsunamiCleared("11"), "02",
+  );
+  assert.deepEqual(cleared.events.map((e) => e.kind), ["tsunami"]);
+  assert.equal(cleared.pendingNotifications, 1);
+  assert.equal(cleared.nextState.pending[0].attempts, 1);
+  assert.equal(cleared.nextState.pending[0].transition.source, "tsunami");
+  assert.equal(cleared.nextState.pending[0].transition.key, "tsunami");
+  assert.equal(cleared.nextState.pending[0].transition.direction, "cleared");
+  assert.equal(cleared.nextState.pending[0].transition.state, "cleared");
+  assert.equal(cleared.nextState.pending[0].transition.prevState, "active");
+  assert.ok(cleared.nextState.pending[0].transition.generation >= 1);
+  assert.equal(
+    cleared.nextState.tsunamiTransitionSeq,
+    cleared.nextState.pending[0].transition.generation,
+  );
+  const retry = await b2TsunamiCycle(
+    cleared.nextState, sink, b2TsunamiCleared("11"), "03",
+  );
+  assert.equal(retry.pendingNotifications, 1);
+  assert.equal(retry.nextState.pending[0].attempts, 2);
+  assert.deepEqual(delivered, []);
+
+  // Re-issue succeeds: the stale clear expires before any retry,
+  // so only the re-issue is delivered, exactly once.
+  sink.down = false;
+  const logs = [];
+  const reissued = await b2TsunamiCycle(
+    retry.nextState, sink, b2TsunamiActive("12"), "04",
+    { log: (line) => logs.push(line) },
+  );
+  assert.deepEqual(reissued.events.map((e) => e.kind), ["tsunami"]);
+  assert.deepEqual(delivered, ["津波警報: 宮城県"]);
+  assert.equal(reissued.pendingNotifications, 0);
+  assert.equal(reissued.nextState.pending, undefined);
+  assert.equal(reissued.droppedNotifications, 1);
+  assert.equal(reissued.droppedNotificationsByReason.superseded, 1);
+  assert.equal(droppedReasonSum(reissued), reissued.droppedNotifications);
+  assert.match(logs.join("\n"), /dropping superseded pending notification/);
+
+  // Restart from the persisted state: the old clear stays gone.
+  const restored = parseState(serializeState(reissued.nextState));
+  assert.equal(restored.ok, true);
+  const after = await b2TsunamiCycle(
+    restored.data, sink, b2TsunamiActive("12"), "05",
+  );
+  assert.deepEqual(after.events, []);
+  assert.deepEqual(delivered, ["津波警報: 宮城県"]);
+  assert.equal(after.pendingNotifications, 0);
+});
+
+test("B2 tsunami: normal pending clear retry delivers exactly once", async () => {
+  const { sink, delivered } = b2Sink();
+  const base = await b2TsunamiCycle(null, sink, b2TsunamiActive("10"), "01");
+  sink.down = true;
+  const cleared = await b2TsunamiCycle(
+    base.nextState, sink, b2TsunamiCleared("11"), "02",
+  );
+  assert.equal(cleared.pendingNotifications, 1);
+
+  // Same cleared bulletin still in force: retry delivers once.
+  sink.down = false;
+  const retried = await b2TsunamiCycle(
+    cleared.nextState, sink, b2TsunamiCleared("11"), "03",
+  );
+  assert.deepEqual(delivered, ["解除: 津波警報・注意報（宮城県）"]);
+  assert.equal(retried.pendingNotifications, 0);
+  assert.equal(retried.droppedNotifications, 0);
+
+  // No duplicate on later cycles, including after a restart.
+  const restored = parseState(serializeState(retried.nextState));
+  assert.equal(restored.ok, true);
+  const again = await b2TsunamiCycle(
+    restored.data, sink, b2TsunamiCleared("11"), "04",
+  );
+  assert.deepEqual(delivered, ["解除: 津波警報・注意報（宮城県）"]);
+  assert.equal(again.pendingNotifications, 0);
+});
+
+test("B2 tsunami: unknown current state holds pending clear, recovery delivers it", async () => {
+  const { sink, delivered } = b2Sink();
+  const base = await b2TsunamiCycle(null, sink, b2TsunamiActive("10"), "01");
+  sink.down = true;
+  const cleared = await b2TsunamiCycle(
+    base.nextState, sink, b2TsunamiCleared("11"), "02",
+  );
+  assert.equal(cleared.nextState.pending[0].attempts, 1);
+
+  // Tsunami fetch fails: the queued 解除 is held -- not sent, not
+  // dropped, no attempt charged -- even though the sink is back.
+  sink.down = false;
+  const logs = [];
+  const unknown = await b2TsunamiCycle(
+    cleared.nextState, sink, failFetch(), "03",
+    { log: (line) => logs.push(line) },
+  );
+  assert.equal(unknown.status, "partial");
+  assert.deepEqual(delivered, []);
+  assert.equal(unknown.pendingNotifications, 1);
+  assert.equal(unknown.nextState.pending[0].attempts, 1);
+  assert.equal(unknown.droppedNotifications, 0);
+  assert.match(logs.join("\n"), /held.*state unknown/);
+
+  // No bulletin in the feed is also unknown, never an all-clear
+  // proof: still held, still no attempt charged.
+  const gone = await b2TsunamiCycle(
+    unknown.nextState, sink, noTsunamiData, "04",
+  );
+  assert.deepEqual(delivered, []);
+  assert.equal(gone.pendingNotifications, 1);
+  assert.equal(gone.nextState.pending[0].attempts, 1);
+
+  // Recovery with the same cleared bulletin: delivered once.
+  const recovered = await b2TsunamiCycle(
+    gone.nextState, sink, b2TsunamiCleared("11"), "05",
+  );
+  assert.deepEqual(delivered, ["解除: 津波警報・注意報（宮城県）"]);
+  assert.equal(recovered.pendingNotifications, 0);
+});
+
+test("B2 tsunami: pending forecast downgrade is superseded by a re-issue", async () => {
+  const { sink, delivered } = b2Sink();
+  const base = await b2TsunamiCycle(null, sink, b2TsunamiActive("10"), "01");
+  sink.down = true;
+  const forecast = await b2TsunamiCycle(
+    base.nextState, sink, b2TsunamiForecast("11"), "02",
+  );
+  assert.equal(forecast.pendingNotifications, 1);
+  // 警報・注意報から津波予報への切り替え asserts warnings ended:
+  // it carries the cleared direction.
+  assert.equal(forecast.nextState.pending[0].transition.direction, "cleared");
+  assert.equal(forecast.nextState.pending[0].transition.state, "forecast-only");
+
+  sink.down = false;
+  const reissued = await b2TsunamiCycle(
+    forecast.nextState, sink, b2TsunamiActive("12"), "03",
+  );
+  assert.deepEqual(delivered, ["津波警報: 宮城県"]);
+  assert.equal(reissued.pendingNotifications, 0);
+  assert.equal(reissued.droppedNotificationsByReason.superseded, 1);
+});
+
+test("B2 tsunami: legacy pending clear without generation is held, active proof drops it", async () => {
+  const { sink, delivered } = b2Sink();
+  const base = await b2TsunamiCycle(null, sink, b2TsunamiActive("10"), "01");
+  const legacyEntry = {
+    sink: "flaky",
+    event: {
+      kind: "tsunami",
+      key: "tsunami|legacy",
+      title: "解除: 津波警報・注意報（宮城県）",
+      body: "津波警報・注意報が解除されました。",
+      source: tsunamiSource,
+      urgency: "normal",
+    },
+    attempts: 1,
+    firstFailedAt: "2026-12-15T02:00:00.000Z",
+    lastError: "HTTP 500",
+  };
+  const prevWith = (entry = legacyEntry) => ({
+    ...base.nextState,
+    pending: [entry],
+  });
+  // A state whose snapshot already is the cleared bulletin, so a
+  // re-poll generates no fresh event to confuse the assertions.
+  const clearedBase = await tsunamiCycle(
+    base.nextState, b2TsunamiCleared("11"),
+  );
+  const prevClearedWith = (entry = legacyEntry) => ({
+    ...clearedBase.nextState,
+    pending: [entry],
+  });
+  // Legacy state still parses (no transition field).
+  assert.equal(parseState(serializeState(prevWith())).ok, true);
+
+  // Even with a current all-clear, a legacy clear's generation is
+  // unproven: held until the staleness bound, never delivered.
+  const held = await b2TsunamiCycle(
+    prevClearedWith(), sink, b2TsunamiCleared("11"), "03",
+  );
+  assert.deepEqual(delivered, []);
+  assert.equal(held.pendingNotifications, 1);
+  assert.equal(held.nextState.pending[0].attempts, 1);
+  assert.equal(held.droppedNotifications, 0);
+
+  // Proven active again: dropped as superseded, never delivered.
+  const active = await b2TsunamiCycle(
+    prevWith(), sink, b2TsunamiActive("10"), "03",
+  );
+  assert.deepEqual(delivered, []);
+  assert.equal(active.pendingNotifications, 0);
+  assert.equal(active.droppedNotifications, 1);
+  assert.equal(active.droppedNotificationsByReason.superseded, 1);
+
+  // A closing bracket inside a saved place must not turn a clear
+  // into an unconditionally retried legacy issuance.
+  for (const expiry of ["", "【期限切れ】"]) {
+    const tagged = {
+      ...legacyEntry,
+      event: {
+        ...legacyEntry.event,
+        places: ["会社[南] 本社"],
+        title: "[会社[南] 本社] " + expiry + legacyEntry.event.title,
+      },
+    };
+    const unknown = await b2TsunamiCycle(
+      prevClearedWith(tagged), sink, failFetch(), "03",
+    );
+    assert.equal(unknown.pendingNotifications, 1);
+    assert.equal(unknown.nextState.pending[0].attempts, 1);
+    const reissued = await b2TsunamiCycle(
+      prevWith(tagged), sink, b2TsunamiActive("10"), "03",
+    );
+    assert.deepEqual(delivered, []);
+    assert.equal(reissued.droppedNotificationsByReason.superseded, 1);
+  }
+
+  // A legacy issued entry keeps the historical retry.
+  const issued = await b2TsunamiCycle(
+    prevClearedWith({
+      ...legacyEntry,
+      event: { ...legacyEntry.event, title: "津波警報: 宮城県" },
+    }),
+    sink,
+    b2TsunamiCleared("11"),
+    "03",
+  );
+  assert.deepEqual(delivered, ["津波警報: 宮城県"]);
+  assert.equal(issued.pendingNotifications, 0);
+
+  // Malformed / event-inconsistent tsunami transition identity is
+  // corrupt state, fail-closed; a consistent one parses.
+  sink.down = true;
+  const queued = await b2TsunamiCycle(
+    base.nextState, sink, b2TsunamiCleared("11"), "02",
+  );
+  const good = queued.nextState;
+  assert.equal(parseState(serializeState(good)).ok, true);
+  sink.down = false;
+  delivered.length = 0;
+  const stale = await b2TsunamiCycle(
+    good, sink, { ...b2TsunamiCleared("11"), stale: true }, "03",
+  );
+  assert.deepEqual(delivered, []);
+  assert.equal(stale.nextState.pending[0].attempts, good.pending[0].attempts);
+  const withTransition = (over, stateOver = {}) =>
+    parseState(
+      JSON.stringify({
+        ...good,
+        ...stateOver,
+        pending: [
+          {
+            ...good.pending[0],
+            transition: { ...good.pending[0].transition, ...over },
+          },
+        ],
+      }),
+    ).ok;
+  // Generation ahead of (or without) the state sequence.
+  assert.equal(withTransition({ generation: 99 }), false);
+  assert.equal(
+    withTransition({}, { tsunamiTransitionSeq: undefined }),
+    false,
+  );
+  // Direction inconsistent with the asserted bulletin state.
+  assert.equal(withTransition({ direction: "issued" }), false);
+  assert.equal(withTransition({ state: "active", direction: "issued" }), false);
+  const pending = good.pending[0];
+  assert.equal(parseState(serializeState({
+    ...good,
+    pending: [{
+      ...pending,
+      event: { ...pending.event, places: [{ toString: null }] },
+    }],
+  })).ok, false);
+  // Snapshot key not tied to the event key.
+  assert.equal(withTransition({ snapshotKey: "0".repeat(64) }), false);
+  // Stream key must be the constant.
+  assert.equal(withTransition({ key: "tsunami|other" }), false);
 });

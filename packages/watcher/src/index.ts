@@ -289,6 +289,12 @@ export type {
  * held without charging an attempt until the state is known or the
  * staleness bound drops it; a false all-clear is the dangerous
  * direction, so it is never sent on unproven current state.
+ * Tsunami transitions carry the same identity (B2 slice 4): the
+ * single nationwide stream keys every transition "tsunami", so a
+ * newer generation -- or a current bulletin that proves the
+ * queued assertion stale -- drops the older entry as superseded,
+ * and a queued 解除 / forecast downgrade is held while the
+ * current tsunami state is unknown.
  *
  * Why a separate package instead of a core module: core is fetch
  * clients with no side effects; the watcher owns state files, timers,
@@ -645,37 +651,58 @@ export interface PendingNotification {
    */
   sinkDestinationId?: string;
   /**
-   * Warning-transition identity (B2 slice 2), present on entries
-   * queued by pollOnce for warning-new / warning-cleared events:
-   * the stable event key (warningKey), the direction, a monotonic
-   * generation (state.warningTransitionSeq at emission), and the
-   * area/kind identity the diff matched on. A retry is dropped as
-   * superseded once a newer generation for the same key is
-   * observed or the current bulletin proves the assertion stale,
-   * and a cleared entry is held while the current state is
-   * unknown. Absent on legacy entries queued before transition
-   * identity existed (and on non-warning events): a legacy cleared
-   * entry's generation is unproven -- it may predate a re-issue
-   * whose newer clear was already delivered -- so it is held
-   * until the staleness bound instead of risking a stale 解除,
-   * unless the warning is proven active again, in which case it
-   * is dropped as superseded. Legacy issued entries keep the
+   * Transition identity (B2), present on entries queued by
+   * pollOnce for warning-new / warning-cleared events (slice 2)
+   * and tsunami events (slice 4): the stable event key, the
+   * direction, and a monotonic generation (the matching state
+   * sequence at emission). A retry is dropped as superseded once
+   * a newer generation for the same key is observed or the
+   * current bulletin proves the assertion stale, and a cleared
+   * entry is held while the current state is unknown. Absent on
+   * legacy entries queued before transition identity existed
+   * (and on other events): a legacy cleared entry's generation
+   * is unproven -- it may predate a re-issue whose newer clear
+   * was already delivered -- so it is held until the staleness
+   * bound instead of risking a stale 解除, unless the warning /
+   * tsunami warning is proven active again, in which case it is
+   * dropped as superseded. Legacy issued entries keep the
    * historical retry unconditionally (only the all-clear
-   * direction is held on unproven generation).
+   * direction is held on unproven generation). Tsunami is one
+   * nationwide stream, so its key is the constant "tsunami" and
+   * every newer generation supersedes every older entry;
+   * `state`/`prevState` record the bulletin states the direction
+   * was judged from (cleared = 解除, or 警報・注意報から津波予報
+   * への切り替え; 取消 is issued, never an all-clear), and
+   * `snapshotKey` ties the entry to the exact bulletin content.
    */
-  transition?: {
-    source: "warnings";
-    /** Stable event key: warningKey() of the warning. */
-    key: string;
-    direction: "issued" | "cleared";
-    /** Monotonic per-state generation assigned at emission. */
-    generation: number;
-    kindName: string;
-    kindCode?: string;
-    areaName: string;
-    areaCode?: string;
-    granularity?: WarningGranularity;
-  };
+  transition?:
+    | {
+        source: "warnings";
+        /** Stable event key: warningKey() of the warning. */
+        key: string;
+        direction: "issued" | "cleared";
+        /** Monotonic per-state generation assigned at emission. */
+        generation: number;
+        kindName: string;
+        kindCode?: string;
+        areaName: string;
+        areaCode?: string;
+        granularity?: WarningGranularity;
+      }
+    | {
+        source: "tsunami";
+        /** Stable stream key: the constant "tsunami". */
+        key: "tsunami";
+        direction: "issued" | "cleared";
+        /** Monotonic per-state generation assigned at emission. */
+        generation: number;
+        /** Bulletin state this transition asserted. */
+        state: TsunamiState;
+        /** Bulletin state before it, when a baseline existed. */
+        prevState?: TsunamiState;
+        /** tsunamiSnapshotKey() of the asserted bulletin. */
+        snapshotKey: string;
+      };
   event: WatchEvent;
   /** Actual failed sends so far; zero when first queued during a cooldown. */
   attempts: number;
@@ -1168,6 +1195,17 @@ export interface WatchState {
    * legacy entries without transition identity).
    */
   warningTransitionSeq?: number;
+  /**
+   * Last tsunami-transition generation assigned by pollOnce
+   * (B2 slice 4). Monotonic across restarts; because tsunami is
+   * one nationwide stream, a pending entry whose generation is
+   * below this sequence was superseded by a newer transition
+   * even if that transition was observed in an earlier process.
+   * Absent in state files written before tsunami transition
+   * generations existed (treated as 0; their pending tsunami
+   * entries are legacy entries without transition identity).
+   */
+  tsunamiTransitionSeq?: number;
   /**
    * Seen quake entries: quakeKey() plus the strongest severity seen
    * for that quake ("#rev:<maxScale>,<tsunamiRank>", see
@@ -5091,14 +5129,13 @@ function diffQuakes(
 }
 
 /**
- * Shape check for a pending entry's warning-transition identity:
- * absent is a legacy entry (valid, held at retry time when it
- * asserts a clear); present must agree with the event it rides on
- * (kind direction, event key, and warningKey of the identity), so
- * a tampered identity cannot redirect supersession to another
- * warning.
+ * Shape check for a pending entry's transition identity: absent
+ * is a legacy entry (valid, held at retry time when it asserts a
+ * clear); present must agree with the event it rides on, so a
+ * tampered identity cannot redirect supersession to another
+ * warning or bulletin.
  */
-function isValidPendingWarningTransition(
+function isValidPendingTransition(
   value: unknown,
   event: Partial<WatchEvent> | undefined,
 ): boolean {
@@ -5107,6 +5144,23 @@ function isValidPendingWarningTransition(
     return false;
   }
   const t = value as NonNullable<PendingNotification["transition"]>;
+  if (!Number.isInteger(t.generation) || t.generation < 1) return false;
+  if (t.source === "tsunami") {
+    const cleared =
+      t.state === "cleared" ||
+      (t.state === "forecast-only" && t.prevState === "active");
+    return (
+      event?.kind === "tsunami" &&
+      t.key === "tsunami" &&
+      TSUNAMI_STATES.includes(t.state) &&
+      (t.prevState === undefined || TSUNAMI_STATES.includes(t.prevState)) &&
+      typeof t.snapshotKey === "string" &&
+      /^[0-9a-f]{64}$/.test(t.snapshotKey) &&
+      event.key === `tsunami|${t.snapshotKey}` &&
+      t.direction === (cleared ? "cleared" : "issued") &&
+      tsunamiClearTitle(event) === cleared
+    );
+  }
   const nameOk = (v: unknown): v is string =>
     typeof v === "string" && v.trim() !== "" && !CONTROL_CHARS.test(v);
   const codeOk = (v: unknown): boolean =>
@@ -5117,8 +5171,6 @@ function isValidPendingWarningTransition(
       (t.direction === "cleared" && event?.kind === "warning-cleared")) &&
     typeof t.key === "string" &&
     t.key === event?.key &&
-    Number.isInteger(t.generation) &&
-    t.generation >= 1 &&
     nameOk(t.kindName) &&
     nameOk(t.areaName) &&
     codeOk(t.kindCode) &&
@@ -5128,6 +5180,36 @@ function isValidPendingWarningTransition(
       t.granularity === "municipality") &&
     warningKey(t) === t.key
   );
+}
+
+/**
+ * Direction of a legacy pending tsunami entry (queued before
+ * transition identity existed), judged from its title: 解除 and
+ * 警報・注意報から津波予報への切り替え assert that warnings
+ * ended, so they are held like legacy warning clears; everything
+ * else (発表 / 取消 / 状態不明 / 津波予報の発表) keeps the
+ * historical retry. The places prefix and 期限切れ marker that
+ * tsunamiEvent may prepend are stripped first. A mismatch returns
+ * null; a place name can itself contain closing brackets.
+ */
+function tsunamiClearTitle(event: Partial<WatchEvent>): boolean | null {
+  if (
+    typeof event.title !== "string" ||
+    (event.places !== undefined &&
+      (!Array.isArray(event.places) ||
+        !event.places.every((name) => typeof name === "string")))
+  ) return null;
+  let title = event.title;
+  const prefix = event.places?.length ? `[${event.places.join("・")}] ` : "";
+  if (prefix) {
+    if (!title.startsWith(prefix)) return null;
+    title = title.slice(prefix.length);
+  } else if (title.startsWith("[")) {
+    return null;
+  }
+  if (title.startsWith("【期限切れ】")) title = title.slice("【期限切れ】".length);
+  return title.startsWith("解除:") ||
+    title.startsWith("津波警報・注意報から津波予報に切り替え:");
 }
 
 /** Serialize state for the state file. */
@@ -5386,6 +5468,13 @@ export function parseState(text: string): Result<WatchState> {
   ) {
     return err("parse", "state file warning transition sequence is malformed");
   }
+  if (
+    s.tsunamiTransitionSeq !== undefined &&
+    (!Number.isInteger(s.tsunamiTransitionSeq) ||
+      (s.tsunamiTransitionSeq as number) < 0)
+  ) {
+    return err("parse", "state file tsunami transition sequence is malformed");
+  }
   for (const [key, w] of Object.entries(s.warnings)) {
     const entry = w as Partial<WarningSnapshotEntry> | null;
     if (
@@ -5441,13 +5530,18 @@ export function parseState(text: string): Result<WatchState> {
         // Absent transition is a legacy entry (generation unproven,
         // held at retry time for cleared events); a present-but-
         // malformed or event-inconsistent one is corrupt.
-        !isValidPendingWarningTransition(entry.transition, event) ||
+        !isValidPendingTransition(entry.transition, event) ||
         // A transition identity is only ever written together with
         // the state sequence that assigned its generation; one
         // without (or ahead of) that sequence is inconsistent.
         (entry.transition !== undefined &&
-          (typeof s.warningTransitionSeq !== "number" ||
-            entry.transition.generation > s.warningTransitionSeq)) ||
+          (typeof (entry.transition.source === "tsunami"
+            ? s.tsunamiTransitionSeq
+            : s.warningTransitionSeq) !== "number" ||
+            entry.transition.generation >
+              ((entry.transition.source === "tsunami"
+                ? s.tsunamiTransitionSeq
+                : s.warningTransitionSeq) as number))) ||
         !Number.isInteger(entry.attempts) ||
         (entry.attempts as number) < 0 ||
         typeof entry.firstFailedAt !== "string" ||
@@ -7049,20 +7143,51 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     );
   }
 
-  // B2 slice 2: assign each warning transition this cycle a
-  // generation from the persisted monotonic sequence, and remember
-  // its identity so a failed send queues it with the entry and a
-  // carried entry from an older generation of the same warning can
-  // be expired before any retry is attempted. The sequence is
-  // carried in fresh state even on cycles with no warning events,
-  // so generations never repeat across restarts. (On dry-run fresh
-  // is discarded and nothing is consumed.)
+  // B2: assign each warning (slice 2) and tsunami (slice 4)
+  // transition this cycle a generation from its persisted
+  // monotonic sequence, and remember its identity so a failed
+  // send queues it with the entry and a carried entry from an
+  // older generation of the same key can be expired before any
+  // retry is attempted. The sequences are carried in fresh state
+  // even on cycles with no such events, so generations never
+  // repeat across restarts. (On dry-run fresh is discarded and
+  // nothing is consumed.)
   let warningTransitionSeq = options.prev?.warningTransitionSeq ?? 0;
+  let tsunamiTransitionSeq = options.prev?.tsunamiTransitionSeq ?? 0;
   const eventTransitions = new Map<
     WatchEvent,
     NonNullable<PendingNotification["transition"]>
   >();
   for (const event of events) {
+    if (event.kind === "tsunami") {
+      tsunamiTransitionSeq++;
+      // Only attach an identity that provably names this event's
+      // bulletin; anything else queues as a legacy entry and is
+      // held at retry time rather than superseded on a guess.
+      if (
+        tsunamiRes.ok &&
+        event.key === `tsunami|${tsunamiSnapshotKey(tsunamiRes.data)}`
+      ) {
+        const state = tsunamiRes.data.state;
+        const prevState = tsunamiBaseline
+          ? undefined
+          : options.prev?.tsunami?.state;
+        eventTransitions.set(event, {
+          source: "tsunami",
+          key: "tsunami",
+          direction:
+            state === "cleared" ||
+            (state === "forecast-only" && prevState === "active")
+              ? "cleared"
+              : "issued",
+          generation: tsunamiTransitionSeq,
+          state,
+          ...(prevState !== undefined ? { prevState } : {}),
+          snapshotKey: tsunamiSnapshotKey(tsunamiRes.data),
+        });
+      }
+      continue;
+    }
     if (event.kind !== "warning-new" && event.kind !== "warning-cleared") {
       continue;
     }
@@ -7097,6 +7222,9 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   if (warningTransitionSeq > 0) {
     fresh.warningTransitionSeq = warningTransitionSeq;
   }
+  if (tsunamiTransitionSeq > 0) {
+    fresh.tsunamiTransitionSeq = tsunamiTransitionSeq;
+  }
 
   // B2 slice 2 verdict for one carried pending entry, judged
   // before sink resolution so a superseded entry expires even
@@ -7114,9 +7242,86 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   // - retry: everything else, including issued entries under
   //   unknown current state (the historical partial-cycle retry;
   //   only the all-clear direction is held on unknown state).
+  // B2 slice 4 verdict for one carried pending tsunami entry,
+  // same contract as the warning verdict below. Tsunami is one
+  // nationwide stream: any newer generation (this cycle or an
+  // earlier process -- the sequence persists) supersedes the
+  // entry, and a current bulletin whose content differs from
+  // the queued one proves the assertion stale. A queued cleared
+  // assertion is held while the current state is unknown (fetch
+  // failed / order unproven / no bulletin in feed / baseline),
+  // and a legacy cleared entry is held until the staleness
+  // bound unless a re-issuance is proven.
+  const pendingTsunamiVerdict = (
+    entry: PendingNotification,
+  ): { action: "retry" | "drop" | "hold"; reason?: string } => {
+    const transition =
+      entry.transition?.source === "tsunami" ? entry.transition : undefined;
+    const cleared =
+      transition !== undefined
+        ? transition.direction === "cleared"
+        : tsunamiClearTitle(entry.event);
+    if (cleared === null) {
+      return { action: "hold", reason: "legacy tsunami title and places disagree" };
+    }
+    // Legacy issued entries keep the historical retry
+    // unconditionally, mirroring warnings.
+    if (!cleared && transition === undefined) {
+      return { action: "retry" };
+    }
+    if (
+      transition !== undefined &&
+      transition.generation < tsunamiTransitionSeq
+    ) {
+      return {
+        action: "drop",
+        reason: "superseded by a newer tsunami transition",
+      };
+    }
+    if (
+      tsunamiRes.ok &&
+      !tsunamiBaseline &&
+      tsunamiRes.data.state !== "no-bulletin-in-feed"
+    ) {
+      if (cleared && (tsunamiRes.data.stale || tsunamiRes.data.expired)) {
+        return { action: "hold", reason: "current tsunami bulletin is stale or expired" };
+      }
+      if (transition !== undefined) {
+        return entry.event.key ===
+          `tsunami|${tsunamiSnapshotKey(tsunamiRes.data)}`
+          ? { action: "retry" }
+          : {
+              action: "drop",
+              reason: "superseded: a newer tsunami bulletin is in force",
+            };
+      }
+      // Legacy cleared: only a proven re-issuance drops it; a
+      // current all-clear cannot prove this entry is the latest
+      // clear, so it stays held.
+      if (tsunamiRes.data.state === "active") {
+        return {
+          action: "drop",
+          reason: "superseded: the tsunami warning is active again",
+        };
+      }
+      return {
+        action: "hold",
+        reason:
+          "legacy entry without transition generation; " +
+          "its place in the transition order is unproven",
+      };
+    }
+    return cleared
+      ? { action: "hold", reason: "current tsunami state unknown" }
+      : { action: "retry" };
+  };
+
   const pendingTransitionVerdict = (
     entry: PendingNotification,
   ): { action: "retry" | "drop" | "hold"; reason?: string } => {
+    if (entry.event.kind === "tsunami") {
+      return pendingTsunamiVerdict(entry);
+    }
     if (
       entry.event.kind !== "warning-new" &&
       entry.event.kind !== "warning-cleared"
@@ -7133,6 +7338,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     }
     for (const newer of eventTransitions.values()) {
       if (
+        newer.source === "warnings" &&
         newer.key === entry.event.key &&
         (transition === undefined ||
           newer.generation > transition.generation)
@@ -7144,7 +7350,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       }
     }
     if (warningsUsable) {
-      const identity = transition ?? null;
+      const identity = transition?.source === "warnings" ? transition : null;
       const matchesIdentity = (w: {
         kindName: string;
         kindCode?: string;
@@ -7211,7 +7417,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
             reason: "superseded: the warning has since cleared",
           };
         }
-        return transition !== undefined
+        return transition?.source === "warnings"
           ? { action: "retry" }
           : {
               action: "hold",
@@ -7466,8 +7672,8 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     if (heldUnknown > 0) {
       log(
         `[watch] ${heldUnknown} pending notification(s) held for sink(s) ` +
-        `${[...heldUnknownSinks].join(", ")}: current warning state ` +
-        `unknown or transition generation unproven; a queued ` +
+        `${[...heldUnknownSinks].join(", ")}: current warning/tsunami ` +
+        `state unknown or transition generation unproven; a queued ` +
         `解除 is not delivered on unproven state ` +
         `(kept until the state is known or the staleness bound drops them)`,
       );
