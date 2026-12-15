@@ -6998,6 +6998,29 @@ test("B2 tsunami: legacy pending clear without generation is held, active proof 
   assert.equal(active.droppedNotifications, 1);
   assert.equal(active.droppedNotificationsByReason.superseded, 1);
 
+  // A closing bracket inside a saved place must not turn a clear
+  // into an unconditionally retried legacy issuance.
+  for (const expiry of ["", "【期限切れ】"]) {
+    const tagged = {
+      ...legacyEntry,
+      event: {
+        ...legacyEntry.event,
+        places: ["会社[南] 本社"],
+        title: "[会社[南] 本社] " + expiry + legacyEntry.event.title,
+      },
+    };
+    const unknown = await b2TsunamiCycle(
+      prevClearedWith(tagged), sink, failFetch(), "03",
+    );
+    assert.equal(unknown.pendingNotifications, 1);
+    assert.equal(unknown.nextState.pending[0].attempts, 1);
+    const reissued = await b2TsunamiCycle(
+      prevWith(tagged), sink, b2TsunamiActive("10"), "03",
+    );
+    assert.deepEqual(delivered, []);
+    assert.equal(reissued.droppedNotificationsByReason.superseded, 1);
+  }
+
   // A legacy issued entry keeps the historical retry.
   const issued = await b2TsunamiCycle(
     prevClearedWith({
@@ -7019,6 +7042,13 @@ test("B2 tsunami: legacy pending clear without generation is held, active proof 
   );
   const good = queued.nextState;
   assert.equal(parseState(serializeState(good)).ok, true);
+  sink.down = false;
+  delivered.length = 0;
+  const stale = await b2TsunamiCycle(
+    good, sink, { ...b2TsunamiCleared("11"), stale: true }, "03",
+  );
+  assert.deepEqual(delivered, []);
+  assert.equal(stale.nextState.pending[0].attempts, good.pending[0].attempts);
   const withTransition = (over, stateOver = {}) =>
     parseState(
       JSON.stringify({
@@ -7040,6 +7070,15 @@ test("B2 tsunami: legacy pending clear without generation is held, active proof 
   );
   // Direction inconsistent with the asserted bulletin state.
   assert.equal(withTransition({ direction: "issued" }), false);
+  assert.equal(withTransition({ state: "active", direction: "issued" }), false);
+  const pending = good.pending[0];
+  assert.equal(parseState(serializeState({
+    ...good,
+    pending: [{
+      ...pending,
+      event: { ...pending.event, places: [{ toString: null }] },
+    }],
+  })).ok, false);
   // Snapshot key not tied to the event key.
   assert.equal(withTransition({ snapshotKey: "0".repeat(64) }), false);
   // Stream key must be the constant.

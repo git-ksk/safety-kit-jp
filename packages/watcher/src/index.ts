@@ -5157,7 +5157,8 @@ function isValidPendingTransition(
       typeof t.snapshotKey === "string" &&
       /^[0-9a-f]{64}$/.test(t.snapshotKey) &&
       event.key === `tsunami|${t.snapshotKey}` &&
-      t.direction === (cleared ? "cleared" : "issued")
+      t.direction === (cleared ? "cleared" : "issued") &&
+      tsunamiClearTitle(event) === cleared
     );
   }
   const nameOk = (v: unknown): v is string =>
@@ -5188,16 +5189,27 @@ function isValidPendingTransition(
  * ended, so they are held like legacy warning clears; everything
  * else (発表 / 取消 / 状態不明 / 津波予報の発表) keeps the
  * historical retry. The places prefix and 期限切れ marker that
- * tsunamiEvent may prepend are stripped first.
+ * tsunamiEvent may prepend are stripped first. A mismatch returns
+ * null; a place name can itself contain closing brackets.
  */
-function isLegacyTsunamiClearTitle(title: string): boolean {
-  let t = title;
-  if (t.startsWith("[")) {
-    const end = t.indexOf("] ");
-    if (end >= 0) t = t.slice(end + 2);
+function tsunamiClearTitle(event: Partial<WatchEvent>): boolean | null {
+  if (
+    typeof event.title !== "string" ||
+    (event.places !== undefined &&
+      (!Array.isArray(event.places) ||
+        !event.places.every((name) => typeof name === "string")))
+  ) return null;
+  let title = event.title;
+  const prefix = event.places?.length ? `[${event.places.join("・")}] ` : "";
+  if (prefix) {
+    if (!title.startsWith(prefix)) return null;
+    title = title.slice(prefix.length);
+  } else if (title.startsWith("[")) {
+    return null;
   }
-  if (t.startsWith("【期限切れ】")) t = t.slice("【期限切れ】".length);
-  return t.startsWith("解除:") || t.includes("から津波予報に切り替え:");
+  if (title.startsWith("【期限切れ】")) title = title.slice("【期限切れ】".length);
+  return title.startsWith("解除:") ||
+    title.startsWith("津波警報・注意報から津波予報に切り替え:");
 }
 
 /** Serialize state for the state file. */
@@ -7248,7 +7260,10 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     const cleared =
       transition !== undefined
         ? transition.direction === "cleared"
-        : isLegacyTsunamiClearTitle(entry.event.title);
+        : tsunamiClearTitle(entry.event);
+    if (cleared === null) {
+      return { action: "hold", reason: "legacy tsunami title and places disagree" };
+    }
     // Legacy issued entries keep the historical retry
     // unconditionally, mirroring warnings.
     if (!cleared && transition === undefined) {
@@ -7268,6 +7283,9 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       !tsunamiBaseline &&
       tsunamiRes.data.state !== "no-bulletin-in-feed"
     ) {
+      if (cleared && (tsunamiRes.data.stale || tsunamiRes.data.expired)) {
+        return { action: "hold", reason: "current tsunami bulletin is stale or expired" };
+      }
       if (transition !== undefined) {
         return entry.event.key ===
           `tsunami|${tsunamiSnapshotKey(tsunamiRes.data)}`
