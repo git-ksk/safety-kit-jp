@@ -649,6 +649,51 @@ test("B3: agreeing same-time bulletins merge; VTSE42 city copy is presented", as
   }
 });
 
+test("B3: conflicting same-time headlines cannot supply all-clear wording", async () => {
+  const mixed = bulletinXml({ items:
+    mkItem("宮城県", "220", "津波警報", "51") +
+    mkItem("岩手県", "210", "警報解除", "50"),
+  });
+  const conflict = mixed.replace("<Text>見出し</Text>", "<Text>すべて解除</Text>");
+  for (const [a, b] of [[mixed, conflict], [conflict, mixed]]) {
+    const res = await getTsunami({
+      feedUrl: FEED_URL,
+      fetchFn: fetchFor(sameTimeFeed([sameTimeUrl(0), sameTimeUrl(1)]), {
+        [sameTimeUrl(0)]: a, [sameTimeUrl(1)]: b,
+      }),
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.error.code, "tsunami-same-time-conflict");
+  }
+});
+
+test("B3: compare municipality sets for every copy, independent of order", async () => {
+  const miyagi = (cities) => mkItem("宮城県", "220", "津波警報", "51")
+    .replace("</Area>", cities.map(([name, code]) =>
+      `<City><Name>${name}</Name><Code>${code}</Code></City>`).join("") + "</Area>");
+  const a = ["石巻市", "0420200"];
+  const b = ["気仙沼市", "0420500"];
+  const c = ["塩竈市", "0420300"];
+  const iwate = mkItem("岩手県", "210", "津波注意報", "62");
+  const inlandCopy = bulletinXml({ items: iwate.replace("</Area>",
+    "<City><Name>宮古市</Name><Code>0320200</Code></City>" +
+    "<City><Name>釜石市</Name><Code>0321100</Code></City>" +
+    "<City><Name>大船渡市</Name><Code>0320300</Code></City></Area>") +
+    miyagi([]) });
+  const copy = (cities) => bulletinXml({ items: miyagi(cities) + iwate });
+  for (const [last, ok] of [[copy([b, a]), true], [copy([a, c]), false]]) {
+    const urls = [sameTimeUrl(2), sameTimeUrl(1), sameTimeUrl(0)];
+    const res = await getTsunami({
+      feedUrl: FEED_URL,
+      fetchFn: fetchFor(sameTimeFeed(urls), {
+        [urls[0]]: inlandCopy, [urls[1]]: copy([a, b]), [urls[2]]: last,
+      }),
+    });
+    assert.equal(res.ok, ok);
+    if (!ok) assert.equal(res.error.code, "tsunami-same-time-conflict");
+  }
+});
+
 test("B3: training at the same time does not conflict; older differing bulletin is not compared", async () => {
   const warning = bulletinXml({ items: mkItem("宮城県", "220", "大津波警報", "52") });
   const trainingCleared = bulletinXml({

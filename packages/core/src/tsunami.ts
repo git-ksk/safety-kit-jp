@@ -615,11 +615,10 @@ function candidateEpoch(entry: { updated?: string; link: string }): number | und
  * Canonical state-bearing identity of a bulletin, for comparing
  * same-epoch bulletins (B3). Covers everything that decides the
  * presented state: info type （発表/訂正/取消）, report/valid times,
- * event IDs, and every forecast area's kind/grade/heights, sorted
- * so item order does not matter. Deliberately excludes title,
- * headline, info-kind version and VTSE42 city lists: a VTSE41 and a
- * VTSE42 carrying the same areas and kinds describe the same state
- * even though only one names municipalities.
+ * event IDs, displayed title/headline, and every forecast area's
+ * kind/grade/heights, sorted so item order does not matter.
+ * The schema version and municipality lists are handled separately:
+ * a VTSE41 copy can legitimately omit the VTSE42 city lists.
  */
 function bulletinStateIdentity(b: TsunamiBulletin): string {
   const epochOrNull = (v: string | undefined): number | null =>
@@ -644,11 +643,32 @@ function bulletinStateIdentity(b: TsunamiBulletin): string {
     .sort((a, b2) => JSON.stringify(a).localeCompare(JSON.stringify(b2)));
   return JSON.stringify([
     b.infoType,
+    b.title,
+    b.headlineText ?? null,
     epochOrNull(b.reportDateTime),
     epochOrNull(b.validDateTime),
     [...b.eventIds].sort(),
     items,
   ]);
+}
+
+// Any two copies that name municipalities for the same area must
+// agree. Check against every copy seen, not just the preferred one.
+function recordBulletinCities(
+  bulletin: TsunamiBulletin,
+  byArea: Map<string, string>,
+): boolean {
+  for (const item of bulletin.items) {
+    if (!item.cities?.length) continue;
+    const area = JSON.stringify([item.areaCode ?? null, item.areaName]);
+    const cities = JSON.stringify(item.cities.map(
+      (city) => JSON.stringify([city.name, city.code ?? null]),
+    ).sort());
+    const known = byArea.get(area);
+    if (known !== undefined && known !== cities) return false;
+    byArea.set(area, cities);
+  }
+  return true;
 }
 
 /**
@@ -844,6 +864,8 @@ export async function getTsunami(
     // agreeing operational bulletins merge, differing ones (or a
     // group the fetch cap cannot cover) are unknown.
     const identity = bulletinStateIdentity(parsed.data);
+    const citiesByArea = new Map<string, string>();
+    recordBulletinCities(parsed.data, citiesByArea);
     for (let j = idx + 1; j < candidates.length; j++) {
       if (candidates[j].epoch !== epoch) break;
       if (fetches >= MAX_BULLETIN_FETCHES) {
@@ -863,7 +885,8 @@ export async function getTsunami(
         skippedNonOperational++;
         continue;
       }
-      if (bulletinStateIdentity(other.data) !== identity) {
+      if (bulletinStateIdentity(other.data) !== identity ||
+          !recordBulletinCities(other.data, citiesByArea)) {
         return err(
           "parse",
           "JMA feed has operational tsunami bulletins at the same " +
