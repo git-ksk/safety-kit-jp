@@ -914,6 +914,32 @@ export function validatePrefectureRefresh(manifest, pref, data) {
   return validatePrefectureAgainstManifest(manifest, pref.name, data.records, 0);
 }
 
+// Every prefecture writer uses this lock for the final check and write.
+// Web Locks coordinate live tabs; the local queue also keeps same-tab
+// operations ordered on browsers without Web Locks.
+let prefectureWriteQueue = Promise.resolve();
+export function withPrefectureCacheWrite(locks, operation) {
+  const next = prefectureWriteQueue.then(() =>
+    typeof locks?.request === "function"
+      ? locks.request("safety-kit-jp-prefecture-cache-write", operation)
+      : operation(),
+  );
+  prefectureWriteQueue = next.catch(() => {});
+  return next;
+}
+
+// The first 404 may have arrived before a concurrent v2 save. Confirm
+// withdrawal again inside the serialized write window before retiring v2.
+export async function assertLegacyWithdrawalStillCurrent(pref, plan, fetchFresh) {
+  if (plan.generation !== "legacy") return;
+  const response = await fetchFresh(refreshPlan(pref.code, "v2").manifest);
+  if (response.status !== 404) {
+    throw new Error(
+      "最新の配信でv2の取り下げを確認できないため、旧形式への更新を中止しました",
+    );
+  }
+}
+
 /**
  * Rollback guard for an explicit refresh (C2): a candidate that
  * passed validatePrefectureRefresh is internally consistent, but it
@@ -978,8 +1004,16 @@ export async function assertRefreshNotRolledBack(pref, result, match, loadedData
         );
       }
       if (!cached || !cached.ok) continue;
+      let body;
       try {
-        const data = parsePrefectureData(await cached.json());
+        body = await cached.text();
+      } catch {
+        throw new Error(
+          "保存済みデータ本文を読み取れず新旧を比較できないため、更新を中止しました（保存済みデータは置き換えません）",
+        );
+      }
+      try {
+        const data = parsePrefectureData(JSON.parse(body));
         const version = i === 0 ? 2 : 1;
         if (
           data.prefecture === pref.name &&

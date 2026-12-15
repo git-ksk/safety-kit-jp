@@ -229,7 +229,17 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
     ...old, retrievedAt: "2026-12-08T00:00:00Z",
     rows: [[1, "新データの避難所", "試験住所", 43, 141, 0, "試験市", "new"]],
   };
+  let withdrawalChecks = 0;
+  function withdrawalResponse(url, options) {
+    if (options.cache !== "no-store" ||
+        !/^data\/v2\/manifest\.json\?safety-kit-refresh=.+-withdrawal$/.test(url)) return null;
+    assert.equal(typeof options.signal?.aborted, "boolean");
+    withdrawalChecks += 1;
+    return new Response("not shipped", { status: 404 });
+  }
   globalThis.fetch = async (url, options) => {
+    const withdrawn = withdrawalResponse(url, options);
+    if (withdrawn) return withdrawn;
     if (options.cache !== "reload") throw new Error("前の読み込みは失敗");
     if (url.includes("data/v2/")) return new Response("nope", { status: 404 });
     const body = url.includes("manifest.json")
@@ -246,6 +256,7 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   assert.equal(delayedReads.length, 4);
   delayedReads[3](null);
   await refreshing;
+  assert.equal(withdrawalChecks, 1, "legacy refresh rechecks absence with a separate no-store request");
   assert.match(el("refresh-status").textContent, /最新データに更新/);
   assert.match(el("prefecture-data-date").textContent, /2026-12-08/);
   const refreshedStatus = el("data-status").textContent;
@@ -273,6 +284,8 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   let releaseManifest;
   const kanagawa = { ...refreshed, code: "14", prefecture: "神奈川県" };
   globalThis.fetch = async (url, options) => {
+    const withdrawn = withdrawalResponse(url, options);
+    if (withdrawn) return withdrawn;
     assert.equal(options.cache, "reload");
     if (url.includes("data/v2/")) return new Response("nope", { status: 404 });
     if (url.includes("manifest.json")) {
@@ -296,6 +309,7 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   assert.equal(delayedReads.length, 8);
   delayedReads[7](null);
   await otherRefresh;
+  assert.equal(withdrawalChecks, 2);
   assert.match(el("refresh-status").textContent, /現在の検索対象とは異なります/);
   el("prefecture").value = "14";
   await el("prefecture").emit("change");
@@ -318,6 +332,8 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   });
   let releaseNewest;
   globalThis.fetch = async (url, options) => {
+    const withdrawn = withdrawalResponse(url, options);
+    if (withdrawn) return withdrawn;
     assert.equal(options.cache, "reload");
     if (url.includes("data/v2/")) return new Response("nope", { status: 404 });
     if (url.includes("manifest.json")) {
@@ -334,6 +350,7 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   await el("prefecture").emit("change");
   releaseNewest();
   await refreshRetained;
+  assert.equal(withdrawalChecks, 3);
   assert.match(el("refresh-status").textContent, /端末に保存しました。現在の検索対象とは異なります/);
   el("prefecture").value = "01";
   await el("prefecture").emit("change");

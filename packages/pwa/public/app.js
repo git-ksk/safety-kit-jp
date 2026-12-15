@@ -59,6 +59,8 @@ import {
   fetchDataManifest,
   fetchValidatedPrefecture,
   assertRefreshNotRolledBack,
+  assertLegacyWithdrawalStillCurrent,
+  withPrefectureCacheWrite,
   readAppShellStorage,
   readPrefectureStorage,
   selectSavedPrefecture,
@@ -429,6 +431,21 @@ async function loadPetDataOnce() {
   return petData;
 }
 
+/** Recheck legacy fallback inside the write lock on every writer. */
+async function reconfirmLegacyWithdrawal(pref, plan, token) {
+  if (plan.generation !== "legacy") return;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4000);
+  try {
+    await assertLegacyWithdrawalStillCurrent(pref, plan, (url) => fetch(
+      cacheBustingUrl(url, token + "-withdrawal"),
+      { cache: "no-store", signal: controller.signal },
+    ));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Fetch one prefecture file, validate it, and only then store it in
  * Cache Storage explicitly, so offline availability does not depend on
@@ -457,20 +474,23 @@ async function fetchAndCachePrefecture(pref) {
   const get = (file) => fetch(cacheBustingUrl(file, token), { cache: "no-store" });
   const { plan, manifestRes, prefRes: res, data } =
     await fetchValidatedPrefecture(pref, get);
-  let saved = false;
   if (cache) {
     try {
       // Recheck storage before replacing an unusable or missing copy.
-      const stored = await selectSavedPrefecture(pref, (path) => cache.match(path));
-      if (stored.state !== "saved") {
+      return await withPrefectureCacheWrite(navigator.locks, async () => {
+        const match = (path) => cache.match(path);
+        const stored = await selectSavedPrefecture(pref, match);
+        if (stored.state === "saved") {
+          return { data: { ...stored.data, code: pref.code }, saved: true };
+        }
+        await reconfirmLegacyWithdrawal(pref, plan, token);
+        await assertRefreshNotRolledBack(pref, { plan, data }, match, loaded);
         await saveRefreshedPrefecture(cache, pref, { plan, manifestRes, prefRes: res });
-        saved = true;
-      } else {
-        return { data: { ...stored.data, code: pref.code }, saved: true };
-      }
+        return { data, saved: true };
+      });
     } catch { /* e.g. quota/private mode; disclosed below */ }
   }
-  return { data, saved };
+  return { data, saved: false };
 }
 
 async function loadPrefectureData() {
@@ -557,23 +577,6 @@ async function onForceRefresh() {
     const { plan, manifest, manifestRes, prefRes, data: parsedPrefecture } =
       await fetchValidatedPrefecture(pref, fetchFresh);
     const { prefecture, records, skipped, retrievedAt } = parsedPrefecture;
-    // Rollback guard: an internally consistent candidate can still
-    // be older than the saved/loaded copy (stale CDN, old worker,
-    // rolled-back deployment). Compare before writing any cache or
-    // presenting it as the latest data; a rejection keeps every
-    // saved copy untouched via the catch below.
-    const matchSaved =
-      "caches" in window
-        ? await caches
-            .open(DATA_CACHE)
-            .then((cache) => (path) => cache.match(path))
-        : null;
-    await assertRefreshNotRolledBack(
-      pref,
-      { plan, data: parsedPrefecture },
-      matchSaved,
-      loaded,
-    );
     // Pet overlay: refresh it too, but a failure here (e.g. an older
     // deployment without pet-status.json) must not block refreshing
     // the shelter data itself. On failure the previously saved pet
@@ -595,18 +598,26 @@ async function onForceRefresh() {
           "保存済みのペット同行データは変更していません）";
       }
     }
-    // All validated: now replace the on-device caches.
-    let saved = false;
-    if ("caches" in window) {
+    // No network waits between the rollback check and cache writes.
+    // Do not treat a failed comparison as merely a failed cache write.
+    const saved = await withPrefectureCacheWrite(navigator.locks, async () => {
+      const dataCache = "caches" in window ? await caches.open(DATA_CACHE) : null;
+      await reconfirmLegacyWithdrawal(pref, plan, refreshToken);
+      await assertRefreshNotRolledBack(
+        pref,
+        { plan, data: parsedPrefecture },
+        dataCache ? (path) => dataCache.match(path) : null,
+        loaded,
+      );
+      if (!dataCache) return false;
       try {
-        const dataCache = await caches.open(DATA_CACHE);
         await saveRefreshedPrefecture(dataCache, pref, { plan, manifestRes, prefRes });
         if (petRes) await dataCache.put(plan.pet, petRes);
-        saved = true;
+        return true;
       } catch {
-        saved = false; // disclosed below; in-memory data is still new
+        return false; // disclosed below; the comparison did succeed
       }
-    }
+    });
     // The refresh affects earlier reads of this prefecture even if another
     // prefecture is selected now. Other prefectures keep their own generation.
     dataRefreshGenerations.set(pref.code, refreshGenerationFor(pref.code) + 1);
