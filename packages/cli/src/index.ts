@@ -402,6 +402,54 @@ function minScaleOpt(opts: Map<string, string>): NumOpt {
   };
 }
 
+/** Display labels for the effective watch --min-scale threshold. */
+const WATCH_SCALE_LABELS: Record<number, string> = {
+  10: "震度1",
+  20: "震度2",
+  30: "震度3",
+  40: "震度4",
+  45: "震度5弱",
+  50: "震度5強",
+  55: "震度6弱",
+  60: "震度6強",
+  70: "震度7",
+};
+
+function watchMinScaleLabel(scale: number): string {
+  return `${WATCH_SCALE_LABELS[scale] ?? `scale ${scale}`}（scale ${scale}）以上`;
+}
+
+/**
+ * Parse watch --min-scale, keeping every legacy threshold that named
+ * a real intensity exactly as before (values below 10 were multiplied
+ * by 10, so 5 meant 震度5強 / scale 50 and 4.5 meant 震度5弱 /
+ * scale 45; values of 10 and up were taken as P2P scale values), but
+ * rejecting inputs whose effective threshold is not a real intensity
+ * (8 -> 80, 46, 999, 0.5 -> 5). Those used to start a watcher that
+ * could never notify for any quake, which reads as "no quakes"
+ * instead of a usage error. Unlike `quakes`, the ambiguous bare 5/6
+ * stay accepted here for compatibility, so callers must show the
+ * effective threshold (watchMinScaleLabel) at startup.
+ */
+function watchMinScaleOpt(opts: Map<string, string>): NumOpt {
+  const parsed = numOpt(opts, "min-scale", { min: 0, exclusiveMin: true });
+  if (!parsed.ok || parsed.value === undefined) return parsed;
+  const v = parsed.value;
+  const effective = v >= 10 ? v : v * 10;
+  if ((QUAKE_SCALES as readonly number[]).includes(effective)) {
+    return { ok: true, value: effective };
+  }
+  return {
+    ok: false,
+    error:
+      `不明な数値: --min-scale ${opts.get("min-scale")}` +
+      `（震度1〜7、またはP2P scale値 ${QUAKE_SCALES.join("/")} で` +
+      "指定してください。watch では従来どおり 5 は震度5強（scale 50）、" +
+      "6 は震度6強（scale 60）として扱います。" +
+      "震度5弱は45、6弱は55です）",
+  };
+}
+
 function tsunamiHeightLabel(height?: TsunamiMaxHeight): string {
   const description = height?.description;
   if (!description) return "予想高さ: 不明（公式表現の記載なし）";
@@ -584,6 +632,12 @@ watch は台風解析・予報情報（電文VPTW60〜65）もポーリングし
 暴風域に入るかどうかは判定しません）。台風取得に失敗したサイクルは
 partial として他の通知を続け、台風の状態は不明と表示します
 （台風なし／接近なしとは表示しません）。
+watch の --min-scale は地震通知の最小震度です。震度1〜7（従来どおり
+5 は震度5強、6 は震度6強）またはP2P scale値（10/20/30/40/45/50/55/60/70。
+震度5弱は45、6弱は55）で指定します。実効値は起動時と --once の要約に
+表示します。震度として存在しない値（8、46、999など）は起動前に
+エラーになり、地震が来ても通知されない監視を黙って始めません。
+quakes の --min-scale は曖昧な 5 / 6 を従来どおり拒否します。
 --place は登録地点（自宅・実家・職場など）で、複数回指定できます。
 形式は --place 自宅,35.4657,139.6223,神奈川,50 のように
 <名前,緯度,経度,予報区[,半径km[,市町村]]>（半径の既定は100km）です。
@@ -2027,13 +2081,10 @@ export async function main(
       console.error(`エラー (${interval.error.kind}): ${interval.error.message}`);
       return 2;
     }
-    // Keep existing watcher thresholds stable; strict parsing is for
-    // the read-only quakes command, not a notification migration.
-    const watchScale = numOpt(opts, "min-scale", { min: 0, exclusiveMin: true });
-    const minScaleParsed =
-      !watchScale.ok || watchScale.value === undefined
-        ? watchScale
-        : { ok: true as const, value: watchScale.value >= 10 ? watchScale.value : watchScale.value * 10 };
+    // Keep every legacy watcher threshold that named a real intensity
+    // (bare 5 = 震度5強) but reject thresholds no quake can reach
+    // before any fetch or state access (B4).
+    const minScaleParsed = watchMinScaleOpt(opts);
     if (!minScaleParsed.ok) {
       console.error(minScaleParsed.error);
       return 2;
@@ -2135,7 +2186,8 @@ export async function main(
             ? `（取得分のみ・前回の${outcome.warningsUnconfirmedCount}件は未確認）`
             : "");
       console.log(
-        `[watch] 警報・注意報 ${warningsSummary} / 地震 ${outcome.quakesCount}件 / ` +
+        `[watch] 警報・注意報 ${warningsSummary} / 地震 ${outcome.quakesCount}件` +
+          `${minScale !== undefined ? `（最小震度: ${watchMinScaleLabel(minScale)}）` : ""} / ` +
           `津波 ${outcome.tsunamiState ?? "不明（取得失敗）"} / ` +
           `台風 ${typhoonSummary}${typhoonCoverage} / ` +
           `通知イベント ${outcome.events.length}件` +
@@ -2198,6 +2250,7 @@ export async function main(
         `${common.area ? ` / 地域: ${common.area}` : ""}` +
         `${common.municipality ? ` / 市町村: ${common.municipality}` : ""}` +
         `${places ? ` / 登録地点: ${places.map((place) => place.name).join("、")}` : ""}` +
+        `${minScale !== undefined ? ` / 地震の最小震度: ${watchMinScaleLabel(minScale)}` : ""}` +
         ` / 通知先: ${sinks.map((s) => s.name).join(", ")}` +
         `${common.dryRun ? "（dry-run）" : ""}（Ctrl+Cで停止）`,
     );

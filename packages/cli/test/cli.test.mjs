@@ -1044,7 +1044,7 @@ test("watch --once --area/--min-scale filters counts and events", (t) => {
   // 2 神奈川県 warnings; only the 震度5弱 quake is >= 震度4. The
   // tsunami and typhoon bulletins are nationwide and NOT filtered
   // by --area (1 tsunami + 2 typhoons).
-  assert.match(r.stdout, /警報・注意報 2件 \/ 地震 1件 \/ 津波 active \/ 台風 電文あり（活動中2件） \/ 通知イベント 6件/);
+  assert.match(r.stdout, /警報・注意報 2件 \/ 地震 1件（最小震度: 震度4（scale 40）以上） \/ 津波 active \/ 台風 電文あり（活動中2件） \/ 通知イベント 6件/);
   assert.match(r.stdout, /大津波警報: 宮城県/);
 });
 
@@ -1054,7 +1054,48 @@ test("watch preserves the legacy --min-scale 5 threshold", (t) => {
     { scenario: "ok" },
   );
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /地震 0件/);
+  // Bare 5 keeps its legacy meaning (震度5強 / scale 50, above the
+  // 震度5弱 fixture quake) and the summary states that effective
+  // threshold instead of leaving the ambiguity silent (B4).
+  assert.match(r.stdout, /地震 0件（最小震度: 震度5強（scale 50）以上）/);
+});
+
+test("watch --min-scale rejects thresholds no quake can reach, before any fetch", (t) => {
+  for (const value of ["8", "9", "46", "65", "80", "999", "0", "-1", "0.5", "4.55", "abc"]) {
+    const state = stateDir(t);
+    const r = run(
+      ["watch", "--once", "--dry-run", "--min-scale", value, "--state", state],
+      { scenario: "ok" },
+    );
+    assert.equal(r.status, 2, `--min-scale ${value} -> ${r.status} ${r.stderr}`);
+    assert.match(r.stderr, /不明な数値: --min-scale/);
+    assert.deepEqual(r.requests, [], `--min-scale ${value} must not fetch`);
+    assert.equal(existsSync(state), false, `--min-scale ${value} must not write state`);
+  }
+});
+
+test("watch --min-scale keeps legacy 4.5/6 and scale values, showing the effective threshold", (t) => {
+  // 4.5 was scale 45 (震度5弱) under the legacy x10 rule: the
+  // fixture quake still counts.
+  const byLegacy = run(
+    ["watch", "--once", "--dry-run", "--notify-initial", "--min-scale", "4.5", "--state", stateDir(t)],
+    { scenario: "ok" },
+  );
+  assert.equal(byLegacy.status, 0, byLegacy.stderr);
+  assert.match(byLegacy.stdout, /地震 1件（最小震度: 震度5弱（scale 45）以上）/);
+  // Bare 6 stays 震度6強 (scale 60); the scale form 45 is 震度5弱.
+  const bySix = run(
+    ["watch", "--once", "--dry-run", "--notify-initial", "--min-scale", "6", "--state", stateDir(t)],
+    { scenario: "ok" },
+  );
+  assert.equal(bySix.status, 0, bySix.stderr);
+  assert.match(bySix.stdout, /地震 0件（最小震度: 震度6強（scale 60）以上）/);
+  const byScale = run(
+    ["watch", "--once", "--dry-run", "--notify-initial", "--min-scale", "45", "--state", stateDir(t)],
+    { scenario: "ok" },
+  );
+  assert.equal(byScale.status, 0, byScale.stderr);
+  assert.match(byScale.stdout, /地震 1件（最小震度: 震度5弱（scale 45）以上）/);
 });
 
 test("watch --once --municipality watches municipality level only", (t) => {
