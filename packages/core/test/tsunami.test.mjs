@@ -572,3 +572,137 @@ test("old cleared and cancelled bulletins are stale despite distinct issuance an
   assert.equal(oldCancelled.data.state, "cancelled");
   assert.equal(oldCancelled.data.stale, true);
 });
+
+// ---- B3: same-time bulletin conflict ----
+
+const sameTimeUrl = (n) =>
+  `https://example.invalid/data/20261209000100_${n}_VTSE41_010000.xml`;
+const SAME_UPDATED = "2026-12-09T00:01:00Z";
+const sameTimeFeed = (urls) =>
+  feedXml(urls.map((link) => ({
+    title: "津波警報・注意報・予報", updated: SAME_UPDATED, link,
+  })));
+
+test("B3: same-time warning vs cleared/cancelled/corrected is unknown, any order or file name", async () => {
+  const warning = bulletinXml({ items: mkItem("宮城県", "220", "大津波警報", "52") });
+  const cleared = bulletinXml({ items: mkItem("宮城県", "220", "警報解除", "50") });
+  const cancelled = bulletinXml({ infoType: "取消", items: "" });
+  const corrected = bulletinXml({
+    infoType: "訂正",
+    items: mkItem("宮城県", "220", "津波注意報", "62"),
+  });
+  for (const other of [cleared, cancelled, corrected]) {
+    // Both feed orders and both file-name assignments: the outcome
+    // must never be whichever bulletin sorting would pick first.
+    for (const [first, second] of [[warning, other], [other, warning]]) {
+      for (const swapNames of [false, true]) {
+        const urlA = sameTimeUrl(swapNames ? 1 : 0);
+        const urlB = sameTimeUrl(swapNames ? 0 : 1);
+        const res = await getTsunami({
+          feedUrl: FEED_URL,
+          fetchFn: fetchFor(sameTimeFeed([urlA, urlB]), {
+            [urlA]: first, [urlB]: second,
+          }),
+        });
+        assert.equal(res.ok, false);
+        assert.equal(res.error.code, "tsunami-same-time-conflict");
+      }
+    }
+  }
+});
+
+test("B3: agreeing same-time bulletins merge; VTSE42 city copy is presented", async () => {
+  const plain = bulletinXml({ items:
+    mkItem("宮城県", "220", "津波警報", "51") +
+    mkItem("岩手県", "210", "津波注意報", "62") });
+  // Same state, items in the other order.
+  const reordered = bulletinXml({ items:
+    mkItem("岩手県", "210", "津波注意報", "62") +
+    mkItem("宮城県", "220", "津波警報", "51") });
+  const merged = await getTsunami({
+    feedUrl: FEED_URL,
+    fetchFn: fetchFor(sameTimeFeed([sameTimeUrl(0), sameTimeUrl(1)]), {
+      [sameTimeUrl(0)]: plain, [sameTimeUrl(1)]: reordered,
+    }),
+  });
+  assert.equal(merged.ok, true);
+  assert.equal(merged.data.state, "active");
+  assert.equal(merged.data.bulletin.items.length, 2);
+  // VTSE42 copy naming municipalities wins presentation either way.
+  const withCities = bulletinXml({ items:
+    mkItem("宮城県", "220", "津波警報", "51").replace(
+      "<Code>220</Code></Area>",
+      "<Code>220</Code><City><Name>石巻市</Name><Code>0420200</Code></City></Area>") +
+    mkItem("岩手県", "210", "津波注意報", "62"),
+  }).replace("<InfoKindVersion>1.0_1</InfoKindVersion>",
+             "<InfoKindVersion>1.1_0</InfoKindVersion>");
+  for (const [a, b] of [[plain, withCities], [withCities, plain]]) {
+    const res = await getTsunami({
+      feedUrl: FEED_URL,
+      fetchFn: fetchFor(sameTimeFeed([sameTimeUrl(0), sameTimeUrl(1)]), {
+        [sameTimeUrl(0)]: a, [sameTimeUrl(1)]: b,
+      }),
+    });
+    assert.equal(res.ok, true);
+    const miyagi = res.data.bulletin.items.find((i) => i.areaName === "宮城県");
+    assert.deepEqual(miyagi.cities, [{ name: "石巻市", code: "0420200" }]);
+  }
+});
+
+test("B3: training at the same time does not conflict; older differing bulletin is not compared", async () => {
+  const warning = bulletinXml({ items: mkItem("宮城県", "220", "大津波警報", "52") });
+  const trainingCleared = bulletinXml({
+    status: "訓練", items: mkItem("宮城県", "220", "警報解除", "50"),
+  });
+  const res = await getTsunami({
+    feedUrl: FEED_URL,
+    fetchFn: fetchFor(sameTimeFeed([sameTimeUrl(0), sameTimeUrl(1)]), {
+      [sameTimeUrl(0)]: warning, [sameTimeUrl(1)]: trainingCleared,
+    }),
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.data.state, "active");
+  assert.equal(res.data.skippedNonOperational, 1);
+  // An older cleared bulletin is superseded, not a same-time conflict.
+  const olderUrl =
+    "https://example.invalid/data/20261209000000_0_VTSE41_010000.xml";
+  const older = await getTsunami({
+    feedUrl: FEED_URL,
+    fetchFn: fetchFor(feedXml([
+      { title: "津波警報・注意報・予報", updated: SAME_UPDATED, link: sameTimeUrl(0) },
+      { title: "津波警報・注意報・予報", updated: "2026-12-09T00:00:00Z", link: olderUrl },
+    ]), {
+      [sameTimeUrl(0)]: warning,
+      [olderUrl]: bulletinXml({ items: mkItem("宮城県", "220", "警報解除", "50") }),
+    }),
+  });
+  assert.equal(older.ok, true);
+  assert.equal(older.data.state, "active");
+});
+
+test("B3: same-time group beyond the fetch cap is unverifiable; duplicate entry fetched once", async () => {
+  const warning = bulletinXml({ items: mkItem("宮城県", "220", "大津波警報", "52") });
+  const urls = [0, 1, 2, 3, 4, 5].map(sameTimeUrl);
+  const tooMany = await getTsunami({
+    feedUrl: FEED_URL,
+    fetchFn: fetchFor(sameTimeFeed(urls),
+      Object.fromEntries(urls.map((u) => [u, warning]))),
+  });
+  assert.equal(tooMany.ok, false);
+  assert.equal(tooMany.error.code, "tsunami-same-time-unverifiable");
+  // The identical entry listed twice is one candidate.
+  let bulletinFetches = 0;
+  const base = fetchFor(sameTimeFeed([sameTimeUrl(0), sameTimeUrl(0)]), {
+    [sameTimeUrl(0)]: warning,
+  });
+  const dup = await getTsunami({
+    feedUrl: FEED_URL,
+    fetchFn: async (url) => {
+      if (url !== FEED_URL) bulletinFetches++;
+      return base(url);
+    },
+  });
+  assert.equal(dup.ok, true);
+  assert.equal(dup.data.state, "active");
+  assert.equal(bulletinFetches, 1);
+});

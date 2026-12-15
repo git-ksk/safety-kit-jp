@@ -42,6 +42,17 @@ import { parseFeed } from "./warnings.js";
  *   timestamp embedded in the file name. A candidate whose time can
  *   be determined neither way is a parse error: guessing the order
  *   could let an old 解除 bulletin hide a newer 大津波警報.
+ * - Bulletins sharing the newest epoch are all fetched and compared
+ *   (B3): file-name or feed order never decides between a warning
+ *   and a 解除/取消 at the same time. Operational bulletins whose
+ *   state-bearing content agrees are merged; any disagreement, or
+ *   a same-epoch group too large to check within the fetch cap, is
+ *   a parse error (state unknown), never a pick by name or order.
+ *   訓練/試験 bulletins in the group are skipped as usual and do
+ *   not conflict with the operational one. No 訂正-over-発表
+ *   priority is assumed: the official ordering rule for that case
+ *   is not yet confirmed, so a differing 訂正 at the same epoch is
+ *   also unknown rather than silently preferred.
  * - A grade is assigned only when the Kind code and the Kind name
  *   agree (each known code has an expected name set). A mismatch, an
  *   unknown code, or a missing code is grade "unknown", never a
@@ -601,6 +612,57 @@ function candidateEpoch(entry: { updated?: string; link: string }): number | und
 }
 
 /**
+ * Canonical state-bearing identity of a bulletin, for comparing
+ * same-epoch bulletins (B3). Covers everything that decides the
+ * presented state: info type （発表/訂正/取消）, report/valid times,
+ * event IDs, and every forecast area's kind/grade/heights, sorted
+ * so item order does not matter. Deliberately excludes title,
+ * headline, info-kind version and VTSE42 city lists: a VTSE41 and a
+ * VTSE42 carrying the same areas and kinds describe the same state
+ * even though only one names municipalities.
+ */
+function bulletinStateIdentity(b: TsunamiBulletin): string {
+  const epochOrNull = (v: string | undefined): number | null =>
+    v === undefined ? null : Date.parse(v);
+  const items = b.items
+    .map((i) => [
+      i.areaName,
+      i.areaCode ?? null,
+      i.kindName,
+      i.kindCode ?? null,
+      i.grade,
+      i.lastKindName ?? null,
+      i.lastKindCode ?? null,
+      epochOrNull(i.firstHeight?.arrivalTime),
+      i.firstHeight?.condition ?? null,
+      i.firstHeight?.revise ?? null,
+      i.maxHeight?.valueMeters ?? null,
+      i.maxHeight?.description ?? null,
+      i.maxHeight?.condition ?? null,
+      i.maxHeight?.revise ?? null,
+    ])
+    .sort((a, b2) => JSON.stringify(a).localeCompare(JSON.stringify(b2)));
+  return JSON.stringify([
+    b.infoType,
+    epochOrNull(b.reportDateTime),
+    epochOrNull(b.validDateTime),
+    [...b.eventIds].sort(),
+    items,
+  ]);
+}
+
+/**
+ * Richness of a bulletin whose state identity already agrees with
+ * another: prefer the copy naming more municipalities (VTSE42),
+ * then the newer info-kind version. Only chooses which agreeing
+ * copy to present; never decides the state itself.
+ */
+function bulletinRichness(b: TsunamiBulletin): [number, number] {
+  const cities = b.items.reduce((n, i) => n + (i.cities?.length ?? 0), 0);
+  return [cities, b.infoKindVersion === "1.1_0" ? 1 : 0];
+}
+
+/**
  * Fetch the current JMA tsunami warning state from the long-term
  * 地震火山 feed. See the module comment for the fail-closed semantics:
  * no bulletin in the feed window, a cancellation, and an expired
@@ -710,6 +772,18 @@ export async function getTsunami(
   candidates.sort(
     (a, b) => b.epoch - a.epoch || b.entry.link.localeCompare(a.entry.link),
   );
+  // The same bulletin listed twice at the same epoch is one
+  // candidate, not two bulletins that could conflict with each
+  // other or consume the fetch cap twice.
+  const seenCandidates = new Set<string>();
+  const dedupedCandidates = candidates.filter(({ entry, epoch }) => {
+    const key = `${epoch}\0${entry.link}`;
+    if (seenCandidates.has(key)) return false;
+    seenCandidates.add(key);
+    return true;
+  });
+  candidates.length = 0;
+  candidates.push(...dedupedCandidates);
 
   const unresolvedArea = (): TsunamiData["areaFilter"] =>
     areaQuery
@@ -724,8 +798,9 @@ export async function getTsunami(
 
   let skippedNonOperational = 0;
   let fetches = 0;
-  for (const { entry } of candidates) {
-    if (fetches >= MAX_BULLETIN_FETCHES) break;
+  const fetchBulletin = async (
+    entry: (typeof feed.data)[number],
+  ): Promise<Result<TsunamiBulletin>> => {
     let bulletinUrl: string;
     try {
       const parsedLink = new URL(entry.link, feedUrl);
@@ -747,13 +822,64 @@ export async function getTsunami(
     const bulletinRes = await fetchText(bulletinUrl, fetchFn, options.timeoutMs);
     if (!bulletinRes.ok)
       return withErrorSource(bulletinRes, "気象庁", bulletinUrl);
-    const parsed = parseTsunamiBulletin(bulletinRes.data, bulletinUrl);
+    return parseTsunamiBulletin(bulletinRes.data, bulletinUrl);
+  };
+  for (let idx = 0; idx < candidates.length; idx++) {
+    const { entry, epoch } = candidates[idx];
+    if (fetches >= MAX_BULLETIN_FETCHES) break;
+    let parsed = await fetchBulletin(entry);
     if (!parsed.ok) return parsed;
     if (parsed.data.status !== "通常") {
       // Training/test bulletin: never present as real, keep looking
       // for the newest operational one.
       skippedNonOperational++;
       continue;
+    }
+    // B3: every other bulletin at this same epoch must be checked
+    // before this one may be presented. Candidates before idx at
+    // this epoch were already fetched and were non-operational
+    // (an operational one would have returned or conflicted), so
+    // only the ones after idx remain. File-name/feed order must
+    // never pick a 解除/取消 over a warning at the same time:
+    // agreeing operational bulletins merge, differing ones (or a
+    // group the fetch cap cannot cover) are unknown.
+    const identity = bulletinStateIdentity(parsed.data);
+    for (let j = idx + 1; j < candidates.length; j++) {
+      if (candidates[j].epoch !== epoch) break;
+      if (fetches >= MAX_BULLETIN_FETCHES) {
+        return err(
+          "parse",
+          `JMA feed has more tsunami bulletins at the newest time than ` +
+            `the ${MAX_BULLETIN_FETCHES}-fetch cap can check; refusing to ` +
+            "present one without comparing the rest (state unknown, " +
+            "not an all-clear)",
+          feedSource,
+          "tsunami-same-time-unverifiable",
+        );
+      }
+      const other = await fetchBulletin(candidates[j].entry);
+      if (!other.ok) return other;
+      if (other.data.status !== "通常") {
+        skippedNonOperational++;
+        continue;
+      }
+      if (bulletinStateIdentity(other.data) !== identity) {
+        return err(
+          "parse",
+          "JMA feed has operational tsunami bulletins at the same " +
+            "newest time whose contents differ; their order cannot " +
+            "be determined, so the current state is unknown rather " +
+            "than whichever a file name or feed order would pick " +
+            "(in particular, not a 解除/取消 all-clear)",
+          feedSource,
+          "tsunami-same-time-conflict",
+        );
+      }
+      const [cities, version] = bulletinRichness(other.data);
+      const [keptCities, keptVersion] = bulletinRichness(parsed.data);
+      if (cities > keptCities || (cities === keptCities && version > keptVersion)) {
+        parsed = other;
+      }
     }
     const bulletin = parsed.data;
     const state = deriveState(bulletin);
