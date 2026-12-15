@@ -719,7 +719,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v35";
+export const SHELL_CACHE = "safety-kit-jp-shell-v36";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create
@@ -766,14 +766,39 @@ export async function readPrefectureStorage(cacheStorage, pref) {
 // The caller supplies only a fully validated network generation. A legacy
 // plan is possible only after a fresh 404 for the v2 manifest. Keep the
 // previous copy until its replacement is written; retire only this prefecture.
+// Cache Storage has no multi-entry transaction, so snapshot every entry
+// this save may touch first and restore the snapshot if any write fails
+// (e.g. quota): a new manifest beside the old prefecture file, or a
+// legacy save whose v2 retirement failed, would mix generations and
+// could resurrect withdrawn data on the next start. If the snapshot
+// itself cannot be read, write nothing.
 export async function saveRefreshedPrefecture(cache, pref, result) {
   const { plan, manifestRes, prefRes } = result;
-  // Commit the searchable prefecture only after saving its manifest.
-  await cache.put(plan.manifest, manifestRes);
-  await cache.put(plan.prefecture, prefRes);
-  if (plan.generation === "legacy") {
-    const { prefecture } = refreshPlan(pref.code, "v2");
-    await cache.delete(prefecture);
+  const retire = plan.generation === "legacy"
+    ? refreshPlan(pref.code, "v2").prefecture
+    : null;
+  const touched = [plan.manifest, plan.prefecture, ...(retire ? [retire] : [])];
+  const snapshot = new Map();
+  for (const path of touched) {
+    const prior = await cache.match(path);
+    snapshot.set(path, prior ? prior.clone() : null);
+  }
+  try {
+    // Commit the searchable prefecture only after saving its manifest.
+    await cache.put(plan.manifest, manifestRes);
+    await cache.put(plan.prefecture, prefRes);
+    if (retire) await cache.delete(retire);
+  } catch (error) {
+    // Best-effort restore; the original failure is what the caller
+    // discloses, and a restore failure must not mask it.
+    for (const path of touched) {
+      try {
+        const prior = snapshot.get(path);
+        if (prior) await cache.put(path, prior.clone());
+        else await cache.delete(path);
+      } catch { /* keep restoring the rest */ }
+    }
+    throw error;
   }
 }
 

@@ -150,7 +150,7 @@ test("either Cache Storage put failing preserves the previous searchable copy", 
         if (path === failPath) throw new Error("quota");
         entries.set(path, response.clone());
       },
-      delete: async () => assert.fail("no delete during v2 refresh"),
+      delete: async (path) => entries.delete(path),
     };
     await assert.rejects(saveRefreshedPrefecture(cache, pref, {
       plan: { generation: "v2", manifest: manifestPath, prefecture: v2Path },
@@ -159,5 +159,89 @@ test("either Cache Storage put failing preserves the previous searchable copy", 
     }), /quota/);
     const saved = await selectSavedPrefecture(pref, cache.match);
     assert.equal(saved.data.retrievedAt, savedV2.retrievedAt);
+    // The new manifest must not remain beside the old prefecture file.
+    assert.equal(entries.has(manifestPath), false);
   }
+});
+
+// C2 slice 3: Cache Storage has no multi-entry transaction, so a
+// write failure part-way (quota) must restore the previous
+// generation whole, never mix a new manifest with old data or leave
+// a withdrawn v2 copy to resurrect after a legacy save.
+function entryCache(entries, { failPutOnce = null, failDelete = false, failMatch = null } = {}) {
+  let putFailed = false;
+  return {
+    match: async (path) => {
+      if (path === failMatch) throw new Error("storage blocked");
+      return entries.get(path)?.clone();
+    },
+    put: async (path, response) => {
+      if (path === failPutOnce && !putFailed) {
+        putFailed = true;
+        throw new Error("quota");
+      }
+      entries.set(path, response.clone());
+    },
+    delete: async (path) => {
+      if (failDelete) throw new Error("quota");
+      return entries.delete(path);
+    },
+  };
+}
+
+test("quota on the prefecture write restores the previous manifest too", async () => {
+  const manifestPath = "data/v2/manifest.json";
+  const entries = new Map([
+    [manifestPath, Response.json({ retrievedAt: savedV2.retrievedAt })],
+    [v2Path, Response.json(savedV2)],
+  ]);
+  const cache = entryCache(entries, { failPutOnce: v2Path });
+  await assert.rejects(saveRefreshedPrefecture(cache, pref, {
+    plan: { generation: "v2", manifest: manifestPath, prefecture: v2Path },
+    manifestRes: Response.json({ retrievedAt: "2026-12-15T00:00:00Z" }),
+    prefRes: Response.json({ ...savedV2, retrievedAt: "2026-12-15T00:00:00Z" }),
+  }), /quota/);
+  assert.equal((await entries.get(manifestPath).clone().json()).retrievedAt, savedV2.retrievedAt);
+  assert.equal((await selectSavedPrefecture(pref, cache.match)).data.retrievedAt, savedV2.retrievedAt);
+});
+
+test("a failed v2 retirement restores the legacy generation whole", async () => {
+  const manifestPath = "data/manifest.json";
+  const entries = new Map([
+    [manifestPath, Response.json({ retrievedAt: savedLegacy.retrievedAt })],
+    [legacyPath, Response.json(savedLegacy)],
+    [v2Path, Response.json(savedV2)],
+  ]);
+  const cache = entryCache(entries, { failDelete: true });
+  await assert.rejects(saveRefreshedPrefecture(cache, pref, {
+    plan: { generation: "legacy", manifest: manifestPath, prefecture: legacyPath },
+    manifestRes: Response.json({ retrievedAt: "2026-12-15T00:00:00Z" }),
+    prefRes: Response.json({ ...savedLegacy, retrievedAt: "2026-12-15T00:00:00Z" }),
+  }), /quota/);
+  assert.equal((await entries.get(manifestPath).clone().json()).retrievedAt, savedLegacy.retrievedAt);
+  assert.equal((await entries.get(legacyPath).clone().json()).retrievedAt, savedLegacy.retrievedAt);
+  assert.equal(entries.has(v2Path), true);
+});
+
+test("an unreadable snapshot aborts the save before any write", async () => {
+  const entries = new Map([[v2Path, Response.json(savedV2)]]);
+  const cache = entryCache(entries, { failMatch: "data/v2/manifest.json" });
+  cache.put = async () => assert.fail("no write when the snapshot cannot be read");
+  cache.delete = async () => assert.fail("no delete when the snapshot cannot be read");
+  await assert.rejects(saveRefreshedPrefecture(cache, pref, {
+    plan: { generation: "v2", manifest: "data/v2/manifest.json", prefecture: v2Path },
+    manifestRes: Response.json({ retrievedAt: "2026-12-15T00:00:00Z" }),
+    prefRes: Response.json({ ...savedV2, retrievedAt: "2026-12-15T00:00:00Z" }),
+  }), /storage blocked/);
+});
+
+test("quota with no prior copy removes the just-written manifest", async () => {
+  const entries = new Map();
+  const cache = entryCache(entries, { failPutOnce: v2Path });
+  await assert.rejects(saveRefreshedPrefecture(cache, pref, {
+    plan: { generation: "v2", manifest: "data/v2/manifest.json", prefecture: v2Path },
+    manifestRes: Response.json({ retrievedAt: "2026-12-15T00:00:00Z" }),
+    prefRes: Response.json(savedV2),
+  }), /quota/);
+  assert.equal(entries.size, 0);
 });

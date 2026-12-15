@@ -255,6 +255,17 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(delayedReads.length, 4);
   delayedReads[3](null);
+  await new Promise((resolve) => setImmediate(resolve));
+  // The save snapshots manifest / prefecture / v2-retire entries first
+  // so a part-way write failure can restore the previous generation.
+  assert.equal(delayedReads.length, 5);
+  delayedReads[4](null);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(delayedReads.length, 6);
+  delayedReads[5](null);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(delayedReads.length, 7);
+  delayedReads[6](null);
   await refreshing;
   assert.equal(withdrawalChecks, 1, "legacy refresh rechecks absence with a separate no-store request");
   assert.match(el("refresh-status").textContent, /最新データに更新/);
@@ -268,8 +279,8 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   assert.equal(el("data-status").textContent, refreshedStatus);
   delayedReads[1](null);
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(delayedReads.length, 5);
-  delayedReads[4](null);
+  assert.equal(delayedReads.length, 8);
+  delayedReads[7](null);
   await olderFailure;
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(el("data-status").textContent, refreshedStatus);
@@ -280,7 +291,7 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   await el("prefecture").emit("change");
   const previousRead = el("load-data").emit("click");
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(delayedReads.length, 6);
+  assert.equal(delayedReads.length, 9);
   let releaseManifest;
   const kanagawa = { ...refreshed, code: "14", prefecture: "神奈川県" };
   globalThis.fetch = async (url, options) => {
@@ -303,18 +314,28 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   releaseManifest();
   await new Promise((resolve) => setImmediate(resolve));
   // Rollback guard reads the saved v2 then legacy copies first.
-  assert.equal(delayedReads.length, 7);
-  delayedReads[6](null);
+  assert.equal(delayedReads.length, 10);
+  delayedReads[9](null);
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(delayedReads.length, 8);
-  delayedReads[7](null);
+  assert.equal(delayedReads.length, 11);
+  delayedReads[10](null);
+  await new Promise((resolve) => setImmediate(resolve));
+  // Save snapshot reads (manifest / prefecture / v2-retire entries).
+  assert.equal(delayedReads.length, 12);
+  delayedReads[11](null);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(delayedReads.length, 13);
+  delayedReads[12](null);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(delayedReads.length, 14);
+  delayedReads[13](null);
   await otherRefresh;
   assert.equal(withdrawalChecks, 2);
   assert.match(el("refresh-status").textContent, /現在の検索対象とは異なります/);
   el("prefecture").value = "14";
   await el("prefecture").emit("change");
   const statusOnReturn = el("data-status").textContent;
-  delayedReads[5](Response.json({ ...oldV2, code: "14", prefecture: "神奈川県" }));
+  delayedReads[8](Response.json({ ...oldV2, code: "14", prefecture: "神奈川県" }));
   await previousRead;
   assert.equal(el("data-status").textContent, statusOnReturn);
   assert.doesNotMatch(el("prefecture-data-date").textContent, /2005-01-01/);

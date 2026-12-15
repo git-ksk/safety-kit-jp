@@ -284,8 +284,8 @@ function updateNetStatus() {
   setStatus(
     els.netStatus,
     navigator.onLine
-      ? "オンラインです。使う都道府県のデータを今のうちに読み込んでおくと、オフラインでも検索できます。"
-      : "オフラインです。端末に保存済みの都道府県データで検索できます。",
+      ? "オンラインです。使う都道府県のデータを今のうちに読み込んでおくと、アプリ本体の保存と合わせてオフライン検索の準備になります（下のオフライン準備で両方を確認してください）。"
+      : "オフラインです。アプリ本体と都道府県データの両方が保存済みの場合のみ検索できます（下のオフライン準備で確認してください）。",
   );
 }
 
@@ -510,12 +510,29 @@ async function loadPrefectureData() {
   loaded = data;
   showLoadedFreshness(data);
   const skippedNote = data.skipped > 0 ? `（形式不正のため除外した行: ${data.skipped}件）` : "";
+  // Saved prefecture data alone does not mean the app can be reopened
+  // offline: with the shell unsaved (e.g. 0/9 files) or unconfirmed,
+  // never present the save as offline-ready (C2).
+  let shellNote = "";
+  if (saved) {
+    let storage;
+    try { storage = window.caches; } catch { /* blocked or unavailable */ }
+    const shell = await readAppShellStorage(storage);
+    if (els.prefecture.value !== pref.code) return loaded;
+    if (shell.state === "incomplete") {
+      shellNote = `ただしアプリ本体の保存が不完全です（${shell.present}/${shell.total}ファイル）。県データだけでは、通信なしで開き直して検索できるとは限りません。`;
+    } else if (shell.state !== "saved") {
+      shellNote = "ただしアプリ本体の保存状態を確認できませんでした。県データだけでは、通信なしで開き直して検索できるとは限りません。";
+    }
+  }
   setStatus(
     els.dataStatus,
     saved
-      ? `${pref.name}: ${data.records.length.toLocaleString("ja-JP")}件を読み込み、端末に保存しました。オフラインでも検索できます。${skippedNote}`
+      ? shellNote
+        ? `${pref.name}: ${data.records.length.toLocaleString("ja-JP")}件を読み込み、端末に保存しました。${shellNote}${skippedNote}`
+        : `${pref.name}: ${data.records.length.toLocaleString("ja-JP")}件を読み込み、端末に保存しました。オフラインでも検索できます。${skippedNote}`
       : `${pref.name}: ${data.records.length.toLocaleString("ja-JP")}件を読み込みましたが、端末への保存に失敗しました。オフラインでは使えない可能性があります。${skippedNote}`,
-    !saved,
+    !saved || shellNote !== "",
   );
   return loaded;
 }
