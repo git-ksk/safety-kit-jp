@@ -93,6 +93,8 @@ test("shell wording is shared and never claims offline reopening (C2)", async ()
   for (const bogus of [
     { state: "saved", present: 0, total: 9 },
     { state: "saved", present: 8, total: 9 },
+    { state: "saved", present: 8, total: 8 },
+    { state: "saved", present: 9 },
     { state: "incomplete", present: 9, total: 9 },
     { state: "incomplete", present: -1, total: 9 },
     { state: "saved" },

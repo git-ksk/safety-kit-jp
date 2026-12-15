@@ -198,13 +198,17 @@ async function updateOfflineReadiness() {
  */
 let forceRefreshGeneration = 0;
 function appendShellNoteToRefreshStatus(generation, baseText) {
+  const selectedCode = els.prefecture.value;
+  const pendingText = `${baseText}${SHELL_CHECKING_NOTE}`;
   void (async () => {
     let storage;
     try { storage = window.caches; } catch { /* blocked or unavailable */ }
     const shellText = describeAppShellStorage(
       await readAppShellStorage(storage),
     );
-    if (generation !== forceRefreshGeneration) return;
+    if (generation !== forceRefreshGeneration ||
+        els.prefecture.value !== selectedCode ||
+        els.refreshStatus.textContent !== pendingText) return;
     setStatus(
       els.refreshStatus,
       `${baseText}${shellText.savedDataNote}`,
@@ -728,7 +732,7 @@ async function onForceRefresh() {
     );
     if (saved) {
       const baseText =
-        `最新データに更新し、端末の保存も置き換えました（${when}）。` +
+        `${pref.name}の最新データに更新し、端末の保存も置き換えました（${when}）。` +
         `他の都道府県の保存済みデータは更新されていません。${swNote}${petNote}`;
       setStatus(els.refreshStatus, `${baseText}${SHELL_CHECKING_NOTE}`, true);
       appendShellNoteToRefreshStatus(generation, baseText);
@@ -1284,6 +1288,7 @@ function onGeolocate() {
       showPrefectureFreshnessForSelection();
       setStatus(els.dataStatus, "都道府県を選択してください。保存済みデータはそのまま使えます。");
       setStatus(els.refreshStatus, "");
+      void updateOfflineReadiness();
       invalidateSearchResults();
       invalidateHazardResults();
       const accuracy = Number.isFinite(position.coords.accuracy)
@@ -1329,6 +1334,8 @@ function applyGeocodeCandidate(candidate, retrievedAt, generation) {
   let prefNote;
   if (pref && els.prefecture.value !== pref.code) {
     els.prefecture.value = pref.code;
+    setStatus(els.refreshStatus, "");
+    void updateOfflineReadiness();
     // Deliberately NOT persisted: this prefecture was derived from
     // the typed address, and the UI promises address/results are
     // not saved. Only a prefecture the user picks themselves is
@@ -1593,6 +1600,7 @@ function init() {
   }
 
   els.prefecture.addEventListener("change", () => {
+    setStatus(els.refreshStatus, "");
     // Only a prefecture the user picks themselves is remembered;
     // the geocode-derived switch in applyGeocodeCandidate is not.
     const pref = selectedPrefecture();

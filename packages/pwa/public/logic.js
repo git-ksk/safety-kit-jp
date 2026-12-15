@@ -877,15 +877,13 @@ export async function readAppShellStorage(cacheStorage) {
  * unknown (fail-closed), never as usable.
  */
 export function describeAppShellStorage(shell) {
-  const total =
-    Number.isInteger(shell?.total) && shell.total > 0
-      ? shell.total
-      : SHELL_FILES.length;
+  const total = SHELL_FILES.length;
   const present = Number.isInteger(shell?.present) ? shell.present : -1;
+  const consistent = shell?.total === total;
   const state =
-    shell?.state === "saved" && present === total
+    consistent && shell?.state === "saved" && present === total
       ? "saved"
-      : shell?.state === "incomplete" && present >= 0 && present < total
+      : consistent && shell?.state === "incomplete" && present >= 0 && present < total
         ? "incomplete"
         : "unknown";
   const caveat =

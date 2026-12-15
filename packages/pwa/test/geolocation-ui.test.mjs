@@ -462,12 +462,12 @@ async function setupShellStatusTest(state, { saveSucceeds = false } = {}) {
   await new Promise((resolve) => setImmediate(resolve));
   return {
     el, manifestRequests,
-    delayShell() {
+    delayShell(count = 2) {
       let enter;
       let release;
       const entered = new Promise((resolve) => { enter = resolve; });
       const reply = new Promise((resolve) => { release = resolve; });
-      pendingShells.push({ enter, reply }, { enter, reply });
+      for (let i = 0; i < count; i++) pendingShells.push({ enter, reply });
       return { entered, release };
     },
   };
@@ -512,4 +512,50 @@ test("startup checks the delivered nationwide manifest, not an earlier service w
     ["data/v2/manifest.json", "no-store"], ["data/manifest.json", "no-store"],
   ]);
   assert.match(el("manifest-date").textContent, /2026-12-08/);
+});
+
+test("GPS and manual selection clear a delayed post-refresh shell note", async () => {
+  for (const method of ["gps", "manual"]) {
+    const { el, delayShell } = await setupShellStatusTest("refresh-change-" + method, { saveSucceeds: true });
+    const { entered, release } = delayShell(1);
+    try {
+      await el("refresh-data").emit("click");
+      await entered;
+      assert.match(el("refresh-status").textContent, /北海道.*保存も置き換えました.*確認中/);
+      if (method === "gps") {
+        navigator.geolocation = { getCurrentPosition(ok) {
+          ok({ coords: { latitude: 35, longitude: 139, accuracy: 5 } });
+        } };
+        await el("geolocate").emit("click");
+        assert.equal(el("prefecture").value, "");
+      } else {
+        el("prefecture").value = "02";
+        await el("prefecture").emit("change");
+      }
+      assert.equal(el("refresh-status").textContent, "");
+      release();
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(el("refresh-status").textContent, "");
+    } finally {
+      release();
+    }
+  }
+});
+
+test("a later failed refresh keeps its warning when an older shell check finishes", async () => {
+  const { el, delayShell } = await setupShellStatusTest("refresh-later-failure", { saveSucceeds: true });
+  const { entered, release } = delayShell(1);
+  try {
+    await el("refresh-data").emit("click");
+    await entered;
+    navigator.onLine = false;
+    await el("refresh-data").emit("click");
+    const warning = el("refresh-status").textContent;
+    assert.match(warning, /オフラインのため更新できません/);
+    release();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(el("refresh-status").textContent, warning);
+  } finally {
+    release();
+  }
 });
