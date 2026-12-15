@@ -65,6 +65,18 @@ const deps = {
         { name: "川崎市", code: "1413050" },
         { name: "相模原市", code: "1415020" },
       ],
+      areas: [
+        { name: "神奈川県", code: "140" },
+        { name: "宮城県", code: "220" },
+      ],
+      ...(opts.area
+        ? {
+            areaFilter: {
+              query: opts.area,
+              matchedAreas: [{ name: "神奈川県", code: "140" }],
+            },
+          }
+        : {}),
       ...(opts.municipality
         ? {
             municipalityFilter: {
@@ -489,6 +501,102 @@ test("get_warnings municipality: sliced, master dropped, unknown is a tool error
   assert.equal(unknown.result.isError, true);
   assert.equal(unknown.result.structuredContent.error.code, "unknown-municipality");
   assert.equal(unknown.result.structuredContent.disclaimer, DISCLAIMER);
+});
+
+
+test("get_warnings scope labels each array/count nationwide vs filtered", async () => {
+  const call = async (id, args, d = deps) => {
+    const res = await handleMessage(
+      req(id, "tools/call", { name: "get_warnings", arguments: args }),
+      d,
+    );
+    assert.equal(res.result.isError, false, JSON.stringify(res.result));
+    return res.result.structuredContent.data;
+  };
+  // No filter: both granularities and the area master are nationwide.
+  const national = await call(60, {});
+  assert.deepEqual(national.scope, {
+    warnings: { kind: "nationwide" },
+    municipalityWarnings: { kind: "nationwide" },
+    areas: { kind: "nationwide" },
+  });
+  // area only: forecast-area counts are the filtered scope, but the
+  // municipality array/counts stay nationwide — another prefecture's
+  // special warning in there is not the local one.
+  const areaOnly = await call(61, { area: "神奈川" });
+  assert.deepEqual(areaOnly.scope.warnings, {
+    kind: "filtered",
+    query: "神奈川",
+    matchedAreas: [{ name: "神奈川県", code: "140" }],
+  });
+  assert.deepEqual(areaOnly.scope.municipalityWarnings, {
+    kind: "nationwide",
+  });
+  assert.deepEqual(areaOnly.scope.areas, { kind: "nationwide" });
+  // municipality only: the reverse — forecast-area warnings/counts
+  // stay nationwide even though the municipality list is local.
+  const muniOnly = await call(62, { municipality: "横浜市" });
+  assert.deepEqual(muniOnly.scope.warnings, { kind: "nationwide" });
+  assert.deepEqual(muniOnly.scope.municipalityWarnings, {
+    kind: "filtered",
+    query: "横浜市",
+    matchedMunicipalities: [{ name: "横浜市", code: "1410030" }],
+  });
+  // Both filters: both filtered, each with its own matched scope.
+  const both = await call(63, { area: "神奈川", municipality: "横浜市" });
+  assert.equal(both.scope.warnings.kind, "filtered");
+  assert.equal(both.scope.municipalityWarnings.kind, "filtered");
+  // Existing keys keep their meaning alongside the new scope field.
+  assert.equal(both.totalCount, both.warnings.length);
+  assert.equal(
+    both.municipalityTotalCount,
+    both.municipalityWarnings.length,
+  );
+  // No municipality block: unavailable (unknown), never a zero count.
+  const noMuniDeps = {
+    ...deps,
+    getWarnings: async () => ({
+      ok: true,
+      data: { title: "気象警報・注意報", warnings: [], areas: [] },
+      source,
+      disclaimer: DISCLAIMER,
+    }),
+  };
+  const noMuni = await call(64, {}, noMuniDeps);
+  assert.deepEqual(noMuni.scope.municipalityWarnings, {
+    kind: "unavailable",
+  });
+  assert.equal(noMuni.municipalityWarnings, undefined);
+  assert.equal(noMuni.municipalityTotalCount, undefined);
+  // A requested filter whose proof core did not return is unknown,
+  // never asserted as filtered (and never silently nationwide).
+  const unprovenDeps = {
+    ...deps,
+    getWarnings: async () => ({
+      ok: true,
+      data: {
+        title: "気象警報・注意報",
+        warnings: [],
+        municipalityWarnings: [],
+        areas: [],
+      },
+      source,
+      disclaimer: DISCLAIMER,
+    }),
+  };
+  const unproven = await call(
+    65,
+    { area: "神奈川", municipality: "横浜市" },
+    unprovenDeps,
+  );
+  assert.deepEqual(unproven.scope.warnings, {
+    kind: "unknown",
+    query: "神奈川",
+  });
+  assert.deepEqual(unproven.scope.municipalityWarnings, {
+    kind: "unknown",
+    query: "横浜市",
+  });
 });
 
 test("upstream failure is a tool error with the original kind/message", async () => {

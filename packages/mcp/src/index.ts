@@ -231,7 +231,16 @@ export const TOOLS = [
       "totalCount / truncated / truncatedCount / omittedLevelCounts" +
       "（市町村は municipalityTotalCount / municipalityTruncated / municipalityTruncatedCount /" +
       " municipalityOmittedLevelCounts）で省略分を示す。" +
-      "切り詰められた結果を対象地域の全件・警報なし・安全と読んではならない。出典：気象庁。",
+      "切り詰められた結果を対象地域の全件・警報なし・安全と読んではならない。" +
+      "scope が各配列・件数・省略数の範囲を示す（warnings / totalCount 等は " +
+      "scope.warnings、municipalityWarnings / municipalityTotalCount 等は " +
+      "scope.municipalityWarnings、areas は scope.areas）。kind=nationwide は全国、" +
+      "filtered は指定地域への絞り込み（query と一致した予報区／市町村付き）、" +
+      "unavailable はその粒度のデータ自体がなく不明（0件・警報なしではない）、" +
+      "unknown は絞り込みの証明がなく範囲を断定できないことを示す。" +
+      "area のみ指定では市町村単位は全国のまま、municipality のみ指定では" +
+      "予報区単位は全国のままなので、他地域の特別警報等を地元のものと読まないこと。" +
+      "出典：気象庁。",
     inputSchema: {
       type: "object",
       properties: {
@@ -795,11 +804,65 @@ async function callTool(
     // list that would read as a municipality-level all-clear.
     const { municipalities: _municipalities, ...restData } = res.data;
     const municipalityTotalCount = res.data.municipalityWarnings?.length;
+    // Scope labels for every array/count/omission figure below
+    // (B4): the two granularities filter independently in core —
+    // `area` alone leaves municipalityWarnings nationwide, and
+    // `municipality` alone leaves warnings nationwide — so a bare
+    // totalCount must never be readable as "the whole country" or
+    // as "only my area". The label is derived from the filter
+    // proof core returns, not from the request alone: a requested
+    // filter without its matching proof is "unknown", never
+    // asserted as filtered, and absent municipality data is
+    // "unavailable" (unknown), never a zero count. `areas` is
+    // always the bulletin-wide master, filtered or not.
+    const areaQuery =
+      typeof args.area === "string" ? args.area.trim() : undefined;
+    const municipalityQuery =
+      typeof args.municipality === "string"
+        ? args.municipality.trim()
+        : undefined;
+    const warningsScope =
+      res.data.areaFilter !== undefined &&
+      (areaQuery === undefined ||
+        res.data.areaFilter.query.trim() === areaQuery)
+        ? {
+            kind: "filtered",
+            query: res.data.areaFilter.query,
+            matchedAreas: res.data.areaFilter.matchedAreas,
+          }
+        : areaQuery !== undefined
+          ? { kind: "unknown", query: areaQuery }
+          : { kind: "nationwide" };
+    const municipalityScope =
+      res.data.municipalityWarnings === undefined
+        ? { kind: "unavailable" }
+        : res.data.municipalityFilter !== undefined &&
+            (municipalityQuery === undefined ||
+              res.data.municipalityFilter.query.trim() ===
+                municipalityQuery)
+          ? {
+              kind: "filtered",
+              query: res.data.municipalityFilter.query,
+              matchedMunicipalities:
+                res.data.municipalityFilter.matchedMunicipalities,
+            }
+          : municipalityQuery !== undefined
+            ? { kind: "unknown", query: municipalityQuery }
+            : { kind: "nationwide" };
+    const scope = {
+      warnings: warningsScope,
+      municipalityWarnings: municipalityScope,
+      areas:
+        res.data.areas !== undefined
+          ? { kind: "nationwide" }
+          : { kind: "unavailable" },
+    };
     return resultToTool({
       ok: true,
       data: {
         ...restData,
         warnings: selection.items,
+        scope,
         totalCount,
         truncated: totalCount > max,
         truncatedCount: selection.omitted.length,
