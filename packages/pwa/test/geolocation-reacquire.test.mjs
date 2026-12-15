@@ -157,6 +157,22 @@ test("re-acquiring clears old coordinates/results and never falls back to them",
   assert.equal(el("lat").value, "", "stale GPS must not overwrite the browse");
   assert.match(el("results-summary").textContent, /距離不明の一覧/);
 
+  // A result-free summary and a validation error still belong to the
+  // previous browse, even when there are no result rows to remove.
+  el("browse-query").value = "存在しない施設";
+  await el("browse").emit("click");
+  assert.equal(el("results").childElementCount, 0);
+  assert.match(el("results-summary").textContent, /見つかりませんでした/);
+  el("browse-query").value = "";
+  await el("browse").emit("click");
+  assert.match(el("browse-status").textContent, /入力してください/);
+  await el("geolocate").emit("click");
+  assert.equal(el("results-summary").textContent, "");
+  assert.equal(el("browse-status").textContent, "");
+  gps.error({ code: 1 });
+  assert.equal(el("results-summary").textContent, "");
+  assert.equal(el("browse-status").textContent, "");
+
   // A late GPS answer after a manual search is discarded too.
   await el("geolocate").emit("click");
   const staleAfterSearch = gps;
@@ -168,4 +184,54 @@ test("re-acquiring clears old coordinates/results and never falls back to them",
   staleAfterSearch.error({ code: 1 });
   assert.equal(el("lat").value, "35.465700");
   assert.equal(el("lon").value, "139.622300");
+
+  // The target coordinate is present in the hazard status while
+  // fetches are pending, even though there are no result rows yet.
+  const pendingHazard = [];
+  globalThis.fetch = () => new Promise((resolve) => { pendingHazard.push(resolve); });
+  const hazard = el("hazard").emit("click");
+  assert.ok(pendingHazard.length > 0);
+  assert.equal(el("hazard-results").childElementCount, 0);
+  assert.match(el("hazard-status").textContent, /対象座標: 35\.465700/);
+  await el("geolocate").emit("click");
+  assert.equal(el("hazard-status").textContent, "");
+  gps.error({ code: 3 });
+  for (const respond of pendingHazard) respond({ status: 404 });
+  await hazard;
+  assert.equal(el("hazard-results").childElementCount, 0);
+  assert.doesNotMatch(el("hazard-status").textContent, /対象座標/);
+  assert.equal(el("hazard").disabled, false);
+
+  // Start a search that will return valid data for a different
+  // prefecture, then deny the GPS refresh before the data arrives.
+  const another = { ...browseData, code: "13", prefecture: "東京都" };
+  let releasePrefecture;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes("data/v2/")) return new Response("nope", { status: 404 });
+    if (String(url).includes("manifest.json")) {
+      return Response.json({ source: { attribution: "試験" }, retrievedAt: another.retrievedAt,
+        prefectureCounts: { 東京都: 1 } });
+    }
+    return new Promise((resolve) => { releasePrefecture = resolve; });
+  };
+  el("prefecture").value = "13";
+  el("lat").value = "35.465700";
+  el("lon").value = "139.622300";
+  const slowSearch = el("search").emit("click");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(typeof releasePrefecture, "function");
+  await el("geolocate").emit("click");
+  gps.error({ code: 1 });
+  releasePrefecture(Response.json(another));
+  await slowSearch;
+  assert.equal(el("results").childElementCount, 0);
+  assert.equal(el("results-summary").textContent, "");
+  assert.match(el("geo-status").textContent, /許可がありません/);
+  let fetches = 0;
+  globalThis.fetch = async () => { fetches++; return new Response("nope", { status: 404 }); };
+  await el("search").emit("click");
+  assert.equal(fetches, 0);
+  assert.match(el("search-status").textContent, /緯度・経度を正しく入力/);
+  assert.equal(el("lat").value, "");
+  assert.equal(el("lon").value, "");
 });

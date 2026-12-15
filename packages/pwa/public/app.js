@@ -1131,6 +1131,11 @@ function onGeolocate() {
   els.lon.value = "";
   invalidateSearchResults();
   invalidateHazardResults();
+  // Empty results and pending requests can still leave old location
+  // context in status text, even when there are no result rows.
+  setStatus(els.resultsSummary, "");
+  setStatus(els.browseStatus, "");
+  setStatus(els.hazardStatus, "");
   if (!("geolocation" in navigator)) {
     geolocationPending = false;
     setStatus(els.geoStatus, "このブラウザは現在地取得に対応していません。前の座標と検索結果は消しました（古い現在地には戻しません）。必要なら詳細から緯度・経度を手入力してください。座標が分からなくても、下の「市区町村・施設名で一覧を見る」で、選んだ都道府県の保存データを閲覧できます（距離不明の一覧で、最寄り検索ではありません）。", true);
