@@ -716,7 +716,8 @@ test("UI shows attribution/disclaimer; external calls are explicit buttons only"
   assert.ok(html.includes("出典：国土地理院"));
   assert.ok(html.includes("公式の緊急速報"));
   assert.ok(html.includes("県境"), "prefecture-border limitation is disclosed");
-  assert.ok(html.includes('id="data-date"'), "data date is shown");
+  assert.ok(html.includes('id="manifest-date"'), "manifest date is shown separately");
+  assert.ok(html.includes('id="prefecture-data-date"'), "loaded prefecture date is shown separately");
   const app = readPublic("app.js");
   // External requests are only the user-pressed CSIS address search and
   // hazard tile fetches, built from logic.js constants — no other

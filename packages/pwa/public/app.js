@@ -105,7 +105,8 @@ const els = {
   schematicMapText: document.getElementById("schematic-map-text"),
   results: document.getElementById("results"),
   attribution: document.getElementById("attribution"),
-  dataDate: document.getElementById("data-date"),
+  manifestDate: document.getElementById("manifest-date"),
+  prefectureDataDate: document.getElementById("prefecture-data-date"),
   savedPrefectures: document.getElementById("saved-prefectures"),
   savedPrefecturesStatus: document.getElementById("saved-prefectures-status"),
   savedPrefecturesList: document.getElementById("saved-prefectures-list"),
@@ -304,7 +305,7 @@ function applyManifest(manifest) {
   // the data actually searched. Freshness is shown from the loaded
   // prefecture file's own retrievedAt (showLoadedFreshness); until
   // data is loaded it is unknown.
-  els.dataDate.textContent =
+  els.manifestDate.textContent =
     `同梱データ manifest の取得日: ${dateText}${countsText}` +
     "（検索に使う都道府県データの取得日は、データ読み込み後に表示します）";
 }
@@ -313,18 +314,36 @@ function applyManifest(manifest) {
 function showLoadedFreshness(data) {
   const freshness = dataFreshness(data?.retrievedAt);
   if (!freshness) {
-    els.dataDate.textContent =
+    els.prefectureDataDate.textContent =
       `${data?.prefecture ?? ""}データの取得日: 不明` +
       "（保存データに取得日が無いか不正なため、新鮮とは表示しません。" +
       "オンラインで更新すると取得日が記録されます）";
     return;
   }
-  els.dataDate.textContent =
+  els.prefectureDataDate.textContent =
     `${data.prefecture}データの取得日: ${data.retrievedAt.slice(0, 10)}` +
     `（${freshness.ageDays}日前）` +
     (freshness.stale
       ? " ⚠ 30日より前のデータです。指定が変更されている可能性があります。オンラインで更新するか、各市町村の最新情報をご確認ください。"
       : "");
+}
+
+/**
+ * The manifest date and the loaded prefecture date are separate
+ * fields with separate state (C2): a late manifest success/failure
+ * at startup must never erase the loaded prefecture's stale (>30
+ * days) warning, and switching prefecture must not leave the
+ * previous prefecture's date presented as the selected one's.
+ */
+function showPrefectureFreshnessForSelection() {
+  const pref = selectedPrefecture();
+  if (pref && loaded?.code === pref.code) {
+    showLoadedFreshness(loaded);
+    return;
+  }
+  els.prefectureDataDate.textContent =
+    `${pref?.name ?? "選択中の都道府県"}データの取得日: 不明` +
+    "（まだ読み込まれていません。manifest の取得日とは別です）";
 }
 
 async function loadManifest() {
@@ -338,8 +357,8 @@ async function loadManifest() {
   } catch {
     // Fail-closed: keep the static attribution in the HTML and say the
     // date is unknown instead of inventing one.
-    els.dataDate.textContent =
-      "同梱データの取得日: 不明（manifest.json を読み込めませんでした。オフラインで未保存の可能性があります）";
+    els.manifestDate.textContent =
+      "同梱データ manifest の取得日: 不明（manifest.json を読み込めませんでした。オフラインで未保存の可能性があります）";
   }
 }
 
@@ -1153,6 +1172,7 @@ function onGeolocate() {
       // manual choice to a new GPS position without confirmation.
       els.prefecture.value = "";
       loaded = null;
+      showPrefectureFreshnessForSelection();
       setStatus(els.dataStatus, "都道府県を選択してください。保存済みデータはそのまま使えます。");
       setStatus(els.refreshStatus, "");
       invalidateSearchResults();
@@ -1207,6 +1227,7 @@ function applyGeocodeCandidate(candidate, retrievedAt, generation) {
     prefNote =
       `検索対象の都道府県を${pref.name}に切り替えました` +
       "（住所から推定したため、この切り替えは端末に保存しません）。";
+    showPrefectureFreshnessForSelection();
     if (loaded && loaded.code !== pref.code) {
       setStatus(els.dataStatus, `${pref.name}のデータはまだ読み込まれていません。`);
     }
@@ -1472,6 +1493,7 @@ function init() {
     } catch { /* ignore */ }
     invalidateSearchResults();
     void updateOfflineReadiness();
+    showPrefectureFreshnessForSelection();
     if (!pref || loaded?.code !== pref.code) {
       setStatus(els.dataStatus, pref ? `${pref.name}のデータを読み込めます。` : "都道府県を選択してください。");
     }

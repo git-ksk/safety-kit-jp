@@ -239,13 +239,13 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   };
   await el("refresh-data").emit("click");
   assert.match(el("refresh-status").textContent, /最新データに更新/);
-  assert.match(el("data-date").textContent, /2026-12-08/);
+  assert.match(el("prefecture-data-date").textContent, /2026-12-08/);
   const refreshedStatus = el("data-status").textContent;
   const oldV2 = { ...old, rowFormatVersion: 2, rows: old.rows.map((row) => [...row, "", "", ""]) };
   delayedReads[0](Response.json(oldV2));
   await olderData;
   await new Promise((resolve) => setImmediate(resolve));
-  assert.match(el("data-date").textContent, /2026-12-08/);
+  assert.match(el("prefecture-data-date").textContent, /2026-12-08/);
   assert.equal(el("data-status").textContent, refreshedStatus);
   delayedReads[1](null);
   await new Promise((resolve) => setImmediate(resolve));
@@ -288,7 +288,7 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   delayedReads[3](Response.json({ ...oldV2, code: "14", prefecture: "神奈川県" }));
   await previousRead;
   assert.equal(el("data-status").textContent, statusOnReturn);
-  assert.doesNotMatch(el("data-date").textContent, /2005-01-01/);
+  assert.doesNotMatch(el("prefecture-data-date").textContent, /2005-01-01/);
 
   // Previously loaded data for a different refresh target also cannot
   // survive a successful cache replacement while another area is selected.
@@ -323,5 +323,5 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   el("prefecture").value = "01";
   await el("prefecture").emit("change");
   await el("load-data").emit("click");
-  assert.match(el("data-date").textContent, /2026-12-10/);
+  assert.match(el("prefecture-data-date").textContent, /2026-12-10/);
 });
