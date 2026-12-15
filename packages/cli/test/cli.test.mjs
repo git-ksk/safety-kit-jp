@@ -1018,7 +1018,7 @@ test("seismic outside the J-SHIS range fails closed before any fetch", () => {
 test("watch --once --dry-run baselines without writing state or notifying", (t) => {
   const state = stateDir(t);
   const r = run(["watch", "--once", "--dry-run", "--state", state], {
-    scenario: "ok",
+    scenario: "ok", env: { SKJ_CLI_TEST_NOW: "2026-12-15T18:30:00+09:00" },
   });
   assert.equal(r.status, 0, r.stderr);
   assert.match(
@@ -1032,6 +1032,11 @@ test("watch --once --dry-run baselines without writing state or notifying", (t) 
     r.stdout,
     /出典: 気象庁 https:\/\/www\.data\.jma\.go\.jp\/[^\n]*取得時刻: [^\n]*発表時刻: 2026-12-09T08:30:00\+09:00/,
   );
+  // B4 slice 7: bulletin age is printed, not just both times;
+  // the ok bulletin carries a municipality block, so no
+  // municipality-unknown note.
+  assert.match(r.stdout, /電文の古さ: 発表から取得まで約6日10時間/);
+  assert.doesNotMatch(r.stdout, /市町村単位の警報・注意報は不明/);
   assert.equal(existsSync(state), false);
   // Warnings feed + bulletin, quake window (limit=100), tsunami
   // feed + VTSE41 bulletin, typhoon extra_l feed + 2 VPTW bulletins.
@@ -1040,6 +1045,23 @@ test("watch --once --dry-run baselines without writing state or notifying", (t) 
   assert.ok(r.requests.some((q) => q.url.includes("VTSE41")));
   const quakeReq = r.requests.find((q) => q.url.includes("p2pquake"));
   assert.equal(new URL(quakeReq.url).searchParams.get("limit"), "100");
+});
+
+test("watch --once names municipality-unknown on a partial bulletin (B4 slice 7)", (t) => {
+  const state = stateDir(t);
+  const r = run(
+    ["watch", "--once", "--dry-run", "--notify-initial", "--state", state],
+    { scenario: "warnings-no-municipality", env: { SKJ_CLI_TEST_NOW: "2026-12-15T18:30:00+09:00" } },
+  );
+  assert.equal(r.status, 0, r.stderr);
+  // Forecast-area notices and the summary both say municipality
+  // level is unknown -- never an all-clear.
+  assert.match(r.stdout, /電文の古さ: 発表から取得まで約6日10時間/);
+  assert.match(
+    r.stdout,
+    /市町村単位の警報・注意報は不明です（集約通報に市町村等ブロックがありません）/,
+  );
+  assert.match(r.stdout, /警報・注意報がないことを意味しません/);
 });
 
 test("watch --once persists baseline, then diffs new/cleared/quake events", (t) => {

@@ -39,6 +39,7 @@ import {
   isNotificationUrgency,
   isValidSinkDestinationId,
   isValidAttribution,
+  isWarningMunicipalityReason,
   type NotificationSink,
   type NotificationUrgency,
   type WatchEvent,
@@ -1754,12 +1755,15 @@ function warningEvent(
   source: SourceInfo,
   locale: WarningLocale = "ja",
   places?: string[],
+  municipalityUnknown?: string,
 ): WatchEvent {
   // Place names (never coordinates) prefix the title so the reader
   // knows which registered place the event concerns at a glance;
   // formatEventMessage also lists them as their own line.
   const prefix = places?.length ? `[${places.join("・")}] ` : "";
   const placeField = places?.length ? { places } : {};
+  const municipalityField =
+    municipalityUnknown !== undefined ? { municipalityUnknown } : {};
   // Municipality names are not unique nationwide （府中市 etc.), so a
   // municipality-level event always carries its code; without it
   // two different municipalities would read identically.
@@ -1781,6 +1785,7 @@ function warningEvent(
       kind,
       key,
       ...placeField,
+      ...municipalityField,
       title:
         prefix +
         (cleared
@@ -1804,6 +1809,7 @@ function warningEvent(
     kind,
     key,
     ...placeField,
+    ...municipalityField,
     title:
       prefix +
       (cleared
@@ -4808,6 +4814,15 @@ export function diffState(
      */
     warningsBulletin?: WarningsBulletinSnapshot;
     /**
+     * Why municipality-level status is unknown for the bulletin
+     * the `warnings` list was taken from (no usable 市町村等
+     * block), when it is: warning events then carry it as
+     * WatchEvent.municipalityUnknown so a forecast-area notice is
+     * never read as a municipality-level all-clear. Omit when
+     * municipality data was present (absence asserts nothing).
+     */
+    warningsMunicipalityUnknown?: string;
+    /**
      * Registered places: only events related to a place are
      * returned, tagged with the matched place name(s) as one event
      * (see RegisteredPlace). Absent = current nationwide behavior.
@@ -4991,6 +5006,15 @@ export function diffState(
     }
   }
   if (
+    options.warningsMunicipalityUnknown !== undefined &&
+    !isWarningMunicipalityReason(options.warningsMunicipalityUnknown)
+  ) {
+    throw new TypeError(
+      "options.warningsMunicipalityUnknown must be a non-empty " +
+        "reason string when present",
+    );
+  }
+  if (
     options.warningsBulletin !== undefined &&
     !isWarningsBulletinSnapshot(options.warningsBulletin)
   ) {
@@ -5067,6 +5091,7 @@ export function diffState(
           places,
           suppressCleared: warningsSuppressCleared,
           clearedKeys: directClearedKeys,
+          municipalityUnknown: options.warningsMunicipalityUnknown,
         })),
     ...diffQuakes(prev, quakes, sources.quakes, {
       notifyInitial: options.notifyInitial,
@@ -5169,6 +5194,8 @@ function diffWarnings(
      * that area at that granularity (B1).
      */
     clearedKeys?: Set<string>;
+    /** See WatchEvent.municipalityUnknown. */
+    municipalityUnknown?: string;
   } = {},
 ): WatchEvent[] {
   const lang = options.lang ?? "ja";
@@ -5185,7 +5212,9 @@ function diffWarnings(
   ) => {
     const names = warningPlaceNames(options.places, w, options.placeMunicipalityCodes);
     if (names !== undefined && names.length === 0) return;
-    events.push(warningEvent(kind, key, w, source, lang, names));
+    events.push(
+      warningEvent(kind, key, w, source, lang, names, options.municipalityUnknown),
+    );
   };
   if (prev === null || options.baseline === true) {
     if (options.notifyInitial) {
@@ -5698,6 +5727,12 @@ export function parseState(text: string): Result<WatchState> {
         typeof event.title !== "string" ||
         typeof event.body !== "string" ||
         (event.occurredAt !== undefined && typeof event.occurredAt !== "string") ||
+        // Absent municipalityUnknown is a legacy event (or
+        // municipality data was present); a present one must be a
+        // non-empty reason on a warning event, fail-closed.
+        (event.municipalityUnknown !== undefined &&
+          (event.kind !== "warning-new" && event.kind !== "warning-cleared" ||
+            !isWarningMunicipalityReason(event.municipalityUnknown))) ||
         (event.locale !== undefined &&
           !["ja", "easy", "en"].includes(event.locale)) ||
         // Absent urgency is a legacy state file and stays valid;
@@ -6046,6 +6081,24 @@ export interface PollOutcome {
   warningsCount: number;
   /** Previous warnings not confirmed by the latest partial bulletin. */
   warningsUnconfirmedCount?: number;
+  /**
+   * The warnings bulletin fetched this cycle, for presenters
+   * (watchLoop cycle summary, CLI `watch --once`): report time
+   * (absent when neither the bulletin nor its attribution carries
+   * a parseable one -- freshness is then unknown, never zero),
+   * retrieval time, and why municipality-level status is unknown
+   * when the bulletin carried no usable municipality block
+   * (absent when municipality data was present). Present whenever
+   * the warnings fetch succeeded, even when the cycle degraded
+   * (e.g. a municipality watch that could not be verified):
+   * warningsCount 0 with municipalityUnknown set is unknown, not
+   * an all-clear. Absent when the warnings fetch failed.
+   */
+  warningsBulletin?: {
+    reportDateTime?: string;
+    retrievedAt: string;
+    municipalityUnknown?: string;
+  };
   quakesCount: number;
 }
 
@@ -6425,6 +6478,11 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   const warningsRes: Result<WarningsData> = shapeOk(warningsRaw, (d) => {
     const data = d as WarningsData | null;
     return !!data && validWarningList(data.warnings) &&
+      (data.reportDateTime === undefined ||
+        (typeof data.reportDateTime === "string" &&
+          Number.isFinite(Date.parse(data.reportDateTime)))) &&
+      (data.municipalityUnavailableReason === undefined ||
+        typeof data.municipalityUnavailableReason === "string") &&
       (data.municipalityWarnings === undefined || validWarningList(data.municipalityWarnings)) &&
       validAreaList(data.areas) && validAreaList(data.municipalities) &&
       optionalFilter(data.areaFilter, "matchedAreas") &&
@@ -7279,10 +7337,41 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     };
   }
 
+  // A bulletin without a usable municipality block still diffs at
+  // forecast-area granularity (nationwide/area/forecast-place
+  // watches); its events and the cycle outcome carry the unknown
+  // explicitly so neither a 解除 notice nor a warnings=0 summary
+  // reads as a municipality-level all-clear. Municipality watches
+  // already degraded above and emit no warning events.
+  const municipalityReason = warningsRes.ok
+    ? warningsRes.data.municipalityUnavailableReason
+    : undefined;
+  const warningsMunicipalityUnknown =
+    warningsRes.ok && warningsRes.data.municipalityWarnings === undefined
+      ? isWarningMunicipalityReason(municipalityReason)
+        ? municipalityReason
+        : // A malformed/overlong injected reason must not break
+          // notification formatting; the generic reason still
+          // states the unknown truthfully.
+          "集約通報に市町村等ブロックがありません"
+      : undefined;
+  const warningAttribution: SourceInfo | undefined = warningsRes.ok ? (() => {
+    const { publishedAt, ...source } = warningsRes.source;
+    const fromBulletin = warningsRes.data.reportDateTime;
+    // A supplied fetcher can disagree with its source metadata.
+    // A conflict is not proof of freshness. Render one consistent
+    // timestamp (or none) in all notices and summaries.
+    if (fromBulletin !== undefined && publishedAt !== undefined &&
+        Date.parse(fromBulletin) !== Date.parse(publishedAt)) return source;
+    const reportDateTime = fromBulletin ?? publishedAt;
+    return reportDateTime !== undefined && Number.isFinite(Date.parse(reportDateTime))
+      ? { ...source, publishedAt: reportDateTime }
+      : source;
+  })() : undefined;
   const events: WatchEvent[] = [];
-  if (warningsUsable) {
+  if (warningsUsable && warningAttribution) {
     events.push(
-      ...diffWarnings(options.prev, warnings, warningsRes.source, {
+      ...diffWarnings(options.prev, warnings, warningAttribution, {
         notifyInitial: options.notifyInitial,
         lang: options.lang,
         baseline: warningsBaseline,
@@ -7290,6 +7379,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         placeMunicipalityCodes,
         suppressCleared: warningsSuppressCleared,
         clearedKeys: warningsClearedKeys,
+        municipalityUnknown: warningsMunicipalityUnknown,
       }),
     );
   }
@@ -8000,7 +8090,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     errors,
     nextState: options.dryRun ? options.prev : fresh,
     sources: {
-      ...(warningsUsable ? { warnings: warningsRes.source } : {}),
+      ...(warningsUsable && warningAttribution ? { warnings: warningAttribution } : {}),
       ...(quakesUsable ? { quakes: quakesRes.source } : {}),
       ...(tsunamiRes.ok ? { tsunami: tsunamiRes.source } : {}),
       ...(typhoonsRes?.ok ? { typhoons: typhoonsRes.source } : {}),
@@ -8018,11 +8108,66 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         }
       : {}),
     warningsCount: warningsUsable ? warnings.length : 0,
+    ...(warningAttribution
+      ? {
+          warningsBulletin: {
+            ...(warningAttribution.publishedAt !== undefined
+              ? { reportDateTime: warningAttribution.publishedAt }
+              : {}),
+            retrievedAt: warningAttribution.retrievedAt,
+            ...(warningsMunicipalityUnknown !== undefined
+              ? { municipalityUnknown: warningsMunicipalityUnknown }
+              : {}),
+          },
+        }
+      : {}),
     ...(Object.keys(warningsRetained).length > 0
       ? { warningsUnconfirmedCount: Object.keys(warningsRetained).length }
       : {}),
     quakesCount: quakesUsable ? quakes.length : 0,
   };
+}
+
+/**
+ * Cycle-summary fragment naming the warnings bulletin's age and
+ * municipality-level partiality, so a resident watch log line
+ * with warnings=0 from an old or municipality-less bulletin
+ * never reads as a current all-clear. Age is report time ->
+ * retrieval time (individual warning expiry is not determined);
+ * a future or missing report time is freshness unknown, never a
+ * negative or zero age. Empty when no bulletin was fetched (the
+ * summary already shows warnings=unknown then).
+ */
+function warningsBulletinSummary(outcome: PollOutcome): string {
+  const bulletin = outcome.warningsBulletin;
+  if (!bulletin) return "";
+  const reportMs = Date.parse(bulletin.reportDateTime ?? "");
+  const retrievedMs = Date.parse(bulletin.retrievedAt);
+  let age: string;
+  if (!Number.isFinite(reportMs) || !Number.isFinite(retrievedMs)) {
+    age = "unknown(no report time)";
+  } else if (retrievedMs < reportMs) {
+    age = "unknown(future report time)";
+  } else {
+    const totalMinutes = Math.floor((retrievedMs - reportMs) / 60000);
+    const days = Math.floor(totalMinutes / 1440);
+    const hours = Math.floor((totalMinutes % 1440) / 60);
+    const minutes = totalMinutes % 60;
+    age =
+      days > 0
+        ? `~${days}d${hours ? `${hours}h` : ""}`
+        : hours > 0
+          ? `~${hours}h${minutes ? `${minutes}m` : ""}`
+          : totalMinutes > 0
+            ? `~${minutes}m`
+            : "<1m";
+  }
+  return (
+    ` warnings-bulletin-age=${age}` +
+    (bulletin.municipalityUnknown !== undefined
+      ? " (municipality-level unknown; not an all-clear)"
+      : "")
+  );
 }
 
 export interface WatchLoopOptions extends Omit<PollOptions, "prev"> {
@@ -8122,7 +8267,8 @@ export async function watchLoop(
     cycles++;
     if (outcome.status !== "fetch-failed") {
       log(
-        `[watch] cycle ${cycles}: warnings=${outcome.failedSources.includes("warnings") ? "unknown" : outcome.warningsCount} ` +
+        `[watch] cycle ${cycles}: warnings=${outcome.failedSources.includes("warnings") ? "unknown" : outcome.warningsCount}` +
+        `${warningsBulletinSummary(outcome)} ` +
         `${outcome.warningsUnconfirmedCount ? `previous-warnings-unconfirmed=${outcome.warningsUnconfirmedCount} ` : ""}` +
         `quakes=${outcome.quakesCount} ` +
         `tsunami=${outcome.tsunamiState ?? "unknown(fetch-failed)"} ` +
