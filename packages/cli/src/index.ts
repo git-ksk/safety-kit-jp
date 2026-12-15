@@ -893,10 +893,18 @@ export async function main(
   const { cmd, opts, multi, error: parseError } = parseArgs(argv);
   const json = opts.has("json");
   const quiet = opts.has("quiet");
+  // A parse error can occur before --json itself is reached (a
+  // missing flag value, an extra positional, --json=true), leaving
+  // it out of opts. The caller still asked for JSON, so usage
+  // errors are formatted from the raw argv, not only from opts.
+  // An exact "--json" token can never be a flag value: parseArgs
+  // rejects a following "--..." token as a missing value.
+  const jsonRequested =
+    json || argv.some((a) => a === "--json" || a.startsWith("--json="));
   // Usage errors in --json mode are JSON on stdout too, so a script
   // never has to parse human text; the exit code still says 2.
   const usageError = (message: string): number => {
-    if (json) printJson(jsonUsageError(message));
+    if (jsonRequested) printJson(jsonUsageError(message));
     else console.error(message);
     return 2;
   };
@@ -2272,7 +2280,15 @@ export async function main(
     return r.status ?? 1;
   }
 
+  if (cmd) {
+    // Unknown subcommand: human callers get the full usage text,
+    // but a --json caller gets the same structured error as every
+    // other usage error instead of text it cannot parse.
+    if (jsonRequested) return usageError(`不明なサブコマンド: ${cmd}`);
+    usage();
+    return 2;
+  }
   usage();
-  return cmd ? 2 : 0;
+  return 0;
 }
 
