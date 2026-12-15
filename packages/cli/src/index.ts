@@ -402,6 +402,48 @@ function minScaleOpt(opts: Map<string, string>): NumOpt {
   };
 }
 
+/** Display labels for the effective watch --min-scale threshold. */
+const WATCH_SCALE_LABELS: Record<number, string> = {
+  10: "震度1",
+  20: "震度2",
+  30: "震度3",
+  40: "震度4",
+  45: "震度5弱",
+  50: "震度5強",
+  55: "震度6弱",
+  60: "震度6強",
+  70: "震度7",
+};
+
+const WATCH_MAX_SCALE = Math.max(...QUAKE_SCALES);
+
+function watchMinScaleLabel(scale: number): string {
+  const firstMatchingScale = Math.min(...QUAKE_SCALES.filter((s) => s >= scale));
+  const label = WATCH_SCALE_LABELS[firstMatchingScale];
+  return firstMatchingScale === scale
+    ? `${label}（scale ${scale}）以上`
+    : `${label}以上（指定閾値: scale ${scale}）`;
+}
+
+/** Keep the legacy numeric threshold (including values between real
+ * intensities) for filtering and persisted state. Only a threshold
+ * above the maximum can never match any known quake intensity. */
+function watchMinScaleOpt(opts: Map<string, string>): NumOpt {
+  const parsed = numOpt(opts, "min-scale", { min: 0, exclusiveMin: true });
+  if (!parsed.ok || parsed.value === undefined) return parsed;
+  const v = parsed.value;
+  const effective = v >= 10 ? v : v * 10;
+  if (effective <= WATCH_MAX_SCALE) return { ok: true, value: effective };
+  return {
+    ok: false,
+    error:
+      `不明な数値: --min-scale ${opts.get("min-scale")}` +
+      `（換算後の閾値は scale ${WATCH_MAX_SCALE} 以下で指定してください。` +
+      "watch では従来どおり 5 は震度5強（scale 50）、" +
+      "6 は震度6強（scale 60）として扱います）",
+  };
+}
+
 function tsunamiHeightLabel(height?: TsunamiMaxHeight): string {
   const description = height?.description;
   if (!description) return "予想高さ: 不明（公式表現の記載なし）";
@@ -584,6 +626,12 @@ watch は台風解析・予報情報（電文VPTW60〜65）もポーリングし
 暴風域に入るかどうかは判定しません）。台風取得に失敗したサイクルは
 partial として他の通知を続け、台風の状態は不明と表示します
 （台風なし／接近なしとは表示しません）。
+watch の --min-scale は地震通知の最小震度です。震度1〜7（従来どおり
+5 は震度5強、6 は震度6強）またはP2P scale値（10/20/30/40/45/50/55/60/70。
+震度5弱は45、6弱は55）で指定します。実効値は起動時と --once の要約に
+表示します。従来の中間値も使えます（例: 46は震度5強以上）。
+換算後にscale 70を超える値（8、80、999など）は起動前にエラーになります。
+quakes の --min-scale は曖昧な 5 / 6 を従来どおり拒否します。
 --place は登録地点（自宅・実家・職場など）で、複数回指定できます。
 形式は --place 自宅,35.4657,139.6223,神奈川,50 のように
 <名前,緯度,経度,予報区[,半径km[,市町村]]>（半径の既定は100km）です。
@@ -2027,13 +2075,10 @@ export async function main(
       console.error(`エラー (${interval.error.kind}): ${interval.error.message}`);
       return 2;
     }
-    // Keep existing watcher thresholds stable; strict parsing is for
-    // the read-only quakes command, not a notification migration.
-    const watchScale = numOpt(opts, "min-scale", { min: 0, exclusiveMin: true });
-    const minScaleParsed =
-      !watchScale.ok || watchScale.value === undefined
-        ? watchScale
-        : { ok: true as const, value: watchScale.value >= 10 ? watchScale.value : watchScale.value * 10 };
+    // Preserve reachable legacy thresholds, including intermediate
+    // values (bare 5 = 震度5強), but reject thresholds no quake can reach
+    // before any fetch or state access (B4).
+    const minScaleParsed = watchMinScaleOpt(opts);
     if (!minScaleParsed.ok) {
       console.error(minScaleParsed.error);
       return 2;
@@ -2135,7 +2180,8 @@ export async function main(
             ? `（取得分のみ・前回の${outcome.warningsUnconfirmedCount}件は未確認）`
             : "");
       console.log(
-        `[watch] 警報・注意報 ${warningsSummary} / 地震 ${outcome.quakesCount}件 / ` +
+        `[watch] 警報・注意報 ${warningsSummary} / 地震 ${outcome.quakesCount}件` +
+          `${minScale !== undefined ? `（最小震度: ${watchMinScaleLabel(minScale)}）` : ""} / ` +
           `津波 ${outcome.tsunamiState ?? "不明（取得失敗）"} / ` +
           `台風 ${typhoonSummary}${typhoonCoverage} / ` +
           `通知イベント ${outcome.events.length}件` +
@@ -2198,6 +2244,7 @@ export async function main(
         `${common.area ? ` / 地域: ${common.area}` : ""}` +
         `${common.municipality ? ` / 市町村: ${common.municipality}` : ""}` +
         `${places ? ` / 登録地点: ${places.map((place) => place.name).join("、")}` : ""}` +
+        `${minScale !== undefined ? ` / 地震の最小震度: ${watchMinScaleLabel(minScale)}` : ""}` +
         ` / 通知先: ${sinks.map((s) => s.name).join(", ")}` +
         `${common.dryRun ? "（dry-run）" : ""}（Ctrl+Cで停止）`,
     );
