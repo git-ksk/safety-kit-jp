@@ -719,7 +719,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v35";
+export const SHELL_CACHE = "safety-kit-jp-shell-v37";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create
@@ -732,7 +732,46 @@ export const DATA_CACHE = "safety-kit-jp-data-v1";
 // means something was present (or storage failed) but nothing usable
 // was found, never "missing".
 // Shared by the saved-data inventory and the actual offline search.
+export function savedPrefectureBundlePath(code) {
+  return `data/offline-bundle-v1/${code}.json`;
+}
+
+async function decodePrefectureBundle(cached, pref) {
+  if (!cached.ok) throw new Error("保存済み県データの状態不明");
+  // A rejected body read is not evidence of corruption. Only a fully
+  // read but invalid bundle can be replaced after validating fresh data.
+  const bytes = await cached.text();
+  let bundle;
+  try { bundle = JSON.parse(bytes); }
+  catch { return { state: "invalid" }; }
+  if (bundle?.schema !== 1 || bundle.code !== pref.code ||
+      !["legacy", "v2"].includes(bundle.generation) || typeof bundle.body !== "string") {
+    return { state: "invalid" };
+  }
+  if (bundle.generation === "v2" && !globalThis.crypto?.subtle) {
+    throw new Error("保存済み県データの検証機能が利用できません");
+  }
+  const plan = refreshPlan(pref.code, bundle.generation);
+  try {
+    const data = await parseVerifiedPrefecture(pref, plan, bundle.manifest, new Response(bundle.body));
+    return { state: "saved", data, generation: plan.generation };
+  } catch {
+    return { state: "invalid" };
+  }
+}
+
 export async function selectSavedPrefecture(pref, match) {
+  try {
+    const bundled = await match(savedPrefectureBundlePath(pref.code));
+    if (bundled) {
+      const result = await decodePrefectureBundle(bundled, pref);
+      return result.state === "saved" ? result : { state: "unknown" };
+    }
+  } catch {
+    // An existing bundle is authoritative. Never resurrect a superseded
+    // old-shell copy if the bundle is damaged or cannot be read.
+    return { state: "unknown" };
+  }
   let sawUnusable = false;
   for (const [i, path] of savedPrefecturePaths(pref.code).entries()) {
     try {
@@ -763,18 +802,19 @@ export async function readPrefectureStorage(cacheStorage, pref) {
   return { state: "saved", retrievedAt: selected.data.retrievedAt, generation: selected.generation };
 }
 
-// The caller supplies only a fully validated network generation. A legacy
-// plan is possible only after a fresh 404 for the v2 manifest. Keep the
-// previous copy until its replacement is written; retire only this prefecture.
+// One Cache.put replaces the whole prefecture generation. Old readers use
+// other keys, so a failed write never restores or deletes their data.
+// Callers serialize the freshness decision and put across tabs.
 export async function saveRefreshedPrefecture(cache, pref, result) {
   const { plan, manifestRes, prefRes } = result;
-  // Commit the searchable prefecture only after saving its manifest.
-  await cache.put(plan.manifest, manifestRes);
-  await cache.put(plan.prefecture, prefRes);
-  if (plan.generation === "legacy") {
-    const { prefecture } = refreshPlan(pref.code, "v2");
-    await cache.delete(prefecture);
-  }
+  const manifest = await readManifestResponse(manifestRes, plan);
+  // Keep the original UTF-8 bytes (including a BOM if present) for v2 hash
+  // validation after reopening. Invalid UTF-8 is not persistable.
+  const body = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+    .decode(await prefRes.clone().arrayBuffer());
+  await parseVerifiedPrefecture(pref, plan, manifest, new Response(body));
+  await cache.put(savedPrefectureBundlePath(pref.code),
+    Response.json({ schema: 1, code: pref.code, generation: plan.generation, manifest, body }));
 }
 
 /** App-shell files precached by the service worker (never data files). */
@@ -940,6 +980,17 @@ export async function assertLegacyWithdrawalStillCurrent(pref, plan, fetchFresh)
   }
 }
 
+// A pre-withdrawal v2 response can arrive late. If the saved bundle
+// was already replaced by legacy, prove this exact v2 is still offered.
+export async function assertV2OfferStillCurrent(pref, plan, candidateManifest, fetchFresh) {
+  const current = await readManifestResponse(await fetchFresh(plan.manifest), plan);
+  const hash = candidateManifest.prefectureSha256?.[pref.code];
+  if (!hash || hash !== current.prefectureSha256?.[pref.code] ||
+      candidateManifest.retrievedAt !== current.retrievedAt) {
+    throw new Error("最新の配信で同じv2世代を確認できません");
+  }
+}
+
 /**
  * Rollback guard for an explicit refresh (C2): a candidate that
  * passed validatePrefectureRefresh is internally consistent, but it
@@ -974,7 +1025,7 @@ export async function assertLegacyWithdrawalStillCurrent(pref, plan, fetchFresh)
  * pass null when Cache Storage is unavailable (only the loaded
  * copy is then compared).
  */
-export async function assertRefreshNotRolledBack(pref, result, match, loadedData = null) {
+export async function assertRefreshNotRolledBack(pref, result, match, loadedData = null, confirmV2 = null) {
   const candidate = result?.data;
   const candidateAt =
     typeof candidate?.retrievedAt === "string"
@@ -994,7 +1045,21 @@ export async function assertRefreshNotRolledBack(pref, result, match, loadedData
     currents.push(loadedData);
   }
   if (typeof match === "function") {
-    for (const [i, path] of savedPrefecturePaths(pref.code).entries()) {
+    let bundled;
+    try {
+      bundled = await match(savedPrefectureBundlePath(pref.code));
+      if (bundled) {
+        const prior = await decodePrefectureBundle(bundled, pref);
+        if (prior.generation !== "v2" && result.plan?.generation === "v2") {
+          if (typeof confirmV2 !== "function") throw new Error("v2再公開未確認");
+          await confirmV2();
+        }
+        if (prior.state === "saved") currents.push(prior.data);
+      }
+    } catch {
+      throw new Error("保存済みの県データを確認できないため、更新を中止しました（保存済みデータは置き換えません）");
+    }
+    for (const [i, path] of (bundled ? [] : savedPrefecturePaths(pref.code)).entries()) {
       let cached;
       try {
         cached = await match(path);
@@ -1198,6 +1263,18 @@ export async function fetchValidatedPrefecture(pref, fetchFresh) {
       `${plan.prefecture} の取得に失敗しました（HTTP ${prefRes.status}）。保存済みデータは置き換えません`,
     );
   }
+  const data = await parseVerifiedPrefecture(pref, plan, manifest, prefRes);
+  return { plan, manifest, manifestRes, prefRes, data };
+}
+
+async function parseVerifiedPrefecture(pref, plan, manifest, prefRes) {
+  assertManifestGeneration(manifest, plan);
+  if (typeof manifest?.source?.attribution !== "string" ||
+      !manifest.source.attribution.trim() ||
+      typeof manifest?.retrievedAt !== "string" ||
+      !Number.isFinite(Date.parse(manifest.retrievedAt))) {
+    throw new Error("manifest.json に出典または有効な取得日がありません（保存済みデータは置き換えません）");
+  }
   if (plan.generation === "v2") {
     const expected = manifest.prefectureSha256?.[pref.code];
     if (typeof expected !== "string" || !/^[0-9a-f]{64}$/.test(expected) || !globalThis.crypto?.subtle) {
@@ -1212,7 +1289,7 @@ export async function fetchValidatedPrefecture(pref, fetchFresh) {
   }
   const data = parsePrefectureData(await prefRes.clone().json());
   validatePrefectureRefresh(manifest, pref, data);
-  return { plan, manifest, manifestRes, prefRes, data };
+  return data;
 }
 
 /**

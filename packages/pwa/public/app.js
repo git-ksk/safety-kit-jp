@@ -60,6 +60,7 @@ import {
   fetchValidatedPrefecture,
   assertRefreshNotRolledBack,
   assertLegacyWithdrawalStillCurrent,
+  assertV2OfferStillCurrent,
   withPrefectureCacheWrite,
   readAppShellStorage,
   readPrefectureStorage,
@@ -284,12 +285,12 @@ function updateNetStatus() {
   setStatus(
     els.netStatus,
     navigator.onLine
-      ? "オンラインです。使う都道府県のデータを今のうちに読み込んでおくと、オフラインでも検索できます。"
-      : "オフラインです。端末に保存済みの都道府県データで検索できます。",
+      ? "オンラインです。使う都道府県のデータを今のうちに読み込んでおくと、アプリ本体の保存と合わせてオフライン検索の準備になります（下のオフライン準備で両方を確認してください）。"
+      : "オフラインです。端末に読み込み済みのデータで検索できます。通信なしで開き直せるかは、下のオフライン準備でアプリ本体と県データの保存状態を確認してください。",
   );
 }
 
-function applyManifest(manifest) {
+function applyManifest(manifest, savedCopy = false) {
   if (manifest?.source?.attribution) {
     els.attribution.textContent = manifest.source.attribution;
   }
@@ -310,6 +311,7 @@ function applyManifest(manifest) {
   // data is loaded it is unknown.
   els.manifestDate.textContent =
     `同梱データ manifest の取得日: ${dateText}${countsText}` +
+    (savedCopy ? "（端末に保存済みの情報です。配信中の最新状態は未確認）" : "") +
     "（検索に使う都道府県データの取得日は、データ読み込み後に表示します）";
 }
 
@@ -355,8 +357,14 @@ async function loadManifest() {
     // not shipped (404) or unreachable offline with a legacy copy
     // saved. A present-but-broken v2 manifest shows as unknown
     // instead of silently downgrading (see fetchDataManifest).
-    const { manifest } = await fetchDataManifest((url) => fetch(url));
-    applyManifest(manifest);
+    const online = navigator.onLine;
+    const token = Date.now().toString(36);
+    const { manifest } = await fetchDataManifest(online
+      ? (url) => fetch(navigator.serviceWorker?.controller
+          ? cacheBustingUrl(url, token + "-manifest") : url, { cache: "no-store" })
+      : async (url) => await window.caches?.match(url, { cacheName: DATA_CACHE }) ??
+          new Response(null, { status: 404 }));
+    applyManifest(manifest, !online);
   } catch {
     // Fail-closed: keep the static attribution in the HTML and say the
     // date is unknown instead of inventing one.
@@ -446,6 +454,19 @@ async function reconfirmLegacyWithdrawal(pref, plan, token) {
   }
 }
 
+async function reconfirmV2Offer(pref, plan, manifest, token) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4000);
+  try {
+    await assertV2OfferStillCurrent(pref, plan, manifest, (url) => fetch(
+      cacheBustingUrl(url, token + "-v2-recheck"),
+      { cache: "no-store", signal: controller.signal },
+    ));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Fetch one prefecture file, validate it, and only then store it in
  * Cache Storage explicitly, so offline availability does not depend on
@@ -472,9 +493,9 @@ async function fetchAndCachePrefecture(pref) {
   // any older worker before it can cache unvalidated bytes.
   const token = Date.now().toString(36);
   const get = (file) => fetch(cacheBustingUrl(file, token), { cache: "no-store" });
-  const { plan, manifestRes, prefRes: res, data } =
+  const { plan, manifest, manifestRes, prefRes: res, data } =
     await fetchValidatedPrefecture(pref, get);
-  if (cache) {
+  if (cache && typeof navigator.locks?.request === "function") {
     try {
       // Recheck storage before replacing an unusable or missing copy.
       return await withPrefectureCacheWrite(navigator.locks, async () => {
@@ -484,7 +505,8 @@ async function fetchAndCachePrefecture(pref) {
           return { data: { ...stored.data, code: pref.code }, saved: true };
         }
         await reconfirmLegacyWithdrawal(pref, plan, token);
-        await assertRefreshNotRolledBack(pref, { plan, data }, match, loaded);
+        await assertRefreshNotRolledBack(pref, { plan, data }, match, loaded,
+          () => reconfirmV2Offer(pref, plan, manifest, token));
         await saveRefreshedPrefecture(cache, pref, { plan, manifestRes, prefRes: res });
         return { data, saved: true };
       });
@@ -510,13 +532,30 @@ async function loadPrefectureData() {
   loaded = data;
   showLoadedFreshness(data);
   const skippedNote = data.skipped > 0 ? `（形式不正のため除外した行: ${data.skipped}件）` : "";
-  setStatus(
-    els.dataStatus,
-    saved
-      ? `${pref.name}: ${data.records.length.toLocaleString("ja-JP")}件を読み込み、端末に保存しました。オフラインでも検索できます。${skippedNote}`
-      : `${pref.name}: ${data.records.length.toLocaleString("ja-JP")}件を読み込みましたが、端末への保存に失敗しました。オフラインでは使えない可能性があります。${skippedNote}`,
-    !saved,
-  );
+  const status = `${pref.name}: ${data.records.length.toLocaleString("ja-JP")}件を読み込み`;
+  if (!saved) {
+    setStatus(els.dataStatus, `${status}ましたが、端末への保存を確認できませんでした。${skippedNote}`, true);
+    return data;
+  }
+
+  // Shell inspection is advisory. Do not block an already loaded search
+  // or let its eventual status overwrite a more recent data refresh.
+  const savedStatus = `${status}、端末に保存しました。`;
+  const caveat = "県データだけでは、通信なしで開き直して検索できるとは限りません。";
+  setStatus(els.dataStatus, `${savedStatus}アプリ本体は確認中です。${caveat}${skippedNote}`, true);
+  void (async () => {
+    let storage;
+    try { storage = window.caches; } catch { /* blocked or unavailable */ }
+    const shell = await readAppShellStorage(storage);
+    if (els.prefecture.value !== pref.code ||
+        generation !== refreshGenerationFor(pref.code) || loaded !== data) return;
+    const note = shell.state === "incomplete"
+      ? `アプリ本体の保存が不完全です（${shell.present}/${shell.total}ファイル）。${caveat}`
+      : shell.state === "saved"
+        ? "アプリ本体の保存も確認しました。通信なしで開き直せることの保証ではありません。"
+        : `アプリ本体の保存状態を確認できませんでした。${caveat}`;
+    setStatus(els.dataStatus, `${savedStatus}${note}${skippedNote}`, shell.state !== "saved");
+  })();
   return loaded;
 }
 
@@ -608,11 +647,15 @@ async function onForceRefresh() {
         { plan, data: parsedPrefecture },
         dataCache ? (path) => dataCache.match(path) : null,
         loaded,
+        () => reconfirmV2Offer(pref, plan, manifest, refreshToken),
       );
-      if (!dataCache) return false;
+      if (!dataCache || typeof navigator.locks?.request !== "function") return false;
       try {
         await saveRefreshedPrefecture(dataCache, pref, { plan, manifestRes, prefRes });
-        if (petRes) await dataCache.put(plan.pet, petRes);
+        if (petRes) {
+          try { await dataCache.put(plan.pet, petRes); }
+          catch { petNote = "（ペット同行データは端末に保存できませんでした）"; }
+        }
         return true;
       } catch {
         return false; // disclosed below; the comparison did succeed
