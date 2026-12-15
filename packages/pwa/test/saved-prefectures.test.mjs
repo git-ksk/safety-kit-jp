@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DATA_CACHE, PREFECTURES, readPrefectureStorage, selectSavedPrefecture, fetchValidatedPrefecture, saveRefreshedPrefecture } from "../public/logic.js";
+import { DATA_CACHE, PREFECTURES, readPrefectureStorage, selectSavedPrefecture, fetchValidatedPrefecture, saveRefreshedPrefecture, savedPrefectureBundlePath, assertRefreshNotRolledBack, assertV2OfferStillCurrent, refreshPlan } from "../public/logic.js";
 
 const pref = PREFECTURES[0];
 const v2Path = `data/v2/${pref.code}.json`;
+const bundlePath = savedPrefectureBundlePath(pref.code);
 const legacyPath = `data/${pref.code}.json`;
 const row = [0, "架空施設", "架空住所", 43, 141, 1, "", ""];
 const v2Row = [...row, "備考原文", null, null];
@@ -16,7 +17,7 @@ const savedV2 = {
 function cacheWith(entries) {
   return {
     async match(url, options) {
-      assert.ok(url === v2Path || url === legacyPath, `unexpected path ${url}`);
+      assert.ok(url === bundlePath || url === v2Path || url === legacyPath, `unexpected path ${url}`);
       assert.deepEqual(options, { cacheName: DATA_CACHE });
       const result = entries[url];
       if (result instanceof Error) throw result;
@@ -128,7 +129,8 @@ test("verified 404 rollback with an explicit refresh cannot resurrect the saved 
   assert.equal((await selectSavedPrefecture(pref, cache.match)).generation, "v2");
   await saveRefreshedPrefecture(cache, pref, rollback);
   assert.equal((await selectSavedPrefecture(pref, cache.match)).generation, "legacy");
-  assert.equal(entries.has(v2Path), false);
+  assert.equal(entries.has(v2Path), true, "old shell keys remain untouched");
+  assert.equal(entries.has(bundlePath), true);
   assert.equal(entries.has(otherV2), true);
 });
 
@@ -139,109 +141,117 @@ test("server failure is not evidence of v2 withdrawal", async () => {
   }), /503/);
 });
 
-test("either Cache Storage put failing preserves the previous searchable copy", async () => {
-  const newerV2 = { ...savedV2, retrievedAt: "2026-12-15T00:00:00Z" };
-  const manifestPath = "data/v2/manifest.json";
-  for (const failPath of [manifestPath, v2Path]) {
-    const entries = new Map([[v2Path, Response.json(savedV2)]]);
-    const cache = {
-      match: async (path) => entries.get(path)?.clone(),
-      put: async (path, response) => {
-        if (path === failPath) throw new Error("quota");
-        entries.set(path, response.clone());
-      },
-      delete: async (path) => entries.delete(path),
+const fixture = (file) => ({
+  plan: refreshPlan(pref.code, "legacy"),
+  manifestRes: Response.json({ source: { attribution: "試験" },
+    retrievedAt: file.retrievedAt, prefectureCounts: { [pref.name]: file.rows.length } }),
+  prefRes: Response.json(file),
+});
+
+test("failed atomic put cannot delete another tab's successful save or old-shell keys", async () => {
+  const oldManifest = Response.json({ retrievedAt: savedLegacy.retrievedAt });
+  const oldV2 = Response.json(savedV2);
+  const entries = new Map([["data/manifest.json", oldManifest], [v2Path, oldV2]]);
+  const match = async (path) => entries.get(path)?.clone();
+  const cache = {
+    match,
+    put: async (path, res) => {
+      assert.equal(path, bundlePath);
+      entries.set(path, res);
+    },
+    delete: () => assert.fail("never deletes old cache entries"),
+  };
+  await saveRefreshedPrefecture(cache, pref, fixture(savedLegacy));
+  const first = await entries.get(bundlePath).clone().text();
+  const newer = { ...savedLegacy, retrievedAt: "2026-12-15T00:00:00Z" };
+  await assert.rejects(saveRefreshedPrefecture({
+    ...cache, put: async (path) => {
+      assert.equal(path, bundlePath);
+      assert.equal(await entries.get(path).clone().text(), first);
+      throw new Error("quota");
+    },
+  }, pref, fixture(newer)), /quota/);
+  assert.equal(await entries.get(bundlePath).clone().text(), first);
+  assert.equal(entries.get("data/manifest.json"), oldManifest);
+  assert.equal(entries.get(v2Path), oldV2);
+  assert.deepEqual(await readPrefectureStorage(cacheWith(Object.fromEntries(entries)), pref),
+    {state:"saved", retrievedAt:savedLegacy.retrievedAt, generation:"legacy"});
+});
+test("cached bundle is authoritative; invalid or unreadable never falls back to old bytes", async () => {
+  for (const invalid of [Response.json({schema:0}), new Error("storage blocked")]) {
+    const entries = {[bundlePath]:invalid, [v2Path]:Response.json(savedV2)};
+    const match = async (path) => {
+      assert.equal(path, bundlePath, "must not read old v2 behind a bundle");
+      if (invalid instanceof Error) throw invalid;
+      return invalid.clone();
     };
-    await assert.rejects(saveRefreshedPrefecture(cache, pref, {
-      plan: { generation: "v2", manifest: manifestPath, prefecture: v2Path },
-      manifestRes: Response.json({ retrievedAt: newerV2.retrievedAt }),
-      prefRes: Response.json(newerV2),
-    }), /quota/);
-    const saved = await selectSavedPrefecture(pref, cache.match);
-    assert.equal(saved.data.retrievedAt, savedV2.retrievedAt);
-    // The new manifest must not remain beside the old prefecture file.
-    assert.equal(entries.has(manifestPath), false);
+    assert.deepEqual(await selectSavedPrefecture(pref, match), {state:"unknown"});
+    assert.deepEqual(await readPrefectureStorage(cacheWith(entries), pref), {state:"unknown"});
+    const check = () => assertRefreshNotRolledBack(pref, {
+      plan: refreshPlan(pref.code,"legacy"),
+      data: { retrievedAt: savedLegacy.retrievedAt, records: [] },
+    }, match);
+    if (invalid instanceof Error) await assert.rejects(check, /更新を中止/);
+    else await assert.doesNotReject(check);
+
   }
 });
-
-// C2 slice 3: Cache Storage has no multi-entry transaction, so a
-// write failure part-way (quota) must restore the previous
-// generation whole, never mix a new manifest with old data or leave
-// a withdrawn v2 copy to resurrect after a legacy save.
-function entryCache(entries, { failPutOnce = null, failDelete = false, failMatch = null } = {}) {
-  let putFailed = false;
-  return {
-    match: async (path) => {
-      if (path === failMatch) throw new Error("storage blocked");
-      return entries.get(path)?.clone();
-    },
-    put: async (path, response) => {
-      if (path === failPutOnce && !putFailed) {
-        putFailed = true;
-        throw new Error("quota");
-      }
-      entries.set(path, response.clone());
-    },
-    delete: async (path) => {
-      if (failDelete) throw new Error("quota");
-      return entries.delete(path);
-    },
-  };
-}
-
-test("quota on the prefecture write restores the previous manifest too", async () => {
-  const manifestPath = "data/v2/manifest.json";
-  const entries = new Map([
-    [manifestPath, Response.json({ retrievedAt: savedV2.retrievedAt })],
-    [v2Path, Response.json(savedV2)],
-  ]);
-  const cache = entryCache(entries, { failPutOnce: v2Path });
-  await assert.rejects(saveRefreshedPrefecture(cache, pref, {
-    plan: { generation: "v2", manifest: manifestPath, prefecture: v2Path },
-    manifestRes: Response.json({ retrievedAt: "2026-12-15T00:00:00Z" }),
-    prefRes: Response.json({ ...savedV2, retrievedAt: "2026-12-15T00:00:00Z" }),
-  }), /quota/);
-  assert.equal((await entries.get(manifestPath).clone().json()).retrievedAt, savedV2.retrievedAt);
-  assert.equal((await selectSavedPrefecture(pref, cache.match)).data.retrievedAt, savedV2.retrievedAt);
+test("preparation failure never calls Cache.put", async () => {
+  const candidate = fixture(savedLegacy);
+  candidate.prefRes = new Response("bad");
+  await assert.rejects(saveRefreshedPrefecture({
+    put: () => assert.fail("must validate complete body before writing"),
+  }, pref, candidate), SyntaxError);
 });
 
-test("a failed v2 retirement restores the legacy generation whole", async () => {
-  const manifestPath = "data/manifest.json";
-  const entries = new Map([
-    [manifestPath, Response.json({ retrievedAt: savedLegacy.retrievedAt })],
-    [legacyPath, Response.json(savedLegacy)],
-    [v2Path, Response.json(savedV2)],
-  ]);
-  const cache = entryCache(entries, { failDelete: true });
-  await assert.rejects(saveRefreshedPrefecture(cache, pref, {
-    plan: { generation: "legacy", manifest: manifestPath, prefecture: legacyPath },
-    manifestRes: Response.json({ retrievedAt: "2026-12-15T00:00:00Z" }),
-    prefRes: Response.json({ ...savedLegacy, retrievedAt: "2026-12-15T00:00:00Z" }),
-  }), /quota/);
-  assert.equal((await entries.get(manifestPath).clone().json()).retrievedAt, savedLegacy.retrievedAt);
-  assert.equal((await entries.get(legacyPath).clone().json()).retrievedAt, savedLegacy.retrievedAt);
-  assert.equal(entries.has(v2Path), true);
-});
-
-test("an unreadable snapshot aborts the save before any write", async () => {
-  const entries = new Map([[v2Path, Response.json(savedV2)]]);
-  const cache = entryCache(entries, { failMatch: "data/v2/manifest.json" });
-  cache.put = async () => assert.fail("no write when the snapshot cannot be read");
-  cache.delete = async () => assert.fail("no delete when the snapshot cannot be read");
-  await assert.rejects(saveRefreshedPrefecture(cache, pref, {
-    plan: { generation: "v2", manifest: "data/v2/manifest.json", prefecture: v2Path },
-    manifestRes: Response.json({ retrievedAt: "2026-12-15T00:00:00Z" }),
-    prefRes: Response.json({ ...savedV2, retrievedAt: "2026-12-15T00:00:00Z" }),
-  }), /storage blocked/);
-});
-
-test("quota with no prior copy removes the just-written manifest", async () => {
+test("a v2 response acquired before a legacy withdrawal cannot be committed late", async () => {
   const entries = new Map();
-  const cache = entryCache(entries, { failPutOnce: v2Path });
-  await assert.rejects(saveRefreshedPrefecture(cache, pref, {
-    plan: { generation: "v2", manifest: "data/v2/manifest.json", prefecture: v2Path },
-    manifestRes: Response.json({ retrievedAt: "2026-12-15T00:00:00Z" }),
-    prefRes: Response.json(savedV2),
-  }), /quota/);
-  assert.equal(entries.size, 0);
+  const match = async (path) => entries.get(path)?.clone();
+  await saveRefreshedPrefecture({put: async (path, res) => entries.set(path, res)}, pref, fixture(savedLegacy));
+  const plan = refreshPlan(pref.code, "v2");
+  const manifest = { rowFormatVersion: 2, retrievedAt: savedV2.retrievedAt,
+    prefectureSha256: {[pref.code]: "a".repeat(64)} };
+  const result = { plan, data: { rowFormatVersion: 2, retrievedAt: manifest.retrievedAt, records: [] } };
+  await assert.rejects(assertRefreshNotRolledBack(pref, result, match), /更新を中止/);
+  for (const reply of [new Response("", {status:404}),
+    Response.json({...manifest, prefectureSha256:{[pref.code]:"b".repeat(64)}})]) {
+    await assert.rejects(assertRefreshNotRolledBack(pref, result, match, null,
+      () => assertV2OfferStillCurrent(pref, plan, manifest, async () => reply)), /更新を中止/);
+    assert.equal((await selectSavedPrefecture(pref, match)).generation, "legacy");
+  }
+  await assert.doesNotReject(assertRefreshNotRolledBack(pref, result, match, null,
+    () => assertV2OfferStillCurrent(pref, plan, manifest, async () => Response.json(manifest))));
+});
+
+test("an unreadable bundle body is distinct from a readable damaged bundle", async () => {
+  const result = { plan: refreshPlan(pref.code,"legacy"),
+    data: { retrievedAt: savedLegacy.retrievedAt, records: [] } };
+  const unreadable = { ok:true, text:async()=>{throw new Error("body I/O");} };
+  await assert.rejects(assertRefreshNotRolledBack(pref,result,async()=>unreadable), /更新を中止/);
+  const entries = new Map([[bundlePath,new Response("truncated JSON")]]);
+  const match = async (path)=>entries.get(path)?.clone();
+  await assert.doesNotReject(assertRefreshNotRolledBack(pref,result,match));
+  await saveRefreshedPrefecture({put:async (path,value)=>entries.set(path,value)},pref,fixture(savedLegacy));
+  assert.equal((await selectSavedPrefecture(pref,match)).state,"saved");
+});
+
+test("v2 stores and verifies the original bytes in the same bundle", async () => {
+  const plan = refreshPlan(pref.code, "v2");
+  const raw = "\uFEFF" + JSON.stringify(savedV2, null, 2);
+  const bytes = new TextEncoder().encode(raw);
+  const sha = Buffer.from(await crypto.subtle.digest("SHA-256", bytes)).toString("hex");
+  const manifest = { source: {attribution:"試験"}, rowFormatVersion:2,
+    retrievedAt:savedV2.retrievedAt, prefectureCounts:{[pref.name]:1},
+    prefectureSha256:{[pref.code]:sha} };
+  const entries = new Map();
+  const cache = {put:async(path,value)=>entries.set(path,value), match:async(path)=>entries.get(path)?.clone()};
+  await saveRefreshedPrefecture(cache, pref, {plan, manifestRes:Response.json(manifest), prefRes:new Response(bytes)});
+  assert.equal(entries.size,1);
+  const stored = await entries.get(bundlePath).clone().json();
+  assert.equal(stored.body,raw);
+  assert.equal((await selectSavedPrefecture(pref,cache.match)).generation,"v2");
+  stored.body = stored.body.replace("備考原文","別の内容");
+  entries.set(bundlePath, Response.json(stored));
+  entries.set(legacyPath,Response.json(savedLegacy));
+  assert.deepEqual(await selectSavedPrefecture(pref,cache.match),{state:"unknown"});
 });

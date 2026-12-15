@@ -192,7 +192,7 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   let finishRead;
   Object.defineProperty(globalThis, "caches", { configurable: true, value: {
     open: async () => ({
-      match: async (url) => url.startsWith("data/v2/") ? null : new Promise((resolve) => { finishRead = resolve; }),
+      match: async (url) => url === "data/14.json" ? new Promise((resolve) => { finishRead = resolve; }) : null,
     }),
   } });
   globalThis.window.caches = globalThis.caches;
@@ -210,9 +210,16 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   assert.doesNotMatch(el("results-summary").textContent, /神奈川県/);
 
   // A completed manual update remains authoritative over older page reads.
+  navigator.locks = { request: async (_name, operation) => operation() };
   const delayedReads = [];
+  let delayPath = "data/v2/01.json";
+  let remainingDelays = 2;
   globalThis.caches.open = async () => ({
-    match: async () => new Promise((resolve) => { delayedReads.push(resolve); }),
+    match: async (path) => {
+      if (path !== delayPath || remainingDelays === 0) return undefined;
+      remainingDelays--;
+      return new Promise((resolve) => { delayedReads.push(resolve); });
+    },
     put: async () => {},
     delete: async () => false,
   });
@@ -247,26 +254,7 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
       : refreshed;
     return Response.json(body);
   };
-  const refreshing = el("refresh-data").emit("click");
-  await new Promise((resolve) => setImmediate(resolve));
-  // Rollback guard reads the saved v2 then legacy copies first.
-  assert.equal(delayedReads.length, 3);
-  delayedReads[2](null);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(delayedReads.length, 4);
-  delayedReads[3](null);
-  await new Promise((resolve) => setImmediate(resolve));
-  // The save snapshots manifest / prefecture / v2-retire entries first
-  // so a part-way write failure can restore the previous generation.
-  assert.equal(delayedReads.length, 5);
-  delayedReads[4](null);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(delayedReads.length, 6);
-  delayedReads[5](null);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(delayedReads.length, 7);
-  delayedReads[6](null);
-  await refreshing;
+  await el("refresh-data").emit("click");
   assert.equal(withdrawalChecks, 1, "legacy refresh rechecks absence with a separate no-store request");
   assert.match(el("refresh-status").textContent, /最新データに更新/);
   assert.match(el("prefecture-data-date").textContent, /2026-12-08/);
@@ -278,9 +266,6 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   assert.match(el("prefecture-data-date").textContent, /2026-12-08/);
   assert.equal(el("data-status").textContent, refreshedStatus);
   delayedReads[1](null);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(delayedReads.length, 8);
-  delayedReads[7](null);
   await olderFailure;
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(el("data-status").textContent, refreshedStatus);
@@ -289,9 +274,11 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   // response, a stale read cannot install data when the user comes back.
   el("prefecture").value = "14";
   await el("prefecture").emit("change");
+  delayPath = "data/v2/14.json";
+  remainingDelays = 1;
   const previousRead = el("load-data").emit("click");
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(delayedReads.length, 9);
+  assert.equal(delayedReads.length, 3);
   let releaseManifest;
   const kanagawa = { ...refreshed, code: "14", prefecture: "神奈川県" };
   globalThis.fetch = async (url, options) => {
@@ -312,30 +299,13 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   el("prefecture").value = "01";
   await el("prefecture").emit("change");
   releaseManifest();
-  await new Promise((resolve) => setImmediate(resolve));
-  // Rollback guard reads the saved v2 then legacy copies first.
-  assert.equal(delayedReads.length, 10);
-  delayedReads[9](null);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(delayedReads.length, 11);
-  delayedReads[10](null);
-  await new Promise((resolve) => setImmediate(resolve));
-  // Save snapshot reads (manifest / prefecture / v2-retire entries).
-  assert.equal(delayedReads.length, 12);
-  delayedReads[11](null);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(delayedReads.length, 13);
-  delayedReads[12](null);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(delayedReads.length, 14);
-  delayedReads[13](null);
   await otherRefresh;
   assert.equal(withdrawalChecks, 2);
   assert.match(el("refresh-status").textContent, /現在の検索対象とは異なります/);
   el("prefecture").value = "14";
   await el("prefecture").emit("change");
   const statusOnReturn = el("data-status").textContent;
-  delayedReads[8](Response.json({ ...oldV2, code: "14", prefecture: "神奈川県" }));
+  delayedReads[2](Response.json({ ...oldV2, code: "14", prefecture: "神奈川県" }));
   await previousRead;
   assert.equal(el("data-status").textContent, statusOnReturn);
   assert.doesNotMatch(el("prefecture-data-date").textContent, /2005-01-01/);
@@ -377,4 +347,128 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   await el("prefecture").emit("change");
   await el("load-data").emit("click");
   assert.match(el("prefecture-data-date").textContent, /2026-12-10/);
+});
+
+test("prefecture save reports shell readiness without claiming offline reopening", async () => {
+  for (const state of ["incomplete", "unknown", "saved"]) {
+    const { el } = await setupShellStatusTest(state);
+    await el("load-data").emit("click");
+    await new Promise((resolve) => setImmediate(resolve));
+    const status = el("data-status").textContent;
+    assert.match(status, /北海道: 1件を読み込み、端末に保存しました/);
+    assert.doesNotMatch(status, /オフラインでも検索できます/);
+    if (state === "incomplete") assert.match(status, /保存が不完全です（0\/9ファイル）/);
+    else if (state === "unknown") assert.match(status, /保存状態を確認できませんでした/);
+    else assert.match(status, /アプリ本体の保存も確認しました.*保証ではありません/);
+  }
+});
+
+test("a late shell check cannot overwrite a same-prefecture refresh after save failure", async () => {
+  const { el, delayShell } = await setupShellStatusTest("race");
+  const { entered, release } = delayShell();
+  try {
+    let loadDidNotWait = false;
+    const loading = el("load-data").emit("click").then(() => { loadDidNotWait = true; });
+    await entered;
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.match(el("prefecture-data-date").textContent, /2005-01-01/);
+    // The shell check is pending, but search can already use the data.
+    assert.equal(loadDidNotWait, true);
+    await el("refresh-data").emit("click");
+    assert.match(el("prefecture-data-date").textContent, /2026-12-08/);
+    assert.match(el("refresh-status").textContent, /端末への保存に失敗/);
+    const refreshStatus = el("data-status").textContent;
+    assert.match(refreshStatus, /北海道: 2件/);
+    release();
+    await loading;
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(el("data-status").textContent, refreshStatus);
+  } finally {
+    release();
+  }
+});
+
+async function setupShellStatusTest(state) {
+  const { SHELL_CACHE, refreshPlan } = await import("../public/logic.js");
+  const manifestRequests = [];
+  const plan = refreshPlan("01", "legacy");
+  const elements = new Map();
+  const el = (id) => {
+    if (!elements.has(id)) elements.set(id, new Element());
+    return elements.get(id);
+  };
+  const old = {
+    code: "01", prefecture: "北海道", retrievedAt: "2005-01-01T00:00:00Z",
+    rows: [[1, "旧データの避難所", "試験住所", 43, 141, 0, "試験市", "old"]],
+  };
+  const next = {
+    ...old, retrievedAt: "2026-12-08T00:00:00Z",
+    rows: [...old.rows, [1, "新データの避難所", "新住所", 43, 141, 0, "試験市", "new"]],
+  };
+  const pendingShells = [];
+  const cache = {
+    match: async (path) => path === plan.prefecture ? Response.json(old) : undefined,
+    put: async () => { throw new Error("quota"); },
+    delete: async () => false,
+  };
+  const storage = new Map([["safety-kit-shelters:prefecture", "01"]]);
+  globalThis.document = {
+    documentElement: { dataset: { profile: "shelters-only" } },
+    getElementById: el,
+    createElement: () => new Element(),
+    createTextNode: (text) => ({ textContent: text }),
+  };
+  Object.defineProperty(globalThis, "caches", { configurable: true, value: {
+    open: async () => cache,
+    match: async (path, { cacheName } = {}) => {
+      if (cacheName !== SHELL_CACHE) return cache.match(path);
+      if (pendingShells.length && path === "./") {
+        const pending = pendingShells.shift();
+        pending.enter();
+        return pending.reply;
+      }
+      if (state === "unknown") throw new Error("shell read blocked");
+      if (state === "saved") return new Response("shell fixture");
+      return undefined;
+    },
+  } });
+  globalThis.window = { addEventListener() {}, caches: globalThis.caches };
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { onLine: true,
+    locks: { request: async (_name, operation) => operation() },
+  } });
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: storage.get.bind(storage),
+    setItem: storage.set.bind(storage),
+    removeItem: storage.delete.bind(storage),
+  } });
+  globalThis.fetch = async (url, options) => {
+    if (String(url).includes("manifest.json")) manifestRequests.push([String(url), options?.cache]);
+    if (String(url).startsWith("data/v2/")) return new Response("not shipped", { status: 404 });
+    if (String(url).startsWith(plan.manifest)) {
+      return Response.json({ source: { attribution: "試験" }, retrievedAt: next.retrievedAt,
+        prefectureCounts: { 北海道: next.rows.length } });
+    }
+    return Response.json(next);
+  };
+  await import(`../public/app.js?shell-status=${state}`);
+  await new Promise((resolve) => setImmediate(resolve));
+  return {
+    el, manifestRequests,
+    delayShell() {
+      let enter;
+      let release;
+      const entered = new Promise((resolve) => { enter = resolve; });
+      const reply = new Promise((resolve) => { release = resolve; });
+      pendingShells.push({ enter, reply }, { enter, reply });
+      return { entered, release };
+    },
+  };
+}
+
+test("startup checks the delivered nationwide manifest, not an earlier service worker copy", async () => {
+  const { el, manifestRequests } = await setupShellStatusTest("manifest-network");
+  assert.deepEqual(manifestRequests, [
+    ["data/v2/manifest.json", "no-store"], ["data/manifest.json", "no-store"],
+  ]);
+  assert.match(el("manifest-date").textContent, /2026-12-08/);
 });

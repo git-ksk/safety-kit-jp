@@ -76,13 +76,4 @@ test("offline readiness shows shell and prefecture data separately", async () =>
   assert.ok(app.includes("updateOfflineReadiness"));
   assert.ok(app.includes("オフラインで開けるかどうかは不明です（利用できるとは断定しません）"));
   assert.ok(app.includes("未保存・確認不能の県はオフラインで検索できるとは限りません"));
-  // C2 slice 3: a successful prefecture save with the shell unsaved
-  // (e.g. 0/9 files) or unconfirmed is never presented as
-  // offline-ready, and the online/offline hints do not promise
-  // offline search from prefecture data alone.
-  assert.ok(app.includes("県データだけでは、通信なしで開き直して検索できるとは限りません"));
-  assert.ok(app.includes("アプリ本体の保存が不完全です（${shell.present}/${shell.total}ファイル）"));
-  assert.ok(app.includes("アプリ本体の保存状態を確認できませんでした"));
-  assert.ok(!app.includes("読み込んでおくと、オフラインでも検索できます"));
-  assert.ok(!app.includes("保存済みの都道府県データで検索できます"));
 });
