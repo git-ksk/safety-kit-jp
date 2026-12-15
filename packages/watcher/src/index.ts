@@ -151,7 +151,21 @@ export type {
  * the cycle as a configuration error, but once a baseline exists
  * it degrades to a partial cycle (quake notifications and pending
  * retries continue, the warnings snapshot is kept) so an upstream
- * anomaly cannot halt the watcher indefinitely.
+ * anomaly cannot halt the watcher indefinitely. The same
+ * applies when a municipality place's forecast area carries no
+ * usable prefecture code in the bulletin (missing or
+ * unrecognizable): the municipality cannot be scoped to that
+ * prefecture, so it is never resolved nationwide instead
+ * (area-code-missing, mirroring core getWarnings), and a
+ * municipality warning whose own code is missing/unrecognizable
+ * while its name equals the resolved municipality is likewise
+ * unknown, never silently dropped or matched by name alone.
+ * Direct diffState use has no bulletin master to scope by, so a
+ * municipality place there must carry its proof in codes (a
+ * numeric forecast area, or a numeric municipality code); a
+ * name-only area + name-only municipality that could match a
+ * same-named municipality in another prefecture is rejected
+ * loudly instead of matching by name alone.
  * PollOptions.municipality is the single-area form of the same
  * idea (mutually exclusive with area and places).
  * - Tsunami bulletins (JMA VTSE41/VTSE42 via core getTsunami) are a
@@ -934,6 +948,37 @@ function placeMatchesWarningArea(
 }
 
 /**
+ * Prefecture prefix of a bulletin area code, or undefined when the
+ * code is missing or its prefix is not a recognizable JIS
+ * prefecture (01-47): such a code proves no prefecture scope.
+ * Mirrors core's warningPrefecturePrefix (not exported).
+ */
+function warningPrefecturePrefix(code: string | undefined): string | undefined {
+  return typeof code === "string" && /^(?:0[1-9]|[1-3][0-9]|4[0-7])[0-9]+$/.test(code)
+    ? code.slice(0, 2)
+    : undefined;
+}
+
+// Municipality codes in the bulletin are seven digits, unlike
+// forecast-area codes. An invalid shape proves no prefecture.
+function municipalityWarningPrefix(code: string | undefined): string | undefined {
+  return /^[0-9]{7}$/.test(code ?? "") ? warningPrefecturePrefix(code) : undefined;
+}
+
+/**
+ * Prefecture prefix named by a place's forecast-area query when
+ * the query itself is numeric (e.g. "14" or "140000"); a name
+ * query ("神奈川") proves no prefecture without the bulletin
+ * master, and an unrecognizable numeric prefix ("99") proves
+ * nothing either.
+ */
+function placeAreaPrefecturePrefix(area: string): string | undefined {
+  return /^(?:0[1-9]|[1-3][0-9]|4[0-7])[0-9]*$/.test(area)
+    ? area.slice(0, 2)
+    : undefined;
+}
+
+/**
  * Names of places this warning concerns. Granularity is part of
  * the match: a place with a municipality matches only
  * municipality-level warnings for that municipality (the coarser
@@ -970,16 +1015,40 @@ function warningPlaceNames(
       // the place's area is a numeric code.
       const resolved = resolvedMunicipalityCodes?.get(place.name);
       if (resolved) {
-        return w.areaCode !== undefined && resolved.has(w.areaCode);
+        return w.areaCode !== undefined &&
+          municipalityWarningPrefix(w.areaCode) !== undefined && resolved.has(w.areaCode);
       }
-      const nameOrCode =
-        w.areaName.includes(place.municipality) ||
-        (w.areaCode ?? "").startsWith(place.municipality);
-      if (!nameOrCode) return false;
-      if (/^\d{2}/.test(place.area) && w.areaCode !== undefined) {
-        return w.areaCode.slice(0, 2) === place.area.slice(0, 2);
+      // No resolution (direct diffState): match only what the
+      // codes in hand prove. A numeric municipality query must be
+      // a real municipality code prefix (>= 5 digits, as in core;
+      // "13" would match a whole prefecture) and the warning must
+      // carry a usable code under it; a numeric forecast area
+      // must then agree on the prefecture. A name municipality
+      // query needs a numeric forecast area whose prefecture the
+      // warning's usable code proves: a codeless or
+      // unrecognizable-code warning could be a same-named
+      // municipality in another prefecture, and a name-only area
+      // scopes nothing (diffState rejects that combination loudly
+      // when a matching municipality warning is present).
+      const municipality = place.municipality;
+      if (/^\d+$/.test(municipality)) {
+        if (municipality.length < 5) return false;
+        if (w.areaCode === undefined || !w.areaCode.startsWith(municipality)) {
+          return false;
+        }
+        const warningPrefix = municipalityWarningPrefix(w.areaCode);
+        if (warningPrefix === undefined) return false;
+        if (/^\d+$/.test(place.area)) {
+          return placeAreaPrefecturePrefix(place.area) === warningPrefix;
+        }
+        return true;
       }
-      return true;
+      if (!w.areaName.includes(municipality)) return false;
+      const areaPrefix = placeAreaPrefecturePrefix(place.area);
+      return (
+        areaPrefix !== undefined &&
+        municipalityWarningPrefix(w.areaCode) === areaPrefix
+      );
     })
     .map((place) => place.name);
 }
@@ -4874,6 +4943,53 @@ export function diffState(
     if (invalid) throw new TypeError(invalid);
     places = normalizePlaces(options.places);
   }
+  // Direct diffState has no bulletin master, so a municipality
+  // place can be scoped only by codes in the configuration
+  // itself. When a municipality warning in this diff could match
+  // the place but the configuration cannot prove which
+  // prefecture's municipality it is (name-only area + name-only
+  // municipality, a broad short code prefix, or numeric area /
+  // municipality codes that disagree), reject loudly instead of
+  // matching a same-named municipality in another prefecture or
+  // silently dropping the warning. pollOnce resolves name
+  // queries against the bulletin master, so name-only places
+  // stay usable there.
+  if (places) {
+    const municipalityWarnings = [
+      ...warnings,
+      ...Object.values(prev?.warnings ?? {}),
+    ].filter((w) => w.granularity === "municipality");
+    for (const place of places) {
+      if (place.municipality === undefined) continue;
+      const municipality = place.municipality;
+      const couldMatch = municipalityWarnings.some(
+        (w) =>
+          w.areaName.includes(municipality) ||
+          (w.areaCode ?? "").startsWith(municipality),
+      );
+      if (!couldMatch) continue;
+      const numericMunicipality = /^\d+$/.test(municipality);
+      const areaPrefix = placeAreaPrefecturePrefix(place.area);
+      const unprovable = numericMunicipality
+        ? municipality.length < 5 ||
+          (/^\d+$/.test(place.area) &&
+            areaPrefix !== municipality.slice(0, 2))
+        : areaPrefix === undefined;
+      if (unprovable) {
+        throw new TypeError(
+          `registered place "${place.name}": municipality ` +
+            `"${municipality}" with forecast area "${place.area}" ` +
+            `cannot be scoped to one prefecture by diffState ` +
+            `(no bulletin master), so a same-named municipality ` +
+            `in another prefecture cannot be told apart; specify ` +
+            `the forecast area or the municipality by code ` +
+            `(e.g. area "140000" or municipality "1410030"), or ` +
+            `use pollOnce, which resolves names against the ` +
+            `bulletin master`,
+        );
+      }
+    }
+  }
   if (
     options.warningsBulletin !== undefined &&
     !isWarningsBulletinSnapshot(options.warningsBulletin)
@@ -4923,6 +5039,23 @@ export function diffState(
       warningsSuppressCleared = true;
     }
   }
+  // Without a bulletin master, a same-name municipality carrying
+  // an unproven code may still be the previous warning. Do not turn
+  // an identity gap into a release, or suppress unrelated sources.
+  const unknownMunicipalityNames = new Set(
+    places?.some((place) => place.municipality !== undefined)
+      ? warnings.filter((w) =>
+          w.granularity === "municipality" &&
+          municipalityWarningPrefix(w.areaCode) === undefined,
+        ).map((w) => w.areaName)
+      : [],
+  );
+  const directClearedKeys = unknownMunicipalityNames.size > 0 && prev
+    ? new Set(Object.entries(prev.warnings)
+        .filter(([, w]) => w.granularity !== "municipality" ||
+          !unknownMunicipalityNames.has(w.areaName))
+        .map(([key]) => key))
+    : undefined;
   const lang = options.lang ?? "ja";
   return [
     ...(warningsHeld
@@ -4933,6 +5066,7 @@ export function diffState(
           baseline: options.warningsBaseline,
           places,
           suppressCleared: warningsSuppressCleared,
+          clearedKeys: directClearedKeys,
         })),
     ...diffQuakes(prev, quakes, sources.quakes, {
       notifyInitial: options.notifyInitial,
@@ -6494,6 +6628,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   if (warningsRes.ok && (places || config.municipality)) {
     const data = warningsRes.data;
     const problems: string[] = [];
+    const upstreamScopeProblems: string[] = [];
     const masterOk = (
       master: WarningArea[] | undefined,
     ): master is WarningArea[] =>
@@ -6562,12 +6697,40 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
                     `"${place.area}"`),
             );
           } else {
-            placePrefixes.set(
-              place.name,
-              resolution.matched
-                .map((a) => a.code?.slice(0, 2))
-                .filter((c): c is string => c !== undefined),
+            const prefixes = resolution.matched.map((a) =>
+              warningPrefecturePrefix(a.code),
             );
+            if (
+              place.municipality !== undefined &&
+              prefixes.some((p) => p === undefined)
+            ) {
+              // Mirrors core getWarnings area-code-missing: without
+              // a usable prefecture code on every matched forecast
+              // area, the municipality cannot be scoped to that
+              // prefecture. Resolving it unscoped would widen the
+              // search nationwide (a same-named or simply
+              // out-of-area municipality could notify this place),
+              // and scoping by the coded areas only would silently
+              // drop part of the requested scope. Loud partial
+              // failure via `problems`; the snapshot is kept.
+              const codeless = resolution.matched.filter(
+                (_, i) => prefixes[i] === undefined,
+              );
+              upstreamScopeProblems.push(
+                `registered place "${place.name}": area-code-missing: ` +
+                  `指定された予報区（${describeScope(codeless)}）に` +
+                  `都道府県を特定できる地域コードがないため、` +
+                  `市町村「${place.municipality}」を指定予報区の範囲に` +
+                  `絞り込めません。全国へ暗黙に広げて照合することは` +
+                  `しません。市町村単位の警報・注意報は不明であり、` +
+                  `警報がないことを意味しません`,
+              );
+            } else {
+              placePrefixes.set(
+                place.name,
+                prefixes.filter((c): c is string => c !== undefined),
+              );
+            }
           }
         }
       }
@@ -6594,17 +6757,50 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         } else {
           for (const place of municipalityPlaces) {
             const prefixes = placePrefixes.get(place.name);
+            // No proven prefecture scope (unknown area, missing
+            // master, or area-code-missing above): the problem is
+            // already recorded; never resolve the municipality
+            // unscoped nationwide as a fallback.
+            if (!prefixes?.length) continue;
             const resolution = resolveMunicipalityQuery(
               data.municipalities,
               place.municipality!,
-              prefixes?.length ? prefixes : undefined,
+              prefixes,
             );
             if (resolution.status !== "ok") {
-              problems.push(
+              const target = resolution.reason ? upstreamScopeProblems : problems;
+              target.push(
                 `registered place "${place.name}": ` +
                   (resolution.message ||
                     `municipality matches no municipality in the ` +
                       `bulletin: "${place.municipality}"`),
+              );
+            } else if (
+              data.municipalityWarnings.some(
+                (w) =>
+                  resolution.matched.some((a) => a.name === w.areaName) &&
+                  (municipalityWarningPrefix(w.areaCode) === undefined ||
+                    (prefixes.includes(municipalityWarningPrefix(w.areaCode) ?? "") &&
+                      !resolution.matched.some((a) => a.code === w.areaCode))),
+              )
+            ) {
+              // A municipality warning naming the resolved
+              // municipality but carrying no usable code cannot be
+              // proven to be that municipality (it could be a
+              // same-named one in another prefecture): unknown,
+              // loud partial failure, never matched by name alone
+              // and never silently dropped while the snapshot
+              // advances past it. A same-named warning with a
+              // usable code from another prefecture is proven
+              // out-of-scope and stays quiet, as before.
+              upstreamScopeProblems.push(
+                `registered place "${place.name}": ` +
+                  `municipality-code-missing: 市町村「${place.municipality}」` +
+                  `（${describeScope(resolution.matched)}）と同名の` +
+                  `市町村単位の警報・注意報に都道府県を特定できる` +
+                  `地域コードがないか照合結果と一致せず、同一市町村か確認できません。` +
+                  `名前だけで一致させず、市町村単位の警報・注意報は` +
+                  `不明として扱います（警報がないことを意味しません）`,
               );
             } else {
               placeMunicipalityCodes.set(
@@ -6621,7 +6817,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
               );
             }
           }
-          if (problems.length === 0) {
+          if (problems.length === 0 && upstreamScopeProblems.length === 0) {
             selectedWarnings = [
               ...data.warnings,
               ...data.municipalityWarnings,
@@ -6640,23 +6836,23 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         }
       }
     }
-    if (problems.length > 0) {
+    if (problems.length > 0 || upstreamScopeProblems.length > 0) {
+      const needsConfiguration = !hasWarningsBaseline && problems.length > 0;
       // Loud partial failure, never a whole-cycle halt: warnings are
-      // not diffed or advanced this cycle. Before a warnings
-      // baseline, quakes are suppressed too (advancing them would
-      // baseline quakes while the warning scope silently never
-      // works); after a baseline quakes continue. Either way the
+      // not diffed or advanced this cycle. Only configuration
+      // problems suppress initial quakes; a bulletin anomaly
+      // does not affect other sources. Either way the
       // tsunami source still diffs/notifies/advances and pending
       // retries run: a scope typo must not silence tsunami/typhoon alerts.
       warningsDegraded = true;
       if (!failedSources.includes("warnings")) failedSources.push("warnings");
-      if (!hasWarningsBaseline) suppressWarningsQuakes = true;
+      if (needsConfiguration) suppressWarningsQuakes = true;
       errors.push(
-        `warnings scope verification failed: ${problems.join("; ")}` +
-          (hasWarningsBaseline
-            ? ""
-            : " (no warnings baseline yet: warnings/quakes not " +
-              "advanced this cycle, tsunami/typhoons still diff/notify)"),
+        `warnings scope verification failed: ${[...problems, ...upstreamScopeProblems].join("; ")}` +
+          (needsConfiguration
+            ? " (no warnings baseline yet: warnings/quakes not " +
+              "advanced this cycle, tsunami/typhoons still diff/notify)"
+            : ""),
       );
     }
   }

@@ -2501,12 +2501,17 @@ const okWarningsMunicipality = (warnings, municipalityWarnings) => async () => (
 
 test("places: municipality place matches only its municipality, forecast place only forecast areas", () => {
   const forecastKanagawa = { ...heavyRain, granularity: "forecast-area" };
+  // diffState has no bulletin master: a municipality place must
+  // carry its prefecture proof in codes there (name-only area +
+  // name-only municipality is rejected, see the B4 slice 6 test).
+  // pollOnce keeps accepting the name-only form (yokohamaHome).
+  const yokohamaHomeCodedArea = { ...yokohamaHome, area: "140000" };
   const events = diffState(
     null,
     [forecastKanagawa, yokohamaRain, kawasakiWind],
     [],
     sources,
-    { notifyInitial: true, places: [yokohamaHome, { ...home, name: "職場" }] },
+    { notifyInitial: true, places: [yokohamaHomeCodedArea, { ...home, name: "職場" }] },
   );
   // Forecast-area 神奈川県 warning -> 職場 only (not the municipality
   // place: no double notification for the same phenomenon).
@@ -2518,9 +2523,11 @@ test("places: municipality place matches only its municipality, forecast place o
   assert.match(events[1].title, /横浜市（コード 1410030）: 大雨警報/);
   // Cleared municipality warning is told to the municipality place.
   const prev = snapshotState([yokohamaRain, kawasakiWind], [], new Date(), {
-    places: [yokohamaHome],
+    places: [yokohamaHomeCodedArea],
   });
-  const cleared = diffState(prev, [], [], sources, { places: [yokohamaHome] });
+  const cleared = diffState(prev, [], [], sources, {
+    places: [yokohamaHomeCodedArea],
+  });
   assert.equal(cleared.length, 1);
   assert.equal(cleared[0].kind, "warning-cleared");
   assert.deepEqual(cleared[0].places, ["自宅"]);
@@ -2882,6 +2889,206 @@ test("pollOnce places: municipality scoped by forecast-area prefecture, area val
     });
     assert.equal(outcome.status, "partial", municipality);
     assert.match(outcome.errors.join("\n"), /府中市|広すぎます|短すぎます/);
+  }
+});
+
+
+test("places: unproven municipality scope fails closed (B4 slice 6)", async () => {
+  const tokyoPlace = {
+    name: "自宅", lat: 35.67, lon: 139.48, area: "東京",
+    radiusKm: 50, municipality: "府中市",
+  };
+  const fetchWith = (areas, municipalityWarnings, municipalities = duplicateMunicipalities) =>
+    async () => ({
+      ok: true,
+      data: {
+        title: "気象警報・注意報", warnings: [], areas,
+        municipalityWarnings, municipalities,
+      },
+      source: warnSource,
+    });
+  const codedAreas = [
+    { name: "東京都", code: "130000" },
+    { name: "広島県", code: "340000" },
+    { name: "神奈川県", code: "140000" },
+  ];
+  // Forecast area without a usable prefecture code (missing,
+  // unrecognizable, or mixed coded/codeless matches): the
+  // municipality must never be resolved nationwide. Before this
+  // slice, a numeric municipality code from another prefecture
+  // and a uniquely named out-of-area municipality both notified
+  // the place with status ok.
+  const yokohamaWarning = {
+    kindName: "大雨警報", kindCode: "03", status: "発表",
+    areaName: "横浜市", areaCode: "1410030", granularity: "municipality",
+  };
+  for (const [label, place, areas, warnings] of [
+    ["codeless area, same-name municipality", tokyoPlace,
+      [{ name: "東京都" }, ...codedAreas.slice(1)],
+      [fuchuTokyo, fuchuHiroshima]],
+    ["unrecognizable area code", tokyoPlace,
+      [{ name: "東京都", code: "990000" }, ...codedAreas.slice(1)],
+      [fuchuTokyo]],
+    ["mixed coded/codeless matched areas", tokyoPlace,
+      [{ name: "東京都", code: "130000" }, { name: "東京地方" }],
+      [fuchuTokyo]],
+    ["codeless area, other-prefecture municipality code",
+      { ...tokyoPlace, municipality: "34208" },
+      [{ name: "東京都" }, ...codedAreas.slice(1)],
+      [fuchuHiroshima]],
+    ["codeless area, unique out-of-area municipality",
+      { ...tokyoPlace, municipality: "横浜市" },
+      [{ name: "東京都" }, ...codedAreas.slice(1)],
+      [yokohamaWarning]],
+  ]) {
+    const outcome = await pollOnce({
+      prev: null, sinks: [], places: [place], notifyInitial: true,
+      fetchWarnings: fetchWith(areas, warnings),
+      fetchQuakes: okQuakes([]), log: () => {},
+    });
+    assert.equal(outcome.status, "partial", label);
+    assert.match(outcome.errors.join("\n"), /area-code-missing/, label);
+    assert.deepEqual(outcome.events, [], label);
+    assert.equal(outcome.nextState.baselined.warnings, false, label);
+  }
+  const firstWithQuake = await pollOnce({
+    prev: null, sinks: [], places: [tokyoPlace], notifyInitial: true,
+    fetchWarnings: fetchWith([{ name: "東京都" }], [fuchuTokyo]),
+    fetchQuakes: okQuakes([quake1]), log: () => {},
+  });
+  assert.equal(firstWithQuake.status, "partial");
+  assert.deepEqual(firstWithQuake.events.map((e) => e.kind), ["quake-new"]);
+  assert.equal(firstWithQuake.nextState.baselined.warnings, false);
+  // After a baseline, a codeless-area bulletin degrades to
+  // partial and keeps the warnings snapshot (never an all-clear,
+  // never a nationwide match).
+  const first = await pollOnce({
+    prev: null, sinks: [], places: [tokyoPlace],
+    fetchWarnings: fetchWith(codedAreas, [fuchuHiroshima]),
+    fetchQuakes: okQuakes([]), log: () => {},
+  });
+  assert.equal(first.status, "ok");
+  const degraded = await pollOnce({
+    prev: first.nextState, sinks: [], places: [tokyoPlace],
+    fetchWarnings: fetchWith(
+      [{ name: "東京都" }, ...codedAreas.slice(1)],
+      [fuchuHiroshima, fuchuTokyo],
+    ),
+    fetchQuakes: okQuakes([]), log: () => {},
+  });
+  assert.equal(degraded.status, "partial");
+  assert.match(degraded.errors.join("\n"), /area-code-missing/);
+  assert.deepEqual(degraded.events, []);
+  assert.deepEqual(degraded.nextState.warnings, first.nextState.warnings);
+  // Codeless municipality in the master, valid area: unknown,
+  // not matched by name alone.
+  const codelessMunicipality = await pollOnce({
+    prev: null, sinks: [], places: [tokyoPlace], notifyInitial: true,
+    fetchWarnings: fetchWith(
+      codedAreas,
+      [{ ...fuchuTokyo, areaCode: undefined }],
+      [{ name: "府中市" }],
+    ),
+    fetchQuakes: okQuakes([]), log: () => {},
+  });
+  assert.equal(codelessMunicipality.status, "partial");
+  assert.match(codelessMunicipality.errors.join("\n"), /確認できません/);
+  assert.deepEqual(codelessMunicipality.events, []);
+  // Coded master, but the warning itself carries no usable code
+  // under the resolved name: unknown and loud, snapshot kept.
+  // (A same-named warning with a usable other-prefecture code
+  // stays proven out-of-scope: the baseline above was ok.)
+  const codelessWarning = await pollOnce({
+    prev: first.nextState, sinks: [], places: [tokyoPlace],
+    fetchWarnings: fetchWith(
+      codedAreas,
+      [fuchuHiroshima, { ...fuchuTokyo, areaCode: undefined }],
+    ),
+    fetchQuakes: okQuakes([]), log: () => {},
+  });
+  assert.equal(codelessWarning.status, "partial");
+  assert.match(codelessWarning.errors.join("\n"), /municipality-code-missing/);
+  assert.deepEqual(codelessWarning.events, []);
+  assert.deepEqual(codelessWarning.nextState.warnings, first.nextState.warnings);
+
+  // Direct diffState (no master): name-only area + name-only
+  // municipality cannot tell same-named municipalities apart.
+  assert.throws(
+    () => diffState(null, [fuchuTokyo, fuchuHiroshima], [], sources, {
+      notifyInitial: true, places: [tokyoPlace],
+    }),
+    /pollOnce/,
+  );
+  // No potentially matching municipality warning: no rejection,
+  // no event (quake/forecast-only diffs stay usable).
+  assert.deepEqual(
+    diffState(null, [kawasakiWind], [], sources, {
+      notifyInitial: true, places: [tokyoPlace],
+    }),
+    [],
+  );
+  // Coded area scopes the name query by prefecture; codeless and
+  // unrecognizable-code warnings never match by name alone.
+  const codedAreaPlace = { ...tokyoPlace, area: "130000" };
+  const scoped = diffState(
+    null,
+    [
+      fuchuHiroshima,
+      { ...fuchuTokyo, areaCode: undefined },
+      { ...fuchuTokyo, areaCode: "9900010" },
+      fuchuTokyo,
+    ],
+    [],
+    sources,
+    { notifyInitial: true, places: [codedAreaPlace] },
+  );
+  assert.equal(scoped.length, 1);
+  assert.match(scoped[0].title, /府中市（コード 1320620）: 大雨警報/);
+  assert.deepEqual(scoped[0].places, ["自宅"]);
+  const active = snapshotState([fuchuTokyo], []);
+  for (const areaCode of ["9900010", "130000", "340000"]) {
+    const next = [{ ...fuchuTokyo, areaCode }];
+    assert.deepEqual(
+      diffState(active, next, [quake1], sources, { places: [codedAreaPlace] })
+        .map((e) => e.kind),
+      ["quake-new"],
+    );
+    const before = await pollOnce({
+      prev: null, sinks: [], places: [tokyoPlace],
+      fetchWarnings: fetchWith(codedAreas, [fuchuTokyo]),
+      fetchQuakes: okQuakes([]), log: () => {},
+    });
+    const after = await pollOnce({
+      prev: before.nextState, sinks: [], places: [tokyoPlace],
+      fetchWarnings: fetchWith(codedAreas, next),
+      fetchQuakes: okQuakes([quake1]), log: () => {},
+    });
+    assert.equal(after.status, "partial");
+    assert.deepEqual(after.events.map((e) => e.kind), ["quake-new"]);
+    assert.deepEqual(after.nextState.warnings, before.nextState.warnings);
+  }
+  // A numeric municipality code identifies the target even with
+  // a name-only area; the other prefecture's same name is out.
+  const byCode = diffState(null, [fuchuHiroshima, fuchuTokyo], [], sources, {
+    notifyInitial: true,
+    places: [{ ...tokyoPlace, municipality: "13206" }],
+  });
+  assert.equal(byCode.length, 1);
+  assert.match(byCode[0].title, /府中市（コード 1320620）/);
+  // Broad short code prefixes and disagreeing numeric area /
+  // municipality codes are rejected, never widened.
+  for (const place of [
+    { ...codedAreaPlace, municipality: "13" },
+    { ...codedAreaPlace, municipality: "34208" },
+    { ...tokyoPlace, area: "990000" },
+  ]) {
+    assert.throws(
+      () => diffState(null, [fuchuTokyo, fuchuHiroshima], [], sources, {
+        notifyInitial: true, places: [place],
+      }),
+      /cannot be scoped/,
+      JSON.stringify(place),
+    );
   }
 });
 
