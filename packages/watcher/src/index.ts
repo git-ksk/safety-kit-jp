@@ -294,7 +294,17 @@ export type {
  * newer generation -- or a current bulletin that proves the
  * queued assertion stale -- drops the older entry as superseded,
  * and a queued 解除 / forecast downgrade is held while the
- * current tsunami state is unknown.
+ * current tsunami state is unknown. A warning-scope re-baseline
+ * (area / municipality / places change, including one recorded
+ * during a warnings outage) invalidates a queued warning
+ * 解除's generation: it is then held like a legacy entry even
+ * after a restart or a return to the original scope, so a
+ * clearance queued under one scope is never delivered under
+ * another. Re-reading the same bulletin (same source and report
+ * time, no contradiction, coverage of the warning's area proven)
+ * retries only the queued 解除 and creates no new cleared
+ * event; no coverage, a different source at the same report
+ * time, or contradictory content holds it.
  *
  * Why a separate package instead of a core module: core is fetch
  * clients with no side effects; the watcher owns state files, timers,
