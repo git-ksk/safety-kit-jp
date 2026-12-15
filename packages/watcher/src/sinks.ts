@@ -149,6 +149,15 @@ export interface WatchEvent {
    * are configured (and in state files written before places).
    */
   places?: string[];
+  /**
+   * Warning events only: why municipality-level status is unknown
+   * for the bulletin this event came from (no usable 市町村等
+   * block), so a forecast-area new/cleared notice is never read as
+   * a municipality-level all-clear. Absent when municipality data
+   * was present, for non-warning events, and in state files written
+   * before this field existed (absence asserts nothing either way).
+   */
+  municipalityUnknown?: string;
 }
 
 /** Short-form disclaimer appended to every relayed message. */
@@ -223,6 +232,109 @@ function summarizePlaces(
 }
 
 /**
+ * Age of the warnings bulletin behind a warning event (report time
+ * in source.publishedAt -> retrieval time), as a display line for
+ * the notification tail, mirroring the CLI `warnings` display
+ * (B4 slice 4). This does not determine the expiry or current
+ * validity of individual warnings: the elapsed time itself is
+ * shown so a notice from an old bulletin is visible as old instead
+ * of reading as current. A report time after the retrieval time
+ * (clock skew) and a missing report time are both named as
+ * freshness unknown, never as a negative or zero age.
+ */
+function warningBulletinAgeLine(
+  event: WatchEvent,
+  locale: WarningLocale,
+): string {
+  const publishedAt = event.source.publishedAt;
+  const publishedMs = Date.parse(publishedAt ?? "");
+  const retrievedMs = Date.parse(event.source.retrievedAt);
+  if (!Number.isFinite(publishedMs) || !Number.isFinite(retrievedMs)) {
+    return locale === "en"
+      ? "Note: the bulletin report time is unknown, so its " +
+          "freshness (age) is unknown."
+      : locale === "easy"
+        ? "※発表の時刻が分かりません。新しいかどうか分かりません。"
+        : "※電文の発表時刻が不明なため、古さ（鮮度）は不明です。";
+  }
+  const ageMs = retrievedMs - publishedMs;
+  if (ageMs < 0) {
+    return locale === "en"
+      ? `Note: the bulletin report time (${publishedAt}) is later ` +
+          "than the retrieval time (possible clock skew); treat " +
+          "its freshness as unknown."
+      : locale === "easy"
+        ? "※発表の時刻が取得の時刻より後です。新しいかどうか分かりません。"
+        : `※電文の発表時刻（${publishedAt}）が取得時刻より未来です` +
+            "（時刻のずれの可能性）。鮮度は不明として扱ってください。";
+  }
+  const totalMinutes = Math.floor(ageMs / 60000);
+  const days = Math.floor(totalMinutes / 1440);
+  const hours = Math.floor((totalMinutes % 1440) / 60);
+  const minutes = totalMinutes % 60;
+  if (locale === "en") {
+    const age =
+      days > 0
+        ? `about ${days}d${hours ? ` ${hours}h` : ""}`
+        : hours > 0
+          ? `about ${hours}h${minutes ? ` ${minutes}m` : ""}`
+          : totalMinutes > 0
+            ? `about ${minutes}m`
+            : "less than a minute";
+    return (
+      `Bulletin age at retrieval: ${age} (reported ${publishedAt}; ` +
+      "report time to retrieval time; this does not determine " +
+      "when warnings expire)."
+    );
+  }
+  const age =
+    days > 0
+      ? `約${days}日${hours ? `${hours}時間` : ""}`
+      : hours > 0
+        ? `約${hours}時間${minutes ? `${minutes}分` : ""}`
+        : totalMinutes > 0
+          ? `約${minutes}分`
+          : "1分未満";
+  return locale === "easy"
+    ? `このお知らせは、発表から取得まで${age}たっています。`
+    : `電文の古さ: 発表（${publishedAt}）から取得まで${age}` +
+        "（個々の警報・注意報の有効期限は判定していません）。";
+}
+
+/**
+ * Partial-bulletin note for a warning event whose bulletin carried
+ * no usable municipality block: the forecast-area notice still
+ * stands, but municipality-level status is unknown -- never an
+ * all-clear and never silently substituted by the coarser
+ * granularity. Mirrors the CLI `warnings` display (B4 slice 4).
+ */
+function municipalityUnknownLine(
+  reason: string,
+  locale: WarningLocale,
+): string {
+  if (locale === "en") {
+    return (
+      "Note: municipality-level warnings/advisories are unknown " +
+      "(the bulletin carried no usable municipality block). " +
+      "Forecast-area results are not a substitute; this does not " +
+      "mean there are no municipality-level warnings."
+    );
+  }
+  if (locale === "easy") {
+    return (
+      "※市や町ごとの警報・注意報は分かりません。" +
+      "広い地域（予報区）の結果で代わりにはしません。" +
+      "警報・注意報がないという意味ではありません。"
+    );
+  }
+  return (
+    `※市町村単位の警報・注意報は不明です（${reason}）。` +
+    "予報区単位の結果で代用していません。" +
+    "市町村単位で警報・注意報がないことを意味しません。"
+  );
+}
+
+/**
  * Format one event as title, body, head (title + body) and tail
  * (places, time, source attribution, retrieved-at, disclaimer).
  * Sinks with a length limit truncate the body only, so the title
@@ -262,6 +374,18 @@ function formatEventMessageParts(
     );
   }
   if (
+    event.municipalityUnknown !== undefined &&
+    (event.kind !== "warning-new" && event.kind !== "warning-cleared" ||
+      typeof event.municipalityUnknown !== "string" ||
+      event.municipalityUnknown.trim() === "" ||
+      /[\u0000-\u001f\u007f]/.test(event.municipalityUnknown))
+  ) {
+    throw new TypeError(
+      "event.municipalityUnknown must be a non-empty reason string " +
+        "on warning events when present",
+    );
+  }
+  if (
     event.places !== undefined &&
     (!Array.isArray(event.places) ||
       event.places.length === 0 ||
@@ -293,6 +417,16 @@ function formatEventMessageParts(
   if (event.occurredAt) tail.push(`${labels.time}: ${event.occurredAt}`);
   tail.push(`${labels.source}: ${event.source.name} ${event.source.url}`);
   tail.push(`${labels.retrieved}: ${event.source.retrievedAt}`);
+  // Bulletin age / partial-bulletin notes ride in the tail, which
+  // length-limited sinks never truncate: a notice from an old or
+  // municipality-less bulletin must not lose exactly the lines
+  // that keep it from reading as a current all-clear.
+  if (event.kind === "warning-new" || event.kind === "warning-cleared") {
+    tail.push(warningBulletinAgeLine(event, locale));
+    if (event.municipalityUnknown !== undefined) {
+      tail.push(municipalityUnknownLine(event.municipalityUnknown, locale));
+    }
+  }
   tail.push(
     locale === "ja" ? SHORT_DISCLAIMER : LOCALIZED_WARNINGS_DISCLAIMER[locale],
   );
@@ -868,15 +1002,24 @@ export function createMacOsSink(
         "on run argv\n" +
         `display notification (item 2 of argv) with title (item 1 of argv)${soundClause}\n` +
         "end run";
-      const locale =
-        event.locale === "easy" || event.locale === "en"
-          ? event.locale
-          : "ja";
-      const title =
-        event.urgency === "critical"
-          ? criticalPrefix(locale) + event.title
-          : event.title;
-      const body = `${event.body}\n${SHORT_DISCLAIMER}`;
+      // Same head/tail contract as every other sink: the macOS
+      // body carries places, announced/retrieved times, source
+      // attribution, bulletin age / municipality-unknown notes
+      // and the disclaimer, not just the event body -- a bare
+      // "解除" banner with no times could read as a current
+      // all-clear from an old or partial bulletin. A malformed
+      // event fails closed as a value, like the other sinks.
+      let title: string;
+      let body: string;
+      try {
+        const parts = formatEventMessageParts(event);
+        title = parts.title;
+        body = `${parts.body}\n${parts.tail}`;
+      } catch (e) {
+        return sinkErr(
+          `macOS notification failed: ${(e as Error)?.message ?? String(e)}`,
+        );
+      }
       let result: { code: number | null; stderr: string };
       try {
         result = await runner("osascript", ["-e", script, title, body]);

@@ -306,6 +306,9 @@ test("discord truncation boundary: title+marker+tail exactly at the limit", asyn
     [
       `出典: ${name} ${url}`,
       `取得時刻: ${retrievedAt}`,
+      // B4 slice 7: no publishedAt on this hand-built event, so
+      // the tail names the bulletin freshness as unknown.
+      "※電文の発表時刻が不明なため、古さ（鮮度）は不明です。",
       SHORT_DISCLAIMER,
     ].join("\n");
   const nameForTail = (tailLen) =>
@@ -7446,4 +7449,318 @@ test("B2 tsunami: legacy pending clear without generation is held, active proof 
   assert.equal(withTransition({ snapshotKey: "0".repeat(64) }), false);
   // Stream key must be the constant.
   assert.equal(withTransition({ key: "tsunami|other" }), false);
+});
+
+// B4 slice 7: resident watch / notification bulletin age and
+// municipality-level partiality. A notice or cycle summary from
+// an old or municipality-less bulletin must never read as a
+// current all-clear.
+test("B4 slice 7: warning notification carries bulletin age, future/missing report is freshness unknown", () => {
+  // warnSource: reported 2026-12-09T00:00+09:00, retrieved
+  // 2026-12-09T00:00Z -- exactly 9 hours old at retrieval.
+  const [event] = diffState(null, [heavyRain], [], sources, {
+    notifyInitial: true,
+  });
+  const message = formatEventMessage(event);
+  assert.match(message, /電文の古さ: 発表（2026-12-09T00:00:00\+09:00）から取得まで約9時間/);
+  assert.match(message, /有効期限は判定していません/);
+  // No municipality-unknown asserted when the caller did not say so.
+  assert.doesNotMatch(message, /市町村単位の警報・注意報は不明/);
+
+  // Report time after retrieval (clock skew): freshness unknown,
+  // never a negative age.
+  const future = {
+    ...event,
+    source: { ...warnSource, publishedAt: "2026-12-10T00:00:00+09:00" },
+  };
+  assert.match(formatEventMessage(future), /発表時刻.*未来です.*鮮度は不明/);
+  assert.doesNotMatch(formatEventMessage(future), /約-/);
+
+  // No report time at all: age unknown, not zero/fresh.
+  const { publishedAt: _drop, ...noReportSource } = warnSource;
+  const noReport = { ...event, source: noReportSource };
+  assert.match(formatEventMessage(noReport), /発表時刻が不明なため、古さ（鮮度）は不明/);
+
+  // Localized age lines follow the event locale.
+  const [en] = diffState(null, [heavyRain], [], sources, {
+    notifyInitial: true,
+    lang: "en",
+  });
+  assert.match(formatEventMessage(en), /Bulletin age at retrieval: about 9h/);
+  const [easy] = diffState(null, [heavyRain], [], sources, {
+    notifyInitial: true,
+    lang: "easy",
+  });
+  assert.match(formatEventMessage(easy), /発表から取得まで約9時間たっています/);
+});
+
+test("B4 slice 7: municipality-unknown rides the event into every sink incl. macOS body", async () => {
+  const reason = "集約通報に市町村等ブロックがありません";
+  const [event] = diffState(null, [heavyRain], [], sources, {
+    notifyInitial: true,
+    warningsMunicipalityUnknown: reason,
+  });
+  assert.equal(event.municipalityUnknown, reason);
+  const message = formatEventMessage(event);
+  assert.match(message, /市町村単位の警報・注意報は不明です（集約通報に市町村等ブロックがありません）/);
+  assert.match(message, /予報区単位の結果で代用していません/);
+  assert.match(message, /警報・注意報がないことを意味しません/);
+
+  // macOS body is no longer body+disclaimer only: it carries the
+  // same tail (times, source, age, municipality-unknown).
+  const calls = [];
+  const sink = createMacOsSink(async (command, args) => {
+    calls.push({ command, args });
+    return { code: 0, stderr: "" };
+  });
+  assert.equal((await sink.send(event)).ok, true);
+  assert.equal(calls[0].args[2], event.title);
+  assert.match(calls[0].args[3], /大雨警報/);
+  assert.match(calls[0].args[3], /出典: 気象庁/);
+  assert.match(calls[0].args[3], /取得時刻: 2026-12-09T00:00:00\.000Z/);
+  assert.match(calls[0].args[3], /電文の古さ: .*約9時間/);
+  assert.match(calls[0].args[3], /市町村単位の警報・注意報は不明/);
+  assert.match(calls[0].args[3], /公式の緊急速報の代替ではありません/);
+  // Still argv-only, never interpolated into the script.
+  assert.doesNotMatch(calls[0].args[1], /大雨警報/);
+
+  // Malformed municipalityUnknown fails closed everywhere.
+  assert.throws(
+    () => formatEventMessage({ ...event, municipalityUnknown: "" }),
+    TypeError,
+  );
+  assert.throws(
+    () => formatEventMessage({ ...event, municipalityUnknown: "x\ny" }),
+    TypeError,
+  );
+  const [quake] = diffState(null, [], [quake1], sources, {
+    notifyInitial: true,
+  });
+  assert.throws(
+    () => formatEventMessage({ ...quake, municipalityUnknown: reason }),
+    TypeError,
+  );
+  assert.throws(
+    () =>
+      diffState(null, [heavyRain], [], sources, {
+        notifyInitial: true,
+        warningsMunicipalityUnknown: " ",
+      }),
+    TypeError,
+  );
+  const badMac = createMacOsSink(async () => ({ code: 0, stderr: "" }));
+  assert.equal(
+    (await badMac.send({ ...event, municipalityUnknown: "" })).ok,
+    false,
+  );
+
+  // Pending round-trip keeps the note; corrupt values reject.
+  const pendingState = {
+    ...snapshotState([heavyRain], []),
+    pending: [
+      {
+        sink: "macos",
+        attempts: 1,
+        firstFailedAt: "2026-12-09T00:01:00.000Z",
+        lastError: "boom",
+        event,
+      },
+    ],
+  };
+  const parsed = parseState(serializeState(pendingState));
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.data.pending[0].event.municipalityUnknown, reason);
+  for (const bad of ["", "x\ny", 42]) {
+    const corrupt = {
+      ...pendingState,
+      pending: [
+        {
+          ...pendingState.pending[0],
+          event: { ...event, municipalityUnknown: bad },
+        },
+      ],
+    };
+    assert.equal(parseState(serializeState(corrupt)).ok, false);
+  }
+});
+
+test("B4 slice 7: pollOnce stamps municipality-unknown and outcome bulletin; cleared is not an all-clear", async () => {
+  const areas = [{ name: "神奈川県", code: "140000" }];
+  const bulletin = (warnings, reportDateTime, retrievedAt) => async () => ({
+    ok: true,
+    data: { title: "気象警報・注意報", warnings, areas, reportDateTime },
+    source: { ...warnSource, publishedAt: reportDateTime, retrievedAt },
+  });
+  const delivered = [];
+  const sinks = [
+    {
+      name: "record",
+      send: async (event) => {
+        delivered.push(event);
+        return { ok: true };
+      },
+    },
+  ];
+  // Municipality block absent, bulletin 2h30m old at retrieval.
+  const first = await pollOnce({
+    prev: null,
+    sinks,
+    notifyInitial: true,
+    fetchWarnings: bulletin(
+      [heavyRain],
+      "2026-12-09T08:30:00+09:00",
+      "2026-12-09T11:00:00+09:00",
+    ),
+    fetchQuakes: okQuakes([]),
+  });
+  assert.equal(first.status, "ok");
+  assert.deepEqual(first.warningsBulletin, {
+    reportDateTime: "2026-12-09T08:30:00+09:00",
+    retrievedAt: "2026-12-09T11:00:00+09:00",
+    municipalityUnknown: "集約通報に市町村等ブロックがありません",
+  });
+  const issued = delivered.find((e) => e.kind === "warning-new");
+  assert.equal(
+    issued.municipalityUnknown,
+    "集約通報に市町村等ブロックがありません",
+  );
+  assert.match(formatEventMessage(issued), /取得まで約2時間30分/);
+  assert.match(formatEventMessage(issued), /市町村単位の警報・注意報は不明/);
+
+  // Newer bulletin, forecast-area warning cleared, municipality
+  // block still absent: the 解除 notice itself says municipality
+  // level is unknown instead of reading as an all-clear.
+  delivered.length = 0;
+  const second = await pollOnce({
+    prev: first.nextState,
+    sinks,
+    fetchWarnings: bulletin(
+      [],
+      "2026-12-09T11:30:00+09:00",
+      "2026-12-09T11:35:00+09:00",
+    ),
+    fetchQuakes: okQuakes([]),
+  });
+  assert.equal(second.warningsCount, 0);
+  assert.equal(
+    second.warningsBulletin.municipalityUnknown,
+    "集約通報に市町村等ブロックがありません",
+  );
+  const cleared = delivered.find((e) => e.kind === "warning-cleared");
+  assert.ok(cleared, "cleared event delivered");
+  assert.match(formatEventMessage(cleared), /解除|発表が終了/);
+  assert.match(
+    formatEventMessage(cleared),
+    /市町村単位の警報・注意報は不明.*意味しません/,
+  );
+
+  // Municipality watch on the same partial bulletin degrades
+  // (no warning events), but the outcome still names the unknown.
+  const degraded = await pollOnce({
+    prev: null,
+    sinks,
+    municipality: "横浜市",
+    fetchWarnings: bulletin(
+      [heavyRain],
+      "2026-12-09T08:30:00+09:00",
+      "2026-12-09T11:00:00+09:00",
+    ),
+    fetchQuakes: okQuakes([]),
+  });
+  assert.ok(degraded.failedSources.includes("warnings"));
+  assert.equal(
+    degraded.warningsBulletin.municipalityUnknown,
+    "集約通報に市町村等ブロックがありません",
+  );
+  assert.equal(
+    degraded.events.filter((e) => e.kind.startsWith("warning-")).length,
+    0,
+  );
+
+  // A malformed injected reason falls back to the generic one
+  // instead of breaking notification formatting.
+  const malformedReason = await pollOnce({
+    prev: null,
+    sinks,
+    fetchWarnings: async () => ({
+      ok: true,
+      data: {
+        title: "気象警報・注意報",
+        warnings: [],
+        areas,
+        municipalityUnavailableReason: "x\ny",
+      },
+      source: warnSource,
+    }),
+    fetchQuakes: okQuakes([]),
+  });
+  assert.equal(
+    malformedReason.warningsBulletin.municipalityUnknown,
+    "集約通報に市町村等ブロックがありません",
+  );
+});
+
+test("B4 slice 7: watchLoop cycle summary shows bulletin age and municipality unknown", async () => {
+  const logs = [];
+  const fetchWarnings = async () => ({
+    ok: true,
+    data: {
+      title: "気象警報・注意報",
+      warnings: [],
+      areas: [{ name: "神奈川県", code: "140000" }],
+      reportDateTime: "2026-12-08T08:30:00+09:00",
+      municipalityUnavailableReason:
+        "集約通報に市町村等ブロックが複数あり、市町村単位の警報・注意報を特定できません",
+    },
+    source: {
+      ...warnSource,
+      publishedAt: "2026-12-08T08:30:00+09:00",
+      retrievedAt: "2026-12-09T11:00:00+09:00",
+    },
+  });
+  const res = await watchLoop({
+    sinks: [createStdoutSink(() => {})],
+    maxCycles: 1,
+    intervalSec: 60,
+    log: (line) => logs.push(line),
+    fetchWarnings,
+    fetchQuakes: okQuakes([]),
+  });
+  assert.equal(res.ok, true);
+  const cycle = logs.find((line) => line.includes("cycle 1:"));
+  assert.ok(cycle, logs.join("\n"));
+  // warnings=0 from a day-old, municipality-less bulletin is
+  // labelled as such, never a bare all-clear.
+  assert.match(cycle, /warnings=0 warnings-bulletin-age=~1d2h/);
+  assert.match(cycle, /municipality-level unknown; not an all-clear/);
+
+  // Future report time: freshness unknown in the summary too.
+  const futureLogs = [];
+  const future = await watchLoop({
+    sinks: [createStdoutSink(() => {})],
+    maxCycles: 1,
+    intervalSec: 60,
+    log: (line) => futureLogs.push(line),
+    fetchWarnings: async () => ({
+      ok: true,
+      data: {
+        title: "気象警報・注意報",
+        warnings: [],
+        areas: [{ name: "神奈川県", code: "140000" }],
+        municipalityWarnings: [],
+        municipalities: [{ name: "横浜市", code: "1410030" }],
+        reportDateTime: "2026-12-10T08:30:00+09:00",
+      },
+      source: {
+        ...warnSource,
+        publishedAt: "2026-12-10T08:30:00+09:00",
+        retrievedAt: "2026-12-09T11:00:00+09:00",
+      },
+    }),
+    fetchQuakes: okQuakes([]),
+  });
+  assert.equal(future.ok, true);
+  const futureCycle = futureLogs.find((line) => line.includes("cycle 1:"));
+  assert.match(futureCycle, /warnings-bulletin-age=unknown\(future report time\)/);
+  assert.doesNotMatch(futureCycle, /municipality-level unknown/);
 });

@@ -111,6 +111,8 @@ safety-kit-jp shelters --lat 35.4657 --lon 139.6223 --limit 5 --quiet
 
 # 警報・地震の新着をポーリング検出して中継（詳細は watcher のREADME）
 # 初回はベースライン保存のみ。--once は cron / launchd 用
+# 要約と通知に電文の古さ（発表→取得）を表示。市町村等ブロックが
+# ない／使えない電文では市町村単位は不明と明記し、警報なしと読ませない
 safety-kit-jp watch --once --area 神奈川
 # 市町村単位だけを監視（--area / --place とは併用不可）
 safety-kit-jp watch --once --municipality 横浜市

@@ -2348,6 +2348,31 @@ export async function main(
             ` / 取得時刻: ${outcome.sources.typhoons.retrievedAt}`,
         );
       }
+      // Bulletin age / municipality-level partiality next to the
+      // summary, mirroring the `warnings` display: warnings 0件
+      // from an old or municipality-less bulletin must not read
+      // as a current all-clear. Shown whenever a bulletin was
+      // fetched, including a degraded municipality watch whose
+      // source line above is absent.
+      if (outcome.warningsBulletin) {
+        const bulletinAge = warningsBulletinAgeLine(
+          outcome.warningsBulletin.reportDateTime,
+          outcome.warningsBulletin.retrievedAt,
+          "ja",
+        );
+        console.log(
+          bulletinAge ??
+            "※電文の発表時刻が不明なため、古さ（鮮度）は不明です。",
+        );
+        if (outcome.warningsBulletin.municipalityUnknown !== undefined) {
+          console.log(
+            municipalityUnknownLine(
+              outcome.warningsBulletin.municipalityUnknown,
+              "ja",
+            ),
+          );
+        }
+      }
       console.log(`※ ${GENERAL_DISCLAIMER}`);
       if (!common.dryRun && outcome.nextState) {
         const saved = await saveStateFile(statePath, outcome.nextState);
