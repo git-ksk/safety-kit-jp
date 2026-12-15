@@ -218,7 +218,9 @@ export const TOOLS = [
       "municipalityWarnings に絞り込める（市町村名の部分一致または" +
       "市町村コード前方一致、area と併用可。同名市町村が複数都道府県に" +
       "ある場合や広すぎる指定は、一致名とコードを示すエラーになる。" +
-      "area と併用すると都道府県で絞り込まれる）。未知の市町村や市町村ブロックが" +
+      "area との併用で確認できるのは都道府県コードの一致までで、予報区への所属は保証しない。" +
+      "県の一致を確認できなければ市町村の範囲は unknown であり、0件を警報なしと読まない）。" +
+      "未知の市町村や市町村ブロックが" +
       "ない場合は予報区単位の結果で代用せずエラーになる。各項目の granularity" +
       "（forecast-area / municipality）が粒度を示す。市町村マスタ" +
       "（municipalities、約1800件）は応答サイズのため返さず、" +
@@ -833,16 +835,37 @@ async function callTool(
         : areaQuery !== undefined
           ? { kind: "unknown", query: areaQuery }
           : { kind: "nationwide" };
+    // Core can resolve a city nationwide when forecast-area codes
+    // are missing. A city match alone does not prove the joint scope.
+    const prefecturePrefix = (code: string | undefined) =>
+      typeof code === "string" && /^(?:0[1-9]|[1-3][0-9]|4[0-7])[0-9]+$/.test(code)
+        ? code.slice(0, 2)
+        : undefined;
+    const areasForMunicipality = res.data.areaFilter?.matchedAreas ?? [];
+    const cities = res.data.municipalityFilter?.matchedMunicipalities ?? [];
+    const prefixes = areasForMunicipality.map((a) => prefecturePrefix(a.code));
+    const combined = areaQuery !== undefined && municipalityQuery !== undefined;
+    const prefectureScopeProven =
+      warningsScope.kind === "filtered" &&
+      prefixes.length > 0 &&
+      prefixes.every((prefix) => prefix !== undefined) &&
+      cities.length > 0 &&
+      cities.every((city) => {
+        const prefix = prefecturePrefix(city.code);
+        return prefix !== undefined && prefixes.includes(prefix);
+      });
     const municipalityScope =
       res.data.municipalityWarnings === undefined
         ? { kind: "unavailable" }
         : res.data.municipalityFilter !== undefined &&
             (municipalityQuery === undefined ||
               res.data.municipalityFilter.query.trim() ===
-                municipalityQuery)
+                municipalityQuery) &&
+            (!combined || prefectureScopeProven)
           ? {
               kind: "filtered",
               query: res.data.municipalityFilter.query,
+              ...(combined ? { areaConstraint: "prefecture-prefix-only" } : {}),
               matchedMunicipalities:
                 res.data.municipalityFilter.matchedMunicipalities,
             }

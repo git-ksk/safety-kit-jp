@@ -546,6 +546,32 @@ test("get_warnings scope labels each array/count nationwide vs filtered", async 
   const both = await call(63, { area: "神奈川", municipality: "横浜市" });
   assert.equal(both.scope.warnings.kind, "filtered");
   assert.equal(both.scope.municipalityWarnings.kind, "filtered");
+  assert.equal(both.scope.municipalityWarnings.areaConstraint, "prefecture-prefix-only");
+  // A city match is not proof of the combined scope. Core can
+  // return an empty result for a different prefecture in this case.
+  for (const [areaCode, municipalityCode] of [
+    [undefined, "3410000"],
+    ["", "1410030"],
+    ["14x", "1410030"],
+    ["140", "3410000"],
+    ["140", undefined],
+  ]) {
+    const unprovenCombined = await call(66, { area: "神奈川", municipality: "横浜市" }, {
+      ...deps,
+      getWarnings: async () => ({
+        ok: true,
+        data: {
+          title: "気象警報・注意報", warnings: [], areas: [], municipalityWarnings: [],
+          areaFilter: { query: "神奈川", matchedAreas: [{ name: "神奈川県", code: areaCode }] },
+          municipalityFilter: { query: "横浜市", matchedMunicipalities: [{ name: "横浜市", code: municipalityCode }] },
+        },
+        source, disclaimer: DISCLAIMER,
+      }),
+    });
+    assert.deepEqual(unprovenCombined.scope.municipalityWarnings, { kind: "unknown", query: "横浜市" });
+    assert.equal(unprovenCombined.municipalityTotalCount, 0);
+  }
+
   // Existing keys keep their meaning alongside the new scope field.
   assert.equal(both.totalCount, both.warnings.length);
   assert.equal(
