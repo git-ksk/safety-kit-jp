@@ -870,6 +870,20 @@ test("resolveMunicipalityQuery: codeless same-name entries are ambiguous, single
     "府中市",
   );
   assert.equal(mixed.status, "ambiguous");
+  assert.equal(resolveMunicipalityQuery(
+    [{ name: "府中市", code: "1320620" }, { name: "府中市" }], "府中",
+  ).reason, "municipality-code-missing");
+  assert.equal(resolveMunicipalityQuery(
+    [{ name: "府中市", code: "1320620" }, { name: "府中市", code: "99BAD" }], "府中市",
+  ).reason, "municipality-code-missing");
+  for (const code of ["1320620", "3420840"]) {
+    const partial = resolveMunicipalityQuery(
+      [{ name: "府中市", code }, { name: "府中市" }], "府中", ["13"],
+    );
+    assert.equal(partial.status, "unknown");
+    assert.equal(partial.reason, "municipality-code-missing");
+    assert.doesNotMatch(partial.message, /範囲にはありません/);
+  }
   // A single codeless match is the only candidate: usable as-is.
   const single = resolveMunicipalityQuery([{ name: "府中市" }], "府中市");
   assert.equal(single.status, "ok");
@@ -915,7 +929,7 @@ test("getWarnings area+municipality: codeless forecast area never widens nationw
   });
   assert.equal(combined.ok, false);
   assert.equal(combined.error.code, "area-code-missing");
-  assert.match(combined.error.message, /地域コードがなく/);
+  assert.match(combined.error.message, /地域コードがない/);
   assert.match(combined.error.message, /全国へ暗黙に広げて/);
   assert.match(combined.error.message, /警報がないことを意味しません/);
   // Area-only and municipality-code queries stay usable.
@@ -949,6 +963,34 @@ test("getWarnings area+municipality: codeless forecast area never widens nationw
   assert.equal(mixed.ok, false);
   assert.equal(mixed.error.code, "area-code-missing");
   assert.match(mixed.error.message, /東京諸島/);
+  const malformedAreaXml = DUPLICATE_NAME_BULLETIN_XML.replace(
+    "<Code>130000</Code>", "<Code>13ABC</Code>",
+  );
+  const invalidArea = await getWarnings({
+    area: "東京", municipality: "府中市",
+    fetchFn: async (url) => new Response(
+      String(url).endsWith("regular.xml") ? FEED_XML : malformedAreaXml,
+    ),
+  });
+  assert.equal(invalidArea.ok, false);
+  assert.equal(invalidArea.error.code, "area-code-missing");
+
+  const partialCityXml = DUPLICATE_NAME_BULLETIN_XML.replace(
+    /(<Area><Name>府中市<\/Name>)<Code>34\d+<\/Code>/, "$1",
+  );
+  assert.notEqual(partialCityXml, DUPLICATE_NAME_BULLETIN_XML);
+  for (const options of [{ area: "東京" }, {}]) {
+    const partialCity = await getWarnings({
+      ...options, municipality: "府中",
+      fetchFn: async (url) => new Response(
+        String(url).endsWith("regular.xml") ? FEED_XML : partialCityXml,
+      ),
+    });
+    assert.equal(partialCity.ok, false);
+    assert.equal(partialCity.error.code, "municipality-code-missing");
+    assert.match(partialCity.error.message, /警報がないことを意味しません/);
+  }
+
 });
 
 test("getWarnings: malformed municipality block degrades, forecast consumers unaffected", async () => {

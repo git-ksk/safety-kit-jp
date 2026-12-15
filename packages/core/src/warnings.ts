@@ -153,7 +153,15 @@ export type WarningAreaQueryResolution =
       status: "unknown" | "ambiguous" | "broad";
       matched: WarningArea[];
       message: string;
+      reason?: "municipality-code-missing";
     };
+
+// A code with an unrecognizable prefecture prefix proves no scope.
+function warningPrefecturePrefix(code: string | undefined): string | undefined {
+  return typeof code === "string" && /^(?:0[1-9]|[1-3][0-9]|4[0-7])[0-9]+$/.test(code)
+    ? code.slice(0, 2)
+    : undefined;
+}
 
 /** Cap on one query's matched scope; above this it is not one place. */
 export const MAX_WARNING_AREA_QUERY_MATCHES = 20;
@@ -178,9 +186,10 @@ function describeAreas(areas: WarningArea[], cap = 10): string {
  * - a code-prefix query shorter than 5 digits (the JIS municipality
  *   code length) or any query matching more than
  *   MAX_WARNING_AREA_QUERY_MATCHES municipalities is broad.
- * Municipalities without codes cannot be prefecture-scoped; when
- * prefixes are given they are excluded rather than guessed in.
- * An exact-name query matching several entries where any lacks a
+ * Municipalities without usable codes cannot be prefecture-scoped.
+ * A matching name with unknown membership prevents claiming a complete
+ * scope; an explicit numeric query can still select coded candidates.
+ * A query matching several entries of the same name where any lacks a
  * code is ambiguous too: without codes the entries cannot be proven
  * to be one place (or one prefecture), so they are never silently
  * merged. A single codeless match stays usable, and a substring
@@ -243,8 +252,7 @@ export function resolveMunicipalityQuery(
     prefecturePrefixes && prefecturePrefixes.length > 0
       ? areas.filter(
           (a) =>
-            a.code !== undefined &&
-            prefecturePrefixes.includes(a.code.slice(0, 2)),
+            prefecturePrefixes.some((p) => p === warningPrefecturePrefix(a.code)),
         )
       : areas;
   if (/^\d+$/.test(q)) {
@@ -272,28 +280,27 @@ export function resolveMunicipalityQuery(
     }
     return { status: "ok", matched };
   }
-  const exact = scoped(master.filter((a) => a.name === q));
-  const matched = scoped(master.filter((a) => a.name.includes(q)));
+  const byName = master.filter((a) => a.name.includes(q));
+  const unproven = byName.filter((a) => warningPrefecturePrefix(a.code) === undefined);
+  if (prefecturePrefixes?.length && unproven.length > 0) {
+    return {
+      status: "unknown",
+      matched: [],
+      reason: "municipality-code-missing",
+      message:
+        `「${q}」に一致する市町村等（${describeAreas(unproven)}）には、` +
+        `都道府県を特定できる地域コードがなく、指定範囲に属するか確認できません。` +
+        `一部の一致だけで対象を確定せず、市町村単位の警報・注意報は不明として扱います`,
+    };
+  }
+  const exact = scoped(byName.filter((a) => a.name === q));
+  const matched = scoped(byName);
   if (matched.length === 0) {
     // Distinguish "exists, but outside the scoped prefecture" so a
     // place whose forecast area and municipality disagree is told
     // so instead of a bare unknown.
     const unscoped = master.filter((a) => warningAreaMatches(a, q));
     if (unscoped.length > 0 && prefecturePrefixes?.length) {
-      // Matches exist but carry no code: whether they belong to the
-      // scoped prefecture is unprovable, so do not claim they are
-      // outside it — and never guess them in.
-      if (unscoped.every((a) => a.code === undefined)) {
-        return {
-          status: "unknown",
-          matched: [],
-          message:
-            `「${q}」に一致する市町村等（${describeAreas(unscoped)}）は` +
-            `ありますが、地域コードがなく、指定された予報区の` +
-            `都道府県（コード先頭${prefecturePrefixes.join("/")}）に` +
-            `属するか確認できません。推測で対象に含めません`,
-        };
-      }
       return {
         status: "unknown",
         matched: [],
@@ -332,7 +339,7 @@ export function resolveMunicipalityQuery(
   }
   const prefixes = new Set(
     matched
-      .map((a) => a.code?.slice(0, 2))
+      .map((a) => warningPrefecturePrefix(a.code))
       .filter((c): c is string => c !== undefined),
   );
   const distinctNames = new Set(matched.map((a) => a.name));
@@ -350,7 +357,11 @@ export function resolveMunicipalityQuery(
         `で指定するか、予報区（都道府県）と組み合わせて絞り込んでください`,
     };
   }
-  if (exact.length > 1 && exact.some((a) => a.code === undefined)) {
+  const duplicateNames = matched.filter((a) =>
+    warningPrefecturePrefix(a.code) === undefined &&
+    matched.some((other) => other !== a && other.name === a.name),
+  );
+  if (duplicateNames.length > 0) {
     // Same name, several entries, at least one without a code: the
     // prefecture check above cannot prove they are one place, so
     // merging them would silently widen the scope (possibly to a
@@ -358,8 +369,9 @@ export function resolveMunicipalityQuery(
     return {
       status: "ambiguous",
       matched,
+      reason: "municipality-code-missing",
       message:
-        `「${q}」は同名の市町村等${exact.length}件に一致しますが、` +
+        `「${q}」は同名の市町村等に一致しますが、` +
         `地域コードのないものがあり（${describeAreas(matched)}）、` +
         `同じ都道府県の同一市町村か確認できません。` +
         `同名市町村の取り違えを防ぐため、コードのある市町村は` +
@@ -993,12 +1005,12 @@ export async function getWarnings(
     // queries stay usable. This is a bulletin-data anomaly, not a
     // caller typo, so watchers treat it as an upstream partial
     // failure (like municipality-unavailable), never a config halt.
-    const codelessAreas = matchedAreas?.filter((a) => a.code === undefined);
+    const codelessAreas = matchedAreas?.filter((a) => warningPrefecturePrefix(a.code) === undefined);
     if (codelessAreas && codelessAreas.length > 0) {
       return err(
         "not-found",
         `area code missing: 指定された予報区（${describeAreas(codelessAreas)}）` +
-          `に地域コードがなく、都道府県を特定できないため、` +
+          `に都道府県を特定できる地域コードがないため、` +
           `市町村「${municipalityQuery}」を指定予報区の範囲に` +
           `絞り込めません。全国へ暗黙に広げて検索することはしません。` +
           `市町村単位の警報・注意報は不明であり、警報がないことを` +
@@ -1008,13 +1020,21 @@ export async function getWarnings(
       );
     }
     const prefecturePrefixes = matchedAreas
-      ?.map((a) => a.code?.slice(0, 2))
+      ?.map((a) => warningPrefecturePrefix(a.code))
       .filter((c): c is string => c !== undefined);
     const resolution = resolveMunicipalityQuery(
       parsed.data.municipalities,
       municipalityQuery,
       prefecturePrefixes?.length ? prefecturePrefixes : undefined,
     );
+    if (resolution.status !== "ok" && resolution.reason) {
+      return err(
+        "not-found",
+        `municipality scope unproven: ${resolution.message}。警報がないことを意味しません`,
+        parsed.source,
+        resolution.reason,
+      );
+    }
     if (resolution.status === "ambiguous" || resolution.status === "broad") {
       return err(
         "invalid-input",

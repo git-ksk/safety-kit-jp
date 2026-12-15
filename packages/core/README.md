@@ -87,9 +87,10 @@ if (warnings.ok) {
 // 広すぎる指定・同名で曖昧な指定は ambiguous-municipality エラー
 // （一致名とコード付き。コードなし同名が混ざる場合も曖昧。
 // area と併用すると都道府県で絞り込まれる）。
-// area と municipality の両指定で予報区に地域コードがない場合は
+// area と municipality の両指定で予報区の地域コードから県を判別できない場合は
 // 全国へ広げず area-code-missing エラー（不明。警報なしではない）。未知の市町村や市町村ブロックがない
-// 集約通報では、予報区単位の結果で代用せずエラーになる
+// 集約通報では、予報区単位の結果で代用せずエラーになる。
+// 県所属を確認できない市町村が名前に一致した場合も不明（municipality-code-missing）。
 const yokohama = await getWarnings({ municipality: "横浜市" });
 if (yokohama.ok) {
   for (const w of yokohama.data.municipalityWarnings ?? []) {
