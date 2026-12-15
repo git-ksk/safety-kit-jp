@@ -6552,6 +6552,162 @@ test("B2: monitor scope change holds old clearance after restart and return to t
   assert.deepEqual(delivered, []);
 });
 
+// B2 slice 5 (scope re-baseline acceptance): the invalidation and
+// same-bulletin retry behaviour above is pinned on the paths the
+// area-change test does not reach -- a switch during a warnings
+// outage, places/municipality/widening scope changes, a re-issue
+// and re-clear after returning, and a same-bulletin re-read after
+// a restart.
+const b2QueuedClear = async () => {
+  const { sink, delivered } = b2Sink();
+  const kanagawa = { area: "神奈川県" };
+  const base = await b2Cycle(null, sink, [heavyRain], "10", kanagawa);
+  sink.down = true;
+  const queued = await b2Cycle(base.nextState, sink, [], "11", kanagawa);
+  assert.equal(queued.nextState.pending[0].transition.direction, "cleared");
+  sink.down = false;
+  return { sink, delivered, kanagawa, state: queued.nextState };
+};
+const b2Restart = (state) => {
+  const restored = parseState(serializeState(state));
+  assert.equal(restored.ok, true);
+  return restored.data;
+};
+
+test("B2: scope change during a warnings outage still invalidates the old clear", async () => {
+  const { sink, delivered, kanagawa, state } = await b2QueuedClear();
+  // The switch cycle cannot fetch warnings (partial cycle): the
+  // re-baseline is still recorded, so the queued clear loses its
+  // generation instead of surviving until the scope returns.
+  const switched = await b2Cycle(state, sink, [], "12", {
+    area: "東京都",
+    fetchWarnings: failFetch(),
+  });
+  assert.equal(switched.status, "partial");
+  assert.equal(switched.configChanged, true);
+  assert.equal(switched.pendingNotifications, 1);
+  assert.equal(switched.nextState.pending[0].transition, undefined);
+  const back = await b2Cycle(b2Restart(switched.nextState), sink, [], "13", kanagawa);
+  const next = await b2Cycle(back.nextState, sink, [], "14", kanagawa);
+  assert.equal(next.pendingNotifications, 1);
+  assert.equal(next.nextState.pending[0].attempts, 1);
+  assert.deepEqual(delivered, []);
+});
+
+test("B2: places change and widening to nationwide invalidate the old clear", async () => {
+  {
+    const { sink, delivered, kanagawa, state } = await b2QueuedClear();
+    const places = [{ name: "自宅", lat: 35.44, lon: 139.64, area: "神奈川県" }];
+    const switched = await b2Cycle(state, sink, [], "12", {
+      places,
+      fetchWarnings: bulletinWarnings([], "2026-12-14T12:00:00+09:00", [kanagawaArea, tokyoArea]),
+    });
+    assert.equal(switched.configChanged, true);
+    assert.equal(switched.nextState.pending[0].transition, undefined);
+    const back = await b2Cycle(b2Restart(switched.nextState), sink, [], "13", kanagawa);
+    const next = await b2Cycle(back.nextState, sink, [], "14", kanagawa);
+    assert.equal(next.pendingNotifications, 1);
+    assert.equal(next.nextState.pending[0].attempts, 1);
+    assert.deepEqual(delivered, []);
+  }
+  {
+    // Widening to nationwide re-baselines too, even though the new
+    // bulletin covers the warning's area and shows it absent.
+    const { sink, delivered, state } = await b2QueuedClear();
+    const widened = await b2Cycle(state, sink, [], "12", {
+      fetchWarnings: bulletinWarnings([], "2026-12-14T12:00:00+09:00", [kanagawaArea, tokyoArea]),
+    });
+    assert.equal(widened.configChanged, true);
+    assert.equal(widened.nextState.pending[0].transition, undefined);
+    const next = await b2Cycle(b2Restart(widened.nextState), sink, [], "13");
+    assert.equal(next.pendingNotifications, 1);
+    assert.equal(next.nextState.pending[0].attempts, 1);
+    assert.deepEqual(delivered, []);
+  }
+});
+
+test("B2: switching to municipality mode invalidates the old clear", async () => {
+  const { sink, delivered, kanagawa, state } = await b2QueuedClear();
+  const municipalityBulletin = async () => ({
+    ok: true,
+    data: {
+      title: "気象警報・注意報（集約通報）",
+      reportDateTime: "2026-12-14T12:00:00+09:00",
+      warnings: [],
+      areas: [kanagawaArea],
+      municipalities: [{ name: "横浜市", code: "1410030" }],
+      municipalityWarnings: [],
+    },
+    source: warnSource,
+  });
+  const switched = await b2Cycle(state, sink, [], "12", {
+    municipality: "横浜市",
+    fetchWarnings: municipalityBulletin,
+  });
+  assert.equal(switched.configChanged, true);
+  assert.equal(switched.nextState.pending[0].transition, undefined);
+  const back = await b2Cycle(b2Restart(switched.nextState), sink, [], "13", kanagawa);
+  const next = await b2Cycle(back.nextState, sink, [], "14", kanagawa);
+  assert.equal(next.pendingNotifications, 1);
+  assert.equal(next.nextState.pending[0].attempts, 1);
+  assert.deepEqual(delivered, []);
+});
+
+test("B2: after returning to the original scope only the new clear is delivered", async () => {
+  const { sink, delivered, kanagawa, state } = await b2QueuedClear();
+  const switched = await b2Cycle(state, sink, [], "12", {
+    area: "東京都",
+    fetchWarnings: bulletinWarnings([], "2026-12-14T12:00:00+09:00", [tokyoArea, kanagawaArea]),
+  });
+  // Back in the original scope the warning is active again: the
+  // re-baseline stays silent and the invalidated old clear is
+  // dropped, never delivered.
+  const back = await b2Cycle(b2Restart(switched.nextState), sink, [heavyRain], "13", kanagawa);
+  assert.deepEqual(back.events, []);
+  assert.equal(back.pendingNotifications, 0);
+  assert.deepEqual(delivered, []);
+  // When it clears again under the restored scope, exactly that
+  // new clear is delivered, once.
+  const cleared = await b2Cycle(back.nextState, sink, [], "14", kanagawa);
+  assert.deepEqual(cleared.events.map((e) => e.kind), ["warning-cleared"]);
+  assert.deepEqual(delivered, ["解除: 神奈川県: 大雨警報"]);
+  const again = await b2Cycle(cleared.nextState, sink, [], "15", kanagawa);
+  assert.deepEqual(again.events, []);
+  assert.deepEqual(delivered, ["解除: 神奈川県: 大雨警報"]);
+});
+
+test("B2: same-bulletin re-read after restart retries only the queued clear", async () => {
+  {
+    // Same source, same report time, coverage proven, no
+    // contradiction: no new cleared event is created and the
+    // queued clear alone is retried, even across a restart.
+    const { sink, delivered, kanagawa, state } = await b2QueuedClear();
+    const reread = await b2Cycle(b2Restart(state), sink, [], "11", kanagawa);
+    assert.deepEqual(reread.events, []);
+    assert.equal(reread.pendingNotifications, 0);
+    assert.deepEqual(delivered, ["解除: 神奈川県: 大雨警報"]);
+  }
+  {
+    // A scope-change cycle that happens to re-read that same
+    // covering bulletin must not retry the clear: the re-baseline
+    // invalidates it first, and returning to the original scope
+    // on the same bulletin does not revive it.
+    const { sink, delivered, kanagawa, state } = await b2QueuedClear();
+    const switched = await b2Cycle(state, sink, [], "11", {
+      area: "東京都",
+      fetchWarnings: bulletinWarnings([], "2026-12-14T11:00:00+09:00", [tokyoArea, kanagawaArea]),
+    });
+    assert.equal(switched.configChanged, true);
+    assert.equal(switched.pendingNotifications, 1);
+    assert.equal(switched.nextState.pending[0].transition, undefined);
+    const back = await b2Cycle(b2Restart(switched.nextState), sink, [], "11", kanagawa);
+    assert.deepEqual(back.events, []);
+    assert.equal(back.pendingNotifications, 1);
+    assert.equal(back.nextState.pending[0].attempts, 1);
+    assert.deepEqual(delivered, []);
+  }
+});
+
 test("B2: pending issued superseded by a proven clear is dropped, clear delivered", async () => {
   const { sink, delivered } = b2Sink();
   const base = await b2Cycle(null, sink, [], "10");
