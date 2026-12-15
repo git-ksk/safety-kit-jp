@@ -959,6 +959,12 @@ function warningPrefecturePrefix(code: string | undefined): string | undefined {
     : undefined;
 }
 
+// Municipality codes in the bulletin are seven digits, unlike
+// forecast-area codes. An invalid shape proves no prefecture.
+function municipalityWarningPrefix(code: string | undefined): string | undefined {
+  return /^[0-9]{7}$/.test(code ?? "") ? warningPrefecturePrefix(code) : undefined;
+}
+
 /**
  * Prefecture prefix named by a place's forecast-area query when
  * the query itself is numeric (e.g. "14" or "140000"); a name
@@ -1009,7 +1015,8 @@ function warningPlaceNames(
       // the place's area is a numeric code.
       const resolved = resolvedMunicipalityCodes?.get(place.name);
       if (resolved) {
-        return w.areaCode !== undefined && resolved.has(w.areaCode);
+        return w.areaCode !== undefined &&
+          municipalityWarningPrefix(w.areaCode) !== undefined && resolved.has(w.areaCode);
       }
       // No resolution (direct diffState): match only what the
       // codes in hand prove. A numeric municipality query must be
@@ -1029,7 +1036,7 @@ function warningPlaceNames(
         if (w.areaCode === undefined || !w.areaCode.startsWith(municipality)) {
           return false;
         }
-        const warningPrefix = warningPrefecturePrefix(w.areaCode);
+        const warningPrefix = municipalityWarningPrefix(w.areaCode);
         if (warningPrefix === undefined) return false;
         if (/^\d+$/.test(place.area)) {
           return placeAreaPrefecturePrefix(place.area) === warningPrefix;
@@ -1040,7 +1047,7 @@ function warningPlaceNames(
       const areaPrefix = placeAreaPrefecturePrefix(place.area);
       return (
         areaPrefix !== undefined &&
-        warningPrefecturePrefix(w.areaCode) === areaPrefix
+        municipalityWarningPrefix(w.areaCode) === areaPrefix
       );
     })
     .map((place) => place.name);
@@ -5032,6 +5039,23 @@ export function diffState(
       warningsSuppressCleared = true;
     }
   }
+  // Without a bulletin master, a same-name municipality carrying
+  // an unproven code may still be the previous warning. Do not turn
+  // an identity gap into a release, or suppress unrelated sources.
+  const unknownMunicipalityNames = new Set(
+    places?.some((place) => place.municipality !== undefined)
+      ? warnings.filter((w) =>
+          w.granularity === "municipality" &&
+          municipalityWarningPrefix(w.areaCode) === undefined,
+        ).map((w) => w.areaName)
+      : [],
+  );
+  const directClearedKeys = unknownMunicipalityNames.size > 0 && prev
+    ? new Set(Object.entries(prev.warnings)
+        .filter(([, w]) => w.granularity !== "municipality" ||
+          !unknownMunicipalityNames.has(w.areaName))
+        .map(([key]) => key))
+    : undefined;
   const lang = options.lang ?? "ja";
   return [
     ...(warningsHeld
@@ -5042,6 +5066,7 @@ export function diffState(
           baseline: options.warningsBaseline,
           places,
           suppressCleared: warningsSuppressCleared,
+          clearedKeys: directClearedKeys,
         })),
     ...diffQuakes(prev, quakes, sources.quakes, {
       notifyInitial: options.notifyInitial,
@@ -6603,6 +6628,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   if (warningsRes.ok && (places || config.municipality)) {
     const data = warningsRes.data;
     const problems: string[] = [];
+    const upstreamScopeProblems: string[] = [];
     const masterOk = (
       master: WarningArea[] | undefined,
     ): master is WarningArea[] =>
@@ -6690,7 +6716,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
               const codeless = resolution.matched.filter(
                 (_, i) => prefixes[i] === undefined,
               );
-              problems.push(
+              upstreamScopeProblems.push(
                 `registered place "${place.name}": area-code-missing: ` +
                   `指定された予報区（${describeScope(codeless)}）に` +
                   `都道府県を特定できる地域コードがないため、` +
@@ -6742,7 +6768,8 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
               prefixes,
             );
             if (resolution.status !== "ok") {
-              problems.push(
+              const target = resolution.reason ? upstreamScopeProblems : problems;
+              target.push(
                 `registered place "${place.name}": ` +
                   (resolution.message ||
                     `municipality matches no municipality in the ` +
@@ -6752,7 +6779,9 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
               data.municipalityWarnings.some(
                 (w) =>
                   resolution.matched.some((a) => a.name === w.areaName) &&
-                  warningPrefecturePrefix(w.areaCode) === undefined,
+                  (municipalityWarningPrefix(w.areaCode) === undefined ||
+                    (prefixes.includes(municipalityWarningPrefix(w.areaCode) ?? "") &&
+                      !resolution.matched.some((a) => a.code === w.areaCode))),
               )
             ) {
               // A municipality warning naming the resolved
@@ -6764,12 +6793,12 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
               // advances past it. A same-named warning with a
               // usable code from another prefecture is proven
               // out-of-scope and stays quiet, as before.
-              problems.push(
+              upstreamScopeProblems.push(
                 `registered place "${place.name}": ` +
                   `municipality-code-missing: 市町村「${place.municipality}」` +
                   `（${describeScope(resolution.matched)}）と同名の` +
                   `市町村単位の警報・注意報に都道府県を特定できる` +
-                  `地域コードがなく、同一市町村か確認できません。` +
+                  `地域コードがないか照合結果と一致せず、同一市町村か確認できません。` +
                   `名前だけで一致させず、市町村単位の警報・注意報は` +
                   `不明として扱います（警報がないことを意味しません）`,
               );
@@ -6788,7 +6817,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
               );
             }
           }
-          if (problems.length === 0) {
+          if (problems.length === 0 && upstreamScopeProblems.length === 0) {
             selectedWarnings = [
               ...data.warnings,
               ...data.municipalityWarnings,
@@ -6807,23 +6836,23 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         }
       }
     }
-    if (problems.length > 0) {
+    if (problems.length > 0 || upstreamScopeProblems.length > 0) {
+      const needsConfiguration = !hasWarningsBaseline && problems.length > 0;
       // Loud partial failure, never a whole-cycle halt: warnings are
-      // not diffed or advanced this cycle. Before a warnings
-      // baseline, quakes are suppressed too (advancing them would
-      // baseline quakes while the warning scope silently never
-      // works); after a baseline quakes continue. Either way the
+      // not diffed or advanced this cycle. Only configuration
+      // problems suppress initial quakes; a bulletin anomaly
+      // does not affect other sources. Either way the
       // tsunami source still diffs/notifies/advances and pending
       // retries run: a scope typo must not silence tsunami/typhoon alerts.
       warningsDegraded = true;
       if (!failedSources.includes("warnings")) failedSources.push("warnings");
-      if (!hasWarningsBaseline) suppressWarningsQuakes = true;
+      if (needsConfiguration) suppressWarningsQuakes = true;
       errors.push(
-        `warnings scope verification failed: ${problems.join("; ")}` +
-          (hasWarningsBaseline
-            ? ""
-            : " (no warnings baseline yet: warnings/quakes not " +
-              "advanced this cycle, tsunami/typhoons still diff/notify)"),
+        `warnings scope verification failed: ${[...problems, ...upstreamScopeProblems].join("; ")}` +
+          (needsConfiguration
+            ? " (no warnings baseline yet: warnings/quakes not " +
+              "advanced this cycle, tsunami/typhoons still diff/notify)"
+            : ""),
       );
     }
   }

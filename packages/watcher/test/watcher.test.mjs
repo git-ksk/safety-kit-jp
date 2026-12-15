@@ -2951,6 +2951,14 @@ test("places: unproven municipality scope fails closed (B4 slice 6)", async () =
     assert.deepEqual(outcome.events, [], label);
     assert.equal(outcome.nextState.baselined.warnings, false, label);
   }
+  const firstWithQuake = await pollOnce({
+    prev: null, sinks: [], places: [tokyoPlace], notifyInitial: true,
+    fetchWarnings: fetchWith([{ name: "東京都" }], [fuchuTokyo]),
+    fetchQuakes: okQuakes([quake1]), log: () => {},
+  });
+  assert.equal(firstWithQuake.status, "partial");
+  assert.deepEqual(firstWithQuake.events.map((e) => e.kind), ["quake-new"]);
+  assert.equal(firstWithQuake.nextState.baselined.warnings, false);
   // After a baseline, a codeless-area bulletin degrades to
   // partial and keeps the warnings snapshot (never an all-clear,
   // never a nationwide match).
@@ -3037,6 +3045,28 @@ test("places: unproven municipality scope fails closed (B4 slice 6)", async () =
   assert.equal(scoped.length, 1);
   assert.match(scoped[0].title, /府中市（コード 1320620）: 大雨警報/);
   assert.deepEqual(scoped[0].places, ["自宅"]);
+  const active = snapshotState([fuchuTokyo], []);
+  for (const areaCode of ["9900010", "130000", "340000"]) {
+    const next = [{ ...fuchuTokyo, areaCode }];
+    assert.deepEqual(
+      diffState(active, next, [quake1], sources, { places: [codedAreaPlace] })
+        .map((e) => e.kind),
+      ["quake-new"],
+    );
+    const before = await pollOnce({
+      prev: null, sinks: [], places: [tokyoPlace],
+      fetchWarnings: fetchWith(codedAreas, [fuchuTokyo]),
+      fetchQuakes: okQuakes([]), log: () => {},
+    });
+    const after = await pollOnce({
+      prev: before.nextState, sinks: [], places: [tokyoPlace],
+      fetchWarnings: fetchWith(codedAreas, next),
+      fetchQuakes: okQuakes([quake1]), log: () => {},
+    });
+    assert.equal(after.status, "partial");
+    assert.deepEqual(after.events.map((e) => e.kind), ["quake-new"]);
+    assert.deepEqual(after.nextState.warnings, before.nextState.warnings);
+  }
   // A numeric municipality code identifies the target even with
   // a name-only area; the other prefecture's same name is out.
   const byCode = diffState(null, [fuchuHiroshima, fuchuTokyo], [], sources, {
