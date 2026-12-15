@@ -615,24 +615,37 @@ test("warnings --municipality typo is an error, never an all-clear", () => {
 });
 
 test("warnings shows bulletin age and municipality-unknown partial failure", () => {
-  // The mock bulletin reports 2026-12-09T08:30+09:00 and retrieval
-  // is now, so the age line must show whole days, in each language.
-  // The bulletin states no expiry; none is invented.
-  const ja = run(["warnings"], { scenario: "ok" });
+  const old = {
+    scenario: "ok",
+    env: { SKJ_CLI_TEST_NOW: "2026-12-11T10:30:00+09:00" },
+  };
+  const ja = run(["warnings"], old);
   assert.equal(ja.status, 0, ja.stderr);
-  assert.match(ja.stdout, /電文の古さ: 発表から取得まで約\d+日/);
-  assert.match(ja.stdout, /有効期限の記載はありません/);
-  // Municipality data present: no partial-failure note.
+  assert.match(ja.stdout, /電文の古さ: 発表から取得まで約2日2時間/);
+  assert.match(ja.stdout, /有効期限は判定していません/);
   assert.doesNotMatch(ja.stdout, /市町村単位の警報・注意報は不明/);
 
-  const en = run(["warnings", "--lang", "en"], { scenario: "ok" });
+  const en = run(["warnings", "--lang", "en"], old);
   assert.equal(en.status, 0, en.stderr);
-  assert.match(en.stdout, /Bulletin age at retrieval: about \d+d/);
+  assert.match(en.stdout, /Bulletin age at retrieval: about 2d 2h/);
   assert.doesNotMatch(en.stdout, /municipality-level warnings\/advisories are unknown/);
 
-  const easy = run(["warnings", "--lang", "easy"], { scenario: "ok" });
+  const easy = run(["warnings", "--lang", "easy"], old);
   assert.equal(easy.status, 0, easy.stderr);
-  assert.match(easy.stdout, /発表から取得まで約\d+日/);
+  assert.match(easy.stdout, /発表から取得まで約2日2時間/);
+
+  for (const [clock, expected] of [
+    ["08:29:59", /鮮度は不明/],
+    ["08:30:59", /発表から取得まで1分未満/],
+    ["09:31:00", /発表から取得まで約1時間1分/],
+  ]) {
+    const result = run(["warnings"], {
+      scenario: "ok",
+      env: { SKJ_CLI_TEST_NOW: `2026-12-09T${clock}+09:00` },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, expected);
+  }
 
   // No municipality block: forecast-area results still print, but
   // municipality-level status is named unknown, never an all-clear
@@ -664,6 +677,20 @@ test("warnings shows bulletin age and municipality-unknown partial failure", () 
     /municipality-level warnings\/advisories are unknown/,
   );
   assert.match(enNoMuni.stdout, /does not mean there are no municipality-level warnings/);
+
+  for (const [lang, expected] of [
+    ["ja", /この電文の予報区単位では、該当する警報・注意報はありません/],
+    ["easy", /広い地域（予報区）の結果で代わりにはしません/],
+    ["en", /No matching warnings or advisories at forecast-area level in this bulletin/],
+  ]) {
+    const result = run(["warnings", "--area", "上川", "--lang", lang], {
+      scenario: "warnings-no-municipality",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /上川地方/);
+    assert.match(result.stdout, expected);
+    assert.doesNotMatch(result.stdout, /県ごとの結果/);
+  }
 
   // Asking for municipality data that is unavailable stays an
   // error (exit 1), distinct from the partial success above.

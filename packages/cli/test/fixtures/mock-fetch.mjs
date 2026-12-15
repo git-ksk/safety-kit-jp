@@ -45,6 +45,23 @@ import { deflateSync } from "node:zlib";
 
 const scenario = process.env.SKJ_CLI_TEST_SCENARIO ?? "ok";
 const requestLog = process.env.SKJ_CLI_TEST_REQUEST_LOG;
+// Opt-in child-process clock for bulletin-age assertions; leave
+// all other scenarios and explicit timestamps unchanged.
+const fixedNow = process.env.SKJ_CLI_TEST_NOW;
+if (fixedNow !== undefined) {
+  const now = Date.parse(fixedNow);
+  if (!Number.isFinite(now)) throw new Error("invalid SKJ_CLI_TEST_NOW");
+  globalThis.Date = new Proxy(Date, {
+    construct(target, args, newTarget) {
+      return Reflect.construct(target, args.length ? args : [now], newTarget);
+    },
+    apply(target) { return new target(now).toString(); },
+    get(target, key, receiver) {
+      return key === "now" ? () => now : Reflect.get(target, key, receiver);
+    },
+  });
+}
+
 
 function logRequest(method, url) {
   if (requestLog) {

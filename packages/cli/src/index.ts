@@ -797,8 +797,8 @@ function langOpt(opts: Map<string, string>): WarningLocale | undefined {
 
 /**
  * Age of the warnings bulletin at retrieval (report time ->
- * retrieval time), as a display line. The aggregate bulletin
- * carries no ValidDateTime, so no expiry verdict is invented: the
+ * retrieval time), as a display line. This does not determine
+ * the expiry or current validity of individual warnings: the
  * elapsed time itself is shown so an old bulletin whose "no
  * warnings" would otherwise read as a current all-clear is
  * visible as old. A report time after the retrieval time (clock
@@ -842,7 +842,7 @@ function warningsBulletinAgeLine(
             : "less than a minute";
     return (
       `Bulletin age at retrieval: ${age} (report time to retrieval ` +
-      "time; the bulletin states no expiry time)."
+      "time; this does not determine when warnings expire)."
     );
   }
   const age =
@@ -856,7 +856,7 @@ function warningsBulletinAgeLine(
   return lang === "easy"
     ? `このお知らせは、発表から取得まで${age}たっています。`
     : `電文の古さ: 発表から取得まで${age}` +
-        "（電文に有効期限の記載はありません）。";
+        "（個々の警報・注意報の有効期限は判定していません）。";
 }
 
 /**
@@ -882,7 +882,7 @@ function municipalityUnknownLine(
   if (lang === "easy") {
     return (
       "※市や町ごとの警報・注意報は分かりません。" +
-      "県ごとの結果で代わりにはしません。" +
+      "広い地域（予報区）の結果で代わりにはしません。" +
       "警報・注意報がないという意味ではありません。"
     );
   }
@@ -1180,6 +1180,10 @@ export async function main(
       res.data.municipalityWarnings === undefined
         ? municipalityUnknownLine(res.data.municipalityUnavailableReason, lang)
         : undefined;
+    const forecastOnlyZero =
+      lang === "en"
+        ? "No matching warnings or advisories at forecast-area level in this bulletin."
+        : "この電文の予報区単位では、該当する警報・注意報はありません。";
     // Severity-first retention for --limit (special > warning >
     // unknown > advisory, kept items in source order): source-order
     // slicing could hide a late-bulletin special warning behind
@@ -1242,7 +1246,9 @@ export async function main(
         }
         if (localized.length === 0) {
           console.log(
-            lang === "en"
+            municipalityUnknown && section.granularity === "forecast-area"
+              ? forecastOnlyZero
+              : lang === "en"
               ? section.matchedNames
                 ? section.granularity === "municipality"
                   ? `No warnings or advisories for ${section.matchedNames} (municipality level).`
@@ -1295,7 +1301,9 @@ export async function main(
       }
       if (list.length === 0) {
         console.log(
-          section.matchedNames
+          municipalityUnknown && section.granularity === "forecast-area"
+            ? forecastOnlyZero
+            : section.matchedNames
             ? section.granularity === "municipality"
               ? `対象市町村（${section.matchedNames}）に該当する警報・注意報はありません。`
               : `対象地域（${section.matchedNames}）に該当する警報・注意報はありません。`
@@ -2318,7 +2326,7 @@ export async function main(
           `出典: ${outcome.sources.warnings.name} ${outcome.sources.warnings.url}` +
             ` / 取得時刻: ${outcome.sources.warnings.retrievedAt}` +
             (outcome.sources.warnings.publishedAt
-              ? ` / 発表時刻: ${outcome.sources.warnings.publishedAt}`
+              ? ` / 電文の発表時刻: ${outcome.sources.warnings.publishedAt}`
               : ""),
         );
       }
