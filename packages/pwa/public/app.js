@@ -1172,6 +1172,7 @@ function onGeolocate() {
       // manual choice to a new GPS position without confirmation.
       els.prefecture.value = "";
       loaded = null;
+      showPrefectureFreshnessForSelection();
       setStatus(els.dataStatus, "都道府県を選択してください。保存済みデータはそのまま使えます。");
       setStatus(els.refreshStatus, "");
       invalidateSearchResults();

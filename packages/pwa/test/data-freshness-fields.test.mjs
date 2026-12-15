@@ -15,6 +15,7 @@ class Element {
   children = [];
   events = new Map();
   classList = { toggle() {} };
+  focus() {};
   append(...nodes) { this.children.push(...nodes); this.childElementCount = this.children.length; }
   replaceChildren(...nodes) { this.children = [...nodes]; this.childElementCount = this.children.length; }
   addEventListener(type, handler) { this.events.set(type, handler); }
@@ -100,6 +101,19 @@ test("late manifest success does not erase the loaded prefecture stale warning",
   await el("prefecture").emit("change");
   assert.match(el("prefecture-data-date").textContent, /神奈川県データの取得日: 2005-01-01/);
   assert.match(el("prefecture-data-date").textContent, /30日より前のデータです/);
+
+  // GPS success resets the selection programmatically, without firing change.
+  const manifestBeforeGps = el("manifest-date").textContent;
+  navigator.geolocation = {
+    getCurrentPosition(onSuccess) {
+      onSuccess({ coords: { latitude: 43.06, longitude: 141.35, accuracy: 10 } });
+    },
+  };
+  await el("geolocate").emit("click");
+  assert.equal(el("prefecture").value, "");
+  assert.match(el("prefecture-data-date").textContent, /都道府県.*取得日: 不明/);
+  assert.doesNotMatch(el("prefecture-data-date").textContent, /2005-01-01|神奈川県|30日より前/);
+  assert.equal(el("manifest-date").textContent, manifestBeforeGps);
 });
 
 test("late manifest failure does not erase the loaded prefecture stale warning", async () => {
