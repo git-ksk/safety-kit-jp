@@ -308,6 +308,11 @@ function warningBulletinAgeLine(
  * all-clear and never silently substituted by the coarser
  * granularity. Mirrors the CLI `warnings` display (B4 slice 4).
  */
+export function isWarningMunicipalityReason(value: unknown): value is string {
+  return typeof value === "string" && value.trim() !== "" &&
+    value.length <= 200 && !/[\u0000-\u001f\u007f]/.test(value);
+}
+
 function municipalityUnknownLine(
   reason: string,
   locale: WarningLocale,
@@ -376,9 +381,7 @@ function formatEventMessageParts(
   if (
     event.municipalityUnknown !== undefined &&
     (event.kind !== "warning-new" && event.kind !== "warning-cleared" ||
-      typeof event.municipalityUnknown !== "string" ||
-      event.municipalityUnknown.trim() === "" ||
-      /[\u0000-\u001f\u007f]/.test(event.municipalityUnknown))
+      !isWarningMunicipalityReason(event.municipalityUnknown))
   ) {
     throw new TypeError(
       "event.municipalityUnknown must be a non-empty reason string " +
@@ -414,7 +417,14 @@ function formatEventMessageParts(
         : summarizePlaces(event.places, locale, placesLimit);
     tail.push(`${labels.places}: ${names}`);
   }
-  if (event.occurredAt) tail.push(`${labels.time}: ${event.occurredAt}`);
+  if (event.occurredAt) {
+    const timeLabel = event.kind !== "warning-cleared" ? labels.time : {
+      ja: "元の警報・注意報の発表時刻",
+      easy: "もとの警報・注意報を出した時刻",
+      en: "Original warning/advisory announcement",
+    }[locale];
+    tail.push(`${timeLabel}: ${event.occurredAt}`);
+  }
   tail.push(`${labels.source}: ${event.source.name} ${event.source.url}`);
   tail.push(`${labels.retrieved}: ${event.source.retrievedAt}`);
   // Bulletin age / partial-bulletin notes ride in the tail, which
@@ -1014,7 +1024,15 @@ export function createMacOsSink(
       try {
         const parts = formatEventMessageParts(event);
         title = parts.title;
-        body = `${parts.body}\n${parts.tail}`;
+        const partial = event.municipalityUnknown !== undefined
+          ? event.locale === "en"
+            ? "Municipality-level status unknown."
+            : event.locale === "easy"
+              ? "市や町ごとの警報・注意報は分かりません。"
+              : "市町村単位は不明です。"
+          : undefined;
+        body = [partial, parts.body, parts.tail]
+          .filter((line) => line !== undefined).join("\n");
       } catch (e) {
         return sinkErr(
           `macOS notification failed: ${(e as Error)?.message ?? String(e)}`,

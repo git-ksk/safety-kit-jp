@@ -39,6 +39,7 @@ import {
   isNotificationUrgency,
   isValidSinkDestinationId,
   isValidAttribution,
+  isWarningMunicipalityReason,
   type NotificationSink,
   type NotificationUrgency,
   type WatchEvent,
@@ -5006,9 +5007,7 @@ export function diffState(
   }
   if (
     options.warningsMunicipalityUnknown !== undefined &&
-    (typeof options.warningsMunicipalityUnknown !== "string" ||
-      options.warningsMunicipalityUnknown.trim() === "" ||
-      CONTROL_CHARS.test(options.warningsMunicipalityUnknown))
+    !isWarningMunicipalityReason(options.warningsMunicipalityUnknown)
   ) {
     throw new TypeError(
       "options.warningsMunicipalityUnknown must be a non-empty " +
@@ -5733,9 +5732,7 @@ export function parseState(text: string): Result<WatchState> {
         // non-empty reason on a warning event, fail-closed.
         (event.municipalityUnknown !== undefined &&
           (event.kind !== "warning-new" && event.kind !== "warning-cleared" ||
-            typeof event.municipalityUnknown !== "string" ||
-            event.municipalityUnknown.trim() === "" ||
-            CONTROL_CHARS.test(event.municipalityUnknown))) ||
+            !isWarningMunicipalityReason(event.municipalityUnknown))) ||
         (event.locale !== undefined &&
           !["ja", "easy", "en"].includes(event.locale)) ||
         // Absent urgency is a legacy state file and stays valid;
@@ -7351,19 +7348,30 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     : undefined;
   const warningsMunicipalityUnknown =
     warningsRes.ok && warningsRes.data.municipalityWarnings === undefined
-      ? municipalityReason?.trim() &&
-          municipalityReason.length <= 200 &&
-          !CONTROL_CHARS.test(municipalityReason)
+      ? isWarningMunicipalityReason(municipalityReason)
         ? municipalityReason
         : // A malformed/overlong injected reason must not break
           // notification formatting; the generic reason still
           // states the unknown truthfully.
           "集約通報に市町村等ブロックがありません"
       : undefined;
+  const warningAttribution: SourceInfo | undefined = warningsRes.ok ? (() => {
+    const { publishedAt, ...source } = warningsRes.source;
+    const fromBulletin = warningsRes.data.reportDateTime;
+    // A supplied fetcher can disagree with its source metadata.
+    // A conflict is not proof of freshness. Render one consistent
+    // timestamp (or none) in all notices and summaries.
+    if (fromBulletin !== undefined && publishedAt !== undefined &&
+        Date.parse(fromBulletin) !== Date.parse(publishedAt)) return source;
+    const reportDateTime = fromBulletin ?? publishedAt;
+    return reportDateTime !== undefined && Number.isFinite(Date.parse(reportDateTime))
+      ? { ...source, publishedAt: reportDateTime }
+      : source;
+  })() : undefined;
   const events: WatchEvent[] = [];
-  if (warningsUsable) {
+  if (warningsUsable && warningAttribution) {
     events.push(
-      ...diffWarnings(options.prev, warnings, warningsRes.source, {
+      ...diffWarnings(options.prev, warnings, warningAttribution, {
         notifyInitial: options.notifyInitial,
         lang: options.lang,
         baseline: warningsBaseline,
@@ -8082,7 +8090,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     errors,
     nextState: options.dryRun ? options.prev : fresh,
     sources: {
-      ...(warningsUsable ? { warnings: warningsRes.source } : {}),
+      ...(warningsUsable && warningAttribution ? { warnings: warningAttribution } : {}),
       ...(quakesUsable ? { quakes: quakesRes.source } : {}),
       ...(tsunamiRes.ok ? { tsunami: tsunamiRes.source } : {}),
       ...(typhoonsRes?.ok ? { typhoons: typhoonsRes.source } : {}),
@@ -8100,15 +8108,13 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         }
       : {}),
     warningsCount: warningsUsable ? warnings.length : 0,
-    ...(warningsRes.ok
+    ...(warningAttribution
       ? {
           warningsBulletin: {
-            ...(typeof warningsRes.data.reportDateTime === "string"
-              ? { reportDateTime: warningsRes.data.reportDateTime }
-              : warningsRes.source.publishedAt !== undefined
-                ? { reportDateTime: warningsRes.source.publishedAt }
-                : {}),
-            retrievedAt: warningsRes.source.retrievedAt,
+            ...(warningAttribution.publishedAt !== undefined
+              ? { reportDateTime: warningAttribution.publishedAt }
+              : {}),
+            retrievedAt: warningAttribution.retrievedAt,
             ...(warningsMunicipalityUnknown !== undefined
               ? { municipalityUnknown: warningsMunicipalityUnknown }
               : {}),

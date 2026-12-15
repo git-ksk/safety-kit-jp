@@ -7520,6 +7520,7 @@ test("B4 slice 7: municipality-unknown rides the event into every sink incl. mac
   assert.match(calls[0].args[3], /取得時刻: 2026-12-09T00:00:00\.000Z/);
   assert.match(calls[0].args[3], /電文の古さ: .*約9時間/);
   assert.match(calls[0].args[3], /市町村単位の警報・注意報は不明/);
+  assert.match(calls[0].args[3], /^市町村単位は不明です。/);
   assert.match(calls[0].args[3], /公式の緊急速報の代替ではありません/);
   // Still argv-only, never interpolated into the script.
   assert.doesNotMatch(calls[0].args[1], /大雨警報/);
@@ -7553,6 +7554,16 @@ test("B4 slice 7: municipality-unknown rides the event into every sink incl. mac
     (await badMac.send({ ...event, municipalityUnknown: "" })).ok,
     false,
   );
+
+  assert.throws(() => formatEventMessage({ ...event, municipalityUnknown: "x".repeat(201) }), TypeError);
+  const [cleared] = diffState(snapshotState([heavyRain], []), [], [], sources);
+  for (const [locale, expected] of [
+    ["ja", /元の警報・注意報の発表時刻: 2026-12-09T00:00:00/],
+    ["easy", /もとの警報・注意報を出した時刻: 2026-12-09T00:00:00/],
+    ["en", /Original warning\/advisory announcement: 2026-12-09T00:00:00/],
+  ]) {
+    assert.match(formatEventMessage({ ...cleared, locale }), expected);
+  }
 
   // Pending round-trip keeps the note; corrupt values reject.
   const pendingState = {
@@ -7698,6 +7709,29 @@ test("B4 slice 7: pollOnce stamps municipality-unknown and outcome bulletin; cle
     malformedReason.warningsBulletin.municipalityUnknown,
     "集約通報に市町村等ブロックがありません",
   );
+});
+
+test("warning event and summary share bulletin time, or both show unknown on conflict", async () => {
+  const time = "2026-12-09T08:30:00+09:00";
+  for (const publishedAt of [undefined, "2026-12-08T23:30:00Z", "2026-12-09T10:59:00+09:00"]) {
+    const conflict = publishedAt === "2026-12-09T10:59:00+09:00";
+    const cycle = await pollOnce({
+      prev: null, sinks: [], notifyInitial: true,
+      fetchWarnings: async () => ({
+        ok: true,
+        data: { title: "気象警報・注意報", warnings: [heavyRain], reportDateTime: time },
+        source: { ...warnSource, publishedAt, retrievedAt: "2026-12-09T11:00:00+09:00" },
+      }),
+      fetchQuakes: okQuakes([]),
+    });
+    const event = cycle.events.find((e) => e.kind === "warning-new");
+    assert.ok(event);
+    const expected = conflict ? undefined : time;
+    assert.equal(cycle.warningsBulletin.reportDateTime, expected);
+    assert.equal(cycle.sources.warnings.publishedAt, expected);
+    assert.equal(event.source.publishedAt, expected);
+    assert.match(formatEventMessage(event), conflict ? /鮮度.*不明/ : /約2時間30分/);
+  }
 });
 
 test("B4 slice 7: watchLoop cycle summary shows bulletin age and municipality unknown", async () => {
