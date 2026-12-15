@@ -415,38 +415,32 @@ const WATCH_SCALE_LABELS: Record<number, string> = {
   70: "震度7",
 };
 
+const WATCH_MAX_SCALE = Math.max(...QUAKE_SCALES);
+
 function watchMinScaleLabel(scale: number): string {
-  return `${WATCH_SCALE_LABELS[scale] ?? `scale ${scale}`}（scale ${scale}）以上`;
+  const firstMatchingScale = Math.min(...QUAKE_SCALES.filter((s) => s >= scale));
+  const label = WATCH_SCALE_LABELS[firstMatchingScale];
+  return firstMatchingScale === scale
+    ? `${label}（scale ${scale}）以上`
+    : `${label}以上（指定閾値: scale ${scale}）`;
 }
 
-/**
- * Parse watch --min-scale, keeping every legacy threshold that named
- * a real intensity exactly as before (values below 10 were multiplied
- * by 10, so 5 meant 震度5強 / scale 50 and 4.5 meant 震度5弱 /
- * scale 45; values of 10 and up were taken as P2P scale values), but
- * rejecting inputs whose effective threshold is not a real intensity
- * (8 -> 80, 46, 999, 0.5 -> 5). Those used to start a watcher that
- * could never notify for any quake, which reads as "no quakes"
- * instead of a usage error. Unlike `quakes`, the ambiguous bare 5/6
- * stay accepted here for compatibility, so callers must show the
- * effective threshold (watchMinScaleLabel) at startup.
- */
+/** Keep the legacy numeric threshold (including values between real
+ * intensities) for filtering and persisted state. Only a threshold
+ * above the maximum can never match any known quake intensity. */
 function watchMinScaleOpt(opts: Map<string, string>): NumOpt {
   const parsed = numOpt(opts, "min-scale", { min: 0, exclusiveMin: true });
   if (!parsed.ok || parsed.value === undefined) return parsed;
   const v = parsed.value;
   const effective = v >= 10 ? v : v * 10;
-  if ((QUAKE_SCALES as readonly number[]).includes(effective)) {
-    return { ok: true, value: effective };
-  }
+  if (effective <= WATCH_MAX_SCALE) return { ok: true, value: effective };
   return {
     ok: false,
     error:
       `不明な数値: --min-scale ${opts.get("min-scale")}` +
-      `（震度1〜7、またはP2P scale値 ${QUAKE_SCALES.join("/")} で` +
-      "指定してください。watch では従来どおり 5 は震度5強（scale 50）、" +
-      "6 は震度6強（scale 60）として扱います。" +
-      "震度5弱は45、6弱は55です）",
+      `（換算後の閾値は scale ${WATCH_MAX_SCALE} 以下で指定してください。` +
+      "watch では従来どおり 5 は震度5強（scale 50）、" +
+      "6 は震度6強（scale 60）として扱います）",
   };
 }
 
@@ -635,8 +629,8 @@ partial として他の通知を続け、台風の状態は不明と表示しま
 watch の --min-scale は地震通知の最小震度です。震度1〜7（従来どおり
 5 は震度5強、6 は震度6強）またはP2P scale値（10/20/30/40/45/50/55/60/70。
 震度5弱は45、6弱は55）で指定します。実効値は起動時と --once の要約に
-表示します。震度として存在しない値（8、46、999など）は起動前に
-エラーになり、地震が来ても通知されない監視を黙って始めません。
+表示します。従来の中間値も使えます（例: 46は震度5強以上）。
+換算後にscale 70を超える値（8、80、999など）は起動前にエラーになります。
 quakes の --min-scale は曖昧な 5 / 6 を従来どおり拒否します。
 --place は登録地点（自宅・実家・職場など）で、複数回指定できます。
 形式は --place 自宅,35.4657,139.6223,神奈川,50 のように
@@ -2081,8 +2075,8 @@ export async function main(
       console.error(`エラー (${interval.error.kind}): ${interval.error.message}`);
       return 2;
     }
-    // Keep every legacy watcher threshold that named a real intensity
-    // (bare 5 = 震度5強) but reject thresholds no quake can reach
+    // Preserve reachable legacy thresholds, including intermediate
+    // values (bare 5 = 震度5強), but reject thresholds no quake can reach
     // before any fetch or state access (B4).
     const minScaleParsed = watchMinScaleOpt(opts);
     if (!minScaleParsed.ok) {

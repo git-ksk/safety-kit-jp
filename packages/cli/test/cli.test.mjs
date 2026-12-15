@@ -1061,7 +1061,7 @@ test("watch preserves the legacy --min-scale 5 threshold", (t) => {
 });
 
 test("watch --min-scale rejects thresholds no quake can reach, before any fetch", (t) => {
-  for (const value of ["8", "9", "46", "65", "80", "999", "0", "-1", "0.5", "4.55", "abc"]) {
+  for (const value of ["8", "9", "70.01", "80", "999", "0", "-1", "abc"]) {
     const state = stateDir(t);
     const r = run(
       ["watch", "--once", "--dry-run", "--min-scale", value, "--state", state],
@@ -1096,6 +1096,31 @@ test("watch --min-scale keeps legacy 4.5/6 and scale values, showing the effecti
   );
   assert.equal(byScale.status, 0, byScale.stderr);
   assert.match(byScale.stdout, /地震 1件（最小震度: 震度5弱（scale 45）以上）/);
+});
+
+test("watch --min-scale preserves intermediate thresholds and the inclusive upper bound", (t) => {
+  for (const [value, summary] of [
+    ["0.5", "地震 3件（最小震度: 震度1以上（指定閾値: scale 5））"],
+    ["46", "地震 0件（最小震度: 震度5強以上（指定閾値: scale 46））"],
+    ["65", "地震 0件（最小震度: 震度7以上（指定閾値: scale 65））"],
+    ["70", "地震 0件（最小震度: 震度7（scale 70）以上）"],
+  ]) {
+    const r = run(
+      ["watch", "--once", "--dry-run", "--min-scale", value, "--state", stateDir(t)],
+      { scenario: "ok" },
+    );
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(r.stdout.includes(summary), r.stdout);
+  }
+});
+
+test("watch rejects an out-of-range threshold in daemon mode before side effects", (t) => {
+  const state = stateDir(t);
+  const r = run(["watch", "--min-scale", "8", "--state", state], { scenario: "ok" });
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(r.stderr, /不明な数値: --min-scale/);
+  assert.deepEqual(r.requests, []);
+  assert.equal(existsSync(state), false);
 });
 
 test("watch --once --municipality watches municipality level only", (t) => {
