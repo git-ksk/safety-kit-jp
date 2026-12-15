@@ -796,6 +796,104 @@ function langOpt(opts: Map<string, string>): WarningLocale | undefined {
 }
 
 /**
+ * Age of the warnings bulletin at retrieval (report time ->
+ * retrieval time), as a display line. The aggregate bulletin
+ * carries no ValidDateTime, so no expiry verdict is invented: the
+ * elapsed time itself is shown so an old bulletin whose "no
+ * warnings" would otherwise read as a current all-clear is
+ * visible as old. A report time after the retrieval time (clock
+ * skew) is named as such instead of a negative age. Undefined
+ * when either timestamp is unparseable (core already rejects
+ * bulletins without a parseable report time; this guards
+ * hand-built data).
+ */
+function warningsBulletinAgeLine(
+  reportDateTime: string | undefined,
+  retrievedAt: string,
+  lang: WarningLocale,
+): string | undefined {
+  const reportMs = Date.parse(reportDateTime ?? "");
+  const retrievedMs = Date.parse(retrievedAt);
+  if (!Number.isFinite(reportMs) || !Number.isFinite(retrievedMs)) {
+    return undefined;
+  }
+  const ageMs = retrievedMs - reportMs;
+  if (ageMs < 0) {
+    return lang === "en"
+      ? "Note: the bulletin report time is later than the retrieval " +
+          "time (possible clock skew); treat its freshness as unknown."
+      : lang === "easy"
+        ? "※発表の時刻が取得の時刻より後です。新しいかどうか分かりません。"
+        : "※発表時刻が取得時刻より未来です（時刻のずれの可能性）。" +
+            "鮮度は不明として扱ってください。";
+  }
+  const totalMinutes = Math.floor(ageMs / 60000);
+  const days = Math.floor(totalMinutes / 1440);
+  const hours = Math.floor((totalMinutes % 1440) / 60);
+  const minutes = totalMinutes % 60;
+  if (lang === "en") {
+    const age =
+      days > 0
+        ? `about ${days}d${hours ? ` ${hours}h` : ""}`
+        : hours > 0
+          ? `about ${hours}h${minutes ? ` ${minutes}m` : ""}`
+          : totalMinutes > 0
+            ? `about ${minutes}m`
+            : "less than a minute";
+    return (
+      `Bulletin age at retrieval: ${age} (report time to retrieval ` +
+      "time; the bulletin states no expiry time)."
+    );
+  }
+  const age =
+    days > 0
+      ? `約${days}日${hours ? `${hours}時間` : ""}`
+      : hours > 0
+        ? `約${hours}時間${minutes ? `${minutes}分` : ""}`
+        : totalMinutes > 0
+          ? `約${minutes}分`
+          : "1分未満";
+  return lang === "easy"
+    ? `このお知らせは、発表から取得まで${age}たっています。`
+    : `電文の古さ: 発表から取得まで${age}` +
+        "（電文に有効期限の記載はありません）。";
+}
+
+/**
+ * Partial-failure note for a bulletin whose municipality block is
+ * absent or unusable: forecast-area results still print, but
+ * municipality-level status is unknown -- never an all-clear and
+ * never silently substituted by the coarser granularity. (With
+ * --municipality, core errors instead, so this line only appears
+ * when municipality data was not requested.)
+ */
+function municipalityUnknownLine(
+  reason: string | undefined,
+  lang: WarningLocale,
+): string {
+  if (lang === "en") {
+    return (
+      "Note: municipality-level warnings/advisories are unknown " +
+      "(the bulletin carried no usable municipality block). " +
+      "Forecast-area results are not a substitute; this does not " +
+      "mean there are no municipality-level warnings."
+    );
+  }
+  if (lang === "easy") {
+    return (
+      "※市や町ごとの警報・注意報は分かりません。" +
+      "県ごとの結果で代わりにはしません。" +
+      "警報・注意報がないという意味ではありません。"
+    );
+  }
+  return (
+    `※ 市町村単位の警報・注意報は不明です（${reason ?? "集約通報に市町村等ブロックがありません"}）。` +
+    "予報区単位の結果で代用していません。" +
+    "市町村単位で警報・注意報がないことを意味しません。"
+  );
+}
+
+/**
  * Unified attribution/disclaimer footer for every output path.
  * Success and empty-result paths print the general disclaimer, the
  * source, and the retrieval/data timestamp; error paths that
@@ -1073,6 +1171,15 @@ export async function main(
       });
     }
     const multiSection = sections.length > 1;
+    const bulletinAgeLine = warningsBulletinAgeLine(
+      res.data.reportDateTime,
+      res.source.retrievedAt,
+      lang,
+    );
+    const municipalityUnknown =
+      res.data.municipalityWarnings === undefined
+        ? municipalityUnknownLine(res.data.municipalityUnavailableReason, lang)
+        : undefined;
     // Severity-first retention for --limit (special > warning >
     // unknown > advisory, kept items in source order): source-order
     // slicing could hide a late-bulletin special warning behind
@@ -1116,6 +1223,7 @@ export async function main(
           ? `JMA warnings/advisories (reported: ${res.data.reportDateTime ?? "unknown"})`
           : `気象庁のお知らせ（発表: ${res.data.reportDateTime ?? "不明"}）`,
       );
+      if (bulletinAgeLine) console.log(bulletinAgeLine);
       for (const section of sections) {
         const selection = selectWarningsForLimit(section.items, limit);
         const localized = formatWarnings(selection.items, lang);
@@ -1155,6 +1263,7 @@ export async function main(
           console.log(omittedNote(selection));
         }
       }
+      if (municipalityUnknown) console.log(municipalityUnknown);
       console.log(LOCALIZED_WARNINGS_DISCLAIMER[lang]);
       console.log(
         lang === "en"
@@ -1169,6 +1278,7 @@ export async function main(
       return 0;
     }
     console.log(`${res.data.title} (発表: ${res.data.reportDateTime ?? "不明"})`);
+    if (bulletinAgeLine) console.log(bulletinAgeLine);
     for (const section of sections) {
       const selection = selectWarningsForLimit(section.items, limit);
       const list = selection.items;
@@ -1201,6 +1311,7 @@ export async function main(
         console.log(omittedNote(selection));
       }
     }
+    if (municipalityUnknown) console.log(municipalityUnknown);
     printFooter(res.source, quiet);
     return 0;
   }
@@ -2205,7 +2316,10 @@ export async function main(
       if (outcome.sources?.warnings) {
         console.log(
           `出典: ${outcome.sources.warnings.name} ${outcome.sources.warnings.url}` +
-            ` / 取得時刻: ${outcome.sources.warnings.retrievedAt}`,
+            ` / 取得時刻: ${outcome.sources.warnings.retrievedAt}` +
+            (outcome.sources.warnings.publishedAt
+              ? ` / 発表時刻: ${outcome.sources.warnings.publishedAt}`
+              : ""),
         );
       }
       if (outcome.sources?.quakes) {

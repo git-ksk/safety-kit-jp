@@ -614,6 +614,67 @@ test("warnings --municipality typo is an error, never an all-clear", () => {
   assert.deepEqual(empty.requests, []);
 });
 
+test("warnings shows bulletin age and municipality-unknown partial failure", () => {
+  // The mock bulletin reports 2026-12-09T08:30+09:00 and retrieval
+  // is now, so the age line must show whole days, in each language.
+  // The bulletin states no expiry; none is invented.
+  const ja = run(["warnings"], { scenario: "ok" });
+  assert.equal(ja.status, 0, ja.stderr);
+  assert.match(ja.stdout, /電文の古さ: 発表から取得まで約\d+日/);
+  assert.match(ja.stdout, /有効期限の記載はありません/);
+  // Municipality data present: no partial-failure note.
+  assert.doesNotMatch(ja.stdout, /市町村単位の警報・注意報は不明/);
+
+  const en = run(["warnings", "--lang", "en"], { scenario: "ok" });
+  assert.equal(en.status, 0, en.stderr);
+  assert.match(en.stdout, /Bulletin age at retrieval: about \d+d/);
+  assert.doesNotMatch(en.stdout, /municipality-level warnings\/advisories are unknown/);
+
+  const easy = run(["warnings", "--lang", "easy"], { scenario: "ok" });
+  assert.equal(easy.status, 0, easy.stderr);
+  assert.match(easy.stdout, /発表から取得まで約\d+日/);
+
+  // No municipality block: forecast-area results still print, but
+  // municipality-level status is named unknown, never an all-clear
+  // and never substituted by the forecast-area section.
+  const noMuni = run(["warnings"], { scenario: "warnings-no-municipality" });
+  assert.equal(noMuni.status, 0, noMuni.stderr);
+  assert.match(noMuni.stdout, /- 神奈川県: 大雨警報/);
+  assert.match(
+    noMuni.stdout,
+    /市町村単位の警報・注意報は不明です（集約通報に市町村等ブロックがありません）/,
+  );
+  assert.match(noMuni.stdout, /予報区単位の結果で代用していません/);
+  assert.match(noMuni.stdout, /市町村単位で警報・注意報がないことを意味しません/);
+  assert.doesNotMatch(noMuni.stdout, /市町村単位（対象市町村/);
+
+  // Duplicate municipality blocks degrade the same way, with the
+  // core-provided reason shown.
+  const dupMuni = run(["warnings"], { scenario: "warnings-dup-municipality" });
+  assert.equal(dupMuni.status, 0, dupMuni.stderr);
+  assert.match(dupMuni.stdout, /市町村単位の警報・注意報は不明です（[^）]*複数/);
+
+  // Localized partial-failure note.
+  const enNoMuni = run(["warnings", "--lang", "en"], {
+    scenario: "warnings-no-municipality",
+  });
+  assert.equal(enNoMuni.status, 0, enNoMuni.stderr);
+  assert.match(
+    enNoMuni.stdout,
+    /municipality-level warnings\/advisories are unknown/,
+  );
+  assert.match(enNoMuni.stdout, /does not mean there are no municipality-level warnings/);
+
+  // Asking for municipality data that is unavailable stays an
+  // error (exit 1), distinct from the partial success above.
+  const asked = run(["warnings", "--municipality", "横浜市"], {
+    scenario: "warnings-no-municipality",
+  });
+  assert.equal(asked.status, 1);
+  assert.match(asked.stderr, /市町村単位の警報・注意報は不明/);
+  assert.doesNotMatch(asked.stdout, /該当する警報・注意報はありません/);
+});
+
 test("success paths carry the general disclaimer (shelters/warnings/quakes)", () => {
   const shelters = run(["shelters", ...YOKOHAMA, "--limit", "1"]);
   assert.equal(shelters.status, 0, shelters.stderr);
@@ -938,6 +999,12 @@ test("watch --once --dry-run baselines without writing state or notifying", (t) 
     /\[watch\] 警報・注意報 4件 \/ 地震 3件 \/ 津波 active \/ 台風 電文あり（活動中2件） \/ 通知イベント 0件（初回ベースライン）（dry-run: 送信・状態更新なし）/,
   );
   assert.match(r.stdout, new RegExp(`状態ファイル: ${state.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+  // Warnings source line carries report time next to retrieval time,
+  // so bulletin age is visible in watch --once summaries too.
+  assert.match(
+    r.stdout,
+    /出典: 気象庁 https:\/\/www\.data\.jma\.go\.jp\/[^\n]*取得時刻: [^\n]*発表時刻: 2026-12-09T08:30:00\+09:00/,
+  );
   assert.equal(existsSync(state), false);
   // Warnings feed + bulletin, quake window (limit=100), tsunami
   // feed + VTSE41 bulletin, typhoon extra_l feed + 2 VPTW bulletins.

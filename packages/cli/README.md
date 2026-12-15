@@ -46,6 +46,8 @@ safety-kit-jp shelters --lat 35.4657 --lon 139.6223 --type tsunami --radius 3 --
 safety-kit-jp shelters --lat 35.798 --lon 139.932 --pet --radius 5
 
 # 現在発表中の警報・注意報（神奈川県で絞り込み）
+# 発表から取得までの経過時間（電文の古さ）を表示。市町村等ブロックが
+# ない／使えない電文では市町村単位は不明と明記し、予報区で代用しない
 safety-kit-jp warnings --area 神奈川
 
 # 市町村単位（集約通報の市町村等ブロック）。--area と併用すると
