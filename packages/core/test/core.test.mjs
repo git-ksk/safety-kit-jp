@@ -855,6 +855,102 @@ test("getWarnings municipality: same-named municipalities are ambiguous, area sc
   assert.match(inconsistent.error.message, /範囲にはありません/);
 });
 
+test("resolveMunicipalityQuery: codeless same-name entries are ambiguous, single stays usable", () => {
+  // Same name, several entries, no codes: cannot prove one place,
+  // so they must never be silently merged into one scope.
+  const bothCodeless = resolveMunicipalityQuery(
+    [{ name: "府中市" }, { name: "府中市" }],
+    "府中市",
+  );
+  assert.equal(bothCodeless.status, "ambiguous");
+  assert.match(bothCodeless.message, /地域コードのないものがあり/);
+  // One coded, one codeless: still unprovable.
+  const mixed = resolveMunicipalityQuery(
+    [{ name: "府中市", code: "1320620" }, { name: "府中市" }],
+    "府中市",
+  );
+  assert.equal(mixed.status, "ambiguous");
+  // A single codeless match is the only candidate: usable as-is.
+  const single = resolveMunicipalityQuery([{ name: "府中市" }], "府中市");
+  assert.equal(single.status, "ok");
+  assert.deepEqual(single.matched, [{ name: "府中市" }]);
+  // Differently named subdivisions without codes keep returning the
+  // explicit matched list (the scope is named, not hidden).
+  const subdivisions = resolveMunicipalityQuery(
+    [{ name: "横浜市北部" }, { name: "横浜市南部" }],
+    "横浜市",
+  );
+  assert.equal(subdivisions.status, "ok");
+  assert.equal(subdivisions.matched.length, 2);
+  // Under a prefecture scope, a codeless match is unknown with the
+  // reason stated — never claimed to be outside the prefecture.
+  const scopedCodeless = resolveMunicipalityQuery(
+    [{ name: "府中市" }],
+    "府中市",
+    ["13"],
+  );
+  assert.equal(scopedCodeless.status, "unknown");
+  assert.match(scopedCodeless.message, /地域コードがなく/);
+  assert.match(scopedCodeless.message, /確認できません/);
+  assert.doesNotMatch(scopedCodeless.message, /範囲にはありません/);
+});
+
+test("getWarnings area+municipality: codeless forecast area never widens nationwide", async () => {
+  // 東京都 without a code: its prefecture is unprovable, so the
+  // municipality search must not silently become nationwide (which
+  // would merge Tokyo's and Hiroshima's 府中市）.
+  const codelessAreaXml = DUPLICATE_NAME_BULLETIN_XML.replace(
+    "<Area><Name>東京都</Name><Code>130000</Code></Area>",
+    "<Area><Name>東京都</Name></Area>",
+  );
+  const fetchCodeless = async (url) =>
+    new Response(
+      String(url).endsWith("regular.xml") ? FEED_XML : codelessAreaXml,
+      { status: 200 },
+    );
+  const combined = await getWarnings({
+    area: "東京",
+    municipality: "府中市",
+    fetchFn: fetchCodeless,
+  });
+  assert.equal(combined.ok, false);
+  assert.equal(combined.error.code, "area-code-missing");
+  assert.match(combined.error.message, /地域コードがなく/);
+  assert.match(combined.error.message, /全国へ暗黙に広げて/);
+  assert.match(combined.error.message, /警報がないことを意味しません/);
+  // Area-only and municipality-code queries stay usable.
+  const areaOnly = await getWarnings({ area: "東京", fetchFn: fetchCodeless });
+  assert.equal(areaOnly.ok, true);
+  const byCode = await getWarnings({
+    municipality: "1320620",
+    fetchFn: fetchCodeless,
+  });
+  assert.equal(byCode.ok, true);
+
+  // Mixed match: one coded area and one codeless area both match
+  // the query. Scoping by the coded prefecture only would silently
+  // drop the codeless area's scope, so this fails closed too.
+  const mixedAreaXml = DUPLICATE_NAME_BULLETIN_XML.replace(
+    "<Area><Name>広島県</Name><Code>340000</Code></Area></Item>",
+    "<Area><Name>広島県</Name><Code>340000</Code></Area></Item>" +
+      "<Item><Kind><Status>発表警報・注意報はなし</Status></Kind>" +
+      "<Area><Name>東京諸島</Name></Area></Item>",
+  );
+  const fetchMixed = async (url) =>
+    new Response(
+      String(url).endsWith("regular.xml") ? FEED_XML : mixedAreaXml,
+      { status: 200 },
+    );
+  const mixed = await getWarnings({
+    area: "東京",
+    municipality: "府中市",
+    fetchFn: fetchMixed,
+  });
+  assert.equal(mixed.ok, false);
+  assert.equal(mixed.error.code, "area-code-missing");
+  assert.match(mixed.error.message, /東京諸島/);
+});
+
 test("getWarnings: malformed municipality block degrades, forecast consumers unaffected", async () => {
   const xml = DUPLICATE_NAME_BULLETIN_XML.replace(
     "</Warning></Body>",
