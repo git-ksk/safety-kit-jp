@@ -1086,6 +1086,25 @@ test("watch --once names municipality-unknown on a partial bulletin (B4 slice 7)
     /市町村単位の警報・注意報は不明です（集約通報に市町村等ブロックがありません）/,
   );
   assert.match(r.stdout, /警報・注意報がないことを意味しません/);
+
+  // B4 slice 9: a municipality watch the partial bulletin cannot
+  // verify degrades (no sources.warnings line), but the summary
+  // still names the fetched bulletin's source and times.
+  const degradedState = stateDir(t);
+  const degraded = run(
+    ["watch", "--once", "--dry-run", "--municipality", "横浜市", "--state", degradedState],
+    { scenario: "warnings-no-municipality", env: { SKJ_CLI_TEST_NOW: "2026-12-15T18:30:00+09:00" } },
+  );
+  assert.equal(degraded.status, 1, degraded.stderr);
+  assert.match(
+    degraded.stdout,
+    /出典: 気象庁 https:\/\/www\.data\.jma\.go\.jp\/[^\n]*取得時刻: [^\n]*電文の発表時刻: 2026-12-09T08:30:00\+09:00/,
+  );
+  assert.match(degraded.stdout, /電文の古さ: 発表から取得まで約6日10時間/);
+  assert.match(
+    degraded.stdout,
+    /市町村単位の警報・注意報は不明です（気象庁の集約通報に市町村等ブロックがありません）/,
+  );
 });
 
 test("watch --once persists baseline, then diffs new/cleared/quake events", (t) => {
@@ -2126,6 +2145,15 @@ test("--json warnings keeps local zero, unknown municipality, and upstream outag
     item.areaName === "神奈川県" && item.kindName === "大雨警報"));
   assert.match(scoped.source.url, /test_VPWS50\.xml$/);
   assert.equal(scoped.source.publishedAt, "2026-12-09T08:30:00+09:00");
+  // B4 slice 9: bulletin freshness rides along as an additive
+  // field; the existing Result keys keep their meaning, and
+  // individual warning expiry is explicitly not determined.
+  assert.equal(scoped.bulletinFreshness.reportDateTime, "2026-12-09T08:30:00+09:00");
+  assert.equal(scoped.bulletinFreshness.retrievedAt, scoped.source.retrievedAt);
+  assert.equal(scoped.bulletinFreshness.freshness, "known");
+  assert.equal(Number.isInteger(scoped.bulletinFreshness.ageAtRetrievalMinutes), true);
+  assert.ok(scoped.bulletinFreshness.ageAtRetrievalMinutes >= 0);
+  assert.equal(scoped.bulletinFreshness.expiryDetermined, false);
 
   const noMatch = query("存在しない市", "ok");
   const outage = query("相模原市", "http-error");
@@ -2140,6 +2168,8 @@ test("--json warnings keeps local zero, unknown municipality, and upstream outag
   for (const failure of [unknown, failed]) {
     assert.equal(failure.ok, false);
     assert.equal(Object.hasOwn(failure, "data"), false);
+    // No bulletin was usable, so no freshness is claimed.
+    assert.equal(Object.hasOwn(failure, "bulletinFreshness"), false);
   }
   for (const answer of [scoped, unknown, failed]) {
     assert.match(answer.source.name, /気象庁/);
