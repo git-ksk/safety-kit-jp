@@ -59,3 +59,12 @@ test("real 2026-11-04 Meakandake VFVO50 downgrade parses with lastKind", () => {
   assert.equal(r.municipalities[0].kind.name, "噴火予報：警報解除");
   assert.equal(r.municipalities[0].lastKind.name, "火口周辺警報");
 });
+
+// Archives may re-encode bulletin text as numeric character references;
+// decoding must not double-decode or fabricate characters.
+test("numeric character references decode once and invalid ones fail closed", () => {
+  const encoded = source.replaceAll("噴火警報・予報", "&#x5674;&#x706B;&#x8B66;&#x5831;&#x30FB;&#x4E88;&#x5831;");
+  assert.equal(parseVolcanoBulletin(encoded).volcano.area.name, "浅間山");
+  assert.throws(() => parseVolcanoBulletin(source.replace("浅間山", "&#0;")), /invalid numeric character reference/);
+  assert.throws(() => parseVolcanoBulletin(source.replace("浅間山", "&#xD800;")), /invalid numeric character reference/);
+});

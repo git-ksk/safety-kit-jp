@@ -2,6 +2,7 @@ import { XMLParser, XMLValidator } from "fast-xml-parser";
 import { err, fetchText, ok, withErrorSource, type FetchFn, type Result, type SourceInfo } from "./types.js";
 import { assessCrossGenerationRainIdentity, type CrossGenerationRainIdentity } from "./rain-format-identity.js";
 import { parseFeed } from "./warnings.js";
+import { decodeXmlCharacterReferences } from "./xml-text.js";
 
 // Current VPBS50 format, not the transitional VPOA50 format.
 // https://www.data.jma.go.jp/suishin/oshirase/pdf/20251222.pdf#page=5
@@ -87,7 +88,7 @@ export function readShortHeavyRainBulletin(xml: string, source: SourceInfo, nowM
     return bad("invalid VPBS50 XML");
   }
   try {
-    const report = parser.parse(xml)?.Report;
+    const report = decodeXmlCharacterReferences(parser.parse(xml))?.Report;
     if (report?.["@_xmlns"] !== "http://xml.kishou.go.jp/jmaxml1/" ||
         report?.Head?.["@_xmlns"] !== "http://xml.kishou.go.jp/jmaxml1/informationBasis1/" ||
         report?.Control?.Title !== "府県気象防災速報") return bad("unexpected VPBS50 control");
@@ -167,7 +168,7 @@ export function readLegacyShortHeavyRainBulletin(xml: string, source: SourceInfo
   if (!legacyUrl.test(source.url) || !Number.isFinite(nowMs) || xml.length > 1_000_000 ||
       /<!DOCTYPE|<!ENTITY/u.test(xml) || XMLValidator.validate(xml) !== true) return bad("invalid VPOA50 XML or source");
   try {
-    const report = parser.parse(xml)?.Report;
+    const report = decodeXmlCharacterReferences(parser.parse(xml))?.Report;
     const ctl = report?.Control, head = report?.Head;
     if (report?.["@_xmlns"] !== "http://xml.kishou.go.jp/jmaxml1/" ||
         head?.["@_xmlns"] !== "http://xml.kishou.go.jp/jmaxml1/informationBasis1/" ||
