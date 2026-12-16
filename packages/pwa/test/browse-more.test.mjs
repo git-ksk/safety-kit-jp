@@ -52,6 +52,10 @@ test("browse 続き表示 appends facility pages in order and refuses stale inpu
   const rows = ["あ小学校", "い小学校", "う小学校", "え小学校", "お小学校"].map(
     (name, i) => [1, `横浜市立${name}`, `横浜市港北区${i + 1}-1`, 35.46, 139.62, 0, "横浜市", `fixture-${i}`],
   );
+  for (const [i, name] of ["あ", "い", "う"].entries()) {
+    rows.push([1, "山北町" + name + "集会所", "神奈川県足柄上郡山北町" + (i + 1) + "-1", 35.36, 139.08, 0, "山北町", "county-" + i]);
+  }
+  rows.push([1, "山北町交流館", "神奈川県南足柄市1", 35.33, 139.1, 0, "南足柄市", "other"]);
   const browseData = {
     code: "14", prefecture: "神奈川県", retrievedAt: "2026-12-08T00:00:00Z", rows,
   };
@@ -101,6 +105,16 @@ test("browse 続き表示 appends facility pages in order and refuses stale inpu
   await el("browse-more").emit("click");
   assert.equal(el("results").childElementCount, 4);
   assert.match(el("results-summary").textContent, /郡名・町名・番地の部分は絞り込みに使っていません/);
+  el("browse-query").value = "神奈川県 足柄上郡 山北町";
+  await el("browse").emit("click");
+  assert.equal(el("results").childElementCount, 2);
+  assert.match(el("results-summary").textContent, /3か所（指定3件）のうち2か所/);
+  assert.match(el("results-summary").textContent, /郡名・町名・番地の部分は絞り込みに使っていません/);
+  await el("browse-more").emit("click");
+  assert.equal(el("results").childElementCount, 3);
+  assert.equal(el("browse-more").hidden, true);
+  assert.match(el("results-summary").textContent, /郡名・町名・番地の部分は絞り込みに使っていません/);
+  assert.doesNotMatch(textOf(el("results")), /山北町交流館/);
   el("browse-query").value = "横浜市";
 
   // Changing the query text without re-browsing must refuse the

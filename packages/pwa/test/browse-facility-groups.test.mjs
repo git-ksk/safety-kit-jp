@@ -434,7 +434,7 @@ test("county + town/village address browses by the municipality, county disclose
     readFileSync(join(here, "../../data/data/" + code + ".json"), "utf8"),
   )).records;
   const aomori = load("02");
-  const plain = browseRecords(aomori, { addressAssist: true, query: "横浜町", limit: 100 });
+  const plain = browseRecords(aomori, { addressAssist: true, countyAssist: true, query: "横浜町", limit: 100 });
   assert.ok(plain.total > 0);
   assert.equal(plain.townPartIgnored, false);
   for (const query of [
@@ -442,7 +442,7 @@ test("county + town/village address browses by the municipality, county disclose
     "青森県 上北郡 横浜町", "青森県上北郡 横浜町", "青森県 上北郡横浜町",
     "上北郡横浜町字林ノ後",
   ]) {
-    const result = browseRecords(aomori, { addressAssist: true, query, limit: 100 });
+    const result = browseRecords(aomori, { addressAssist: true, countyAssist: true, query, limit: 100 });
     assert.equal(result.total, plain.total, `${query}: whole municipality`);
     assert.equal(result.townPartIgnored, true, `${query}: county/town part disclosed as unused`);
     assert.ok(result.hits.every((h) => h.municipality === "横浜町"), query);
@@ -455,7 +455,7 @@ test("county + town/village address browses by the municipality, county disclose
     "上北郡横浜町 存在しない町",
   ]) {
     assert.equal(
-      browseRecords(aomori, { addressAssist: true, query }).total, 0, query);
+      browseRecords(aomori, { addressAssist: true, countyAssist: true, query }).total, 0, query);
   }
   // An old caller that cannot disclose the dropped county gets no
   // widening.
@@ -468,33 +468,33 @@ test("county + town/village address browses by the municipality, county disclose
   // for the town-suffix form.
   const hokkaido = load("01");
   const nakashibetsu = browseRecords(
-    hokkaido, { addressAssist: true, query: "中標津町", limit: 100 });
+    hokkaido, { addressAssist: true, countyAssist: true, query: "中標津町", limit: 100 });
   assert.ok(nakashibetsu.total > 0);
   for (const query of [
     "標津郡中標津町", "北海道標津郡中標津町東14条北", "中標津町東14条北",
   ]) {
-    const result = browseRecords(hokkaido, { addressAssist: true, query, limit: 100 });
+    const result = browseRecords(hokkaido, { addressAssist: true, countyAssist: true, query, limit: 100 });
     assert.equal(result.total, nakashibetsu.total, query);
     assert.equal(result.townPartIgnored, true, query);
   }
   assert.equal(
-    browseRecords(hokkaido, { addressAssist: true, query: "空知郡中標津町" }).total,
+    browseRecords(hokkaido, { addressAssist: true, countyAssist: true, query: "空知郡中標津町" }).total,
     0, "a county the bundled addresses refute must not broaden");
 
   // A municipality whose own name contains 郡 (上郡町) is not a
   // county+town split, and its real county form still works.
   const hyogo = load("28");
   const kamigori = browseRecords(
-    hyogo, { addressAssist: true, query: "上郡町", limit: 100 });
+    hyogo, { addressAssist: true, countyAssist: true, query: "上郡町", limit: 100 });
   assert.ok(kamigori.total > 0);
   assert.equal(kamigori.townPartIgnored, false);
   for (const query of ["赤穂郡上郡町", "兵庫県赤穂郡上郡町"]) {
-    const result = browseRecords(hyogo, { addressAssist: true, query, limit: 100 });
+    const result = browseRecords(hyogo, { addressAssist: true, countyAssist: true, query, limit: 100 });
     assert.equal(result.total, kamigori.total, query);
     assert.equal(result.townPartIgnored, true, query);
   }
   const withPrefecture = browseRecords(
-    hyogo, { addressAssist: true, query: "兵庫県上郡町", limit: 100 });
+    hyogo, { addressAssist: true, countyAssist: true, query: "兵庫県上郡町", limit: 100 });
   assert.equal(withPrefecture.total, kamigori.total);
   assert.equal(withPrefecture.townPartIgnored, false);
 
@@ -507,7 +507,7 @@ test("county + town/village address browses by the municipality, county disclose
   for (const query of [
     "上北郡 横浜町 字林ノ後", "上北郡横浜町 字林ノ後", "上北郡横浜町 1",
   ]) {
-    const result = browseRecords(fixture, { addressAssist: true, query });
+    const result = browseRecords(fixture, { addressAssist: true, countyAssist: true, query });
     assert.equal(result.total, 2, query);
     assert.equal(result.townPartIgnored, true, query);
   }
@@ -515,6 +515,55 @@ test("county + town/village address browses by the municipality, county disclose
     "上北郡横浜町 字存在しない", "上北郡横浜町立横浜小学校",
   ]) {
     assert.equal(
-      browseRecords(fixture, { addressAssist: true, query }).total, 0, query);
+      browseRecords(fixture, { addressAssist: true, countyAssist: true, query }).total, 0, query);
+  }
+});
+
+test("county addresses match the exact municipality and require a county-aware shell", () => {
+  const hokkaido = parsePrefectureData(JSON.parse(
+    readFileSync(join(here, "../../data/data/01.json"), "utf8"),
+  )).records;
+  const options = { addressAssist: true, countyAssist: true, limit: 100 };
+  for (const [query, municipality, expected] of [
+    ["北海道標津郡標津町", "標津町", 37],
+    ["北海道茅部郡森町", "森町", 90],
+    ["標津郡 中標津町 東14条北", "中標津町", 60],
+    ["北海道余市郡余市町", "余市町", 106],
+  ]) {
+    const result = browseRecords(hokkaido, { ...options, query });
+    assert.equal(result.total, expected, query);
+    assert.ok(result.hits.length && result.hits.every((hit) => hit.municipality === municipality), query);
+    assert.equal(result.townPartIgnored, true, query);
+  }
+  for (const query of [
+    "松前郡松前町パートナーシップランド",
+    "標津郡標津町薫別川左岸高台",
+    "札幌市偽郡余市町",
+  ]) {
+    const result = browseRecords(hokkaido, { ...options, query });
+    assert.equal(result.total, 0, query);
+    assert.equal(result.townPartIgnored, false, query);
+  }
+  for (const query of ["標津郡標津町", "北海道 標津郡 標津町", "標津郡 中標津町 東14条北"]) {
+    const result = browseRecords(hokkaido, { ...options, countyAssist: false, query });
+    assert.equal(result.total, 0, query);
+    assert.equal(result.townPartIgnored, false, query);
+    assert.equal(browseRecords(hokkaido, { ...options, addressAssist: false, query }).total, 0, query);
+  }
+});
+
+test("spaced town is corroborated even if its only physical address includes a county", () => {
+  const fixture = [
+    parseRow([1, "高台A", "北海道標津郡中標津町東14条北4-4", 43.55, 144.98, 0, "中標津町", "a"], "北海道"),
+    parseRow([1, "高台B", "北海道中標津町別の町1", 43.56, 144.98, 0, "中標津町", "b"], "北海道"),
+  ];
+  const options = { addressAssist: true, countyAssist: true };
+  const allowed = browseRecords(fixture, { ...options, query: "北海道 標津郡 中標津町 東14条北" });
+  assert.equal(allowed.total, 2);
+  assert.equal(allowed.townPartIgnored, true);
+  for (const query of ["空知郡 中標津町 東14条北", "標津郡 中標津町 存在しない町"]) {
+    const result = browseRecords(fixture, { ...options, query });
+    assert.equal(result.total, 0, query);
+    assert.equal(result.townPartIgnored, false, query);
   }
 });

@@ -729,6 +729,8 @@ function browseTerms(query, options, records) {
   // Old app.js cannot disclose that a town address is broadened.
   // Require the caller to opt in to that display contract.
   const addressAssist = options.addressAssist === true;
+  // v42 UI opts in to town disclosure, but cannot disclose county omission.
+  const countyAssist = addressAssist && options.countyAssist === true;
   const knownFacility = (needle, prefecture) =>
     !!needle && records.some((record) =>
       (!prefecture || browseText(record.prefecture) === prefecture) &&
@@ -764,13 +766,21 @@ function browseTerms(query, options, records) {
   // county is part of the unused address part and the list is
   // municipality-wide.
   const countyName = /^[\p{Script=Han}々ヶケぁ-んァ-ン]{1,6}郡$/u;
+  const cities = [...new Set([...wardCities.keys(), ...municipalities])]
+    .filter((municipality) => municipality.endsWith("市"));
   const isCountyName = (value) =>
-    countyName.test(value) && !/[市区町村]/u.test(value);
+    countyName.test(value) && !cities.some((city) => value.startsWith(city));
+  const observedCounty = (address, municipality) => {
+    if (address.startsWith(municipality)) return null;
+    const start = address.indexOf(municipality, 1);
+    const county = start > 0 ? address.slice(0, start) : "";
+    return countyName.test(county) ? county : null;
+  };
   const townMunicipalities = [...municipalities]
     .filter((m) => /(町|村)$/u.test(m))
     .sort((a, b) => b.length - a.length);
   const countyTerm = (text, prefectureConstraint) => {
-    if (!addressAssist) return null;
+    if (!countyAssist) return null;
     const prefecture = prefectureNames.find((name) => text.startsWith(name));
     const rest = prefecture ? text.slice(prefecture.length) : text;
     if (prefecture && prefectureConstraint && prefecture !== prefectureConstraint) {
@@ -785,7 +795,12 @@ function browseTerms(query, options, records) {
       const suffix = rest.slice(at + municipality.length);
       // 町立… is a facility name, never an address broadening.
       if (suffix.startsWith("立")) return null;
-      if (knownFacility(rest, effectivePrefecture)) return null;
+      if (knownFacility(rest, effectivePrefecture) ||
+        (suffix && records.some((record) =>
+          browseText(record.municipality) === municipality &&
+          (!effectivePrefecture || browseText(record.prefecture) === effectivePrefecture) &&
+          (browseText(record.name) === suffix ||
+            browseText(record.name).includes(municipality + suffix))))) return null;
       if (facilitySuffix.test(rest) && !knownAddress(rest, effectivePrefecture)) {
         return null;
       }
@@ -799,16 +814,9 @@ function browseTerms(query, options, records) {
         const addressRest = recordPrefecture && address.startsWith(recordPrefecture)
           ? address.slice(recordPrefecture.length)
           : address;
-        if (addressRest.startsWith(county + municipality)) {
-          corroborated = true;
-        } else {
-          const other = addressRest.match(
-            /^[\p{Script=Han}々ヶケぁ-んァ-ン]{1,6}郡/u)?.[0];
-          if (other && other !== county &&
-            addressRest.startsWith(other + municipality)) {
-            contradicted = true;
-          }
-        }
+        const other = observedCounty(addressRest, municipality);
+        if (other === county) corroborated = true;
+        else if (other) contradicted = true;
       }
       if (contradicted && !corroborated) return null;
       return {
@@ -819,6 +827,7 @@ function browseTerms(query, options, records) {
         // token still needs corroboration in consumeSpacedTown;
         // both disclose through townPartIgnored.
         countyIgnored: true,
+        countyMunicipality: municipality,
         county,
         townIgnored: suffix.length > 0,
         ...(effectivePrefecture ? { prefecture: effectivePrefecture } : {}),
@@ -859,9 +868,13 @@ function browseTerms(query, options, records) {
         localityName = prefecture === "東京都" ? locality.ward : locality.full;
       }
       const address = browseText(record.address);
-      const rest = prefecture && address.startsWith(prefecture)
+      let rest = prefecture && address.startsWith(prefecture)
         ? address.slice(prefecture.length)
         : address;
+      if (term.countyMunicipality) {
+        if (browseText(record.municipality) !== term.countyMunicipality) continue;
+        if (rest.startsWith(term.county + localityName)) rest = rest.slice(term.county.length);
+      }
       if (!rest.startsWith(localityName)) continue;
       // When the same token is an exact facility name in this
       // scope, keep applying it as an AND term.
@@ -970,7 +983,7 @@ function browseTerms(query, options, records) {
       i += advance;
       continue;
     }
-    if (addressAssist && next && isCountyToken(text)) {
+    if (countyAssist && next && isCountyToken(text)) {
       const term = countyTerm(text + next);
       if (term && !term.impossible) {
         const advance = 2 + consumeSpacedTown(term, i + 2);
@@ -1069,10 +1082,20 @@ export function browseRecords(records, options) {
         if (wardMatches && term.townIgnored) recordTownIgnored = true;
         return wardMatches;
       }
-      if (municipality.includes(term.text) || name.includes(term.text)) {
-        if (term.townIgnored || term.countyIgnored) recordTownIgnored = true;
+      if (term.countyMunicipality) {
+        if (municipality !== term.countyMunicipality) return false;
+        const address = browseText(record.address);
+        const rest = recordPrefecture && address.startsWith(recordPrefecture)
+          ? address.slice(recordPrefecture.length) : address;
+        const start = rest.startsWith(municipality) ? -1 : rest.indexOf(municipality, 1);
+        const prefix = start > 0 ? rest.slice(0, start) : "";
+        if (prefix.endsWith("郡") && prefix !== term.county) return false;
+        if (term.address &&
+          !rest.startsWith(municipality) && !rest.startsWith(term.county + municipality)) return false;
+        recordTownIgnored = true;
         return true;
       }
+      if (municipality.includes(term.text) || name.includes(term.text)) return true;
       // Address form: exact municipality prefix + town suffix. The
       // suffix is not a key （町名で絞らない); 市立… is a facility
       // name, never an address broadening to the whole city.
@@ -1087,8 +1110,8 @@ export function browseRecords(records, options) {
         /^[\p{Script=Han}々ヶケぁ-んァ-ン]{1,6}郡/u)?.[0];
       const physicalMunicipality =
         addressInPrefecture.startsWith(municipality) ||
-        (!!addressCounty && (!term.county || term.county === addressCounty) &&
-          addressInPrefecture.startsWith(addressCounty + municipality));
+        (options.addressAssist === true && options.countyAssist === true &&
+          !!addressCounty && addressInPrefecture.startsWith(addressCounty + municipality));
       if (
         term.address && municipality && physicalMunicipality &&
         term.text.startsWith(municipality) &&

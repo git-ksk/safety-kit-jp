@@ -1310,6 +1310,7 @@ function onBrowseMore() {
       limit: cont.pageSize,
       offset: cont.shownFacilities,
       addressAssist: true,
+      countyAssist: true,
       petAccompanied: cont.petOnly,
       petRecords: cont.petRecords,
     });
@@ -1409,6 +1410,7 @@ async function onBrowse() {
       limit: Number(els.limit.value),
       offset: 0,
       addressAssist: true,
+      countyAssist: true,
       petAccompanied: petOnly,
       petRecords,
     });
