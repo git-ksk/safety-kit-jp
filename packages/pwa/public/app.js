@@ -265,7 +265,13 @@ let hazardGeneration = 0;
 let browseContinuation = null;
 
 function clearBrowseContinuation() {
+  const cont = browseContinuation;
   browseContinuation = null;
+  // The results may remain visible when a replacement search fails.
+  // Remove the continuation promise as well as the button.
+  if (cont) {
+    setStatus(els.resultsSummary, browseSummaryText({ ...cont, canContinue: false }));
+  }
   if (els.browseMore) els.browseMore.hidden = true;
 }
 
@@ -1244,7 +1250,8 @@ export function renderBrowseResults(result, prefName, disasterTypeId, petOnly, q
   // 続き表示 is offered only when the logic module proves it paged
   // from offset 0 (a mixed-generation logic that ignores offset
   // would re-show the first page) and facilities remain.
-  const canContinue = Boolean(continuation) && result.offset === 0 && facilityTotal > groups.length;
+  const canContinue = Boolean(continuation && els.browseMore) &&
+    result.offset === 0 && facilityTotal > groups.length;
   if (canContinue) {
     browseContinuation = {
       ...continuation,
@@ -1311,9 +1318,9 @@ function onBrowseMore() {
     setStatus(els.browseStatus, "続きの照合ができないため表示しません。本体を更新するか、一覧を見直してください。", true);
     return;
   }
-  result.groups.forEach((group, i) => {
-    els.results.append(renderBrowseGroup(group, cont.shownFacilities + i));
-  });
+  const appended = result.groups.map((group, i) =>
+    renderBrowseGroup(group, cont.shownFacilities + i));
+  els.results.append(...appended);
   cont.shownFacilities += result.groups.length;
   cont.shownDesignations += result.groups.reduce((sum, group) => sum + group.members.length, 0);
   const remainder = cont.facilityTotal - cont.shownFacilities;
@@ -1327,6 +1334,9 @@ function onBrowseMore() {
   );
   if (remainder <= 0) browseContinuation = null;
   updateBrowseMoreButton();
+  // Move from the button back to the new content in DOM order.
+  appended[0].tabIndex = -1;
+  appended[0].focus();
 }
 
 /**

@@ -27,6 +27,7 @@ function textOf(node) {
 }
 
 test("browse 続き表示 appends facility pages in order and refuses stale input", async () => {
+  let showBrowseMore = true;
   const elements = new Map();
   const el = (id) => {
     if (!elements.has(id)) elements.set(id, new Element());
@@ -35,7 +36,7 @@ test("browse 続き表示 appends facility pages in order and refuses stale inpu
   const storage = new Map([["safety-kit-shelters:prefecture", "14"]]);
   globalThis.document = {
     documentElement: { dataset: { profile: "shelters-only" } },
-    getElementById: el,
+    getElementById: (id) => id === "browse-more" && !showBrowseMore ? null : el(id),
     createElement: () => new Element(),
     createTextNode: (text) => ({ textContent: text }),
   };
@@ -75,11 +76,13 @@ test("browse 続き表示 appends facility pages in order and refuses stale inpu
 
   await el("browse-more").emit("click");
   assert.equal(el("results").childElementCount, 4);
+  assert.equal(el("results").children[2].focused, true);
   assert.match(el("browse-more").textContent, /残り1か所/);
   assert.match(el("results-summary").textContent, /5か所（指定5件）のうち4か所/);
 
   await el("browse-more").emit("click");
   assert.equal(el("results").childElementCount, 5);
+  assert.equal(el("results").children[4].focused, true);
   assert.equal(el("browse-more").hidden, true, "no remainder, no button");
   assert.match(el("results-summary").textContent, /一致した全ての施設を表示しています/);
   const shown = el("results").children.map(textOf);
@@ -98,6 +101,21 @@ test("browse 続き表示 appends facility pages in order and refuses stale inpu
   assert.equal(el("results").childElementCount, 2, "stale continuation must not append");
   assert.equal(el("browse-more").hidden, true);
   assert.match(el("browse-status").textContent, /入力が変わったため、続きは表示しません/);
+  const doesNotPromiseContinuation = () => {
+    assert.doesNotMatch(el("results-summary").textContent, /下の「続きを表示」/);
+    assert.match(el("results-summary").textContent, /絞り込んでください/);
+  };
+  doesNotPromiseContinuation();
+
+  // A rejected GPS search keeps the old list, but must not advertise
+  // a continuation that it has already invalidated.
+  el("browse-query").value = "横浜市";
+  await el("browse").emit("click");
+  assert.equal(el("browse-more").hidden, false);
+  await el("search").emit("click");
+  assert.equal(el("results").childElementCount, 2);
+  assert.equal(el("browse-more").hidden, true);
+  doesNotPromiseContinuation();
 
   // Typing in the query (input event) invalidates list and button.
   el("browse-query").value = "横浜市";
@@ -114,4 +132,11 @@ test("browse 続き表示 appends facility pages in order and refuses stale inpu
   el("lon").value = "139.620000";
   await el("search").emit("click");
   assert.equal(el("browse-more").hidden, true);
+
+  // An older HTML shell may not contain the continuation button.
+  showBrowseMore = false;
+  await import("../public/app.js?legacy-browse-html");
+  await el("browse").emit("click");
+  assert.equal(el("results").childElementCount, 2);
+  doesNotPromiseContinuation();
 });
