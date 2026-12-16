@@ -103,6 +103,123 @@ test("weekly data download still proceeds and writes its log on updater success"
   assert.match(result.stdout, /downstream reached/);
 });
 
+function fixtureGitEnvironment(inherited = process.env) {
+  return Object.fromEntries(
+    Object.entries(inherited).filter(([key]) => !key.startsWith("GIT_")),
+  );
+}
+
+const foreignGitEnvironment = {
+  ...process.env,
+  GIT_DIR: "/nonexistent-safety-kit-test/foreign.git",
+  GIT_WORK_TREE: "/nonexistent-safety-kit-test",
+  GIT_INDEX_FILE: "/nonexistent-safety-kit-test/index",
+};
+
+// Run the real diff step from the workflow in a fixture git repository,
+// so "no change", "changed", and "could not determine" stay distinct
+// behaviors (ROADMAP D2), not text-only claims.
+function runDiffStep(t, mode, inherited = process.env) {
+  const step = dataUpdate.split("      - name: Check for data changes\n")[1]
+    ?.split("\n      - name: ")[0];
+  assert.ok(step, "diff step must exist");
+  assert.doesNotMatch(step, /continue-on-error:/);
+  const shell = /^        shell: (.+)$/m.exec(step)?.[1];
+  assert.ok(shell === undefined || shell === "bash");
+  // The script nests (if/else), so take every line after "run: |"
+  // instead of the flat-line pattern the download helper uses.
+  const run = step.split("        run: |\n")[1];
+  assert.ok(run, "diff step must contain a shell script");
+  for (const line of run.split("\n")) {
+    assert.ok(line === "" || line.startsWith("          "), line);
+  }
+  const dir = mkdtempSync(join(tmpdir(), "safety-data-diff-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dataDir = join(dir, "packages/data/data");
+  mkdirSync(dataDir, { recursive: true });
+  // A caller such as a Git hook can export repository/index overrides.
+  const env = fixtureGitEnvironment(inherited);
+  const git = (args) =>
+    execSync("git -c core.hooksPath=/dev/null " + args, { cwd: dir, encoding: "utf8", env }).trim();
+  git("init -q -b main");
+  git("config user.name fixture");
+  git("config user.email fixture@example.invalid");
+  writeFileSync(join(dataDir, "manifest.json"), '{ "fixture": 1 }\n');
+  git("add packages/data/data");
+  git("commit -qm base");
+  if (mode === "changed") {
+    writeFileSync(join(dataDir, "manifest.json"), '{ "fixture": 2 }\n');
+  } else if (mode === "outside-only") {
+    writeFileSync(join(dir, "unrelated.txt"), "not bundled data\n");
+  }
+  if (mode === "git-fails") {
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(
+      join(bin, "git"),
+      '#!/bin/sh\necho "fatal: fixture git failure" >&2\nexit 128\n',
+      { mode: 0o700 },
+    );
+    env.PATH = bin + ":" + env.PATH;
+  }
+  const output = join(dir, "github-output.txt");
+  const summary = join(dir, "summary.md");
+  writeFileSync(output, "");
+  writeFileSync(summary, "");
+  env.GITHUB_OUTPUT = output;
+  env.GITHUB_STEP_SUMMARY = summary;
+  const script = run.replace(/^ {10}/gm, "");
+  const args = shell === "bash"
+    ? ["--noprofile", "--norc", "-eo", "pipefail"]
+    : ["-e"];
+  const result = spawnSync("bash", [...args, "-c", script], {
+    cwd: dir,
+    encoding: "utf8",
+    env,
+  });
+  assert.ifError(result.error);
+  return {
+    result,
+    output: readFileSync(output, "utf8"),
+    summary: readFileSync(summary, "utf8"),
+  };
+}
+
+test("weekly diff step reports no change without claiming the PR path works", (t) => {
+  const { result, output, summary } = runDiffStep(t, "clean");
+  assert.equal(result.status, 0);
+  assert.equal(output, "changed=false\n");
+  assert.match(summary, /No GSI data changes; nothing to do\./);
+  assert.match(summary, /PR creation path was not exercised/);
+});
+
+test("weekly diff step reports a bundled-data change", (t) => {
+  const { result, output, summary } = runDiffStep(t, "changed");
+  assert.equal(result.status, 0);
+  assert.equal(output, "changed=true\n");
+  assert.match(summary, /GSI data changed:/);
+  assert.match(summary, /manifest\.json/);
+});
+
+test("weekly diff step ignores changes outside the bundled data", (t) => {
+  const { result, output } = runDiffStep(t, "outside-only");
+  assert.equal(result.status, 0);
+  assert.equal(output, "changed=false\n");
+});
+
+test("weekly diff step fails instead of reporting no change when git fails", (t) => {
+  const { result, output, summary } = runDiffStep(t, "git-fails");
+  assert.notEqual(result.status, 0);
+  assert.doesNotMatch(output, /changed=/);
+  assert.doesNotMatch(summary, /No GSI data changes/);
+});
+
+test("weekly diff fixture ignores inherited Git repository overrides", (t) => {
+  const { result, output } = runDiffStep(t, "clean", foreignGitEnvironment);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(output, "changed=false\n");
+});
+
 test("data-update only opens a PR after a real diff and passing build+tests", () => {
   const diffIdx = dataUpdate.indexOf("git status --porcelain -- packages/data/data");
   const buildIdx = dataUpdate.indexOf("npm run build");
@@ -183,7 +300,7 @@ test("data-update never merges and identifies its own PR strictly", () => {
 // Run the real existing-PR check block from the workflow in a fixture
 // git repository with a stubbed gh, so identity matching and the
 // stale-PR failure are behavioral, not text-only (ROADMAP D2).
-function runExistingPrCheck(t, { prs, generated, prBranchData, ghStatus = 0 }) {
+function runExistingPrCheck(t, { prs, generated, prBranchData, ghStatus = 0, inherited = process.env }) {
   const block = dataUpdate
     .split("# BEGIN existing-data-update-pr-check")[1]
     ?.split("# END existing-data-update-pr-check")[0];
@@ -201,8 +318,9 @@ function runExistingPrCheck(t, { prs, generated, prBranchData, ghStatus = 0 }) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const dataDir = join(dir, "packages/data/data");
   mkdirSync(dataDir, { recursive: true });
+  const env = fixtureGitEnvironment(inherited);
   const git = (args) =>
-    execSync("git " + args, { cwd: dir, encoding: "utf8" }).trim();
+    execSync("git -c core.hooksPath=/dev/null " + args, { cwd: dir, encoding: "utf8", env }).trim();
   git("init -q -b main");
   git("config user.name fixture");
   git("config user.email fixture@example.invalid");
@@ -252,8 +370,8 @@ function runExistingPrCheck(t, { prs, generated, prBranchData, ghStatus = 0 }) {
     cwd: dir,
     encoding: "utf8",
     env: {
-      ...process.env,
-      PATH: bin + ":" + process.env.PATH,
+      ...env,
+      PATH: bin + ":" + env.PATH,
       PR_FIXTURE: prFixture,
       GH_STATUS: String(ghStatus),
       GITHUB_STEP_SUMMARY: summary,
@@ -280,6 +398,15 @@ const prData = {
   manifest: { retrievedAt: "2026-12-08T00:00:00Z", counts: { emergency: 2 } },
   rows: [["pr"]],
 };
+
+test("existing update PR fixture also ignores inherited Git repository overrides", (t) => {
+  const { result, summary } = runExistingPrCheck(t, {
+    prs: (oid) => [genuinePr(oid)], generated: prData, prBranchData: prData,
+    inherited: foreignGitEnvironment,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(summary, /already proposed/);
+});
 
 test("unrelated data-update-titled PRs do not block a real update", (t) => {
   for (const overrides of [
