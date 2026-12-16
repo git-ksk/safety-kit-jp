@@ -10,6 +10,14 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 
 ### 追加
 
+- B4（CLI・MCPの表示契約）の最終確認を完了した。MCP
+  `get_warnings` の `localizedWarnings` /
+  `localizedMunicipalityWarnings` がそれぞれ `scope.warnings` /
+  `scope.municipalityWarnings` に対応することをツール説明・
+  MCP README・docs に明記し、回帰テストで固定した（返却される
+  全配列に範囲の対応が付く）。表示契約自体の変更はない。
+
+
 - 通知のない常駐watchサイクルでも警報電文の出典・発表・取得時刻を
   確認できるようにした（B4スライス9）。サイクル要約に
   `warnings-source` / `warnings-reported` / `warnings-retrieved` と

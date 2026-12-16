@@ -657,6 +657,19 @@ test("warnings shows bulletin age and municipality-unknown partial failure", () 
   const easy = run(["warnings", "--lang", "easy"], old);
   assert.equal(easy.status, 0, easy.stderr);
   assert.match(easy.stdout, /発表から取得まで約2日2時間/);
+  assert.match(easy.stdout, /いつまで有効かは判定しません/);
+  for (const [lang, caveat] of [
+    ["ja", /有効期限は判定していません/],
+    ["easy", /いつまで有効かは判定しません/],
+    ["en", /does not determine when individual warnings expire/],
+  ]) {
+    const future = run(["warnings", "--lang", lang], {
+      scenario: "ok",
+      env: { SKJ_CLI_TEST_NOW: "2026-12-09T08:29:59+09:00" },
+    });
+    assert.equal(future.status, 0, future.stderr);
+    assert.match(future.stdout, caveat);
+  }
 
   for (const [clock, expected] of [
     ["08:29:59", /鮮度は不明/],

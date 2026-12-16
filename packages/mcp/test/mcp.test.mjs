@@ -547,6 +547,23 @@ test("get_warnings scope labels each array/count nationwide vs filtered", async 
   assert.equal(both.scope.warnings.kind, "filtered");
   assert.equal(both.scope.municipalityWarnings.kind, "filtered");
   assert.equal(both.scope.municipalityWarnings.areaConstraint, "prefecture-prefix-only");
+  // Localized arrays are the same selected sets, so the same scope
+  // labels cover them; the tool description must say so explicitly
+  // (B4 final check: every returned array has a named scope).
+  const localized = await call(67, {
+    area: "神奈川",
+    municipality: "横浜市",
+    lang: "en",
+  });
+  assert.ok(Array.isArray(localized.localizedWarnings));
+  assert.ok(Array.isArray(localized.localizedMunicipalityWarnings));
+  assert.equal(localized.scope.warnings.kind, "filtered");
+  assert.equal(localized.scope.municipalityWarnings.kind, "filtered");
+  const warningsTool = TOOLS.find((t) => t.name === "get_warnings");
+  assert.match(
+    warningsTool.description,
+    /localizedWarnings も同じ.*localizedMunicipalityWarnings も同じ/,
+  );
   // A city match is not proof of the combined scope. Core can
   // return an empty result for a different prefecture in this case.
   for (const [areaCode, municipalityCode] of [

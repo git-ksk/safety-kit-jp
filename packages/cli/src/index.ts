@@ -820,13 +820,15 @@ function warningsBulletinAgeLine(
   }
   const ageMs = retrievedMs - reportMs;
   if (ageMs < 0) {
-    return lang === "en"
+    const note = lang === "en"
       ? "Note: the bulletin report time is later than the retrieval " +
           "time (possible clock skew); treat its freshness as unknown."
       : lang === "easy"
         ? "※発表の時刻が取得の時刻より後です。新しいかどうか分かりません。"
         : "※発表時刻が取得時刻より未来です（時刻のずれの可能性）。" +
             "鮮度は不明として扱ってください。";
+    return note + (lang === "en" ? " This does not determine when individual warnings expire." :
+      lang === "easy" ? "このお知らせでは、警報・注意報がいつまで有効かは判定しません。" : "個々の警報・注意報の有効期限は判定していません。");
   }
   const totalMinutes = Math.floor(ageMs / 60000);
   const days = Math.floor(totalMinutes / 1440);
@@ -855,7 +857,8 @@ function warningsBulletinAgeLine(
           ? `約${minutes}分`
           : "1分未満";
   return lang === "easy"
-    ? `このお知らせは、発表から取得まで${age}たっています。`
+    ? `このお知らせは、発表から取得まで${age}たっています。` +
+        "このお知らせでは、警報・注意報がいつまで有効かは判定しません。"
     : `電文の古さ: 発表から取得まで${age}` +
         "（個々の警報・注意報の有効期限は判定していません）。";
 }

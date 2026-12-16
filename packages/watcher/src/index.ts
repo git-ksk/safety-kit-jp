@@ -6326,7 +6326,11 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   const fetchWarnings =
     options.fetchWarnings ??
     (() =>
-      getWarnings({ area: config.area, municipality: config.municipality }));
+      getWarnings({
+        area: config.area,
+        municipality: config.municipality,
+        requireProvenMunicipalityWarningScope: config.municipality !== undefined,
+      }));
   // Fetch the unfiltered window and apply minScale here: the seen set
   // and the gap check must see every fetched quake, including ones
   // below the notification threshold. (Filtering in the core client
@@ -6765,6 +6769,47 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
               `municipality matches no municipality in the bulletin: ` +
                 `"${config.municipality}"`,
           );
+        } else if (
+          data.municipalityWarnings.some((w) => {
+            // Mirrors the registered-place guard below: a warning
+            // naming the resolved municipality but carrying no
+            // usable code (or a same-prefecture code the master
+            // does not list for it) cannot be proven to be that
+            // municipality -- the real bulletin names 23 same-name
+            // municipality groups (e.g. four 池田町), so name-only
+            // attribution could notify for, and later try to clear,
+            // another prefecture's warning. Unknown, loud partial
+            // failure, never matched by name alone and never
+            // silently dropped while the snapshot advances past it.
+            // A same-named warning with a usable other-prefecture
+            // code is proven out-of-scope and stays quiet. A single
+            // codeless master entry keeps the legacy name identity:
+            // resolution already refused same-name ambiguity there.
+            const named = resolution.matched.filter(
+              (a) => a.name === w.areaName,
+            );
+            if (named.length === 0) return false;
+            if (named.some((a) => a.code === undefined)) {
+              return w.areaCode !== undefined;
+            }
+            const warningPrefix = municipalityWarningPrefix(w.areaCode);
+            if (warningPrefix === undefined) return true;
+            if (named.some((a) => a.code === w.areaCode)) return false;
+            return named.some((a) => {
+              const masterPrefix = municipalityWarningPrefix(a.code);
+              return masterPrefix === undefined || masterPrefix === warningPrefix;
+            });
+          })
+        ) {
+          upstreamScopeProblems.push(
+            "municipality-code-missing: 市町村" +
+              `「${config.municipality}」` +
+              `（${describeScope(resolution.matched)}）と同名の` +
+              "市町村単位の警報・注意報に都道府県を特定できる" +
+              "地域コードがないか照合結果と一致せず、同一市町村か確認できません。" +
+              "名前だけで一致させず、市町村単位の警報・注意報は" +
+              "不明として扱います（警報がないことを意味しません）",
+          );
         } else {
           const codes = new Set(
             resolution.matched.map((a) => a.code).filter(Boolean),
@@ -6774,7 +6819,9 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
               w.granularity === "municipality" &&
               (w.areaCode !== undefined
                 ? codes.has(w.areaCode)
-                : resolution.matched.some((a) => a.name === w.areaName)),
+                : resolution.matched.some(
+                    (a) => a.code === undefined && a.name === w.areaName,
+                  )),
           );
           log(
             `[watch] municipality scope: ${describeScope(resolution.matched)}`,

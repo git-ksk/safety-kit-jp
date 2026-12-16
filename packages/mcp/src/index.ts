@@ -235,8 +235,10 @@ export const TOOLS = [
       " municipalityOmittedLevelCounts）で省略分を示す。" +
       "切り詰められた結果を対象地域の全件・警報なし・安全と読んではならない。" +
       "scope が各配列・件数・省略数の範囲を示す（warnings / totalCount 等は " +
-      "scope.warnings、municipalityWarnings / municipalityTotalCount 等は " +
-      "scope.municipalityWarnings、areas は scope.areas）。kind=nationwide は全国、" +
+      "scope.warnings（localizedWarnings も同じ）、" +
+      "municipalityWarnings / municipalityTotalCount 等は " +
+      "scope.municipalityWarnings（localizedMunicipalityWarnings も同じ）、" +
+      "areas は scope.areas）。kind=nationwide は全国、" +
       "filtered は指定地域への絞り込み（query と一致した予報区／市町村付き）、" +
       "unavailable はその粒度のデータ自体がなく不明（0件・警報なしではない）、" +
       "unknown は絞り込みの証明がなく範囲を断定できないことを示す。" +

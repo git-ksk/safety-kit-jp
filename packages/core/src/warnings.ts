@@ -798,6 +798,8 @@ export interface GetWarningsOptions {
    * presented as municipality data.
    */
   municipality?: string;
+  /** For watch state transitions, reject unresolved active same-name rows before filtering. */
+  requireProvenMunicipalityWarningScope?: boolean;
   fetchFn?: FetchFn;
   feedUrl?: string;
   /** Per-request timeout in ms (default DEFAULT_FETCH_TIMEOUT_MS) */
@@ -1073,6 +1075,30 @@ export async function getWarnings(
         parsed.source,
         // Configuration error (typo): distinct from bulletin-missing.
         "unknown-municipality",
+      );
+    }
+    if (options.requireProvenMunicipalityWarningScope === true &&
+        parsed.data.municipalityWarnings.some((w) => {
+          const named = matchedMunicipalities.filter((area) => area.name === w.areaName);
+          if (named.length === 0) return false;
+          const prefix = (code: string | undefined) =>
+            /^[0-9]{7}$/.test(code ?? "") ? warningPrefecturePrefix(code) : undefined;
+          if (named.some((area) => area.code === undefined)) {
+            // Preserve a proven single codeless identity only for a codeless row.
+            return w.areaCode !== undefined;
+          }
+          const warningPrefix = prefix(w.areaCode);
+          if (warningPrefix === undefined) return true;
+          if (named.some((area) => area.code === w.areaCode)) return false;
+          return named.some((area) =>
+            prefix(area.code) === undefined || prefix(area.code) === warningPrefix,
+          );
+        })) {
+      return err(
+        "not-found",
+        `市町村「${municipalityQuery}」と同名の警報・注意報について地域コードから帰属を確認できません。市町村単位の警報・注意報は不明であり、警報がないことを意味しません`,
+        parsed.source,
+        "municipality-code-missing",
       );
     }
     parsed.data.municipalityWarnings =
