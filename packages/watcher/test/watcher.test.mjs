@@ -3235,7 +3235,7 @@ const tsunamiData = (overrides = {}) => ({
     title: "大津波警報・津波警報・津波注意報・津波予報",
     status: "通常",
     infoType: "発表",
-    eventIds: ["202612090001"],
+    eventIds: ["20261209000100"],
     reportDateTime: "2026-12-09T00:03:00+09:00",
     items: [tsunamiItem()],
   },
@@ -3500,7 +3500,7 @@ test("tsunami: out-of-order clear cannot overwrite a warning across an empty fee
   assert.deepEqual(oldActive.events, []);
   assert.deepEqual(oldActive.nextState.tsunami, released.nextState.tsunami);
   const next = await tsunamiCycle(oldActive.nextState, tsunamiData({
-    bulletin: { ...active.bulletin, reportDateTime: "2026-12-09T10:05:00+09:00", eventIds: ["new"] },
+    bulletin: { ...active.bulletin, reportDateTime: "2026-12-09T10:05:00+09:00", eventIds: ["20261209020000"] },
   }));
   assert.equal(next.events.length, 1);
   assert.equal(next.nextState.tsunami.state, "active");
