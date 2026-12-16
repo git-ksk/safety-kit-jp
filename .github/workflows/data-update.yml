@@ -90,6 +90,7 @@ jobs:
           if [ -z "$(git status --porcelain -- packages/data/data)" ]; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
             echo "No GSI data changes; nothing to do." >> "$GITHUB_STEP_SUMMARY"
+            echo "The PR creation path was not exercised in this run (no diff), so this run does not prove it works." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
             echo "GSI data changed:" >> "$GITHUB_STEP_SUMMARY"
@@ -115,11 +116,68 @@ jobs:
             echo "Data adoption held: the v2 reader and offline acceptance are not complete (ROADMAP A2)." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          existing="$(gh pr list --state open --search "data-update in:title" --json url --jq '.[0].url // empty')"
-          if [ -n "$existing" ]; then
-            echo "An open data-update PR already exists, skipping: $existing" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+          # BEGIN existing-data-update-pr-check (extracted by test/workflows.test.mjs)
+          # Only a PR this workflow itself opened counts as an existing
+          # data-update PR: same repository (not a fork), base main,
+          # auto/data-update-* head branch, github-actions author, and
+          # the data-update title. A title match alone must not block
+          # a real update, and a stale PR must not make newer updates
+          # silently succeed without being proposed (ROADMAP D2).
+          # The write token exists only in this step's environment
+          # (checkout used persist-credentials: false). gh's git
+          # credential helper reads GH_TOKEN from the environment,
+          # so the token never lands in .git/config or argv.
+          gh auth setup-git
+          gh pr list --state open --limit 100 \
+            --json number,title,url,author,baseRefName,headRefName,headRefOid,isCrossRepository,createdAt \
+            > /tmp/open-prs.json
+          open_count="$(jq 'length' /tmp/open-prs.json)"
+          if [ "$open_count" -ge 100 ]; then
+            echo "::error::100 open PRs listed; cannot verify whether a data-update PR already exists. Failing instead of guessing."
+            exit 1
           fi
+          jq -c '[.[] | select(
+            .isCrossRepository == false
+            and .baseRefName == "main"
+            and ((.headRefName // "") | startswith("auto/data-update-"))
+            and ((.title // "") | startswith("data-update: "))
+            and (.author.login == "app/github-actions" or .author.login == "github-actions[bot]")
+          )]' /tmp/open-prs.json > /tmp/genuine-data-update-prs.json
+          genuine_count="$(jq 'length' /tmp/genuine-data-update-prs.json)"
+          if [ "$genuine_count" -gt 1 ]; then
+            echo "::error::Multiple open data-update PRs from this workflow; resolve them manually instead of adding another:"
+            jq -r '.[].url' /tmp/genuine-data-update-prs.json
+            jq -r '.[] | "- Existing data-update PR: \(.url)"' /tmp/genuine-data-update-prs.json >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          if [ "$genuine_count" -eq 1 ]; then
+            existing_url="$(jq -r '.[0].url' /tmp/genuine-data-update-prs.json)"
+            existing_branch="$(jq -r '.[0].headRefName' /tmp/genuine-data-update-prs.json)"
+            existing_oid="$(jq -r '.[0].headRefOid' /tmp/genuine-data-update-prs.json)"
+            git fetch --no-tags origin "$existing_branch"
+            fetched_oid="$(git rev-parse FETCH_HEAD)"
+            if [ "$fetched_oid" != "$existing_oid" ]; then
+              echo "::error::Fetched $existing_branch at $fetched_oid but the PR head is $existing_oid; cannot verify the existing PR contents."
+              exit 1
+            fi
+            if ! git show FETCH_HEAD:packages/data/data/manifest.json > /tmp/existing-manifest.json; then
+              echo "::error::Existing data-update PR $existing_url has no readable data manifest; cannot verify it contains this update."
+              exit 1
+            fi
+            differing="$(git diff --name-only FETCH_HEAD -- packages/data/data)"
+            untracked="$(git ls-files --others --exclude-standard -- packages/data/data)"
+            non_manifest_differing="$(printf '%s\n%s\n' "$differing" "$untracked" | grep -v '^packages/data/data/manifest.json$' | grep -v '^$' || true)"
+            # retrievedAt alone does not make the PR stale: the same
+            # rows retrieved again are the same proposal.
+            if [ -z "$non_manifest_differing" ] && cmp -s <(jq -S 'del(.retrievedAt)' /tmp/existing-manifest.json) <(jq -S 'del(.retrievedAt)' packages/data/data/manifest.json); then
+              echo "This update is already proposed by $existing_url; nothing new to open." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "::error::Existing data-update PR $existing_url does not contain this update (stale). Merge, close, or update it; this run fails instead of silently skipping the new data."
+            echo "Stale data-update PR blocks this update: $existing_url" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          # END existing-data-update-pr-check
           stamp="$(TZ=Asia/Tokyo date +%Y%m%d-%H%M)"
           today="$(TZ=Asia/Tokyo date +%Y-%m-%d)"
           branch="auto/data-update-$stamp"
@@ -128,11 +186,6 @@ jobs:
           git checkout -b "$branch"
           git add packages/data/data
           git commit -m "data: update GSI shelter data ($today)"
-          # The write token exists only in this step's environment
-          # (checkout used persist-credentials: false). gh's git
-          # credential helper reads GH_TOKEN from the environment,
-          # so the token never lands in .git/config or argv.
-          gh auth setup-git
           git push origin "$branch"
           emergency="$(jq -r .counts.emergency packages/data/data/manifest.json)"
           shelter="$(jq -r .counts.shelter packages/data/data/manifest.json)"

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { execSync, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -163,13 +163,175 @@ test("data-update tests but does not propose non-legacy data while A2 is staged"
   assert.match(dataUpdate.slice(guardIdx, pushIdx), /ROADMAP A2[\s\S]+exit 0/);
 });
 
-test("data-update never merges and skips when a data-update PR is open", () => {
+test("data-update never merges and identifies its own PR strictly", () => {
   assert.doesNotMatch(dataUpdate, /gh pr merge/);
-  assert.match(dataUpdate, /gh pr list --state open --search "data-update in:title"/);
+  // A title search alone must not decide that an update is already
+  // proposed (ROADMAP D2): identity is same-repo + base + branch +
+  // author + title, checked by the extracted block below.
+  assert.doesNotMatch(dataUpdate, /--search "data-update in:title"/);
+  assert.match(dataUpdate, /isCrossRepository == false/);
+  assert.match(dataUpdate, /startswith\("auto\/data-update-"\)/);
+  assert.match(dataUpdate, /app\/github-actions/);
   assert.match(dataUpdate, /git config user\.name "github-actions\[bot\]"/);
   // Only the bundled data directory is committed by the workflow.
   assert.match(dataUpdate, /git add packages\/data\/data\n/);
   assert.doesNotMatch(dataUpdate, /git add (-A|\.)/);
+  // "No diff" must not read as proof that the PR path works.
+  assert.match(dataUpdate, /PR creation path was not exercised/);
+});
+
+// Run the real existing-PR check block from the workflow in a fixture
+// git repository with a stubbed gh, so identity matching and the
+// stale-PR failure are behavioral, not text-only (ROADMAP D2).
+function runExistingPrCheck(t, { prs, generated, prBranchData, ghStatus = 0 }) {
+  const block = dataUpdate
+    .split("# BEGIN existing-data-update-pr-check")[1]
+    ?.split("# END existing-data-update-pr-check")[0];
+  assert.ok(block, "existing-PR check block must exist");
+  const script = block
+    .split("\n")
+    .slice(1)
+    .map((line) => line.replace(/^ {10}/, ""))
+    .join("\n")
+    .replace(
+      /\/tmp\/(open-prs\.json|genuine-data-update-prs\.json|existing-manifest\.json)\b/g,
+      (_, name) => '"$WORKFLOW_TEST_TMP/' + name + '"',
+    ) + '\nprintf "proceed to create PR\\n"\n';
+  const dir = mkdtempSync(join(tmpdir(), "safety-data-existing-pr-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dataDir = join(dir, "packages/data/data");
+  mkdirSync(dataDir, { recursive: true });
+  const git = (args) =>
+    execSync("git " + args, { cwd: dir, encoding: "utf8" }).trim();
+  git("init -q -b main");
+  git("config user.name fixture");
+  git("config user.email fixture@example.invalid");
+  const writeData = (manifest, rows) => {
+    writeFileSync(join(dataDir, "manifest.json"), JSON.stringify(manifest) + "\n");
+    writeFileSync(join(dataDir, "01.json"), JSON.stringify(rows) + "\n");
+  };
+  writeData({ retrievedAt: "2026-12-01T00:00:00Z", counts: { emergency: 1 } }, [["base"]]);
+  git("add packages/data/data");
+  git("commit -qm base");
+  git("checkout -qb auto/data-update-20261208-0300");
+  writeData(prBranchData.manifest, prBranchData.rows);
+  git("add packages/data/data");
+  git("commit -qm pr-data");
+  const prOid = git("rev-parse HEAD");
+  git("checkout -q main");
+  git("remote add origin " + dir);
+  // The freshly generated (uncommitted) update in the working tree.
+  writeData(generated.manifest, generated.rows);
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, "gh"),
+    '#!/bin/sh\n' +
+      'if [ "$1 $2" = "auth setup-git" ]; then exit 0; fi\n' +
+      'if [ "$1 $2" = "pr list" ]; then cat "$PR_FIXTURE"; exit "$GH_STATUS"; fi\n' +
+      "exit 99\n",
+    { mode: 0o700 },
+  );
+  const prFixture = join(dir, "prs.json");
+  writeFileSync(prFixture, JSON.stringify(prs(prOid)));
+  const summary = join(dir, "summary.md");
+  writeFileSync(summary, "");
+  const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script], {
+    cwd: dir,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      PATH: bin + ":" + process.env.PATH,
+      PR_FIXTURE: prFixture,
+      GH_STATUS: String(ghStatus),
+      GITHUB_STEP_SUMMARY: summary,
+      WORKFLOW_TEST_TMP: dir,
+    },
+  });
+  assert.ifError(result.error);
+  return { result, summary: readFileSync(summary, "utf8") };
+}
+
+const genuinePr = (oid, overrides = {}) => ({
+  number: 44,
+  title: "data-update: GSI shelter data 2026-12-08",
+  url: "https://github.com/git-ksk/safety-kit-jp/pull/44",
+  author: { login: "app/github-actions" },
+  baseRefName: "main",
+  headRefName: "auto/data-update-20261208-0300",
+  headRefOid: oid,
+  isCrossRepository: false,
+  createdAt: "2026-12-08T00:00:00Z",
+  ...overrides,
+});
+const prData = {
+  manifest: { retrievedAt: "2026-12-08T00:00:00Z", counts: { emergency: 2 } },
+  rows: [["pr"]],
+};
+
+test("unrelated data-update-titled PRs do not block a real update", (t) => {
+  for (const overrides of [
+    { isCrossRepository: true },
+    { author: { login: "someone-else" } },
+    { baseRefName: "develop" },
+    { headRefName: "feature/data-update" },
+    { title: "docs: data-update notes" },
+  ]) {
+    const { result } = runExistingPrCheck(t, {
+      prs: (oid) => [genuinePr(oid, overrides)],
+      generated: prData,
+      prBranchData: prData,
+    });
+    assert.equal(result.status, 0, JSON.stringify(overrides));
+    assert.match(result.stdout, /proceed to create PR/);
+  }
+});
+
+test("identical existing PR (retrievedAt aside) skips creation", (t) => {
+  const { result, summary } = runExistingPrCheck(t, {
+    prs: (oid) => [genuinePr(oid)],
+    generated: {
+      manifest: { retrievedAt: "2026-12-15T00:00:00Z", counts: { emergency: 2 } },
+      rows: [["pr"]],
+    },
+    prBranchData: prData,
+  });
+  assert.equal(result.status, 0);
+  assert.doesNotMatch(result.stdout, /proceed to create PR/);
+  assert.match(summary, /already proposed/);
+});
+
+test("stale existing PR fails instead of silently skipping the update", (t) => {
+  const { result, summary } = runExistingPrCheck(t, {
+    prs: (oid) => [genuinePr(oid)],
+    generated: {
+      manifest: { retrievedAt: "2026-12-15T00:00:00Z", counts: { emergency: 3 } },
+      rows: [["newer"]],
+    },
+    prBranchData: prData,
+  });
+  assert.equal(result.status, 1);
+  assert.doesNotMatch(result.stdout, /proceed to create PR/);
+  assert.match(result.stdout + result.stderr, /does not contain this update \(stale\)/);
+  assert.match(summary, /Stale data-update PR blocks this update/);
+});
+
+test("multiple genuine PRs and gh failure fail closed", (t) => {
+  const multi = runExistingPrCheck(t, {
+    prs: (oid) => [genuinePr(oid), genuinePr(oid, { number: 45 })],
+    generated: prData,
+    prBranchData: prData,
+  });
+  assert.equal(multi.result.status, 1);
+  assert.doesNotMatch(multi.result.stdout, /proceed to create PR/);
+  const ghFail = runExistingPrCheck(t, {
+    prs: () => [],
+    generated: prData,
+    prBranchData: prData,
+    ghStatus: 3,
+  });
+  assert.notEqual(ghFail.result.status, 0);
+  assert.doesNotMatch(ghFail.result.stdout, /proceed to create PR/);
 });
 
 test("data-update documents the repo setting required for PR creation", () => {
