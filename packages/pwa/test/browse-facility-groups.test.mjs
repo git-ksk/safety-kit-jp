@@ -183,3 +183,64 @@ test("bundled ward browse pages concatenate to the wide-limit order", () => {
     wide.groups.map((g) => [g.name, g.address, g.members.length]),
   );
 });
+
+test("postal/address strings browse by prefecture/municipality/ward, town disclosed as unused", () => {
+  // The postal-assist candidate fills the address field with
+  // 都道府県＋市区町村＋町名 (sample entries: 北海道札幌市中央区大通東,
+  // 北海道夕張市南部青葉町). The same string in the GPS-less browse
+  // must find that ward/municipality offline, without pretending the
+  // town part narrowed the list.
+  const hokkaido = [
+    parseRow([1, "中央小学校", "北海道札幌市中央区大通東1", 43.06, 141.35, 0, "札幌市", "sapporo-chuo"], "北海道"),
+    parseRow([1, "北小学校", "北海道札幌市北区北1", 43.07, 141.34, 0, "札幌市", "sapporo-kita"], "北海道"),
+    parseRow([1, "夕張小学校", "北海道夕張市南部青葉町1", 43.05, 141.97, 0, "夕張市", "yubari"], "北海道"),
+    parseRow([1, "南部小学校", "北海道夕張市南部菊水町1", 43.05, 141.97, 0, "夕張市", "yubari-2"], "北海道"),
+  ];
+  for (const query of [
+    "北海道札幌市中央区大通東", "札幌市中央区大通東", "北海道 札幌市 中央区",
+    "北海道札幌市中央区", "中央区大通東",
+  ]) {
+    const result = browseRecords(hokkaido, { query });
+    assert.deepEqual(result.hits.map((h) => h.commonId), ["sapporo-chuo"], query);
+  }
+  assert.equal(
+    browseRecords(hokkaido, { query: "北海道札幌市中央区大通東" }).townPartIgnored,
+    true, "town suffix dropped must be disclosed");
+  assert.equal(
+    browseRecords(hokkaido, { query: "北海道札幌市中央区" }).townPartIgnored,
+    false, "exact ward query drops nothing");
+  for (const query of ["北海道夕張市南部青葉町", "夕張市南部青葉町", "北海道 夕張市"]) {
+    const result = browseRecords(hokkaido, { query });
+    assert.equal(result.total, 2, `${query}: whole municipality, not one town`);
+    assert.equal(result.townPartIgnored, query !== "北海道 夕張市", query);
+  }
+  // A prefecture prefix is a constraint, never decoration.
+  for (const query of [
+    "神奈川県札幌市中央区大通東", "神奈川県夕張市南部青葉町", "北海道",
+    "横浜市中央区大通東", "札幌市港北区綱島東", "札幌市央央区大通東",
+  ]) {
+    assert.equal(browseRecords(hokkaido, { query }).total, 0, query);
+  }
+  // Facility names are not addresses: no broadening to ward/city.
+  const yokohama = browseRecords(records, { query: "神奈川県横浜市港北区綱島東" });
+  assert.equal(yokohama.total, 3);
+  assert.equal(yokohama.townPartIgnored, true);
+  assert.equal(
+    browseRecords(records, { query: "神奈川県横浜市立綱島東小学校" }).total, 4,
+    "prefecture + facility name still matches the facility");
+  assert.equal(
+    browseRecords(records, { query: "横浜市港北区綱島東小学校" }).total, 0,
+    "facility suffix must not broaden to the ward");
+  assert.equal(
+    browseRecords(records, { query: "横浜市立綱島東" }).total, 4,
+    "市立… stays a facility-name search");
+  // Tokyo special ward address form.
+  const tokyo = [
+    parseRow([1, "丸の内小学校", "東京都千代田区丸の内1", 35.68, 139.76, 0, "千代田区", "chiyoda"], "東京都"),
+    parseRow([1, "中央小学校", "東京都中央区銀座1", 35.67, 139.77, 0, "中央区", "chuo"], "東京都"),
+  ];
+  for (const query of ["東京都千代田区丸の内", "東京都 千代田区"]) {
+    const result = browseRecords(tokyo, { query });
+    assert.deepEqual(result.hits.map((h) => h.commonId), ["chiyoda"], query);
+  }
+});

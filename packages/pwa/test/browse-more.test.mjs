@@ -91,6 +91,18 @@ test("browse 続き表示 appends facility pages in order and refuses stale inpu
       "stable order with continuing numbers, no duplicates or skips");
   }
 
+  // A postal/address string browses by ward, and the summary must
+  // disclose that the town part did not narrow the list — also
+  // after appending the next page.
+  el("browse-query").value = "神奈川県横浜市港北区綱島東";
+  await el("browse").emit("click");
+  assert.equal(el("results").childElementCount, 2);
+  assert.match(el("results-summary").textContent, /町名・番地の部分は絞り込みに使っていません/);
+  await el("browse-more").emit("click");
+  assert.equal(el("results").childElementCount, 4);
+  assert.match(el("results-summary").textContent, /町名・番地の部分は絞り込みに使っていません/);
+  el("browse-query").value = "横浜市";
+
   // Changing the query text without re-browsing must refuse the
   // append instead of mixing the old list with new input.
   await el("browse").emit("click");
