@@ -215,3 +215,21 @@ test('real 2026-08-13 Chiba VPBS50/VPOA50 pair parses in both generations', () =
   }]);
   assert.match(legacy.data.officialHeadline, /市原市付近で１時間に約１００ミリ/);
 });
+
+test('both rain generations preserve CDATA boundaries and decode ordinary references once', () => {
+  for (const [input, url] of [[xml, source.url], [legacy, oldUrl]]) {
+    const read = input === xml ? readShortHeavyRainBulletin : readLegacyShortHeavyRainBulletin;
+    const parse = text => read(input.replace(/<EditorialOffice>[^<]*<\/EditorialOffice>/,
+      '<EditorialOffice>' + text + '</EditorialOffice>'), {...source, url}, now);
+    const mixed = parse('A&#38;lt;<![CDATA[&#0;&amp;&]]>lt;&#x42;');
+    assert.equal(mixed.ok, true);
+    assert.equal(mixed.data.editorialOffice, 'A&lt;&#0;&amp;&lt;B');
+    assert.equal(mixed.source.publishedAt, mixed.data.issuedAt);
+    for (const invalid of ['&#0;', '&#xD800;', '&#x110000;', '&unknown;']) {
+      const bad = parse(invalid);
+      assert.equal(bad.ok, false);
+      assert.equal(bad.error.kind, 'parse');
+    }
+    assert.equal(read(input.replace('>通常<','><![CDATA[&#x901A;&#x5E38;]]><'), {...source,url}, now).ok, false);
+  }
+});

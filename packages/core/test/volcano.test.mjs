@@ -60,11 +60,21 @@ test("real 2026-11-04 Meakandake VFVO50 downgrade parses with lastKind", () => {
   assert.equal(r.municipalities[0].lastKind.name, "火口周辺警報");
 });
 
-// Archives may re-encode bulletin text as numeric character references;
+// Fixtures may encode bulletin text as numeric character references;
 // decoding must not double-decode or fabricate characters.
 test("numeric character references decode once and invalid ones fail closed", () => {
   const encoded = source.replaceAll("噴火警報・予報", "&#x5674;&#x706B;&#x8B66;&#x5831;&#x30FB;&#x4E88;&#x5831;");
   assert.equal(parseVolcanoBulletin(encoded).volcano.area.name, "浅間山");
   assert.throws(() => parseVolcanoBulletin(source.replace("浅間山", "&#0;")), /invalid numeric character reference/);
   assert.throws(() => parseVolcanoBulletin(source.replace("浅間山", "&#xD800;")), /invalid numeric character reference/);
+});
+
+test('VFVO50 keeps literal reference text distinct from operational values', () => {
+  const mixed = source.replace('気象庁本庁</EditorialOffice>',
+    'A&#38;lt;<![CDATA[&#0;&amp;&]]>lt;&#x42;&apos;&quot;&amp;&lt;&gt;</EditorialOffice>');
+  assert.equal(parseVolcanoBulletin(mixed).editorialOffice, "A&lt;&#0;&amp;&lt;B'\"&<>");
+  assert.throws(() => parseVolcanoBulletin(source.replace('>通常<','><![CDATA[&#x901A;&#x5E38;]]><')), /status/);
+  for (const text of ['&#x110000;', '&unknown;']) {
+    assert.throws(() => parseVolcanoBulletin(source.replace('気象庁本庁</EditorialOffice>',text + '</EditorialOffice>')));
+  }
 });

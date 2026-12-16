@@ -1,5 +1,5 @@
 import { XMLParser, XMLValidator } from "fast-xml-parser";
-import { decodeXmlCharacterReferences } from "./xml-text.js";
+import { parseBulletinXml } from "./xml-text.js";
 
 export interface VolcanoKind { name: string; code: string }
 export interface VolcanoArea { name: string; code: string }
@@ -90,7 +90,7 @@ export function parseVolcanoBulletin(xml: string): VolcanoBulletin {
   if (/<\s*!(?:DOCTYPE|ENTITY)\b/i.test(xml) || XMLValidator.validate(xml) !== true) {
     throw new Error("Invalid VFVO50 XML");
   }
-  const { Control, Head, Body } = record(record(decodeXmlCharacterReferences(parser.parse(xml))).Report);
+  const { Control, Head, Body } = record(record(parseBulletinXml(parser, xml)).Report);
   const control = record(Control);
   const head = record(Head);
   if (control.Title !== INFO_KIND || head.InfoKind !== INFO_KIND || head.InfoKindVersion !== "1.0_0") {

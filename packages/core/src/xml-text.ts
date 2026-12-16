@@ -1,7 +1,7 @@
 /**
  * Decode XML character references in already-parsed values.
  *
- * Some archives (e.g. the 気象庁防災情報XMLデータベース) re-encode
+ * Some test fixtures of historical bulletins represent
  * bulletin text as numeric character references (&#x5674;...), which
  * fast-xml-parser leaves untouched with processEntities:false.
  * Decoding after parsing keeps the document structure fixed: a decoded
@@ -34,13 +34,31 @@ function decodeText(value: string): string {
 }
 
 /** Recursively decode character references in every string value. */
-export function decodeXmlCharacterReferences<T>(value: T): T {
+function decodeXmlCharacterReferences<T>(value: T): T {
   if (typeof value === "string") return decodeText(value) as T;
   if (Array.isArray(value)) return value.map(decodeXmlCharacterReferences) as T;
   if (typeof value === "object" && value !== null) {
-    const out: Record<string, unknown> = {};
+    const out: Record<string, unknown> = Object.create(null);
     for (const [k, v] of Object.entries(value)) out[k] = decodeXmlCharacterReferences(v);
     return out as T;
   }
   return value;
+}
+
+/**
+ * For validated, DTD-free XML with processEntities:false only.
+ * The parser merges CDATA and adjacent text. Escape literal ampersands
+ * in CDATA before that merge, so even <![CDATA[&]]>lt; stays "&lt;".
+ * Skip entire comments and processing instructions (which can contain
+ * CDATA-looking text). Reject undeclared entities before text is joined.
+ */
+export function parseBulletinXml(parser: { parse(xml: string): any }, xml: string) {
+  const protectedXml = xml.replace(
+    /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|&(?!(?:#x[0-9a-fA-F]+|#\d+|lt|gt|quot|apos|amp);)/gu,
+    part => {
+      if (part === "&") throw new Error("Invalid XML character reference");
+      return part.startsWith("<![CDATA[") ? part.replaceAll("&", "&amp;") : part;
+    },
+  );
+  return decodeXmlCharacterReferences(parser.parse(protectedXml));
 }
