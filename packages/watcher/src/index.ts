@@ -725,6 +725,20 @@ export interface PendingNotification {
         state: TsunamiState;
         /** Bulletin state before it, when a baseline existed. */
         prevState?: TsunamiState;
+        /**
+         * True when this bulletin also downgrades / partially
+         * clears some areas (or drops a previously active area)
+         * while others stay or become active -- a mixed
+         * transition whose direction is "issued" overall but
+         * whose wording asserts a partial all-clear. Such an
+         * entry is held at retry time while the current state
+         * is unknown, exactly like a cleared entry: re-sending
+         * a stale partial clear could tell a coast it is clear
+         * after a re-issuance nobody has confirmed. Absent on
+         * entries queued before this flag existed; those are
+         * recognised by their downgrade wording instead.
+         */
+        containsDowngrade?: boolean;
         /** tsunamiSnapshotKey() of the asserted bulletin. */
         snapshotKey: string;
       };
@@ -5331,6 +5345,8 @@ function isValidPendingTransition(
       /^[0-9a-f]{64}$/.test(t.snapshotKey) &&
       event.key === `tsunami|${t.snapshotKey}` &&
       t.direction === (cleared ? "cleared" : "issued") &&
+      (t.containsDowngrade === undefined ||
+        t.containsDowngrade === true) &&
       tsunamiClearTitle(event) === cleared
     );
   }
@@ -5352,6 +5368,68 @@ function isValidPendingTransition(
       t.granularity === "forecast-area" ||
       t.granularity === "municipality") &&
     warningKey(t) === t.key
+  );
+}
+
+/**
+ * Whether a tsunami transition's wording asserts a downgrade /
+ * partial clear alongside whatever else it asserts (B2 slice 6):
+ * an area whose grade fell against the previous snapshot, a
+ * previously active area no longer listed, or an explicit
+ * 警報解除 area inside a still-active bulletin. Unknown grades
+ * prove neither direction and are not counted.
+ */
+function tsunamiContainsDowngrade(
+  prevAreas: TsunamiSnapshotEntry["areas"] | undefined,
+  data: TsunamiData,
+): boolean {
+  // A whole-bulletin clear already carries the cleared
+  // direction; a cancellation asserts withdrawal, not a partial
+  // all-clear, and keeps its historical retry.
+  if (data.state === "cleared" || data.state === "cancelled") return false;
+  const items = data.bulletin?.items ?? [];
+  if (items.some((i) => i.grade === "cleared")) return true;
+  if (!prevAreas || prevAreas.length === 0) return false;
+  const prevByKey = new Map(
+    prevAreas.map((a) => [(a.areaCode ?? "") + "\0" + a.areaName, a]),
+  );
+  const nowKeys = new Set(
+    items.map((i) => (i.areaCode ?? "") + "\0" + i.areaName),
+  );
+  for (const item of items) {
+    const prev = prevByKey.get(
+      (item.areaCode ?? "") + "\0" + item.areaName,
+    );
+    if (!prev || prev.grade === "unknown" || item.grade === "unknown") {
+      continue;
+    }
+    if (tsunamiGradeRank(item.grade) < tsunamiGradeRank(prev.grade)) {
+      return true;
+    }
+  }
+  return prevAreas.some(
+    (a) =>
+      !nowKeys.has((a.areaCode ?? "") + "\0" + a.areaName) &&
+      (a.grade === "major-warning" ||
+        a.grade === "warning" ||
+        a.grade === "advisory"),
+  );
+}
+
+/**
+ * Downgrade wording in a queued tsunami event body, for entries
+ * queued before transition.containsDowngrade existed. The lead
+ * lines tsunamiEvent writes are the only place this wording
+ * appears; a headline quoting it could only make the entry
+ * held (fail-closed), never sent.
+ */
+function tsunamiBodyHasDowngrade(body: unknown): boolean {
+  return (
+    typeof body === "string" &&
+    (body.startsWith("引き下げ・一部解除: ") ||
+      body.includes("\n引き下げ・一部解除: ") ||
+      body.startsWith("対象縮小: 前回対象だった ") ||
+      body.includes("\n対象縮小: 前回対象だった "))
   );
 }
 
@@ -7594,6 +7672,12 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
           generation: tsunamiTransitionSeq,
           state,
           ...(prevState !== undefined ? { prevState } : {}),
+          ...(tsunamiContainsDowngrade(
+            tsunamiBaseline ? undefined : options.prev?.tsunami?.areas,
+            tsunamiRes.data,
+          )
+            ? { containsDowngrade: true as const }
+            : {}),
           snapshotKey: tsunamiSnapshotKey(tsunamiRes.data),
         });
       }
@@ -7668,13 +7752,22 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   ): { action: "retry" | "drop" | "hold"; reason?: string } => {
     const transition =
       entry.transition?.source === "tsunami" ? entry.transition : undefined;
-    const cleared =
-      transition !== undefined
-        ? transition.direction === "cleared"
-        : tsunamiClearTitle(entry.event);
-    if (cleared === null) {
+    const titleCleared = tsunamiClearTitle(entry.event);
+    if (titleCleared === null && transition === undefined) {
       return { action: "hold", reason: "legacy tsunami title and places disagree" };
     }
+    // A mixed transition (some areas downgraded / partially
+    // cleared, others issued or still active) asserts a partial
+    // all-clear inside an "issued" event; it is held like a
+    // cleared entry while the current state is unknown, so a
+    // stale partial clear is never re-sent after a possible
+    // re-issuance. Entries queued before the flag existed are
+    // recognised by their downgrade wording.
+    const cleared =
+      transition?.direction === "cleared" ||
+      transition?.containsDowngrade === true ||
+      titleCleared === true ||
+      tsunamiBodyHasDowngrade(entry.event.body);
     // Legacy issued entries keep the historical retry
     // unconditionally, mirroring warnings.
     if (!cleared && transition === undefined) {

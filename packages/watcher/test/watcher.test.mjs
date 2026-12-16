@@ -7568,6 +7568,147 @@ test("B2 tsunami: pending forecast downgrade is superseded by a re-issue", async
   assert.equal(reissued.droppedNotificationsByReason.superseded, 1);
 });
 
+// B2 slice 6: a mixed tsunami transition (one area escalated,
+// another partially cleared) is an "issued" event whose wording
+// asserts a partial all-clear. Queued undelivered, it is held
+// while the current state is unknown -- like a cleared entry --
+// so a stale partial clear is never re-sent after a possible
+// re-issuance; the same bulletin still in force delivers it once.
+const b2TsunamiMixedBase = (hour) =>
+  tsunamiData({
+    bulletin: {
+      ...tsunamiData().bulletin,
+      reportDateTime: b2TsunamiAt(hour),
+      items: [
+        tsunamiItem(),
+        tsunamiItem({
+          areaName: "岩手県", areaCode: "211",
+          kindName: "津波注意報", kindCode: "62", grade: "advisory",
+        }),
+      ],
+    },
+  });
+const b2TsunamiMixed = (hour) =>
+  tsunamiData({
+    bulletin: {
+      ...tsunamiData().bulletin,
+      reportDateTime: b2TsunamiAt(hour),
+      items: [
+        tsunamiItem({
+          kindName: "大津波警報", kindCode: "52", grade: "major-warning",
+        }),
+        tsunamiItem({
+          areaName: "岩手県", areaCode: "211",
+          kindName: "警報解除", kindCode: "50", grade: "cleared",
+          firstHeight: undefined, maxHeight: undefined,
+        }),
+      ],
+    },
+  });
+
+test("B2 tsunami: mixed downgrade+escalation pending is held on unknown, delivered once on recovery", async () => {
+  const { sink, delivered } = b2Sink();
+  const base = await b2TsunamiCycle(null, sink, b2TsunamiMixedBase("10"), "01");
+  assert.deepEqual(delivered, []);
+
+  sink.down = true;
+  const mixed = await b2TsunamiCycle(
+    base.nextState, sink, b2TsunamiMixed("11"), "02",
+  );
+  assert.equal(mixed.pendingNotifications, 1);
+  assert.match(mixed.events[0].body, /引き下げ・一部解除: 岩手県/);
+  const transition = mixed.nextState.pending[0].transition;
+  assert.equal(transition.direction, "issued");
+  assert.equal(transition.containsDowngrade, true);
+  assert.equal(mixed.nextState.pending[0].attempts, 1);
+
+  // Current state unknown (fetch failure, then no bulletin):
+  // held like a clear -- not sent, not dropped, no attempt charged.
+  sink.down = false;
+  const unknown = await b2TsunamiCycle(
+    mixed.nextState, sink, failFetch(), "03",
+  );
+  assert.deepEqual(delivered, []);
+  assert.equal(unknown.pendingNotifications, 1);
+  assert.equal(unknown.nextState.pending[0].attempts, 1);
+  assert.equal(unknown.droppedNotifications, 0);
+  const gone = await b2TsunamiCycle(
+    unknown.nextState, sink, noTsunamiData, "04",
+  );
+  assert.deepEqual(delivered, []);
+  assert.equal(gone.pendingNotifications, 1);
+  assert.equal(gone.nextState.pending[0].attempts, 1);
+
+  // The same mixed bulletin still in force: delivered exactly
+  // once, and the persisted flag survives a restart round-trip.
+  const restored = parseState(serializeState(gone.nextState));
+  assert.equal(restored.ok, true);
+  assert.equal(
+    restored.data.pending[0].transition.containsDowngrade, true,
+  );
+  const recovered = await b2TsunamiCycle(
+    restored.data, sink, b2TsunamiMixed("11"), "05",
+  );
+  assert.equal(delivered.length, 1);
+  assert.match(delivered[0], /宮城県/);
+  assert.equal(recovered.pendingNotifications, 0);
+  const again = await b2TsunamiCycle(
+    recovered.nextState, sink, b2TsunamiMixed("11"), "06",
+  );
+  assert.equal(delivered.length, 1);
+  assert.equal(again.pendingNotifications, 0);
+
+  // A malformed flag is corrupt state, fail-closed.
+  const tampered = JSON.parse(serializeState(mixed.nextState));
+  tampered.pending[0].transition.containsDowngrade = "yes";
+  assert.equal(parseState(JSON.stringify(tampered)).ok, false);
+});
+
+test("B2 tsunami: pre-flag mixed pending recognised by wording; pure issuance still retries on unknown", async () => {
+  const { sink, delivered } = b2Sink();
+  const base = await b2TsunamiCycle(null, sink, b2TsunamiMixedBase("10"), "01");
+  sink.down = true;
+  const mixed = await b2TsunamiCycle(
+    base.nextState, sink, b2TsunamiMixed("11"), "02",
+  );
+  // Simulate an entry queued before containsDowngrade existed.
+  const legacy = JSON.parse(serializeState(mixed.nextState));
+  delete legacy.pending[0].transition.containsDowngrade;
+  const restored = parseState(JSON.stringify(legacy));
+  assert.equal(restored.ok, true);
+  sink.down = false;
+  const unknown = await b2TsunamiCycle(
+    restored.data, sink, failFetch(), "03",
+  );
+  assert.deepEqual(delivered, []);
+  assert.equal(unknown.pendingNotifications, 1);
+  assert.equal(unknown.nextState.pending[0].attempts, 1);
+  const recovered = await b2TsunamiCycle(
+    unknown.nextState, sink, b2TsunamiMixed("11"), "04",
+  );
+  assert.equal(delivered.length, 1);
+  assert.equal(recovered.pendingNotifications, 0);
+
+  // A pure issuance (no downgrade component) keeps the
+  // historical retry even while the current state is unknown.
+  const pure = b2Sink();
+  const empty = await b2TsunamiCycle(null, pure.sink, noTsunamiData, "05");
+  pure.sink.down = true;
+  const issued = await b2TsunamiCycle(
+    empty.nextState, pure.sink, b2TsunamiActive("12"), "06",
+  );
+  assert.equal(issued.pendingNotifications, 1);
+  assert.equal(
+    issued.nextState.pending[0].transition.containsDowngrade, undefined,
+  );
+  pure.sink.down = false;
+  const retried = await b2TsunamiCycle(
+    issued.nextState, pure.sink, failFetch(), "07",
+  );
+  assert.deepEqual(pure.delivered, ["津波警報: 宮城県"]);
+  assert.equal(retried.pendingNotifications, 0);
+});
+
 test("B2 tsunami: legacy pending clear without generation is held, active proof drops it", async () => {
   const { sink, delivered } = b2Sink();
   const base = await b2TsunamiCycle(null, sink, b2TsunamiActive("10"), "01");
