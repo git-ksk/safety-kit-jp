@@ -6401,6 +6401,137 @@ test("B1: newer bulletin clears only areas it proves it covers", async () => {
   assert.deepEqual(recovered.nextState.warnings, {});
 });
 
+// B1 slice 3: municipality granularity. The real 2026-12-16 21:00 JST
+// VPWS50 bulletin named 1,805 municipalities, every one with a unique
+// 7-digit code, all 433 municipality warnings inside that master, and
+// 23 same-name groups (池田町 alone has four codes). Coverage proof and
+// attribution must therefore key on the code, never the name alone.
+const ikedaMaster = [
+  { name: "池田町", code: "0164400" },
+  { name: "池田町", code: "1838200" },
+  { name: "池田町", code: "2048100" },
+  { name: "池田町", code: "2140400" },
+  { name: "横浜市", code: "1410030" },
+];
+const ikedaHokkaidoRain = {
+  kindName: "大雨警報", kindCode: "03", status: "発表",
+  areaName: "池田町", areaCode: "0164400", granularity: "municipality",
+};
+const ikedaNaganoRain = { ...ikedaHokkaidoRain, areaCode: "2048100" };
+const municipalityBulletin = (municipalityWarnings, reportDateTime, municipalities = ikedaMaster) =>
+  async () => ({
+    ok: true,
+    data: {
+      title: "気象警報・注意報（集約通報）",
+      reportDateTime,
+      warnings: [],
+      areas: [{ name: "北海道", code: "010000" }],
+      municipalityWarnings,
+      municipalities,
+    },
+    source: { ...warnSource, publishedAt: reportDateTime },
+  });
+
+test("B1: municipality-mode clear is proven by the coded master, once", async () => {
+  const base = await pollOnce({
+    prev: null, sinks: [], municipality: "01644", log: () => {},
+    fetchWarnings: municipalityBulletin(
+      [ikedaHokkaidoRain, ikedaNaganoRain], "2026-12-16T21:00:00+09:00",
+    ),
+    fetchQuakes: okQuakes([]),
+  });
+  assert.equal(base.status, "ok");
+  assert.deepEqual(Object.keys(base.nextState.warnings), [
+    "municipality|0164400|03",
+  ]);
+
+  // Newer bulletin: the master still names 北海道・池田町 (explicit
+  // no-warning entry) while 長野・池田町 keeps its warning. Only the
+  // watched municipality clears, exactly once.
+  const cleared = await pollOnce({
+    prev: base.nextState, sinks: [], municipality: "01644", log: () => {},
+    fetchWarnings: municipalityBulletin(
+      [ikedaNaganoRain], "2026-12-16T22:00:00+09:00",
+    ),
+    fetchQuakes: okQuakes([]),
+  });
+  assert.equal(cleared.status, "ok");
+  assert.deepEqual(cleared.events.map((e) => e.kind), ["warning-cleared"]);
+  assert.deepEqual(cleared.nextState.warnings, {});
+
+  const repeat = await pollOnce({
+    prev: cleared.nextState, sinks: [], municipality: "01644", log: () => {},
+    fetchWarnings: municipalityBulletin(
+      [ikedaNaganoRain], "2026-12-16T22:00:00+09:00",
+    ),
+    fetchQuakes: okQuakes([]),
+  });
+  assert.deepEqual(repeat.events, []);
+  assert.equal(repeat.status, "ok");
+});
+
+test("B1: codeless same-name municipality warning is unknown, not attributed by name", async () => {
+  const base = await pollOnce({
+    prev: null, sinks: [], municipality: "01644", log: () => {},
+    fetchWarnings: municipalityBulletin(
+      [ikedaHokkaidoRain], "2026-12-16T21:00:00+09:00",
+    ),
+    fetchQuakes: okQuakes([]),
+  });
+  assert.equal(base.status, "ok");
+
+  // A newer bulletin whose only 池田町 warning carries no usable code
+  // cannot prove whether 北海道・池田町 cleared or is still warned
+  // (the codeless warning may be any of the four 池田町): partial,
+  // snapshot kept, no 解除 and no name-only attribution.
+  for (const areaCode of [undefined, "9900010", "0164499"]) {
+    const held = await pollOnce({
+      prev: base.nextState, sinks: [], municipality: "01644", log: () => {},
+      fetchWarnings: municipalityBulletin(
+        [{ ...ikedaHokkaidoRain, areaCode }], "2026-12-16T22:00:00+09:00",
+      ),
+      fetchQuakes: okQuakes([]),
+    });
+    assert.equal(held.status, "partial", String(areaCode));
+    assert.match(held.errors.join("\n"), /municipality-code-missing/);
+    assert.deepEqual(held.events, []);
+    assert.deepEqual(held.nextState.warnings, base.nextState.warnings);
+  }
+
+  // Before any baseline the same ambiguity must not snapshot the
+  // codeless warning as the watched municipality either.
+  const initial = await pollOnce({
+    prev: null, sinks: [], municipality: "01644", log: () => {},
+    fetchWarnings: municipalityBulletin(
+      [{ ...ikedaHokkaidoRain, areaCode: undefined }],
+      "2026-12-16T21:00:00+09:00",
+    ),
+    fetchQuakes: okQuakes([]),
+  });
+  assert.equal(initial.status, "partial");
+  assert.match(initial.errors.join("\n"), /municipality-code-missing/);
+  assert.equal(initial.nextState.baselined.warnings, false);
+  assert.deepEqual(initial.nextState.warnings, {});
+
+  // A single codeless master entry keeps the legacy name identity.
+  const legacy = await pollOnce({
+    prev: null, sinks: [], municipality: "横浜市", log: () => {},
+    fetchWarnings: municipalityBulletin(
+      [{
+        kindName: "大雨警報", kindCode: "03", status: "発表",
+        areaName: "横浜市", granularity: "municipality",
+      }],
+      "2026-12-16T21:00:00+09:00",
+      [{ name: "横浜市" }],
+    ),
+    fetchQuakes: okQuakes([]),
+  });
+  assert.equal(legacy.status, "ok");
+  assert.deepEqual(Object.keys(legacy.nextState.warnings), [
+    "municipality|横浜市|03",
+  ]);
+});
+
 test("B1: malformed warnings bulletin snapshot is rejected", () => {
   const state = snapshotState([heavyRain], [quake1]);
   for (const warningsBulletin of [
