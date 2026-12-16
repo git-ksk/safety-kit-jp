@@ -8144,8 +8144,22 @@ test("B3: restart reads a legacy correction but does not resend its pending noti
     sink.down = false;
     const unknown = await b2TsunamiCycle(restored.data, sink, failFetch(), "03");
     assert.deepEqual(delivered, []);
-    assert.equal(unknown.pendingNotifications, 1);
-    assert.equal(unknown.nextState.pending[0].attempts, 1);
+    assert.equal(unknown.pendingNotifications, 0);
+    assert.equal(unknown.nextState.tsunami.infoType, "訂正");
+
+    // A newer stale official bulletin can replace the stored snapshot:
+    // the next failed poll must not lose the reason not to resend.
+    const stale = { ...b2TsunamiActive("11"), stale: true };
+    const replaced = await b2TsunamiCycle(restored.data, sink, stale, "03");
+    assert.equal(replaced.pendingNotifications, 0);
+    assert.equal(replaced.nextState.tsunami.infoType, "発表");
+    const deliveredAfterStale = [...delivered];
+    const stillUnknown = await b2TsunamiCycle(replaced.nextState, sink, failFetch(), "04");
+    assert.equal(stillUnknown.pendingNotifications, 0);
+    assert.deepEqual(delivered, deliveredAfterStale);
+
+    // A fresh official issuance can still replace the snapshot on recovery.
+    delivered.length = 0;
     const recovered = await b2TsunamiCycle(unknown.nextState, sink, b2TsunamiActive("11"), "04");
     assert.deepEqual(delivered, ["津波警報: 宮城県"]);
     assert.equal(recovered.pendingNotifications, 0);

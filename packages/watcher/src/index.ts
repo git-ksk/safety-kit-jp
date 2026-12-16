@@ -8040,23 +8040,14 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     const transition =
       entry.transition?.source === "tsunami" ? entry.transition : undefined;
     const titleCleared = tsunamiClearTitle(entry.event);
-    // Old states remain readable, but an exactly matched queued notice
-    // from an out-of-contract correction is not evidence to retry.
+    // Retain old correction snapshots for ordering, not for delivery.
+    // Drop an exactly matched queued correction even on unknown; holding
+    // would lose its identity if a newer snapshot replaced the old one.
     const previousTsunami = options.prev?.tsunami;
     if (previousTsunami?.infoType === "訂正" &&
         entry.event.key === "tsunami|" + previousTsunami.key &&
         (transition === undefined || transition.snapshotKey === previousTsunami.key)) {
-      if (
-        tsunamiRes.ok &&
-        !tsunamiBaseline &&
-        tsunamiRes.data.state !== "no-bulletin-in-feed" &&
-        !tsunamiRes.data.stale &&
-        !tsunamiRes.data.expired &&
-        tsunamiSnapshotKey(tsunamiRes.data) !== previousTsunami.key
-      ) {
-        return { action: "drop", reason: "superseded legacy tsunami correction" };
-      }
-      return { action: "hold", reason: "legacy tsunami correction cannot be verified" };
+      return { action: "drop", reason: "legacy tsunami correction is not operational" };
     }
     if (titleCleared === null && transition === undefined) {
       return { action: "hold", reason: "legacy tsunami title and places disagree" };
