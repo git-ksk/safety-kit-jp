@@ -5376,7 +5376,7 @@ function isValidPendingTransition(
  * partial clear alongside whatever else it asserts (B2 slice 6):
  * an area whose grade fell against the previous snapshot, a
  * previously active area no longer listed, or an explicit
- * 警報解除 area inside a still-active bulletin. Unknown grades
+ * 解除 or 津波なし area inside a still-active bulletin. Unknown grades
  * prove neither direction and are not counted.
  */
 function tsunamiContainsDowngrade(
@@ -5388,7 +5388,7 @@ function tsunamiContainsDowngrade(
   // all-clear, and keeps its historical retry.
   if (data.state === "cleared" || data.state === "cancelled") return false;
   const items = data.bulletin?.items ?? [];
-  if (items.some((i) => i.grade === "cleared")) return true;
+  if (items.some((i) => i.grade === "cleared" || i.grade === "none")) return true;
   if (!prevAreas || prevAreas.length === 0) return false;
   const prevByKey = new Map(
     prevAreas.map((a) => [(a.areaCode ?? "") + "\0" + a.areaName, a]),
@@ -5417,19 +5417,20 @@ function tsunamiContainsDowngrade(
 }
 
 /**
- * Downgrade wording in a queued tsunami event body, for entries
- * queued before transition.containsDowngrade existed. The lead
- * lines tsunamiEvent writes are the only place this wording
- * appears; a headline quoting it could only make the entry
- * held (fail-closed), never sent.
+ * Recover partial-clear wording from a pre-flag queued event. When
+ * there is no matching prior area, an explicit clear may appear
+ * only in the area row or the capped list's omitted-grade counts.
+ * An explicit 津波なし is also not safe to resend when unconfirmed.
+ * Match only rendered fields, not the negated clear in caveats.
  */
 function tsunamiBodyHasDowngrade(body: unknown): boolean {
-  return (
-    typeof body === "string" &&
-    (body.startsWith("引き下げ・一部解除: ") ||
-      body.includes("\n引き下げ・一部解除: ") ||
-      body.startsWith("対象縮小: 前回対象だった ") ||
-      body.includes("\n対象縮小: 前回対象だった "))
+  if (typeof body !== "string") return false;
+  return body.split("\n").some((line) =>
+    line.startsWith("引き下げ・一部解除: ") ||
+    line.startsWith("対象縮小: 前回対象だった ") ||
+    /^- .+?: (?:警報解除|津波注意報解除|津波なし)(?: \/ |$)/u.test(line) ||
+    (/^(?:表示対象の予報区は全|対象予報区は全)/u.test(line) &&
+      /(?:省略区分: |、)(?:解除|津波なし) [1-9]\d*件(?:、|）)/u.test(line)),
   );
 }
 

@@ -7709,6 +7709,51 @@ test("B2 tsunami: pre-flag mixed pending recognised by wording; pure issuance st
   assert.equal(retried.pendingNotifications, 0);
 });
 
+test("B2 tsunami: pre-flag explicit clear in a row or omitted count is never retried on unknown", async () => {
+  for (const scenario of ["clear-row", "clear-omitted", "none-row", "none-omitted"]) {
+    const omitted = scenario.endsWith("-omitted");
+    const none = scenario.startsWith("none-");
+    const data = b2TsunamiMixed("11");
+    if (omitted) {
+      const stronger = data.bulletin.items[0];
+      data.bulletin.items.unshift(...Array.from({ length: 25 }, (_, i) => ({
+        ...stronger, areaName: `模擬予報区${i}`, areaCode: String(300 + i),
+      })));
+    } else {
+      Object.assign(data.bulletin.items[1], { kindName: "津波注意報解除", kindCode: "60" });
+    }
+    if (none) Object.assign(data.bulletin.items.at(-1), { kindName: "津波なし", kindCode: "00", grade: "none" });
+    for (const hasIdentity of [true, false]) {
+      const { sink, delivered } = b2Sink();
+      const base = await b2TsunamiCycle(null, sink, noTsunamiData, "01");
+      sink.down = true;
+      const mixed = await b2TsunamiCycle(base.nextState, sink, data, "02");
+      assert.equal(mixed.pendingNotifications, 1);
+      const entry = mixed.nextState.pending[0];
+      assert.equal(entry.transition.containsDowngrade, true);
+      assert.doesNotMatch(entry.event.body, /引き下げ・一部解除:|対象縮小:/);
+      assert.match(entry.event.body, omitted
+        ? (none ? /省略区分: 大津波警報 1件、津波なし 1件/ : /省略区分: 大津波警報 1件、解除 1件/)
+        : (none ? /- 岩手県: 津波なし/ : /- 岩手県: 津波注意報解除/));
+      const legacy = JSON.parse(serializeState(mixed.nextState));
+      if (hasIdentity) delete legacy.pending[0].transition.containsDowngrade;
+      else delete legacy.pending[0].transition;
+      const restored = parseState(JSON.stringify(legacy));
+      assert.equal(restored.ok, true);
+      sink.down = false;
+      const unknown = await b2TsunamiCycle(restored.data, sink, failFetch(), "03");
+      assert.deepEqual(delivered, []);
+      assert.equal(unknown.pendingNotifications, 1);
+      assert.equal(unknown.nextState.pending[0].attempts, 1);
+      if (hasIdentity) {
+        const recovered = await b2TsunamiCycle(unknown.nextState, sink, data, "04");
+        assert.equal(delivered.length, 1);
+        assert.equal(recovered.pendingNotifications, 0);
+      }
+    }
+  }
+});
+
 test("B2 tsunami: legacy pending clear without generation is held, active proof drops it", async () => {
   const { sink, delivered } = b2Sink();
   const base = await b2TsunamiCycle(null, sink, b2TsunamiActive("10"), "01");
