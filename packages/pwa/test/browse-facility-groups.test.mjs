@@ -424,3 +424,97 @@ test("a corroborated divided town beats its shorter prefix and can end in a faci
     assert.equal(result.townPartIgnored, true, query);
   }
 });
+
+test("county + town/village address browses by the municipality, county disclosed as unused", () => {
+  // 郡名を含む住所表記 (C3): postal/address strings name a town
+  // with its county (青森県上北郡横浜町…), but the bundled
+  // municipality is 横浜町 alone and most bundled addresses omit
+  // the county, so every county form used to return 0.
+  const load = (code) => parsePrefectureData(JSON.parse(
+    readFileSync(join(here, "../../data/data/" + code + ".json"), "utf8"),
+  )).records;
+  const aomori = load("02");
+  const plain = browseRecords(aomori, { addressAssist: true, query: "横浜町", limit: 100 });
+  assert.ok(plain.total > 0);
+  assert.equal(plain.townPartIgnored, false);
+  for (const query of [
+    "上北郡横浜町", "青森県上北郡横浜町", "上北郡 横浜町",
+    "青森県 上北郡 横浜町", "青森県上北郡 横浜町", "青森県 上北郡横浜町",
+    "上北郡横浜町字林ノ後",
+  ]) {
+    const result = browseRecords(aomori, { addressAssist: true, query, limit: 100 });
+    assert.equal(result.total, plain.total, `${query}: whole municipality`);
+    assert.equal(result.townPartIgnored, true, `${query}: county/town part disclosed as unused`);
+    assert.ok(result.hits.every((h) => h.municipality === "横浜町"), query);
+  }
+  // Fail-closed: wrong prefecture, county+city, county alone,
+  // unknown town, and facility names never broaden.
+  for (const query of [
+    "神奈川県上北郡横浜町", "上北郡青森市", "上北郡",
+    "上北郡存在しない町", "上北郡横浜町小学校",
+    "上北郡横浜町 存在しない町",
+  ]) {
+    assert.equal(
+      browseRecords(aomori, { addressAssist: true, query }).total, 0, query);
+  }
+  // An old caller that cannot disclose the dropped county gets no
+  // widening.
+  assert.equal(browseRecords(aomori, { query: "上北郡横浜町" }).total, 0);
+  assert.equal(browseRecords(aomori, { query: "上北郡 横浜町" }).total, 0);
+
+  // Where bundled addresses do carry the county, it corroborates
+  // the right county and refutes a wrong one; the physical
+  // county-prefixed address still counts as the same municipality
+  // for the town-suffix form.
+  const hokkaido = load("01");
+  const nakashibetsu = browseRecords(
+    hokkaido, { addressAssist: true, query: "中標津町", limit: 100 });
+  assert.ok(nakashibetsu.total > 0);
+  for (const query of [
+    "標津郡中標津町", "北海道標津郡中標津町東14条北", "中標津町東14条北",
+  ]) {
+    const result = browseRecords(hokkaido, { addressAssist: true, query, limit: 100 });
+    assert.equal(result.total, nakashibetsu.total, query);
+    assert.equal(result.townPartIgnored, true, query);
+  }
+  assert.equal(
+    browseRecords(hokkaido, { addressAssist: true, query: "空知郡中標津町" }).total,
+    0, "a county the bundled addresses refute must not broaden");
+
+  // A municipality whose own name contains 郡 (上郡町) is not a
+  // county+town split, and its real county form still works.
+  const hyogo = load("28");
+  const kamigori = browseRecords(
+    hyogo, { addressAssist: true, query: "上郡町", limit: 100 });
+  assert.ok(kamigori.total > 0);
+  assert.equal(kamigori.townPartIgnored, false);
+  for (const query of ["赤穂郡上郡町", "兵庫県赤穂郡上郡町"]) {
+    const result = browseRecords(hyogo, { addressAssist: true, query, limit: 100 });
+    assert.equal(result.total, kamigori.total, query);
+    assert.equal(result.townPartIgnored, true, query);
+  }
+  const withPrefecture = browseRecords(
+    hyogo, { addressAssist: true, query: "兵庫県上郡町", limit: 100 });
+  assert.equal(withPrefecture.total, kamigori.total);
+  assert.equal(withPrefecture.townPartIgnored, false);
+
+  // A spaced town after the county form still needs corroboration
+  // from a bundled address, exactly like the plain municipality.
+  const fixture = [
+    parseRow([1, "横浜町立横浜小学校", "青森県横浜町字林ノ後1", 41.08, 141.24, 0, "横浜町", "yoko"], "青森県"),
+    parseRow([1, "別施設", "青森県横浜町字鶏沢2", 41.08, 141.24, 0, "横浜町", "other"], "青森県"),
+  ];
+  for (const query of [
+    "上北郡 横浜町 字林ノ後", "上北郡横浜町 字林ノ後", "上北郡横浜町 1",
+  ]) {
+    const result = browseRecords(fixture, { addressAssist: true, query });
+    assert.equal(result.total, 2, query);
+    assert.equal(result.townPartIgnored, true, query);
+  }
+  for (const query of [
+    "上北郡横浜町 字存在しない", "上北郡横浜町立横浜小学校",
+  ]) {
+    assert.equal(
+      browseRecords(fixture, { addressAssist: true, query }).total, 0, query);
+  }
+});

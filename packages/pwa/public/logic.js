@@ -749,6 +749,91 @@ function browseTerms(query, options, records) {
     records.map((record) => browseText(record.municipality)).filter(Boolean),
   );
   const blockNumber = /^[0-9]+(?:(?:丁目|番地|番|号|-)[0-9]+)*(?:丁目|番地|番|号|-)?$/u;
+  // County form: postal/address strings name a town or village
+  // with its county (青森県上北郡横浜町…), but the bundled
+  // municipality is the town alone (横浜町) and most bundled
+  // addresses omit the county, so the county cannot be a browse
+  // key. It is dropped only when what follows is exactly a known
+  // town/village municipality of the loaded prefecture (never a
+  // city: 郡山市・蒲郡市 are cities, not county+town), the
+  // remainder is not a facility name, and no bundled address of
+  // that municipality corroborates a DIFFERENT county (a wrong
+  // county that the data can refute stays fail-closed; where the
+  // data carries no county, the form alone is accepted, as with
+  // the unspaced town suffix). townIgnored discloses that the
+  // county is part of the unused address part and the list is
+  // municipality-wide.
+  const countyName = /^[\p{Script=Han}々ヶケぁ-んァ-ン]{1,6}郡$/u;
+  const isCountyName = (value) =>
+    countyName.test(value) && !/[市区町村]/u.test(value);
+  const townMunicipalities = [...municipalities]
+    .filter((m) => /(町|村)$/u.test(m))
+    .sort((a, b) => b.length - a.length);
+  const countyTerm = (text, prefectureConstraint) => {
+    if (!addressAssist) return null;
+    const prefecture = prefectureNames.find((name) => text.startsWith(name));
+    const rest = prefecture ? text.slice(prefecture.length) : text;
+    if (prefecture && prefectureConstraint && prefecture !== prefectureConstraint) {
+      return { impossible: true };
+    }
+    const effectivePrefecture = prefectureConstraint ?? prefecture;
+    for (const municipality of townMunicipalities) {
+      const at = rest.indexOf(municipality);
+      if (at <= 0) continue;
+      const county = rest.slice(0, at);
+      if (!isCountyName(county)) continue;
+      const suffix = rest.slice(at + municipality.length);
+      // 町立… is a facility name, never an address broadening.
+      if (suffix.startsWith("立")) return null;
+      if (knownFacility(rest, effectivePrefecture)) return null;
+      if (facilitySuffix.test(rest) && !knownAddress(rest, effectivePrefecture)) {
+        return null;
+      }
+      let corroborated = false;
+      let contradicted = false;
+      for (const record of records) {
+        if (browseText(record.municipality) !== municipality) continue;
+        const recordPrefecture = browseText(record.prefecture);
+        if (effectivePrefecture && recordPrefecture !== effectivePrefecture) continue;
+        const address = browseText(record.address);
+        const addressRest = recordPrefecture && address.startsWith(recordPrefecture)
+          ? address.slice(recordPrefecture.length)
+          : address;
+        if (addressRest.startsWith(county + municipality)) {
+          corroborated = true;
+        } else {
+          const other = addressRest.match(
+            /^[\p{Script=Han}々ヶケぁ-んァ-ン]{1,6}郡/u)?.[0];
+          if (other && other !== county &&
+            addressRest.startsWith(other + municipality)) {
+            contradicted = true;
+          }
+        }
+      }
+      if (contradicted && !corroborated) return null;
+      return {
+        text: municipality + suffix,
+        ward: false,
+        address: suffix.length > 0,
+        // Distinct from townIgnored so a following spaced town
+        // token still needs corroboration in consumeSpacedTown;
+        // both disclose through townPartIgnored.
+        countyIgnored: true,
+        county,
+        townIgnored: suffix.length > 0,
+        ...(effectivePrefecture ? { prefecture: effectivePrefecture } : {}),
+      };
+    }
+    return null;
+  };
+  // A spaced county token alone (上北郡 横浜町, 青森県上北郡 横浜町):
+  // only the county itself may be joined to the next token, never a
+  // county+municipality token to a following spaced town (that
+  // town still needs the corroboration in consumeSpacedTown).
+  const isCountyToken = (text) => {
+    const prefecture = prefectureNames.find((name) => text.startsWith(name));
+    return isCountyName(prefecture ? text.slice(prefecture.length) : text);
+  };
   // A spaced town token （横浜市 港北区 綱島東 / 夕張市 南部青葉町） is
   // part of the address only when a bundled physical address
   // corroborates admin+town at an address-number boundary. Without
@@ -829,6 +914,10 @@ function browseTerms(query, options, records) {
       return 0;
     }
     if (!admin) return 0;
+    if (term.countyIgnored && blockNumber.test(tokens[start])) {
+      term.townIgnored = true;
+      return 1;
+    }
     if (term.townIgnored && blockNumber.test(tokens[start])) return 1;
     if (term.townIgnored) return 0;
     let town = null;
@@ -865,15 +954,30 @@ function browseTerms(query, options, records) {
       const nextPref = prefectureNames.find((p) => next.startsWith(p));
       const nextWard = tokens[i + 2];
       const joinsCityWard = wardCities.has(next) && nextWard && isWardTerm(next + nextWard);
-      const parsed = parseBrowseTerm(joinsCityWard ? next + nextWard : next, (name) => knownFacility(name, text), (name) => knownAddress(name, text));
+      // 青森県 上北郡 横浜町 / 青森県 上北郡横浜町…
+      const joinsCounty = isCountyToken(next) && nextWard
+        ? countyTerm(next + nextWard, text)
+        : null;
+      const parsed = joinsCounty ??
+        countyTerm(next, text) ??
+        parseBrowseTerm(joinsCityWard ? next + nextWard : next, (name) => knownFacility(name, text), (name) => knownAddress(name, text));
       const term = (nextPref && nextPref !== text)
         ? { impossible: true }
         : { ...parsed, prefecture: text };
-      let advance = joinsCityWard ? 3 : 2;
+      let advance = joinsCounty ? 3 : joinsCityWard ? 3 : 2;
       advance += consumeSpacedTown(term, i + advance);
       terms.push(term);
       i += advance;
       continue;
+    }
+    if (addressAssist && next && isCountyToken(text)) {
+      const term = countyTerm(text + next);
+      if (term && !term.impossible) {
+        const advance = 2 + consumeSpacedTown(term, i + 2);
+        terms.push(term);
+        i += advance;
+        continue;
+      }
     }
     if (wardPrefixes.includes(text) && next && isWardTerm(text + next)) {
       const term = { text: text + next, ward: true };
@@ -883,7 +987,7 @@ function browseTerms(query, options, records) {
       continue;
     }
     const term = addressAssist
-      ? parseBrowseTerm(text, knownFacility, knownAddress)
+      ? countyTerm(text) ?? parseBrowseTerm(text, knownFacility, knownAddress)
       : { text, ward: isWardTerm(text) };
     const advance = 1 + consumeSpacedTown(term, i + 1);
     terms.push(term);
@@ -966,6 +1070,7 @@ export function browseRecords(records, options) {
         return wardMatches;
       }
       if (municipality.includes(term.text) || name.includes(term.text)) {
+        if (term.townIgnored || term.countyIgnored) recordTownIgnored = true;
         return true;
       }
       // Address form: exact municipality prefix + town suffix. The
@@ -975,8 +1080,17 @@ export function browseRecords(records, options) {
       const addressInPrefecture = recordPrefecture && physicalAddress.startsWith(recordPrefecture)
         ? physicalAddress.slice(recordPrefecture.length)
         : physicalAddress;
+      // The physical address may itself carry the county
+      // (北海道標津郡中標津町…); that is the same municipality,
+      // unless the query named a different county.
+      const addressCounty = addressInPrefecture.match(
+        /^[\p{Script=Han}々ヶケぁ-んァ-ン]{1,6}郡/u)?.[0];
+      const physicalMunicipality =
+        addressInPrefecture.startsWith(municipality) ||
+        (!!addressCounty && (!term.county || term.county === addressCounty) &&
+          addressInPrefecture.startsWith(addressCounty + municipality));
       if (
-        term.address && municipality && addressInPrefecture.startsWith(municipality) &&
+        term.address && municipality && physicalMunicipality &&
         term.text.startsWith(municipality) &&
         term.text.length > municipality.length &&
         !term.text.slice(municipality.length).startsWith("立")
@@ -1114,7 +1228,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v42";
+export const SHELL_CACHE = "safety-kit-jp-shell-v43";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create

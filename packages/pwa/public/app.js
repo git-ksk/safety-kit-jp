@@ -1174,7 +1174,7 @@ function browseSummaryText({ scope, query, facilityTotal, total, shownFacilities
       : `残り${remainder.toLocaleString("ja-JP")}か所は表示上限のため表示していません。区名・施設名や災害種別で絞り込んでください。`
     : "一致した全ての施設を表示しています。";
   const townText = townPartIgnored
-    ? "入力の町名・番地の部分は絞り込みに使っていません（都道府県・市区町村・区までで一致した一覧で、その町だけの場所ではありません）。"
+    ? "入力の郡名・町名・番地の部分は絞り込みに使っていません（都道府県・市区町村・区までで一致した一覧で、その町だけの場所ではありません）。"
     : "";
   const matchText = townPartIgnored
     ? `「${query}」の都道府県・市区町村・区までで一致した`
