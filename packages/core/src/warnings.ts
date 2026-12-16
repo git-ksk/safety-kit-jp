@@ -120,6 +120,17 @@ export interface WarningsData {
   municipalityFilter?: {
     query: string;
     matchedMunicipalities: WarningArea[];
+    /**
+     * Present when an `area` filter was also applied: the
+     * municipality match was scoped only by the forecast area's
+     * prefecture code prefix. That is not proof the municipality
+     * belongs to the named forecast area -- within Hokkaido, for
+     * example, every forecast area shares the "01" prefix, so a
+     * municipality in a different forecast area of the same
+     * prefecture still matches. Absent for municipality-only
+     * queries, where no area constraint was applied at all.
+     */
+    areaConstraint?: "prefecture-prefix-only";
   };
   /**
    * Why municipality-level data is absent when the bulletin carried
@@ -1075,6 +1086,12 @@ export async function getWarnings(
     parsed.data.municipalityFilter = {
       query: municipalityQuery,
       matchedMunicipalities,
+      // Name the constraint honestly in the data itself (not only
+      // in MCP's scope labels): prefecture-prefix scoping does not
+      // prove forecast-area membership.
+      ...(matchedAreas
+        ? { areaConstraint: "prefecture-prefix-only" as const }
+        : {}),
     };
   }
   return parsed;

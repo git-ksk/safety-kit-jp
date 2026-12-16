@@ -6574,6 +6574,30 @@ test("B1: invalid coverage is a partial failure; repeated partial coverage prese
   assert.deepEqual(repeated.nextState.warnings, baseline.nextState.warnings);
 });
 
+test("B4: an unknown municipality constraint cannot clear a previous warning", async () => {
+  const cycle = (prev, hour, warnings, municipalityFilter) => pollOnce({
+    prev, sinks: [], log: () => {},
+    fetchWarnings: async () => {
+      const result = await bulletinWarnings(
+        warnings, `2026-12-14T${hour}:00:00+09:00`, [kanagawaArea],
+      )();
+      if (municipalityFilter) result.data.municipalityFilter = municipalityFilter;
+      return result;
+    },
+    fetchQuakes: okQuakes([quake1]),
+  });
+  const baseline = await cycle(null, "10", [heavyRain]);
+  assert.equal(baseline.warningsCount, 1);
+  const result = await cycle(baseline.nextState, "11", [], {
+    query: "横浜市",
+    matchedMunicipalities: [{ name: "横浜市", code: "1410000" }],
+    areaConstraint: "unknown-contract",
+  });
+  assert.deepEqual(result.failedSources, ["warnings"]);
+  assert.deepEqual(result.nextState.warnings, baseline.nextState.warnings);
+  assert.ok(!result.events.some((event) => event.kind === "warning-cleared"));
+});
+
 test("B1: missing geographic codes cannot suppress new warnings in a same-name area", async () => {
   const poll = (prev, item, hour) => pollOnce({
     prev, sinks: [], log: () => {},
