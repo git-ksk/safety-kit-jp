@@ -4772,6 +4772,233 @@ test("typhoon poll: preserve unseen cyclones across incomplete coverage and diff
   assert.deepEqual(expired.events.filter((e) => e.kind === "typhoon"), []);
 });
 
+// B2 slice 7: typhoon transitions in the outbox carry per-cyclone
+// identity + generation; superseded entries expire and a queued
+// 消滅等 is held while the current state is unknown.
+const b2TyphoonCycle = (prev, sink, data, now, over = {}) =>
+  pollOnce({
+    prev,
+    sinks: [sink],
+    fetchWarnings: okWarnings([]),
+    fetchQuakes: okQuakes([]),
+    fetchTyphoons:
+      data === null ? failFetch("extra_l down") : okTyphoons(data),
+    now: () => now,
+    log: () => {},
+    ...over,
+  });
+const b2TyphoonT0 = new Date("2026-12-11T00:00:00.000Z");
+const b2TyphoonAt = (n) =>
+  new Date(b2TyphoonT0.getTime() + n * TYPHOON_POLL_INTERVAL_SEC * 1000);
+const b2EndedBulletin = (serial = "2") =>
+  typhoonBulletin({
+    ended: true,
+    serial,
+    reportDateTime: "2026-12-11T03:03:00+09:00",
+    remark: "温帯低気圧に変わりました",
+  });
+
+test("B2 typhoon: queued new expires when the cyclone ends before delivery", async () => {
+  const { sink, delivered } = b2Sink();
+  const base = await b2TyphoonCycle(null, sink, typhoonsData([]), b2TyphoonAt(0));
+  sink.down = true;
+  const issued = await b2TyphoonCycle(
+    base.nextState, sink, typhoonsData([typhoonBulletin()]), b2TyphoonAt(1),
+  );
+  assert.equal(issued.pendingNotifications, 1);
+  assert.deepEqual(issued.nextState.pending[0].transition, {
+    source: "typhoon",
+    key: "tc:TC2610",
+    direction: "issued",
+    generation: 1,
+    change: "new",
+  });
+  assert.equal(issued.nextState.typhoonTransitionSeq, 1);
+  assert.equal(parseState(serializeState(issued.nextState)).ok, true);
+
+  // Tampered identity / sequence is corrupt state, fail-closed.
+  const tamper = (mutate) => {
+    const state = JSON.parse(serializeState(issued.nextState));
+    mutate(state);
+    return parseState(JSON.stringify(state)).ok;
+  };
+  assert.equal(tamper((st) => { st.pending[0].transition.direction = "cleared"; }), false);
+  assert.equal(tamper((st) => { st.pending[0].transition.change = "ended"; }), false);
+  assert.equal(tamper((st) => { st.pending[0].transition.key = "tc:TC9999"; }), false);
+  assert.equal(tamper((st) => { st.pending[0].transition.generation = 2; }), false);
+  assert.equal(tamper((st) => { delete st.typhoonTransitionSeq; }), false);
+  assert.equal(tamper((st) => { st.typhoonTransitionSeq = -1; }), false);
+
+  // The cyclone ends before the queued new notice is delivered:
+  // only the 消滅等 notice arrives, the stale new one is dropped
+  // as superseded without a delivery attempt.
+  sink.down = false;
+  const ended = await b2TyphoonCycle(
+    issued.nextState, sink, typhoonsData([b2EndedBulletin()]), b2TyphoonAt(2),
+  );
+  assert.deepEqual(delivered, [
+    "台風情報: 台風第10号（MORAKOT／モラコット）は消滅等",
+  ]);
+  assert.equal(ended.pendingNotifications, 0);
+  assert.equal(ended.droppedNotifications, 1);
+  assert.equal(ended.droppedNotificationsByReason.superseded, 1);
+  assert.equal(ended.nextState.typhoonTransitionSeq, 2);
+});
+
+test("B2 typhoon: queued ended held while unknown, dropped on re-activation", async () => {
+  const { sink, delivered } = b2Sink();
+  const base = await b2TyphoonCycle(
+    null, sink, typhoonsData([typhoonBulletin()]), b2TyphoonAt(0),
+  );
+  sink.down = true;
+  const ended = await b2TyphoonCycle(
+    base.nextState, sink, typhoonsData([b2EndedBulletin()]), b2TyphoonAt(1),
+  );
+  assert.equal(ended.nextState.pending[0].transition.direction, "cleared");
+  assert.equal(ended.nextState.pending[0].attempts, 1);
+
+  // Fetch fails: held -- not sent, not dropped, no attempt charged.
+  sink.down = false;
+  const logs = [];
+  const unknown = await b2TyphoonCycle(
+    ended.nextState, sink, null, b2TyphoonAt(2),
+    { log: (line) => logs.push(line) },
+  );
+  assert.deepEqual(delivered, []);
+  assert.equal(unknown.pendingNotifications, 1);
+  assert.equal(unknown.nextState.pending[0].attempts, 1);
+  assert.equal(unknown.droppedNotifications, 0);
+  assert.match(logs.join("\n"), /held.*typhoon state unknown/);
+
+  // Cyclone absent from the feed proves neither direction: held.
+  const absent = await b2TyphoonCycle(
+    unknown.nextState, sink, typhoonsData([]), b2TyphoonAt(3),
+  );
+  assert.deepEqual(delivered, []);
+  assert.equal(absent.pendingNotifications, 1);
+  assert.equal(absent.nextState.pending[0].attempts, 1);
+
+  // Active again under the same identity: the stale 消滅等 is
+  // dropped and only the fresh confirmation is delivered.
+  const back = await b2TyphoonCycle(
+    absent.nextState, sink,
+    typhoonsData([typhoonBulletin({ serial: "3" })]), b2TyphoonAt(4),
+  );
+  assert.deepEqual(delivered, [
+    "台風情報: 台風第10号（MORAKOT／モラコット）を確認",
+  ]);
+  assert.equal(back.pendingNotifications, 0);
+  assert.equal(back.droppedNotificationsByReason.superseded, 1);
+});
+
+test("B2 typhoon: queued ended delivered once the same ended bulletin is current", async () => {
+  const { sink, delivered } = b2Sink();
+  const base = await b2TyphoonCycle(
+    null, sink, typhoonsData([typhoonBulletin()]), b2TyphoonAt(0),
+  );
+  sink.down = true;
+  const ended = await b2TyphoonCycle(
+    base.nextState, sink, typhoonsData([b2EndedBulletin()]), b2TyphoonAt(1),
+  );
+  sink.down = false;
+  const retry = await b2TyphoonCycle(
+    ended.nextState, sink, typhoonsData([b2EndedBulletin()]), b2TyphoonAt(2),
+  );
+  assert.deepEqual(delivered, [
+    "台風情報: 台風第10号（MORAKOT／モラコット）は消滅等",
+  ]);
+  assert.equal(retry.pendingNotifications, 0);
+  assert.equal(retry.droppedNotifications, 0);
+});
+
+test("B2 typhoon: queued escalation expires when intensity falls back", async () => {
+  const { sink, delivered } = b2Sink();
+  const base = await b2TyphoonCycle(
+    null, sink, typhoonsData([typhoonBulletin()]), b2TyphoonAt(0),
+  );
+  const stronger = typhoonBulletin({
+    serial: "2",
+    analysis: { ...typhoonBulletin().analysis, intensityClass: "非常に強い" },
+  });
+  sink.down = true;
+  const escalated = await b2TyphoonCycle(
+    base.nextState, sink, typhoonsData([stronger]), b2TyphoonAt(1),
+  );
+  assert.equal(escalated.nextState.pending[0].transition.change, "escalated");
+  assert.equal(
+    escalated.nextState.pending[0].transition.intensityClass, "非常に強い",
+  );
+  // Back to 強い with no new transition event: the queued
+  // escalation assertion is stale and expires undelivered.
+  sink.down = false;
+  const fell = await b2TyphoonCycle(
+    escalated.nextState, sink,
+    typhoonsData([typhoonBulletin({ serial: "3" })]), b2TyphoonAt(2),
+  );
+  assert.deepEqual(delivered, []);
+  assert.equal(fell.pendingNotifications, 0);
+  assert.equal(fell.droppedNotificationsByReason.superseded, 1);
+});
+
+test("B2 typhoon: legacy entries keep historical retry, legacy ended held", async () => {
+  const { sink, delivered } = b2Sink();
+  const base = await b2TyphoonCycle(
+    null, sink, typhoonsData([typhoonBulletin()]), b2TyphoonAt(0),
+  );
+  sink.down = true;
+  const ended = await b2TyphoonCycle(
+    base.nextState, sink, typhoonsData([b2EndedBulletin()]), b2TyphoonAt(1),
+  );
+  // Simulate an entry queued before transition identity existed.
+  const legacy = JSON.parse(serializeState(ended.nextState));
+  delete legacy.pending[0].transition;
+  delete legacy.typhoonTransitionSeq;
+  const legacyState = parseState(JSON.stringify(legacy));
+  assert.equal(legacyState.ok, true);
+  sink.down = false;
+  // Even with the ended bulletin current, a legacy 消滅等 cannot
+  // prove its place in the transition order: held, not delivered.
+  const held = await b2TyphoonCycle(
+    legacyState.data, sink, typhoonsData([b2EndedBulletin()]), b2TyphoonAt(2),
+  );
+  assert.deepEqual(delivered, []);
+  assert.equal(held.pendingNotifications, 1);
+  // Proven active again drops it; only the fresh notice arrives.
+  const back = await b2TyphoonCycle(
+    held.nextState, sink,
+    typhoonsData([typhoonBulletin({ serial: "3" })]), b2TyphoonAt(3),
+  );
+  assert.deepEqual(delivered, [
+    "台風情報: 台風第10号（MORAKOT／モラコット）を確認",
+  ]);
+  assert.equal(back.pendingNotifications, 0);
+  assert.equal(back.droppedNotificationsByReason.superseded, 1);
+});
+
+test("B2 typhoon: queued new still retries on a throttled cycle", async () => {
+  const { sink, delivered } = b2Sink();
+  const base = await b2TyphoonCycle(null, sink, typhoonsData([]), b2TyphoonAt(0));
+  sink.down = true;
+  const issued = await b2TyphoonCycle(
+    base.nextState, sink, typhoonsData([typhoonBulletin()]), b2TyphoonAt(1),
+  );
+  sink.down = false;
+  // Five minutes later the typhoon fetch is throttled (current
+  // state unconfirmed); an issued entry keeps the historical
+  // retry instead of waiting for the next fetch.
+  const retry = await b2TyphoonCycle(
+    issued.nextState, sink, typhoonsData([]),
+    new Date(b2TyphoonAt(1).getTime() + 5 * 60 * 1000),
+  );
+  assert.equal(retry.typhoonCheck, "throttled");
+  assert.deepEqual(delivered, [
+    "台風情報: 台風第10号（MORAKOT／モラコット）を確認",
+  ]);
+  assert.equal(retry.pendingNotifications, 0);
+  // The generation sequence survives cycles with no typhoon event.
+  assert.equal(retry.nextState.typhoonTransitionSeq, 1);
+});
+
 // --- Tornado diff layer (pollOnce/CLI integration is a later slice) ---
 // diffState/snapshotState tornado options pin the diff, snapshot,
 // and state-file contract. Identity is the bulletin source URL: a
