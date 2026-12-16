@@ -69,6 +69,7 @@ import {
   withMinUrgency,
   type NotificationSink,
   type NotificationUrgency,
+  type PollOutcome,
   type RegisteredPlace,
 } from "@safety-kit-jp/watcher";
 
@@ -921,6 +922,51 @@ function warningsBulletinFreshness(
     freshness: "known",
     ageAtRetrievalMinutes: Math.floor((retrievedMs - reportMs) / 60000),
   };
+}
+
+/** Attribute a fetched bulletin even when no warning state could advance. */
+function printWatchWarningsBulletin(outcome: PollOutcome): void {
+  if (outcome.warningsBulletin) {
+    // Degraded cycles (e.g. a municipality watch the bulletin
+    // could not verify) have no sources.warnings line above;
+    // name the fetched bulletin's source here so the age and
+    // municipality-unknown notes are attributable.
+    if (
+      !outcome.sources?.warnings &&
+      outcome.warningsBulletin.sourceName !== undefined &&
+      outcome.warningsBulletin.sourceUrl !== undefined
+    ) {
+      console.log(
+        `出典: ${outcome.warningsBulletin.sourceName} ` +
+          `${outcome.warningsBulletin.sourceUrl}` +
+          ` / 取得時刻: ${outcome.warningsBulletin.retrievedAt}` +
+          (outcome.warningsBulletin.reportDateTime
+            ? ` / 電文の発表時刻: ${outcome.warningsBulletin.reportDateTime}`
+            : ""),
+      );
+    }
+    const bulletinAge = warningsBulletinAgeLine(
+      outcome.warningsBulletin.reportDateTime,
+      outcome.warningsBulletin.retrievedAt,
+      "ja",
+    );
+    console.log(
+      bulletinAge ??
+        "※電文の発表時刻が不明なため、古さ（鮮度）は不明です" +
+          "（個々の警報・注意報の有効期限は判定していません）。",
+    );
+    if (outcome.warningsBulletin.scopeUnconfirmed) {
+      console.log("※ 地域コード不足で警報の対象範囲を確定できません。警報・注意報がないことを意味しません。");
+    }
+    if (outcome.warningsBulletin.municipalityUnknown !== undefined) {
+      console.log(
+        municipalityUnknownLine(
+          outcome.warningsBulletin.municipalityUnknown,
+          "ja",
+        ),
+      );
+    }
+  }
 }
 
 /**
@@ -2380,7 +2426,10 @@ export async function main(
       const loaded = await loadStateFile(statePath);
       if (!loaded.ok) return failResult(loaded);
       const outcome = await pollOnce({ ...common, prev: loaded.data });
-      if (outcome.status === "fetch-failed") return 1;
+      if (outcome.status === "fetch-failed") {
+        printWatchWarningsBulletin(outcome);
+        return 1;
+      }
       const typhoonSummary =
         outcome.typhoonCheck === "throttled"
           ? `前回確認から${TYPHOON_POLL_INTERVAL_SEC / 60}分未満のため未取得`
@@ -2444,50 +2493,7 @@ export async function main(
             ` / 取得時刻: ${outcome.sources.typhoons.retrievedAt}`,
         );
       }
-      // Bulletin age / municipality-level partiality next to the
-      // summary, mirroring the `warnings` display: warnings 0件
-      // from an old or municipality-less bulletin must not read
-      // as a current all-clear. Shown whenever a bulletin was
-      // fetched, including a degraded municipality watch whose
-      // source line above is absent.
-      if (outcome.warningsBulletin) {
-        // Degraded cycles (e.g. a municipality watch the bulletin
-        // could not verify) have no sources.warnings line above;
-        // name the fetched bulletin's source here so the age and
-        // municipality-unknown notes are attributable.
-        if (
-          !outcome.sources?.warnings &&
-          outcome.warningsBulletin.sourceName !== undefined &&
-          outcome.warningsBulletin.sourceUrl !== undefined
-        ) {
-          console.log(
-            `出典: ${outcome.warningsBulletin.sourceName} ` +
-              `${outcome.warningsBulletin.sourceUrl}` +
-              ` / 取得時刻: ${outcome.warningsBulletin.retrievedAt}` +
-              (outcome.warningsBulletin.reportDateTime
-                ? ` / 電文の発表時刻: ${outcome.warningsBulletin.reportDateTime}`
-                : ""),
-          );
-        }
-        const bulletinAge = warningsBulletinAgeLine(
-          outcome.warningsBulletin.reportDateTime,
-          outcome.warningsBulletin.retrievedAt,
-          "ja",
-        );
-        console.log(
-          bulletinAge ??
-            "※電文の発表時刻が不明なため、古さ（鮮度）は不明です" +
-              "（個々の警報・注意報の有効期限は判定していません）。",
-        );
-        if (outcome.warningsBulletin.municipalityUnknown !== undefined) {
-          console.log(
-            municipalityUnknownLine(
-              outcome.warningsBulletin.municipalityUnknown,
-              "ja",
-            ),
-          );
-        }
-      }
+      printWatchWarningsBulletin(outcome);
       console.log(`※ ${GENERAL_DISCLAIMER}`);
       if (!common.dryRun && outcome.nextState) {
         const saved = await saveStateFile(statePath, outcome.nextState);

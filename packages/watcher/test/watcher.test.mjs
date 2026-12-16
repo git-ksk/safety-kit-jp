@@ -530,6 +530,54 @@ test("pollOnce: all sources failing skips cycle and keeps state", async () => {
   assert.equal(outcome.events.length, 0);
   assert.equal(outcome.nextState, prev);
   assert.equal(outcome.errors.length, 4);
+  assert.equal(outcome.warningsBulletin, undefined);
+});
+
+test("B4: rejected but fetched warnings retain provenance through full and partial failures", async () => {
+  const { nextState: prev } = await pollOnce({
+    prev: null, sinks: [], municipality: "横浜市", log: () => {},
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([quake1]),
+    fetchTsunami: failFetch(), fetchTyphoons: failFetch(),
+  });
+  const reportDateTime = "2026-12-09T08:30:00+09:00";
+  const retrievedAt = "2026-12-09T11:00:00+09:00";
+  for (const code of ["municipality-unavailable", "area-code-missing", "municipality-code-missing"]) {
+    const scope = code !== "municipality-unavailable";
+    const logs = [];
+    const options = {
+      municipality: "横浜市", sinks: [createStdoutSink(() => assert.fail("must not notify"))],
+      log: (line) => logs.push(line),
+      fetchWarnings: async () => ({
+        ok: false, error: { kind: "not-found", code, message: "scope unavailable" },
+        source: { ...warnSource, publishedAt: reportDateTime, retrievedAt },
+        disclaimer: "test",
+      }),
+      fetchQuakes: failFetch(), fetchTsunami: failFetch(), fetchTyphoons: failFetch(),
+    };
+    const out = await pollOnce({ ...options, prev });
+    assert.equal(out.status, "fetch-failed");
+    assert.equal(out.nextState, prev);
+    assert.equal(out.events.length, 0);
+    assert.equal(out.warningsBulletin.reportDateTime, reportDateTime);
+    assert.equal(out.warningsBulletin.retrievedAt, retrievedAt);
+    assert.equal(out.warningsBulletin.scopeUnconfirmed, scope ? true : undefined);
+    assert.equal(out.warningsBulletin.municipalityUnknown !== undefined, !scope);
+
+    const partial = await pollOnce({ ...options, prev, fetchQuakes: okQuakes([quake1]) });
+    assert.equal(partial.status, "partial");
+    assert.ok(partial.failedSources.includes("warnings"));
+    assert.deepEqual(partial.warningsBulletin, out.warningsBulletin);
+    assert.ok(partial.events.every((event) => !event.kind.startsWith("warning-")));
+
+    await watchLoop({ ...options, maxCycles: 1, intervalSec: 60 });
+    const summary = logs.filter((line) => line.includes("cycle 1:"));
+    assert.equal(summary.length, 1);
+    assert.match(summary[0], /warnings=unknown warnings-bulletin-age=~2h30m/);
+    assert.match(summary[0], /warnings-source="気象庁" https:\/\/example\.invalid\/bulletin\.xml/);
+    assert.match(summary[0], /individual warning expiry not determined/);
+    assert.equal(summary[0].includes("warning area scope unconfirmed"), scope);
+  }
 });
 
 test("pollOnce: configuration error suppresses warnings/quakes, tsunami still advances", async () => {

@@ -6093,8 +6093,9 @@ export interface PollOutcome {
    * the warnings fetch succeeded, even when the cycle degraded
    * (e.g. a municipality watch that could not be verified), and
    * also when core fetched the bulletin but rejected it for a
-   * municipality watch as municipality-unavailable (the bulletin
-   * source/times are still attributable; warnings stays in
+   * municipality watch because its block or geographic codes were
+   * unprovable (including when all attempted sources fail; the bulletin
+   * source/times are still attributable and warnings stays in
    * failedSources). warningsCount 0 with municipalityUnknown set
    * is unknown, not an all-clear. Absent when the warnings fetch
    * failed without a fetched bulletin.
@@ -6106,6 +6107,8 @@ export interface PollOutcome {
     sourceName?: string;
     sourceUrl?: string;
     municipalityUnknown?: string;
+    /** The available bulletin's geographic scope could not be verified. */
+    scopeUnconfirmed?: true;
   };
   quakesCount: number;
 }
@@ -6643,6 +6646,38 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         "are not advanced this cycle, tsunami/typhoons still diff/notify",
     );
   }
+  // For these reasons core successfully parsed the warning bulletin
+  // but could not prove municipality coverage. Keep attribution even
+  // when there is no other usable source to advance the cycle.
+  const warningRejection = !warningsRes.ok ? warningsRes.error.code : undefined;
+  const scopeUnconfirmed = warningRejection === "area-code-missing" ||
+    warningRejection === "municipality-code-missing";
+  const rejectedWarningsBulletin: PollOutcome["warningsBulletin"] =
+    !warningsRes.ok && warningsRes.source &&
+      (warningRejection === "municipality-unavailable" || scopeUnconfirmed)
+      ? (() => {
+          const { name, url, retrievedAt, publishedAt } = warningsRes.source;
+          const prefix = "municipality-level warnings unavailable: ";
+          const suffix = "。市町村単位の警報・注意報は不明であり、";
+          const message = warningsRes.error.message;
+          const candidate =
+            message.startsWith(prefix) && message.includes(suffix)
+              ? message.slice(prefix.length, message.indexOf(suffix))
+              : undefined;
+          return {
+            ...(publishedAt !== undefined && Number.isFinite(Date.parse(publishedAt))
+              ? { reportDateTime: publishedAt }
+              : {}),
+            retrievedAt,
+            sourceName: name,
+            sourceUrl: url,
+            ...(scopeUnconfirmed
+              ? { scopeUnconfirmed: true as const }
+              : { municipalityUnknown: isWarningMunicipalityReason(candidate)
+                  ? candidate : "集約通報の市町村等ブロックが使えません" }),
+          };
+        })()
+      : undefined;
   // Every attempted source failed (a throttled typhoon check is not
   // attempted): skip the cycle with the state untouched, including
   // typhoonsCheckedAt, so the next cycle retries everything.
@@ -6665,6 +6700,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       errors,
       typhoonCheck,
       nextState: options.prev,
+      ...(rejectedWarningsBulletin ? { warningsBulletin: rejectedWarningsBulletin } : {}),
       warningsCount: 0,
       quakesCount: 0,
     };
@@ -7399,40 +7435,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
             ? { municipalityUnknown: warningsMunicipalityUnknown }
             : {}),
         }
-      : !warningsRes.ok &&
-          warningsRes.error.code === "municipality-unavailable" &&
-          typeof warningsRes.source?.name === "string" &&
-          warningsRes.source.name.length > 0 &&
-          typeof warningsRes.source.url === "string" &&
-          warningsRes.source.url.length > 0 &&
-          typeof warningsRes.source.retrievedAt === "string" &&
-          warningsRes.source.retrievedAt.length > 0
-        ? (() => {
-            const prefix = "municipality-level warnings unavailable: ";
-            const suffix = "。市町村単位の警報・注意報は不明であり、";
-            const message = warningsRes.error.message;
-            const candidate =
-              message.startsWith(prefix) && message.includes(suffix)
-                ? message.slice(
-                    prefix.length,
-                    message.indexOf(suffix),
-                  )
-                : undefined;
-            const publishedAt = warningsRes.source.publishedAt;
-            return {
-              ...(publishedAt !== undefined &&
-              Number.isFinite(Date.parse(publishedAt))
-                ? { reportDateTime: publishedAt }
-                : {}),
-              retrievedAt: warningsRes.source.retrievedAt,
-              sourceName: warningsRes.source.name,
-              sourceUrl: warningsRes.source.url,
-              municipalityUnknown: isWarningMunicipalityReason(candidate)
-                ? candidate
-                : "集約通報の市町村等ブロックが使えません",
-            };
-          })()
-        : undefined;
+      : rejectedWarningsBulletin;
   const events: WatchEvent[] = [];
   if (warningsUsable && warningAttribution) {
     events.push(
@@ -8236,8 +8239,10 @@ function logSafeTimestamp(value: string | undefined): string {
 function warningsBulletinSummary(outcome: PollOutcome): string {
   const bulletin = outcome.warningsBulletin;
   if (!bulletin) return "";
-  const reportMs = Date.parse(bulletin.reportDateTime ?? "");
-  const retrievedMs = Date.parse(bulletin.retrievedAt);
+  const reported = logSafeTimestamp(bulletin.reportDateTime);
+  const retrieved = logSafeTimestamp(bulletin.retrievedAt);
+  const reportMs = Date.parse(reported);
+  const retrievedMs = Date.parse(retrieved);
   let age: string;
   if (!Number.isFinite(reportMs) || !Number.isFinite(retrievedMs)) {
     age = "unknown(no report time)";
@@ -8261,9 +8266,12 @@ function warningsBulletinSummary(outcome: PollOutcome): string {
     ` warnings-bulletin-age=${age}` +
     ` warnings-source=${logSafeSourceName(bulletin.sourceName)}` +
     ` ${logSafeSourceUrl(bulletin.sourceUrl)}` +
-    ` warnings-reported=${logSafeTimestamp(bulletin.reportDateTime)}` +
-    ` warnings-retrieved=${logSafeTimestamp(bulletin.retrievedAt)}` +
+    ` warnings-reported=${reported}` +
+    ` warnings-retrieved=${retrieved}` +
     " (individual warning expiry not determined)" +
+    (bulletin.scopeUnconfirmed
+      ? " (warning area scope unconfirmed: missing geographic code; not an all-clear)"
+      : "") +
     (bulletin.municipalityUnknown !== undefined
       ? " (municipality-level unknown; not an all-clear)"
       : "")
@@ -8393,6 +8401,8 @@ export async function watchLoop(
           }
         }
       }
+    } else if (outcome.warningsBulletin) {
+      log(`[watch] cycle ${cycles}: warnings=unknown${warningsBulletinSummary(outcome)} (all attempted sources unusable; state unchanged)`);
     }
     if (options.maxCycles !== undefined && cycles >= options.maxCycles) break;
     if (options.signal?.aborted) break;

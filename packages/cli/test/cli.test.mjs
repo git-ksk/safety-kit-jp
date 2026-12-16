@@ -1107,6 +1107,20 @@ test("watch --once names municipality-unknown on a partial bulletin (B4 slice 7)
   );
 });
 
+test("watch --once: an unusable cycle still attributes a fetched incomplete bulletin", (t) => {
+  const state = stateDir(t);
+  const result = run(
+    ["watch", "--once", "--dry-run", "--municipality", "横浜市", "--state", state],
+    { scenario: "warnings-partial-all-unusable", env: { SKJ_CLI_TEST_NOW: "2026-12-09T11:00:00+09:00" } },
+  );
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /出典: 気象庁 .*電文の発表時刻: 2026-12-09T08:30:00\+09:00/);
+  assert.match(result.stdout, /約2時間30分/);
+  assert.match(result.stdout, /警報・注意報がないことを意味しません/);
+  assert.doesNotMatch(result.stdout, /警報・注意報 0件/);
+  assert.equal(existsSync(state), false);
+});
+
 test("watch --once persists baseline, then diffs new/cleared/quake events", (t) => {
   const state = stateDir(t);
   const args = ["watch", "--once", "--state", state];
@@ -2129,8 +2143,9 @@ test("watch --once distinguishes stale-only and incomplete typhoon feeds", (t) =
 });
 
 test("--json warnings keeps local zero, unknown municipality, and upstream outage distinct", () => {
-  const query = (municipality, scenario) =>
-    run(["warnings", "--area", "神奈川", "--municipality", municipality, "--json"], { scenario });
+  const query = (municipality, scenario, now = "2026-12-09T11:00:00+09:00") =>
+    run(["warnings", "--area", "神奈川", "--municipality", municipality, "--json"],
+      { scenario, env: { SKJ_CLI_TEST_NOW: now } });
   const known = query("相模原市", "ok");
   assert.equal(known.status, 0);
   const scoped = parseJsonRun(known);
@@ -2151,9 +2166,15 @@ test("--json warnings keeps local zero, unknown municipality, and upstream outag
   assert.equal(scoped.bulletinFreshness.reportDateTime, "2026-12-09T08:30:00+09:00");
   assert.equal(scoped.bulletinFreshness.retrievedAt, scoped.source.retrievedAt);
   assert.equal(scoped.bulletinFreshness.freshness, "known");
-  assert.equal(Number.isInteger(scoped.bulletinFreshness.ageAtRetrievalMinutes), true);
-  assert.ok(scoped.bulletinFreshness.ageAtRetrievalMinutes >= 0);
+  assert.equal(scoped.bulletinFreshness.ageAtRetrievalMinutes, 150);
   assert.equal(scoped.bulletinFreshness.expiryDetermined, false);
+  const future = query("相模原市", "ok", "2026-12-09T08:29:00+09:00");
+  assert.equal(future.status, 0);
+  const futureFreshness = parseJsonRun(future).bulletinFreshness;
+  assert.equal(futureFreshness.freshness, "unknown");
+  assert.equal(futureFreshness.freshnessUnknownReason, "future-report-time");
+  assert.equal(futureFreshness.ageAtRetrievalMinutes, null);
+  assert.equal(futureFreshness.expiryDetermined, false);
 
   const noMatch = query("存在しない市", "ok");
   const outage = query("相模原市", "http-error");

@@ -18,6 +18,7 @@
 //   ok-v2            like ok, but warnings/quakes changed (watch diff)
 //   warnings-empty   bulletin with only "発表警報・注意報はなし"
 //   warnings-no-municipality  bulletin without a municipality block
+//   warnings-partial-all-unusable  same bulletin; every other source returns 503
 //   warnings-dup-municipality bulletin with duplicate municipality blocks
 //   tsunami-10 / tsunami-over-10 / tsunami-no-band   same 10, different labels
 //   tsunami-none     eqvol long feed without any VTSE41/42 entry
@@ -474,6 +475,11 @@ globalThis.fetch = async (input, init = {}) => {
   }
 
   const u = new URL(url);
+  if (scenario === "warnings-partial-all-unusable" &&
+      !(u.hostname === "www.data.jma.go.jp" &&
+        (u.pathname.endsWith("/regular.xml") || u.pathname.endsWith("test_VPWS50.xml")))) {
+    return new Response("service unavailable (CLI test stub)", { status: 503 });
+  }
 
   // Notification sinks (ntfy / Discord): tests only ever pass
   // example.invalid URLs. Success unless the scenario says otherwise.
@@ -497,7 +503,7 @@ globalThis.fetch = async (input, init = {}) => {
     const municipalityItems =
       scenario === "warnings-empty"
         ? []
-        : scenario === "warnings-no-municipality"
+        : scenario === "warnings-no-municipality" || scenario === "warnings-partial-all-unusable"
           ? null
           : scenario === "ok-v2"
             ? MUNICIPALITY_ITEMS_V2
