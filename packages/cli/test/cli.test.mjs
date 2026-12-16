@@ -593,6 +593,23 @@ test("warnings --municipality shows municipality-level section only", () => {
   assert.match(both.stdout, /- 神奈川県: 大雨警報/);
   assert.match(both.stdout, /市町村単位（対象市町村: 横浜市（コード 1410030））:/);
   assert.match(both.stdout, /- 横浜市（コード 1410030）: 大雨警報/);
+  // Both filters: prefecture-code scoping is disclosed; forecast
+  // area membership is not asserted (B4 final confirmation).
+  assert.match(
+    both.stdout,
+    /市町村単位の絞り込みは予報区の都道府県コード一致までで、指定予報区への所属は確認していません/,
+  );
+  // Municipality-only: no area constraint, no such note.
+  assert.doesNotMatch(r.stdout, /指定予報区への所属は確認していません/);
+  const bothEn = run(
+    ["warnings", "--area", "神奈川", "--municipality", "横浜市", "--lang", "en"],
+    { scenario: "ok" },
+  );
+  assert.equal(bothEn.status, 0, bothEn.stderr);
+  assert.match(
+    bothEn.stdout,
+    /membership in the named forecast area is not confirmed/,
+  );
 
   // Localized municipality section.
   const en = run(["warnings", "--municipality", "横浜市", "--lang", "en"], {
@@ -2093,6 +2110,10 @@ test("--json warnings keeps local zero, unknown municipality, and upstream outag
   const scoped = parseJsonRun(known);
   assert.equal(scoped.ok, true);
   assert.deepEqual(scoped.data.municipalityFilter.matchedMunicipalities, [{ name: "相模原市", code: "1415020" }]);
+  assert.equal(
+    scoped.data.municipalityFilter.areaConstraint,
+    "prefecture-prefix-only",
+  );
   assert.deepEqual(scoped.data.municipalityWarnings, []);
   assert.ok(scoped.data.warnings.some((item) =>
     item.areaName === "神奈川県" && item.kindName === "大雨警報"));

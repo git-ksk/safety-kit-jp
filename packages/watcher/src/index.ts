@@ -6486,7 +6486,10 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       (data.municipalityWarnings === undefined || validWarningList(data.municipalityWarnings)) &&
       validAreaList(data.areas) && validAreaList(data.municipalities) &&
       optionalFilter(data.areaFilter, "matchedAreas") &&
-      optionalFilter(data.municipalityFilter, "matchedMunicipalities");
+      optionalFilter(data.municipalityFilter, "matchedMunicipalities") &&
+      (data.municipalityFilter?.areaConstraint === undefined ||
+        data.municipalityFilter.areaConstraint ===
+          "prefecture-prefix-only");
   })
     ? (warningsRaw as Result<WarningsData>)
     : err(

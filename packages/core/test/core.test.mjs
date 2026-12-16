@@ -855,6 +855,65 @@ test("getWarnings municipality: same-named municipalities are ambiguous, area sc
   assert.match(inconsistent.error.message, /範囲にはありません/);
 });
 
+
+test("getWarnings area+municipality: same-prefecture different forecast area is disclosed, not asserted (B4)", async () => {
+  // Hokkaido forecast areas all share the "01" prefecture prefix,
+  // so scoping Sapporo by Soya (a different forecast area) still
+  // matches by prefecture code alone. The result must name that
+  // constraint instead of implying Sapporo belongs to Soya, and
+  // Soya's own zero must stay zero even though another prefecture
+  // carries a special warning in the same bulletin.
+  const xml =
+    `<?xml version="1.0" encoding="UTF-8"?>` +
+    `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title><Status>通常</Status></Control>` +
+    `<Head><Title>集約</Title><ReportDateTime>2026-12-09T15:10:00+09:00</ReportDateTime></Head>` +
+    `<Body>` +
+    `<Warning type="気象警報・注意報（府県予報区等）">` +
+    `<Item><Kind><Status>発表警報・注意報はなし</Status></Kind>` +
+    `<Area><Name>宗谷地方</Name><Code>011000</Code></Area></Item>` +
+    `<Item><Kind><Name>風雪注意報</Name><Code>13</Code><Status>発表</Status></Kind>` +
+    `<Area><Name>石狩・空知・後志地方</Name><Code>016000</Code></Area></Item>` +
+    `<Item><Kind><Name>暴風特別警報</Name><Code>32</Code><Status>発表</Status></Kind>` +
+    `<Area><Name>青森県</Name><Code>020000</Code></Area></Item>` +
+    `</Warning>` +
+    `<Warning type="気象警報・注意報（市町村等）">` +
+    `<Item><Kind><Name>大雨警報</Name><Code>03</Code><Status>発表</Status></Kind>` +
+    `<Area><Name>札幌市</Name><Code>0110020</Code></Area></Item>` +
+    `<Item><Kind><Status>発表警報・注意報はなし</Status></Kind>` +
+    `<Area><Name>稚内市</Name><Code>0121420</Code></Area></Item>` +
+    `</Warning></Body></Report>`;
+  const fetchFn = async (url) =>
+    new Response(String(url).endsWith("regular.xml") ? FEED_XML : xml, {
+      status: 200,
+    });
+  const both = await getWarnings({
+    area: "宗谷",
+    municipality: "札幌市",
+    fetchFn,
+  });
+  assert.equal(both.ok, true);
+  // Local forecast-area zero stays zero: Aomori's special warning
+  // is not the local one and is not mixed in.
+  assert.deepEqual(both.data.warnings, []);
+  assert.deepEqual(both.data.areaFilter.matchedAreas, [
+    { name: "宗谷地方", code: "011000" },
+  ]);
+  // Sapporo matches by prefecture prefix only; the constraint is
+  // named in the data, membership in Soya is never asserted.
+  assert.deepEqual(
+    both.data.municipalityWarnings.map((w) => [w.areaName, w.kindName]),
+    [["札幌市", "大雨警報"]],
+  );
+  assert.equal(
+    both.data.municipalityFilter.areaConstraint,
+    "prefecture-prefix-only",
+  );
+  // Municipality-only: no area constraint was applied, none claimed.
+  const muniOnly = await getWarnings({ municipality: "札幌市", fetchFn });
+  assert.equal(muniOnly.ok, true);
+  assert.equal(muniOnly.data.municipalityFilter.areaConstraint, undefined);
+});
+
 test("resolveMunicipalityQuery: codeless same-name entries are ambiguous, single stays usable", () => {
   // Same name, several entries, no codes: cannot prove one place,
   // so they must never be silently merged into one scope.

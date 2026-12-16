@@ -1180,6 +1180,26 @@ export async function main(
       res.data.municipalityWarnings === undefined
         ? municipalityUnknownLine(res.data.municipalityUnavailableReason, lang)
         : undefined;
+    // Both filters: the municipality match was scoped only by the
+    // forecast area's prefecture code. Say so next to the results
+    // so a municipality in a different forecast area of the same
+    // prefecture (e.g. Sapporo under a Soya query -- Hokkaido
+    // forecast areas all share the "01" prefix) is not read as
+    // belonging to the named forecast area.
+    const areaConstraintNote =
+      res.data.municipalityFilter?.areaConstraint ===
+      "prefecture-prefix-only"
+        ? lang === "en"
+          ? "Note: the municipality match was scoped only by the " +
+            "forecast area's prefecture code; membership in the " +
+            "named forecast area is not confirmed."
+          : lang === "easy"
+            ? "※市や町のしぼりこみは、都道府県のコードが同じこと" +
+              "だけを確かめています。指定した予報区に入っているかは" +
+              "確かめていません。"
+            : "※ 市町村単位の絞り込みは予報区の都道府県コード一致" +
+              "までで、指定予報区への所属は確認していません。"
+        : undefined;
     const forecastOnlyZero =
       lang === "en"
         ? "No matching warnings or advisories at forecast-area level in this bulletin."
@@ -1269,6 +1289,7 @@ export async function main(
           console.log(omittedNote(selection));
         }
       }
+      if (areaConstraintNote) console.log(areaConstraintNote);
       if (municipalityUnknown) console.log(municipalityUnknown);
       console.log(LOCALIZED_WARNINGS_DISCLAIMER[lang]);
       console.log(
@@ -1319,6 +1340,7 @@ export async function main(
         console.log(omittedNote(selection));
       }
     }
+    if (areaConstraintNote) console.log(areaConstraintNote);
     if (municipalityUnknown) console.log(municipalityUnknown);
     printFooter(res.source, quiet);
     return 0;
