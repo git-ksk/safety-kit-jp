@@ -589,32 +589,77 @@ function petStatusForRecord(record, petRecords, petCandidates, disasterType) {
 const browseText = (value) =>
   String(value ?? "").normalize("NFKC").toLowerCase().replace(/\s+/gu, "");
 
-// The city/ward part of a record's address, for browse matching.
-// Bundled municipality values name only the city (e.g. 横浜市）; the
-// ward （港北区） exists only in the address, so a ward query matched
-// nothing. Only the locality prefix is used — never the town/block
-// part or a parenthetical facility annotation — so this stays a
-// municipality/ward/facility-name browse, not an address search,
-// and nothing is inferred beyond what the address itself states.
+// Administrative names cross-checked against GSI on 2026-12-16:
+// https://maps.gsi.go.jp/js/muni.js (names only, no runtime request).
+const wardCities = new Map([
+  ["札幌市", ["北海道", "中央区 厚別区 手稲区 清田区 白石区 豊平区 北区 南区 東区 西区".split(" ")]],
+  ["仙台市", ["宮城県", "宮城野区 太白区 若林区 青葉区 泉区".split(" ")]],
+  ["さいたま市", ["埼玉県", "中央区 大宮区 岩槻区 浦和区 見沼区 北区 南区 桜区 緑区 西区".split(" ")]],
+  ["千葉市", ["千葉県", "花見川区 中央区 稲毛区 美浜区 若葉区 緑区".split(" ")]],
+  ["横浜市", ["神奈川県", "保土ケ谷区 神奈川区 戸塚区 港北区 港南区 瀬谷区 磯子区 都筑区 金沢区 青葉区 鶴見区 中区 南区 旭区 栄区 泉区 緑区 西区".split(" ")]],
+  ["川崎市", ["神奈川県", "中原区 多摩区 宮前区 川崎区 高津区 麻生区 幸区".split(" ")]],
+  ["相模原市", ["神奈川県", "中央区 南区 緑区".split(" ")]],
+  ["新潟市", ["新潟県", "中央区 江南区 秋葉区 西蒲区 北区 南区 東区 西区".split(" ")]],
+  ["静岡市", ["静岡県", "清水区 駿河区 葵区".split(" ")]],
+  ["浜松市", ["静岡県", "中央区 天竜区 浜名区".split(" ")]],
+  ["名古屋市", ["愛知県", "中川区 中村区 千種区 名東区 天白区 守山区 昭和区 熱田区 瑞穂区 中区 北区 南区 東区 港区 緑区 西区".split(" ")]],
+  ["京都市", ["京都府", "上京区 下京区 中京区 伏見区 右京区 山科区 左京区 東山区 西京区 北区 南区".split(" ")]],
+  ["大阪市", ["大阪府", "住之江区 天王寺区 東住吉区 東淀川区 西淀川区 阿倍野区 中央区 住吉区 城東区 大正区 平野区 東成区 此花区 浪速区 淀川区 生野区 福島区 西成区 都島区 鶴見区 北区 旭区 港区 西区".split(" ")]],
+  ["堺市", ["大阪府", "美原区 中区 北区 南区 堺区 東区 西区".split(" ")]],
+  ["神戸市", ["兵庫県", "中央区 兵庫区 垂水区 東灘区 長田区 須磨区 北区 灘区 西区".split(" ")]],
+  ["岡山市", ["岡山県", "中区 北区 南区 東区".split(" ")]],
+  ["広島市", ["広島県", "安佐北区 安佐南区 佐伯区 安芸区 中区 南区 東区 西区".split(" ")]],
+  ["北九州市", ["福岡県", "八幡東区 八幡西区 小倉北区 小倉南区 戸畑区 若松区 門司区".split(" ")]],
+  ["福岡市", ["福岡県", "中央区 博多区 城南区 早良区 南区 東区 西区".split(" ")]],
+  ["熊本市", ["熊本県", "中央区 北区 南区 東区 西区".split(" ")]],
+]);
+const tokyoWards = new Set("千代田区 中央区 港区 新宿区 文京区 台東区 墨田区 江東区 品川区 目黒区 大田区 世田谷区 渋谷区 中野区 杉並区 豊島区 北区 荒川区 板橋区 練馬区 足立区 葛飾区 江戸川区".split(" "));
+
 function browseLocality(record) {
-  const squash = (v) => String(v ?? "").normalize("NFKC").replace(/\s+/gu, "");
-  const address = squash(record.address);
-  const prefecture = squash(record.prefecture);
-  const municipality = squash(record.municipality);
-  const rest = prefecture && address.startsWith(prefecture)
-    ? address.slice(prefecture.length)
-    : address;
-  if (municipality && rest.startsWith(municipality)) {
-    if (municipality.endsWith("市")) {
-      const ward = /^([^0-9市町村]{1,6}?区)/u.exec(rest.slice(municipality.length));
-      if (ward) return municipality + ward[1];
-    }
-    return municipality;
+  const address = browseText(record.address);
+  const prefecture = browseText(record.prefecture);
+  const city = browseText(record.municipality);
+  const explicitPrefecture = !!prefecture && address.startsWith(prefecture);
+  const rest = explicitPrefecture ? address.slice(prefecture.length) : address;
+  if (prefecture === "東京都") {
+    const ward = explicitPrefecture
+      ? [...tokyoWards].find((w) => rest.startsWith(w))
+      : tokyoWards.has(city) && rest.startsWith(city) ? city : null;
+    return ward ? { ward, full: prefecture + ward } : null;
   }
-  const cityWard = /^(.+?市)([^0-9市町村]{1,6}?区)?/u.exec(rest);
-  if (cityWard) return cityWard[1] + (cityWard[2] ?? "");
-  const wardOrTown = /^(.+?[区町村])/u.exec(rest);
-  return wardOrTown ? wardOrTown[1] : municipality;
+  // A jurisdiction can designate a facility located in a different city.
+  // When the address gives the matching prefecture explicitly, use its
+  // confirmed city prefix instead of the designation owner. Otherwise
+  // require the address prefix and owner to corroborate each other.
+  const physicalCity = explicitPrefecture
+    ? [...wardCities].find(([name, [pref]]) => pref === prefecture && rest.startsWith(name))?.[0]
+    : city;
+  const entry = wardCities.get(physicalCity);
+  if (!entry || entry[0] !== prefecture || !rest.startsWith(physicalCity)) return null;
+  const ward = entry[1].find((w) => rest.slice(physicalCity.length).startsWith(w));
+  return ward ? { ward, full: physicalCity + ward } : null;
+}
+
+const wardPrefixes = [...wardCities.keys(), "東京都"];
+function isWardTerm(term) {
+  const prefix = wardPrefixes.find((city) => term.startsWith(city));
+  const bare = prefix ? term.slice(prefix.length) : term;
+  return /^[\p{Script=Han}々ヶケぁ-んァ-ン]{1,8}区$/u.test(bare) && !bare.endsWith("地区");
+}
+
+function browseTerms(query) {
+  const tokens = query.trim().split(/\s+/u).map(browseText).filter(Boolean);
+  const terms = [];
+  for (let i = 0; i < tokens.length; i++) {
+    let text = tokens[i];
+    const next = tokens[i + 1];
+    if (wardPrefixes.includes(text) && next && isWardTerm(text + next)) {
+      text += next;
+      i++;
+    }
+    terms.push({ text, ward: isWardTerm(text) });
+  }
+  return terms;
 }
 
 /**
@@ -654,7 +699,7 @@ export function browseRecords(records, options) {
   if (query.length > 100) {
     throw new Error("市区町村名・施設名が長すぎます（100文字まで）");
   }
-  const terms = query.trim().split(/\s+/u).map(browseText).filter(Boolean);
+  const terms = browseTerms(query);
   const typeBit = disasterTypeBit(disasterType);
   validatePetFilter(petAccompanied, petRecords);
   const limit = Math.min(Math.max(options.limit ?? 20, 1), 100);
@@ -666,10 +711,11 @@ export function browseRecords(records, options) {
       if ((record.disasterMask & typeBit) === 0) continue;
     }
     const municipality = browseText(record.municipality);
-    const locality = browseText(browseLocality(record));
+    const locality = browseLocality(record);
     const name = browseText(record.name);
-    if (!terms.every((term) =>
-      municipality.includes(term) || locality.includes(term) || name.includes(term))) continue;
+    if (!terms.every(({ text, ward }) => ward
+      ? locality?.ward === text || locality?.full === text
+      : municipality.includes(text) || name.includes(text))) continue;
     const pet = petStatusForRecord(record, petRecords, petCandidates, disasterType);
     if (petAccompanied && pet.status !== "allowed") continue;
     matched.push({ row: record, hit: { ...record, distanceKm: null, pet } });

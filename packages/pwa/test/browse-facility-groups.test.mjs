@@ -79,3 +79,64 @@ test("bundled Kanagawa data: 綱島東小 13 and 北綱島小 8 are one facility
   assert.equal(wardSpaced.total, ward.total);
   assert.equal(wardSpaced.facilityTotal, ward.facilityTotal);
 });
+
+test("administrative wards match exactly with or without spaces in bundled data", () => {
+  for (const [code, city, ward, expectedId, wrongId] of [
+    ["14", "横浜市", "南区", "E1410000506201", "E1410000158201"],
+    ["23", "名古屋市", "中村区", "E2310000899201", null],
+  ]) {
+    const { records } = parsePrefectureData(JSON.parse(
+      readFileSync(join(here, "../../data/data/" + code + ".json"), "utf8"),
+    ));
+    const expected = records.filter((r) => r.address
+      .replace(/\s+/gu, "").startsWith(r.prefecture + city + ward));
+    const ids = (x) => x.map((r) => r.commonId).sort();
+    assert.ok(expected.length > 100);
+    assert.ok(ids(expected).includes(expectedId));
+    for (const query of [city + ward, city + " " + ward, ward]) {
+      const matching = browseRecords(records, { query, limit: 100 });
+      // A bare ward can be present in another city in the same prefecture.
+      if (query !== ward) assert.equal(matching.total, expected.length, query);
+      assert.ok(matching.hits.every((r) => r.address.replace(/\s+/gu, "").includes(city + ward) ||
+        (query === ward && r.municipality !== city)));
+      assert.ok(!ids(matching.hits).includes(wrongId), query);
+    }
+  }
+});
+
+test("ward-looking town text and an unrelated facility name do not override an administrative ward", () => {
+  const records = [
+    parseRow([1, "南区公会堂", "神奈川県横浜市港南区1", 35.4, 139.5, 0, "横浜市", "false-name"], "神奈川県"),
+    parseRow([1, "施設", "神奈川県横浜市南区2", 35.4, 139.5, 0, "横浜市", "true"], "神奈川県"),
+    parseRow([1, "施設", "静岡県浜松市央央区龍禅寺町844", 34.7, 137.7, 0, "浜松市", "malformed"], "静岡県"),
+    parseRow([1, "施設", "愛知県蒲郡市中部区画整理49B", 34.8, 137.2, 0, "蒲郡市", "town"], "愛知県"),
+  ];
+  assert.deepEqual(browseRecords(records, {query: "横浜市 南区"}).hits.map(r => r.commonId), ["true"]);
+  for (const query of ["央央区", "中部区"]) assert.equal(browseRecords(records, {query}).total, 0);
+  assert.equal(browseRecords(records, {query: "南区公会堂"}).total, 1);
+});
+
+test("Tokyo special wards are distinct and district names remain facility search terms", () => {
+  const rows = [
+    parseRow([1, "中央地区会館", "東京都北区1", 35.75, 139.73, 0, "北区", "north"], "東京都"),
+    parseRow([1, "施設", "東京都足立区2", 35.77, 139.80, 0, "足立区", "other"], "東京都"),
+  ];
+  for (const query of ["北区", "東京都北区", "東京都 北区", "中央地区"]) {
+    assert.deepEqual(browseRecords(rows, {query}).hits.map(r => r.commonId), ["north"], query);
+  }
+  assert.equal(browseRecords(rows, {query: "横浜市 北区"}).total, 0);
+});
+
+test("qualified address ward can differ from the designation owner without merging rows", () => {
+  const file = JSON.parse(readFileSync(join(here, "../../data/data/28.json"), "utf8"));
+  const { records } = parsePrefectureData(file);
+  const designatedOutsideOwner = records.find((r) => r.commonId === "E2820300087121");
+  assert.equal(designatedOutsideOwner.municipality, "明石市");
+  assert.ok(designatedOutsideOwner.address.startsWith("兵庫県神戸市西区"));
+  const input = [designatedOutsideOwner,
+    { ...designatedOutsideOwner, address: "神戸市西区曙町1070", commonId: "no-pref" },
+    { ...designatedOutsideOwner, address: "大阪府神戸市西区曙町1070", commonId: "wrong-pref" }];
+  for (const query of ["神戸市西区", "神戸市 西区", "西区"]) {
+    assert.deepEqual(browseRecords(input, {query}).hits.map(r => r.commonId), ["E2820300087121"], query);
+  }
+});

@@ -1126,7 +1126,7 @@ async function onSearch() {
  * and the summary says so, so a distance-unknown list can never be
  * mistaken for "nearest shelters".
  */
-function renderBrowseResults(result, prefName, disasterTypeId, petOnly, query) {
+export function renderBrowseResults(result, prefName, disasterTypeId, petOnly, query) {
   els.results.replaceChildren();
   clearSchematicMap();
   const typeLabel = DISASTER_TYPES.find((t) => t.id === disasterTypeId)?.label;
@@ -1134,6 +1134,29 @@ function renderBrowseResults(result, prefName, disasterTypeId, petOnly, query) {
     ? `${prefName}・${typeLabel}に指定された指定緊急避難場所`
     : `${prefName}の指定緊急避難場所・指定避難所`;
   const scope = petOnly ? `${baseScope}のうち公式出典でペット同行可と確認できた場所` : baseScope;
+  // A mixed cache generation can return old designation-limited hits.
+  if (!Array.isArray(result.groups)) {
+    const remaining = Math.max(0, result.total - result.hits.length);
+    const counts = result.total
+      ? "一致した指定" + result.total + "件のうち" + result.hits.length + "件を表示。"
+      : "一致する指定は見つかりませんでした。安全な場所が無いという意味ではありません。";
+    const truncation = remaining
+      ? "残り" + remaining + "指定は未表示です。同じ施設の指定や条件が一部表示されない場合があります。"
+      : "";
+    setStatus(els.resultsSummary,
+      "距離不明の一覧（最寄り検索ではありません）: " + scope + "で「" + query + "」: " +
+      counts + truncation + "旧版の検索処理のため区名照合・施設単位表示は未対応です。" +
+      "本体を更新するか、市名・施設名で再検索してください。指定の記載なしは条件がないことを意味しません。" +
+      "実際の開設状況・避難経路は自治体の公式情報を確認してください。",
+      !result.total,
+    );
+    result.hits.forEach((hit, i) => {
+      const li = document.createElement("li");
+      renderDesignation(li, hit, i + 1);
+      els.results.append(li);
+    });
+    return;
+  }
   if (result.total === 0) {
     setStatus(
       els.resultsSummary,
@@ -1142,12 +1165,7 @@ function renderBrowseResults(result, prefName, disasterTypeId, petOnly, query) {
     );
     return;
   }
-  // Older cached logic may return designation hits without groups;
-  // display them individually rather than losing a designation.
-  const groups = Array.isArray(result.groups)
-    ? result.groups
-    : result.hits.map((hit) => ({ name: hit.name, address: hit.address, members: [hit] }));
-  const facilityTotal = result.facilityTotal ?? groups.length;
+  const { groups, facilityTotal } = result;
   const shownDesignations = groups.reduce((sum, group) => sum + group.members.length, 0);
   const remainder = facilityTotal - groups.length;
   setStatus(
