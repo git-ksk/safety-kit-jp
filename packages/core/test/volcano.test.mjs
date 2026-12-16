@@ -41,3 +41,21 @@ test("mistyped event ID, invalid timestamp, unsupported schema and malformed XML
     source.replace("</Report>", ""),
   ]) assert.throws(() => parseVolcanoBulletin(invalid), /VFVO50/);
 });
+
+// Real operational bulletin retrieved 2026-12-17 from the 気象庁防災情報XMLデータベース
+// (agora.ex.nii.ac.jp, CC BY 4.0 with database-name attribution), id
+// 20261104010017_0_VFVO50_016000: 雌阿寒岳 level 2 -> 1 (警報解除 wording in
+// the municipality kind, while InfoType stays 発表).
+test("real 2026-11-04 Meakandake VFVO50 downgrade parses with lastKind", () => {
+  const r = parseVolcanoBulletin(fixture("volcano-vfvo50-20261104-meakandake"));
+  assert.equal(r.status, "issued");
+  assert.equal(r.eventId, "105");
+  assert.equal(r.editorialOffice, "札幌管区気象台");
+  assert.equal(r.reportDateTime, "2026-11-04T10:00:00+09:00");
+  assert.equal(r.volcano.area.name, "雌阿寒岳");
+  assert.equal(r.volcano.kind.name, "レベル１（活火山であることに留意）");
+  assert.equal(r.volcano.lastKind.name, "レベル２（火口周辺規制）");
+  assert.deepEqual(r.municipalities.map((m) => m.area.name), ["北海道釧路市", "北海道足寄町"]);
+  assert.equal(r.municipalities[0].kind.name, "噴火予報：警報解除");
+  assert.equal(r.municipalities[0].lastKind.name, "火口周辺警報");
+});
