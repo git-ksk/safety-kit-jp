@@ -31,7 +31,7 @@ import { parseFeed } from "./warnings.js";
  * - 訓練/試験 bulletins (Control/Status other than 通常） are skipped,
  *   never presented as real warnings. If only non-operational
  *   bulletins are found, that is reported, not silently upgraded.
- *   An unrecognized Status, InfoType (only 発表/訂正/取消） or
+ *   An unrecognized Status, InfoType (only 発表/取消; see below) or
  *   InfoKindVersion (only 1.0_1/1.1_0) is a parse error.
  * - 取消 (InfoType="取消") is its own state ("cancelled"): the prior
  *   bulletin was withdrawn, so neither it nor an all-clear may be
@@ -49,10 +49,15 @@ import { parseFeed } from "./warnings.js";
  *   a same-epoch group too large to check within the fetch cap, is
  *   a parse error (state unknown), never a pick by name or order.
  *   訓練/試験 bulletins in the group are skipped as usual and do
- *   not conflict with the operational one. No 訂正-over-発表
- *   priority is assumed: the official ordering rule for that case
- *   is not yet confirmed, so a differing 訂正 at the same epoch is
- *   also unknown rather than silently preferred.
+ *   not conflict with the operational one. There is no official
+ *   correction ordering to prefer: the 管理部・ヘッダ部の運用整理表
+ *   (updated 2026-12-09, row 39) gives this bulletin InfoType
+ *   発表/取消 only and no Serial, so a 訂正 bulletin or a non-empty
+ *   Serial is outside the official operation and is a parse error
+ *   (state unknown), never a silently preferred correction.
+ *   EventID is the 14-digit 地震識別番号 (several listed when
+ *   multiple quakes contribute); anything else is a parse error,
+ *   because the ID is part of same-epoch bulletin identity.
  * - A grade is assigned only when the Kind code and the Kind name
  *   agree (each known code has an expected name set). A mismatch, an
  *   unknown code, or a missing code is grade "unknown", never a
@@ -151,7 +156,7 @@ export interface TsunamiBulletin {
   title: string;
   /** Control status: 通常 / 訓練 / 試験. */
   status: string;
-  /** 発表 / 訂正 / 取消. */
+  /** 発表 / 取消 for 通常; 訂正 in skipped 訓練/試験 remains readable. */
   infoType: string;
   /** 1.0_1 (VTSE41) / 1.1_0 (VTSE42). */
   infoKindVersion?: string;
@@ -355,11 +360,47 @@ export function parseTsunamiBulletin(
       source,
     );
   }
-  if (!["発表", "訂正", "取消"].includes(infoType)) {
+  // Preserve prior parsing of recognized training/test bulletins
+  // so their synthetic IDs or Serial do not mask operational warnings.
+  const operational = status === "通常";
+  if (!["発表", "取消"].includes(infoType) &&
+      (operational || infoType !== "訂正")) {
     return err(
       "parse",
-      `JMA tsunami bulletin InfoType is not 発表/訂正/取消 (got: ${infoType}); ` +
-        "refusing to guess issuance vs cancellation",
+      "JMA tsunami bulletin InfoType is not 発表/取消 (got: " + infoType + "); " +
+        "official tsunami bulletins have no 訂正 or correction ordering",
+      source,
+    );
+  }
+  const serial = report?.Head?.Serial;
+  if (operational && serial !== undefined && serial !== "") {
+    return err(
+      "parse",
+      "JMA tsunami bulletin carries a Serial; the official operation " +
+        "table leaves Serial unused for this bulletin, so refusing to " +
+        "order bulletins by it",
+      source,
+    );
+  }
+  const rawEventId = report?.Head?.EventID;
+  const eventIdText = operational
+    ? (typeof rawEventId === "string" ? rawEventId : "")
+    : (text(rawEventId) ?? "");
+  const eventIds = eventIdText
+    .split(operational ? /[ \t\r\n]+/ : /\s+/)
+    .filter(Boolean);
+  if (
+    operational && (
+      eventIds.length === 0 ||
+      eventIds.some((id) => !/^\d{14}$/.test(id)) ||
+      new Set(eventIds).size !== eventIds.length
+    )
+  ) {
+    return err(
+      "parse",
+      "JMA tsunami bulletin EventID is not one or more distinct " +
+        "14-digit 地震識別番号; refusing to compare or present a " +
+        "bulletin whose event identity is not the official form",
       source,
     );
   }
@@ -408,7 +449,7 @@ export function parseTsunamiBulletin(
     status,
     infoType,
     infoKindVersion,
-    eventIds: (text(report?.Head?.EventID) ?? "").split(/\s+/).filter(Boolean),
+    eventIds,
     reportDateTime,
     validDateTime,
     headlineText: text(report?.Head?.Headline?.Text),
@@ -614,7 +655,7 @@ function candidateEpoch(entry: { updated?: string; link: string }): number | und
 /**
  * Canonical state-bearing identity of a bulletin, for comparing
  * same-epoch bulletins (B3). Covers everything that decides the
- * presented state: info type （発表/訂正/取消）, report/valid times,
+ * presented state: info type （発表/取消）, report/valid times,
  * event IDs, displayed title/headline, and every forecast area's
  * kind/grade/heights, sorted so item order does not matter.
  * The schema version and municipality lists are handled separately:

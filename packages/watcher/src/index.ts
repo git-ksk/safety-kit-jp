@@ -464,7 +464,8 @@ export interface TsunamiSnapshotEntry {
   state: TsunamiState;
   /** Dedupe key: sha256 hex of the canonical bulletin content. */
   key: string;
-  /** 発表 / 訂正 / 取消, when a bulletin was present. */
+  /** 発表 / 取消, when a bulletin was present (訂正 only in state
+   * files written before core rejected it; kept readable). */
   infoType?: string;
   reportDateTime?: string;
   validDateTime?: string;
@@ -2222,12 +2223,17 @@ function isTsunamiData(d: unknown): d is TsunamiData {
     !b ||
     typeof b.title !== "string" || b.title === "" ||
     b.status !== "通常" ||
-    !["発表", "訂正", "取消"].includes(b.infoType) ||
+    !["発表", "取消"].includes(b.infoType) ||
     (b.infoKindVersion !== undefined &&
       b.infoKindVersion !== "1.0_1" &&
       b.infoKindVersion !== "1.1_0") ||
     !Array.isArray(b.eventIds) ||
-    !b.eventIds.every((e) => typeof e === "string") ||
+    b.eventIds.length === 0 ||
+    !Array.from(b.eventIds).every(
+      (e) => typeof e === "string" && /^\d{14}$/.test(e),
+    ) ||
+    ("serial" in b && b.serial !== undefined && b.serial !== "") ||
+    new Set(b.eventIds).size !== b.eventIds.length ||
     (b.reportDateTime !== undefined && !isDate(b.reportDateTime)) ||
     (b.validDateTime !== undefined && !isDate(b.validDateTime)) ||
     !isOptString(b.headlineText) ||
@@ -8034,6 +8040,15 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     const transition =
       entry.transition?.source === "tsunami" ? entry.transition : undefined;
     const titleCleared = tsunamiClearTitle(entry.event);
+    // Retain old correction snapshots for ordering, not for delivery.
+    // Drop an exactly matched queued correction even on unknown; holding
+    // would lose its identity if a newer snapshot replaced the old one.
+    const previousTsunami = options.prev?.tsunami;
+    if (previousTsunami?.infoType === "訂正" &&
+        entry.event.key === "tsunami|" + previousTsunami.key &&
+        (transition === undefined || transition.snapshotKey === previousTsunami.key)) {
+      return { action: "drop", reason: "legacy tsunami correction is not operational" };
+    }
     if (titleCleared === null && transition === undefined) {
       return { action: "hold", reason: "legacy tsunami title and places disagree" };
     }
