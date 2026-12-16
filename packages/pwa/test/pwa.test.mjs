@@ -544,7 +544,7 @@ test("browseRecords matches municipality/facility name without coordinates, dist
   assert.equal(limited.hits.length, 2);
   // No match is an empty list, not an error and not "safe".
   assert.deepEqual(browseRecords(browseData, { query: "存在しない市" }),
-    { total: 0, hits: [] });
+    { total: 0, facilityTotal: 0, groups: [], hits: [] });
 });
 
 test("browseRecords keeps disaster/pet filters fail-closed", () => {

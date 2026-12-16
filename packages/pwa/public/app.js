@@ -1142,13 +1142,48 @@ function renderBrowseResults(result, prefName, disasterTypeId, petOnly, query) {
     );
     return;
   }
+  // Older cached logic may return designation hits without groups;
+  // display them individually rather than losing a designation.
+  const groups = Array.isArray(result.groups)
+    ? result.groups
+    : result.hits.map((hit) => ({ name: hit.name, address: hit.address, members: [hit] }));
+  const facilityTotal = result.facilityTotal ?? groups.length;
+  const shownDesignations = groups.reduce((sum, group) => sum + group.members.length, 0);
+  const remainder = facilityTotal - groups.length;
   setStatus(
     els.resultsSummary,
-    `距離不明の一覧（最寄り検索ではありません）: ${scope}で「${query}」に一致した${result.total.toLocaleString("ja-JP")}件のうち${result.hits.length.toLocaleString("ja-JP")}件を、市区町村・施設名の順に指定ごとに表示しています。現在地からの距離や近さの順序は分かりません。備考・受入対象者などの条件は指定ごとに表示します。記載なし・未収録は条件がないことや開設中を意味しません。実際の避難経路・開設状況は自治体の公式情報を確認してください。`,
+    `距離不明の一覧（最寄り検索ではありません）: ${scope}で「${query}」に一致した${facilityTotal.toLocaleString("ja-JP")}か所（指定${result.total.toLocaleString("ja-JP")}件）のうち${groups.length.toLocaleString("ja-JP")}か所（指定${shownDesignations.toLocaleString("ja-JP")}件）を、市区町村・施設名の順に表示しています。表示上限は施設単位で、表示した施設の指定明細は上限で切りません。${remainder > 0 ? `残り${remainder.toLocaleString("ja-JP")}か所は表示上限のため表示していません。区名・施設名や災害種別で絞り込んでください。` : ""}現在地からの距離や近さの順序は分かりません。備考・受入対象者などの条件は指定ごとに表示します。記載なし・未収録は条件がないことや開設中を意味しません。実際の避難経路・開設状況は自治体の公式情報を確認してください。`,
   );
-  result.hits.forEach((hit, i) => {
+  groups.forEach((group, i) => {
     const li = document.createElement("li");
-    renderDesignation(li, hit, i + 1);
+    if (group.members.length === 1) {
+      renderDesignation(li, group.members[0], i + 1);
+    } else {
+      const details = document.createElement("details");
+      const summary = document.createElement("summary");
+      summary.textContent = `${i + 1}. ${group.name}（条件に合う指定 ${group.members.length}件）`;
+      const groupLabel = document.createElement("span");
+      groupLabel.className = "result-nearest";
+      // Same contract as the GPS list: stated conditions of every
+      // designation stay visible in the heading, bound to their
+      // designation only in the detail below; distance stays
+      // unknown, never a nearest claim.
+      const groupConditions = groupConditionsSummaryLabel(group.members);
+      groupLabel.textContent =
+        `住所：${group.address || group.members[0].address || "住所不明"}／距離不明（現在地からの距離は分かりません）` +
+        (groupConditions
+          ? `／指定ごとの条件（どの指定の条件かは明細で確認）：${groupConditions}`
+          : "");
+      summary.append(groupLabel);
+      const entries = document.createElement("ul");
+      for (const hit of group.members) {
+        const entry = document.createElement("li");
+        renderDesignation(entry, hit, null);
+        entries.append(entry);
+      }
+      details.append(summary, entries);
+      li.append(details);
+    }
     els.results.append(li);
   });
 }

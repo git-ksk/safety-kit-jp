@@ -90,7 +90,7 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   await el("browse-query").emit("input");
   await el("browse").emit("click");
   assert.match(el("results-summary").textContent, /距離不明の一覧（最寄り検索ではありません）/);
-  assert.match(el("results-summary").textContent, /一致した1件のうち1件/);
+  assert.match(el("results-summary").textContent, /一致した1か所（指定1件）のうち1か所（指定1件）/);
   assert.equal(el("results").childElementCount, 1);
   assert.match(el("results").children[0].children[1].textContent, /距離不明/);
   assert.ok(requests.every((url) => String(url).startsWith("data/")),

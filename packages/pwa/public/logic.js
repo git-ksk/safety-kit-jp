@@ -589,18 +589,59 @@ function petStatusForRecord(record, petRecords, petCandidates, disasterType) {
 const browseText = (value) =>
   String(value ?? "").normalize("NFKC").toLowerCase().replace(/\s+/gu, "");
 
+// The city/ward part of a record's address, for browse matching.
+// Bundled municipality values name only the city (e.g. 横浜市）; the
+// ward （港北区） exists only in the address, so a ward query matched
+// nothing. Only the locality prefix is used — never the town/block
+// part or a parenthetical facility annotation — so this stays a
+// municipality/ward/facility-name browse, not an address search,
+// and nothing is inferred beyond what the address itself states.
+function browseLocality(record) {
+  const squash = (v) => String(v ?? "").normalize("NFKC").replace(/\s+/gu, "");
+  const address = squash(record.address);
+  const prefecture = squash(record.prefecture);
+  const municipality = squash(record.municipality);
+  const rest = prefecture && address.startsWith(prefecture)
+    ? address.slice(prefecture.length)
+    : address;
+  if (municipality && rest.startsWith(municipality)) {
+    if (municipality.endsWith("市")) {
+      const ward = /^([^0-9市町村]{1,6}?区)/u.exec(rest.slice(municipality.length));
+      if (ward) return municipality + ward[1];
+    }
+    return municipality;
+  }
+  const cityWard = /^(.+?市)([^0-9市町村]{1,6}?区)?/u.exec(rest);
+  if (cityWard) return cityWard[1] + (cityWard[2] ?? "");
+  const wardOrTown = /^(.+?[区町村])/u.exec(rest);
+  return wardOrTown ? wardOrTown[1] : municipality;
+}
+
 /**
  * Coordinate-free browsing over already-loaded records (one
  * prefecture): match every whitespace-separated query term against
- * the municipality or the facility name, on-device only. This is
- * the fallback when geolocation is denied/unavailable — it never
- * estimates a position, so hits carry `distanceKm: null` and are
- * ordered by municipality, then facility name, NEVER nearest-first.
- * Callers must present the list as distance-unknown, not as a
- * nearest search. Returns { total, hits } so the caller can
- * disclose truncation by `limit`. Disaster-type and pet filters
- * keep exactly the searchRecords semantics (fail-closed).
- * Throws on an empty/overlong query or an unknown disaster type.
+ * the municipality, the city/ward part of the address, or the
+ * facility name, on-device only. This is the fallback when
+ * geolocation is denied/unavailable — it never estimates a
+ * position, so hits carry `distanceKm: null` and are ordered by
+ * municipality, then facility name, NEVER nearest-first. Callers
+ * must present the list as distance-unknown, not as a nearest
+ * search.
+ *
+ * Disaster/pet/query filtering happens per designation first; only
+ * then are the surviving designations grouped into facilities with
+ * the same conservative anchors as the GPS search, so a ward query
+ * (港北区 / 横浜市港北区 / 横浜市 港北区） finds the ward's
+ * designations without merging same-named facilities in other
+ * wards. `limit` counts FACILITIES, never designations: every
+ * designation of a shown facility is returned in its group (and in
+ * the flattened `hits`), so the limit cannot cut a facility's
+ * detail — floor/acceptance conditions stay per designation.
+ * Returns { total, facilityTotal, groups, hits }: total counts
+ * matching designations, facilityTotal matching facilities, groups
+ * the shown facilities. Disaster-type and pet filters keep exactly
+ * the searchRecords semantics (fail-closed). Throws on an
+ * empty/overlong query or an unknown disaster type.
  */
 export function browseRecords(records, options) {
   const { query, disasterType, petAccompanied, petRecords } = options ?? {};
@@ -618,26 +659,60 @@ export function browseRecords(records, options) {
   validatePetFilter(petAccompanied, petRecords);
   const limit = Math.min(Math.max(options.limit ?? 20, 1), 100);
   const petCandidates = petCandidateIndex(petRecords);
-  const hits = [];
+  const matched = [];
   for (const record of records) {
     if (typeBit !== 0) {
       if (record.kind !== "emergency") continue;
       if ((record.disasterMask & typeBit) === 0) continue;
     }
     const municipality = browseText(record.municipality);
+    const locality = browseText(browseLocality(record));
     const name = browseText(record.name);
-    if (!terms.every((term) => municipality.includes(term) || name.includes(term))) continue;
+    if (!terms.every((term) =>
+      municipality.includes(term) || locality.includes(term) || name.includes(term))) continue;
     const pet = petStatusForRecord(record, petRecords, petCandidates, disasterType);
     if (petAccompanied && pet.status !== "allowed") continue;
-    hits.push({ ...record, distanceKm: null, pet });
+    matched.push({ row: record, hit: { ...record, distanceKm: null, pet } });
   }
   const byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
-  hits.sort((a, b) =>
+  matched.sort((a, b) =>
+    byText(a.hit.municipality, b.hit.municipality) ||
+    byText(a.hit.name, b.hit.name) ||
+    byText(a.hit.kind, b.hit.kind) ||
+    byText(a.hit.address, b.hit.address) ||
+    byText(a.hit.commonId ?? "", b.hit.commonId ?? ""));
+  // Group only after filtering, with anchors computed from the full
+  // record set (as in searchRecords): a disaster filter that drops
+  // the shelter designation must not dissolve a corroborated
+  // facility, and ungrouped designations stay single-member groups
+  // rather than being merged on name alone.
+  const anchors = facilityAnchors(records);
+  const groupsByKey = new Map();
+  for (const { row, hit } of matched) {
+    const anchor = anchors.get(row);
+    const key = anchor ?? row;
+    if (!groupsByKey.has(key)) {
+      groupsByKey.set(key, {
+        name: anchor?.name ?? hit.name,
+        address: anchor?.address ?? hit.address,
+        municipality: hit.municipality,
+        members: [],
+      });
+    }
+    groupsByKey.get(key).members.push(hit);
+  }
+  const groups = [...groupsByKey.values()].sort((a, b) =>
     byText(a.municipality, b.municipality) ||
     byText(a.name, b.name) ||
-    byText(a.kind, b.kind) ||
-    byText(a.address, b.address));
-  return { total: hits.length, hits: hits.slice(0, limit) };
+    byText(a.address, b.address) ||
+    byText(a.members[0].commonId ?? "", b.members[0].commonId ?? ""));
+  const shown = groups.slice(0, limit);
+  return {
+    total: matched.length,
+    facilityTotal: groups.length,
+    groups: shown,
+    hits: shown.flatMap((group) => group.members),
+  };
 }
 
 /**
@@ -719,7 +794,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v38";
+export const SHELL_CACHE = "safety-kit-jp-shell-v39";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create
