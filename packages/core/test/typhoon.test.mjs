@@ -367,6 +367,9 @@ test("getTyphoons: cancellation is its own state; training skipped", async () =>
   assert.equal(cancelled.ok, true);
   assert.equal(cancelled.data.state, "cancelled");
   assert.equal(cancelled.data.cancelledCount, 1);
+  assert.equal(cancelled.data.orderExclusions.length, 1);
+  assert.equal(cancelled.data.orderExclusions[0].reason, "cancelled");
+  assert.equal(cancelled.data.orderExclusions[0].eventId, "TC2608");
   assert.equal(cancelled.data.typhoons.length, 0);
 
   const training = await getTyphoons({
@@ -409,6 +412,73 @@ test("getTyphoons: limit exposes only genuinely uninspected slots", async () => 
     assert.equal(res.data.feedCoverage.bulletinsFetched, 12);
     assert.deepEqual(res.data.feedCoverage.uncheckedSlots, length === 12 ? ["VPTW61"] : []);
   }
+});
+
+test("getTyphoons: equal-time conflicting reports for one cyclone are not resolved by slot order", async () => {
+  const report = isoHoursAgo(1);
+  const other = "https://example.invalid/data/20260803191000_0_VPTW62_010000.xml";
+  const entries = [url60, url61, other].map((link) => ({ updated: report, link }));
+  const active = bulletinXml({ reportDateTime: report });
+  const cancelled = bulletinXml({ reportDateTime: report, infoType: "取消" });
+  const earlier = isoHoursAgo(2);
+  const unrelated = bulletinXml({ reportDateTime: earlier, eventId: "TC2611" });
+  for (const [first, second] of [[active, cancelled], [cancelled, active]]) {
+    const partial = await getTyphoons({ feedUrl: FEED_URL, fetchFn: fetchFor(feedXml(entries), {
+      [url60]: first, [url61]: second, [other]: unrelated,
+    }) });
+    assert.equal(partial.ok, true);
+    assert.deepEqual(partial.data.typhoons.map((t) => t.eventId), ["TC2611"]);
+    assert.deepEqual(partial.data.feedCoverage.uncheckedSlots, ["VPTW60", "VPTW61"]);
+    assert.equal(partial.data.cancelledCount, 0);
+    assert.equal(partial.source.url, other);
+    assert.equal(partial.source.publishedAt, earlier);
+    assert.deepEqual(partial.data.orderExclusions, [{
+      eventId: "TC2608", reportDateTime: report, reason: "conflict", sourceUrls: [url60, url61],
+    }]);
+
+    const noProof = await getTyphoons({ feedUrl: FEED_URL, fetchFn: fetchFor(feedXml(entries.slice(0, 2)), {
+      [url60]: first, [url61]: second,
+    }) });
+    assert.equal(noProof.ok, true);
+    assert.equal(noProof.data.state, "unverified");
+    assert.equal(noProof.data.typhoons.length, 0);
+    assert.equal(noProof.source.url, FEED_URL);
+  }
+  const same = await getTyphoons({ feedUrl: FEED_URL, fetchFn: fetchFor(feedXml(entries.slice(0, 2)), {
+    [url60]: active, [url61]: active,
+  }) });
+  assert.equal(same.ok, true);
+  assert.deepEqual(same.data.typhoons.map((t) => t.eventId), ["TC2608"]);
+  assert.deepEqual(same.data.feedCoverage.uncheckedSlots, []);
+});
+
+test("getTyphoons: distinct same-slot feed peers stay unverified, exact links dedupe", async () => {
+  const report = isoHoursAgo(1);
+  const peer = "https://example.invalid/data/20260803185000_1_VPTW60_010000.xml";
+  const entries = [url60, peer, url60, url61].map((link) => ({ updated: report, link }));
+  for (const order of [entries, [...entries].reverse()]) {
+    const partial = await getTyphoons({ feedUrl: FEED_URL, fetchFn: fetchFor(feedXml(order), {
+      [url61]: bulletinXml({ reportDateTime: report, eventId: "TC2611" }),
+    }) });
+    assert.equal(partial.ok, true);
+    assert.deepEqual(partial.data.typhoons.map((t) => t.eventId), ["TC2611"]);
+    assert.deepEqual(partial.data.feedCoverage.uncheckedSlots, ["VPTW60"]);
+    assert.equal(partial.data.feedCoverage.bulletinsFetched, 1);
+    assert.deepEqual(partial.data.feedCoverage.orderingGapSlots, ["VPTW60"]);
+  }
+  const onlyTie = await getTyphoons({ feedUrl: FEED_URL, fetchFn: fetchFor(
+    feedXml(entries.filter((entry) => entry.link !== url61)), {},
+  ) });
+  assert.equal(onlyTie.ok, true);
+  assert.equal(onlyTie.data.state, "unverified");
+  assert.deepEqual(onlyTie.data.feedCoverage.orderingGapSlots, ["VPTW60"]);
+  const duplicate = await getTyphoons({ feedUrl: FEED_URL, fetchFn: fetchFor(
+    feedXml(entries.filter((entry) => entry.link === url60)),
+    { [url60]: bulletinXml({ reportDateTime: report }) },
+  ) });
+  assert.equal(duplicate.ok, true);
+  assert.equal(duplicate.data.feedCoverage.bulletinsFetched, 1);
+  assert.deepEqual(duplicate.data.feedCoverage.uncheckedSlots, []);
 });
 
 test("getTyphoons: cancellation does not resurrect an older bulletin for the same slot", async () => {

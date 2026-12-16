@@ -315,7 +315,18 @@ export type {
  * 解除's generation: it is then held like a legacy entry even
  * after a restart or a return to the original scope, so a
  * clearance queued under one scope is never delivered under
- * another. Re-reading the same bulletin (same source and report
+ * another scope. Typhoon transitions carry the same identity
+ * per cyclone (B2 slice 7): a queued new / escalated notice is dropped once a
+ * newer transition for the same cyclone is observed or the
+ * current bulletin proves it ended (or, for an escalation, back
+ * below the queued intensity class), and a queued 消滅等 notice
+ * is held while the current state is unknown (fetch failed or
+ * throttled, cyclone absent from the feed, only a stale bulletin)
+ * and dropped if the cyclone is active again -- a stale
+ * all-clear for one cyclone is never delivered after a
+ * re-activation nobody has confirmed. Absence from the feed
+ * proves neither direction, exactly as in the diff.
+ * Re-reading the same bulletin (same source and report
  * time, no contradiction, coverage of the warning's area proven)
  * retries only the queued 解除 and creates no new cleared
  * event; no coverage, a different source at the same report
@@ -486,6 +497,8 @@ export interface TsunamiSnapshotEntry {
  * fetch. No place names or coordinates are stored here.
  */
 export interface TyphoonSnapshotEntry {
+  /** Identity of the notification-relevant content at reportDateTime. */
+  bulletinProof?: string;
   /** TC number, e.g. TC2610, when the bulletin carried one. */
   eventId?: string;
   /** 台風番号 as printed, e.g. 2610. Absent before naming. */
@@ -741,6 +754,23 @@ export interface PendingNotification {
         containsDowngrade?: boolean;
         /** tsunamiSnapshotKey() of the asserted bulletin. */
         snapshotKey: string;
+      }
+    | {
+        source: "typhoon";
+        /** Stable cyclone key: typhoonKey() of the bulletin. */
+        key: string;
+        direction: "issued" | "cleared";
+        /** Monotonic per-state generation assigned at emission. */
+        generation: number;
+        /** Transition this entry asserted; ended is the cleared side. */
+        change: "new" | "escalated" | "ended";
+        /** Required to retry an ended notice from the very same bulletin. */
+        bulletinProof?: string;
+        /**
+         * Intensity class asserted by an escalated transition, so a
+         * later bulletin back below it proves the entry stale.
+         */
+        intensityClass?: string;
       };
   event: WatchEvent;
   /** Actual failed sends so far; zero when first queued during a cooldown. */
@@ -1300,6 +1330,25 @@ export interface WatchState {
    * entries are legacy entries without transition identity).
    */
   tsunamiTransitionSeq?: number;
+  /**
+   * Last typhoon-transition generation assigned by pollOnce
+   * (B2 slice 7). Monotonic across restarts; generations order
+   * transitions of the same cyclone (typhoonKey), so a pending
+   * entry superseded by a newer transition for its cyclone
+   * expires instead of being delivered late. Absent in state
+   * files written before typhoon transition generations existed
+   * (treated as 0; their pending typhoon entries are legacy
+   * entries without transition identity).
+   */
+  typhoonTransitionSeq?: number;
+  /** Local observation time (not a publication timestamp) of an unread slot tie. */
+  typhoonUnknownOrderObservedAt?: string;
+  /** Cancelled/conflicting publication receipts used only to block older claims. */
+  typhoonOrderExclusions?: Record<string, {
+    reportDateTime: string;
+    reason: "cancelled" | "conflict";
+    sourceUrls: string[];
+  }>;
   /**
    * Seen quake entries: quakeKey() plus the strongest severity seen
    * for that quake ("#rev:<maxScale>,<tsunamiRank>", see
@@ -2657,6 +2706,7 @@ function diffTsunami(
 const TYPHOONS_STATES: TyphoonsState[] = [
   "bulletins-in-feed",
   "cancelled",
+  "unverified",
   "no-bulletin-in-feed",
 ];
 
@@ -2692,6 +2742,37 @@ function isIdentifiableTyphoon(t: {
   return Boolean(t.eventId || t.number || t.name || t.nameKana);
 }
 
+const TYPHOON_ORDER_WINDOW_MS = 6 * 60 * 60 * 1000;
+
+function typhoonPublishedAt(value: string | undefined): number | undefined {
+  if (value === undefined || !ISO_DATETIME_RE.test(value)) return undefined;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+/** Stable notification facts, excluding retrieval time and configured places. */
+function typhoonBulletinProof(b: TyphoonBulletin): string {
+  const a = b.analysis;
+  return createHash("sha256").update(JSON.stringify([
+    typhoonKey(b), b.serial, b.infoType, b.ended, b.name, b.nameKana, b.number, b.remark,
+    a?.cycloneClass, a?.sizeClass, a?.intensityClass, a?.location,
+    a?.center?.lat, a?.center?.lon, a?.movementDirection, a?.movementDirectionCondition,
+    a?.movementSpeedKmh, a?.movementSpeedCondition,
+    a?.centralPressureHpa, a?.maxWindSpeedMs, a?.maxGustSpeedMs,
+  ])).digest("hex");
+}
+
+function typhoonNotRegressed(
+  b: TyphoonBulletin,
+  before: TyphoonSnapshotEntry | undefined,
+): boolean {
+  const nowAt = typhoonPublishedAt(b.reportDateTime);
+  if (nowAt === undefined || b.stale) return false;
+  const previousAt = typhoonPublishedAt(before?.reportDateTime);
+  return previousAt === undefined || nowAt > previousAt ||
+    (nowAt === previousAt && before?.bulletinProof === typhoonBulletinProof(b));
+}
+
 /** Snapshot record for freshly fetched typhoon data. */
 function snapshotTyphoons(
   data: TyphoonsData,
@@ -2699,7 +2780,10 @@ function snapshotTyphoons(
   const record: Record<string, TyphoonSnapshotEntry> = {};
   for (const b of data.typhoons) {
     const a = b.analysis;
-    const entry: TyphoonSnapshotEntry = { ended: b.ended };
+    const entry: TyphoonSnapshotEntry = {
+      ended: b.ended,
+      bulletinProof: typhoonBulletinProof(b),
+    };
     if (b.eventId !== undefined) entry.eventId = b.eventId;
     if (b.number !== undefined) entry.number = b.number;
     if (b.name !== undefined) entry.name = b.name;
@@ -2749,6 +2833,22 @@ function snapshotTyphoons(
  * Counts must agree with the bulletin list, and the feed state
  * must agree with what is actually in the list.
  */
+function validTyphoonOrderExclusion(value: unknown): boolean {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const x = value as Record<string, unknown>;
+  return (x.reason === "cancelled" || x.reason === "conflict") &&
+    typeof x.reportDateTime === "string" && typhoonPublishedAt(x.reportDateTime) !== undefined &&
+    (x.eventId === undefined ||
+      (typeof x.eventId === "string" && x.eventId.length > 0 && !CONTROL_CHARS.test(x.eventId))) &&
+    Array.isArray(x.sourceUrls) && x.sourceUrls.length > 0 && x.sourceUrls.every((value) => {
+      if (typeof value !== "string") return false;
+      try {
+        const u = new URL(value);
+        return u.protocol === "https:" && !u.username && !u.password;
+      } catch { return false; }
+    });
+}
+
 function isTyphoonsData(d: unknown): d is TyphoonsData {
   if (typeof d !== "object" || d === null || Array.isArray(d)) return false;
   const data = d as Partial<TyphoonsData>;
@@ -2767,6 +2867,8 @@ function isTyphoonsData(d: unknown): d is TyphoonsData {
     !isCount(data.activeCount) ||
     !isCount(data.endedCount) ||
     !isCount(data.cancelledCount) ||
+    (data.orderExclusions !== undefined &&
+      (!Array.isArray(data.orderExclusions) || !data.orderExclusions.every(validTyphoonOrderExclusion))) ||
     !isCount(data.skippedNonOperational) ||
     !isOptBool(data.stale) ||
     typeof data.feedCoverage !== "object" ||
@@ -2776,7 +2878,11 @@ function isTyphoonsData(d: unknown): d is TyphoonsData {
     !Array.isArray(data.feedCoverage.uncheckedSlots) ||
     !data.feedCoverage.uncheckedSlots.every(
       (s) => typeof s === "string",
-    )
+    ) ||
+    (data.feedCoverage.orderingGapSlots !== undefined &&
+      (!Array.isArray(data.feedCoverage.orderingGapSlots) ||
+        !data.feedCoverage.orderingGapSlots.every((s) =>
+          /^VPTW6[0-5]$/.test(s) && data.feedCoverage!.uncheckedSlots.includes(s))))
   ) {
     return false;
   }
@@ -2802,6 +2908,12 @@ function isTyphoonsData(d: unknown): d is TyphoonsData {
       data.staleBulletins.length === 0 &&
       (data.cancelledCount as number) > 0
     );
+  }
+  if (data.state === "unverified") {
+    return data.typhoons.length === 0 && data.staleBulletins.length === 0 &&
+      data.cancelledCount === 0 && data.feedCoverage.uncheckedSlots.length > 0 &&
+      (data.orderExclusions?.some((x) => x.reason === "conflict") === true ||
+        (data.feedCoverage.orderingGapSlots?.length ?? 0) > 0);
   }
   if (data.typhoons.length + data.staleBulletins.length === 0) return false;
   const seen = new Set<string>();
@@ -3055,12 +3167,19 @@ function diffTyphoons(
     prev.baselined?.typhoons === false;
   const events: WatchEvent[] = [];
   for (const b of data.typhoons) {
+    const before = prev?.typhoons?.[typhoonKey(b)];
+    if (!typhoonNotRegressed(b, before)) continue;
+    const beforeAt = typhoonPublishedAt(before?.reportDateTime);
+    const currentAt = typhoonPublishedAt(b.reportDateTime);
+    // Only strictly newer reports may assert a transition relative
+    // to a prior observation. An untimed prior establishes no order.
+    if (before && (beforeAt === undefined || currentAt === beforeAt)) continue;
     if (b.ended || b.stale) {
       // An ended transition notifies only against a known active
       // snapshot; first-seen-ended and stale bulletins never do.
       if (!baseline && b.ended && !b.stale && isIdentifiableTyphoon(b)) {
-        const before = prev!.typhoons![typhoonKey(b)];
-        if (before && !before.ended && !before.stale) {
+        if (before && !before.ended && !before.stale &&
+          data.feedCoverage.uncheckedSlots.length === 0) {
           events.push(typhoonEvent("ended", b, source, options.places));
         }
       }
@@ -3073,7 +3192,6 @@ function diffTyphoons(
       }
       continue;
     }
-    const before = prev!.typhoons![typhoonKey(b)];
     if (!before || before.stale) {
       // A cyclone known only from a stale summary that is fresh
       // again is not "new" if it was already active then; it is
@@ -5350,6 +5468,24 @@ function isValidPendingTransition(
       tsunamiClearTitle(event) === cleared
     );
   }
+  if (t.source === "typhoon") {
+    return (
+      event?.kind === "typhoon" &&
+      typeof t.key === "string" &&
+      /^(?:tc|number|name|name-kana):/.test(t.key) &&
+      !CONTROL_CHARS.test(t.key) &&
+      (t.change === "new" || t.change === "escalated" || t.change === "ended") &&
+      t.direction === (t.change === "ended" ? "cleared" : "issued") &&
+      typeof event.key === "string" &&
+      event.key.startsWith(`${t.key}|${t.change}|`) &&
+      (t.bulletinProof === undefined ||
+        (typeof t.bulletinProof === "string" && /^[0-9a-f]{64}$/.test(t.bulletinProof))) &&
+      (t.intensityClass === undefined ||
+        (typeof t.intensityClass === "string" &&
+          t.intensityClass.trim() !== "" &&
+          !CONTROL_CHARS.test(t.intensityClass)))
+    );
+  }
   const nameOk = (v: unknown): v is string =>
     typeof v === "string" && v.trim() !== "" && !CONTROL_CHARS.test(v);
   const codeOk = (v: unknown): boolean =>
@@ -5623,6 +5759,19 @@ export function parseState(text: string): Result<WatchState> {
       return err("parse", "state file tsunami snapshot is malformed");
     }
   }
+  if (s.typhoonUnknownOrderObservedAt !== undefined &&
+      (typeof s.typhoonUnknownOrderObservedAt !== "string" ||
+        typhoonPublishedAt(s.typhoonUnknownOrderObservedAt) === undefined)) {
+    return err("parse", "state file typhoon unknown order observation is malformed");
+  }
+  if (s.typhoonOrderExclusions !== undefined &&
+      (!s.typhoonOrderExclusions || typeof s.typhoonOrderExclusions !== "object" ||
+        Array.isArray(s.typhoonOrderExclusions) ||
+        !Object.entries(s.typhoonOrderExclusions).every(([key, value]) =>
+          (key === "*" || /^tc:.+$/u.test(key)) && !CONTROL_CHARS.test(key) &&
+          validTyphoonOrderExclusion(value)))) {
+    return err("parse", "state file typhoon order exclusions are malformed");
+  }
   if (s.typhoons !== undefined) {
     const isDate = (v: unknown): boolean =>
       typeof v === "string" && Number.isFinite(Date.parse(v));
@@ -5654,6 +5803,8 @@ export function parseState(text: string): Result<WatchState> {
           isOptString(t.sizeClass) &&
           isOptString(t.intensityClass) &&
           isOptString(t.location) &&
+          (t.bulletinProof === undefined ||
+            (typeof t.bulletinProof === "string" && /^[0-9a-f]{64}$/.test(t.bulletinProof))) &&
           (t.reportDateTime === undefined || isDate(t.reportDateTime)) &&
           isOptNumber(t.centralPressureHpa) &&
           isOptNumber(t.maxWindSpeedMs) &&
@@ -5727,6 +5878,13 @@ export function parseState(text: string): Result<WatchState> {
   ) {
     return err("parse", "state file tsunami transition sequence is malformed");
   }
+  if (
+    s.typhoonTransitionSeq !== undefined &&
+    (!Number.isInteger(s.typhoonTransitionSeq) ||
+      (s.typhoonTransitionSeq as number) < 0)
+  ) {
+    return err("parse", "state file typhoon transition sequence is malformed");
+  }
   for (const [key, w] of Object.entries(s.warnings)) {
     const entry = w as Partial<WarningSnapshotEntry> | null;
     if (
@@ -5789,11 +5947,15 @@ export function parseState(text: string): Result<WatchState> {
         (entry.transition !== undefined &&
           (typeof (entry.transition.source === "tsunami"
             ? s.tsunamiTransitionSeq
-            : s.warningTransitionSeq) !== "number" ||
+            : entry.transition.source === "typhoon"
+              ? s.typhoonTransitionSeq
+              : s.warningTransitionSeq) !== "number" ||
             entry.transition.generation >
               ((entry.transition.source === "tsunami"
                 ? s.tsunamiTransitionSeq
-                : s.warningTransitionSeq) as number))) ||
+                : entry.transition.source === "typhoon"
+                  ? s.typhoonTransitionSeq
+                  : s.warningTransitionSeq) as number))) ||
         !Number.isInteger(entry.attempts) ||
         (entry.attempts as number) < 0 ||
         typeof entry.firstFailedAt !== "string" ||
@@ -7401,6 +7563,73 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   // (the previous attempt failed before any baseline and the retry
   // is not due yet); a successful fetch always baselines.
   const typhoonsOk = typhoonsRes?.ok === true;
+  const typhoonExclusions: NonNullable<WatchState["typhoonOrderExclusions"]> = {};
+  const rememberExclusion = (
+    key: string,
+    receipt: NonNullable<WatchState["typhoonOrderExclusions"]>[string],
+    previouslyAccepted = false,
+  ) => {
+    const at = typhoonPublishedAt(receipt.reportDateTime);
+    // A withdrawal/conflict that fenced a carried notice must remain
+    // until that notice ages out, not just while reports are fresh.
+    const matchingPending = key !== "*" && options.prev?.pending?.some((entry) => {
+      const age = now.getTime() - Date.parse(entry.firstFailedAt);
+      const queuedAt = typhoonPublishedAt(entry.event.occurredAt);
+      return entry.event.kind === "typhoon" && entry.event.key.startsWith(`${key}|`) &&
+        Number.isFinite(age) && age <= MAX_PENDING_AGE_MS &&
+        (queuedAt === undefined || (at !== undefined && queuedAt <= at));
+    });
+    if (at === undefined || (!previouslyAccepted && at > now.getTime()) ||
+        (!matchingPending && now.getTime() - at > TYPHOON_ORDER_WINDOW_MS)) return;
+    const previous = typhoonPublishedAt(typhoonExclusions[key]?.reportDateTime);
+    if (previous === undefined || at >= previous) typhoonExclusions[key] = receipt;
+  };
+  for (const [key, receipt] of Object.entries(options.prev?.typhoonOrderExclusions ?? {})) {
+    rememberExclusion(key, receipt, true);
+  }
+  if (typhoonsRes?.ok) {
+    for (const { eventId, ...receipt } of typhoonsRes.data.orderExclusions ?? []) {
+      rememberExclusion(eventId ? `tc:${eventId}` : "*", receipt);
+    }
+  }
+  const gapBefore = typhoonPublishedAt(options.prev?.typhoonUnknownOrderObservedAt);
+  const gapAge = gapBefore === undefined ? Infinity : now.getTime() - gapBefore;
+  const unreadOrderThisCycle = typhoonsRes?.ok === true &&
+    (typhoonsRes.data.feedCoverage.orderingGapSlots?.length ?? 0) > 0;
+  // Until an end report is published after the unread ambiguity was
+  // observed, no old end may escape on the next apparently clear read.
+  // This is a conservative hold, not an estimate of either peer's time.
+  const unresolvedPeerAt = unreadOrderThisCycle
+    ? new Date(Math.max(gapBefore ?? -Infinity, now.getTime())).toISOString()
+    : gapAge <= TYPHOON_ORDER_WINDOW_MS
+      ? options.prev?.typhoonUnknownOrderObservedAt
+      : undefined;
+  const typhoonAfterExclusions = (b: TyphoonBulletin): boolean => {
+    const at = typhoonPublishedAt(b.reportDateTime) ?? -Infinity;
+    const keyed = typhoonPublishedAt(typhoonExclusions[typhoonKey(b)]?.reportDateTime) ?? -Infinity;
+    const unattributed = b.ended
+      ? (typhoonPublishedAt(typhoonExclusions["*"]?.reportDateTime) ?? -Infinity)
+      : -Infinity;
+    const unreadFence = b.ended
+      ? (typhoonPublishedAt(unresolvedPeerAt) ?? -Infinity) : -Infinity;
+    return at > Math.max(keyed, unattributed, unreadFence);
+  };
+  const orderedTyphoons = typhoonsRes?.ok ? {
+    ...typhoonsRes.data,
+    typhoons: typhoonsRes.data.typhoons.filter((b) =>
+      typhoonAfterExclusions(b) &&
+      (typhoonPublishedAt(b.reportDateTime) ?? Infinity) <= now.getTime() &&
+      (!b.ended || typhoonsRes.data.feedCoverage.uncheckedSlots.length === 0) &&
+      typhoonNotRegressed(b, options.prev?.typhoons?.[typhoonKey(b)])),
+    staleBulletins: typhoonsRes.data.staleBulletins.filter((b) => {
+      const at = typhoonPublishedAt(b.reportDateTime);
+      const previousAt = typhoonPublishedAt(
+        options.prev?.typhoons?.[typhoonKey(b)]?.reportDateTime,
+      );
+      return at !== undefined && at <= now.getTime() &&
+        (previousAt === undefined || at > previousAt);
+    }),
+  } : undefined;
   const typhoonsUnbaselinedNext =
     !typhoonsOk &&
     (options.prev?.baselined?.typhoons === false ||
@@ -7418,8 +7647,12 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     now,
     config,
     tsunamiRes.ok ? tsunamiRes.data : undefined,
-    typhoonsRes?.ok ? typhoonsRes.data : undefined,
+    orderedTyphoons,
   );
+  if (unresolvedPeerAt !== undefined) fresh.typhoonUnknownOrderObservedAt = unresolvedPeerAt;
+  if (Object.keys(typhoonExclusions).length > 0) {
+    fresh.typhoonOrderExclusions = typhoonExclusions;
+  }
   // These sources are diff-only until live notification is accepted.
   // An unrelated poll must not clear an explicitly saved snapshot.
   if (options.prev?.tornado !== undefined) fresh.tornado = options.prev.tornado;
@@ -7472,14 +7705,17 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   if (!typhoonsRes?.ok && options.prev?.typhoons !== undefined) {
     fresh.typhoons = options.prev.typhoons;
   }
-  if (
-    typhoonsRes?.ok &&
-    typhoonsRes.data.feedCoverage.uncheckedSlots.length > 0
-  ) {
-    // Preserve the last known state of cyclones omitted from a
-    // budget-limited fetch. Fresh results still update normally.
-    // Retained entries are for diffing only, not current observations.
-    fresh.typhoons = { ...options.prev?.typhoons, ...fresh.typhoons };
+  if (orderedTyphoons !== undefined) {
+    // Keep bounded ordering evidence through complete empty feeds as
+    // well as partial reads. It is never a current retry proof.
+    const retained: Record<string, TyphoonSnapshotEntry> = {};
+    for (const [key, before] of Object.entries(options.prev?.typhoons ?? {})) {
+      const at = typhoonPublishedAt(before.reportDateTime);
+      const age = at === undefined ? Infinity : now.getTime() - at;
+      if (orderedTyphoons.feedCoverage.uncheckedSlots.length > 0 ||
+          (age >= 0 && age <= TYPHOON_ORDER_WINDOW_MS)) retained[key] = before;
+    }
+    fresh.typhoons = { ...retained, ...fresh.typhoons };
   }
   if (typhoonsRes !== null) {
     fresh.typhoonsCheckedAt = now.toISOString();
@@ -7595,9 +7831,18 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       }),
     );
   }
-  if (typhoonsRes?.ok) {
+  if (typhoonsRes?.ok && orderedTyphoons !== undefined) {
+    const provenPrior = Object.fromEntries(
+      Object.entries(options.prev?.typhoons ?? {}).filter(([key, before]) =>
+        (typhoonPublishedAt(before.reportDateTime) ?? -Infinity) >
+          (typhoonPublishedAt(typhoonExclusions[key]?.reportDateTime) ?? -Infinity) ||
+        typhoonExclusions[key] === undefined),
+    );
+    const prior = options.prev !== null
+      ? { ...options.prev, typhoons: options.prev.typhoons === undefined ? undefined : provenPrior }
+      : null;
     events.push(
-      ...diffTyphoons(options.prev, typhoonsRes.data, typhoonsRes.source, {
+      ...diffTyphoons(prior, orderedTyphoons, typhoonsRes.source, {
         notifyInitial: options.notifyInitial,
         baseline: typhoonsBaseline,
         places,
@@ -7633,7 +7878,8 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     );
   }
 
-  // B2: assign each warning (slice 2) and tsunami (slice 4)
+  // B2: assign each warning (slice 2), tsunami (slice 4) and
+  // typhoon (slice 7)
   // transition this cycle a generation from its persisted
   // monotonic sequence, and remember its identity so a failed
   // send queues it with the entry and a carried entry from an
@@ -7644,6 +7890,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   // nothing is consumed.)
   let warningTransitionSeq = options.prev?.warningTransitionSeq ?? 0;
   let tsunamiTransitionSeq = options.prev?.tsunamiTransitionSeq ?? 0;
+  let typhoonTransitionSeq = options.prev?.typhoonTransitionSeq ?? 0;
   const eventTransitions = new Map<
     WatchEvent,
     NonNullable<PendingNotification["transition"]>
@@ -7684,6 +7931,36 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       }
       continue;
     }
+    if (event.kind === "typhoon") {
+      typhoonTransitionSeq++;
+      // Only attach an identity that provably names this event's
+      // bulletin; anything else queues as a legacy entry and is
+      // held at retry time rather than superseded on a guess.
+      if (orderedTyphoons !== undefined) {
+        for (const b of orderedTyphoons.typhoons) {
+          const change = (["new", "escalated", "ended"] as const).find(
+            (c) =>
+              event.key ===
+              `${typhoonKey(b)}|${c}|${b.serial ?? b.reportDateTime ?? ""}`,
+          );
+          if (change === undefined) continue;
+          eventTransitions.set(event, {
+            source: "typhoon",
+            key: typhoonKey(b),
+            direction: change === "ended" ? "cleared" : "issued",
+            generation: typhoonTransitionSeq,
+            change,
+            ...(change === "ended" ? { bulletinProof: typhoonBulletinProof(b) } : {}),
+            ...(change === "escalated" &&
+            b.analysis?.intensityClass !== undefined
+              ? { intensityClass: b.analysis.intensityClass }
+              : {}),
+          });
+          break;
+        }
+      }
+      continue;
+    }
     if (event.kind !== "warning-new" && event.kind !== "warning-cleared") {
       continue;
     }
@@ -7720,6 +7997,9 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   }
   if (tsunamiTransitionSeq > 0) {
     fresh.tsunamiTransitionSeq = tsunamiTransitionSeq;
+  }
+  if (typhoonTransitionSeq > 0) {
+    fresh.typhoonTransitionSeq = typhoonTransitionSeq;
   }
 
   // B2 slice 2 verdict for one carried pending entry, judged
@@ -7821,11 +8101,126 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       : { action: "retry" };
   };
 
+  // B2 slice 7 verdict for one carried pending typhoon entry,
+  // same contract as the tsunami verdict above, keyed per
+  // cyclone: a newer transition for the same cyclone observed
+  // this cycle supersedes the entry, and a current fresh
+  // bulletin for that cyclone proves the queued assertion stale
+  // (ended but active again; new/escalated but ended; escalated
+  // but back below the queued intensity class). A queued 消滅等
+  // assertion is held while the current state is unknown (fetch
+  // failed or throttled, cyclone absent from the feed -- absence
+  // proves neither direction -- or only a stale bulletin), and a
+  // legacy 消滅等 entry is held until the staleness bound unless
+  // a re-activation is proven. Legacy issued entries keep the
+  // historical retry.
+  const pendingTyphoonVerdict = (
+    entry: PendingNotification,
+  ): { action: "retry" | "drop" | "hold"; reason?: string } => {
+    const transition =
+      entry.transition?.source === "typhoon" ? entry.transition : undefined;
+    // Legacy entries are judged from the event key / title the
+    // diff produced: key is "<typhoonKey>|<change>|<serial>".
+    const keyParts = entry.event.key.split("|");
+    const legacyChange =
+      keyParts.length >= 3 &&
+      (keyParts[keyParts.length - 2] === "new" ||
+        keyParts[keyParts.length - 2] === "escalated" ||
+        keyParts[keyParts.length - 2] === "ended")
+        ? keyParts[keyParts.length - 2]
+        : undefined;
+    const cycloneKey =
+      transition?.key ??
+      (legacyChange !== undefined
+        ? keyParts.slice(0, -2).join("|")
+        : undefined);
+    const cleared =
+      transition?.direction === "cleared" ||
+      legacyChange === "ended" ||
+      (legacyChange === undefined &&
+        entry.event.title.includes("台風情報: ") &&
+        entry.event.title.endsWith("は消滅等"));
+    const queuedAt = typhoonPublishedAt(entry.event.occurredAt);
+    const keyedExclusion = cycloneKey === undefined ? undefined : typhoonExclusions[cycloneKey];
+    const keyedAt = typhoonPublishedAt(keyedExclusion?.reportDateTime);
+    if (!cleared && keyedAt !== undefined && (queuedAt === undefined || queuedAt <= keyedAt)) {
+      return { action: "hold", reason: "queued typhoon assertion withdrawn or conflicted" };
+    }
+    if (!cleared && transition === undefined) {
+      return { action: "retry" };
+    }
+    if (queuedAt !== undefined && cycloneKey !== undefined &&
+        orderedTyphoons?.feedCoverage.uncheckedSlots.length === 0) {
+      for (const [event, newer] of eventTransitions) {
+        if (
+          newer.source === "typhoon" &&
+          newer.key === cycloneKey &&
+          (typhoonPublishedAt(event.occurredAt) ?? -Infinity) > queuedAt &&
+          (transition === undefined ||
+            newer.generation > transition.generation)
+        ) {
+          return {
+            action: "drop",
+            reason: "superseded by a newer typhoon transition",
+          };
+        }
+      }
+    }
+    const current = queuedAt !== undefined && cycloneKey !== undefined &&
+        orderedTyphoons?.feedCoverage.uncheckedSlots.length === 0
+      ? orderedTyphoons.typhoons.find((b) =>
+          typhoonKey(b) === cycloneKey &&
+          (typhoonPublishedAt(b.reportDateTime) ?? -Infinity) >= queuedAt)
+      : undefined;
+    if (current !== undefined) {
+      const sameTime = typhoonPublishedAt(current.reportDateTime) === queuedAt;
+      if (cleared) {
+        if (!current.ended && !sameTime) {
+          return {
+            action: "drop",
+            reason: "superseded: the cyclone is active again",
+          };
+        }
+        return current.ended && sameTime &&
+            transition?.bulletinProof === typhoonBulletinProof(current)
+          ? { action: "retry" }
+          : { action: "hold", reason: "same typhoon bulletin unproven" };
+      }
+      if (current.ended && !sameTime) {
+        return {
+          action: "drop",
+          reason: "superseded: the cyclone has since ended",
+        };
+      }
+      if (
+        !sameTime &&
+        transition?.change === "escalated" &&
+        typhoonIntensityRank(current.analysis?.intensityClass) > 0 &&
+        typhoonIntensityRank(current.analysis?.intensityClass) <
+          typhoonIntensityRank(transition.intensityClass)
+      ) {
+        return {
+          action: "drop",
+          reason:
+            "superseded: the cyclone is back below the queued " +
+            "intensity class",
+        };
+      }
+      return { action: "retry" };
+    }
+    return cleared
+      ? { action: "hold", reason: "current typhoon state unknown" }
+      : { action: "retry" };
+  };
+
   const pendingTransitionVerdict = (
     entry: PendingNotification,
   ): { action: "retry" | "drop" | "hold"; reason?: string } => {
     if (entry.event.kind === "tsunami") {
       return pendingTsunamiVerdict(entry);
+    }
+    if (entry.event.kind === "typhoon") {
+      return pendingTyphoonVerdict(entry);
     }
     if (
       entry.event.kind !== "warning-new" &&
@@ -8177,8 +8572,9 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     if (heldUnknown > 0) {
       log(
         `[watch] ${heldUnknown} pending notification(s) held for sink(s) ` +
-        `${[...heldUnknownSinks].join(", ")}: current warning/tsunami ` +
-        `state unknown or transition generation unproven; a queued ` +
+        `${[...heldUnknownSinks].join(", ")}: current warning/tsunami/` +
+        `typhoon state unknown or transition generation unproven; ` +
+        `a queued ` +
         `解除 is not delivered on unproven state ` +
         `(kept until the state is known or the staleness bound drops them)`,
       );
