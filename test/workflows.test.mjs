@@ -264,7 +264,7 @@ test("pages smoke-checks the published root and app after deploy", () => {
   assert.match(pages, /missing or unfetchable/);
   assert.ok(pages.indexOf("Stamp the published artifact") < pages.indexOf("Upload Pages artifact"));
   assert.ok(pages.includes('deployment-revision.txt?rev=${GITHUB_SHA}'));
-  assert.ok(pages.includes('grep -Fxq "$GITHUB_SHA" /tmp/pages-revision.txt'));
+  assert.ok(pages.includes('grep -Fxq "$GITHUB_SHA" "$verify_dir/revision"'));
 });
 
 test("pages smoke-check hash-verifies every published file against the artifact", () => {
@@ -278,7 +278,7 @@ test("pages smoke-check hash-verifies every published file against the artifact"
       ".nojekyll": "",
       "index.html": "<html>safety-kit-jp</html>",
       "deployment-revision.txt": sha + "\n",
-      "app/index.html": '<html data-profile="shelters-only"></html>',
+      "app/index.html": "<html data-profile=\"shelters-only\"><meta content=\"connect-src 'self'\">出典・取得日</html>",
       "app/app.js": "console.log(1);",
       "app/logic.js": "export {};",
       "app/service-worker.js": "// sw",
@@ -304,14 +304,21 @@ test("pages smoke-check hash-verifies every published file against the artifact"
       "#!/bin/sh",
       'out=""; url=""',
       'while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2;; http*) url="$1"; shift;; *) shift;; esac; done',
-      'rel="${url#https://example.test/}"; rel="${rel%%\\?*}"',
+      'p="${url#https://example.test/}"; rel="${p%%\\?*}"',
+      'if [ "$FAKE_MODE" = stale-route ] && [ "$p" = "app/" ]; then printf "stale" > "$out"; printf 200; exit 0; fi',
+      'if [ "$FAKE_MODE" = stale-asset ] && [ "$p" = "app/service-worker.js" ]; then printf "old" > "$out"; printf 200; exit 0; fi',
+      'if [ "$FAKE_MODE" = redirect ] && [ "$rel" = "app/app.js" ]; then cp "$FAKE_SITE/$rel" "$out"; printf 302; exit 0; fi',
+      'if [ "$FAKE_MODE" = stale-v2 ] && [ "$rel" = "app/data/v2/01.json" ]; then printf "old" > "$out"; printf 200; exit 0; fi',
+      'case "$rel" in "") rel=index.html;; app/) rel=app/index.html;; esac;',
       'if [ "$FAKE_MODE" = missing ] && [ "$rel" = "app/data/01.json" ]; then exit 22; fi',
-      'if [ "$FAKE_MODE" = html-fallback ] && [ "$rel" = "app/app.js" ]; then printf "<html>fallback</html>" > "$out"; exit 0; fi',
-      'if [ "$FAKE_MODE" = stale ] && [ "$rel" = "app/data/manifest.json" ]; then printf "{\\"retrievedAt\\":\\"2026-01-01\\"}" > "$out"; exit 0; fi',
-      'cp "$FAKE_SITE/$rel" "$out"',
+      'if [ "$FAKE_MODE" = html-fallback ] && [ "$rel" = "app/app.js" ]; then printf "<html>fallback</html>" > "$out"; printf 200; exit 0; fi',
+      'if [ "$FAKE_MODE" = stale ] && [ "$rel" = "app/data/manifest.json" ]; then printf "{\\"retrievedAt\\":\\"2026-01-01\\"}" > "$out"; printf 200; exit 0; fi',
+      'cp "$FAKE_SITE/$rel" "$out" && printf 200',
       "",
     ].join("\n"), { mode: 0o700 });
     writeFileSync(join(bin, "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+    writeFileSync(join(bin, "find"), '#!/bin/sh\n[ "$FAKE_MODE" = find-failed ] && exit 1\n[ "$FAKE_MODE" = empty-file-list ] && exit 0\nexec /usr/bin/find "$@"\n', { mode: 0o700 });
+    writeFileSync(join(bin, "sha256sum"), '#!/bin/sh\n[ "$FAKE_MODE" = hash-failed ] && exit 1\nexec shasum -a 256 "$@"\n', { mode: 0o700 });
     const run = (mode) => spawnSync("bash", ["-c", script], {
       cwd: dir, encoding: "utf8",
       env: {
@@ -324,6 +331,9 @@ test("pages smoke-check hash-verifies every published file against the artifact"
     assert.equal(run("html-fallback").status, 1);
     assert.equal(run("stale").status, 1);
     assert.equal(run("missing").status, 1);
+    for (const mode of ["stale-route", "stale-asset", "stale-v2", "redirect", "find-failed", "empty-file-list", "hash-failed"]) {
+      assert.equal(run(mode).status, 1, mode);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

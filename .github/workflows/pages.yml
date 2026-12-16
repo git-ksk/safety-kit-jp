@@ -157,6 +157,15 @@ jobs:
           # the fetch. Retry the whole pass briefly for CDN lag,
           # then fail the run instead of reporting a silent bad
           # publish.
+          verify_dir="$(mktemp -d)"
+          trap 'rm -rf -- "$verify_dir"' EXIT
+          listing="$verify_dir/files"
+          find _site -type f -print0 | sort -z > "$listing"
+          test -s "$listing"
+          for required in index.html app/index.html app/app.js app/logic.js app/service-worker.js app/manifest.webmanifest app/data/manifest.json; do
+            test -f "_site/$required"
+          done
+          deadline=$((SECONDS + 360))
           sha256_of() {
             if command -v sha256sum >/dev/null 2>&1; then
               sha256sum "$1" | cut -d' ' -f1
@@ -164,10 +173,24 @@ jobs:
               shasum -a 256 "$1" | cut -d' ' -f1
             fi
           }
+          fetch_200() {
+            local timeout status
+            timeout=$((deadline - SECONDS))
+            [ "$timeout" -gt 0 ] || return 1
+            if [ "$timeout" -gt 20 ]; then timeout=20; fi
+            status="$(curl -fsS --header 'Cache-Control: no-cache' --connect-timeout 5 --max-time "$timeout" -w '%{http_code}' -o "$2" "$1")" || return 1
+            [ "$status" = 200 ]
+          }
+          equal_bytes() {
+            local expected actual
+            expected="$(sha256_of "$1")" || return 1
+            actual="$(sha256_of "$2")" || return 1
+            [[ "$expected" =~ ^[0-9a-f]{64}$ && "$expected" = "$actual" ]]
+          }
           verify_published() {
-            curl -fsS "${PAGE_URL}deployment-revision.txt?rev=${GITHUB_SHA}" --connect-timeout 5 --max-time 15 -o /tmp/pages-revision.txt || return 1
-            grep -Fxq "$GITHUB_SHA" /tmp/pages-revision.txt || return 1
-            local file rel expected actual
+            fetch_200 "${PAGE_URL}deployment-revision.txt?rev=${GITHUB_SHA}" "$verify_dir/revision" || return 1
+            grep -Fxq "$GITHUB_SHA" "$verify_dir/revision" || return 1
+            local file rel
             while IFS= read -r -d '' file; do
               rel="${file#_site/}"
               # .nojekyll is a Pages control file, not served content.
@@ -178,24 +201,36 @@ jobs:
                   return 1
                   ;;
               esac
-              expected="$(sha256_of "$file")"
-              if ! curl -fsS "${PAGE_URL}${rel}?rev=${GITHUB_SHA}" --connect-timeout 5 --max-time 60 -o /tmp/pages-file; then
+              if ! fetch_200 "${PAGE_URL}${rel}" "$verify_dir/download"; then
                 echo "::error::Published file missing or unfetchable: $rel"
                 return 1
               fi
-              actual="$(sha256_of /tmp/pages-file)"
-              if [ "$actual" != "$expected" ]; then
+              if ! equal_bytes "$file" "$verify_dir/download"; then
                 echo "::error::Published file does not match the build artifact: $rel"
                 return 1
               fi
-            done < <(find _site -type f -print0 | sort -z)
+            done < "$listing"
+            # Validate the routes used by users and the saved shells.
+            fetch_200 "$PAGE_URL" "$verify_dir/root.html" || return 1
+            equal_bytes _site/index.html "$verify_dir/root.html" || return 1
+            fetch_200 "${PAGE_URL}app/" "$verify_dir/app.html" || return 1
+            equal_bytes _site/app/index.html "$verify_dir/app.html" || return 1
+            fetch_200 "${PAGE_URL}app/data/manifest.json" "$verify_dir/manifest.json" || return 1
+            equal_bytes _site/app/data/manifest.json "$verify_dir/manifest.json" || return 1
+            grep -q 'safety-kit-jp' "$verify_dir/root.html" || return 1
+            grep -q 'data-profile="shelters-only"' "$verify_dir/app.html" || return 1
+            grep -q "connect-src 'self'" "$verify_dir/app.html" || return 1
+            grep -q '出典' "$verify_dir/app.html" || return 1
+            grep -q '取得日' "$verify_dir/app.html" || return 1
+            grep -q '"retrievedAt"' "$verify_dir/manifest.json" || return 1
+            if grep -Eq 'geocode[.]csis|disaportaldata' "$verify_dir/app.html"; then return 1; fi
           }
           for attempt in 1 2 3 4 5 6; do
             if verify_published; then
               echo "Published site matches the build artifact (revision $GITHUB_SHA)"
               exit 0
             fi
-            if [ "$attempt" -eq 6 ]; then
+            if [ "$attempt" -eq 6 ] || [ "$((deadline - SECONDS))" -le 10 ]; then
               echo "::error::Published site did not match revision $GITHUB_SHA at $PAGE_URL"
               exit 1
             fi
