@@ -1176,7 +1176,10 @@ function browseSummaryText({ scope, query, facilityTotal, total, shownFacilities
   const townText = townPartIgnored
     ? "入力の町名・番地の部分は絞り込みに使っていません（都道府県・市区町村・区までで一致した一覧で、その町だけの場所ではありません）。"
     : "";
-  return `距離不明の一覧（最寄り検索ではありません）: ${scope}で「${query}」に一致した${facilityTotal.toLocaleString("ja-JP")}か所（指定${total.toLocaleString("ja-JP")}件）のうち${shownFacilities.toLocaleString("ja-JP")}か所（指定${shownDesignations.toLocaleString("ja-JP")}件）を、市区町村・施設名の順に表示しています。表示上限は施設単位で、表示した施設の指定明細は上限で切りません。${townText}${remainderText}現在地からの距離や近さの順序は分かりません。備考・受入対象者などの条件は指定ごとに表示します。記載なし・未収録は条件がないことや開設中を意味しません。実際の避難経路・開設状況は自治体の公式情報を確認してください。`;
+  const matchText = townPartIgnored
+    ? `「${query}」の都道府県・市区町村・区までで一致した`
+    : `「${query}」に一致した`;
+  return `距離不明の一覧（最寄り検索ではありません）: ${scope}で${matchText}${facilityTotal.toLocaleString("ja-JP")}か所（指定${total.toLocaleString("ja-JP")}件）のうち${shownFacilities.toLocaleString("ja-JP")}か所（指定${shownDesignations.toLocaleString("ja-JP")}件）を、市区町村・施設名の順に表示しています。表示上限は施設単位で、表示した施設の指定明細は上限で切りません。${townText}${remainderText}現在地からの距離や近さの順序は分かりません。備考・受入対象者などの条件は指定ごとに表示します。記載なし・未収録は条件がないことや開設中を意味しません。実際の避難経路・開設状況は自治体の公式情報を確認してください。`;
 }
 
 function renderBrowseGroup(group, index) {
@@ -1306,6 +1309,7 @@ function onBrowseMore() {
       disasterType: cont.disasterType || undefined,
       limit: cont.pageSize,
       offset: cont.shownFacilities,
+      addressAssist: true,
       petAccompanied: cont.petOnly,
       petRecords: cont.petRecords,
     });
@@ -1317,7 +1321,8 @@ function onBrowseMore() {
   if (
     !Array.isArray(result.groups) || result.groups.length === 0 ||
     result.offset !== cont.shownFacilities ||
-    result.total !== cont.total || result.facilityTotal !== cont.facilityTotal
+    result.total !== cont.total || result.facilityTotal !== cont.facilityTotal ||
+    (result.townPartIgnored === true) !== cont.townPartIgnored
   ) {
     clearBrowseContinuation();
     setStatus(els.browseStatus, "続きの照合ができないため表示しません。本体を更新するか、一覧を見直してください。", true);
@@ -1403,6 +1408,7 @@ async function onBrowse() {
       disasterType: els.disasterType.value || undefined,
       limit: Number(els.limit.value),
       offset: 0,
+      addressAssist: true,
       petAccompanied: petOnly,
       petRecords,
     });
