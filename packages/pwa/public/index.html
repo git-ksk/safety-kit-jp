@@ -194,6 +194,7 @@
         市区町村名・区名（住所の市・区の部分）・施設名に一致する場所を
         端末の中だけで探します。同じ施設と確認できる指定は施設ごとにまとめ、
         表示上限は施設単位です（表示した施設の指定明細は上限で切りません）。
+        結果の下に「続きを表示」があるときは、同じ順序で追加表示できます。
         入力した文字は端末の外に送信されず、保存もされません。
         現在地からの距離は分からないため、これは最寄り検索ではなく、
         近い順でもありません（市区町村・施設名の順に表示します）。
@@ -205,6 +206,7 @@
       <h2 id="results-heading">検索結果</h2>
       <p id="results-summary" class="status" role="status">まだ検索していません。</p>
       <ol id="results" class="results"></ol>
+      <button id="browse-more" type="button" hidden>続きを表示</button>
       <figure id="schematic-map" class="schematic-map" hidden>
         <figcaption>
           <strong>相対位置の模式図</strong>（地図ではありません）。

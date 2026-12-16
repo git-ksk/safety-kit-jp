@@ -682,9 +682,14 @@ function browseTerms(query) {
  * designation of a shown facility is returned in its group (and in
  * the flattened `hits`), so the limit cannot cut a facility's
  * detail — floor/acceptance conditions stay per designation.
- * Returns { total, facilityTotal, groups, hits }: total counts
- * matching designations, facilityTotal matching facilities, groups
- * the shown facilities. Disaster-type and pet filters keep exactly
+ * Returns { total, facilityTotal, groups, hits, offset }: total
+ * counts matching designations, facilityTotal matching facilities,
+ * groups the shown facilities. `offset` (default 0) pages in
+ * FACILITY units over the same stable order, so a caller can append
+ * the next page (続き表示） without re-showing or skipping a
+ * facility; the returned offset is the clamped start actually used,
+ * letting callers detect a mixed-generation logic module that
+ * ignores paging. Disaster-type and pet filters keep exactly
  * the searchRecords semantics (fail-closed). Throws on an
  * empty/overlong query or an unknown disaster type.
  */
@@ -703,6 +708,8 @@ export function browseRecords(records, options) {
   const typeBit = disasterTypeBit(disasterType);
   validatePetFilter(petAccompanied, petRecords);
   const limit = Math.min(Math.max(options.limit ?? 20, 1), 100);
+  const rawOffset = options.offset ?? 0;
+  const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
   const petCandidates = petCandidateIndex(petRecords);
   const matched = [];
   for (const record of records) {
@@ -752,12 +759,14 @@ export function browseRecords(records, options) {
     byText(a.name, b.name) ||
     byText(a.address, b.address) ||
     byText(a.members[0].commonId ?? "", b.members[0].commonId ?? ""));
-  const shown = groups.slice(0, limit);
+  const start = Math.min(offset, groups.length);
+  const shown = groups.slice(start, start + limit);
   return {
     total: matched.length,
     facilityTotal: groups.length,
     groups: shown,
     hits: shown.flatMap((group) => group.members),
+    offset: start,
   };
 }
 
@@ -840,7 +849,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v39";
+export const SHELL_CACHE = "safety-kit-jp-shell-v40";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create
