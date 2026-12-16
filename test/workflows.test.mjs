@@ -206,22 +206,34 @@ function runExistingPrCheck(t, { prs, generated, prBranchData, ghStatus = 0 }) {
   git("init -q -b main");
   git("config user.name fixture");
   git("config user.email fixture@example.invalid");
-  const writeData = (manifest, rows) => {
-    writeFileSync(join(dataDir, "manifest.json"), JSON.stringify(manifest) + "\n");
-    writeFileSync(join(dataDir, "01.json"), JSON.stringify(rows) + "\n");
+  const helper = join(dir, "packages/data/scripts");
+  mkdirSync(helper, { recursive: true });
+  writeFileSync(join(helper, "compare-update-pr.mjs"),
+    readFileSync(join(root, "packages/data/scripts/compare-update-pr.mjs")));
+  const writeData = (manifest, rows, { prefectureDate, invalidTail } = {}) => {
+    writeFileSync(join(dataDir, "manifest.json"), JSON.stringify(manifest) +
+      (invalidTail ? "\nnot-json" : "\n"));
+    for (let i = 1; i <= 47; i++) {
+      const code = String(i).padStart(2, "0");
+      writeFileSync(join(dataDir, code + ".json"), JSON.stringify({
+        prefecture: "fixture " + code, code,
+        retrievedAt: i === 1 && prefectureDate ? prefectureDate : manifest.retrievedAt,
+        rowFormatVersion: 1, rows: i === 1 ? rows : [],
+      }) + "\n");
+    }
   };
   writeData({ retrievedAt: "2026-12-01T00:00:00Z", counts: { emergency: 1 } }, [["base"]]);
   git("add packages/data/data");
   git("commit -qm base");
   git("checkout -qb auto/data-update-20261208-0300");
-  writeData(prBranchData.manifest, prBranchData.rows);
+  writeData(prBranchData.manifest, prBranchData.rows, prBranchData);
   git("add packages/data/data");
   git("commit -qm pr-data");
   const prOid = git("rev-parse HEAD");
   git("checkout -q main");
   git("remote add origin " + dir);
   // The freshly generated (uncommitted) update in the working tree.
-  writeData(generated.manifest, generated.rows);
+  writeData(generated.manifest, generated.rows, generated);
   const bin = join(dir, "bin");
   mkdirSync(bin);
   writeFileSync(
@@ -233,7 +245,7 @@ function runExistingPrCheck(t, { prs, generated, prBranchData, ghStatus = 0 }) {
     { mode: 0o700 },
   );
   const prFixture = join(dir, "prs.json");
-  writeFileSync(prFixture, JSON.stringify(prs(prOid)));
+  writeFileSync(prFixture, JSON.stringify(prs(prOid)) ?? "");
   const summary = join(dir, "summary.md");
   writeFileSync(summary, "");
   const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script], {
@@ -619,5 +631,31 @@ test("real verifier step preserves a failed comparison through tee and never rea
       assert.doesNotMatch(result.stdout, /downstream reached/);
       assert.equal(readFileSync(summary, "utf8"), "");
     }
+  }
+});
+
+test("existing data PR comparison rejects invalid or mixed generations", (t) => {
+  for (const opts of [{ invalidTail: true }, { prefectureDate: "2026-12-09T00:00:00Z" }]) {
+    const { result } = runExistingPrCheck(t, {
+      prs: (oid) => [genuinePr(oid)], generated: prData, prBranchData: { ...prData, ...opts },
+    });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stdout + result.stderr, /Cannot verify/);
+  }
+});
+
+test("existing data PR comparison recognizes changed rows with an equal manifest", (t) => {
+  const { result } = runExistingPrCheck(t, {
+    prs: (oid) => [genuinePr(oid)], generated: { ...prData, rows: [["different"]] }, prBranchData: prData,
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stdout + result.stderr, /stale/);
+});
+
+test("empty response, 100 rows and moved PR heads never create a new data PR", (t) => {
+  for (const prs of [() => undefined, (oid) => Array(100).fill(genuinePr(oid)), () => [genuinePr("a".repeat(40))]]) {
+    const { result } = runExistingPrCheck(t, { prs, generated: prData, prBranchData: prData });
+    assert.equal(result.status, 1, result.stderr);
+    assert.doesNotMatch(result.stdout, /proceed to create PR/);
   }
 });

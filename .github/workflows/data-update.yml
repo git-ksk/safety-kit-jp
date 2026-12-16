@@ -87,7 +87,8 @@ jobs:
       - name: Check for data changes
         id: diff
         run: |
-          if [ -z "$(git status --porcelain -- packages/data/data)" ]; then
+          data_status="$(git status --porcelain -- packages/data/data)" || exit 1
+          if [ -z "$data_status" ]; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
             echo "No GSI data changes; nothing to do." >> "$GITHUB_STEP_SUMMARY"
             echo "The PR creation path was not exercised in this run (no diff), so this run does not prove it works." >> "$GITHUB_STEP_SUMMARY"
@@ -131,7 +132,7 @@ jobs:
           gh pr list --state open --limit 100 \
             --json number,title,url,author,baseRefName,headRefName,headRefOid,isCrossRepository,createdAt \
             > /tmp/open-prs.json
-          open_count="$(jq 'length' /tmp/open-prs.json)"
+          open_count="$(jq -ser 'if length == 1 and (.[0] | type == "array") then .[0] | length else error("Expected one PR list array") end' /tmp/open-prs.json)" || exit 1
           if [ "$open_count" -ge 100 ]; then
             echo "::error::100 open PRs listed; cannot verify whether a data-update PR already exists. Failing instead of guessing."
             exit 1
@@ -160,18 +161,16 @@ jobs:
               echo "::error::Fetched $existing_branch at $fetched_oid but the PR head is $existing_oid; cannot verify the existing PR contents."
               exit 1
             fi
-            if ! git show FETCH_HEAD:packages/data/data/manifest.json > /tmp/existing-manifest.json; then
-              echo "::error::Existing data-update PR $existing_url has no readable data manifest; cannot verify it contains this update."
-              exit 1
-            fi
-            differing="$(git diff --name-only FETCH_HEAD -- packages/data/data)"
-            untracked="$(git ls-files --others --exclude-standard -- packages/data/data)"
-            non_manifest_differing="$(printf '%s\n%s\n' "$differing" "$untracked" | grep -v '^packages/data/data/manifest.json$' | grep -v '^$' || true)"
-            # retrievedAt alone does not make the PR stale: the same
-            # rows retrieved again are the same proposal.
-            if [ -z "$non_manifest_differing" ] && cmp -s <(jq -S 'del(.retrievedAt)' /tmp/existing-manifest.json) <(jq -S 'del(.retrievedAt)' packages/data/data/manifest.json); then
+            # Require agreement within each generation before ignoring only
+            # the generation metadata on manifests and prefecture payloads.
+            compare_status=0
+            node packages/data/scripts/compare-update-pr.mjs "$fetched_oid" || compare_status=$?
+            if [ "$compare_status" -eq 0 ]; then
               echo "This update is already proposed by $existing_url; nothing new to open." >> "$GITHUB_STEP_SUMMARY"
               exit 0
+            elif [ "$compare_status" -ne 1 ]; then
+              echo "::error::Cannot verify the data bundle of existing PR $existing_url."
+              exit 1
             fi
             echo "::error::Existing data-update PR $existing_url does not contain this update (stale). Merge, close, or update it; this run fails instead of silently skipping the new data."
             echo "Stale data-update PR blocks this update: $existing_url" >> "$GITHUB_STEP_SUMMARY"
