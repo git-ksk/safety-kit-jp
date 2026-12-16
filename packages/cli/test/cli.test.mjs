@@ -611,6 +611,13 @@ test("warnings --municipality shows municipality-level section only", () => {
     /membership in the named forecast area is not confirmed/,
   );
 
+  const bothEasy = run(
+    ["warnings", "--area", "神奈川", "--municipality", "横浜市", "--lang", "easy"],
+    { scenario: "ok" },
+  );
+  assert.equal(bothEasy.status, 0, bothEasy.stderr);
+  assert.match(bothEasy.stdout, /指定した予報区に入っているかは確かめていません/);
+
   // Localized municipality section.
   const en = run(["warnings", "--municipality", "横浜市", "--lang", "en"], {
     scenario: "ok",

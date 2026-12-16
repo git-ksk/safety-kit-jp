@@ -878,9 +878,9 @@ test("getWarnings area+municipality: same-prefecture different forecast area is 
     `</Warning>` +
     `<Warning type="気象警報・注意報（市町村等）">` +
     `<Item><Kind><Name>大雨警報</Name><Code>03</Code><Status>発表</Status></Kind>` +
-    `<Area><Name>札幌市</Name><Code>0110020</Code></Area></Item>` +
+    `<Area><Name>札幌市</Name><Code>0110000</Code></Area></Item>` +
     `<Item><Kind><Status>発表警報・注意報はなし</Status></Kind>` +
-    `<Area><Name>稚内市</Name><Code>0121420</Code></Area></Item>` +
+    `<Area><Name>稚内市</Name><Code>0121400</Code></Area></Item>` +
     `</Warning></Body></Report>`;
   const fetchFn = async (url) =>
     new Response(String(url).endsWith("regular.xml") ? FEED_XML : xml, {
