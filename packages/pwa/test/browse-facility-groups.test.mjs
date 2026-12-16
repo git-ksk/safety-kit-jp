@@ -293,3 +293,134 @@ test("a facility-like town suffix requires corroboration by a real bundled addre
   assert.ok(result.hits.every((h) => h.address.includes("天王寺区")));
   assert.equal(browseRecords(bundled, { addressAssist: true, query: "大阪府大阪市天王寺区架空避難寺" }).total, 0);
 });
+
+test("spaced town part browses by ward/municipality only when a bundled address corroborates it", () => {
+  // 空白で分けた町名 (C3): 横浜市 港北区 綱島東 / 夕張市 南部青葉町
+  // used to AND the town token against facility names, so a town
+  // that is no facility's name returned 0. A corroborated town is
+  // now dropped like the unspaced form, with townPartIgnored set.
+  for (const query of [
+    "横浜市港北区 綱島東", "横浜市 港北区 綱島東",
+    "神奈川県 横浜市 港北区 綱島東", "港北区 綱島東",
+    "横浜市　港北区　綱島東", "横浜市港北区 綱島 東",
+    "横浜市港北区綱島東 3-1-30", "横浜市 港北区 綱島東 3丁目",
+  ]) {
+    const result = browseRecords(records, { addressAssist: true, query });
+    assert.equal(result.total, 3, query);
+    assert.equal(result.townPartIgnored, true, query);
+  }
+  const hokkaido = [
+    parseRow([1, "中央小学校", "北海道札幌市中央区大通東1", 43.06, 141.35, 0, "札幌市", "sapporo-chuo"], "北海道"),
+    parseRow([1, "北小学校", "北海道札幌市北区北1", 43.07, 141.34, 0, "札幌市", "sapporo-kita"], "北海道"),
+    parseRow([1, "夕張小学校", "北海道夕張市南部青葉町1", 43.05, 141.97, 0, "夕張市", "yubari"], "北海道"),
+    parseRow([1, "南部小学校", "北海道夕張市南部菊水町1", 43.05, 141.97, 0, "夕張市", "yubari-2"], "北海道"),
+  ];
+  for (const query of [
+    "北海道 札幌市 中央区 大通東", "札幌市 中央区 大通東", "中央区 大通東",
+  ]) {
+    const result = browseRecords(hokkaido, { addressAssist: true, query });
+    assert.deepEqual(result.hits.map((h) => h.commonId), ["sapporo-chuo"], query);
+    assert.equal(result.townPartIgnored, true, query);
+  }
+  for (const query of [
+    "夕張市 南部青葉町", "北海道 夕張市 南部青葉町", "夕張市 南部 青葉町",
+    "夕張市南部青葉町 1",
+  ]) {
+    const result = browseRecords(hokkaido, { addressAssist: true, query });
+    assert.equal(result.total, 2, `${query}: whole municipality, not one town`);
+    assert.equal(result.townPartIgnored, true, query);
+  }
+  const tokyo = [
+    parseRow([1, "丸の内小学校", "東京都千代田区丸の内1", 35.68, 139.76, 0, "千代田区", "chiyoda"], "東京都"),
+    parseRow([1, "中央小学校", "東京都中央区銀座1", 35.67, 139.77, 0, "中央区", "chuo"], "東京都"),
+  ];
+  for (const query of ["東京都 千代田区 丸の内", "千代田区 丸の内"]) {
+    const result = browseRecords(tokyo, { addressAssist: true, query });
+    assert.deepEqual(result.hits.map((h) => h.commonId), ["chiyoda"], query);
+    assert.equal(result.townPartIgnored, true, query);
+  }
+  // Facility keywords after a space keep narrowing; they are not
+  // dropped as a town part.
+  for (const [query, total] of [
+    ["横浜市港北区 綱島東小学校", 3],
+    ["横浜市港北区 綱島東小", 3],
+    ["港北区 小学校", 3],
+    // A ward city without its ward never widens to the whole city.
+    ["横浜市 綱島東", 4],
+  ]) {
+    const result = browseRecords(records, { addressAssist: true, query });
+    assert.equal(result.total, total, query);
+    assert.equal(result.townPartIgnored, false, query);
+  }
+  // Unknown towns and wrong prefecture/ward stay fail-closed.
+  for (const [rows, query] of [
+    [records, "横浜市港北区 存在しない町"],
+    [records, "横浜市 中央区 綱島東"],
+    [hokkaido, "夕張市 存在しない町"],
+    [hokkaido, "神奈川県 夕張市 南部青葉町"],
+  ]) {
+    assert.equal(
+      browseRecords(rows, { addressAssist: true, query }).total, 0, query);
+  }
+  // A bare ward shared by two cities: a town corroborated in one
+  // city must not widen to both; naming the city still works.
+  const osaka = [
+    parseRow([1, "梅田小学校", "大阪府大阪市北区梅田1", 34.7, 135.5, 0, "大阪市", "osaka-kita"], "大阪府"),
+    parseRow([1, "長曽根小学校", "大阪府堺市北区長曽根町1", 34.57, 135.5, 0, "堺市", "sakai-kita"], "大阪府"),
+  ];
+  assert.equal(
+    browseRecords(osaka, { addressAssist: true, query: "北区 長曽根町" }).total,
+    0, "ambiguous bare ward must not drop the town token");
+  const sakai = browseRecords(osaka, { addressAssist: true, query: "堺市 北区 長曽根町" });
+  assert.deepEqual(sakai.hits.map((h) => h.commonId), ["sakai-kita"]);
+  assert.equal(sakai.townPartIgnored, true);
+  // An old caller that cannot disclose the dropped town gets no
+  // widening.
+  assert.equal(browseRecords(hokkaido, { query: "夕張市 南部青葉町" }).total, 0);
+});
+
+test("spaced address evidence must start at the physical locality, and exact facility tokens still narrow", () => {
+  const fixture = [
+    parseRow([1, "梅田", "大阪府大阪市北区梅田1", 34.7, 135.5, 0, "大阪市", "one"], "大阪府"),
+    parseRow([1, "別施設", "大阪府大阪市北区同心1", 34.7, 135.5, 0, "大阪市", "two"], "大阪府"),
+    parseRow([1, "実在施設", "大阪府大阪市北区同心2（大阪市北区架空町1）", 34.7, 135.5, 0, "大阪市", "three"], "大阪府"),
+  ];
+  const query = (query) => browseRecords(fixture, { addressAssist: true, query });
+  assert.deepEqual(query("大阪市 北区 梅田").hits.map((h) => h.commonId), ["one"]);
+  assert.equal(query("大阪市 北区 梅田").townPartIgnored, false);
+  assert.equal(query("大阪市 北区 梅田 1").total, 0, "a block number cannot hide a facility-name conflict");
+  assert.equal(query("大阪市 北区 架空町").total, 0);
+  for (const block of ["3-1-30", "3丁目1番30号", "３－１－３０"]) {
+    assert.equal(query("大阪市 北区 同心 " + block).total, 3, block);
+  }
+  assert.equal(query("大阪市 北区 同心 3丁目未確定").total, 0);
+});
+
+test("spaced town evidence is never borrowed from a different ward with a matching suffix", () => {
+  const file = JSON.parse(
+    readFileSync(join(here, "../../data/data/27.json"), "utf8"),
+  );
+  const { records: bundled } = parsePrefectureData(file);
+  const wrongWard = browseRecords(bundled, { addressAssist: true, query: "淀川区 淡路" });
+  const exactWard = browseRecords(bundled, { addressAssist: true, query: "東淀川区 淡路" });
+  assert.equal(wrongWard.townPartIgnored, false);
+  assert.ok(wrongWard.hits.every((h) => h.name.includes("淡路")));
+  assert.ok(exactWard.total > 0);
+  assert.equal(exactWard.townPartIgnored, true);
+  assert.ok(exactWard.hits.every((h) => h.address.includes("東淀川区")));
+});
+
+test("a corroborated divided town beats its shorter prefix and can end in a facility word", () => {
+  for (const [code, query] of [
+    ["01", "札幌市 西区 西野 一条"],
+    ["27", "大阪市 天王寺区 四天王寺"],
+  ]) {
+    const file = JSON.parse(
+      readFileSync(join(here, "../../data/data/" + code + ".json"), "utf8"),
+    );
+    const { records: bundled } = parsePrefectureData(file);
+    const result = browseRecords(bundled, { addressAssist: true, query });
+    assert.ok(result.total > 0, query);
+    assert.equal(result.townPartIgnored, true, query);
+  }
+});

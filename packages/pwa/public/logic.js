@@ -745,9 +745,118 @@ function browseTerms(query, options, records) {
       return rest.startsWith(needle) && /^(?:[0-9]|$)/u.test(rest.slice(needle.length));
     });
   const tokens = query.trim().split(/\s+/u).map(browseText).filter(Boolean);
+  const municipalities = new Set(
+    records.map((record) => browseText(record.municipality)).filter(Boolean),
+  );
+  const blockNumber = /^[0-9]+(?:(?:丁目|番地|番|号|-)[0-9]+)*(?:丁目|番地|番|号|-)?$/u;
+  // A spaced town token （横浜市 港北区 綱島東 / 夕張市 南部青葉町） is
+  // part of the address only when a bundled physical address
+  // corroborates admin+town at an address-number boundary. Without
+  // that proof the token stays an ordinary AND term, so facility
+  // searches （港北区 綱島東小学校） keep narrowing and an unknown
+  // town never widens the list. This differs from the unspaced form,
+  // where the town suffix is dropped on form alone: a space is also
+  // how users separate facility keywords, so it needs the proof.
+  const corroboratedTown = (admin, town, term) => {
+    if (!town || town.length > 20 || blockNumber.test(town)) return false;
+    if (
+      prefectureNames.includes(town) || knownWards.has(town) ||
+      wardCities.has(town)
+    ) return false;
+    let bind = false;
+    for (const record of records) {
+      const prefecture = browseText(record.prefecture);
+      if (term.prefecture && prefecture !== term.prefecture) continue;
+      let localityName = admin;
+      if (term.ward) {
+        const locality = browseLocality(record);
+        if (!locality || (locality.ward !== admin && locality.full !== admin)) continue;
+        localityName = prefecture === "東京都" ? locality.ward : locality.full;
+      }
+      const address = browseText(record.address);
+      const rest = prefecture && address.startsWith(prefecture)
+        ? address.slice(prefecture.length)
+        : address;
+      if (!rest.startsWith(localityName)) continue;
+      // When the same token is an exact facility name in this
+      // scope, keep applying it as an AND term.
+      if (browseText(record.name) === town) return false;
+      const needle = localityName + town;
+      if (rest.startsWith(needle) && /^(?:[0-9]|\(|-|$)/u.test(rest.slice(needle.length))) bind = true;
+    }
+    return bind;
+  };
+  // Consume a corroborated spaced town (one token, or two tokens
+  // that only corroborate joined, e.g. 南部 青葉町） and an optional
+  // following block-number token after an administrative term.
+  // Returns how many tokens were consumed; the caller must be able
+  // to disclose townPartIgnored, hence addressAssist only.
+  const consumeSpacedTown = (term, start) => {
+    if (!addressAssist || term.impossible || !tokens[start]) return 0;
+    let admin = null;
+    let municipalityForm = false;
+    if (term.ward) {
+      admin = term.text;
+      // A bare ward name shared by two cities in the loaded
+      // prefecture （大阪市北区 / 堺市北区） must not let a town
+      // corroborated in one city widen to both.
+      if (!admin.includes("市") && !admin.startsWith("東京都")) {
+        const fulls = new Set(
+          records
+            .map((record) => browseLocality(record))
+            .filter((locality) => locality?.ward === admin)
+            .map((locality) => locality.full),
+        );
+        if (fulls.size > 1) return 0;
+      }
+    } else if (municipalities.has(term.text) && !wardCities.has(term.text)) {
+      // Exact municipality (never a ward city without its ward:
+      // 横浜市 綱島東 must not widen to the whole city).
+      admin = term.text;
+      municipalityForm = true;
+    } else if (
+      term.address &&
+      [...municipalities].some(
+        (m) => term.text.startsWith(m) && term.text.length > m.length,
+      )
+    ) {
+      // Town already included unspaced （夕張市南部青葉町 1): only a
+      // following block number may still be dropped.
+      if (blockNumber.test(tokens[start])) {
+        term.townIgnored = true;
+        return 1;
+      }
+      return 0;
+    }
+    if (!admin) return 0;
+    if (term.townIgnored && blockNumber.test(tokens[start])) return 1;
+    if (term.townIgnored) return 0;
+    let town = null;
+    let consumed = 0;
+    // The longer corroborated town wins when both forms exist.
+    // Never absorb a standalone block number while identifying a town.
+    if (tokens[start + 1] && !blockNumber.test(tokens[start + 1]) &&
+      corroboratedTown(admin, tokens[start] + tokens[start + 1], term)) {
+      town = tokens[start] + tokens[start + 1];
+      consumed = 2;
+    } else if (corroboratedTown(admin, tokens[start], term)) {
+      town = tokens[start];
+      consumed = 1;
+    }
+    if (!town) return 0;
+    if (tokens[start + consumed] && blockNumber.test(tokens[start + consumed])) {
+      consumed++;
+    }
+    term.townIgnored = true;
+    if (municipalityForm) {
+      term.text = admin + town;
+      term.address = true;
+    }
+    return consumed;
+  };
   const terms = [];
-  for (let i = 0; i < tokens.length; i++) {
-    let text = tokens[i];
+  for (let i = 0; i < tokens.length;) {
+    const text = tokens[i];
     const next = tokens[i + 1];
     // Spaced prefecture: 神奈川県 横浜市 港北区. The prefecture
     // constrains the following term; alone it stays a (non-matching)
@@ -756,23 +865,29 @@ function browseTerms(query, options, records) {
       const nextPref = prefectureNames.find((p) => next.startsWith(p));
       const nextWard = tokens[i + 2];
       const joinsCityWard = wardCities.has(next) && nextWard && isWardTerm(next + nextWard);
-      const term = parseBrowseTerm(joinsCityWard ? next + nextWard : next, (name) => knownFacility(name, text), (name) => knownAddress(name, text));
-      if (joinsCityWard) i++;
-      terms.push((nextPref && nextPref !== text)
+      const parsed = parseBrowseTerm(joinsCityWard ? next + nextWard : next, (name) => knownFacility(name, text), (name) => knownAddress(name, text));
+      const term = (nextPref && nextPref !== text)
         ? { impossible: true }
-        : { ...term, prefecture: text });
-      i++;
+        : { ...parsed, prefecture: text };
+      let advance = joinsCityWard ? 3 : 2;
+      advance += consumeSpacedTown(term, i + advance);
+      terms.push(term);
+      i += advance;
       continue;
     }
     if (wardPrefixes.includes(text) && next && isWardTerm(text + next)) {
-      text += next;
-      i++;
-      terms.push({ text, ward: true });
+      const term = { text: text + next, ward: true };
+      const advance = 2 + consumeSpacedTown(term, i + 2);
+      terms.push(term);
+      i += advance;
       continue;
     }
-    terms.push(addressAssist
+    const term = addressAssist
       ? parseBrowseTerm(text, knownFacility, knownAddress)
-      : { text, ward: isWardTerm(text) });
+      : { text, ward: isWardTerm(text) };
+    const advance = 1 + consumeSpacedTown(term, i + 1);
+    terms.push(term);
+    i += advance;
   }
   return terms;
 }
@@ -999,7 +1114,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v41";
+export const SHELL_CACHE = "safety-kit-jp-shell-v42";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create
