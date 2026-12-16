@@ -256,13 +256,77 @@ test("pages smoke-checks the published root and app after deploy", () => {
   const smokeIdx = pages.indexOf("Smoke-check the published site");
   assert.ok(deployIdx !== -1 && smokeIdx > deployIdx);
   assert.match(pages, /PAGE_URL: \$\{\{ steps\.deployment\.outputs\.page_url \}\}/);
-  assert.match(pages, /curl -fsS "\$PAGE_URL"/);
-  assert.match(pages, /curl -fsS "\$\{PAGE_URL\}app\/"/);
-  assert.match(pages, /app\/data\/manifest\.json/);
-  assert.match(pages, /data-profile="shelters-only"/);
+  // D1: the revision stamp is not the pass criterion; every
+  // published file is hash-checked against the build artifact.
+  assert.match(pages, /sha256sum/);
+  assert.match(pages, /find _site -type f -print0/);
+  assert.match(pages, /does not match the build artifact/);
+  assert.match(pages, /missing or unfetchable/);
   assert.ok(pages.indexOf("Stamp the published artifact") < pages.indexOf("Upload Pages artifact"));
   assert.ok(pages.includes('deployment-revision.txt?rev=${GITHUB_SHA}'));
   assert.ok(pages.includes('grep -Fxq "$GITHUB_SHA" /tmp/pages-revision.txt'));
+});
+
+test("pages smoke-check hash-verifies every published file against the artifact", () => {
+  const step = pages.match(/- name: Smoke-check the published site\n[\s\S]*?run: \|\n((?: {10}.*\n)+)/);
+  assert.ok(step, "smoke step exists");
+  const script = step[1].split("\n").map((line) => line.slice(10)).join("\n");
+  const dir = mkdtempSync(join(tmpdir(), "pages-smoke-"));
+  try {
+    const sha = "a".repeat(40);
+    const files = {
+      ".nojekyll": "",
+      "index.html": "<html>safety-kit-jp</html>",
+      "deployment-revision.txt": sha + "\n",
+      "app/index.html": '<html data-profile="shelters-only"></html>',
+      "app/app.js": "console.log(1);",
+      "app/logic.js": "export {};",
+      "app/service-worker.js": "// sw",
+      "app/manifest.webmanifest": "{}",
+      "app/data/manifest.json": '{"retrievedAt":"2026-12-16"}',
+      "app/data/01.json": '{"prefecture":"01"}',
+      "app/data/v2/manifest.json": '{"rowFormatVersion":2}',
+      "app/data/v2/01.json": '{"prefecture":"01","v":2}',
+    };
+    for (const base of ["_site", "fake-site"]) {
+      for (const [rel, body] of Object.entries(files)) {
+        mkdirSync(join(dir, base, rel, ".."), { recursive: true });
+        writeFileSync(join(dir, base, rel), body);
+      }
+    }
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    // Fake curl: serves $FAKE_SITE bytes for the requested path.
+    // FAKE_MODE corrupts one response the way a bad publish would:
+    // html-fallback (200 + HTML for a JS file), stale (previous
+    // generation manifest), missing (404 for a prefecture JSON).
+    writeFileSync(join(bin, "curl"), [
+      "#!/bin/sh",
+      'out=""; url=""',
+      'while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2;; http*) url="$1"; shift;; *) shift;; esac; done',
+      'rel="${url#https://example.test/}"; rel="${rel%%\\?*}"',
+      'if [ "$FAKE_MODE" = missing ] && [ "$rel" = "app/data/01.json" ]; then exit 22; fi',
+      'if [ "$FAKE_MODE" = html-fallback ] && [ "$rel" = "app/app.js" ]; then printf "<html>fallback</html>" > "$out"; exit 0; fi',
+      'if [ "$FAKE_MODE" = stale ] && [ "$rel" = "app/data/manifest.json" ]; then printf "{\\"retrievedAt\\":\\"2026-01-01\\"}" > "$out"; exit 0; fi',
+      'cp "$FAKE_SITE/$rel" "$out"',
+      "",
+    ].join("\n"), { mode: 0o700 });
+    writeFileSync(join(bin, "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+    const run = (mode) => spawnSync("bash", ["-c", script], {
+      cwd: dir, encoding: "utf8",
+      env: {
+        ...process.env, PATH: bin + ":" + process.env.PATH,
+        PAGE_URL: "https://example.test/", GITHUB_SHA: sha,
+        FAKE_SITE: join(dir, "fake-site"), FAKE_MODE: mode,
+      },
+    });
+    assert.equal(run("ok").status, 0);
+    assert.equal(run("html-fallback").status, 1);
+    assert.equal(run("stale").status, 1);
+    assert.equal(run("missing").status, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("pages workflow documents the owner-only source switch and rollback", () => {
