@@ -647,17 +647,132 @@ function isWardTerm(term) {
   return /^[\p{Script=Han}々ヶケぁ-んァ-ン]{1,8}区$/u.test(bare) && !bare.endsWith("地区");
 }
 
-function browseTerms(query) {
+const prefectureNames = PREFECTURES.map((p) => p.name);
+const knownWards = new Set([
+  ...[...wardCities.values()].flatMap(([, wards]) => wards),
+  ...tokyoWards,
+]);
+// A query ending in a facility word is a facility-name search, never
+// an address whose town part may be dropped: 横浜市港北区綱島東小学校
+// must not broaden to the whole ward.
+const facilitySuffix =
+  /(小学校|中学校|高等学校|義務教育学校|学校|病院|診療所|公会堂|公民館|センター|会館|体育館|図書館|保育園|幼稚園|市役所|区役所|役場|庁舎|公園|緑地|広場|避難所|大学|大学校|専門学校|集会所|神社|寺|駅|球場|競技場|グラウンド|プラザ|ホール)$/u;
+
+/**
+ * Parse one browse token that may be a postal-code/address string
+ * （都道府県＋市区町村＋区＋町名まで, as the postal-assist candidate
+ * fills the address field). Only the prefecture/municipality/ward
+ * part is a browse key; the town/block suffix is dropped and
+ * reported via townIgnored so the caller can disclose that the list
+ * is NOT narrowed to that town. A prefecture prefix is a constraint,
+ * never silently ignored: 神奈川県札幌市中央区… matches nothing in
+ * Hokkaido data. A ward that does not belong to the named city
+ * （横浜市中央区…) is refused rather than broadened to the city.
+ */
+function parseBrowseTerm(text, knownFacility, knownAddress) {
+  const prefecture = prefectureNames.find((name) => text.startsWith(name));
+  const rest = prefecture ? text.slice(prefecture.length) : text;
+  const base = prefecture ? { prefecture } : {};
+  if (!rest) return { text, ward: false, ...base };
+  if ((!isWardTerm(rest) && knownFacility(rest, prefecture)) ||
+    (facilitySuffix.test(rest) && !knownAddress(rest, prefecture))) {
+    return { text: rest, ward: false, address: false, ...base };
+  }
+  // Ward city + ward (+ town): 札幌市中央区大通東 / 横浜市港北区綱島東.
+  for (const [city, [, wards]] of wardCities) {
+    if (!rest.startsWith(city)) continue;
+    const afterCity = rest.slice(city.length);
+    const ward = wards.find((w) => afterCity.startsWith(w));
+    if (ward) {
+      return {
+        text: city + ward, ward: true,
+        townIgnored: afterCity.length > ward.length, ...base,
+      };
+    }
+    // City followed by another city's ward (or a ward-like name
+    // that is not this city's ward): refuse, do not broaden.
+    if (
+      [...knownWards].some((w) => afterCity.startsWith(w)) ||
+      /^[\p{Script=Han}々ヶケぁ-んァ-ン]{1,8}区/u.test(afterCity)
+    ) {
+      return { text, ward: false, address: false };
+    }
+    if (afterCity) return { text: rest, ward: false, address: false, ...base };
+    break;
+  }
+  // Tokyo special ward (+ town): 東京都千代田区丸の内 (prefecture
+  // already stripped) or 千代田区丸の内 with the prefecture given.
+  if (prefecture === "東京都") {
+    const ward = [...tokyoWards].find((w) => rest.startsWith(w));
+    if (ward) {
+      return {
+        text: "東京都" + ward, ward: true,
+        townIgnored: rest.length > ward.length, ...base,
+      };
+    }
+  }
+  // Bare known ward + town: 港北区綱島東. Records are one prefecture,
+  // so this keeps the bare-ward semantics （港北区 alone).
+  const bareWard = [...knownWards]
+    .filter((w) => rest.startsWith(w) && rest.length > w.length)
+    .sort((a, b) => b.length - a.length)[0];
+  if (bareWard) {
+    return { text: bareWard, ward: true, townIgnored: true, ...base };
+  }
+  // Municipality (+ town), e.g. 北海道夕張市南部青葉町: the exact
+  // municipality prefix is checked against each record at match
+  // time; the town suffix is never a key.
+  return { text: rest, ward: isWardTerm(rest), address: true, ...base };
+}
+
+function browseTerms(query, options, records) {
+  // Old app.js cannot disclose that a town address is broadened.
+  // Require the caller to opt in to that display contract.
+  const addressAssist = options.addressAssist === true;
+  const knownFacility = (needle, prefecture) =>
+    !!needle && records.some((record) =>
+      (!prefecture || browseText(record.prefecture) === prefecture) &&
+      browseText(record.name).includes(needle));
+  // Some real towns end with a facility word (e.g. 四天王寺).
+  // Only override that safeguard if a bundled physical address
+  // corroborates the full query at an address-number boundary.
+  const knownAddress = (needle, prefecture) =>
+    records.some((record) => {
+      const pref = browseText(record.prefecture);
+      if (prefecture && prefecture !== pref) return false;
+      const address = browseText(record.address);
+      const rest = pref && address.startsWith(pref) ? address.slice(pref.length) : address;
+      return rest.startsWith(needle) && /^(?:[0-9]|$)/u.test(rest.slice(needle.length));
+    });
   const tokens = query.trim().split(/\s+/u).map(browseText).filter(Boolean);
   const terms = [];
   for (let i = 0; i < tokens.length; i++) {
     let text = tokens[i];
     const next = tokens[i + 1];
+    // Spaced prefecture: 神奈川県 横浜市 港北区. The prefecture
+    // constrains the following term; alone it stays a (non-matching)
+    // term so it can never widen to the whole prefecture list.
+    if (addressAssist && prefectureNames.includes(text) && next) {
+      const nextPref = prefectureNames.find((p) => next.startsWith(p));
+      const nextWard = tokens[i + 2];
+      const joinsCityWard = wardCities.has(next) && nextWard && isWardTerm(next + nextWard);
+      const term = parseBrowseTerm(joinsCityWard ? next + nextWard : next, (name) => knownFacility(name, text), (name) => knownAddress(name, text));
+      if (joinsCityWard) i++;
+      terms.push((nextPref && nextPref !== text)
+        ? { impossible: true }
+        : { ...term, prefecture: text });
+      i++;
+      continue;
+    }
     if (wardPrefixes.includes(text) && next && isWardTerm(text + next)) {
       text += next;
       i++;
+      terms.push({ text, ward: true });
+      continue;
     }
-    terms.push({ text, ward: isWardTerm(text) });
+    terms.push(addressAssist
+      ? parseBrowseTerm(text, knownFacility, knownAddress)
+      : { text, ward: isWardTerm(text) });
   }
   return terms;
 }
@@ -689,7 +804,12 @@ function browseTerms(query) {
  * the next page (続き表示） without re-showing or skipping a
  * facility; the returned offset is the clamped start actually used,
  * letting callers detect a mixed-generation logic module that
- * ignores paging. Disaster-type and pet filters keep exactly
+ * ignores paging. A postal/address string （都道府県＋市区町村＋
+ * 区＋町名まで) is accepted for consistency with the address field:
+ * opt in with `addressAssist: true` only when the caller can disclose
+ * the broadened scope. Only the administrative part matches; the town part
+ * is dropped, and `townPartIgnored` in the result says so, so the
+ * caller must disclose the list is not narrowed to that town. Disaster-type and pet filters keep exactly
  * the searchRecords semantics (fail-closed). Throws on an
  * empty/overlong query or an unknown disaster type.
  */
@@ -704,13 +824,14 @@ export function browseRecords(records, options) {
   if (query.length > 100) {
     throw new Error("市区町村名・施設名が長すぎます（100文字まで）");
   }
-  const terms = browseTerms(query);
+  const terms = browseTerms(query, options, records);
   const typeBit = disasterTypeBit(disasterType);
   validatePetFilter(petAccompanied, petRecords);
   const limit = Math.min(Math.max(options.limit ?? 20, 1), 100);
   const rawOffset = options.offset ?? 0;
   const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
   const petCandidates = petCandidateIndex(petRecords);
+  let townPartIgnored = false;
   const matched = [];
   for (const record of records) {
     if (typeBit !== 0) {
@@ -720,11 +841,39 @@ export function browseRecords(records, options) {
     const municipality = browseText(record.municipality);
     const locality = browseLocality(record);
     const name = browseText(record.name);
-    if (!terms.every(({ text, ward }) => ward
-      ? locality?.ward === text || locality?.full === text
-      : municipality.includes(text) || name.includes(text))) continue;
+    const recordPrefecture = browseText(record.prefecture);
+    let recordTownIgnored = false;
+    if (!terms.every((term) => {
+      if (term.impossible || (term.prefecture && term.prefecture !== recordPrefecture)) return false;
+      if (term.ward) {
+        const wardMatches = locality?.ward === term.text || locality?.full === term.text;
+        if (wardMatches && term.townIgnored) recordTownIgnored = true;
+        return wardMatches;
+      }
+      if (municipality.includes(term.text) || name.includes(term.text)) {
+        return true;
+      }
+      // Address form: exact municipality prefix + town suffix. The
+      // suffix is not a key （町名で絞らない); 市立… is a facility
+      // name, never an address broadening to the whole city.
+      const physicalAddress = browseText(record.address);
+      const addressInPrefecture = recordPrefecture && physicalAddress.startsWith(recordPrefecture)
+        ? physicalAddress.slice(recordPrefecture.length)
+        : physicalAddress;
+      if (
+        term.address && municipality && addressInPrefecture.startsWith(municipality) &&
+        term.text.startsWith(municipality) &&
+        term.text.length > municipality.length &&
+        !term.text.slice(municipality.length).startsWith("立")
+      ) {
+        recordTownIgnored = true;
+        return true;
+      }
+      return false;
+    })) continue;
     const pet = petStatusForRecord(record, petRecords, petCandidates, disasterType);
     if (petAccompanied && pet.status !== "allowed") continue;
+    townPartIgnored ||= recordTownIgnored;
     matched.push({ row: record, hit: { ...record, distanceKm: null, pet } });
   }
   const byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
@@ -767,6 +916,7 @@ export function browseRecords(records, options) {
     groups: shown,
     hits: shown.flatMap((group) => group.members),
     offset: start,
+    townPartIgnored,
   };
 }
 
@@ -849,7 +999,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v40";
+export const SHELL_CACHE = "safety-kit-jp-shell-v41";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create

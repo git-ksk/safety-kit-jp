@@ -1166,14 +1166,20 @@ function browseScopeLabel(prefName, disasterTypeId, petOnly) {
   return petOnly ? `${baseScope}のうち公式出典でペット同行可と確認できた場所` : baseScope;
 }
 
-function browseSummaryText({ scope, query, facilityTotal, total, shownFacilities, shownDesignations, canContinue }) {
+function browseSummaryText({ scope, query, facilityTotal, total, shownFacilities, shownDesignations, canContinue, townPartIgnored }) {
   const remainder = facilityTotal - shownFacilities;
   const remainderText = remainder > 0
     ? canContinue
       ? `残り${remainder.toLocaleString("ja-JP")}か所はまだ表示していません。下の「続きを表示」で同じ順序（市区町村・施設名の順）のまま追加表示できます。区名・施設名や災害種別で絞り込むこともできます。`
       : `残り${remainder.toLocaleString("ja-JP")}か所は表示上限のため表示していません。区名・施設名や災害種別で絞り込んでください。`
     : "一致した全ての施設を表示しています。";
-  return `距離不明の一覧（最寄り検索ではありません）: ${scope}で「${query}」に一致した${facilityTotal.toLocaleString("ja-JP")}か所（指定${total.toLocaleString("ja-JP")}件）のうち${shownFacilities.toLocaleString("ja-JP")}か所（指定${shownDesignations.toLocaleString("ja-JP")}件）を、市区町村・施設名の順に表示しています。表示上限は施設単位で、表示した施設の指定明細は上限で切りません。${remainderText}現在地からの距離や近さの順序は分かりません。備考・受入対象者などの条件は指定ごとに表示します。記載なし・未収録は条件がないことや開設中を意味しません。実際の避難経路・開設状況は自治体の公式情報を確認してください。`;
+  const townText = townPartIgnored
+    ? "入力の町名・番地の部分は絞り込みに使っていません（都道府県・市区町村・区までで一致した一覧で、その町だけの場所ではありません）。"
+    : "";
+  const matchText = townPartIgnored
+    ? `「${query}」の都道府県・市区町村・区までで一致した`
+    : `「${query}」に一致した`;
+  return `距離不明の一覧（最寄り検索ではありません）: ${scope}で${matchText}${facilityTotal.toLocaleString("ja-JP")}か所（指定${total.toLocaleString("ja-JP")}件）のうち${shownFacilities.toLocaleString("ja-JP")}か所（指定${shownDesignations.toLocaleString("ja-JP")}件）を、市区町村・施設名の順に表示しています。表示上限は施設単位で、表示した施設の指定明細は上限で切りません。${townText}${remainderText}現在地からの距離や近さの順序は分かりません。備考・受入対象者などの条件は指定ごとに表示します。記載なし・未収録は条件がないことや開設中を意味しません。実際の避難経路・開設状況は自治体の公式情報を確認してください。`;
 }
 
 function renderBrowseGroup(group, index) {
@@ -1260,6 +1266,7 @@ export function renderBrowseResults(result, prefName, disasterTypeId, petOnly, q
       facilityTotal,
       shownFacilities: groups.length,
       shownDesignations,
+      townPartIgnored: result.townPartIgnored === true,
     };
   }
   setStatus(
@@ -1267,6 +1274,7 @@ export function renderBrowseResults(result, prefName, disasterTypeId, petOnly, q
     browseSummaryText({
       scope, query, facilityTotal, total: result.total,
       shownFacilities: groups.length, shownDesignations, canContinue,
+      townPartIgnored: result.townPartIgnored === true,
     }),
   );
   groups.forEach((group, i) => {
@@ -1301,6 +1309,7 @@ function onBrowseMore() {
       disasterType: cont.disasterType || undefined,
       limit: cont.pageSize,
       offset: cont.shownFacilities,
+      addressAssist: true,
       petAccompanied: cont.petOnly,
       petRecords: cont.petRecords,
     });
@@ -1312,7 +1321,8 @@ function onBrowseMore() {
   if (
     !Array.isArray(result.groups) || result.groups.length === 0 ||
     result.offset !== cont.shownFacilities ||
-    result.total !== cont.total || result.facilityTotal !== cont.facilityTotal
+    result.total !== cont.total || result.facilityTotal !== cont.facilityTotal ||
+    (result.townPartIgnored === true) !== cont.townPartIgnored
   ) {
     clearBrowseContinuation();
     setStatus(els.browseStatus, "続きの照合ができないため表示しません。本体を更新するか、一覧を見直してください。", true);
@@ -1330,6 +1340,7 @@ function onBrowseMore() {
       scope: cont.scope, query: cont.query, facilityTotal: cont.facilityTotal,
       total: cont.total, shownFacilities: cont.shownFacilities,
       shownDesignations: cont.shownDesignations, canContinue: remainder > 0,
+      townPartIgnored: cont.townPartIgnored === true,
     }),
   );
   if (remainder <= 0) browseContinuation = null;
@@ -1397,6 +1408,7 @@ async function onBrowse() {
       disasterType: els.disasterType.value || undefined,
       limit: Number(els.limit.value),
       offset: 0,
+      addressAssist: true,
       petAccompanied: petOnly,
       petRecords,
     });
