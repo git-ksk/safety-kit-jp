@@ -648,6 +648,64 @@ test("B3: official operation has no 訂正/Serial; EventID is 14-digit", async (
   }
 });
 
+test("B3: synthetic training/test metadata cannot mask an operational warning", async () => {
+  const items = mkItem("宮城県", "220", "津波警報", "51");
+  const warning = bulletinXml({ items });
+  for (const status of ["訓練", "試験"]) {
+    const simulated = bulletinXml({ status, infoType: "訂正", eventId: "simulation", items })
+      .replace("<Serial></Serial>", "<Serial>1</Serial>");
+    const alone = await getTsunami({
+      feedUrl: FEED_URL,
+      fetchFn: fetchFor(sameTimeFeed([sameTimeUrl(0)]), { [sameTimeUrl(0)]: simulated }),
+    });
+    assert.equal(alone.ok, true);
+    assert.equal(alone.data.state, "no-bulletin-in-feed");
+    assert.equal(alone.data.bulletin, undefined);
+    assert.equal(alone.data.skippedNonOperational, 1);
+    for (const [first, second] of [[warning, simulated], [simulated, warning]]) {
+      const res = await getTsunami({
+        feedUrl: FEED_URL,
+        fetchFn: fetchFor(sameTimeFeed([sameTimeUrl(0), sameTimeUrl(1)]), {
+          [sameTimeUrl(0)]: first, [sameTimeUrl(1)]: second,
+        }),
+      });
+      assert.equal(res.ok, true);
+      assert.equal(res.data.state, "active");
+      assert.equal(res.data.skippedNonOperational, 1);
+    }
+  }
+});
+
+test("B3: malformed operational Serial and false EventID delimiters are unknown", () => {
+  const items = mkItem("宮城県", "220", "警報解除", "50");
+  const bulletin = bulletinXml({ items });
+  for (const serial of ["<Serial/><Serial>2</Serial>",
+      "<Serial><Value>2</Value></Serial>", "<Serial/><Serial/>"]) {
+    const res = parseTsunamiBulletin(
+      bulletin.replace("<Serial></Serial>", serial), BULLETIN_URL);
+    assert.equal(res.ok, false);
+    assert.match(res.error.message, /carries a Serial/);
+  }
+  for (const eventIdXml of [
+    "<EventID>20261209000100<Unrelated/></EventID>",
+    "<EventID>20261209000100</EventID><EventID>20261209000200</EventID>",
+  ]) {
+    const res = parseTsunamiBulletin(
+      bulletin.replace(/<EventID>[^<]+<\/EventID>/, eventIdXml), BULLETIN_URL);
+    assert.equal(res.ok, false);
+    assert.match(res.error.message, /14-digit/);
+  }
+  const eventIds = ["20261209000000", "20261209010000"];
+  const res = parseTsunamiBulletin(
+    bulletinXml({ items, eventId: eventIds.join("\u00a0") }), BULLETIN_URL);
+  assert.equal(res.ok, false);
+  assert.match(res.error.message, /14-digit/);
+  const allowed = parseTsunamiBulletin(
+    bulletinXml({ items, eventId: eventIds.join("\n\t") }), BULLETIN_URL);
+  assert.equal(allowed.ok, true);
+  assert.deepEqual(allowed.data.eventIds, eventIds);
+});
+
 test("B3: agreeing same-time bulletins merge; VTSE42 city copy is presented", async () => {
   const plain = bulletinXml({ items:
     mkItem("宮城県", "220", "津波警報", "51") +

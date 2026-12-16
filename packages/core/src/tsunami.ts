@@ -156,7 +156,7 @@ export interface TsunamiBulletin {
   title: string;
   /** Control status: 通常 / 訓練 / 試験. */
   status: string;
-  /** 発表 / 取消 (official operation has no 訂正 for VTSE41/42). */
+  /** 発表 / 取消 for 通常; 訂正 in skipped 訓練/試験 remains readable. */
   infoType: string;
   /** 1.0_1 (VTSE41) / 1.1_0 (VTSE42). */
   infoKindVersion?: string;
@@ -360,35 +360,41 @@ export function parseTsunamiBulletin(
       source,
     );
   }
-  if (!["発表", "取消"].includes(infoType)) {
+  // Preserve prior parsing of recognized training/test bulletins
+  // so their synthetic IDs or Serial do not mask operational warnings.
+  const operational = status === "通常";
+  if (!["発表", "取消"].includes(infoType) &&
+      (operational || infoType !== "訂正")) {
     return err(
       "parse",
-      `JMA tsunami bulletin InfoType is not 発表/取消 (got: ${infoType}); ` +
-        "the official operation table (管理部・ヘッダ部の運用整理表, " +
-        "2026-12-09, row 39) has no 訂正 for this bulletin and no " +
-        "correction ordering, so refusing to guess issuance vs " +
-        "cancellation or to prefer it over a 発表",
+      "JMA tsunami bulletin InfoType is not 発表/取消 (got: " + infoType + "); " +
+        "official tsunami bulletins have no 訂正 or correction ordering",
       source,
     );
   }
-  const serial = text(report?.Head?.Serial);
-  if (serial !== undefined) {
+  const serial = report?.Head?.Serial;
+  if (operational && serial !== undefined && serial !== "") {
     return err(
       "parse",
-      `JMA tsunami bulletin carries a Serial (${serial}); the official ` +
-        "operation table leaves Serial unused for this bulletin, so " +
-        "there is no official ordering it could encode -- refusing " +
-        "to order bulletins by it",
+      "JMA tsunami bulletin carries a Serial; the official operation " +
+        "table leaves Serial unused for this bulletin, so refusing to " +
+        "order bulletins by it",
       source,
     );
   }
-  const eventIds = (text(report?.Head?.EventID) ?? "")
-    .split(/\s+/)
+  const rawEventId = report?.Head?.EventID;
+  const eventIdText = operational
+    ? (typeof rawEventId === "string" ? rawEventId : "")
+    : (text(rawEventId) ?? "");
+  const eventIds = eventIdText
+    .split(operational ? /[ \t\r\n]+/ : /\s+/)
     .filter(Boolean);
   if (
-    eventIds.length === 0 ||
-    eventIds.some((id) => !/^\d{14}$/.test(id)) ||
-    new Set(eventIds).size !== eventIds.length
+    operational && (
+      eventIds.length === 0 ||
+      eventIds.some((id) => !/^\d{14}$/.test(id)) ||
+      new Set(eventIds).size !== eventIds.length
+    )
   ) {
     return err(
       "parse",

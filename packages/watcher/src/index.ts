@@ -2229,9 +2229,10 @@ function isTsunamiData(d: unknown): d is TsunamiData {
       b.infoKindVersion !== "1.1_0") ||
     !Array.isArray(b.eventIds) ||
     b.eventIds.length === 0 ||
-    !b.eventIds.every(
+    !Array.from(b.eventIds).every(
       (e) => typeof e === "string" && /^\d{14}$/.test(e),
     ) ||
+    ("serial" in b && b.serial !== undefined && b.serial !== "") ||
     new Set(b.eventIds).size !== b.eventIds.length ||
     (b.reportDateTime !== undefined && !isDate(b.reportDateTime)) ||
     (b.validDateTime !== undefined && !isDate(b.validDateTime)) ||
@@ -8039,6 +8040,24 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     const transition =
       entry.transition?.source === "tsunami" ? entry.transition : undefined;
     const titleCleared = tsunamiClearTitle(entry.event);
+    // Old states remain readable, but an exactly matched queued notice
+    // from an out-of-contract correction is not evidence to retry.
+    const previousTsunami = options.prev?.tsunami;
+    if (previousTsunami?.infoType === "訂正" &&
+        entry.event.key === "tsunami|" + previousTsunami.key &&
+        (transition === undefined || transition.snapshotKey === previousTsunami.key)) {
+      if (
+        tsunamiRes.ok &&
+        !tsunamiBaseline &&
+        tsunamiRes.data.state !== "no-bulletin-in-feed" &&
+        !tsunamiRes.data.stale &&
+        !tsunamiRes.data.expired &&
+        tsunamiSnapshotKey(tsunamiRes.data) !== previousTsunami.key
+      ) {
+        return { action: "drop", reason: "superseded legacy tsunami correction" };
+      }
+      return { action: "hold", reason: "legacy tsunami correction cannot be verified" };
+    }
     if (titleCleared === null && transition === undefined) {
       return { action: "hold", reason: "legacy tsunami title and places disagree" };
     }

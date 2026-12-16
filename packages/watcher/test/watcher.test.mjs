@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -3898,6 +3899,12 @@ test("isTsunamiData: contradictory payloads are malformed partial, snapshot kept
     ] } }),
     // infoType mismatch
     tsunamiData({ bulletin: { ...bulletin, infoType: "取消" } }),
+    tsunamiData({ bulletin: { ...bulletin, infoType: "訂正" } }),
+    tsunamiData({ bulletin: { ...bulletin, serial: "2" } }),
+    tsunamiData({ bulletin: { ...bulletin, eventIds: [] } }),
+    tsunamiData({ bulletin: { ...bulletin, eventIds: ["202612090001"] } }),
+    tsunamiData({ bulletin: { ...bulletin, eventIds: Array(1) } }),
+    tsunamiData({ bulletin: { ...bulletin, eventIds: [...bulletin.eventIds, ...bulletin.eventIds] } }),
     // bad dates / types
     tsunamiData({ bulletin: { ...bulletin, reportDateTime: "garbage" } }),
     tsunamiData({ skippedNonOperational: -1 }),
@@ -8108,6 +8115,42 @@ test("B2 tsunami: pre-flag mixed pending recognised by wording; pure issuance st
   );
   assert.deepEqual(pure.delivered, ["津波警報: 宮城県"]);
   assert.equal(retried.pendingNotifications, 0);
+});
+
+test("B3: restart reads a legacy correction but does not resend its pending notice", async () => {
+  for (const withTransition of [true, false]) {
+    const { sink, delivered } = b2Sink();
+    const initial = await b2TsunamiCycle(null, sink, noTsunamiData, "01");
+    sink.down = true;
+    const queued = await b2TsunamiCycle(initial.nextState, sink, b2TsunamiActive("10"), "02");
+    assert.equal(queued.pendingNotifications, 1);
+    const legacy = JSON.parse(serializeState(queued.nextState));
+    // Use the real canonical content key the old 訂正 writer would have saved.
+    const canonicalKey = (infoType) => createHash("sha256").update(JSON.stringify([
+      "active", infoType, ["20261209000100"], "", false, false,
+      [["210", "宮城県", "51", "津波警報", "warning", "",
+        "2026-12-09T00:20:00+09:00", "", "３ｍ", "", 3]],
+    ])).digest("hex");
+    assert.equal(legacy.tsunami.key, canonicalKey("発表"));
+    const oldKey = canonicalKey("訂正");
+    legacy.tsunami.infoType = "訂正";
+    legacy.tsunami.key = oldKey;
+    legacy.pending[0].event.key = "tsunami|" + oldKey;
+    if (withTransition) legacy.pending[0].transition.snapshotKey = oldKey;
+    else delete legacy.pending[0].transition;
+    const restored = parseState(JSON.stringify(legacy));
+    assert.equal(restored.ok, true);
+    assert.equal(restored.data.tsunami.infoType, "訂正");
+    sink.down = false;
+    const unknown = await b2TsunamiCycle(restored.data, sink, failFetch(), "03");
+    assert.deepEqual(delivered, []);
+    assert.equal(unknown.pendingNotifications, 1);
+    assert.equal(unknown.nextState.pending[0].attempts, 1);
+    const recovered = await b2TsunamiCycle(unknown.nextState, sink, b2TsunamiActive("11"), "04");
+    assert.deepEqual(delivered, ["津波警報: 宮城県"]);
+    assert.equal(recovered.pendingNotifications, 0);
+    assert.equal(recovered.nextState.tsunami.infoType, "発表");
+  }
 });
 
 test("B2 tsunami: pre-flag explicit clear in a row or omitted count is never retried on unknown", async () => {
