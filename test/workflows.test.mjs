@@ -103,6 +103,103 @@ test("weekly data download still proceeds and writes its log on updater success"
   assert.match(result.stdout, /downstream reached/);
 });
 
+// Run the real diff step from the workflow in a fixture git repository,
+// so "no change", "changed", and "could not determine" stay distinct
+// behaviors (ROADMAP D2), not text-only claims.
+function runDiffStep(t, mode) {
+  const step = dataUpdate.split("      - name: Check for data changes\n")[1]
+    ?.split("\n      - name: ")[0];
+  assert.ok(step, "diff step must exist");
+  assert.doesNotMatch(step, /continue-on-error:/);
+  const shell = /^        shell: (.+)$/m.exec(step)?.[1];
+  assert.ok(shell === undefined || shell === "bash");
+  // The script nests (if/else), so take every line after "run: |"
+  // instead of the flat-line pattern the download helper uses.
+  const run = step.split("        run: |\n")[1];
+  assert.ok(run, "diff step must contain a shell script");
+  for (const line of run.split("\n")) {
+    assert.ok(line === "" || line.startsWith("          "), line);
+  }
+  const dir = mkdtempSync(join(tmpdir(), "safety-data-diff-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dataDir = join(dir, "packages/data/data");
+  mkdirSync(dataDir, { recursive: true });
+  const git = (args) =>
+    execSync("git " + args, { cwd: dir, encoding: "utf8" }).trim();
+  git("init -q -b main");
+  git("config user.name fixture");
+  git("config user.email fixture@example.invalid");
+  writeFileSync(join(dataDir, "manifest.json"), '{ "fixture": 1 }\n');
+  git("add packages/data/data");
+  git("commit -qm base");
+  if (mode === "changed") {
+    writeFileSync(join(dataDir, "manifest.json"), '{ "fixture": 2 }\n');
+  } else if (mode === "outside-only") {
+    writeFileSync(join(dir, "unrelated.txt"), "not bundled data\n");
+  }
+  const env = { ...process.env };
+  if (mode === "git-fails") {
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(
+      join(bin, "git"),
+      '#!/bin/sh\necho "fatal: fixture git failure" >&2\nexit 128\n',
+      { mode: 0o700 },
+    );
+    env.PATH = bin + ":" + process.env.PATH;
+  }
+  const output = join(dir, "github-output.txt");
+  const summary = join(dir, "summary.md");
+  writeFileSync(output, "");
+  writeFileSync(summary, "");
+  env.GITHUB_OUTPUT = output;
+  env.GITHUB_STEP_SUMMARY = summary;
+  const script = run.replace(/^ {10}/gm, "");
+  const args = shell === "bash"
+    ? ["--noprofile", "--norc", "-eo", "pipefail"]
+    : ["-e"];
+  const result = spawnSync("bash", [...args, "-c", script], {
+    cwd: dir,
+    encoding: "utf8",
+    env,
+  });
+  assert.ifError(result.error);
+  return {
+    result,
+    output: readFileSync(output, "utf8"),
+    summary: readFileSync(summary, "utf8"),
+  };
+}
+
+test("weekly diff step reports no change without claiming the PR path works", (t) => {
+  const { result, output, summary } = runDiffStep(t, "clean");
+  assert.equal(result.status, 0);
+  assert.equal(output, "changed=false\n");
+  assert.match(summary, /No GSI data changes; nothing to do\./);
+  assert.match(summary, /PR creation path was not exercised/);
+});
+
+test("weekly diff step reports a bundled-data change", (t) => {
+  const { result, output, summary } = runDiffStep(t, "changed");
+  assert.equal(result.status, 0);
+  assert.equal(output, "changed=true\n");
+  assert.match(summary, /GSI data changed:/);
+  assert.match(summary, /manifest\.json/);
+});
+
+test("weekly diff step ignores changes outside the bundled data", (t) => {
+  const { result, output } = runDiffStep(t, "outside-only");
+  assert.equal(result.status, 0);
+  assert.equal(output, "changed=false\n");
+});
+
+test("weekly diff step fails instead of reporting no change when git fails", (t) => {
+  const { result, output, summary } = runDiffStep(t, "git-fails");
+  assert.notEqual(result.status, 0);
+  assert.doesNotMatch(output, /changed=/);
+  assert.doesNotMatch(summary, /No GSI data changes/);
+});
+
 test("data-update only opens a PR after a real diff and passing build+tests", () => {
   const diffIdx = dataUpdate.indexOf("git status --porcelain -- packages/data/data");
   const buildIdx = dataUpdate.indexOf("npm run build");
