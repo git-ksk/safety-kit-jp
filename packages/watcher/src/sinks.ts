@@ -246,20 +246,25 @@ function warningBulletinAgeLine(
   event: WatchEvent,
   locale: WarningLocale,
 ): string {
+  const expiryCaveat =
+    locale === "en" ? " This does not determine when individual warnings expire." :
+      locale === "easy" ? "このお知らせでは、警報・注意報がいつまで有効かは判定しません。" :
+        "個々の警報・注意報の有効期限は判定していません。";
   const publishedAt = event.source.publishedAt;
   const publishedMs = Date.parse(publishedAt ?? "");
   const retrievedMs = Date.parse(event.source.retrievedAt);
   if (!Number.isFinite(publishedMs) || !Number.isFinite(retrievedMs)) {
-    return locale === "en"
+    const note = locale === "en"
       ? "Note: the bulletin report time is unknown, so its " +
           "freshness (age) is unknown."
       : locale === "easy"
         ? "※発表の時刻が分かりません。新しいかどうか分かりません。"
         : "※電文の発表時刻が不明なため、古さ（鮮度）は不明です。";
+    return note + expiryCaveat;
   }
   const ageMs = retrievedMs - publishedMs;
   if (ageMs < 0) {
-    return locale === "en"
+    const note = locale === "en"
       ? `Note: the bulletin report time (${publishedAt}) is later ` +
           "than the retrieval time (possible clock skew); treat " +
           "its freshness as unknown."
@@ -267,6 +272,7 @@ function warningBulletinAgeLine(
         ? "※発表の時刻が取得の時刻より後です。新しいかどうか分かりません。"
         : `※電文の発表時刻（${publishedAt}）が取得時刻より未来です` +
             "（時刻のずれの可能性）。鮮度は不明として扱ってください。";
+    return note + expiryCaveat;
   }
   const totalMinutes = Math.floor(ageMs / 60000);
   const days = Math.floor(totalMinutes / 1440);
@@ -296,7 +302,7 @@ function warningBulletinAgeLine(
           ? `約${minutes}分`
           : "1分未満";
   return locale === "easy"
-    ? `このお知らせは、発表から取得まで${age}たっています。`
+    ? `このお知らせは、発表から取得まで${age}たっています。${expiryCaveat}`
     : `電文の古さ: 発表（${publishedAt}）から取得まで${age}` +
         "（個々の警報・注意報の有効期限は判定していません）。";
 }

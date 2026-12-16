@@ -308,7 +308,8 @@ test("discord truncation boundary: title+marker+tail exactly at the limit", asyn
       `取得時刻: ${retrievedAt}`,
       // B4 slice 7: no publishedAt on this hand-built event, so
       // the tail names the bulletin freshness as unknown.
-      "※電文の発表時刻が不明なため、古さ（鮮度）は不明です。",
+      "※電文の発表時刻が不明なため、古さ（鮮度）は不明です。" +
+        "個々の警報・注意報の有効期限は判定していません。",
       SHORT_DISCLAIMER,
     ].join("\n");
   const nameForTail = (tailLen) =>
@@ -6532,6 +6533,58 @@ test("B1: codeless same-name municipality warning is unknown, not attributed by 
   ]);
 });
 
+test("B1: default JMA XML path preserves warnings when same-name code is unproven", async (t) => {
+  const url = "https://www.data.jma.go.jp/developer/xml/data/test_VPWS50.xml";
+  const first = "2026-12-16T21:00:00+09:00";
+  const later = "2026-12-16T22:00:00+09:00";
+  const no = "<Kind><Status>発表警報・注意報はなし</Status></Kind>";
+  const active = "<Kind><Name>大雨警報</Name><Code>03</Code><Status>発表</Status></Kind>";
+  const row = (kind, name, code) => `<Item>${kind}<Area><Name>${name}</Name>${code ? `<Code>${code}</Code>` : ""}</Area></Item>`;
+  let stamp = first;
+  let rows = row(active, "池田町", "0164400");
+  t.mock.method(globalThis, "fetch", async (req) => {
+    if (String(req).endsWith("/regular.xml")) return new Response(
+      `<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>気象警報・注意報（Ｒ０６）（集約通報）</title><updated>${stamp}</updated><link href="${url}"/></entry></feed>`,
+    );
+    assert.equal(String(req), url);
+    return new Response(`<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title><Status>通常</Status></Control>` +
+      `<Head><Title>集約</Title><ReportDateTime>${stamp}</ReportDateTime></Head><Body>` +
+      `<Warning type="気象警報・注意報（府県予報区等）">${row(no, "北海道", "010000")}</Warning>` +
+      `<Warning type="気象警報・注意報（市町村等）">${rows}</Warning></Body></Report>`);
+  });
+  const run = (prev, municipality = "0164400") => pollOnce({ prev, sinks: [], municipality,
+    log: () => {}, fetchQuakes: okQuakes([]) });
+  const base = await run(null);
+  assert.equal(base.status, "ok");
+  assert.deepEqual(Object.keys(base.nextState.warnings), ["municipality|0164400|03"]);
+  stamp = later;
+  for (const code of [undefined, "9900010", "016440", "0164499"]) {
+    rows = row(no, "池田町", "0164400") + row(active, "池田町", code);
+    const held = await run(base.nextState);
+    assert.equal(held.status, "partial", String(code));
+    assert.equal(held.warningsBulletin.scopeUnconfirmed, true);
+    assert.equal(held.warningsBulletin.sourceUrl, url);
+    assert.equal(Date.parse(held.warningsBulletin.reportDateTime), Date.parse(later));
+    assert.deepEqual(held.events, []);
+    assert.deepEqual(held.nextState.warnings, base.nextState.warnings);
+    assert.deepEqual(held.nextState.warningsBulletin, base.nextState.warningsBulletin);
+    const initial = await run(null);
+    assert.equal(initial.status, "partial");
+    assert.equal(initial.nextState.baselined.warnings, false);
+    assert.equal(initial.nextState.baselined.quakes, true);
+    assert.deepEqual(initial.nextState.warnings, {});
+  }
+  rows = row(no, "池田町", "0164400") + row(active, "池田町", "016440");
+  const prefix = await run(null, "01644");
+  assert.equal(prefix.status, "partial");
+  assert.equal(prefix.warningsBulletin.scopeUnconfirmed, true);
+  rows = row(no, "池田町", "0164400") + row(active, "池田町", "2048100");
+  const cleared = await run(base.nextState);
+  assert.equal(cleared.status, "ok");
+  assert.deepEqual(cleared.events.map((e) => e.kind), ["warning-cleared"]);
+  assert.deepEqual((await run(cleared.nextState)).events, []);
+});
+
 test("B1: malformed warnings bulletin snapshot is rejected", () => {
   const state = snapshotState([heavyRain], [quake1]);
   for (const warningsBulletin of [
@@ -7695,6 +7748,16 @@ test("B4 slice 7: warning notification carries bulletin age, future/missing repo
     lang: "easy",
   });
   assert.match(formatEventMessage(easy), /発表から取得まで約9時間たっています/);
+  assert.match(formatEventMessage(easy), /いつまで有効かは判定しません/);
+  for (const [localized, caveat] of [
+    [event, /有効期限は判定していません/],
+    [easy, /いつまで有効かは判定しません/],
+    [en, /does not determine when individual warnings expire/],
+  ]) {
+    for (const source of [future.source, noReport.source]) {
+      assert.match(formatEventMessage({ ...localized, source }), caveat);
+    }
+  }
 });
 
 test("B4 slice 7: municipality-unknown rides the event into every sink incl. macOS body", async () => {

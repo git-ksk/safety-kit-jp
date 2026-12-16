@@ -6326,7 +6326,11 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   const fetchWarnings =
     options.fetchWarnings ??
     (() =>
-      getWarnings({ area: config.area, municipality: config.municipality }));
+      getWarnings({
+        area: config.area,
+        municipality: config.municipality,
+        requireProvenMunicipalityWarningScope: config.municipality !== undefined,
+      }));
   // Fetch the unfiltered window and apply minScale here: the seen set
   // and the gap check must see every fetched quake, including ones
   // below the notification threshold. (Filtering in the core client
@@ -6786,16 +6790,15 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
             );
             if (named.length === 0) return false;
             if (named.some((a) => a.code === undefined)) {
-              return municipalityWarningPrefix(w.areaCode) !== undefined;
+              return w.areaCode !== undefined;
             }
-            if (named.some((a) => a.code === w.areaCode)) return false;
             const warningPrefix = municipalityWarningPrefix(w.areaCode);
-            return (
-              warningPrefix === undefined ||
-              named.some(
-                (a) => warningPrefecturePrefix(a.code) === warningPrefix,
-              )
-            );
+            if (warningPrefix === undefined) return true;
+            if (named.some((a) => a.code === w.areaCode)) return false;
+            return named.some((a) => {
+              const masterPrefix = municipalityWarningPrefix(a.code);
+              return masterPrefix === undefined || masterPrefix === warningPrefix;
+            });
           })
         ) {
           upstreamScopeProblems.push(
