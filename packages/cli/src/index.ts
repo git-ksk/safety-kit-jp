@@ -1733,7 +1733,7 @@ export async function main(
       );
     }
     if (data.feedCoverage.uncheckedSlots.length > 0) {
-      console.log("⚠ 一部未確認（電文取得上限に到達）: " + data.feedCoverage.uncheckedSlots.join("、") +
+      console.log("⚠ 一部未確認（取得上限または電文の順序不明）: " + data.feedCoverage.uncheckedSlots.join("、") +
         "。表示件数は確認できた電文のみで、未確認の台風がないことは示しません。");
     }
     if (data.staleBulletins.length > 0) {
@@ -2444,7 +2444,9 @@ export async function main(
                 ? `電文あり（活動中${outcome.typhoonsActiveCount}件）`
                 : outcome.typhoonsState === "cancelled"
                   ? "取消電文のみ（台風なしではありません）"
-                  : "フィード内に電文なし（台風なしではありません）";
+                  : outcome.typhoonsState === "unverified"
+                    ? "電文競合で不明（台風なしではありません）"
+                    : "フィード内に電文なし（台風なしではありません）";
       const typhoonCoverage = outcome.typhoonsUncheckedSlots?.length
         ? `（一部未確認: ${outcome.typhoonsUncheckedSlots.join("、")}。件数は取得分のみ）`
         : "";

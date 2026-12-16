@@ -203,6 +203,7 @@ export interface TyphoonBulletin {
 export type TyphoonsState =
   | "bulletins-in-feed" // ≥1 non-cancellation bulletin, including stale-only results
   | "cancelled" // only cancellation(s) for the newest cyclone(s)
+  | "unverified" // only contradictory latest reports; not an absence
   | "no-bulletin-in-feed"; // no VPTW60–65 in the long-term feed window
 
 export type StaleTyphoonBulletin = Pick<
@@ -210,7 +211,16 @@ export type StaleTyphoonBulletin = Pick<
   "eventId" | "number" | "reportDateTime" | "ended"
 >;
 
+export interface TyphoonOrderExclusion {
+  eventId?: string;
+  reportDateTime: string;
+  reason: "cancelled" | "conflict";
+  sourceUrls: string[];
+}
+
 export interface TyphoonsData {
+  /** Evidence for ordering only, never an active/ended assertion. */
+  orderExclusions?: TyphoonOrderExclusion[];
   state: TyphoonsState;
   /** Current bulletins, newest first. Ended ones are flagged. */
   typhoons: TyphoonBulletin[];
@@ -233,8 +243,10 @@ export interface TyphoonsData {
     newestEntryUpdated?: string;
     /** Number of typhoon bulletins fetched (not the number of feed entries scanned). */
     bulletinsFetched: number;
-    /** VPTW slots with uninspected candidates when the fetch limit is reached. */
+    /** VPTW slots whose candidate order or coverage cannot be verified. */
     uncheckedSlots: string[];
+    /** Unread tied peers in one slot: no proven cyclone or publication time. */
+    orderingGapSlots?: string[];
   };
 }
 
@@ -778,7 +790,10 @@ export async function getTyphoons(
     }
     const slot = /_VPTW(6[0-5])_/.exec(entry.link)?.[1] as string;
     const list = bySlot.get(slot) ?? [];
-    list.push({ entry, epoch });
+    // Identical feed links are one candidate, not evidence of a tie.
+    const duplicate = list.findIndex((c) => c.entry.link === entry.link);
+    if (duplicate < 0) list.push({ entry, epoch });
+    else if (epoch > list[duplicate].epoch) list[duplicate] = { entry, epoch };
     bySlot.set(slot, list);
   }
   if (bySlot.size === 0) {
@@ -790,8 +805,9 @@ export async function getTyphoons(
 
   let skippedNonOperational = 0;
   let fetches = 0;
-  const operational: TyphoonBulletin[] = [];
-  let newestSource: SourceInfo | undefined;
+  const operational: { slot: string; bulletin: TyphoonBulletin; source: SourceInfo }[] = [];
+  const unverifiedSlots = new Set<string>();
+  const orderingGapSlots = new Set<string>();
   // Round-robin by recency within each slot: first the newest of
   // every slot, then (only where that was 訓練/試験） the next one.
   const resolvedSlots = new Set<string>();
@@ -802,8 +818,17 @@ export async function getTyphoons(
       .map(([slot, list]) => ({ slot, ...list[depth] }))
       .sort((a, b) => b.epoch - a.epoch);
     if (round.length === 0 || fetches >= MAX_BULLETIN_FETCHES) break;
-    for (const { slot, entry } of round) {
+    for (const { slot, entry, epoch } of round) {
       if (fetches >= MAX_BULLETIN_FETCHES) break;
+      // A different URL at the same newest feed epoch is not ordered
+      // by its filename. Do not publish either from this slot without
+      // positive proof; continue reading unaffected slots.
+      if (bySlot.get(slot)?.[depth + 1]?.epoch === epoch) {
+        unverifiedSlots.add(slot);
+        orderingGapSlots.add(slot);
+        resolvedSlots.add(slot);
+        continue;
+      }
       let bulletinUrl: string;
       try {
         const parsedLink = new URL(entry.link, feedUrl);
@@ -833,63 +858,94 @@ export async function getTyphoons(
         continue;
       }
       resolvedSlots.add(slot);
-      operational.push(parsed.data);
-      if (
-        !newestSource ||
-        Date.parse(parsed.data.reportDateTime as string) >
-          Date.parse(newestSource.publishedAt as string)
-      ) {
-        newestSource = parsed.source;
-      }
+      operational.push({ slot, bulletin: parsed.data, source: parsed.source });
     }
   }
 
   feedCoverage.bulletinsFetched = fetches;
-  feedCoverage.uncheckedSlots = [...bySlot]
-    .filter(([slot, list]) =>
-      !resolvedSlots.has(slot) && (fetchedPerSlot.get(slot) ?? 0) < list.length,
-    )
-    .map(([slot]) => `VPTW${slot}`)
-    .sort();
+  for (const [slot, list] of bySlot) {
+    if (!resolvedSlots.has(slot) && (fetchedPerSlot.get(slot) ?? 0) < list.length) {
+      unverifiedSlots.add(slot);
+      const firstUnread = fetchedPerSlot.get(slot) ?? 0;
+      const entry = list[firstUnread];
+      if (entry && (list[firstUnread - 1]?.epoch === entry.epoch ||
+          list[firstUnread + 1]?.epoch === entry.epoch)) orderingGapSlots.add(slot);
+    }
+  }
 
-  if (operational.length === 0) {
+  // Across slots the same cyclone may appear twice. Only a strictly
+  // newer publication can displace a conflicting epoch. Identical
+  // parsed copies can be deduplicated; never choose by fetch order.
+  const byEvent = new Map<string, {
+    bulletin: TyphoonBulletin;
+    slots: Set<string>;
+    sources: SourceInfo[];
+    conflict: boolean;
+  }>();
+  for (const { slot, bulletin: b, source } of operational) {
+    const key = b.eventId ?? `serial:${b.serial ?? ""}:${b.reportDateTime}`;
+    const prev = byEvent.get(key);
+    const thisAt = Date.parse(b.reportDateTime as string);
+    const prevAt = Date.parse(prev?.bulletin.reportDateTime ?? "");
+    if (!prev || thisAt > prevAt) {
+      byEvent.set(key, { bulletin: b, slots: new Set([slot]), sources: [source], conflict: false });
+    } else if (thisAt === prevAt) {
+      prev.slots.add(slot);
+      prev.sources.push(source);
+      prev.conflict ||= JSON.stringify(b) !== JSON.stringify(prev.bulletin);
+    }
+  }
+  const orderExclusions: TyphoonOrderExclusion[] = [];
+  const markOrder = (entry: { bulletin: TyphoonBulletin; sources: SourceInfo[] },
+      reason: TyphoonOrderExclusion["reason"]) => {
+    const at = entry.bulletin.reportDateTime;
+    if (at === undefined) return;
+    orderExclusions.push({
+      ...(entry.bulletin.eventId ? { eventId: entry.bulletin.eventId } : {}),
+      reportDateTime: at,
+      reason,
+      sourceUrls: [...new Set(entry.sources.map((source) => source.url))].sort(),
+    });
+  };
+  for (const [key, entry] of byEvent) {
+    if (!entry.conflict) continue;
+    for (const slot of entry.slots) unverifiedSlots.add(slot);
+    markOrder(entry, "conflict");
+    byEvent.delete(key);
+  }
+  feedCoverage.uncheckedSlots = [...unverifiedSlots].map((slot) => `VPTW${slot}`).sort();
+  if (orderingGapSlots.size > 0) {
+    feedCoverage.orderingGapSlots = [...orderingGapSlots].map((slot) => `VPTW${slot}`).sort();
+  }
+  if (byEvent.size === 0) {
+    if (orderExclusions.length > 0 || orderingGapSlots.size > 0) {
+      return ok(empty("unverified", {
+        ...(orderExclusions.length > 0 ? { orderExclusions } : {}), skippedNonOperational,
+      }), feedSource);
+    }
     if (skippedNonOperational > 0 && feedCoverage.uncheckedSlots.length === 0) {
-      // Only training/test bulletins in the window.
-      return ok(
-        empty("no-bulletin-in-feed", { skippedNonOperational }),
-        feedSource,
-      );
+      return ok(empty("no-bulletin-in-feed", { skippedNonOperational }), feedSource);
     }
     return err(
       "parse",
-      `checked ${fetches} typhoon bulletins and none was operational; ` +
+      `checked ${fetches} typhoon bulletins without an orderable operational result; ` +
         "refusing to guess the operational state",
       feedSource,
       "typhoon-bulletin-unavailable",
     );
   }
-
-  // Newest bulletin per cyclone (EventID). A cancellation is that
-  // cyclone's newest state and must not resurrect the prior bulletin.
-  const byEvent = new Map<string, TyphoonBulletin>();
-  for (const b of operational) {
-    const key = b.eventId ?? `serial:${b.serial ?? ""}:${b.reportDateTime}`;
-    const prev = byEvent.get(key);
-    if (
-      !prev ||
-      Date.parse(b.reportDateTime as string) >
-        Date.parse(prev.reportDateTime as string)
-    ) {
-      byEvent.set(key, b);
-    }
-  }
   const now = Date.now();
   const typhoons: TyphoonBulletin[] = [];
   const staleBulletins: StaleTyphoonBulletin[] = [];
   let cancelledCount = 0;
-  for (const b of byEvent.values()) {
+  let newestSource: SourceInfo | undefined;
+  for (const entry of byEvent.values()) {
+    const b = entry.bulletin;
+    if (!newestSource || Date.parse(b.reportDateTime as string) >
+        Date.parse(newestSource.publishedAt ?? "")) newestSource = entry.sources[0];
     if (b.infoType === "取消") {
       cancelledCount++;
+      markOrder(entry, "cancelled");
     } else if (now - Date.parse(b.reportDateTime as string) > STALE_BULLETIN_MS) {
       staleBulletins.push({
         eventId: b.eventId,
@@ -921,6 +977,7 @@ export async function getTyphoons(
     activeCount: typhoons.length - endedCount,
     endedCount,
     cancelledCount,
+    ...(orderExclusions.length > 0 ? { orderExclusions } : {}),
     staleBulletins,
     ...(typhoons.length + staleBulletins.length > 0
       ? { stale: typhoons.length === 0 }
@@ -928,5 +985,5 @@ export async function getTyphoons(
     skippedNonOperational,
     feedCoverage,
   };
-  return ok(data, newestSource ?? feedSource);
+  return ok(data, byEvent.size === 1 ? (newestSource ?? feedSource) : feedSource);
 }
