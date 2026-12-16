@@ -179,3 +179,57 @@ test('legacy invalid path, conflicting timestamp and retrieval/read failure fail
   assert.equal(unreadable.result.ok,false);
   assert.equal(unreadable.result.error.kind,'parse');
 });
+
+// Real operational bulletins retrieved 2026-12-17 from the 気象庁防災情報XMLデータベース
+// (agora.ex.nii.ac.jp, CC BY 4.0 with database-name attribution), ids
+// 20260813092815_0_VPBS50_120000 and 20260813092815_0_VPOA50_120000.
+// Same issuance in both generations: EventID differs only by the modern K
+// prefix and Serial/issuedAt/editorial office agree, but issuance-area codes
+// differ (120010 subdivision vs 120000 prefecture), so cross-generation
+// identity stays unresolved and neither bulletin suppresses the other.
+test('real 2026-08-13 Chiba VPBS50/VPOA50 pair parses in both generations', () => {
+  const at = '2026-12-17T00:00:00Z';
+  const modernXml = readFileSync(new URL('./fixtures/record-rain-vpbs50-20260813-chiba.xml', import.meta.url), 'utf8');
+  const legacyXml = readFileSync(new URL('./fixtures/record-rain-vpoa50-20260813-chiba.xml', import.meta.url), 'utf8');
+  const modern = readShortHeavyRainBulletin(modernXml, {
+    name: '気象庁防災情報XML', retrievedAt: at,
+    url: 'https://www.data.jma.go.jp/developer/xml/data/20260813092815_0_VPBS50_120000.xml',
+  }, Date.parse(at));
+  const legacy = readLegacyShortHeavyRainBulletin(legacyXml, {
+    name: '気象庁防災情報XML', retrievedAt: at,
+    url: 'https://www.data.jma.go.jp/developer/xml/data/20260813092815_0_VPOA50_120000.xml',
+  }, Date.parse(at));
+  assert.equal(modern.ok, true);
+  assert.equal(legacy.ok, true);
+  assert.equal(modern.data.kind, 'published');
+  assert.equal(legacy.data.kind, 'published');
+  assert.equal(modern.data.eventId, 'K' + legacy.data.eventId);
+  assert.equal(modern.data.serial, legacy.data.serial);
+  assert.equal(modern.data.issuedAt, legacy.data.issuedAt);
+  assert.deepEqual(modern.data.issuanceAreas, [{ name: '北西部', code: '120010' }]);
+  assert.deepEqual(legacy.data.issuanceAreas, [{ name: '千葉県', code: '120000' }]);
+  assert.deepEqual(modern.data.observations, [{
+    kind: 'analyzed', endedAt: '2026-08-13T18:20:00+09:00', millimeters: 100,
+    qualifier: 'about', description: '約１００ミリ',
+    location: { name: '市原市', code: '1221900', vicinity: true },
+  }]);
+  assert.match(legacy.data.officialHeadline, /市原市付近で１時間に約１００ミリ/);
+});
+
+test('both rain generations preserve CDATA boundaries and decode ordinary references once', () => {
+  for (const [input, url] of [[xml, source.url], [legacy, oldUrl]]) {
+    const read = input === xml ? readShortHeavyRainBulletin : readLegacyShortHeavyRainBulletin;
+    const parse = text => read(input.replace(/<EditorialOffice>[^<]*<\/EditorialOffice>/,
+      '<EditorialOffice>' + text + '</EditorialOffice>'), {...source, url}, now);
+    const mixed = parse('A&#38;lt;<![CDATA[&#0;&amp;&]]>lt;&#x42;');
+    assert.equal(mixed.ok, true);
+    assert.equal(mixed.data.editorialOffice, 'A&lt;&#0;&amp;&lt;B');
+    assert.equal(mixed.source.publishedAt, mixed.data.issuedAt);
+    for (const invalid of ['&#0;', '&#xD800;', '&#x110000;', '&unknown;']) {
+      const bad = parse(invalid);
+      assert.equal(bad.ok, false);
+      assert.equal(bad.error.kind, 'parse');
+    }
+    assert.equal(read(input.replace('>通常<','><![CDATA[&#x901A;&#x5E38;]]><'), {...source,url}, now).ok, false);
+  }
+});

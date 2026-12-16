@@ -41,3 +41,40 @@ test("mistyped event ID, invalid timestamp, unsupported schema and malformed XML
     source.replace("</Report>", ""),
   ]) assert.throws(() => parseVolcanoBulletin(invalid), /VFVO50/);
 });
+
+// Real operational bulletin retrieved 2026-12-17 from the 気象庁防災情報XMLデータベース
+// (agora.ex.nii.ac.jp, CC BY 4.0 with database-name attribution), id
+// 20261104010017_0_VFVO50_016000: 雌阿寒岳 level 2 -> 1 (警報解除 wording in
+// the municipality kind, while InfoType stays 発表).
+test("real 2026-11-04 Meakandake VFVO50 downgrade parses with lastKind", () => {
+  const r = parseVolcanoBulletin(fixture("volcano-vfvo50-20261104-meakandake"));
+  assert.equal(r.status, "issued");
+  assert.equal(r.eventId, "105");
+  assert.equal(r.editorialOffice, "札幌管区気象台");
+  assert.equal(r.reportDateTime, "2026-11-04T10:00:00+09:00");
+  assert.equal(r.volcano.area.name, "雌阿寒岳");
+  assert.equal(r.volcano.kind.name, "レベル１（活火山であることに留意）");
+  assert.equal(r.volcano.lastKind.name, "レベル２（火口周辺規制）");
+  assert.deepEqual(r.municipalities.map((m) => m.area.name), ["北海道釧路市", "北海道足寄町"]);
+  assert.equal(r.municipalities[0].kind.name, "噴火予報：警報解除");
+  assert.equal(r.municipalities[0].lastKind.name, "火口周辺警報");
+});
+
+// Fixtures may encode bulletin text as numeric character references;
+// decoding must not double-decode or fabricate characters.
+test("numeric character references decode once and invalid ones fail closed", () => {
+  const encoded = source.replaceAll("噴火警報・予報", "&#x5674;&#x706B;&#x8B66;&#x5831;&#x30FB;&#x4E88;&#x5831;");
+  assert.equal(parseVolcanoBulletin(encoded).volcano.area.name, "浅間山");
+  assert.throws(() => parseVolcanoBulletin(source.replace("浅間山", "&#0;")), /invalid numeric character reference/);
+  assert.throws(() => parseVolcanoBulletin(source.replace("浅間山", "&#xD800;")), /invalid numeric character reference/);
+});
+
+test('VFVO50 keeps literal reference text distinct from operational values', () => {
+  const mixed = source.replace('気象庁本庁</EditorialOffice>',
+    'A&#38;lt;<![CDATA[&#0;&amp;&]]>lt;&#x42;&apos;&quot;&amp;&lt;&gt;</EditorialOffice>');
+  assert.equal(parseVolcanoBulletin(mixed).editorialOffice, "A&lt;&#0;&amp;&lt;B'\"&<>");
+  assert.throws(() => parseVolcanoBulletin(source.replace('>通常<','><![CDATA[&#x901A;&#x5E38;]]><')), /status/);
+  for (const text of ['&#x110000;', '&unknown;']) {
+    assert.throws(() => parseVolcanoBulletin(source.replace('気象庁本庁</EditorialOffice>',text + '</EditorialOffice>')));
+  }
+});
