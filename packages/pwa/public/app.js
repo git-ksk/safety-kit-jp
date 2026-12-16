@@ -99,6 +99,7 @@ const els = {
   browseQuery: document.getElementById("browse-query"),
   browse: document.getElementById("browse"),
   browseStatus: document.getElementById("browse-status"),
+  browseMore: document.getElementById("browse-more"),
   netStatus: document.getElementById("net-status"),
   dataStatus: document.getElementById("data-status"),
   geoStatus: document.getElementById("geo-status"),
@@ -256,6 +257,28 @@ let geocodeGeneration = 0;
 let geolocationGeneration = 0;
 let geolocationPending = false;
 let hazardGeneration = 0;
+// Continuation state for the coordinate-free browse list （続き表示）:
+// the exact records snapshot and inputs that produced the shown
+// page, so appending the next facility page can never mix a newer
+// query/filter/data generation into the list. Memory only; the
+// query is never stored. Cleared whenever results are invalidated.
+let browseContinuation = null;
+
+function clearBrowseContinuation() {
+  browseContinuation = null;
+  if (els.browseMore) els.browseMore.hidden = true;
+}
+
+function updateBrowseMoreButton() {
+  if (!els.browseMore) return;
+  const cont = browseContinuation;
+  const remainder = cont ? cont.facilityTotal - cont.shownFacilities : 0;
+  els.browseMore.hidden = !(cont && remainder > 0);
+  if (cont && remainder > 0) {
+    els.browseMore.textContent =
+      `続きを表示（残り${remainder.toLocaleString("ja-JP")}か所）`;
+  }
+}
 
 function clearSchematicMap() {
   els.schematicMap.hidden = true;
@@ -266,6 +289,7 @@ function clearSchematicMap() {
 
 function invalidateSearchResults() {
   searchGeneration++;
+  clearBrowseContinuation();
   setStatus(els.searchStatus, "");
   if (els.results.childElementCount > 0 || !els.schematicMap.hidden) {
     els.results.replaceChildren();
@@ -977,6 +1001,7 @@ function renderDesignation(li, hit, number) {
 }
 
 function renderResults(groups, prefName, disasterTypeId, petOnly = false, center = null) {
+  clearBrowseContinuation();
   els.results.replaceChildren();
   clearSchematicMap();
   const typeLabel = DISASTER_TYPES.find((t) => t.id === disasterTypeId)?.label;
@@ -1047,6 +1072,7 @@ function renderResults(groups, prefName, disasterTypeId, petOnly = false, center
 
 async function onSearch() {
   supersedePendingGeolocation();
+  clearBrowseContinuation();
   const generation = ++searchGeneration;
   setStatus(els.searchStatus, "");
   const coords = parseCoordinateInput(els.lat.value, els.lon.value);
@@ -1126,14 +1152,62 @@ async function onSearch() {
  * and the summary says so, so a distance-unknown list can never be
  * mistaken for "nearest shelters".
  */
-export function renderBrowseResults(result, prefName, disasterTypeId, petOnly, query) {
-  els.results.replaceChildren();
-  clearSchematicMap();
+function browseScopeLabel(prefName, disasterTypeId, petOnly) {
   const typeLabel = DISASTER_TYPES.find((t) => t.id === disasterTypeId)?.label;
   const baseScope = typeLabel
     ? `${prefName}・${typeLabel}に指定された指定緊急避難場所`
     : `${prefName}の指定緊急避難場所・指定避難所`;
-  const scope = petOnly ? `${baseScope}のうち公式出典でペット同行可と確認できた場所` : baseScope;
+  return petOnly ? `${baseScope}のうち公式出典でペット同行可と確認できた場所` : baseScope;
+}
+
+function browseSummaryText({ scope, query, facilityTotal, total, shownFacilities, shownDesignations, canContinue }) {
+  const remainder = facilityTotal - shownFacilities;
+  const remainderText = remainder > 0
+    ? canContinue
+      ? `残り${remainder.toLocaleString("ja-JP")}か所はまだ表示していません。下の「続きを表示」で同じ順序（市区町村・施設名の順）のまま追加表示できます。区名・施設名や災害種別で絞り込むこともできます。`
+      : `残り${remainder.toLocaleString("ja-JP")}か所は表示上限のため表示していません。区名・施設名や災害種別で絞り込んでください。`
+    : "一致した全ての施設を表示しています。";
+  return `距離不明の一覧（最寄り検索ではありません）: ${scope}で「${query}」に一致した${facilityTotal.toLocaleString("ja-JP")}か所（指定${total.toLocaleString("ja-JP")}件）のうち${shownFacilities.toLocaleString("ja-JP")}か所（指定${shownDesignations.toLocaleString("ja-JP")}件）を、市区町村・施設名の順に表示しています。表示上限は施設単位で、表示した施設の指定明細は上限で切りません。${remainderText}現在地からの距離や近さの順序は分かりません。備考・受入対象者などの条件は指定ごとに表示します。記載なし・未収録は条件がないことや開設中を意味しません。実際の避難経路・開設状況は自治体の公式情報を確認してください。`;
+}
+
+function renderBrowseGroup(group, index) {
+  const li = document.createElement("li");
+  if (group.members.length === 1) {
+    renderDesignation(li, group.members[0], index + 1);
+  } else {
+    const details = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = `${index + 1}. ${group.name}（条件に合う指定 ${group.members.length}件）`;
+    const groupLabel = document.createElement("span");
+    groupLabel.className = "result-nearest";
+    // Same contract as the GPS list: stated conditions of every
+    // designation stay visible in the heading, bound to their
+    // designation only in the detail below; distance stays
+    // unknown, never a nearest claim.
+    const groupConditions = groupConditionsSummaryLabel(group.members);
+    groupLabel.textContent =
+      `住所：${group.address || group.members[0].address || "住所不明"}／距離不明（現在地からの距離は分かりません）` +
+      (groupConditions
+        ? `／指定ごとの条件（どの指定の条件かは明細で確認）：${groupConditions}`
+        : "");
+    summary.append(groupLabel);
+    const entries = document.createElement("ul");
+    for (const hit of group.members) {
+      const entry = document.createElement("li");
+      renderDesignation(entry, hit, null);
+      entries.append(entry);
+    }
+    details.append(summary, entries);
+    li.append(details);
+  }
+  return li;
+}
+
+export function renderBrowseResults(result, prefName, disasterTypeId, petOnly, query, continuation = null) {
+  clearBrowseContinuation();
+  els.results.replaceChildren();
+  clearSchematicMap();
+  const scope = browseScopeLabel(prefName, disasterTypeId, petOnly);
   // A mixed cache generation can return old designation-limited hits.
   if (!Array.isArray(result.groups)) {
     const remaining = Math.max(0, result.total - result.hits.length);
@@ -1167,43 +1241,92 @@ export function renderBrowseResults(result, prefName, disasterTypeId, petOnly, q
   }
   const { groups, facilityTotal } = result;
   const shownDesignations = groups.reduce((sum, group) => sum + group.members.length, 0);
-  const remainder = facilityTotal - groups.length;
+  // 続き表示 is offered only when the logic module proves it paged
+  // from offset 0 (a mixed-generation logic that ignores offset
+  // would re-show the first page) and facilities remain.
+  const canContinue = Boolean(continuation) && result.offset === 0 && facilityTotal > groups.length;
+  if (canContinue) {
+    browseContinuation = {
+      ...continuation,
+      scope,
+      total: result.total,
+      facilityTotal,
+      shownFacilities: groups.length,
+      shownDesignations,
+    };
+  }
   setStatus(
     els.resultsSummary,
-    `距離不明の一覧（最寄り検索ではありません）: ${scope}で「${query}」に一致した${facilityTotal.toLocaleString("ja-JP")}か所（指定${result.total.toLocaleString("ja-JP")}件）のうち${groups.length.toLocaleString("ja-JP")}か所（指定${shownDesignations.toLocaleString("ja-JP")}件）を、市区町村・施設名の順に表示しています。表示上限は施設単位で、表示した施設の指定明細は上限で切りません。${remainder > 0 ? `残り${remainder.toLocaleString("ja-JP")}か所は表示上限のため表示していません。区名・施設名や災害種別で絞り込んでください。` : ""}現在地からの距離や近さの順序は分かりません。備考・受入対象者などの条件は指定ごとに表示します。記載なし・未収録は条件がないことや開設中を意味しません。実際の避難経路・開設状況は自治体の公式情報を確認してください。`,
+    browseSummaryText({
+      scope, query, facilityTotal, total: result.total,
+      shownFacilities: groups.length, shownDesignations, canContinue,
+    }),
   );
   groups.forEach((group, i) => {
-    const li = document.createElement("li");
-    if (group.members.length === 1) {
-      renderDesignation(li, group.members[0], i + 1);
-    } else {
-      const details = document.createElement("details");
-      const summary = document.createElement("summary");
-      summary.textContent = `${i + 1}. ${group.name}（条件に合う指定 ${group.members.length}件）`;
-      const groupLabel = document.createElement("span");
-      groupLabel.className = "result-nearest";
-      // Same contract as the GPS list: stated conditions of every
-      // designation stay visible in the heading, bound to their
-      // designation only in the detail below; distance stays
-      // unknown, never a nearest claim.
-      const groupConditions = groupConditionsSummaryLabel(group.members);
-      groupLabel.textContent =
-        `住所：${group.address || group.members[0].address || "住所不明"}／距離不明（現在地からの距離は分かりません）` +
-        (groupConditions
-          ? `／指定ごとの条件（どの指定の条件かは明細で確認）：${groupConditions}`
-          : "");
-      summary.append(groupLabel);
-      const entries = document.createElement("ul");
-      for (const hit of group.members) {
-        const entry = document.createElement("li");
-        renderDesignation(entry, hit, null);
-        entries.append(entry);
-      }
-      details.append(summary, entries);
-      li.append(details);
-    }
-    els.results.append(li);
+    els.results.append(renderBrowseGroup(group, i));
   });
+  updateBrowseMoreButton();
+}
+
+/**
+ * Append the next facility page of the current browse list. The
+ * continuation snapshot (records, query, filters, generation, input
+ * snapshot) must still match exactly; any drift refuses the append
+ * instead of mixing generations, and the totals/offset returned by
+ * the logic module are re-verified before anything is shown.
+ */
+function onBrowseMore() {
+  const cont = browseContinuation;
+  if (!cont) return;
+  const currentSnapshot = [
+    els.browseQuery.value.trim(), els.prefecture.value,
+    els.disasterType.value, String(!SHELTERS_ONLY && !!els.petOnly?.checked), els.limit.value,
+  ].join("|");
+  if (cont.generation !== searchGeneration || cont.inputSnapshot !== currentSnapshot) {
+    clearBrowseContinuation();
+    setStatus(els.browseStatus, "入力が変わったため、続きは表示しません。一覧を見直してください。", true);
+    return;
+  }
+  let result;
+  try {
+    result = browseRecords(cont.records, {
+      query: cont.query,
+      disasterType: cont.disasterType || undefined,
+      limit: cont.pageSize,
+      offset: cont.shownFacilities,
+      petAccompanied: cont.petOnly,
+      petRecords: cont.petRecords,
+    });
+  } catch (e) {
+    clearBrowseContinuation();
+    setStatus(els.browseStatus, `続きを表示できませんでした: ${e.message}。一覧を見直してください。`, true);
+    return;
+  }
+  if (
+    !Array.isArray(result.groups) || result.groups.length === 0 ||
+    result.offset !== cont.shownFacilities ||
+    result.total !== cont.total || result.facilityTotal !== cont.facilityTotal
+  ) {
+    clearBrowseContinuation();
+    setStatus(els.browseStatus, "続きの照合ができないため表示しません。本体を更新するか、一覧を見直してください。", true);
+    return;
+  }
+  result.groups.forEach((group, i) => {
+    els.results.append(renderBrowseGroup(group, cont.shownFacilities + i));
+  });
+  cont.shownFacilities += result.groups.length;
+  cont.shownDesignations += result.groups.reduce((sum, group) => sum + group.members.length, 0);
+  const remainder = cont.facilityTotal - cont.shownFacilities;
+  setStatus(
+    els.resultsSummary,
+    browseSummaryText({
+      scope: cont.scope, query: cont.query, facilityTotal: cont.facilityTotal,
+      total: cont.total, shownFacilities: cont.shownFacilities,
+      shownDesignations: cont.shownDesignations, canContinue: remainder > 0,
+    }),
+  );
+  if (remainder <= 0) browseContinuation = null;
+  updateBrowseMoreButton();
 }
 
 /**
@@ -1215,6 +1338,7 @@ export function renderBrowseResults(result, prefName, disasterTypeId, petOnly, q
  */
 async function onBrowse() {
   supersedePendingGeolocation();
+  clearBrowseContinuation();
   const generation = ++searchGeneration;
   setStatus(els.browseStatus, "");
   const query = els.browseQuery.value.trim();
@@ -1257,14 +1381,25 @@ async function onBrowse() {
       loadPetData();
     }
     if (superseded()) return;
+    const petRecords = petData.state === "ready" ? petData.records : null;
     const result = browseRecords(data.records, {
       query,
       disasterType: els.disasterType.value || undefined,
       limit: Number(els.limit.value),
+      offset: 0,
       petAccompanied: petOnly,
-      petRecords: petData.state === "ready" ? petData.records : null,
+      petRecords,
     });
-    renderBrowseResults(result, data.prefecture, els.disasterType.value, petOnly, query);
+    renderBrowseResults(result, data.prefecture, els.disasterType.value, petOnly, query, {
+      records: data.records,
+      query,
+      disasterType: els.disasterType.value,
+      petOnly,
+      petRecords,
+      pageSize: Number(els.limit.value),
+      generation,
+      inputSnapshot,
+    });
     if (!SHELTERS_ONLY && !petOnly && petData.state !== "ready") {
       setStatus(
         els.browseStatus,
@@ -1703,6 +1838,7 @@ function init() {
   els.includeInlandFlood?.addEventListener("change", invalidateHazardResults);
   els.search.addEventListener("click", onSearch);
   els.browse.addEventListener("click", onBrowse);
+  els.browseMore?.addEventListener("click", onBrowseMore);
   els.browseQuery.addEventListener("input", () => {
     invalidateSearchResults();
     setStatus(els.browseStatus, "");

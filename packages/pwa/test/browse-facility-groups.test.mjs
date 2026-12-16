@@ -140,3 +140,46 @@ test("qualified address ward can differ from the designation owner without mergi
     assert.deepEqual(browseRecords(input, {query}).hits.map(r => r.commonId), ["E2820300087121"], query);
   }
 });
+
+test("browse offset pages facilities without duplicates, skips, or splitting", () => {
+  const all = browseRecords(records, { query: "横浜市", limit: 100 });
+  assert.equal(all.offset, 0);
+  const paged = [];
+  for (let offset = 0; offset < all.facilityTotal; offset += 1) {
+    const page = browseRecords(records, { query: "横浜市", limit: 1, offset });
+    assert.equal(page.offset, offset);
+    assert.equal(page.total, all.total);
+    assert.equal(page.facilityTotal, all.facilityTotal);
+    assert.equal(page.groups.length, 1);
+    // A shown facility keeps every designation on its page.
+    assert.equal(page.hits.length, page.groups[0].members.length);
+    paged.push(page.groups[0]);
+  }
+  assert.deepEqual(
+    paged.map((g) => [g.name, g.address, g.members.map((m) => m.commonId)]),
+    all.groups.map((g) => [g.name, g.address, g.members.map((m) => m.commonId)]),
+    "pages concatenate to the single-page order",
+  );
+  // Offset past the end clamps and shows nothing; junk offsets are 0.
+  const past = browseRecords(records, { query: "横浜市", limit: 10, offset: 999 });
+  assert.equal(past.offset, all.facilityTotal);
+  assert.equal(past.groups.length, 0);
+  for (const offset of [-1, Number.NaN, "2"]) {
+    assert.equal(browseRecords(records, { query: "横浜市", limit: 1, offset }).offset, 0);
+  }
+});
+
+test("bundled ward browse pages concatenate to the wide-limit order", () => {
+  const file = JSON.parse(
+    readFileSync(join(here, "../../data/data/14.json"), "utf8"),
+  );
+  const { records: bundled } = parsePrefectureData(file);
+  const wide = browseRecords(bundled, { query: "港北区", limit: 30 });
+  const paged = [0, 10, 20].flatMap(
+    (offset) => browseRecords(bundled, { query: "港北区", limit: 10, offset }).groups,
+  );
+  assert.deepEqual(
+    paged.map((g) => [g.name, g.address, g.members.length]),
+    wide.groups.map((g) => [g.name, g.address, g.members.length]),
+  );
+});
