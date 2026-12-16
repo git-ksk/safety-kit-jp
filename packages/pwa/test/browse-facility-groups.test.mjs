@@ -378,3 +378,49 @@ test("spaced town part browses by ward/municipality only when a bundled address 
   // widening.
   assert.equal(browseRecords(hokkaido, { query: "夕張市 南部青葉町" }).total, 0);
 });
+
+test("spaced address evidence must start at the physical locality, and exact facility tokens still narrow", () => {
+  const fixture = [
+    parseRow([1, "梅田", "大阪府大阪市北区梅田1", 34.7, 135.5, 0, "大阪市", "one"], "大阪府"),
+    parseRow([1, "別施設", "大阪府大阪市北区同心1", 34.7, 135.5, 0, "大阪市", "two"], "大阪府"),
+    parseRow([1, "実在施設", "大阪府大阪市北区同心2（大阪市北区架空町1）", 34.7, 135.5, 0, "大阪市", "three"], "大阪府"),
+  ];
+  const query = (query) => browseRecords(fixture, { addressAssist: true, query });
+  assert.deepEqual(query("大阪市 北区 梅田").hits.map((h) => h.commonId), ["one"]);
+  assert.equal(query("大阪市 北区 梅田").townPartIgnored, false);
+  assert.equal(query("大阪市 北区 梅田 1").total, 0, "a block number cannot hide a facility-name conflict");
+  assert.equal(query("大阪市 北区 架空町").total, 0);
+  for (const block of ["3-1-30", "3丁目1番30号", "３－１－３０"]) {
+    assert.equal(query("大阪市 北区 同心 " + block).total, 3, block);
+  }
+  assert.equal(query("大阪市 北区 同心 3丁目未確定").total, 0);
+});
+
+test("spaced town evidence is never borrowed from a different ward with a matching suffix", () => {
+  const file = JSON.parse(
+    readFileSync(join(here, "../../data/data/27.json"), "utf8"),
+  );
+  const { records: bundled } = parsePrefectureData(file);
+  const wrongWard = browseRecords(bundled, { addressAssist: true, query: "淀川区 淡路" });
+  const exactWard = browseRecords(bundled, { addressAssist: true, query: "東淀川区 淡路" });
+  assert.equal(wrongWard.townPartIgnored, false);
+  assert.ok(wrongWard.hits.every((h) => h.name.includes("淡路")));
+  assert.ok(exactWard.total > 0);
+  assert.equal(exactWard.townPartIgnored, true);
+  assert.ok(exactWard.hits.every((h) => h.address.includes("東淀川区")));
+});
+
+test("a corroborated divided town beats its shorter prefix and can end in a facility word", () => {
+  for (const [code, query] of [
+    ["01", "札幌市 西区 西野 一条"],
+    ["27", "大阪市 天王寺区 四天王寺"],
+  ]) {
+    const file = JSON.parse(
+      readFileSync(join(here, "../../data/data/" + code + ".json"), "utf8"),
+    );
+    const { records: bundled } = parsePrefectureData(file);
+    const result = browseRecords(bundled, { addressAssist: true, query });
+    assert.ok(result.total > 0, query);
+    assert.equal(result.townPartIgnored, true, query);
+  }
+});
