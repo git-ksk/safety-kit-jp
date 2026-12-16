@@ -1126,7 +1126,7 @@ async function onSearch() {
  * and the summary says so, so a distance-unknown list can never be
  * mistaken for "nearest shelters".
  */
-function renderBrowseResults(result, prefName, disasterTypeId, petOnly, query) {
+export function renderBrowseResults(result, prefName, disasterTypeId, petOnly, query) {
   els.results.replaceChildren();
   clearSchematicMap();
   const typeLabel = DISASTER_TYPES.find((t) => t.id === disasterTypeId)?.label;
@@ -1134,6 +1134,29 @@ function renderBrowseResults(result, prefName, disasterTypeId, petOnly, query) {
     ? `${prefName}・${typeLabel}に指定された指定緊急避難場所`
     : `${prefName}の指定緊急避難場所・指定避難所`;
   const scope = petOnly ? `${baseScope}のうち公式出典でペット同行可と確認できた場所` : baseScope;
+  // A mixed cache generation can return old designation-limited hits.
+  if (!Array.isArray(result.groups)) {
+    const remaining = Math.max(0, result.total - result.hits.length);
+    const counts = result.total
+      ? "一致した指定" + result.total + "件のうち" + result.hits.length + "件を表示。"
+      : "一致する指定は見つかりませんでした。安全な場所が無いという意味ではありません。";
+    const truncation = remaining
+      ? "残り" + remaining + "指定は未表示です。同じ施設の指定や条件が一部表示されない場合があります。"
+      : "";
+    setStatus(els.resultsSummary,
+      "距離不明の一覧（最寄り検索ではありません）: " + scope + "で「" + query + "」: " +
+      counts + truncation + "旧版の検索処理のため区名照合・施設単位表示は未対応です。" +
+      "本体を更新するか、市名・施設名で再検索してください。指定の記載なしは条件がないことを意味しません。" +
+      "実際の開設状況・避難経路は自治体の公式情報を確認してください。",
+      !result.total,
+    );
+    result.hits.forEach((hit, i) => {
+      const li = document.createElement("li");
+      renderDesignation(li, hit, i + 1);
+      els.results.append(li);
+    });
+    return;
+  }
   if (result.total === 0) {
     setStatus(
       els.resultsSummary,
@@ -1142,13 +1165,43 @@ function renderBrowseResults(result, prefName, disasterTypeId, petOnly, query) {
     );
     return;
   }
+  const { groups, facilityTotal } = result;
+  const shownDesignations = groups.reduce((sum, group) => sum + group.members.length, 0);
+  const remainder = facilityTotal - groups.length;
   setStatus(
     els.resultsSummary,
-    `距離不明の一覧（最寄り検索ではありません）: ${scope}で「${query}」に一致した${result.total.toLocaleString("ja-JP")}件のうち${result.hits.length.toLocaleString("ja-JP")}件を、市区町村・施設名の順に指定ごとに表示しています。現在地からの距離や近さの順序は分かりません。備考・受入対象者などの条件は指定ごとに表示します。記載なし・未収録は条件がないことや開設中を意味しません。実際の避難経路・開設状況は自治体の公式情報を確認してください。`,
+    `距離不明の一覧（最寄り検索ではありません）: ${scope}で「${query}」に一致した${facilityTotal.toLocaleString("ja-JP")}か所（指定${result.total.toLocaleString("ja-JP")}件）のうち${groups.length.toLocaleString("ja-JP")}か所（指定${shownDesignations.toLocaleString("ja-JP")}件）を、市区町村・施設名の順に表示しています。表示上限は施設単位で、表示した施設の指定明細は上限で切りません。${remainder > 0 ? `残り${remainder.toLocaleString("ja-JP")}か所は表示上限のため表示していません。区名・施設名や災害種別で絞り込んでください。` : ""}現在地からの距離や近さの順序は分かりません。備考・受入対象者などの条件は指定ごとに表示します。記載なし・未収録は条件がないことや開設中を意味しません。実際の避難経路・開設状況は自治体の公式情報を確認してください。`,
   );
-  result.hits.forEach((hit, i) => {
+  groups.forEach((group, i) => {
     const li = document.createElement("li");
-    renderDesignation(li, hit, i + 1);
+    if (group.members.length === 1) {
+      renderDesignation(li, group.members[0], i + 1);
+    } else {
+      const details = document.createElement("details");
+      const summary = document.createElement("summary");
+      summary.textContent = `${i + 1}. ${group.name}（条件に合う指定 ${group.members.length}件）`;
+      const groupLabel = document.createElement("span");
+      groupLabel.className = "result-nearest";
+      // Same contract as the GPS list: stated conditions of every
+      // designation stay visible in the heading, bound to their
+      // designation only in the detail below; distance stays
+      // unknown, never a nearest claim.
+      const groupConditions = groupConditionsSummaryLabel(group.members);
+      groupLabel.textContent =
+        `住所：${group.address || group.members[0].address || "住所不明"}／距離不明（現在地からの距離は分かりません）` +
+        (groupConditions
+          ? `／指定ごとの条件（どの指定の条件かは明細で確認）：${groupConditions}`
+          : "");
+      summary.append(groupLabel);
+      const entries = document.createElement("ul");
+      for (const hit of group.members) {
+        const entry = document.createElement("li");
+        renderDesignation(entry, hit, null);
+        entries.append(entry);
+      }
+      details.append(summary, entries);
+      li.append(details);
+    }
     els.results.append(li);
   });
 }

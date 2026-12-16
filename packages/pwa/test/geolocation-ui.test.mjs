@@ -44,7 +44,7 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   } });
   globalThis.fetch = async (url) => { requests.push(url); return { ok: false, status: 404 }; };
 
-  await import("../public/app.js");
+  const { renderBrowseResults } = await import("../public/app.js");
   assert.equal(el("prefecture").value, "01");
   // Offline readiness (PWA-UX-2): with no Cache Storage / service
   // worker in this harness, both the app shell and the prefecture
@@ -90,13 +90,26 @@ test("GPS requires renewed prefecture selection without deleting the saved choic
   await el("browse-query").emit("input");
   await el("browse").emit("click");
   assert.match(el("results-summary").textContent, /距離不明の一覧（最寄り検索ではありません）/);
-  assert.match(el("results-summary").textContent, /一致した1件のうち1件/);
+  assert.match(el("results-summary").textContent, /一致した1か所（指定1件）のうち1か所（指定1件）/);
   assert.equal(el("results").childElementCount, 1);
   assert.match(el("results").children[0].children[1].textContent, /距離不明/);
   assert.ok(requests.every((url) => String(url).startsWith("data/")),
     "browse query must not leave the device");
   assert.ok(!requests.some((url) => String(url).includes("札幌")));
   globalThis.fetch = async (url) => { requests.push(url); return { ok: false, status: 404 }; };
+
+  const oldHit = { name: "試験小学校", address: "札幌市中央区1-1",
+    kind: "shelter", distanceKm: null, disasterMask: 0, pet: { status: "unknown" } };
+  renderBrowseResults({total: 13, hits: Array(10).fill(oldHit)}, "北海道", "", false, "試験小学校");
+  const oldSummary = el("results-summary").textContent;
+  assert.match(oldSummary, /指定13件のうち10件/);
+  assert.match(oldSummary, /残り3指定は未表示/);
+  assert.match(oldSummary, /区名照合・施設単位表示は未対応/);
+  assert.doesNotMatch(oldSummary, /か所|指定明細は上限で切りません/);
+  assert.equal(el("results").childElementCount, 10);
+  renderBrowseResults({total: 0, hits: []}, "北海道", "", false, "中央区");
+  assert.match(el("results-summary").textContent, /区名照合・施設単位表示は未対応/);
+  assert.equal(el("results").childElementCount, 0);
 
   // Timeout: same fallback guidance, selection untouched.
   await el("geolocate").emit("click");
