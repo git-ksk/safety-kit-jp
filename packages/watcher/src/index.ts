@@ -6086,18 +6086,29 @@ export interface PollOutcome {
    * (watchLoop cycle summary, CLI `watch --once`): report time
    * (absent when neither the bulletin nor its attribution carries
    * a parseable one -- freshness is then unknown, never zero),
-   * retrieval time, and why municipality-level status is unknown
+   * retrieval time, the bulletin source name/URL, and why
+   * municipality-level status is unknown
    * when the bulletin carried no usable municipality block
    * (absent when municipality data was present). Present whenever
    * the warnings fetch succeeded, even when the cycle degraded
-   * (e.g. a municipality watch that could not be verified):
-   * warningsCount 0 with municipalityUnknown set is unknown, not
-   * an all-clear. Absent when the warnings fetch failed.
+   * (e.g. a municipality watch that could not be verified), and
+   * also when core fetched the bulletin but rejected it for a
+   * municipality watch because its block or geographic codes were
+   * unprovable (including when all attempted sources fail; the bulletin
+   * source/times are still attributable and warnings stays in
+   * failedSources). warningsCount 0 with municipalityUnknown set
+   * is unknown, not an all-clear. Absent when the warnings fetch
+   * failed without a fetched bulletin.
    */
   warningsBulletin?: {
     reportDateTime?: string;
     retrievedAt: string;
+    /** Source name/URL of the fetched bulletin (pollOnce sets both). */
+    sourceName?: string;
+    sourceUrl?: string;
     municipalityUnknown?: string;
+    /** The available bulletin's geographic scope could not be verified. */
+    scopeUnconfirmed?: true;
   };
   quakesCount: number;
 }
@@ -6635,6 +6646,38 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         "are not advanced this cycle, tsunami/typhoons still diff/notify",
     );
   }
+  // For these reasons core successfully parsed the warning bulletin
+  // but could not prove municipality coverage. Keep attribution even
+  // when there is no other usable source to advance the cycle.
+  const warningRejection = !warningsRes.ok ? warningsRes.error.code : undefined;
+  const scopeUnconfirmed = warningRejection === "area-code-missing" ||
+    warningRejection === "municipality-code-missing";
+  const rejectedWarningsBulletin: PollOutcome["warningsBulletin"] =
+    !warningsRes.ok && warningsRes.source &&
+      (warningRejection === "municipality-unavailable" || scopeUnconfirmed)
+      ? (() => {
+          const { name, url, retrievedAt, publishedAt } = warningsRes.source;
+          const prefix = "municipality-level warnings unavailable: ";
+          const suffix = "。市町村単位の警報・注意報は不明であり、";
+          const message = warningsRes.error.message;
+          const candidate =
+            message.startsWith(prefix) && message.includes(suffix)
+              ? message.slice(prefix.length, message.indexOf(suffix))
+              : undefined;
+          return {
+            ...(publishedAt !== undefined && Number.isFinite(Date.parse(publishedAt))
+              ? { reportDateTime: publishedAt }
+              : {}),
+            retrievedAt,
+            sourceName: name,
+            sourceUrl: url,
+            ...(scopeUnconfirmed
+              ? { scopeUnconfirmed: true as const }
+              : { municipalityUnknown: isWarningMunicipalityReason(candidate)
+                  ? candidate : "集約通報の市町村等ブロックが使えません" }),
+          };
+        })()
+      : undefined;
   // Every attempted source failed (a throttled typhoon check is not
   // attempted): skip the cycle with the state untouched, including
   // typhoonsCheckedAt, so the next cycle retries everything.
@@ -6657,6 +6700,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       errors,
       typhoonCheck,
       nextState: options.prev,
+      ...(rejectedWarningsBulletin ? { warningsBulletin: rejectedWarningsBulletin } : {}),
       warningsCount: 0,
       quakesCount: 0,
     };
@@ -7371,6 +7415,27 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       ? { ...source, publishedAt: reportDateTime }
       : source;
   })() : undefined;
+  // A municipality watch on a bulletin without a usable
+  // municipality block comes back from core as a
+  // municipality-unavailable error, not an ok Result: the
+  // bulletin was fetched, so its source and report/retrieval
+  // times still belong in the outcome (presenters must be able
+  // to attribute the unknown), even though no warning state
+  // advances and warnings stays a failed source.
+  const outcomeWarningsBulletin: PollOutcome["warningsBulletin"] =
+    warningAttribution
+      ? {
+          ...(warningAttribution.publishedAt !== undefined
+            ? { reportDateTime: warningAttribution.publishedAt }
+            : {}),
+          retrievedAt: warningAttribution.retrievedAt,
+          sourceName: warningAttribution.name,
+          sourceUrl: warningAttribution.url,
+          ...(warningsMunicipalityUnknown !== undefined
+            ? { municipalityUnknown: warningsMunicipalityUnknown }
+            : {}),
+        }
+      : rejectedWarningsBulletin;
   const events: WatchEvent[] = [];
   if (warningsUsable && warningAttribution) {
     events.push(
@@ -8111,18 +8176,8 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         }
       : {}),
     warningsCount: warningsUsable ? warnings.length : 0,
-    ...(warningAttribution
-      ? {
-          warningsBulletin: {
-            ...(warningAttribution.publishedAt !== undefined
-              ? { reportDateTime: warningAttribution.publishedAt }
-              : {}),
-            retrievedAt: warningAttribution.retrievedAt,
-            ...(warningsMunicipalityUnknown !== undefined
-              ? { municipalityUnknown: warningsMunicipalityUnknown }
-              : {}),
-          },
-        }
+    ...(outcomeWarningsBulletin
+      ? { warningsBulletin: outcomeWarningsBulletin }
       : {}),
     ...(Object.keys(warningsRetained).length > 0
       ? { warningsUnconfirmedCount: Object.keys(warningsRetained).length }
@@ -8132,20 +8187,62 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
 }
 
 /**
- * Cycle-summary fragment naming the warnings bulletin's age and
- * municipality-level partiality, so a resident watch log line
- * with warnings=0 from an old or municipality-less bulletin
- * never reads as a current all-clear. Age is report time ->
- * retrieval time (individual warning expiry is not determined);
- * a future or missing report time is freshness unknown, never a
- * negative or zero age. Empty when no bulletin was fetched (the
- * summary already shows warnings=unknown then).
+ * One-line-safe source name for the cycle summary: an injected
+ * fetcher's attribution must not forge extra log lines.
+ */
+function logSafeSourceName(name: string | undefined): string {
+  const collapsed = (name ?? "")
+    .replace(/[\u0000-\u001f\u007f"]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return collapsed
+    ? `"${[...collapsed].slice(0, 80).join("")}"`
+    : "unknown";
+}
+
+/** Source URL for the cycle summary; anything else is unknown. */
+function logSafeSourceUrl(url: string | undefined): string {
+  if (url === undefined || /[\s\u0000-\u001f\u007f]/.test(url)) {
+    return "unknown(invalid source url)";
+  }
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "http:" || parsed.protocol === "https:"
+      ? url
+      : "unknown(invalid source url)";
+  } catch {
+    return "unknown(invalid source url)";
+  }
+}
+
+/** Timestamp for the cycle summary; unparseable is unknown. */
+function logSafeTimestamp(value: string | undefined): string {
+  return value !== undefined &&
+    Number.isFinite(Date.parse(value)) &&
+    !/[\s\u0000-\u001f\u007f]/.test(value)
+    ? value
+    : "unknown";
+}
+
+/**
+ * Cycle-summary fragment naming the warnings bulletin's age,
+ * source, report/retrieval times, and municipality-level
+ * partiality, so a resident watch log line with warnings=0 and
+ * no notifications still shows which bulletin that zero came
+ * from and never reads as a current all-clear. Age is report
+ * time -> retrieval time (individual warning expiry is not
+ * determined, and the line says so); a future or missing report
+ * time is freshness unknown, never a negative or zero age.
+ * Empty when no bulletin was fetched (the summary already shows
+ * warnings=unknown then).
  */
 function warningsBulletinSummary(outcome: PollOutcome): string {
   const bulletin = outcome.warningsBulletin;
   if (!bulletin) return "";
-  const reportMs = Date.parse(bulletin.reportDateTime ?? "");
-  const retrievedMs = Date.parse(bulletin.retrievedAt);
+  const reported = logSafeTimestamp(bulletin.reportDateTime);
+  const retrieved = logSafeTimestamp(bulletin.retrievedAt);
+  const reportMs = Date.parse(reported);
+  const retrievedMs = Date.parse(retrieved);
   let age: string;
   if (!Number.isFinite(reportMs) || !Number.isFinite(retrievedMs)) {
     age = "unknown(no report time)";
@@ -8167,6 +8264,14 @@ function warningsBulletinSummary(outcome: PollOutcome): string {
   }
   return (
     ` warnings-bulletin-age=${age}` +
+    ` warnings-source=${logSafeSourceName(bulletin.sourceName)}` +
+    ` ${logSafeSourceUrl(bulletin.sourceUrl)}` +
+    ` warnings-reported=${reported}` +
+    ` warnings-retrieved=${retrieved}` +
+    " (individual warning expiry not determined)" +
+    (bulletin.scopeUnconfirmed
+      ? " (warning area scope unconfirmed: missing geographic code; not an all-clear)"
+      : "") +
     (bulletin.municipalityUnknown !== undefined
       ? " (municipality-level unknown; not an all-clear)"
       : "")
@@ -8296,6 +8401,8 @@ export async function watchLoop(
           }
         }
       }
+    } else if (outcome.warningsBulletin) {
+      log(`[watch] cycle ${cycles}: warnings=unknown${warningsBulletinSummary(outcome)} (all attempted sources unusable; state unchanged)`);
     }
     if (options.maxCycles !== undefined && cycles >= options.maxCycles) break;
     if (options.signal?.aborted) break;

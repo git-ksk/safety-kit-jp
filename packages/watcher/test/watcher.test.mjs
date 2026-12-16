@@ -530,6 +530,54 @@ test("pollOnce: all sources failing skips cycle and keeps state", async () => {
   assert.equal(outcome.events.length, 0);
   assert.equal(outcome.nextState, prev);
   assert.equal(outcome.errors.length, 4);
+  assert.equal(outcome.warningsBulletin, undefined);
+});
+
+test("B4: rejected but fetched warnings retain provenance through full and partial failures", async () => {
+  const { nextState: prev } = await pollOnce({
+    prev: null, sinks: [], municipality: "横浜市", log: () => {},
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([quake1]),
+    fetchTsunami: failFetch(), fetchTyphoons: failFetch(),
+  });
+  const reportDateTime = "2026-12-09T08:30:00+09:00";
+  const retrievedAt = "2026-12-09T11:00:00+09:00";
+  for (const code of ["municipality-unavailable", "area-code-missing", "municipality-code-missing"]) {
+    const scope = code !== "municipality-unavailable";
+    const logs = [];
+    const options = {
+      municipality: "横浜市", sinks: [createStdoutSink(() => assert.fail("must not notify"))],
+      log: (line) => logs.push(line),
+      fetchWarnings: async () => ({
+        ok: false, error: { kind: "not-found", code, message: "scope unavailable" },
+        source: { ...warnSource, publishedAt: reportDateTime, retrievedAt },
+        disclaimer: "test",
+      }),
+      fetchQuakes: failFetch(), fetchTsunami: failFetch(), fetchTyphoons: failFetch(),
+    };
+    const out = await pollOnce({ ...options, prev });
+    assert.equal(out.status, "fetch-failed");
+    assert.equal(out.nextState, prev);
+    assert.equal(out.events.length, 0);
+    assert.equal(out.warningsBulletin.reportDateTime, reportDateTime);
+    assert.equal(out.warningsBulletin.retrievedAt, retrievedAt);
+    assert.equal(out.warningsBulletin.scopeUnconfirmed, scope ? true : undefined);
+    assert.equal(out.warningsBulletin.municipalityUnknown !== undefined, !scope);
+
+    const partial = await pollOnce({ ...options, prev, fetchQuakes: okQuakes([quake1]) });
+    assert.equal(partial.status, "partial");
+    assert.ok(partial.failedSources.includes("warnings"));
+    assert.deepEqual(partial.warningsBulletin, out.warningsBulletin);
+    assert.ok(partial.events.every((event) => !event.kind.startsWith("warning-")));
+
+    await watchLoop({ ...options, maxCycles: 1, intervalSec: 60 });
+    const summary = logs.filter((line) => line.includes("cycle 1:"));
+    assert.equal(summary.length, 1);
+    assert.match(summary[0], /warnings=unknown warnings-bulletin-age=~2h30m/);
+    assert.match(summary[0], /warnings-source="気象庁" https:\/\/example\.invalid\/bulletin\.xml/);
+    assert.match(summary[0], /individual warning expiry not determined/);
+    assert.equal(summary[0].includes("warning area scope unconfirmed"), scope);
+  }
 });
 
 test("pollOnce: configuration error suppresses warnings/quakes, tsunami still advances", async () => {
@@ -7652,6 +7700,8 @@ test("B4 slice 7: pollOnce stamps municipality-unknown and outcome bulletin; cle
   assert.deepEqual(first.warningsBulletin, {
     reportDateTime: "2026-12-09T08:30:00+09:00",
     retrievedAt: "2026-12-09T11:00:00+09:00",
+    sourceName: "気象庁",
+    sourceUrl: "https://example.invalid/bulletin.xml",
     municipalityUnknown: "集約通報に市町村等ブロックがありません",
   });
   const issued = delivered.find((e) => e.kind === "warning-new");
@@ -7733,6 +7783,48 @@ test("B4 slice 7: pollOnce stamps municipality-unknown and outcome bulletin; cle
     malformedReason.warningsBulletin.municipalityUnknown,
     "集約通報に市町村等ブロックがありません",
   );
+
+  // B4 slice 9: the real core path for a municipality watch on a
+  // partial bulletin is a municipality-unavailable error, not an
+  // ok Result. The fetched bulletin's source/times still reach
+  // the outcome; warnings stays a failed source and no warning
+  // event is emitted.
+  const coreDegraded = await pollOnce({
+    prev: null,
+    sinks,
+    municipality: "横浜市",
+    fetchWarnings: async () => ({
+      ok: false,
+      error: {
+        kind: "not-found",
+        code: "municipality-unavailable",
+        message:
+          "municipality-level warnings unavailable: " +
+          "集約通報に市町村等ブロックがありません" +
+          "。市町村単位の警報・注意報は不明であり、" +
+          "警報がないことを意味しません（予報区単位の結果で代用しません）",
+      },
+      source: {
+        ...warnSource,
+        publishedAt: "2026-12-09T08:30:00+09:00",
+        retrievedAt: "2026-12-09T11:00:00+09:00",
+      },
+      disclaimer: "test",
+    }),
+    fetchQuakes: okQuakes([]),
+  });
+  assert.ok(coreDegraded.failedSources.includes("warnings"));
+  assert.deepEqual(coreDegraded.warningsBulletin, {
+    reportDateTime: "2026-12-09T08:30:00+09:00",
+    retrievedAt: "2026-12-09T11:00:00+09:00",
+    sourceName: "気象庁",
+    sourceUrl: "https://example.invalid/bulletin.xml",
+    municipalityUnknown: "集約通報に市町村等ブロックがありません",
+  });
+  assert.equal(
+    coreDegraded.events.filter((e) => e.kind.startsWith("warning-")).length,
+    0,
+  );
 });
 
 test("warning event and summary share bulletin time, or both show unknown on conflict", async () => {
@@ -7791,6 +7883,16 @@ test("B4 slice 7: watchLoop cycle summary shows bulletin age and municipality un
   // labelled as such, never a bare all-clear.
   assert.match(cycle, /warnings=0 warnings-bulletin-age=~1d2h/);
   assert.match(cycle, /municipality-level unknown; not an all-clear/);
+  // B4 slice 9: a cycle with no notifications still names the
+  // bulletin source, report/retrieval times, and that individual
+  // warning expiry is not determined.
+  assert.match(
+    cycle,
+    /warnings-source="気象庁" https:\/\/example\.invalid\/bulletin\.xml/,
+  );
+  assert.match(cycle, /warnings-reported=2026-12-08T08:30:00\+09:00/);
+  assert.match(cycle, /warnings-retrieved=2026-12-09T11:00:00\+09:00/);
+  assert.match(cycle, /individual warning expiry not determined/);
 
   // Future report time: freshness unknown in the summary too.
   const futureLogs = [];
@@ -7821,4 +7923,41 @@ test("B4 slice 7: watchLoop cycle summary shows bulletin age and municipality un
   const futureCycle = futureLogs.find((line) => line.includes("cycle 1:"));
   assert.match(futureCycle, /warnings-bulletin-age=unknown\(future report time\)/);
   assert.doesNotMatch(futureCycle, /municipality-level unknown/);
+  assert.match(futureCycle, /warnings-reported=2026-12-10T08:30:00\+09:00/);
+  assert.match(futureCycle, /individual warning expiry not determined/);
+
+  // A malformed injected source attribution cannot forge log
+  // lines or pass an unusable URL off as the bulletin source.
+  const forgedLogs = [];
+  const forged = await watchLoop({
+    sinks: [createStdoutSink(() => {})],
+    maxCycles: 1,
+    intervalSec: 60,
+    log: (line) => forgedLogs.push(line),
+    fetchWarnings: async () => ({
+      ok: true,
+      data: {
+        title: "気象警報・注意報",
+        warnings: [],
+        areas: [{ name: "神奈川県", code: "140000" }],
+        municipalityWarnings: [],
+        municipalities: [{ name: "横浜市", code: "1410030" }],
+        reportDateTime: "2026-12-09T08:30:00+09:00",
+      },
+      source: {
+        ...warnSource,
+        name: "気象庁\n[watch] cycle 99: warnings=0",
+        url: "https://example.invalid/a b",
+        publishedAt: "2026-12-09T08:30:00+09:00",
+        retrievedAt: "2026-12-09T11:00:00+09:00",
+      },
+    }),
+    fetchQuakes: okQuakes([]),
+  });
+  assert.equal(forged.ok, true);
+  const forgedCycle = forgedLogs.find((line) => line.includes("cycle 1:"));
+  assert.ok(forgedCycle, forgedLogs.join("\n"));
+  assert.equal(forgedCycle.includes("\n"), false);
+  assert.match(forgedCycle, /warnings-source="気象庁 \[watch\] cycle 99: warnings=0"/);
+  assert.match(forgedCycle, /unknown\(invalid source url\)/);
 });

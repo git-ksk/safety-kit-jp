@@ -10,6 +10,18 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 
 ### 追加
 
+- 通知のない常駐watchサイクルでも警報電文の出典・発表・取得時刻を
+  確認できるようにした（B4スライス9）。サイクル要約に
+  `warnings-source` / `warnings-reported` / `warnings-retrieved` と
+  個々の警報・注意報の有効期限は判定しない旨を表示し、
+  `PollOutcome.warningsBulletin` に出典名・URLを追加した
+  （追加フィールド）。市町村監視が部分欠落電文で劣化した
+  `watch --once` でも出典行を出す。CLI `warnings --json` は
+  既存キー（ok / data / source / disclaimer）を維持したまま
+  `bulletinFreshness`（取得時点の古さ・鮮度不明の理由・
+  `expiryDetermined: false`）を追加し、電文が使えないエラー時は
+  鮮度を主張しない。
+
 - 警報の予報区＋市町村の両指定で、市町村の絞り込みが予報区の
   都道府県コード一致までであることを core の結果
   （`municipalityFilter.areaConstraint: prefecture-prefix-only`、

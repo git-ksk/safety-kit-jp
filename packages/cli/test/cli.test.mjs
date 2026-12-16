@@ -1086,6 +1086,39 @@ test("watch --once names municipality-unknown on a partial bulletin (B4 slice 7)
     /市町村単位の警報・注意報は不明です（集約通報に市町村等ブロックがありません）/,
   );
   assert.match(r.stdout, /警報・注意報がないことを意味しません/);
+
+  // B4 slice 9: a municipality watch the partial bulletin cannot
+  // verify degrades (no sources.warnings line), but the summary
+  // still names the fetched bulletin's source and times.
+  const degradedState = stateDir(t);
+  const degraded = run(
+    ["watch", "--once", "--dry-run", "--municipality", "横浜市", "--state", degradedState],
+    { scenario: "warnings-no-municipality", env: { SKJ_CLI_TEST_NOW: "2026-12-15T18:30:00+09:00" } },
+  );
+  assert.equal(degraded.status, 1, degraded.stderr);
+  assert.match(
+    degraded.stdout,
+    /出典: 気象庁 https:\/\/www\.data\.jma\.go\.jp\/[^\n]*取得時刻: [^\n]*電文の発表時刻: 2026-12-09T08:30:00\+09:00/,
+  );
+  assert.match(degraded.stdout, /電文の古さ: 発表から取得まで約6日10時間/);
+  assert.match(
+    degraded.stdout,
+    /市町村単位の警報・注意報は不明です（気象庁の集約通報に市町村等ブロックがありません）/,
+  );
+});
+
+test("watch --once: an unusable cycle still attributes a fetched incomplete bulletin", (t) => {
+  const state = stateDir(t);
+  const result = run(
+    ["watch", "--once", "--dry-run", "--municipality", "横浜市", "--state", state],
+    { scenario: "warnings-partial-all-unusable", env: { SKJ_CLI_TEST_NOW: "2026-12-09T11:00:00+09:00" } },
+  );
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /出典: 気象庁 .*電文の発表時刻: 2026-12-09T08:30:00\+09:00/);
+  assert.match(result.stdout, /約2時間30分/);
+  assert.match(result.stdout, /警報・注意報がないことを意味しません/);
+  assert.doesNotMatch(result.stdout, /警報・注意報 0件/);
+  assert.equal(existsSync(state), false);
 });
 
 test("watch --once persists baseline, then diffs new/cleared/quake events", (t) => {
@@ -2110,8 +2143,9 @@ test("watch --once distinguishes stale-only and incomplete typhoon feeds", (t) =
 });
 
 test("--json warnings keeps local zero, unknown municipality, and upstream outage distinct", () => {
-  const query = (municipality, scenario) =>
-    run(["warnings", "--area", "神奈川", "--municipality", municipality, "--json"], { scenario });
+  const query = (municipality, scenario, now = "2026-12-09T11:00:00+09:00") =>
+    run(["warnings", "--area", "神奈川", "--municipality", municipality, "--json"],
+      { scenario, env: { SKJ_CLI_TEST_NOW: now } });
   const known = query("相模原市", "ok");
   assert.equal(known.status, 0);
   const scoped = parseJsonRun(known);
@@ -2126,6 +2160,21 @@ test("--json warnings keeps local zero, unknown municipality, and upstream outag
     item.areaName === "神奈川県" && item.kindName === "大雨警報"));
   assert.match(scoped.source.url, /test_VPWS50\.xml$/);
   assert.equal(scoped.source.publishedAt, "2026-12-09T08:30:00+09:00");
+  // B4 slice 9: bulletin freshness rides along as an additive
+  // field; the existing Result keys keep their meaning, and
+  // individual warning expiry is explicitly not determined.
+  assert.equal(scoped.bulletinFreshness.reportDateTime, "2026-12-09T08:30:00+09:00");
+  assert.equal(scoped.bulletinFreshness.retrievedAt, scoped.source.retrievedAt);
+  assert.equal(scoped.bulletinFreshness.freshness, "known");
+  assert.equal(scoped.bulletinFreshness.ageAtRetrievalMinutes, 150);
+  assert.equal(scoped.bulletinFreshness.expiryDetermined, false);
+  const future = query("相模原市", "ok", "2026-12-09T08:29:00+09:00");
+  assert.equal(future.status, 0);
+  const futureFreshness = parseJsonRun(future).bulletinFreshness;
+  assert.equal(futureFreshness.freshness, "unknown");
+  assert.equal(futureFreshness.freshnessUnknownReason, "future-report-time");
+  assert.equal(futureFreshness.ageAtRetrievalMinutes, null);
+  assert.equal(futureFreshness.expiryDetermined, false);
 
   const noMatch = query("存在しない市", "ok");
   const outage = query("相模原市", "http-error");
@@ -2140,6 +2189,8 @@ test("--json warnings keeps local zero, unknown municipality, and upstream outag
   for (const failure of [unknown, failed]) {
     assert.equal(failure.ok, false);
     assert.equal(Object.hasOwn(failure, "data"), false);
+    // No bulletin was usable, so no freshness is claimed.
+    assert.equal(Object.hasOwn(failure, "bulletinFreshness"), false);
   }
   for (const answer of [scoped, unknown, failed]) {
     assert.match(answer.source.name, /気象庁/);
