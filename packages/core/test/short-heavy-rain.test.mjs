@@ -310,3 +310,23 @@ test('valued ValidDateTime fails closed for VPBS50/VPOA50 record rain only', () 
   assert.equal(decode(insert(legacy, valued)).ok, false);
   assert.equal(decode(insert(legacy, valued).replace('>通常<', '>訓練<')).data.kind, 'non-operational');
 });
+
+test("record-rain validity field uses expanded names without changing Body parsing", () => {
+  const ns = "http://xml.kishou.go.jp/jmaxml1/informationBasis1/";
+  const legacySource = { ...source, url: source.url.replace("VPBS50", "VPOA50") };
+  const insert = (doc, field) => doc.replace("<TargetDateTime>", field + "<TargetDateTime>");
+  for (const [doc, read] of [[xml, result], [legacy, d => readLegacyShortHeavyRainBulletin(d, legacySource, now)]]) {
+    assert.equal(read(insert(doc, `<j:ValidDateTime xmlns:j="${ns}"/>`)).ok, true);
+    const withBinding = doc.replace("<Head ", `<Head xmlns:j="${ns}" `);
+    assert.equal(read(insert(withBinding, "<j:ValidDateTime/>")).ok, true);
+    for (const field of [
+      "<j:ValidDateTime>2023-07-13T14:29:26+09:00</j:ValidDateTime>",
+      "<ValidDateTime/><j:ValidDateTime/>",
+      '<j:ValidDateTime xmlns:j="urn:other"/>',
+      '<j:ValidDateTime xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:nil="true"/>',
+    ]) {
+      const changed = insert(withBinding, field);
+      assert.equal(read(changed).ok, false, field);
+    }
+  }
+});

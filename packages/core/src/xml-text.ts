@@ -69,7 +69,7 @@ export function parseBulletinXml(parser: { parse(xml: string): any }, xml: strin
  * a value, a duplicate element, attributes, or child elements
  * (including a schema:nil form, which is not an official exception
  * for these fields). Absent or a single empty element is the
- * official form and stays accepted. A valued unused field means the
+ * tolerated historical form and stays accepted. A valued unused field means the
  * document is not operating as the bulletin type it claims to be --
  * e.g. a ValidDateTime expiry this parser would otherwise silently
  * ignore while presenting the bulletin as current -- so callers
