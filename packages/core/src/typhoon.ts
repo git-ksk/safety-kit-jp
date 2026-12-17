@@ -285,6 +285,17 @@ function attr(v: unknown, name: string): string | undefined {
   return text((v as Record<string, unknown>)[`@_${name}`]);
 }
 
+/**
+ * Identity/clock fields are plain scalars in the official bulletin
+ * form. text() would also accept a value embedded in an element
+ * carrying attributes or child elements ({"#text": ...}); a
+ * duplicated element parses to an array. Neither is a trustworthy
+ * identity, status, or clock, so only one scalar string counts.
+ */
+function scalarText(v: unknown): string | undefined {
+  return typeof v === "string" && v.length > 0 ? v : undefined;
+}
+
 function parseableDate(v: string | undefined): boolean {
   return v !== undefined && Number.isFinite(Date.parse(v));
 }
@@ -376,7 +387,7 @@ export function parseTyphoonBulletin(
   }
   const report = doc?.Report;
   if (!report) return fail("JMA typhoon bulletin had no Report element");
-  const infoKind = text(report?.Head?.InfoKind);
+  const infoKind = scalarText(report?.Head?.InfoKind);
   if (infoKind !== "台風解析・予報情報（５日予報）") {
     return fail(
       `JMA bulletin InfoKind is not 台風解析・予報情報（５日予報） (got: ${infoKind ?? "none"}); ` +
@@ -440,17 +451,22 @@ export function parseTyphoonBulletin(
       operational ? "typhoon-identity-unverified" : undefined,
     );
   }
-  const title = text(report?.Head?.Title);
+  const title = scalarText(report?.Head?.Title);
   if (!title) return fail("JMA typhoon bulletin had no Head/Title");
-  const reportDateTime = text(report?.Head?.ReportDateTime);
+  const reportDateTime = scalarText(report?.Head?.ReportDateTime);
   if (!parseableDate(reportDateTime)) {
     return fail(
       "JMA typhoon bulletin ReportDateTime is missing or unparseable; " +
         "refusing to present a bulletin of unknown freshness",
     );
   }
-  const targetDateTime = text(report?.Head?.TargetDateTime);
-  if (targetDateTime !== undefined && !parseableDate(targetDateTime)) {
+  // Optional clock: an empty element stays absent, but a present
+  // non-scalar or unparseable value is corrupt, not "no target".
+  const rawTargetDateTime = report?.Head?.TargetDateTime;
+  const targetDateTime =
+    rawTargetDateTime === "" ? undefined : scalarText(rawTargetDateTime);
+  if (rawTargetDateTime !== undefined && rawTargetDateTime !== "" &&
+      !parseableDate(targetDateTime)) {
     return fail("JMA typhoon bulletin TargetDateTime is unparseable");
   }
   const bulletin: TyphoonBulletin = {

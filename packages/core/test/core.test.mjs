@@ -1647,6 +1647,15 @@ test("parseWarningBulletin requires aggregate identity and report time (Q-01)", 
     `<Report>${control(aggregate, "<Status>通常</Status>")}<Head>${published}${reportTime}<InfoKind>気象警報・注意報</InfoKind><InfoKindVersion>9.9_9</InfoKindVersion></Head>${body}</Report>`,
     `<Report>${control(aggregate, "<Status>通常</Status>")}<Head>${published}${reportTime}<InfoKind>気象警報・注意報</InfoKind><InfoKind>気象警報・注意報</InfoKind><InfoKindVersion>1.5_0</InfoKindVersion></Head>${body}</Report>`,
     `<Report>${control(aggregate, "<Status>通常</Status>")}<Head>${published}${reportTime}<InfoKind>気象警報・注意報</InfoKind><InfoKindVersion>1.5_0<Child/></InfoKindVersion></Head>${body}</Report>`,
+    // Q-01 slice 13: identity/clock fields are plain scalars.
+    // A value embedded in an element with attributes or child
+    // elements ({"#text": ...}) is not a trustworthy aggregate
+    // title, operational status, or clock.
+    `<Report>${control(`${aggregate}<Child/>`, "<Status>通常</Status>")}${head(published + reportTime)}${body}</Report>`,
+    `<Report>${control(aggregate, "<Status>通常<Child/></Status>")}${head(published + reportTime)}${body}</Report>`,
+    `<Report>${control(aggregate, '<Status x="1">通常</Status>')}${head(published + reportTime)}${body}</Report>`,
+    `<Report>${control(aggregate, "<Status>通常</Status>")}${head(published + "<ReportDateTime>2026-12-13T09:00:00+09:00<Child/></ReportDateTime>")}${body}</Report>`,
+    `<Report>${control(aggregate, "<DateTime>2026-12-13T00:00:01Z<Child/></DateTime><Status>通常</Status>")}${head(published + reportTime)}${body}</Report>`,
     // Missing / unparseable report time: freshness unknown.
     `<Report>${control(aggregate, "<Status>通常</Status>")}${head(published)}${body}</Report>`,
     `<Report>${control(aggregate, "<Status>通常</Status>")}${head(published + "<ReportDateTime>soon</ReportDateTime>")}${body}</Report>`,

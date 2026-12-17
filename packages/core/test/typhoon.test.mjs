@@ -543,6 +543,31 @@ test("Q-01 slice 9: operational EventID/Serial must be official-form", () => {
   assert.equal(training.data.eventId, "TRAINING");
 });
 
+test("Q-01 slice 13: typhoon identity/clock fields are plain scalars", () => {
+  // A value embedded in an element with attributes or child
+  // elements is not a trustworthy bulletin kind, title, or clock;
+  // a present-but-non-scalar TargetDateTime is corrupt, not
+  // "no target". An empty TargetDateTime stays absent.
+  const base = bulletinXml({ infoType: "取消" });
+  for (const xml of [
+    base.replace("<InfoKind>台風解析・予報情報（５日予報）</InfoKind>",
+      "<InfoKind>台風解析・予報情報（５日予報）<Child/></InfoKind>"),
+    base.replace("<Title>台風解析・予報情報</Title>",
+      "<Title>台風解析・予報情報<Child/></Title>"),
+    base.replace("2026-08-04T03:50:00+09:00</ReportDateTime>",
+      "2026-08-04T03:50:00+09:00<Child/></ReportDateTime>"),
+    base.replace("<TargetDateTime>2026-08-04T03:00:00+09:00</TargetDateTime>",
+      "<TargetDateTime><Child/></TargetDateTime>"),
+    base.replace("<TargetDateTime>2026-08-04T03:00:00+09:00</TargetDateTime>",
+      '<TargetDateTime x="1">2026-08-04T03:00:00+09:00</TargetDateTime>'),
+  ]) {
+    assert.equal(parseTyphoonBulletin(xml, url60).ok, false, xml);
+  }
+  assert.equal(parseTyphoonBulletin(base.replace(
+    "<TargetDateTime>2026-08-04T03:00:00+09:00</TargetDateTime>",
+    "<TargetDateTime></TargetDateTime>"), url60).ok, true);
+});
+
 test("getTyphoons: an unreadable operational cancellation cannot restore an older report", async () => {
   const fresh = isoHoursAgo(1);
   const old = isoHoursAgo(2);

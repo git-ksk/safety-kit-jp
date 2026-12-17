@@ -380,6 +380,32 @@ test("bulletin strictness: InfoType/InfoKindVersion whitelist, dates must parse"
   assert.equal(bad(base.replace("<InfoKindVersion>1.0_1</InfoKindVersion>", "")), false);
   assert.equal(bad(base.replace("2026-12-09T09:00:00+09:00</ReportDateTime>", "garbage</ReportDateTime>")), false);
   assert.equal(bad(bulletinXml({ items: ACTIVE_ITEMS, validDateTime: "garbage" })), false);
+  // Q-01 slice 13: identity/clock fields are plain scalars. A
+  // value embedded in an element with attributes or child
+  // elements is not a trustworthy status, issuance state, or
+  // clock; a present-but-non-scalar optional clock is corrupt,
+  // not "no expiry/target". An empty optional clock stays absent.
+  for (const xml of [
+    base.replace("<Status>通常</Status>", "<Status>通常<Child/></Status>"),
+    base.replace("<Status>通常</Status>", '<Status x="1">通常</Status>'),
+    base.replace("<InfoType>発表</InfoType>", "<InfoType>発表<Child/></InfoType>"),
+    base.replace("<InfoKind>津波警報・注意報・予報</InfoKind>",
+      "<InfoKind>津波警報・注意報・予報<Child/></InfoKind>"),
+    base.replace("<InfoKindVersion>1.0_1</InfoKindVersion>",
+      '<InfoKindVersion x="1">1.0_1</InfoKindVersion>'),
+    base.replace("2026-12-09T09:00:00+09:00</ReportDateTime>",
+      "2026-12-09T09:00:00+09:00<Child/></ReportDateTime>"),
+    base.replace("<TargetDateTime>2026-12-09T09:00:00+09:00</TargetDateTime>",
+      "<TargetDateTime><Child/></TargetDateTime>"),
+    bulletinXml({ items: ACTIVE_ITEMS, validDateTime: "<Child/>" }),
+    bulletinXml({ items: ACTIVE_ITEMS,
+      validDateTime: "2026-12-09T12:00:00+09:00<Child/>" }),
+  ]) {
+    assert.equal(bad(xml), false, xml);
+  }
+  assert.equal(bad(base.replace(
+    "<TargetDateTime>2026-12-09T09:00:00+09:00</TargetDateTime>",
+    "<TargetDateTime></TargetDateTime>")), true);
   // City without a name and duplicate areas are parse errors.
   const cityNoName = mkItem("茨城県", "300", "津波警報", "51").replace(
     "<Code>300</Code></Area>", "<Code>300</Code><City><Code>0820200</Code></City></Area>");

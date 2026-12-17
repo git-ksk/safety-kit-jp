@@ -457,6 +457,17 @@ function text(v: unknown): string | undefined {
   return undefined;
 }
 
+/**
+ * Identity/clock fields are plain scalars in the official bulletin
+ * form. text() would also accept a value embedded in an element
+ * carrying attributes or child elements ({"#text": ...}); a
+ * duplicated element parses to an array. Neither is a trustworthy
+ * identity, status, or clock, so only one scalar string counts.
+ */
+function scalarText(v: unknown): string | undefined {
+  return typeof v === "string" && v.length > 0 ? v : undefined;
+}
+
 /** JMA XML transmission clock: strict calendar time with explicit zone. */
 function isWarningTransmissionTime(value: string | undefined): value is string {
   if (value === undefined) return false;
@@ -728,7 +739,7 @@ export function parseWarningBulletin(
   // Warning block type would otherwise read as nationwide coverage
   // (areas it never mentions looking like all-clears), and a missing
   // Control/Status cannot be assumed operational (通常).
-  const title = text(report?.Control?.Title);
+  const title = scalarText(report?.Control?.Title);
   if (
     title === undefined ||
     !title.includes("気象警報・注意報") ||
@@ -742,7 +753,7 @@ export function parseWarningBulletin(
       source,
     );
   }
-  const controlStatus = text(report?.Control?.Status);
+  const controlStatus = scalarText(report?.Control?.Status);
   if (controlStatus !== "通常") {
     return err(
       "parse",
@@ -819,7 +830,7 @@ export function parseWarningBulletin(
       source,
     );
   }
-  const reportDateTime = text(report?.Head?.ReportDateTime);
+  const reportDateTime = scalarText(report?.Head?.ReportDateTime);
   if (
     reportDateTime === undefined ||
     !Number.isFinite(Date.parse(reportDateTime))
@@ -834,7 +845,7 @@ export function parseWarningBulletin(
       source,
     );
   }
-  const controlDateTime = text(report?.Control?.DateTime);
+  const controlDateTime = scalarText(report?.Control?.DateTime);
   if (
     Object.hasOwn(report.Control, "DateTime") &&
     !isWarningTransmissionTime(controlDateTime)
