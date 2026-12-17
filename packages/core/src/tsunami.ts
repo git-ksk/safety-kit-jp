@@ -1,4 +1,5 @@
 import { XMLParser, XMLValidator } from "fast-xml-parser";
+import { isJmaNilTargetDateTime } from "./jma-nil-target.js";
 import {
   err,
   fetchText,
@@ -287,6 +288,17 @@ function gradeFor(kindCode: string | undefined, kindName: string): TsunamiGrade 
   return expected.names.includes(kindName) ? expected.grade : "unknown";
 }
 
+/**
+ * Identity/clock fields are plain scalars in the official bulletin
+ * form. text() would also accept a value embedded in an element
+ * carrying attributes or child elements ({"#text": ...}); a
+ * duplicated element parses to an array. Neither is a trustworthy
+ * identity, status, or clock, so only one scalar string counts.
+ */
+function scalarText(v: unknown): string | undefined {
+  return typeof v === "string" && v.length > 0 ? v : undefined;
+}
+
 function parseableDate(v: string | undefined): boolean {
   return v !== undefined && Number.isFinite(Date.parse(v));
 }
@@ -333,7 +345,7 @@ export function parseTsunamiBulletin(
   const report = doc?.Report;
   if (!report)
     return err("parse", "JMA tsunami bulletin had no Report element", source);
-  const infoKind = text(report?.Head?.InfoKind);
+  const infoKind = scalarText(report?.Head?.InfoKind);
   if (infoKind !== "津波警報・注意報・予報") {
     return err(
       "parse",
@@ -342,8 +354,8 @@ export function parseTsunamiBulletin(
       source,
     );
   }
-  const status = text(report?.Control?.Status);
-  const infoType = text(report?.Head?.InfoType);
+  const status = scalarText(report?.Control?.Status);
+  const infoType = scalarText(report?.Head?.InfoType);
   if (!status || !infoType) {
     return err(
       "parse",
@@ -404,7 +416,7 @@ export function parseTsunamiBulletin(
       source,
     );
   }
-  const infoKindVersion = text(report?.Head?.InfoKindVersion);
+  const infoKindVersion = scalarText(report?.Head?.InfoKindVersion);
   if (infoKindVersion !== "1.0_1" && infoKindVersion !== "1.1_0") {
     return err(
       "parse",
@@ -414,11 +426,11 @@ export function parseTsunamiBulletin(
       source,
     );
   }
-  const title = text(report?.Head?.Title);
+  const title = scalarText(report?.Head?.Title);
   if (!title) {
     return err("parse", "JMA tsunami bulletin had no Head/Title", source);
   }
-  const reportDateTime = text(report?.Head?.ReportDateTime);
+  const reportDateTime = scalarText(report?.Head?.ReportDateTime);
   if (!parseableDate(reportDateTime)) {
     return err(
       "parse",
@@ -427,8 +439,13 @@ export function parseTsunamiBulletin(
       source,
     );
   }
-  const validDateTime = text(report?.Head?.ValidDateTime);
-  if (validDateTime !== undefined && !parseableDate(validDateTime)) {
+  // Optional clocks: an empty element stays absent, but a present
+  // non-scalar or unparseable value is corrupt, not "no expiry".
+  const rawValidDateTime = report?.Head?.ValidDateTime;
+  const validDateTime =
+    rawValidDateTime === "" ? undefined : scalarText(rawValidDateTime);
+  if (rawValidDateTime !== undefined && rawValidDateTime !== "" &&
+      !parseableDate(validDateTime)) {
     return err(
       "parse",
       "JMA tsunami bulletin ValidDateTime is unparseable; refusing to " +
@@ -436,8 +453,10 @@ export function parseTsunamiBulletin(
       source,
     );
   }
-  const targetDateTime = text(report?.Head?.TargetDateTime);
-  if (targetDateTime !== undefined && !parseableDate(targetDateTime)) {
+  const rawTargetDateTime = report?.Head?.TargetDateTime;
+  const targetDateTime = scalarText(rawTargetDateTime);
+  if (rawTargetDateTime !== undefined && rawTargetDateTime !== "" &&
+      !parseableDate(targetDateTime) && !isJmaNilTargetDateTime(xml, rawTargetDateTime)) {
     return err(
       "parse",
       "JMA tsunami bulletin TargetDateTime is unparseable",

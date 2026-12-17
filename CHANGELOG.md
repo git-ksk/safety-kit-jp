@@ -473,6 +473,20 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 
 ### 変更（挙動の厳格化・安全側への変更）
 
+- Q-01スライス13: 警報集約通報・津波・台風パーサの同一性・時刻
+  項目（Control/Title・Status、Head/Title・InfoKind・
+  InfoKindVersion・InfoType、ReportDateTime・ValidDateTime・
+  TargetDateTime・Control/DateTime）を単一スカラー必須にした。
+  従来は属性や子要素を持つ要素に埋め込まれた値
+  （`{"#text": ...}`）も受け付けていたため、非スカラーの
+  Status=通常・InfoType=取消・発表時刻などを持つ文書が現行電文
+  として読め得た。今後は欠落・重複・非スカラーを不明
+  （パースエラー）に倒す。従来の空要素に加え、気象庁仕様で
+  認められる空の TargetDateTime の XML Schema Instance nil
+  は時刻なしとして扱う。ValidDateTime は nil の例外対象外。
+  通常の台風電文で同一性や時刻を確認できない場合は既存の
+  保留を維持し、再起動を挟んでも古い終了報を採用しない。
+
 - Q-01スライス12: 気象警報・注意報（集約通報）の Head/InfoKind・
   InfoKindVersion 検証を追加した。他の全電文パーサ（津波・台風・
   竜巻・噴火・記録雨・河川洪水）は InfoKind と形式版を要求していた
