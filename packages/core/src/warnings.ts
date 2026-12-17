@@ -9,6 +9,7 @@ import {
   type Result,
   type SourceInfo,
 } from "./types.js";
+import { unusedHeadFieldHasValue } from "./xml-text.js";
 
 /**
  * JMA (気象庁) weather warnings via the PULL-type 防災情報XML feed.
@@ -792,15 +793,17 @@ export function parseWarningBulletin(
       source,
     );
   }
-  // Same table row: EventID/Serial are unused for this bulletin
-  // (real bulletins carry empty elements). A valued, duplicated, or
-  // non-scalar EventID/Serial means the document is not operating
-  // as the aggregate it claims to be -- e.g. another bulletin type
-  // carrying the aggregate title -- so its all-clear areas must not
-  // be presented as current. Absent or empty is the official form.
-  for (const field of ["EventID", "Serial"] as const) {
+  // Same table row: EventID/Serial/ValidDateTime are unused for
+  // this bulletin (real bulletins carry empty identity elements and
+  // no ValidDateTime). A valued, duplicated, or non-scalar unused
+  // field means the document is not operating as the aggregate it
+  // claims to be -- e.g. another bulletin type carrying the
+  // aggregate title, or an expiry this parser would silently ignore
+  // while presenting all-clear areas as current. Absent or empty is
+  // the official form.
+  for (const field of ["EventID", "Serial", "ValidDateTime"] as const) {
     const raw: unknown = report?.Head?.[field];
-    if (raw !== undefined && !(typeof raw === "string" && !raw.trim())) {
+    if (unusedHeadFieldHasValue(raw)) {
       return err(
         "parse",
         `JMA warning bulletin carries a Head/${field}; the official ` +

@@ -613,3 +613,27 @@ test("getTyphoons: an unreadable operational cancellation cannot restore an olde
     assert.ok(!requested.includes(prior));
   }
 });
+
+// Q-01 slice 17: ValidDateTime is unused for typhoon bulletins.
+// Absent/empty stays accepted; valued, duplicated, or nil is an
+// identity-unverified parse error. Training bulletins keep their
+// prior parsing, as with EventID/Serial.
+test("valued ValidDateTime fails closed; empty and training are unchanged", () => {
+  const insert = (v, opts) => bulletinXml(opts).replace(
+    "<TargetDateTime>", v + "<TargetDateTime>");
+  assert.equal(parseTyphoonBulletin(insert("<ValidDateTime/>"), url60).ok, true);
+  for (const v of [
+    "<ValidDateTime>2026-08-04T06:00:00+09:00</ValidDateTime>",
+    "<ValidDateTime/><ValidDateTime/>",
+    '<ValidDateTime schema:nil="true"/>',
+  ]) {
+    const res = parseTyphoonBulletin(insert(v), url60);
+    assert.equal(res.ok, false, v);
+    assert.equal(res.error.code, "typhoon-identity-unverified", v);
+  }
+  const training = parseTyphoonBulletin(
+    insert("<ValidDateTime>2026-08-04T06:00:00+09:00</ValidDateTime>", { status: "訓練" }),
+    url60);
+  assert.equal(training.ok, true);
+  assert.equal(training.data.status, "訓練");
+});

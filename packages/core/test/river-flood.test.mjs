@@ -393,3 +393,23 @@ test("a future-transmitted compact cancellation cannot replace an inspected acti
   assert.match(rejected.error.message, /future transmission/);
   assert.equal("data" in rejected, false);
 });
+
+// Q-01 slice 17: ValidDateTime is unused for VXKO (operation table
+// row 16). Absent/empty stays accepted; valued, duplicated, or nil
+// is unknown, never a silently ignored expiry. Training bulletins
+// still read as non-operational.
+test("valued ValidDateTime fails closed; empty and training are unchanged", () => {
+  const withValid = (v, opts) => sample(opts).replace(
+    "<InfoKind>指定河川洪水予報</InfoKind>", v + "<InfoKind>指定河川洪水予報</InfoKind>");
+  assert.equal(readRiverFloodBulletin(withValid("<ValidDateTime/>"), source(), now).ok, true);
+  for (const v of [
+    "<ValidDateTime>2026-12-13T12:00:00+09:00</ValidDateTime>",
+    "<ValidDateTime/><ValidDateTime/>",
+    '<ValidDateTime schema:nil="true"/>',
+  ]) assert.equal(readRiverFloodBulletin(withValid(v), source(), now).ok, false, v);
+  const training = readRiverFloodBulletin(
+    withValid("<ValidDateTime>2026-12-13T12:00:00+09:00</ValidDateTime>", { status: "訓練" }),
+    source(), now);
+  assert.equal(training.ok, true);
+  assert.equal(training.data, null);
+});

@@ -1616,7 +1616,7 @@ test("parseWarningBulletin requires aggregate identity and report time (Q-01)", 
   // form for this bulletin (unused fields, as in the real fixture).
   const validEmptyIdentity = parse(
     `<Report>${control(aggregate, "<Status>通常</Status>")}` +
-      `${head(`<EventID/><InfoType>発表</InfoType><Serial/>${reportTime}`)}${body}</Report>`,
+      `${head(`<EventID/><InfoType>発表</InfoType><Serial/><ValidDateTime/>${reportTime}`)}${body}</Report>`,
   );
   assert.equal(validEmptyIdentity.ok, true);
   assert.equal(valid.ok, true);
@@ -1657,6 +1657,13 @@ test("parseWarningBulletin requires aggregate identity and report time (Q-01)", 
     `<Report>${control(aggregate, "<Status>通常</Status>")}${head(`${published}<Serial/><Serial>2</Serial>${reportTime}`)}${body}</Report>`,
     `<Report>${control(aggregate, "<Status>通常</Status>")}${head(`<EventID type="override"/>${published}${reportTime}`)}${body}</Report>`,
     `<Report>${control(aggregate, "<Status>通常</Status>")}${head(`${published}<Serial><Child>1</Child></Serial>${reportTime}`)}${body}</Report>`,
+    // Q-01 slice 17: ValidDateTime is likewise unused (row 15); a
+    // valued, duplicated, or nil expiry must not be silently
+    // ignored while all-clear areas read as current. The empty
+    // element above stays accepted.
+    `<Report>${control(aggregate, "<Status>通常</Status>")}${head(`${published}<ValidDateTime>2026-12-13T12:00:00+09:00</ValidDateTime>${reportTime}`)}${body}</Report>`,
+    `<Report>${control(aggregate, "<Status>通常</Status>")}${head(`${published}<ValidDateTime/><ValidDateTime/>${reportTime}`)}${body}</Report>`,
+    `<Report>${control(aggregate, "<Status>通常</Status>")}${head(`${published}<ValidDateTime schema:nil="true"/>${reportTime}`)}${body}</Report>`,
     // Q-01 slice 12: Head/InfoKind + InfoKindVersion must name this
     // bulletin in its known format (気象警報・注意報 / 1.5_0, real
     // fixture and live aggregate). Missing, other-kind, unknown

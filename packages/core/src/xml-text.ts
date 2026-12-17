@@ -62,3 +62,19 @@ export function parseBulletinXml(parser: { parse(xml: string): any }, xml: strin
   );
   return decodeXmlCharacterReferences(parser.parse(protectedXml));
 }
+
+/**
+ * True when a Head field the official JMA operation table leaves
+ * unused ("-") for a bulletin type nevertheless carries content:
+ * a value, a duplicate element, attributes, or child elements
+ * (including a schema:nil form, which is not an official exception
+ * for these fields). Absent or a single empty element is the
+ * tolerated historical form and stays accepted. A valued unused field means the
+ * document is not operating as the bulletin type it claims to be --
+ * e.g. a ValidDateTime expiry this parser would otherwise silently
+ * ignore while presenting the bulletin as current -- so callers
+ * fail closed (unknown) instead of guessing its semantics.
+ */
+export function unusedHeadFieldHasValue(value: unknown): boolean {
+  return value !== undefined && !(typeof value === "string" && !value.trim());
+}

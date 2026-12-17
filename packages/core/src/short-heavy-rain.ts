@@ -2,7 +2,7 @@ import { XMLParser, XMLValidator } from "fast-xml-parser";
 import { err, fetchText, ok, withErrorSource, type FetchFn, type Result, type SourceInfo } from "./types.js";
 import { assessCrossGenerationRainIdentity, type CrossGenerationRainIdentity } from "./rain-format-identity.js";
 import { parseFeed } from "./warnings.js";
-import { parseBulletinXml } from "./xml-text.js";
+import { parseBulletinXml, unusedHeadFieldHasValue } from "./xml-text.js";
 
 // Current VPBS50 format, not the transitional VPOA50 format.
 // https://www.data.jma.go.jp/suishin/oshirase/pdf/20251222.pdf#page=5
@@ -26,6 +26,32 @@ type RainObservation = { endedAt: string; millimeters: number; qualifier: "exact
   { kind: "analyzed"; location: { name: string; code: string; vicinity: boolean } } |
   { kind: "measured"; location: { name: string; code: string; prefecture: string } }
 );
+const informationNs = "http://xml.kishou.go.jp/jmaxml1/informationBasis1/";
+
+// Preserve namespace prefixes for the Body. For this one Head slot, count
+// equivalent qualified spellings as one XML field, not unrelated JS keys.
+function carriesUnusedValidity(report: any): boolean {
+  const head = report.Head;
+  const entries: [string, unknown][] = Object.entries(head);
+  const fields = entries.filter(([key]) => !key.startsWith("@_") &&
+    (key === "ValidDateTime" || key.endsWith(":ValidDateTime")));
+  if (fields.length !== 1) return fields.length > 1;
+  const [key, value] = fields[0];
+  if (Array.isArray(value)) return true;
+  const prefix = key === "ValidDateTime" ? "" : key.slice(0, -":ValidDateTime".length);
+  const name = prefix ? "@_xmlns:" + prefix : "@_xmlns";
+  const object = value && typeof value === "object" ? value as Record<string, unknown> : null;
+  const uri = object?.[name] ?? head[name] ?? report[name];
+  // A foreign or unresolved lookalike is not a valid replacement for this slot.
+  if (uri !== informationNs) return true;
+  if (!object) return unusedHeadFieldHasValue(value);
+  for (const k of Object.keys(object)) {
+    if (k === "#text" || k === "@_xmlns" || k.startsWith("@_xmlns:")) continue;
+    return true;
+  }
+  return unusedHeadFieldHasValue(object["#text"]);
+}
+
 const bodyNs = "http://xml.kishou.go.jp/jmaxml1/body/meteorology1/";
 const elementsNs = "http://xml.kishou.go.jp/jmaxml1/elementBasis1/";
 const displayText = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0 && v.length <= 240 && !/[\u0000-\u001f\u007f]/u.test(v);
@@ -116,7 +142,7 @@ export function readShortHeavyRainBulletin(xml: string, source: SourceInfo, nowM
   try {
     const report = parseBulletinXml(parser, xml)?.Report;
     if (report?.["@_xmlns"] !== "http://xml.kishou.go.jp/jmaxml1/" ||
-        report?.Head?.["@_xmlns"] !== "http://xml.kishou.go.jp/jmaxml1/informationBasis1/" ||
+        report?.Head?.["@_xmlns"] !== informationNs ||
         report?.Control?.Title !== "府県気象防災速報") return bad("unexpected VPBS50 control");
     const status = report.Control.Status;
     if (status === "訓練" || status === "試験") return ok({ kind: "non-operational", dataStatus: status }, source);
@@ -137,6 +163,12 @@ export function readShortHeavyRainBulletin(xml: string, source: SourceInfo, nowM
         return bad("unclassified VPBS50 cancellation");
       }
       return ok({ kind: "not-record-short-heavy-rain" }, source);
+    }
+    // Row 82 leaves ValidDateTime unused for record rain; a valued,
+    // duplicated, or non-scalar one must not be silently ignored.
+    // Other VPBS50 subtypes returned above keep their own contract.
+    if (carriesUnusedValidity(report)) {
+      return bad("VPBS50 record-rain bulletin carries a ValidDateTime; the official operation table leaves it unused");
     }
     // Row 82 report time carries note 1 (a few minutes of error);
     // transmission is a separate system clock, so no order is
@@ -200,10 +232,14 @@ export function readLegacyShortHeavyRainBulletin(xml: string, source: SourceInfo
     const report = parseBulletinXml(parser, xml)?.Report;
     const ctl = report?.Control, head = report?.Head;
     if (report?.["@_xmlns"] !== "http://xml.kishou.go.jp/jmaxml1/" ||
-        head?.["@_xmlns"] !== "http://xml.kishou.go.jp/jmaxml1/informationBasis1/" ||
+        head?.["@_xmlns"] !== informationNs ||
         ctl?.Title !== legacyTitle || head.InfoKind !== legacyTitle || head.InfoKindVersion !== "1.0_0" ||
         !displayText(head.Title) || !head.Title.endsWith(legacyTitle)) return bad("unsupported VPOA50 header");
     if (ctl.Status === "訓練" || ctl.Status === "試験") return ok({ kind: "non-operational", dataStatus: ctl.Status }, source);
+    // Row 18 leaves ValidDateTime unused for VPOA50 record rain.
+    if (carriesUnusedValidity(report)) {
+      return bad("VPOA50 record-rain bulletin carries a ValidDateTime; the official operation table leaves it unused");
+    }
     // The official 2011 sample has report time after transmission; do not require their order.
     if (ctl.Status !== "通常" || !timestamp(ctl.DateTime) || !ctl.DateTime.endsWith("Z") ||
         Date.parse(ctl.DateTime) > nowMs || !timestamp(head.ReportDateTime) || Date.parse(head.ReportDateTime) > nowMs ||
