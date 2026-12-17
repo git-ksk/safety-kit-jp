@@ -488,10 +488,17 @@ test("warnings validate the XML transmission clock without conflating the Atom c
   });
   assert.equal(reposted.ok, true);
 
-  // Announcement after transmission, and a present-but-unparseable
-  // transmission time, are corrupt identity data.
-  for (const body of [
+  // Report time carries note 1 (a few minutes of error) while
+  // transmission is the system clock: report after transmission
+  // is accepted, each clock still validated on its own.
+  const reportAfterSend = parseWarningBulletin(
     bulletin("2026-12-17T10:00:00+09:00", "2026-12-17T00:59:00Z"),
+    "https://example.invalid/b.xml",
+  );
+  assert.equal(reportAfterSend.ok, true);
+  assert.equal(reportAfterSend.data.controlDateTime, "2026-12-17T00:59:00Z");
+  // A present-but-unparseable transmission time is corrupt.
+  for (const body of [
     ...["not-a-time", "", "2026-12-17", "2026-12-17T01:01:22",
       "2026-02-30T01:01:22Z", "2026-12-17T01:01:22+14:01",
       "2026-12-17T01:01:22Z</DateTime><DateTime>2026-12-17T01:01:23Z",
@@ -500,6 +507,19 @@ test("warnings validate the XML transmission clock without conflating the Atom c
     const res = parseWarningBulletin(body, "https://example.invalid/b.xml");
     assert.equal(res.ok, false);
     assert.equal(res.error.kind, "parse");
+  }
+
+  for (const body of [
+    bulletin("2099-12-17T10:00:00+09:00", "2026-12-17T00:59:00Z"),
+    bulletin("2026-12-17T10:00:00+09:00", "2099-12-17T00:59:00Z"),
+    bulletin("2026-02-30T10:00:00+09:00", "2026-12-17T00:59:00Z"),
+  ]) {
+    const result = await getWarnings({
+      fetchFn: fetchWith(entry("2026-12-17T01:01:22Z", "new_VPWS50.xml"), body),
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.error.kind, "parse");
+    assert.equal("data" in result, false);
   }
 
   // No Control/DateTime: divergence cannot be proven, previous

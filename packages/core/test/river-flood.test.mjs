@@ -320,13 +320,14 @@ test("compact cancellation is discoverable by a prior structured same-series riv
   assert.equal(renamed.data.cancelledAreas.length, 0);
   assert.deepEqual(renamed.data.currentStates, []);
 
-  // An impossible clock in the immediate predecessor cannot lend a
-  // name, nor may we fall back to an earlier otherwise valid alias.
+  // A predecessor whose note-1 report clock follows its
+  // transmission system clock still lends its alias; ordering
+  // is by transmission time.
   map.set(links[2], sample({ issued: "2026-12-13T08:07:00+09:00",
     transmitted: "2026-12-13T08:06:00+09:00", rivers: [["支流甲", "8900000001"]] }));
   const badPrior = await run();
   assert.equal(badPrior.ok, true);
-  assert.equal(badPrior.data.cancelledAreas.length, 0);
+  assert.equal(badPrior.data.cancelledAreas.length, 1);
   assert.deepEqual(badPrior.data.currentStates, []);
 
   // Tied historical transmissions do not identify the predecessor.
@@ -354,7 +355,7 @@ test("partial or unidentified headline-only cancellation fails closed", () => {
   ]) assert.equal(readRiverFloodBulletin(xml, source(), now).ok, false);
 });
 
-test("headline-only cancellation requires valid ordered clocks and a positive Serial", () => {
+test("headline-only cancellation requires valid clocks and a positive Serial", () => {
   const timezoneBoundary = readRiverFloodBulletin(headlineOnlyCancellation({
     issued: "2026-12-13T09:00:00+09:00",
     transmitted: "2026-12-13T00:00:00Z",
@@ -362,9 +363,12 @@ test("headline-only cancellation requires valid ordered clocks and a positive Se
   }), source(), now);
   assert.equal(timezoneBoundary.ok, true);
   assert.equal(timezoneBoundary.data.serial, "1");
+  // Note 1 report clock can follow the transmission system clock.
+  assert.equal(readRiverFloodBulletin(headlineOnlyCancellation({
+    transmitted: "2026-12-13T08:07:59+09:00",
+  }), source(), now).ok, true);
   for (const change of [
     { transmitted: "2026-12-13T09:00:01+09:00" },
-    { transmitted: "2026-12-13T08:07:59+09:00" },
     { transmitted: "2026-12-13T08:09:00" },
     { transmitted: "2026-02-30T08:09:00+09:00" },
     { serial: null }, { serial: "" }, { serial: "0" }, { serial: "00" },
@@ -386,6 +390,6 @@ test("a future-transmitted compact cancellation cannot replace an inspected acti
   const rejected = await getRiverFloodForecasts({ nowMs: now, fetchFn: fetchFrom(map) });
   assert.equal(rejected.ok, false);
   assert.equal(rejected.error.kind, "parse");
-  assert.match(rejected.error.message, /invalid clock order/);
+  assert.match(rejected.error.message, /future transmission/);
   assert.equal("data" in rejected, false);
 });

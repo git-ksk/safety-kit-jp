@@ -24,6 +24,18 @@ test('official worked sample preserves geographic code and timestamps without ex
   assert.equal('validUntil' in r.data, false);
 });
 
+test('VPBS50 report after transmission is accepted; future report is not', () => {
+  // Note 1 report clock vs transmission system clock (row 82).
+  const early = xml.replace('2023-07-13T04:29:26Z', '2023-07-13T04:27:00Z');
+  const r = result(early);
+  assert.equal(r.ok, true);
+  assert.ok(Date.parse(r.data.issuedAt) > Date.parse(r.data.transmittedAt));
+  assert.equal(
+    readShortHeavyRainBulletin(early, source, Date.parse('2023-07-13T04:28:00Z')).ok,
+    false,
+  );
+});
+
 test('VPBS50 alone is not rain; mixed titles and tags fail closed', () => {
   const other = xml.replace('記録的短時間大雨','線状降水帯発生');
   assert.equal(result(other.replace('記録雨','線状降水帯')).data.kind, 'not-record-short-heavy-rain');

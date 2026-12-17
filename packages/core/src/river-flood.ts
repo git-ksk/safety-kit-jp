@@ -297,12 +297,13 @@ export function readRiverFloodBulletin(
       if (!eventId || !headlineText) {
         return bad("headline-only JMA river-flood cancellation lacks EventID or headline text");
       }
-      // Both clocks passed the timezone-aware iso check above.
-      // Do not let an impossible transmission become the area's latest.
-      const issuedMs = isoTime(head.ReportDateTime);
+      // Row 16 report time carries note 1 (a few minutes of
+      // error); transmission is a separate system clock, so
+      // their order is not required. A future transmission
+      // still cannot become the area's latest.
       const transmittedMs = isoTime(control.DateTime);
-      if (issuedMs > transmittedMs || transmittedMs > nowMs) {
-        return bad("invalid clock order in headline-only JMA river-flood cancellation");
+      if (transmittedMs > nowMs) {
+        return bad("future transmission in headline-only JMA river-flood cancellation");
       }
       // The JMA Control/Head operations table (item 16) requires n(1..).
       const serial = head.Serial;
@@ -492,7 +493,6 @@ export async function getRiverFloodForecasts(
     );
     const prior = preceding[0];
     if (!prior || "kindDetailsAbsent" in prior || prior.infoType === "cancellation") return false;
-    if (Date.parse(prior.issuedAt) > Date.parse(prior.transmittedAt)) return false;
     if (preceding[1] && newestFirst(prior, preceding[1]) === 0) return false;
     return structuredNameMatches(prior, river);
   };

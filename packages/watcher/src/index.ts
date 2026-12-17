@@ -3759,16 +3759,11 @@ function isShortHeavyRainFields(
   if (typeof b.serial !== "string" || !/^[1-9]\d*$/u.test(b.serial)) {
     return false;
   }
-  // Core stamps transmission in UTC for both generations, and a
-  // modern bulletin's report time never follows its transmission
-  // (the legacy sample does, so legacy order is not required).
+  // Core stamps transmission in UTC for both generations. Report
+  // time can be off by a few minutes (operations table note 1)
+  // and the legacy sample reports after transmission, so no
+  // order between the clocks is required for either generation.
   if (!(b.transmittedAt as string).endsWith("Z")) return false;
-  if (
-    b.generation === "modern" &&
-    Date.parse(b.issuedAt as string) > Date.parse(b.transmittedAt as string)
-  ) {
-    return false;
-  }
   return b.kind === "cancellation"
     ? b.issuanceAreas === undefined
     : isRainAreas(b.issuanceAreas);
@@ -4434,11 +4429,9 @@ function isVolcanoSnapshotFields(t: Partial<VolcanoSnapshotEntry>): boolean {
   }
   return (
     isVolcanoDateTime(t.reportDateTime) &&
-    // The public report time never follows the transmission
-    // time (beyond clock slack): a later report time is
-    // contradictory and refused.
-    Date.parse(t.reportDateTime as string) <=
-      Date.parse(t.issuedAt) + VOLCANO_TIME_SLACK_MS &&
+    // Transmission is a separate system clock (core accepts a
+    // report time after it); no order is required here either,
+    // or a core-accepted bulletin would fail direct-input checks.
     isVolcanoDisplayText(t.editorialOffice) &&
     isVolcanoDisplayText(t.volcanoName) &&
     t.volcanoCode === t.eventId &&
@@ -4571,7 +4564,7 @@ function isVolcanoObservations(d: unknown): d is VolcanoObservations {
       feedUpdatedMs > retrievedMs + VOLCANO_TIME_SLACK_MS ||
       // Flatten to the snapshot shape and reuse its consistency
       // rules (status, event ID, title, transmission format,
-      // withdrawn minimality, report/transmission order).
+      // and withdrawn minimality).
       !isVolcanoSnapshotFields({
         status: b.status,
         eventId: b.eventId,
@@ -4636,6 +4629,7 @@ function isVolcanoObservations(d: unknown): d is VolcanoObservations {
     if (
       // Core stamps the bulletin source with its ReportDateTime.
       e.source.publishedAt !== full.reportDateTime ||
+      Date.parse(full.reportDateTime) > retrievedMs + VOLCANO_TIME_SLACK_MS ||
       !isVolcanoNotice(full.volcano, /^\d{3}$/u) ||
       !Array.isArray(full.municipalities)
     ) {
