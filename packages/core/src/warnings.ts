@@ -798,6 +798,27 @@ export function parseWarningBulletin(
       );
     }
   }
+  // Head identity, as every other bulletin parser here already
+  // requires: InfoKind/InfoKindVersion must name this bulletin in
+  // its known format version (気象警報・注意報 / 1.5_0, confirmed in
+  // the real fixture and the live 2026-12-17 18:00 JST aggregate).
+  // Control/Title alone is a display string another bulletin type
+  // could carry; a missing, duplicated, non-scalar, or different
+  // InfoKind, or an unknown format version whose Warning-block
+  // semantics are unproven, must not present all-clear areas as
+  // current. A future JMA version bump fails closed (unknown)
+  // until reviewed, matching the tsunami/typhoon parsers.
+  if (
+    report?.Head?.InfoKind !== "気象警報・注意報" ||
+    report?.Head?.InfoKindVersion !== "1.5_0"
+  ) {
+    return err(
+      "parse",
+      "JMA warning bulletin Head/InfoKind is not 気象警報・注意報 " +
+        "1.5_0; refusing to present it as the nationwide aggregate",
+      source,
+    );
+  }
   const reportDateTime = text(report?.Head?.ReportDateTime);
   if (
     reportDateTime === undefined ||

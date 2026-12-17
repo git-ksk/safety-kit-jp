@@ -352,7 +352,7 @@ test("parseWarningBulletin fails closed when the bulletin names no areas", () =>
   const emptyBlock =
     `<?xml version="1.0" encoding="UTF-8"?>` +
     `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title><Status>通常</Status></Control>` +
-    `<Head><ReportDateTime>2026-12-09T08:30:00+09:00</ReportDateTime><InfoType>発表</InfoType></Head>` +
+    `<Head><ReportDateTime>2026-12-09T08:30:00+09:00</ReportDateTime><InfoType>発表</InfoType><InfoKind>気象警報・注意報</InfoKind><InfoKindVersion>1.5_0</InfoKindVersion></Head>` +
     `<Body><Warning type="気象警報・注意報（府県予報区等）"></Warning></Body></Report>`;
   const res = parseWarningBulletin(emptyBlock, "https://example.invalid/b.xml");
   assert.equal(res.ok, false);
@@ -362,7 +362,7 @@ test("parseWarningBulletin fails closed when the bulletin names no areas", () =>
   // Items without any Area name are just as corrupt.
   const noAreaNames =
     `<?xml version="1.0" encoding="UTF-8"?>` +
-    `<Report><Head><ReportDateTime>2026-12-09T08:30:00+09:00</ReportDateTime><InfoType>発表</InfoType></Head>` +
+    `<Report><Head><ReportDateTime>2026-12-09T08:30:00+09:00</ReportDateTime><InfoType>発表</InfoType><InfoKind>気象警報・注意報</InfoKind><InfoKindVersion>1.5_0</InfoKindVersion></Head>` +
     `<Body><Warning type="気象警報・注意報（府県予報区等）">` +
     `<Item><Kind><Status>発表警報・注意報はなし</Status></Kind></Item>` +
     `</Warning></Body></Report>`;
@@ -381,7 +381,7 @@ const FEED_XML =
 const BULLETIN_XML =
   `<?xml version="1.0" encoding="UTF-8"?>` +
   `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title><Status>通常</Status></Control>` +
-  `<Head><Title>集約</Title><ReportDateTime>2026-12-09T08:30:00+09:00</ReportDateTime><InfoType>発表</InfoType></Head>` +
+  `<Head><Title>集約</Title><ReportDateTime>2026-12-09T08:30:00+09:00</ReportDateTime><InfoType>発表</InfoType><InfoKind>気象警報・注意報</InfoKind><InfoKindVersion>1.5_0</InfoKindVersion></Head>` +
   `<Body><Warning type="気象警報・注意報（府県予報区等）">` +
   `<Item><Kind><Name>大雨警報</Name><Code>03</Code><Status>発表</Status></Kind>` +
   `<Area><Name>神奈川県</Name><Code>140000</Code></Area></Item>` +
@@ -433,7 +433,7 @@ test("warnings validate the XML transmission clock without conflating the Atom c
     `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title>` +
     (control === undefined ? "" : `<DateTime>${control}</DateTime>`) +
     `<Status>通常</Status></Control>` +
-    `<Head><ReportDateTime>${report}</ReportDateTime><InfoType>発表</InfoType></Head>` +
+    `<Head><ReportDateTime>${report}</ReportDateTime><InfoType>発表</InfoType><InfoKind>気象警報・注意報</InfoKind><InfoKindVersion>1.5_0</InfoKindVersion></Head>` +
     `<Body><Warning type="気象警報・注意報（府県予報区等）">` +
     `<Item><Kind><Status>発表警報・注意報はなし</Status></Kind>` +
     `<Area><Name>神奈川県</Name><Code>140000</Code></Area></Item>` +
@@ -605,7 +605,7 @@ test("core entries reject null/non-object options as invalid-input, never throw"
 const MUNICIPALITY_BULLETIN_XML =
   `<?xml version="1.0" encoding="UTF-8"?>` +
   `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title><Status>通常</Status></Control>` +
-  `<Head><Title>集約</Title><ReportDateTime>2026-12-09T15:10:00+09:00</ReportDateTime><InfoType>発表</InfoType></Head>` +
+  `<Head><Title>集約</Title><ReportDateTime>2026-12-09T15:10:00+09:00</ReportDateTime><InfoType>発表</InfoType><InfoKind>気象警報・注意報</InfoKind><InfoKindVersion>1.5_0</InfoKindVersion></Head>` +
   `<Body>` +
   `<Warning type="気象警報・注意報（府県予報区等）">` +
   `<Item><Kind><Name>強風注意報</Name><Code>15</Code><Status>継続</Status></Kind>` +
@@ -687,7 +687,7 @@ test("parseWarningBulletin: absent municipality block stays absent, malformed bl
   const wrap = (body) =>
     `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title>` +
     `<Status>通常</Status></Control>` +
-    `<Head><ReportDateTime>2026-12-09T15:10:00+09:00</ReportDateTime><InfoType>発表</InfoType></Head>` +
+    `<Head><ReportDateTime>2026-12-09T15:10:00+09:00</ReportDateTime><InfoType>発表</InfoType><InfoKind>気象警報・注意報</InfoKind><InfoKindVersion>1.5_0</InfoKindVersion></Head>` +
     `<Body>${body}</Body></Report>`;
   const forecast =
     `<Warning type="気象警報・注意報（府県予報区等）">` +
@@ -863,7 +863,7 @@ test("warningAreaMatches matches name substring or code prefix only", () => {
 const DUPLICATE_NAME_BULLETIN_XML =
   `<?xml version="1.0" encoding="UTF-8"?>` +
   `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title><Status>通常</Status></Control>` +
-  `<Head><Title>集約</Title><ReportDateTime>2026-12-09T15:10:00+09:00</ReportDateTime><InfoType>発表</InfoType></Head>` +
+  `<Head><Title>集約</Title><ReportDateTime>2026-12-09T15:10:00+09:00</ReportDateTime><InfoType>発表</InfoType><InfoKind>気象警報・注意報</InfoKind><InfoKindVersion>1.5_0</InfoKindVersion></Head>` +
   `<Body>` +
   `<Warning type="気象警報・注意報（府県予報区等）">` +
   `<Item><Kind><Status>発表警報・注意報はなし</Status></Kind>` +
@@ -954,7 +954,7 @@ test("getWarnings area+municipality: same-prefecture different forecast area is 
   const xml =
     `<?xml version="1.0" encoding="UTF-8"?>` +
     `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title><Status>通常</Status></Control>` +
-    `<Head><Title>集約</Title><ReportDateTime>2026-12-09T15:10:00+09:00</ReportDateTime><InfoType>発表</InfoType></Head>` +
+    `<Head><Title>集約</Title><ReportDateTime>2026-12-09T15:10:00+09:00</ReportDateTime><InfoType>発表</InfoType><InfoKind>気象警報・注意報</InfoKind><InfoKindVersion>1.5_0</InfoKindVersion></Head>` +
     `<Body>` +
     `<Warning type="気象警報・注意報（府県予報区等）">` +
     `<Item><Kind><Status>発表警報・注意報はなし</Status></Kind>` +
@@ -1344,7 +1344,7 @@ test("parseWarningBulletin does not confuse malformed Kind or XML with explicit 
   const bulletin = (kind) =>
     '<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title>' +
     '<Status>通常</Status></Control>' +
-    '<Head><ReportDateTime>2026-12-13T09:00:00+09:00</ReportDateTime><InfoType>発表</InfoType></Head>' +
+    '<Head><ReportDateTime>2026-12-13T09:00:00+09:00</ReportDateTime><InfoType>発表</InfoType><InfoKind>気象警報・注意報</InfoKind><InfoKindVersion>1.5_0</InfoKindVersion></Head>' +
     '<Body><Warning type="気象警報・注意報（府県予報区等）">' +
     '<Item>' + kind + area + '</Item></Warning></Body></Report>';
   const good = bulletin("<Kind><Status>発表警報・注意報はなし</Status></Kind>");
@@ -1457,7 +1457,7 @@ test("parseWarningBulletin handles cleared Kinds and rejects unknown/contradicto
     (control ?? "<Status>通常</Status>") +
     "</Control><Head>" +
     head +
-    "<ReportDateTime>2026-12-13T09:00:00+09:00</ReportDateTime><InfoType>発表</InfoType></Head>" +
+    "<ReportDateTime>2026-12-13T09:00:00+09:00</ReportDateTime><InfoType>発表</InfoType><InfoKind>気象警報・注意報</InfoKind><InfoKindVersion>1.5_0</InfoKindVersion></Head>" +
     '<Body><Warning type="気象警報・注意報（府県予報区等）">' +
     items +
     "</Warning></Body></Report>";
@@ -1577,7 +1577,9 @@ test("parseWarningBulletin requires aggregate identity and report time (Q-01)", 
     "<Item><Kind><Status>発表警報・注意報はなし</Status></Kind>" +
     "<Area><Name>神奈川県</Name><Code>140000</Code></Area></Item>" +
     "</Warning></Body>";
-  const head = (inner) => `<Head>${inner}</Head>`;
+  const head = (inner) =>
+    `<Head>${inner}<InfoKind>気象警報・注意報</InfoKind>` +
+    "<InfoKindVersion>1.5_0</InfoKindVersion></Head>";
   const reportTime =
     "<ReportDateTime>2026-12-13T09:00:00+09:00</ReportDateTime>";
   const control = (title, status) =>
@@ -1635,6 +1637,16 @@ test("parseWarningBulletin requires aggregate identity and report time (Q-01)", 
     `<Report>${control(aggregate, "<Status>通常</Status>")}${head(`${published}<Serial/><Serial>2</Serial>${reportTime}`)}${body}</Report>`,
     `<Report>${control(aggregate, "<Status>通常</Status>")}${head(`<EventID type="override"/>${published}${reportTime}`)}${body}</Report>`,
     `<Report>${control(aggregate, "<Status>通常</Status>")}${head(`${published}<Serial><Child>1</Child></Serial>${reportTime}`)}${body}</Report>`,
+    // Q-01 slice 12: Head/InfoKind + InfoKindVersion must name this
+    // bulletin in its known format (気象警報・注意報 / 1.5_0, real
+    // fixture and live aggregate). Missing, other-kind, unknown
+    // version, duplicated, or non-scalar identity is unknown, even
+    // with an aggregate Control/Title.
+    `<Report>${control(aggregate, "<Status>通常</Status>")}<Head>${published}${reportTime}</Head>${body}</Report>`,
+    `<Report>${control(aggregate, "<Status>通常</Status>")}<Head>${published}${reportTime}<InfoKind>地震情報</InfoKind><InfoKindVersion>1.5_0</InfoKindVersion></Head>${body}</Report>`,
+    `<Report>${control(aggregate, "<Status>通常</Status>")}<Head>${published}${reportTime}<InfoKind>気象警報・注意報</InfoKind><InfoKindVersion>9.9_9</InfoKindVersion></Head>${body}</Report>`,
+    `<Report>${control(aggregate, "<Status>通常</Status>")}<Head>${published}${reportTime}<InfoKind>気象警報・注意報</InfoKind><InfoKind>気象警報・注意報</InfoKind><InfoKindVersion>1.5_0</InfoKindVersion></Head>${body}</Report>`,
+    `<Report>${control(aggregate, "<Status>通常</Status>")}<Head>${published}${reportTime}<InfoKind>気象警報・注意報</InfoKind><InfoKindVersion>1.5_0<Child/></InfoKindVersion></Head>${body}</Report>`,
     // Missing / unparseable report time: freshness unknown.
     `<Report>${control(aggregate, "<Status>通常</Status>")}${head(published)}${body}</Report>`,
     `<Report>${control(aggregate, "<Status>通常</Status>")}${head(published + "<ReportDateTime>soon</ReportDateTime>")}${body}</Report>`,
