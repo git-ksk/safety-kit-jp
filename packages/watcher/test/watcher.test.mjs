@@ -4368,7 +4368,7 @@ test("pollOnce keeps active warnings when the JMA parser detects a missing Kind"
   const source = "https://example.invalid/bulletin.xml";
   const bulletin = (kind) =>
     '<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title>' +
-    '<Status>通常</Status></Control>' +
+    '<Status>通常</Status><EditorialOffice>気象庁本庁</EditorialOffice></Control>' +
     '<Head><ReportDateTime>2026-12-13T09:00:00+09:00</ReportDateTime><InfoType>発表</InfoType><InfoKind>気象警報・注意報</InfoKind><InfoKindVersion>1.5_0</InfoKindVersion></Head>' +
     '<Body><Warning type="気象警報・注意報（府県予報区等）">' +
     '<Item>' + kind + '<Area><Name>神奈川県</Name><Code>140000</Code></Area></Item></Warning></Body></Report>';
@@ -4435,7 +4435,7 @@ test("pollOnce keeps active warnings if a newer aggregate omits InfoType", async
           `<updated>2026-12-13T00:00:00Z</updated><link href="${source}"/></entry></feed>`);
       }
       assert.equal(url, source);
-      return new Response(`<Report><Control><Title>${aggregate}</Title><Status>通常</Status></Control>` +
+      return new Response(`<Report><Control><Title>${aggregate}</Title><Status>通常</Status><EditorialOffice>気象庁本庁</EditorialOffice></Control>` +
         `<Head><ReportDateTime>2026-12-13T09:00:00+09:00</ReportDateTime>${infoType}` +
         "<InfoKind>気象警報・注意報</InfoKind><InfoKindVersion>1.5_0</InfoKindVersion></Head>" +
         '<Body><Warning type="気象警報・注意報（府県予報区等）">' +
@@ -7394,7 +7394,7 @@ test("B1: default JMA XML path preserves warnings when same-name code is unprove
       `<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>気象警報・注意報（Ｒ０６）（集約通報）</title><updated>${stamp}</updated><link href="${url}"/></entry></feed>`,
     );
     assert.equal(String(req), url);
-    return new Response(`<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title><Status>通常</Status></Control>` +
+    return new Response(`<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title><Status>通常</Status><EditorialOffice>気象庁本庁</EditorialOffice></Control>` +
       `<Head><Title>集約</Title><ReportDateTime>${stamp}</ReportDateTime><InfoType>発表</InfoType><InfoKind>気象警報・注意報</InfoKind><InfoKindVersion>1.5_0</InfoKindVersion></Head><Body>` +
       `<Warning type="気象警報・注意報（府県予報区等）">${row(no, "北海道", "010000")}</Warning>` +
       `<Warning type="気象警報・注意報（市町村等）">${rows}</Warning></Body></Report>`);
@@ -7931,6 +7931,28 @@ test("Q-01: a rejected aggregate holds an old pending clearance across restart",
   assert.equal(active.nextState.warningsUnknownOrderObservedAt, undefined);
   assert.equal(active.pendingNotifications, 0);
   assert.deepEqual(active.events.map((e) => e.kind), ["warning-new"]);
+});
+
+// Q-01 slice 19: an identity-unverified rejection (e.g. missing
+// Control/EditorialOffice) holds older clearances exactly like an
+// unused-head-field rejection, across a restart.
+test("Q-01: an identity-unverified aggregate holds an old pending clearance", async () => {
+  const { sink, delivered, kanagawa, state } = await b2QueuedClear();
+  const seen = "2026-12-14T03:00:00.000Z";
+  const rejected = await b2Cycle(state, sink, [], "12", {
+    ...kanagawa, now: at(seen),
+    fetchWarnings: async () => ({ ok: false, error: {
+      kind: "parse", code: "warnings-identity-unverified",
+      message: "missing EditorialOffice" } }),
+    fetchQuakes: failFetch(), fetchTsunami: failFetch(), fetchTyphoons: failFetch(),
+    fetchShortHeavyRain: undefined, fetchVolcano: undefined,
+  });
+  assert.equal(rejected.nextState.warningsUnknownOrderObservedAt, seen);
+  const old = await b2Cycle(b2Restart(rejected.nextState), sink, [], "11", {
+    ...kanagawa, now: at("2026-12-14T03:01:00.000Z"),
+  });
+  assert.equal(old.warningsClearanceUnconfirmed, true);
+  assert.deepEqual(delivered, []);
 });
 
 test("Q-01: an old covering list can issue a warning but cannot erase a prior one", async () => {
@@ -9512,7 +9534,7 @@ test("typhoon: rejected operational identity fences an older end across restart"
   const feedUrl = "https://example.invalid/extra_l.xml";
   const bulletinUrl = "https://example.invalid/20261210185000_0_VPTW60_010000.xml";
   const cancel = '<Report xmlns="http://xml.kishou.go.jp/jmaxml1/">' +
-    "<Control><Status>通常</Status></Control>" +
+    "<Control><Status>通常</Status><EditorialOffice>気象庁本庁</EditorialOffice></Control>" +
     '<Head xmlns="http://xml.kishou.go.jp/jmaxml1/informationBasis1/">' +
     "<Title>台風解析・予報情報</Title>" +
     "<ReportDateTime>2026-12-11T03:50:00+09:00</ReportDateTime>" +
@@ -9580,6 +9602,61 @@ test("typhoon: rejected operational identity fences an older end across restart"
     typhoonsData([later, other]), b2TyphoonAt(3));
   assert.deepEqual(forward.events.map((e) => e.key), ["tc:TC2610|ended|3"]);
   assert.equal(delivered.length, 2);
+});
+
+test("typhoon: a bulletin spanning the poll clock is held after typed rejection or an unread peer", async () => {
+  for (const rejected of ["partial", "all", "unread"]) {
+    const { sink, delivered } = b2Sink();
+    const baseline = await b2TyphoonCycle(null, sink,
+      typhoonsData([typhoonBulletin()]), b2TyphoonAt(0));
+    const start = b2TyphoonAt(1);
+    const finish = new Date(start.getTime() + 20_000);
+    const oldEnd = { ...b2EndedBulletin(),
+      reportDateTime: new Date(start.getTime() + 10_000).toISOString() };
+    let sampled = 0;
+    const rejection = rejected === "unread"
+      ? okTyphoons(typhoonsData([], {
+          state: "unverified",
+          feedCoverage: { entriesChecked: 2, bulletinsFetched: 0,
+            uncheckedSlots: ["VPTW60"], orderingGapSlots: ["VPTW60"] },
+        }))
+      : async () => ({ ok: false, error: {
+          kind: "parse", code: "typhoon-identity-unverified", message: "identity unknown",
+        } });
+    const outcome = await b2TyphoonCycle(baseline.nextState, sink, null, start, {
+      now: () => sampled++ === 0 ? start : finish, fetchTyphoons: rejection,
+      ...(rejected === "all" ? {
+        fetchWarnings: failFetch("offline"), fetchQuakes: failFetch("offline"),
+        fetchTsunami: failFetch("offline"), fetchShortHeavyRain: undefined, fetchVolcano: undefined,
+      } : {}),
+    });
+    const restored = parseState(serializeState(outcome.nextState));
+    assert.equal(restored.ok, true);
+    assert.equal(restored.data.typhoonUnknownOrderObservedAt, finish.toISOString(), rejected);
+    const oldOnly = await b2TyphoonCycle(restored.data, sink,
+      typhoonsData([oldEnd]), b2TyphoonAt(2));
+    assert.equal(oldOnly.typhoonsState, "unverified", rejected);
+    assert.equal(oldOnly.typhoonsEndOrderUnconfirmed, true, rejected);
+    assert.equal(oldOnly.typhoonsActiveCount, 0, rejected);
+    assert.deepEqual(oldOnly.events, []);
+    const other = typhoonBulletin({ eventId: "TC2611", number: "2611" });
+    const replayData = typhoonsData([oldEnd, other]);
+    const direct = diffState(restored.data, [], [], sources, {
+      typhoons: { data: replayData, source: sources.warnings },
+    });
+    assert.deepEqual(direct.map((e) => e.key), ["tc:TC2611|new|1"], rejected);
+    const retry = await b2TyphoonCycle(restored.data, sink, replayData, b2TyphoonAt(2));
+    assert.deepEqual(retry.events.map((e) => e.key), ["tc:TC2611|new|1"], rejected);
+    assert.equal(retry.typhoonsState, "unverified", rejected);
+    assert.equal(retry.typhoonsEndOrderUnconfirmed, true, rejected);
+    assert.equal(retry.typhoonsActiveCount, 1, rejected);
+    assert.equal(retry.nextState.typhoons["tc:TC2610"].ended, false);
+    const verified = { ...b2EndedBulletin("3"), reportDateTime: b2TyphoonAt(2).toISOString() };
+    const next = await b2TyphoonCycle(retry.nextState, sink,
+      typhoonsData([verified, other]), b2TyphoonAt(3));
+    assert.deepEqual(next.events.map((e) => e.key), ["tc:TC2610|ended|3"], rejected);
+    assert.equal(delivered.length, 2);
+  }
 });
 
 test("typhoon: older saved exclusions with historical ID shapes remain readable", () => {

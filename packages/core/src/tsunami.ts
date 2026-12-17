@@ -12,6 +12,7 @@ import {
 } from "./types.js";
 import { parseFeed } from "./warnings.js";
 import { unusedHeadFieldHasValue } from "./xml-text.js";
+import { hasJmaEditorialOffice } from "./jma-editorial-office.js";
 
 /**
  * JMA (気象庁) tsunami warnings/advisories/forecasts （津波警報・注意報・
@@ -357,11 +358,11 @@ export function parseTsunamiBulletin(
   }
   const status = scalarText(report?.Control?.Status);
   const infoType = scalarText(report?.Head?.InfoType);
-  if (!status || !infoType) {
+  if (!status) {
     return err(
       "parse",
-      "JMA tsunami bulletin lacked Control/Status or Head/InfoType; " +
-        "cannot tell operational from training, or issuance from cancellation",
+      "JMA tsunami bulletin lacked Control/Status; " +
+        "cannot tell operational from training",
       source,
     );
   }
@@ -376,6 +377,25 @@ export function parseTsunamiBulletin(
   // Preserve prior parsing of recognized training/test bulletins
   // so their synthetic IDs or Serial do not mask operational warnings.
   const operational = status === "通常";
+  // JMA row 39 permits Tokyo and Osaka; an office transition is
+  // legitimate and does not change the tsunami event identity.
+  if (operational && !hasJmaEditorialOffice(xml, true)) {
+    return err(
+      "parse",
+      "JMA tsunami bulletin Control/EditorialOffice is not one " +
+        "verified editorial office; refusing to present it as tsunami " +
+        "information",
+      source,
+      "tsunami-identity-unverified",
+    );
+  }
+  if (!infoType) {
+    return err(
+      "parse",
+      "JMA tsunami bulletin lacked Head/InfoType; cannot tell issuance from cancellation",
+      source,
+    );
+  }
   if (!["発表", "取消"].includes(infoType) &&
       (operational || infoType !== "訂正")) {
     return err(

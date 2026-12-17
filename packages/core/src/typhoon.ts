@@ -12,6 +12,7 @@ import {
 } from "./types.js";
 import { parseFeed } from "./warnings.js";
 import { unusedHeadFieldHasValue } from "./xml-text.js";
+import { hasJmaEditorialOffice } from "./jma-editorial-office.js";
 
 /**
  * JMA (気象庁) typhoon analysis / track & intensity forecast
@@ -427,6 +428,16 @@ export function parseTyphoonBulletin(
   // Preserve prior parsing of recognized training/test bulletins
   // so their synthetic identifiers do not mask operational ones.
   const operational = status === "通常";
+  // JMA row 10: the 5-day bulletin has one office, 気象庁本庁.
+  // A rejection must not imply that an existing cyclone has ended.
+  if (operational && !hasJmaEditorialOffice(xml)) {
+    return fail(
+      "JMA typhoon bulletin Control/EditorialOffice is not one " +
+        "verified editorial office; refusing to group or cancel a cyclone " +
+        "whose issuing identity is unproven",
+      "typhoon-identity-unverified",
+    );
+  }
   const rawEventId = report?.Head?.EventID;
   const rawSerial = report?.Head?.Serial;
   if (

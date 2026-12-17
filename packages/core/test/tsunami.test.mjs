@@ -919,3 +919,55 @@ test("valued TargetDuration/TargetDTDubious fails closed; empty and training unc
     insert("<TargetDuration>PT3H</TargetDuration>", { status: "訓練" }),
     BULLETIN_URL).ok, true);
 });
+
+// Q-01 slice 19: Control/EditorialOffice is part of the issuing
+// identity (official samples: 気象庁本庁). Missing, empty,
+// duplicated, or non-scalar office on an operational bulletin is
+// unknown; training keeps prior parsing.
+test("missing/duplicated EditorialOffice fails closed; training unchanged", () => {
+  const office = "<EditorialOffice>気象庁本庁</EditorialOffice>";
+  const swap = (v, opts) => bulletinXml({ items: ACTIVE_ITEMS, ...opts })
+    .replace(office, v);
+  assert.equal(parseTsunamiBulletin(swap(office), BULLETIN_URL).ok, true);
+  const equivalent = '<j:EditorialOffice xmlns:j="http://xml.kishou.go.jp/jmaxml1/">気象庁本庁</j:EditorialOffice>';
+  assert.equal(parseTsunamiBulletin(swap(equivalent), BULLETIN_URL).ok, true);
+  assert.equal(parseTsunamiBulletin(
+    swap("<EditorialOffice> 気象庁本庁 </EditorialOffice>"), BULLETIN_URL).ok, true);
+  const wrongRoot = swap(office).replace(
+    'xmlns="http://xml.kishou.go.jp/jmaxml1/"', 'xmlns=" http://xml.kishou.go.jp/jmaxml1/ "');
+  assert.equal(parseTsunamiBulletin(wrongRoot, BULLETIN_URL).error.code, "tsunami-identity-unverified");
+
+  const escaped = '<j:EditorialOffice xmlns:j="http://xml.kishou.go.jp/&#x6a;maxml1/">&#x6C17;&#35937;庁本庁</j:EditorialOffice>';
+  assert.equal(parseTsunamiBulletin(swap(escaped), BULLETIN_URL).ok, true);
+  const osaka = "<EditorialOffice>大阪管区気象台</EditorialOffice>";
+  assert.equal(parseTsunamiBulletin(swap(osaka), BULLETIN_URL).ok, true);
+  const withdrawal = parseTsunamiBulletin(swap(osaka, { infoType: "取消", items: "" }), BULLETIN_URL);
+  assert.equal(withdrawal.ok, true);
+  assert.deepEqual(withdrawal.data.eventIds, ["20261209000000"]);
+  const missingBoth = parseTsunamiBulletin(
+    swap("", { infoType: "" }), BULLETIN_URL);
+  assert.equal(missingBoth.error.code, "tsunami-identity-unverified");
+  for (const v of [
+    "",
+    "<EditorialOffice> </EditorialOffice>",
+    "<EditorialOffice>気象庁</EditorialOffice>", // PublishingOffice is not EditorialOffice.
+    '<x:EditorialOffice xmlns:x="urn:other">気象庁本庁</x:EditorialOffice>',
+    '<EditorialOffice xmlns="urn:other">気象庁本庁</EditorialOffice>',
+    '<EditorialOffice xmlns="">気象庁本庁</EditorialOffice>',
+    "<EditorialOffice><![CDATA[&#x6C17;]]>象庁本庁</EditorialOffice>",
+    "<EditorialOffice>&amp;#x6C17;象庁本庁</EditorialOffice>",
+    '<j:EditorialOffice xmlns:j=" http://xml.kishou.go.jp/jmaxml1/ ">気象庁本庁</j:EditorialOffice>',
+    '<EditorialOffice xmlns=" http://xml.kishou.go.jp/jmaxml1/ ">気象庁本庁</EditorialOffice>',
+    '<xml:EditorialOffice xmlns:xml="http://xml.kishou.go.jp/jmaxml1/">気象庁本庁</xml:EditorialOffice>',
+    '<xmlns:EditorialOffice xmlns:xmlns="http://xml.kishou.go.jp/jmaxml1/">気象庁本庁</xmlns:EditorialOffice>',
+    equivalent + office,
+    office + office,
+    "<EditorialOffice>気象庁本庁<Child/></EditorialOffice>",
+  ]) {
+    const res = parseTsunamiBulletin(swap(v), BULLETIN_URL);
+    assert.equal(res.ok, false, v);
+    assert.equal(res.error.code, "tsunami-identity-unverified", v);
+  }
+  assert.equal(parseTsunamiBulletin(
+    swap("", { status: "訓練" }), BULLETIN_URL).ok, true);
+});

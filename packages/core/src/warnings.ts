@@ -10,6 +10,7 @@ import {
   type SourceInfo,
 } from "./types.js";
 import { unusedHeadFieldHasValue } from "./xml-text.js";
+import { hasJmaEditorialOffice } from "./jma-editorial-office.js";
 
 /**
  * JMA (気象庁) weather warnings via the PULL-type 防災情報XML feed.
@@ -760,6 +761,19 @@ export function parseWarningBulletin(
       "parse",
       "JMA warning bulletin is not operational (Control/Status is not 通常)",
       source,
+    );
+  }
+  // JMA operation table row 15: the nationwide aggregate has one
+  // EditorialOffice, 気象庁本庁. Do not turn an unverified office into
+  // current data or allow retry of an older clearance after rejection.
+  if (!hasJmaEditorialOffice(xml)) {
+    return err(
+      "parse",
+      "JMA warning bulletin Control/EditorialOffice is not one " +
+        "verified editorial office; refusing to present it as the nationwide " +
+        "aggregate",
+      source,
+      "warnings-identity-unverified",
     );
   }
   // Official operation table (管理部・ヘッダ部の運用整理表,
