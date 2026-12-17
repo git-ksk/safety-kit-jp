@@ -1,4 +1,5 @@
 import { XMLParser, XMLValidator } from "fast-xml-parser";
+import { readJmaControlOffices } from "./jma-editorial-office.js";
 import {
   err,
   fetchText,
@@ -294,10 +295,9 @@ export function readRiverFloodBulletin(
     // publication); either missing, empty, duplicated, or
     // non-scalar leaves the issuing identity unproven, including
     // for a headline-only cancellation.
+    const publishingOffice = readJmaControlOffices(xml).publishing;
     if (!iso(control.DateTime) || typeof control.EditorialOffice !== "string" ||
-        !control.EditorialOffice.trim() ||
-        typeof control.PublishingOffice !== "string" ||
-        !control.PublishingOffice.trim()) {
+        !control.EditorialOffice.trim() || !publishingOffice) {
       return bad("missing/invalid transmission time or editorial/publishing office");
     }
     const blocks = array(head.Headline?.Information);
@@ -328,9 +328,6 @@ export function readRiverFloodBulletin(
       if (typeof serial !== "string" || !/^\d*[1-9]\d*$/u.test(serial)) {
         return bad("headline-only JMA river-flood cancellation lacks a positive Serial");
       }
-      const publishingOffice =
-        typeof control.PublishingOffice === "string" && control.PublishingOffice.trim()
-          ? control.PublishingOffice.trim() : undefined;
       const attribution = { ...source, publishedAt: head.ReportDateTime };
       return ok({
         code: acceptableUrl.exec(source.url)?.[1] as string,
@@ -343,7 +340,7 @@ export function readRiverFloodBulletin(
         serial,
         eventId,
         headlineText,
-        ...(publishingOffice ? { publishingOffice } : {}),
+        publishingOffice,
         forecastArea: { code: eventId },
         source: attribution,
       }, attribution);
@@ -389,9 +386,6 @@ export function readRiverFloodBulletin(
     const headlineText =
       typeof head.Headline?.Text === "string" && head.Headline.Text.trim()
         ? head.Headline.Text.trim() : undefined;
-    const publishingOffice =
-      typeof control.PublishingOffice === "string" && control.PublishingOffice.trim()
-        ? control.PublishingOffice.trim() : undefined;
     return ok({
       code,
       title: head.Title.trim(),
@@ -407,7 +401,7 @@ export function readRiverFloodBulletin(
       ...(serial ? { serial } : {}),
       ...(eventId ? { eventId } : {}),
       ...(headlineText ? { headlineText } : {}),
-      ...(publishingOffice ? { publishingOffice } : {}),
+      publishingOffice,
       forecastArea: forecastAreas[0],
       rivers,
       prefectures,

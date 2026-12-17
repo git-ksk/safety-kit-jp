@@ -388,3 +388,26 @@ test('missing/duplicated PublishingOffice fails closed in both generations', () 
   assert.equal(decode(legacy.replace(legacyOffice, '')
     .replace('>通常<', '>訓練<')).data.kind, 'non-operational');
 });
+
+test('record rain publishers use the JMAXML expanded name in both generations', () => {
+  const ns = "http://xml.kishou.go.jp/jmaxml1/";
+  const oldSrc = { ...source, url: source.url.replace('VPBS50', 'VPOA50') };
+  for (const [doc, parse] of [
+    [xml, result],
+    [legacy, (input) => readLegacyShortHeavyRainBulletin(input, oldSrc, now)],
+  ]) {
+    const office = doc.match(/<PublishingOffice>([^<]+)<\/PublishingOffice>/)[0];
+    const name = doc.match(/<PublishingOffice>([^<]+)<\/PublishingOffice>/)[1];
+    const spelling = ' &#x' + name.codePointAt(0).toString(16) + ';' + name.slice(1) + ' ';
+    const alias = '<qualified:PublishingOffice xmlns:qualified="' + ns + '">' +
+      spelling + '</qualified:PublishingOffice>';
+    assert.equal(parse(doc.replace(office, alias)).ok, true);
+    for (const bad of [
+      office + alias,
+      '<qualified:PublishingOffice xmlns:qualified="urn:wrong">' + name + '</qualified:PublishingOffice>',
+      '<PublishingOffice xmlns=" ' + ns + ' ">' + name + '</PublishingOffice>',
+      '<PublishingOffice type="override">' + name + '</PublishingOffice>',
+      '<PublishingOffice>' + name + '<Child/></PublishingOffice>',
+    ]) assert.equal(parse(doc.replace(office, bad)).ok, false, bad);
+  }
+});

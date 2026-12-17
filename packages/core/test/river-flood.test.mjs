@@ -443,6 +443,18 @@ test("missing/duplicated PublishingOffice fails closed; training unchanged", () 
   const office = "<PublishingOffice>例川河川事務所 例地方気象台</PublishingOffice>";
   const swap = (v, opts) => sample(opts).replace(office, v);
   assert.equal(readRiverFloodBulletin(swap(office), source(), now).ok, true);
+  const joint = "例川河川事務所 例地方気象台";
+  const alternate = '<alternate:PublishingOffice xmlns:alternate="http://xml.kishou.go.jp/jmaxml1/">' +
+    '&#x4F8B;川河川事務所 例地方気象台</alternate:PublishingOffice>';
+  const xml = (v) => swap(v).replace(/<Report(?: [^>]+)?>/,
+    '<Report xmlns="http://xml.kishou.go.jp/jmaxml1/">');
+  const qualified = readRiverFloodBulletin(xml(alternate), source(), now);
+  assert.equal(qualified.ok, true);
+  assert.equal(qualified.data.publishingOffice, joint);
+  assert.equal(readRiverFloodBulletin(xml(office + alternate), source(), now).ok, false);
+  assert.equal(readRiverFloodBulletin(xml(alternate.replace("http://xml.kishou.go.jp/jmaxml1/", "urn:foreign")),
+    source(), now).ok, false);
+
   for (const v of [
     "",
     "<PublishingOffice> </PublishingOffice>",

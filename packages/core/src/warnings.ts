@@ -10,7 +10,7 @@ import {
   type SourceInfo,
 } from "./types.js";
 import { unusedHeadFieldHasValue } from "./xml-text.js";
-import { hasJmaEditorialOffice } from "./jma-editorial-office.js";
+import { isJmaEditorialOffice, readJmaControlOffices } from "./jma-editorial-office.js";
 
 /**
  * JMA (気象庁) weather warnings via the PULL-type 防災情報XML feed.
@@ -766,7 +766,8 @@ export function parseWarningBulletin(
   // JMA operation table row 15: the nationwide aggregate has one
   // EditorialOffice, 気象庁本庁. Do not turn an unverified office into
   // current data or allow retry of an older clearance after rejection.
-  if (!hasJmaEditorialOffice(xml)) {
+  const offices = readJmaControlOffices(xml);
+  if (!isJmaEditorialOffice(offices.editorial)) {
     return err(
       "parse",
       "JMA warning bulletin Control/EditorialOffice is not one " +
@@ -776,15 +777,13 @@ export function parseWarningBulletin(
       "warnings-identity-unverified",
     );
   }
-  // PublishingOffice is the other half of that identity: the
-  // operation table (row 15, aggregate form) prescribes 気象庁, and
-  // the real aggregate fixture carries it. Missing, empty,
-  // duplicated, or non-scalar leaves issuance unproven.
-  if (!scalarText(report?.Control?.PublishingOffice)?.trim()) {
+  // Row 15 and the real aggregate fixture carry PublishingOffice.
+  // Require its qualified scalar structure; this is not publisher authentication.
+  if (!offices.publishing) {
     return err(
       "parse",
       "JMA warning bulletin Control/PublishingOffice is not one " +
-        "non-empty scalar; refusing to present it as the nationwide " +
+        "non-empty qualified scalar; refusing to present it as the nationwide " +
         "aggregate",
       source,
       "warnings-identity-unverified",

@@ -44,32 +44,48 @@ function namespace(name: string, scopes: RecordNode[]): string | null | undefine
   return prefix === undefined ? null : undefined;
 }
 
-/** Require one official Control/EditorialOffice; do not use it as a tsunami event key. */
-export function hasJmaEditorialOffice(xml: string, tsunami = false): boolean {
+function singleOffice(
+  name: "EditorialOffice" | "PublishingOffice",
+  metadata: RecordNode,
+  root: RecordNode,
+  ns: string | null,
+): string | undefined {
+  const office = singleChild(metadata, name);
+  if (!office) return undefined;
+  const element = record(office.value);
+  if (namespace(office.name, element ? [element, metadata, root] : [metadata, root]) !== ns) {
+    return undefined;
+  }
+  // Namespace declarations are not data attributes. Don't accept
+  // mixed content, xsi:nil, or any other attribute as scalar text.
+  if (element && Object.keys(element).some((key) =>
+    key !== "#text" && key !== "@_xmlns" && !key.startsWith("@_xmlns:"))) return undefined;
+  const value = element ? element["#text"] : office.value;
+  return typeof value === "string" ? value.trim() || undefined : undefined;
+}
+
+/** Extract the two qualified Control office values in one pass. */
+export function readJmaControlOffices(xml: string): { editorial?: string; publishing?: string } {
   try {
     const parsed = record(parseBulletinXml(qualifiedParser, xml));
     const report = parsed && singleChild(parsed, "Report");
     const root = record(report?.value);
-    if (!report || !root) return false;
+    if (!report || !root) return {};
     const ns = namespace(report.name, [root]);
-    if (ns !== JMX && ns !== null) return false;
+    if (ns !== JMX && ns !== null) return {};
     const control = singleChild(root, "Control");
     const metadata = record(control?.value);
-    if (!control || !metadata || namespace(control.name, [metadata, root]) !== ns) return false;
-    const office = singleChild(metadata, "EditorialOffice");
-    if (!office) return false;
-    const element = record(office.value);
-    if (namespace(office.name, element ? [element, metadata, root] : [metadata, root]) !== ns) {
-      return false;
-    }
-    // Namespace declarations are not data attributes. Don't accept
-    // mixed content, xsi:nil, or any other attribute as scalar text.
-    if (element && Object.keys(element).some((key) =>
-      key !== "#text" && key !== "@_xmlns" && !key.startsWith("@_xmlns:"))) return false;
-    const officeName = element ? element["#text"] : office.value;
-    const name = typeof officeName === "string" ? officeName.trim() : undefined;
-    return name === HEAD_OFFICE || (tsunami && name === OSAKA_OFFICE);
+    if (!control || !metadata || namespace(control.name, [metadata, root]) !== ns) return {};
+    return {
+      editorial: singleOffice("EditorialOffice", metadata, root, ns),
+      publishing: singleOffice("PublishingOffice", metadata, root, ns),
+    };
   } catch {
-    return false;
+    return {};
   }
+}
+
+/** Editorial office eligibility only; never use it as a tsunami event key. */
+export function isJmaEditorialOffice(name: string | undefined, tsunami = false): boolean {
+  return name === HEAD_OFFICE || (tsunami && name === OSAKA_OFFICE);
 }

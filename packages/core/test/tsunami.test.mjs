@@ -990,6 +990,10 @@ test("missing/duplicated PublishingOffice fails closed; training unchanged", () 
     assert.equal(res.ok, false, v);
     assert.equal(res.error.code, "tsunami-identity-unverified", v);
   }
+  const missingBoth = parseTsunamiBulletin(swap("").replace("<InfoType>発表</InfoType>", ""), BULLETIN_URL);
+  assert.equal(missingBoth.ok, false);
+  assert.equal(missingBoth.error.code, "tsunami-identity-unverified");
+  assert.match(missingBoth.error.message, /PublishingOffice/);
   assert.equal(parseTsunamiBulletin(
     swap("", { status: "訓練" }), BULLETIN_URL).ok, true);
 });

@@ -9543,6 +9543,7 @@ test("typhoon: rejected operational identity fences an older end across restart"
     "<InfoKind>台風解析・予報情報（５日予報）</InfoKind>" +
     "<InfoKindVersion>1.0_2</InfoKindVersion></Head><Body><Text>取消</Text></Body></Report>";
   const fetched = [];
+  let served = cancel;
   const allFail = {
     fetchWarnings: failFetch("offline"), fetchQuakes: failFetch("offline"),
     fetchTsunami: failFetch("offline"),
@@ -9559,7 +9560,7 @@ test("typhoon: rejected operational identity fences an older end across restart"
             bulletinUrl + '"/></entry></feed>');
         }
         assert.equal(url, bulletinUrl);
-        return new Response(cancel);
+        return new Response(served);
       },
     }),
   };
@@ -9591,6 +9592,21 @@ test("typhoon: rejected operational identity fences an older end across restart"
   const restarted = parseState(serializeState(all.nextState));
   assert.equal(restarted.ok, true);
   assert.equal(restarted.data.typhoonUnknownOrderObservedAt, b2TyphoonAt(1).toISOString());
+  // A foreign same-local-name publisher is not the required JMA field.
+  // Leave a valid cancellation clock so the failure receipt proves the office path.
+  served = cancel.replace("<Child/>", "").replace(
+    "<PublishingOffice>気象庁</PublishingOffice>",
+    '<foreign:PublishingOffice xmlns:foreign="urn:foreign">気象庁</foreign:PublishingOffice>');
+  const wrongPublisher = await b2TyphoonCycle(baseline.nextState, sink, null, b2TyphoonAt(1), allFail);
+  assert.equal(wrongPublisher.status, "fetch-failed");
+  assert.match(wrongPublisher.errors.join("\n"), /Control\/PublishingOffice/);
+  const restoredPublisher = parseState(serializeState(wrongPublisher.nextState));
+  assert.equal(restoredPublisher.ok, true);
+  assert.equal(restoredPublisher.data.typhoonUnknownOrderObservedAt, b2TyphoonAt(1).toISOString());
+  const oldEnd = await b2TyphoonCycle(restoredPublisher.data, sink,
+    typhoonsData([b2EndedBulletin()]), b2TyphoonAt(2));
+  assert.deepEqual(oldEnd.events, []);
+  assert.equal(oldEnd.nextState.typhoons["tc:TC2610"].ended, false);
   const other = typhoonBulletin({ eventId: "TC2611", number: "2611",
     reportDateTime: "2026-12-11T04:03:00+09:00" });
   const replay = await b2TyphoonCycle(restarted.data, sink,

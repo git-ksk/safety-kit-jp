@@ -12,7 +12,7 @@ import {
 } from "./types.js";
 import { parseFeed } from "./warnings.js";
 import { unusedHeadFieldHasValue } from "./xml-text.js";
-import { hasJmaEditorialOffice } from "./jma-editorial-office.js";
+import { isJmaEditorialOffice, readJmaControlOffices } from "./jma-editorial-office.js";
 
 /**
  * JMA (気象庁) typhoon analysis / track & intensity forecast
@@ -430,7 +430,8 @@ export function parseTyphoonBulletin(
   const operational = status === "通常";
   // JMA row 10: the 5-day bulletin has one office, 気象庁本庁.
   // A rejection must not imply that an existing cyclone has ended.
-  if (operational && !hasJmaEditorialOffice(xml)) {
+  const offices = operational ? readJmaControlOffices(xml) : {};
+  if (operational && !isJmaEditorialOffice(offices.editorial)) {
     return fail(
       "JMA typhoon bulletin Control/EditorialOffice is not one " +
         "verified editorial office; refusing to group or cancel a cyclone " +
@@ -438,12 +439,12 @@ export function parseTyphoonBulletin(
       "typhoon-identity-unverified",
     );
   }
-  // PublishingOffice (row 10: 気象庁) is the other half of that
-  // identity and is required on the same terms.
-  if (operational && !scalarText(report?.Control?.PublishingOffice)?.trim()) {
+  // The operation table and a sample use different publisher spellings.
+  // Require the qualified scalar without guessing an exhaustive list.
+  if (operational && !offices.publishing) {
     return fail(
       "JMA typhoon bulletin Control/PublishingOffice is not one " +
-        "non-empty scalar; refusing to group or cancel a cyclone " +
+        "non-empty qualified scalar; refusing to group or cancel a cyclone " +
         "whose issuing identity is unproven",
       "typhoon-identity-unverified",
     );

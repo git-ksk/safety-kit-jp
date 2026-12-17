@@ -1,4 +1,5 @@
 import { XMLParser, XMLValidator } from "fast-xml-parser";
+import { readJmaControlOffices } from "./jma-editorial-office.js";
 import { err, fetchText, ok, withErrorSource, type FetchFn, type Result, type SourceInfo } from "./types.js";
 import { assessCrossGenerationRainIdentity, type CrossGenerationRainIdentity } from "./rain-format-identity.js";
 import { parseFeed } from "./warnings.js";
@@ -177,11 +178,10 @@ export function readShortHeavyRainBulletin(xml: string, source: SourceInfo, nowM
     // Row 82 report time carries note 1 (a few minutes of error);
     // transmission is a separate system clock, so no order is
     // required between them (legacy VPOA50 sample likewise).
-    const { DateTime: sent, EditorialOffice: office,
-      PublishingOffice: publishingOffice } = report.Control;
+    const { DateTime: sent, EditorialOffice: office } = report.Control;
     if (!timestamp(sent) || !sent.endsWith("Z") || Date.parse(sent) > nowMs ||
         typeof office !== "string" || !office.trim() ||
-        typeof publishingOffice !== "string" || !publishingOffice.trim() || !timestamp(head.ReportDateTime) || Date.parse(head.ReportDateTime) > nowMs ||
+        !readJmaControlOffices(xml).publishing || !timestamp(head.ReportDateTime) || Date.parse(head.ReportDateTime) > nowMs ||
         !timestamp(head.TargetDateTime) || Date.parse(head.TargetDateTime) !== Date.parse(head.ReportDateTime) ||
         !modernEventId(head.EventID) ||
         typeof head.Serial !== "string" || !/^[1-9]\d*$/u.test(head.Serial)) {
@@ -254,7 +254,7 @@ export function readLegacyShortHeavyRainBulletin(xml: string, source: SourceInfo
     if (ctl.Status !== "通常" || !timestamp(ctl.DateTime) || !ctl.DateTime.endsWith("Z") ||
         Date.parse(ctl.DateTime) > nowMs || !timestamp(head.ReportDateTime) || Date.parse(head.ReportDateTime) > nowMs ||
         !timestamp(head.TargetDateTime) || Date.parse(head.TargetDateTime) !== Date.parse(head.ReportDateTime) ||
-        !displayText(ctl.EditorialOffice) || !displayText(ctl.PublishingOffice) ||
+        !displayText(ctl.EditorialOffice) || !readJmaControlOffices(xml).publishing ||
         !legacyEventId(head.EventID, head.ReportDateTime) || typeof head.Serial !== "string" ||
         !/^[1-9]\d*$/u.test(head.Serial)) return bad("missing VPOA50 report metadata");
     const attribution = { ...source, publishedAt: head.ReportDateTime };
