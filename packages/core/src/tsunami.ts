@@ -1,4 +1,5 @@
 import { XMLParser, XMLValidator } from "fast-xml-parser";
+import { isJmaNilTargetDateTime } from "./jma-nil-target.js";
 import {
   err,
   fetchText,
@@ -453,10 +454,9 @@ export function parseTsunamiBulletin(
     );
   }
   const rawTargetDateTime = report?.Head?.TargetDateTime;
-  const targetDateTime =
-    rawTargetDateTime === "" ? undefined : scalarText(rawTargetDateTime);
+  const targetDateTime = scalarText(rawTargetDateTime);
   if (rawTargetDateTime !== undefined && rawTargetDateTime !== "" &&
-      !parseableDate(targetDateTime)) {
+      !parseableDate(targetDateTime) && !isJmaNilTargetDateTime(xml, rawTargetDateTime)) {
     return err(
       "parse",
       "JMA tsunami bulletin TargetDateTime is unparseable",

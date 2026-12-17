@@ -1,4 +1,5 @@
 import { XMLParser, XMLValidator } from "fast-xml-parser";
+import { isJmaNilTargetDateTime } from "./jma-nil-target.js";
 import {
   err,
   fetchText,
@@ -387,14 +388,19 @@ export function parseTyphoonBulletin(
   }
   const report = doc?.Report;
   if (!report) return fail("JMA typhoon bulletin had no Report element");
+  const status = report?.Control?.Status;
+  // If operational status is unknown, this document may be a withdrawal.
+  // A recognized drill/test cannot invalidate the operational series.
+  const identityHold = status === "訓練" || status === "試験"
+    ? undefined : "typhoon-identity-unverified";
   const infoKind = scalarText(report?.Head?.InfoKind);
   if (infoKind !== "台風解析・予報情報（５日予報）") {
     return fail(
-      `JMA bulletin InfoKind is not 台風解析・予報情報（５日予報） (got: ${infoKind ?? "none"}); ` +
+      "JMA bulletin InfoKind is not one scalar 台風解析・予報情報（５日予報）; " +
         "refusing to present another bulletin type as typhoon information",
+      identityHold,
     );
   }
-  const status = report?.Control?.Status;
   const infoType = report?.Head?.InfoType;
   if (typeof status !== "string" || status === "") {
     return fail(
@@ -452,22 +458,22 @@ export function parseTyphoonBulletin(
     );
   }
   const title = scalarText(report?.Head?.Title);
-  if (!title) return fail("JMA typhoon bulletin had no Head/Title");
+  if (!title) return fail("JMA typhoon bulletin needs one scalar Head/Title", identityHold);
   const reportDateTime = scalarText(report?.Head?.ReportDateTime);
   if (!parseableDate(reportDateTime)) {
     return fail(
       "JMA typhoon bulletin ReportDateTime is missing or unparseable; " +
         "refusing to present a bulletin of unknown freshness",
+      identityHold,
     );
   }
   // Optional clock: an empty element stays absent, but a present
   // non-scalar or unparseable value is corrupt, not "no target".
   const rawTargetDateTime = report?.Head?.TargetDateTime;
-  const targetDateTime =
-    rawTargetDateTime === "" ? undefined : scalarText(rawTargetDateTime);
+  const targetDateTime = scalarText(rawTargetDateTime);
   if (rawTargetDateTime !== undefined && rawTargetDateTime !== "" &&
-      !parseableDate(targetDateTime)) {
-    return fail("JMA typhoon bulletin TargetDateTime is unparseable");
+      !parseableDate(targetDateTime) && !isJmaNilTargetDateTime(xml, rawTargetDateTime)) {
+    return fail("JMA typhoon bulletin TargetDateTime is unparseable", identityHold);
   }
   const bulletin: TyphoonBulletin = {
     title,

@@ -872,3 +872,32 @@ test("B3: same-time group beyond the fetch cap is unverifiable; duplicate entry 
   assert.equal(dup.data.state, "active");
   assert.equal(bulletinFetches, 1);
 });
+
+test("VTSE TargetDateTime accepts only the namespace-proven empty XSI nil form", () => {
+  const base = bulletinXml({ items: ACTIVE_ITEMS });
+  const pre = '<TargetDateTime>2026-12-09T09:00:00+09:00</TargetDateTime>';
+  const xsi = "http://www.w3.org/2001/XMLSchema-instance";
+  const head = '<Head xmlns="http://xml.kishou.go.jp/jmaxml1/informationBasis1/">';
+  const withInherited = base.replace(head, head.replace(">", ` xmlns:schema="${xsi}">`));
+  for (const [xml, replacement] of [
+    [base, `<TargetDateTime xmlns:xsi="${xsi}" xsi:nil="true"/>`],
+    [withInherited, '<TargetDateTime schema:nil="1"></TargetDateTime>'],
+  ]) {
+    assert.notEqual(xml.replace(pre, replacement), xml);
+    assert.equal(parseTsunamiBulletin(xml.replace(pre, replacement), sameTimeUrl(0)).ok, true);
+  }
+  for (const item of [
+    '<TargetDateTime nil="true"/>',
+    '<TargetDateTime schema:nil="false"/>',
+    '<TargetDateTime schema:nil="true" extra="1"/>',
+    '<TargetDateTime schema:nil="true"><Child/></TargetDateTime>',
+    '<TargetDateTime schema:nil="true">2026-12-09T09:00:00+09:00</TargetDateTime>',
+    '<TargetDateTime schema:nil="true" xmlns:schema="urn:other"/>',
+    '<TargetDateTime schema:nil="true" xmlns="urn:other"/>',
+    '<TargetDateTime schema:nil="true"/><TargetDateTime schema:nil="true"/>',
+  ]) {
+    assert.equal(parseTsunamiBulletin(withInherited.replace(pre, item), sameTimeUrl(0)).ok, false, item);
+  }
+  assert.equal(parseTsunamiBulletin(withInherited.replace(pre, pre +
+    '<ValidDateTime schema:nil="true"/>'), sameTimeUrl(0)).ok, false);
+});

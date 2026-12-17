@@ -9262,17 +9262,48 @@ test("typhoon: rejected operational identity fences an older end across restart"
     }),
   });
   assert.deepEqual(failure.events, []);
+  // Exercise the real feed and bulletin parsers, not just a pretyped
+  // watcher error. A newer operational cancellation with an unreadable
+  // clock must create the same durable hold as other identity failures.
+  const { getTyphoons } = await import("../../core/dist/typhoon.js");
+  const feedUrl = "https://example.invalid/extra_l.xml";
+  const bulletinUrl = "https://example.invalid/20261210185000_0_VPTW60_010000.xml";
+  const cancel = '<Report xmlns="http://xml.kishou.go.jp/jmaxml1/">' +
+    "<Control><Status>通常</Status></Control>" +
+    '<Head xmlns="http://xml.kishou.go.jp/jmaxml1/informationBasis1/">' +
+    "<Title>台風解析・予報情報</Title>" +
+    "<ReportDateTime>2026-12-11T03:50:00+09:00</ReportDateTime>" +
+    "<TargetDateTime>2026-12-11T03:00:00+09:00<Child/></TargetDateTime>" +
+    "<EventID>TC2610</EventID><InfoType>取消</InfoType><Serial>3</Serial>" +
+    "<InfoKind>台風解析・予報情報（５日予報）</InfoKind>" +
+    "<InfoKindVersion>1.0_2</InfoKindVersion></Head><Body><Text>取消</Text></Body></Report>";
+  const fetched = [];
   const allFail = {
     fetchWarnings: failFetch("offline"), fetchQuakes: failFetch("offline"),
     fetchTsunami: failFetch("offline"),
     // The fixture wrapper opts into diagnostics; production does not.
     fetchShortHeavyRain: undefined, fetchVolcano: undefined,
-    fetchTyphoons: async () => ({
-      ok: false, error: { kind: "parse", code: "typhoon-identity-unverified", message: "identity unknown" },
+    fetchTyphoons: () => getTyphoons({
+      feedUrl,
+      fetchFn: async (url) => {
+        fetched.push(url);
+        if (url === feedUrl) {
+          return new Response("<feed><entry>" +
+            "<title>台風解析・予報情報（５日予報）（Ｈ３０）</title>" +
+            '<updated>2026-12-10T18:50:00Z</updated><link href="' +
+            bulletinUrl + '"/></entry></feed>');
+        }
+        assert.equal(url, bulletinUrl);
+        return new Response(cancel);
+      },
     }),
   };
   const all = await b2TyphoonCycle(baseline.nextState, sink, null, b2TyphoonAt(1), allFail);
   assert.equal(all.status, "fetch-failed");
+  assert.deepEqual(all.failedSources, ["warnings", "quakes", "tsunami", "typhoons"]);
+  assert.deepEqual(fetched, [feedUrl, bulletinUrl]);
+  assert.match(all.errors.find((message) => message.startsWith("typhoons fetch failed")) ?? "",
+    /\(parse\).*TargetDateTime/);
   assert.deepEqual(all.events, []);
   assert.deepEqual(all.nextState, { ...baseline.nextState,
     typhoonUnknownOrderObservedAt: b2TyphoonAt(1).toISOString() });

@@ -561,11 +561,22 @@ test("Q-01 slice 13: typhoon identity/clock fields are plain scalars", () => {
     base.replace("<TargetDateTime>2026-08-04T03:00:00+09:00</TargetDateTime>",
       '<TargetDateTime x="1">2026-08-04T03:00:00+09:00</TargetDateTime>'),
   ]) {
-    assert.equal(parseTyphoonBulletin(xml, url60).ok, false, xml);
+    const result = parseTyphoonBulletin(xml, url60);
+    assert.equal(result.ok, false, xml);
+    assert.equal(result.error.code, "typhoon-identity-unverified");
   }
   assert.equal(parseTyphoonBulletin(base.replace(
     "<TargetDateTime>2026-08-04T03:00:00+09:00</TargetDateTime>",
     "<TargetDateTime></TargetDateTime>"), url60).ok, true);
+  const target = "<TargetDateTime>2026-08-04T03:00:00+09:00</TargetDateTime>";
+  const nil = '<TargetDateTime xmlns:s="http://www.w3.org/2001/XMLSchema-instance" s:nil="true"/>';
+  const valid = parseTyphoonBulletin(base.replace(target, nil), url60);
+  assert.equal(valid.ok, true);
+  assert.equal(valid.data.targetDateTime, undefined);
+  const wrongNamespace = parseTyphoonBulletin(base.replace(target,
+    nil.replace("http://www.w3.org/2001/XMLSchema-instance", "urn:other")), url60);
+  assert.equal(wrongNamespace.ok, false);
+  assert.equal(wrongNamespace.error.code, "typhoon-identity-unverified");
 });
 
 test("getTyphoons: an unreadable operational cancellation cannot restore an older report", async () => {
