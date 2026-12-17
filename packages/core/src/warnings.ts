@@ -781,6 +781,23 @@ export function parseWarningBulletin(
       source,
     );
   }
+  // Same table row: EventID/Serial are unused for this bulletin
+  // (real bulletins carry empty elements). A valued, duplicated, or
+  // non-scalar EventID/Serial means the document is not operating
+  // as the aggregate it claims to be -- e.g. another bulletin type
+  // carrying the aggregate title -- so its all-clear areas must not
+  // be presented as current. Absent or empty is the official form.
+  for (const field of ["EventID", "Serial"] as const) {
+    const raw: unknown = report?.Head?.[field];
+    if (raw !== undefined && !(typeof raw === "string" && !raw.trim())) {
+      return err(
+        "parse",
+        `JMA warning bulletin carries a Head/${field}; the official ` +
+          "operation table leaves it unused for this bulletin",
+        source,
+      );
+    }
+  }
   const reportDateTime = text(report?.Head?.ReportDateTime);
   if (
     reportDateTime === undefined ||
