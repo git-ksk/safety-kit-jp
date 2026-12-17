@@ -27,6 +27,35 @@ export const QUAKE_SCALES = [10, 20, 30, 40, 45, 50, 55, 60, 70] as const;
 /** P2P maxScale value meaning the intensity is not yet known. */
 const UNKNOWN_MAX_SCALE = -1;
 
+/**
+ * Report kinds (issue.type) in the P2P JSON API v2 specification.
+ * One earthquake normally produces a sequence of reports: 震度速報
+ * (ScalePrompt, intensity only, hypocenter unknown), then 震源に
+ * 関する情報 (Destination, hypocenter only, maxScale -1), then
+ * 各地の震度に関する情報 (DetailScale). Foreign is 遠地地震に
+ * 関する情報 and may also repeat for one event. Verified against
+ * the official specification and the live feed on 2026-12-17.
+ */
+export const QUAKE_ISSUE_TYPES = [
+  "ScalePrompt",
+  "Destination",
+  "ScaleAndDestination",
+  "DetailScale",
+  "Foreign",
+  "Other",
+] as const;
+export type QuakeIssueType = (typeof QUAKE_ISSUE_TYPES)[number];
+
+/** Correction kinds (issue.correct) in the P2P specification. */
+export const QUAKE_CORRECT_KINDS = [
+  "None",
+  "Unknown",
+  "ScaleOnly",
+  "DestinationOnly",
+  "ScaleAndDestination",
+] as const;
+export type QuakeCorrectKind = (typeof QUAKE_CORRECT_KINDS)[number];
+
 export interface Quake {
   /** ISO 8601-ish occurrence time as reported by the API */
   time: string;
@@ -40,6 +69,25 @@ export interface Quake {
   /** Human label, e.g. 震度5弱 */
   maxScaleLabel: string;
   tsunami?: string;
+  /**
+   * Kind of the latest report merged into this entry (issue.type),
+   * when the API provided a known value. A ScalePrompt-only entry
+   * has no hypocenter yet; that is "not yet reported", never a
+   * location. Absent when the API omitted it or sent an unknown
+   * value (dropped like other malformed optional fields).
+   */
+  issueType?: QuakeIssueType;
+  /** Issue time of the latest merged report (issue.time). */
+  issuedAt?: string;
+  /** Correction kind of the latest merged report (issue.correct). */
+  correct?: QuakeCorrectKind;
+  /**
+   * How many API reports were merged into this entry (1 for a
+   * single report). Follow-up reports of one earthquake collapse
+   * into one entry; see parseQuakes. Absent on Quake objects built
+   * by callers rather than parseQuakes.
+   */
+  reports?: number;
 }
 
 const SCALE_LABELS: Record<number, string> = {
@@ -97,7 +145,8 @@ export function parseQuakes(jsonText: string, sourceUrl: string): Result<Quake[]
   if (!Array.isArray(doc)) {
     return err("parse", "P2P quake response was not an array", source);
   }
-  const quakes: Quake[] = [];
+  const reports: Quake[] = [];
+  const seenIds = new Set<string>();
   for (const item of doc as any[]) {
     const eq = item?.earthquake;
     if (
@@ -152,7 +201,31 @@ export function parseQuakes(jsonText: string, sourceUrl: string): Result<Quake[]
     // downgrades urgency.
     const nonEmpty = (v: unknown) =>
       typeof v === "string" && v.trim() !== "" ? v.trim() : undefined;
-    quakes.push({
+    // The specification recommends de-duplicating redeliveries by
+    // id. Only a validated entry claims its id, so a malformed
+    // first copy still fails closed above instead of swallowing a
+    // later valid copy.
+    const id = nonEmpty(item?.id);
+    if (id !== undefined) {
+      if (seenIds.has(id)) continue;
+      seenIds.add(id);
+    }
+    const issue = item?.issue;
+    const issueType = (QUAKE_ISSUE_TYPES as readonly string[]).includes(
+      issue?.type,
+    )
+      ? (issue.type as QuakeIssueType)
+      : undefined;
+    const correct = (QUAKE_CORRECT_KINDS as readonly string[]).includes(
+      issue?.correct,
+    )
+      ? (issue.correct as QuakeCorrectKind)
+      : undefined;
+    const issuedAt =
+      typeof issue?.time === "string" && isValidQuakeTime(issue.time.trim())
+        ? issue.time.trim()
+        : undefined;
+    reports.push({
       time,
       hypocenterName: nonEmpty(eq.hypocenter?.name),
       magnitude: finiteIn(eq.hypocenter?.magnitude, 0, Number.MAX_VALUE),
@@ -162,9 +235,113 @@ export function parseQuakes(jsonText: string, sourceUrl: string): Result<Quake[]
       maxScale: eq.maxScale,
       maxScaleLabel: scaleLabel(eq.maxScale),
       tsunami: nonEmpty(eq.domesticTsunami),
+      ...(issueType !== undefined ? { issueType } : {}),
+      ...(issuedAt !== undefined ? { issuedAt } : {}),
+      ...(correct !== undefined ? { correct } : {}),
     });
   }
-  return ok(quakes, source);
+  return ok(collapseQuakeReports(reports), source);
+}
+
+/**
+ * Hypocenter identity of one report, or null when the report does
+ * not identify a hypocenter at all (a ScalePrompt first report).
+ * A revised name or coordinate is a different key on purpose:
+ * merging on a guess could hide a distinct earthquake, while a
+ * duplicate entry only repeats information.
+ */
+function hypocenterKey(q: Quake): string | null {
+  if (
+    q.hypocenterName === undefined &&
+    q.lat === undefined &&
+    q.lon === undefined
+  ) {
+    return null;
+  }
+  return `${q.hypocenterName ?? ""}|${q.lat ?? ""}|${q.lon ?? ""}`;
+}
+
+/**
+ * Merge the reports of one earthquake into a single entry. The
+ * latest report (by issue time; reports without one count as the
+ * oldest) wins field by field, so a correction supersedes the
+ * values it corrects, while fields a later report does not carry
+ * (a Destination report has no intensity, a ScalePrompt has no
+ * hypocenter) are filled from earlier reports instead of being
+ * lost. maxScale likewise comes from the latest report that
+ * actually knows it.
+ */
+function mergeQuakeReports(reports: Quake[]): Quake {
+  const sorted = [...reports].sort((a, b) =>
+    (a.issuedAt ?? "").localeCompare(b.issuedAt ?? ""),
+  );
+  const merged: Quake = { ...sorted[0] };
+  for (const r of sorted.slice(1)) {
+    if (r.hypocenterName !== undefined) merged.hypocenterName = r.hypocenterName;
+    if (r.magnitude !== undefined) merged.magnitude = r.magnitude;
+    if (r.depthKm !== undefined) merged.depthKm = r.depthKm;
+    if (r.lat !== undefined) merged.lat = r.lat;
+    if (r.lon !== undefined) merged.lon = r.lon;
+    if (r.tsunami !== undefined) merged.tsunami = r.tsunami;
+    if (r.issueType !== undefined) merged.issueType = r.issueType;
+    if (r.issuedAt !== undefined) merged.issuedAt = r.issuedAt;
+    if (r.correct !== undefined) merged.correct = r.correct;
+    if (r.maxScale !== UNKNOWN_MAX_SCALE) {
+      merged.maxScale = r.maxScale;
+      merged.maxScaleLabel = r.maxScaleLabel;
+    }
+  }
+  merged.reports = reports.length;
+  return merged;
+}
+
+/**
+ * Collapse follow-up reports of the same earthquake into one
+ * entry. Reports share an occurrence time (minute precision in
+ * the API) and a hypocenter identity. A report without a
+ * hypocenter (ScalePrompt) joins the named reports of its minute
+ * only when exactly one hypocenter is named there; with two or
+ * more distinct hypocenters in the same minute it cannot be
+ * attributed without guessing, so it stays a separate entry
+ * rather than being merged into -- and possibly hiding -- one of
+ * them. Distinct named hypocenters in one minute likewise stay
+ * separate. Input order (newest first from the API) is preserved
+ * by first appearance.
+ */
+function collapseQuakeReports(reports: Quake[]): Quake[] {
+  const byTime = new Map<string, { index: number; reports: Quake[] }[]>();
+  const placed: { index: number; quake: Quake }[] = [];
+  reports.forEach((report, index) => {
+    const group = byTime.get(report.time);
+    if (group) group.push({ index, reports: [report] });
+    else byTime.set(report.time, [{ index, reports: [report] }]);
+  });
+  for (const group of byTime.values()) {
+    const named = new Map<string, { index: number; reports: Quake[] }>();
+    const unnamed: { index: number; reports: Quake[] }[] = [];
+    for (const entry of group) {
+      const key = hypocenterKey(entry.reports[0]);
+      if (key === null) {
+        unnamed.push(entry);
+        continue;
+      }
+      const existing = named.get(key);
+      if (existing) existing.reports.push(entry.reports[0]);
+      else named.set(key, { index: entry.index, reports: [...entry.reports] });
+    }
+    if (named.size === 1 && unnamed.length > 0) {
+      const [only] = named.values();
+      for (const entry of unnamed) {
+        only.reports.push(entry.reports[0]);
+        only.index = Math.min(only.index, entry.index);
+      }
+      unnamed.length = 0;
+    }
+    for (const entry of [...named.values(), ...unnamed]) {
+      placed.push({ index: entry.index, quake: mergeQuakeReports(entry.reports) });
+    }
+  }
+  return placed.sort((a, b) => a.index - b.index).map((entry) => entry.quake);
 }
 
 export interface GetQuakesOptions {

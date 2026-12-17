@@ -216,6 +216,34 @@ test("diff: new warning, cleared warning, new quake, no change", () => {
   assert.match(events[1].title, /続報・引き上げ/);
 });
 
+test("diff: ScalePrompt seen first, named follow-up is not a new quake", () => {
+  const prompt = {
+    time: quake1.time,
+    maxScale: 30,
+    maxScaleLabel: "震度3",
+    tsunami: "Checking",
+    issueType: "ScalePrompt",
+  };
+  const prev = snapshotState([], [prompt]);
+  // DetailScale of the same minute names the hypocenter: same
+  // earthquake, no severity upgrade (Checking -> None), no event.
+  assert.deepEqual(diffState(prev, [], [quake1], sources), []);
+  // A scale upgrade in the follow-up still re-notifies as revised.
+  const upgraded = { ...quake1, maxScale: 50, maxScaleLabel: "震度5強" };
+  const events = diffState(prev, [], [upgraded], sources);
+  assert.deepEqual(events.map((e) => e.kind), ["quake-new"]);
+  assert.match(events[0].title, /続報・引き上げ/);
+  // The reverse order (named seen, prompt later) also matches.
+  const prevNamed = snapshotState([], [quake1]);
+  assert.deepEqual(diffState(prevNamed, [], [prompt], sources), []);
+  // Two distinct named quakes in the minute: an unattributable
+  // prompt is not suppressed by guessing which one it belongs to.
+  const other = { ...quake1, hypocenterName: "熊本県熊本地方", lat: 32.5, lon: 130.6 };
+  const prevTwo = snapshotState([], [quake1, other]);
+  const ambiguous = diffState(prevTwo, [], [prompt], sources);
+  assert.deepEqual(ambiguous.map((e) => e.kind), ["quake-new"]);
+});
+
 test("state persistence round-trip and fail-closed parsing", async () => {
   const state = snapshotState([heavyRain, strongWind], [quake1, quake2]);
   const parsed = parseState(serializeState(state));

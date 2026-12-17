@@ -1891,11 +1891,26 @@ export async function main(
     if (json) return emitJsonResult(res);
     if (!res.ok) return failResult(res, false, quiet);
     console.log(`最近の地震: ${res.data.length}件`);
+    const issueLabels: Record<string, string> = {
+      ScalePrompt: "震度速報",
+      Destination: "震源に関する情報",
+      ScaleAndDestination: "震度・震源に関する情報",
+      DetailScale: "各地の震度に関する情報",
+      Foreign: "遠地地震に関する情報",
+      Other: "その他の情報",
+    };
     for (const q of res.data) {
+      const issueLabel = q.issueType ? issueLabels[q.issueType] : undefined;
+      const merged =
+        q.reports !== undefined && q.reports > 1
+          ? `続報含む${q.reports}件を統合`
+          : undefined;
+      const note = [issueLabel, merged].filter(Boolean).join("・");
       console.log(
         `- ${q.time} ${q.maxScaleLabel} ${q.hypocenterName ?? ""}` +
           (q.magnitude !== undefined ? ` M${q.magnitude}` : "") +
-          (q.depthKm !== undefined ? ` 深さ${q.depthKm}km` : ""),
+          (q.depthKm !== undefined ? ` 深さ${q.depthKm}km` : "") +
+          (note ? `（${note}）` : ""),
       );
     }
     printFooter(res.source, quiet);

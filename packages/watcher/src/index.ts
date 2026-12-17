@@ -1505,6 +1505,51 @@ export function quakeKey(q: Quake): string {
 }
 
 /**
+ * Parts of a quakeKey base, or null when the base is not in
+ * quakeKey form (a legacy or foreign state entry). `named` is
+ * false for a report that identified no hypocenter yet (a
+ * ScalePrompt first report: "time|||").
+ */
+function quakeBaseParts(
+  base: string,
+): { time: string; named: boolean } | null {
+  const parts = base.split("|");
+  if (parts.length !== 4 || parts[0] === "") return null;
+  return {
+    time: parts[0],
+    named: parts[1] !== "" || parts[2] !== "" || parts[3] !== "",
+  };
+}
+
+/**
+ * The seen entry a quake report belongs to, if it can be decided
+ * without guessing. An exact identity match always wins. Failing
+ * that, a report matches the single seen entry of its occurrence
+ * minute when one side named no hypocenter yet (ScalePrompt seen
+ * first, DetailScale later, or the reverse): that is the same
+ * earthquake's follow-up, not a new quake. With two or more seen
+ * entries in the minute the report cannot be attributed safely,
+ * so it is treated as new -- a duplicate notification is
+ * recoverable, a suppressed distinct quake is not.
+ */
+function matchSeenQuake(
+  seen: Map<string, { scale: number; tsunamiRank: number } | null>,
+  base: string,
+): string | null {
+  if (seen.has(base)) return base;
+  const parts = quakeBaseParts(base);
+  if (parts === null) return null;
+  const sameMinute = [...seen.keys()].filter(
+    (candidate) => quakeBaseParts(candidate)?.time === parts.time,
+  );
+  if (sameMinute.length !== 1) return null;
+  const candidate = sameMinute[0];
+  const candidateParts = quakeBaseParts(candidate);
+  if (candidateParts === null) return null;
+  return !parts.named || !candidateParts.named ? candidate : null;
+}
+
+/**
  * Tsunami assessment carried by a quake report (P2P地震情報
  * earthquake.domesticTsunami, exposed as Quake.tsunami). Rank orders
  * revisions; floor is the minimum notification urgency the tsunami
@@ -1648,10 +1693,47 @@ function mergeSeenQuakes(primary: string[], secondary: string[]): string[] {
       });
     }
   }
-  return order.map((base) => {
-    const sev = best.get(base);
-    return sev ? `${base}#rev:${sev.scale},${sev.tsunamiRank}` : base;
-  });
+  // A hypocenter-less entry (ScalePrompt) and the single named
+  // entry of its minute are the same earthquake at different
+  // report stages; keeping both would make the next report of
+  // that minute ambiguous and re-notify it. Fold the unnamed
+  // entry's severity into the named one. With two or more named
+  // entries in the minute the unnamed one cannot be attributed,
+  // so it stays separate.
+  const namedByTime = new Map<string, string[]>();
+  for (const base of order) {
+    const parts = quakeBaseParts(base);
+    if (parts?.named) {
+      const list = namedByTime.get(parts.time) ?? [];
+      list.push(base);
+      namedByTime.set(parts.time, list);
+    }
+  }
+  const folded = new Set<string>();
+  for (const base of order) {
+    const parts = quakeBaseParts(base);
+    if (parts === null || parts.named) continue;
+    const named = namedByTime.get(parts.time) ?? [];
+    if (named.length !== 1) continue;
+    const target = named[0];
+    const severity = best.get(base) ?? null;
+    const current = best.get(target) ?? null;
+    if (severity !== null && current !== null) {
+      best.set(target, {
+        scale: Math.max(current.scale, severity.scale),
+        tsunamiRank: Math.max(current.tsunamiRank, severity.tsunamiRank),
+      });
+    } else if (current === null) {
+      best.set(target, severity);
+    }
+    folded.add(base);
+  }
+  return order
+    .filter((base) => !folded.has(base))
+    .map((base) => {
+      const sev = best.get(base);
+      return sev ? `${base}#rev:${sev.scale},${sev.tsunamiRank}` : base;
+    });
 }
 
 export function snapshotState(
@@ -5515,7 +5597,8 @@ function diffQuakes(
   const events: WatchEvent[] = [];
   for (const q of quakes) {
     const base = quakeKey(q);
-    if (!seen.has(base)) {
+    const matched = matchSeenQuake(seen, base);
+    if (matched === null) {
       const event = eventFor(q);
       if (event) events.push(event);
       // A duplicate report later in the same window is a revision
@@ -5523,20 +5606,35 @@ function diffQuakes(
       seen.set(base, quakeSeverity(q));
       continue;
     }
-    const prevSeverity = seen.get(base) ?? null;
+    // Keep the more specific (named) identity so a later report
+    // of the same minute still matches exactly one entry.
+    const canonical =
+      quakeBaseParts(base)?.named === true ? base : matched;
+    const prevSeverity = seen.get(matched) ?? null;
+    if (canonical !== matched) {
+      seen.delete(matched);
+      seen.set(canonical, prevSeverity);
+    }
     // Bare legacy entry: seen at unknown severity. Suppress (no
     // flood on watcher upgrade); the next snapshot records the
     // current severity and later upgrades diff against it.
     if (prevSeverity === null) continue;
-    if (isSeverityUpgrade(quakeSeverity(q), prevSeverity)) {
+    // A hypocenter-less report (ScalePrompt) arriving after the
+    // named report is the older stage of the same earthquake: its
+    // tsunami assessment is still "Checking" and must not read as
+    // an upgrade over the named report's settled assessment. Only
+    // its intensity can still raise the severity.
+    const severity =
+      quakeBaseParts(base)?.named === false &&
+      quakeBaseParts(matched)?.named === true
+        ? { ...quakeSeverity(q), tsunamiRank: prevSeverity.tsunamiRank }
+        : quakeSeverity(q);
+    if (isSeverityUpgrade(severity, prevSeverity)) {
       const event = eventFor(q, true);
       if (event) events.push(event);
-      seen.set(base, {
-        scale: Math.max(prevSeverity.scale, quakeSeverity(q).scale),
-        tsunamiRank: Math.max(
-          prevSeverity.tsunamiRank,
-          quakeSeverity(q).tsunamiRank,
-        ),
+      seen.set(canonical, {
+        scale: Math.max(prevSeverity.scale, severity.scale),
+        tsunamiRank: Math.max(prevSeverity.tsunamiRank, severity.tsunamiRank),
       });
     }
   }
@@ -8233,19 +8331,30 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   // overlap proves continuity, so neither is a gap. Baseline cycles
   // (first run / config change) cannot judge continuity and are
   // already logged as re-baselines.
-  const prevSeen = new Set(
-    (options.prev?.quakes ?? []).map((e) => parseSeenQuakeEntry(e).base),
+  const prevSeen = new Map(
+    (options.prev?.quakes ?? []).map(
+      (e) => [parseSeenQuakeEntry(e).base, null] as const,
+    ),
+  );
+  // Core collapses follow-up reports of one earthquake into a
+  // single entry, so the fetched window's fullness is the report
+  // count, not the entry count. Overlap uses the same identity
+  // matching as the diff, so a ScalePrompt seen last cycle still
+  // proves continuity when only its DetailScale is in the window.
+  const fetchedReports = rawQuakes.reduce(
+    (sum, q) => sum + (q.reports ?? 1),
+    0,
   );
   const quakeWindowGap =
     quakesUsable &&
     options.prev !== null &&
     !quakesBaseline &&
     prevSeen.size > 0 &&
-    rawQuakes.length >= quakeLimit &&
-    !rawQuakes.some((q) => prevSeen.has(quakeKey(q)));
+    fetchedReports >= quakeLimit &&
+    !rawQuakes.some((q) => matchSeenQuake(prevSeen, quakeKey(q)) !== null);
   if (quakeWindowGap && options.prev && quakesUsable) {
     log(
-      `[watch] quake window gap possible: fetched ${rawQuakes.length} ` +
+      `[watch] quake window gap possible: fetched ${fetchedReports} ` +
         `quakes (limit ${quakeLimit}) with no overlap against the ` +
         "previous snapshot; unnotified quakes may have been missed",
     );

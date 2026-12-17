@@ -1313,6 +1313,124 @@ test("parseQuakes validates maxScale domain and time, trims strings", () => {
   assert.equal(prompt.data[0].tsunami, "Unknown");
 });
 
+test("parseQuakes collapses follow-up reports of one earthquake", () => {
+  const url = "https://api.p2pquake.net/v2/jma/quake?limit=10";
+  const entry = (id, type, issued, eq) => ({
+    id,
+    code: 551,
+    issue: { source: "気象庁", time: issued, type, correct: "None" },
+    earthquake: eq,
+  });
+  const time = "2026/12/14 01:53:00";
+  // Real sequence shape (2026-12-14 岩手県沖）: ScalePrompt has no
+  // hypocenter and tsunami Checking, Destination has no scale,
+  // DetailScale completes both. Newest first, as the API serves.
+  const res = parseQuakes(
+    JSON.stringify([
+      entry("c", "DetailScale", "2026/12/14 01:57:04", {
+        time, maxScale: 30, domesticTsunami: "None",
+        hypocenter: { name: "岩手県沖", magnitude: 4.4, depth: 50, latitude: 39.3, longitude: 142.1 },
+      }),
+      entry("b", "Destination", "2026/12/14 01:56:15", {
+        time, maxScale: -1, domesticTsunami: "None",
+        hypocenter: { name: "岩手県沖", magnitude: 4.4, depth: 50, latitude: 39.3, longitude: 142.1 },
+      }),
+      entry("a", "ScalePrompt", "2026/12/14 01:55:27", {
+        time, maxScale: 30, domesticTsunami: "Checking",
+        hypocenter: { name: "", magnitude: -1, depth: -1, latitude: -200, longitude: -200 },
+      }),
+      // Redelivery of the same report id is dropped, not merged.
+      entry("c", "DetailScale", "2026/12/14 01:57:04", {
+        time, maxScale: 30, domesticTsunami: "None",
+        hypocenter: { name: "岩手県沖", magnitude: 4.4, depth: 50, latitude: 39.3, longitude: 142.1 },
+      }),
+    ]),
+    url,
+  );
+  assert.equal(res.ok, true);
+  assert.equal(res.data.length, 1);
+  const [q] = res.data;
+  assert.equal(q.reports, 3);
+  assert.equal(q.issueType, "DetailScale");
+  assert.equal(q.issuedAt, "2026/12/14 01:57:04");
+  assert.equal(q.maxScale, 30);
+  assert.equal(q.hypocenterName, "岩手県沖");
+  assert.equal(q.tsunami, "None");
+
+  // Without DetailScale yet, Destination + ScalePrompt still merge:
+  // scale from the prompt, hypocenter from Destination.
+  const partial = parseQuakes(
+    JSON.stringify([
+      entry("b", "Destination", "2026/12/14 01:56:15", {
+        time, maxScale: -1, domesticTsunami: "None",
+        hypocenter: { name: "岩手県沖", magnitude: 4.4, depth: 50, latitude: 39.3, longitude: 142.1 },
+      }),
+      entry("a", "ScalePrompt", "2026/12/14 01:55:27", {
+        time, maxScale: 30, domesticTsunami: "Checking",
+        hypocenter: { name: "", magnitude: -1, depth: -1, latitude: -200, longitude: -200 },
+      }),
+    ]),
+    url,
+  );
+  assert.equal(partial.data.length, 1);
+  assert.equal(partial.data[0].maxScale, 30);
+  assert.equal(partial.data[0].hypocenterName, "岩手県沖");
+  assert.equal(partial.data[0].issueType, "Destination");
+
+  // Two distinct hypocenters in one minute stay separate, and an
+  // unattributable ScalePrompt is not merged into either.
+  const ambiguous = parseQuakes(
+    JSON.stringify([
+      entry("x", "DetailScale", "2026/12/14 01:57:04", {
+        time, maxScale: 30, domesticTsunami: "None",
+        hypocenter: { name: "岩手県沖", magnitude: 4.4, depth: 50, latitude: 39.3, longitude: 142.1 },
+      }),
+      entry("y", "DetailScale", "2026/12/14 01:57:10", {
+        time, maxScale: 40, domesticTsunami: "None",
+        hypocenter: { name: "熊本県熊本地方", magnitude: 4.5, depth: 10, latitude: 32.5, longitude: 130.6 },
+      }),
+      entry("a", "ScalePrompt", "2026/12/14 01:55:27", {
+        time, maxScale: 40, domesticTsunami: "Checking",
+        hypocenter: { name: "", magnitude: -1, depth: -1, latitude: -200, longitude: -200 },
+      }),
+    ]),
+    url,
+  );
+  assert.equal(ambiguous.data.length, 3);
+
+  // A correction supersedes the values it corrects; unknown issue
+  // values are dropped like other malformed optional fields.
+  const corrected = parseQuakes(
+    JSON.stringify([
+      {
+        id: "z", code: 551,
+        issue: { source: "気象庁", time: "2026/12/14 02:10:00", type: "DetailScale", correct: "ScaleOnly" },
+        earthquake: {
+          time, maxScale: 20, domesticTsunami: "None",
+          hypocenter: { name: "岩手県沖", magnitude: 4.4, depth: 50, latitude: 39.3, longitude: 142.1 },
+        },
+      },
+      entry("c", "DetailScale", "2026/12/14 01:57:04", {
+        time, maxScale: 30, domesticTsunami: "None",
+        hypocenter: { name: "岩手県沖", magnitude: 4.4, depth: 50, latitude: 39.3, longitude: 142.1 },
+      }),
+      {
+        id: "w", code: 551,
+        issue: { source: "気象庁", time: "not-a-time", type: "FutureKind", correct: "Maybe" },
+        earthquake: { time: "2026/12/14 03:00:00", maxScale: 10, domesticTsunami: "None", hypocenter: { name: "テスト震源" } },
+      },
+    ]),
+    url,
+  );
+  assert.equal(corrected.data.length, 2);
+  assert.equal(corrected.data[0].maxScale, 20);
+  assert.equal(corrected.data[0].correct, "ScaleOnly");
+  assert.equal(corrected.data[1].issueType, undefined);
+  assert.equal(corrected.data[1].issuedAt, undefined);
+  assert.equal(corrected.data[1].correct, undefined);
+  assert.equal(corrected.data[1].reports, 1);
+});
+
 test("parseWarningBulletin does not confuse malformed Kind or XML with explicit no-warning", () => {
   const area = "<Area><Name>神奈川県</Name><Code>140000</Code></Area>";
   const bulletin = (kind) =>
