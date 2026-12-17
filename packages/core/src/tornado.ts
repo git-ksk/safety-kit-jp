@@ -33,7 +33,8 @@ export interface TornadoBulletin {
   disposition: Disposition;
   issuedAt: string;
   validUntil: string;
-  serial?: string;
+  /** 情報番号: Serial n(1..) in the official operation table (通番19). */
+  serial: string;
   issuanceAreas: Array<{ name: string; code: string }>;
   source: SourceInfo;
 }
@@ -120,9 +121,23 @@ export function readTornadoBulletin(
       }
     }
     if (!issuanceAreas.length) return bad("empty JMA tornado issuance area block");
-    const serial = typeof head.Serial === "string" && /^\d+$/u.test(head.Serial) ? head.Serial : undefined;
+    // Official operation table (2026-12-09, 通番19): EventID is unused
+    // ("-") and Serial is n(1..). A valued EventID, or a missing,
+    // duplicated, non-scalar or non-positive Serial, is outside the
+    // official operation: refuse rather than silently dropping the
+    // serial and presenting an unidentified bulletin as current.
+    // Training/test bulletins returned above, so synthetic IDs there
+    // stay skipped, never operational.
+    const eventId = head.EventID;
+    if (eventId !== undefined && !(typeof eventId === "string" && !eventId.trim())) {
+      return bad("JMA tornado bulletin carries an EventID; the official operation table leaves EventID unused for this bulletin");
+    }
+    const serial = head.Serial;
+    if (typeof serial !== "string" || !/^[1-9]\d*$/u.test(serial)) {
+      return bad("JMA tornado bulletin Serial is not a positive integer (official operation table: n(1..))");
+    }
     return ok({ code, title, variant, kind, disposition, issuedAt: head.ReportDateTime,
-      validUntil: expiry, ...(serial ? { serial } : {}), issuanceAreas, source: attribution }, attribution);
+      validUntil: expiry, serial, issuanceAreas, source: attribution }, attribution);
   } catch {
     return bad("cannot decode JMA tornado XML header");
   }

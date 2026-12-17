@@ -14,7 +14,7 @@ const xml = `<Report xmlns="http://xml.kishou.go.jp/jmaxml1/">
   <Control><Title>竜巻注意情報（目撃情報付き）</Title><Status>通常</Status></Control>
   <Head><Title>東京都気象防災速報（竜巻目撃）</Title><InfoKind>竜巻注意情報</InfoKind>
   <InfoKindVersion>1.1_0</InfoKindVersion><ReportDateTime>${stamp}</ReportDateTime>
-  <ValidDateTime>2026-12-08T06:40:00+09:00</ValidDateTime><InfoType>発表</InfoType>
+  <ValidDateTime>2026-12-08T06:40:00+09:00</ValidDateTime><InfoType>発表</InfoType><EventID /><Serial>1</Serial>
   <Headline><Information type="竜巻注意情報（発表細分）"><Item><Kind><Name>竜巻注意情報</Name><Code>1</Code><Condition>発表</Condition></Kind><Areas codeType="気象情報／府県予報区・細分区域等"><Area><Name>伊豆諸島北部</Name><Code>130020</Code></Area></Areas></Item></Information>
   <Information type="竜巻目撃情報"><Item><Areas><Area><Name>発表区域ではない</Name><Code>999999</Code></Area></Areas></Item></Information></Headline></Head></Report>`;
 

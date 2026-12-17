@@ -78,3 +78,19 @@ test('VFVO50 keeps literal reference text distinct from operational values', () 
     assert.throws(() => parseVolcanoBulletin(source.replace('気象庁本庁</EditorialOffice>',text + '</EditorialOffice>')));
   }
 });
+
+// Q-01 slice 10: official operation table (2026-12-09, 通番45) sets
+// EventID to the volcano number and leaves Serial unused. A valued or
+// duplicated Serial is outside the official operation: refuse it
+// instead of silently ignoring an identity the table does not define.
+test("VFVO50 identity: valued Serial fails closed, exercise stays skipped", () => {
+  assert.equal(parseVolcanoBulletin(source).eventId, "306");
+  for (const bad of [
+    source.replace("<Serial />", "<Serial>1</Serial>"),
+    source.replace("<Serial />", "<Serial /><Serial>1</Serial>"),
+    source.replace("<Serial />", "<Serial><N>1</N></Serial>"),
+  ]) assert.throws(() => parseVolcanoBulletin(bad), /Serial/);
+  const exercise = source.replace(">通常<", ">訓練<")
+    .replace("<Serial />", "<Serial>1</Serial>");
+  assert.deepEqual(parseVolcanoBulletin(exercise), { status: "exercise" });
+});

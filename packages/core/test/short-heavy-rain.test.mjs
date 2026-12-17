@@ -233,3 +233,35 @@ test('both rain generations preserve CDATA boundaries and decode ordinary refere
     assert.equal(read(input.replace('>通常<','><![CDATA[&#x901A;&#x5E38;]]><'), {...source,url}, now).ok, false);
   }
 });
+
+// Q-01 slice 10: official operation table (2026-12-09) identity forms.
+// Legacy VPOA50 (通番18) EventID is office abbreviation + first/this
+// report times; modern VPBS50 (通番82) EventID is an arbitrary unique
+// string. Malformed identities fail closed, including on cancellations
+// whose series cannot be identified.
+test("rain EventID forms: legacy official form, modern unique token", () => {
+  const legacyRead = (doc) => readLegacyShortHeavyRainBulletin(doc, { ...source, url: oldUrl }, now);
+  assert.equal(legacyRead(legacy).ok, true);
+  for (const badId of [
+    "JPOA-20111215-171800",
+    "jpoa201112151718_201112151718",
+    "JPOA201102301718_201112151718",
+    "JPOA201112151718_201112151717",
+    "JPOA201112151718",
+    "201112151718_201112151718",
+  ]) {
+    assert.equal(legacyRead(legacy.replace("JPOA201112151718_201112151718", badId)).ok, false, badId);
+  }
+  const legacyCancel = legacy.replace(">発表<", ">取消<")
+    .replace(/<Headline>[\s\S]*?<\/Headline>/u, "")
+    .replace("JPOA201112151718_201112151718", "unknown series");
+  assert.equal(legacyRead(legacyCancel).ok, false);
+  for (const badId of ["JPSB 202307131329", ""]) {
+    assert.equal(result(xml.replace("JPSB202307131329_202307131329", badId)).ok, false, badId);
+  }
+  const duplicate = xml.replace("</EventID>", "</EventID><EventID>other</EventID>");
+  assert.equal(result(duplicate).ok, false);
+  // Branch-suffixed unique strings stay acceptable for VPBS50.
+  assert.equal(result(xml.replace(
+    "JPSB202307131329_202307131329", "JPSB202307131329_202307131329_branch1")).ok, true);
+});
