@@ -241,3 +241,62 @@ test("malformed transmission metadata and mismatched series fail closed", () => 
     sample().replace("<EventID>890000000100", "<EventID>890000000200"),
   ]) assert.equal(readRiverFloodBulletin(xml, source(), now).ok, false);
 });
+
+// Headline-only cancellation (Q-01 slice 7): official operations
+// table admits 取消 for VXKO and the schema makes
+// Headline/Information optional; sibling bulletins cancel with a
+// headline only. No real VXKO cancellation was found in the current
+// feed or sampled archive listings, so this fixture is synthetic and
+// the full-headline form above stays accepted too.
+function headlineOnlyCancellation({
+  issued = "2026-12-13T08:08:00+09:00",
+  transmitted = issued,
+  areaCode = "890000000100",
+  title = "例川上流部レベル３氾濫警報",
+  text = "例川上流部レベル３氾濫警報は取り消します",
+  infoType = "取消",
+} = {}) {
+  return `<Report xmlns="http://xml.kishou.go.jp/jmaxml1/"><Control><Title>指定河川洪水予報</Title><Status>通常</Status><DateTime>${transmitted}</DateTime><EditorialOffice>例地方気象台</EditorialOffice><PublishingOffice>例川河川事務所 例地方気象台</PublishingOffice></Control>
+<Head><Title>${title}</Title><ReportDateTime>${issued}</ReportDateTime><EventID>${areaCode}</EventID><InfoType>${infoType}</InfoType><Serial>2</Serial><InfoKind>指定河川洪水予報</InfoKind><InfoKindVersion>1.1_1</InfoKindVersion>
+<Headline><Text>${text}</Text></Headline></Head><Body/></Report>`;
+}
+
+test("headline-only cancellation is identified by EventID, never an all-clear", async () => {
+  const read = readRiverFloodBulletin(headlineOnlyCancellation(), source(), now);
+  assert.equal(read.ok, true);
+  assert.equal(read.data.infoType, "cancellation");
+  assert.equal(read.data.kindDetailsAbsent, true);
+  assert.deepEqual(read.data.forecastArea, { code: "890000000100" });
+  assert.equal("level" in read.data, false);
+  assert.equal(read.data.eventId, "890000000100");
+
+  const links = [url("1"), url("2"), url("3")];
+  const map = new Map([
+    [feedUrl, feed(links)],
+    [links[0], sample({ kindCode: "30" })],
+    [links[1], headlineOnlyCancellation()],
+    [links[2], sample({ areaCode: "890000000200", areaName: "別例川", rivers: [["別例川", "8900000002"]] })],
+  ]);
+  const r = await getRiverFloodForecasts({ nowMs: now, fetchFn: fetchFrom(map) });
+  assert.equal(r.ok, true);
+  assert.equal(r.data.state, "bulletins-in-feed");
+  assert.deepEqual(r.data.currentStates.map((s) => s.forecastArea.code), ["890000000200"]);
+  assert.equal(r.data.cancelledAreas.length, 1);
+  assert.equal(r.data.cancelledAreas[0].kindDetailsAbsent, true);
+  assert.match(r.data.interpretation, /見出しのみの取消電文では区域名・レベルは不明/);
+  const byRiver = await getRiverFloodForecasts({ nowMs: now, river: "例川上流部", fetchFn: fetchFrom(map) });
+  assert.equal(byRiver.data.state, "cancellation-only");
+  assert.equal(byRiver.data.currentStates.length, 0);
+});
+
+test("partial or unidentified headline-only cancellation fails closed", () => {
+  for (const xml of [
+    headlineOnlyCancellation({ areaCode: "89000000010" }),
+    headlineOnlyCancellation({ areaCode: "" }),
+    headlineOnlyCancellation({ text: "" }),
+    headlineOnlyCancellation({ infoType: "発表" }),
+    // Some Information blocks but not the full set: ambiguous.
+    headlineOnlyCancellation().replace("</Headline>",
+      `<Information type="指定河川洪水予報（予報区域）"><Item><Kind><Name>レベル３氾濫警報</Name><Code>30</Code><Condition>レベル３氾濫警報（発表）</Condition></Kind><Areas codeType="指定河川洪水予報（予報区域）"><Area><Name>例川上流部</Name><Code>890000000100</Code></Area></Areas></Item></Information></Headline>`),
+  ]) assert.equal(readRiverFloodBulletin(xml, source(), now).ok, false);
+});

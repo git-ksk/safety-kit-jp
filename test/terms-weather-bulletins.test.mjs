@@ -69,6 +69,29 @@ test("TERMS.md records volcano premises", () => {
   ]) assert.ok(s.includes(t), `volcano section missing: ${t}`);
 });
 
+test("TERMS.md records designated-river flood premises", () => {
+  const s = section("## 指定河川洪水予報");
+  for (const t of [
+    "VXKO50〜89",
+    "extra_l.xml",
+    "水位周知河川の水位到達情報",
+    "別情報であり対象外です",
+    "読み取り専用の明示照会のみで",
+    "定期取得・通知・未達再送は行いません",
+    "現在状態の候補に過ぎず",
+    "「氾濫警報なし」「安全」を",
+    "他河川・流域全体の安全を意味しません",
+    "市町村や",
+    "対応は推測しません",
+    "InfoType は発表/訂正/取消",
+    "EventID は",
+    "実際の取消電文は確認できていないため",
+    "区域名・レベルは不明として扱います",
+    "電文の取消は予報の解除や",
+    "https://xml.kishou.go.jp/jmaxml_guide_20261209_head_control_list.pdf",
+  ]) assert.ok(s.includes(t), `river-flood section missing: ${t}`);
+});
+
 test("docs/sources.html carries record-rain and volcano rows", () => {
   for (const t of [
     "気象防災速報（記録的短時間大雨）</td>",
@@ -80,5 +103,9 @@ test("docs/sources.html carries record-rain and volcano rows", () => {
     "地震火山長期フィード eqvol_l.xml、電文 VFVO50",
     "現在の警戒状態を再構成するものではありません",
     "「警報なし／安全／終了」を意味せず",
+    "指定河川洪水予報</td>",
+    "電文 VXKO50〜89",
+    "水位周知河川の水位到達情報（レベル２〜５氾濫情報）は別情報であり対象外です",
+    "見出しのみの取消では区域名・レベルは不明",
   ]) assert.ok(sources.includes(t), `sources.html missing: ${t}`);
 });

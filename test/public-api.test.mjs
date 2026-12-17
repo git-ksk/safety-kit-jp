@@ -104,6 +104,7 @@ const SURFACE = {
       "Rgba",
       "RiverFloodAreaState",
       "RiverFloodBulletin",
+      "RiverFloodCancellation",
       "RiverFloodFeedRead",
       "RiverFloodLevel",
       "SeismicBandProbability",

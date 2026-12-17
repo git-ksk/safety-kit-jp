@@ -389,7 +389,8 @@ export const TOOLS = [
       "staleOnly=true は候補が全て古い電文のみ。incomplete=true は取得上限（最大32件）で未確認の電文が残る部分結果" +
       "（uncheckedEntries 件）で、件数は確認できた範囲のみ。" +
       "レベル２氾濫注意報解除はその予報区域の当該レベル解除であって他河川・流域全体の安全を意味せず、" +
-      "電文の取消（cancelledAreas）は予報の解除や安全を意味しない。" +
+      "電文の取消（cancelledAreas）は予報の解除や安全を意味しない" +
+      "（見出しのみの取消は kindDetailsAbsent: true で、区域名・レベルは不明）。" +
       "対象は指定河川の予報区域のみで、水位周知河川の水位到達情報（レベル２〜５氾濫情報）は別情報であり対象外。" +
       "結果の coverage / interpretation を必ず併記すること。通知は行わない。出典：気象庁防災情報XML（加工）。",
     inputSchema: {

@@ -2038,7 +2038,9 @@ export async function main(
     }
     for (const b of d.cancelledAreas) {
       console.log(
-        `電文取消: ${b.forecastArea.name}（予報区域コード ${b.forecastArea.code}）| 発表時刻 ${b.issuedAt}（電文の取消であり、予報の解除や安全を意味しません）`,
+        "kindDetailsAbsent" in b
+          ? `電文取消: ${b.title}（予報区域コード ${b.forecastArea.code}、区域名・レベルは電文に記載なし）| 発表時刻 ${b.issuedAt}（電文の取消であり、予報の解除や安全を意味しません）`
+          : `電文取消: ${b.forecastArea.name}（予報区域コード ${b.forecastArea.code}）| 発表時刻 ${b.issuedAt}（電文の取消であり、予報の解除や安全を意味しません）`,
       );
       console.log(`電文: ${b.source.url} / 取得 ${b.source.retrievedAt}`);
     }

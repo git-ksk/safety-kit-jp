@@ -175,6 +175,7 @@ export type {
   GetRiverFloodForecastsOptions,
   RiverFloodAreaState,
   RiverFloodBulletin,
+  RiverFloodCancellation,
   RiverFloodFeedRead,
   RiverFloodLevel,
 } from "./river-flood.js";
