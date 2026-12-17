@@ -356,13 +356,14 @@ function typhoonScenario() {
       bulletins: {},
     };
   }
-  if (scenario === "typhoon-ended") {
+  if (scenario === "typhoon-ended" || scenario === "typhoon-ended-held") {
+    const reportHoursAgo = scenario === "typhoon-ended" ? 8 : 1;
     return {
-      feed: typhoonFeedXml([{ updated: hoursFromNow(-8), link: TYPHOON_URL60 }]),
+      feed: typhoonFeedXml([{ updated: hoursFromNow(-reportHoursAgo), link: TYPHOON_URL60 }]),
       bulletins: {
         [TYPHOON_URL60]: typhoonBulletinXml({
           remark: "台風消滅（温帯低気圧化）",
-          reportHoursAgo: 8,
+          reportHoursAgo,
           forecasts: false,
         }),
       },

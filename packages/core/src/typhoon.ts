@@ -12,6 +12,7 @@ import {
 } from "./types.js";
 import { parseFeed } from "./warnings.js";
 import { unusedHeadFieldHasValue } from "./xml-text.js";
+import { hasJmaEditorialOffice } from "./jma-editorial-office.js";
 
 /**
  * JMA (気象庁) typhoon analysis / track & intensity forecast
@@ -427,16 +428,12 @@ export function parseTyphoonBulletin(
   // Preserve prior parsing of recognized training/test bulletins
   // so their synthetic identifiers do not mask operational ones.
   const operational = status === "通常";
-  // EditorialOffice is part of the Control identity every other
-  // bulletin parser here already requires (official samples carry
-  // 気象庁本庁). On an operational bulletin a missing, empty,
-  // duplicated, or non-scalar office leaves the issuing identity
-  // unproven, so a cancellation could not be trusted to withdraw
-  // the cyclone either. Training keeps prior parsing.
-  if (operational && !scalarText(report?.Control?.EditorialOffice)?.trim()) {
+  // JMA row 10: the 5-day bulletin has one office, 気象庁本庁.
+  // A rejection must not imply that an existing cyclone has ended.
+  if (operational && !hasJmaEditorialOffice(xml)) {
     return fail(
       "JMA typhoon bulletin Control/EditorialOffice is not one " +
-        "non-empty scalar; refusing to group or cancel a cyclone " +
+        "verified editorial office; refusing to group or cancel a cyclone " +
         "whose issuing identity is unproven",
       "typhoon-identity-unverified",
     );

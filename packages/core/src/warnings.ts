@@ -10,6 +10,7 @@ import {
   type SourceInfo,
 } from "./types.js";
 import { unusedHeadFieldHasValue } from "./xml-text.js";
+import { hasJmaEditorialOffice } from "./jma-editorial-office.js";
 
 /**
  * JMA (気象庁) weather warnings via the PULL-type 防災情報XML feed.
@@ -762,20 +763,14 @@ export function parseWarningBulletin(
       source,
     );
   }
-  // EditorialOffice is part of the Control identity every other
-  // bulletin parser here already requires (tornado row 19, volcano
-  // row 45, river row 16, record rain rows 18/82; the real aggregate
-  // fixture carries 気象庁本庁). A missing, empty, duplicated, or
-  // non-scalar office means the document's issuing identity is
-  // unproven, so its all-clear areas must not read as current. The
-  // identity-unverified code lets watchers hold older clearances
-  // instead of resending them after this rejection.
-  const editorialOffice = scalarText(report?.Control?.EditorialOffice);
-  if (!editorialOffice?.trim()) {
+  // JMA operation table row 15: the nationwide aggregate has one
+  // EditorialOffice, 気象庁本庁. Do not turn an unverified office into
+  // current data or allow retry of an older clearance after rejection.
+  if (!hasJmaEditorialOffice(xml)) {
     return err(
       "parse",
       "JMA warning bulletin Control/EditorialOffice is not one " +
-        "non-empty scalar; refusing to present it as the nationwide " +
+        "verified editorial office; refusing to present it as the nationwide " +
         "aggregate",
       source,
       "warnings-identity-unverified",

@@ -669,9 +669,17 @@ test("missing/duplicated EditorialOffice fails closed; training unchanged", () =
   const office = "<EditorialOffice>気象庁本庁</EditorialOffice>";
   const swap = (v, opts) => bulletinXml(opts).replace(office, v);
   assert.equal(parseTyphoonBulletin(swap(office), url60).ok, true);
+  const equivalent = '<j:EditorialOffice xmlns:j="http://xml.kishou.go.jp/jmaxml1/">気象庁本庁</j:EditorialOffice>';
+  assert.equal(parseTyphoonBulletin(swap(equivalent), url60).ok, true);
   for (const v of [
     "",
     "<EditorialOffice> </EditorialOffice>",
+    "<EditorialOffice>気象庁</EditorialOffice>", // PublishingOffice is not EditorialOffice.
+    '<x:EditorialOffice xmlns:x="urn:other">気象庁本庁</x:EditorialOffice>',
+    '<EditorialOffice xmlns="urn:other">気象庁本庁</EditorialOffice>',
+    '<EditorialOffice xmlns="">気象庁本庁</EditorialOffice>',
+    equivalent + office,
+    "<EditorialOffice>大阪管区気象台</EditorialOffice>",
     office + office,
     "<EditorialOffice>気象庁本庁<Child/></EditorialOffice>",
   ]) {

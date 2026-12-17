@@ -2188,6 +2188,23 @@ test("watch --once distinguishes stale-only and incomplete typhoon feeds", (t) =
   assert.equal(existsSync(state), false);
 });
 
+test("watch --once reports a held typhoon end as unknown, not zero active", (t) => {
+  const state = stateDir(t);
+  const args = ["watch", "--once", "--state", state];
+  const env = { SKJ_CLI_TEST_NOW: "2026-12-09T12:00:00+09:00" };
+  const baseline = run(args, { scenario: "ok",
+    env: { SKJ_CLI_TEST_NOW: "2026-12-09T11:00:00+09:00" } });
+  assert.equal(baseline.status, 0, baseline.stderr);
+  const saved = JSON.parse(readFileSync(state, "utf8"));
+  saved.typhoonUnknownOrderObservedAt = "2026-12-09T02:30:00.000Z";
+  writeFileSync(state, JSON.stringify(saved));
+  const result = run([...args, "--dry-run"], { scenario: "typhoon-ended-held", env });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /台風 不明（消滅報の順序未確認・活動中の観測分 0件）/);
+  assert.doesNotMatch(result.stdout, /電文あり（活動中0件）/);
+  assert.deepEqual(JSON.parse(readFileSync(state, "utf8")), saved);
+});
+
 test("--json warnings keeps local zero, unknown municipality, and upstream outage distinct", () => {
   const query = (municipality, scenario, now = "2026-12-09T11:00:00+09:00") =>
     run(["warnings", "--area", "神奈川", "--municipality", municipality, "--json"],

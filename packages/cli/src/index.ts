@@ -2457,7 +2457,9 @@ export async function main(
           ? `前回確認から${TYPHOON_POLL_INTERVAL_SEC / 60}分未満のため未取得`
           : outcome.typhoonCheck === "failed"
             ? "不明（取得失敗）"
-            : outcome.typhoonsStaleOnly
+            : outcome.typhoonsEndOrderUnconfirmed
+              ? `不明（消滅報の順序未確認・活動中の観測分 ${outcome.typhoonsActiveCount}件）`
+              : outcome.typhoonsStaleOnly
               ? "古い電文のみ（現在の活動状況は不明）"
               : outcome.typhoonsState === "bulletins-in-feed"
                 ? `電文あり（活動中${outcome.typhoonsActiveCount}件）`

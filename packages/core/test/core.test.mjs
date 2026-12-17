@@ -1678,6 +1678,11 @@ test("parseWarningBulletin requires aggregate identity and report time (Q-01)", 
     `<Report><Control><Title>${aggregate}</Title><Status>通常</Status><EditorialOffice> </EditorialOffice></Control>${head(published + reportTime)}${body}</Report>`,
     `<Report><Control><Title>${aggregate}</Title><Status>通常</Status><EditorialOffice>気象庁本庁</EditorialOffice><EditorialOffice>気象庁本庁</EditorialOffice></Control>${head(published + reportTime)}${body}</Report>`,
     `<Report><Control><Title>${aggregate}</Title><Status>通常</Status><EditorialOffice>気象庁本庁<Child/></EditorialOffice></Control>${head(published + reportTime)}${body}</Report>`,
+    ...[
+      "<EditorialOffice>気象庁</EditorialOffice>",
+      "<EditorialOffice>大阪管区気象台</EditorialOffice>",
+      '<x:EditorialOffice xmlns:x="urn:other">気象庁本庁</x:EditorialOffice>',
+    ].map((office) => `<Report><Control><Title>${aggregate}</Title><Status>通常</Status>${office}</Control>${head(published + reportTime)}${body}</Report>`),
     // Q-01 slice 12: Head/InfoKind + InfoKindVersion must name this
     // bulletin in its known format (気象警報・注意報 / 1.5_0, real
     // fixture and live aggregate). Missing, other-kind, unknown

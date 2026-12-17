@@ -3136,6 +3136,7 @@ function diffTyphoons(
   options: {
     notifyInitial?: boolean;
     baseline?: boolean;
+    endUnconfirmed?: boolean;
     places?: RegisteredPlace[];
   } = {},
 ): WatchEvent[] {
@@ -3156,7 +3157,7 @@ function diffTyphoons(
     if (b.ended || b.stale) {
       // An ended transition notifies only against a known active
       // snapshot; first-seen-ended and stale bulletins never do.
-      if (!baseline && b.ended && !b.stale && isIdentifiableTyphoon(b)) {
+      if (!baseline && !options.endUnconfirmed && b.ended && !b.stale && isIdentifiableTyphoon(b)) {
         if (before && !before.ended && !before.stale &&
           data.feedCoverage.uncheckedSlots.length === 0) {
           events.push(typhoonEvent("ended", b, source, options.places));
@@ -5255,6 +5256,8 @@ export function diffState(
           notifyInitial: options.notifyInitial,
           baseline: options.typhoonsBaseline,
           places,
+          // Only pollOnce can verify an end beyond the recorded hold.
+          endUnconfirmed: prev?.typhoonUnknownOrderObservedAt !== undefined,
         })
       : []),
     ...(options.tornado
@@ -6349,10 +6352,13 @@ export interface PollOutcome {
    */
   typhoonsState?: TyphoonsState;
   /**
-   * Active (not ended) cyclones in this cycle's typhoon fetch;
-   * absent unless typhoonCheck is "fetched".
+   * Active (not ended) cyclones in this cycle's typhoon fetch; when
+   * dissipation ordering is unconfirmed, only accepted observations.
+   * Absent unless typhoonCheck is "fetched".
    */
   typhoonsActiveCount?: number;
+  /** A known order ambiguity prevents interpreting fetched activity as current. */
+  typhoonsEndOrderUnconfirmed?: true;
   /** Stale-only bulletins do not describe current activity. */
   typhoonsStaleOnly?: boolean;
   /** Unchecked slots due to the fetch budget; counts cover fetched bulletins only. */
@@ -6956,8 +6962,16 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       res.error.code === `${source}-identity-unverified`);
   const warningRejected = isRejectedBulletinError(warningsRes, "warnings");
   const tsunamiRejected = isRejectedBulletinError(tsunamiRes, "tsunami");
+  const typhoonIdentityUnknown = typhoonsRes?.ok === false &&
+    typhoonsRes.error.kind === "parse" &&
+    typhoonsRes.error.code === "typhoon-identity-unverified";
+  const unreadOrderThisCycle = typhoonsRes?.ok === true
+    ? (typhoonsRes.data.feedCoverage.orderingGapSlots?.length ?? 0) > 0
+    // A rejected operational identity can conceal a withdrawal. Retain
+    // the same durable hold as an unread slot, without asserting a cancellation.
+    : typhoonIdentityUnknown;
   let orderMs = now.getTime();
-  if (warningRejected || tsunamiRejected || options.prev?.warningsUnknownOrderObservedAt !== undefined ||
+  if (warningRejected || tsunamiRejected || unreadOrderThisCycle || options.prev?.warningsUnknownOrderObservedAt !== undefined ||
       options.prev?.tsunamiUnknownOrderObservedAt !== undefined) {
     // An older clearance can have been issued during these fetches.
     // Sample after settlement, not the shared throttle/snapshot clock.
@@ -7131,11 +7145,8 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       : undefined;
   // Unscheduled sources never affect the all-failed decision.
   // Preserve snapshots and the outbox if every attempted source failed.
-  const typhoonIdentityUnknown = typhoonsRes?.ok === false &&
-    typhoonsRes.error.kind === "parse" &&
-    typhoonsRes.error.code === "typhoon-identity-unverified";
   const gapBefore = typhoonPublishedAt(options.prev?.typhoonUnknownOrderObservedAt);
-  const observedHold = new Date(Math.max(gapBefore ?? -Infinity, now.getTime())).toISOString();
+  const observedHold = new Date(Math.max(gapBefore ?? -Infinity, orderMs)).toISOString();
   const attemptedSources = 3 + Number(typhoonsRes !== null) +
     Number(shortHeavyRainRes !== null) + Number(volcanoRes !== null);
   if (failedSources.length === attemptedSources) {
@@ -7883,11 +7894,6 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     }
   }
   const gapAge = gapBefore === undefined ? Infinity : now.getTime() - gapBefore;
-  const unreadOrderThisCycle = typhoonsRes?.ok === true
-    ? (typhoonsRes.data.feedCoverage.orderingGapSlots?.length ?? 0) > 0
-    // A rejected operational identity can conceal a withdrawal. Retain
-    // the same durable hold as an unread slot, without asserting a cancellation.
-    : typhoonIdentityUnknown;
   // Until an end report is published after the unread ambiguity was
   // observed, no old end may escape on the next apparently clear read.
   // This is a conservative hold, not an estimate of either peer's time.
@@ -9048,8 +9054,11 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     typhoonCheck,
     ...(typhoonsRes?.ok
       ? {
-          typhoonsState: typhoonsRes.data.state,
-          typhoonsActiveCount: typhoonsRes.data.activeCount,
+          typhoonsState: unresolvedPeerAt !== undefined ? "unverified" as const : typhoonsRes.data.state,
+          typhoonsActiveCount: unresolvedPeerAt !== undefined
+            ? orderedTyphoons?.typhoons.filter((item) => !item.ended && !item.stale).length ?? 0
+            : typhoonsRes.data.activeCount,
+          ...(unresolvedPeerAt !== undefined ? { typhoonsEndOrderUnconfirmed: true as const } : {}),
           typhoonsStaleOnly:
             typhoonsRes.data.typhoons.length === 0 &&
             typhoonsRes.data.staleBulletins.length > 0,
@@ -9285,7 +9294,7 @@ export async function watchLoop(
         `${outcome.warningsUnconfirmedCount ? `previous-warnings-unconfirmed=${outcome.warningsUnconfirmedCount} ` : ""}` +
         `quakes=${outcome.quakesCount} ` +
         `tsunami=${outcome.tsunamiState ?? "unknown(fetch-failed)"} ` +
-        `typhoons=${outcome.typhoonCheck === "fetched" ? `${outcome.typhoonsState}(active=${outcome.typhoonsActiveCount})` : outcome.typhoonCheck} ` +
+        `typhoons=${outcome.typhoonCheck === "fetched" ? `${outcome.typhoonsEndOrderUnconfirmed ? `unknown(end-order-unconfirmed; observed-active=${outcome.typhoonsActiveCount})` : `${outcome.typhoonsState}(active=${outcome.typhoonsActiveCount})`}` : outcome.typhoonCheck} ` +
         `short-heavy-rain=${outcome.shortHeavyRainCheck === "fetched" ? `${outcome.shortHeavyRainState}(bulletins=${outcome.shortHeavyRainCount})` : outcome.shortHeavyRainCheck} ` +
         `volcano=${outcome.volcanoCheck === "fetched" ? `${outcome.volcanoState}(bulletins=${outcome.volcanoCount})` : outcome.volcanoCheck} ` +
         `events=${outcome.events.length}` +
