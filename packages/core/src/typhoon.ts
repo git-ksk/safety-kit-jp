@@ -462,6 +462,16 @@ export function parseTyphoonBulletin(
       "typhoon-identity-unverified",
     );
   }
+  // TargetDuration IS used here (the forecast period, e.g. PT120H
+  // for the 5-day bulletin) and stays accepted as before; only
+  // TargetDTDubious is unused for typhoon bulletins.
+  if (operational && unusedHeadFieldHasValue(report?.Head?.TargetDTDubious)) {
+    return fail(
+      "JMA typhoon bulletin carries a TargetDTDubious; the official " +
+        "operation table leaves it unused for this bulletin",
+      "typhoon-identity-unverified",
+    );
+  }
   const infoKindVersion = report?.Head?.InfoKindVersion;
   if (infoKindVersion !== "1.0_2") {
     return fail(

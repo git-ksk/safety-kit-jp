@@ -793,7 +793,8 @@ export function parseWarningBulletin(
       source,
     );
   }
-  // Same table row: EventID/Serial/ValidDateTime are unused for
+  // Same table row: EventID/Serial/TargetDTDubious/TargetDuration/
+  // ValidDateTime are unused for
   // this bulletin (real bulletins carry empty identity elements and
   // no ValidDateTime). A valued, duplicated, or non-scalar unused
   // field means the document is not operating as the aggregate it
@@ -801,7 +802,8 @@ export function parseWarningBulletin(
   // aggregate title, or an expiry this parser would silently ignore
   // while presenting all-clear areas as current. Absent or empty is
   // the official form.
-  for (const field of ["EventID", "Serial", "ValidDateTime"] as const) {
+  for (const field of ["EventID", "Serial", "TargetDTDubious",
+      "TargetDuration", "ValidDateTime"] as const) {
     const raw: unknown = report?.Head?.[field];
     if (unusedHeadFieldHasValue(raw)) {
       return err(

@@ -330,3 +330,30 @@ test("record-rain validity field uses expanded names without changing Body parsi
     }
   }
 });
+
+// Q-01 slice 18: TargetDTDubious/TargetDuration are unused for
+// record rain (rows 82/18), like ValidDateTime, including the
+// expanded-name spellings. Training/other subtypes unchanged.
+test('valued TargetDuration/TargetDTDubious fails closed for record rain only', () => {
+  const insert = (doc, v) => doc.replace('<TargetDateTime>', v + '<TargetDateTime>');
+  const ns = "http://xml.kishou.go.jp/jmaxml1/informationBasis1/";
+  assert.equal(result(insert(xml, '<TargetDTDubious/><TargetDuration/>')).ok, true);
+  assert.equal(result(insert(xml, `<j:TargetDuration xmlns:j="${ns}"/>`)).ok, true);
+  for (const v of [
+    '<TargetDuration>PT1H</TargetDuration>',
+    '<TargetDTDubious>頃</TargetDTDubious>',
+    '<TargetDuration/><TargetDuration/>',
+    `<j:TargetDuration xmlns:j="${ns}">PT1H</j:TargetDuration>`,
+    '<TargetDuration/><j:TargetDuration xmlns:j="' + ns + '"/>',
+  ]) assert.equal(result(insert(xml, v)).ok, false, v);
+  const valued = '<TargetDuration>PT1H</TargetDuration>';
+  assert.equal(result(insert(xml, valued).replace('>通常<', '>訓練<')).data.kind, 'non-operational');
+  const other = insert(xml, valued)
+    .replace('記録的短時間大雨', '線状降水帯発生').replace('記録雨', '線状降水帯');
+  assert.equal(result(other).data.kind, 'not-record-short-heavy-rain');
+  const src = { ...source, url: source.url.replace('VPBS50', 'VPOA50') };
+  const decode = (doc) => readLegacyShortHeavyRainBulletin(doc, src, now);
+  assert.equal(decode(insert(legacy, '<TargetDTDubious/><TargetDuration/>')).ok, true);
+  assert.equal(decode(insert(legacy, valued)).ok, false);
+  assert.equal(decode(insert(legacy, '<TargetDTDubious>頃</TargetDTDubious>')).ok, false);
+});

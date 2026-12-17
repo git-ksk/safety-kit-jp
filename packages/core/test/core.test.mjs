@@ -1616,7 +1616,7 @@ test("parseWarningBulletin requires aggregate identity and report time (Q-01)", 
   // form for this bulletin (unused fields, as in the real fixture).
   const validEmptyIdentity = parse(
     `<Report>${control(aggregate, "<Status>通常</Status>")}` +
-      `${head(`<EventID/><InfoType>発表</InfoType><Serial/><ValidDateTime/>${reportTime}`)}${body}</Report>`,
+      `${head(`<EventID/><InfoType>発表</InfoType><Serial/><TargetDTDubious/><TargetDuration/><ValidDateTime/>${reportTime}`)}${body}</Report>`,
   );
   assert.equal(validEmptyIdentity.ok, true);
   assert.equal(valid.ok, true);
@@ -1664,6 +1664,12 @@ test("parseWarningBulletin requires aggregate identity and report time (Q-01)", 
     `<Report>${control(aggregate, "<Status>通常</Status>")}${head(`${published}<ValidDateTime>2026-12-13T12:00:00+09:00</ValidDateTime>${reportTime}`)}${body}</Report>`,
     `<Report>${control(aggregate, "<Status>通常</Status>")}${head(`${published}<ValidDateTime/><ValidDateTime/>${reportTime}`)}${body}</Report>`,
     `<Report>${control(aggregate, "<Status>通常</Status>")}${head(`${published}<ValidDateTime schema:nil="true"/>${reportTime}`)}${body}</Report>`,
+    // Q-01 slice 18: TargetDTDubious/TargetDuration are likewise
+    // unused (row 15); valued or duplicated forms are unknown,
+    // the empty elements above stay accepted.
+    `<Report>${control(aggregate, "<Status>通常</Status>")}${head(`${published}<TargetDuration>PT3H</TargetDuration>${reportTime}`)}${body}</Report>`,
+    `<Report>${control(aggregate, "<Status>通常</Status>")}${head(`${published}<TargetDTDubious>頃</TargetDTDubious>${reportTime}`)}${body}</Report>`,
+    `<Report>${control(aggregate, "<Status>通常</Status>")}${head(`${published}<TargetDuration/><TargetDuration/>${reportTime}`)}${body}</Report>`,
     // Q-01 slice 12: Head/InfoKind + InfoKindVersion must name this
     // bulletin in its known format (気象警報・注意報 / 1.5_0, real
     // fixture and live aggregate). Missing, other-kind, unknown

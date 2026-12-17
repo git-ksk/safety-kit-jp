@@ -1,6 +1,7 @@
 import { XMLParser, XMLValidator } from "fast-xml-parser";
 import { err, fetchText, ok, withErrorSource, type FetchFn, type Result, type SourceInfo } from "./types.js";
 import { parseFeed } from "./warnings.js";
+import { unusedHeadFieldHasValue } from "./xml-text.js";
 
 // VPHW50/51 are both retained after the May 2026 title-only change:
 // https://www.data.jma.go.jp/suishin/oshirase/pdf/20251222.pdf#page=8
@@ -140,9 +141,13 @@ export function readTornadoBulletin(
     // serial and presenting an unidentified bulletin as current.
     // Training/test bulletins returned above, so synthetic IDs there
     // stay skipped, never operational.
-    const eventId = head.EventID;
-    if (eventId !== undefined && !(typeof eventId === "string" && !eventId.trim())) {
-      return bad("JMA tornado bulletin carries an EventID; the official operation table leaves EventID unused for this bulletin");
+    // Row 19 also leaves TargetDTDubious/TargetDuration unused
+    // (ValidDateTime is the advisory expiry and stays required).
+    for (const field of ["EventID", "TargetDTDubious",
+        "TargetDuration"] as const) {
+      if (unusedHeadFieldHasValue(head[field])) {
+        return bad(`JMA tornado bulletin carries a ${field}; the official operation table leaves ${field} unused for this bulletin`);
+      }
     }
     const serial = head.Serial;
     if (typeof serial !== "string" || !/^[1-9]\d*$/u.test(serial)) {
