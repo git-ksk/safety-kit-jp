@@ -750,6 +750,18 @@ export function parseWarningBulletin(
       source,
     );
   }
+  // Official operation table (管理部・ヘッダ部の運用整理表,
+  // updated 2026-12-09, row 15 気象特別警報・警報・注意報 including
+  // the 集約通報 form): InfoType is 発表/訂正 only — there is no
+  // 取消 for this bulletin, and EventID/Serial are unused. A
+  // missing, duplicated (fast-xml-parser yields an array, which
+  // text() reads as undefined), cancelled, or otherwise unknown
+  // InfoType therefore cannot be presented as the current
+  // aggregate: its "発表警報・注意報はなし" areas would read as
+  // all-clears from a bulletin whose issuance state is unproven.
+  // Every other bulletin type parsed here already requires its
+  // official InfoType set exactly; warnings were the outlier.
+  // https://xml.kishou.go.jp/jmaxml_guide_20261209_head_control_list.pdf
   const infoType = text(report?.Head?.InfoType);
   if (infoType === "取消") {
     return err(
@@ -758,14 +770,11 @@ export function parseWarningBulletin(
       source,
     );
   }
-  if (
-    infoType !== undefined &&
-    infoType !== "発表" &&
-    infoType !== "訂正"
-  ) {
+  if (infoType !== "発表" && infoType !== "訂正") {
     return err(
       "parse",
-      "JMA warning bulletin has an unknown Head/InfoType; " +
+      "JMA warning bulletin Head/InfoType is not 発表/訂正 " +
+        `(got: ${infoType ?? "missing or duplicated"}); ` +
         "refusing to guess whether it is current",
       source,
     );

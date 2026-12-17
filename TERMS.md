@@ -75,6 +75,13 @@ safety-kit-jp のコードは MIT ライセンスです。ただし、扱うデ�
   気象庁フィードへの配慮として定めた下限です。公式条件と混同しないで
   ください。PULL型は配信遅延・停止があり得るため、公式の緊急速報の
   代替として表示しないでください。
+- 電文の同一性: 管理部・ヘッダ部の運用整理表（2026-12-09更新、
+  通番15）で気象特別警報・警報・注意報（集約通報を含む）の
+  InfoType は発表/訂正のみで、取消はなく EventID/Serial は
+  不使用です。InfoType が欠落・空・重複・取消・未知の電文は
+  現行の集約通報として表示せず不明に倒します（「発表警報・
+  注意報はなし」区域を解除済みと読ませないため）。
+  （https://xml.kishou.go.jp/jmaxml_guide_20261209_head_control_list.pdf）
 - 根拠URL: https://xml.kishou.go.jp/xmlpull.html
   （PULL型の利用方法・ダウンロード量超過時のアクセス遮断。フィード
   本体は https://www.data.jma.go.jp/developer/xml/feed/regular.xml ）

@@ -4369,7 +4369,7 @@ test("pollOnce keeps active warnings when the JMA parser detects a missing Kind"
   const bulletin = (kind) =>
     '<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title>' +
     '<Status>通常</Status></Control>' +
-    '<Head><ReportDateTime>2026-12-13T09:00:00+09:00</ReportDateTime></Head>' +
+    '<Head><ReportDateTime>2026-12-13T09:00:00+09:00</ReportDateTime><InfoType>発表</InfoType></Head>' +
     '<Body><Warning type="気象警報・注意報（府県予報区等）">' +
     '<Item>' + kind + '<Area><Name>神奈川県</Name><Code>140000</Code></Area></Item></Warning></Body></Report>';
   // B1: the previous snapshot names its (earlier) bulletin, so the
@@ -7313,7 +7313,7 @@ test("B1: default JMA XML path preserves warnings when same-name code is unprove
     );
     assert.equal(String(req), url);
     return new Response(`<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title><Status>通常</Status></Control>` +
-      `<Head><Title>集約</Title><ReportDateTime>${stamp}</ReportDateTime></Head><Body>` +
+      `<Head><Title>集約</Title><ReportDateTime>${stamp}</ReportDateTime><InfoType>発表</InfoType></Head><Body>` +
       `<Warning type="気象警報・注意報（府県予報区等）">${row(no, "北海道", "010000")}</Warning>` +
       `<Warning type="気象警報・注意報（市町村等）">${rows}</Warning></Body></Report>`);
   });
