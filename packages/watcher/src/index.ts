@@ -2802,7 +2802,7 @@ function validTyphoonOrderExclusion(value: unknown): boolean {
   return (x.reason === "cancelled" || x.reason === "conflict") &&
     typeof x.reportDateTime === "string" && typhoonPublishedAt(x.reportDateTime) !== undefined &&
     (x.eventId === undefined ||
-      (typeof x.eventId === "string" && x.eventId.length > 0 && !CONTROL_CHARS.test(x.eventId))) &&
+      (typeof x.eventId === "string" && /^TC\d{4}$/u.test(x.eventId))) &&
     Array.isArray(x.sourceUrls) && x.sourceUrls.length > 0 && x.sourceUrls.every((value) => {
       if (typeof value !== "string") return false;
       try {
@@ -2890,11 +2890,13 @@ function isTyphoonsData(d: unknown): d is TyphoonsData {
       !["発表", "訂正"].includes(b.infoType) ||
       typeof b.ended !== "boolean" ||
       !isOptBool(b.stale) ||
-      !isOptString(b.eventId) ||
+      typeof b.eventId !== "string" ||
+      !/^TC\d{4}$/u.test(b.eventId) ||
       !isOptString(b.number) ||
       !isOptString(b.name) ||
       !isOptString(b.nameKana) ||
-      !isOptString(b.serial) ||
+      typeof b.serial !== "string" ||
+      !/^[1-9]\d*$/u.test(b.serial) ||
       !isOptString(b.remark) ||
       (b.reportDateTime !== undefined && !isDate(b.reportDateTime)) ||
       (b.targetDateTime !== undefined && !isDate(b.targetDateTime)) ||
@@ -2935,7 +2937,8 @@ function isTyphoonsData(d: unknown): d is TyphoonsData {
       !s ||
       typeof s !== "object" ||
       typeof s.ended !== "boolean" ||
-      !isOptString(s.eventId) ||
+      typeof s.eventId !== "string" ||
+      !/^TC\d{4}$/u.test(s.eventId) ||
       !isOptString(s.number) ||
       (s.reportDateTime !== undefined && !isDate(s.reportDateTime))
     ) {

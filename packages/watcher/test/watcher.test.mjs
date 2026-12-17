@@ -4662,6 +4662,19 @@ test("typhoon diff: malformed data and malformed state fail closed", () => {
     () => diffState(null, [], [], sources, typhoonOpt(badCounts)),
     TypeError,
   );
+  // Q-01 slice 9: direct input must carry the official identity
+  // core guarantees (EventID TC+YYNN, Serial n(1..)).
+  for (const overrides of [
+    { eventId: undefined }, { eventId: "2610" }, { eventId: "TC261" },
+    { serial: undefined }, { serial: "0" }, { serial: "01" },
+  ]) {
+    assert.throws(
+      () => diffState(null, [], [], sources,
+        typhoonOpt(typhoonsData([typhoonBulletin(overrides)]))),
+      TypeError,
+      JSON.stringify(overrides),
+    );
+  }
   const state = snapshotState([], [], new Date(), {}, undefined, typhoonsData([typhoonBulletin()]));
   const tampered = JSON.parse(serializeState(state));
   tampered.typhoons["tc:TC2610"].eventId = "TC9999";

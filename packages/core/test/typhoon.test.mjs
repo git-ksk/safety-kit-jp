@@ -506,3 +506,39 @@ test("getTyphoons: cancellation does not resurrect an older bulletin for the sam
   assert.deepEqual(res.data.staleBulletins, []);
   assert.ok(!requested.includes(prior));
 });
+
+test("Q-01 slice 9: operational EventID/Serial must be official-form", () => {
+  // EventID is TC + 2-digit year + 2-digit TC number, Serial n(1..)
+  // (head/control operation table row 10). A cancellation whose
+  // cyclone cannot be identified must fail closed instead of
+  // leaving the older bulletin standing as current.
+  for (const infoType of ["発表", "訂正", "取消"]) {
+    for (const eventId of ["", "2608", "TC260", "TC26080", "tc2608", "TC26O8"]) {
+      const res = parseTyphoonBulletin(bulletinXml({ infoType, eventId }), url60);
+      assert.equal(res.ok, false, `${infoType} EventID ${JSON.stringify(eventId)}`);
+    }
+    for (const serial of ["", "0", "01", "-1", "1-2", "x"]) {
+      const res = parseTyphoonBulletin(bulletinXml({ infoType, serial }), url60);
+      assert.equal(res.ok, false, `${infoType} Serial ${JSON.stringify(serial)}`);
+    }
+  }
+  const base = bulletinXml({ infoType: "取消" });
+  for (const xml of [
+    base.replace("<EventID>TC2608</EventID>", ""),
+    base.replace("<EventID>TC2608</EventID>",
+      "<EventID>TC2608</EventID><EventID>TC2609</EventID>"),
+    base.replace("<EventID>TC2608</EventID>",
+      "<EventID>TC2608<Unrelated/></EventID>"),
+    base.replace("<Serial>12</Serial>", ""),
+    base.replace("<Serial>12</Serial>", "<Serial>12</Serial><Serial>13</Serial>"),
+    base.replace("<Serial>12</Serial>", "<Serial><Value>12</Value></Serial>"),
+  ]) {
+    assert.equal(parseTyphoonBulletin(xml, url60).ok, false);
+  }
+  // Training/test bulletins keep synthetic identifiers; they are
+  // skipped upstream and must not mask operational bulletins.
+  const training = parseTyphoonBulletin(
+    bulletinXml({ status: "訓練", eventId: "TRAINING", serial: "" }), url60);
+  assert.equal(training.ok, true);
+  assert.equal(training.data.eventId, "TRAINING");
+});
