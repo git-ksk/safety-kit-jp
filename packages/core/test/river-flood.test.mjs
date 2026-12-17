@@ -241,3 +241,151 @@ test("malformed transmission metadata and mismatched series fail closed", () => 
     sample().replace("<EventID>890000000100", "<EventID>890000000200"),
   ]) assert.equal(readRiverFloodBulletin(xml, source(), now).ok, false);
 });
+
+// Headline-only cancellation (Q-01 slice 7): official operations
+// table admits 取消 for VXKO and the schema makes
+// Headline/Information optional; sibling bulletins cancel with a
+// headline only. No real VXKO cancellation was found in the current
+// feed or sampled archive listings, so this fixture is synthetic and
+// the full-headline form above stays accepted too.
+function headlineOnlyCancellation({
+  issued = "2026-12-13T08:08:00+09:00",
+  transmitted = issued,
+  areaCode = "890000000100",
+  title = "例川上流部レベル３氾濫警報",
+  text = "例川上流部レベル３氾濫警報は取り消します",
+  infoType = "取消",
+  serial = "2",
+} = {}) {
+  return `<Report xmlns="http://xml.kishou.go.jp/jmaxml1/"><Control><Title>指定河川洪水予報</Title><Status>通常</Status><DateTime>${transmitted}</DateTime><EditorialOffice>例地方気象台</EditorialOffice><PublishingOffice>例川河川事務所 例地方気象台</PublishingOffice></Control>
+<Head><Title>${title}</Title><ReportDateTime>${issued}</ReportDateTime><EventID>${areaCode}</EventID><InfoType>${infoType}</InfoType>${serial === null ? "" : `<Serial>${serial}</Serial>`}<InfoKind>指定河川洪水予報</InfoKind><InfoKindVersion>1.1_1</InfoKindVersion>
+<Headline><Text>${text}</Text></Headline></Head><Body/></Report>`;
+}
+
+test("headline-only cancellation is identified by EventID, never an all-clear", async () => {
+  const read = readRiverFloodBulletin(headlineOnlyCancellation(), source(), now);
+  assert.equal(read.ok, true);
+  assert.equal(read.data.infoType, "cancellation");
+  assert.equal(read.data.kindDetailsAbsent, true);
+  assert.deepEqual(read.data.forecastArea, { code: "890000000100" });
+  assert.equal("level" in read.data, false);
+  assert.equal(read.data.eventId, "890000000100");
+
+  const links = [url("1"), url("2"), url("3")];
+  const map = new Map([
+    [feedUrl, feed(links)],
+    [links[0], sample({ kindCode: "30" })],
+    [links[1], headlineOnlyCancellation()],
+    [links[2], sample({ areaCode: "890000000200", areaName: "別例川", rivers: [["別例川", "8900000002"]] })],
+  ]);
+  const r = await getRiverFloodForecasts({ nowMs: now, fetchFn: fetchFrom(map) });
+  assert.equal(r.ok, true);
+  assert.equal(r.data.state, "bulletins-in-feed");
+  assert.deepEqual(r.data.currentStates.map((s) => s.forecastArea.code), ["890000000200"]);
+  assert.equal(r.data.cancelledAreas.length, 1);
+  assert.equal(r.data.cancelledAreas[0].kindDetailsAbsent, true);
+  assert.match(r.data.interpretation, /見出しのみの取消電文では区域名・レベルは不明/);
+  const byRiver = await getRiverFloodForecasts({ nowMs: now, river: "例川上流部", fetchFn: fetchFrom(map) });
+  assert.equal(byRiver.data.state, "cancellation-only");
+  assert.equal(byRiver.data.currentStates.length, 0);
+});
+
+test("compact cancellation is discoverable by a prior structured same-series river alias", async () => {
+  const links = [url("1"), url("2"), url("3")];
+  const cancel = headlineOnlyCancellation({ title: "例地方の氾濫警報", text: "予報を取り消します" });
+  const prior = sample({ rivers: [["支流甲", "8900000001"]] });
+  const map = new Map([[feedUrl, feed(links.slice(0, 2))], [links[0], prior], [links[1], cancel]]);
+  const run = () => getRiverFloodForecasts({ nowMs: now, river: "支流甲", fetchFn: fetchFrom(map) });
+  const matched = await run();
+  assert.equal(matched.ok, true);
+  assert.equal(matched.data.state, "cancellation-only");
+  assert.deepEqual(matched.data.cancelledAreas[0].forecastArea, { code: "890000000100" });
+  assert.equal("level" in matched.data.cancelledAreas[0], false);
+  assert.equal("rivers" in matched.data.cancelledAreas[0], false);
+  assert.deepEqual(matched.data.currentStates, []);
+
+  // Another forecast series must not lend its alias.
+  map.set(links[0], sample({ areaCode: "890000000200", rivers: [["支流甲", "8900000002"]] }));
+  const unrelated = await run();
+  assert.equal(unrelated.ok, true);
+  assert.equal(unrelated.data.cancelledAreas.length, 0);
+
+  // Do not reach past an intervening correction whose names changed.
+  map.set(feedUrl, feed(links));
+  map.set(links[0], prior);
+  map.set(links[2], sample({ infoType: "訂正", issued: "2026-12-13T08:06:00+09:00",
+    rivers: [["別支流", "8900000003"]] }));
+  const renamed = await run();
+  assert.equal(renamed.ok, true);
+  assert.equal(renamed.data.cancelledAreas.length, 0);
+  assert.deepEqual(renamed.data.currentStates, []);
+
+  // An impossible clock in the immediate predecessor cannot lend a
+  // name, nor may we fall back to an earlier otherwise valid alias.
+  map.set(links[2], sample({ issued: "2026-12-13T08:07:00+09:00",
+    transmitted: "2026-12-13T08:06:00+09:00", rivers: [["支流甲", "8900000001"]] }));
+  const badPrior = await run();
+  assert.equal(badPrior.ok, true);
+  assert.equal(badPrior.data.cancelledAreas.length, 0);
+  assert.deepEqual(badPrior.data.currentStates, []);
+
+  // Tied historical transmissions do not identify the predecessor.
+  const fourth = url("4");
+  map.set(feedUrl, feed([...links, fourth]));
+  map.set(links[2], sample({ issued: "2026-12-13T08:06:00+09:00",
+    rivers: [["支流甲", "8900000001"]] }));
+  map.set(fourth, sample({ issued: "2026-12-13T08:06:00+09:00",
+    rivers: [["別支流", "8900000003"]] }));
+  const tiedPrior = await run();
+  assert.equal(tiedPrior.ok, true);
+  assert.equal(tiedPrior.data.cancelledAreas.length, 0);
+  assert.deepEqual(tiedPrior.data.currentStates, []);
+});
+
+test("partial or unidentified headline-only cancellation fails closed", () => {
+  for (const xml of [
+    headlineOnlyCancellation({ areaCode: "89000000010" }),
+    headlineOnlyCancellation({ areaCode: "" }),
+    headlineOnlyCancellation({ text: "" }),
+    headlineOnlyCancellation({ infoType: "発表" }),
+    // Some Information blocks but not the full set: ambiguous.
+    headlineOnlyCancellation().replace("</Headline>",
+      `<Information type="指定河川洪水予報（予報区域）"><Item><Kind><Name>レベル３氾濫警報</Name><Code>30</Code><Condition>レベル３氾濫警報（発表）</Condition></Kind><Areas codeType="指定河川洪水予報（予報区域）"><Area><Name>例川上流部</Name><Code>890000000100</Code></Area></Areas></Item></Information></Headline>`),
+  ]) assert.equal(readRiverFloodBulletin(xml, source(), now).ok, false);
+});
+
+test("headline-only cancellation requires valid ordered clocks and a positive Serial", () => {
+  const timezoneBoundary = readRiverFloodBulletin(headlineOnlyCancellation({
+    issued: "2026-12-13T09:00:00+09:00",
+    transmitted: "2026-12-13T00:00:00Z",
+    serial: "1",
+  }), source(), now);
+  assert.equal(timezoneBoundary.ok, true);
+  assert.equal(timezoneBoundary.data.serial, "1");
+  for (const change of [
+    { transmitted: "2026-12-13T09:00:01+09:00" },
+    { transmitted: "2026-12-13T08:07:59+09:00" },
+    { transmitted: "2026-12-13T08:09:00" },
+    { transmitted: "2026-02-30T08:09:00+09:00" },
+    { serial: null }, { serial: "" }, { serial: "0" }, { serial: "00" },
+    { serial: "-1" }, { serial: "1.2" }, { serial: "第2号" },
+  ]) {
+    const rejected = readRiverFloodBulletin(headlineOnlyCancellation(change), source(), now);
+    assert.equal(rejected.ok, false, JSON.stringify(change));
+    assert.equal(rejected.error.kind, "parse");
+  }
+});
+
+test("a future-transmitted compact cancellation cannot replace an inspected active warning", async () => {
+  const links = [url("1"), url("2")];
+  const map = new Map([
+    [feedUrl, feed(links)],
+    [links[0], sample({ kindCode: "30" })],
+    [links[1], headlineOnlyCancellation({ transmitted: "2026-12-13T09:00:01+09:00" })],
+  ]);
+  const rejected = await getRiverFloodForecasts({ nowMs: now, fetchFn: fetchFrom(map) });
+  assert.equal(rejected.ok, false);
+  assert.equal(rejected.error.kind, "parse");
+  assert.match(rejected.error.message, /invalid clock order/);
+  assert.equal("data" in rejected, false);
+});

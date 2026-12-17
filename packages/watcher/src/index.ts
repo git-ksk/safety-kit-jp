@@ -235,57 +235,15 @@ export type {
  *   written before tornado support have no tornado snapshot: their
  *   first tornado diff baselines silently (notifyInitial opts in,
  *   unexpired bulletins only).
- * - Record short-heavy-rain bulletins (JMA VPBS50 plus the parallel
- *   transitional VPOA50, via core getShortHeavyRainBulletins) have a
- *   diff/state layer (diffState/snapshotState shortHeavyRain
- *   options); pollOnce/CLI polling is not wired yet. Identity is
- *   the bulletin source URL, separately per generation: the two
- *   generations are never paired or merged, and core's
- *   crossGenerationIdentity clues never suppress a notification
- *   (core states they are display-only), so a parallel modern and
- *   legacy bulletin each notify once, labelled by generation. A
- *   correction/cancellation is a new URL and notifies once as
- *   such; a cancellation is never worded as safe, all-clear, or
- *   rain ended. These bulletins carry no expiry, so the snapshot
- *   retains seen URLs under a bounded rule (see
- *   snapshotShortHeavyRain) instead of pruning on validUntil, and
- *   a bulletin first seen long after issuance (feed residue) never
- *   notifies. Incomplete reads (unchecked entries, no supported
- *   bulletin in the feed, no record rain in the inspected
- *   documents) never drop seen entries and are never worded as
- *   "no rain / safe". Places never filter these events: the
- *   issuance subdivision areas do not line up with a place's
- *   forecast area or municipality, so filtering would be a guess
- *   that could silence an observed extreme-rain report; every
- *   place is tagged instead. State files written before this
- *   support have no shortHeavyRain snapshot: their first diff
- *   baselines silently (notifyInitial opts in, recent bulletins
- *   only), so upgrading does not flood.
- * - Volcano bulletins (JMA VFVO50 via core
- *   getVolcanoObservations) have a diff/state layer
- *   (diffState/snapshotState volcano options); pollOnce/CLI
- *   polling is not wired yet. This layer observes issuances
- *   only: it never reconstructs the current warning state, so
- *   a newly confirmed issued/corrected bulletin notifies once
- *   (identity is the bulletin source URL, a correction is a
- *   new URL marked 訂正） and a withdrawal notifies quietly,
- *   never worded as a warning lifted / all-clear / end of
- *   activity. Disappearance from the feed, "no bulletin in
- *   feed", an all-non-operational sample, and a truncated read
- *   never notify and are never worded as safe. These bulletins
- *   carry no expiry, so the snapshot retains seen URLs under a
- *   bounded rule (see snapshotVolcano), and a bulletin first
- *   seen long after transmission (feed residue) never
- *   notifies. Urgency is critical only when the volcano kind
- *   name explicitly says レベル5/レベル５ or （避難）;
- *   unknown kinds are normal, never quiet. Places never filter
- *   these events: the bulletin names municipalities, but
- *   whether a place is inside the warned scope cannot be
- *   judged from that granularity, so every place is tagged
- *   instead. State files written before volcano support have
- *   no volcano snapshot: their first diff baselines silently
- *   (notifyInitial opts in, recent bulletins only), so
- *   upgrading does not flood.
+ * - WX-O: record rain (VPBS50/VPOA50) and volcano (VFVO50)
+ *   are not fetched by default. Explicitly injected diagnostic
+ *   readers may observe bounded nationwide long-feed results.
+ *   pollOnce retains the prior snapshot on omission or failure; a count is not
+ *   current coverage or an all-clear. Neither fresh nor pending
+ *   notifications are sent, even with notifyInitial. The explicit
+ *   diffState API still returns per-URL candidate events without
+ *   identifying saved places: a URL is neither a confirmed series
+ *   identity nor evidence of validity following a correction.
  * - Sink failures are logged and reported, never thrown (a sink that
  * throws is caught and treated as a failure value), and do not block
  * other sinks. The snapshot still advances after a sink failure so a
@@ -343,11 +301,10 @@ export type {
 export const DEFAULT_INTERVAL_SEC = 300;
 /**
  * Minimum polling interval. P2P地震情報 allows 10 requests/minute and
- * the JMA feed is a shared public resource; one cycle is up to 5
- * requests (warnings feed + bulletin, quakes, tsunami feed +
- * bulletin) plus, at most once per TYPHOON_POLL_INTERVAL_SEC, the
- * typhoon feed and its bulletins, so 60s keeps us far below both
- * limits.
+ * the JMA feed is a shared public resource. The standard cycle reads
+ * the warnings and tsunami feeds and bulletins, quakes, and the
+ * typhoon feed/bulletins at most once per TYPHOON_POLL_INTERVAL_SEC.
+ * Optional rain and volcano diagnostics are not part of this cycle.
  */
 export const MIN_INTERVAL_SEC = 60;
 /**
@@ -4077,14 +4034,13 @@ function snapshotShortHeavyRain(
   return record;
 }
 
+const NATIONWIDE_SCOPE_LABEL = "【全国取得・地点該当未判定】";
+
 function shortHeavyRainEvent(
   b: AnyRainBulletin,
   generation: RainGeneration,
   data: ShortHeavyRainFeedRead,
-  places?: RegisteredPlace[],
 ): WatchEvent {
-  const names = places?.map((place) => place.name);
-  const prefix = names?.length ? `[${names.join("・")}] ` : "";
   const label =
     generation === "modern"
       ? "気象防災速報（記録的短時間大雨）"
@@ -4161,12 +4117,10 @@ function shortHeavyRainEvent(
         "未確認です。他の区域で発表がないとは言えません。",
     );
   }
-  if (names?.length) {
-    lines.push(
-      "（発表細分区域と登録地点の対応はこの情報では判定できないため、" +
-        "登録地点で絞り込まず通知しています）",
-    );
-  }
+  lines.push(
+    "（発表細分区域と登録地点の対応はこの情報では判定できないため、" +
+      "登録地点で絞り込まず通知しています）",
+  );
   lines.push(`取得時刻: ${b.source.retrievedAt}`);
   return {
     kind: "short-heavy-rain",
@@ -4175,9 +4129,8 @@ function shortHeavyRainEvent(
     // a correction/cancellation, and the parallel other-generation
     // bulletin, arrive under new URLs and are distinct events.
     key: `short-heavy-rain|${b.source.url}`,
-    ...(names?.length ? { places: names } : {}),
     title:
-      prefix +
+      NATIONWIDE_SCOPE_LABEL +
       (b.kind === "correction"
         ? `訂正: ${label}: ${areaList}`
         : b.kind === "cancellation"
@@ -4226,7 +4179,8 @@ function shortHeavyRainEvent(
  * never filter these events: the issuance subdivision areas do
  * not correspond to a place's forecast area or municipality, so
  * suppressing by place could silence an observed extreme-rain
- * report; every place is tagged with that caveat instead.
+ * report. Notifications explicitly mark applicability as unknown
+ * without naming registered places.
  */
 function diffShortHeavyRain(
   prev: WatchState | null,
@@ -4234,7 +4188,6 @@ function diffShortHeavyRain(
   options: {
     notifyInitial?: boolean;
     baseline?: boolean;
-    places?: RegisteredPlace[];
   } = {},
 ): WatchEvent[] {
   const baseline =
@@ -4249,12 +4202,12 @@ function diffShortHeavyRain(
     if (ageMs > SHORT_HEAVY_RAIN_RETENTION_MS) return;
     if (baseline) {
       if (options.notifyInitial) {
-        events.push(shortHeavyRainEvent(b, generation, data, options.places));
+        events.push(shortHeavyRainEvent(b, generation, data));
       }
       return;
     }
     if (!(b.source.url in prev!.shortHeavyRain!)) {
-      events.push(shortHeavyRainEvent(b, generation, data, options.places));
+      events.push(shortHeavyRainEvent(b, generation, data));
     }
   };
   for (const b of data.bulletins) consider(b, "modern");
@@ -4725,11 +4678,8 @@ function snapshotVolcano(
 function volcanoEvent(
   entry: VolcanoBulletinEntry,
   data: VolcanoObservations,
-  places?: RegisteredPlace[],
 ): WatchEvent {
   const b = entry.bulletin;
-  const names = places?.map((place) => place.name);
-  const prefix = names?.length ? `[${names.join("・")}] ` : "";
   const lines: string[] = [];
   let title: string;
   let urgency: NotificationUrgency;
@@ -4816,12 +4766,10 @@ function volcanoEvent(
         "対象外として除いています。",
     );
   }
-  if (names?.length) {
-    lines.push(
-      "（対象市町村等と登録地点の対応はこの情報では判定できないため、" +
-        "登録地点で絞り込まず全地点宛てに通知しています）",
-    );
-  }
+  lines.push(
+    "（対象市町村等と登録地点の対応はこの情報では判定できないため、" +
+      "登録地点で絞り込まず通知しています）",
+  );
   lines.push(
     b.status === "withdrawn"
       ? "これは取消電文の確認であり、現在の警戒状態を示すものでは" +
@@ -4839,8 +4787,7 @@ function volcanoEvent(
     // correction/withdrawal arrives under a new URL and is a
     // distinct event.
     key: `volcano|${entry.source.url}`,
-    ...(names?.length ? { places: names } : {}),
-    title: prefix + title,
+    title: NATIONWIDE_SCOPE_LABEL + title,
     body: lines.join("\n"),
     source: entry.source,
     occurredAt: b.status === "withdrawn" ? b.issuedAt : b.reportDateTime,
@@ -4872,8 +4819,8 @@ function volcanoEvent(
  * these events: the bulletin names municipalities, but whether
  * a registered place is inside the warned scope cannot be
  * judged from that granularity, so suppressing by place could
- * silence a volcano alert; every place is tagged with that
- * caveat instead.
+ * silence a volcano alert. Notifications explicitly mark
+ * applicability as unknown without naming registered places.
  */
 function diffVolcano(
   prev: WatchState | null,
@@ -4881,7 +4828,6 @@ function diffVolcano(
   options: {
     notifyInitial?: boolean;
     baseline?: boolean;
-    places?: RegisteredPlace[];
   } = {},
 ): WatchEvent[] {
   const baseline =
@@ -4897,12 +4843,12 @@ function diffVolcano(
     if (ageMs > VOLCANO_RETENTION_MS) continue;
     if (baseline) {
       if (options.notifyInitial) {
-        events.push(volcanoEvent(entry, data, options.places));
+        events.push(volcanoEvent(entry, data));
       }
       continue;
     }
     if (!(entry.source.url in prev!.volcano!)) {
-      events.push(volcanoEvent(entry, data, options.places));
+      events.push(volcanoEvent(entry, data));
     }
   }
   return events;
@@ -5000,8 +4946,9 @@ export function diffState(
     /**
      * Freshly fetched record short-heavy-rain feed read + its
      * attribution. Optional for backward compatibility: omitting
-     * it diffs the other sources only (pollOnce does not fetch it
-     * yet). Events are never filtered by places/area (see
+     * it diffs the other sources only (pollOnce fetches it every
+     * cycle; direct diffState callers may omit it). Events are
+     * never filtered by places/area (see
      * diffShortHeavyRain); each event carries its bulletin's own
      * source.
      */
@@ -5011,9 +4958,10 @@ export function diffState(
     /**
      * Freshly fetched volcano observations + their attribution.
      * Optional for backward compatibility: omitting it diffs
-     * the other sources only (pollOnce does not fetch it yet).
-     * Events are never filtered by places/area (see
-     * diffVolcano); each event carries its bulletin's own
+     * the other sources only (pollOnce fetches it every cycle;
+     * direct diffState callers may omit it). Events are never
+     * filtered by places/area (see diffVolcano); each event
+     * carries its bulletin's own
      * source.
      */
     volcano?: { data: VolcanoObservations; source: SourceInfo };
@@ -5261,14 +5209,12 @@ export function diffState(
       ? diffShortHeavyRain(prev, options.shortHeavyRain.data, {
           notifyInitial: options.notifyInitial,
           baseline: options.shortHeavyRainBaseline,
-          places,
         })
       : []),
     ...(options.volcano
       ? diffVolcano(prev, options.volcano.data, {
           notifyInitial: options.notifyInitial,
           baseline: options.volcanoBaseline,
-          places,
         })
       : []),
   ];
@@ -6168,6 +6114,17 @@ export interface PollOptions {
    */
   fetchTyphoons?: () => Promise<Result<TyphoonsData>>;
   /**
+   * Explicit record short-heavy-rain diagnostics; no default fetch.
+   * An injected reader is awaited within the cycle and cannot send
+   * notifications. Prefer direct core queries for separate diagnostics.
+   */
+  fetchShortHeavyRain?: () => Promise<Result<ShortHeavyRainFeedRead>>;
+  /**
+   * Explicit volcano diagnostics; same opt-in behavior as
+   * fetchShortHeavyRain. No default fetch or notifications.
+   */
+  fetchVolcano?: () => Promise<Result<VolcanoObservations>>;
+  /**
    * Per-source fetch deadline in ms (default 30000). A source that
    * has not settled by then counts as failed for this cycle and the
    * other sources still diff/notify/advance, so one hung source
@@ -6200,7 +6157,7 @@ export interface SkippedNotification {
 
 /**
  * Why a pending notification was given up on this cycle:
- * "disabled-source" (diff-only source whose delivery is gated off),
+ * "disabled-source" (tornado, short-heavy-rain, volcano: delivery gated off),
  * "stale" (older than MAX_PENDING_AGE_MS), "superseded" (a newer
  * warning transition makes it moot), "attempts-exhausted"
  * (MAX_PENDING_ATTEMPTS reached), "queue-full" (oldest entry pushed
@@ -6240,7 +6197,14 @@ export interface PollOutcome {
    */
   status: "ok" | "partial" | "fetch-failed";
   /** Sources whose fetch failed this cycle (empty on "ok"). */
-  failedSources: Array<"warnings" | "quakes" | "tsunami" | "typhoons">;
+  failedSources: Array<
+    | "warnings"
+    | "quakes"
+    | "tsunami"
+    | "typhoons"
+    | "short-heavy-rain"
+    | "volcano"
+  >;
   /** True when this cycle established the baseline (prev was null). */
   baseline: boolean;
   events: WatchEvent[];
@@ -6289,6 +6253,8 @@ export interface PollOutcome {
     quakes?: SourceInfo;
     tsunami?: SourceInfo;
     typhoons?: SourceInfo;
+    shortHeavyRain?: SourceInfo;
+    volcano?: SourceInfo;
   };
   /**
    * Tsunami state fetched this cycle; absent when the tsunami fetch
@@ -6318,6 +6284,46 @@ export interface PollOutcome {
   typhoonsStaleOnly?: boolean;
   /** Unchecked slots due to the fetch budget; counts cover fetched bulletins only. */
   typhoonsUncheckedSlots?: readonly string[];
+  /**
+   * Record short-heavy-rain check this cycle: "fetched"
+   * (attempted and succeeded), "failed" (attempted and failed;
+   * also in failedSources), or "not-attempted" (the cycle was
+   * skipped before fetching, or no diagnostic fetcher was injected).
+   * "failed" and "not-attempted" both mean the current state is
+   * unknown from this cycle -- never read either as "no rain".
+   */
+  shortHeavyRainCheck: "fetched" | "failed" | "not-attempted";
+  /**
+   * Short-heavy-rain feed state fetched this cycle; absent
+   * unless shortHeavyRainCheck is "fetched".
+   */
+  shortHeavyRainState?: ShortHeavyRainFeedRead["state"];
+  /**
+   * Bulletins confirmed in this cycle's short-heavy-rain fetch
+   * (modern + legacy generations); absent unless fetched.
+   */
+  shortHeavyRainCount?: number;
+  /** Matched documents outside this bounded read, across both formats. */
+  shortHeavyRainUnchecked?: number;
+  /**
+   * Volcano check this cycle, same contract as
+   * shortHeavyRainCheck: attempted only with an injected fetcher;
+   * "failed"/"not-attempted" mean unknown, never "no volcano
+   * warning".
+   */
+  volcanoCheck: "fetched" | "failed" | "not-attempted";
+  /**
+   * Volcano feed state fetched this cycle; absent unless
+   * volcanoCheck is "fetched".
+   */
+  volcanoState?: VolcanoObservations["state"];
+  /**
+   * Bulletins confirmed in this cycle's volcano fetch; absent
+   * unless fetched.
+   */
+  volcanoCount?: number;
+  /** Matched documents outside this bounded read. */
+  volcanoUnchecked?: number;
   /**
   * State to persist. On "fetch-failed" this is the untouched
   * previous state; on "partial" the successful source (and pending
@@ -6502,6 +6508,8 @@ function validatePollOptions(options: PollOptions): string | null {
     "fetchQuakes",
     "fetchTsunami",
     "fetchTyphoons",
+    "fetchShortHeavyRain",
+    "fetchVolcano",
     "now",
   ] as const) {
     if (options[key] !== undefined && typeof options[key] !== "function") {
@@ -6551,6 +6559,8 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       quakeWindowGap: false,
       errors: [`invalid configuration: ${invalid}`],
       typhoonCheck: "throttled",
+      shortHeavyRainCheck: "not-attempted",
+      volcanoCheck: "not-attempted",
       nextState: prev,
       warningsCount: 0,
       quakesCount: 0,
@@ -6617,6 +6627,8 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       quakeWindowGap: false,
       errors: [`invalid configuration: ${message}`],
       typhoonCheck: "throttled",
+      shortHeavyRainCheck: "not-attempted",
+      volcanoCheck: "not-attempted",
       nextState: options.prev,
       warningsCount: 0,
       quakesCount: 0,
@@ -6633,6 +6645,10 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       TYPHOON_POLL_INTERVAL_SEC * 1000;
   const fetchTyphoons =
     options.fetchTyphoons ?? (() => getTyphoons());
+  // Diagnostics must not add network work to operational alerts.
+  // The CLI never supplies these readers; library callers may
+  // explicitly inject them for bounded, observation-only reads.
+  const { fetchShortHeavyRain, fetchVolcano } = options;
 
   // Sources are decoupled at the promise level too: a fetcher that
   // throws/rejects (or hangs past the deadline) is that source's
@@ -6671,17 +6687,29 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       if (timer !== undefined) clearTimeout(timer);
     }
   };
-  const [warningsSettled, quakesSettled, tsunamiSettled, typhoonsSettled] =
-    await Promise.allSettled([
-      settleFetch("warnings", fetchWarnings),
-      settleFetch("quakes", fetchQuakes),
-      settleFetch("tsunami", fetchTsunami),
-      // Throttled: resolve without calling the fetcher. The null
-      // marks "not attempted" and is never read as data.
-      typhoonDue
-        ? settleFetch("typhoons", fetchTyphoons)
-        : Promise.resolve(null),
-    ]);
+  const [
+    warningsSettled,
+    quakesSettled,
+    tsunamiSettled,
+    typhoonsSettled,
+    shortHeavyRainSettled,
+    volcanoSettled,
+  ] = await Promise.allSettled([
+    settleFetch("warnings", fetchWarnings),
+    settleFetch("quakes", fetchQuakes),
+    settleFetch("tsunami", fetchTsunami),
+    // Throttled: resolve without calling the fetcher. The null
+    // marks "not attempted" and is never read as data.
+    typhoonDue
+      ? settleFetch("typhoons", fetchTyphoons)
+      : Promise.resolve(null),
+    fetchShortHeavyRain
+      ? settleFetch("short-heavy-rain", fetchShortHeavyRain)
+      : Promise.resolve(null),
+    fetchVolcano
+      ? settleFetch("volcano", fetchVolcano)
+      : Promise.resolve(null),
+  ]);
   const settledValue = <T>(
     settled: PromiseSettledResult<Result<T>>,
     label: string,
@@ -6812,6 +6840,35 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       : typhoonsRes.ok
         ? "fetched"
         : "failed";
+  // Preserve "not attempted" separately from a failed or
+  // malformed diagnostic result.
+  const optionalDiagnostic = <T>(
+    fetcher: (() => Promise<Result<T>>) | undefined,
+    settled: PromiseSettledResult<Result<T> | null>,
+    label: string,
+    dataOk: (data: unknown) => boolean,
+  ): Result<T> | null => {
+    if (fetcher === undefined) return null;
+    const fetched = settled.status === "fulfilled"
+      ? settled.value
+      : settledValue<T>(settled, label);
+    return fetched !== null && shapeOk(fetched, dataOk)
+      ? fetched
+      : err("parse", label + " fetcher returned a malformed Result");
+  };
+  const shortHeavyRainRes = optionalDiagnostic(
+    fetchShortHeavyRain, shortHeavyRainSettled,
+    "short-heavy-rain", isShortHeavyRainFeedRead,
+  );
+  const volcanoRes = optionalDiagnostic(
+    fetchVolcano, volcanoSettled, "volcano", isVolcanoObservations,
+  );
+  const shortHeavyRainCheck: PollOutcome["shortHeavyRainCheck"] =
+    shortHeavyRainRes === null ? "not-attempted" :
+      shortHeavyRainRes.ok ? "fetched" : "failed";
+  const volcanoCheck: PollOutcome["volcanoCheck"] =
+    volcanoRes === null ? "not-attempted" :
+      volcanoRes.ok ? "fetched" : "failed";
 
   const errors: string[] = [];
   // Error paths carry the same attribution as success paths: which
@@ -6843,6 +6900,18 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         " (台風の状態は不明であり、台風なし／接近なしではありません)",
     );
   }
+  if (shortHeavyRainRes?.ok === false) {
+    errors.push(
+      `short-heavy-rain fetch failed (${shortHeavyRainRes.error.kind}): ${shortHeavyRainRes.error.message}${attempted(shortHeavyRainRes)}` +
+        " (記録的短時間大雨の状態は不明であり、大雨なし／安全ではありません)",
+    );
+  }
+  if (volcanoRes?.ok === false) {
+    errors.push(
+      `volcano fetch failed (${volcanoRes.error.kind}): ${volcanoRes.error.message}${attempted(volcanoRes)}` +
+        " (噴火警報・予報の状態は不明であり、警報なし／安全ではありません)",
+    );
+  }
   const failedSources: PollOutcome["failedSources"] = [];
   if (!warningsRes.ok) failedSources.push("warnings");
   if (!quakesRes.ok) failedSources.push("quakes");
@@ -6850,6 +6919,8 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   if (typhoonsRes !== null && !typhoonsRes.ok) {
     failedSources.push("typhoons");
   }
+  if (shortHeavyRainRes?.ok === false) failedSources.push("short-heavy-rain");
+  if (volcanoRes?.ok === false) failedSources.push("volcano");
   // A successful earlier baseline under this exact configuration
   // distinguishes "first-run typo" (halt: advancing the healthy
   // source would baseline it while the misconfigured source
@@ -6886,9 +6957,8 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   // A warnings/quakes configuration error suppresses only those two
   // sources (advancing them would baseline the healthy one while the
   // misconfigured one silently never works; their snapshots are kept
-  // and unbaselined flags are recorded below): the tsunami and
-  // typhoon sources still diff, notify, and advance, because a
-  // typo'd --area must never silence those alerts.
+  // and unbaselined flags are recorded below): the tsunami,
+  // typhoon sources still notify; opt-in diagnostics can still advance.
   const configError = isConfigError(warningsRes) || isConfigError(quakesRes);
   let suppressWarningsQuakes = configError;
   if (configError) {
@@ -6929,10 +6999,11 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
           };
         })()
       : undefined;
-  // Every attempted source failed (a throttled typhoon check is not
-  // attempted): skip the cycle with the state untouched, including
-  // typhoonsCheckedAt, so the next cycle retries everything.
-  if (failedSources.length === (typhoonDue ? 4 : 3)) {
+  // Unscheduled sources never affect the all-failed decision.
+  // Leave state untouched when every attempted source failed.
+  const attemptedSources = 3 + Number(typhoonsRes !== null) +
+    Number(shortHeavyRainRes !== null) + Number(volcanoRes !== null);
+  if (failedSources.length === attemptedSources) {
     for (const e of errors) log(`[watch] ${e}; skipping cycle, state unchanged`);
     log(`[watch] \u203b${GENERAL_DISCLAIMER}`);
     return {
@@ -6950,6 +7021,8 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       quakeWindowGap: false,
       errors,
       typhoonCheck,
+      shortHeavyRainCheck,
+      volcanoCheck,
       nextState: options.prev,
       ...(rejectedWarningsBulletin ? { warningsBulletin: rejectedWarningsBulletin } : {}),
       warningsCount: 0,
@@ -7554,6 +7627,43 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       );
     }
   }
+  // Short-heavy-rain / volcano are nationwide and unfiltered
+  // like tsunami, so config changes do not re-baseline them.
+  // Only a missing snapshot (state written before polling was
+  // wired, or a first cycle whose fetch failed) or an explicit
+  // unbaselined flag baselines them, silently unless
+  // notifyInitial.
+  let shortHeavyRainBaseline = false;
+  if (
+    options.prev &&
+    (options.prev.shortHeavyRain === undefined ||
+      options.prev.baselined?.shortHeavyRain === false)
+  ) {
+    shortHeavyRainBaseline = true;
+    if (shortHeavyRainRes?.ok) {
+      log(
+        "[watch] short-heavy-rain has no baseline yet (state " +
+          "written before short-heavy-rain polling or earlier " +
+          "fetch failure); baselining short-heavy-rain this " +
+          "cycle instead of diffing",
+      );
+    }
+  }
+  let volcanoBaseline = false;
+  if (
+    options.prev &&
+    (options.prev.volcano === undefined ||
+      options.prev.baselined?.volcano === false)
+  ) {
+    volcanoBaseline = true;
+    if (volcanoRes?.ok) {
+      log(
+        "[watch] volcano has no baseline yet (state written " +
+          "before volcano polling or earlier fetch failure); " +
+          "baselining volcano this cycle instead of diffing",
+      );
+    }
+  }
   const configChanged = warningsBaseline || quakesBaseline;
   // If a source fails again before baselining (first run, unknown or
   // changed configuration, or already unbaselined), the next state
@@ -7642,6 +7752,14 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       (typhoonsRes !== null &&
         !typhoonsRes.ok &&
         (options.prev === null || typhoonsBaseline)));
+  const shortHeavyRainUnbaselinedNext =
+    shortHeavyRainRes === null
+      ? options.prev?.baselined?.shortHeavyRain === false
+      : !shortHeavyRainRes.ok && (options.prev === null || shortHeavyRainBaseline);
+  const volcanoUnbaselinedNext =
+    volcanoRes === null
+      ? options.prev?.baselined?.volcano === false
+      : !volcanoRes.ok && (options.prev === null || volcanoBaseline);
 
   // Merge previously seen quake keys so a quake that ages out of the
   // fetched window is not "new" again if it reappears; cap the list.
@@ -7654,18 +7772,27 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     config,
     tsunamiRes.ok ? tsunamiRes.data : undefined,
     orderedTyphoons,
+    undefined,
+    undefined,
+    shortHeavyRainRes?.ok ? shortHeavyRainRes.data : undefined,
+    options.prev?.shortHeavyRain,
+    volcanoRes?.ok ? volcanoRes.data : undefined,
+    options.prev?.volcano,
   );
   if (unresolvedPeerAt !== undefined) fresh.typhoonUnknownOrderObservedAt = unresolvedPeerAt;
   if (Object.keys(typhoonExclusions).length > 0) {
     fresh.typhoonOrderExclusions = typhoonExclusions;
   }
-  // These sources are diff-only until live notification is accepted.
-  // An unrelated poll must not clear an explicitly saved snapshot.
+  // Tornado is still diff-only until live notification is
+  // accepted. An unrelated poll must not clear an explicitly
+  // saved snapshot. Short-heavy-rain / volcano advance via
+  // snapshotState above on a successful opt-in fetch; otherwise their
+  // previous snapshots are kept untouched below.
   if (options.prev?.tornado !== undefined) fresh.tornado = options.prev.tornado;
-  if (options.prev?.shortHeavyRain !== undefined) {
+  if (!shortHeavyRainRes?.ok && options.prev?.shortHeavyRain !== undefined) {
     fresh.shortHeavyRain = options.prev.shortHeavyRain;
   }
-  if (options.prev?.volcano !== undefined) {
+  if (!volcanoRes?.ok && options.prev?.volcano !== undefined) {
     fresh.volcano = options.prev.volcano;
   }
   if (!warningsUsable) fresh.warnings = options.prev?.warnings ?? {};
@@ -7742,13 +7869,17 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     warningsUnbaselinedNext ||
     quakesUnbaselinedNext ||
     tsunamiUnbaselinedNext ||
-    typhoonsUnbaselinedNext
+    typhoonsUnbaselinedNext ||
+    shortHeavyRainUnbaselinedNext ||
+    volcanoUnbaselinedNext
   ) {
     fresh.baselined = {
       warnings: !warningsUnbaselinedNext,
       quakes: !quakesUnbaselinedNext,
       tsunami: !tsunamiUnbaselinedNext,
       typhoons: !typhoonsUnbaselinedNext,
+      shortHeavyRain: !shortHeavyRainUnbaselinedNext,
+      volcano: !volcanoUnbaselinedNext,
     };
   }
 
@@ -7855,6 +7986,9 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       }),
     );
   }
+  // WX-O long-feed observations intentionally do not enter the outbox.
+  // A previously unseen URL can predate a newer correction or withdrawal.
+  // Only explicit diffState callers may inspect these candidates.
 
   // Gap detection: a full window containing none of the previously
   // seen quakes means the window may have slid past unnotified
@@ -8403,12 +8537,12 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
 
   // Retry the outbox first (oldest first) so a recovered sink receives
   // events in the order they happened, before this cycle's new events.
-  // A state file saved by a preview build or a diff consumer can
-  // contain these events even though normal polling does not emit them.
-  // Suppress retries as well: neither --notify-initial nor --dry-run
-  // may turn a diff-only source into a delivery attempt.
+  // Preview/diff consumers can leave outbox entries even for sources
+  // with delivery disabled. Filter before dry-run and before any send.
   const carried = (options.prev?.pending ?? []).filter((entry) => {
-    if (entry.event.kind !== "tornado" && entry.event.kind !== "short-heavy-rain" && entry.event.kind !== "volcano") {
+    if (entry.event.kind !== "tornado" &&
+        entry.event.kind !== "short-heavy-rain" &&
+        entry.event.kind !== "volcano") {
       return true;
     }
     if (!options.dryRun) recordDrop("disabled-source");
@@ -8714,6 +8848,10 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       ...(quakesUsable ? { quakes: quakesRes.source } : {}),
       ...(tsunamiRes.ok ? { tsunami: tsunamiRes.source } : {}),
       ...(typhoonsRes?.ok ? { typhoons: typhoonsRes.source } : {}),
+      ...(shortHeavyRainRes?.ok
+        ? { shortHeavyRain: shortHeavyRainRes.source }
+        : {}),
+      ...(volcanoRes?.ok ? { volcano: volcanoRes.source } : {}),
     },
     ...(tsunamiRes.ok ? { tsunamiState: tsunamiRes.data.state } : {}),
     typhoonCheck,
@@ -8725,6 +8863,26 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
             typhoonsRes.data.typhoons.length === 0 &&
             typhoonsRes.data.staleBulletins.length > 0,
           typhoonsUncheckedSlots: typhoonsRes.data.feedCoverage.uncheckedSlots,
+        }
+      : {}),
+    shortHeavyRainCheck,
+    ...(shortHeavyRainRes?.ok
+      ? {
+          shortHeavyRainState: shortHeavyRainRes.data.state,
+          shortHeavyRainUnchecked: shortHeavyRainRes.data.uncheckedEntries +
+            shortHeavyRainRes.data.uncheckedLegacyEntries,
+          shortHeavyRainCount:
+            shortHeavyRainRes.data.bulletins.length +
+            shortHeavyRainRes.data.legacyBulletins.length,
+        }
+      : {}),
+    volcanoCheck,
+    ...(volcanoRes?.ok
+      ? {
+          volcanoState: volcanoRes.data.state,
+          volcanoUnchecked: volcanoRes.data.matchingDocuments -
+            volcanoRes.data.documentsFetched,
+          volcanoCount: volcanoRes.data.bulletins.length,
         }
       : {}),
     warningsCount: warningsUsable ? warnings.length : 0,
@@ -8933,7 +9091,10 @@ export async function watchLoop(
         `quakes=${outcome.quakesCount} ` +
         `tsunami=${outcome.tsunamiState ?? "unknown(fetch-failed)"} ` +
         `typhoons=${outcome.typhoonCheck === "fetched" ? `${outcome.typhoonsState}(active=${outcome.typhoonsActiveCount})` : outcome.typhoonCheck} ` +
+        `short-heavy-rain=${outcome.shortHeavyRainCheck === "fetched" ? `${outcome.shortHeavyRainState}(bulletins=${outcome.shortHeavyRainCount})` : outcome.shortHeavyRainCheck} ` +
+        `volcano=${outcome.volcanoCheck === "fetched" ? `${outcome.volcanoState}(bulletins=${outcome.volcanoCount})` : outcome.volcanoCheck} ` +
         `events=${outcome.events.length}` +
+        ` (short-heavy-rain/volcano: diagnostics opt-in, notifications off; unchecked=${outcome.shortHeavyRainUnchecked ?? "unknown"}/${outcome.volcanoUnchecked ?? "unknown"})` +
         `${outcome.typhoonsStaleOnly ? " (typhoons stale-only; current state unknown)" : ""}` +
         `${outcome.typhoonsUncheckedSlots?.length ? ` (typhoon coverage incomplete: ${outcome.typhoonsUncheckedSlots.join(",")})` : ""}` +
         `${outcome.pendingNotifications ? ` pending=${outcome.pendingNotifications}` : ""}` +

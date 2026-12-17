@@ -192,6 +192,15 @@ test("unknown subcommand prints usage and exits 2", () => {
   assert.match(r.stdout, /使い方:/);
 });
 
+test("watch help does not promise rain or volcano monitoring", () => {
+  const r = run(["watch", "--help"]);
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /記録的短時間大雨と噴火警報・予報は watch の対象外/);
+  assert.match(r.stdout, /取得・通知・再送は\s*しません/);
+  assert.match(r.stdout, /short-heavy-rain \/ volcano\s*の個別照会/);
+  assert.doesNotMatch(r.stdout, /watch は記録的短時間大雨|毎サイクル取得します/);
+});
+
 test("-h and per-subcommand --help exit 0 and list every subcommand", () => {
   for (const args of [["-h"], ["shelters", "--help"], ["watch", "--help"]]) {
     const r = run(args);
@@ -834,7 +843,7 @@ test("warnings upstream failure exits 1 with the error kind", () => {
 test("quakes prints scale labels, magnitude, depth, source, and time", () => {
   const r = run(["quakes"], { scenario: "ok" });
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /最近の地震: 3件/);
+  assert.match(r.stdout, /最近の地震情報: 3報/);
   assert.match(r.stdout, /- 2026\/12\/09 07:50:00 震度5弱 神奈川県東部 M4\.2 深さ30km/);
   assert.match(r.stdout, /震度1 茨城県南部/);
   assert.match(r.stdout, /出典: P2P地震情報 https:\/\/api\.p2pquake\.net\//);
@@ -847,22 +856,22 @@ test("quakes --min-scale accepts 震度 and P2P scale values; --limit reaches th
   // --min-scale 4 means 震度4 (scale 40): only the 震度5弱 quake remains.
   const byShindo = run(["quakes", "--min-scale", "4"], { scenario: "ok" });
   assert.equal(byShindo.status, 0, byShindo.stderr);
-  assert.match(byShindo.stdout, /最近の地震: 1件/);
+  assert.match(byShindo.stdout, /最近の地震情報: 1報/);
   assert.match(byShindo.stdout, /震度5弱/);
 
   // --min-scale 45 is already a P2P scale value (震度5弱).
   const byScale = run(["quakes", "--min-scale", "45"], { scenario: "ok" });
-  assert.match(byScale.stdout, /最近の地震: 1件/);
+  assert.match(byScale.stdout, /最近の地震情報: 1報/);
 
   // --min-scale 50 （震度5強） is above every fixture quake: a
   // legitimate empty result, still with source attribution.
   const none = run(["quakes", "--min-scale", "50"], { scenario: "ok" });
   assert.equal(none.status, 0, none.stderr);
-  assert.match(none.stdout, /最近の地震: 0件/);
+  assert.match(none.stdout, /最近の地震情報: 0報/);
   assert.match(none.stdout, /出典: P2P地震情報/);
 
   const limited = run(["quakes", "--limit", "2"], { scenario: "ok" });
-  assert.match(limited.stdout, /最近の地震: 2件/);
+  assert.match(limited.stdout, /最近の地震情報: 2報/);
   assert.equal(new URL(limited.requests[0].url).searchParams.get("limit"), "2");
 });
 
@@ -1062,6 +1071,7 @@ test("watch --once --dry-run baselines without writing state or notifying", (t) 
     r.stdout,
     /\[watch\] 警報・注意報 4件 \/ 地震 3件 \/ 津波 active \/ 台風 電文あり（活動中2件） \/ 通知イベント 0件（初回ベースライン）（dry-run: 送信・状態更新なし）/,
   );
+  assert.match(r.stdout, /記録的短時間大雨・噴火警報・予報は監視対象外（未取得・通知と再送なし）/);
   assert.match(r.stdout, new RegExp(`状態ファイル: ${state.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
   // Warnings source line carries report time next to retrieval time,
   // so bulletin age is visible in watch --once summaries too.
@@ -1076,9 +1086,14 @@ test("watch --once --dry-run baselines without writing state or notifying", (t) 
   assert.doesNotMatch(r.stdout, /市町村単位の警報・注意報は不明/);
   assert.equal(existsSync(state), false);
   // Warnings feed + bulletin, quake window (limit=100), tsunami
-  // feed + VTSE41 bulletin, typhoon extra_l feed + 2 VPTW bulletins.
+  // feed + VTSE41 bulletin, typhoon extra_l feed + 2 VPTW
+  // bulletins. No extra requests for record rain or volcano,
+  // even though their feeds share URLs with operational sources.
   assert.equal(r.requests.length, 8);
-  assert.ok(r.requests.some((q) => q.url.includes("extra_l.xml")));
+  assert.equal(r.requests.filter((q) => q.url.includes("extra_l.xml")).length, 1);
+  assert.equal(r.requests.filter((q) => q.url.includes("eqvol_l.xml")).length, 1);
+  assert.ok(!r.requests.some((q) => /_(VPBS50|VPOA50|VFVO50)_/.test(q.url)));
+  assert.doesNotMatch(r.stdout, /一部取得失敗/);
   assert.ok(r.requests.some((q) => q.url.includes("VTSE41")));
   const quakeReq = r.requests.find((q) => q.url.includes("p2pquake"));
   assert.equal(new URL(quakeReq.url).searchParams.get("limit"), "100");
@@ -1148,6 +1163,9 @@ test("watch --once persists baseline, then diffs new/cleared/quake events", (t) 
   assert.equal(saved.quakes.length, 3);
   assert.equal(saved.tsunami.state, "active");
   assert.equal(Object.keys(saved.typhoons).length, 2);
+  // Not attempted: an empty snapshot would mean the feed was checked.
+  assert.equal(saved.shortHeavyRain, undefined);
+  assert.equal(saved.volcano, undefined);
   assert.match(saved.typhoonsCheckedAt, ISO_TIME);
 
   const second = run(args, { scenario: "ok" });
@@ -1155,8 +1173,8 @@ test("watch --once persists baseline, then diffs new/cleared/quake events", (t) 
   assert.match(second.stdout, /通知イベント 0件/);
   assert.doesNotMatch(second.stdout, /初回ベースライン/);
   // Typhoon checks are throttled to once per 30 minutes: the
-  // immediate second cycle does not refetch extra_l and says so
-  // (never "no typhoon").
+  // immediate second cycle says so (never "no typhoon").
+  // With typhoons throttled, no source needs the extra_l feed.
   assert.match(second.stdout, /台風 前回確認から30分未満のため未取得/);
   assert.equal(
     second.requests.filter((q) => q.url.includes("extra_l.xml")).length,

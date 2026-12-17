@@ -427,6 +427,94 @@ test("getWarnings: known area with no warnings vs unknown area typo", async () =
   assert.equal(empty.disclaimer, GENERAL_DISCLAIMER);
 });
 
+test("warnings validate the XML transmission clock without conflating the Atom clock (Q-01)", async () => {
+  const bulletin = (report, control) =>
+    `<?xml version="1.0" encoding="UTF-8"?>` +
+    `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title>` +
+    (control === undefined ? "" : `<DateTime>${control}</DateTime>`) +
+    `<Status>通常</Status></Control>` +
+    `<Head><ReportDateTime>${report}</ReportDateTime></Head>` +
+    `<Body><Warning type="気象警報・注意報（府県予報区等）">` +
+    `<Item><Kind><Status>発表警報・注意報はなし</Status></Kind>` +
+    `<Area><Name>神奈川県</Name><Code>140000</Code></Area></Item>` +
+    `</Warning></Body></Report>`;
+  const entry = (updated, name) =>
+    `<entry><title>気象警報・注意報（Ｒ０６）（集約通報）</title>` +
+    `<updated>${updated}</updated>` +
+    `<link href="https://www.data.jma.go.jp/developer/xml/data/${name}"/></entry>`;
+  const fetchWith = (feedEntries, body) => async (url) =>
+    new Response(
+      String(url).endsWith("regular.xml")
+        ? `<?xml version="1.0" encoding="UTF-8"?>` +
+            `<feed xmlns="http://www.w3.org/2005/Atom">${feedEntries}</feed>`
+        : body,
+      { status: 200 },
+    );
+
+  // Normal live shape (2026-12-17): announcement on the 10-minute
+  // mark, transmission ~1 minute later, Atom updated equal to the
+  // transmission time, older candidates before it.
+  const normal = await getWarnings({
+    fetchFn: fetchWith(
+      entry("2026-12-17T01:01:22Z", "new_VPWS50.xml") +
+        entry("2026-12-17T00:50:55Z", "old_VPWS50.xml"),
+      bulletin("2026-12-17T10:00:00+09:00", "2026-12-17T01:01:22Z"),
+    ),
+  });
+  assert.equal(normal.ok, true);
+  assert.equal(normal.data.reportDateTime, "2026-12-17T10:00:00+09:00");
+  assert.equal(normal.data.controlDateTime, "2026-12-17T01:01:22Z");
+
+  // The Atom update of another URL may reflect a publication delay
+  // or a repost. Do not compare it with this selected XML's clock.
+  const twoClocks = await getWarnings({
+    fetchFn: fetchWith(
+      entry("2026-12-17T01:07:00Z", "new_VPWS50.xml") +
+        entry("2026-12-17T01:06:00Z", "old_VPWS50.xml"),
+      bulletin("2026-12-17T10:00:00+09:00", "2026-12-17T01:05:00Z"),
+    ),
+  });
+  assert.equal(twoClocks.ok, true);
+  assert.equal(twoClocks.data.controlDateTime, "2026-12-17T01:05:00Z");
+
+  // A reposted entry for the same bulletin (same link, newer
+  // updated) is not proof of a newer aggregate.
+  const reposted = await getWarnings({
+    fetchFn: fetchWith(
+      entry("2026-12-17T01:11:22Z", "new_VPWS50.xml") +
+        entry("2026-12-17T01:01:22Z", "new_VPWS50.xml"),
+      bulletin("2026-12-17T10:00:00+09:00", "2026-12-17T01:01:22Z"),
+    ),
+  });
+  assert.equal(reposted.ok, true);
+
+  // Announcement after transmission, and a present-but-unparseable
+  // transmission time, are corrupt identity data.
+  for (const body of [
+    bulletin("2026-12-17T10:00:00+09:00", "2026-12-17T00:59:00Z"),
+    ...["not-a-time", "", "2026-12-17", "2026-12-17T01:01:22",
+      "2026-02-30T01:01:22Z", "2026-12-17T01:01:22+14:01",
+      "2026-12-17T01:01:22Z</DateTime><DateTime>2026-12-17T01:01:23Z",
+    ].map((control) => bulletin("2026-12-17T10:00:00+09:00", control)),
+  ]) {
+    const res = parseWarningBulletin(body, "https://example.invalid/b.xml");
+    assert.equal(res.ok, false);
+    assert.equal(res.error.kind, "parse");
+  }
+
+  // No Control/DateTime: divergence cannot be proven, previous
+  // behavior (selection by Atom updated) is kept, field absent.
+  const noControl = await getWarnings({
+    fetchFn: fetchWith(
+      entry("2026-12-17T01:01:22Z", "new_VPWS50.xml") +
+        entry("2026-12-17T00:50:55Z", "old_VPWS50.xml"),
+      bulletin("2026-12-17T09:40:00+09:00", undefined),
+    ),
+  });
+  assert.equal(noControl.ok, true);
+  assert.equal("controlDateTime" in noControl.data, false);
+});
+
 test("error results carry source + attempt time + disclaimer", async () => {
   const warnings = await getWarnings({
     fetchFn: async () => {
@@ -1225,6 +1313,32 @@ test("parseQuakes validates maxScale domain and time, trims strings", () => {
   assert.equal(prompt.data[0].tsunami, "Unknown");
 });
 
+test("parseQuakes adds each report's metadata without changing order or grouping", () => {
+  const url = "https://api.p2pquake.net/v2/jma/quake?limit=10";
+  const time = "2026/12/14 01:53:00";
+  const issued = "2026/12/14 01:55:00";
+  const named = { name: "岩手県沖", latitude: 39.3, longitude: 142.1 };
+  const entry = (id, type, issueTime, scale, tsunami, hypocenter, correct = "None") => ({
+    id, code: 551,
+    issue: { source: "気象庁", time: issueTime, type, correct },
+    earthquake: { time, maxScale: scale, domesticTsunami: tsunami, hypocenter },
+  });
+  const detail = entry("a", "DetailScale", issued, 30, "None", named);
+  const strong = entry("b", "ScalePrompt", issued, 50, "Checking");
+  const correction = entry("c", "DetailScale", undefined, 55, "Warning", named, "ScaleOnly");
+  const unknown = entry(undefined, "FutureKind", "invalid", 30, "Watch", undefined, "invalid");
+  const data = parseQuakes(JSON.stringify([detail, strong, correction, unknown, detail]), url);
+  assert.equal(data.ok, true);
+  assert.deepEqual(data.data.map(q => q.maxScale), [30, 50, 55, 30, 30]);
+  assert.deepEqual(data.data.map(q => q.issueType), ["DetailScale", "ScalePrompt", "DetailScale", undefined, "DetailScale"]);
+  assert.equal(data.data[1].hypocenterName, undefined);
+  assert.equal(data.data[1].issuedAt, issued);
+  assert.equal(data.data[2].issuedAt, undefined);
+  assert.equal(data.data[2].tsunami, "Warning");
+  assert.equal(data.data[2].correct, "ScaleOnly");
+  assert.equal(data.data[3].correct, undefined);
+});
+
 test("parseWarningBulletin does not confuse malformed Kind or XML with explicit no-warning", () => {
   const area = "<Area><Name>神奈川県</Name><Code>140000</Code></Area>";
   const bulletin = (kind) =>
@@ -1330,7 +1444,7 @@ test("parseFeed refuses non-well-formed XML instead of recovering older entries 
   }
 });
 
-test("parseWarningBulletin rejects cleared/unknown Kind Status and contradictory items (Q-01)", () => {
+test("parseWarningBulletin handles cleared Kinds and rejects unknown/contradictory items (Q-01)", () => {
   const item = (kind, name = "神奈川県", code = "140000") =>
     `<Item>${kind}<Area><Name>${name}</Name><Code>${code}</Code></Area></Item>`;
   const named = (status, name = "大雨警報", code = "03") =>
@@ -1366,9 +1480,54 @@ test("parseWarningBulletin rejects cleared/unknown Kind Status and contradictory
     ],
   );
 
+  // Live shape (2026-12-17 aggregate): a cleared kind alongside a
+  // continuing one. The cleared kind is not active; the explicit
+  // active kind and the independent no-warnings area remain usable.
+  const cleared = parse(
+    bulletin(
+      item(named("解除", "雷注意報", "14") + named("継続", "強風注意報", "15")) +
+        item(none, "上川地方", "012010"),
+    ),
+  );
+  assert.equal(cleared.ok, true);
+  assert.deepEqual(
+    cleared.data.warnings.map((w) => [w.areaName, w.kindName, w.status]),
+    [["神奈川県", "強風注意報", "継続"]],
+  );
+  assert.deepEqual(
+    cleared.data.areas.map((a) => a.name),
+    ["神奈川県", "上川地方"],
+  );
+
+  // A clearance-only municipality cannot become a municipality
+  // all-clear; an independent valid forecast block remains usable.
+  const municipality = parse(bulletin(item(named("継続"))).replace(
+    "</Body>",
+    '<Warning type="気象警報・注意報（市町村等）">' +
+      item(named("解除"), "横浜市", "1410000") + "</Warning></Body>",
+  ));
+  assert.equal(municipality.ok, true);
+  assert.equal(municipality.data.warnings.length, 1);
+  assert.equal(municipality.data.municipalities, undefined);
+  assert.equal(municipality.data.municipalityWarnings, undefined);
+  assert.match(municipality.data.municipalityUnavailableReason, /不明/);
+
   for (const malformed of [
-    // 解除 must not be presented as an active warning.
+    // The same kind claimed both cleared and active, either order,
+    // and a kind cleared twice, are contradictory.
+    bulletin(item(named("解除") + named("継続"))),
+    bulletin(item(named("継続") + named("解除"))),
+    bulletin(item(named("解除") + named("解除"))),
+    // A named clearance cannot prove that other kinds are absent.
     bulletin(item(named("解除"))),
+    bulletin(item(named("解除"), "上川地方", "012010") + item(named("継続"))),
+    // A differing name does not neutralize conflicting identical kind codes.
+    bulletin(item(named("解除") + named("継続", "別表記", "03"))),
+    bulletin(item(named("継続", "別表記", "03") + named("解除"))),
+    bulletin(item(none) + item(named("解除"))),
+    bulletin(item(named("解除")) + item(none)),
+    // A cleared Kind without a phenomenon name identifies nothing.
+    bulletin(item("<Kind><Status>解除</Status></Kind>")),
     // Missing / unknown status: current state cannot be guessed.
     bulletin(item(named(undefined))),
     bulletin(item(named("切替"))),
@@ -1395,13 +1554,14 @@ test("parseWarningBulletin rejects cleared/unknown Kind Status and contradictory
     assert.equal(result.error.kind, "parse");
   }
 
-  // A malformed municipality block (解除 kind) degrades only that
-  // granularity; forecast-area data stays usable, municipality unknown.
+  // A malformed municipality block (unknown Kind Status) degrades
+  // only that granularity; forecast-area data stays usable,
+  // municipality unknown.
   const degraded = parse(
     bulletin(item(named("発表"))).replace(
       "</Body>",
       '<Warning type="気象警報・注意報（市町村等）">' +
-        item(named("解除"), "横浜市", "1410030") +
+        item(named("切替"), "横浜市", "1410030") +
         "</Warning></Body>",
     ),
   );

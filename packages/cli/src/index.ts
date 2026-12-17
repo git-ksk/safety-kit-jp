@@ -627,6 +627,9 @@ watch は台風解析・予報情報（電文VPTW60〜65）もポーリングし
 暴風域に入るかどうかは判定しません）。台風取得に失敗したサイクルは
 partial として他の通知を続け、台風の状態は不明と表示します
 （台風なし／接近なしとは表示しません）。
+記録的短時間大雨と噴火警報・予報は watch の対象外で、取得・通知・再送は
+しません（--notify-initial でも同じ）。確認は short-heavy-rain / volcano
+の個別照会を使ってください。未取得は「警報なし」や「安全」を意味しません。
 watch の --min-scale は地震通知の最小震度です。震度1〜7（従来どおり
 5 は震度5強、6 は震度6強）またはP2P scale値（10/20/30/40/45/50/55/60/70。
 震度5弱は45、6弱は55）で指定します。実効値は起動時と --once の要約に
@@ -1879,12 +1882,22 @@ export async function main(
     });
     if (json) return emitJsonResult(res);
     if (!res.ok) return failResult(res, false, quiet);
-    console.log(`最近の地震: ${res.data.length}件`);
+    console.log(`最近の地震情報: ${res.data.length}報`);
+    const issueLabels: Record<string, string> = {
+      ScalePrompt: "震度速報",
+      Destination: "震源に関する情報",
+      ScaleAndDestination: "震度・震源に関する情報",
+      DetailScale: "各地の震度に関する情報",
+      Foreign: "遠地地震に関する情報",
+      Other: "その他の情報",
+    };
     for (const q of res.data) {
+      const issueLabel = q.issueType ? issueLabels[q.issueType] : undefined;
       console.log(
         `- ${q.time} ${q.maxScaleLabel} ${q.hypocenterName ?? ""}` +
           (q.magnitude !== undefined ? ` M${q.magnitude}` : "") +
-          (q.depthKm !== undefined ? ` 深さ${q.depthKm}km` : ""),
+          (q.depthKm !== undefined ? ` 深さ${q.depthKm}km` : "") +
+          (issueLabel ? `（${issueLabel}）` : ""),
       );
     }
     printFooter(res.source, quiet);
@@ -2012,7 +2025,9 @@ export async function main(
     }
     for (const b of d.cancelledAreas) {
       console.log(
-        `電文取消: ${b.forecastArea.name}（予報区域コード ${b.forecastArea.code}）| 発表時刻 ${b.issuedAt}（電文の取消であり、予報の解除や安全を意味しません）`,
+        "kindDetailsAbsent" in b
+          ? `電文取消: ${b.title}（予報区域コード ${b.forecastArea.code}、区域名・レベルは電文に記載なし）| 発表時刻 ${b.issuedAt}（電文の取消であり、予報の解除や安全を意味しません）`
+          : `電文取消: ${b.forecastArea.name}（予報区域コード ${b.forecastArea.code}）| 発表時刻 ${b.issuedAt}（電文の取消であり、予報の解除や安全を意味しません）`,
       );
       console.log(`電文: ${b.source.url} / 取得 ${b.source.retrievedAt}`);
     }
@@ -2469,6 +2484,10 @@ export async function main(
           `${outcome.quakeWindowGap ? "（地震情報の取りこぼしの可能性）" : ""}` +
           `${outcome.status === "partial" ? `（一部取得失敗: ${outcome.failedSources.join(",")}。成功した側だけ進め、失敗した側の状態は保持）` : ""}` +
           `${common.dryRun ? "（dry-run: 送信・状態更新なし）" : ""}`,
+      );
+      console.log(
+        "記録的短時間大雨・噴火警報・予報は監視対象外（未取得・通知と再送なし）。" +
+          "確認するには short-heavy-rain / volcano を個別に実行してください。",
       );
       console.log(`状態ファイル: ${statePath}`);
       if (outcome.sources?.warnings) {

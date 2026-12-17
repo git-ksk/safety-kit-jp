@@ -272,6 +272,7 @@ export const TOOLS = [
       "最近の地震情報を取得する（P2P地震情報API、要ネットワーク。レート制限のため1回1リクエスト）。" +
       "minScale は P2P の震度スケール値（10=震度1, 30=震度3, 45=震度5弱, 50=震度5強, 55=震度6弱, 60=震度6強, 70=震度7）。" +
       "震度不明（maxScale -1）の地震は閾値未満と断定できないため、minScale 指定時も除外しない。" +
+      "取得した報告を統合せずに返し、issueType/issuedAt/correct は当該報告の発表種類・発表時刻・訂正区分です。" +
       "出典：P2P地震情報。",
     inputSchema: {
       type: "object",
@@ -387,7 +388,8 @@ export const TOOLS = [
       "staleOnly=true は候補が全て古い電文のみ。incomplete=true は取得上限（最大32件）で未確認の電文が残る部分結果" +
       "（uncheckedEntries 件）で、件数は確認できた範囲のみ。" +
       "レベル２氾濫注意報解除はその予報区域の当該レベル解除であって他河川・流域全体の安全を意味せず、" +
-      "電文の取消（cancelledAreas）は予報の解除や安全を意味しない。" +
+      "電文の取消（cancelledAreas）は予報の解除や安全を意味しない" +
+      "（見出しのみの取消は kindDetailsAbsent: true で、区域名・レベルは不明）。" +
       "対象は指定河川の予報区域のみで、水位周知河川の水位到達情報（レベル２〜５氾濫情報）は別情報であり対象外。" +
       "結果の coverage / interpretation を必ず併記すること。通知は行わない。出典：気象庁防災情報XML（加工）。",
     inputSchema: {

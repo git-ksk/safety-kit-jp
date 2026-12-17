@@ -27,6 +27,35 @@ export const QUAKE_SCALES = [10, 20, 30, 40, 45, 50, 55, 60, 70] as const;
 /** P2P maxScale value meaning the intensity is not yet known. */
 const UNKNOWN_MAX_SCALE = -1;
 
+/**
+ * Report kinds (issue.type) in the P2P JSON API v2 specification.
+ * One earthquake normally produces a sequence of reports: 震度速報
+ * (ScalePrompt, intensity only, hypocenter unknown), then 震源に
+ * 関する情報 (Destination, hypocenter only, maxScale -1), then
+ * 各地の震度に関する情報 (DetailScale). Foreign is 遠地地震に
+ * 関する情報 and may also repeat for one event. Verified against
+ * the official specification and the live feed on 2026-12-17.
+ */
+export const QUAKE_ISSUE_TYPES = [
+  "ScalePrompt",
+  "Destination",
+  "ScaleAndDestination",
+  "DetailScale",
+  "Foreign",
+  "Other",
+] as const;
+export type QuakeIssueType = (typeof QUAKE_ISSUE_TYPES)[number];
+
+/** Correction kinds (issue.correct) in the P2P specification. */
+export const QUAKE_CORRECT_KINDS = [
+  "None",
+  "Unknown",
+  "ScaleOnly",
+  "DestinationOnly",
+  "ScaleAndDestination",
+] as const;
+export type QuakeCorrectKind = (typeof QUAKE_CORRECT_KINDS)[number];
+
 export interface Quake {
   /** ISO 8601-ish occurrence time as reported by the API */
   time: string;
@@ -40,6 +69,15 @@ export interface Quake {
   /** Human label, e.g. 震度5弱 */
   maxScaleLabel: string;
   tsunami?: string;
+  /**
+   * Kind of this report (issue.type), if recognized. A missing hypocenter
+   * is not a reported location.
+   */
+  issueType?: QuakeIssueType;
+  /** Issue time of this report (issue.time). */
+  issuedAt?: string;
+  /** Correction kind of this report (issue.correct). */
+  correct?: QuakeCorrectKind;
 }
 
 const SCALE_LABELS: Record<number, string> = {
@@ -97,7 +135,7 @@ export function parseQuakes(jsonText: string, sourceUrl: string): Result<Quake[]
   if (!Array.isArray(doc)) {
     return err("parse", "P2P quake response was not an array", source);
   }
-  const quakes: Quake[] = [];
+  const reports: Quake[] = [];
   for (const item of doc as any[]) {
     const eq = item?.earthquake;
     if (
@@ -152,7 +190,22 @@ export function parseQuakes(jsonText: string, sourceUrl: string): Result<Quake[]
     // downgrades urgency.
     const nonEmpty = (v: unknown) =>
       typeof v === "string" && v.trim() !== "" ? v.trim() : undefined;
-    quakes.push({
+    const issue = item?.issue;
+    const issueType = (QUAKE_ISSUE_TYPES as readonly string[]).includes(
+      issue?.type,
+    )
+      ? (issue.type as QuakeIssueType)
+      : undefined;
+    const correct = (QUAKE_CORRECT_KINDS as readonly string[]).includes(
+      issue?.correct,
+    )
+      ? (issue.correct as QuakeCorrectKind)
+      : undefined;
+    const issuedAt =
+      typeof issue?.time === "string" && isValidQuakeTime(issue.time.trim())
+        ? issue.time.trim()
+        : undefined;
+    reports.push({
       time,
       hypocenterName: nonEmpty(eq.hypocenter?.name),
       magnitude: finiteIn(eq.hypocenter?.magnitude, 0, Number.MAX_VALUE),
@@ -162,9 +215,12 @@ export function parseQuakes(jsonText: string, sourceUrl: string): Result<Quake[]
       maxScale: eq.maxScale,
       maxScaleLabel: scaleLabel(eq.maxScale),
       tsunami: nonEmpty(eq.domesticTsunami),
+      ...(issueType !== undefined ? { issueType } : {}),
+      ...(issuedAt !== undefined ? { issuedAt } : {}),
+      ...(correct !== undefined ? { correct } : {}),
     });
   }
-  return ok(quakes, source);
+  return ok(reports, source);
 }
 
 export interface GetQuakesOptions {
@@ -224,8 +280,8 @@ export async function getQuakes(
   const parsed = parseQuakes(res.data, url);
   if (!parsed.ok) return parsed;
   if (options.minScale !== undefined) {
-    // Keep unknown-intensity quakes (maxScale -1, e.g. a ScalePrompt
-    // first report): they cannot be shown to be below the threshold,
+    // Keep unknown-intensity quakes (maxScale -1, e.g. a Destination
+    // report): they cannot be shown to be below the threshold,
     // and dropping one would hide a possibly large quake.
     parsed.data = parsed.data.filter(
       (q) => q.maxScale === UNKNOWN_MAX_SCALE || q.maxScale >= options.minScale!,

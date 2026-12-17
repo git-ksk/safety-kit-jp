@@ -21,6 +21,20 @@ import { parseFeed } from "./warnings.js";
 // レベル２氾濫注意報解除, 20/21 レベル２氾濫注意報, 30 レベル３氾濫警報).
 // The long-term feed is finite, delayed, or unavailable:
 // https://xml.kishou.go.jp/xmlpull.html
+// Cancellation form (checked 2026-12-17): the official Control/Head
+// operations table (2026-12-09, item 16) admits InfoType 発表/訂正/取消
+// with Serial n(1..) and EventID = forecast-area code, and the
+// 洪水予報 XML explanation (revised 2025-12-22) does not describe a
+// distinct cancellation layout. The JMA XML schema makes
+// Headline/Information optional (minOccurs=0), and sibling bulletins
+// in this format family (tsunami, typhoon, record rain) carry a
+// headline-only cancellation with no Information blocks. No real
+// VXKO cancellation was found in the current feed or in sampled
+// archive listings (2023-2026 flood seasons), so both forms are
+// accepted: a full-headline cancellation as a RiverFloodBulletin,
+// and a headline-only cancellation as a RiverFloodCancellation
+// identified by EventID alone. A partial headline still fails
+// closed. Neither form is an all-clear.
 const FEED_URL = "https://www.data.jma.go.jp/developer/xml/feed/extra_l.xml";
 const SOURCE = "気象庁防災情報XML（加工）";
 /** Bounded bulletin fetches per call; overflow is reported, never hidden. */
@@ -90,6 +104,29 @@ export interface RiverFloodBulletin {
   source: SourceInfo;
 }
 
+/** A headline-only 取消 bulletin: no Kind/area blocks were published. */
+export interface RiverFloodCancellation {
+  /** Bulletin code from the URL, e.g. "VXKO54". */
+  code: string;
+  title: string;
+  infoType: "cancellation";
+  /** Discriminant: level/kind/rivers were not in the bulletin. */
+  kindDetailsAbsent: true;
+  issuedAt: string;
+  /** Control.DateTime, the transmission time that orders the same JMA series. */
+  transmittedAt: string;
+  editorialOffice: string;
+  /** Positive decimal Serial (n ≥ 1), not used to determine order. */
+  serial: string;
+  /** EventID: the 12-digit forecast-area code this cancellation targets. */
+  eventId: string;
+  headlineText?: string;
+  publishingOffice?: string;
+  /** Area code only; the bulletin published no area name. */
+  forecastArea: { code: string };
+  source: SourceInfo;
+}
+
 export interface RiverFloodAreaState {
   forecastArea: { name: string; code: string };
   /** Latest inspected bulletin for this area: a current-state candidate only. */
@@ -106,11 +143,11 @@ export interface RiverFloodFeedRead {
     | "cancellation-only"
     | "no-matching-bulletin-in-feed";
   /** Inspected operational bulletins (after the river/areaCode filter), newest first. */
-  bulletins: RiverFloodBulletin[];
+  bulletins: Array<RiverFloodBulletin | RiverFloodCancellation>;
   /** Latest bulletin per forecast area (after filtering): current-state candidates. */
   currentStates: RiverFloodAreaState[];
   /** Latest cancellation per matching area; never an all-clear. */
-  cancelledAreas: RiverFloodBulletin[];
+  cancelledAreas: Array<RiverFloodBulletin | RiverFloodCancellation>;
   matchingEntries: number;
   fetched: number;
   /** VXKO entries not fetched because of the bounded fetch cap. */
@@ -130,7 +167,9 @@ export interface GetRiverFloodForecastsOptions {
   /**
    * Filter by river / forecast-area name (substring match against the
    * forecast-area name and the named rivers). No municipality or place
-   * mapping is inferred.
+   * mapping is inferred. A compact cancellation can be found via the
+   * inspected immediately prior unambiguous announcement in that series.
+   * This lookup does not add names or warning levels to the cancellation.
    */
   river?: string;
   /** Filter by exact 12-digit forecast-area code. */
@@ -154,7 +193,8 @@ const INTERPRETATION =
   "絞り込みに一致しないこと・古い電文しかないことは「氾濫警報なし」「安全」を意味しません" +
   "（掲載期間外・取得上限・配信遅延・指定河川以外は対象外）。予報区域ごとの最新電文は" +
   "現在状態の候補に過ぎません。レベル２氾濫注意報解除はその予報区域の当該レベル解除で" +
-  "あって、他河川・流域全体の安全を意味しません。電文の取消は予報の解除や安全を意味しません。" +
+  "あって、他河川・流域全体の安全を意味しません。電文の取消は予報の解除や安全を意味しません" +
+  "（見出しのみの取消電文では区域名・レベルは不明です）。" +
   "現行の発表状況は気象庁・川の防災情報を" +
   "ご確認ください。";
 
@@ -204,7 +244,7 @@ export function readRiverFloodBulletin(
   xml: string,
   source: SourceInfo,
   nowMs: number,
-): Result<RiverFloodBulletin | null> {
+): Result<RiverFloodBulletin | RiverFloodCancellation | null> {
   const bad = (message: string) => err<never>("parse", message, source);
   if (!acceptableUrl.test(source.url) || !Number.isFinite(nowMs)) {
     return bad("invalid JMA location or reference time");
@@ -243,6 +283,52 @@ export function readRiverFloodBulletin(
       return bad("missing/invalid transmission time or editorial office");
     }
     const blocks = array(head.Headline?.Information);
+    if (infoType === "cancellation" && blocks.length === 0) {
+      // Headline-only cancellation: the area is identified by EventID
+      // alone (officially the forecast-area code). Level, kind, rivers
+      // and the area name were not published and stay unknown; this
+      // withdraws the area's prior bulletin, never an all-clear.
+      const eventId =
+        typeof head.EventID === "string" && /^\d{12}$/u.test(head.EventID)
+          ? head.EventID : null;
+      const headlineText =
+        typeof head.Headline?.Text === "string" && head.Headline.Text.trim()
+          ? head.Headline.Text.trim() : null;
+      if (!eventId || !headlineText) {
+        return bad("headline-only JMA river-flood cancellation lacks EventID or headline text");
+      }
+      // Both clocks passed the timezone-aware iso check above.
+      // Do not let an impossible transmission become the area's latest.
+      const issuedMs = isoTime(head.ReportDateTime);
+      const transmittedMs = isoTime(control.DateTime);
+      if (issuedMs > transmittedMs || transmittedMs > nowMs) {
+        return bad("invalid clock order in headline-only JMA river-flood cancellation");
+      }
+      // The JMA Control/Head operations table (item 16) requires n(1..).
+      const serial = head.Serial;
+      if (typeof serial !== "string" || !/^\d*[1-9]\d*$/u.test(serial)) {
+        return bad("headline-only JMA river-flood cancellation lacks a positive Serial");
+      }
+      const publishingOffice =
+        typeof control.PublishingOffice === "string" && control.PublishingOffice.trim()
+          ? control.PublishingOffice.trim() : undefined;
+      const attribution = { ...source, publishedAt: head.ReportDateTime };
+      return ok({
+        code: acceptableUrl.exec(source.url)?.[1] as string,
+        title: head.Title.trim(),
+        infoType,
+        kindDetailsAbsent: true as const,
+        issuedAt: head.ReportDateTime,
+        transmittedAt: control.DateTime,
+        editorialOffice: control.EditorialOffice.trim(),
+        serial,
+        eventId,
+        headlineText,
+        ...(publishingOffice ? { publishingOffice } : {}),
+        forecastArea: { code: eventId },
+        source: attribution,
+      }, attribution);
+    }
     const pick = (type: string) => blocks.filter((i: any) => i?.["@_type"] === type);
     const forecastBlocks = pick("指定河川洪水予報（予報区域）");
     const riverBlocks = pick("指定河川洪水予報（河川）");
@@ -367,7 +453,7 @@ export async function getRiverFloodForecasts(
   }
   const entries = [...latest.values()]
     .sort((a, b) => Date.parse(b.updated) - Date.parse(a.updated));
-  const inspected: RiverFloodBulletin[] = [];
+  const inspected: Array<RiverFloodBulletin | RiverFloodCancellation> = [];
   let skippedNonOperational = 0;
   let fetched = 0;
   for (const entry of entries.slice(0, MAX_FETCH)) {
@@ -380,20 +466,44 @@ export async function getRiverFloodForecasts(
     if (result.data) inspected.push(result.data);
     else skippedNonOperational++;
   }
-  const matches = (b: RiverFloodBulletin) =>
-    (options.areaCode === undefined || b.forecastArea.code === options.areaCode) &&
-    (river === undefined || b.forecastArea.name.includes(river) ||
-      b.rivers.some((r) => r.name.includes(river)));
-  const newestFirst = (a: RiverFloodBulletin, b: RiverFloodBulletin) =>
+  const newestFirst = (
+    a: RiverFloodBulletin | RiverFloodCancellation,
+    b: RiverFloodBulletin | RiverFloodCancellation,
+  ) =>
     Date.parse(b.transmittedAt) - Date.parse(a.transmittedAt);
-  const bulletins = inspected.filter(matches).sort(newestFirst);
+  const ordered = [...inspected].sort(newestFirst);
+  const structuredNameMatches = (b: RiverFloodBulletin, name: string) =>
+    b.forecastArea.name.includes(name) || b.rivers.some((r) => r.name.includes(name));
+  const matches = (b: RiverFloodBulletin | RiverFloodCancellation) => {
+    if (options.areaCode !== undefined && b.forecastArea.code !== options.areaCode) return false;
+    if (river === undefined) return true;
+    if (!("kindDetailsAbsent" in b)) return structuredNameMatches(b, river);
+    if (b.title.includes(river)) return true;
+
+    // A compact cancellation lacks structured river names. Use only
+    // the immediately earlier, unambiguous announcement from the same
+    // forecast series as a search alias. Never copy that announcement's
+    // names or level into the cancellation or re-activate it.
+    const preceding = ordered.filter((older) =>
+      older.eventId === b.eventId &&
+      older.editorialOffice === b.editorialOffice &&
+      older.code === b.code &&
+      newestFirst(b, older) < 0
+    );
+    const prior = preceding[0];
+    if (!prior || "kindDetailsAbsent" in prior || prior.infoType === "cancellation") return false;
+    if (Date.parse(prior.issuedAt) > Date.parse(prior.transmittedAt)) return false;
+    if (preceding[1] && newestFirst(prior, preceding[1]) === 0) return false;
+    return structuredNameMatches(prior, river);
+  };
+  const bulletins = ordered.filter(matches);
   // JMA's Control/Head operations table and FAQ: EventID identifies the
   // forecast area, but the editorial office also identifies the series
   // (Control.Title and Status are already constrained by the decoder).
   // Select the latest BEFORE filtering by river name so a correction
   // changing the name cannot revive a superseded announcement.
-  const byArea = new Map<string, RiverFloodBulletin>();
-  for (const b of [...inspected].sort(newestFirst)) {
+  const byArea = new Map<string, RiverFloodBulletin | RiverFloodCancellation>();
+  for (const b of ordered) {
     if (options.areaCode && b.forecastArea.code !== options.areaCode) continue;
     const current = byArea.get(b.forecastArea.code);
     if (!current) {
@@ -410,7 +520,8 @@ export async function getRiverFloodForecasts(
   const latestMatching = [...byArea.values()].filter(matches);
   const cancelledAreas = latestMatching.filter((b) => b.infoType === "cancellation");
   const currentStates: RiverFloodAreaState[] = latestMatching
-    .filter((b) => b.infoType !== "cancellation")
+    .filter((b): b is RiverFloodBulletin =>
+      !("kindDetailsAbsent" in b) && b.infoType !== "cancellation")
     .sort((a, b) => b.level - a.level ||
       Date.parse(b.issuedAt) - Date.parse(a.issuedAt))
     .map((latestBulletin) => ({

@@ -47,9 +47,11 @@ export interface WarningItem {
   kindName: string;
   kindCode?: string;
   /**
-   * 発表 / 継続. parseWarningBulletin rejects any other Kind Status
-   * (解除, missing, unknown): a cleared or unrecognized kind must
-   * never be presented as an active warning.
+   * 発表 / 継続. A 解除 (cleared) Kind is not an active warning and
+   * never appears here; parseWarningBulletin excludes it while
+   * keeping its area in the master. Missing or unknown Kind Status
+   * is rejected: an unrecognized kind must never be presented as
+   * active, nor silently dropped as cleared.
    */
   status?: string;
   areaName: string;
@@ -80,6 +82,14 @@ export interface WarningsData {
    * presented as current. Optional in the type for hand-built data.
    */
   reportDateTime?: string;
+  /**
+   * ISO 8601 transmission time from the bulletin head control block
+   * (Control/DateTime, 発信時刻), when present. This is the clock
+   * for the XML transmission; it is not the Atom update time or announcement
+   * time (reportDateTime) and the two must not be conflated.
+   * Absent only for hand-built data or bulletins without the field.
+   */
+  controlDateTime?: string;
   headlineText?: string;
   warnings: WarningItem[];
   /**
@@ -447,6 +457,22 @@ function text(v: unknown): string | undefined {
   return undefined;
 }
 
+/** JMA XML transmission clock: strict calendar time with explicit zone. */
+function isWarningTransmissionTime(value: string | undefined): value is string {
+  if (value === undefined) return false;
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-](\d{2}):(\d{2}))$/u.exec(value);
+  if (!m || m[0] !== value) return false;
+  const [year, month, day, hour, minute, second, zoneHour, zoneMinute] =
+    m.slice(1).map((part) => Number(part ?? 0));
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return year >= 1 && month >= 1 && month <= 12 &&
+    day >= 1 && day <= (days[month - 1] ?? 0) &&
+    hour <= 23 && minute <= 59 && second <= 59 &&
+    zoneHour <= 14 && zoneMinute <= 59 && (zoneHour !== 14 || zoneMinute === 0) &&
+    Number.isFinite(Date.parse(value));
+}
+
 /** Parse the Atom feed and return its entries. Exported for tests. */
 export function parseFeed(xml: string, feedUrl: string = JMA_FEED_URL): Result<FeedEntry[]> {
   const source: SourceInfo = {
@@ -503,6 +529,7 @@ const MUNICIPALITY_BLOCK_TYPE = "気象警報・注意報（市町村等）";
 const NO_WARNINGS_STATUS = "発表警報・注意報はなし";
 
 const ACTIVE_WARNING_STATUSES = new Set(["発表", "継続"]);
+const CLEARED_WARNING_STATUS = "解除";
 
 /**
  * Parse one complete block. Every item must describe a named area and
@@ -516,7 +543,15 @@ const ACTIVE_WARNING_STATUSES = new Set(["発表", "継続"]);
  * kind twice, one area code under two names) are likewise malformed:
  * picking either side would fabricate the area's state. The same area
  * may still appear in several items with different kinds, and
- * same-named areas with different codes stay distinct.
+ * same-named areas with different codes stay distinct. A named
+ * 解除 Kind (verified in a live 2026-12-17 aggregate: 和歌山県
+ * 雷注意報 解除 alongside 強風注意報 継続) is a clearance record,
+ * not an active warning and not corruption: it is excluded from
+ * the warning list, its area stays in the master so the clearance
+ * is distinguishable from missing coverage, and the same kind
+ * also claimed active (発表/継続) for the same area, or cleared
+ * twice, is contradictory and malformed. An area with only named
+ * clearances is not an explicit all-clear for its other kinds.
  */
 function parseWarningBlock(
   block: any,
@@ -526,7 +561,13 @@ function parseWarningBlock(
   const areas: WarningArea[] = [];
   const areaState = new Map<
     string,
-    { noWarnings: boolean; kindNames: Set<string> }
+    {
+      noWarnings: boolean;
+      kindNames: Set<string>;
+      clearedKindNames: Set<string>;
+      activeKindCodes: Set<string>;
+      clearedKindCodes: Set<string>;
+    }
   >();
   const nameByCode = new Map<string, string>();
   for (const item of asArray(block.Item)) {
@@ -542,7 +583,13 @@ function parseWarningBlock(
     const key = JSON.stringify([areaName, areaCode]);
     let state = areaState.get(key);
     if (!state) {
-      state = { noWarnings: false, kindNames: new Set() };
+      state = {
+        noWarnings: false,
+        kindNames: new Set(),
+        clearedKindNames: new Set(),
+        activeKindCodes: new Set(),
+        clearedKindCodes: new Set(),
+      };
       areaState.set(key, state);
       areas.push({ name: areaName, ...(areaCode ? { code: areaCode } : {}) });
     }
@@ -563,11 +610,27 @@ function parseWarningBlock(
           kindCode ||
           kinds.length !== 1 ||
           state.noWarnings ||
-          state.kindNames.size > 0
+          state.kindNames.size > 0 ||
+          state.clearedKindNames.size > 0
         ) {
           return null;
         }
         state.noWarnings = true;
+        continue;
+      }
+      if (status === CLEARED_WARNING_STATUS) {
+        if (
+          !kindName ||
+          state.noWarnings ||
+          state.kindNames.has(kindName) ||
+          state.clearedKindNames.has(kindName) ||
+          (kindCode !== undefined &&
+            (state.activeKindCodes.has(kindCode) || state.clearedKindCodes.has(kindCode)))
+        ) {
+          return null;
+        }
+        state.clearedKindNames.add(kindName);
+        if (kindCode !== undefined) state.clearedKindCodes.add(kindCode);
         continue;
       }
       if (
@@ -575,11 +638,14 @@ function parseWarningBlock(
         status === undefined ||
         !ACTIVE_WARNING_STATUSES.has(status) ||
         state.noWarnings ||
-        state.kindNames.has(kindName)
+        state.kindNames.has(kindName) ||
+        state.clearedKindNames.has(kindName) ||
+        (kindCode !== undefined && state.clearedKindCodes.has(kindCode))
       ) {
         return null;
       }
       state.kindNames.add(kindName);
+      if (kindCode !== undefined) state.activeKindCodes.add(kindCode);
       warnings.push({
         kindName,
         kindCode,
@@ -589,6 +655,14 @@ function parseWarningBlock(
         announcedAt,
         granularity,
       });
+    }
+  }
+  for (const state of areaState.values()) {
+    if (state.clearedKindNames.size > 0 && state.kindNames.size === 0) {
+      // The block API exposes an area master plus active items, not
+      // per-kind clearance evidence. A clearance alone must not
+      // appear as an empty, covered area and clear other conditions.
+      return null;
     }
   }
   return { warnings, areas };
@@ -711,6 +785,37 @@ export function parseWarningBulletin(
       source,
     );
   }
+  const controlDateTime = text(report?.Control?.DateTime);
+  if (
+    Object.hasOwn(report.Control, "DateTime") &&
+    !isWarningTransmissionTime(controlDateTime)
+  ) {
+    // A present-but-unparseable transmission time is corrupt identity
+    // data: ordering this bulletin against the feed (and against a
+    // previously adopted bulletin) would be guesswork.
+    return err(
+      "parse",
+      "JMA warning bulletin has an unparseable Control/DateTime; " +
+        "its transmission order is unknown",
+      source,
+    );
+  }
+  if (
+    controlDateTime !== undefined &&
+    Date.parse(reportDateTime) > Date.parse(controlDateTime)
+  ) {
+    // Announcement (ReportDateTime) after transmission
+    // (Control/DateTime) cannot happen for a real bulletin; the
+    // clocks disagree, so neither freshness nor ordering is proven.
+    // A difference in the other direction (transmission shortly
+    // after the scheduled announcement) is normal and accepted.
+    return err(
+      "parse",
+      "JMA warning bulletin ReportDateTime is after its " +
+        "Control/DateTime; refusing to guess which clock is right",
+      source,
+    );
+  }
   const headlineText = text(report?.Head?.Headline?.Text);
 
   const warningBlocks = asArray(report?.Body?.Warning);
@@ -754,6 +859,7 @@ export function parseWarningBulletin(
   const data: WarningsData = {
     title,
     reportDateTime,
+    ...(controlDateTime !== undefined ? { controlDateTime } : {}),
     headlineText,
     warnings: forecast.warnings,
     areas: forecast.areas,
@@ -952,6 +1058,10 @@ export async function getWarnings(
   const parsed = parseWarningBulletin(bulletinRes.data, bulletinUrl);
   if (!parsed.ok) return parsed;
 
+  // Preserve legacy Atom selection. Another link's Atom updated time
+  // and this XML's Control/DateTime are different clocks, not proof of
+  // which XML was transmitted later. A stronger check requires verified
+  // same-series transmission clocks; normal reposts are not outages.
   let matchedAreas: WarningArea[] | undefined;
   if (areaQuery) {
     const resolution = resolveForecastAreaQuery(parsed.data.areas, areaQuery);
