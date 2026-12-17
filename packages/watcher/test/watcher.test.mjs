@@ -4407,6 +4407,60 @@ test("pollOnce keeps active warnings when the JMA parser detects a missing Kind"
   assert.equal(collected.length, 1);
 });
 
+test("pollOnce keeps active warnings if a newer aggregate omits InfoType", async () => {
+  const { getWarnings } = await import("../../core/dist/warnings.js");
+  const base = "https://example.invalid";
+  const feedUrl = base + "/regular.xml";
+  const source = base + "/20261213090000_0_VPWS50_010000.xml";
+  const aggregate = "気象警報・注意報（Ｒ０６）（集約通報）";
+  const previous = {
+    ...snapshotState([heavyRain], []),
+    warningsBulletin: {
+      reportDateTime: "2026-12-13T08:00:00+09:00",
+      sourceUrl: base + "/20261213080000_0_VPWS50_010000.xml",
+    },
+  };
+  const sent = [];
+  const options = {
+    now: () => new Date("2026-12-13T09:05:00+09:00"),
+    sinks: [createStdoutSink((line) => sent.push(line))],
+    fetchQuakes: okQuakes([]),
+    log: () => {},
+  };
+  const fetchWarnings = (infoType) => () => getWarnings({
+    feedUrl,
+    fetchFn: async (url) => {
+      if (url === feedUrl) {
+        return new Response(`<feed><entry><title>${aggregate}</title>` +
+          `<updated>2026-12-13T00:00:00Z</updated><link href="${source}"/></entry></feed>`);
+      }
+      assert.equal(url, source);
+      return new Response(`<Report><Control><Title>${aggregate}</Title><Status>通常</Status></Control>` +
+        `<Head><ReportDateTime>2026-12-13T09:00:00+09:00</ReportDateTime>${infoType}</Head>` +
+        '<Body><Warning type="気象警報・注意報（府県予報区等）">' +
+        '<Item><Kind><Status>発表警報・注意報はなし</Status></Kind>' +
+        '<Area><Name>神奈川県</Name><Code>140000</Code></Area></Item></Warning></Body></Report>');
+    },
+  });
+
+  const unknown = await pollOnce({ ...options, prev: previous, fetchWarnings: fetchWarnings("") });
+  assert.equal(unknown.status, "partial");
+  assert.deepEqual(unknown.failedSources, ["warnings"]);
+  assert.match(unknown.errors[0], /Head\/InfoType/);
+  assert.deepEqual(unknown.nextState.warnings, previous.warnings);
+  assert.deepEqual(unknown.nextState.warningsBulletin, previous.warningsBulletin);
+  assert.deepEqual(unknown.events, []);
+  assert.deepEqual(sent, []);
+
+  const known = await pollOnce({
+    ...options, prev: unknown.nextState,
+    fetchWarnings: fetchWarnings("<InfoType>発表</InfoType>"),
+  });
+  assert.equal(known.status, "ok");
+  assert.deepEqual(known.events.map((event) => event.kind), ["warning-cleared"]);
+  assert.equal(sent.length, 1);
+});
+
 test("pollOnce: a long Slack Retry-After does not spend the outbox attempts", async (t) => {
   let now = Date.parse("2026-12-10T12:00:00.000Z");
   t.mock.method(Date, "now", () => now);

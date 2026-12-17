@@ -1582,6 +1582,7 @@ test("parseWarningBulletin requires aggregate identity and report time (Q-01)", 
     "<ReportDateTime>2026-12-13T09:00:00+09:00</ReportDateTime>";
   const control = (title, status) =>
     `<Control><Title>${title}</Title>${status}</Control>`;
+  const published = "<InfoType>発表</InfoType>";
   const aggregate = "気象警報・注意報（Ｒ０６）（集約通報）";
   const parse = (xml) => parseWarningBulletin(xml, "https://example.invalid/b.xml");
 
@@ -1596,11 +1597,11 @@ test("parseWarningBulletin requires aggregate identity and report time (Q-01)", 
 
   for (const malformed of [
     // Not the nationwide aggregate (per-prefecture bulletin shape).
-    `<Report>${control("気象警報・注意報（Ｒ０６）", "<Status>通常</Status>")}${head(reportTime)}${body}</Report>`,
+    `<Report>${control("気象警報・注意報（Ｒ０６）", "<Status>通常</Status>")}${head(published + reportTime)}${body}</Report>`,
     // No Control identity at all.
-    `<Report>${head(reportTime)}${body}</Report>`,
+    `<Report>${head(published + reportTime)}${body}</Report>`,
     // Missing Control/Status is not assumed operational.
-    `<Report>${control(aggregate, "")}${head(reportTime)}${body}</Report>`,
+    `<Report>${control(aggregate, "")}${head(published + reportTime)}${body}</Report>`,
     // Unknown InfoType.
     `<Report>${control(aggregate, "<Status>通常</Status>")}${head(`<InfoType>試験</InfoType>${reportTime}`)}${body}</Report>`,
     // Q-01 slice 8: official operation table row 15 gives this
@@ -1612,15 +1613,21 @@ test("parseWarningBulletin requires aggregate identity and report time (Q-01)", 
     `<Report>${control(aggregate, "<Status>通常</Status>")}${head(`<InfoType></InfoType>${reportTime}`)}${body}</Report>`,
     `<Report>${control(aggregate, "<Status>通常</Status>")}${head(`<InfoType>発表</InfoType><InfoType>取消</InfoType>${reportTime}`)}${body}</Report>`,
     `<Report>${control(aggregate, "<Status>通常</Status>")}${head(`<InfoType>発表</InfoType><InfoType>発表</InfoType>${reportTime}`)}${body}</Report>`,
+    // An apparently valid word embedded in non-scalar XML is malformed.
+    `<Report>${control(aggregate, "<Status>通常</Status>")}${head(`<InfoType>発表<Child>取消</Child></InfoType>${reportTime}`)}${body}</Report>`,
+    `<Report>${control(aggregate, "<Status>通常</Status>")}${head(`<InfoType type="override">訂正</InfoType>${reportTime}`)}${body}</Report>`,
+    // Do not reflect arbitrary upstream text in errors/logs.
+    `<Report>${control(aggregate, "<Status>通常</Status>")}${head(`<InfoType>fixture-status-marker&#10;second-line-marker</InfoType>${reportTime}`)}${body}</Report>`,
     // Missing / unparseable report time: freshness unknown.
-    `<Report>${control(aggregate, "<Status>通常</Status>")}${head("")}${body}</Report>`,
-    `<Report>${control(aggregate, "<Status>通常</Status>")}${head("<ReportDateTime>soon</ReportDateTime>")}${body}</Report>`,
+    `<Report>${control(aggregate, "<Status>通常</Status>")}${head(published)}${body}</Report>`,
+    `<Report>${control(aggregate, "<Status>通常</Status>")}${head(published + "<ReportDateTime>soon</ReportDateTime>")}${body}</Report>`,
     // Entity expansion must never rewrite identity or Status.
     `<!DOCTYPE Report [<!ENTITY x "集約通報">]>` +
-      `<Report>${control("気象警報・注意報（Ｒ０６）（&x;）", "<Status>通常</Status>")}${head(reportTime)}${body}</Report>`,
+      `<Report>${control("気象警報・注意報（Ｒ０６）（&x;）", "<Status>通常</Status>")}${head(published + reportTime)}${body}</Report>`,
   ]) {
     const result = parse(malformed);
     assert.equal(result.ok, false, malformed);
     assert.equal(result.error.kind, "parse");
+    assert.doesNotMatch(result.error.message, /fixture-status-marker|second-line-marker/);
   }
 });
