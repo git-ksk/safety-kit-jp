@@ -667,21 +667,18 @@ test("warnings shows bulletin age and municipality-unknown partial failure", () 
   assert.equal(easy.status, 0, easy.stderr);
   assert.match(easy.stdout, /発表から取得まで約2日2時間/);
   assert.match(easy.stdout, /いつまで有効かは判定しません/);
-  for (const [lang, caveat] of [
-    ["ja", /有効期限は判定していません/],
-    ["easy", /いつまで有効かは判定しません/],
-    ["en", /does not determine when individual warnings expire/],
-  ]) {
+  // A future aggregate is not current data in any output language.
+  for (const lang of ["ja", "easy", "en"]) {
     const future = run(["warnings", "--lang", lang], {
       scenario: "ok",
       env: { SKJ_CLI_TEST_NOW: "2026-12-09T08:29:59+09:00" },
     });
-    assert.equal(future.status, 0, future.stderr);
-    assert.match(future.stdout, caveat);
+    assert.equal(future.status, 1, future.stderr);
+    assert.match(future.stderr, /invalid or future Head\/ReportDateTime/);
+    assert.equal(future.stdout.trim(), "");
   }
 
   for (const [clock, expected] of [
-    ["08:29:59", /鮮度は不明/],
     ["08:30:59", /発表から取得まで1分未満/],
     ["09:31:00", /発表から取得まで約1時間1分/],
   ]) {
@@ -2200,12 +2197,12 @@ test("--json warnings keeps local zero, unknown municipality, and upstream outag
   assert.equal(scoped.bulletinFreshness.ageAtRetrievalMinutes, 150);
   assert.equal(scoped.bulletinFreshness.expiryDetermined, false);
   const future = query("相模原市", "ok", "2026-12-09T08:29:00+09:00");
-  assert.equal(future.status, 0);
-  const futureFreshness = parseJsonRun(future).bulletinFreshness;
-  assert.equal(futureFreshness.freshness, "unknown");
-  assert.equal(futureFreshness.freshnessUnknownReason, "future-report-time");
-  assert.equal(futureFreshness.ageAtRetrievalMinutes, null);
-  assert.equal(futureFreshness.expiryDetermined, false);
+  assert.equal(future.status, 1);
+  const futureReply = parseJsonRun(future);
+  assert.equal(futureReply.ok, false);
+  assert.equal(futureReply.error.kind, "parse");
+  assert.equal(Object.hasOwn(futureReply, "data"), false);
+  assert.equal(Object.hasOwn(futureReply, "bulletinFreshness"), false);
 
   const noMatch = query("存在しない市", "ok");
   const outage = query("相模原市", "http-error");

@@ -83,6 +83,8 @@ safety-kit-jp のコードは MIT ライセンスです。ただし、扱うデ�
   注意報はなし」区域を解除済みと読ませないため）。
   発表時刻は注1（数分の誤差がある）で発信はシステム時刻の
   ため、発表・発信の前後だけでは拒否しません。
+  ただし実際の取得時刻より未来の発表・発信は不明とし、
+  集約通報の警報データを表示しません。
   （https://xml.kishou.go.jp/jmaxml_guide_20261209_head_control_list.pdf）
 - 根拠URL: https://xml.kishou.go.jp/xmlpull.html
   （PULL型の利用方法・ダウンロード量超過時のアクセス遮断。フィード

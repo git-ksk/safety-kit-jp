@@ -4564,7 +4564,7 @@ function isVolcanoObservations(d: unknown): d is VolcanoObservations {
       feedUpdatedMs > retrievedMs + VOLCANO_TIME_SLACK_MS ||
       // Flatten to the snapshot shape and reuse its consistency
       // rules (status, event ID, title, transmission format,
-      // withdrawn minimality, report/transmission order).
+      // and withdrawn minimality).
       !isVolcanoSnapshotFields({
         status: b.status,
         eventId: b.eventId,
@@ -4629,6 +4629,7 @@ function isVolcanoObservations(d: unknown): d is VolcanoObservations {
     if (
       // Core stamps the bulletin source with its ReportDateTime.
       e.source.publishedAt !== full.reportDateTime ||
+      Date.parse(full.reportDateTime) > retrievedMs + VOLCANO_TIME_SLACK_MS ||
       !isVolcanoNotice(full.volcano, /^\d{3}$/u) ||
       !Array.isArray(full.municipalities)
     ) {

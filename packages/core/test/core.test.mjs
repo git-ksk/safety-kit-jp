@@ -509,6 +509,19 @@ test("warnings validate the XML transmission clock without conflating the Atom c
     assert.equal(res.error.kind, "parse");
   }
 
+  for (const body of [
+    bulletin("2099-12-17T10:00:00+09:00", "2026-12-17T00:59:00Z"),
+    bulletin("2026-12-17T10:00:00+09:00", "2099-12-17T00:59:00Z"),
+    bulletin("2026-02-30T10:00:00+09:00", "2026-12-17T00:59:00Z"),
+  ]) {
+    const result = await getWarnings({
+      fetchFn: fetchWith(entry("2026-12-17T01:01:22Z", "new_VPWS50.xml"), body),
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.error.kind, "parse");
+    assert.equal("data" in result, false);
+  }
+
   // No Control/DateTime: divergence cannot be proven, previous
   // behavior (selection by Atom updated) is kept, field absent.
   const noControl = await getWarnings({

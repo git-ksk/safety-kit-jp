@@ -6692,6 +6692,7 @@ test("volcano diff: legacy state baselines; malformed data/state fail closed", (
       }),
     ]), // municipality code shape
     volcanoData([volcanoEntry({ kindCode: "1" })]), // kind code shape
+    volcanoData([volcanoEntry({ reportDateTime: "2026-12-12T13:00:00+09:00" })]), // report beyond retrieval slack
     volcanoData([
       volcanoEntry({
         reportDateTime: "2026-12-12T12:10:00+09:00",
@@ -6754,13 +6755,18 @@ test("volcano diff: legacy state baselines; malformed data/state fail closed", (
   // clock; direct-input validation must accept it too, and the
   // snapshot state must round-trip.
   const reportAfterSend = volcanoData([
-    volcanoEntry({ reportDateTime: "2026-12-12T13:00:00+09:00" }),
+    volcanoEntry({ reportDateTime: "2026-12-12T12:01:00+09:00" }),
   ]);
   assert.equal(
     diffState(null, [], [], sources, { notifyInitial: true, ...volcanoOpt(reportAfterSend) }).length,
     1,
   );
-  assert.equal(parseState(serializeState(snapshotVolcanoState(reportAfterSend))).ok, true);
+  const restored = parseState(serializeState(snapshotVolcanoState(reportAfterSend)));
+  assert.equal(restored.ok, true);
+  assert.deepEqual(
+    diffState(restored.data, [], [], sources, { notifyInitial: true, ...volcanoOpt(reportAfterSend) }),
+    [],
+  );
   // Tampered snapshot entry / key fails the state-file check.
   const state = snapshotVolcanoState(data);
   const tampered = JSON.parse(serializeState(state));

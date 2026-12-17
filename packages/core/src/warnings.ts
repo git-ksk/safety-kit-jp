@@ -831,16 +831,17 @@ export function parseWarningBulletin(
     );
   }
   const reportDateTime = scalarText(report?.Head?.ReportDateTime);
+  const retrievedMs = Date.parse(source.retrievedAt);
   if (
-    reportDateTime === undefined ||
-    !Number.isFinite(Date.parse(reportDateTime))
+    !isWarningTransmissionTime(reportDateTime) ||
+    Date.parse(reportDateTime) > retrievedMs
   ) {
     // Freshness is part of the claim "currently active": without a
     // parseable report time this bulletin cannot be told apart from
     // a stale aggregate whose all-clears have since been superseded.
     return err(
       "parse",
-      "JMA warning bulletin has no parseable Head/ReportDateTime; " +
+      "JMA warning bulletin has an invalid or future Head/ReportDateTime; " +
         "its freshness is unknown",
       source,
     );
@@ -848,14 +849,14 @@ export function parseWarningBulletin(
   const controlDateTime = scalarText(report?.Control?.DateTime);
   if (
     Object.hasOwn(report.Control, "DateTime") &&
-    !isWarningTransmissionTime(controlDateTime)
+    (!isWarningTransmissionTime(controlDateTime) || Date.parse(controlDateTime) > retrievedMs)
   ) {
     // A present-but-unparseable transmission time is corrupt identity
     // data: ordering this bulletin against the feed (and against a
     // previously adopted bulletin) would be guesswork.
     return err(
       "parse",
-      "JMA warning bulletin has an unparseable Control/DateTime; " +
+      "JMA warning bulletin has an invalid or future Control/DateTime; " +
         "its transmission order is unknown",
       source,
     );
