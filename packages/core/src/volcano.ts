@@ -1,5 +1,5 @@
 import { XMLParser, XMLValidator } from "fast-xml-parser";
-import { parseBulletinXml } from "./xml-text.js";
+import { parseBulletinXml, unusedHeadFieldHasValue } from "./xml-text.js";
 
 export interface VolcanoKind { name: string; code: string }
 export interface VolcanoArea { name: string; code: string }
@@ -102,8 +102,14 @@ export function parseVolcanoBulletin(xml: string): VolcanoBulletin {
   if (control.Status === "訓練" || control.Status === "試験") return { status: "exercise" };
   if (control.Status !== "通常") throw new Error("Unrecognized VFVO50 status");
   const serial = head.Serial;
-  if (serial !== undefined && !(typeof serial === "string" && !serial.trim())) {
+  if (unusedHeadFieldHasValue(serial)) {
     throw new Error("VFVO50 bulletin carries a Serial; the official operation table leaves Serial unused");
+  }
+  // Row 45 likewise leaves ValidDateTime unused; a valued one is an
+  // expiry this parser would silently ignore. Absent/empty is the
+  // official form, and exercises returned above.
+  if (unusedHeadFieldHasValue(head.ValidDateTime)) {
+    throw new Error("VFVO50 bulletin carries a ValidDateTime; the official operation table leaves ValidDateTime unused");
   }
   const eventId = string(head.EventID, /^\d{3}$/);
   const title = string(head.Title);

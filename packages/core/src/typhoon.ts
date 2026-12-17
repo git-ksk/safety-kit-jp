@@ -11,6 +11,7 @@ import {
   type SourceInfo,
 } from "./types.js";
 import { parseFeed } from "./warnings.js";
+import { unusedHeadFieldHasValue } from "./xml-text.js";
 
 /**
  * JMA (気象庁) typhoon analysis / track & intensity forecast
@@ -446,6 +447,18 @@ export function parseTyphoonBulletin(
     return fail(
       "JMA typhoon bulletin Serial is not a positive integer " +
         "(official n(1..)); refusing to accept an unidentified revision",
+      "typhoon-identity-unverified",
+    );
+  }
+  // The operation table leaves ValidDateTime unused for typhoon
+  // bulletins; a valued, duplicated, or non-scalar one is an expiry
+  // this parser would silently ignore while presenting the cyclone
+  // as current. Absent or empty is the official form. Training/test
+  // bulletins keep their prior parsing, as with EventID/Serial.
+  if (operational && unusedHeadFieldHasValue(report?.Head?.ValidDateTime)) {
+    return fail(
+      "JMA typhoon bulletin carries a ValidDateTime; the official " +
+        "operation table leaves it unused for this bulletin",
       "typhoon-identity-unverified",
     );
   }

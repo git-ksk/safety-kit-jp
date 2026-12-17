@@ -2,7 +2,7 @@ import { XMLParser, XMLValidator } from "fast-xml-parser";
 import { err, fetchText, ok, withErrorSource, type FetchFn, type Result, type SourceInfo } from "./types.js";
 import { assessCrossGenerationRainIdentity, type CrossGenerationRainIdentity } from "./rain-format-identity.js";
 import { parseFeed } from "./warnings.js";
-import { parseBulletinXml } from "./xml-text.js";
+import { parseBulletinXml, unusedHeadFieldHasValue } from "./xml-text.js";
 
 // Current VPBS50 format, not the transitional VPOA50 format.
 // https://www.data.jma.go.jp/suishin/oshirase/pdf/20251222.pdf#page=5
@@ -138,6 +138,12 @@ export function readShortHeavyRainBulletin(xml: string, source: SourceInfo, nowM
       }
       return ok({ kind: "not-record-short-heavy-rain" }, source);
     }
+    // Row 82 leaves ValidDateTime unused for record rain; a valued,
+    // duplicated, or non-scalar one must not be silently ignored.
+    // Other VPBS50 subtypes returned above keep their own contract.
+    if (unusedHeadFieldHasValue(head.ValidDateTime)) {
+      return bad("VPBS50 record-rain bulletin carries a ValidDateTime; the official operation table leaves it unused");
+    }
     // Row 82 report time carries note 1 (a few minutes of error);
     // transmission is a separate system clock, so no order is
     // required between them (legacy VPOA50 sample likewise).
@@ -204,6 +210,10 @@ export function readLegacyShortHeavyRainBulletin(xml: string, source: SourceInfo
         ctl?.Title !== legacyTitle || head.InfoKind !== legacyTitle || head.InfoKindVersion !== "1.0_0" ||
         !displayText(head.Title) || !head.Title.endsWith(legacyTitle)) return bad("unsupported VPOA50 header");
     if (ctl.Status === "訓練" || ctl.Status === "試験") return ok({ kind: "non-operational", dataStatus: ctl.Status }, source);
+    // Row 18 leaves ValidDateTime unused for VPOA50 record rain.
+    if (unusedHeadFieldHasValue(head.ValidDateTime)) {
+      return bad("VPOA50 record-rain bulletin carries a ValidDateTime; the official operation table leaves it unused");
+    }
     // The official 2011 sample has report time after transmission; do not require their order.
     if (ctl.Status !== "通常" || !timestamp(ctl.DateTime) || !ctl.DateTime.endsWith("Z") ||
         Date.parse(ctl.DateTime) > nowMs || !timestamp(head.ReportDateTime) || Date.parse(head.ReportDateTime) > nowMs ||

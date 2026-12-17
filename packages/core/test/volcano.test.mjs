@@ -126,3 +126,19 @@ test("VFVO50 target clock agrees with report time", () => {
     .replace("<TargetDateTime>2020-05-22T13:03:00+09:00</TargetDateTime>", "");
   assert.deepEqual(parseVolcanoBulletin(exercise), { status: "exercise" });
 });
+
+// Q-01 slice 17: ValidDateTime is unused for VFVO50 (row 45).
+// Absent/empty stays accepted; valued, duplicated, or nil throws.
+// Exercises still read as exercises.
+test("valued ValidDateTime fails closed; empty and exercise are unchanged", () => {
+  const insert = (v) => source.replace("<TargetDateTime>", v + "<TargetDateTime>");
+  assert.equal(parseVolcanoBulletin(insert("<ValidDateTime/>")).status, "issued");
+  for (const v of [
+    "<ValidDateTime>2020-05-22T14:03:00+09:00</ValidDateTime>",
+    "<ValidDateTime/><ValidDateTime/>",
+    '<ValidDateTime schema:nil="true"/>',
+  ]) assert.throws(() => parseVolcanoBulletin(insert(v)), /ValidDateTime unused/, v);
+  const exercise = insert("<ValidDateTime>2020-05-22T14:03:00+09:00</ValidDateTime>")
+    .replace(">通常<", ">訓練<");
+  assert.deepEqual(parseVolcanoBulletin(exercise), { status: "exercise" });
+});
