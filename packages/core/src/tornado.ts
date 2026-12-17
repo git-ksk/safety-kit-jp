@@ -97,6 +97,26 @@ export function readTornadoBulletin(
     if (!iso(expiry) || Date.parse(expiry) <= Date.parse(head.ReportDateTime)) {
       return bad("missing or inconsistent JMA tornado expiry");
     }
+    // Q-01 slice 14: the transmission clock, editorial office and
+    // target clock were unchecked, unlike the sibling 気象防災速報
+    // (record short-heavy-rain) and river-flood parsers. A bulletin
+    // whose Control/DateTime is missing, duplicated, non-scalar,
+    // non-UTC or in the future cannot be ordered against the feed,
+    // and a TargetDateTime that disagrees with the report clock
+    // leaves which instant the bulletin describes unproven (the
+    // archived real VPHW51 bulletin has target == report and
+    // transmission at the report instant). Refuse rather than
+    // present an unorderable bulletin as current. Training/test
+    // bulletins returned above, so synthetic clocks there stay
+    // skipped, never operational.
+    const sent = control.DateTime;
+    if (!iso(sent) || !sent.endsWith("Z") || Date.parse(sent) > nowMs ||
+        Date.parse(head.ReportDateTime) > Date.parse(sent) ||
+        typeof control.EditorialOffice !== "string" || !control.EditorialOffice.trim() ||
+        !iso(head.TargetDateTime) ||
+        Date.parse(head.TargetDateTime) !== Date.parse(head.ReportDateTime)) {
+      return bad("missing or inconsistent JMA tornado transmission/target clock or editorial office");
+    }
     const attribution = { ...source, publishedAt: head.ReportDateTime };
     const disposition = Date.parse(expiry) <= nowMs ? "expired" : "unexpired";
     // Only the issuance geography. Other headline blocks describe different
