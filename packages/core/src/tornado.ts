@@ -97,6 +97,18 @@ export function readTornadoBulletin(
     if (!iso(expiry) || Date.parse(expiry) <= Date.parse(head.ReportDateTime)) {
       return bad("missing or inconsistent JMA tornado expiry");
     }
+    // JMA management/header table (2026-12-09, row 19 and note 1):
+    // TargetDateTime equals ReportDateTime. ReportDateTime can be off
+    // by a few minutes; the UTC transmission is a separate system
+    // clock. Validate each but do not infer order from their relative
+    // values (or from an Atom updated timestamp).
+    const sent = control.DateTime;
+    if (!iso(sent) || !sent.endsWith("Z") || Date.parse(sent) > nowMs ||
+        typeof control.EditorialOffice !== "string" || !control.EditorialOffice.trim() ||
+        !iso(head.TargetDateTime) ||
+        Date.parse(head.TargetDateTime) !== Date.parse(head.ReportDateTime)) {
+      return bad("missing or inconsistent JMA tornado transmission/target clock or editorial office");
+    }
     const attribution = { ...source, publishedAt: head.ReportDateTime };
     const disposition = Date.parse(expiry) <= nowMs ? "expired" : "unexpired";
     // Only the issuance geography. Other headline blocks describe different

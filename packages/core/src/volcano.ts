@@ -121,6 +121,19 @@ export function parseVolcanoBulletin(xml: string): VolcanoBulletin {
   if (!Number.isFinite(reportMs) || !Number.isFinite(midnight) || new Date(midnight).toISOString().slice(0, 10) !== day) {
     throw new Error("Invalid VFVO50 report time");
   }
+  // JMA management/header table (2026-12-09, row 45): target time
+  // equals report time. The transmission is a separate system
+  // clock; the product table prescribes no order between them.
+  // A malformed target is a parse error, not "no warning".
+  const targetDateTime = string(head.TargetDateTime, /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))$/u);
+  const targetMs = Date.parse(targetDateTime);
+  const targetDay = targetDateTime.slice(0, 10);
+  const targetMidnight = Date.parse(targetDay + "T00:00:00Z");
+  if (!Number.isFinite(targetMs) || !Number.isFinite(targetMidnight) ||
+      new Date(targetMidnight).toISOString().slice(0, 10) !== targetDay ||
+      targetMs !== reportMs) {
+    throw new Error("Invalid VFVO50 target time");
+  }
   const rows = list(record(Body).VolcanoInfo).map(record);
   const volcanoRows = rows.filter(row => row["@_type"] === VOLCANO);
   const municipalRows = rows.filter(row => row["@_type"] === MUNICIPAL);

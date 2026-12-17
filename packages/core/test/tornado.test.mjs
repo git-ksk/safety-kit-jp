@@ -10,9 +10,9 @@ const feedUrl=host+"/feed/extra_l.xml";
 const url=(code="51", seq="0")=>host+"/data/20261207202700_"+seq+"_VPHW"+code+"_130000.xml";
 const source=(link=url())=>({name:"気象庁防災情報XML（加工）",url:link,retrievedAt:new Date(now).toISOString()});
 function sample({title="東京都気象防災速報（竜巻注意）", control="通常", kind="発表", exp=expiry, version="1.1_0", infoKind="竜巻注意情報"}={}){
- return `<Report xmlns="http://xml.kishou.go.jp/jmaxml1/"><Control><Title>${version==="1.0_0"?"竜巻注意情報":"竜巻注意情報（目撃情報付き）"}</Title><Status>${control}</Status></Control>
+ return `<Report xmlns="http://xml.kishou.go.jp/jmaxml1/"><Control><Title>${version==="1.0_0"?"竜巻注意情報":"竜巻注意情報（目撃情報付き）"}</Title><DateTime>2026-12-07T20:26:00Z</DateTime><Status>${control}</Status><EditorialOffice>気象庁本庁</EditorialOffice></Control>
  <Head><Title>${title}</Title><InfoKind>${infoKind}</InfoKind><InfoKindVersion>${version}</InfoKindVersion><ReportDateTime>${issued}</ReportDateTime>
- <ValidDateTime>${exp}</ValidDateTime><InfoType>${kind}</InfoType><Serial>4</Serial>
+ <TargetDateTime>${issued}</TargetDateTime><ValidDateTime>${exp}</ValidDateTime><InfoType>${kind}</InfoType><Serial>4</Serial>
  <Headline><Information type="竜巻注意情報（発表細分）"><Item><Kind><Name>竜巻注意情報</Name><Code>1</Code><Condition>発表</Condition></Kind>
  <Areas codeType="気象情報／府県予報区・細分区域等"><Area><Name>伊豆諸島北部</Name><Code>130020</Code></Area></Areas></Item></Information>
  <Information type="竜巻注意情報（目撃情報あり）"><Item><Areas><Area><Name>別地点</Name><Code>130030</Code></Area></Areas></Item></Information></Headline></Head></Report>`;
@@ -136,5 +136,41 @@ test("tornado identity: unused EventID and positive Serial only", () => {
   // Training bulletins keep synthetic identities and stay skipped.
   const training = sample({ control: "訓練" })
     .replace("<Serial>4</Serial>", "<EventID>TEST</EventID><Serial>0</Serial>");
+  assert.equal(readTornadoBulletin(training, source(), now).data, null);
+});
+
+// JMA row 19: the target equals the report time, but the transmission
+// system clock need not match the report clock, which can differ by
+// minutes. A slight discrepancy must not erase an otherwise valid report.
+test("tornado report and target can be later than the transmission clock", () => {
+  const xml = sample().replace("2026-12-07T20:26:00Z", "2026-12-07T20:25:00Z");
+  const result = readTornadoBulletin(xml, source(), now);
+  assert.equal(result.ok, true);
+  assert.equal(result.data.issuedAt, issued);
+  assert.equal(result.data.disposition, "unexpired");
+});
+
+test("tornado clocks: transmission and office must be valid; target must match report", () => {
+  assert.equal(readTornadoBulletin(sample(), source(), now).ok, true);
+  for (const bad of [
+    sample().replace("<DateTime>2026-12-07T20:26:00Z</DateTime>", ""),
+    sample().replace("</DateTime>", "</DateTime><DateTime>2026-12-07T20:26:00Z</DateTime>"),
+    sample().replace("<DateTime>2026-12-07T20:26:00Z</DateTime>",
+      "<DateTime><N>2026-12-07T20:26:00Z</N></DateTime>"),
+    sample().replace("2026-12-07T20:26:00Z", "2026-12-08T05:26:00+09:00"),
+    sample().replace("2026-12-07T20:26:00Z", "2026-12-07T21:26:00Z"),
+    sample().replace("<EditorialOffice>気象庁本庁</EditorialOffice>", ""),
+    sample().replace("<EditorialOffice>気象庁本庁</EditorialOffice>",
+      "<EditorialOffice> </EditorialOffice>"),
+    sample().replace(`<TargetDateTime>${issued}</TargetDateTime>`, ""),
+    sample().replace(`<TargetDateTime>${issued}</TargetDateTime>`,
+      "<TargetDateTime>2026-12-08T05:27:00+09:00</TargetDateTime>"),
+    sample().replace(`<TargetDateTime>${issued}</TargetDateTime>`,
+      `<TargetDateTime><N>${issued}</N></TargetDateTime>`),
+  ]) assert.equal(readTornadoBulletin(bad, source(), now).ok, false);
+  // Training bulletins keep synthetic clocks and stay skipped.
+  const training = sample({ control: "訓練" })
+    .replace("<DateTime>2026-12-07T20:26:00Z</DateTime>", "")
+    .replace(`<TargetDateTime>${issued}</TargetDateTime>`, "");
   assert.equal(readTornadoBulletin(training, source(), now).data, null);
 });

@@ -94,3 +94,35 @@ test("VFVO50 identity: valued Serial fails closed, exercise stays skipped", () =
     .replace("<Serial />", "<Serial>1</Serial>");
   assert.deepEqual(parseVolcanoBulletin(exercise), { status: "exercise" });
 });
+
+// The target and report must agree; the transmission is an independent clock.
+test("VFVO50 report and target can be later than transmission", () => {
+  const sent = "<DateTime>2020-05-22T04:03:25Z</DateTime>";
+  assert.ok(source.includes(sent));
+  const result = parseVolcanoBulletin(source.replace(sent, "<DateTime>2020-05-22T04:02:59Z</DateTime>"));
+  assert.equal(result.status, "issued");
+  assert.equal(result.issuedAt, "2020-05-22T04:02:59Z");
+  assert.equal(result.reportDateTime, "2020-05-22T13:03:00+09:00");
+});
+
+test("VFVO50 target clock agrees with report time", () => {
+  // Same instant in UTC notation still parses as before.
+  const utcTarget = source.replace(
+    "<TargetDateTime>2020-05-22T13:03:00+09:00</TargetDateTime>",
+    "<TargetDateTime>2020-05-22T04:03:00Z</TargetDateTime>");
+  assert.equal(parseVolcanoBulletin(utcTarget).reportDateTime, "2020-05-22T13:03:00+09:00");
+  for (const bad of [
+    source.replace("<TargetDateTime>2020-05-22T13:03:00+09:00</TargetDateTime>", ""),
+    source.replace("<TargetDateTime>2020-05-22T13:03:00+09:00</TargetDateTime>",
+      "<TargetDateTime>2020-05-22T14:03:00+09:00</TargetDateTime>"),
+    source.replace("</TargetDateTime>",
+      "</TargetDateTime><TargetDateTime>2020-05-22T13:03:00+09:00</TargetDateTime>"),
+    source.replace("<TargetDateTime>2020-05-22T13:03:00+09:00</TargetDateTime>",
+      "<TargetDateTime><N>2020-05-22T13:03:00+09:00</N></TargetDateTime>"),
+    source.replace("<TargetDateTime>2020-05-22T13:03:00+09:00</TargetDateTime>",
+      '<TargetDateTime xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:nil="true" />'),
+  ]) assert.throws(() => parseVolcanoBulletin(bad), /VFVO50/);
+  const exercise = source.replace(">通常<", ">訓練<")
+    .replace("<TargetDateTime>2020-05-22T13:03:00+09:00</TargetDateTime>", "");
+  assert.deepEqual(parseVolcanoBulletin(exercise), { status: "exercise" });
+});
