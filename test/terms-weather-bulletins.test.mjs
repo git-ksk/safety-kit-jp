@@ -16,8 +16,8 @@ const sources = readFileSync(join(root, "docs", "sources.html"), "utf8");
 // bulletins are not suppressed without confirmed identity, measured
 // vs analyzed rain keeps its official qualifiers, and the volcano
 // query is a bounded issuance-history sample, never a reconstruction
-// of current warning state. Periodic fetching/notification were
-// enabled on 2026-12-17 (WX-O, user approval): watcher polls both
+// of current warning state. WX-O is observation only: no delivery or
+// retry before acceptance. The watcher polls both
 // every cycle under the 60-second interval floor.
 function section(heading) {
   const start = terms.indexOf(heading);
@@ -43,8 +43,8 @@ test("TERMS.md records record-rain premises", () => {
     "「約」「以上」の修飾",
     "発表区域は観測地点ではなく",
     "「雨なし／安全」とは",
-    "定期取得・通知・未達再送を行います",
-    "毎サイクル取得",
+    "読み取り専用の明示照会のみ",
+    "追加取得・通知・未達再送は行いません",
     "https://xml.kishou.go.jp/xmlpull.html",
     "id=Kiroku",
   ]) assert.ok(s.includes(t), `record-rain section missing: ${t}`);
@@ -63,8 +63,8 @@ test("TERMS.md records volcano premises", () => {
     "市町村全域が警戒範囲であることを",
     "推測しません",
     "正確な日数は公式に明記がありません",
-    "定期取得・通知・未達再送を行います",
-    "毎サイクル取得",
+    "読み取り専用の明示照会のみ",
+    "追加取得・通知・未達再送は行いません",
     "https://www.data.jma.go.jp/multi/volcano/index.html?lang=jp",
   ]) assert.ok(s.includes(t), `volcano section missing: ${t}`);
 });

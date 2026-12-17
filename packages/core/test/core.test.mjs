@@ -427,7 +427,7 @@ test("getWarnings: known area with no warnings vs unknown area typo", async () =
   assert.equal(empty.disclaimer, GENERAL_DISCLAIMER);
 });
 
-test("warnings bulletin transmission clock vs feed updated divergence (Q-01)", async () => {
+test("warnings validate the XML transmission clock without conflating the Atom clock (Q-01)", async () => {
   const bulletin = (report, control) =>
     `<?xml version="1.0" encoding="UTF-8"?>` +
     `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title>` +
@@ -465,20 +465,17 @@ test("warnings bulletin transmission clock vs feed updated divergence (Q-01)", a
   assert.equal(normal.data.reportDateTime, "2026-12-17T10:00:00+09:00");
   assert.equal(normal.data.controlDateTime, "2026-12-17T01:01:22Z");
 
-  // Divergence: the newest entry serves a bulletin transmitted
-  // before another candidate entry was updated, so the feed proves
-  // a later aggregate exists. Presenting this all-clear as current
-  // could clear warnings the later bulletin still carries.
-  const diverged = await getWarnings({
+  // The Atom update of another URL may reflect a publication delay
+  // or a repost. Do not compare it with this selected XML's clock.
+  const twoClocks = await getWarnings({
     fetchFn: fetchWith(
-      entry("2026-12-17T01:01:22Z", "new_VPWS50.xml") +
-        entry("2026-12-17T00:50:55Z", "old_VPWS50.xml"),
-      bulletin("2026-12-17T09:40:00+09:00", "2026-12-17T00:41:10Z"),
+      entry("2026-12-17T01:07:00Z", "new_VPWS50.xml") +
+        entry("2026-12-17T01:06:00Z", "old_VPWS50.xml"),
+      bulletin("2026-12-17T10:00:00+09:00", "2026-12-17T01:05:00Z"),
     ),
   });
-  assert.equal(diverged.ok, false);
-  assert.equal(diverged.error.kind, "parse");
-  assert.equal(diverged.error.code, "bulletin-time-divergence");
+  assert.equal(twoClocks.ok, true);
+  assert.equal(twoClocks.data.controlDateTime, "2026-12-17T01:05:00Z");
 
   // A reposted entry for the same bulletin (same link, newer
   // updated) is not proof of a newer aggregate.
@@ -495,7 +492,10 @@ test("warnings bulletin transmission clock vs feed updated divergence (Q-01)", a
   // transmission time, are corrupt identity data.
   for (const body of [
     bulletin("2026-12-17T10:00:00+09:00", "2026-12-17T00:59:00Z"),
-    bulletin("2026-12-17T10:00:00+09:00", "not-a-time"),
+    ...["not-a-time", "", "2026-12-17", "2026-12-17T01:01:22",
+      "2026-02-30T01:01:22Z", "2026-12-17T01:01:22+14:01",
+      "2026-12-17T01:01:22Z</DateTime><DateTime>2026-12-17T01:01:23Z",
+    ].map((control) => bulletin("2026-12-17T10:00:00+09:00", control)),
   ]) {
     const res = parseWarningBulletin(body, "https://example.invalid/b.xml");
     assert.equal(res.ok, false);
@@ -1313,122 +1313,30 @@ test("parseQuakes validates maxScale domain and time, trims strings", () => {
   assert.equal(prompt.data[0].tsunami, "Unknown");
 });
 
-test("parseQuakes collapses follow-up reports of one earthquake", () => {
+test("parseQuakes adds each report's metadata without changing order or grouping", () => {
   const url = "https://api.p2pquake.net/v2/jma/quake?limit=10";
-  const entry = (id, type, issued, eq) => ({
-    id,
-    code: 551,
-    issue: { source: "気象庁", time: issued, type, correct: "None" },
-    earthquake: eq,
-  });
   const time = "2026/12/14 01:53:00";
-  // Real sequence shape (2026-12-14 岩手県沖）: ScalePrompt has no
-  // hypocenter and tsunami Checking, Destination has no scale,
-  // DetailScale completes both. Newest first, as the API serves.
-  const res = parseQuakes(
-    JSON.stringify([
-      entry("c", "DetailScale", "2026/12/14 01:57:04", {
-        time, maxScale: 30, domesticTsunami: "None",
-        hypocenter: { name: "岩手県沖", magnitude: 4.4, depth: 50, latitude: 39.3, longitude: 142.1 },
-      }),
-      entry("b", "Destination", "2026/12/14 01:56:15", {
-        time, maxScale: -1, domesticTsunami: "None",
-        hypocenter: { name: "岩手県沖", magnitude: 4.4, depth: 50, latitude: 39.3, longitude: 142.1 },
-      }),
-      entry("a", "ScalePrompt", "2026/12/14 01:55:27", {
-        time, maxScale: 30, domesticTsunami: "Checking",
-        hypocenter: { name: "", magnitude: -1, depth: -1, latitude: -200, longitude: -200 },
-      }),
-      // Redelivery of the same report id is dropped, not merged.
-      entry("c", "DetailScale", "2026/12/14 01:57:04", {
-        time, maxScale: 30, domesticTsunami: "None",
-        hypocenter: { name: "岩手県沖", magnitude: 4.4, depth: 50, latitude: 39.3, longitude: 142.1 },
-      }),
-    ]),
-    url,
-  );
-  assert.equal(res.ok, true);
-  assert.equal(res.data.length, 1);
-  const [q] = res.data;
-  assert.equal(q.reports, 3);
-  assert.equal(q.issueType, "DetailScale");
-  assert.equal(q.issuedAt, "2026/12/14 01:57:04");
-  assert.equal(q.maxScale, 30);
-  assert.equal(q.hypocenterName, "岩手県沖");
-  assert.equal(q.tsunami, "None");
-
-  // Without DetailScale yet, Destination + ScalePrompt still merge:
-  // scale from the prompt, hypocenter from Destination.
-  const partial = parseQuakes(
-    JSON.stringify([
-      entry("b", "Destination", "2026/12/14 01:56:15", {
-        time, maxScale: -1, domesticTsunami: "None",
-        hypocenter: { name: "岩手県沖", magnitude: 4.4, depth: 50, latitude: 39.3, longitude: 142.1 },
-      }),
-      entry("a", "ScalePrompt", "2026/12/14 01:55:27", {
-        time, maxScale: 30, domesticTsunami: "Checking",
-        hypocenter: { name: "", magnitude: -1, depth: -1, latitude: -200, longitude: -200 },
-      }),
-    ]),
-    url,
-  );
-  assert.equal(partial.data.length, 1);
-  assert.equal(partial.data[0].maxScale, 30);
-  assert.equal(partial.data[0].hypocenterName, "岩手県沖");
-  assert.equal(partial.data[0].issueType, "Destination");
-
-  // Two distinct hypocenters in one minute stay separate, and an
-  // unattributable ScalePrompt is not merged into either.
-  const ambiguous = parseQuakes(
-    JSON.stringify([
-      entry("x", "DetailScale", "2026/12/14 01:57:04", {
-        time, maxScale: 30, domesticTsunami: "None",
-        hypocenter: { name: "岩手県沖", magnitude: 4.4, depth: 50, latitude: 39.3, longitude: 142.1 },
-      }),
-      entry("y", "DetailScale", "2026/12/14 01:57:10", {
-        time, maxScale: 40, domesticTsunami: "None",
-        hypocenter: { name: "熊本県熊本地方", magnitude: 4.5, depth: 10, latitude: 32.5, longitude: 130.6 },
-      }),
-      entry("a", "ScalePrompt", "2026/12/14 01:55:27", {
-        time, maxScale: 40, domesticTsunami: "Checking",
-        hypocenter: { name: "", magnitude: -1, depth: -1, latitude: -200, longitude: -200 },
-      }),
-    ]),
-    url,
-  );
-  assert.equal(ambiguous.data.length, 3);
-
-  // A correction supersedes the values it corrects; unknown issue
-  // values are dropped like other malformed optional fields.
-  const corrected = parseQuakes(
-    JSON.stringify([
-      {
-        id: "z", code: 551,
-        issue: { source: "気象庁", time: "2026/12/14 02:10:00", type: "DetailScale", correct: "ScaleOnly" },
-        earthquake: {
-          time, maxScale: 20, domesticTsunami: "None",
-          hypocenter: { name: "岩手県沖", magnitude: 4.4, depth: 50, latitude: 39.3, longitude: 142.1 },
-        },
-      },
-      entry("c", "DetailScale", "2026/12/14 01:57:04", {
-        time, maxScale: 30, domesticTsunami: "None",
-        hypocenter: { name: "岩手県沖", magnitude: 4.4, depth: 50, latitude: 39.3, longitude: 142.1 },
-      }),
-      {
-        id: "w", code: 551,
-        issue: { source: "気象庁", time: "not-a-time", type: "FutureKind", correct: "Maybe" },
-        earthquake: { time: "2026/12/14 03:00:00", maxScale: 10, domesticTsunami: "None", hypocenter: { name: "テスト震源" } },
-      },
-    ]),
-    url,
-  );
-  assert.equal(corrected.data.length, 2);
-  assert.equal(corrected.data[0].maxScale, 20);
-  assert.equal(corrected.data[0].correct, "ScaleOnly");
-  assert.equal(corrected.data[1].issueType, undefined);
-  assert.equal(corrected.data[1].issuedAt, undefined);
-  assert.equal(corrected.data[1].correct, undefined);
-  assert.equal(corrected.data[1].reports, 1);
+  const issued = "2026/12/14 01:55:00";
+  const named = { name: "岩手県沖", latitude: 39.3, longitude: 142.1 };
+  const entry = (id, type, issueTime, scale, tsunami, hypocenter, correct = "None") => ({
+    id, code: 551,
+    issue: { source: "気象庁", time: issueTime, type, correct },
+    earthquake: { time, maxScale: scale, domesticTsunami: tsunami, hypocenter },
+  });
+  const detail = entry("a", "DetailScale", issued, 30, "None", named);
+  const strong = entry("b", "ScalePrompt", issued, 50, "Checking");
+  const correction = entry("c", "DetailScale", undefined, 55, "Warning", named, "ScaleOnly");
+  const unknown = entry(undefined, "FutureKind", "invalid", 30, "Watch", undefined, "invalid");
+  const data = parseQuakes(JSON.stringify([detail, strong, correction, unknown, detail]), url);
+  assert.equal(data.ok, true);
+  assert.deepEqual(data.data.map(q => q.maxScale), [30, 50, 55, 30, 30]);
+  assert.deepEqual(data.data.map(q => q.issueType), ["DetailScale", "ScalePrompt", "DetailScale", undefined, "DetailScale"]);
+  assert.equal(data.data[1].hypocenterName, undefined);
+  assert.equal(data.data[1].issuedAt, issued);
+  assert.equal(data.data[2].issuedAt, undefined);
+  assert.equal(data.data[2].tsunami, "Warning");
+  assert.equal(data.data[2].correct, "ScaleOnly");
+  assert.equal(data.data[3].correct, undefined);
 });
 
 test("parseWarningBulletin does not confuse malformed Kind or XML with explicit no-warning", () => {
@@ -1573,13 +1481,12 @@ test("parseWarningBulletin handles cleared Kinds and rejects unknown/contradicto
   );
 
   // Live shape (2026-12-17 aggregate): a cleared kind alongside a
-  // continuing one. The cleared kind is not active, the area stays
-  // in the master, and a cleared-only area is an explicit all-clear
-  // for that kind, distinct from missing coverage.
+  // continuing one. The cleared kind is not active; the explicit
+  // active kind and the independent no-warnings area remain usable.
   const cleared = parse(
     bulletin(
       item(named("解除", "雷注意報", "14") + named("継続", "強風注意報", "15")) +
-        item(named("解除"), "上川地方", "012010"),
+        item(none, "上川地方", "012010"),
     ),
   );
   assert.equal(cleared.ok, true);
@@ -1592,12 +1499,33 @@ test("parseWarningBulletin handles cleared Kinds and rejects unknown/contradicto
     ["神奈川県", "上川地方"],
   );
 
+  // A clearance-only municipality cannot become a municipality
+  // all-clear; an independent valid forecast block remains usable.
+  const municipality = parse(bulletin(item(named("継続"))).replace(
+    "</Body>",
+    '<Warning type="気象警報・注意報（市町村等）">' +
+      item(named("解除"), "横浜市", "1410000") + "</Warning></Body>",
+  ));
+  assert.equal(municipality.ok, true);
+  assert.equal(municipality.data.warnings.length, 1);
+  assert.equal(municipality.data.municipalities, undefined);
+  assert.equal(municipality.data.municipalityWarnings, undefined);
+  assert.match(municipality.data.municipalityUnavailableReason, /不明/);
+
   for (const malformed of [
     // The same kind claimed both cleared and active, either order,
     // and a kind cleared twice, are contradictory.
     bulletin(item(named("解除") + named("継続"))),
     bulletin(item(named("継続") + named("解除"))),
     bulletin(item(named("解除") + named("解除"))),
+    // A named clearance cannot prove that other kinds are absent.
+    bulletin(item(named("解除"))),
+    bulletin(item(named("解除"), "上川地方", "012010") + item(named("継続"))),
+    // A differing name does not neutralize conflicting identical kind codes.
+    bulletin(item(named("解除") + named("継続", "別表記", "03"))),
+    bulletin(item(named("継続", "別表記", "03") + named("解除"))),
+    bulletin(item(none) + item(named("解除"))),
+    bulletin(item(named("解除")) + item(none)),
     // A cleared Kind without a phenomenon name identifies nothing.
     bulletin(item("<Kind><Status>解除</Status></Kind>")),
     // Missing / unknown status: current state cannot be guessed.

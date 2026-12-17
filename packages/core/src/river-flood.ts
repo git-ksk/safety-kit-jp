@@ -116,7 +116,8 @@ export interface RiverFloodCancellation {
   /** Control.DateTime, the transmission time that orders the same JMA series. */
   transmittedAt: string;
   editorialOffice: string;
-  serial?: string;
+  /** Positive decimal Serial (n ≥ 1), not used to determine order. */
+  serial: string;
   /** EventID: the 12-digit forecast-area code this cancellation targets. */
   eventId: string;
   headlineText?: string;
@@ -166,7 +167,9 @@ export interface GetRiverFloodForecastsOptions {
   /**
    * Filter by river / forecast-area name (substring match against the
    * forecast-area name and the named rivers). No municipality or place
-   * mapping is inferred.
+   * mapping is inferred. A compact cancellation can be found via the
+   * inspected immediately prior unambiguous announcement in that series.
+   * This lookup does not add names or warning levels to the cancellation.
    */
   river?: string;
   /** Filter by exact 12-digit forecast-area code. */
@@ -294,9 +297,18 @@ export function readRiverFloodBulletin(
       if (!eventId || !headlineText) {
         return bad("headline-only JMA river-flood cancellation lacks EventID or headline text");
       }
-      const serial =
-        typeof head.Serial === "string" && /^\d+$/u.test(head.Serial)
-          ? head.Serial : undefined;
+      // Both clocks passed the timezone-aware iso check above.
+      // Do not let an impossible transmission become the area's latest.
+      const issuedMs = isoTime(head.ReportDateTime);
+      const transmittedMs = isoTime(control.DateTime);
+      if (issuedMs > transmittedMs || transmittedMs > nowMs) {
+        return bad("invalid clock order in headline-only JMA river-flood cancellation");
+      }
+      // The JMA Control/Head operations table (item 16) requires n(1..).
+      const serial = head.Serial;
+      if (typeof serial !== "string" || !/^\d*[1-9]\d*$/u.test(serial)) {
+        return bad("headline-only JMA river-flood cancellation lacks a positive Serial");
+      }
       const publishingOffice =
         typeof control.PublishingOffice === "string" && control.PublishingOffice.trim()
           ? control.PublishingOffice.trim() : undefined;
@@ -309,7 +321,7 @@ export function readRiverFloodBulletin(
         issuedAt: head.ReportDateTime,
         transmittedAt: control.DateTime,
         editorialOffice: control.EditorialOffice.trim(),
-        ...(serial ? { serial } : {}),
+        serial,
         eventId,
         headlineText,
         ...(publishingOffice ? { publishingOffice } : {}),
@@ -454,28 +466,44 @@ export async function getRiverFloodForecasts(
     if (result.data) inspected.push(result.data);
     else skippedNonOperational++;
   }
-  const matches = (b: RiverFloodBulletin | RiverFloodCancellation) =>
-    (options.areaCode === undefined || b.forecastArea.code === options.areaCode) &&
-    (river === undefined ||
-      ("kindDetailsAbsent" in b
-        // No area/river names were published; the title is the only
-        // name evidence, and matching it never invents a level.
-        ? b.title.includes(river)
-        : b.forecastArea.name.includes(river) ||
-          b.rivers.some((r) => r.name.includes(river))));
   const newestFirst = (
     a: RiverFloodBulletin | RiverFloodCancellation,
     b: RiverFloodBulletin | RiverFloodCancellation,
   ) =>
     Date.parse(b.transmittedAt) - Date.parse(a.transmittedAt);
-  const bulletins = inspected.filter(matches).sort(newestFirst);
+  const ordered = [...inspected].sort(newestFirst);
+  const structuredNameMatches = (b: RiverFloodBulletin, name: string) =>
+    b.forecastArea.name.includes(name) || b.rivers.some((r) => r.name.includes(name));
+  const matches = (b: RiverFloodBulletin | RiverFloodCancellation) => {
+    if (options.areaCode !== undefined && b.forecastArea.code !== options.areaCode) return false;
+    if (river === undefined) return true;
+    if (!("kindDetailsAbsent" in b)) return structuredNameMatches(b, river);
+    if (b.title.includes(river)) return true;
+
+    // A compact cancellation lacks structured river names. Use only
+    // the immediately earlier, unambiguous announcement from the same
+    // forecast series as a search alias. Never copy that announcement's
+    // names or level into the cancellation or re-activate it.
+    const preceding = ordered.filter((older) =>
+      older.eventId === b.eventId &&
+      older.editorialOffice === b.editorialOffice &&
+      older.code === b.code &&
+      newestFirst(b, older) < 0
+    );
+    const prior = preceding[0];
+    if (!prior || "kindDetailsAbsent" in prior || prior.infoType === "cancellation") return false;
+    if (Date.parse(prior.issuedAt) > Date.parse(prior.transmittedAt)) return false;
+    if (preceding[1] && newestFirst(prior, preceding[1]) === 0) return false;
+    return structuredNameMatches(prior, river);
+  };
+  const bulletins = ordered.filter(matches);
   // JMA's Control/Head operations table and FAQ: EventID identifies the
   // forecast area, but the editorial office also identifies the series
   // (Control.Title and Status are already constrained by the decoder).
   // Select the latest BEFORE filtering by river name so a correction
   // changing the name cannot revive a superseded announcement.
   const byArea = new Map<string, RiverFloodBulletin | RiverFloodCancellation>();
-  for (const b of [...inspected].sort(newestFirst)) {
+  for (const b of ordered) {
     if (options.areaCode && b.forecastArea.code !== options.areaCode) continue;
     const current = byArea.get(b.forecastArea.code);
     if (!current) {

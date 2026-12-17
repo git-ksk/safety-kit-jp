@@ -5,10 +5,8 @@ import {
   err,
   GENERAL_DISCLAIMER,
   getQuakes,
-  getShortHeavyRainBulletins,
   getTsunami,
   getTyphoons,
-  getVolcanoObservations,
   getWarnings,
   isWarningLocale,
   localizeWarning,
@@ -237,71 +235,15 @@ export type {
  *   written before tornado support have no tornado snapshot: their
  *   first tornado diff baselines silently (notifyInitial opts in,
  *   unexpired bulletins only).
- * - Record short-heavy-rain bulletins (JMA VPBS50 plus the parallel
- *   transitional VPOA50, via core getShortHeavyRainBulletins) are a
- *   decoupled pollOnce source fetched every cycle: an observed
- *   extreme-rain report is short-fused like warnings/tsunami, so
- *   unlike typhoons there is no extra throttle -- the watch
- *   interval's 60-second floor (MIN_INTERVAL_SEC) is the JMA
- *   polling consideration, and core bounds each read to the
- *   extra_l feed plus at most 8 documents. A fetch failure
- *   degrades to a partial cycle exactly like tsunami: the
- *   previous snapshot is kept, the failure is reported in
- *   failedSources/errors, and it is never read as "no rain /
- *   safe". Identity is
- *   the bulletin source URL, separately per generation: the two
- *   generations are never paired or merged, and core's
- *   crossGenerationIdentity clues never suppress a notification
- *   (core states they are display-only), so a parallel modern and
- *   legacy bulletin each notify once, labelled by generation. A
- *   correction/cancellation is a new URL and notifies once as
- *   such; a cancellation is never worded as safe, all-clear, or
- *   rain ended. These bulletins carry no expiry, so the snapshot
- *   retains seen URLs under a bounded rule (see
- *   snapshotShortHeavyRain) instead of pruning on validUntil, and
- *   a bulletin first seen long after issuance (feed residue) never
- *   notifies. Incomplete reads (unchecked entries, no supported
- *   bulletin in the feed, no record rain in the inspected
- *   documents) never drop seen entries and are never worded as
- *   "no rain / safe". Places never filter these events: the
- *   issuance subdivision areas do not line up with a place's
- *   forecast area or municipality, so filtering would be a guess
- *   that could silence an observed extreme-rain report; every
- *   place is tagged instead. State files written before this
- *   support have no shortHeavyRain snapshot: their first diff
- *   baselines silently (notifyInitial opts in, recent bulletins
- *   only), so upgrading does not flood.
- * - Volcano bulletins (JMA VFVO50 via core
- *   getVolcanoObservations) are a decoupled pollOnce source
- *   fetched every cycle, like short-heavy-rain: a level raise is
- *   short-fused, so there is no typhoon-style throttle -- the
- *   60-second interval floor is the JMA polling consideration,
- *   and core bounds each read to the eqvol_l feed plus at most
- *   4 documents by default. A fetch failure degrades to a
- *   partial cycle: the previous snapshot is kept, the failure is
- *   reported in failedSources/errors, and it is never read as
- *   "no volcano warning / safe". This layer observes issuances
- *   only: it never reconstructs the current warning state, so
- *   a newly confirmed issued/corrected bulletin notifies once
- *   (identity is the bulletin source URL, a correction is a
- *   new URL marked 訂正） and a withdrawal notifies quietly,
- *   never worded as a warning lifted / all-clear / end of
- *   activity. Disappearance from the feed, "no bulletin in
- *   feed", an all-non-operational sample, and a truncated read
- *   never notify and are never worded as safe. These bulletins
- *   carry no expiry, so the snapshot retains seen URLs under a
- *   bounded rule (see snapshotVolcano), and a bulletin first
- *   seen long after transmission (feed residue) never
- *   notifies. Urgency is critical only when the volcano kind
- *   name explicitly says レベル5/レベル５ or （避難）;
- *   unknown kinds are normal, never quiet. Places never filter
- *   these events: the bulletin names municipalities, but
- *   whether a place is inside the warned scope cannot be
- *   judged from that granularity, so every place is tagged
- *   instead. State files written before volcano support have
- *   no volcano snapshot: their first diff baselines silently
- *   (notifyInitial opts in, recent bulletins only), so
- *   upgrading does not flood.
+ * - WX-O: record rain (VPBS50/VPOA50) and volcano (VFVO50)
+ *   are not fetched by default. Explicitly injected diagnostic
+ *   readers may observe bounded nationwide long-feed results.
+ *   pollOnce retains the prior snapshot on omission or failure; a count is not
+ *   current coverage or an all-clear. Neither fresh nor pending
+ *   notifications are sent, even with notifyInitial. The explicit
+ *   diffState API still returns per-URL candidate events without
+ *   identifying saved places: a URL is neither a confirmed series
+ *   identity nor evidence of validity following a correction.
  * - Sink failures are logged and reported, never thrown (a sink that
  * throws is caught and treated as a failure value), and do not block
  * other sinks. The snapshot still advances after a sink failure so a
@@ -325,17 +267,7 @@ export type {
  * newer generation -- or a current bulletin that proves the
  * queued assertion stale -- drops the older entry as superseded,
  * and a queued 解除 / forecast downgrade is held while the
- * current tsunami state is unknown. A mixed transition (some
- * areas downgraded / partially cleared, others issued or still
- * active) is split at queue time (B2 slice 8): the issued part
- * alone -- active / unknown-grade areas only, no downgrade
- * wording -- retries even while the current state is unknown,
- * exactly like a pure issuance, while the full mixed event
- * stays queued until the same bulletin is proven still in
- * force (then it is delivered once, in full) or a newer
- * transition supersedes it. Legacy mixed entries queued before
- * the split existed carry no issued part and keep the whole-
- * event hold. A warning-scope re-baseline
+ * current tsunami state is unknown. A warning-scope re-baseline
  * (area / municipality / places change, including one recorded
  * during a warnings outage) invalidates a queued warning
  * 解除's generation: it is then held like a legacy entry even
@@ -369,14 +301,10 @@ export type {
 export const DEFAULT_INTERVAL_SEC = 300;
 /**
  * Minimum polling interval. P2P地震情報 allows 10 requests/minute and
- * the JMA feed is a shared public resource; one cycle is the
- * warnings feed + bulletin, quakes, the tsunami feed + bulletin,
- * the short-heavy-rain feed + at most 8 documents, and the
- * volcano feed + at most 4 documents, plus, at most once per
- * TYPHOON_POLL_INTERVAL_SEC, the typhoon feed and its bulletins.
- * The short-fused sources are fetched every cycle (no extra
- * throttle), so this 60s floor -- not a per-source delay -- is
- * the polling consideration that bounds the request rate.
+ * the JMA feed is a shared public resource. The standard cycle reads
+ * the warnings and tsunami feeds and bulletins, quakes, and the
+ * typhoon feed/bulletins at most once per TYPHOON_POLL_INTERVAL_SEC.
+ * Optional rain and volcano diagnostics are not part of this cycle.
  */
 export const MIN_INTERVAL_SEC = 60;
 /**
@@ -803,27 +731,6 @@ export interface PendingNotification {
         intensityClass?: string;
       };
   event: WatchEvent;
-  /**
-   * Issued-part variant of a mixed tsunami event (B2 slice 8),
-   * present only on entries whose transition carries
-   * containsDowngrade: the same bulletin restricted to its
-   * active / unknown-grade areas, with no downgrade or partial-
-   * clear wording, so it can be retried while the current state
-   * is unknown without asserting that any coast is clear. The
-   * full event above remains the record of the whole bulletin
-   * and is delivered once the same bulletin is proven still in
-   * force. Absent on legacy mixed entries (held whole) and on
-   * mixed bulletins with no active / unknown-grade area to
-   * report.
-   */
-  issuedPartEvent?: WatchEvent;
-  /**
-   * True once the issued part has been delivered (or declined
-   * by the sink's min-urgency filter) while the full mixed
-   * event is still queued for its downgrade part; the part is
-   * never sent twice. Absent until then.
-   */
-  issuedPartDelivered?: boolean;
   /** Actual failed sends so far; zero when first queued during a cooldown. */
   attempts: number;
   /** ISO 8601 time first queued, even if deferred (staleness bound). */
@@ -1505,51 +1412,6 @@ export function quakeKey(q: Quake): string {
 }
 
 /**
- * Parts of a quakeKey base, or null when the base is not in
- * quakeKey form (a legacy or foreign state entry). `named` is
- * false for a report that identified no hypocenter yet (a
- * ScalePrompt first report: "time|||").
- */
-function quakeBaseParts(
-  base: string,
-): { time: string; named: boolean } | null {
-  const parts = base.split("|");
-  if (parts.length !== 4 || parts[0] === "") return null;
-  return {
-    time: parts[0],
-    named: parts[1] !== "" || parts[2] !== "" || parts[3] !== "",
-  };
-}
-
-/**
- * The seen entry a quake report belongs to, if it can be decided
- * without guessing. An exact identity match always wins. Failing
- * that, a report matches the single seen entry of its occurrence
- * minute when one side named no hypocenter yet (ScalePrompt seen
- * first, DetailScale later, or the reverse): that is the same
- * earthquake's follow-up, not a new quake. With two or more seen
- * entries in the minute the report cannot be attributed safely,
- * so it is treated as new -- a duplicate notification is
- * recoverable, a suppressed distinct quake is not.
- */
-function matchSeenQuake(
-  seen: Map<string, { scale: number; tsunamiRank: number } | null>,
-  base: string,
-): string | null {
-  if (seen.has(base)) return base;
-  const parts = quakeBaseParts(base);
-  if (parts === null) return null;
-  const sameMinute = [...seen.keys()].filter(
-    (candidate) => quakeBaseParts(candidate)?.time === parts.time,
-  );
-  if (sameMinute.length !== 1) return null;
-  const candidate = sameMinute[0];
-  const candidateParts = quakeBaseParts(candidate);
-  if (candidateParts === null) return null;
-  return !parts.named || !candidateParts.named ? candidate : null;
-}
-
-/**
  * Tsunami assessment carried by a quake report (P2P地震情報
  * earthquake.domesticTsunami, exposed as Quake.tsunami). Rank orders
  * revisions; floor is the minimum notification urgency the tsunami
@@ -1693,47 +1555,10 @@ function mergeSeenQuakes(primary: string[], secondary: string[]): string[] {
       });
     }
   }
-  // A hypocenter-less entry (ScalePrompt) and the single named
-  // entry of its minute are the same earthquake at different
-  // report stages; keeping both would make the next report of
-  // that minute ambiguous and re-notify it. Fold the unnamed
-  // entry's severity into the named one. With two or more named
-  // entries in the minute the unnamed one cannot be attributed,
-  // so it stays separate.
-  const namedByTime = new Map<string, string[]>();
-  for (const base of order) {
-    const parts = quakeBaseParts(base);
-    if (parts?.named) {
-      const list = namedByTime.get(parts.time) ?? [];
-      list.push(base);
-      namedByTime.set(parts.time, list);
-    }
-  }
-  const folded = new Set<string>();
-  for (const base of order) {
-    const parts = quakeBaseParts(base);
-    if (parts === null || parts.named) continue;
-    const named = namedByTime.get(parts.time) ?? [];
-    if (named.length !== 1) continue;
-    const target = named[0];
-    const severity = best.get(base) ?? null;
-    const current = best.get(target) ?? null;
-    if (severity !== null && current !== null) {
-      best.set(target, {
-        scale: Math.max(current.scale, severity.scale),
-        tsunamiRank: Math.max(current.tsunamiRank, severity.tsunamiRank),
-      });
-    } else if (current === null) {
-      best.set(target, severity);
-    }
-    folded.add(base);
-  }
-  return order
-    .filter((base) => !folded.has(base))
-    .map((base) => {
-      const sev = best.get(base);
-      return sev ? `${base}#rev:${sev.scale},${sev.tsunamiRank}` : base;
-    });
+  return order.map((base) => {
+    const sev = best.get(base);
+    return sev ? `${base}#rev:${sev.scale},${sev.tsunamiRank}` : base;
+  });
 }
 
 export function snapshotState(
@@ -2756,58 +2581,6 @@ source,
 occurredAt: b?.reportDateTime,
 urgency: urgencyForTsunami(data),
 };
-}
-
-/**
- * Issued-part variant of a mixed tsunami bulletin (B2 slice 8):
- * the same bulletin restricted to its active (大津波警報 / 津波警報 /
- * 津波注意報) and unknown-grade areas, so a queued mixed event can
- * deliver its issuance side while the current state is unknown
- * without asserting any downgrade / partial clear. Forecast,
- * cleared and none areas are dropped, the headline (which may
- * carry downgrade wording) is dropped, and no per-area transition
- * lines are rendered. Returns undefined when nothing issued-side
- * remains to report (e.g. a forecast-only bulletin whose only
- * change was a downgrade), in which case the entry keeps the
- * whole-event hold.
- */
-function tsunamiIssuedPartEvent(
-  data: TsunamiData,
-  source: SourceInfo,
-  places: RegisteredPlace[] | undefined,
-  fullEventKey: string,
-): WatchEvent | undefined {
-  const items = (data.bulletin?.items ?? []).filter(
-    (i) =>
-      i.grade === "major-warning" ||
-      i.grade === "warning" ||
-      i.grade === "advisory" ||
-      i.grade === "unknown",
-  );
-  if (items.length === 0 || data.bulletin === undefined) return undefined;
-  const part = tsunamiEvent(
-    {
-      ...data,
-      hasUnknownGrade: items.some((i) => i.grade === "unknown"),
-      bulletin: { ...data.bulletin, items, headlineText: undefined },
-    },
-    source,
-    undefined,
-    places,
-    undefined,
-    false,
-  );
-  return {
-    ...part,
-    key: `${fullEventKey}|issued-part`,
-    title: `${part.title}（発表・継続中の予報区のみ）`,
-    body:
-      `${part.body}\n` +
-      "※この通知は、未達だった津波情報のうち発表・継続中の予報区のみを" +
-      "再送するものです。引き下げ・一部解除にあたる予報区があるかどうかは、" +
-      "現在の状態を確認できないため含めていません。最新の公式情報を" +
-      "確認してください。",
-  };
 }
 
 /**
@@ -4261,14 +4034,13 @@ function snapshotShortHeavyRain(
   return record;
 }
 
+const NATIONWIDE_SCOPE_LABEL = "【全国取得・地点該当未判定】";
+
 function shortHeavyRainEvent(
   b: AnyRainBulletin,
   generation: RainGeneration,
   data: ShortHeavyRainFeedRead,
-  places?: RegisteredPlace[],
 ): WatchEvent {
-  const names = places?.map((place) => place.name);
-  const prefix = names?.length ? `[${names.join("・")}] ` : "";
   const label =
     generation === "modern"
       ? "気象防災速報（記録的短時間大雨）"
@@ -4345,12 +4117,10 @@ function shortHeavyRainEvent(
         "未確認です。他の区域で発表がないとは言えません。",
     );
   }
-  if (names?.length) {
-    lines.push(
-      "（発表細分区域と登録地点の対応はこの情報では判定できないため、" +
-        "登録地点で絞り込まず通知しています）",
-    );
-  }
+  lines.push(
+    "（発表細分区域と登録地点の対応はこの情報では判定できないため、" +
+      "登録地点で絞り込まず通知しています）",
+  );
   lines.push(`取得時刻: ${b.source.retrievedAt}`);
   return {
     kind: "short-heavy-rain",
@@ -4359,9 +4129,8 @@ function shortHeavyRainEvent(
     // a correction/cancellation, and the parallel other-generation
     // bulletin, arrive under new URLs and are distinct events.
     key: `short-heavy-rain|${b.source.url}`,
-    ...(names?.length ? { places: names } : {}),
     title:
-      prefix +
+      NATIONWIDE_SCOPE_LABEL +
       (b.kind === "correction"
         ? `訂正: ${label}: ${areaList}`
         : b.kind === "cancellation"
@@ -4410,7 +4179,8 @@ function shortHeavyRainEvent(
  * never filter these events: the issuance subdivision areas do
  * not correspond to a place's forecast area or municipality, so
  * suppressing by place could silence an observed extreme-rain
- * report; every place is tagged with that caveat instead.
+ * report. Notifications explicitly mark applicability as unknown
+ * without naming registered places.
  */
 function diffShortHeavyRain(
   prev: WatchState | null,
@@ -4418,7 +4188,6 @@ function diffShortHeavyRain(
   options: {
     notifyInitial?: boolean;
     baseline?: boolean;
-    places?: RegisteredPlace[];
   } = {},
 ): WatchEvent[] {
   const baseline =
@@ -4433,12 +4202,12 @@ function diffShortHeavyRain(
     if (ageMs > SHORT_HEAVY_RAIN_RETENTION_MS) return;
     if (baseline) {
       if (options.notifyInitial) {
-        events.push(shortHeavyRainEvent(b, generation, data, options.places));
+        events.push(shortHeavyRainEvent(b, generation, data));
       }
       return;
     }
     if (!(b.source.url in prev!.shortHeavyRain!)) {
-      events.push(shortHeavyRainEvent(b, generation, data, options.places));
+      events.push(shortHeavyRainEvent(b, generation, data));
     }
   };
   for (const b of data.bulletins) consider(b, "modern");
@@ -4909,11 +4678,8 @@ function snapshotVolcano(
 function volcanoEvent(
   entry: VolcanoBulletinEntry,
   data: VolcanoObservations,
-  places?: RegisteredPlace[],
 ): WatchEvent {
   const b = entry.bulletin;
-  const names = places?.map((place) => place.name);
-  const prefix = names?.length ? `[${names.join("・")}] ` : "";
   const lines: string[] = [];
   let title: string;
   let urgency: NotificationUrgency;
@@ -5000,12 +4766,10 @@ function volcanoEvent(
         "対象外として除いています。",
     );
   }
-  if (names?.length) {
-    lines.push(
-      "（対象市町村等と登録地点の対応はこの情報では判定できないため、" +
-        "登録地点で絞り込まず全地点宛てに通知しています）",
-    );
-  }
+  lines.push(
+    "（対象市町村等と登録地点の対応はこの情報では判定できないため、" +
+      "登録地点で絞り込まず通知しています）",
+  );
   lines.push(
     b.status === "withdrawn"
       ? "これは取消電文の確認であり、現在の警戒状態を示すものでは" +
@@ -5023,8 +4787,7 @@ function volcanoEvent(
     // correction/withdrawal arrives under a new URL and is a
     // distinct event.
     key: `volcano|${entry.source.url}`,
-    ...(names?.length ? { places: names } : {}),
-    title: prefix + title,
+    title: NATIONWIDE_SCOPE_LABEL + title,
     body: lines.join("\n"),
     source: entry.source,
     occurredAt: b.status === "withdrawn" ? b.issuedAt : b.reportDateTime,
@@ -5056,8 +4819,8 @@ function volcanoEvent(
  * these events: the bulletin names municipalities, but whether
  * a registered place is inside the warned scope cannot be
  * judged from that granularity, so suppressing by place could
- * silence a volcano alert; every place is tagged with that
- * caveat instead.
+ * silence a volcano alert. Notifications explicitly mark
+ * applicability as unknown without naming registered places.
  */
 function diffVolcano(
   prev: WatchState | null,
@@ -5065,7 +4828,6 @@ function diffVolcano(
   options: {
     notifyInitial?: boolean;
     baseline?: boolean;
-    places?: RegisteredPlace[];
   } = {},
 ): WatchEvent[] {
   const baseline =
@@ -5081,12 +4843,12 @@ function diffVolcano(
     if (ageMs > VOLCANO_RETENTION_MS) continue;
     if (baseline) {
       if (options.notifyInitial) {
-        events.push(volcanoEvent(entry, data, options.places));
+        events.push(volcanoEvent(entry, data));
       }
       continue;
     }
     if (!(entry.source.url in prev!.volcano!)) {
-      events.push(volcanoEvent(entry, data, options.places));
+      events.push(volcanoEvent(entry, data));
     }
   }
   return events;
@@ -5447,14 +5209,12 @@ export function diffState(
       ? diffShortHeavyRain(prev, options.shortHeavyRain.data, {
           notifyInitial: options.notifyInitial,
           baseline: options.shortHeavyRainBaseline,
-          places,
         })
       : []),
     ...(options.volcano
       ? diffVolcano(prev, options.volcano.data, {
           notifyInitial: options.notifyInitial,
           baseline: options.volcanoBaseline,
-          places,
         })
       : []),
   ];
@@ -5597,8 +5357,7 @@ function diffQuakes(
   const events: WatchEvent[] = [];
   for (const q of quakes) {
     const base = quakeKey(q);
-    const matched = matchSeenQuake(seen, base);
-    if (matched === null) {
+    if (!seen.has(base)) {
       const event = eventFor(q);
       if (event) events.push(event);
       // A duplicate report later in the same window is a revision
@@ -5606,35 +5365,20 @@ function diffQuakes(
       seen.set(base, quakeSeverity(q));
       continue;
     }
-    // Keep the more specific (named) identity so a later report
-    // of the same minute still matches exactly one entry.
-    const canonical =
-      quakeBaseParts(base)?.named === true ? base : matched;
-    const prevSeverity = seen.get(matched) ?? null;
-    if (canonical !== matched) {
-      seen.delete(matched);
-      seen.set(canonical, prevSeverity);
-    }
+    const prevSeverity = seen.get(base) ?? null;
     // Bare legacy entry: seen at unknown severity. Suppress (no
     // flood on watcher upgrade); the next snapshot records the
     // current severity and later upgrades diff against it.
     if (prevSeverity === null) continue;
-    // A hypocenter-less report (ScalePrompt) arriving after the
-    // named report is the older stage of the same earthquake: its
-    // tsunami assessment is still "Checking" and must not read as
-    // an upgrade over the named report's settled assessment. Only
-    // its intensity can still raise the severity.
-    const severity =
-      quakeBaseParts(base)?.named === false &&
-      quakeBaseParts(matched)?.named === true
-        ? { ...quakeSeverity(q), tsunamiRank: prevSeverity.tsunamiRank }
-        : quakeSeverity(q);
-    if (isSeverityUpgrade(severity, prevSeverity)) {
+    if (isSeverityUpgrade(quakeSeverity(q), prevSeverity)) {
       const event = eventFor(q, true);
       if (event) events.push(event);
-      seen.set(canonical, {
-        scale: Math.max(prevSeverity.scale, severity.scale),
-        tsunamiRank: Math.max(prevSeverity.tsunamiRank, severity.tsunamiRank),
+      seen.set(base, {
+        scale: Math.max(prevSeverity.scale, quakeSeverity(q).scale),
+        tsunamiRank: Math.max(
+          prevSeverity.tsunamiRank,
+          quakeSeverity(q).tsunamiRank,
+        ),
       });
     }
   }
@@ -5712,55 +5456,6 @@ function isValidPendingTransition(
       t.granularity === "forecast-area" ||
       t.granularity === "municipality") &&
     warningKey(t) === t.key
-  );
-}
-
-/**
- * Shape check for a pending entry's issued-part variant (B2
- * slice 8): absent is a legacy / non-mixed entry; present must
- * ride on a mixed tsunami transition and must itself assert no
- * downgrade / partial clear, so a tampered state file cannot
- * smuggle an all-clear into the part that retries while the
- * current state is unknown. The delivered flag is only ever
- * written together with the part, and only as true.
- */
-function isValidPendingIssuedPart(
-  entry: Partial<PendingNotification>,
-  event: Partial<WatchEvent> | undefined,
-): boolean {
-  const part = entry.issuedPartEvent as Partial<WatchEvent> | undefined;
-  if (part === undefined) return entry.issuedPartDelivered === undefined;
-  const t = entry.transition;
-  if (
-    !t ||
-    t.source !== "tsunami" ||
-    t.containsDowngrade !== true ||
-    t.direction !== "issued" ||
-    (entry.issuedPartDelivered !== undefined &&
-      entry.issuedPartDelivered !== true) ||
-    typeof part !== "object" ||
-    part === null ||
-    Array.isArray(part)
-  ) {
-    return false;
-  }
-  return (
-    part.kind === "tsunami" &&
-    part.key === `${event?.key}|issued-part` &&
-    typeof part.title === "string" &&
-    part.title !== "" &&
-    typeof part.body === "string" &&
-    part.body !== "" &&
-    !tsunamiBodyHasDowngrade(part.body) &&
-    tsunamiClearTitle(part) === false &&
-    part.occurredAt === event?.occurredAt &&
-    part.urgency === event?.urgency &&
-    JSON.stringify(part.places ?? null) ===
-      JSON.stringify(event?.places ?? null) &&
-    part.municipalityUnknown === undefined &&
-    (part.locale === undefined ||
-      ["ja", "easy", "en"].includes(part.locale)) &&
-    isValidAttribution(part.source)
   );
 }
 
@@ -6198,10 +5893,6 @@ export function parseState(text: string): Result<WatchState> {
         // held at retry time for cleared events); a present-but-
         // malformed or event-inconsistent one is corrupt.
         !isValidPendingTransition(entry.transition, event) ||
-        // Absent issuedPartEvent is a legacy / non-mixed entry; a
-        // present one must be a downgrade-free issued part of
-        // this entry's mixed tsunami event, fail-closed.
-        !isValidPendingIssuedPart(entry, event) ||
         // A transition identity is only ever written together with
         // the state sequence that assigned its generation; one
         // without (or ahead of) that sequence is inconsistent.
@@ -6423,19 +6114,14 @@ export interface PollOptions {
    */
   fetchTyphoons?: () => Promise<Result<TyphoonsData>>;
   /**
-   * Injectable record short-heavy-rain fetcher; defaults to core
-   * getShortHeavyRainBulletins (nationwide, VPBS50/VPOA50 via the
-   * extra_l feed). Fetched every cycle (short-fused; no throttle
-   * beyond the watch interval floor); a failure degrades to a
-   * partial cycle and never suppresses the other sources.
+   * Explicit record short-heavy-rain diagnostics; no default fetch.
+   * An injected reader is awaited within the cycle and cannot send
+   * notifications. Prefer direct core queries for separate diagnostics.
    */
   fetchShortHeavyRain?: () => Promise<Result<ShortHeavyRainFeedRead>>;
   /**
-   * Injectable volcano fetcher; defaults to core
-   * getVolcanoObservations (nationwide, VFVO50 via the eqvol_l
-   * feed). Fetched every cycle like short-heavy-rain; a failure
-   * degrades to a partial cycle and never suppresses the other
-   * sources.
+   * Explicit volcano diagnostics; same opt-in behavior as
+   * fetchShortHeavyRain. No default fetch or notifications.
    */
   fetchVolcano?: () => Promise<Result<VolcanoObservations>>;
   /**
@@ -6471,7 +6157,7 @@ export interface SkippedNotification {
 
 /**
  * Why a pending notification was given up on this cycle:
- * "disabled-source" (tornado, still diff-only: delivery gated off),
+ * "disabled-source" (tornado, short-heavy-rain, volcano: delivery gated off),
  * "stale" (older than MAX_PENDING_AGE_MS), "superseded" (a newer
  * warning transition makes it moot), "attempts-exhausted"
  * (MAX_PENDING_ATTEMPTS reached), "queue-full" (oldest entry pushed
@@ -6602,8 +6288,7 @@ export interface PollOutcome {
    * Record short-heavy-rain check this cycle: "fetched"
    * (attempted and succeeded), "failed" (attempted and failed;
    * also in failedSources), or "not-attempted" (the cycle was
-   * skipped before fetching, e.g. invalid configuration).
-   * Fetched every cycle, so there is no throttled state.
+   * skipped before fetching, or no diagnostic fetcher was injected).
    * "failed" and "not-attempted" both mean the current state is
    * unknown from this cycle -- never read either as "no rain".
    */
@@ -6618,9 +6303,11 @@ export interface PollOutcome {
    * (modern + legacy generations); absent unless fetched.
    */
   shortHeavyRainCount?: number;
+  /** Matched documents outside this bounded read, across both formats. */
+  shortHeavyRainUnchecked?: number;
   /**
    * Volcano check this cycle, same contract as
-   * shortHeavyRainCheck: fetched every cycle, never throttled;
+   * shortHeavyRainCheck: attempted only with an injected fetcher;
    * "failed"/"not-attempted" mean unknown, never "no volcano
    * warning".
    */
@@ -6635,6 +6322,8 @@ export interface PollOutcome {
    * unless fetched.
    */
   volcanoCount?: number;
+  /** Matched documents outside this bounded read. */
+  volcanoUnchecked?: number;
   /**
   * State to persist. On "fetch-failed" this is the untouched
   * previous state; on "partial" the successful source (and pending
@@ -6956,18 +6645,10 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       TYPHOON_POLL_INTERVAL_SEC * 1000;
   const fetchTyphoons =
     options.fetchTyphoons ?? (() => getTyphoons());
-  // Short-heavy-rain and volcano are fetched nationwide every
-  // cycle, unthrottled: both are short-fused (an observed
-  // extreme-rain report; a volcano level change), so a
-  // typhoon-style delay would only postpone the alert. The
-  // watch interval floor (MIN_INTERVAL_SEC = 60s, default 300s)
-  // bounds the request rate, and core bounds each read (rain:
-  // extra_l feed + at most 8 documents; volcano: eqvol_l feed +
-  // at most 4 documents by default).
-  const fetchShortHeavyRain =
-    options.fetchShortHeavyRain ?? (() => getShortHeavyRainBulletins());
-  const fetchVolcano =
-    options.fetchVolcano ?? (() => getVolcanoObservations());
+  // Diagnostics must not add network work to operational alerts.
+  // The CLI never supplies these readers; library callers may
+  // explicitly inject them for bounded, observation-only reads.
+  const { fetchShortHeavyRain, fetchVolcano } = options;
 
   // Sources are decoupled at the promise level too: a fetcher that
   // throws/rejects (or hangs past the deadline) is that source's
@@ -7022,8 +6703,12 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     typhoonDue
       ? settleFetch("typhoons", fetchTyphoons)
       : Promise.resolve(null),
-    settleFetch("short-heavy-rain", fetchShortHeavyRain),
-    settleFetch("volcano", fetchVolcano),
+    fetchShortHeavyRain
+      ? settleFetch("short-heavy-rain", fetchShortHeavyRain)
+      : Promise.resolve(null),
+    fetchVolcano
+      ? settleFetch("volcano", fetchVolcano)
+      : Promise.resolve(null),
   ]);
   const settledValue = <T>(
     settled: PromiseSettledResult<Result<T>>,
@@ -7155,40 +6840,35 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       : typhoonsRes.ok
         ? "fetched"
         : "failed";
-  // Same for short-heavy-rain / volcano (attempted every cycle):
-  // a malformed Result is that source's fetch failure; the
-  // previous snapshot is kept (unknown, never "no rain" /
-  // "no volcano warning").
-  const shortHeavyRainResRaw = settledValue(
-    shortHeavyRainSettled,
-    "short-heavy-rain",
+  // Preserve "not attempted" separately from a failed or
+  // malformed diagnostic result.
+  const optionalDiagnostic = <T>(
+    fetcher: (() => Promise<Result<T>>) | undefined,
+    settled: PromiseSettledResult<Result<T> | null>,
+    label: string,
+    dataOk: (data: unknown) => boolean,
+  ): Result<T> | null => {
+    if (fetcher === undefined) return null;
+    const fetched = settled.status === "fulfilled"
+      ? settled.value
+      : settledValue<T>(settled, label);
+    return fetched !== null && shapeOk(fetched, dataOk)
+      ? fetched
+      : err("parse", label + " fetcher returned a malformed Result");
+  };
+  const shortHeavyRainRes = optionalDiagnostic(
+    fetchShortHeavyRain, shortHeavyRainSettled,
+    "short-heavy-rain", isShortHeavyRainFeedRead,
   );
-  const shortHeavyRainRes: Result<ShortHeavyRainFeedRead> = shapeOk(
-    shortHeavyRainResRaw,
-    isShortHeavyRainFeedRead,
-  )
-    ? (shortHeavyRainResRaw as Result<ShortHeavyRainFeedRead>)
-    : err(
-        "parse",
-        "short-heavy-rain fetcher returned a malformed Result; " +
-          "treating the record-rain state as unknown (not as no rain)",
-      );
+  const volcanoRes = optionalDiagnostic(
+    fetchVolcano, volcanoSettled, "volcano", isVolcanoObservations,
+  );
   const shortHeavyRainCheck: PollOutcome["shortHeavyRainCheck"] =
-    shortHeavyRainRes.ok ? "fetched" : "failed";
-  const volcanoResRaw = settledValue(volcanoSettled, "volcano");
-  const volcanoRes: Result<VolcanoObservations> = shapeOk(
-    volcanoResRaw,
-    isVolcanoObservations,
-  )
-    ? (volcanoResRaw as Result<VolcanoObservations>)
-    : err(
-        "parse",
-        "volcano fetcher returned a malformed Result; treating " +
-          "the volcano state as unknown (not as no volcano warning)",
-      );
-  const volcanoCheck: PollOutcome["volcanoCheck"] = volcanoRes.ok
-    ? "fetched"
-    : "failed";
+    shortHeavyRainRes === null ? "not-attempted" :
+      shortHeavyRainRes.ok ? "fetched" : "failed";
+  const volcanoCheck: PollOutcome["volcanoCheck"] =
+    volcanoRes === null ? "not-attempted" :
+      volcanoRes.ok ? "fetched" : "failed";
 
   const errors: string[] = [];
   // Error paths carry the same attribution as success paths: which
@@ -7220,13 +6900,13 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         " (台風の状態は不明であり、台風なし／接近なしではありません)",
     );
   }
-  if (!shortHeavyRainRes.ok) {
+  if (shortHeavyRainRes?.ok === false) {
     errors.push(
       `short-heavy-rain fetch failed (${shortHeavyRainRes.error.kind}): ${shortHeavyRainRes.error.message}${attempted(shortHeavyRainRes)}` +
         " (記録的短時間大雨の状態は不明であり、大雨なし／安全ではありません)",
     );
   }
-  if (!volcanoRes.ok) {
+  if (volcanoRes?.ok === false) {
     errors.push(
       `volcano fetch failed (${volcanoRes.error.kind}): ${volcanoRes.error.message}${attempted(volcanoRes)}` +
         " (噴火警報・予報の状態は不明であり、警報なし／安全ではありません)",
@@ -7239,8 +6919,8 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   if (typhoonsRes !== null && !typhoonsRes.ok) {
     failedSources.push("typhoons");
   }
-  if (!shortHeavyRainRes.ok) failedSources.push("short-heavy-rain");
-  if (!volcanoRes.ok) failedSources.push("volcano");
+  if (shortHeavyRainRes?.ok === false) failedSources.push("short-heavy-rain");
+  if (volcanoRes?.ok === false) failedSources.push("volcano");
   // A successful earlier baseline under this exact configuration
   // distinguishes "first-run typo" (halt: advancing the healthy
   // source would baseline it while the misconfigured source
@@ -7278,16 +6958,13 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   // sources (advancing them would baseline the healthy one while the
   // misconfigured one silently never works; their snapshots are kept
   // and unbaselined flags are recorded below): the tsunami,
-  // typhoon, short-heavy-rain, and volcano sources still diff,
-  // notify, and advance, because a typo'd --area must never
-  // silence those alerts.
+  // typhoon sources still notify; opt-in diagnostics can still advance.
   const configError = isConfigError(warningsRes) || isConfigError(quakesRes);
   let suppressWarningsQuakes = configError;
   if (configError) {
     errors.push(
       "configuration error in warnings/quakes fetch; those sources " +
-        "are not advanced this cycle, tsunami/typhoons/" +
-        "short-heavy-rain/volcano still diff/notify",
+        "are not advanced this cycle, tsunami/typhoons still diff/notify",
     );
   }
   // For these reasons core successfully parsed the warning bulletin
@@ -7322,10 +6999,11 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
           };
         })()
       : undefined;
-  // Every attempted source failed (a throttled typhoon check is not
-  // attempted): skip the cycle with the state untouched, including
-  // typhoonsCheckedAt, so the next cycle retries everything.
-  if (failedSources.length === (typhoonDue ? 6 : 5)) {
+  // Unscheduled sources never affect the all-failed decision.
+  // Leave state untouched when every attempted source failed.
+  const attemptedSources = 3 + Number(typhoonsRes !== null) +
+    Number(shortHeavyRainRes !== null) + Number(volcanoRes !== null);
+  if (failedSources.length === attemptedSources) {
     for (const e of errors) log(`[watch] ${e}; skipping cycle, state unchanged`);
     log(`[watch] \u203b${GENERAL_DISCLAIMER}`);
     return {
@@ -7962,7 +7640,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       options.prev.baselined?.shortHeavyRain === false)
   ) {
     shortHeavyRainBaseline = true;
-    if (shortHeavyRainRes.ok) {
+    if (shortHeavyRainRes?.ok) {
       log(
         "[watch] short-heavy-rain has no baseline yet (state " +
           "written before short-heavy-rain polling or earlier " +
@@ -7978,7 +7656,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       options.prev.baselined?.volcano === false)
   ) {
     volcanoBaseline = true;
-    if (volcanoRes.ok) {
+    if (volcanoRes?.ok) {
       log(
         "[watch] volcano has no baseline yet (state written " +
           "before volcano polling or earlier fetch failure); " +
@@ -8075,10 +7753,13 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         !typhoonsRes.ok &&
         (options.prev === null || typhoonsBaseline)));
   const shortHeavyRainUnbaselinedNext =
-    !shortHeavyRainRes.ok &&
-    (options.prev === null || shortHeavyRainBaseline);
+    shortHeavyRainRes === null
+      ? options.prev?.baselined?.shortHeavyRain === false
+      : !shortHeavyRainRes.ok && (options.prev === null || shortHeavyRainBaseline);
   const volcanoUnbaselinedNext =
-    !volcanoRes.ok && (options.prev === null || volcanoBaseline);
+    volcanoRes === null
+      ? options.prev?.baselined?.volcano === false
+      : !volcanoRes.ok && (options.prev === null || volcanoBaseline);
 
   // Merge previously seen quake keys so a quake that ages out of the
   // fetched window is not "new" again if it reappears; cap the list.
@@ -8093,9 +7774,9 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     orderedTyphoons,
     undefined,
     undefined,
-    shortHeavyRainRes.ok ? shortHeavyRainRes.data : undefined,
+    shortHeavyRainRes?.ok ? shortHeavyRainRes.data : undefined,
     options.prev?.shortHeavyRain,
-    volcanoRes.ok ? volcanoRes.data : undefined,
+    volcanoRes?.ok ? volcanoRes.data : undefined,
     options.prev?.volcano,
   );
   if (unresolvedPeerAt !== undefined) fresh.typhoonUnknownOrderObservedAt = unresolvedPeerAt;
@@ -8105,13 +7786,13 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   // Tornado is still diff-only until live notification is
   // accepted. An unrelated poll must not clear an explicitly
   // saved snapshot. Short-heavy-rain / volcano advance via
-  // snapshotState above on a successful fetch; on failure their
+  // snapshotState above on a successful opt-in fetch; otherwise their
   // previous snapshots are kept untouched below.
   if (options.prev?.tornado !== undefined) fresh.tornado = options.prev.tornado;
-  if (!shortHeavyRainRes.ok && options.prev?.shortHeavyRain !== undefined) {
+  if (!shortHeavyRainRes?.ok && options.prev?.shortHeavyRain !== undefined) {
     fresh.shortHeavyRain = options.prev.shortHeavyRain;
   }
-  if (!volcanoRes.ok && options.prev?.volcano !== undefined) {
+  if (!volcanoRes?.ok && options.prev?.volcano !== undefined) {
     fresh.volcano = options.prev.volcano;
   }
   if (!warningsUsable) fresh.warnings = options.prev?.warnings ?? {};
@@ -8305,24 +7986,9 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       }),
     );
   }
-  if (shortHeavyRainRes.ok) {
-    events.push(
-      ...diffShortHeavyRain(options.prev, shortHeavyRainRes.data, {
-        notifyInitial: options.notifyInitial,
-        baseline: shortHeavyRainBaseline,
-        places,
-      }),
-    );
-  }
-  if (volcanoRes.ok) {
-    events.push(
-      ...diffVolcano(options.prev, volcanoRes.data, {
-        notifyInitial: options.notifyInitial,
-        baseline: volcanoBaseline,
-        places,
-      }),
-    );
-  }
+  // WX-O long-feed observations intentionally do not enter the outbox.
+  // A previously unseen URL can predate a newer correction or withdrawal.
+  // Only explicit diffState callers may inspect these candidates.
 
   // Gap detection: a full window containing none of the previously
   // seen quakes means the window may have slid past unnotified
@@ -8331,30 +7997,19 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   // overlap proves continuity, so neither is a gap. Baseline cycles
   // (first run / config change) cannot judge continuity and are
   // already logged as re-baselines.
-  const prevSeen = new Map(
-    (options.prev?.quakes ?? []).map(
-      (e) => [parseSeenQuakeEntry(e).base, null] as const,
-    ),
-  );
-  // Core collapses follow-up reports of one earthquake into a
-  // single entry, so the fetched window's fullness is the report
-  // count, not the entry count. Overlap uses the same identity
-  // matching as the diff, so a ScalePrompt seen last cycle still
-  // proves continuity when only its DetailScale is in the window.
-  const fetchedReports = rawQuakes.reduce(
-    (sum, q) => sum + (q.reports ?? 1),
-    0,
+  const prevSeen = new Set(
+    (options.prev?.quakes ?? []).map((e) => parseSeenQuakeEntry(e).base),
   );
   const quakeWindowGap =
     quakesUsable &&
     options.prev !== null &&
     !quakesBaseline &&
     prevSeen.size > 0 &&
-    fetchedReports >= quakeLimit &&
-    !rawQuakes.some((q) => matchSeenQuake(prevSeen, quakeKey(q)) !== null);
+    rawQuakes.length >= quakeLimit &&
+    !rawQuakes.some((q) => prevSeen.has(quakeKey(q)));
   if (quakeWindowGap && options.prev && quakesUsable) {
     log(
-      `[watch] quake window gap possible: fetched ${fetchedReports} ` +
+      `[watch] quake window gap possible: fetched ${rawQuakes.length} ` +
         `quakes (limit ${quakeLimit}) with no overlap against the ` +
         "previous snapshot; unnotified quakes may have been missed",
     );
@@ -8380,9 +8035,6 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     WatchEvent,
     NonNullable<PendingNotification["transition"]>
   >();
-  // B2 slice 8: issued-part variant per mixed tsunami event, so
-  // a failed send queues the split alongside the full event.
-  const eventIssuedParts = new Map<WatchEvent, WatchEvent>();
   for (const event of events) {
     if (event.kind === "tsunami") {
       tsunamiTransitionSeq++;
@@ -8416,20 +8068,6 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
             : {}),
           snapshotKey: tsunamiSnapshotKey(tsunamiRes.data),
         });
-        const transition = eventTransitions.get(event);
-        if (
-          transition?.source === "tsunami" &&
-          transition.direction === "issued" &&
-          transition.containsDowngrade === true
-        ) {
-          const part = tsunamiIssuedPartEvent(
-            tsunamiRes.data,
-            event.source,
-            places,
-            event.key,
-          );
-          if (part !== undefined) eventIssuedParts.set(event, part);
-        }
       }
       continue;
     }
@@ -8532,10 +8170,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   // bound unless a re-issuance is proven.
   const pendingTsunamiVerdict = (
     entry: PendingNotification,
-  ): {
-    action: "retry" | "retry-issued-part" | "drop" | "hold";
-    reason?: string;
-  } => {
+  ): { action: "retry" | "drop" | "hold"; reason?: string } => {
     const transition =
       entry.transition?.source === "tsunami" ? entry.transition : undefined;
     const titleCleared = tsunamiClearTitle(entry.event);
@@ -8577,24 +8212,13 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         reason: "superseded by a newer tsunami transition",
       };
     }
-    // B2 slice 8: a mixed entry whose issued part has not gone
-    // out yet may deliver that part alone wherever the full
-    // event would be held for unknown current state; the
-    // downgrade part stays queued under the usual rules.
-    const issuedPartPending =
-      transition?.containsDowngrade === true &&
-      transition.direction === "issued" &&
-      entry.issuedPartEvent !== undefined &&
-      entry.issuedPartDelivered !== true;
     if (
       tsunamiRes.ok &&
       !tsunamiBaseline &&
       tsunamiRes.data.state !== "no-bulletin-in-feed"
     ) {
       if (cleared && (tsunamiRes.data.stale || tsunamiRes.data.expired)) {
-        return issuedPartPending
-          ? { action: "retry-issued-part", reason: "current tsunami bulletin is stale or expired" }
-          : { action: "hold", reason: "current tsunami bulletin is stale or expired" };
+        return { action: "hold", reason: "current tsunami bulletin is stale or expired" };
       }
       if (transition !== undefined) {
         return entry.event.key ===
@@ -8619,12 +8243,6 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         reason:
           "legacy entry without transition generation; " +
           "its place in the transition order is unproven",
-      };
-    }
-    if (issuedPartPending) {
-      return {
-        action: "retry-issued-part",
-        reason: "current tsunami state unknown",
       };
     }
     return cleared
@@ -8746,10 +8364,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
 
   const pendingTransitionVerdict = (
     entry: PendingNotification,
-  ): {
-    action: "retry" | "retry-issued-part" | "drop" | "hold";
-    reason?: string;
-  } => {
+  ): { action: "retry" | "drop" | "hold"; reason?: string } => {
     if (entry.event.kind === "tsunami") {
       return pendingTsunamiVerdict(entry);
     }
@@ -8922,15 +8537,12 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
 
   // Retry the outbox first (oldest first) so a recovered sink receives
   // events in the order they happened, before this cycle's new events.
-  // Tornado is still diff-only: a state file saved by a preview
-  // build or a diff consumer can contain tornado events even
-  // though normal polling does not emit them. Suppress their
-  // retries as well: neither --notify-initial nor --dry-run may
-  // turn a diff-only source into a delivery attempt.
-  // Short-heavy-rain / volcano notifications are live, so their
-  // pending entries retry like any other source's.
+  // Preview/diff consumers can leave outbox entries even for sources
+  // with delivery disabled. Filter before dry-run and before any send.
   const carried = (options.prev?.pending ?? []).filter((entry) => {
-    if (entry.event.kind !== "tornado") {
+    if (entry.event.kind !== "tornado" &&
+        entry.event.kind !== "short-heavy-rain" &&
+        entry.event.kind !== "volcano") {
       return true;
     }
     if (!options.dryRun) recordDrop("disabled-source");
@@ -8965,10 +8577,6 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         continue;
       }
       const resolution = resolvePendingSink(entry, options.sinks);
-      const drySendEvent =
-        verdict.action === "retry-issued-part"
-          ? (entry.issuedPartEvent as WatchEvent)
-          : entry.event;
       if (resolution.kind === "held") {
         log(
           `[watch] (dry-run) would hold pending notification for sink ` +
@@ -8985,21 +8593,17 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
             `${entry.sink} (sink not configured this run): ` +
             `"${entry.event.title}"`,
         );
-      } else if (wouldSkip(resolution.sink, drySendEvent)) {
-        recordSkipped(entry.sink, drySendEvent);
+      } else if (wouldSkip(resolution.sink, entry.event)) {
+        recordSkipped(entry.sink, entry.event);
         log(
           `[watch] (dry-run) would skip pending notification for sink ` +
             `${entry.sink} (below its min-urgency filter): ` +
-            `"${drySendEvent.title}"`,
+            `"${entry.event.title}"`,
         );
       } else {
         log(
           `[watch] (dry-run) would retry pending notification for sink ` +
-            `${entry.sink}: "${drySendEvent.title}"` +
-            (verdict.action === "retry-issued-part"
-              ? ` (issued part only; the downgrade part stays held: ` +
-                `${verdict.reason})`
-              : ""),
+            `${entry.sink}: "${entry.event.title}"`,
         );
       }
     }
@@ -9062,33 +8666,9 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         continue;
       }
       const sink = resolution.sink;
-      const issuedPartOnly = verdict.action === "retry-issued-part";
-      const sendEvent = issuedPartOnly
-        ? (entry.issuedPartEvent as WatchEvent)
-        : entry.event;
-      const error = await trySend(sink, sendEvent);
-      if (error === "skipped") recordSkipped(entry.sink, sendEvent);
+      const error = await trySend(sink, entry.event);
+      if (error === "skipped") recordSkipped(entry.sink, entry.event);
       if (error === null || error === "skipped") {
-        if (issuedPartOnly) {
-          // The issuance side is out; the full mixed event stays
-          // queued until the same bulletin is proven still in
-          // force (or superseded / stale-dropped). The part is
-          // marked so it is never sent twice, and no attempt is
-          // charged for the held remainder.
-          pending.push({ ...entry, issuedPartDelivered: true });
-          heldUnknown++;
-          heldUnknownSinks.add(entry.sink);
-          log(
-            error === "skipped"
-              ? `[watch] pending issued part skipped for sink ${entry.sink} ` +
-                `(below its min-urgency filter): "${sendEvent.title}"; ` +
-                `the downgrade part stays held (${verdict.reason})`
-              : `[watch] pending issued part delivered to sink ${entry.sink}: ` +
-                `"${sendEvent.title}"; the downgrade part stays held ` +
-                `(${verdict.reason})`,
-          );
-          continue;
-        }
         // "skipped": the operator raised this sink's minUrgency after
         // the event was queued; drop it from the outbox, but say so
         // instead of claiming delivery.
@@ -9109,18 +8689,18 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         continue;
       }
       const attempts = entry.attempts + 1;
-      sinkFailures.push({ sink: entry.sink, eventTitle: sendEvent.title, error });
+      sinkFailures.push({ sink: entry.sink, eventTitle: entry.event.title, error });
       if (attempts >= MAX_PENDING_ATTEMPTS) {
         recordDrop("attempts-exhausted");
         log(
           `[watch] giving up on notification to sink ${entry.sink} ` +
-          `"${sendEvent.title}" after ${attempts} attempts: ${error}`,
+          `"${entry.event.title}" after ${attempts} attempts: ${error}`,
         );
       } else {
         pending.push({ ...entry, attempts, lastError: error });
         log(
           `[watch] sink ${entry.sink} retry ${attempts}/${MAX_PENDING_ATTEMPTS} ` +
-          `failed for "${sendEvent.title}": ${error}; will retry next cycle`,
+          `failed for "${entry.event.title}": ${error}; will retry next cycle`,
         );
       }
     }
@@ -9216,7 +8796,6 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
           entry.transition?.generation === transition?.generation,
       );
       if (!duplicate) {
-        const issuedPartEvent = eventIssuedParts.get(event);
         pending.push({
           sink: sink.name,
           ...(sink.destinationId !== undefined
@@ -9224,7 +8803,6 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
             : {}),
           ...(transition !== undefined ? { transition } : {}),
           event,
-          ...(issuedPartEvent !== undefined ? { issuedPartEvent } : {}),
           attempts: error === deferred ? 0 : 1,
           firstFailedAt: now.toISOString(),
           lastError: reason,
@@ -9270,10 +8848,10 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       ...(quakesUsable ? { quakes: quakesRes.source } : {}),
       ...(tsunamiRes.ok ? { tsunami: tsunamiRes.source } : {}),
       ...(typhoonsRes?.ok ? { typhoons: typhoonsRes.source } : {}),
-      ...(shortHeavyRainRes.ok
+      ...(shortHeavyRainRes?.ok
         ? { shortHeavyRain: shortHeavyRainRes.source }
         : {}),
-      ...(volcanoRes.ok ? { volcano: volcanoRes.source } : {}),
+      ...(volcanoRes?.ok ? { volcano: volcanoRes.source } : {}),
     },
     ...(tsunamiRes.ok ? { tsunamiState: tsunamiRes.data.state } : {}),
     typhoonCheck,
@@ -9288,18 +8866,22 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         }
       : {}),
     shortHeavyRainCheck,
-    ...(shortHeavyRainRes.ok
+    ...(shortHeavyRainRes?.ok
       ? {
           shortHeavyRainState: shortHeavyRainRes.data.state,
+          shortHeavyRainUnchecked: shortHeavyRainRes.data.uncheckedEntries +
+            shortHeavyRainRes.data.uncheckedLegacyEntries,
           shortHeavyRainCount:
             shortHeavyRainRes.data.bulletins.length +
             shortHeavyRainRes.data.legacyBulletins.length,
         }
       : {}),
     volcanoCheck,
-    ...(volcanoRes.ok
+    ...(volcanoRes?.ok
       ? {
           volcanoState: volcanoRes.data.state,
+          volcanoUnchecked: volcanoRes.data.matchingDocuments -
+            volcanoRes.data.documentsFetched,
           volcanoCount: volcanoRes.data.bulletins.length,
         }
       : {}),
@@ -9512,6 +9094,7 @@ export async function watchLoop(
         `short-heavy-rain=${outcome.shortHeavyRainCheck === "fetched" ? `${outcome.shortHeavyRainState}(bulletins=${outcome.shortHeavyRainCount})` : outcome.shortHeavyRainCheck} ` +
         `volcano=${outcome.volcanoCheck === "fetched" ? `${outcome.volcanoState}(bulletins=${outcome.volcanoCount})` : outcome.volcanoCheck} ` +
         `events=${outcome.events.length}` +
+        ` (short-heavy-rain/volcano: diagnostics opt-in, notifications off; unchecked=${outcome.shortHeavyRainUnchecked ?? "unknown"}/${outcome.volcanoUnchecked ?? "unknown"})` +
         `${outcome.typhoonsStaleOnly ? " (typhoons stale-only; current state unknown)" : ""}` +
         `${outcome.typhoonsUncheckedSlots?.length ? ` (typhoon coverage incomplete: ${outcome.typhoonsUncheckedSlots.join(",")})` : ""}` +
         `${outcome.pendingNotifications ? ` pending=${outcome.pendingNotifications}` : ""}` +

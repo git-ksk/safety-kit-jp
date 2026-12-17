@@ -132,10 +132,9 @@ const okVolcano = (data = noVolcanoData) => async () => ({
     retrievedAt: "2026-12-09T00:05:00.000Z",
   },
 });
-// pollOnce/watchLoop now also fetch tsunami, (throttled)
-// typhoons, short-heavy-rain, and volcano by default; existing
-// tests stay offline by injecting no-bulletin fetchers unless a
-// test overrides them explicitly.
+// Stub the operational tsunami/typhoon sources. Historical fixtures
+// also inject explicit no-bulletin WX-O diagnostics by default;
+// tests of the production defaults call pollOnceRaw/watchLoopRaw.
 const pollOnce = (options) =>
   pollOnceRaw({
     fetchTsunami: okTsunami(),
@@ -216,32 +215,37 @@ test("diff: new warning, cleared warning, new quake, no change", () => {
   assert.match(events[1].title, /続報・引き上げ/);
 });
 
-test("diff: ScalePrompt seen first, named follow-up is not a new quake", () => {
-  const prompt = {
-    time: quake1.time,
-    maxScale: 30,
-    maxScaleLabel: "震度3",
-    tsunami: "Checking",
-    issueType: "ScalePrompt",
-  };
-  const prev = snapshotState([], [prompt]);
-  // DetailScale of the same minute names the hypocenter: same
-  // earthquake, no severity upgrade (Checking -> None), no event.
-  assert.deepEqual(diffState(prev, [], [quake1], sources), []);
-  // A scale upgrade in the follow-up still re-notifies as revised.
-  const upgraded = { ...quake1, maxScale: 50, maxScaleLabel: "震度5強" };
-  const events = diffState(prev, [], [upgraded], sources);
-  assert.deepEqual(events.map((e) => e.kind), ["quake-new"]);
-  assert.match(events[0].title, /続報・引き上げ/);
-  // The reverse order (named seen, prompt later) also matches.
-  const prevNamed = snapshotState([], [quake1]);
-  assert.deepEqual(diffState(prevNamed, [], [prompt], sources), []);
-  // Two distinct named quakes in the minute: an unattributable
-  // prompt is not suppressed by guessing which one it belongs to.
-  const other = { ...quake1, hypocenterName: "熊本県熊本地方", lat: 32.5, lon: 130.6 };
-  const prevTwo = snapshotState([], [quake1, other]);
-  const ambiguous = diffState(prevTwo, [], [prompt], sources);
-  assert.deepEqual(ambiguous.map((e) => e.kind), ["quake-new"]);
+test("quake metadata does not rebaseline persisted physical keys, replay old alerts, or hide a new one", async () => {
+  const historical = { ...quake1, maxScale: 45, maxScaleLabel: "震度5弱", tsunami: "Warning" };
+  const oldKey = `${historical.time}|${historical.hypocenterName}|${historical.lat}|${historical.lon}`;
+  const legacy = parseState(JSON.stringify({
+    version: 1, updatedAt: "2026-12-09T00:00:00.000Z",
+    config: {}, warnings: {}, quakes: [oldKey],
+  }));
+  assert.equal(legacy.ok, true);
+  const newReport = { ...historical, time: "2026/12/09 09:01:00", hypocenterName: "相模湾", lat: 35.1,
+    issueType: "DetailScale", issuedAt: "2026/12/09 09:02:00" };
+  const oldReportWithMetadata = { ...historical, issueType: "DetailScale", issuedAt: undefined };
+  const sent = [];
+  const run = (prev, fetchQuakes) => pollOnce({
+    prev, fetchQuakes, quakeLimit: 2, fetchWarnings: okWarnings([]),
+    sinks: [createStdoutSink((line) => sent.push(line))], log: () => {},
+  });
+  const failed = await run(legacy.data, async () => ({
+    ok: false, error: { kind: "network", message: "unavailable" },
+  }));
+  assert.equal(failed.status, "partial");
+  assert.deepEqual(failed.nextState.quakes, [oldKey]);
+  const empty = await run(failed.nextState, okQuakes([]));
+  assert.deepEqual(empty.nextState.quakes, [oldKey]);
+  const recovered = await run(empty.nextState, okQuakes([newReport, oldReportWithMetadata]));
+  assert.equal(recovered.quakeWindowGap, false);
+  assert.equal(recovered.configChanged, false);
+  assert.deepEqual(recovered.events.map(e => e.kind), ["quake-new"]);
+  assert.equal(recovered.events[0].urgency, "critical");
+  assert.match(recovered.events[0].body, /相模湾.*津波警報/);
+  assert.equal(sent.length, 1);
+  assert.equal((await run(recovered.nextState, okQuakes([newReport, oldReportWithMetadata]))).events.length, 0);
 });
 
 test("state persistence round-trip and fail-closed parsing", async () => {
@@ -5814,7 +5818,7 @@ test("short-heavy-rain diff: new, correction, cancellation notify once; absence 
   });
   events = diffState(active, [], [], sources, rainOpt(rainData([correction])));
   assert.equal(events.length, 1);
-  assert.match(events[0].title, /^訂正: 気象防災速報（記録的短時間大雨）/);
+  assert.match(events[0].title, /^【全国取得・地点該当未判定】訂正: 気象防災速報（記録的短時間大雨）/);
   assert.match(events[0].body, /訂正電文を確認しました/);
   const corrected = snapshotRainState(
     rainData([correction]),
@@ -5844,7 +5848,7 @@ test("short-heavy-rain diff: new, correction, cancellation notify once; absence 
   );
   assert.equal(events.length, 1);
   assert.equal(events[0].urgency, "quiet");
-  assert.match(events[0].title, /^取消: 気象防災速報（記録的短時間大雨）$/);
+  assert.match(events[0].title, /^【全国取得・地点該当未判定】取消: 気象防災速報（記録的短時間大雨）$/);
   assert.match(events[0].body, /取消は安全・降雨の終了・警報の解除を意味しません/);
   assert.doesNotMatch(events[0].body, /安全です|降雨は終了しました|解除されました/);
   const cancelled = snapshotRainState(
@@ -5988,7 +5992,7 @@ test("short-heavy-rain snapshot: incomplete reads retain; bounded pruning cannot
   assert.ok(cappedFresh.shortHeavyRain[freshOldest.source.url]);
 });
 
-test("short-heavy-rain diff: places are tagged, never filtered", () => {
+test("short-heavy-rain diff: nationwide notice does not imply place applicability", () => {
   const empty = snapshotRainState(rainData());
   const places = [{ name: "自宅", lat: 35.44, lon: 139.64, area: "神奈川" }];
   const events = diffState(empty, [], [], sources, {
@@ -5996,7 +6000,9 @@ test("short-heavy-rain diff: places are tagged, never filtered", () => {
     ...rainOpt(rainData([modernRainBulletin()])),
   });
   assert.equal(events.length, 1);
-  assert.deepEqual(events[0].places, ["自宅"]);
+  assert.equal(events[0].places, undefined);
+  assert.match(events[0].title, /^【全国取得・地点該当未判定】/);
+  assert.doesNotMatch(events[0].title + events[0].body, /自宅/);
   assert.match(events[0].body, /登録地点で絞り込まず通知しています/);
   assert.doesNotMatch(events[0].body, /35\.44|139\.64/);
 });
@@ -6136,7 +6142,7 @@ test("short-heavy-rain diff: legacy state baselines; malformed data/state fail c
   assert.equal(parseState(serializeState(withPending)).ok, true);
 });
 
-test("normal poll retries short-heavy-rain pending, drops diff-only tornado", async () => {
+test("normal poll blocks pending rain and tornado but retries other alerts", async () => {
   const tornado = tornadoData([tornadoBulletin()]);
   const rain = rainData([modernRainBulletin()]);
   const [tornadoEvent] = diffState(null, [], [], sources, {
@@ -6171,18 +6177,15 @@ test("normal poll retries short-heavy-rain pending, drops diff-only tornado", as
     assert.ok(outcome.events.every((e) => e.kind !== "tornado" && e.kind !== "short-heavy-rain"));
     assert.deepEqual(outcome.nextState.tornado, prev.tornado);
     assert.deepEqual(outcome.nextState.shortHeavyRain, prev.shortHeavyRain);
-    // Only the tornado entry is a disabled source now;
-    // short-heavy-rain delivery is live, so its pending entry
-    // retries like any other source's.
-    assert.equal(logs.filter((line) => line.includes("pending notification for disabled source")).length, 1);
-    assert.equal(logs.filter((line) => line.includes("would retry pending notification")).length, dryRun ? 2 : 0);
+    assert.equal(logs.filter((line) => line.includes("pending notification for disabled source")).length, 2);
+    assert.equal(logs.filter((line) => line.includes("would retry pending notification")).length, dryRun ? 1 : 0);
     if (dryRun) assert.equal(sent.length, 0);
     else {
       assert.ok(sent.some((line) => line.includes(ordinaryEvent.title)));
-      assert.ok(sent.some((line) => line.includes(rainEvent.title)));
+      assert.ok(sent.every((line) => !line.includes(rainEvent.title)));
       assert.ok(sent.every((line) => !line.includes(tornadoEvent.title)));
-      assert.equal(outcome.droppedNotifications, 1);
-      assert.equal(outcome.droppedNotificationsByReason["disabled-source"], 1);
+      assert.equal(outcome.droppedNotifications, 2);
+      assert.equal(outcome.droppedNotificationsByReason["disabled-source"], 2);
       assert.equal(droppedReasonSum(outcome), outcome.droppedNotifications);
     }
     if (dryRun) {
@@ -6293,7 +6296,7 @@ test("volcano diff: baseline silent unless notifyInitial; snapshot round-trips",
   assert.equal(events.length, 1);
   assert.equal(events[0].kind, "volcano");
   assert.equal(events[0].urgency, "normal");
-  assert.match(events[0].title, /^噴火警報・予報: 浅間山 レベル３（入山規制）$/);
+  assert.match(events[0].title, /^【全国取得・地点該当未判定】噴火警報・予報: 浅間山 レベル３（入山規制）$/);
   assert.match(events[0].body, /対象火山: 浅間山（306） \/ 区分: レベル３（入山規制）（コード13）/);
   assert.match(events[0].body, /前回区分: レベル２（火口周辺規制）（コード12）/);
   assert.match(events[0].body, /対象市町村等（2件）: 群馬県嬬恋村（火口周辺警報：入山規制等）、長野県小諸市（噴火予報）/);
@@ -6354,7 +6357,7 @@ test("volcano diff: new, correction, withdrawal notify once; absence never does"
   });
   events = diffState(active, [], [], sources, volcanoOpt(volcanoData([correction])));
   assert.equal(events.length, 1);
-  assert.match(events[0].title, /^訂正: 噴火警報・予報: 浅間山/);
+  assert.match(events[0].title, /^【全国取得・地点該当未判定】訂正: 噴火警報・予報: 浅間山/);
   assert.match(events[0].body, /訂正電文を確認しました/);
   const corrected = snapshotVolcanoState(
     volcanoData([correction]),
@@ -6378,7 +6381,7 @@ test("volcano diff: new, correction, withdrawal notify once; absence never does"
   events = diffState(corrected, [], [], sources, volcanoOpt(volcanoData([withdrawn])));
   assert.equal(events.length, 1);
   assert.equal(events[0].urgency, "quiet");
-  assert.match(events[0].title, /^噴火警報・予報電文の取消確認: イベント306$/);
+  assert.match(events[0].title, /^【全国取得・地点該当未判定】噴火警報・予報電文の取消確認: イベント306$/);
   assert.match(events[0].body, /取消電文を確認しました/);
   assert.match(events[0].body, /現在の警戒状態を示すものではありません/);
   assert.doesNotMatch(events[0].title + events[0].body, /警報解除|安全|終了/);
@@ -6512,7 +6515,7 @@ test("volcano snapshot: incomplete reads retain; bounded pruning cannot re-notif
   assert.ok(cappedFresh.volcano[freshOldest.source.url]);
 });
 
-test("volcano diff: urgency from kind name only; places tagged, never filtered", () => {
+test("volcano diff: urgency from kind name only; no implied place applicability", () => {
   const empty = snapshotVolcanoState(volcanoData());
   const cases = [
     ["レベル５（避難）", "15", "critical"],
@@ -6544,8 +6547,10 @@ test("volcano diff: urgency from kind name only; places tagged, never filtered",
     ...volcanoOpt(volcanoData([volcanoEntry()])),
   });
   assert.equal(events.length, 1);
-  assert.deepEqual(events[0].places, ["自宅", "実家"]);
-  assert.match(events[0].body, /登録地点で絞り込まず全地点宛てに通知しています/);
+  assert.equal(events[0].places, undefined);
+  assert.match(events[0].title, /^【全国取得・地点該当未判定】/);
+  assert.doesNotMatch(events[0].title + events[0].body, /自宅|実家/);
+  assert.match(events[0].body, /登録地点で絞り込まず通知しています/);
   assert.doesNotMatch(events[0].body, /35\.44|139\.64|36\.4|138\.5/);
 });
 
@@ -6711,7 +6716,7 @@ test("volcano diff: legacy state baselines; malformed data/state fail closed", (
   assert.equal(parseState(serializeState(withPending)).ok, true);
 });
 
-test("normal poll delivers pending volcano events (no longer diff-only)", async () => {
+test("normal poll blocks pending volcano but retries other alerts", async () => {
   const data = volcanoData([volcanoEntry()]);
   const [volcanoEvent] = diffState(null, [], [], sources, {
     notifyInitial: true, ...volcanoOpt(data),
@@ -6742,24 +6747,22 @@ test("normal poll delivers pending volcano events (no longer diff-only)", async 
     assert.deepEqual(outcome.nextState.volcano, prev.volcano);
     assert.equal(
       logs.filter((line) => line.includes("pending notification for disabled source")).length,
-      0,
+      1,
     );
     if (dryRun) assert.equal(sent.length, 0);
     else {
       assert.ok(sent.some((line) => line.includes(ordinaryEvent.title)));
-      assert.ok(sent.some((line) => line.includes(volcanoEvent.title)));
-      assert.equal(outcome.droppedNotifications, 0);
+      assert.ok(sent.every((line) => !line.includes(volcanoEvent.title)));
+      assert.equal(outcome.droppedNotificationsByReason["disabled-source"], 1);
     }
   }
 });
 
 
 // --- WX-O: pollOnce wiring for short-heavy-rain / volcano ---
-// Both are fetched every cycle (short-fused, no typhoon-style
-// throttle), decoupled like tsunami: a failure is a partial
-// cycle with the previous snapshot kept, never "no rain /
-// no volcano warning / safe". First fetch (or a state written
-// before polling) baselines silently unless notifyInitial.
+// With explicit readers, failed observations keep the previous
+// snapshot (partial), never "no rain / no volcano warning / safe".
+// Default operational watches never invoke either reader.
 
 const wxoBase = {
   fetchWarnings: okWarnings([]),
@@ -6774,7 +6777,52 @@ const volcanoFetch = (data) => async () => ({
   ok: true, data, source: volcanoFeedSource,
 });
 
-test("WX-O pollOnce: baseline silent, then new rain/volcano bulletins notify once", async () => {
+test("default pollOnce makes no WX-O requests and still delivers notifications", async (t) => {
+  const network = t.mock.method(globalThis, "fetch", async () => {
+    throw new Error("unexpected real source default");
+  });
+  const sent = [];
+  const outcome = await pollOnceRaw({
+    ...wxoBase,
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchTsunami: okTsunami(),
+    fetchTyphoons: okTyphoons(),
+    prev: null,
+    now: () => new Date(warnSource.publishedAt),
+    notifyInitial: true,
+    sinks: [createStdoutSink((line) => sent.push(line))],
+  });
+  assert.equal(network.mock.callCount(), 0);
+  assert.equal(outcome.status, "ok");
+  assert.deepEqual(outcome.failedSources, []);
+  assert.equal(outcome.shortHeavyRainCheck, "not-attempted");
+  assert.equal(outcome.volcanoCheck, "not-attempted");
+  assert.equal(outcome.nextState.shortHeavyRain, undefined);
+  assert.equal(outcome.nextState.volcano, undefined);
+  assert.ok(sent.some((line) => line.includes("大雨警報")));
+});
+
+test("default pollOnce rejects a cycle if every operational source fails", async () => {
+  const fail = async () => ({
+    ok: false, error: { kind: "network", message: "offline fixture" },
+  });
+  const outcome = await pollOnceRaw({
+    ...wxoBase,
+    fetchWarnings: fail,
+    fetchQuakes: fail,
+    fetchTsunami: fail,
+    fetchTyphoons: fail,
+    prev: null,
+    sinks: [],
+  });
+  assert.equal(outcome.status, "fetch-failed");
+  assert.deepEqual(outcome.failedSources, ["warnings", "quakes", "tsunami", "typhoons"]);
+  assert.equal(outcome.shortHeavyRainCheck, "not-attempted");
+  assert.equal(outcome.volcanoCheck, "not-attempted");
+  assert.equal(outcome.nextState, null);
+});
+
+test("WX-O pollOnce: new rain/volcano bulletins advance observations only", async () => {
   const sent = [];
   const sinks = [createStdoutSink((line) => sent.push(line))];
   const rain1 = rainData([modernRainBulletin()]);
@@ -6807,7 +6855,7 @@ test("WX-O pollOnce: baseline silent, then new rain/volcano bulletins notify onc
   assert.deepEqual(second.events, []);
   assert.equal(sent.length, 0);
 
-  // New bulletins (new URLs) notify once each and are delivered.
+  // New URLs are observed but are not suitable for live delivery.
   const rain2 = rainData([modernRainBulletin({
     issuedAt: "2026-12-12T12:30:00+09:00",
     transmittedAt: "2026-12-12T03:31:00Z",
@@ -6826,15 +6874,15 @@ test("WX-O pollOnce: baseline silent, then new rain/volcano bulletins notify onc
   })]);
   const third = await pollOnce({
     ...wxoBase, prev: second.nextState, sinks,
+    places: [{ name: "自宅", lat: 35.44, lon: 139.64, area: "神奈川" }],
     now: () => new Date("2026-12-12T03:35:00.000Z"),
     fetchShortHeavyRain: rainFetch(rain2),
     fetchVolcano: volcanoFetch(volc2),
   });
-  assert.deepEqual(
-    third.events.map((e) => e.kind).sort(),
-    ["short-heavy-rain", "volcano"],
-  );
-  assert.equal(sent.length, 2);
+  assert.deepEqual(third.events, []);
+  assert.equal(sent.length, 0);
+  assert.equal(third.shortHeavyRainCount, 1);
+  assert.equal(third.volcanoCount, 1);
   assert.equal(third.pendingNotifications, 0);
 });
 
@@ -6846,10 +6894,8 @@ test("WX-O pollOnce: notifyInitial and legacy state baseline", async () => {
     fetchShortHeavyRain: rainFetch(rain),
     fetchVolcano: volcanoFetch(volc),
   });
-  assert.deepEqual(
-    initial.events.map((e) => e.kind).sort(),
-    ["short-heavy-rain", "volcano"],
-  );
+  assert.deepEqual(initial.events, []);
+  assert.equal(initial.pendingNotifications, 0);
 
   // State written before polling (no rain/volcano snapshots):
   // first fetch baselines silently and logs it, no flood.
@@ -6868,7 +6914,7 @@ test("WX-O pollOnce: notifyInitial and legacy state baseline", async () => {
   assert.equal(Object.keys(upgraded.nextState.volcano).length, 1);
 });
 
-test("WX-O pollOnce: one source failing is partial, the other still notifies", async () => {
+test("WX-O pollOnce: one source failing is partial, the other still advances its snapshot", async () => {
   const base = await pollOnce({
     ...wxoBase, prev: null, sinks: [],
     fetchShortHeavyRain: rainFetch(rainData()),
@@ -6884,7 +6930,7 @@ test("WX-O pollOnce: one source failing is partial, the other still notifies", a
   assert.deepEqual(rainDown.failedSources, ["short-heavy-rain"]);
   assert.equal(rainDown.shortHeavyRainCheck, "failed");
   assert.equal(rainDown.shortHeavyRainState, undefined);
-  assert.deepEqual(rainDown.events.map((e) => e.kind), ["volcano"]);
+  assert.deepEqual(rainDown.events, []);
   assert.match(rainDown.errors[0], /short-heavy-rain fetch failed/);
   assert.match(rainDown.errors[0], /大雨なし／安全ではありません/);
   // Failed source snapshot kept; healthy source advanced.
@@ -6900,7 +6946,7 @@ test("WX-O pollOnce: one source failing is partial, the other still notifies", a
   assert.equal(volcDown.status, "partial");
   assert.deepEqual(volcDown.failedSources, ["volcano"]);
   assert.equal(volcDown.volcanoCheck, "failed");
-  assert.deepEqual(volcDown.events.map((e) => e.kind), ["short-heavy-rain"]);
+  assert.deepEqual(volcDown.events, []);
   assert.match(volcDown.errors[0], /volcano fetch failed/);
   assert.match(volcDown.errors[0], /警報なし／安全ではありません/);
   assert.deepEqual(volcDown.nextState.volcano, rainDown.nextState.volcano);
@@ -6945,45 +6991,34 @@ test("WX-O pollOnce: first-run failure baselines silently on recovery", async ()
   assert.equal(Object.keys(recovered.nextState.volcano).length, 1);
 });
 
-test("WX-O pollOnce: sink failure queues rain/volcano, retry delivers once", async () => {
-  const base = await pollOnce({
-    ...wxoBase, prev: null, sinks: [],
-    fetchShortHeavyRain: rainFetch(rainData()),
-    fetchVolcano: volcanoFetch(volcanoData()),
+test("WX-O pollOnce: incomplete history never reaches the outbox, even on initial or repeated reads", async () => {
+  const rain = rainData([modernRainBulletin()], [legacyRainBulletin()], {
+    matchingEntries: 3, fetched: 1, uncheckedEntries: 2,
+    legacyMatchingEntries: 2, legacyFetched: 1, uncheckedLegacyEntries: 1,
+    unsupportedLegacyEntries: 1,
   });
-  let fail = true;
-  const sent = [];
-  const sink = {
-    name: "flaky",
-    send: async (event) => {
-      if (fail) return { ok: false, error: "down" };
-      sent.push(event.kind);
-      return { ok: true };
-    },
-  };
-  const rain = rainData([modernRainBulletin()]);
-  const volc = volcanoData([volcanoEntry()]);
-  const first = await pollOnce({
-    ...wxoBase, prev: base.nextState, sinks: [sink],
-    fetchShortHeavyRain: rainFetch(rain),
-    fetchVolcano: volcanoFetch(volc),
+  const volc = volcanoData([volcanoEntry()], {
+    matchingDocuments: 5, documentsFetched: 1, truncated: true,
   });
-  assert.equal(first.events.length, 2);
-  assert.equal(first.pendingNotifications, 2);
-  assert.equal(first.droppedNotifications, 0);
-
-  fail = false;
-  const second = await pollOnce({
-    ...wxoBase, prev: first.nextState, sinks: [sink],
-    fetchShortHeavyRain: rainFetch(rain),
-    fetchVolcano: volcanoFetch(volc),
-  });
-  // No new events (same bulletins), pending delivered, none dropped.
-  assert.deepEqual(second.events, []);
-  assert.deepEqual(sent.sort(), ["short-heavy-rain", "volcano"]);
-  assert.equal(second.pendingNotifications, 0);
-  assert.equal(second.droppedNotifications, 0);
-  assert.equal(second.droppedNotificationsByReason["disabled-source"], 0);
+  const attempts = [];
+  const sink = { name: "flaky", send: async (event) => {
+    attempts.push(event.kind);
+    return { ok: false, error: "down" };
+  } };
+  let prev = null;
+  for (const dryRun of [true, false, false]) {
+    const outcome = await pollOnce({
+      ...wxoBase, prev, sinks: [sink], dryRun, notifyInitial: true,
+      fetchShortHeavyRain: rainFetch(rain), fetchVolcano: volcanoFetch(volc),
+    });
+    assert.equal(outcome.status, "ok");
+    assert.equal(outcome.shortHeavyRainUnchecked, 3);
+    assert.equal(outcome.volcanoUnchecked, 4);
+    assert.deepEqual(outcome.events, []);
+    assert.deepEqual(attempts, []);
+    assert.equal(outcome.pendingNotifications, 0);
+    if (!dryRun) prev = parseState(serializeState(outcome.nextState)).data;
+  }
 });
 
 // B1: a cleared warning needs a comparable newer bulletin proving
@@ -8336,7 +8371,7 @@ const b2TsunamiMixed = (hour) =>
     },
   });
 
-test("B2 tsunami: mixed pending delivers issued part on unknown, full once on recovery", async () => {
+test("B2 tsunami: mixed downgrade+escalation pending is held on unknown, delivered once on recovery", async () => {
   const { sink, delivered } = b2Sink();
   const base = await b2TsunamiCycle(null, sink, b2TsunamiMixedBase("10"), "01");
   assert.deepEqual(delivered, []);
@@ -8351,123 +8386,74 @@ test("B2 tsunami: mixed pending delivers issued part on unknown, full once on re
   assert.equal(transition.direction, "issued");
   assert.equal(transition.containsDowngrade, true);
   assert.equal(mixed.nextState.pending[0].attempts, 1);
-  // B2 slice 8: the queued entry carries an issued-part variant
-  // with no downgrade wording.
-  const issuedPart = mixed.nextState.pending[0].issuedPartEvent;
-  assert.match(issuedPart.title, /大津波警報: 宮城県（発表・継続中の予報区のみ）/);
-  assert.doesNotMatch(issuedPart.body, /岩手県|引き下げ・一部解除:|対象縮小:/);
-  assert.match(issuedPart.body, /発表・継続中の予報区のみを再送/);
 
-  // Current state unknown (fetch failure): only the issued part
-  // goes out, once; the full mixed event (with the partial
-  // clear) stays queued, no attempt charged for the remainder.
+  // Current state unknown (fetch failure, then no bulletin):
+  // held like a clear -- not sent, not dropped, no attempt charged.
   sink.down = false;
   const unknown = await b2TsunamiCycle(
     mixed.nextState, sink, failFetch(), "03",
   );
-  assert.deepEqual(delivered, [
-    "大津波警報: 宮城県（発表・継続中の予報区のみ）",
-  ]);
+  assert.deepEqual(delivered, []);
   assert.equal(unknown.pendingNotifications, 1);
   assert.equal(unknown.nextState.pending[0].attempts, 1);
-  assert.equal(unknown.nextState.pending[0].issuedPartDelivered, true);
   assert.equal(unknown.droppedNotifications, 0);
-  // Still unknown (no bulletin): the part is not sent twice and
-  // the downgrade part is still not delivered.
   const gone = await b2TsunamiCycle(
     unknown.nextState, sink, noTsunamiData, "04",
   );
-  assert.equal(delivered.length, 1);
+  assert.deepEqual(delivered, []);
   assert.equal(gone.pendingNotifications, 1);
   assert.equal(gone.nextState.pending[0].attempts, 1);
 
-  // The same mixed bulletin still in force: the full event is
-  // delivered exactly once, and the persisted split survives a
-  // restart round-trip.
+  // The same mixed bulletin still in force: delivered exactly
+  // once, and the persisted flag survives a restart round-trip.
   const restored = parseState(serializeState(gone.nextState));
   assert.equal(restored.ok, true);
   assert.equal(
     restored.data.pending[0].transition.containsDowngrade, true,
   );
-  assert.equal(restored.data.pending[0].issuedPartDelivered, true);
   const recovered = await b2TsunamiCycle(
     restored.data, sink, b2TsunamiMixed("11"), "05",
   );
-  assert.equal(delivered.length, 2);
-  assert.equal(delivered[1], "大津波警報: 宮城県");
+  assert.equal(delivered.length, 1);
+  assert.match(delivered[0], /宮城県/);
   assert.equal(recovered.pendingNotifications, 0);
   const again = await b2TsunamiCycle(
     recovered.nextState, sink, b2TsunamiMixed("11"), "06",
   );
-  assert.equal(delivered.length, 2);
+  assert.equal(delivered.length, 1);
   assert.equal(again.pendingNotifications, 0);
 
-  // A malformed flag is corrupt state, fail-closed; so is an
-  // issued part smuggling downgrade wording or a malformed
-  // delivered flag.
+  // A malformed flag is corrupt state, fail-closed.
   const tampered = JSON.parse(serializeState(mixed.nextState));
   tampered.pending[0].transition.containsDowngrade = "yes";
   assert.equal(parseState(JSON.stringify(tampered)).ok, false);
-  const smuggled = JSON.parse(serializeState(mixed.nextState));
-  smuggled.pending[0].issuedPartEvent.body +=
-    "\n引き下げ・一部解除: 岩手県（津波注意報→解除）。";
-  assert.equal(parseState(JSON.stringify(smuggled)).ok, false);
-  const badFlag = JSON.parse(serializeState(mixed.nextState));
-  badFlag.pending[0].issuedPartDelivered = "yes";
-  assert.equal(parseState(JSON.stringify(badFlag)).ok, false);
 });
 
-test("B2 tsunami: issued part failure charges an attempt; supersession drops the held downgrade part", async () => {
+test("B2 tsunami: preview split fields stay inert across a restart", async () => {
   const { sink, delivered } = b2Sink();
   const base = await b2TsunamiCycle(null, sink, b2TsunamiMixedBase("10"), "01");
   sink.down = true;
   const mixed = await b2TsunamiCycle(
     base.nextState, sink, b2TsunamiMixed("11"), "02",
   );
-  assert.equal(mixed.nextState.pending[0].attempts, 1);
-
-  // Dry-run on unknown state: would retry the issued part only,
-  // sends nothing, and leaves the carried entry untouched.
-  const logs = [];
-  const dry = await b2TsunamiCycle(
-    mixed.nextState, sink, failFetch(), "03",
-    { dryRun: true, log: (line) => logs.push(line) },
-  );
-  assert.deepEqual(delivered, []);
-  assert.match(logs.join("\n"), /would retry.*発表・継続中の予報区のみ.*issued part only/);
-  assert.equal(dry.nextState.pending[0].issuedPartDelivered, undefined);
-
-  // The issued part itself fails while state is unknown: a real
-  // attempt is charged, the part stays undelivered, and the
-  // downgrade part is not sent either.
-  const partFailed = await b2TsunamiCycle(
-    mixed.nextState, sink, failFetch(), "03",
-  );
-  assert.deepEqual(delivered, []);
-  assert.equal(partFailed.pendingNotifications, 1);
-  assert.equal(partFailed.nextState.pending[0].attempts, 2);
-  assert.equal(partFailed.nextState.pending[0].issuedPartDelivered, undefined);
-  assert.equal(partFailed.sinkFailures.length, 1);
-  assert.match(partFailed.sinkFailures[0].eventTitle, /発表・継続中の予報区のみ/);
-
-  // Sink back, state still unknown: the issued part alone is
-  // delivered; then a newer bulletin (re-issuance for the
-  // downgraded coast) supersedes the held full event, so the
-  // stale partial clear is never delivered.
-  sink.down = false;
-  const partOut = await b2TsunamiCycle(
-    partFailed.nextState, sink, failFetch(), "04",
-  );
-  assert.deepEqual(delivered, [
-    "大津波警報: 宮城県（発表・継続中の予報区のみ）",
-  ]);
-  assert.equal(partOut.pendingNotifications, 1);
-  const reissued = await b2TsunamiCycle(
-    partOut.nextState, sink, b2TsunamiMixedBase("12"), "05",
-  );
-  assert.equal(reissued.pendingNotifications, 0);
-  assert.equal(reissued.droppedNotificationsByReason.superseded, 1);
-  assert.ok(!delivered.some((t) => t === "大津波警報: 宮城県"));
+  const preview = JSON.parse(serializeState(mixed.nextState));
+  const original = preview.pending[0].event;
+  preview.pending[0].issuedPartEvent = {
+    ...original,
+    key: original.key + "|issued-part",
+    title: "【遅延再送・現在不明】大津波警報: 宮城県（発表部分のみ）",
+    body: "元の発表部分のみ",
+  };
+  for (const deliveredFlag of [undefined, true]) {
+    preview.pending[0].issuedPartDelivered = deliveredFlag;
+    const loaded = parseState(JSON.stringify(preview));
+    assert.equal(loaded.ok, true);
+    sink.down = false;
+    const unknown = await b2TsunamiCycle(loaded.data, sink, failFetch(), "03");
+    assert.deepEqual(delivered, []);
+    assert.equal(unknown.pendingNotifications, 1);
+    assert.equal(unknown.nextState.pending[0].attempts, 1);
+  }
 });
 
 test("B2 tsunami: pre-flag mixed pending recognised by wording; pure issuance still retries on unknown", async () => {
@@ -8477,11 +8463,9 @@ test("B2 tsunami: pre-flag mixed pending recognised by wording; pure issuance st
   const mixed = await b2TsunamiCycle(
     base.nextState, sink, b2TsunamiMixed("11"), "02",
   );
-  // Simulate an entry queued before containsDowngrade (and the
-  // issued-part split) existed: held whole on unknown.
+  // Simulate an entry queued before containsDowngrade existed.
   const legacy = JSON.parse(serializeState(mixed.nextState));
   delete legacy.pending[0].transition.containsDowngrade;
-  delete legacy.pending[0].issuedPartEvent;
   const restored = parseState(JSON.stringify(legacy));
   assert.equal(restored.ok, true);
   sink.down = false;
@@ -8594,7 +8578,6 @@ test("B2 tsunami: pre-flag explicit clear in a row or omitted count is never ret
         ? (none ? /省略区分: 大津波警報 1件、津波なし 1件/ : /省略区分: 大津波警報 1件、解除 1件/)
         : (none ? /- 岩手県: 津波なし/ : /- 岩手県: 津波注意報解除/));
       const legacy = JSON.parse(serializeState(mixed.nextState));
-      delete legacy.pending[0].issuedPartEvent;
       if (hasIdentity) delete legacy.pending[0].transition.containsDowngrade;
       else delete legacy.pending[0].transition;
       const restored = parseState(JSON.stringify(legacy));
