@@ -627,6 +627,17 @@ watch は台風解析・予報情報（電文VPTW60〜65）もポーリングし
 暴風域に入るかどうかは判定しません）。台風取得に失敗したサイクルは
 partial として他の通知を続け、台風の状態は不明と表示します
 （台風なし／接近なしとは表示しません）。
+watch は記録的短時間大雨（気象防災速報（記録的短時間大雨）VPBS50と
+並行配信の旧形式VPOA50）と噴火警報・予報（電文VFVO50）もポーリングし、
+新規に確認した発表・訂正・取消電文を通知します（同じ電文の再取得・
+フィードからの消失では通知しません。新旧形式は同一事象か照合せず
+別電文として通知し、取消を安全・降雨終了・警報解除とは表示しません）。
+どちらも速報性が高いため台風のような間引きはせず毎サイクル取得します
+（間隔の下限60秒・既定5分が取得頻度の配慮です）。全国一律に監視し、
+--area / --municipality / --place では絞り込みません。取得に失敗した
+サイクルは partial として他の通知を続け、状態は不明と表示します
+（雨なし／警報なし／安全とは表示しません）。対応前の状態ファイルは
+初回取得で静かにベースラインします。
 watch の --min-scale は地震通知の最小震度です。震度1〜7（従来どおり
 5 は震度5強、6 は震度6強）またはP2P scale値（10/20/30/40/45/50/55/60/70。
 震度5弱は45、6弱は55）で指定します。実効値は起動時と --once の要約に
@@ -2450,6 +2461,23 @@ export async function main(
       const typhoonCoverage = outcome.typhoonsUncheckedSlots?.length
         ? `（一部未確認: ${outcome.typhoonsUncheckedSlots.join("、")}。件数は取得分のみ）`
         : "";
+      const shortHeavyRainSummary =
+        outcome.shortHeavyRainCheck === "failed"
+          ? "不明（取得失敗）"
+          : outcome.shortHeavyRainState === "bulletins-in-feed"
+            ? `電文あり（${outcome.shortHeavyRainCount}件）`
+            : outcome.shortHeavyRainState ===
+                "no-record-rain-in-inspected-documents"
+              ? "確認した電文に記録雨なし（雨なし／安全ではありません）"
+              : "フィード内に電文なし（雨なし／安全ではありません）";
+      const volcanoSummary =
+        outcome.volcanoCheck === "failed"
+          ? "不明（取得失敗）"
+          : outcome.volcanoState === "bulletins-observed"
+            ? `電文あり（${outcome.volcanoCount}件）`
+            : outcome.volcanoState === "no-operational-bulletin-in-sample"
+              ? "通常電文を確認できず（警報なしではありません）"
+              : "フィード内に電文なし（警報なしではありません）";
       const warningsSummary = outcome.failedSources.includes("warnings")
         ? "不明（取得・照合できず）"
         : `${outcome.warningsCount}件` +
@@ -2461,6 +2489,8 @@ export async function main(
           `${minScale !== undefined ? `（最小震度: ${watchMinScaleLabel(minScale)}）` : ""} / ` +
           `津波 ${outcome.tsunamiState ?? "不明（取得失敗）"} / ` +
           `台風 ${typhoonSummary}${typhoonCoverage} / ` +
+          `記録的短時間大雨 ${shortHeavyRainSummary} / ` +
+          `噴火警報・予報 ${volcanoSummary} / ` +
           `通知イベント ${outcome.events.length}件` +
           `${outcome.skippedCount ? ` / 最小緊急度フィルタで${common.dryRun ? "送信されない見込み" : "送信されなかった通知"} ${outcome.skippedCount}件（${outcome.skippedNotifications.map((x) => x.sink).join(",")}）` : ""}` +
           `${outcome.pendingNotifications ? ` / 未達通知 ${outcome.pendingNotifications}件（次回再送）` : ""}` +
@@ -2496,6 +2526,18 @@ export async function main(
         console.log(
           `出典: ${outcome.sources.typhoons.name} ${outcome.sources.typhoons.url}` +
             ` / 取得時刻: ${outcome.sources.typhoons.retrievedAt}`,
+        );
+      }
+      if (outcome.sources?.shortHeavyRain) {
+        console.log(
+          `出典: ${outcome.sources.shortHeavyRain.name} ${outcome.sources.shortHeavyRain.url}` +
+            ` / 取得時刻: ${outcome.sources.shortHeavyRain.retrievedAt}`,
+        );
+      }
+      if (outcome.sources?.volcano) {
+        console.log(
+          `出典: ${outcome.sources.volcano.name} ${outcome.sources.volcano.url}` +
+            ` / 取得時刻: ${outcome.sources.volcano.retrievedAt}`,
         );
       }
       printWatchWarningsBulletin(outcome);

@@ -88,19 +88,68 @@ const okTyphoons = (data = noTyphoonsData) => async () => ({
     retrievedAt: "2026-12-09T00:05:00.000Z",
   },
 });
-// pollOnce/watchLoop now also fetch tsunami and (throttled)
-// typhoons by default; existing tests stay offline by injecting
-// no-bulletin fetchers unless a test overrides them explicitly.
+const noRainData = {
+  state: "no-supported-bulletin-in-feed",
+  bulletins: [],
+  matchingEntries: 0,
+  fetched: 0,
+  uncheckedEntries: 0,
+  legacyBulletins: [],
+  legacyMatchingEntries: 0,
+  legacyFetched: 0,
+  uncheckedLegacyEntries: 0,
+  unsupportedLegacyEntries: 0,
+  crossGenerationIdentity: { state: "one-or-both-formats-unobserved" },
+  interpretation:
+    "確認できた随時長期フィードの発表・訂正・取消を表示します。未掲載・取消は安全や降雨の終了を意味しません。",
+};
+const okShortHeavyRain = (data = noRainData) => async () => ({
+  ok: true,
+  data,
+  source: {
+    name: "気象庁防災情報XML（加工）",
+    url: "https://www.data.jma.go.jp/developer/xml/feed/extra_l.xml",
+    retrievedAt: "2026-12-09T00:05:00.000Z",
+  },
+});
+const noVolcanoData = {
+  state: "no-bulletin-in-feed",
+  feedEntriesChecked: 10,
+  matchingDocuments: 0,
+  documentsFetched: 0,
+  nonOperationalSkipped: 0,
+  truncated: false,
+  interpretation:
+    "最近の配信履歴の一部です。電文未掲載・未取得は現在の警報の有無や安全を示しません。",
+  bulletins: [],
+};
+const okVolcano = (data = noVolcanoData) => async () => ({
+  ok: true,
+  data,
+  source: {
+    name: "気象庁",
+    url: "https://www.data.jma.go.jp/developer/xml/feed/eqvol_l.xml",
+    retrievedAt: "2026-12-09T00:05:00.000Z",
+  },
+});
+// pollOnce/watchLoop now also fetch tsunami, (throttled)
+// typhoons, short-heavy-rain, and volcano by default; existing
+// tests stay offline by injecting no-bulletin fetchers unless a
+// test overrides them explicitly.
 const pollOnce = (options) =>
   pollOnceRaw({
     fetchTsunami: okTsunami(),
     fetchTyphoons: okTyphoons(),
+    fetchShortHeavyRain: okShortHeavyRain(),
+    fetchVolcano: okVolcano(),
     ...options,
   });
 const watchLoop = (options) =>
   watchLoopRaw({
     fetchTsunami: okTsunami(),
     fetchTyphoons: okTyphoons(),
+    fetchShortHeavyRain: okShortHeavyRain(),
+    fetchVolcano: okVolcano(),
     ...options,
   });
 
@@ -519,6 +568,8 @@ test("pollOnce: all sources failing skips cycle and keeps state", async () => {
     fetchQuakes: failFetch(),
     fetchTsunami: failFetch(),
     fetchTyphoons: failFetch(),
+    fetchShortHeavyRain: failFetch(),
+    fetchVolcano: failFetch(),
     log: () => {},
   });
   assert.equal(outcome.status, "fetch-failed");
@@ -527,11 +578,15 @@ test("pollOnce: all sources failing skips cycle and keeps state", async () => {
     "quakes",
     "tsunami",
     "typhoons",
+    "short-heavy-rain",
+    "volcano",
   ]);
   assert.equal(outcome.typhoonCheck, "failed");
+  assert.equal(outcome.shortHeavyRainCheck, "failed");
+  assert.equal(outcome.volcanoCheck, "failed");
   assert.equal(outcome.events.length, 0);
   assert.equal(outcome.nextState, prev);
-  assert.equal(outcome.errors.length, 4);
+  assert.equal(outcome.errors.length, 6);
   assert.equal(outcome.warningsBulletin, undefined);
 });
 
@@ -556,6 +611,7 @@ test("B4: rejected but fetched warnings retain provenance through full and parti
         disclaimer: "test",
       }),
       fetchQuakes: failFetch(), fetchTsunami: failFetch(), fetchTyphoons: failFetch(),
+      fetchShortHeavyRain: failFetch(), fetchVolcano: failFetch(),
     };
     const out = await pollOnce({ ...options, prev });
     assert.equal(out.status, "fetch-failed");
@@ -673,11 +729,11 @@ test("pollOnce: first-run partial baselines the failed source on recovery", asyn
   });
   assert.equal(first.status, "partial");
   assert.equal(first.baseline, true);
-  assert.deepEqual(first.nextState.baselined, { warnings: false, quakes: true, tsunami: true, typhoons: true });
+  assert.deepEqual(first.nextState.baselined, { warnings: false, quakes: true, tsunami: true, typhoons: true, shortHeavyRain: true, volcano: true });
   // State round-trips through the file format.
   const parsed = parseState(serializeState(first.nextState));
   assert.equal(parsed.ok, true);
-  assert.deepEqual(parsed.data.baselined, { warnings: false, quakes: true, tsunami: true, typhoons: true });
+  assert.deepEqual(parsed.data.baselined, { warnings: false, quakes: true, tsunami: true, typhoons: true, shortHeavyRain: true, volcano: true });
   // Malformed baselined flags are rejected fail-closed.
   const bad = { ...first.nextState, baselined: { warnings: "no", quakes: true } };
   assert.equal(parseState(serializeState(bad)).ok, false);
@@ -721,7 +777,7 @@ test("pollOnce: config change during a source failure re-baselines on recovery",
     log: () => {},
   });
   assert.equal(partial.status, "partial");
-  assert.deepEqual(partial.nextState.baselined, { warnings: false, quakes: true, tsunami: true, typhoons: true });
+  assert.deepEqual(partial.nextState.baselined, { warnings: false, quakes: true, tsunami: true, typhoons: true, shortHeavyRain: true, volcano: true });
   const recovered = await pollOnce({
     prev: partial.nextState,
     sinks,
@@ -5540,8 +5596,9 @@ test("tornado diff: legacy state baselines; malformed data/state fail closed", (
 
 // --- Record short-heavy-rain diff layer ---
 // diffState/snapshotState shortHeavyRain options pin the diff,
-// snapshot, and state-file contract (pollOnce wiring is a later
-// slice). Identity is the bulletin source URL per generation:
+// snapshot, and state-file contract; pollOnce wiring is covered
+// by the WX-O integration tests below. Identity is the
+// bulletin source URL per generation:
 // modern VPBS50 and legacy VPOA50 are never paired or merged, a
 // correction/cancellation is a new URL and notifies once as such,
 // and re-fetching the same URL never re-notifies.
@@ -6051,7 +6108,7 @@ test("short-heavy-rain diff: legacy state baselines; malformed data/state fail c
   assert.equal(parseState(serializeState(withPending)).ok, true);
 });
 
-test("normal poll does not deliver or retry diff-only weather events", async () => {
+test("normal poll retries short-heavy-rain pending, drops diff-only tornado", async () => {
   const tornado = tornadoData([tornadoBulletin()]);
   const rain = rainData([modernRainBulletin()]);
   const [tornadoEvent] = diffState(null, [], [], sources, {
@@ -6086,14 +6143,18 @@ test("normal poll does not deliver or retry diff-only weather events", async () 
     assert.ok(outcome.events.every((e) => e.kind !== "tornado" && e.kind !== "short-heavy-rain"));
     assert.deepEqual(outcome.nextState.tornado, prev.tornado);
     assert.deepEqual(outcome.nextState.shortHeavyRain, prev.shortHeavyRain);
-    assert.equal(logs.filter((line) => line.includes("pending notification for disabled source")).length, 2);
-    assert.equal(logs.filter((line) => line.includes("would retry pending notification")).length, dryRun ? 1 : 0);
+    // Only the tornado entry is a disabled source now;
+    // short-heavy-rain delivery is live, so its pending entry
+    // retries like any other source's.
+    assert.equal(logs.filter((line) => line.includes("pending notification for disabled source")).length, 1);
+    assert.equal(logs.filter((line) => line.includes("would retry pending notification")).length, dryRun ? 2 : 0);
     if (dryRun) assert.equal(sent.length, 0);
     else {
       assert.ok(sent.some((line) => line.includes(ordinaryEvent.title)));
-      assert.ok(sent.every((line) => !line.includes(tornadoEvent.title) && !line.includes(rainEvent.title)));
-      assert.equal(outcome.droppedNotifications, 2);
-      assert.equal(outcome.droppedNotificationsByReason["disabled-source"], 2);
+      assert.ok(sent.some((line) => line.includes(rainEvent.title)));
+      assert.ok(sent.every((line) => !line.includes(tornadoEvent.title)));
+      assert.equal(outcome.droppedNotifications, 1);
+      assert.equal(outcome.droppedNotificationsByReason["disabled-source"], 1);
       assert.equal(droppedReasonSum(outcome), outcome.droppedNotifications);
     }
     if (dryRun) {
@@ -6106,8 +6167,8 @@ test("normal poll does not deliver or retry diff-only weather events", async () 
 
 // --- Volcano diff layer ---
 // diffState/snapshotState volcano options pin the diff,
-// snapshot, and state-file contract (pollOnce wiring is a later
-// slice, gated on real-bulletin verification + approval).
+// snapshot, and state-file contract; pollOnce wiring is covered
+// by the WX-O integration tests below.
 // Identity is the bulletin source URL: a correction/withdrawal
 // is a new URL and notifies once as such, and re-fetching the
 // same URL never re-notifies. The layer observes issuances
@@ -6622,7 +6683,7 @@ test("volcano diff: legacy state baselines; malformed data/state fail closed", (
   assert.equal(parseState(serializeState(withPending)).ok, true);
 });
 
-test("normal poll does not deliver or retry diff-only volcano events", async () => {
+test("normal poll delivers pending volcano events (no longer diff-only)", async () => {
   const data = volcanoData([volcanoEntry()]);
   const [volcanoEvent] = diffState(null, [], [], sources, {
     notifyInitial: true, ...volcanoOpt(data),
@@ -6653,15 +6714,248 @@ test("normal poll does not deliver or retry diff-only volcano events", async () 
     assert.deepEqual(outcome.nextState.volcano, prev.volcano);
     assert.equal(
       logs.filter((line) => line.includes("pending notification for disabled source")).length,
-      1,
+      0,
     );
     if (dryRun) assert.equal(sent.length, 0);
     else {
       assert.ok(sent.some((line) => line.includes(ordinaryEvent.title)));
-      assert.ok(sent.every((line) => !line.includes(volcanoEvent.title)));
-      assert.equal(outcome.droppedNotifications, 1);
+      assert.ok(sent.some((line) => line.includes(volcanoEvent.title)));
+      assert.equal(outcome.droppedNotifications, 0);
     }
   }
+});
+
+
+// --- WX-O: pollOnce wiring for short-heavy-rain / volcano ---
+// Both are fetched every cycle (short-fused, no typhoon-style
+// throttle), decoupled like tsunami: a failure is a partial
+// cycle with the previous snapshot kept, never "no rain /
+// no volcano warning / safe". First fetch (or a state written
+// before polling) baselines silently unless notifyInitial.
+
+const wxoBase = {
+  fetchWarnings: okWarnings([]),
+  fetchQuakes: okQuakes([]),
+  now: () => volcanoNow,
+  log: () => {},
+};
+const rainFetch = (data) => async () => ({
+  ok: true, data, source: rainFeedSource,
+});
+const volcanoFetch = (data) => async () => ({
+  ok: true, data, source: volcanoFeedSource,
+});
+
+test("WX-O pollOnce: baseline silent, then new rain/volcano bulletins notify once", async () => {
+  const sent = [];
+  const sinks = [createStdoutSink((line) => sent.push(line))];
+  const rain1 = rainData([modernRainBulletin()]);
+  const volc1 = volcanoData([volcanoEntry()]);
+  const first = await pollOnce({
+    ...wxoBase, prev: null, sinks,
+    fetchShortHeavyRain: rainFetch(rain1),
+    fetchVolcano: volcanoFetch(volc1),
+  });
+  assert.equal(first.status, "ok");
+  assert.deepEqual(first.events, []);
+  assert.equal(sent.length, 0);
+  assert.equal(first.shortHeavyRainCheck, "fetched");
+  assert.equal(first.shortHeavyRainState, "bulletins-in-feed");
+  assert.equal(first.shortHeavyRainCount, 1);
+  assert.equal(first.volcanoCheck, "fetched");
+  assert.equal(first.volcanoState, "bulletins-observed");
+  assert.equal(first.volcanoCount, 1);
+  assert.ok(first.sources.shortHeavyRain);
+  assert.ok(first.sources.volcano);
+  assert.equal(Object.keys(first.nextState.shortHeavyRain).length, 1);
+  assert.equal(Object.keys(first.nextState.volcano).length, 1);
+
+  // Same bulletins again: no re-notification.
+  const second = await pollOnce({
+    ...wxoBase, prev: first.nextState, sinks,
+    fetchShortHeavyRain: rainFetch(rain1),
+    fetchVolcano: volcanoFetch(volc1),
+  });
+  assert.deepEqual(second.events, []);
+  assert.equal(sent.length, 0);
+
+  // New bulletins (new URLs) notify once each and are delivered.
+  const rain2 = rainData([modernRainBulletin({
+    issuedAt: "2026-12-12T12:30:00+09:00",
+    transmittedAt: "2026-12-12T03:31:00Z",
+    source: rainSource(
+      "https://www.data.jma.go.jp/developer/xml/data/20261212123100_0_VPBS50_140000.xml",
+      "2026-12-12T12:30:00+09:00",
+      "2026-12-12T03:35:00.000Z",
+    ),
+  })]);
+  const volc2 = volcanoData([volcanoEntry({
+    url: "https://www.data.jma.go.jp/developer/xml/data/20261212033025_0_VFVO50_010000.xml",
+    issuedAt: "2026-12-12T03:30:25Z",
+    reportDateTime: "2026-12-12T12:30:00+09:00",
+    feedUpdatedAt: "2026-12-12T03:30:25Z",
+    retrievedAt: "2026-12-12T03:35:00.000Z",
+  })]);
+  const third = await pollOnce({
+    ...wxoBase, prev: second.nextState, sinks,
+    now: () => new Date("2026-12-12T03:35:00.000Z"),
+    fetchShortHeavyRain: rainFetch(rain2),
+    fetchVolcano: volcanoFetch(volc2),
+  });
+  assert.deepEqual(
+    third.events.map((e) => e.kind).sort(),
+    ["short-heavy-rain", "volcano"],
+  );
+  assert.equal(sent.length, 2);
+  assert.equal(third.pendingNotifications, 0);
+});
+
+test("WX-O pollOnce: notifyInitial and legacy state baseline", async () => {
+  const rain = rainData([modernRainBulletin()]);
+  const volc = volcanoData([volcanoEntry()]);
+  const initial = await pollOnce({
+    ...wxoBase, prev: null, sinks: [], notifyInitial: true,
+    fetchShortHeavyRain: rainFetch(rain),
+    fetchVolcano: volcanoFetch(volc),
+  });
+  assert.deepEqual(
+    initial.events.map((e) => e.kind).sort(),
+    ["short-heavy-rain", "volcano"],
+  );
+
+  // State written before polling (no rain/volcano snapshots):
+  // first fetch baselines silently and logs it, no flood.
+  const legacy = snapshotState([], []);
+  const logs = [];
+  const upgraded = await pollOnce({
+    ...wxoBase, prev: legacy, sinks: [],
+    log: (line) => logs.push(line),
+    fetchShortHeavyRain: rainFetch(rain),
+    fetchVolcano: volcanoFetch(volc),
+  });
+  assert.deepEqual(upgraded.events, []);
+  assert.ok(logs.some((l) => l.includes("short-heavy-rain has no baseline yet")));
+  assert.ok(logs.some((l) => l.includes("volcano has no baseline yet")));
+  assert.equal(Object.keys(upgraded.nextState.shortHeavyRain).length, 1);
+  assert.equal(Object.keys(upgraded.nextState.volcano).length, 1);
+});
+
+test("WX-O pollOnce: one source failing is partial, the other still notifies", async () => {
+  const base = await pollOnce({
+    ...wxoBase, prev: null, sinks: [],
+    fetchShortHeavyRain: rainFetch(rainData()),
+    fetchVolcano: volcanoFetch(volcanoData()),
+  });
+  const volc = volcanoData([volcanoEntry()]);
+  const rainDown = await pollOnce({
+    ...wxoBase, prev: base.nextState, sinks: [],
+    fetchShortHeavyRain: failFetch("extra_l down"),
+    fetchVolcano: volcanoFetch(volc),
+  });
+  assert.equal(rainDown.status, "partial");
+  assert.deepEqual(rainDown.failedSources, ["short-heavy-rain"]);
+  assert.equal(rainDown.shortHeavyRainCheck, "failed");
+  assert.equal(rainDown.shortHeavyRainState, undefined);
+  assert.deepEqual(rainDown.events.map((e) => e.kind), ["volcano"]);
+  assert.match(rainDown.errors[0], /short-heavy-rain fetch failed/);
+  assert.match(rainDown.errors[0], /大雨なし／安全ではありません/);
+  // Failed source snapshot kept; healthy source advanced.
+  assert.deepEqual(rainDown.nextState.shortHeavyRain, base.nextState.shortHeavyRain);
+  assert.equal(Object.keys(rainDown.nextState.volcano).length, 1);
+
+  const rain = rainData([modernRainBulletin()]);
+  const volcDown = await pollOnce({
+    ...wxoBase, prev: rainDown.nextState, sinks: [],
+    fetchShortHeavyRain: rainFetch(rain),
+    fetchVolcano: failFetch("eqvol_l down"),
+  });
+  assert.equal(volcDown.status, "partial");
+  assert.deepEqual(volcDown.failedSources, ["volcano"]);
+  assert.equal(volcDown.volcanoCheck, "failed");
+  assert.deepEqual(volcDown.events.map((e) => e.kind), ["short-heavy-rain"]);
+  assert.match(volcDown.errors[0], /volcano fetch failed/);
+  assert.match(volcDown.errors[0], /警報なし／安全ではありません/);
+  assert.deepEqual(volcDown.nextState.volcano, rainDown.nextState.volcano);
+  assert.equal(Object.keys(volcDown.nextState.shortHeavyRain).length, 1);
+});
+
+test("WX-O pollOnce: malformed injected Result is that source's failure", async () => {
+  const outcome = await pollOnce({
+    ...wxoBase, prev: null, sinks: [],
+    fetchShortHeavyRain: async () => ({ ok: true, data: {}, source: rainFeedSource }),
+    fetchVolcano: async () => null,
+  });
+  assert.equal(outcome.status, "partial");
+  assert.deepEqual(outcome.failedSources, ["short-heavy-rain", "volcano"]);
+  assert.equal(outcome.shortHeavyRainCheck, "failed");
+  assert.equal(outcome.volcanoCheck, "failed");
+  // No baseline was established for either source.
+  assert.equal(outcome.nextState.baselined.shortHeavyRain, false);
+  assert.equal(outcome.nextState.baselined.volcano, false);
+});
+
+test("WX-O pollOnce: first-run failure baselines silently on recovery", async () => {
+  const failed = await pollOnce({
+    ...wxoBase, prev: null, sinks: [],
+    fetchShortHeavyRain: failFetch(),
+    fetchVolcano: failFetch(),
+  });
+  assert.equal(failed.status, "partial");
+  assert.equal(failed.nextState.baselined.shortHeavyRain, false);
+  assert.equal(failed.nextState.baselined.volcano, false);
+
+  // Recovery fetch carries bulletins: silent baseline, not a
+  // flood of "new" events for bulletins never baselined.
+  const recovered = await pollOnce({
+    ...wxoBase, prev: failed.nextState, sinks: [],
+    fetchShortHeavyRain: rainFetch(rainData([modernRainBulletin()])),
+    fetchVolcano: volcanoFetch(volcanoData([volcanoEntry()])),
+  });
+  assert.equal(recovered.status, "ok");
+  assert.deepEqual(recovered.events, []);
+  assert.equal(Object.keys(recovered.nextState.shortHeavyRain).length, 1);
+  assert.equal(Object.keys(recovered.nextState.volcano).length, 1);
+});
+
+test("WX-O pollOnce: sink failure queues rain/volcano, retry delivers once", async () => {
+  const base = await pollOnce({
+    ...wxoBase, prev: null, sinks: [],
+    fetchShortHeavyRain: rainFetch(rainData()),
+    fetchVolcano: volcanoFetch(volcanoData()),
+  });
+  let fail = true;
+  const sent = [];
+  const sink = {
+    name: "flaky",
+    send: async (event) => {
+      if (fail) return { ok: false, error: "down" };
+      sent.push(event.kind);
+      return { ok: true };
+    },
+  };
+  const rain = rainData([modernRainBulletin()]);
+  const volc = volcanoData([volcanoEntry()]);
+  const first = await pollOnce({
+    ...wxoBase, prev: base.nextState, sinks: [sink],
+    fetchShortHeavyRain: rainFetch(rain),
+    fetchVolcano: volcanoFetch(volc),
+  });
+  assert.equal(first.events.length, 2);
+  assert.equal(first.pendingNotifications, 2);
+  assert.equal(first.droppedNotifications, 0);
+
+  fail = false;
+  const second = await pollOnce({
+    ...wxoBase, prev: first.nextState, sinks: [sink],
+    fetchShortHeavyRain: rainFetch(rain),
+    fetchVolcano: volcanoFetch(volc),
+  });
+  // No new events (same bulletins), pending delivered, none dropped.
+  assert.deepEqual(second.events, []);
+  assert.deepEqual(sent.sort(), ["short-heavy-rain", "volcano"]);
+  assert.equal(second.pendingNotifications, 0);
+  assert.equal(second.droppedNotifications, 0);
+  assert.equal(second.droppedNotificationsByReason["disabled-source"], 0);
 });
 
 // B1: a cleared warning needs a comparable newer bulletin proving
