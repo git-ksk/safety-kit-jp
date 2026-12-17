@@ -94,3 +94,32 @@ test("VFVO50 identity: valued Serial fails closed, exercise stays skipped", () =
     .replace("<Serial />", "<Serial>1</Serial>");
   assert.deepEqual(parseVolcanoBulletin(exercise), { status: "exercise" });
 });
+
+// Q-01 slice 15: target clock and report/transmission order. All
+// archived VFVO50 bulletins (official examples + real 2026-11-04
+// Meakandake) have TargetDateTime == ReportDateTime and transmission
+// after the report instant; VFVO50 has no nil-target exception.
+test("VFVO50 target/transmission clocks: official form passes, disorder fails closed", () => {
+  // Same instant in UTC notation still parses as before.
+  const utcTarget = source.replace(
+    "<TargetDateTime>2020-05-22T13:03:00+09:00</TargetDateTime>",
+    "<TargetDateTime>2020-05-22T04:03:00Z</TargetDateTime>");
+  assert.equal(parseVolcanoBulletin(utcTarget).reportDateTime, "2020-05-22T13:03:00+09:00");
+  for (const bad of [
+    source.replace("<TargetDateTime>2020-05-22T13:03:00+09:00</TargetDateTime>", ""),
+    source.replace("<TargetDateTime>2020-05-22T13:03:00+09:00</TargetDateTime>",
+      "<TargetDateTime>2020-05-22T14:03:00+09:00</TargetDateTime>"),
+    source.replace("</TargetDateTime>",
+      "</TargetDateTime><TargetDateTime>2020-05-22T13:03:00+09:00</TargetDateTime>"),
+    source.replace("<TargetDateTime>2020-05-22T13:03:00+09:00</TargetDateTime>",
+      "<TargetDateTime><N>2020-05-22T13:03:00+09:00</N></TargetDateTime>"),
+    source.replace("<TargetDateTime>2020-05-22T13:03:00+09:00</TargetDateTime>",
+      '<TargetDateTime xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:nil="true" />'),
+    // Transmission before the report instant: unorderable history.
+    source.replace("<DateTime>2020-05-22T04:03:25Z</DateTime>",
+      "<DateTime>2020-05-22T04:02:59Z</DateTime>"),
+  ]) assert.throws(() => parseVolcanoBulletin(bad), /VFVO50/);
+  const exercise = source.replace(">通常<", ">訓練<")
+    .replace("<TargetDateTime>2020-05-22T13:03:00+09:00</TargetDateTime>", "");
+  assert.deepEqual(parseVolcanoBulletin(exercise), { status: "exercise" });
+});

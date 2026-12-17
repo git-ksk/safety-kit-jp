@@ -121,6 +121,30 @@ export function parseVolcanoBulletin(xml: string): VolcanoBulletin {
   if (!Number.isFinite(reportMs) || !Number.isFinite(midnight) || new Date(midnight).toISOString().slice(0, 10) !== day) {
     throw new Error("Invalid VFVO50 report time");
   }
+  // Q-01 slice 15: TargetDateTime and the report/transmission order
+  // were unchecked, unlike the sibling tornado/rain/river parsers.
+  // Every archived VFVO50 bulletin (three official worked examples
+  // and the real 2026-11-04 Meakandake bulletin) carries
+  // TargetDateTime equal to the report instant and a transmission
+  // clock 16-40 s after it; no nil-target form is defined for
+  // VFVO50 (that exception belongs to tsunami/typhoon). A missing,
+  // duplicated, non-scalar or disagreeing target leaves which
+  // instant the bulletin describes unproven, and a transmission
+  // clock before the report instant cannot order the bulletin
+  // against the feed history that sorts by issuedAt. Refuse rather
+  // than present an unorderable bulletin; the observations reader
+  // turns this into a parse error for the whole query, never a
+  // false "no warning". Exercise bulletins returned above, so
+  // synthetic clocks there stay skipped.
+  const targetDateTime = string(head.TargetDateTime, /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))$/u);
+  const targetMs = Date.parse(targetDateTime);
+  const targetDay = targetDateTime.slice(0, 10);
+  const targetMidnight = Date.parse(targetDay + "T00:00:00Z");
+  if (!Number.isFinite(targetMs) || !Number.isFinite(targetMidnight) ||
+      new Date(targetMidnight).toISOString().slice(0, 10) !== targetDay ||
+      targetMs !== reportMs || reportMs > issuedMs) {
+    throw new Error("Invalid VFVO50 target time or transmission order");
+  }
   const rows = list(record(Body).VolcanoInfo).map(record);
   const volcanoRows = rows.filter(row => row["@_type"] === VOLCANO);
   const municipalRows = rows.filter(row => row["@_type"] === MUNICIPAL);
