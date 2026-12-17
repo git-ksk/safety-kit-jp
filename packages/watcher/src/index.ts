@@ -2796,13 +2796,15 @@ function snapshotTyphoons(
  * Counts must agree with the bulletin list, and the feed state
  * must agree with what is actually in the list.
  */
-function validTyphoonOrderExclusion(value: unknown): boolean {
+function validTyphoonOrderExclusion(value: unknown, persisted = false): boolean {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const x = value as Record<string, unknown>;
   return (x.reason === "cancelled" || x.reason === "conflict") &&
     typeof x.reportDateTime === "string" && typhoonPublishedAt(x.reportDateTime) !== undefined &&
     (x.eventId === undefined ||
-      (typeof x.eventId === "string" && x.eventId.length > 0 && !CONTROL_CHARS.test(x.eventId))) &&
+      (typeof x.eventId === "string" && (persisted
+        ? x.eventId.length > 0 && !CONTROL_CHARS.test(x.eventId)
+        : /^TC\d{4}$/u.test(x.eventId)))) &&
     Array.isArray(x.sourceUrls) && x.sourceUrls.length > 0 && x.sourceUrls.every((value) => {
       if (typeof value !== "string") return false;
       try {
@@ -2831,7 +2833,7 @@ function isTyphoonsData(d: unknown): d is TyphoonsData {
     !isCount(data.endedCount) ||
     !isCount(data.cancelledCount) ||
     (data.orderExclusions !== undefined &&
-      (!Array.isArray(data.orderExclusions) || !data.orderExclusions.every(validTyphoonOrderExclusion))) ||
+      (!Array.isArray(data.orderExclusions) || !data.orderExclusions.every((entry) => validTyphoonOrderExclusion(entry)))) ||
     !isCount(data.skippedNonOperational) ||
     !isOptBool(data.stale) ||
     typeof data.feedCoverage !== "object" ||
@@ -2890,11 +2892,13 @@ function isTyphoonsData(d: unknown): d is TyphoonsData {
       !["発表", "訂正"].includes(b.infoType) ||
       typeof b.ended !== "boolean" ||
       !isOptBool(b.stale) ||
-      !isOptString(b.eventId) ||
+      typeof b.eventId !== "string" ||
+      !/^TC\d{4}$/u.test(b.eventId) ||
       !isOptString(b.number) ||
       !isOptString(b.name) ||
       !isOptString(b.nameKana) ||
-      !isOptString(b.serial) ||
+      typeof b.serial !== "string" ||
+      !/^[1-9]\d*$/u.test(b.serial) ||
       !isOptString(b.remark) ||
       (b.reportDateTime !== undefined && !isDate(b.reportDateTime)) ||
       (b.targetDateTime !== undefined && !isDate(b.targetDateTime)) ||
@@ -2935,7 +2939,8 @@ function isTyphoonsData(d: unknown): d is TyphoonsData {
       !s ||
       typeof s !== "object" ||
       typeof s.ended !== "boolean" ||
-      !isOptString(s.eventId) ||
+      typeof s.eventId !== "string" ||
+      !/^TC\d{4}$/u.test(s.eventId) ||
       !isOptString(s.number) ||
       (s.reportDateTime !== undefined && !isDate(s.reportDateTime))
     ) {
@@ -5721,7 +5726,7 @@ export function parseState(text: string): Result<WatchState> {
         Array.isArray(s.typhoonOrderExclusions) ||
         !Object.entries(s.typhoonOrderExclusions).every(([key, value]) =>
           (key === "*" || /^tc:.+$/u.test(key)) && !CONTROL_CHARS.test(key) &&
-          validTyphoonOrderExclusion(value)))) {
+          validTyphoonOrderExclusion(value, true)))) {
     return err("parse", "state file typhoon order exclusions are malformed");
   }
   if (s.typhoons !== undefined) {
@@ -6325,8 +6330,9 @@ export interface PollOutcome {
   /** Matched documents outside this bounded read. */
   volcanoUnchecked?: number;
   /**
-  * State to persist. On "fetch-failed" this is the untouched
-  * previous state; on "partial" the successful source (and pending
+  * State to persist. On "fetch-failed" no source snapshot or outbox
+  * advances; only a newly observed typhoon ordering hold can change.
+  * On "partial" the successful source (and pending
   * outbox) advanced while the failed source's snapshot was kept;
   * on dry-run it is the previous state (nothing consumed).
   */
@@ -7000,11 +7006,30 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         })()
       : undefined;
   // Unscheduled sources never affect the all-failed decision.
-  // Leave state untouched when every attempted source failed.
+  // Preserve snapshots and the outbox if every attempted source failed.
+  const typhoonIdentityUnknown = typhoonsRes?.ok === false &&
+    typhoonsRes.error.kind === "parse" &&
+    typhoonsRes.error.code === "typhoon-identity-unverified";
+  const gapBefore = typhoonPublishedAt(options.prev?.typhoonUnknownOrderObservedAt);
+  const observedHold = new Date(Math.max(gapBefore ?? -Infinity, now.getTime())).toISOString();
   const attemptedSources = 3 + Number(typhoonsRes !== null) +
     Number(shortHeavyRainRes !== null) + Number(volcanoRes !== null);
   if (failedSources.length === attemptedSources) {
-    for (const e of errors) log(`[watch] ${e}; skipping cycle, state unchanged`);
+    const prev = options.prev;
+    const holdOnlyState = !options.dryRun && typhoonIdentityUnknown &&
+      prev?.typhoonUnknownOrderObservedAt !== observedHold
+      ? {
+          ...(prev ?? {
+            ...snapshotState([], [], now, config),
+            baselined: { warnings: false, quakes: false, tsunami: false, typhoons: false,
+              tornado: false, shortHeavyRain: false, volcano: false },
+          }),
+          typhoonUnknownOrderObservedAt: observedHold,
+        } : prev;
+    const allFailedAction = holdOnlyState === prev
+      ? "skipping cycle, state unchanged"
+      : "skipping notifications and snapshot updates; retaining typhoon uncertainty";
+    for (const e of errors) log(`[watch] ${e}; ${allFailedAction}`);
     log(`[watch] \u203b${GENERAL_DISCLAIMER}`);
     return {
       status: "fetch-failed",
@@ -7023,7 +7048,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       typhoonCheck,
       shortHeavyRainCheck,
       volcanoCheck,
-      nextState: options.prev,
+      nextState: holdOnlyState,
       ...(rejectedWarningsBulletin ? { warningsBulletin: rejectedWarningsBulletin } : {}),
       warningsCount: 0,
       quakesCount: 0,
@@ -7708,15 +7733,17 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       rememberExclusion(eventId ? `tc:${eventId}` : "*", receipt);
     }
   }
-  const gapBefore = typhoonPublishedAt(options.prev?.typhoonUnknownOrderObservedAt);
   const gapAge = gapBefore === undefined ? Infinity : now.getTime() - gapBefore;
-  const unreadOrderThisCycle = typhoonsRes?.ok === true &&
-    (typhoonsRes.data.feedCoverage.orderingGapSlots?.length ?? 0) > 0;
+  const unreadOrderThisCycle = typhoonsRes?.ok === true
+    ? (typhoonsRes.data.feedCoverage.orderingGapSlots?.length ?? 0) > 0
+    // A rejected operational identity can conceal a withdrawal. Retain
+    // the same durable hold as an unread slot, without asserting a cancellation.
+    : typhoonIdentityUnknown;
   // Until an end report is published after the unread ambiguity was
   // observed, no old end may escape on the next apparently clear read.
   // This is a conservative hold, not an estimate of either peer's time.
   const unresolvedPeerAt = unreadOrderThisCycle
-    ? new Date(Math.max(gapBefore ?? -Infinity, now.getTime())).toISOString()
+    ? observedHold
     : gapAge <= TYPHOON_ORDER_WINDOW_MS
       ? options.prev?.typhoonUnknownOrderObservedAt
       : undefined;
@@ -9105,17 +9132,15 @@ export async function watchLoop(
         `${outcome.status === "partial" ? ` (partial: ${outcome.failedSources.join(",")} fetch failed)` : ""}` +
         `${options.dryRun ? " (dry-run)" : ""}`,
       );
-      if (!options.dryRun && outcome.nextState) {
-        state = outcome.nextState;
-        if (options.statePath) {
-          const saved = await saveStateFile(options.statePath, state);
-          if (!saved.ok) {
-            log(`[watch] failed to save state: ${saved.error.message}`);
-          }
-        }
-      }
     } else if (outcome.warningsBulletin) {
-      log(`[watch] cycle ${cycles}: warnings=unknown${warningsBulletinSummary(outcome)} (all attempted sources unusable; state unchanged)`);
+      log(`[watch] cycle ${cycles}: warnings=unknown${warningsBulletinSummary(outcome)} (all attempted sources unusable; ${outcome.nextState === state ? "state unchanged" : "snapshots unchanged; retaining typhoon uncertainty"})`);
+    }
+    if (!options.dryRun && outcome.nextState && outcome.nextState !== state) {
+      state = outcome.nextState;
+      if (options.statePath) {
+        const saved = await saveStateFile(options.statePath, state);
+        if (!saved.ok) log(`[watch] failed to save state: ${saved.error.message}`);
+      }
     }
     if (options.maxCycles !== undefined && cycles >= options.maxCycles) break;
     if (options.signal?.aborted) break;

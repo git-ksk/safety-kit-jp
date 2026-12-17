@@ -506,3 +506,74 @@ test("getTyphoons: cancellation does not resurrect an older bulletin for the sam
   assert.deepEqual(res.data.staleBulletins, []);
   assert.ok(!requested.includes(prior));
 });
+
+test("Q-01 slice 9: operational EventID/Serial must be official-form", () => {
+  // EventID is TC + 2-digit year + 2-digit TC number, Serial n(1..)
+  // (head/control operation table row 10). A cancellation whose
+  // cyclone cannot be identified must fail closed instead of
+  // leaving the older bulletin standing as current.
+  for (const infoType of ["発表", "訂正", "取消"]) {
+    for (const eventId of ["", "2608", "TC260", "TC26080", "tc2608", "TC26O8"]) {
+      const res = parseTyphoonBulletin(bulletinXml({ infoType, eventId }), url60);
+      assert.equal(res.ok, false, `${infoType} EventID ${JSON.stringify(eventId)}`);
+    }
+    for (const serial of ["", "0", "01", "-1", "1-2", "x"]) {
+      const res = parseTyphoonBulletin(bulletinXml({ infoType, serial }), url60);
+      assert.equal(res.ok, false, `${infoType} Serial ${JSON.stringify(serial)}`);
+    }
+  }
+  const base = bulletinXml({ infoType: "取消" });
+  for (const xml of [
+    base.replace("<EventID>TC2608</EventID>", ""),
+    base.replace("<EventID>TC2608</EventID>",
+      "<EventID>TC2608</EventID><EventID>TC2609</EventID>"),
+    base.replace("<EventID>TC2608</EventID>",
+      "<EventID>TC2608<Unrelated/></EventID>"),
+    base.replace("<Serial>12</Serial>", ""),
+    base.replace("<Serial>12</Serial>", "<Serial>12</Serial><Serial>13</Serial>"),
+    base.replace("<Serial>12</Serial>", "<Serial><Value>12</Value></Serial>"),
+  ]) {
+    assert.equal(parseTyphoonBulletin(xml, url60).ok, false);
+  }
+  // Training/test bulletins keep synthetic identifiers; they are
+  // skipped upstream and must not mask operational bulletins.
+  const training = parseTyphoonBulletin(
+    bulletinXml({ status: "訓練", eventId: "TRAINING", serial: "" }), url60);
+  assert.equal(training.ok, true);
+  assert.equal(training.data.eventId, "TRAINING");
+});
+
+test("getTyphoons: an unreadable operational cancellation cannot restore an older report", async () => {
+  const fresh = isoHoursAgo(1);
+  const old = isoHoursAgo(2);
+  const prior = "https://example.invalid/data/prior_VPTW60_0.xml";
+  const latest = bulletinXml({ reportDateTime: fresh, infoType: "取消" });
+  const badReports = [
+    bulletinXml({ reportDateTime: fresh, infoType: "取消", eventId: "" }),
+    bulletinXml({ reportDateTime: fresh, infoType: "取消", serial: "0" }),
+    latest.replace("<InfoType>取消</InfoType>", "<InfoType>取消<Other>発表</Other></InfoType>"),
+    latest.replace("<InfoType>取消</InfoType>", "<InfoType>取消</InfoType><InfoType>発表</InfoType>"),
+    latest.replace("<Status>通常</Status>", '<Status observed="yes">通常</Status>'),
+    latest.replace("<InfoKindVersion>1.0_2</InfoKindVersion>",
+      "<InfoKindVersion>1.0_2<Other/></InfoKindVersion>"),
+    latest.replace("<InfoKindVersion>1.0_2</InfoKindVersion>",
+      "<InfoKindVersion>1.0_0</InfoKindVersion>"),
+    latest.replace("</Report>", ""),
+    latest.replace("<Report ", "<!DOCTYPE Report><Report "),
+  ];
+  assert.equal(new Set(badReports).size, badReports.length);
+  for (const bad of badReports) {
+    const fetch = fetchFor(feedXml([
+      { updated: fresh, link: url60 }, { updated: old, link: prior },
+    ]), {
+      [url60]: bad,
+      [prior]: bulletinXml({ reportDateTime: old }),
+    });
+    const requested = [];
+    const result = await getTyphoons({ feedUrl: FEED_URL,
+      fetchFn: (url) => { requested.push(url); return fetch(url); } });
+    assert.equal(result.ok, false);
+    assert.equal(result.error.code, "typhoon-identity-unverified");
+    assert.ok(!requested.includes(prior));
+  }
+});

@@ -1,4 +1,4 @@
-import { XMLParser } from "fast-xml-parser";
+import { XMLParser, XMLValidator } from "fast-xml-parser";
 import {
   err,
   fetchText,
@@ -52,6 +52,14 @@ import { parseFeed } from "./warnings.js";
  *   (only 1.0_2, the VPTW60–65 H30 schema) is a parse error.
  * - 取消 (InfoType="取消") withdraws that cyclone's bulletin: it is
  *   counted as cancelled and the older bulletin is NOT resurrected.
+ * - Operational identity is official-form only: EventID is "TC" +
+ *   2-digit year + 2-digit TC number and Serial is n(1..) (JMA
+ *   head/control operation table, row 10). A missing, duplicated,
+ *   non-scalar or malformed identity is a parse error: a 取消 whose
+ *   cyclone cannot be identified must not leave the older bulletin
+ *   standing as current, and an unidentified 発表/訂正 must not be
+ *   grouped by guesswork. Training/test bulletins keep their
+ *   synthetic identifiers (they are skipped, never presented).
  * - A final bulletin whose Remark says 台風消滅… /
  *   台風発生の可能性が小さくなった is kept but flagged `ended`;
  *   it is never counted as an active typhoon, and its (possibly
@@ -354,7 +362,12 @@ export function parseTyphoonBulletin(
     url: sourceUrl,
     retrievedAt: new Date().toISOString(),
   };
-  const fail = (message: string) => err<TyphoonBulletin>("parse", message, source);
+  const fail = (message: string, code?: string) =>
+    err<TyphoonBulletin>("parse", message, source, code);
+  if (XMLValidator.validate(xml) !== true || /<!DOCTYPE|<!ENTITY/u.test(xml)) {
+    return fail("JMA typhoon bulletin XML is malformed or declares a DTD",
+      "typhoon-identity-unverified");
+  }
   let doc: any;
   try {
     doc = parser.parse(xml);
@@ -370,31 +383,61 @@ export function parseTyphoonBulletin(
         "refusing to present another bulletin type as typhoon information",
     );
   }
-  const status = text(report?.Control?.Status);
-  const infoType = text(report?.Head?.InfoType);
-  if (!status || !infoType) {
+  const status = report?.Control?.Status;
+  const infoType = report?.Head?.InfoType;
+  if (typeof status !== "string" || status === "") {
     return fail(
-      "JMA typhoon bulletin lacked Control/Status or Head/InfoType; " +
-        "cannot tell operational from training, or issuance from cancellation",
+      "JMA typhoon bulletin needs one scalar Control/Status; " +
+        "cannot tell operational from training",
+      "typhoon-identity-unverified",
     );
   }
   if (!["通常", "訓練", "試験"].includes(status)) {
     return fail(
-      `JMA typhoon bulletin Control/Status is not 通常/訓練/試験 (got: ${status}); ` +
+      "JMA typhoon bulletin Control/Status is not 通常/訓練/試験; " +
         "refusing to guess whether it is operational",
+      "typhoon-identity-unverified",
     );
   }
-  if (!["発表", "訂正", "取消"].includes(infoType)) {
+  if (typeof infoType !== "string" || !["発表", "訂正", "取消"].includes(infoType)) {
     return fail(
-      `JMA typhoon bulletin InfoType is not 発表/訂正/取消 (got: ${infoType}); ` +
+      "JMA typhoon bulletin needs one scalar InfoType of 発表/訂正/取消; " +
         "refusing to guess issuance vs cancellation",
+      status === "通常" ? "typhoon-identity-unverified" : undefined,
     );
   }
-  const infoKindVersion = text(report?.Head?.InfoKindVersion);
+  // Preserve prior parsing of recognized training/test bulletins
+  // so their synthetic identifiers do not mask operational ones.
+  const operational = status === "通常";
+  const rawEventId = report?.Head?.EventID;
+  const rawSerial = report?.Head?.Serial;
+  if (
+    operational &&
+    (typeof rawEventId !== "string" || !/^TC\d{4}$/.test(rawEventId))
+  ) {
+    return fail(
+      "JMA typhoon bulletin EventID is not TC + 2-digit year + " +
+        "2-digit TC number; refusing to group or cancel a cyclone " +
+        "whose identity is not the official form",
+      "typhoon-identity-unverified",
+    );
+  }
+  if (
+    operational &&
+    (typeof rawSerial !== "string" || !/^[1-9]\d*$/.test(rawSerial))
+  ) {
+    return fail(
+      "JMA typhoon bulletin Serial is not a positive integer " +
+        "(official n(1..)); refusing to accept an unidentified revision",
+      "typhoon-identity-unverified",
+    );
+  }
+  const infoKindVersion = report?.Head?.InfoKindVersion;
   if (infoKindVersion !== "1.0_2") {
     return fail(
-      `JMA typhoon bulletin InfoKindVersion is not 1.0_2 (got: ${infoKindVersion ?? "none"}); ` +
+      "JMA typhoon bulletin needs one scalar InfoKindVersion of 1.0_2; " +
         "refusing to parse an unknown bulletin schema as typhoon information",
+      operational ? "typhoon-identity-unverified" : undefined,
     );
   }
   const title = text(report?.Head?.Title);
@@ -415,8 +458,8 @@ export function parseTyphoonBulletin(
     status,
     infoType,
     infoKindVersion,
-    eventId: text(report?.Head?.EventID),
-    serial: text(report?.Head?.Serial),
+    eventId: operational ? (rawEventId as string) : text(rawEventId),
+    serial: operational ? (rawSerial as string) : text(rawSerial),
     reportDateTime,
     targetDateTime,
     ended: false,
