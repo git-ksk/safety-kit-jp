@@ -427,6 +427,20 @@ export function parseTyphoonBulletin(
   // Preserve prior parsing of recognized training/test bulletins
   // so their synthetic identifiers do not mask operational ones.
   const operational = status === "通常";
+  // EditorialOffice is part of the Control identity every other
+  // bulletin parser here already requires (official samples carry
+  // 気象庁本庁). On an operational bulletin a missing, empty,
+  // duplicated, or non-scalar office leaves the issuing identity
+  // unproven, so a cancellation could not be trusted to withdraw
+  // the cyclone either. Training keeps prior parsing.
+  if (operational && !scalarText(report?.Control?.EditorialOffice)?.trim()) {
+    return fail(
+      "JMA typhoon bulletin Control/EditorialOffice is not one " +
+        "non-empty scalar; refusing to group or cancel a cyclone " +
+        "whose issuing identity is unproven",
+      "typhoon-identity-unverified",
+    );
+  }
   const rawEventId = report?.Head?.EventID;
   const rawSerial = report?.Head?.Serial;
   if (

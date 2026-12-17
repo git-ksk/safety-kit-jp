@@ -6950,10 +6950,12 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   // evidence that a prior clearance might now be obsolete. Compare a
   // trusted later publication with local observation time; never invent
   // a publication timestamp for the rejected bulletin.
-  const isUnusedHeadError = (res: Result<unknown>, source: "warnings" | "tsunami") =>
-    !res.ok && res.error.kind === "parse" && res.error.code === `${source}-unused-head-field`;
-  const warningRejected = isUnusedHeadError(warningsRes, "warnings");
-  const tsunamiRejected = isUnusedHeadError(tsunamiRes, "tsunami");
+  const isRejectedBulletinError = (res: Result<unknown>, source: "warnings" | "tsunami") =>
+    !res.ok && res.error.kind === "parse" &&
+    (res.error.code === `${source}-unused-head-field` ||
+      res.error.code === `${source}-identity-unverified`);
+  const warningRejected = isRejectedBulletinError(warningsRes, "warnings");
+  const tsunamiRejected = isRejectedBulletinError(tsunamiRes, "tsunami");
   let orderMs = now.getTime();
   if (warningRejected || tsunamiRejected || options.prev?.warningsUnknownOrderObservedAt !== undefined ||
       options.prev?.tsunamiUnknownOrderObservedAt !== undefined) {

@@ -762,6 +762,25 @@ export function parseWarningBulletin(
       source,
     );
   }
+  // EditorialOffice is part of the Control identity every other
+  // bulletin parser here already requires (tornado row 19, volcano
+  // row 45, river row 16, record rain rows 18/82; the real aggregate
+  // fixture carries 気象庁本庁). A missing, empty, duplicated, or
+  // non-scalar office means the document's issuing identity is
+  // unproven, so its all-clear areas must not read as current. The
+  // identity-unverified code lets watchers hold older clearances
+  // instead of resending them after this rejection.
+  const editorialOffice = scalarText(report?.Control?.EditorialOffice);
+  if (!editorialOffice?.trim()) {
+    return err(
+      "parse",
+      "JMA warning bulletin Control/EditorialOffice is not one " +
+        "non-empty scalar; refusing to present it as the nationwide " +
+        "aggregate",
+      source,
+      "warnings-identity-unverified",
+    );
+  }
   // Official operation table (管理部・ヘッダ部の運用整理表,
   // updated 2026-12-09, row 15 気象特別警報・警報・注意報 including
   // the 集約通報 form): InfoType is 発表/訂正 only — there is no

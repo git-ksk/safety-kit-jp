@@ -351,7 +351,7 @@ test("parseWarningBulletin fails closed when the bulletin names no areas", () =>
   // watcher would fabricate 解除 notices for every active warning.
   const emptyBlock =
     `<?xml version="1.0" encoding="UTF-8"?>` +
-    `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title><Status>通常</Status></Control>` +
+    `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title><Status>通常</Status><EditorialOffice>気象庁本庁</EditorialOffice></Control>` +
     `<Head><ReportDateTime>2026-12-09T08:30:00+09:00</ReportDateTime><InfoType>発表</InfoType><InfoKind>気象警報・注意報</InfoKind><InfoKindVersion>1.5_0</InfoKindVersion></Head>` +
     `<Body><Warning type="気象警報・注意報（府県予報区等）"></Warning></Body></Report>`;
   const res = parseWarningBulletin(emptyBlock, "https://example.invalid/b.xml");
@@ -380,7 +380,7 @@ const FEED_XML =
   `<link href="https://www.data.jma.go.jp/developer/xml/data/test_VPWS50.xml"/></entry></feed>`;
 const BULLETIN_XML =
   `<?xml version="1.0" encoding="UTF-8"?>` +
-  `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title><Status>通常</Status></Control>` +
+  `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title><Status>通常</Status><EditorialOffice>気象庁本庁</EditorialOffice></Control>` +
   `<Head><Title>集約</Title><ReportDateTime>2026-12-09T08:30:00+09:00</ReportDateTime><InfoType>発表</InfoType><InfoKind>気象警報・注意報</InfoKind><InfoKindVersion>1.5_0</InfoKindVersion></Head>` +
   `<Body><Warning type="気象警報・注意報（府県予報区等）">` +
   `<Item><Kind><Name>大雨警報</Name><Code>03</Code><Status>発表</Status></Kind>` +
@@ -432,7 +432,7 @@ test("warnings validate the XML transmission clock without conflating the Atom c
     `<?xml version="1.0" encoding="UTF-8"?>` +
     `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title>` +
     (control === undefined ? "" : `<DateTime>${control}</DateTime>`) +
-    `<Status>通常</Status></Control>` +
+    `<Status>通常</Status><EditorialOffice>気象庁本庁</EditorialOffice></Control>` +
     `<Head><ReportDateTime>${report}</ReportDateTime><InfoType>発表</InfoType><InfoKind>気象警報・注意報</InfoKind><InfoKindVersion>1.5_0</InfoKindVersion></Head>` +
     `<Body><Warning type="気象警報・注意報（府県予報区等）">` +
     `<Item><Kind><Status>発表警報・注意報はなし</Status></Kind>` +
@@ -624,7 +624,7 @@ test("core entries reject null/non-object options as invalid-input, never throw"
 // and explicit 発表警報・注意報はなし items for all-clear municipalities.
 const MUNICIPALITY_BULLETIN_XML =
   `<?xml version="1.0" encoding="UTF-8"?>` +
-  `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title><Status>通常</Status></Control>` +
+  `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title><Status>通常</Status><EditorialOffice>気象庁本庁</EditorialOffice></Control>` +
   `<Head><Title>集約</Title><ReportDateTime>2026-12-09T15:10:00+09:00</ReportDateTime><InfoType>発表</InfoType><InfoKind>気象警報・注意報</InfoKind><InfoKindVersion>1.5_0</InfoKindVersion></Head>` +
   `<Body>` +
   `<Warning type="気象警報・注意報（府県予報区等）">` +
@@ -706,7 +706,7 @@ test("parseWarningBulletin: absent municipality block stays absent, malformed bl
 
   const wrap = (body) =>
     `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title>` +
-    `<Status>通常</Status></Control>` +
+    `<Status>通常</Status><EditorialOffice>気象庁本庁</EditorialOffice></Control>` +
     `<Head><ReportDateTime>2026-12-09T15:10:00+09:00</ReportDateTime><InfoType>発表</InfoType><InfoKind>気象警報・注意報</InfoKind><InfoKindVersion>1.5_0</InfoKindVersion></Head>` +
     `<Body>${body}</Body></Report>`;
   const forecast =
@@ -882,7 +882,7 @@ test("warningAreaMatches matches name substring or code prefix only", () => {
 // silently matched together.
 const DUPLICATE_NAME_BULLETIN_XML =
   `<?xml version="1.0" encoding="UTF-8"?>` +
-  `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title><Status>通常</Status></Control>` +
+  `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title><Status>通常</Status><EditorialOffice>気象庁本庁</EditorialOffice></Control>` +
   `<Head><Title>集約</Title><ReportDateTime>2026-12-09T15:10:00+09:00</ReportDateTime><InfoType>発表</InfoType><InfoKind>気象警報・注意報</InfoKind><InfoKindVersion>1.5_0</InfoKindVersion></Head>` +
   `<Body>` +
   `<Warning type="気象警報・注意報（府県予報区等）">` +
@@ -973,7 +973,7 @@ test("getWarnings area+municipality: same-prefecture different forecast area is 
   // carries a special warning in the same bulletin.
   const xml =
     `<?xml version="1.0" encoding="UTF-8"?>` +
-    `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title><Status>通常</Status></Control>` +
+    `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title><Status>通常</Status><EditorialOffice>気象庁本庁</EditorialOffice></Control>` +
     `<Head><Title>集約</Title><ReportDateTime>2026-12-09T15:10:00+09:00</ReportDateTime><InfoType>発表</InfoType><InfoKind>気象警報・注意報</InfoKind><InfoKindVersion>1.5_0</InfoKindVersion></Head>` +
     `<Body>` +
     `<Warning type="気象警報・注意報（府県予報区等）">` +
@@ -1363,7 +1363,7 @@ test("parseWarningBulletin does not confuse malformed Kind or XML with explicit 
   const area = "<Area><Name>神奈川県</Name><Code>140000</Code></Area>";
   const bulletin = (kind) =>
     '<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title>' +
-    '<Status>通常</Status></Control>' +
+    '<Status>通常</Status><EditorialOffice>気象庁本庁</EditorialOffice></Control>' +
     '<Head><ReportDateTime>2026-12-13T09:00:00+09:00</ReportDateTime><InfoType>発表</InfoType><InfoKind>気象警報・注意報</InfoKind><InfoKindVersion>1.5_0</InfoKindVersion></Head>' +
     '<Body><Warning type="気象警報・注意報（府県予報区等）">' +
     '<Item>' + kind + area + '</Item></Warning></Body></Report>';
@@ -1475,7 +1475,7 @@ test("parseWarningBulletin handles cleared Kinds and rejects unknown/contradicto
   const bulletin = (items, head = "", control = undefined) =>
     "<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title>" +
     (control ?? "<Status>通常</Status>") +
-    "</Control><Head>" +
+    "<EditorialOffice>気象庁本庁</EditorialOffice></Control><Head>" +
     head +
     "<ReportDateTime>2026-12-13T09:00:00+09:00</ReportDateTime><InfoType>発表</InfoType><InfoKind>気象警報・注意報</InfoKind><InfoKindVersion>1.5_0</InfoKindVersion></Head>" +
     '<Body><Warning type="気象警報・注意報（府県予報区等）">' +
@@ -1603,7 +1603,8 @@ test("parseWarningBulletin requires aggregate identity and report time (Q-01)", 
   const reportTime =
     "<ReportDateTime>2026-12-13T09:00:00+09:00</ReportDateTime>";
   const control = (title, status) =>
-    `<Control><Title>${title}</Title>${status}</Control>`;
+    `<Control><Title>${title}</Title>${status}` +
+    "<EditorialOffice>気象庁本庁</EditorialOffice></Control>";
   const published = "<InfoType>発表</InfoType>";
   const aggregate = "気象警報・注意報（Ｒ０６）（集約通報）";
   const parse = (xml) => parseWarningBulletin(xml, "https://example.invalid/b.xml");
@@ -1670,6 +1671,13 @@ test("parseWarningBulletin requires aggregate identity and report time (Q-01)", 
     `<Report>${control(aggregate, "<Status>通常</Status>")}${head(`${published}<TargetDuration>PT3H</TargetDuration>${reportTime}`)}${body}</Report>`,
     `<Report>${control(aggregate, "<Status>通常</Status>")}${head(`${published}<TargetDTDubious>頃</TargetDTDubious>${reportTime}`)}${body}</Report>`,
     `<Report>${control(aggregate, "<Status>通常</Status>")}${head(`${published}<TargetDuration/><TargetDuration/>${reportTime}`)}${body}</Report>`,
+    // Q-01 slice 19: Control/EditorialOffice is part of the issuing
+    // identity (real fixture: 気象庁本庁). Missing, empty, duplicated,
+    // or non-scalar office is unknown, not a current aggregate.
+    `<Report><Control><Title>${aggregate}</Title><Status>通常</Status></Control>${head(published + reportTime)}${body}</Report>`,
+    `<Report><Control><Title>${aggregate}</Title><Status>通常</Status><EditorialOffice> </EditorialOffice></Control>${head(published + reportTime)}${body}</Report>`,
+    `<Report><Control><Title>${aggregate}</Title><Status>通常</Status><EditorialOffice>気象庁本庁</EditorialOffice><EditorialOffice>気象庁本庁</EditorialOffice></Control>${head(published + reportTime)}${body}</Report>`,
+    `<Report><Control><Title>${aggregate}</Title><Status>通常</Status><EditorialOffice>気象庁本庁<Child/></EditorialOffice></Control>${head(published + reportTime)}${body}</Report>`,
     // Q-01 slice 12: Head/InfoKind + InfoKindVersion must name this
     // bulletin in its known format (気象警報・注意報 / 1.5_0, real
     // fixture and live aggregate). Missing, other-kind, unknown

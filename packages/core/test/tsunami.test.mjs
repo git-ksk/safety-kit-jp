@@ -919,3 +919,26 @@ test("valued TargetDuration/TargetDTDubious fails closed; empty and training unc
     insert("<TargetDuration>PT3H</TargetDuration>", { status: "訓練" }),
     BULLETIN_URL).ok, true);
 });
+
+// Q-01 slice 19: Control/EditorialOffice is part of the issuing
+// identity (official samples: 気象庁本庁). Missing, empty,
+// duplicated, or non-scalar office on an operational bulletin is
+// unknown; training keeps prior parsing.
+test("missing/duplicated EditorialOffice fails closed; training unchanged", () => {
+  const office = "<EditorialOffice>気象庁本庁</EditorialOffice>";
+  const swap = (v, opts) => bulletinXml({ items: ACTIVE_ITEMS, ...opts })
+    .replace(office, v);
+  assert.equal(parseTsunamiBulletin(swap(office), BULLETIN_URL).ok, true);
+  for (const v of [
+    "",
+    "<EditorialOffice> </EditorialOffice>",
+    office + office,
+    "<EditorialOffice>気象庁本庁<Child/></EditorialOffice>",
+  ]) {
+    const res = parseTsunamiBulletin(swap(v), BULLETIN_URL);
+    assert.equal(res.ok, false, v);
+    assert.equal(res.error.code, "tsunami-identity-unverified", v);
+  }
+  assert.equal(parseTsunamiBulletin(
+    swap("", { status: "訓練" }), BULLETIN_URL).ok, true);
+});

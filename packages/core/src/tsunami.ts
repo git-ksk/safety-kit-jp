@@ -385,6 +385,22 @@ export function parseTsunamiBulletin(
       source,
     );
   }
+  // EditorialOffice is part of the Control identity every other
+  // bulletin parser here already requires (the official samples
+  // carry 気象庁本庁). On an operational bulletin a missing, empty,
+  // duplicated, or non-scalar office leaves the issuing identity
+  // unproven; fail closed with the identity-unverified code so
+  // watchers hold older clearances. Training keeps prior parsing.
+  if (operational && !scalarText(report?.Control?.EditorialOffice)?.trim()) {
+    return err(
+      "parse",
+      "JMA tsunami bulletin Control/EditorialOffice is not one " +
+        "non-empty scalar; refusing to present it as tsunami " +
+        "information",
+      source,
+      "tsunami-identity-unverified",
+    );
+  }
   const serial = report?.Head?.Serial;
   if (operational && serial !== undefined && serial !== "") {
     return err(

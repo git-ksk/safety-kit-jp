@@ -659,3 +659,26 @@ test("valued TargetDTDubious fails closed; TargetDuration and training unchanged
     insert("<TargetDTDubious>頃</TargetDTDubious>", { status: "訓練" }), url60);
   assert.equal(training.ok, true);
 });
+
+// Q-01 slice 19: Control/EditorialOffice is part of the issuing
+// identity (official samples: 気象庁本庁). Missing, empty,
+// duplicated, or non-scalar office on an operational bulletin is
+// unknown (a cancellation with unproven identity must not withdraw
+// the cyclone); training keeps prior parsing.
+test("missing/duplicated EditorialOffice fails closed; training unchanged", () => {
+  const office = "<EditorialOffice>気象庁本庁</EditorialOffice>";
+  const swap = (v, opts) => bulletinXml(opts).replace(office, v);
+  assert.equal(parseTyphoonBulletin(swap(office), url60).ok, true);
+  for (const v of [
+    "",
+    "<EditorialOffice> </EditorialOffice>",
+    office + office,
+    "<EditorialOffice>気象庁本庁<Child/></EditorialOffice>",
+  ]) {
+    const res = parseTyphoonBulletin(swap(v), url60);
+    assert.equal(res.ok, false, v);
+    assert.equal(res.error.code, "typhoon-identity-unverified", v);
+  }
+  assert.equal(parseTyphoonBulletin(
+    swap("", { status: "訓練" }), url60).ok, true);
+});
