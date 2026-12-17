@@ -4368,7 +4368,7 @@ test("pollOnce keeps active warnings when the JMA parser detects a missing Kind"
   const source = "https://example.invalid/bulletin.xml";
   const bulletin = (kind) =>
     '<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title>' +
-    '<Status>通常</Status><EditorialOffice>気象庁本庁</EditorialOffice></Control>' +
+    '<Status>通常</Status><EditorialOffice>気象庁本庁</EditorialOffice><PublishingOffice>気象庁</PublishingOffice></Control>' +
     '<Head><ReportDateTime>2026-12-13T09:00:00+09:00</ReportDateTime><InfoType>発表</InfoType><InfoKind>気象警報・注意報</InfoKind><InfoKindVersion>1.5_0</InfoKindVersion></Head>' +
     '<Body><Warning type="気象警報・注意報（府県予報区等）">' +
     '<Item>' + kind + '<Area><Name>神奈川県</Name><Code>140000</Code></Area></Item></Warning></Body></Report>';
@@ -4435,7 +4435,7 @@ test("pollOnce keeps active warnings if a newer aggregate omits InfoType", async
           `<updated>2026-12-13T00:00:00Z</updated><link href="${source}"/></entry></feed>`);
       }
       assert.equal(url, source);
-      return new Response(`<Report><Control><Title>${aggregate}</Title><Status>通常</Status><EditorialOffice>気象庁本庁</EditorialOffice></Control>` +
+      return new Response(`<Report><Control><Title>${aggregate}</Title><Status>通常</Status><EditorialOffice>気象庁本庁</EditorialOffice><PublishingOffice>気象庁</PublishingOffice></Control>` +
         `<Head><ReportDateTime>2026-12-13T09:00:00+09:00</ReportDateTime>${infoType}` +
         "<InfoKind>気象警報・注意報</InfoKind><InfoKindVersion>1.5_0</InfoKindVersion></Head>" +
         '<Body><Warning type="気象警報・注意報（府県予報区等）">' +
@@ -7394,7 +7394,7 @@ test("B1: default JMA XML path preserves warnings when same-name code is unprove
       `<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>気象警報・注意報（Ｒ０６）（集約通報）</title><updated>${stamp}</updated><link href="${url}"/></entry></feed>`,
     );
     assert.equal(String(req), url);
-    return new Response(`<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title><Status>通常</Status><EditorialOffice>気象庁本庁</EditorialOffice></Control>` +
+    return new Response(`<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title><Status>通常</Status><EditorialOffice>気象庁本庁</EditorialOffice><PublishingOffice>気象庁</PublishingOffice></Control>` +
       `<Head><Title>集約</Title><ReportDateTime>${stamp}</ReportDateTime><InfoType>発表</InfoType><InfoKind>気象警報・注意報</InfoKind><InfoKindVersion>1.5_0</InfoKindVersion></Head><Body>` +
       `<Warning type="気象警報・注意報（府県予報区等）">${row(no, "北海道", "010000")}</Warning>` +
       `<Warning type="気象警報・注意報（市町村等）">${rows}</Warning></Body></Report>`);
@@ -9534,7 +9534,7 @@ test("typhoon: rejected operational identity fences an older end across restart"
   const feedUrl = "https://example.invalid/extra_l.xml";
   const bulletinUrl = "https://example.invalid/20261210185000_0_VPTW60_010000.xml";
   const cancel = '<Report xmlns="http://xml.kishou.go.jp/jmaxml1/">' +
-    "<Control><Status>通常</Status><EditorialOffice>気象庁本庁</EditorialOffice></Control>" +
+    "<Control><Status>通常</Status><EditorialOffice>気象庁本庁</EditorialOffice><PublishingOffice>気象庁</PublishingOffice></Control>" +
     '<Head xmlns="http://xml.kishou.go.jp/jmaxml1/informationBasis1/">' +
     "<Title>台風解析・予報情報</Title>" +
     "<ReportDateTime>2026-12-11T03:50:00+09:00</ReportDateTime>" +

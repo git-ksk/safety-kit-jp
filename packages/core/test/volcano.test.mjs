@@ -28,12 +28,21 @@ test("official VFVO50 worked examples keep scope and published wording", () => {
 test("unsupported cancellation fails closed; exercises and corrections are distinct", () => {
   assert.throws(() => parseVolcanoBulletin(source.replace("<InfoType>発表", "<InfoType>取消")), /VFVO50 info type/);
   assert.deepEqual(parseVolcanoBulletin(source.replace("<Status>通常", "<Status>訓練")), {status: "exercise"});
+  assert.deepEqual(parseVolcanoBulletin(source
+    .replace("<Status>通常", "<Status>訓練")
+    .replace("<PublishingOffice>気象庁</PublishingOffice>", "")), {status: "exercise"});
   assert.equal(parseVolcanoBulletin(source.replace("<InfoType>発表", "<InfoType>訂正")).status, "corrected");
 });
 
 test("mistyped event ID, invalid timestamp, unsupported schema and malformed XML fail closed", () => {
   for (const invalid of [
     source.replace("<EditorialOffice>気象庁本庁</EditorialOffice>", ""),
+    // Q-01 slice 20: PublishingOffice (row 45) likewise required.
+    source.replace("<PublishingOffice>気象庁</PublishingOffice>", ""),
+    source.replace("<PublishingOffice>気象庁</PublishingOffice>",
+      "<PublishingOffice> </PublishingOffice>"),
+    source.replace("<PublishingOffice>気象庁</PublishingOffice>",
+      "<PublishingOffice>気象庁</PublishingOffice><PublishingOffice>気象庁</PublishingOffice>"),
     source.replace("2020-05-22T13:03:00+09:00", "2020-02-31T13:03:00+09:00"),
     source.replace("<EventID>306", "<EventID>315"),
     source.replace("2020-05-22T04:03:25Z", "2020-02-31T04:03:25Z"),

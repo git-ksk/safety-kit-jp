@@ -438,6 +438,16 @@ export function parseTyphoonBulletin(
       "typhoon-identity-unverified",
     );
   }
+  // PublishingOffice (row 10: 気象庁) is the other half of that
+  // identity and is required on the same terms.
+  if (operational && !scalarText(report?.Control?.PublishingOffice)?.trim()) {
+    return fail(
+      "JMA typhoon bulletin Control/PublishingOffice is not one " +
+        "non-empty scalar; refusing to group or cancel a cyclone " +
+        "whose issuing identity is unproven",
+      "typhoon-identity-unverified",
+    );
+  }
   const rawEventId = report?.Head?.EventID;
   const rawSerial = report?.Head?.Serial;
   if (

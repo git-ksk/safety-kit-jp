@@ -971,3 +971,25 @@ test("missing/duplicated EditorialOffice fails closed; training unchanged", () =
   assert.equal(parseTsunamiBulletin(
     swap("", { status: "訓練" }), BULLETIN_URL).ok, true);
 });
+
+// Q-01 slice 20: Control/PublishingOffice (row 39: 気象庁) is the
+// other half of the issuing identity, required on the same terms
+// as EditorialOffice; training keeps prior parsing.
+test("missing/duplicated PublishingOffice fails closed; training unchanged", () => {
+  const office = "<PublishingOffice>気象庁</PublishingOffice>";
+  const swap = (v, opts) => bulletinXml({ items: ACTIVE_ITEMS, ...opts })
+    .replace(office, v);
+  assert.equal(parseTsunamiBulletin(swap(office), BULLETIN_URL).ok, true);
+  for (const v of [
+    "",
+    "<PublishingOffice> </PublishingOffice>",
+    office + office,
+    "<PublishingOffice>気象庁<Child/></PublishingOffice>",
+  ]) {
+    const res = parseTsunamiBulletin(swap(v), BULLETIN_URL);
+    assert.equal(res.ok, false, v);
+    assert.equal(res.error.code, "tsunami-identity-unverified", v);
+  }
+  assert.equal(parseTsunamiBulletin(
+    swap("", { status: "訓練" }), BULLETIN_URL).ok, true);
+});

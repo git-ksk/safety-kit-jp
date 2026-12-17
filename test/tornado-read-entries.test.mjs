@@ -11,7 +11,7 @@ const unrelated = root + "/data/20261207202700_0_VFVO53_130000.xml";
 const atom = (...entries) => '<feed xmlns="http://www.w3.org/2005/Atom">' + entries.map((link) =>
   `<entry><title>気象情報</title><updated>${stamp}</updated><link href="${link}"/></entry>`).join("") + "</feed>";
 const xml = `<Report xmlns="http://xml.kishou.go.jp/jmaxml1/">
-  <Control><Title>竜巻注意情報（目撃情報付き）</Title><DateTime>2026-12-07T20:26:00Z</DateTime><Status>通常</Status><EditorialOffice>気象庁本庁</EditorialOffice></Control>
+  <Control><Title>竜巻注意情報（目撃情報付き）</Title><DateTime>2026-12-07T20:26:00Z</DateTime><Status>通常</Status><EditorialOffice>気象庁本庁</EditorialOffice><PublishingOffice>気象庁</PublishingOffice></Control>
   <Head><Title>東京都気象防災速報（竜巻目撃）</Title><InfoKind>竜巻注意情報</InfoKind>
   <InfoKindVersion>1.1_0</InfoKindVersion><ReportDateTime>${stamp}</ReportDateTime>
   <TargetDateTime>${stamp}</TargetDateTime>

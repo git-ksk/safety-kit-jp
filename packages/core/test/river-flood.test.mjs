@@ -434,3 +434,25 @@ test("valued TargetDuration/TargetDTDubious fails closed; empty and training unc
   assert.equal(training.ok, true);
   assert.equal(training.data, null);
 });
+
+// Q-01 slice 20: Control/PublishingOffice (row 16, joint
+// publication) is part of the issuing identity like
+// EditorialOffice; missing/empty/duplicated is unknown, including
+// for cancellations. Training still reads non-operational.
+test("missing/duplicated PublishingOffice fails closed; training unchanged", () => {
+  const office = "<PublishingOffice>例川河川事務所 例地方気象台</PublishingOffice>";
+  const swap = (v, opts) => sample(opts).replace(office, v);
+  assert.equal(readRiverFloodBulletin(swap(office), source(), now).ok, true);
+  for (const v of [
+    "",
+    "<PublishingOffice> </PublishingOffice>",
+    office + office,
+    "<PublishingOffice>例川河川事務所<Child/></PublishingOffice>",
+  ]) assert.equal(readRiverFloodBulletin(swap(v), source(), now).ok, false, v);
+  assert.equal(readRiverFloodBulletin(
+    swap("", { infoType: "取消" }), source(), now).ok, false);
+  const training = readRiverFloodBulletin(
+    swap("", { status: "訓練" }), source(), now);
+  assert.equal(training.ok, true);
+  assert.equal(training.data, null);
+});

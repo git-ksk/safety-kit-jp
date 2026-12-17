@@ -106,9 +106,10 @@ export function readTornadoBulletin(
     const sent = control.DateTime;
     if (!iso(sent) || !sent.endsWith("Z") || Date.parse(sent) > nowMs ||
         typeof control.EditorialOffice !== "string" || !control.EditorialOffice.trim() ||
+        typeof control.PublishingOffice !== "string" || !control.PublishingOffice.trim() ||
         !iso(head.TargetDateTime) ||
         Date.parse(head.TargetDateTime) !== Date.parse(head.ReportDateTime)) {
-      return bad("missing or inconsistent JMA tornado transmission/target clock or editorial office");
+      return bad("missing or inconsistent JMA tornado transmission/target clock or editorial/publishing office");
     }
     const attribution = { ...source, publishedAt: head.ReportDateTime };
     const disposition = Date.parse(expiry) <= nowMs ? "expired" : "unexpired";

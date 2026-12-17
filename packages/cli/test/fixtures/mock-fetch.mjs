@@ -140,7 +140,7 @@ function bulletinXml(
         `<Area><Name>横浜市</Name><Code>1410030</Code></Area></Item>`);
   return (
     `<?xml version="1.0" encoding="UTF-8"?>` +
-    `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title><Status>通常</Status><EditorialOffice>気象庁本庁</EditorialOffice></Control>` +
+    `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title><Status>通常</Status><EditorialOffice>気象庁本庁</EditorialOffice><PublishingOffice>気象庁</PublishingOffice></Control>` +
     `<Head><Title>警戒・注意事項集約定時通報</Title>` +
     `<ReportDateTime>2026-12-09T${next ? "09:30" : "08:30"}:00+09:00</ReportDateTime><InfoType>発表</InfoType><InfoKind>気象警報・注意報</InfoKind><InfoKindVersion>1.5_0</InfoKindVersion></Head>` +
     `<Body><Warning type="気象警報・注意報（府県予報区等）">` +
@@ -172,7 +172,7 @@ const FEED_XML =
 const TSUNAMI_BULLETIN_XML =
   `<?xml version="1.0" encoding="UTF-8"?>` +
   `<Report><Control><Title>津波警報・注意報・予報a</Title>` +
-  `<Status>通常</Status><EditorialOffice>気象庁本庁</EditorialOffice></Control>` +
+  `<Status>通常</Status><EditorialOffice>気象庁本庁</EditorialOffice><PublishingOffice>気象庁</PublishingOffice></Control>` +
   `<Head><Title>大津波警報・津波警報・津波予報</Title>` +
   `<ReportDateTime>2026-12-09T09:00:00+09:00</ReportDateTime>` +
   `<EventID>20261209000000</EventID><InfoType>発表</InfoType>` +
@@ -300,7 +300,7 @@ function typhoonBulletinXml({
     `<?xml version="1.0" encoding="UTF-8"?>` +
     `<Report xmlns="http://xml.kishou.go.jp/jmaxml1/">` +
     `<Control><Title>台風解析・予報情報（５日予報）（Ｈ３０）</Title>` +
-    `<Status>通常</Status><EditorialOffice>気象庁本庁</EditorialOffice></Control>` +
+    `<Status>通常</Status><EditorialOffice>気象庁本庁</EditorialOffice><PublishingOffice>気象庁</PublishingOffice></Control>` +
     `<Head xmlns="http://xml.kishou.go.jp/jmaxml1/informationBasis1/">` +
     `<Title>台風解析・予報情報</Title>` +
     `<ReportDateTime>${report}</ReportDateTime>` +

@@ -405,6 +405,18 @@ export function parseTsunamiBulletin(
       source,
     );
   }
+  // PublishingOffice (row 39: 気象庁) is the other half of that
+  // identity and is required on the same terms.
+  if (operational && !scalarText(report?.Control?.PublishingOffice)?.trim()) {
+    return err(
+      "parse",
+      "JMA tsunami bulletin Control/PublishingOffice is not one " +
+        "non-empty scalar; refusing to present it as tsunami " +
+        "information",
+      source,
+      "tsunami-identity-unverified",
+    );
+  }
   const serial = report?.Head?.Serial;
   if (operational && serial !== undefined && serial !== "") {
     return err(

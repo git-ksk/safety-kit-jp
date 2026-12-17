@@ -776,6 +776,20 @@ export function parseWarningBulletin(
       "warnings-identity-unverified",
     );
   }
+  // PublishingOffice is the other half of that identity: the
+  // operation table (row 15, aggregate form) prescribes 気象庁, and
+  // the real aggregate fixture carries it. Missing, empty,
+  // duplicated, or non-scalar leaves issuance unproven.
+  if (!scalarText(report?.Control?.PublishingOffice)?.trim()) {
+    return err(
+      "parse",
+      "JMA warning bulletin Control/PublishingOffice is not one " +
+        "non-empty scalar; refusing to present it as the nationwide " +
+        "aggregate",
+      source,
+      "warnings-identity-unverified",
+    );
+  }
   // Official operation table (管理部・ヘッダ部の運用整理表,
   // updated 2026-12-09, row 15 気象特別警報・警報・注意報 including
   // the 集約通報 form): InfoType is 発表/訂正 only — there is no

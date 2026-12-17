@@ -290,9 +290,15 @@ export function readRiverFloodBulletin(
         Date.parse(head.ReportDateTime) > nowMs) {
       return bad("missing/invalid publication time or bulletin type");
     }
+    // Row 16 prescribes both offices (joint JMA/MLIT or municipal
+    // publication); either missing, empty, duplicated, or
+    // non-scalar leaves the issuing identity unproven, including
+    // for a headline-only cancellation.
     if (!iso(control.DateTime) || typeof control.EditorialOffice !== "string" ||
-        !control.EditorialOffice.trim()) {
-      return bad("missing/invalid transmission time or editorial office");
+        !control.EditorialOffice.trim() ||
+        typeof control.PublishingOffice !== "string" ||
+        !control.PublishingOffice.trim()) {
+      return bad("missing/invalid transmission time or editorial/publishing office");
     }
     const blocks = array(head.Headline?.Information);
     if (infoType === "cancellation" && blocks.length === 0) {
