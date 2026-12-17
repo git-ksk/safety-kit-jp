@@ -690,3 +690,24 @@ test("missing/duplicated EditorialOffice fails closed; training unchanged", () =
   assert.equal(parseTyphoonBulletin(
     swap("", { status: "訓練" }), url60).ok, true);
 });
+
+// Q-01 slice 20: Control/PublishingOffice (row 10: 気象庁) is the
+// other half of the issuing identity, required on the same terms
+// as EditorialOffice; training keeps prior parsing.
+test("missing/duplicated PublishingOffice fails closed; training unchanged", () => {
+  const office = "<PublishingOffice>気象庁予報部</PublishingOffice>";
+  const swap = (v, opts) => bulletinXml(opts).replace(office, v);
+  assert.equal(parseTyphoonBulletin(swap(office), url60).ok, true);
+  for (const v of [
+    "",
+    "<PublishingOffice> </PublishingOffice>",
+    office + office,
+    "<PublishingOffice>気象庁<Child/></PublishingOffice>",
+  ]) {
+    const res = parseTyphoonBulletin(swap(v), url60);
+    assert.equal(res.ok, false, v);
+    assert.equal(res.error.code, "typhoon-identity-unverified", v);
+  }
+  assert.equal(parseTyphoonBulletin(
+    swap("", { status: "訓練" }), url60).ok, true);
+});

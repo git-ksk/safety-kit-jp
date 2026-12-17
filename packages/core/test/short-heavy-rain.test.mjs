@@ -357,3 +357,57 @@ test('valued TargetDuration/TargetDTDubious fails closed for record rain only', 
   assert.equal(decode(insert(legacy, valued)).ok, false);
   assert.equal(decode(insert(legacy, '<TargetDTDubious>頃</TargetDTDubious>')).ok, false);
 });
+
+// Q-01 slice 20: Control/PublishingOffice (rows 82/18) is part of
+// the issuing identity like EditorialOffice in both generations;
+// missing/empty/duplicated is unknown. Training and other VPBS50
+// subtypes keep their prior reading.
+test('missing/duplicated PublishingOffice fails closed in both generations', () => {
+  const office = '<PublishingOffice>気象庁</PublishingOffice>';
+  assert.equal(result().ok, true);
+  for (const v of [
+    '',
+    '<PublishingOffice> </PublishingOffice>',
+    office + office,
+    '<PublishingOffice>気象庁<Child/></PublishingOffice>',
+  ]) assert.equal(result(xml.replace(office, v)).ok, false, v);
+  assert.equal(result(xml.replace(office, '')
+    .replace('>通常<', '>訓練<')).data.kind, 'non-operational');
+  const other = xml.replace(office, '')
+    .replace('記録的短時間大雨', '線状降水帯発生').replace('記録雨', '線状降水帯');
+  assert.equal(result(other).data.kind, 'not-record-short-heavy-rain');
+  const src = { ...source, url: source.url.replace('VPBS50', 'VPOA50') };
+  const decode = (doc) => readLegacyShortHeavyRainBulletin(doc, src, now);
+  const legacyOffice = '<PublishingOffice>京都地方気象台</PublishingOffice>';
+  assert.equal(decode(legacy).ok, true);
+  for (const v of [
+    '',
+    '<PublishingOffice> </PublishingOffice>',
+    legacyOffice + legacyOffice,
+  ]) assert.equal(decode(legacy.replace(legacyOffice, v)).ok, false, v);
+  assert.equal(decode(legacy.replace(legacyOffice, '')
+    .replace('>通常<', '>訓練<')).data.kind, 'non-operational');
+});
+
+test('record rain publishers use the JMAXML expanded name in both generations', () => {
+  const ns = "http://xml.kishou.go.jp/jmaxml1/";
+  const oldSrc = { ...source, url: source.url.replace('VPBS50', 'VPOA50') };
+  for (const [doc, parse] of [
+    [xml, result],
+    [legacy, (input) => readLegacyShortHeavyRainBulletin(input, oldSrc, now)],
+  ]) {
+    const office = doc.match(/<PublishingOffice>([^<]+)<\/PublishingOffice>/)[0];
+    const name = doc.match(/<PublishingOffice>([^<]+)<\/PublishingOffice>/)[1];
+    const spelling = ' &#x' + name.codePointAt(0).toString(16) + ';' + name.slice(1) + ' ';
+    const alias = '<qualified:PublishingOffice xmlns:qualified="' + ns + '">' +
+      spelling + '</qualified:PublishingOffice>';
+    assert.equal(parse(doc.replace(office, alias)).ok, true);
+    for (const bad of [
+      office + alias,
+      '<qualified:PublishingOffice xmlns:qualified="urn:wrong">' + name + '</qualified:PublishingOffice>',
+      '<PublishingOffice xmlns=" ' + ns + ' ">' + name + '</PublishingOffice>',
+      '<PublishingOffice type="override">' + name + '</PublishingOffice>',
+      '<PublishingOffice>' + name + '<Child/></PublishingOffice>',
+    ]) assert.equal(parse(doc.replace(office, bad)).ok, false, bad);
+  }
+});

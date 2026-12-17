@@ -7,7 +7,7 @@ const url = "https://www.data.jma.go.jp/developer/xml";
 const feed = url + "/feed/extra_l.xml";
 const tornado = url + "/data/20261207202700_0_VPHW51_130000.xml";
 const tornadoXml = `<Report xmlns="http://xml.kishou.go.jp/jmaxml1/">
-  <Control><Title>竜巻注意情報（目撃情報付き）</Title><DateTime>2026-12-07T20:26:00Z</DateTime><Status>通常</Status><EditorialOffice>気象庁本庁</EditorialOffice></Control>
+  <Control><Title>竜巻注意情報（目撃情報付き）</Title><DateTime>2026-12-07T20:26:00Z</DateTime><Status>通常</Status><EditorialOffice>気象庁本庁</EditorialOffice><PublishingOffice>気象庁</PublishingOffice></Control>
   <Head><Title>東京都気象防災速報（竜巻注意）</Title><InfoKind>竜巻注意情報</InfoKind>
   <InfoKindVersion>1.1_0</InfoKindVersion><ReportDateTime>2026-12-08T05:26:00+09:00</ReportDateTime>
   <TargetDateTime>2026-12-08T05:26:00+09:00</TargetDateTime>

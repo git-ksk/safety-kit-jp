@@ -12,7 +12,7 @@ import {
 } from "./types.js";
 import { parseFeed } from "./warnings.js";
 import { unusedHeadFieldHasValue } from "./xml-text.js";
-import { hasJmaEditorialOffice } from "./jma-editorial-office.js";
+import { isJmaEditorialOffice, readJmaControlOffices } from "./jma-editorial-office.js";
 
 /**
  * JMA (気象庁) tsunami warnings/advisories/forecasts （津波警報・注意報・
@@ -379,11 +379,24 @@ export function parseTsunamiBulletin(
   const operational = status === "通常";
   // JMA row 39 permits Tokyo and Osaka; an office transition is
   // legitimate and does not change the tsunami event identity.
-  if (operational && !hasJmaEditorialOffice(xml, true)) {
+  const offices = operational ? readJmaControlOffices(xml) : {};
+  if (operational && !isJmaEditorialOffice(offices.editorial, true)) {
     return err(
       "parse",
       "JMA tsunami bulletin Control/EditorialOffice is not one " +
         "verified editorial office; refusing to present it as tsunami " +
+        "information",
+      source,
+      "tsunami-identity-unverified",
+    );
+  }
+  // Row 39 requires a PublishingOffice. Presence and structure do not
+  // authenticate the publisher or add an event-matching key.
+  if (operational && !offices.publishing) {
+    return err(
+      "parse",
+      "JMA tsunami bulletin Control/PublishingOffice is not one " +
+        "non-empty qualified scalar; refusing to present it as tsunami " +
         "information",
       source,
       "tsunami-identity-unverified",

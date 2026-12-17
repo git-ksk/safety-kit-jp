@@ -10,7 +10,7 @@ const feedUrl=host+"/feed/extra_l.xml";
 const url=(code="51", seq="0")=>host+"/data/20261207202700_"+seq+"_VPHW"+code+"_130000.xml";
 const source=(link=url())=>({name:"気象庁防災情報XML（加工）",url:link,retrievedAt:new Date(now).toISOString()});
 function sample({title="東京都気象防災速報（竜巻注意）", control="通常", kind="発表", exp=expiry, version="1.1_0", infoKind="竜巻注意情報"}={}){
- return `<Report xmlns="http://xml.kishou.go.jp/jmaxml1/"><Control><Title>${version==="1.0_0"?"竜巻注意情報":"竜巻注意情報（目撃情報付き）"}</Title><DateTime>2026-12-07T20:26:00Z</DateTime><Status>${control}</Status><EditorialOffice>気象庁本庁</EditorialOffice></Control>
+ return `<Report xmlns="http://xml.kishou.go.jp/jmaxml1/"><Control><Title>${version==="1.0_0"?"竜巻注意情報":"竜巻注意情報（目撃情報付き）"}</Title><DateTime>2026-12-07T20:26:00Z</DateTime><Status>${control}</Status><EditorialOffice>気象庁本庁</EditorialOffice><PublishingOffice>気象庁</PublishingOffice></Control>
  <Head><Title>${title}</Title><InfoKind>${infoKind}</InfoKind><InfoKindVersion>${version}</InfoKindVersion><ReportDateTime>${issued}</ReportDateTime>
  <TargetDateTime>${issued}</TargetDateTime><ValidDateTime>${exp}</ValidDateTime><InfoType>${kind}</InfoType><Serial>4</Serial>
  <Headline><Information type="竜巻注意情報（発表細分）"><Item><Kind><Name>竜巻注意情報</Name><Code>1</Code><Condition>発表</Condition></Kind>
@@ -159,9 +159,15 @@ test("tornado clocks: transmission and office must be valid; target must match r
       "<DateTime><N>2026-12-07T20:26:00Z</N></DateTime>"),
     sample().replace("2026-12-07T20:26:00Z", "2026-12-08T05:26:00+09:00"),
     sample().replace("2026-12-07T20:26:00Z", "2026-12-07T21:26:00Z"),
-    sample().replace("<EditorialOffice>気象庁本庁</EditorialOffice>", ""),
-    sample().replace("<EditorialOffice>気象庁本庁</EditorialOffice>",
-      "<EditorialOffice> </EditorialOffice>"),
+    sample().replace("<EditorialOffice>気象庁本庁</EditorialOffice><PublishingOffice>気象庁</PublishingOffice>", ""),
+    sample().replace("<EditorialOffice>気象庁本庁</EditorialOffice><PublishingOffice>気象庁</PublishingOffice>",
+      "<EditorialOffice> </EditorialOffice><PublishingOffice>気象庁</PublishingOffice>"),
+    // Q-01 slice 20: PublishingOffice (row 19) likewise required.
+    sample().replace("<PublishingOffice>気象庁</PublishingOffice>", ""),
+    sample().replace("<PublishingOffice>気象庁</PublishingOffice>",
+      "<PublishingOffice> </PublishingOffice>"),
+    sample().replace("<PublishingOffice>気象庁</PublishingOffice>",
+      "<PublishingOffice>気象庁</PublishingOffice><PublishingOffice>気象庁</PublishingOffice>"),
     sample().replace(`<TargetDateTime>${issued}</TargetDateTime>`, ""),
     sample().replace(`<TargetDateTime>${issued}</TargetDateTime>`,
       "<TargetDateTime>2026-12-08T05:27:00+09:00</TargetDateTime>"),
