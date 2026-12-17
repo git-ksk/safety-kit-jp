@@ -1590,6 +1590,13 @@ test("parseWarningBulletin requires aggregate identity and report time (Q-01)", 
     `<Report>${control(aggregate, "<Status>通常</Status>")}` +
       `${head(`<InfoType>訂正</InfoType>${reportTime}`)}${body}</Report>`,
   );
+  // Q-01 slice 11: empty EventID/Serial elements are the official
+  // form for this bulletin (unused fields, as in the real fixture).
+  const validEmptyIdentity = parse(
+    `<Report>${control(aggregate, "<Status>通常</Status>")}` +
+      `${head(`<EventID/><InfoType>発表</InfoType><Serial/>${reportTime}`)}${body}</Report>`,
+  );
+  assert.equal(validEmptyIdentity.ok, true);
   assert.equal(valid.ok, true);
   assert.equal(valid.data.title, aggregate);
   assert.equal(valid.data.reportDateTime, "2026-12-13T09:00:00+09:00");
@@ -1618,6 +1625,16 @@ test("parseWarningBulletin requires aggregate identity and report time (Q-01)", 
     `<Report>${control(aggregate, "<Status>通常</Status>")}${head(`<InfoType type="override">訂正</InfoType>${reportTime}`)}${body}</Report>`,
     // Do not reflect arbitrary upstream text in errors/logs.
     `<Report>${control(aggregate, "<Status>通常</Status>")}${head(`<InfoType>fixture-status-marker&#10;second-line-marker</InfoType>${reportTime}`)}${body}</Report>`,
+    // Q-01 slice 11: EventID/Serial are unused for this bulletin
+    // (official operation table row 15). Valued, duplicated, or
+    // non-scalar identity fields mean the document is not operating
+    // as the aggregate it claims to be.
+    `<Report>${control(aggregate, "<Status>通常</Status>")}${head(`<EventID>20261213090000</EventID>${published}${reportTime}`)}${body}</Report>`,
+    `<Report>${control(aggregate, "<Status>通常</Status>")}${head(`${published}<Serial>1</Serial>${reportTime}`)}${body}</Report>`,
+    `<Report>${control(aggregate, "<Status>通常</Status>")}${head(`<EventID/><EventID/>${published}${reportTime}`)}${body}</Report>`,
+    `<Report>${control(aggregate, "<Status>通常</Status>")}${head(`${published}<Serial/><Serial>2</Serial>${reportTime}`)}${body}</Report>`,
+    `<Report>${control(aggregate, "<Status>通常</Status>")}${head(`<EventID type="override"/>${published}${reportTime}`)}${body}</Report>`,
+    `<Report>${control(aggregate, "<Status>通常</Status>")}${head(`${published}<Serial><Child>1</Child></Serial>${reportTime}`)}${body}</Report>`,
     // Missing / unparseable report time: freshness unknown.
     `<Report>${control(aggregate, "<Status>通常</Status>")}${head(published)}${body}</Report>`,
     `<Report>${control(aggregate, "<Status>通常</Status>")}${head(published + "<ReportDateTime>soon</ReportDateTime>")}${body}</Report>`,
