@@ -542,3 +542,38 @@ test("Q-01 slice 9: operational EventID/Serial must be official-form", () => {
   assert.equal(training.ok, true);
   assert.equal(training.data.eventId, "TRAINING");
 });
+
+test("getTyphoons: an unreadable operational cancellation cannot restore an older report", async () => {
+  const fresh = isoHoursAgo(1);
+  const old = isoHoursAgo(2);
+  const prior = "https://example.invalid/data/prior_VPTW60_0.xml";
+  const latest = bulletinXml({ reportDateTime: fresh, infoType: "取消" });
+  const badReports = [
+    bulletinXml({ reportDateTime: fresh, infoType: "取消", eventId: "" }),
+    bulletinXml({ reportDateTime: fresh, infoType: "取消", serial: "0" }),
+    latest.replace("<InfoType>取消</InfoType>", "<InfoType>取消<Other>発表</Other></InfoType>"),
+    latest.replace("<InfoType>取消</InfoType>", "<InfoType>取消</InfoType><InfoType>発表</InfoType>"),
+    latest.replace("<Status>通常</Status>", '<Status observed="yes">通常</Status>'),
+    latest.replace("<InfoKindVersion>1.0_2</InfoKindVersion>",
+      "<InfoKindVersion>1.0_2<Other/></InfoKindVersion>"),
+    latest.replace("<InfoKindVersion>1.0_2</InfoKindVersion>",
+      "<InfoKindVersion>1.0_0</InfoKindVersion>"),
+    latest.replace("</Report>", ""),
+    latest.replace("<Report ", "<!DOCTYPE Report><Report "),
+  ];
+  assert.equal(new Set(badReports).size, badReports.length);
+  for (const bad of badReports) {
+    const fetch = fetchFor(feedXml([
+      { updated: fresh, link: url60 }, { updated: old, link: prior },
+    ]), {
+      [url60]: bad,
+      [prior]: bulletinXml({ reportDateTime: old }),
+    });
+    const requested = [];
+    const result = await getTyphoons({ feedUrl: FEED_URL,
+      fetchFn: (url) => { requested.push(url); return fetch(url); } });
+    assert.equal(result.ok, false);
+    assert.equal(result.error.code, "typhoon-identity-unverified");
+    assert.ok(!requested.includes(prior));
+  }
+});

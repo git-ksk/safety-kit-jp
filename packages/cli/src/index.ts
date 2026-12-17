@@ -2446,6 +2446,10 @@ export async function main(
       const outcome = await pollOnce({ ...common, prev: loaded.data });
       if (outcome.status === "fetch-failed") {
         printWatchWarningsBulletin(outcome);
+        if (!common.dryRun && outcome.nextState && outcome.nextState !== loaded.data) {
+          const saved = await saveStateFile(statePath, outcome.nextState);
+          if (!saved.ok) return failResult(saved);
+        }
         return 1;
       }
       const typhoonSummary =

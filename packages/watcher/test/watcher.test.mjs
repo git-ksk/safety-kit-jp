@@ -9250,3 +9250,70 @@ test("B4 slice 7: watchLoop cycle summary shows bulletin age and municipality un
   assert.match(forgedCycle, /warnings-source="気象庁 \[watch\] cycle 99: warnings=0"/);
   assert.match(forgedCycle, /unknown\(invalid source url\)/);
 });
+
+test("typhoon: rejected operational identity fences an older end across restart", async () => {
+  const { sink, delivered } = b2Sink();
+  const baseline = await b2TyphoonCycle(null, sink,
+    typhoonsData([typhoonBulletin()]), b2TyphoonAt(0));
+  const failure = await b2TyphoonCycle(baseline.nextState, sink, null, b2TyphoonAt(1), {
+    fetchTyphoons: async () => ({
+      ok: false, error: { kind: "parse", code: "typhoon-identity-unverified", message: "identity unknown" },
+    }),
+  });
+  assert.deepEqual(failure.events, []);
+  const allFail = {
+    fetchWarnings: failFetch("offline"), fetchQuakes: failFetch("offline"),
+    fetchTsunami: failFetch("offline"),
+    // The fixture wrapper opts into diagnostics; production does not.
+    fetchShortHeavyRain: undefined, fetchVolcano: undefined,
+    fetchTyphoons: async () => ({
+      ok: false, error: { kind: "parse", code: "typhoon-identity-unverified", message: "identity unknown" },
+    }),
+  };
+  const all = await b2TyphoonCycle(baseline.nextState, sink, null, b2TyphoonAt(1), allFail);
+  assert.equal(all.status, "fetch-failed");
+  assert.deepEqual(all.events, []);
+  assert.deepEqual(all.nextState, { ...baseline.nextState,
+    typhoonUnknownOrderObservedAt: b2TyphoonAt(1).toISOString() });
+  const dry = await b2TyphoonCycle(baseline.nextState, sink, null, b2TyphoonAt(1),
+    { ...allFail, dryRun: true });
+  assert.equal(dry.nextState, baseline.nextState);
+  const cold = await b2TyphoonCycle(null, sink, null, b2TyphoonAt(1), allFail);
+  assert.equal(cold.status, "fetch-failed");
+  assert.deepEqual(cold.events, []);
+  assert.ok(Object.values(cold.nextState.baselined).every((v) => v === false));
+  const coldRestart = parseState(serializeState(cold.nextState));
+  assert.equal(coldRestart.ok, true);
+  const seeded = await b2TyphoonCycle(coldRestart.data, sink,
+    typhoonsData([typhoonBulletin()]), b2TyphoonAt(2));
+  assert.deepEqual(seeded.events, []);
+  const coldReplay = await b2TyphoonCycle(seeded.nextState, sink,
+    typhoonsData([b2EndedBulletin()]), b2TyphoonAt(3));
+  assert.deepEqual(coldReplay.events, []);
+  assert.equal(coldReplay.nextState.typhoons["tc:TC2610"].ended, false);
+  const restarted = parseState(serializeState(all.nextState));
+  assert.equal(restarted.ok, true);
+  assert.equal(restarted.data.typhoonUnknownOrderObservedAt, b2TyphoonAt(1).toISOString());
+  const other = typhoonBulletin({ eventId: "TC2611", number: "2611",
+    reportDateTime: "2026-12-11T04:03:00+09:00" });
+  const replay = await b2TyphoonCycle(restarted.data, sink,
+    typhoonsData([b2EndedBulletin(), other]), b2TyphoonAt(2));
+  assert.deepEqual(replay.events.map((e) => e.key), ["tc:TC2611|new|1"]);
+  assert.equal(replay.nextState.typhoons["tc:TC2610"].ended, false);
+  const later = { ...b2EndedBulletin("3"), reportDateTime: "2026-12-11T04:03:00+09:00" };
+  const forward = await b2TyphoonCycle(replay.nextState, sink,
+    typhoonsData([later, other]), b2TyphoonAt(3));
+  assert.deepEqual(forward.events.map((e) => e.key), ["tc:TC2610|ended|3"]);
+  assert.equal(delivered.length, 2);
+});
+
+test("typhoon: older saved exclusions with historical ID shapes remain readable", () => {
+  const legacy = JSON.parse(serializeState(snapshotState([], [], b2TyphoonAt(0))));
+  legacy.typhoonOrderExclusions = { "tc:2610": {
+    eventId: "2610", reason: "cancelled", reportDateTime: "2026-12-11T03:03:00+09:00",
+    sourceUrls: ["https://example.invalid/data/0001_VPTW60_01.xml"],
+  } };
+  const loaded = parseState(JSON.stringify(legacy));
+  assert.equal(loaded.ok, true);
+  assert.deepEqual(loaded.data.typhoonOrderExclusions, legacy.typhoonOrderExclusions);
+});
