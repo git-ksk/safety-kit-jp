@@ -453,8 +453,8 @@ export function parseTyphoonBulletin(
   // The operation table leaves ValidDateTime unused for typhoon
   // bulletins; a valued, duplicated, or non-scalar one is an expiry
   // this parser would silently ignore while presenting the cyclone
-  // as current. Absent or empty is the official form. Training/test
-  // bulletins keep their prior parsing, as with EventID/Serial.
+  // as current. Omission is normal; one empty element remains compatible.
+  // Training/test bulletins keep their prior parsing, as with EventID/Serial.
   if (operational && unusedHeadFieldHasValue(report?.Head?.ValidDateTime)) {
     return fail(
       "JMA typhoon bulletin carries a ValidDateTime; the official " +

@@ -458,7 +458,8 @@ export function parseTsunamiBulletin(
   // unused (ValidDateTime is the forecast expiry, handled above);
   // a valued, duplicated, or non-scalar one on an operational
   // bulletin is content this parser would silently ignore.
-  // Absent/empty is the official form; training keeps prior parsing.
+  // Unused fields are normally omitted; one empty element remains
+  // compatible. Training keeps prior parsing.
   if (operational) {
     for (const field of ["TargetDTDubious", "TargetDuration"] as const) {
       if (unusedHeadFieldHasValue(report?.Head?.[field])) {
@@ -467,6 +468,7 @@ export function parseTsunamiBulletin(
           `JMA tsunami bulletin carries a ${field}; the official ` +
             "operation table leaves it unused for this bulletin",
           source,
+          "tsunami-unused-head-field",
         );
       }
     }

@@ -7887,6 +7887,111 @@ const b2Restart = (state) => {
   return restored.data;
 };
 
+
+// Use a typed parser failure distinct from an ordinary network outage.
+const unusedOperationalHead = (source) => async () => ({
+  ok: false,
+  error: { kind: "parse", code: source + "-unused-head-field", message: "unused TargetDuration" },
+});
+const stampedWarnings = (rows, report, control, published = report) => async () => {
+  const r = await bulletinWarnings(rows, report, [tokyoArea, kanagawaArea])();
+  return { ...r, data: { ...r.data, controlDateTime: control },
+    source: { ...r.source, publishedAt: published } };
+};
+test("Q-01: a rejected aggregate holds an old pending clearance across restart", async () => {
+  const { sink, delivered } = b2Sink();
+  const kanagawa = { area: "神奈川県" };
+  const base = await b2Cycle(null, sink, [heavyRain], "10", {
+    ...kanagawa, now: at("2026-12-14T01:05:00.000Z"),
+  });
+  sink.down = true;
+  const { nextState: state } = await b2Cycle(base.nextState, sink, [], "11", {
+    ...kanagawa, now: at("2026-12-14T02:05:00.000Z"),
+  });
+  assert.equal(state.pending[0].attempts, 1);
+  sink.down = false;
+  const seen = "2026-12-14T03:00:00.000Z";
+  const rejected = await b2Cycle(state, sink, [], "12", {
+    ...kanagawa, now: at(seen), fetchWarnings: unusedOperationalHead("warnings"),
+    fetchQuakes: failFetch(), fetchTsunami: failFetch(), fetchTyphoons: failFetch(),
+    fetchShortHeavyRain: undefined, fetchVolcano: undefined,
+  });
+  assert.equal(rejected.status, "fetch-failed");
+  assert.equal(rejected.nextState.warningsUnknownOrderObservedAt, seen);
+  const old = await b2Cycle(b2Restart(rejected.nextState), sink, [], "11", {
+    ...kanagawa, now: at("2026-12-14T03:01:00.000Z"),
+  });
+  assert.equal(old.nextState.pending[0].attempts, 1);
+  assert.equal(old.warningsClearanceUnconfirmed, true);
+  assert.deepEqual(delivered, []);
+  const active = await b2Cycle(old.nextState, sink, [heavyRain], "13", {
+    ...kanagawa, now: at("2026-12-14T04:05:00.000Z"),
+    fetchWarnings: stampedWarnings([heavyRain], "2026-12-14T13:00:00+09:00", "2026-12-14T03:59:00Z"),
+  });
+  assert.equal(active.nextState.warningsUnknownOrderObservedAt, undefined);
+  assert.equal(active.pendingNotifications, 0);
+  assert.deepEqual(active.events.map((e) => e.kind), ["warning-new"]);
+});
+
+test("Q-01: an old covering list can issue a warning but cannot erase a prior one", async () => {
+  const { sink, delivered } = b2Sink();
+  const kanagawa = { area: "神奈川県" };
+  const initial = await b2Cycle(null, sink, [heavyRain], "10", {
+    ...kanagawa, now: at("2026-12-14T01:05:00.000Z"),
+  });
+  const rejected = await b2Cycle(initial.nextState, sink, [], "12", {
+    ...kanagawa, now: at("2026-12-14T03:00:00.000Z"),
+    fetchWarnings: unusedOperationalHead("warnings"),
+  });
+  const old = await b2Cycle(b2Restart(rejected.nextState), sink, [strongWind], "11", {
+    ...kanagawa, now: at("2026-12-14T03:01:00.000Z"),
+  });
+  assert.deepEqual(old.events.map((e) => e.kind), ["warning-new"]);
+  assert.ok(Object.values(old.nextState.warnings).some((w) => w.kindName === heavyRain.kindName));
+  assert.equal(delivered.length, 1);
+  const report = "2026-12-14T13:00:00+09:00";
+  const laterOptions = { ...kanagawa, now: at("2026-12-14T04:05:00.000Z") };
+  // The date printed on a bulletin can lead the actual transmission.
+  // Proof of recovery needs both clocks and consistent attribution.
+  for (const [control, attribution] of [
+    [undefined, report], ["2026-12-14T02:59:59Z", report],
+    ["2026-12-14T03:00:01Z", "2026-12-14T12:59:00+09:00"],
+  ]) {
+    const unverified = await b2Cycle(old.nextState, sink, [strongWind], "13", {
+      ...laterOptions, fetchWarnings: stampedWarnings([strongWind], report, control, attribution),
+    });
+    assert.deepEqual(unverified.events, []);
+    assert.equal(unverified.warningsClearanceUnconfirmed, true);
+    assert.ok(Object.values(unverified.nextState.warnings).some((w) => w.kindName === heavyRain.kindName));
+  }
+  const later = await b2Cycle(old.nextState, sink, [strongWind], "13", {
+    ...laterOptions, fetchWarnings: stampedWarnings([strongWind], report, "2026-12-14T03:59:00Z"),
+  });
+  assert.deepEqual(later.events.map((e) => e.kind), ["warning-cleared"]);
+  assert.equal(delivered.at(-1), "解除: 神奈川県: 大雨警報");
+});
+
+test("Q-01: warning hold does not retain prior-scope entries on a new baseline", async () => {
+  const { sink, delivered } = b2Sink();
+  const prior = await b2Cycle(null, sink, [heavyRain], "10", { area: "神奈川県" });
+  const rejected = await b2Cycle(prior.nextState, sink, [], "12", {
+    area: "神奈川県", now: at("2026-12-14T03:00:00.000Z"),
+    fetchWarnings: unusedOperationalHead("warnings"),
+  });
+  const switched = await b2Cycle(b2Restart(rejected.nextState), sink, [], "11", {
+    area: "東京都", now: at("2026-12-14T03:02:00.000Z"),
+    fetchWarnings: stampedWarnings([], "2026-12-14T11:00:00+09:00", "2026-12-14T02:00:00Z"),
+  });
+  assert.equal(switched.warningsClearanceUnconfirmed, true);
+  assert.deepEqual(switched.nextState.warnings, {});
+  const later = await b2Cycle(switched.nextState, sink, [], "13", {
+    area: "東京都", now: at("2026-12-14T04:05:00.000Z"),
+    fetchWarnings: stampedWarnings([], "2026-12-14T13:00:00+09:00", "2026-12-14T04:00:00Z"),
+  });
+  assert.equal(later.nextState.warningsUnknownOrderObservedAt, undefined);
+  assert.deepEqual(delivered, []);
+});
+
 test("B2: scope change during a warnings outage still invalidates the old clear", async () => {
   const { sink, delivered, kanagawa, state } = await b2QueuedClear();
   // The switch cycle cannot fetch warnings (partial cycle): the
@@ -8452,6 +8557,130 @@ const b2TsunamiMixed = (hour) =>
       ],
     },
   });
+
+
+const stampedTsunami = (data) => async () => ({
+  ok: true, data, source: { ...tsunamiSource, publishedAt: data.bulletin?.reportDateTime },
+});
+test("Q-01: rejected tsunami bulletin survives restart and stops replay of a pending clear", async () => {
+  const { sink, delivered } = b2Sink();
+  const initial = await b2TsunamiCycle(null, sink, b2TsunamiActive("10"), "01");
+  sink.down = true;
+  const clear = await b2TsunamiCycle(initial.nextState, sink, b2TsunamiCleared("11"), "02");
+  assert.equal(clear.nextState.pending[0].attempts, 1);
+  sink.down = false;
+  const seen = "2026-12-15T03:05:00.000Z";
+  const failure = unusedOperationalHead("tsunami");
+  const preview = await b2TsunamiCycle(clear.nextState, sink, failure, "03", {dryRun: true});
+  assert.equal(preview.nextState, clear.nextState);
+  const rejected = await b2TsunamiCycle(clear.nextState, sink, failure, "03", {
+    fetchWarnings: failFetch(), fetchQuakes: failFetch(), fetchTyphoons: failFetch(),
+    fetchShortHeavyRain: undefined, fetchVolcano: undefined,
+  });
+  assert.equal(rejected.status, "fetch-failed");
+  assert.equal(rejected.nextState.tsunamiUnknownOrderObservedAt, seen);
+  const restored = b2Restart(rejected.nextState);
+  const window = await b2TsunamiCycle(restored, sink, noTsunamiData, "04");
+  assert.equal(window.nextState.tsunamiUnknownOrderObservedAt, seen);
+  const replay = await b2TsunamiCycle(window.nextState, sink, b2TsunamiCleared("11"), "05");
+  assert.equal(replay.tsunamiState, undefined);
+  assert.equal(replay.nextState.pending[0].attempts, 1);
+  assert.deepEqual(delivered, []);
+  const after = await b2TsunamiCycle(replay.nextState, sink, stampedTsunami(b2TsunamiActive("13")), "06");
+  assert.equal(after.nextState.tsunamiUnknownOrderObservedAt, undefined);
+  assert.equal(after.pendingNotifications, 0);
+  assert.deepEqual(delivered, ["津波警報: 宮城県"]);
+  assert.equal(parseState(JSON.stringify({
+    ...after.nextState, tsunamiUnknownOrderObservedAt: "not a timestamp",
+  })).ok, false);
+});
+
+test("Q-01: an older clearance published during fetching is still pre-observation", async () => {
+  const { sink, delivered } = b2Sink();
+  const initial = await b2TsunamiCycle(null, sink, b2TsunamiActive("10"), "01", {
+    fetchWarnings: bulletinWarnings([heavyRain], "2026-12-15T10:00:00+09:00", [kanagawaArea]),
+  });
+  const start = "2026-12-15T03:00:00.000Z";
+  const finish = "2026-12-15T03:00:30.000Z";
+  let timeReads = 0;
+  const rejected = await b2TsunamiCycle(initial.nextState, sink, unusedOperationalHead("tsunami"), "03", {
+    fetchWarnings: unusedOperationalHead("warnings"),
+    now: () => new Date(timeReads++ === 0 ? start : finish),
+  });
+  assert.equal(rejected.nextState.warningsUnknownOrderObservedAt, finish);
+  assert.equal(rejected.nextState.tsunamiUnknownOrderObservedAt, finish);
+  const between = "2026-12-15T12:00:15+09:00";
+  const oldClear = b2TsunamiCleared("12");
+  oldClear.bulletin.reportDateTime = between;
+  const replay = await b2TsunamiCycle(b2Restart(rejected.nextState), sink, oldClear, "04", {
+    fetchWarnings: bulletinWarnings([], between, [kanagawaArea]),
+  });
+  assert.deepEqual(delivered, []);
+  assert.equal(replay.nextState.tsunami.state, "active");
+  assert.ok(Object.values(replay.nextState.warnings).some((w) => w.kindName === heavyRain.kindName));
+});
+
+test("Q-01: warning-only tsunami updates still deliver, but old mixed downgrades do not", async () => {
+  const { sink, delivered } = b2Sink();
+  const initial = await b2TsunamiCycle(null, sink, b2TsunamiMixedBase("10"), "01");
+  const rejected = await b2TsunamiCycle(initial.nextState, sink, unusedOperationalHead("tsunami"), "03");
+  const oldMixed = await b2TsunamiCycle(b2Restart(rejected.nextState), sink, b2TsunamiMixed("11"), "04");
+  assert.deepEqual(oldMixed.events, []);
+  assert.deepEqual(oldMixed.nextState.tsunami, initial.nextState.tsunami);
+  const activeOnly = b2TsunamiMixedBase("12");
+  activeOnly.bulletin.headlineText = "未確認の見出し";
+  activeOnly.bulletin.items[0] = tsunamiItem({
+    kindName: "大津波警報", kindCode: "52", grade: "major-warning",
+  });
+  const active = await b2TsunamiCycle(oldMixed.nextState, sink, activeOnly, "05");
+  assert.equal(active.events.length, 1);
+  assert.equal(active.nextState.tsunamiUnknownOrderObservedAt, rejected.nextState.tsunamiUnknownOrderObservedAt);
+  assert.equal(delivered.length, 1);
+  assert.doesNotMatch(active.events[0].body, /引き下げ・一部解除: |未確認の見出し/);
+  const wrongAttribution = await b2TsunamiCycle(active.nextState, sink, b2TsunamiMixed("13"), "06");
+  assert.deepEqual(wrongAttribution.events, []);
+  assert.equal(wrongAttribution.nextState.tsunamiUnknownOrderObservedAt,
+    rejected.nextState.tsunamiUnknownOrderObservedAt);
+  const valid = await b2TsunamiCycle(wrongAttribution.nextState, sink, stampedTsunami(b2TsunamiMixed("13")), "06");
+  assert.equal(valid.nextState.tsunamiUnknownOrderObservedAt, undefined);
+  assert.match(valid.events[0].body, /引き下げ・一部解除: 岩手県/);
+});
+
+test("Q-01: pending positive tsunami notice with an old headline stays held on ordering uncertainty", async () => {
+  const { sink, delivered } = b2Sink();
+  const base = await b2TsunamiCycle(null, sink, noTsunamiData, "01");
+  const positive = b2TsunamiActive("11");
+  positive.bulletin.headlineText = "一部で解除";
+  sink.down = true;
+  const queued = await b2TsunamiCycle(base.nextState, sink, positive, "02");
+  assert.match(queued.nextState.pending[0].event.body, /見出し: 一部で解除/);
+  sink.down = false;
+  const rejected = await b2TsunamiCycle(queued.nextState, sink, unusedOperationalHead("tsunami"), "03");
+  const replay = await b2TsunamiCycle(b2Restart(rejected.nextState), sink, positive, "04");
+  assert.deepEqual(delivered, []);
+  assert.equal(replay.nextState.pending[0].attempts, 1);
+});
+
+test("Q-01: direct diff cannot bypass a persisted warning or tsunami clearance hold", () => {
+  const prev = {
+    ...snapshotState([heavyRain], [], new Date("2026-12-15T03:05:00.000Z")),
+    warningsUnknownOrderObservedAt: "2026-12-15T03:05:00.000Z",
+    tsunamiUnknownOrderObservedAt: "2026-12-15T03:05:00.000Z",
+  };
+  const output = diffState(prev, [], [], sources, {
+    notifyInitial: true,
+    tsunami: { data: b2TsunamiForecast("12"), source: tsunamiSource },
+  });
+  assert.deepEqual(output, []);
+  const positive = b2TsunamiActive("12");
+  positive.bulletin.headlineText = "未確認の見出し";
+  const positiveOutput = diffState(prev, [strongWind], [], sources, {
+    notifyInitial: true,
+    tsunami: { data: positive, source: tsunamiSource },
+  });
+  assert.deepEqual(positiveOutput.map((e) => e.kind), ["warning-new", "tsunami"]);
+  assert.doesNotMatch(positiveOutput[1].body, /未確認の見出し/);
+});
 
 test("B2 tsunami: mixed downgrade+escalation pending is held on unknown, delivered once on recovery", async () => {
   const { sink, delivered } = b2Sink();

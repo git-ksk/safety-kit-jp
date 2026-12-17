@@ -104,7 +104,8 @@ export function parseVolcanoBulletin(xml: string): VolcanoBulletin {
   // Row 45 leaves Serial/TargetDTDubious/TargetDuration/
   // ValidDateTime unused; a valued, duplicated, or non-scalar one
   // (e.g. an expiry) is content this parser would silently ignore.
-  // Absent/empty is the official form, and exercises returned above.
+  // Omission is normal; one empty element remains compatible.
+  // Exercises returned above.
   for (const field of ["Serial", "TargetDTDubious", "TargetDuration",
       "ValidDateTime"]) {
     if (unusedHeadFieldHasValue(head[field])) {

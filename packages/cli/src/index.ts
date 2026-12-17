@@ -2471,7 +2471,9 @@ export async function main(
         : "";
       const warningsSummary = outcome.failedSources.includes("warnings")
         ? "不明（取得・照合できず）"
-        : `${outcome.warningsCount}件` +
+        : (outcome.warningsClearanceUnconfirmed
+            ? `不明（解除未確認・観測分 ${outcome.warningsCount}件）`
+            : `${outcome.warningsCount}件`) +
           (outcome.warningsUnconfirmedCount
             ? `（取得分のみ・前回の${outcome.warningsUnconfirmedCount}件は未確認）`
             : "");

@@ -28,8 +28,8 @@ type RainObservation = { endedAt: string; millimeters: number; qualifier: "exact
 );
 const informationNs = "http://xml.kishou.go.jp/jmaxml1/informationBasis1/";
 
-// Preserve namespace prefixes for the Body. For this one Head slot, count
-// equivalent qualified spellings as one XML field, not unrelated JS keys.
+// Preserve namespace prefixes for the Body. For each checked Head slot,
+// count unprefixed and equivalent qualified spellings together.
 function carriesUnusedValidity(report: any, field = "ValidDateTime"): boolean {
   const head = report.Head;
   const entries: [string, unknown][] = Object.entries(head);

@@ -274,8 +274,8 @@ export function readRiverFloodBulletin(
     // Operation table row 16 leaves TargetDTDubious/TargetDuration/
     // ValidDateTime unused; a valued, duplicated, or non-scalar one
     // (e.g. an expiry) is content this parser would silently ignore
-    // while presenting the forecast as current. Absent or empty is
-    // the official form. (訓練/試験 returned above, before this.)
+    // while presenting the forecast as current. Normally omitted;
+    // a single empty element stays compatible. (訓練/試験 returned above.)
     for (const field of ["TargetDTDubious", "TargetDuration",
         "ValidDateTime"] as const) {
       if (unusedHeadFieldHasValue(head[field])) {
