@@ -142,7 +142,7 @@ function bulletinXml(
     `<?xml version="1.0" encoding="UTF-8"?>` +
     `<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title><Status>通常</Status></Control>` +
     `<Head><Title>警戒・注意事項集約定時通報</Title>` +
-    `<ReportDateTime>2026-12-09T${next ? "09:30" : "08:30"}:00+09:00</ReportDateTime></Head>` +
+    `<ReportDateTime>2026-12-09T${next ? "09:30" : "08:30"}:00+09:00</ReportDateTime><InfoType>発表</InfoType></Head>` +
     `<Body><Warning type="気象警報・注意報（府県予報区等）">` +
     `${itemXml}${noneXml}</Warning>` +
     (municipalityItems === null
