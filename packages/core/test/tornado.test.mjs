@@ -114,3 +114,27 @@ test("high-frequency feed option fetches extra.xml; unknown feed fails closed", 
   const bad = await getTornadoBulletins({ nowMs: now, feed: "weekly" });
   assert.equal(bad.ok, false);
 });
+
+// Q-01 slice 10: official operation table (2026-12-09, 通番19) leaves
+// EventID unused and sets Serial to n(1..). A valued EventID or a
+// missing/duplicated/non-positive Serial is outside the official
+// operation and must fail closed, never drop the serial silently.
+test("tornado identity: unused EventID and positive Serial only", () => {
+  assert.equal(readTornadoBulletin(sample(), source(), now).data.serial, "4");
+  assert.equal(readTornadoBulletin(
+    sample().replace("<Serial>4</Serial>", "<EventID /><Serial>4</Serial>"), source(), now).ok, true);
+  for (const bad of [
+    sample().replace("<Serial>4</Serial>", "<EventID>TC2610</EventID><Serial>4</Serial>"),
+    sample().replace("<Serial>4</Serial>", "<EventID /><EventID>1</EventID><Serial>4</Serial>"),
+    sample().replace("<Serial>4</Serial>", ""),
+    sample().replace("<Serial>4</Serial>", "<Serial />"),
+    sample().replace("<Serial>4</Serial>", "<Serial>0</Serial>"),
+    sample().replace("<Serial>4</Serial>", "<Serial>01</Serial>"),
+    sample().replace("<Serial>4</Serial>", "<Serial>4</Serial><Serial>5</Serial>"),
+    sample().replace("<Serial>4</Serial>", "<Serial><N>4</N></Serial>"),
+  ]) assert.equal(readTornadoBulletin(bad, source(), now).ok, false);
+  // Training bulletins keep synthetic identities and stay skipped.
+  const training = sample({ control: "訓練" })
+    .replace("<Serial>4</Serial>", "<EventID>TEST</EventID><Serial>0</Serial>");
+  assert.equal(readTornadoBulletin(training, source(), now).data, null);
+});

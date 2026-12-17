@@ -68,6 +68,32 @@ function observationsFromBody(body: any, issued: string): RainObservation[] | nu
   return out.length ? out : null;
 }
 
+// Official operation table (2026-12-09): legacy VPOA50 (通番18) EventID
+// is the issuing-office abbreviation plus the series' first and this
+// bulletin's report times (JST, yyyyMMddHHmm each), Serial n(1..).
+// Modern VPBS50 (通番82) EventID is an arbitrary per-phenomenon unique
+// string (a branch suffix after "_" may be appended), Serial n(1..).
+// Refuse malformed or clock-inconsistent IDs, including for cancellations.
+// This verifies the header, not whether a preceding report was found.
+function eventStamp(v: string): boolean {
+  const m = /^(\d{4})(\d{2})(\d{2})([01]\d|2[0-3])([0-5]\d)$/u.exec(v);
+  if (!m) return false;
+  const day = new Date(`${m[1]}-${m[2]}-${m[3]}T00:00:00Z`);
+  return Number.isFinite(day.getTime()) && day.toISOString().slice(0, 10) === `${m[1]}-${m[2]}-${m[3]}`;
+}
+function legacyEventId(v: unknown, issuedAt: string): v is string {
+  if (typeof v !== "string") return false;
+  const m = /^[A-Z]+(\d{12})_(\d{12})$/u.exec(v);
+  if (!m || !eventStamp(m[1]) || !eventStamp(m[2]) || m[1] > m[2]) return false;
+  // Callers validate the report clock first. Compare at JST minute precision
+  // (official examples can carry seconds and equivalent zones must agree).
+  const reportJst = new Date(Date.parse(issuedAt) + 9 * 60 * 60_000);
+  return reportJst.toISOString().slice(0, 16).replace(/[-T:]/gu, "") === m[2];
+}
+function modernEventId(v: unknown): v is string {
+  return displayText(v) && !/\s/u.test(v);
+}
+
 function timestamp(v: unknown): v is string {
   if (typeof v !== "string") return false;
   const m = /^(\d{4})-(\d{2})-(\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))$/u.exec(v);
@@ -116,7 +142,7 @@ export function readShortHeavyRainBulletin(xml: string, source: SourceInfo, nowM
     if (!timestamp(sent) || !sent.endsWith("Z") || Date.parse(sent) > nowMs ||
         typeof office !== "string" || !office.trim() || !timestamp(head.ReportDateTime) || Date.parse(head.ReportDateTime) > Date.parse(sent) ||
         !timestamp(head.TargetDateTime) || Date.parse(head.TargetDateTime) !== Date.parse(head.ReportDateTime) ||
-        typeof head.EventID !== "string" || !head.EventID.trim() ||
+        !modernEventId(head.EventID) ||
         typeof head.Serial !== "string" || !/^[1-9]\d*$/u.test(head.Serial)) {
       return bad("missing or inconsistent VPBS50 report metadata");
     }
@@ -179,7 +205,7 @@ export function readLegacyShortHeavyRainBulletin(xml: string, source: SourceInfo
     if (ctl.Status !== "通常" || !timestamp(ctl.DateTime) || !ctl.DateTime.endsWith("Z") ||
         Date.parse(ctl.DateTime) > nowMs || !timestamp(head.ReportDateTime) || Date.parse(head.ReportDateTime) > nowMs ||
         !timestamp(head.TargetDateTime) || Date.parse(head.TargetDateTime) !== Date.parse(head.ReportDateTime) ||
-        !displayText(ctl.EditorialOffice) || !displayText(head.EventID) || typeof head.Serial !== "string" ||
+        !displayText(ctl.EditorialOffice) || !legacyEventId(head.EventID, head.ReportDateTime) || typeof head.Serial !== "string" ||
         !/^[1-9]\d*$/u.test(head.Serial)) return bad("missing VPOA50 report metadata");
     const attribution = { ...source, publishedAt: head.ReportDateTime };
     const metadata: ReportHeader = { title: head.Title, eventId: head.EventID, serial: head.Serial,

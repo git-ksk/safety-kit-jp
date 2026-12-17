@@ -81,9 +81,12 @@ function notices(section: Record<string, unknown>, codeType: string, codePattern
 /**
  * Parse one VFVO50 1.0_0 bulletin (JMA 2026-12-09 official worked examples).
  * Returned information is historical issuance content, never a current
- * hazard assessment. VFVO50 admits 発表 and 訂正, not 取消.
+ * hazard assessment. VFVO50 admits 発表 and 訂正, not 取消. The official
+ * operation table (2026-12-09, 通番45) sets EventID to the volcano
+ * number and leaves Serial unused ("-"), so a valued Serial is outside
+ * the official operation and is refused, never silently ignored.
  * Issuance containing "警報解除" stays verbatim.
- * https://xml.kishou.go.jp/jmaxml_guide_20211222_head_control_list.pdf
+ * https://xml.kishou.go.jp/jmaxml_guide_20261209_head_control_list.pdf
  * Municipality absence is not safety nor a zero-warning assertion.
  */
 export function parseVolcanoBulletin(xml: string): VolcanoBulletin {
@@ -98,6 +101,10 @@ export function parseVolcanoBulletin(xml: string): VolcanoBulletin {
   }
   if (control.Status === "訓練" || control.Status === "試験") return { status: "exercise" };
   if (control.Status !== "通常") throw new Error("Unrecognized VFVO50 status");
+  const serial = head.Serial;
+  if (serial !== undefined && !(typeof serial === "string" && !serial.trim())) {
+    throw new Error("VFVO50 bulletin carries a Serial; the official operation table leaves Serial unused");
+  }
   const eventId = string(head.EventID, /^\d{3}$/);
   const title = string(head.Title);
   const issuedAt = string(control.DateTime, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);

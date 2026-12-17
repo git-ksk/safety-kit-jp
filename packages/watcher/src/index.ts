@@ -3251,16 +3251,23 @@ function isTornadoAreas(v: unknown): v is TornadoBulletin["issuanceAreas"] {
  * does not end in the claimed variant's wording is refused, so a
  * sighting can never be fabricated (or downgraded) by relabeling.
  */
-function isTornadoBulletinFields(b: {
-  code?: unknown;
-  title?: unknown;
-  variant?: unknown;
-  kind?: unknown;
-  issuedAt?: unknown;
-  validUntil?: unknown;
-  serial?: unknown;
-  issuanceAreas?: unknown;
-}): boolean {
+function isTornadoBulletinFields(
+  b: {
+    code?: unknown;
+    title?: unknown;
+    variant?: unknown;
+    kind?: unknown;
+    issuedAt?: unknown;
+    validUntil?: unknown;
+    serial?: unknown;
+    issuanceAreas?: unknown;
+  },
+  // Incoming bulletins must carry the official Serial n(1..)
+  // (operation table 通番19; core now requires it). Snapshot entries
+  // written before that keep read compatibility: serial may be
+  // absent, and a stored "0" is not retroactively corrupt.
+  requireSerial = false,
+): boolean {
   if (b.code !== "VPHW50" && b.code !== "VPHW51") return false;
   if (b.variant !== "advisory" && b.variant !== "sighting") return false;
   if (b.kind !== "published" && b.kind !== "correction") return false;
@@ -3273,7 +3280,11 @@ function isTornadoBulletinFields(b: {
     return false;
   }
   if (Date.parse(b.validUntil) <= Date.parse(b.issuedAt)) return false;
-  if (
+  if (requireSerial) {
+    if (typeof b.serial !== "string" || !/^[1-9]\d*$/u.test(b.serial)) {
+      return false;
+    }
+  } else if (
     b.serial !== undefined &&
     (typeof b.serial !== "string" || !/^\d+$/u.test(b.serial))
   ) {
@@ -3359,7 +3370,7 @@ function isTornadoFeedRead(d: unknown): d is TornadoFeedRead {
     }
     const bulletin = b as Partial<TornadoBulletin> & { status?: unknown };
     if (
-      !isTornadoBulletinFields(bulletin) ||
+      !isTornadoBulletinFields(bulletin, true) ||
       (bulletin.disposition !== "unexpired" &&
         bulletin.disposition !== "expired") ||
       // Core drops 訓練/試験 bulletins before they can appear
@@ -3674,18 +3685,49 @@ function isRainAreas(v: unknown): v is Array<{ name: string; code: string }> {
  * A cancellation names no issuance areas; a published/correction
  * bulletin must name them.
  */
-function isShortHeavyRainFields(b: {
-  generation?: unknown;
-  code?: unknown;
-  title?: unknown;
-  kind?: unknown;
-  eventId?: unknown;
-  serial?: unknown;
-  issuedAt?: unknown;
-  transmittedAt?: unknown;
-  editorialOffice?: unknown;
-  issuanceAreas?: unknown;
-}): boolean {
+function isOfficialRainEventId(generation: unknown, v: unknown, issuedAt: string): boolean {
+  if (typeof v !== "string" || /\s/u.test(v)) return false;
+  if (generation === "modern") return isRainDisplayText(v);
+  // Legacy VPOA50 (operation table 通番18): office abbreviation plus
+  // the series' first and this bulletin's report times (JST).
+  const m = /^[A-Z]+(\d{12})_(\d{12})$/u.exec(v);
+  if (!m || m[1] > m[2]) return false;
+  // Date.parse accepts some impossible calendar days by rolling forward.
+  // Apply the core check to new legacy bulletin input, not old snapshots.
+  const reportDay = issuedAt.slice(0, 10);
+  const localDay = new Date(reportDay + "T00:00:00Z");
+  if (!Number.isFinite(localDay.getTime()) || localDay.toISOString().slice(0, 10) !== reportDay) return false;
+  const reportJst = new Date(Date.parse(issuedAt) + 9 * 60 * 60_000);
+  if (reportJst.toISOString().slice(0, 16).replace(/[-T:]/gu, "") !== m[2]) return false;
+  return [m[1], m[2]].every((stamp) => {
+    const day = `${stamp.slice(0, 4)}-${stamp.slice(4, 6)}-${stamp.slice(6, 8)}`;
+    const parsed = new Date(`${day}T00:00:00Z`);
+    return (
+      Number.isFinite(parsed.getTime()) &&
+      parsed.toISOString().slice(0, 10) === day &&
+      /^(?:[01]\d|2[0-3])[0-5]\d$/u.test(stamp.slice(8))
+    );
+  });
+}
+
+function isShortHeavyRainFields(
+  b: {
+    generation?: unknown;
+    code?: unknown;
+    title?: unknown;
+    kind?: unknown;
+    eventId?: unknown;
+    serial?: unknown;
+    issuedAt?: unknown;
+    transmittedAt?: unknown;
+    editorialOffice?: unknown;
+    issuanceAreas?: unknown;
+  },
+  // Incoming bulletins must carry the official EventID form core now
+  // requires; snapshot entries written before that keep read
+  // compatibility under the previous display-text check.
+  requireOfficialEventId = false,
+): boolean {
   if (b.generation !== "modern" && b.generation !== "legacy") return false;
   if (b.code !== (b.generation === "modern" ? "VPBS50" : "VPOA50")) {
     return false;
@@ -3704,13 +3746,17 @@ function isShortHeavyRainFields(b: {
   ) {
     return false;
   }
-  if (!isRainDisplayText(b.eventId) || !isRainDisplayText(b.editorialOffice)) {
+  if (!isRainDisplayText(b.editorialOffice) || !isIsoDateTime(b.issuedAt) || !isIsoDateTime(b.transmittedAt)) {
+    return false;
+  }
+  if (
+    requireOfficialEventId
+      ? !isOfficialRainEventId(b.generation, b.eventId, b.issuedAt)
+      : !isRainDisplayText(b.eventId)
+  ) {
     return false;
   }
   if (typeof b.serial !== "string" || !/^[1-9]\d*$/u.test(b.serial)) {
-    return false;
-  }
-  if (!isIsoDateTime(b.issuedAt) || !isIsoDateTime(b.transmittedAt)) {
     return false;
   }
   // Core stamps transmission in UTC for both generations, and a
@@ -3804,7 +3850,7 @@ function isShortHeavyRainBulletin(
     officialHeadline?: unknown;
   };
   if (
-    !isShortHeavyRainFields({ ...bulletin, generation, code: generation === "modern" ? "VPBS50" : "VPOA50" }) ||
+    !isShortHeavyRainFields({ ...bulletin, generation, code: generation === "modern" ? "VPBS50" : "VPOA50" }, true) ||
     // Core drops 訓練/試験 bulletins before they can appear here;
     // a status claim otherwise must never reach a notification as
     // a real record-rain bulletin.
