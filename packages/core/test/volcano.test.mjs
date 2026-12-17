@@ -95,11 +95,17 @@ test("VFVO50 identity: valued Serial fails closed, exercise stays skipped", () =
   assert.deepEqual(parseVolcanoBulletin(exercise), { status: "exercise" });
 });
 
-// Q-01 slice 15: target clock and report/transmission order. All
-// archived VFVO50 bulletins (official examples + real 2026-11-04
-// Meakandake) have TargetDateTime == ReportDateTime and transmission
-// after the report instant; VFVO50 has no nil-target exception.
-test("VFVO50 target/transmission clocks: official form passes, disorder fails closed", () => {
+// The target and report must agree; the transmission is an independent clock.
+test("VFVO50 report and target can be later than transmission", () => {
+  const sent = "<DateTime>2020-05-22T04:03:25Z</DateTime>";
+  assert.ok(source.includes(sent));
+  const result = parseVolcanoBulletin(source.replace(sent, "<DateTime>2020-05-22T04:02:59Z</DateTime>"));
+  assert.equal(result.status, "issued");
+  assert.equal(result.issuedAt, "2020-05-22T04:02:59Z");
+  assert.equal(result.reportDateTime, "2020-05-22T13:03:00+09:00");
+});
+
+test("VFVO50 target clock agrees with report time", () => {
   // Same instant in UTC notation still parses as before.
   const utcTarget = source.replace(
     "<TargetDateTime>2020-05-22T13:03:00+09:00</TargetDateTime>",
@@ -115,9 +121,6 @@ test("VFVO50 target/transmission clocks: official form passes, disorder fails cl
       "<TargetDateTime><N>2020-05-22T13:03:00+09:00</N></TargetDateTime>"),
     source.replace("<TargetDateTime>2020-05-22T13:03:00+09:00</TargetDateTime>",
       '<TargetDateTime xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:nil="true" />'),
-    // Transmission before the report instant: unorderable history.
-    source.replace("<DateTime>2020-05-22T04:03:25Z</DateTime>",
-      "<DateTime>2020-05-22T04:02:59Z</DateTime>"),
   ]) assert.throws(() => parseVolcanoBulletin(bad), /VFVO50/);
   const exercise = source.replace(">通常<", ">訓練<")
     .replace("<TargetDateTime>2020-05-22T13:03:00+09:00</TargetDateTime>", "");

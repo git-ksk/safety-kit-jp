@@ -97,21 +97,13 @@ export function readTornadoBulletin(
     if (!iso(expiry) || Date.parse(expiry) <= Date.parse(head.ReportDateTime)) {
       return bad("missing or inconsistent JMA tornado expiry");
     }
-    // Q-01 slice 14: the transmission clock, editorial office and
-    // target clock were unchecked, unlike the sibling 気象防災速報
-    // (record short-heavy-rain) and river-flood parsers. A bulletin
-    // whose Control/DateTime is missing, duplicated, non-scalar,
-    // non-UTC or in the future cannot be ordered against the feed,
-    // and a TargetDateTime that disagrees with the report clock
-    // leaves which instant the bulletin describes unproven (the
-    // archived real VPHW51 bulletin has target == report and
-    // transmission at the report instant). Refuse rather than
-    // present an unorderable bulletin as current. Training/test
-    // bulletins returned above, so synthetic clocks there stay
-    // skipped, never operational.
+    // JMA management/header table (2026-12-09, row 19 and note 1):
+    // TargetDateTime equals ReportDateTime. ReportDateTime can be off
+    // by a few minutes; the UTC transmission is a separate system
+    // clock. Validate each but do not infer order from their relative
+    // values (or from an Atom updated timestamp).
     const sent = control.DateTime;
     if (!iso(sent) || !sent.endsWith("Z") || Date.parse(sent) > nowMs ||
-        Date.parse(head.ReportDateTime) > Date.parse(sent) ||
         typeof control.EditorialOffice !== "string" || !control.EditorialOffice.trim() ||
         !iso(head.TargetDateTime) ||
         Date.parse(head.TargetDateTime) !== Date.parse(head.ReportDateTime)) {

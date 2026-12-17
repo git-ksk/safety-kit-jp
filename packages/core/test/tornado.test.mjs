@@ -139,13 +139,18 @@ test("tornado identity: unused EventID and positive Serial only", () => {
   assert.equal(readTornadoBulletin(training, source(), now).data, null);
 });
 
-// Q-01 slice 14: transmission/target clocks and editorial office.
-// The archived real VPHW51 bulletin carries Control/DateTime (UTC,
-// the report instant), EditorialOffice and TargetDateTime equal to
-// ReportDateTime, as do the sibling record-rain bulletins. Missing,
-// duplicated, non-scalar, non-UTC, future or report-before-send
-// clocks cannot order the bulletin, so they fail closed.
-test("tornado clocks: transmission, target and office must agree", () => {
+// JMA row 19: the target equals the report time, but the transmission
+// system clock need not match the report clock, which can differ by
+// minutes. A slight discrepancy must not erase an otherwise valid report.
+test("tornado report and target can be later than the transmission clock", () => {
+  const xml = sample().replace("2026-12-07T20:26:00Z", "2026-12-07T20:25:00Z");
+  const result = readTornadoBulletin(xml, source(), now);
+  assert.equal(result.ok, true);
+  assert.equal(result.data.issuedAt, issued);
+  assert.equal(result.data.disposition, "unexpired");
+});
+
+test("tornado clocks: transmission and office must be valid; target must match report", () => {
   assert.equal(readTornadoBulletin(sample(), source(), now).ok, true);
   for (const bad of [
     sample().replace("<DateTime>2026-12-07T20:26:00Z</DateTime>", ""),
@@ -154,7 +159,6 @@ test("tornado clocks: transmission, target and office must agree", () => {
       "<DateTime><N>2026-12-07T20:26:00Z</N></DateTime>"),
     sample().replace("2026-12-07T20:26:00Z", "2026-12-08T05:26:00+09:00"),
     sample().replace("2026-12-07T20:26:00Z", "2026-12-07T21:26:00Z"),
-    sample().replace("2026-12-07T20:26:00Z", "2026-12-07T20:25:00Z"),
     sample().replace("<EditorialOffice>気象庁本庁</EditorialOffice>", ""),
     sample().replace("<EditorialOffice>気象庁本庁</EditorialOffice>",
       "<EditorialOffice> </EditorialOffice>"),
