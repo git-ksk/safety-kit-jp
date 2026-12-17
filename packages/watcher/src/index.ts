@@ -3685,13 +3685,20 @@ function isRainAreas(v: unknown): v is Array<{ name: string; code: string }> {
  * A cancellation names no issuance areas; a published/correction
  * bulletin must name them.
  */
-function isOfficialRainEventId(generation: unknown, v: unknown): boolean {
+function isOfficialRainEventId(generation: unknown, v: unknown, issuedAt: string): boolean {
   if (typeof v !== "string" || /\s/u.test(v)) return false;
   if (generation === "modern") return isRainDisplayText(v);
   // Legacy VPOA50 (operation table 通番18): office abbreviation plus
   // the series' first and this bulletin's report times (JST).
   const m = /^[A-Z]+(\d{12})_(\d{12})$/u.exec(v);
   if (!m || m[1] > m[2]) return false;
+  // Date.parse accepts some impossible calendar days by rolling forward.
+  // Apply the core check to new legacy bulletin input, not old snapshots.
+  const reportDay = issuedAt.slice(0, 10);
+  const localDay = new Date(reportDay + "T00:00:00Z");
+  if (!Number.isFinite(localDay.getTime()) || localDay.toISOString().slice(0, 10) !== reportDay) return false;
+  const reportJst = new Date(Date.parse(issuedAt) + 9 * 60 * 60_000);
+  if (reportJst.toISOString().slice(0, 16).replace(/[-T:]/gu, "") !== m[2]) return false;
   return [m[1], m[2]].every((stamp) => {
     const day = `${stamp.slice(0, 4)}-${stamp.slice(4, 6)}-${stamp.slice(6, 8)}`;
     const parsed = new Date(`${day}T00:00:00Z`);
@@ -3739,20 +3746,17 @@ function isShortHeavyRainFields(
   ) {
     return false;
   }
-  if (!isRainDisplayText(b.editorialOffice)) {
+  if (!isRainDisplayText(b.editorialOffice) || !isIsoDateTime(b.issuedAt) || !isIsoDateTime(b.transmittedAt)) {
     return false;
   }
   if (
     requireOfficialEventId
-      ? !isOfficialRainEventId(b.generation, b.eventId)
+      ? !isOfficialRainEventId(b.generation, b.eventId, b.issuedAt)
       : !isRainDisplayText(b.eventId)
   ) {
     return false;
   }
   if (typeof b.serial !== "string" || !/^[1-9]\d*$/u.test(b.serial)) {
-    return false;
-  }
-  if (!isIsoDateTime(b.issuedAt) || !isIsoDateTime(b.transmittedAt)) {
     return false;
   }
   // Core stamps transmission in UTC for both generations, and a

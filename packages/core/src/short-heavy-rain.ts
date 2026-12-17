@@ -73,18 +73,22 @@ function observationsFromBody(body: any, issued: string): RainObservation[] | nu
 // bulletin's report times (JST, yyyyMMddHHmm each), Serial n(1..).
 // Modern VPBS50 (通番82) EventID is an arbitrary per-phenomenon unique
 // string (a branch suffix after "_" may be appended), Serial n(1..).
-// A malformed identity must fail closed: a cancellation whose EventID
-// cannot identify its series must not read as a cancellation at all.
+// Refuse malformed or clock-inconsistent IDs, including for cancellations.
+// This verifies the header, not whether a preceding report was found.
 function eventStamp(v: string): boolean {
   const m = /^(\d{4})(\d{2})(\d{2})([01]\d|2[0-3])([0-5]\d)$/u.exec(v);
   if (!m) return false;
   const day = new Date(`${m[1]}-${m[2]}-${m[3]}T00:00:00Z`);
   return Number.isFinite(day.getTime()) && day.toISOString().slice(0, 10) === `${m[1]}-${m[2]}-${m[3]}`;
 }
-function legacyEventId(v: unknown): v is string {
+function legacyEventId(v: unknown, issuedAt: string): v is string {
   if (typeof v !== "string") return false;
   const m = /^[A-Z]+(\d{12})_(\d{12})$/u.exec(v);
-  return m !== null && eventStamp(m[1]) && eventStamp(m[2]) && m[1] <= m[2];
+  if (!m || !eventStamp(m[1]) || !eventStamp(m[2]) || m[1] > m[2]) return false;
+  // Callers validate the report clock first. Compare at JST minute precision
+  // (official examples can carry seconds and equivalent zones must agree).
+  const reportJst = new Date(Date.parse(issuedAt) + 9 * 60 * 60_000);
+  return reportJst.toISOString().slice(0, 16).replace(/[-T:]/gu, "") === m[2];
 }
 function modernEventId(v: unknown): v is string {
   return displayText(v) && !/\s/u.test(v);
@@ -201,7 +205,7 @@ export function readLegacyShortHeavyRainBulletin(xml: string, source: SourceInfo
     if (ctl.Status !== "通常" || !timestamp(ctl.DateTime) || !ctl.DateTime.endsWith("Z") ||
         Date.parse(ctl.DateTime) > nowMs || !timestamp(head.ReportDateTime) || Date.parse(head.ReportDateTime) > nowMs ||
         !timestamp(head.TargetDateTime) || Date.parse(head.TargetDateTime) !== Date.parse(head.ReportDateTime) ||
-        !displayText(ctl.EditorialOffice) || !legacyEventId(head.EventID) || typeof head.Serial !== "string" ||
+        !displayText(ctl.EditorialOffice) || !legacyEventId(head.EventID, head.ReportDateTime) || typeof head.Serial !== "string" ||
         !/^[1-9]\d*$/u.test(head.Serial)) return bad("missing VPOA50 report metadata");
     const attribution = { ...source, publishedAt: head.ReportDateTime };
     const metadata: ReportHeader = { title: head.Title, eventId: head.EventID, serial: head.Serial,

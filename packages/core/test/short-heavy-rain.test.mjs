@@ -253,9 +253,18 @@ test("rain EventID forms: legacy official form, modern unique token", () => {
     assert.equal(legacyRead(legacy.replace("JPOA201112151718_201112151718", badId)).ok, false, badId);
   }
   const legacyCancel = legacy.replace(">発表<", ">取消<")
-    .replace(/<Headline>[\s\S]*?<\/Headline>/u, "")
-    .replace("JPOA201112151718_201112151718", "unknown series");
-  assert.equal(legacyRead(legacyCancel).ok, false);
+    .replace(/<Headline>[\s\S]*?<\/Headline>/u, "");
+  for (const badId of ["unknown series", "JPOA201112141718_201112141718"]) {
+    const mismatch = legacyRead(legacyCancel.replace("JPOA201112151718_201112151718", badId));
+    assert.equal(mismatch.ok, false, badId);
+    assert.equal(mismatch.error.kind, "parse");
+  }
+  const withSeconds = legacyCancel.replaceAll("2011-12-15T17:18:00+09:00", "2011-12-15T08:18:22Z");
+  assert.equal(legacyRead(withSeconds).data.kind, "cancellation");
+  const jstMidnight = legacyCancel
+    .replaceAll("2011-12-15T17:18:00+09:00", "2011-12-14T15:00:42Z")
+    .replace("JPOA201112151718_201112151718", "JPOA201112150000_201112150000");
+  assert.equal(legacyRead(jstMidnight).data.kind, "cancellation");
   for (const badId of ["JPSB 202307131329", ""]) {
     assert.equal(result(xml.replace("JPSB202307131329_202307131329", badId)).ok, false, badId);
   }

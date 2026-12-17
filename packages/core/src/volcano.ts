@@ -86,7 +86,7 @@ function notices(section: Record<string, unknown>, codeType: string, codePattern
  * number and leaves Serial unused ("-"), so a valued Serial is outside
  * the official operation and is refused, never silently ignored.
  * Issuance containing "警報解除" stays verbatim.
- * https://xml.kishou.go.jp/jmaxml_guide_20211222_head_control_list.pdf
+ * https://xml.kishou.go.jp/jmaxml_guide_20261209_head_control_list.pdf
  * Municipality absence is not safety nor a zero-warning assertion.
  */
 export function parseVolcanoBulletin(xml: string): VolcanoBulletin {

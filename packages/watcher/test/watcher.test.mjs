@@ -9352,6 +9352,26 @@ test("tornado/rain identity: incoming strict, old snapshots readable", () => {
     ])),
     /shortHeavyRain|rain/i,
   );
+  assert.throws(
+    () => snapshotRainState(rainData([], [
+      legacyRainBulletin({ kind: "cancellation", eventId: "JPOA202612112359_202612112359" }),
+    ])),
+    /shortHeavyRain|rain/i,
+  );
+  assert.throws(
+    () => snapshotRainState(rainData([], [
+      legacyRainBulletin({ kind: "cancellation", issuedAt: "2026-02-30T03:00:20Z",
+        eventId: "JPOA202603021200_202603021200", transmittedAt: "2026-03-02T03:01:00Z" }),
+    ])),
+    /shortHeavyRain|rain/i,
+  );
+  const legacyState = snapshotRainState(rainData([], [
+    legacyRainBulletin({ kind: "cancellation", issuedAt: "2026-12-12T03:00:20Z" }),
+  ]));
+  const oldLegacy = JSON.parse(serializeState(legacyState));
+  const [legacyUrl] = Object.keys(oldLegacy.shortHeavyRain);
+  oldLegacy.shortHeavyRain[legacyUrl].eventId = "JPOA202612112359_202612112359";
+  assert.equal(parseState(JSON.stringify(oldLegacy)).ok, true);
   const rainState = snapshotRainState(rainData([modernRainBulletin()]));
   const [rainUrl] = Object.keys(rainState.shortHeavyRain);
   const oldRain = JSON.parse(serializeState(rainState));
