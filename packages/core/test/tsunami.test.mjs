@@ -901,3 +901,21 @@ test("VTSE TargetDateTime accepts only the namespace-proven empty XSI nil form",
   assert.equal(parseTsunamiBulletin(withInherited.replace(pre, pre +
     '<ValidDateTime schema:nil="true"/>'), sameTimeUrl(0)).ok, false);
 });
+
+// Q-01 slice 18: TargetDTDubious/TargetDuration are unused for
+// tsunami bulletins (row 39); ValidDateTime expiry is unchanged.
+test("valued TargetDuration/TargetDTDubious fails closed; empty and training unchanged", () => {
+  const insert = (v, opts) => bulletinXml({ items: ACTIVE_ITEMS, ...opts })
+    .replace("<EventID>", v + "<EventID>");
+  assert.equal(parseTsunamiBulletin(
+    insert("<TargetDTDubious/><TargetDuration/>"), BULLETIN_URL).ok, true);
+  for (const v of [
+    "<TargetDuration>PT3H</TargetDuration>",
+    "<TargetDTDubious>頃</TargetDTDubious>",
+    "<TargetDuration/><TargetDuration/>",
+    '<TargetDTDubious schema:nil="true"/>',
+  ]) assert.equal(parseTsunamiBulletin(insert(v), BULLETIN_URL).ok, false, v);
+  assert.equal(parseTsunamiBulletin(
+    insert("<TargetDuration>PT3H</TargetDuration>", { status: "訓練" }),
+    BULLETIN_URL).ok, true);
+});

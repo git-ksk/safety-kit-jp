@@ -101,15 +101,16 @@ export function parseVolcanoBulletin(xml: string): VolcanoBulletin {
   }
   if (control.Status === "訓練" || control.Status === "試験") return { status: "exercise" };
   if (control.Status !== "通常") throw new Error("Unrecognized VFVO50 status");
-  const serial = head.Serial;
-  if (unusedHeadFieldHasValue(serial)) {
-    throw new Error("VFVO50 bulletin carries a Serial; the official operation table leaves Serial unused");
-  }
-  // Row 45 likewise leaves ValidDateTime unused; a valued one is an
-  // expiry this parser would silently ignore. Absent/empty is the
-  // official form, and exercises returned above.
-  if (unusedHeadFieldHasValue(head.ValidDateTime)) {
-    throw new Error("VFVO50 bulletin carries a ValidDateTime; the official operation table leaves ValidDateTime unused");
+  // Row 45 leaves Serial/TargetDTDubious/TargetDuration/
+  // ValidDateTime unused; a valued, duplicated, or non-scalar one
+  // (e.g. an expiry) is content this parser would silently ignore.
+  // Omission is normal; one empty element remains compatible.
+  // Exercises returned above.
+  for (const field of ["Serial", "TargetDTDubious", "TargetDuration",
+      "ValidDateTime"]) {
+    if (unusedHeadFieldHasValue(head[field])) {
+      throw new Error(`VFVO50 bulletin carries a ${field}; the official operation table leaves ${field} unused`);
+    }
   }
   const eventId = string(head.EventID, /^\d{3}$/);
   const title = string(head.Title);

@@ -271,13 +271,16 @@ export function readRiverFloodBulletin(
     if (head.InfoKindVersion !== "1.1_1") {
       return bad("unsupported JMA river-flood format version");
     }
-    // Operation table row 16 leaves ValidDateTime unused; a valued,
-    // duplicated, or non-scalar one is an expiry this parser would
-    // silently ignore while presenting the forecast as current.
-    // Absent or empty is the official form. (訓練/試験 returned
-    // above, before this check.)
-    if (unusedHeadFieldHasValue(head.ValidDateTime)) {
-      return bad("JMA river-flood bulletin carries a ValidDateTime; the official operation table leaves it unused");
+    // Operation table row 16 leaves TargetDTDubious/TargetDuration/
+    // ValidDateTime unused; a valued, duplicated, or non-scalar one
+    // (e.g. an expiry) is content this parser would silently ignore
+    // while presenting the forecast as current. Normally omitted;
+    // a single empty element stays compatible. (訓練/試験 returned above.)
+    for (const field of ["TargetDTDubious", "TargetDuration",
+        "ValidDateTime"] as const) {
+      if (unusedHeadFieldHasValue(head[field])) {
+        return bad(`JMA river-flood bulletin carries a ${field}; the official operation table leaves it unused`);
+      }
     }
     const infoType =
       head.InfoType === "発表" ? "published" as const :

@@ -1301,6 +1301,9 @@ export interface WatchState {
   typhoonTransitionSeq?: number;
   /** Local observation time (not a publication timestamp) of an unread slot tie. */
   typhoonUnknownOrderObservedAt?: string;
+  /** Local observation clocks for specifically rejected operational JMA bulletins. */
+  warningsUnknownOrderObservedAt?: string;
+  tsunamiUnknownOrderObservedAt?: string;
   /** Cancelled/conflicting publication receipts used only to block older claims. */
   typhoonOrderExclusions?: Record<string, {
     reportDateTime: string;
@@ -2330,6 +2333,7 @@ prevState: TsunamiState | undefined,
 places?: RegisteredPlace[],
 prevAreas?: TsunamiSnapshotEntry["areas"],
 unorderedPrevious = false,
+clearanceUnconfirmed = false,
 ): WatchEvent {
 const b = data.bulletin;
 const allItems = b?.items ?? [];
@@ -2501,8 +2505,11 @@ lead.push(
   : "") +
 "最新の公式情報を確認してください。",
 );
-} else if (b?.headlineText) {
+} else if (b?.headlineText && !clearanceUnconfirmed) {
 lead.push("見出し: " + b.headlineText);
+}
+if (clearanceUnconfirmed) {
+lead.push("確認できない新しい電文があったため、解除と見出しは確認できません。最新の公式情報を確認してください。");
 }
 
 const MAX_ITEM_LINES = 25;
@@ -2639,11 +2646,13 @@ function diffTsunami(
     notifyInitial?: boolean;
     baseline?: boolean;
     places?: RegisteredPlace[];
+    clearanceUnconfirmed?: boolean;
   } = {},
 ): WatchEvent[] {
   // Direct diffState callers do not go through pollOnce's source checks.
   if (tsunamiOrderError(prev, data)) return [];
   const last = prev?.tsunami;
+  if (options.clearanceUnconfirmed && tsunamiMayAssertClear(last?.areas, data)) return [];
   const unorderedPrevious = last !== undefined && last.state !== "no-bulletin-in-feed" &&
     !Number.isFinite(Date.parse(last.reportDateTime ?? ""));
   const baseline =
@@ -2656,13 +2665,15 @@ function diffTsunami(
     if (data.state === "no-bulletin-in-feed" || data.state === "cleared") {
       return [];
     }
-    return [tsunamiEvent(data, source, undefined, options.places, undefined, unorderedPrevious)];
+    return [tsunamiEvent(data, source, undefined, options.places, undefined,
+      unorderedPrevious, options.clearanceUnconfirmed)];
   }
   if (last!.key === tsunamiSnapshotKey(data)) return [];
   if (data.state === "no-bulletin-in-feed") return [];
   return [
     tsunamiEvent(data, source, unorderedPrevious ? undefined : last!.state, options.places,
-      unorderedPrevious ? undefined : last!.areas, unorderedPrevious),
+      unorderedPrevious ? undefined : last!.areas, unorderedPrevious,
+      options.clearanceUnconfirmed),
   ];
 }
 
@@ -5169,7 +5180,9 @@ export function diffState(
   // the caller keep the previous snapshot; it is never worded as
   // an all-clear. Baseline cycles are exempt, as in pollOnce.
   let warningsHeld = false;
-  let warningsSuppressCleared = false;
+  // The low-level diff API has no verified transmission clock and cannot
+  // release the persisted hold. pollOnce implements the recovery contract.
+  let warningsSuppressCleared = prev?.warningsUnknownOrderObservedAt !== undefined;
   if (prev !== null && options.warningsBaseline !== true) {
     const prevBulletin = prev.warningsBulletin;
     const currentBulletin = options.warningsBulletin;
@@ -5234,6 +5247,7 @@ export function diffState(
           notifyInitial: options.notifyInitial,
           baseline: options.tsunamiBaseline,
           places,
+          clearanceUnconfirmed: prev?.tsunamiUnknownOrderObservedAt !== undefined,
         })
       : []),
     ...(options.typhoons
@@ -5549,6 +5563,14 @@ function tsunamiContainsDowngrade(
   );
 }
 
+function tsunamiMayAssertClear(
+  prevAreas: TsunamiSnapshotEntry["areas"] | undefined,
+  data: TsunamiData,
+): boolean {
+  return data.state === "cleared" || data.state === "forecast-only" ||
+    (data.state !== "no-bulletin-in-feed" && tsunamiContainsDowngrade(prevAreas, data));
+}
+
 /**
  * Recover partial-clear wording from a pre-flag queued event. When
  * there is no matching prior area, an explicit clear may appear
@@ -5853,6 +5875,12 @@ export function parseState(text: string): Result<WatchState> {
       )
     ) {
       return err("parse", "state file volcano snapshot is malformed");
+    }
+  }
+  for (const field of ["warningsUnknownOrderObservedAt", "tsunamiUnknownOrderObservedAt"] as const) {
+    const value = s[field];
+    if (value !== undefined && (typeof value !== "string" || typhoonPublishedAt(value) === undefined)) {
+      return err("parse", `state file ${field} is malformed`);
     }
   }
   if (
@@ -6371,7 +6399,7 @@ export interface PollOutcome {
   volcanoUnchecked?: number;
   /**
   * State to persist. On "fetch-failed" no source snapshot or outbox
-  * advances; only a newly observed typhoon ordering hold can change.
+  * advances; only a newly observed bulletin ordering hold can change.
   * On "partial" the successful source (and pending
   * outbox) advanced while the failed source's snapshot was kept;
   * on dry-run it is the previous state (nothing consumed).
@@ -6380,6 +6408,8 @@ export interface PollOutcome {
   warningsCount: number;
   /** Previous warnings not confirmed by the latest partial bulletin. */
   warningsUnconfirmedCount?: number;
+  /** Positive observations can be used, but an all-clear is not verified. */
+  warningsClearanceUnconfirmed?: true;
   /**
    * The warnings bulletin fetched this cycle, for presenters
    * (watchLoop cycle summary, CLI `watch --once`): report time
@@ -6916,6 +6946,58 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     volcanoRes === null ? "not-attempted" :
       volcanoRes.ok ? "fetched" : "failed";
 
+  // Unlike a generic outage, a rejected operational bulletin is
+  // evidence that a prior clearance might now be obsolete. Compare a
+  // trusted later publication with local observation time; never invent
+  // a publication timestamp for the rejected bulletin.
+  const isUnusedHeadError = (res: Result<unknown>, source: "warnings" | "tsunami") =>
+    !res.ok && res.error.kind === "parse" && res.error.code === `${source}-unused-head-field`;
+  const warningRejected = isUnusedHeadError(warningsRes, "warnings");
+  const tsunamiRejected = isUnusedHeadError(tsunamiRes, "tsunami");
+  let orderMs = now.getTime();
+  if (warningRejected || tsunamiRejected || options.prev?.warningsUnknownOrderObservedAt !== undefined ||
+      options.prev?.tsunamiUnknownOrderObservedAt !== undefined) {
+    // An older clearance can have been issued during these fetches.
+    // Sample after settlement, not the shared throttle/snapshot clock.
+    let after: Date | undefined;
+    try { after = options.now?.() ?? new Date(); } catch { /* use the local clock */ }
+    orderMs = Math.max(orderMs,
+      after instanceof Date && Number.isFinite(after.getTime()) ? after.getTime() : Date.now());
+  }
+  const observeUnknown = (previous: string | undefined, rejected: boolean): string | undefined =>
+    rejected
+      ? new Date(Math.max(typhoonPublishedAt(previous) ?? -Infinity, orderMs)).toISOString()
+      : previous;
+  const isAfterUnknown = (hold: string | undefined, publication: string | undefined): boolean => {
+    if (hold === undefined) return true;
+    const at = typhoonPublishedAt(publication);
+    return at !== undefined && at <= orderMs && at > (typhoonPublishedAt(hold) ?? Infinity);
+  };
+  const warningHold = observeUnknown(options.prev?.warningsUnknownOrderObservedAt, warningRejected);
+  const tsunamiHold = observeUnknown(options.prev?.tsunamiUnknownOrderObservedAt, tsunamiRejected);
+  const matchesSourceTime = (reported: string | undefined, published: string | undefined) =>
+    published === undefined || (reported !== undefined && Date.parse(reported) === Date.parse(published));
+  const warningAfterHold = warningsRes.ok && (warningHold === undefined ||
+    // JMA row 15 note 1 permits a report clock that differs by a few
+    // minutes. Both clocks must independently put the bulletin after
+    // the observation; their order relative to each other is irrelevant.
+    (isAfterUnknown(warningHold, warningsRes.data.reportDateTime) &&
+      isAfterUnknown(warningHold, warningsRes.data.controlDateTime) &&
+      matchesSourceTime(warningsRes.data.reportDateTime, warningsRes.source.publishedAt)));
+  const tsunamiAfterHold = tsunamiRes.ok &&
+    (tsunamiRes.data.state === "active" || tsunamiRes.data.state === "cleared" ||
+      tsunamiRes.data.state === "forecast-only") &&
+    !tsunamiRes.data.stale && !tsunamiRes.data.expired &&
+    isAfterUnknown(tsunamiHold, tsunamiRes.data.bulletin?.reportDateTime) &&
+    (tsunamiHold === undefined ||
+      matchesSourceTime(tsunamiRes.data.bulletin?.reportDateTime, tsunamiRes.source.publishedAt));
+  if (tsunamiHold !== undefined && !tsunamiAfterHold && tsunamiRes.ok &&
+      tsunamiMayAssertClear(options.prev?.tsunami?.areas, tsunamiRes.data)) {
+    tsunamiRes = err("parse",
+      "tsunami downgrade cannot supersede an unresolved operational bulletin",
+      tsunamiRes.source, "tsunami-clear-order-unverified");
+  }
+
   const errors: string[] = [];
   // Error paths carry the same attribution as success paths: which
   // source was attempted and when, so a failed cycle can never be
@@ -7056,19 +7138,24 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     Number(shortHeavyRainRes !== null) + Number(volcanoRes !== null);
   if (failedSources.length === attemptedSources) {
     const prev = options.prev;
-    const holdOnlyState = !options.dryRun && typhoonIdentityUnknown &&
-      prev?.typhoonUnknownOrderObservedAt !== observedHold
+    const holdChanged = (typhoonIdentityUnknown &&
+        prev?.typhoonUnknownOrderObservedAt !== observedHold) ||
+      prev?.warningsUnknownOrderObservedAt !== warningHold ||
+      prev?.tsunamiUnknownOrderObservedAt !== tsunamiHold;
+    const holdOnlyState = !options.dryRun && holdChanged
       ? {
           ...(prev ?? {
             ...snapshotState([], [], now, config),
             baselined: { warnings: false, quakes: false, tsunami: false, typhoons: false,
               tornado: false, shortHeavyRain: false, volcano: false },
           }),
-          typhoonUnknownOrderObservedAt: observedHold,
+          ...(typhoonIdentityUnknown ? { typhoonUnknownOrderObservedAt: observedHold } : {}),
+          ...(warningHold !== undefined ? { warningsUnknownOrderObservedAt: warningHold } : {}),
+          ...(tsunamiHold !== undefined ? { tsunamiUnknownOrderObservedAt: tsunamiHold } : {}),
         } : prev;
     const allFailedAction = holdOnlyState === prev
       ? "skipping cycle, state unchanged"
-      : "skipping notifications and snapshot updates; retaining typhoon uncertainty";
+      : "skipping notifications and snapshot updates; retaining bulletin uncertainty";
     for (const e of errors) log(`[watch] ${e}; ${allFailedAction}`);
     log(`[watch] \u203b${GENERAL_DISCLAIMER}`);
     return {
@@ -7091,6 +7178,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       nextState: holdOnlyState,
       ...(rejectedWarningsBulletin ? { warningsBulletin: rejectedWarningsBulletin } : {}),
       warningsCount: 0,
+      ...(warningHold !== undefined ? { warningsClearanceUnconfirmed: true as const } : {}),
       quakesCount: 0,
     };
   }
@@ -7546,6 +7634,25 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   }
   const warningsUsable =
     warningsRes.ok && !warningsDegraded && !suppressWarningsQuakes;
+  if (warningHold !== undefined && !warningAfterHold && warningsUsable) {
+    // Warn about positive observations, but do not drop prior warning
+    // entries or announce a clearance from a pre-hold bulletin.
+    warningsSuppressCleared = true;
+    warningsSameBulletinForRetry = false;
+    warningsClearedKeys = undefined;
+    log("[watch] warnings clearance held: no verified post-observation bulletin");
+    if (!warningsWillBaseline) {
+      const previous = options.prev?.warnings ?? {};
+      const current = new Map((selectedWarnings ?? warningsRes.data.warnings)
+        .map((w) => [warningKey(w), w]));
+      const aligned = warningKeyTransitions(previous, current);
+      for (const [key, warning] of Object.entries(previous)) {
+        if (!current.has(key) && (!aligned.coveredOld.has(key) || aligned.ambiguousOld.has(key))) {
+          warningsRetained[key] = warning;
+        }
+      }
+    }
+  }
   const quakesUsable = quakesRes.ok && !suppressWarningsQuakes;
   if (failedSources.length >= 1) {
     // Decoupled sources: the healthy sources still diff/notify/
@@ -7863,6 +7970,12 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     fresh.volcano = options.prev.volcano;
   }
   if (!warningsUsable) fresh.warnings = options.prev?.warnings ?? {};
+  if (warningHold !== undefined && !(warningsUsable && warningAfterHold)) {
+    fresh.warningsUnknownOrderObservedAt = warningHold;
+  }
+  if (tsunamiHold !== undefined && !tsunamiAfterHold) {
+    fresh.tsunamiUnknownOrderObservedAt = tsunamiHold;
+  }
   // B1 bulletin identity: advance only on a usable timed bulletin;
   // a held/failed cycle keeps the previous identity so recovery is
   // still compared against the last trusted bulletin. Retained
@@ -8032,6 +8145,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         notifyInitial: options.notifyInitial,
         baseline: tsunamiBaseline,
         places,
+        clearanceUnconfirmed: tsunamiHold !== undefined && !tsunamiAfterHold,
       }),
     );
   }
@@ -8265,6 +8379,11 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       transition?.containsDowngrade === true ||
       titleCleared === true ||
       tsunamiBodyHasDowngrade(entry.event.body);
+    if (tsunamiHold !== undefined && !tsunamiAfterHold &&
+        (cleared || entry.event.body.split("\n").some((line) => line.startsWith("見出し: ")))) {
+      // Even an old positive notice can embed a free-text clearance.
+      return { action: "hold", reason: "tsunami clearance or headline order is unverified" };
+    }
     // Legacy issued entries keep the historical retry
     // unconditionally, mirroring warnings.
     if (!cleared && transition === undefined) {
@@ -8446,6 +8565,9 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     }
     const cleared = entry.event.kind === "warning-cleared";
     const transition = entry.transition;
+    if (cleared && warningHold !== undefined && !(warningsUsable && warningAfterHold)) {
+      return { action: "hold", reason: "warning clearance order is unverified" };
+    }
     // Legacy issued entries keep the historical retry
     // unconditionally (slice-1 compatibility): only the
     // all-clear direction is held/expired on unproven generation.
@@ -8953,6 +9075,8 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         }
       : {}),
     warningsCount: warningsUsable ? warnings.length : 0,
+    ...(warningHold !== undefined && !(warningsUsable && warningAfterHold)
+      ? { warningsClearanceUnconfirmed: true as const } : {}),
     ...(outcomeWarningsBulletin
       ? { warningsBulletin: outcomeWarningsBulletin }
       : {}),
@@ -9152,7 +9276,9 @@ export async function watchLoop(
     cycles++;
     if (outcome.status !== "fetch-failed") {
       log(
-        `[watch] cycle ${cycles}: warnings=${outcome.failedSources.includes("warnings") ? "unknown" : outcome.warningsCount}` +
+        `[watch] cycle ${cycles}: warnings=${outcome.failedSources.includes("warnings") ? "unknown" :
+          outcome.warningsClearanceUnconfirmed ? `unknown(observations=${outcome.warningsCount})` :
+          outcome.warningsCount}` +
         `${warningsBulletinSummary(outcome)} ` +
         `${outcome.warningsUnconfirmedCount ? `previous-warnings-unconfirmed=${outcome.warningsUnconfirmedCount} ` : ""}` +
         `quakes=${outcome.quakesCount} ` +
@@ -9173,7 +9299,7 @@ export async function watchLoop(
         `${options.dryRun ? " (dry-run)" : ""}`,
       );
     } else if (outcome.warningsBulletin) {
-      log(`[watch] cycle ${cycles}: warnings=unknown${warningsBulletinSummary(outcome)} (all attempted sources unusable; ${outcome.nextState === state ? "state unchanged" : "snapshots unchanged; retaining typhoon uncertainty"})`);
+      log(`[watch] cycle ${cycles}: warnings=unknown${warningsBulletinSummary(outcome)} (all attempted sources unusable; ${outcome.nextState === state ? "state unchanged" : "snapshots unchanged; retaining bulletin uncertainty"})`);
     }
     if (!options.dryRun && outcome.nextState && outcome.nextState !== state) {
       state = outcome.nextState;

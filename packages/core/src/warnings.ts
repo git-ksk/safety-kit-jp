@@ -799,8 +799,8 @@ export function parseWarningBulletin(
   // field means the document is not operating as the aggregate it
   // claims to be -- e.g. another bulletin type carrying the
   // aggregate title, or an expiry this parser would silently ignore
-  // while presenting all-clear areas as current. Absent or empty is
-  // the official form.
+  // while presenting all-clear areas as current. Omission is normal;
+  // a single empty element is tolerated for compatibility.
   for (const field of ["EventID", "Serial", "ValidDateTime"] as const) {
     const raw: unknown = report?.Head?.[field];
     if (unusedHeadFieldHasValue(raw)) {
@@ -869,6 +869,20 @@ export function parseWarningBulletin(
   // is the transmission system clock. Their order alone therefore
   // does not prove corruption and must not erase a valid aggregate;
   // each clock is validated on its own above.
+  // This specific failure is an observation of an otherwise identified
+  // operational bulletin, not an ordinary network outage. Watchers must
+  // not retry old clearances after seeing it.
+  for (const field of ["TargetDTDubious", "TargetDuration"] as const) {
+    if (unusedHeadFieldHasValue(report?.Head?.[field])) {
+      return err(
+        "parse",
+        `JMA warning bulletin carries a Head/${field}; the official ` +
+          "operation table leaves it unused for this bulletin",
+        source,
+        "warnings-unused-head-field",
+      );
+    }
+  }
   const headlineText = text(report?.Head?.Headline?.Text);
 
   const warningBlocks = asArray(report?.Body?.Warning);

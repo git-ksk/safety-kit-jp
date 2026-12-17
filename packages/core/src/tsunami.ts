@@ -11,6 +11,7 @@ import {
   type SourceInfo,
 } from "./types.js";
 import { parseFeed } from "./warnings.js";
+import { unusedHeadFieldHasValue } from "./xml-text.js";
 
 /**
  * JMA (気象庁) tsunami warnings/advisories/forecasts （津波警報・注意報・
@@ -452,6 +453,25 @@ export function parseTsunamiBulletin(
         "guess whether the bulletin has expired",
       source,
     );
+  }
+  // Operation table row 39 leaves TargetDTDubious/TargetDuration
+  // unused (ValidDateTime is the forecast expiry, handled above);
+  // a valued, duplicated, or non-scalar one on an operational
+  // bulletin is content this parser would silently ignore.
+  // Unused fields are normally omitted; one empty element remains
+  // compatible. Training keeps prior parsing.
+  if (operational) {
+    for (const field of ["TargetDTDubious", "TargetDuration"] as const) {
+      if (unusedHeadFieldHasValue(report?.Head?.[field])) {
+        return err(
+          "parse",
+          `JMA tsunami bulletin carries a ${field}; the official ` +
+            "operation table leaves it unused for this bulletin",
+          source,
+          "tsunami-unused-head-field",
+        );
+      }
+    }
   }
   const rawTargetDateTime = report?.Head?.TargetDateTime;
   const targetDateTime = scalarText(rawTargetDateTime);

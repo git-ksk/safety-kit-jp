@@ -174,3 +174,15 @@ test("tornado clocks: transmission and office must be valid; target must match r
     .replace(`<TargetDateTime>${issued}</TargetDateTime>`, "");
   assert.equal(readTornadoBulletin(training, source(), now).data, null);
 });
+
+// Q-01 slice 18: TargetDTDubious/TargetDuration are unused for
+// tornado bulletins (row 19); ValidDateTime expiry stays required.
+test("valued TargetDuration/TargetDTDubious fails closed; empty and training unchanged",()=>{
+ const insert=(v,opts)=>sample(opts).replace("<TargetDateTime>",v+"<TargetDateTime>");
+ assert.equal(readTornadoBulletin(insert("<TargetDTDubious/><TargetDuration/>"),source(),now).ok,true);
+ for(const v of ["<TargetDuration>PT1H</TargetDuration>","<TargetDTDubious>頃</TargetDTDubious>",
+   "<TargetDuration/><TargetDuration/>",'<TargetDTDubious schema:nil="true"/>'])
+  assert.equal(readTornadoBulletin(insert(v),source(),now).ok,false,v);
+ assert.equal(readTornadoBulletin(
+   insert("<TargetDuration>PT1H</TargetDuration>",{control:"訓練"}),source(),now).data,null);
+});

@@ -142,3 +142,19 @@ test("valued ValidDateTime fails closed; empty and exercise are unchanged", () =
     .replace(">通常<", ">訓練<");
   assert.deepEqual(parseVolcanoBulletin(exercise), { status: "exercise" });
 });
+
+// Q-01 slice 18: TargetDTDubious/TargetDuration are unused for
+// VFVO50 (row 45), like Serial/ValidDateTime.
+test("valued TargetDuration/TargetDTDubious fails closed; empty and exercise unchanged", () => {
+  const insert = (v) => source.replace("<TargetDateTime>", v + "<TargetDateTime>");
+  assert.equal(parseVolcanoBulletin(
+    insert("<TargetDTDubious/><TargetDuration/>")).status, "issued");
+  for (const v of [
+    "<TargetDuration>PT3H</TargetDuration>",
+    "<TargetDTDubious>頃</TargetDTDubious>",
+    "<TargetDuration/><TargetDuration/>",
+  ]) assert.throws(() => parseVolcanoBulletin(insert(v)), /unused/, v);
+  const exercise = insert("<TargetDuration>PT3H</TargetDuration>")
+    .replace(">通常<", ">訓練<");
+  assert.deepEqual(parseVolcanoBulletin(exercise), { status: "exercise" });
+});

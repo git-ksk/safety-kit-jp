@@ -28,17 +28,17 @@ type RainObservation = { endedAt: string; millimeters: number; qualifier: "exact
 );
 const informationNs = "http://xml.kishou.go.jp/jmaxml1/informationBasis1/";
 
-// Preserve namespace prefixes for the Body. For this one Head slot, count
-// equivalent qualified spellings as one XML field, not unrelated JS keys.
-function carriesUnusedValidity(report: any): boolean {
+// Preserve namespace prefixes for the Body. For each checked Head slot,
+// count unprefixed and equivalent qualified spellings together.
+function carriesUnusedValidity(report: any, field = "ValidDateTime"): boolean {
   const head = report.Head;
   const entries: [string, unknown][] = Object.entries(head);
   const fields = entries.filter(([key]) => !key.startsWith("@_") &&
-    (key === "ValidDateTime" || key.endsWith(":ValidDateTime")));
+    (key === field || key.endsWith(":" + field)));
   if (fields.length !== 1) return fields.length > 1;
   const [key, value] = fields[0];
   if (Array.isArray(value)) return true;
-  const prefix = key === "ValidDateTime" ? "" : key.slice(0, -":ValidDateTime".length);
+  const prefix = key === field ? "" : key.slice(0, -(field.length + 1));
   const name = prefix ? "@_xmlns:" + prefix : "@_xmlns";
   const object = value && typeof value === "object" ? value as Record<string, unknown> : null;
   const uri = object?.[name] ?? head[name] ?? report[name];
@@ -164,11 +164,15 @@ export function readShortHeavyRainBulletin(xml: string, source: SourceInfo, nowM
       }
       return ok({ kind: "not-record-short-heavy-rain" }, source);
     }
-    // Row 82 leaves ValidDateTime unused for record rain; a valued,
-    // duplicated, or non-scalar one must not be silently ignored.
-    // Other VPBS50 subtypes returned above keep their own contract.
-    if (carriesUnusedValidity(report)) {
-      return bad("VPBS50 record-rain bulletin carries a ValidDateTime; the official operation table leaves it unused");
+    // Row 82 leaves TargetDTDubious/TargetDuration/ValidDateTime
+    // unused for record rain; a valued, duplicated, or non-scalar
+    // one must not be silently ignored. Other VPBS50 subtypes
+    // returned above keep their own contract.
+    for (const field of ["TargetDTDubious", "TargetDuration",
+        "ValidDateTime"]) {
+      if (carriesUnusedValidity(report, field)) {
+        return bad(`VPBS50 record-rain bulletin carries a ${field}; the official operation table leaves it unused`);
+      }
     }
     // Row 82 report time carries note 1 (a few minutes of error);
     // transmission is a separate system clock, so no order is
@@ -236,9 +240,13 @@ export function readLegacyShortHeavyRainBulletin(xml: string, source: SourceInfo
         ctl?.Title !== legacyTitle || head.InfoKind !== legacyTitle || head.InfoKindVersion !== "1.0_0" ||
         !displayText(head.Title) || !head.Title.endsWith(legacyTitle)) return bad("unsupported VPOA50 header");
     if (ctl.Status === "訓練" || ctl.Status === "試験") return ok({ kind: "non-operational", dataStatus: ctl.Status }, source);
-    // Row 18 leaves ValidDateTime unused for VPOA50 record rain.
-    if (carriesUnusedValidity(report)) {
-      return bad("VPOA50 record-rain bulletin carries a ValidDateTime; the official operation table leaves it unused");
+    // Row 18 leaves TargetDTDubious/TargetDuration/ValidDateTime
+    // unused for VPOA50 record rain.
+    for (const field of ["TargetDTDubious", "TargetDuration",
+        "ValidDateTime"]) {
+      if (carriesUnusedValidity(report, field)) {
+        return bad(`VPOA50 record-rain bulletin carries a ${field}; the official operation table leaves it unused`);
+      }
     }
     // The official 2011 sample has report time after transmission; do not require their order.
     if (ctl.Status !== "通常" || !timestamp(ctl.DateTime) || !ctl.DateTime.endsWith("Z") ||

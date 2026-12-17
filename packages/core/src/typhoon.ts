@@ -453,11 +453,21 @@ export function parseTyphoonBulletin(
   // The operation table leaves ValidDateTime unused for typhoon
   // bulletins; a valued, duplicated, or non-scalar one is an expiry
   // this parser would silently ignore while presenting the cyclone
-  // as current. Absent or empty is the official form. Training/test
-  // bulletins keep their prior parsing, as with EventID/Serial.
+  // as current. Omission is normal; one empty element remains compatible.
+  // Training/test bulletins keep their prior parsing, as with EventID/Serial.
   if (operational && unusedHeadFieldHasValue(report?.Head?.ValidDateTime)) {
     return fail(
       "JMA typhoon bulletin carries a ValidDateTime; the official " +
+        "operation table leaves it unused for this bulletin",
+      "typhoon-identity-unverified",
+    );
+  }
+  // TargetDuration IS used here (the forecast period, e.g. PT120H
+  // for the 5-day bulletin) and stays accepted as before; only
+  // TargetDTDubious is unused for typhoon bulletins.
+  if (operational && unusedHeadFieldHasValue(report?.Head?.TargetDTDubious)) {
+    return fail(
+      "JMA typhoon bulletin carries a TargetDTDubious; the official " +
         "operation table leaves it unused for this bulletin",
       "typhoon-identity-unverified",
     );

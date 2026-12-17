@@ -637,3 +637,25 @@ test("valued ValidDateTime fails closed; empty and training are unchanged", () =
   assert.equal(training.ok, true);
   assert.equal(training.data.status, "訓練");
 });
+
+// Q-01 slice 18: TargetDuration IS used for typhoon bulletins
+// (forecast period; the fixture's PT120H keeps parsing), while
+// TargetDTDubious is unused and a valued one fails closed.
+test("valued TargetDTDubious fails closed; TargetDuration and training unchanged", () => {
+  const insert = (v, opts) => bulletinXml(opts).replace(
+    "<TargetDateTime>", v + "<TargetDateTime>");
+  assert.equal(parseTyphoonBulletin(bulletinXml(), url60).ok, true);
+  assert.equal(parseTyphoonBulletin(insert("<TargetDTDubious/>"), url60).ok, true);
+  for (const v of [
+    "<TargetDTDubious>頃</TargetDTDubious>",
+    "<TargetDTDubious/><TargetDTDubious/>",
+    '<TargetDTDubious schema:nil="true"/>',
+  ]) {
+    const res = parseTyphoonBulletin(insert(v), url60);
+    assert.equal(res.ok, false, v);
+    assert.equal(res.error.code, "typhoon-identity-unverified", v);
+  }
+  const training = parseTyphoonBulletin(
+    insert("<TargetDTDubious>頃</TargetDTDubious>", { status: "訓練" }), url60);
+  assert.equal(training.ok, true);
+});

@@ -1146,6 +1146,24 @@ test("watch --once: an unusable cycle still attributes a fetched incomplete bull
   assert.equal(existsSync(state), false);
 });
 
+test("watch --once does not present an empty older bulletin as an all-clear", (t) => {
+  const state = stateDir(t);
+  const args = ["watch", "--once", "--state", state];
+  const fixture = { scenario: "warnings-empty", env: { SKJ_CLI_TEST_NOW: "2026-12-09T12:00:00+09:00" } };
+  const baseline = run(args, fixture);
+  assert.equal(baseline.status, 0, baseline.stderr);
+  const saved = JSON.parse(readFileSync(state, "utf8"));
+  assert.equal(Object.keys(saved.warnings).length, 0);
+  assert.ok(Date.parse(saved.warningsBulletin.reportDateTime) < Date.parse("2026-12-09T11:00:00+09:00"));
+  saved.warningsUnknownOrderObservedAt = "2026-12-09T02:00:00.000Z";
+  writeFileSync(state, JSON.stringify(saved));
+  const held = run([...args, "--dry-run"], fixture);
+  assert.equal(held.status, 0, held.stderr);
+  assert.match(held.stdout, /警報・注意報 不明（解除未確認・観測分 0件）/);
+  assert.doesNotMatch(held.stdout, /警報・注意報 0件/);
+  assert.deepEqual(JSON.parse(readFileSync(state, "utf8")), saved);
+});
+
 test("watch --once persists baseline, then diffs new/cleared/quake events", (t) => {
   const state = stateDir(t);
   const args = ["watch", "--once", "--state", state];

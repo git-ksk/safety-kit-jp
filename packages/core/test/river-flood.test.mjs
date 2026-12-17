@@ -413,3 +413,24 @@ test("valued ValidDateTime fails closed; empty and training are unchanged", () =
   assert.equal(training.ok, true);
   assert.equal(training.data, null);
 });
+
+// Q-01 slice 18: TargetDTDubious/TargetDuration are unused for
+// VXKO (row 16), like ValidDateTime. Empty stays accepted; valued
+// or duplicated is unknown. Training still reads non-operational.
+test("valued TargetDuration/TargetDTDubious fails closed; empty and training unchanged", () => {
+  const withField = (v, opts) => sample(opts).replace(
+    "<InfoKind>指定河川洪水予報</InfoKind>", v + "<InfoKind>指定河川洪水予報</InfoKind>");
+  assert.equal(readRiverFloodBulletin(
+    withField("<TargetDTDubious/><TargetDuration/>"), source(), now).ok, true);
+  for (const v of [
+    "<TargetDuration>PT3H</TargetDuration>",
+    "<TargetDTDubious>頃</TargetDTDubious>",
+    "<TargetDuration/><TargetDuration/>",
+    '<TargetDTDubious schema:nil="true"/>',
+  ]) assert.equal(readRiverFloodBulletin(withField(v), source(), now).ok, false, v);
+  const training = readRiverFloodBulletin(
+    withField("<TargetDuration>PT3H</TargetDuration>", { status: "訓練" }),
+    source(), now);
+  assert.equal(training.ok, true);
+  assert.equal(training.data, null);
+});
