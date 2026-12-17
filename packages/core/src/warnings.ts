@@ -47,9 +47,11 @@ export interface WarningItem {
   kindName: string;
   kindCode?: string;
   /**
-   * 発表 / 継続. parseWarningBulletin rejects any other Kind Status
-   * (解除, missing, unknown): a cleared or unrecognized kind must
-   * never be presented as an active warning.
+   * 発表 / 継続. A 解除 (cleared) Kind is not an active warning and
+   * never appears here; parseWarningBulletin excludes it while
+   * keeping its area in the master. Missing or unknown Kind Status
+   * is rejected: an unrecognized kind must never be presented as
+   * active, nor silently dropped as cleared.
    */
   status?: string;
   areaName: string;
@@ -80,6 +82,14 @@ export interface WarningsData {
    * presented as current. Optional in the type for hand-built data.
    */
   reportDateTime?: string;
+  /**
+   * ISO 8601 transmission time from the bulletin head control block
+   * (Control/DateTime, 発信時刻), when present. This is the clock
+   * that orders bulletins in the feed; it is not the announcement
+   * time (reportDateTime) and the two must not be conflated.
+   * Absent only for hand-built data or bulletins without the field.
+   */
+  controlDateTime?: string;
   headlineText?: string;
   warnings: WarningItem[];
   /**
@@ -503,6 +513,7 @@ const MUNICIPALITY_BLOCK_TYPE = "気象警報・注意報（市町村等）";
 const NO_WARNINGS_STATUS = "発表警報・注意報はなし";
 
 const ACTIVE_WARNING_STATUSES = new Set(["発表", "継続"]);
+const CLEARED_WARNING_STATUS = "解除";
 
 /**
  * Parse one complete block. Every item must describe a named area and
@@ -516,7 +527,14 @@ const ACTIVE_WARNING_STATUSES = new Set(["発表", "継続"]);
  * kind twice, one area code under two names) are likewise malformed:
  * picking either side would fabricate the area's state. The same area
  * may still appear in several items with different kinds, and
- * same-named areas with different codes stay distinct.
+ * same-named areas with different codes stay distinct. A named
+ * 解除 Kind (verified in a live 2026-12-17 aggregate: 和歌山県
+ * 雷注意報 解除 alongside 強風注意報 継続) is a clearance record,
+ * not an active warning and not corruption: it is excluded from
+ * the warning list, its area stays in the master so the clearance
+ * is distinguishable from missing coverage, and the same kind
+ * also claimed active (発表/継続) for the same area, or cleared
+ * twice, is contradictory and malformed.
  */
 function parseWarningBlock(
   block: any,
@@ -526,7 +544,11 @@ function parseWarningBlock(
   const areas: WarningArea[] = [];
   const areaState = new Map<
     string,
-    { noWarnings: boolean; kindNames: Set<string> }
+    {
+      noWarnings: boolean;
+      kindNames: Set<string>;
+      clearedKindNames: Set<string>;
+    }
   >();
   const nameByCode = new Map<string, string>();
   for (const item of asArray(block.Item)) {
@@ -542,7 +564,11 @@ function parseWarningBlock(
     const key = JSON.stringify([areaName, areaCode]);
     let state = areaState.get(key);
     if (!state) {
-      state = { noWarnings: false, kindNames: new Set() };
+      state = {
+        noWarnings: false,
+        kindNames: new Set(),
+        clearedKindNames: new Set(),
+      };
       areaState.set(key, state);
       areas.push({ name: areaName, ...(areaCode ? { code: areaCode } : {}) });
     }
@@ -570,12 +596,24 @@ function parseWarningBlock(
         state.noWarnings = true;
         continue;
       }
+      if (status === CLEARED_WARNING_STATUS) {
+        if (
+          !kindName ||
+          state.kindNames.has(kindName) ||
+          state.clearedKindNames.has(kindName)
+        ) {
+          return null;
+        }
+        state.clearedKindNames.add(kindName);
+        continue;
+      }
       if (
         !kindName ||
         status === undefined ||
         !ACTIVE_WARNING_STATUSES.has(status) ||
         state.noWarnings ||
-        state.kindNames.has(kindName)
+        state.kindNames.has(kindName) ||
+        state.clearedKindNames.has(kindName)
       ) {
         return null;
       }
@@ -711,6 +749,37 @@ export function parseWarningBulletin(
       source,
     );
   }
+  const controlDateTime = text(report?.Control?.DateTime);
+  if (
+    controlDateTime !== undefined &&
+    !Number.isFinite(Date.parse(controlDateTime))
+  ) {
+    // A present-but-unparseable transmission time is corrupt identity
+    // data: ordering this bulletin against the feed (and against a
+    // previously adopted bulletin) would be guesswork.
+    return err(
+      "parse",
+      "JMA warning bulletin has an unparseable Control/DateTime; " +
+        "its transmission order is unknown",
+      source,
+    );
+  }
+  if (
+    controlDateTime !== undefined &&
+    Date.parse(reportDateTime) > Date.parse(controlDateTime)
+  ) {
+    // Announcement (ReportDateTime) after transmission
+    // (Control/DateTime) cannot happen for a real bulletin; the
+    // clocks disagree, so neither freshness nor ordering is proven.
+    // A difference in the other direction (transmission shortly
+    // after the scheduled announcement) is normal and accepted.
+    return err(
+      "parse",
+      "JMA warning bulletin ReportDateTime is after its " +
+        "Control/DateTime; refusing to guess which clock is right",
+      source,
+    );
+  }
   const headlineText = text(report?.Head?.Headline?.Text);
 
   const warningBlocks = asArray(report?.Body?.Warning);
@@ -754,6 +823,7 @@ export function parseWarningBulletin(
   const data: WarningsData = {
     title,
     reportDateTime,
+    ...(controlDateTime !== undefined ? { controlDateTime } : {}),
     headlineText,
     warnings: forecast.warnings,
     areas: forecast.areas,
@@ -951,6 +1021,42 @@ export async function getWarnings(
   if (!bulletinRes.ok) return withErrorSource(bulletinRes, "気象庁", bulletinUrl);
   const parsed = parseWarningBulletin(bulletinRes.data, bulletinUrl);
   if (!parsed.ok) return parsed;
+
+  // Feed/bulletin time divergence: selection above keys on the Atom
+  // `updated` clock, but the bulletin's own transmission clock
+  // (Control/DateTime) is what orders aggregates. If another
+  // candidate entry was updated after the selected bulletin was
+  // transmitted, the feed itself proves a later aggregate exists
+  // (e.g. a stale bulletin body served under a fresh entry), so the
+  // selected bulletin cannot be presented as the newest — its
+  // all-clears may already be superseded. This is a proof, not a
+  // freshness threshold: a reposted entry for the same bulletin
+  // (same link, newer `updated`) and the normal gap between the
+  // scheduled announcement and transmission stay accepted, and a
+  // bulletin without Control/DateTime keeps the previous behavior
+  // because divergence cannot be proven either way.
+  if (parsed.data.controlDateTime !== undefined) {
+    const controlMs = Date.parse(parsed.data.controlDateTime);
+    const laterCandidate = candidates.some((candidate) => {
+      if (candidate.link === entry.link) return false;
+      const updatedMs = Date.parse(candidate.updated ?? "");
+      return Number.isFinite(updatedMs) && updatedMs > controlMs;
+    });
+    if (laterCandidate) {
+      return err(
+        "parse",
+        "JMA feed lists a newer 気象警報・注意報（集約通報） entry " +
+          "than the selected bulletin's Control/DateTime; the " +
+          "selected bulletin cannot be proven to be the newest, " +
+          "so current warnings are unknown",
+        parsed.source,
+        // Upstream anomaly, not a configuration error: watchers
+        // treat this as a warnings-source outage (partial cycle)
+        // and hold the previous state instead of clearing it.
+        "bulletin-time-divergence",
+      );
+    }
+  }
 
   let matchedAreas: WarningArea[] | undefined;
   if (areaQuery) {
