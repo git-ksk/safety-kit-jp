@@ -138,9 +138,12 @@ export function readShortHeavyRainBulletin(xml: string, source: SourceInfo, nowM
       }
       return ok({ kind: "not-record-short-heavy-rain" }, source);
     }
+    // Row 82 report time carries note 1 (a few minutes of error);
+    // transmission is a separate system clock, so no order is
+    // required between them (legacy VPOA50 sample likewise).
     const { DateTime: sent, EditorialOffice: office } = report.Control;
     if (!timestamp(sent) || !sent.endsWith("Z") || Date.parse(sent) > nowMs ||
-        typeof office !== "string" || !office.trim() || !timestamp(head.ReportDateTime) || Date.parse(head.ReportDateTime) > Date.parse(sent) ||
+        typeof office !== "string" || !office.trim() || !timestamp(head.ReportDateTime) || Date.parse(head.ReportDateTime) > nowMs ||
         !timestamp(head.TargetDateTime) || Date.parse(head.TargetDateTime) !== Date.parse(head.ReportDateTime) ||
         !modernEventId(head.EventID) ||
         typeof head.Serial !== "string" || !/^[1-9]\d*$/u.test(head.Serial)) {

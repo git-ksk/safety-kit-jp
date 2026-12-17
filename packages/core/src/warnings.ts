@@ -860,22 +860,11 @@ export function parseWarningBulletin(
       source,
     );
   }
-  if (
-    controlDateTime !== undefined &&
-    Date.parse(reportDateTime) > Date.parse(controlDateTime)
-  ) {
-    // Announcement (ReportDateTime) after transmission
-    // (Control/DateTime) cannot happen for a real bulletin; the
-    // clocks disagree, so neither freshness nor ordering is proven.
-    // A difference in the other direction (transmission shortly
-    // after the scheduled announcement) is normal and accepted.
-    return err(
-      "parse",
-      "JMA warning bulletin ReportDateTime is after its " +
-        "Control/DateTime; refusing to guess which clock is right",
-      source,
-    );
-  }
+  // ReportDateTime carries note 1 in the JMA operations table
+  // (row 15): it can be off by a few minutes, while Control/DateTime
+  // is the transmission system clock. Their order alone therefore
+  // does not prove corruption and must not erase a valid aggregate;
+  // each clock is validated on its own above.
   const headlineText = text(report?.Head?.Headline?.Text);
 
   const warningBlocks = asArray(report?.Body?.Warning);
