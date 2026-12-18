@@ -46,6 +46,23 @@ const mockFetch = join(here, "fixtures", "mock-fetch.mjs");
 const YOKOHAMA = ["--lat", "35.4657", "--lon", "139.6223"];
 const ISO_TIME = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/;
 
+const QUERY_COMMANDS = [
+  "shelters",
+  "warnings",
+  "quakes",
+  "tsunami",
+  "typhoon",
+  "tornado",
+  "short-heavy-rain",
+  "volcano",
+  "river-flood",
+  "wbgt",
+  "heat-alert-archive",
+  "hazard",
+  "elevation",
+  "seismic",
+];
+
 /**
  * Run the CLI in a child process.
  * options.scenario: when set, preload the offline fetch stub with
@@ -205,26 +222,9 @@ test("-h and per-subcommand --help exit 0 and list every subcommand", () => {
   for (const args of [["-h"], ["shelters", "--help"], ["watch", "--help"]]) {
     const r = run(args);
     assert.equal(r.status, 0, args.join(" "));
-    for (const cmd of [
-      "shelters",
-      "warnings",
-      "quakes",
-      "tsunami",
-      "typhoon",
-      "tornado",
-      "short-heavy-rain",
-      "volcano",
-      "river-flood",
-      "wbgt",
-      "heat-alert-archive",
-      "hazard",
-      "elevation",
-      "seismic",
-      "watch",
-      "update-data",
-    ]) {
-      assert.match(r.stdout, new RegExp(`safety-kit-jp ${cmd}\\b`), cmd);
-    }
+    const commands = [...r.stdout.matchAll(/^  safety-kit-jp ([a-z][a-z0-9-]*)(?=[ \t]|$)/gm)]
+      .map((m) => m[1]);
+    assert.deepEqual(commands.sort(), [...QUERY_COMMANDS, "watch", "update-data"].sort());
     // The general disclaimer is part of the help surface.
     assert.match(r.stdout, /公式の緊急速報.*代替ではありません/);
   }
@@ -2316,23 +2316,7 @@ test("--json warnings keeps local zero, unknown municipality, and upstream outag
 // ------------------------------------------------------------------
 
 test("Q-05 slice 2: every query subcommand shares the --json usage-error envelope", () => {
-  const queryCommands = [
-    "shelters",
-    "warnings",
-    "quakes",
-    "tsunami",
-    "typhoon",
-    "tornado",
-    "short-heavy-rain",
-    "volcano",
-    "river-flood",
-    "wbgt",
-    "heat-alert-archive",
-    "hazard",
-    "elevation",
-    "seismic",
-  ];
-  for (const cmd of queryCommands) {
+  for (const cmd of QUERY_COMMANDS) {
     const r = run([cmd, "--bogus-flag", "x", "--json"], { scenario: "ok" });
     assert.equal(r.status, 2, cmd);
     const out = parseJsonRun(r);
