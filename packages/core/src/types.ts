@@ -352,6 +352,19 @@ export function resolveTimeoutMs(timeoutMs?: number): Result<number> {
       `timeoutMs must be a positive finite number, got ${timeoutMs}`,
     );
   }
+  if (value > 2_147_483_647) {
+    // Above the setTimeout ceiling (2^31-1 ms) Node's
+    // AbortSignal.timeout may use a ~1ms delay or reject the
+    // value (depending on its range), making a configuration
+    // error look like an upstream outage.
+    // Refuse it as the configuration error it is, matching the
+    // watcher's fetchDeadlineMs guard. The ceiling itself and
+    // ordinary values keep their existing meaning.
+    return err(
+      "invalid-input",
+      `timeoutMs must be at most 2147483647, got ${timeoutMs}`,
+    );
+  }
   return ok(value, { name: "", url: "", retrievedAt: new Date().toISOString() });
 }
 

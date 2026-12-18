@@ -30,7 +30,13 @@ function hangingFetch(url, init) {
 test("resolveTimeoutMs applies the default and rejects invalid values", () => {
   assert.equal(resolveTimeoutMs().data, DEFAULT_FETCH_TIMEOUT_MS);
   assert.equal(resolveTimeoutMs(250).data, 250);
-  for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, null, "250"]) {
+  // The setTimeout ceiling itself is accepted; above it Node's
+  // AbortSignal.timeout would fire after ~1ms and fail every fetch.
+  assert.equal(resolveTimeoutMs(2_147_483_647).data, 2_147_483_647);
+  for (const bad of [
+    0, -1, Number.NaN, Number.POSITIVE_INFINITY, null, "250",
+    2_147_483_648, 4_294_967_296,
+  ]) {
     const res = resolveTimeoutMs(bad);
     assert.equal(res.ok, false);
     assert.equal(res.error.kind, "invalid-input");
@@ -72,6 +78,7 @@ test("invalid timeoutMs is rejected before any fetch happens", async () => {
   };
   for (const call of [
     () => getWarnings({ fetchFn, timeoutMs: 0 }),
+    () => getWarnings({ fetchFn, timeoutMs: 2_147_483_648 }),
     () => getQuakes({ fetchFn, timeoutMs: -5 }),
     () =>
       getHazardAt({ lat: 35.4657, lon: 139.6223, fetchFn, timeoutMs: Number.NaN }),
@@ -94,4 +101,20 @@ test("a default timeout signal is passed even without timeoutMs", async () => {
   assert.equal(res.ok, false);
   assert.ok(seenSignal instanceof AbortSignal);
   assert.equal(seenSignal.aborted, false);
+});
+
+test("getQuakes reaches the fetcher at the timer ceiling", async () => {
+  let called = false;
+  const result = await getQuakes({
+    timeoutMs: 2_147_483_647,
+    fetchFn: async (_url, init) => {
+      called = true;
+      assert.ok(init.signal instanceof AbortSignal);
+      assert.equal(init.signal.aborted, false);
+      return new Response("[]");
+    },
+  });
+  assert.equal(called, true);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.data, []);
 });

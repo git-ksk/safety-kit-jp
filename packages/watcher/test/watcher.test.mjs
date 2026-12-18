@@ -10568,3 +10568,19 @@ test("watchLoop does not report success if both state persistence and its log fa
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("legacy minScale above the maximum does not stop warning polling", async () => {
+  const now = new Date("2026-12-09T01:00:00.000Z");
+  const saved = parseState(serializeState(snapshotState([heavyRain], [quake1], now, { minScale: 71 })));
+  assert.equal(saved.ok, true);
+  let warningsFetched = 0;
+  const result = await pollOnce({
+    prev: saved.data, now: () => now, minScale: 71, sinks: [], log: () => {},
+    fetchWarnings: async () => { warningsFetched++; return okWarnings([])(); },
+    fetchQuakes: okQuakes([quake2]),
+  });
+  assert.equal(result.status, "ok");
+  assert.equal(warningsFetched, 1);
+  assert.equal(result.nextState.config.minScale, 71);
+  assert.deepEqual(result.events.map((e) => e.kind), ["warning-cleared"]);
+});

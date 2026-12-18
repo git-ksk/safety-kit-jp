@@ -10,6 +10,12 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 
 ### 追加
 
+- Q-01スライス73: core共通のtimeoutMsがsetTimeout上限（2^31-1ミリ秒）を
+  超える場合は設定エラーとして取得前に拒否（Nodeでは範囲に応じて
+  約1ミリ秒のタイマーへの縮退や範囲エラーが起きるため。
+  watcherのfetchDeadlineMsと同じ上限）。上限
+  ちょうどと通常値は従来どおり。合成回帰試験を追加。
+
 - Q-01スライス70: diffStateの真偽値options（notifyInitial・各
   Baseline）はboolean以外をTypeErrorで拒否（文字列"false"等の
   truthy値でソースが黙ってベースライン化し解除・新規イベントが
