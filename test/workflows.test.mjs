@@ -189,7 +189,9 @@ test("weekly diff step reports no change without claiming the PR path works", (t
   const { result, output, summary } = runDiffStep(t, "clean");
   assert.equal(result.status, 0);
   assert.equal(output, "changed=false\n");
-  assert.match(summary, /No GSI data changes; nothing to do\./);
+  assert.match(summary, /Verification succeeded and the upstream GSI data is unchanged/);
+  assert.match(summary, /retrievedAt was not rewritten/);
+  assert.match(summary, /pet overlay is not covered/);
   assert.match(summary, /PR creation path was not exercised/);
 });
 
@@ -198,6 +200,7 @@ test("weekly diff step reports a bundled-data change", (t) => {
   assert.equal(result.status, 0);
   assert.equal(output, "changed=true\n");
   assert.match(summary, /GSI data changed:/);
+  assert.match(summary, /not yet an update/);
   assert.match(summary, /manifest\.json/);
 });
 
@@ -211,7 +214,7 @@ test("weekly diff step fails instead of reporting no change when git fails", (t)
   const { result, output, summary } = runDiffStep(t, "git-fails");
   assert.notEqual(result.status, 0);
   assert.doesNotMatch(output, /changed=/);
-  assert.doesNotMatch(summary, /No GSI data changes/);
+  assert.doesNotMatch(summary, /Verification succeeded/);
 });
 
 test("weekly diff fixture ignores inherited Git repository overrides", (t) => {
@@ -729,7 +732,7 @@ test("real verifier step preserves a failed comparison through tee and never rea
   const summary = join(dir, "summary");
   writeFileSync(join(dir, "npm"),
     '#!/bin/sh\n[ "$1 $2" = "run verify-data" ] || exit 99\n' +
-    'printf "verify-data: fixture output\\n"\nexit "$VERIFIER_STATUS"\n',
+    'printf "verify-data: fixture output\\nデータ取得日 (manifest retrievedAt): 2026-12-14T22:07:29.244Z\\n照合時刻: 2026-12-21T03:00:00.000Z\\n"\nexit "$VERIFIER_STATUS"\n',
     { mode: 0o700 },
   );
   const script = scriptBody.replace(/^ {10}/gm, "")
@@ -750,8 +753,10 @@ test("real verifier step preserves a failed comparison through tee and never rea
     });
     assert.ifError(result.error);
     assert.equal(result.status, status, result.stderr);
-    assert.match(readFileSync(log, "utf8"), /^verify-data: fixture output\n$/);
+    assert.match(readFileSync(log, "utf8"), /verify-data: fixture output/);
     if (status === 0) {
+      assert.match(readFileSync(summary, "utf8"), /データ取得日 \(manifest retrievedAt\): 2026-12-14/);
+      assert.match(readFileSync(summary, "utf8"), /照合時刻: 2026-12-21/);
       assert.match(result.stdout, /downstream reached/);
       assert.match(readFileSync(summary, "utf8"), /Independent verification/);
     } else {
