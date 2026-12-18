@@ -2055,6 +2055,40 @@ test("Q-01 slice 60: malformed warning elements fail only the warning source", a
   assert.deepEqual(outcome.events.map((e) => e.kind), ["warning-new"]);
 });
 
+test("Q-01 slice 61: diffState/snapshotState refuse malformed warning/quake entries", () => {
+  // Direct callers get the same fail-closed rule pollOnce applies
+  // to injected fetchers (and that diffState/snapshotState already
+  // apply to tsunami/typhoon/tornado/rain/volcano data): a malformed
+  // entry is a loud TypeError, never a crash deep in the diff or a
+  // snapshot under a fabricated identity.
+  for (const warnings of [[null], [{ ...heavyRain, kindName: "" }], [{ ...heavyRain, status: 1 }]]) {
+    assert.throws(() => diffState(null, warnings, [], sources), TypeError);
+    assert.throws(() => snapshotState(warnings, []), TypeError);
+  }
+  for (const quakes of [[null], [{ ...quake1, maxScale: "30" }], [{ ...quake1, time: "" }]]) {
+    assert.throws(() => diffState(null, [], quakes, sources), TypeError);
+    assert.throws(() => snapshotState([], quakes), TypeError);
+  }
+  assert.throws(() => snapshotState(null, []), TypeError);
+  assert.throws(() => diffState(null, [], null, sources), TypeError);
+  // diffState's designed unknown-intensity tolerance is preserved:
+  // missing/NaN maxScale still notifies at normal urgency, while
+  // snapshotState (which advances state) refuses to record it.
+  for (const maxScale of [undefined, Number.NaN]) {
+    const events = diffState(
+      null, [], [{ ...quake1, maxScale, maxScaleLabel: "震度?" }],
+      sources, { notifyInitial: true },
+    );
+    assert.equal(events[0].urgency, "normal");
+    assert.throws(() => snapshotState([], [{ ...quake1, maxScale }]), TypeError);
+  }
+  // Well-formed entries, including unknown status/tsunami wording,
+  // still diff and snapshot as before.
+  const odd = { ...quake1, tsunami: "FutureValue" };
+  assert.deepEqual(diffState(null, [heavyRain], [odd], sources), []);
+  assert.equal(snapshotState([heavyRain], [odd]).quakes.length, 1);
+});
+
 test("poll and test notification reject duplicate sink identities before side effects", async () => {
   const prev = snapshotState([heavyRain], [quake1]);
   let fetched = 0;

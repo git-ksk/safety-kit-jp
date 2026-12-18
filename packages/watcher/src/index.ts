@@ -1416,6 +1416,66 @@ export function quakeKey(q: Quake): string {
 }
 
 /**
+ * Entry-point shape checks for warning/quake lists, shared by
+ * pollOnce (injected fetchers), diffState and snapshotState (direct
+ * callers) -- the same fail-closed rule the tsunami/typhoon/tornado/
+ * rain/volcano validators already enforce there. Core's parsers
+ * guarantee this shape; a hand-built or injected list that does not
+ * carry it must not crash the cycle in warningKey/quakeKey, snapshot
+ * under a fabricated blank identity ("|" / "undefined|..."), or
+ * notify a nameless warning / "地震: undefined". Only the type
+ * contract is enforced: unknown status wording, unparsed
+ * announcedAt strings, an unrecognized tsunami string (reads as
+ * unknown, never "None"), a finite non-standard maxScale (fails
+ * upward in urgencyForQuake) and either time format (core emits
+ * YYYY/MM/DD HH:MM:SS, hand-built callers may emit ISO-ish strings)
+ * all still pass.
+ */
+function isWarningItemList(value: unknown): value is WarningItem[] {
+  return Array.isArray(value) && value.every((v: unknown) => {
+    if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
+    const item = v as Partial<WarningItem>;
+    return typeof item.kindName === "string" && item.kindName.trim() !== "" &&
+      typeof item.areaName === "string" && item.areaName.trim() !== "" &&
+      (item.kindCode === undefined || typeof item.kindCode === "string") &&
+      (item.areaCode === undefined || typeof item.areaCode === "string") &&
+      (item.status === undefined || typeof item.status === "string") &&
+      (item.announcedAt === undefined || typeof item.announcedAt === "string") &&
+      (item.granularity === undefined || item.granularity === "forecast-area" ||
+        item.granularity === "municipality");
+  });
+}
+
+function isQuakeList(
+  value: unknown,
+  // diffState only: an unknown intensity (missing/NaN maxScale) is
+  // a designed tolerance there -- the event still notifies at
+  // normal urgency, never quiet (see urgencyForQuake). Advancing
+  // state (snapshotState) and the pollOnce fetcher entry point stay
+  // strict: a seen snapshot must record a real severity.
+  allowUnknownScale = false,
+): value is Quake[] {
+  return Array.isArray(value) && value.every((v: unknown) => {
+    if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
+    const q = v as Partial<Quake>;
+    const optString = (x: unknown): boolean =>
+      x === undefined || typeof x === "string";
+    const optFinite = (x: unknown): boolean =>
+      x === undefined || (typeof x === "number" && Number.isFinite(x));
+    return typeof q.time === "string" && q.time.trim() !== "" &&
+      (Number.isFinite(q.maxScale) ||
+        (allowUnknownScale &&
+          (q.maxScale === undefined || Number.isNaN(q.maxScale)))) &&
+      typeof q.maxScaleLabel === "string" && q.maxScaleLabel.trim() !== "" &&
+      optString(q.hypocenterName) && optString(q.tsunami) &&
+      optString(q.foreignTsunami) && optString(q.issueType) &&
+      optString(q.issuedAt) && optString(q.correct) &&
+      optFinite(q.magnitude) && optFinite(q.depthKm) &&
+      optFinite(q.lat) && optFinite(q.lon);
+  });
+}
+
+/**
  * Tsunami assessment carried by a quake report (P2P地震情報
  * earthquake.domesticTsunami, exposed as Quake.tsunami). Rank orders
  * revisions; floor is the minimum notification urgency the tsunami
@@ -1579,6 +1639,11 @@ export function snapshotState(
    */
   warningsBulletin?: WarningsBulletinSnapshot,
 ): WatchState {
+  if (!isWarningItemList(warnings) || !isQuakeList(quakes)) {
+    throw new TypeError(
+      "warnings and quakes must be arrays of well-formed WarningItem / Quake entries",
+    );
+  }
   // No Result channel: malformed tornado data must not advance
   // state (a corrupt snapshot could swallow a real bulletin or
   // re-notify a seen one), so refuse it loudly like diffState.
@@ -5029,8 +5094,10 @@ export function diffState(
   if (options.lang !== undefined && !isWarningLocale(options.lang)) {
     throw new TypeError(`lang must be one of ja | easy | en, got ${String(options.lang)}`);
   }
-  if (!Array.isArray(warnings) || !Array.isArray(quakes)) {
-    throw new TypeError("warnings and quakes must be arrays");
+  if (!isWarningItemList(warnings) || !isQuakeList(quakes, true)) {
+    throw new TypeError(
+      "warnings and quakes must be arrays of well-formed WarningItem / Quake entries",
+    );
   }
   if (
     options.tsunami !== undefined &&
@@ -6863,35 +6930,15 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     value === undefined || (typeof value === "object" && value !== null &&
       Array.isArray((value as Record<string, unknown>)[key]) &&
       validAreaList((value as Record<string, unknown>)[key]));
-  const validWarningList = (value: unknown): boolean =>
-    Array.isArray(value) && value.every((v: unknown) => {
-      if (typeof v !== "object" || v === null) return false;
-      const item = v as Partial<WarningItem>;
-      // Non-empty names and string status/announcedAt are part of
-      // the WarningItem contract core guarantees: an empty name
-      // would snapshot under a blank identity ("|") and notify a
-      // nameless warning, and a non-string status/announcedAt is
-      // copied verbatim into the persisted snapshot and the event's
-      // occurredAt. Unknown status strings and unparsed announcedAt
-      // strings still pass (display/identity only, never judged).
-      return typeof item.kindName === "string" && item.kindName.trim() !== "" &&
-        typeof item.areaName === "string" && item.areaName.trim() !== "" &&
-        (item.kindCode === undefined || typeof item.kindCode === "string") &&
-        (item.areaCode === undefined || typeof item.areaCode === "string") &&
-        (item.status === undefined || typeof item.status === "string") &&
-        (item.announcedAt === undefined || typeof item.announcedAt === "string") &&
-        (item.granularity === undefined || item.granularity === "forecast-area" ||
-          item.granularity === "municipality");
-    });
   const warningsRes: Result<WarningsData> = shapeOk(warningsRaw, (d) => {
     const data = d as WarningsData | null;
-    return !!data && validWarningList(data.warnings) &&
+    return !!data && isWarningItemList(data.warnings) &&
       (data.reportDateTime === undefined ||
         (typeof data.reportDateTime === "string" &&
           Number.isFinite(Date.parse(data.reportDateTime)))) &&
       (data.municipalityUnavailableReason === undefined ||
         typeof data.municipalityUnavailableReason === "string") &&
-      (data.municipalityWarnings === undefined || validWarningList(data.municipalityWarnings)) &&
+      (data.municipalityWarnings === undefined || isWarningItemList(data.municipalityWarnings)) &&
       validAreaList(data.areas) && validAreaList(data.municipalities) &&
       optionalFilter(data.areaFilter, "matchedAreas") &&
       optionalFilter(data.municipalityFilter, "matchedMunicipalities") &&
@@ -6905,35 +6952,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         "warnings fetcher returned a malformed Result; treating " +
           "warnings as unknown (not as no warnings)",
       );
-  // Quake elements get the same entry-point check as the other
-  // sources: core's parseQuakes already guarantees this shape, but
-  // an injected fetcher returning [null] would otherwise crash the
-  // whole cycle in quakeKey, and a shape-less object would advance
-  // the seen snapshot under a fabricated identity ("undefined|...")
-  // while notifying "地震: undefined". Only the Quake type contract
-  // is enforced: an unrecognized tsunami string still reads as
-  // unknown (never "None"), a finite non-standard maxScale still
-  // fails upward in urgencyForQuake, and the time format is not
-  // pinned (core emits YYYY/MM/DD HH:MM:SS, hand-built fetchers may
-  // emit ISO-ish strings; identity only needs a non-empty string).
-  const validQuakeList = (value: unknown): boolean =>
-    Array.isArray(value) && value.every((v: unknown) => {
-      if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
-      const q = v as Partial<Quake>;
-      const optString = (x: unknown): boolean =>
-        x === undefined || typeof x === "string";
-      const optFinite = (x: unknown): boolean =>
-        x === undefined || (typeof x === "number" && Number.isFinite(x));
-      return typeof q.time === "string" && q.time.trim() !== "" &&
-        typeof q.maxScale === "number" && Number.isFinite(q.maxScale) &&
-        typeof q.maxScaleLabel === "string" && q.maxScaleLabel.trim() !== "" &&
-        optString(q.hypocenterName) && optString(q.tsunami) &&
-        optString(q.foreignTsunami) && optString(q.issueType) &&
-        optString(q.issuedAt) && optString(q.correct) &&
-        optFinite(q.magnitude) && optFinite(q.depthKm) &&
-        optFinite(q.lat) && optFinite(q.lon);
-    });
-  const quakesRes: Result<Quake[]> = shapeOk(quakesRaw, validQuakeList)
+  const quakesRes: Result<Quake[]> = shapeOk(quakesRaw, isQuakeList)
     ? (quakesRaw as Result<Quake[]>)
     : err(
         "parse",
