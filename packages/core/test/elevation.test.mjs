@@ -205,3 +205,22 @@ test("a padded GSI no-data label is never returned as a valid source", () => {
   assert.equal(result.ok, false);
   assert.equal(result.error.kind, "parse");
 });
+
+test("Q-01 slice 82: implausible elevation and spoofed hsrc fail closed", () => {
+  const parse = (doc) => parseElevationResponse(
+    JSON.stringify(doc), 35.4657, 139.6223, GSI_ELEVATION_URL);
+  for (const doc of [
+    { elevation: 99999, hsrc: "1m（レーザ）" },
+    { elevation: -99999.9, hsrc: "1m（レーザ）" },
+    { elevation: 3.6, hsrc: "1m\u202e（レーザ）" },
+    { elevation: 3.6, hsrc: "x".repeat(65) },
+  ]) {
+    const res = parse(doc);
+    assert.equal(res.ok, false, JSON.stringify(doc));
+    assert.equal(res.error.kind, "parse");
+  }
+  // Real extremes still pass: below-sea-level land and Mt. Fuji.
+  assert.equal(parse({ elevation: -4, hsrc: "5m（レーザ）" }).ok, true);
+  assert.equal(parse({ elevation: 3776, hsrc: "10m" }).ok, true);
+  assert.equal(parse({ elevation: 0, hsrc: "1m（レーザ）" }).ok, true);
+});
