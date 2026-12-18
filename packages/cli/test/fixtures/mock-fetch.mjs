@@ -625,11 +625,15 @@ globalThis.fetch = async (input, init = {}) => {
     const [version, probabilityCase, eqcode] = parts.slice(-4, -1);
     return Response.json({
       type: "FeatureCollection",
+      crs: { type: "name", properties: { name: "urn:ogc:def:crs:EPSG:4326" } },
       status: "Success",
       features: [
         {
           type: "Feature",
-          geometry: { type: "Polygon", coordinates: [] },
+          geometry: {
+            type: "Polygon",
+            coordinates: [[[139.62187, 35.46458], [139.62187, 35.46667], [139.625, 35.46667], [139.625, 35.46458], [139.62187, 35.46458]]],
+          },
           properties: {
             meshcode: "5339145944",
             T30_I45_PS: "0.900000",
