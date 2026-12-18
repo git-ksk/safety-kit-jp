@@ -276,7 +276,7 @@ export const TOOLS = [
       "tsunami は報告時点の国内への津波区分（None=心配なし/Unknown=不明/Checking=確認中/NonEffective=若干の海面変動/Watch=津波注意報/Warning=津波予報あり・種類不明）です。" +
       "Warning だけでは警報・注意報の種類や対象沿岸は分かりません。tsunami が無い場合は不明であり、津波なしではありません。" +
       "foreignTsunami は報告時点の海外での津波区分（None=心配なし/Unknown=不明/Checking=確認中/NonEffectiveNearby=震源近傍で小さな津波の可能性・被害の心配なし/WarningNearby=震源近傍で津波の可能性/WarningPacific=太平洋で津波の可能性/WarningPacificWide=太平洋の広域で津波の可能性/WarningIndian=インド洋で津波の可能性/WarningIndianWide=インド洋の広域で津波の可能性/Potential=この規模では一般に津波の可能性）で、国内区分とは独立です。" +
-      "foreignTsunami が無い場合も不明であり、海外で津波なしではありません。現在の状況は判定せず、現在の国内津波情報は get_tsunami を確認してください。depthKm=0 は「ごく浅い」を表します。" +
+      "foreignTsunami が無い場合も不明であり、海外で津波なしではありません。現在の状況は判定せず、現在の国内津波情報は get_tsunami を確認してください。depthKm=0 は「ごく浅い」を表します。lat/lon が両方そろわなければ震源位置は不明です。" +
       "出典：P2P地震情報。",
     inputSchema: {
       type: "object",

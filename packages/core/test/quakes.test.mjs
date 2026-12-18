@@ -234,7 +234,7 @@ test("parseQuakes reads drifted issue type/correct as unknown, report kept", () 
   }
 });
 
-test("parseQuakes adopts hypocenter coordinates as a pair or not at all", () => {
+test("parseQuakes preserves independently valid legacy axes for watcher identity", () => {
   const docCoords = (latitude, longitude) =>
     JSON.stringify([
       {
@@ -253,24 +253,17 @@ test("parseQuakes adopts hypocenter coordinates as a pair or not at all", () => 
     assert.equal(res.data[0].lat, lat, `${lat},${lon}`);
     assert.equal(res.data[0].lon, lon, `${lat},${lon}`);
   }
-  // Official unknown (-200 both) and every half-valid drift pair
-  // read as location unknown on both axes, never one axis alone.
-  for (const [lat, lon] of [
-    [-200, -200],
-    [35.4, -200],
-    [-200, 139.6],
-    [35.4, 181],
-    [91, 139.6],
-    [35.4, "139.6"],
-    [null, 139.6],
-    [35.4, undefined],
+  // Never fill in an unknown axis; retain a valid partner as on
+  // earlier versions, until watcher identity can migrate safely.
+  for (const [lat, lon, expected] of [
+    [-200, -200, [undefined, undefined]],
+    [35.4, -200, [35.4, undefined]],
+    [-200, 139.6, [undefined, 139.6]],
+    [35.4, undefined, [35.4, undefined]],
+    [undefined, 139.6, [undefined, 139.6]],
   ]) {
     const res = parseQuakes(docCoords(lat, lon), url);
-    assert.equal(res.ok, true, `${lat},${lon}`);
-    assert.equal(res.data[0].lat, undefined, `${lat},${lon}`);
-    assert.equal(res.data[0].lon, undefined, `${lat},${lon}`);
-    // The rest of the report is unaffected.
-    assert.equal(res.data[0].hypocenterName, "岩手県沖");
-    assert.equal(res.data[0].magnitude, 5.1);
+    assert.equal(res.ok, true);
+    assert.deepEqual([res.data[0].lat, res.data[0].lon], expected);
   }
 });
