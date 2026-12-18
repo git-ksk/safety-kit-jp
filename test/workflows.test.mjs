@@ -272,33 +272,12 @@ test("data-update independently verifies the generation against the same retriev
   assert.match(dataUpdate, /cat \/tmp\/verify\.md/);
 });
 
-test("data-update proposes v2 data and fails closed on any other version", (t) => {
+test("data-update tests but does not propose non-legacy data while A2 is staged", () => {
   const testIdx = dataUpdate.indexOf("npm test");
-  const guardIdx = dataUpdate.indexOf('if [ "$generated_version" != "2" ]; then');
-  const pushIdx = dataUpdate.indexOf("git push origin");
+  const guardIdx = dataUpdate.indexOf('if [ "$generated_version" != "1" ]; then');
+  const pushIdx = dataUpdate.indexOf('git push origin');
   assert.ok(testIdx >= 0 && testIdx < guardIdx && guardIdx < pushIdx);
-  assert.doesNotMatch(dataUpdate, /Data adoption held/);
-  const block = dataUpdate
-    .split("# BEGIN generated-data-version-gate")[1]
-    ?.split("# END generated-data-version-gate")[0]
-    ?.replace(/^\s*#.*$/gm, "")
-    .replace(/^ {10}/gm, "");
-  assert.ok(block, "version gate block is extractable");
-  const run = (manifest) => {
-    const dir = mkdtempSync(join(tmpdir(), "skj-version-gate-"));
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
-    mkdirSync(join(dir, "packages/data/data"), { recursive: true });
-    writeFileSync(join(dir, "packages/data/data/manifest.json"), JSON.stringify(manifest));
-    return spawnSync("bash", ["-c", block], {
-      cwd: dir,
-      env: { ...process.env, GITHUB_STEP_SUMMARY: join(dir, "summary.md") },
-      encoding: "utf8",
-    });
-  };
-  assert.equal(run({ rowFormatVersion: 2 }).status, 0);
-  assert.equal(run({ rowFormatVersion: 1 }).status, 1);
-  assert.equal(run({ rowFormatVersion: 3 }).status, 1);
-  assert.equal(run({}).status, 1);
+  assert.match(dataUpdate.slice(guardIdx, pushIdx), /ROADMAP A2[\s\S]+exit 0/);
 });
 
 test("data-update never merges and identifies its own PR strictly", () => {

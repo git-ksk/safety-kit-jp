@@ -181,11 +181,11 @@ export async function getTornadoBulletins(options: { fetchFn?: FetchFn; nowMs?: 
     return err("invalid-input", "fetchFn must be a function");
   }
   if (options.nowMs !== undefined && !Number.isFinite(options.nowMs)) {
-    return err("invalid-input", `nowMs must be a finite number, got ${options.nowMs}`);
+    return err("invalid-input", "nowMs must be a finite number");
   }
   const feedKind = options.feed === undefined ? "long-term" : options.feed;
   if (feedKind !== "long-term" && feedKind !== "high-frequency") {
-    return err("invalid-input", `feed must be "long-term" or "high-frequency", got ${String(options.feed)}`);
+    return err("invalid-input", 'feed must be "long-term" or "high-frequency"');
   }
   const feed = FEEDS[feedKind];
   const transport = options.fetchFn ?? fetch;

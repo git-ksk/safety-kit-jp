@@ -235,7 +235,7 @@ export function tilePixelForLatLon(
     return err("invalid-input", `longitude out of range: ${lon}`);
   }
   if (!Number.isInteger(zoom) || zoom < 2 || zoom > 17) {
-    return err("invalid-input", `zoom must be an integer in 2..17: ${zoom}`);
+    return err("invalid-input", "zoom must be an integer in 2..17");
   }
   const n = 2 ** zoom;
   const xFloat = ((lon + 180) / 360) * n;
@@ -902,7 +902,7 @@ export class HazardTileCache {
         : options.maxEntries;
     if (!Number.isInteger(maxEntries) || maxEntries <= 0) {
       throw new RangeError(
-        `maxEntries must be a positive integer, got ${options.maxEntries}`,
+        "maxEntries must be a positive integer",
       );
     }
     const ttlMs =

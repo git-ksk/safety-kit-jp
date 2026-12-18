@@ -243,6 +243,9 @@ test("getSeismicHazard validates input without fetching", async () => {
     [{ lat: 35.4657, lon: 139.6223 }, { version: null }],
     [{ lat: 35.4657, lon: 139.6223 }, { case: null }],
     [{ lat: 35.4657, lon: 139.6223 }, { eqcode: null }],
+    [{ lat: 35.4657, lon: 139.6223 }, { version: Symbol("invalid") }],
+    [{ lat: 35.4657, lon: 139.6223 }, { case: { toString: null } }],
+    [{ lat: 35.4657, lon: 139.6223 }, { eqcode: { toString: null } }],
   ];
   for (const [point, options] of badCalls) {
     const res = await getSeismicHazard(point, { ...options, fetchFn });

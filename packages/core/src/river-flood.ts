@@ -449,7 +449,7 @@ export async function getRiverFloodForecasts(
     return err("invalid-input", "fetchFn must be a function");
   }
   if (options.nowMs !== undefined && !Number.isFinite(options.nowMs)) {
-    return err("invalid-input", `nowMs must be a finite number, got ${options.nowMs}`);
+    return err("invalid-input", "nowMs must be a finite number");
   }
   const nowMs = options.nowMs ?? Date.now();
   const timeout = resolveTimeoutMs(options.timeoutMs);

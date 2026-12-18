@@ -577,6 +577,7 @@ test("HazardTileCache and tileCache option reject invalid values", async () => {
   // Q-01 slice 79: null maxEntries is not "omitted"; ttlMs: null
   // remains the official no-expiry form and still constructs.
   assert.throws(() => new HazardTileCache({ maxEntries: null }), RangeError);
+  assert.throws(() => new HazardTileCache({ maxEntries: Symbol("invalid") }), RangeError);
   assert.ok(new HazardTileCache({ ttlMs: null }));
   let called = false;
   const res = await getHazardAt({

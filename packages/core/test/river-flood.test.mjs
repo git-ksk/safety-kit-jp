@@ -609,6 +609,8 @@ test("entry validation: bad fetchFn/nowMs rejected before any fetch", async () =
     { fetchFn: countingFetch, nowMs: null },
     { fetchFn: countingFetch, nowMs: NaN },
     { fetchFn: countingFetch, nowMs: Infinity },
+    { fetchFn: countingFetch, nowMs: { toString: null } },
+    { fetchFn: countingFetch, nowMs: Symbol("invalid") },
   ]) {
     const r = await getRiverFloodForecasts(bad);
     assert.equal(r.ok, false, JSON.stringify(Object.keys(bad)));

@@ -636,6 +636,7 @@ test("invalid options are rejected before fetching; valid sample unchanged", asy
     { fetchFn: "x" }, { fetchFn: null },
     { nowMs: NaN, fetchFn }, { nowMs: Infinity, fetchFn },
     { nowMs: null, fetchFn }, { nowMs: "now", fetchFn },
+    { nowMs: { toString: null }, fetchFn }, { nowMs: Symbol("invalid"), fetchFn },
   ]) {
     const r = await getShortHeavyRainBulletins(bad);
     assert.equal(r.ok, false, JSON.stringify(bad));

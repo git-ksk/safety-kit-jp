@@ -454,21 +454,21 @@ export async function getSeismicHazard(
   if (!(JSHIS_VERSIONS as readonly string[]).includes(version)) {
     return err(
       "invalid-input",
-      `version must be one of: ${JSHIS_VERSIONS.join(", ")}, got ${version}`,
+      `version must be one of: ${JSHIS_VERSIONS.join(", ")}`,
     );
   }
   const probabilityCase = options.case === undefined ? "AVR" : options.case;
   if (probabilityCase !== "AVR" && probabilityCase !== "MAX") {
     return err(
       "invalid-input",
-      `case must be "AVR" （平均ケース） or "MAX" （最大ケース）, got ${probabilityCase}`,
+      `case must be "AVR" （平均ケース） or "MAX" （最大ケース）`,
     );
   }
   const eqcode = options.eqcode === undefined ? JSHIS_DEFAULT_EQCODE : options.eqcode;
   if (typeof eqcode !== "string" || !/^[A-Z0-9_]+$/.test(eqcode)) {
     return err(
       "invalid-input",
-      `eqcode must match /^[A-Z0-9_]+$/ (e.g. TTL_MTTL), got ${eqcode}`,
+      `eqcode must match /^[A-Z0-9_]+$/ (e.g. TTL_MTTL)`,
     );
   }
   const timeout = resolveTimeoutMs(options.timeoutMs);

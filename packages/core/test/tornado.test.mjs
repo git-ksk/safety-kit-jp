@@ -307,6 +307,8 @@ test("invalid options are rejected before fetching; valid feeds unchanged", asyn
     { fetchFn: "x" }, { fetchFn: null },
     { nowMs: NaN, fetchFn }, { nowMs: Infinity, fetchFn },
     { nowMs: null, fetchFn }, { nowMs: "now", fetchFn },
+    { nowMs: { toString: null }, fetchFn }, { nowMs: Symbol("invalid"), fetchFn },
+    { feed: { toString: null }, fetchFn },
     { feed: "toString", fetchFn }, { feed: "constructor", fetchFn },
     { feed: "__proto__", fetchFn }, { feed: null, fetchFn },
   ]) {

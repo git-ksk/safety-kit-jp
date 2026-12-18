@@ -417,7 +417,7 @@ export async function getShortHeavyRainBulletins(options: { fetchFn?: FetchFn; n
     return err("invalid-input", "fetchFn must be a function");
   }
   if (options.nowMs !== undefined && !Number.isFinite(options.nowMs)) {
-    return err("invalid-input", `nowMs must be a finite number, got ${options.nowMs}`);
+    return err("invalid-input", "nowMs must be a finite number");
   }
   const fetchFn = options.fetchFn ?? fetch;
   const noRedirect: FetchFn = (input, init) => fetchFn(input, { ...init, redirect: "error" });
