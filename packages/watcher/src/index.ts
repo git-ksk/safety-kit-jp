@@ -1646,7 +1646,13 @@ export function snapshotState(
   if (typhoons !== undefined && !isTyphoonsData(typhoons)) {
     throw new TypeError("typhoons must carry well-formed TyphoonsData");
   }
-  if (!(now instanceof Date) || !Number.isFinite(now.getTime())) {
+  let timestamp = NaN;
+  try {
+    timestamp = Date.prototype.getTime.call(now);
+  } catch {
+    // Not a Date; the intrinsic also accepts Date instances from another realm.
+  }
+  if (!Number.isFinite(timestamp)) {
     throw new TypeError("now must be a valid Date");
   }
   return snapshotStateInternal(
@@ -9426,11 +9432,10 @@ function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
 export async function watchLoop(
   options: WatchLoopOptions,
 ): Promise<Result<{ cycles: number; lastOutcome?: PollOutcome ;}>> {
-  const log = safeLog(
-    typeof options?.log === "function"
-      ? options.log
-      : (line: string) => console.log(line),
-  );
+  const operatorLog = typeof options?.log === "function"
+    ? options.log
+    : (line: string) => console.log(line);
+  const log = safeLog(operatorLog);
   if (typeof options !== "object" || options === null || Array.isArray(options)) {
     return err("invalid-input", "options must be an object");
   }
@@ -9515,7 +9520,16 @@ export async function watchLoop(
       state = outcome.nextState;
       if (options.statePath) {
         const saved = await saveStateFile(options.statePath, state);
-        if (!saved.ok) log(`[watch] failed to save state: ${saved.error.message}`);
+        if (!saved.ok) {
+          const message = `failed to save state: ${saved.error.message}`;
+          try {
+            operatorLog(`[watch] ${message}`);
+          } catch {
+            // If diagnostics also failed, the caller must still learn that
+            // the state was not durably saved.
+            return err("io", message);
+          }
+        }
       }
     }
     if (options.maxCycles !== undefined && cycles >= options.maxCycles) break;

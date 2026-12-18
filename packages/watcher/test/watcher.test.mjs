@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { parseQuakes } from "../../core/dist/quakes.js";
 import { parseWarningBulletin } from "../../core/dist/warnings.js";
 import { getWarnings, getTsunami, getTyphoons } from "@safety-kit-jp/core";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -10543,4 +10543,28 @@ test("direct diff: tsunami snapshot with global warning and local forecast remai
   const prev = snapshotState([], [], now, {}, data);
   assert.equal(prev.tsunami.state, "active");
   assert.deepEqual(diffState(prev, [], [], sources, { tsunami: { data, source: tsunamiSource } }), []);
+});
+
+test("snapshotState accepts a valid Date from another realm", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const timestamp = "2026-12-09T01:00:00.000Z";
+  const now = runInNewContext("new Date(timestamp)", { timestamp });
+  assert.equal(snapshotState([], [], now).updatedAt, timestamp);
+});
+
+test("watchLoop does not report success if both state persistence and its log fail", async () => {
+  const root = await mkdtemp(join(tmpdir(), "watch-save-log-"));
+  try {
+    const statePath = join(root, "state.json");
+    const res = await watchLoop({
+      statePath, maxCycles: 1, sinks: [], log: () => { throw new Error("logger unavailable"); },
+      fetchWarnings: async () => { await mkdir(statePath); return okWarnings([])(); },
+      fetchQuakes: okQuakes([]),
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.error.kind, "io");
+    assert.match(res.error.message, /failed to save state/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

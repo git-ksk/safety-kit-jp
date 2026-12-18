@@ -1117,11 +1117,12 @@ export async function sendTestNotification(
       typeof sink.name !== "string" || sink.name.length === 0 ||
       typeof sink.send !== "function" ||
       (sink.destinationId !== undefined &&
-        !isValidSinkDestinationId(sink.destinationId)) ||
-      (sink.minUrgency !== undefined &&
-        !isNotificationUrgency(sink.minUrgency))
+        !isValidSinkDestinationId(sink.destinationId))
     ) {
       return err("invalid-input", `sinks[${i}] must have a name and a send function`);
+    }
+    if (sink.minUrgency !== undefined && !isNotificationUrgency(sink.minUrgency)) {
+      return err("invalid-input", `sinks[${i}].minUrgency must be a valid notification urgency`);
     }
   }
   if (hasDuplicateSinkIdentity(sinks)) {
