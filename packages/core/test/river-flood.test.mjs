@@ -520,6 +520,22 @@ test("foreign-namespace header slots fail closed; alias and training unchanged",
   assert.equal(readRiverFloodBulletin(training, source(), now).data, null);
 });
 
+// Q-01 slice 23: a foreign-namespace Body fails closed even
+// though the forecast is headline-only; the inherited-jmaxml1
+// empty Body and an official body namespace pass, training
+// stays skipped.
+test("foreign Body fails closed; inherited and official Body pass", () => {
+  assert.equal(readRiverFloodBulletin(sample(), source(), now).ok, true);
+  const official = sample().replace("<Body/>",
+    '<Body xmlns="http://xml.kishou.go.jp/jmaxml1/body/meteorology1/"/>');
+  assert.equal(readRiverFloodBulletin(official, source(), now).ok, true);
+  const foreign = sample().replace("<Body/>", '<Body xmlns="urn:foreign"/>');
+  assert.equal(readRiverFloodBulletin(foreign, source(), now).ok, false);
+  const training = sample({ status: "訓練" }).replace(
+    "<Body/>", '<Body xmlns="urn:foreign"/>');
+  assert.equal(readRiverFloodBulletin(training, source(), now).data, null);
+});
+
 test("a status in another namespace cannot be treated as a drill", () => {
   const original = sample();
   const doc = original.replace(/<Control(\s|>)/, '<Control xmlns:other="urn:example:other"$1')

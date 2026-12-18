@@ -1751,6 +1751,32 @@ test("foreign-namespace header slots fail closed; qualified alias passes", () =>
   }
 });
 
+// Q-01 slice 23: a present Body must be the single JMA body. A
+// foreign-namespace or duplicated Body lookalike must not supply
+// all-clear Warning blocks; the official body namespace and the
+// namespace-less legacy Body still pass.
+test("foreign or duplicated Body fails closed; official and legacy Body pass", () => {
+  const xml = readFileSync(join(here, "fixtures", "warning-bulletin.xml"), "utf8");
+  const url = "https://example.invalid/bulletin.xml";
+  assert.equal(parseWarningBulletin(xml, url).ok, true);
+  const legacy = xml.replace(
+    /<Body xmlns="http:\/\/xml\.kishou\.go\.jp\/jmaxml1\/body\/meteorology1\/"[^>]*>/,
+    "<Body>");
+  assert.notEqual(legacy, xml);
+  assert.equal(parseWarningBulletin(legacy, url).ok, true);
+  for (const doc of [
+    xml.replace("http://xml.kishou.go.jp/jmaxml1/body/meteorology1/",
+      "urn:foreign"),
+    xml.replace("http://xml.kishou.go.jp/jmaxml1/body/meteorology1/",
+      "http://xml.kishou.go.jp/jmaxml1/informationBasis1/"),
+    xml.replace("</Report>", "<Body/></Report>"),
+  ]) {
+    const res = parseWarningBulletin(doc, url);
+    assert.equal(res.ok, false);
+    assert.equal(res.error.code, "warnings-identity-unverified");
+  }
+});
+
 test("a status in another namespace cannot be treated as a drill", () => {
   const original = readFileSync(join(here, "fixtures", "warning-bulletin.xml"), "utf8");
   const doc = original.replace(/<Control(\s|>)/, '<Control xmlns:other="urn:example:other"$1')

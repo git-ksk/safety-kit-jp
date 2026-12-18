@@ -210,3 +210,15 @@ test("VFVO50 does not count an unqualified status as a drill", () => {
   assert.notEqual(doc, source);
   assert.throws(() => parseVolcanoBulletin(doc), /Control\/Status/);
 });
+
+// Q-01 slice 23: a foreign-namespace Body fails closed; an
+// exercise with the same Body stays an exercise.
+test("foreign Body fails closed; exercise unchanged", () => {
+  const foreign = source.replace(
+    "http://xml.kishou.go.jp/jmaxml1/body/volcanology1/", "urn:foreign");
+  assert.notEqual(foreign, source);
+  assert.throws(() => parseVolcanoBulletin(foreign), /VFVO50/);
+  assert.deepEqual(
+    parseVolcanoBulletin(foreign.replace("<Status>通常", "<Status>訓練")),
+    { status: "exercise" });
+});

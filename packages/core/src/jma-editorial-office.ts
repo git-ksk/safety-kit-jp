@@ -100,6 +100,32 @@ function slotsQualified(
   return true;
 }
 
+const BODY_NAMESPACE =
+  /^http:\/\/xml\.kishou\.go\.jp\/jmaxml1\/body\/[a-z]+1\/$/u;
+
+// A present Body must be the single JMA body. The ordinary parser
+// strips prefixes, so a foreign-namespace Body lookalike (or a
+// second Body beside the real one) would otherwise be read as the
+// bulletin content -- e.g. all-clear Warning blocks the bulletin
+// never issued. Headline-only forms without a Body, the
+// namespace-less legacy form, a Body inheriting jmaxml1, and the
+// official body namespaces (meteorology1/seismology1/
+// volcanology1) keep passing; which body namespace a bulletin
+// type uses is not re-judged here.
+function bodyQualified(root: RecordNode): boolean {
+  const bodies = Object.entries(root).filter(([name]) =>
+    !name.startsWith("@_") && name.split(":").at(-1) === "Body");
+  const count = bodies.reduce(
+    (n, [, value]) => n + (Array.isArray(value) ? value.length : 1), 0);
+  if (count === 0) return true;
+  if (count !== 1) return false;
+  const [name, value] = bodies[0];
+  const element = record(value);
+  const ns = namespace(name, element ? [element, root] : [root]);
+  return ns === null || ns === JMX ||
+    (typeof ns === "string" && BODY_NAMESPACE.test(ns));
+}
+
 /** Validate the header and extract qualified Control text in one pass. */
 export function readJmaControlOffices(
   xml: string,
@@ -121,7 +147,8 @@ export function readJmaControlOffices(
       namespace(head.name, [headRecord, root]) === headNs ? headRecord : undefined;
     const headerQualified = !!qualifiedHead &&
       slotsQualified(metadata, root, CONTROL_SLOTS, ns) &&
-      slotsQualified(qualifiedHead, root, HEAD_SLOTS, headNs);
+      slotsQualified(qualifiedHead, root, HEAD_SLOTS, headNs) &&
+      bodyQualified(root);
     return {
       editorial: qualifiedText("EditorialOffice", metadata, root, ns),
       publishing: qualifiedText("PublishingOffice", metadata, root, ns),
