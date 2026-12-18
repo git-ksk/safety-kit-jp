@@ -10,6 +10,12 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 
 ### 追加
 
+- npm公開準備: publishワークフロー（手動起動のみ・dry-run既定・
+  最小権限・タグ/バージョン整合・依存順・provenance）と
+  tarball smoke（6パッケージpack→空ディレクトリinstall→
+  library/CLI/MCP確認、`npm run smoke:tarball`）を追加。
+  公開自体は未実施（org作成・初回手動公開は所有者作業）。
+
 - Q-01スライス83: ハザード判定にsummary（judgedLayers/
   unknownLayers/partialUnknown）を追加し、CLI冒頭でも一部不明
   レイヤーを明示。レイヤー単位の判定・免責は従来どおり。

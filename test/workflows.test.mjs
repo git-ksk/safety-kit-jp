@@ -786,3 +786,28 @@ test("empty response, 100 rows and moved PR heads never create a new data PR", (
     assert.doesNotMatch(result.stdout, /proceed to create PR/);
   }
 });
+
+test("publish workflow is manual, dry-run by default, minimal permissions", () => {
+  const publish = readFileSync(
+    join(root, ".github/workflows/publish.yml"), "utf8");
+  // Manual trigger only: no push/tag/schedule can publish.
+  assert.match(publish, /workflow_dispatch:/);
+  assert.doesNotMatch(publish, /^\s{2}(push|pull_request|schedule):/m);
+  assert.match(publish, /dry_run:[\s\S]*?default: true/);
+  assert.match(publish, /if: \$\{\{ !inputs\.dry_run \}\}/);
+  const block = publish.match(/^permissions:\n((?: {2}.+\n)+)/m);
+  assert.ok(block);
+  assert.equal(block[1], "  contents: read\n  id-token: write\n");
+  // Dependency order and provenance only via the workflow flag.
+  assert.match(publish, /for dir in core data shelters watcher mcp cli/);
+  assert.match(publish, /npm publish --workspace .* --access public --provenance/);
+  assert.match(publish, /node-version: 24/);
+  assert.match(publish, /tarball-smoke\.mjs/);
+  // No package may carry provenance in publishConfig (it would
+  // break the manual first publish).
+  for (const dir of ["core", "data", "shelters", "watcher", "mcp", "cli"]) {
+    const pkg = JSON.parse(readFileSync(
+      join(root, `packages/${dir}/package.json`), "utf8"));
+    assert.equal(pkg.publishConfig?.provenance, undefined, dir);
+  }
+});
