@@ -178,10 +178,14 @@ export function readShortHeavyRainBulletin(xml: string, source: SourceInfo, nowM
     // Row 82 report time carries note 1 (a few minutes of error);
     // transmission is a separate system clock, so no order is
     // required between them (legacy VPOA50 sample likewise).
-    const { DateTime: sent, EditorialOffice: office } = report.Control;
+    const { DateTime: sent } = report.Control;
+    // Row 82 prescribes both offices; a missing, empty, duplicated,
+    // non-scalar, or wrong-namespace one leaves the issuing
+    // identity unproven. Local-office names are kept verbatim.
+    const offices = readJmaControlOffices(xml);
+    const office = offices.editorial;
     if (!timestamp(sent) || !sent.endsWith("Z") || Date.parse(sent) > nowMs ||
-        typeof office !== "string" || !office.trim() ||
-        !readJmaControlOffices(xml).publishing || !timestamp(head.ReportDateTime) || Date.parse(head.ReportDateTime) > nowMs ||
+        !office || !offices.publishing || !timestamp(head.ReportDateTime) || Date.parse(head.ReportDateTime) > nowMs ||
         !timestamp(head.TargetDateTime) || Date.parse(head.TargetDateTime) !== Date.parse(head.ReportDateTime) ||
         !modernEventId(head.EventID) ||
         typeof head.Serial !== "string" || !/^[1-9]\d*$/u.test(head.Serial)) {
@@ -189,7 +193,7 @@ export function readShortHeavyRainBulletin(xml: string, source: SourceInfo, nowM
     }
     const attribution = { ...source, publishedAt: head.ReportDateTime };
     const metadata: ReportHeader = { title: head.Title, eventId: head.EventID, serial: head.Serial,
-      issuedAt: head.ReportDateTime, transmittedAt: sent, editorialOffice: office.trim(), source: attribution };
+      issuedAt: head.ReportDateTime, transmittedAt: sent, editorialOffice: office, source: attribution };
     if (head.InfoType === "取消") return ok({ ...metadata, kind: "cancellation" }, attribution);
     const kind = head.InfoType === "発表" ? "published" : head.InfoType === "訂正" ? "correction" : null;
     if (!kind || !tagItems.length) return bad("missing VPBS50 rain tag or unsupported bulletin type");
@@ -251,15 +255,18 @@ export function readLegacyShortHeavyRainBulletin(xml: string, source: SourceInfo
       }
     }
     // The official 2011 sample has report time after transmission; do not require their order.
+    // Row 18 prescribes both offices, as in the VPBS50 reader above.
+    const offices = readJmaControlOffices(xml);
+    const editorialOffice = offices.editorial;
     if (ctl.Status !== "通常" || !timestamp(ctl.DateTime) || !ctl.DateTime.endsWith("Z") ||
         Date.parse(ctl.DateTime) > nowMs || !timestamp(head.ReportDateTime) || Date.parse(head.ReportDateTime) > nowMs ||
         !timestamp(head.TargetDateTime) || Date.parse(head.TargetDateTime) !== Date.parse(head.ReportDateTime) ||
-        !displayText(ctl.EditorialOffice) || !readJmaControlOffices(xml).publishing ||
+        !editorialOffice || !offices.publishing ||
         !legacyEventId(head.EventID, head.ReportDateTime) || typeof head.Serial !== "string" ||
         !/^[1-9]\d*$/u.test(head.Serial)) return bad("missing VPOA50 report metadata");
     const attribution = { ...source, publishedAt: head.ReportDateTime };
     const metadata: ReportHeader = { title: head.Title, eventId: head.EventID, serial: head.Serial,
-      issuedAt: head.ReportDateTime, transmittedAt: ctl.DateTime, editorialOffice: ctl.EditorialOffice.trim(), source: attribution };
+      issuedAt: head.ReportDateTime, transmittedAt: ctl.DateTime, editorialOffice, source: attribution };
     if (head.InfoType === "取消") return ok({ ...metadata, kind: "cancellation" }, attribution);
     const kind = head.InfoType === "発表" ? "published" : head.InfoType === "訂正" ? "correction" : null;
     const description = head.Headline?.Text;

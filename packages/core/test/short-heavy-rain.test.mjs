@@ -411,3 +411,38 @@ test('record rain publishers use the JMAXML expanded name in both generations', 
     ]) assert.equal(parse(doc.replace(office, bad)).ok, false, bad);
   }
 });
+
+// Q-01 slice 21: EditorialOffice (rows 82/18) gets the same
+// qualified single-text check as PublishingOffice in both
+// generations; local-office names and a correctly qualified alias
+// still pass, training and other VPBS50 subtypes are unchanged.
+test('wrong-namespace/duplicated EditorialOffice fails closed in both generations', () => {
+  const oldSrc = { ...source, url: source.url.replace('VPBS50', 'VPOA50') };
+  for (const [doc, parse] of [
+    [xml, result],
+    [legacy, (input) => readLegacyShortHeavyRainBulletin(input, oldSrc, now)],
+  ]) {
+    const office = doc.match(/<EditorialOffice>[^<]+<\/EditorialOffice>/)[0];
+    const name = doc.match(/<EditorialOffice>([^<]+)<\/EditorialOffice>/)[1];
+    const alias = '<qualified:EditorialOffice xmlns:qualified="http://xml.kishou.go.jp/jmaxml1/">' +
+      name + '</qualified:EditorialOffice>';
+    const qualified = parse(doc.replace(office, alias));
+    assert.equal(qualified.ok, true);
+    assert.equal(qualified.data.editorialOffice, name);
+    for (const v of [
+      '',
+      '<EditorialOffice> </EditorialOffice>',
+      office + office,
+      office + alias,
+      '<qualified:EditorialOffice xmlns:qualified="urn:wrong">' + name + '</qualified:EditorialOffice>',
+      '<EditorialOffice type="override">' + name + '</EditorialOffice>',
+      '<EditorialOffice>' + name + '<Child/></EditorialOffice>',
+    ]) assert.equal(parse(doc.replace(office, v)).ok, false, v);
+    assert.equal(parse(doc.replace(office, '')
+      .replace('>通常<', '>訓練<')).data.kind, 'non-operational');
+  }
+  const office = xml.match(/<EditorialOffice>[^<]+<\/EditorialOffice>/)[0];
+  const other = xml.replace(office, '')
+    .replace('記録的短時間大雨', '線状降水帯発生').replace('記録雨', '線状降水帯');
+  assert.equal(result(other).data.kind, 'not-record-short-heavy-rain');
+});

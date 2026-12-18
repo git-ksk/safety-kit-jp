@@ -121,11 +121,14 @@ export function parseVolcanoBulletin(xml: string): VolcanoBulletin {
     throw new Error("Invalid VFVO50 issuance time");
   }
   if (head.InfoType !== "発表" && head.InfoType !== "訂正") throw new Error("Unrecognized VFVO50 info type");
-  const editorialOffice = string(control.EditorialOffice);
-  // Row 45 prescribes a PublishingOffice (volcano office, possibly
-  // joint); a missing, empty, duplicated, or non-scalar one leaves
-  // the issuing identity unproven. Exercises returned above.
-  if (!readJmaControlOffices(xml).publishing) throw new Error("Invalid VFVO50 publishing office");
+  // Row 45 prescribes both offices (volcano office, possibly
+  // joint); a missing, empty, duplicated, non-scalar, or
+  // wrong-namespace one leaves the issuing identity unproven.
+  // Local-office names are kept verbatim. Exercises returned above.
+  const offices = readJmaControlOffices(xml);
+  const editorialOffice = offices.editorial;
+  if (!editorialOffice) throw new Error("Invalid VFVO50 editorial office");
+  if (!offices.publishing) throw new Error("Invalid VFVO50 publishing office");
   const reportDateTime = string(head.ReportDateTime, /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))$/u);
   const reportMs = Date.parse(reportDateTime);
   const day = reportDateTime.slice(0, 10);

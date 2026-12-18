@@ -292,12 +292,15 @@ export function readRiverFloodBulletin(
       return bad("missing/invalid publication time or bulletin type");
     }
     // Row 16 prescribes both offices (joint JMA/MLIT or municipal
-    // publication); either missing, empty, duplicated, or
-    // non-scalar leaves the issuing identity unproven, including
-    // for a headline-only cancellation.
-    const publishingOffice = readJmaControlOffices(xml).publishing;
-    if (!iso(control.DateTime) || typeof control.EditorialOffice !== "string" ||
-        !control.EditorialOffice.trim() || !publishingOffice) {
+    // publication); either missing, empty, duplicated, non-scalar,
+    // or in the wrong namespace leaves the issuing identity
+    // unproven, including for a headline-only cancellation. Office
+    // names vary (local offices, joint publication) and are kept
+    // verbatim; only the qualified single-text form is required.
+    const offices = readJmaControlOffices(xml);
+    const editorialOffice = offices.editorial;
+    const publishingOffice = offices.publishing;
+    if (!iso(control.DateTime) || !editorialOffice || !publishingOffice) {
       return bad("missing/invalid transmission time or editorial/publishing office");
     }
     const blocks = array(head.Headline?.Information);
@@ -336,7 +339,7 @@ export function readRiverFloodBulletin(
         kindDetailsAbsent: true as const,
         issuedAt: head.ReportDateTime,
         transmittedAt: control.DateTime,
-        editorialOffice: control.EditorialOffice.trim(),
+        editorialOffice,
         serial,
         eventId,
         headlineText,
@@ -397,7 +400,7 @@ export function readRiverFloodBulletin(
       kindStatus: kind.status,
       issuedAt: head.ReportDateTime,
       transmittedAt: control.DateTime,
-      editorialOffice: control.EditorialOffice.trim(),
+      editorialOffice,
       ...(serial ? { serial } : {}),
       ...(eventId ? { eventId } : {}),
       ...(headlineText ? { headlineText } : {}),
