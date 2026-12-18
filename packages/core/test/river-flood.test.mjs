@@ -547,6 +547,17 @@ test("foreign Body child fails closed; training unchanged", () => {
   assert.equal(readRiverFloodBulletin(training, source(), now).data, null);
 });
 
+// Q-01 slice 25: a foreign-namespace Headline Information
+// lookalike fails closed; training stays skipped.
+test("foreign Headline child fails closed; training unchanged", () => {
+  const foreign = sample().replace("<Headline>", "<Headline>" +
+    '<x:Information xmlns:x="urn:foreign" type="指定河川洪水予報（予報区域）"/>');
+  assert.equal(readRiverFloodBulletin(foreign, source(), now).ok, false);
+  const training = sample({ status: "訓練" }).replace("<Headline>",
+    '<Headline><x:Information xmlns:x="urn:foreign"/>');
+  assert.equal(readRiverFloodBulletin(training, source(), now).data, null);
+});
+
 test("a status in another namespace cannot be treated as a drill", () => {
   const original = sample();
   const doc = original.replace(/<Control(\s|>)/, '<Control xmlns:other="urn:example:other"$1')

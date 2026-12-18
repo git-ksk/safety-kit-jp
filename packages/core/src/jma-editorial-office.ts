@@ -150,6 +150,35 @@ function bodyQualified(root: RecordNode): boolean {
   return true;
 }
 
+// Headline direct children (Text/Information) carry the areas
+// and wording headline-only parsers present. They must sit in
+// the same namespace as Head itself; a foreign-namespace
+// Information/Text lookalike must not supply them.
+function headlineQualified(
+  head: RecordNode, root: RecordNode, headNs: string | null,
+): boolean {
+  const headlines = Object.entries(head).filter(([name]) =>
+    !name.startsWith("@_") && name.split(":").at(-1) === "Headline");
+  const count = headlines.reduce(
+    (n, [, value]) => n + (Array.isArray(value) ? value.length : 1), 0);
+  if (count === 0) return true;
+  if (count !== 1) return false;
+  const element = record(headlines[0][1]);
+  if (!element) return true;
+  for (const [childName, childValue] of Object.entries(element)) {
+    if (childName.startsWith("@_") || childName === "#text") continue;
+    const items = Array.isArray(childValue) ? childValue : [childValue];
+    for (const item of items) {
+      const child = record(item);
+      const childNs = namespace(
+        childName,
+        child ? [child, element, head, root] : [element, head, root]);
+      if (childNs !== headNs) return false;
+    }
+  }
+  return true;
+}
+
 /** Validate the header and extract qualified Control text in one pass. */
 export function readJmaControlOffices(
   xml: string,
@@ -172,6 +201,7 @@ export function readJmaControlOffices(
     const headerQualified = !!qualifiedHead &&
       slotsQualified(metadata, root, CONTROL_SLOTS, ns) &&
       slotsQualified(qualifiedHead, root, HEAD_SLOTS, headNs) &&
+      headlineQualified(qualifiedHead, root, headNs) &&
       bodyQualified(root);
     return {
       editorial: qualifiedText("EditorialOffice", metadata, root, ns),
@@ -181,7 +211,8 @@ export function readJmaControlOffices(
       headerQualified,
       classificationQualified: !!qualifiedHead &&
         slotsQualified(metadata, root, CLASS_CONTROL, ns) &&
-        slotsQualified(qualifiedHead, root, CLASS_HEAD, headNs),
+        slotsQualified(qualifiedHead, root, CLASS_HEAD, headNs) &&
+        headlineQualified(qualifiedHead, root, headNs),
     };
   } catch {
     return { headerQualified: false };

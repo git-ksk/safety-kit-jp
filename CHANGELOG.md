@@ -10,6 +10,16 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 
 ### 追加
 
+- Q-01スライス25: 対象の気象庁電文で、Headline 直下の要素
+  （Text・Information）が Head と同じ名前空間
+  （informationBasis1、旧形式は名前空間なし）にあることを
+  要求するよう厳格化した。従来は別名前空間の Information／
+  Text の同名要素が見出しの対象地域・文面として読まれ得た。
+  訓練・試験の読み飛ばしは従来どおりで、記録雨の他種別
+  VPBS50 判定でも同じ確認を行う。警報では
+  identity-unverified として watcher の保留対象になる。
+  合成回帰試験を追加、build＋フル1018件通過。TERMS.mdにも記録。
+
 - Q-01スライス24: 対象の気象庁電文で、Body 直下の要素が
   気象庁の名前空間（body／elementBasis／addition、jmaxml1、
   名前空間なし旧形式）にあることを要求するよう厳格化した。

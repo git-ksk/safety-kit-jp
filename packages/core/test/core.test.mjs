@@ -1794,6 +1794,23 @@ test("foreign Body child fails closed; JMA-namespace child passes", () => {
   assert.equal(res.error.code, "warnings-identity-unverified");
 });
 
+// Q-01 slice 25: Headline direct children must sit in the Head
+// namespace; a foreign Text lookalike fails closed, a correctly
+// qualified child passes.
+test("foreign Headline child fails closed; qualified child passes", () => {
+  const xml = readFileSync(join(here, "fixtures", "warning-bulletin.xml"), "utf8");
+  const url = "https://example.invalid/bulletin.xml";
+  assert.ok(xml.includes("<Headline>"));
+  const qualified = xml.replace("<Headline>", "<Headline>" +
+    '<ib:Note xmlns:ib="http://xml.kishou.go.jp/jmaxml1/informationBasis1/"/>');
+  assert.equal(parseWarningBulletin(qualified, url).ok, true);
+  const foreign = xml.replace("<Headline>",
+    '<Headline><x:Text xmlns:x="urn:foreign">解除</x:Text>');
+  const res = parseWarningBulletin(foreign, url);
+  assert.equal(res.ok, false);
+  assert.equal(res.error.code, "warnings-identity-unverified");
+});
+
 test("a status in another namespace cannot be treated as a drill", () => {
   const original = readFileSync(join(here, "fixtures", "warning-bulletin.xml"), "utf8");
   const doc = original.replace(/<Control(\s|>)/, '<Control xmlns:other="urn:example:other"$1')
