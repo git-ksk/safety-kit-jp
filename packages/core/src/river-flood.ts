@@ -304,6 +304,18 @@ export function readRiverFloodBulletin(
     if (!offices.headerQualified || !iso(control.DateTime) || !editorialOffice || !publishingOffice) {
       return bad("missing/invalid transmission time or editorial/publishing office");
     }
+    // Row 16 report time carries note 1 (a few minutes of error);
+    // transmission is a separate system clock, so their order is
+    // not required and a transmission a few minutes before the
+    // report time stays accepted. A future transmission, however,
+    // cannot be the area's latest bulletin: ordering is by
+    // transmittedAt, so a structured forecast or cancellation
+    // stamped ahead of now would supersede the inspected current
+    // state (or cancel it) before it was ever sent. Reject it for
+    // every form, as the headline-only cancellation already did.
+    if (isoTime(control.DateTime) > nowMs) {
+      return bad("future transmission in JMA river-flood bulletin");
+    }
     const blocks = array(head.Headline?.Information);
     if (infoType === "cancellation" && blocks.length === 0) {
       // Headline-only cancellation: the area is identified by EventID
@@ -318,14 +330,6 @@ export function readRiverFloodBulletin(
           ? head.Headline.Text.trim() : null;
       if (!eventId || !headlineText) {
         return bad("headline-only JMA river-flood cancellation lacks EventID or headline text");
-      }
-      // Row 16 report time carries note 1 (a few minutes of
-      // error); transmission is a separate system clock, so
-      // their order is not required. A future transmission
-      // still cannot become the area's latest.
-      const transmittedMs = isoTime(control.DateTime);
-      if (transmittedMs > nowMs) {
-        return bad("future transmission in headline-only JMA river-flood cancellation");
       }
       // The JMA Control/Head operations table (item 16) requires n(1..).
       const serial = head.Serial;
