@@ -1960,6 +1960,213 @@ test("garbage attribution never reaches a notification (fail-closed)", async () 
   assert.equal(parseState(serializeState(state)).ok, false);
 });
 
+test("Q-01 slice 59: malformed quake elements fail only the quake source", async () => {
+  const prev = snapshotState([heavyRain], [quake1]);
+  const malformed = [
+    Array(1),
+    [null],
+    ["quake"],
+    [{ ...quake2, time: "" }],
+    [{ ...quake2, time: 123 }],
+    [{ ...quake2, maxScale: "40" }],
+    [{ ...quake2, maxScale: Infinity }],
+    [{ ...quake2, maxScaleLabel: undefined }],
+    [{ ...quake2, magnitude: {} }],
+    [{ ...quake2, tsunami: 123 }],
+    [{ ...quake2, lat: Number.POSITIVE_INFINITY }],
+  ];
+  for (const quakes of malformed) {
+    const outcome = await pollOnce({
+      prev, sinks: [], log: () => {},
+      fetchWarnings: okWarnings([heavyRain, strongWind]),
+      fetchQuakes: okQuakes(quakes),
+    });
+    // The quake source fails closed: its seen snapshot is kept and
+    // no quake event is fabricated, while warnings still notify.
+    assert.equal(outcome.status, "partial", JSON.stringify(quakes));
+    assert.deepEqual(outcome.failedSources, ["quakes"]);
+    assert.deepEqual(outcome.nextState.quakes, prev.quakes);
+    assert.deepEqual(outcome.events.map((e) => e.kind), ["warning-new"]);
+    assert.match(outcome.errors.join("\n"), /quakes fetcher returned a malformed/);
+  }
+  // What core and hand-built fetchers legitimately emit still
+  // passes: unknown intensity (-1), an unrecognized tsunami string
+  // (reads as unknown, never as no-tsunami), a finite non-standard
+  // scale (fails upward), slash-format time, missing optionals.
+  const unknownScale = {
+    time: "2026/12/09 02:00:00", maxScale: -1,
+    maxScaleLabel: "震度不明", tsunami: "FutureValue",
+  };
+  const oddScale = { ...quake2, time: "2026-12-09 03:00:00", maxScale: 35 };
+  const outcome = await pollOnce({
+    prev, sinks: [], log: () => {},
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([unknownScale, oddScale]),
+  });
+  assert.deepEqual(outcome.failedSources, []);
+  assert.deepEqual(outcome.events.map((e) => e.kind), ["quake-new", "quake-new"]);
+  assert.equal(outcome.events[0].urgency, "normal");
+  for (const maxScale of [undefined, Number.NaN]) {
+    const unknown = { ...unknownScale, maxScale };
+    const mixed = await pollOnce({
+      prev, sinks: [], log: () => {},
+      fetchWarnings: okWarnings([heavyRain]),
+      fetchQuakes: okQuakes([unknown, oddScale, quake1]),
+    });
+    assert.deepEqual(mixed.failedSources, []);
+    assert.deepEqual(mixed.events.map((e) => e.kind), ["quake-new", "quake-new"]);
+    assert.equal(mixed.events[0].urgency, "normal");
+    const saved = parseState(serializeState(mixed.nextState));
+    assert.equal(saved.ok, true);
+    assert.deepEqual(diffState(saved.data, [heavyRain], [unknown, oddScale, quake1], sources), []);
+  }
+});
+
+test("Q-01 slice 60: malformed warning elements fail only the warning source", async () => {
+  const prev = snapshotState([heavyRain], [quake1]);
+  const malformed = [
+    Array(1),
+    [{ ...strongWind, kindName: "" }],
+    [{ ...strongWind, areaName: "  " }],
+    [{ ...strongWind, status: 123 }],
+    [{ ...strongWind, announcedAt: 123 }],
+    [{ ...strongWind, kindCode: 3 }],
+    [{ ...strongWind, kindCode: "", areaCode: " " }],
+  ];
+  for (const warnings of malformed) {
+    const outcome = await pollOnce({
+      prev, sinks: [], log: () => {},
+      fetchWarnings: okWarnings(warnings),
+      fetchQuakes: okQuakes([quake2, quake1]),
+    });
+    // Warnings fail closed (snapshot kept, no fabricated new/cleared
+    // event) while the quake source still notifies.
+    assert.equal(outcome.status, "partial", JSON.stringify(warnings));
+    assert.deepEqual(outcome.failedSources, ["warnings"]);
+    assert.deepEqual(outcome.nextState.warnings, prev.warnings);
+    assert.deepEqual(outcome.events.map((e) => e.kind), ["quake-new"]);
+  }
+  // A coverage area with a blank name is malformed the same way.
+  const blankArea = await pollOnce({
+    prev, sinks: [], log: () => {},
+    fetchWarnings: async () => ({
+      ok: true,
+      data: { warnings: [heavyRain], areas: [{ name: "", code: "140000" }] },
+      source: warnSource,
+    }),
+    fetchQuakes: okQuakes([quake1]),
+  });
+  assert.deepEqual(blankArea.failedSources, ["warnings"]);
+  assert.deepEqual(blankArea.nextState.warnings, prev.warnings);
+  for (const extra of [{ areas: Array(1) }, { municipalities: Array(1) },
+    { municipalityWarnings: Array(1) }, { areaFilter: { matchedAreas: Array(1) } },
+    { municipalityFilter: { matchedMunicipalities: Array(1) } }]) {
+    const sparse = await pollOnce({
+      prev, sinks: [], log: () => {},
+      fetchWarnings: async () => ({ ok: true, data: { warnings: [], ...extra }, source: warnSource }),
+      fetchQuakes: okQuakes([quake2, quake1]),
+    });
+    assert.deepEqual(sparse.failedSources, ["warnings"]);
+    assert.deepEqual(sparse.nextState.warnings, prev.warnings);
+    assert.deepEqual(sparse.events.map((e) => e.kind), ["quake-new"]);
+  }
+  // Unknown status wording and a non-ISO announcedAt string still
+  // pass: they are display/identity fields, never judged here.
+  const outcome = await pollOnce({
+    prev, sinks: [], log: () => {},
+    fetchWarnings: okWarnings([
+      heavyRain,
+      { ...strongWind, status: "未知の状態", announcedAt: "2026/12/09 01:00" },
+    ]),
+    fetchQuakes: okQuakes([quake1]),
+  });
+  assert.deepEqual(outcome.failedSources, []);
+  assert.deepEqual(outcome.events.map((e) => e.kind), ["warning-new"]);
+});
+
+test("Q-01 slice 61: diffState/snapshotState refuse malformed warning/quake entries", () => {
+  // Direct callers get the same fail-closed rule pollOnce applies
+  // to injected fetchers (and that diffState/snapshotState already
+  // apply to tsunami/typhoon/tornado/rain/volcano data): a malformed
+  // entry is a loud TypeError, never a crash deep in the diff or a
+  // snapshot under a fabricated identity.
+  for (const warnings of [Array(1), [null], [{ ...heavyRain, kindName: "" }], [{ ...heavyRain, status: 1 }]]) {
+    assert.throws(() => diffState(null, warnings, [], sources), TypeError);
+    assert.throws(() => snapshotState(warnings, []), TypeError);
+  }
+  for (const quakes of [Array(1), [null], [{ ...quake1, maxScale: "30" }], [{ ...quake1, time: "" }]]) {
+    assert.throws(() => diffState(null, [], quakes, sources), TypeError);
+    assert.throws(() => snapshotState([], quakes), TypeError);
+  }
+  assert.throws(() => snapshotState(null, []), TypeError);
+  assert.throws(() => diffState(null, [], null, sources), TypeError);
+  // diffState's designed unknown-intensity tolerance is preserved:
+  // missing/NaN maxScale still notifies at normal urgency, while
+  // snapshotState preserves the normalized unknown severity (-1).
+  for (const maxScale of [undefined, Number.NaN]) {
+    const events = diffState(
+      null, [], [{ ...quake1, maxScale, maxScaleLabel: "震度?" }],
+      sources, { notifyInitial: true },
+    );
+    assert.equal(events[0].urgency, "normal");
+    assert.match(snapshotState([], [{ ...quake1, maxScale }]).quakes[0], /#rev:-1,/);
+  }
+  // Well-formed entries, including unknown status/tsunami wording,
+  // still diff and snapshot as before.
+  const odd = { ...quake1, tsunami: "FutureValue" };
+  assert.deepEqual(diffState(null, [heavyRain], [odd], sources), []);
+  assert.equal(snapshotState([heavyRain], [odd]).quakes.length, 1);
+});
+
+test("legacy custom sink identity can still deliver its persisted pending event", async () => {
+  const name = "自宅".repeat(70);
+  const prev = snapshotState([heavyRain], [quake1]);
+  const fixedNow = new Date("2026-12-09T03:00:00Z");
+  const sent = [];
+  const sink = { name, send: async () => ({ ok: false, error: "offline" }) };
+  const first = await pollOnce({
+    prev, sinks: [sink], now: () => fixedNow, log: () => {},
+    fetchWarnings: okWarnings([heavyRain, strongWind]), fetchQuakes: okQuakes([quake1]),
+  });
+  assert.equal(first.nextState.pending.length, 1);
+  const loaded = parseState(serializeState(first.nextState));
+  assert.equal(loaded.ok, true);
+  const good = { ...sink, send: async (event) => { sent.push(event); return { ok: true }; } };
+  const second = await pollOnce({
+    prev: loaded.data, sinks: [good],
+    now: () => new Date(fixedNow.getTime() + 60_000), log: () => {},
+    fetchWarnings: okWarnings([heavyRain, strongWind]), fetchQuakes: okQuakes([quake1]),
+  });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].kind, "warning-new");
+  assert.equal((second.nextState.pending ?? []).length, 0);
+  assert.equal(withMinUrgency(good, "normal").ok, true);
+  assert.equal((await sendTestNotification([good])).ok, true);
+});
+
+test("Q-01 slice 63: a throwing or invalid now() skips the cycle without fetching", async () => {
+  const prev = snapshotState([heavyRain], [quake1]);
+  let fetched = 0;
+  for (const now of [
+    () => { throw new Error("clock broken"); },
+    () => new Date("garbage"),
+    () => null,
+    () => undefined,
+    () => "2026-12-09T01:00:00.000Z",
+  ]) {
+    const outcome = await pollOnce({
+      prev, sinks: [], log: () => {}, now,
+      fetchWarnings: async () => { fetched++; return okWarnings([])(); },
+      fetchQuakes: async () => { fetched++; return okQuakes([])(); },
+    });
+    assert.equal(outcome.status, "fetch-failed");
+    assert.equal(outcome.nextState, prev);
+    assert.deepEqual(outcome.events, []);
+    assert.match(outcome.errors.join("\n"), /now\(\) must return a valid Date/);
+  }
+  assert.equal(fetched, 0);
+});
+
 test("poll and test notification reject duplicate sink identities before side effects", async () => {
   const prev = snapshotState([heavyRain], [quake1]);
   let fetched = 0;
