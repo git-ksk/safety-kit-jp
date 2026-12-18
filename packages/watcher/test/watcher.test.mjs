@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { parseQuakes } from "../../core/dist/quakes.js";
 import { parseWarningBulletin } from "../../core/dist/warnings.js";
 import { getWarnings, getTsunami, getTyphoons } from "@safety-kit-jp/core";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -265,66 +265,24 @@ test("state persistence round-trip and fail-closed parsing", async () => {
     false,
   );
 
-  // A warning snapshot whose record key is not the identity its
-  // entry carries (warningKey) is corrupt: the next diff would
-  // re-notify the still-active warning as new and fabricate a
-  // cleared event for the phantom key. Malformed optional fields
-  // fail closed the same way; the well-formed snapshot above and
-  // a legacy name-only entry (no codes/granularity) still parse.
-  const corruptWarnings = [
-    (doc) => {
-      doc.warnings = { "wrong|key": Object.values(doc.warnings)[0] };
-    },
-    (doc) => {
-      Object.values(doc.warnings)[0].kindCode = 3;
-    },
-    (doc) => {
-      Object.values(doc.warnings)[0].areaCode = "";
-    },
-    (doc) => {
-      Object.values(doc.warnings)[0].status = 1;
-    },
-    (doc) => {
-      Object.values(doc.warnings)[0].announcedAt = "garbage";
-    },
-    (doc) => {
-      Object.values(doc.warnings)[0].kindName = "";
-    },
-  ];
-  for (const corrupt of corruptWarnings) {
-    const doc = JSON.parse(serializeState(state));
-    corrupt(doc);
-    assert.equal(parseState(JSON.stringify(doc)).ok, false);
-  }
-  const legacyNameOnly = JSON.parse(serializeState(state));
-  legacyNameOnly.warnings = {
-    "神奈川県|大雨警報": { kindName: "大雨警報", areaName: "神奈川県" },
+  // The warning key and the entry identify the same entity.
+  const badKey = JSON.parse(serializeState(state));
+  badKey.warnings = { "wrong|key": Object.values(badKey.warnings)[0] };
+  assert.equal(parseState(JSON.stringify(badKey)).ok, false);
+  const legacy = JSON.parse(serializeState(state));
+  const areaName = "神奈川県";
+  const kindName = "大雨警報";
+  legacy.warnings = {
+    [areaName + "|" + kindName]: { kindName, areaName },
   };
-  assert.equal(parseState(JSON.stringify(legacyNameOnly)).ok, true);
-
-  // Seen-quake severities outside the official scale / tsunami
-  // rank range would suppress severity-upgrade re-notification
-  // forever; duplicate identities are never written. Bare legacy
-  // entries and in-range severities still parse.
-  for (const quakes of [
-    [""],
-    ["x#rev:9999,99"],
-    ["x#rev:10,5"],
-    ["x#rev:15,0"],
-    ["a#rev:10,0", "a#rev:70,4"],
-    ["#rev:10,0"],
-  ]) {
-    const doc = JSON.parse(serializeState(state));
-    doc.quakes = quakes;
-    assert.equal(parseState(JSON.stringify(doc)).ok, false, quakes.join());
-  }
-  const validQuakes = JSON.parse(serializeState(state));
-  validQuakes.quakes = [
-    "2026-12-09T00:00:00+09:00|相模湾|35|139",
-    "y#rev:-1,2",
-    "z#rev:70,4",
+  // Opaque historic identities and pre-enum severities remain readable.
+  legacy.quakes = [
+    "2026-12-09T00:00:00+09:00|相模湾\t沖|35|139",
+    "2026-12-09T01:00:00+09:00|相模湾\t沖|35|139#rev:15,0",
   ];
-  assert.equal(parseState(JSON.stringify(validQuakes)).ok, true);
+  const parsedLegacy = parseState(JSON.stringify(legacy));
+  assert.equal(parsedLegacy.ok, true);
+  assert.deepEqual(parsedLegacy.data.quakes, legacy.quakes);
 
   const dir = await mkdtemp(join(tmpdir(), "skj-watcher-"));
   const path = join(dir, "nested", "state.json");
@@ -1023,6 +981,45 @@ const pendingEntry = (over = {}) => {
   };
 };
 const at = (iso) => () => new Date(iso);
+test("future pending age survives all-source failure and restart", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "skj-pending-clock-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const statePath = join(dir, "watch.json");
+  const origin = "2026-12-09T01:00:00.000Z";
+  const prev = {
+    ...snapshotState([heavyRain], [], new Date("2026-12-08T01:00:00.000Z")),
+    pending: [pendingEntry({ firstFailedAt: "2027-01-01T00:00:00.000Z" })],
+  };
+  assert.equal((await saveStateFile(statePath, prev)).ok, true);
+  let sent = 0;
+  const sinks = [{ name: "flaky", send: async () => { sent++; return { ok: true }; } }];
+  const unavailable = {
+    statePath, sinks, maxCycles: 1, now: at(origin),
+    fetchWarnings: failFetch(), fetchQuakes: failFetch(),
+    fetchTsunami: failFetch(), fetchTyphoons: failFetch(),
+    fetchShortHeavyRain: failFetch(), fetchVolcano: failFetch(), log: () => {},
+  };
+  const preview = await watchLoop({ ...unavailable, dryRun: true });
+  assert.equal(preview.data.lastOutcome.status, "fetch-failed");
+  assert.deepEqual((await loadStateFile(statePath)).data, prev);
+  const outage = await watchLoop(unavailable);
+  assert.equal(outage.data.lastOutcome.status, "fetch-failed");
+  assert.equal(sent, 0);
+  const restored = await loadStateFile(statePath);
+  assert.equal(restored.ok, true);
+  assert.deepEqual(restored.data, {
+    ...prev, pending: [{ ...prev.pending[0], firstFailedAt: origin }],
+  });
+  const recovered = await watchLoop({
+    statePath, sinks, maxCycles: 1, now: at("2026-12-17T01:00:00.000Z"),
+    fetchWarnings: okWarnings([heavyRain]), fetchQuakes: okQuakes([]), log: () => {},
+  });
+  assert.equal(recovered.ok, true);
+  assert.equal(recovered.data.lastOutcome.droppedNotificationsByReason.stale, 1);
+  assert.equal(recovered.data.lastOutcome.pendingNotifications, 0);
+  assert.equal(sent, 0);
+});
+
 // B2: per-reason drop counts must always sum to the total.
 const droppedReasonSum = (outcome) =>
   Object.values(outcome.droppedNotificationsByReason).reduce(

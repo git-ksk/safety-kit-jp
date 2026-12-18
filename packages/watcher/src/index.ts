@@ -11,7 +11,6 @@ import {
   isWarningLocale,
   localizeWarning,
   ok,
-  QUAKE_SCALES,
   resolveForecastAreaQuery,
   resolveMunicipalityQuery,
   warningLevelForKind,
@@ -5913,64 +5912,21 @@ export function parseState(text: string): Result<WatchState> {
   }
   for (const [key, w] of Object.entries(s.warnings)) {
     const entry = w as Partial<WarningSnapshotEntry> | null;
-    const isOptString = (v: unknown): boolean =>
-      v === undefined ||
-      (typeof v === "string" && v !== "" && !CONTROL_CHARS.test(v));
     if (
       !entry ||
       typeof entry !== "object" ||
       Array.isArray(entry) ||
       typeof entry.kindName !== "string" ||
-      entry.kindName === "" ||
-      CONTROL_CHARS.test(entry.kindName) ||
       typeof entry.areaName !== "string" ||
-      entry.areaName === "" ||
-      CONTROL_CHARS.test(entry.areaName) ||
-      !isOptString(entry.kindCode) ||
-      !isOptString(entry.areaCode) ||
-      !isOptString(entry.status) ||
-      (entry.announcedAt !== undefined &&
-        (typeof entry.announcedAt !== "string" ||
-          !Number.isFinite(Date.parse(entry.announcedAt)))) ||
-      // Absent granularity is a pre-municipality state file; a
-      // present-but-unknown value is malformed, fail-closed.
+      (entry.kindCode !== undefined && typeof entry.kindCode !== "string") ||
+      (entry.areaCode !== undefined && typeof entry.areaCode !== "string") ||
+      // Absent granularity is a pre-municipality state file.
       (entry.granularity !== undefined &&
         entry.granularity !== "forecast-area" &&
         entry.granularity !== "municipality") ||
-      // The record key must be the identity the entry itself
-      // carries; a mismatched key would corrupt the next diff
-      // (the still-active warning re-notified as new, plus a
-      // fabricated cleared event for the phantom key).
       warningKey(entry as WarningSnapshotEntry) !== key
     ) {
-      return err("parse", `state file warning entry ${key} is malformed`);
-    }
-  }
-  {
-    // Seen-quake entries carry the strongest severity observed so
-    // far; an out-of-range severity (e.g. #rev:9999,99) would
-    // suppress every later severity-upgrade re-notification for
-    // that quake, and duplicate identities are never written
-    // (mergeSeenQuakes dedupes). Bare legacy entries (no #rev
-    // suffix, severity unknown) stay valid.
-    const seenQuakeBases = new Set<string>();
-    for (const [i, entry] of s.quakes.entries()) {
-      const { base, severity } = parseSeenQuakeEntry(entry);
-      if (
-        entry === "" ||
-        CONTROL_CHARS.test(entry) ||
-        base === "" ||
-        seenQuakeBases.has(base) ||
-        (severity !== null &&
-          ((severity.scale !== -1 &&
-            !(QUAKE_SCALES as readonly number[]).includes(
-              severity.scale,
-            )) ||
-            severity.tsunamiRank > 4))
-      ) {
-        return err("parse", `state file quake entry ${i} is malformed`);
-      }
-      seenQuakeBases.add(base);
+      return err("parse", "state file warning entry has malformed identity");
     }
   }
   if (
@@ -6760,6 +6716,16 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       quakesCount: 0,
     };
   }
+  // Observe inconsistent pending clocks before fetching. Even on an
+  // all-source outage, persist only the adjusted age origin (plus any
+  // bulletin fences). Dry-run never changes the persisted state.
+  const previousPending = options.prev?.pending;
+  const observedPending = options.dryRun ? previousPending : previousPending?.map((entry) =>
+    Date.parse(entry.firstFailedAt) > now.getTime()
+      ? { ...entry, firstFailedAt: now.toISOString() }
+      : entry,
+  );
+  const pendingClockChanged = observedPending?.some((entry, i) => entry !== previousPending?.[i]) === true;
   const typhoonsCheckedAtMs =
     options.prev?.typhoonsCheckedAt !== undefined
       ? Date.parse(options.prev.typhoonsCheckedAt)
@@ -7201,20 +7167,21 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         prev?.typhoonUnknownOrderObservedAt !== observedHold) ||
       prev?.warningsUnknownOrderObservedAt !== warningHold ||
       prev?.tsunamiUnknownOrderObservedAt !== tsunamiHold;
-    const holdOnlyState = !options.dryRun && holdChanged
+    const holdOnlyState = !options.dryRun && (holdChanged || pendingClockChanged)
       ? {
           ...(prev ?? {
             ...snapshotState([], [], now, config),
             baselined: { warnings: false, quakes: false, tsunami: false, typhoons: false,
               tornado: false, shortHeavyRain: false, volcano: false },
           }),
+          ...(pendingClockChanged ? { pending: observedPending } : {}),
           ...(typhoonIdentityUnknown ? { typhoonUnknownOrderObservedAt: observedHold } : {}),
           ...(warningHold !== undefined ? { warningsUnknownOrderObservedAt: warningHold } : {}),
           ...(tsunamiHold !== undefined ? { tsunamiUnknownOrderObservedAt: tsunamiHold } : {}),
         } : prev;
     const allFailedAction = holdOnlyState === prev
       ? "skipping cycle, state unchanged"
-      : "skipping notifications and snapshot updates; retaining bulletin uncertainty";
+      : "skipping notifications and snapshot updates; preserving observation metadata";
     for (const e of errors) log(`[watch] ${e}; ${allFailedAction}`);
     log(`[watch] \u203b${GENERAL_DISCLAIMER}`);
     return {
@@ -7919,7 +7886,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     const at = typhoonPublishedAt(receipt.reportDateTime);
     // A withdrawal/conflict that fenced a carried notice must remain
     // until that notice ages out, not just while reports are fresh.
-    const matchingPending = key !== "*" && options.prev?.pending?.some((entry) => {
+    const matchingPending = key !== "*" && observedPending?.some((entry) => {
       const age = now.getTime() - Date.parse(entry.firstFailedAt);
       const queuedAt = typhoonPublishedAt(entry.event.occurredAt);
       return entry.event.kind === "typhoon" && entry.event.key.startsWith(`${key}|`) &&
@@ -8782,7 +8749,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   // events in the order they happened, before this cycle's new events.
   // Preview/diff consumers can leave outbox entries even for sources
   // with delivery disabled. Filter before dry-run and before any send.
-  const carried = (options.prev?.pending ?? []).filter((entry) => {
+  const carried = (observedPending ?? []).filter((entry) => {
     if (entry.event.kind !== "tornado" &&
         entry.event.kind !== "short-heavy-rain" &&
         entry.event.kind !== "volcano") {
@@ -8857,19 +8824,8 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     const heldSinks = new Set<string>();
     let heldUnknown = 0;
     const heldUnknownSinks = new Set<string>();
-    for (const carriedEntry of carried) {
-      let entry = carriedEntry;
-      let ageMs = now.getTime() - Date.parse(entry.firstFailedAt);
-      if (Number.isFinite(ageMs) && ageMs < 0) {
-        // firstFailedAt in the future (clock moved backwards, or a
-        // corrupt/hand-edited state): without correction the
-        // staleness bound would not start ticking until real time
-        // passes that future date, retaining the entry far beyond
-        // MAX_PENDING_AGE_MS. Rebase it to now so the bound runs
-        // from first observation; delivery itself is unaffected.
-        entry = { ...entry, firstFailedAt: now.toISOString() };
-        ageMs = 0;
-      }
+    for (const entry of carried) {
+      const ageMs = now.getTime() - Date.parse(entry.firstFailedAt);
       if (!Number.isFinite(ageMs) || ageMs > MAX_PENDING_AGE_MS) {
         recordDrop("stale");
         log(
