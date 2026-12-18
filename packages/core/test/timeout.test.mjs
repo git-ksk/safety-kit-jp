@@ -30,7 +30,13 @@ function hangingFetch(url, init) {
 test("resolveTimeoutMs applies the default and rejects invalid values", () => {
   assert.equal(resolveTimeoutMs().data, DEFAULT_FETCH_TIMEOUT_MS);
   assert.equal(resolveTimeoutMs(250).data, 250);
-  for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, null, "250"]) {
+  // The setTimeout ceiling itself is accepted; above it Node's
+  // AbortSignal.timeout would fire after ~1ms and fail every fetch.
+  assert.equal(resolveTimeoutMs(2_147_483_647).data, 2_147_483_647);
+  for (const bad of [
+    0, -1, Number.NaN, Number.POSITIVE_INFINITY, null, "250",
+    2_147_483_648,
+  ]) {
     const res = resolveTimeoutMs(bad);
     assert.equal(res.ok, false);
     assert.equal(res.error.kind, "invalid-input");
@@ -72,6 +78,7 @@ test("invalid timeoutMs is rejected before any fetch happens", async () => {
   };
   for (const call of [
     () => getWarnings({ fetchFn, timeoutMs: 0 }),
+    () => getWarnings({ fetchFn, timeoutMs: 2_147_483_648 }),
     () => getQuakes({ fetchFn, timeoutMs: -5 }),
     () =>
       getHazardAt({ lat: 35.4657, lon: 139.6223, fetchFn, timeoutMs: Number.NaN }),
