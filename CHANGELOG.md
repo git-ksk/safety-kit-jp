@@ -10,6 +10,11 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 
 ### 追加
 
+- Q-07スライス2: PWA配色（accent／accent-text／error／border）が
+  ライト・ダークともWCAG 2.2 AAのコントラスト比（文字4.5:1、
+  境界3:1）を満たすことを、CSS変数から計算する回帰試験で固定。
+  配色自体は不変。VoiceOver実操作は未検証。
+
 - Q-09スライス2: 全ワークフロー（ci／data-update／pages）の
   アクションがフルコミットSHA固定であることと、
   pull_request_targetが無いことを回帰試験で固定。従来はpagesのみ
