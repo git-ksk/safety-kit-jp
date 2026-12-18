@@ -674,3 +674,36 @@ test("future-transmitted structured cancellation/forecast cannot replace inspect
     assert.equal("data" in rejected, false);
   }
 });
+
+test("live clock admits a bulletin transmitted during fetch, but not after receipt", async (t) => {
+  let clock = now;
+  t.mock.method(Date, "now", () => clock);
+  const link = url("1");
+  const transmitted = "2026-12-13T09:00:02+09:00";
+  const read = async (options, receipt) => {
+    clock = now;
+    return getRiverFloodForecasts({
+      ...options,
+      fetchFn: async (resource) => {
+        if (resource === feedUrl) {
+          clock = now + 1_000;
+          return new Response(feed([link]));
+        }
+        assert.equal(resource, link);
+        await Promise.resolve();
+        clock = receipt;
+        return new Response(sample({ kindCode: "30", transmitted }));
+      },
+    });
+  };
+  const live = await read({}, now + 2_000);
+  assert.equal(live.ok, true);
+  assert.equal(live.data.currentStates[0].latest.transmittedAt, transmitted);
+  for (const result of [
+    await read({}, now + 1_999),
+    await read({ nowMs: now }, now + 2_000),
+  ]) {
+    assert.equal(result.ok, false);
+    assert.match(result.error.message, /future transmission/);
+  }
+});

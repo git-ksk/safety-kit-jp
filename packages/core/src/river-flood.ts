@@ -455,7 +455,7 @@ export async function getRiverFloodForecasts(
   if (options.nowMs !== undefined && !Number.isFinite(options.nowMs)) {
     return err("invalid-input", "nowMs must be a finite number");
   }
-  const nowMs = options.nowMs ?? Date.now();
+  const referenceMs = options.nowMs;
   const timeout = resolveTimeoutMs(options.timeoutMs);
   if (!timeout.ok) return timeout;
   const transport = options.fetchFn ?? fetch;
@@ -495,7 +495,11 @@ export async function getRiverFloodForecasts(
     const r = withErrorSource(
       await fetchText(entry.link, fetchFn, timeout.data), SOURCE, entry.link);
     if (!r.ok) return r;
-    const result = readRiverFloodBulletin(r.data, { ...r.source, name: SOURCE }, nowMs);
+    // During a live read an official bulletin can be issued while either
+    // request is in flight. Compare against receipt, not invocation.
+    // An explicit reference clock stays fixed for the whole lookup.
+    const result = readRiverFloodBulletin(
+      r.data, { ...r.source, name: SOURCE }, referenceMs ?? Date.now());
     if (!result.ok) return result;
     fetched++;
     if (result.data) inspected.push(result.data);
@@ -553,6 +557,7 @@ export async function getRiverFloodForecasts(
   }
   const latestMatching = [...byArea.values()].filter(matches);
   const cancelledAreas = latestMatching.filter((b) => b.infoType === "cancellation");
+  const freshnessMs = referenceMs ?? Date.now();
   const currentStates: RiverFloodAreaState[] = latestMatching
     .filter((b): b is RiverFloodBulletin =>
       !("kindDetailsAbsent" in b) && b.infoType !== "cancellation")
@@ -561,7 +566,7 @@ export async function getRiverFloodForecasts(
     .map((latestBulletin) => ({
       forecastArea: latestBulletin.forecastArea,
       latest: latestBulletin,
-      stale: nowMs - Date.parse(latestBulletin.issuedAt) > STALE_AFTER_MS,
+      stale: freshnessMs - Date.parse(latestBulletin.issuedAt) > STALE_AFTER_MS,
     }));
   const uncheckedEntries = entries.length - fetched;
   const hasFilter = river !== undefined || options.areaCode !== undefined;
