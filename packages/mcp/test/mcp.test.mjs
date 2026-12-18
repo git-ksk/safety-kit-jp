@@ -335,6 +335,15 @@ test("tools/list exposes the fifteen read-only tools with strict schemas", async
     assert.equal(tool.annotations.readOnlyHint, true);
   }
   assert.equal(TOOLS.length, 15);
+  // The tsunami field's semantics must be in the tool description:
+  // a missing value is unknown, never "no tsunami", and Warning
+  // declares neither an active warning nor conditions outside Japan.
+  const quakes = res.result.tools.find((t) => t.name === "get_quakes");
+  assert.match(quakes.description, /tsunami が無い場合は不明であり、津波なしではありません/);
+  assert.match(quakes.description, /報告時点の国内への津波区分/);
+  assert.match(quakes.description, /Warning=津波予報あり・種類不明/);
+  assert.match(quakes.description, /現在の国内津波情報は get_tsunami/);
+  assert.match(quakes.description, /depthKm=0 は「ごく浅い」/);
 });
 
 test("search_shelters returns structured data with source and disclaimer", async () => {

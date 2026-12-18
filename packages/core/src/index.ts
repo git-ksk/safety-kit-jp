@@ -93,6 +93,7 @@ export {
   QUAKE_CORRECT_KINDS,
   QUAKE_ISSUE_TYPES,
   QUAKE_SCALES,
+  QUAKE_TSUNAMI_KINDS,
   getQuakes,
 } from "./quakes.js";
 export type {
@@ -100,6 +101,7 @@ export type {
   Quake,
   QuakeCorrectKind,
   QuakeIssueType,
+  QuakeTsunamiKind,
 } from "./quakes.js";
 
 export {

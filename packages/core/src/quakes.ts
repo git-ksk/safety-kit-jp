@@ -56,6 +56,23 @@ export const QUAKE_CORRECT_KINDS = [
 ] as const;
 export type QuakeCorrectKind = (typeof QUAKE_CORRECT_KINDS)[number];
 
+/**
+ * Domestic tsunami assessments (earthquake.domesticTsunami) in the
+ * P2P specification: None / Unknown / Checking / NonEffective /
+ * Watch / Warning. "Warning" means a tsunami forecast of unknown
+ * category, not proof of a current warning or advisory. Anything else is schema drift, not an assessment:
+ * it must never be read as "None" (no tsunami concern).
+ */
+export const QUAKE_TSUNAMI_KINDS = [
+  "None",
+  "Unknown",
+  "Checking",
+  "NonEffective",
+  "Watch",
+  "Warning",
+] as const;
+export type QuakeTsunamiKind = (typeof QUAKE_TSUNAMI_KINDS)[number];
+
 export interface Quake {
   /** ISO 8601-ish occurrence time as reported by the API */
   time: string;
@@ -68,6 +85,12 @@ export interface Quake {
   maxScale: number;
   /** Human label, e.g. 震度5弱 */
   maxScaleLabel: string;
+  /**
+   * Domestic tsunami assessment (earthquake.domesticTsunami), only
+   * when it is one of QUAKE_TSUNAMI_KINDS. It is report-specific and
+   * neither a current status nor an overseas assessment. Undefined means unknown
+   * or unrecognized — never "no tsunami concern".
+   */
   tsunami?: string;
   /**
    * Kind of this report (issue.type), if recognized. A missing hypocenter
@@ -201,6 +224,23 @@ export function parseQuakes(jsonText: string, sourceUrl: string): Result<Quake[]
     )
       ? (issue.correct as QuakeCorrectKind)
       : undefined;
+    // Adopt the tsunami assessment only when it is an official
+    // value. An unrecognized string (schema drift, a future value,
+    // or text with embedded newlines) becomes undefined = unknown,
+    // which downstream treats as unknown at normal urgency — the
+    // same handling as a missing value — instead of passing raw
+    // upstream text into notifications and logs, and never as
+    // "None". The report itself is kept: dropping the whole quake
+    // over an unrecognized assessment would hide the shaking.
+    // Preserve the previous whitespace normalization at the edges.
+    // Only the canonical token is exposed; internal controls cannot
+    // match any enum value.
+    const tsunamiRaw = nonEmpty(eq.domesticTsunami);
+    const tsunami = (QUAKE_TSUNAMI_KINDS as readonly string[]).includes(
+      tsunamiRaw ?? "",
+    )
+      ? (tsunamiRaw as QuakeTsunamiKind)
+      : undefined;
     const issuedAt =
       typeof issue?.time === "string" && isValidQuakeTime(issue.time.trim())
         ? issue.time.trim()
@@ -209,12 +249,21 @@ export function parseQuakes(jsonText: string, sourceUrl: string): Result<Quake[]
       time,
       hypocenterName: nonEmpty(eq.hypocenter?.name),
       magnitude: finiteIn(eq.hypocenter?.magnitude, 0, Number.MAX_VALUE),
-      depthKm: finiteIn(eq.hypocenter?.depth, 0, Number.MAX_VALUE),
+      // Depth is an integer number of km in the specification
+      // (0 = ごく浅い, -1 = unknown, dropped by the range check).
+      // A fractional depth is schema drift, not a measurement to
+      // round or display as-is.
+      depthKm:
+        Number.isInteger(eq.hypocenter?.depth) &&
+        (eq.hypocenter.depth as number) >= 0 &&
+        (eq.hypocenter.depth as number) <= 0x7fffffff
+          ? (eq.hypocenter.depth as number)
+          : undefined,
       lat: finiteIn(eq.hypocenter?.latitude, -90, 90),
       lon: finiteIn(eq.hypocenter?.longitude, -180, 180),
       maxScale: eq.maxScale,
       maxScaleLabel: scaleLabel(eq.maxScale),
-      tsunami: nonEmpty(eq.domesticTsunami),
+      tsunami,
       ...(issueType !== undefined ? { issueType } : {}),
       ...(issuedAt !== undefined ? { issuedAt } : {}),
       ...(correct !== undefined ? { correct } : {}),

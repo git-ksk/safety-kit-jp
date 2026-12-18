@@ -1079,10 +1079,10 @@ function quakePlaceMatch(
   ) {
     const what =
       q.tsunami === "Warning"
-        ? "津波警報・注意報が発表中"
+        ? "報告時点の国内津波区分に津波予報あり（種類不明）"
         : q.tsunami === "Watch"
-          ? "津波注意報が発表中"
-          : "津波の有無が確認中";
+          ? "報告時点の国内津波区分が津波注意報"
+          : "報告時点の国内津波区分が確認中";
     return {
       names: places.map((place) => place.name),
       note:
@@ -1421,9 +1421,8 @@ export function quakeKey(q: Quake): string {
  * assessment alone imposes, so a small-shaking quake with a tsunami
  * warning can never be filtered out as "quiet".
  *
- * Known P2P values: "Warning" （津波警報・注意報が発表中。this field
- * alone does not distinguish 大津波警報 from 津波警報， nor name the
- * affected coasts), "Watch" （津波注意報）, "NonEffective" （若干の
+ * Known P2P values: "Warning" (津波予報あり・種類不明; this field
+ * does not establish a current warning or name the affected coasts), "Watch" （津波注意報）, "NonEffective" （若干の
  * 海面変動）, "Checking" （確認中）, "Unknown" （不明）, "None"
  * （津波の心配なし）. Missing/unrecognized values are unknown —
  * never read as "no tsunami" — and floor at normal.
@@ -1439,46 +1438,40 @@ function tsunamiAssessment(tsunami: string | undefined): {
         rank: 4,
         floor: "critical",
         label:
-          "津波警報・注意報が発表されています（地震情報の津波区分: Warning。" +
-          "大津波警報か津波警報かの区別・対象沿岸・到達予想時刻はこの情報では" +
-          "分かりません。気象庁・自治体の津波情報を確認してください）",
+          "報告時点の国内津波区分: 津波予報あり（種類・対象沿岸・到達予想時刻不明。" +
+          "現在の状況は気象庁・自治体の津波情報を確認してください）",
       };
     case "Watch":
       return {
         rank: 3,
         floor: "normal",
-        label: "津波注意報が発表されています（地震情報の津波区分: Watch）",
+        label: "報告時点の国内津波区分: 津波注意報（現在の状況は気象庁・自治体の津波情報を確認してください）",
       };
     case "Checking":
       return {
         rank: 2,
         floor: "normal",
         label:
-          "津波の有無は確認中です（地震情報の津波区分: Checking。" +
-          "不明であり、津波なしではありません）",
+          "報告時点の国内津波区分: 確認中（不明であり、津波なしではありません）",
       };
     case "NonEffective":
       return {
         rank: 1,
         floor: "quiet",
         label:
-          "若干の海面変動が予想されています（地震情報の津波区分: " +
-          "NonEffective。津波警報・注意報ではありません）",
+          "報告時点の国内津波区分: 若干の海面変動の見込み",
       };
     case "None":
       return {
         rank: 0,
         floor: "quiet",
-        label: "津波の心配はないと発表されています（地震情報の津波区分: None）",
+        label: "報告時点の国内津波区分: 津波の心配なしとされた報告（現在の状況ではありません）",
       };
     default:
       return {
         rank: 2,
         floor: "normal",
-        label:
-          "津波情報は不明です（地震情報の津波区分: " +
-          `${typeof tsunami === "string" && tsunami !== "" ? tsunami.slice(0, 32) : "未提供"}。` +
-          "不明であり、津波なしではありません）",
+        label: "報告時点の国内津波区分: 不明（津波なしではありません）",
       };
   }
 }
@@ -1855,9 +1848,13 @@ function quakeEvent(
   match?: { names: string[]; note?: string },
 ): WatchEvent {
   const parts = [q.maxScaleLabel];
-  if (q.hypocenterName) parts.push(q.hypocenterName);
+  // Presentation only: preserve quakeKey and legacy snapshot matching.
+  const displayName = q.hypocenterName && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(q.hypocenterName)
+    ? q.hypocenterName : undefined;
+  if (displayName) parts.push(displayName);
   if (q.magnitude !== undefined) parts.push(`M${q.magnitude}`);
-  if (q.depthKm !== undefined) parts.push(`深さ${q.depthKm}km`);
+  if (q.depthKm === 0) parts.push("深さ: ごく浅い");
+  else if (q.depthKm !== undefined) parts.push(`深さ${q.depthKm}km`);
   // The tsunami assessment is always shown (including 不明/確認中）:
   // omitting it would let a tsunami warning hide behind a quiet
   // shaking report, and "no mention" must not read as "no tsunami".
@@ -1878,7 +1875,7 @@ function quakeEvent(
     title:
       (match?.names.length ? `[${match.names.join("・")}] ` : "") +
       `地震${revised ? "（続報・引き上げ）" : ""}: ${q.maxScaleLabel}` +
-      `${q.hypocenterName ? ` ${q.hypocenterName}` : ""}`,
+      `${displayName ? ` ${displayName}` : ""}`,
     body: parts.join(" "),
     source,
     occurredAt: q.time || undefined,
