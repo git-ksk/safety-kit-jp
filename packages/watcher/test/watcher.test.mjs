@@ -2358,6 +2358,34 @@ test("Q-01 slice 69: null options and invalid now fail consistently at entry poi
   assert.equal(sent, 1);
 });
 
+test("Q-01 slice 70: diffState boolean options must be booleans", () => {
+  const prev = snapshotState([heavyRain], [quake1]);
+  for (const key of [
+    "notifyInitial", "warningsBaseline", "quakesBaseline",
+    "tsunamiBaseline", "typhoonsBaseline", "tornadoBaseline",
+    "shortHeavyRainBaseline", "volcanoBaseline",
+  ]) {
+    for (const value of ["false", "true", 0, 1, null]) {
+      assert.throws(
+        () => diffState(prev, [], [quake1], sources, { [key]: value }),
+        new RegExp(`${key} must be a boolean`),
+        `${key}=${JSON.stringify(value)}`,
+      );
+    }
+  }
+  // Real booleans keep their meaning: baseline suppresses the
+  // cleared event, false/absent diffs normally.
+  assert.deepEqual(
+    diffState(prev, [], [quake1], sources, { warningsBaseline: true }),
+    [],
+  );
+  assert.deepEqual(
+    diffState(prev, [], [quake1], sources, { warningsBaseline: false })
+      .map((e) => e.kind),
+    ["warning-cleared"],
+  );
+});
+
 test("poll and test notification reject duplicate sink identities before side effects", async () => {
   const prev = snapshotState([heavyRain], [quake1]);
   let fetched = 0;

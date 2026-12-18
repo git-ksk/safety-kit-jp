@@ -5152,6 +5152,25 @@ export function diffState(
       throw new TypeError("prev must be null or a well-formed WatchState");
     }
   }
+  // Boolean options must be booleans: a truthy string like "false"
+  // would otherwise silently baseline a source (suppressing its
+  // new/cleared events) or flood the first run with notifyInitial.
+  for (const key of [
+    "notifyInitial",
+    "warningsBaseline",
+    "quakesBaseline",
+    "tsunamiBaseline",
+    "typhoonsBaseline",
+    "tornadoBaseline",
+    "shortHeavyRainBaseline",
+    "volcanoBaseline",
+  ] as const) {
+    if (options[key] !== undefined && typeof options[key] !== "boolean") {
+      throw new TypeError(
+        `${key} must be a boolean, got ${typeof options[key]}`,
+      );
+    }
+  }
   // No Result channel: an unknown lang would crash inside the i18n
   // dictionary lookup (or mislabel the message), so reject it loudly.
   if (options.lang !== undefined && !isWarningLocale(options.lang)) {

@@ -10,6 +10,11 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 
 ### 追加
 
+- Q-01スライス70: diffStateの真偽値options（notifyInitial・各
+  Baseline）はboolean以外をTypeErrorで拒否（文字列"false"等の
+  truthy値でソースが黙ってベースライン化し解除・新規イベントが
+  消える経路を防ぐ）。本物のbooleanは従来どおり。合成回帰試験を追加。
+
 - Q-01スライス69: 入口のnull options・不正nowを一貫した失敗に統一。
   diffStateのoptionsとsnapshotStateのnowは分かりやすいTypeError、
   sendTestNotificationのoptionsはエラー値とし、不正なminUrgencyも
