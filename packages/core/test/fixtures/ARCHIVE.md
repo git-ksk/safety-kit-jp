@@ -1,6 +1,6 @@
 # 過去電文の出典と利用条件
 
-発表：気象庁（[防災情報XML FAQ](https://xml.kishou.go.jp/qanda.html)）。
+発表：気象庁。河川3件は秋田河川国道事務所・秋田地方気象台の共同発表（[防災情報XML FAQ](https://xml.kishou.go.jp/qanda.html)）。
 取得元：[気象庁防災情報XMLデータベース](https://agora.ex.nii.ac.jp/cps/weather/report/index.html.ja)
 （Asanobu KITAMOTO / 国立情報学研究所）。取得日：2026-12-17（記録雨・噴火の3件）、2026-12-18（津波・台風・河川の9件）。
 
@@ -22,5 +22,5 @@
 これらはリポジトリのMITとは別に [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) に従う。
 試験用ファイルは数値文字参照を含み、整形・XML宣言等が取得元の表示とは異なる。
 取得元HTMLのpreから抽出してHTMLエスケープを一度解除したXMLとはバイト一致しないが、
-前後の空白を除く正規化（C14N、strip_text=True）後は一致（2026-12-17取得分で確認）。
+前後の空白を除く正規化（C14N、strip_text=True）後は一致（2026-12-17・18取得分で確認）。
 テストの気象庁URLは入力形式を再現したもので、実際の取得元は上記データベース。

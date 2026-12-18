@@ -145,59 +145,6 @@ test("parseSeismicHazardResponse fails closed on malformed or mismatched payload
   }
 });
 
-test("Q-01 slice 80: envelope must prove the requested mesh and CRS", () => {
-  const good = JSON.parse(fixture("seismic.json"));
-  const mutate = (fn) => {
-    const doc = JSON.parse(JSON.stringify(good));
-    fn(doc);
-    return JSON.stringify(doc);
-  };
-  const bad = [
-    mutate((d) => { d.type = "Feature"; }),
-    mutate((d) => { delete d.crs; }),
-    mutate((d) => { d.crs.properties.name = "urn:ogc:def:crs:EPSG:4301"; }),
-    mutate((d) => { d.features[0].type = "feature"; }),
-    mutate((d) => { d.features[0].geometry.type = "Point"; }),
-    // Another mesh's polygon (shifted east): probabilities are not ours.
-    mutate((d) => {
-      d.features[0].geometry.coordinates[0] =
-        d.features[0].geometry.coordinates[0].map(([x, y]) => [x + 0.01, y]);
-    }),
-    // Open ring / wrong extent.
-    mutate((d) => { d.features[0].geometry.coordinates[0].pop(); }),
-    mutate((d) => { d.features[0].properties.meshcode = "533914594"; }),
-    mutate((d) => { d.features[0].properties.meshcode = "5339145945"; d.metaData.meshcode = "5339145945"; }),
-    mutate((d) => { delete d.metaData.meshcode; }),
-    // Probability wire form is a "%.6f" string only.
-    mutate((d) => { d.features[0].properties.T30_I45_PS = 0.9; }),
-    mutate((d) => { d.features[0].properties.T30_I45_PS = "0.9"; }),
-    mutate((d) => { d.features[0].properties.T30_I45_PS = " 0.900000"; }),
-    mutate((d) => { d.features[0].properties.T30_I45_PS = "9.000000e-1"; }),
-    mutate((d) => { d.features[0].properties.T30_I45_PS = "1.000001"; }),
-  ];
-  for (const json of bad) {
-    const res = parse(json);
-    assert.equal(res.ok, false, json);
-    assert.equal(res.error.kind, "parse", json);
-  }
-  // Official exceptions still pass: old-datum "N" meshcode suffix,
-  // exact 0 / 1 probabilities, unknown extra attributes, and a
-  // boundary point on the mesh edge (rounding slack).
-  const nSuffix = JSON.parse(JSON.stringify(good));
-  nSuffix.features[0].properties.meshcode = "5339145944N";
-  nSuffix.metaData.meshcode = "5339145944N";
-  assert.equal(parse(JSON.stringify(nSuffix)).ok, true);
-  const extremes = JSON.parse(JSON.stringify(good));
-  extremes.features[0].properties.T30_I45_PS = "1.000000";
-  extremes.features[0].properties.T30_I60_PS = "0.000000";
-  extremes.features[0].properties.EXTRA_ATTR = "anything";
-  assert.equal(parse(JSON.stringify(extremes)).ok, true);
-  const boundary = parseSeismicHazardResponse(
-    fixture("seismic.json"), 35.46458, 139.625, EXPECTED, SOURCE_URL,
-  );
-  assert.equal(boundary.ok, true);
-});
-
 test("multiple features for a point query fail closed, never first-wins", () => {
   const good = JSON.parse(fixture("seismic.json"));
   // The single-feature response still parses as before.

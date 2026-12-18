@@ -1163,4 +1163,12 @@ test("Q-01 slice 83: summary names partial-unknown layers explicitly", async () 
   });
   assert.equal(allClear.data.summary.partialUnknown, false);
   assert.deepEqual(allClear.data.summary.unknownLayers, []);
+  const allUnknown = await getHazardAt({
+    lat: 35.4657, lon: 139.6223, tileCache: false,
+    fetchFn: async () => new Response("not found", { status: 404 }),
+  });
+  assert.equal(allUnknown.ok, true);
+  assert.equal(allUnknown.data.summary.partialUnknown, false);
+  assert.deepEqual(allUnknown.data.summary.judgedLayers, []);
+  assert.equal(allUnknown.data.summary.unknownLayers.length, 3);
 });

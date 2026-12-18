@@ -2526,14 +2526,12 @@ export function selectGeocodeCandidate(query, candidates) {
   const querySuffixes = explicitAddressSuffixes(query);
   const exact = candidates.filter(
     (c) =>
-      c.level !== 0 &&
       normalizeAddressForMatch(c.title) === q &&
       suffixesCompatible(querySuffixes, explicitAddressSuffixes(c.title)),
   );
   if (exact.length === 1) return { kind: "exact", candidate: exact[0] };
   if (exact.length > 1) return { kind: "ambiguous", candidates };
   const containment = candidates.filter((c) =>
-    c.level !== 0 &&
     isSafeContainment(
       q,
       normalizeAddressForMatch(c.title),
@@ -2597,11 +2595,8 @@ function isJapanCoordinate(lat, lon) {
   return lat >= 20 && lat <= 47 && lon >= 122 && lon <= 154;
 }
 function xmlTagText(block, tag) {
-  const matches = [...block.matchAll(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, "g"))];
-  if (matches.length > 1) {
-    throw new Error(`住所検索の応答形式が不正です（${tag}が重複しています）`);
-  }
-  return matches.length ? decodeXmlText(matches[0][1]) : undefined;
+  const m = block.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`));
+  return m ? decodeXmlText(m[1]) : undefined;
 }
 
 /**
@@ -2613,24 +2608,15 @@ function xmlTagText(block, tag) {
  * { query, candidates, selection, confidence, caution? }.
  */
 export function parseGeocodeResponse(xmlText, query) {
-  if (typeof xmlText !== "string" || xmlText.length > 1_000_000) {
-    throw new Error("住所検索の応答を読み取れませんでした（XML形式ではありません）");
-  }
-  // Comments are not data: a candidate or iConf inside <!-- -->
-  // must never be read as a real one (core parity).
-  xmlText = xmlText.replace(/<!--[\s\S]*?-->/g, "");
-  if (!/<results[\s>]/.test(xmlText) || /<\s*!(?:DOCTYPE|ENTITY)\b/iu.test(xmlText)) {
+  if (typeof xmlText !== "string" || !/<results[\s>]/.test(xmlText)) {
     throw new Error("住所検索の応答を読み取れませんでした（XML形式ではありません）");
   }
   const geodetic = xmlTagText(xmlText, "geodetic");
-  if (geodetic !== "wgs1984") {
+  if (geodetic !== undefined && geodetic !== "" && geodetic !== "wgs1984") {
     throw new Error("住所検索の応答形式が不正です（測地系が想定と異なります）");
   }
   const iConfText = xmlTagText(xmlText, "iConf");
-  const confidence =
-    iConfText !== undefined && /^-?\d+$/.test(iConfText)
-      ? Number(iConfText)
-      : NaN;
+  const confidence = parseStrictDecimal(iConfText);
   if (confidence !== 3 && confidence !== 4 && confidence !== 5) {
     throw new Error("住所検索の応答形式が不正です（iConfがありません）");
   }
@@ -2642,7 +2628,6 @@ export function parseGeocodeResponse(xmlText, query) {
   }
   const candidates = [];
   const seen = new Set();
-  let coordinateUnknown = 0;
   for (const block of blocks) {
     const address = xmlTagText(block, "address");
     const lonText = xmlTagText(block, "longitude");
@@ -2651,15 +2636,13 @@ export function parseGeocodeResponse(xmlText, query) {
     const title = address.split("/").map((part) => part.trim()).filter(Boolean).join("");
     const lon = parseStrictDecimal(lonText);
     const lat = parseStrictDecimal(latText);
+    if (!title || !isValidCoordinates(lat, lon) || !isJapanCoordinate(lat, lon)) continue;
     const iLvlText = xmlTagText(block, "iLvl");
     let level;
     if (iLvlText !== undefined && iLvlText !== "") {
-      if (!/^-?\d+$/.test(iLvlText)) continue;
-      level = Number(iLvlText);
-      if (level < -1 || level > 8) continue;
-      if (level === -1) { coordinateUnknown++; continue; }
+      level = parseStrictDecimal(iLvlText);
+      if (!Number.isInteger(level) || level < 1 || level > 8) continue;
     }
-    if (!title || !isValidCoordinates(lat, lon) || !isJapanCoordinate(lat, lon)) continue;
     const candidate = { title, lat, lon, ...(level !== undefined ? { level } : {}) };
     const key = `${candidate.title}\0${candidate.lat}\0${candidate.lon}`;
     if (seen.has(key)) continue;
@@ -2667,21 +2650,14 @@ export function parseGeocodeResponse(xmlText, query) {
     candidates.push(candidate);
   }
   if (candidates.length === 0) {
-    throw new Error(coordinateUnknown > 0
-      ? "住所の候補はありますが座標が不明です（CSIS iLvl=-1）。緯度・経度を手入力してください"
-      : "住所検索の応答に使える候補がありませんでした");
+    throw new Error("住所検索の応答に使える候補がありませんでした");
   }
-  const levelCaution = candidates.some((c) => c.level === 0)
-    ? "候補の住所レベルが不明です（CSIS iLvl=0）。自動採用せず、候補を確認してください。"
-    : coordinateUnknown > 0
-      ? "座標不明の候補（CSIS iLvl=-1）は座標として表示していません。"
-      : undefined;
   const caution =
     confidence === 3
       ? "住所の一部（下位の地名・番地など）が一致していない可能性があります（CSIS iConf=3）。候補を確認してください。"
       : confidence === 4
         ? "同名の候補があり曖昧です（CSIS iConf=4）。先頭候補を無条件に採用せず、候補を確認してください。"
-        : levelCaution;
+        : undefined;
   return {
     query, candidates, confidence, ...(caution ? { caution } : {}),
     selection: confidence === 5

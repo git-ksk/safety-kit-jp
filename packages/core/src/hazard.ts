@@ -1269,6 +1269,8 @@ export async function getHazardAt(
           .map((l) => l.layer),
         partialUnknown: layers.some(
           (l) => l.status === "no-tile" || l.status === "error",
+        ) && layers.some(
+          (l) => l.status === "colored" || l.status === "not-colored",
         ),
       },
       disclaimer: `${HAZARD_DISCLAIMER}${landslideNotice}${inlandFloodNotice}`,

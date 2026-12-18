@@ -536,6 +536,11 @@ test("Q-01 slice 81: iLvl 0 kept but never auto-selected; -1 is coordinate-unkno
   assert.equal(unknown.ok, false);
   assert.equal(unknown.error.kind, "not-found");
   assert.match(unknown.error.message, /iLvl=-1/);
+  const mixed = xml(-1, "-99999.9", "-99999.9").replace(
+    "</results>", "<candidate><address>別候補</address><iLvl>9</iLvl></candidate></results>");
+  const invalidOrUnknown = parseGeocodeResponse(mixed, query, CSIS_GEOCODING_HOME_URL);
+  assert.equal(invalidOrUnknown.ok, false);
+  assert.equal(invalidOrUnknown.error.kind, "parse");
   // Normal level still auto-selects exactly as before.
   const normal = parseGeocodeResponse(xml(5), query, CSIS_GEOCODING_HOME_URL);
   assert.equal(normal.ok, true);

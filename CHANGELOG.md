@@ -10,10 +10,6 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 
 ### 追加
 
-- Q-03スライス1: PWAシェル更新で書込が途中で失敗したら
-  不完全な新シェルキャッシュだけを削除し、旧シェルと
-  保存済み県データを保持する。シェルキャッシュv48。
-
 - Q-05スライス1: MCP全15ツールに共通Result封筒の
   outputSchemaを宣言。成功はok/data/source/disclaimer、
   失敗はok/error/disclaimerで、不明を空の成功にしない契約を
@@ -22,33 +18,20 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 - Q-09スライス1: フルPWAにCSP（script/styleはself、
   connectはselfと明示したCSIS・ハザードタイルのみ）と
   referrer no-referrerを追加。公開shelters-only版は
-  従来どおりconnect selfのみ。シェルキャッシュv47。
+  従来どおりconnect selfのみ。シェルキャッシュv48。
 
 - Q-07スライス1: PWAにスキップリンクと見える
   focus-visible輪郭を追加し、summaryとチェックボックスの
   タップ領域を拡大、forced-colorsに対応。シェルキャッシュ
-  v46。VoiceOver実操作は未検証。
+  v48。VoiceOver実操作は未検証。
 
 - Q-01スライス85: ハザードタイルの未来日付キャッシュを
   期限切れとして再取得（時計ずれで鮮度が未来に見えるのを防止）。
   CLIのレイヤー行にタイル取得時刻とキャッシュ有無を表示。
   同一時刻・通常キャッシュは従来どおり。
 
-- Q-01スライス84: PWA側CSIS住所検索パーサをcore同等化。
-  XMLコメント内の候補/iConfをデータとして読まず、重複した
-  単独要素・DOCTYPE/ENTITY・1MB超応答を拒否、geodetic=
-  wgs1984必須、iConf/iLvlは整数表記のみ。iLvl=0は保持して
-  自動採用禁止、iLvl=-1は座標不明として明示。シェル
-  キャッシュをv45へ更新。通常応答は従来どおり。
-
-- npm公開準備: publishワークフロー（手動起動のみ・dry-run既定・
-  最小権限・タグ/バージョン整合・依存順・provenance）と
-  tarball smoke（6パッケージpack→空ディレクトリinstall→
-  library/CLI/MCP確認、`npm run smoke:tarball`）を追加。
-  公開自体は未実施（org作成・初回手動公開は所有者作業）。
-
 - Q-01スライス83: ハザード判定にsummary（judgedLayers/
-  unknownLayers/partialUnknown）を追加し、CLI冒頭でも一部不明
+  unknownLayers/partialUnknown）を追加し、CLI冒頭でも全件・一部不明
   レイヤーを明示。レイヤー単位の判定・免責は従来どおり。
 
 - Q-01スライス82: 標高の妥当域（-500〜4500m）とhsrcの長さ・
@@ -60,26 +43,11 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
   のみ、geodetic=wgs1984必須化。converted要素・通常レベルは
   従来どおり。
 
-- Q-01スライス80: J-SHIS応答の封筒検証（FeatureCollection・
-  EPSG:4326・Feature・照会点を含む250mメッシュPolygon・
-  meshcode形式・metaData.meshcode必須一致）を追加し、確率を
-  公式の"%.6f"文字列形式に限定。旧測地系"N"付きmeshcode、
-  境界点、0/1ちょうど、未知属性は従来どおり通る。
-
-- B2スライス8a: 混在津波の未達キューに発令・継続中予報区のみの
-  部分を電文項目から生成して保存・検証（配送は全体保留のまま、
-  分離配送は8b）。旧スライス8形式の状態も全体保留で読める。
-
 - 実電文の回帰固定: 気象庁防災情報XMLデータベース（CC BY 4.0）
   から津波VTSE41（警報・一部解除・全解除）、台風VPTW60（活動中・
   消滅）、指定河川VXKO55（レベル4・レベル5氾濫発生・解除）の
   過去電文9件を取得し、パーサが実形式を通すことをテストで固定
   （出典は packages/core/test/fixtures/ARCHIVE.md）。
-
-- Q-06スライス1: watcher状態ファイルのpending異常上限（件数10000・
-  title/key/body/lastError/sinkの長さ）を追加し、dry-runでも
-  7日超staleを「would drop」と表示して通常実行と揃えた。
-  過剰キュー切り捨て・長いsink名など既存の正当な形は従来どおり。
 
 - Q-01スライス78: hazard PNGのIDAT展開をIHDR寸法どおりの
   scanline量に上限化（maxOutputLength＋完全一致）。余分・不足の

@@ -35,6 +35,7 @@ test("archive VTSE41: warning, partial clear and full clear parse", () => {
   const cleared = parseTsunamiBulletin(
     fixture("tsunami-vtse41-20250731-cleared.xml"), JMA + "x.xml");
   assert.equal(cleared.ok, true);
+  assert.ok(cleared.data.items.length === 66);
   assert.ok(cleared.data.items.every((i) => i.grade === "forecast"));
 });
 

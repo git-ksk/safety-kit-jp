@@ -163,5 +163,4 @@ label.checkbox input {
 }
 @media (forced-colors: active) {
   :focus-visible { outline-color: Highlight; }
-  .badge, button.primary { forced-color-adjust: none; }
 }

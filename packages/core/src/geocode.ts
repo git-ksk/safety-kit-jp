@@ -493,7 +493,7 @@ function parseGeocodeResponseInner(
     candidates.push(candidate);
   }
   if (candidates.length === 0) {
-    if (coordinateUnknown > 0) {
+    if (coordinateUnknown === blocks.length) {
       return fail(
         "not-found",
         "CSIS geocoding candidate exists but its coordinate is unknown (iLvl=-1)",

@@ -2164,13 +2164,13 @@ export async function main(
     if (json) return emitJsonResult(res, coords);
     if (!res.ok) return failResult(res, false, quiet);
     console.log(`座標 (${lat}, ${lon}) のハザード判定（公表レイヤーの着色）:`);
-    if (res.data.summary.partialUnknown) {
+    if (res.data.summary.unknownLayers.length > 0) {
       const names = res.data.layers
         .filter((l) => res.data.summary.unknownLayers.includes(l.layer))
         .map((l) => l.labelJa)
         .join("、");
       console.log(
-        `注意: 一部レイヤーは判定できませんでした（不明であり安全ではありません）: ${names}`,
+        `注意: ${res.data.summary.judgedLayers.length === 0 ? "全レイヤー" : "一部レイヤー"}は判定できませんでした（不明であり安全ではありません）: ${names}`,
       );
     }
     for (const l of res.data.layers) {

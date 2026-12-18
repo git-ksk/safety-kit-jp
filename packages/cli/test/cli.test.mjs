@@ -938,6 +938,13 @@ test("hazard reports colored / not-colored / no-tile per layer, never 'safe'", (
   for (const req of r.requests) assert.match(req.url, /\/17\/\d+\/\d+\.png$/);
 });
 
+test("hazard with one unjudged layer reports all layers unknown", () => {
+  const r = run(["hazard", ...YOKOHAMA, "--layers", "storm-surge-l2"], { scenario: "ok" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /全レイヤーは判定できませんでした/);
+  assert.doesNotMatch(r.stdout, /一部レイヤーは判定できませんでした/);
+});
+
 test("hazard --layers/--zoom fetch only the requested tiles, deduplicated", () => {
   const r = run(
     ["hazard", ...YOKOHAMA, "--layers", "flood-l2, tsunami, flood-l2", "--zoom", "14"],

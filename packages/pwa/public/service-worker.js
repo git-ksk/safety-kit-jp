@@ -63,14 +63,7 @@ self.addEventListener("install", (event) => {
   event.waitUntil((async () => {
     const responses = await Promise.all(SHELL_URLS.map(readShell));
     const cache = await caches.open(SHELL_CACHE);
-    try {
-      await Promise.all(SHELL_URLS.map((url, i) => cache.put(url, responses[i])));
-    } catch (error) {
-      // A partial new shell must not linger as if installed: remove
-      // only this version's cache, keep the previous shell and data.
-      await caches.delete(SHELL_CACHE).catch(() => {});
-      throw error;
-    }
+    await Promise.all(SHELL_URLS.map((url, i) => cache.put(url, responses[i])));
     await self.skipWaiting();
   })());
 });
