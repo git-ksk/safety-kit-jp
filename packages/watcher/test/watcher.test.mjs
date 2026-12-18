@@ -2089,6 +2089,34 @@ test("Q-01 slice 61: diffState/snapshotState refuse malformed warning/quake entr
   assert.equal(snapshotState([heavyRain], [odd]).quakes.length, 1);
 });
 
+test("Q-01 slice 62: blank/control-char sink names are rejected before side effects", async () => {
+  const prev = snapshotState([heavyRain], [quake1]);
+  let fetched = 0;
+  let sent = 0;
+  for (const name of ["", "  ", "bad\nname", "x".repeat(129), 123]) {
+    const sink = { name, send: async () => { sent++; return { ok: true }; } };
+    const outcome = await pollOnce({
+      prev, sinks: [sink],
+      fetchWarnings: async () => { fetched++; return okWarnings([])(); },
+      fetchQuakes: async () => { fetched++; return okQuakes([])(); },
+      log: () => {},
+    });
+    assert.equal(outcome.status, "fetch-failed", JSON.stringify(name));
+    assert.equal(outcome.nextState, prev);
+    const testResult = await sendTestNotification([sink]);
+    assert.equal(testResult.ok, false, JSON.stringify(name));
+    assert.equal(withMinUrgency(sink, "normal").ok, false, JSON.stringify(name));
+  }
+  assert.equal(fetched, 0);
+  assert.equal(sent, 0);
+  // Ordinary names, including Japanese, still pass everywhere.
+  const sink = { name: "自宅Discord", send: async () => ({ ok: true }) };
+  assert.equal(withMinUrgency(sink, "normal").ok, true);
+  const testResult = await sendTestNotification([sink]);
+  assert.equal(testResult.ok, true);
+  assert.deepEqual(testResult.data.sent, ["自宅Discord"]);
+});
+
 test("poll and test notification reject duplicate sink identities before side effects", async () => {
   const prev = snapshotState([heavyRain], [quake1]);
   let fetched = 0;

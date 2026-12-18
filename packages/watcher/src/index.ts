@@ -38,6 +38,7 @@ import {
   formatEventMessage,
   isNotificationUrgency,
   isValidSinkDestinationId,
+  isValidSinkName,
   hasDuplicateSinkIdentity,
   isValidAttribution,
   isWarningMunicipalityReason,
@@ -6584,7 +6585,7 @@ function validatePollOptions(options: PollOptions): string | null {
     [...options.sinks].some(
       (s) =>
         typeof s !== "object" || s === null ||
-        typeof s.name !== "string" || s.name.length === 0 ||
+        !isValidSinkName(s.name) ||
         typeof s.send !== "function" ||
         (s.destinationId !== undefined &&
           !isValidSinkDestinationId(s.destinationId)) ||
