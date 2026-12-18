@@ -5968,6 +5968,7 @@ export function parseState(text: string): Result<WatchState> {
         typeof entry !== "object" ||
         typeof entry.sink !== "string" ||
         entry.sink === "" ||
+        CONTROL_CHARS.test(entry.sink) ||
         // Absent sinkDestinationId is a legacy entry (identity
         // unproven, held against identified sinks at retry time);
         // a present-but-malformed value is corrupt, fail-closed.
@@ -6005,8 +6006,13 @@ export function parseState(text: string): Result<WatchState> {
         typeof event !== "object" ||
         !kinds.has(event.kind as string) ||
         typeof event.key !== "string" ||
+        event.key === "" ||
+        CONTROL_CHARS.test(event.key) ||
         typeof event.title !== "string" ||
+        event.title === "" ||
+        CONTROL_CHARS.test(event.title) ||
         typeof event.body !== "string" ||
+        event.body === "" ||
         // Absent occurredAt is a legacy/no-timestamp event; a
         // present one is always a bulletin timestamp, so an
         // unparseable value is corrupt (it would also defeat the

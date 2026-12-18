@@ -1232,6 +1232,17 @@ test("pollOnce: pending gives up after max attempts, stale and unconfigured hand
   const quakeTime = pendingEntry();
   quakeTime.event = { ...quakeTime.event, occurredAt: "2026-12-09 00:01:00" };
   assert.equal(malformed([quakeTime]), true);
+  // Empty/control-character identity or title fields are never
+  // written; a multi-line body is legitimate and stays valid.
+  const blankKey = pendingEntry();
+  blankKey.event = { ...blankKey.event, key: "" };
+  assert.equal(malformed([blankKey]), false);
+  const forgedTitle = pendingEntry();
+  forgedTitle.event = { ...forgedTitle.event, title: "題名\n偽の行" };
+  assert.equal(malformed([forgedTitle]), false);
+  const multiline = pendingEntry();
+  multiline.event = { ...multiline.event, body: "1行目\n2行目" };
+  assert.equal(malformed([multiline]), true);
   const other = pendingEntry();
   other.event = { ...other.event, title: "別の通知" };
   assert.equal(malformed([pendingEntry(), other]), true);
