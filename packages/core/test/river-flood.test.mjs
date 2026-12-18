@@ -622,3 +622,88 @@ test("entry validation: bad fetchFn/nowMs rejected before any fetch", async () =
   assert.equal(okRead.data.state, "no-bulletin-in-feed");
   assert.equal(fetched, 1);
 });
+
+// Q-01 slice 86: future transmission in structured VXKO bulletins.
+// Ordering is by transmittedAt, so a structured forecast or
+// cancellation stamped ahead of now would become the area's latest
+// (superseding or cancelling the inspected state) before it was
+// sent. The headline-only cancellation already rejected this; the
+// structured forms now do too. The official few-minutes clock
+// difference between report and transmission stays accepted.
+test("future transmission in structured forecast/cancellation fails closed", () => {
+  for (const change of [
+    { kindCode: "30", transmitted: "2026-12-13T09:00:01+09:00" },
+    { kindCode: "10", infoType: "取消", transmitted: "2026-12-13T09:00:01+09:00" },
+    { kindCode: "30", infoType: "訂正", transmitted: "2026-12-13T09:00:01+09:00" },
+  ]) {
+    const rejected = readRiverFloodBulletin(sample(change), source(), now);
+    assert.equal(rejected.ok, false, JSON.stringify(change));
+    assert.equal(rejected.error.kind, "parse");
+    assert.match(rejected.error.message, /future transmission/);
+  }
+  // Still passes as before: transmission a few minutes before the
+  // report time (note 1 clock difference), and exactly at now.
+  for (const change of [
+    { kindCode: "30", transmitted: "2026-12-13T07:57:00+09:00" },
+    { kindCode: "10", infoType: "取消", transmitted: "2026-12-13T07:57:00+09:00" },
+    { kindCode: "30", transmitted: "2026-12-13T09:00:00+09:00" },
+  ]) {
+    assert.equal(
+      readRiverFloodBulletin(sample(change), source(), now).ok, true,
+      JSON.stringify(change));
+  }
+});
+
+test("future-transmitted structured cancellation/forecast cannot replace inspected state", async () => {
+  for (const change of [
+    { kindCode: "10", infoType: "取消", transmitted: "2026-12-13T09:00:01+09:00" },
+    { kindCode: "10", transmitted: "2026-12-13T09:00:01+09:00" },
+  ]) {
+    const links = [url("1"), url("2")];
+    const map = new Map([
+      [feedUrl, feed(links)],
+      [links[0], sample({ kindCode: "30" })],
+      [links[1], sample(change)],
+    ]);
+    const rejected = await getRiverFloodForecasts({
+      nowMs: now, fetchFn: fetchFrom(map),
+    });
+    assert.equal(rejected.ok, false, JSON.stringify(change));
+    assert.equal(rejected.error.kind, "parse");
+    assert.match(rejected.error.message, /future transmission/);
+    assert.equal("data" in rejected, false);
+  }
+});
+
+test("live clock admits a bulletin transmitted during fetch, but not after receipt", async (t) => {
+  let clock = now;
+  t.mock.method(Date, "now", () => clock);
+  const link = url("1");
+  const transmitted = "2026-12-13T09:00:02+09:00";
+  const read = async (options, receipt) => {
+    clock = now;
+    return getRiverFloodForecasts({
+      ...options,
+      fetchFn: async (resource) => {
+        if (resource === feedUrl) {
+          clock = now + 1_000;
+          return new Response(feed([link]));
+        }
+        assert.equal(resource, link);
+        await Promise.resolve();
+        clock = receipt;
+        return new Response(sample({ kindCode: "30", transmitted }));
+      },
+    });
+  };
+  const live = await read({}, now + 2_000);
+  assert.equal(live.ok, true);
+  assert.equal(live.data.currentStates[0].latest.transmittedAt, transmitted);
+  for (const result of [
+    await read({}, now + 1_999),
+    await read({ nowMs: now }, now + 2_000),
+  ]) {
+    assert.equal(result.ok, false);
+    assert.match(result.error.message, /future transmission/);
+  }
+});
