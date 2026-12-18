@@ -9488,6 +9488,16 @@ test("B2 tsunami: mixed downgrade+escalation pending is held on unknown, deliver
   assert.equal(transition.direction, "issued");
   assert.equal(transition.containsDowngrade, true);
   assert.equal(mixed.nextState.pending[0].attempts, 1);
+  // B2 slice 8a: the issued-only part is generated from the
+  // bulletin items and stored, but delivery stays whole-held.
+  const part = mixed.nextState.pending[0].issuedPartEvent;
+  assert.ok(part);
+  assert.equal(part.key, mixed.nextState.pending[0].event.key + "|issued-part");
+  assert.match(part.title, /宮城県（発表・継続中の予報区のみ）/);
+  assert.match(part.body, /宮城県/);
+  assert.doesNotMatch(part.body, /岩手県|引き下げ・一部解除:|対象縮小:/);
+  assert.match(part.body, /発表・継続中の予報区のみを再送/);
+  assert.equal(mixed.nextState.pending[0].issuedPartDelivered, undefined);
 
   // Current state unknown (fetch failure, then no bulletin):
   // held like a clear -- not sent, not dropped, no attempt charged.
@@ -9508,10 +9518,15 @@ test("B2 tsunami: mixed downgrade+escalation pending is held on unknown, deliver
 
   // The same mixed bulletin still in force: delivered exactly
   // once, and the persisted flag survives a restart round-trip.
+  assert.ok(gone.nextState.pending[0].issuedPartEvent);
   const restored = parseState(serializeState(gone.nextState));
   assert.equal(restored.ok, true);
   assert.equal(
     restored.data.pending[0].transition.containsDowngrade, true,
+  );
+  assert.equal(
+    restored.data.pending[0].issuedPartEvent.key,
+    restored.data.pending[0].event.key + "|issued-part",
   );
   const recovered = await b2TsunamiCycle(
     restored.data, sink, b2TsunamiMixed("11"), "05",
@@ -9558,6 +9573,43 @@ test("B2 tsunami: preview split fields stay inert across a restart", async () =>
   }
 });
 
+test("B2 slice 8a: tampered issued part is corrupt state, fail-closed", async () => {
+  const { sink } = b2Sink();
+  const base = await b2TsunamiCycle(null, sink, b2TsunamiMixedBase("10"), "01");
+  sink.down = true;
+  const mixed = await b2TsunamiCycle(
+    base.nextState, sink, b2TsunamiMixed("11"), "02",
+  );
+  const good = serializeState(mixed.nextState);
+  assert.equal(parseState(good).ok, true);
+  const tampers = [
+    (s) => { s.pending[0].issuedPartEvent.body += "\n引き下げ・一部解除: 宮城県"; },
+    (s) => { s.pending[0].issuedPartEvent.title = "津波注意報解除: 宮城県"; },
+    (s) => { s.pending[0].issuedPartEvent.key = "tsunami|other|issued-part"; },
+    (s) => { s.pending[0].issuedPartEvent.kind = "typhoon"; },
+    (s) => { s.pending[0].issuedPartDelivered = "yes"; },
+    (s) => { s.pending[0].issuedPartDelivered = false; },
+    (s) => {
+      delete s.pending[0].issuedPartEvent;
+      s.pending[0].issuedPartDelivered = true;
+    },
+    (s) => { delete s.pending[0].transition.containsDowngrade; },
+    (s) => { delete s.pending[0].transition; },
+    (s) => { s.pending[0].issuedPartEvent.source = {
+      ...s.pending[0].issuedPartEvent.source, url: "https://example.invalid/x",
+    }; },
+    (s) => { s.pending[0].issuedPartEvent.locale = "en"; },
+    (s) => { s.pending[0].issuedPartEvent.places = ["自宅"]; },
+    (s) => { s.pending[0].issuedPartEvent.urgency = "low"; },
+    (s) => { s.pending[0].issuedPartEvent.extra = true; },
+  ];
+  for (const tamper of tampers) {
+    const state = JSON.parse(good);
+    tamper(state);
+    assert.equal(parseState(JSON.stringify(state)).ok, false);
+  }
+});
+
 test("B2 tsunami: pre-flag mixed pending recognised by wording; pure issuance still retries on unknown", async () => {
   const { sink, delivered } = b2Sink();
   const base = await b2TsunamiCycle(null, sink, b2TsunamiMixedBase("10"), "01");
@@ -9567,6 +9619,7 @@ test("B2 tsunami: pre-flag mixed pending recognised by wording; pure issuance st
   );
   // Simulate an entry queued before containsDowngrade existed.
   const legacy = JSON.parse(serializeState(mixed.nextState));
+  delete legacy.pending[0].issuedPartEvent;
   delete legacy.pending[0].transition.containsDowngrade;
   const restored = parseState(JSON.stringify(legacy));
   assert.equal(restored.ok, true);
@@ -9680,6 +9733,7 @@ test("B2 tsunami: pre-flag explicit clear in a row or omitted count is never ret
         ? (none ? /省略区分: 大津波警報 1件、津波なし 1件/ : /省略区分: 大津波警報 1件、解除 1件/)
         : (none ? /- 岩手県: 津波なし/ : /- 岩手県: 津波注意報解除/));
       const legacy = JSON.parse(serializeState(mixed.nextState));
+      delete legacy.pending[0].issuedPartEvent;
       if (hasIdentity) delete legacy.pending[0].transition.containsDowngrade;
       else delete legacy.pending[0].transition;
       const restored = parseState(JSON.stringify(legacy));
