@@ -2607,6 +2607,37 @@ test("urgency: parseState rejects invalid pending urgency, allows absent", () =>
   );
 });
 
+test("pending outbox caps: queue length and field sizes fail closed", () => {
+  const [event] = diffState(null, [heavyRain], [], sources, {
+    notifyInitial: true,
+  });
+  const entry = {
+    sink: "ntfy",
+    event,
+    attempts: 1,
+    firstFailedAt: "2026-12-09T00:00:00.000Z",
+    lastError: "boom",
+  };
+  const stateWith = (pending) => ({ ...snapshotState([], []), pending });
+  assert.equal(parseState(serializeState(stateWith([entry]))).ok, true);
+  assert.equal(
+    parseState(serializeState(stateWith(Array(10001).fill(entry)))).ok,
+    false,
+  );
+  assert.equal(
+    parseState(serializeState(stateWith([
+      { ...entry, event: { ...event, body: "x".repeat(65537) } },
+    ]))).ok,
+    false,
+  );
+  assert.equal(
+    parseState(serializeState(stateWith([
+      { ...entry, event: { ...event, title: "x".repeat(513) } },
+    ]))).ok,
+    false,
+  );
+});
+
 test("urgency: test notification is quiet", async () => {
   const received = [];
   const res = await sendTestNotification(

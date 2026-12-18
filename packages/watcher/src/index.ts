@@ -6084,6 +6084,12 @@ export function parseState(text: string): Result<WatchState> {
     if (!Array.isArray(s.pending)) {
       return err("parse", "state file pending outbox is not an array");
     }
+    if (s.pending.length > 10000) {
+      // Slightly over-full legacy queues are trimmed by pollOnce
+      // (queue-full drops); only an absurd outbox is corrupt or
+      // crafted and must not become an unbounded retry list.
+      return err("parse", "state file pending outbox exceeds the queue cap");
+    }
     const kinds = new Set([
       "warning-new",
       "warning-cleared",
@@ -6133,12 +6139,17 @@ export function parseState(text: string): Result<WatchState> {
         typeof entry.firstFailedAt !== "string" ||
         !Number.isFinite(Date.parse(entry.firstFailedAt)) ||
         typeof entry.lastError !== "string" ||
+        entry.sink.length > 1024 ||
+        entry.lastError.length > 4096 ||
         !event ||
         typeof event !== "object" ||
         !kinds.has(event.kind as string) ||
         typeof event.key !== "string" ||
+        event.key.length > 512 ||
         typeof event.title !== "string" ||
+        event.title.length > 512 ||
         typeof event.body !== "string" ||
+        event.body.length > 65536 ||
         (event.occurredAt !== undefined && typeof event.occurredAt !== "string") ||
         // Absent municipalityUnknown is a legacy event (or
         // municipality data was present); a present one must be a
@@ -8963,6 +8974,14 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   }
   if (options.dryRun) {
     for (const entry of carried) {
+      const ageMs = now.getTime() - Date.parse(entry.firstFailedAt);
+      if (!Number.isFinite(ageMs) || ageMs > MAX_PENDING_AGE_MS) {
+        log(
+          `[watch] (dry-run) would drop stale pending notification for sink ${entry.sink} ` +
+          `"${entry.event.title}" (first failed ${entry.firstFailedAt})`,
+        );
+        continue;
+      }
       if (entry.attempts >= MAX_PENDING_ATTEMPTS) {
         log("[watch] (dry-run) would drop pending notification at attempt cap");
         continue;

@@ -10,6 +10,11 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 
 ### 追加
 
+- Q-06スライス1: watcher状態ファイルのpending異常上限（件数10000・
+  title/key/body/lastError/sinkの長さ）を追加し、dry-runでも
+  7日超staleを「would drop」と表示して通常実行と揃えた。
+  過剰キュー切り捨て・長いsink名など既存の正当な形は従来どおり。
+
 - Q-01スライス78: hazard PNGのIDAT展開をIHDR寸法どおりの
   scanline量に上限化（maxOutputLength＋完全一致）。余分・不足の
   scanline、非0のcompression/filter method、過大寸法を拒否。
