@@ -2206,6 +2206,42 @@ test("Q-01 slice 64: snapshotState refuses malformed tsunami/typhoon data", () =
   assert.equal("typhoons" in legacy, false);
 });
 
+test("Q-01 slice 65: a throwing log() never crashes the cycle or loop", async () => {
+  const throwingLog = () => { throw new Error("EPIPE"); };
+  // Invalid-configuration path logs before returning.
+  const invalid = await pollOnce({
+    prev: null, sinks: [], area: "  ", log: throwingLog,
+    fetchWarnings: okWarnings([]), fetchQuakes: okQuakes([]),
+  });
+  assert.equal(invalid.status, "fetch-failed");
+  assert.match(invalid.errors.join("\n"), /invalid configuration/);
+  // A normal cycle still diffs and dispatches despite the logger.
+  const received = [];
+  const sink = { name: "x", send: async (e) => { received.push(e); return { ok: true }; } };
+  const prev = snapshotState([], []);
+  const outcome = await pollOnce({
+    prev, sinks: [sink], log: throwingLog,
+    fetchWarnings: okWarnings([heavyRain]), fetchQuakes: okQuakes([]),
+  });
+  assert.equal(outcome.status, "ok");
+  assert.equal(outcome.events.length, 1);
+  assert.equal(received.length, 1);
+  // The loop likewise completes its cycle summary logging.
+  const loop = await watchLoop({
+    sinks: [], log: throwingLog, maxCycles: 1,
+    fetchWarnings: okWarnings([]), fetchQuakes: okQuakes([]),
+  });
+  assert.equal(loop.ok, true);
+  assert.equal(loop.data.cycles, 1);
+  // An ordinary logger still receives the lines.
+  const lines = [];
+  await pollOnce({
+    prev: null, sinks: [], area: "  ", log: (line) => lines.push(line),
+    fetchWarnings: okWarnings([]), fetchQuakes: okQuakes([]),
+  });
+  assert.match(lines.join("\n"), /invalid configuration/);
+});
+
 test("poll and test notification reject duplicate sink identities before side effects", async () => {
   const prev = snapshotState([heavyRain], [quake1]);
   let fetched = 0;

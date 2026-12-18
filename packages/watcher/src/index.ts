@@ -6739,11 +6739,29 @@ function pendingIdentity(entry: PendingNotification): string {
   ]);
 }
 
+/**
+ * Wrap the operator log callback so a throwing logger can never
+ * crash a cycle or the loop: console.log itself throws EPIPE when
+ * stdout is a closed pipe, and losing the whole watcher (alerts
+ * included) over a log line is the wrong failure mode. The log is
+ * best-effort diagnostics; outcomes/errors still carry the facts.
+ */
+function safeLog(log: (line: string) => void): (line: string) => void {
+  return (line: string) => {
+    try {
+      log(line);
+    } catch {
+      // Best-effort only; see above.
+    }
+  };
+}
+
 export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
-  const log =
+  const log = safeLog(
     typeof options?.log === "function"
       ? options.log
-      : (line: string) => console.log(line);
+      : (line: string) => console.log(line),
+  );
   // Fail-closed on invalid options: skip the cycle, keep the state
   // untouched, never fetch or notify under a misunderstood config.
   const invalid = validatePollOptions(options);
@@ -9380,10 +9398,11 @@ function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
 export async function watchLoop(
   options: WatchLoopOptions,
 ): Promise<Result<{ cycles: number; lastOutcome?: PollOutcome ;}>> {
-  const log =
+  const log = safeLog(
     typeof options?.log === "function"
       ? options.log
-      : (line: string) => console.log(line);
+      : (line: string) => console.log(line),
+  );
   if (typeof options !== "object" || options === null || Array.isArray(options)) {
     return err("invalid-input", "options must be an object");
   }
