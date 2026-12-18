@@ -1,6 +1,6 @@
 import { XMLParser, XMLValidator } from "fast-xml-parser";
 import { readJmaControlOffices } from "./jma-editorial-office.js";
-import { err, fetchText, ok, withErrorSource, type FetchFn, type Result, type SourceInfo } from "./types.js";
+import { err, fetchText, isOptionsObject, ok, withErrorSource, type FetchFn, type Result, type SourceInfo } from "./types.js";
 import { parseFeed } from "./warnings.js";
 import { unusedHeadFieldHasValue } from "./xml-text.js";
 
@@ -168,8 +168,23 @@ export function readTornadoBulletin(
 
 /** Bounded, read-only feed sample. This is not an active-alert state machine. */
 export async function getTornadoBulletins(options: { fetchFn?: FetchFn; nowMs?: number; feed?: TornadoFeedKind } = {}): Promise<Result<TornadoFeedRead>> {
-  const feedKind = options.feed ?? "long-term";
-  if (!(feedKind in FEEDS)) {
+  // Entry-point validation like the other core getters: only
+  // `undefined` means "omitted". A null options object must not
+  // throw, a non-function fetchFn / non-finite nowMs must not be
+  // misreported as a network/parse failure (or, on an empty feed,
+  // silently pass as "no bulletin"), and inherited Object keys
+  // ("toString", "constructor", ...) are not feed kinds.
+  if (!isOptionsObject(options)) {
+    return err("invalid-input", "options must be an object");
+  }
+  if (options.fetchFn !== undefined && typeof options.fetchFn !== "function") {
+    return err("invalid-input", "fetchFn must be a function");
+  }
+  if (options.nowMs !== undefined && !Number.isFinite(options.nowMs)) {
+    return err("invalid-input", `nowMs must be a finite number, got ${options.nowMs}`);
+  }
+  const feedKind = options.feed === undefined ? "long-term" : options.feed;
+  if (feedKind !== "long-term" && feedKind !== "high-frequency") {
     return err("invalid-input", `feed must be "long-term" or "high-frequency", got ${String(options.feed)}`);
   }
   const feed = FEEDS[feedKind];

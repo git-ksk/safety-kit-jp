@@ -295,3 +295,36 @@ test("a status in another namespace cannot be treated as a drill", () => {
   const res = readTornadoBulletin(doc, source(), now);
   assert.equal(res.ok, false);
 });
+
+// Q-01 slice 74: entry-point validation. Invalid options are
+// invalid-input before any fetch, never a TypeError, a network
+// error, or (on an empty feed) a silent "no bulletin" ok.
+test("invalid options are rejected before fetching; valid feeds unchanged", async () => {
+  let calls = 0;
+  const fetchFn = async () => { calls++; return new Response(feed([host+"/data/other.xml"])); };
+  for (const bad of [
+    null, "options", 42,
+    { fetchFn: "x" }, { fetchFn: null },
+    { nowMs: NaN, fetchFn }, { nowMs: Infinity, fetchFn },
+    { nowMs: null, fetchFn }, { nowMs: "now", fetchFn },
+    { feed: "toString", fetchFn }, { feed: "constructor", fetchFn },
+    { feed: "__proto__", fetchFn }, { feed: null, fetchFn },
+  ]) {
+    const r = await getTornadoBulletins(bad);
+    assert.equal(r.ok, false, JSON.stringify(bad));
+    assert.equal(r.error.kind, "invalid-input", JSON.stringify(bad));
+  }
+  assert.equal(calls, 0);
+  // Both real feed kinds and an omitted feed/nowMs still work.
+  for (const good of [
+    { nowMs: now, fetchFn },
+    { nowMs: now, feed: "long-term", fetchFn },
+    { nowMs: now, feed: "high-frequency", fetchFn },
+    { fetchFn },
+  ]) {
+    const r = await getTornadoBulletins(good);
+    assert.equal(r.ok, true);
+    assert.equal(r.data.state, "no-bulletin-in-feed");
+  }
+  assert.equal(calls, 4);
+});
