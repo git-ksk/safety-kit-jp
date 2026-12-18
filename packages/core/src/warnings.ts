@@ -741,7 +741,7 @@ export function parseWarningBulletin(
   // Warning block type would otherwise read as nationwide coverage
   // (areas it never mentions looking like all-clears), and a missing
   // Control/Status cannot be assumed operational (通常).
-  const offices = readJmaControlOffices(xml);
+  const offices = readJmaControlOffices(xml, "meteorology1");
   const controlStatus = scalarText(report?.Control?.Status);
   if (!offices.status || offices.status !== controlStatus ||
       (controlStatus !== "通常" && controlStatus !== "訓練" && controlStatus !== "試験") ||

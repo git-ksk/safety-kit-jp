@@ -347,7 +347,7 @@ export function parseTsunamiBulletin(
   const report = doc?.Report;
   if (!report)
     return err("parse", "JMA tsunami bulletin had no Report element", source);
-  const offices = readJmaControlOffices(xml);
+  const offices = readJmaControlOffices(xml, "seismology1");
   const status = scalarText(report?.Control?.Status);
   if (!offices.status || offices.status !== status ||
       (status !== "通常" && status !== "訓練" && status !== "試験") ||

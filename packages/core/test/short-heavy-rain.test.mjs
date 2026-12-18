@@ -534,3 +534,37 @@ test('localized Headline recognition does not broaden valid publication payloads
   assert.equal(readLegacyShortHeavyRainBulletin(aliasHeading(legacy), oldSrc, now).ok, false);
   assert.equal(result(aliasHeading(xml).replace('<InfoType>発表</InfoType>', '<InfoType>取消</InfoType>')).data?.kind, 'cancellation');
 });
+
+
+test('VPBS50 subtype checks all qualified direct Information forms but does not broaden publication', () => {
+  const ib = 'http://xml.kishou.go.jp/jmaxml1/informationBasis1/';
+  const group = xml.match(/<Information type="情報タグ">[\s\S]*?<\/Information>/u)?.[0];
+  assert.ok(group);
+  const qualified = group.replace('<Information ', '<h:Information xmlns:h="' + ib + '" ')
+    .replace('</Information>', '</h:Information>');
+  const ordinaryOther = group.replace('記録雨', '線状降水帯');
+  const other = xml.replace('記録的短時間大雨', '線状降水帯発生');
+  assert.equal(result(other.replace(group, qualified)).ok, false);
+  assert.equal(result(other.replace(group, ordinaryOther + qualified)).ok, false);
+  assert.equal(result(other.replace(group, qualified.replace('記録雨', '線状降水帯'))).data?.kind,
+    'not-record-short-heavy-rain');
+  assert.equal(result(xml.replace(group, group + group)).data?.kind, 'published');
+  assert.equal(result(xml.replace(group, group + qualified)).ok, false);
+});
+
+test('record-rain readers do not publish from only the unprefixed part of a mixed payload', () => {
+  const oldSrc = { ...source, url: source.url.replace('VPBS50', 'VPOA50') };
+  const otherArea = legacy.match(/<Information[^>]*>[\s\S]*?<\/Information>/u)?.[0];
+  assert.ok(otherArea);
+  const aliasedArea = otherArea.replace('<Information', '<h:Information xmlns:h="http://xml.kishou.go.jp/jmaxml1/informationBasis1/"')
+    .replace('</Information>', '</h:Information>').replace('260000', '270000');
+  assert.equal(readLegacyShortHeavyRainBulletin(legacy, oldSrc, now).ok, true);
+  assert.equal(readLegacyShortHeavyRainBulletin(legacy.replace(otherArea, otherArea + aliasedArea), oldSrc, now).ok, false);
+  const met = xml.match(/<MeteorologicalInfos type="観測実況">[\s\S]*?<\/MeteorologicalInfos>/u)?.[0];
+  assert.ok(met);
+  const aliasedMet = met.replace('<MeteorologicalInfos ', '<m:MeteorologicalInfos xmlns:m="http://xml.kishou.go.jp/jmaxml1/body/meteorology1/" ')
+    .replace('</MeteorologicalInfos>', '</m:MeteorologicalInfos>')
+    .replace('美幌町', '別の地点');
+  assert.equal(result().ok, true);
+  assert.equal(result(xml.replace(met, met + aliasedMet)).ok, false);
+});

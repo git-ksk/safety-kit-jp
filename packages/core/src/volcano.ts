@@ -100,7 +100,7 @@ export function parseVolcanoBulletin(xml: string): VolcanoBulletin {
   if (control.Title !== INFO_KIND || head.InfoKind !== INFO_KIND || head.InfoKindVersion !== "1.0_0") {
     throw new Error("Unrecognized VFVO50 bulletin");
   }
-  const offices = readJmaControlOffices(xml);
+  const offices = readJmaControlOffices(xml, "volcanology1");
   if (!offices.status || offices.status !== control.Status) throw new Error("Invalid VFVO50 Control/Status namespace or structure");
   if (control.Status === "訓練" || control.Status === "試験") return { status: "exercise" };
   if (control.Status !== "通常") throw new Error("Unrecognized VFVO50 status");

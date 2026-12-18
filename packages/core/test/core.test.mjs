@@ -1811,6 +1811,50 @@ test("foreign Headline child fails closed; qualified child passes", () => {
   assert.equal(res.error.code, "warnings-identity-unverified");
 });
 
+test("Body payload uses the product dictionary, not an arbitrary JMA-like URI", () => {
+  const xml = readFileSync(join(here, "fixtures", "warning-bulletin.xml"), "utf8");
+  const url = "https://example.invalid/bulletin.xml";
+  const met = "http://xml.kishou.go.jp/jmaxml1/body/meteorology1/";
+  const eb = "http://xml.kishou.go.jp/jmaxml1/elementBasis1/";
+  const alias = xml.replaceAll("<Warning ", '<m:Warning xmlns:m="' + met + '" ')
+    .replaceAll("</Warning>", "</m:Warning>");
+  assert.notEqual(alias, xml);
+  const baseline = parseWarningBulletin(xml, url);
+  const equivalent = parseWarningBulletin(alias, url);
+  assert.equal(baseline.ok, true);
+  assert.equal(equivalent.ok, true);
+  assert.deepEqual(equivalent.data, baseline.data);
+  for (const bad of [
+    xml.replace(met, met.replace("meteorology1", "unknown1")),
+    xml.replace(met, met.replace("meteorology1", "seismology1")),
+    xml.replace(met, ""),
+    xml.replace("<Warning ", '<Warning xmlns="" '),
+    xml.replace("<Warning ", '<Warning xmlns="' + eb + '" '),
+  ]) {
+    assert.notEqual(bad, xml);
+    assert.equal(parseWarningBulletin(bad, url).error?.code, "warnings-identity-unverified");
+  }
+});
+
+test("Headline Text aliases cannot create a second scalar display value", () => {
+  const xml = readFileSync(join(here, "fixtures", "warning-bulletin.xml"), "utf8");
+  const url = "https://example.invalid/bulletin.xml";
+  const ib = ' xmlns:h="http://xml.kishou.go.jp/jmaxml1/informationBasis1/"';
+  const normalized = xml.replace(/(<Headline>\s*)<Text\/>/u, "$1<Text>通常見出し</Text>");
+  assert.notEqual(normalized, xml);
+  const aliased = normalized.replace("<Text>", "<h:Text" + ib + ">")
+    .replace("</Text>", "</h:Text>");
+  assert.notEqual(aliased, normalized);
+  const baseline = parseWarningBulletin(normalized, url);
+  const equivalent = parseWarningBulletin(aliased, url);
+  assert.equal(baseline.ok, true);
+  assert.equal(equivalent.ok, true);
+  assert.equal(baseline.data.headlineText, "通常見出し");
+  assert.deepEqual(equivalent.data, baseline.data);
+  const double = xml.replace("<Headline>", "<Headline><h:Text" + ib + ">別の見出し</h:Text>");
+  assert.equal(parseWarningBulletin(double, url).error?.code, "warnings-identity-unverified");
+});
+
 test("a status in another namespace cannot be treated as a drill", () => {
   const original = readFileSync(join(here, "fixtures", "warning-bulletin.xml"), "utf8");
   const doc = original.replace(/<Control(\s|>)/, '<Control xmlns:other="urn:example:other"$1')

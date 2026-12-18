@@ -75,15 +75,17 @@ informationBasis1 名前空間にあることを要求します。別名前空�
 各電文パーサーの従来の対応範囲を維持します（記録雨の一部の
 項目は接頭辞なしの表記のみ）。訓練・試験の読み飛ばしは、
 正しい名前空間の単一の Status で判別できた場合に限ります。
-Body がある場合は単一の気象庁 Body（公式の body 名前空間、
-jmaxml1 を継承したもの、名前空間なしの旧形式）でなければならず、
-別名前空間の Body や Body の重複は不明に倒します。Body のない
-見出しのみの形式は従来どおり読みます。Body 直下の要素も
-気象庁の名前空間（body／elementBasis／addition、jmaxml1、
-名前空間なし旧形式）でなければならず、別名前空間の同名要素は
-不明に倒します。Headline 直下の要素（Text・Information）も
-Head と同じ名前空間でなければならず、別名前空間の同名要素は
-不明に倒します。
+Body がある場合は電文に対応する公式辞書（meteorology1／
+seismology1／volcanology1）の単一の Body が必要です。既存互換の
+jmaxml1 継承形式、文書全体が名前空間なしの旧形式、Body のない
+見出しのみの形式は維持します。名前空間付き文書の途中で名前空間が
+消える形式は旧形式と扱いません。本文として読む Warning、
+MeteorologicalInfos、Tsunami、VolcanoInfo は Body と同じ名前空間
+に限り、拡張名前空間の同名要素は不明に倒します。Headline 直下の
+Text・Information は Head と同じ名前空間に限り、Text の重複は
+認めず、正規の複数 Information は維持します。記録雨の他種別判定は
+同じ名前空間の接頭辞付き Information も矛盾の確認に使いますが、
+発表・訂正で従来未対応の本文表記を新たに受理するものではありません。
 
 ## 警報・注意報（気象庁 防災情報XML）
 
