@@ -10,6 +10,11 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 
 ### 追加
 
+- Q-09スライス1: フルPWAにCSP（script/styleはself、
+  connectはselfと明示したCSIS・ハザードタイルのみ）と
+  referrer no-referrerを追加。公開shelters-only版は
+  従来どおりconnect selfのみ。シェルキャッシュv47。
+
 - Q-07スライス1: PWAにスキップリンクと見える
   focus-visible輪郭を追加し、summaryとチェックボックスの
   タップ領域を拡大、forced-colorsに対応。シェルキャッシュ

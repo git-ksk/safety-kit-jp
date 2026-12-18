@@ -815,6 +815,8 @@ test("shelters-only build omits excluded controls and overlay and isolates netwo
     const html = readFileSync(join(out, "index.html"), "utf8");
     assert.match(html, /data-profile="shelters-only"/);
     assert.match(html, /Content-Security-Policy.*connect-src 'self'/);
+    assert.equal((html.match(/Content-Security-Policy/g) ?? []).length, 1);
+    assert.match(html, /name="referrer" content="no-referrer"/);
     assert.match(html, /id="search"/);
     assert.match(html, /id="refresh-data"/);
     // The coordinate-free browse fallback is part of shelter search,
