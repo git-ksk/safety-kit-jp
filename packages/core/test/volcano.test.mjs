@@ -167,3 +167,25 @@ test("valued TargetDuration/TargetDTDubious fails closed; empty and exercise unc
     .replace(">通常<", ">訓練<");
   assert.deepEqual(parseVolcanoBulletin(exercise), { status: "exercise" });
 });
+
+// Q-01 slice 21: EditorialOffice (row 45) gets the same qualified
+// single-text check as PublishingOffice; a correctly qualified
+// alias and local-office names still pass, exercises unchanged.
+test("wrong-namespace/duplicated EditorialOffice fails closed; alias and exercise unchanged", () => {
+  const office = "<EditorialOffice>気象庁本庁</EditorialOffice>";
+  const alias = '<alternate:EditorialOffice xmlns:alternate="http://xml.kishou.go.jp/jmaxml1/">' +
+    "気象庁本庁</alternate:EditorialOffice>";
+  assert.equal(parseVolcanoBulletin(source.replace(office, alias)).editorialOffice, "気象庁本庁");
+  for (const v of [
+    "",
+    "<EditorialOffice> </EditorialOffice>",
+    office + office,
+    office + alias,
+    '<alternate:EditorialOffice xmlns:alternate="urn:foreign">気象庁本庁</alternate:EditorialOffice>',
+    '<EditorialOffice type="override">気象庁本庁</EditorialOffice>',
+    "<EditorialOffice>気象庁本庁<Child/></EditorialOffice>",
+  ]) assert.throws(() => parseVolcanoBulletin(source.replace(office, v)), /editorial office/, v);
+  assert.deepEqual(parseVolcanoBulletin(source
+    .replace("<Status>通常", "<Status>訓練")
+    .replace(office, "")), { status: "exercise" });
+});

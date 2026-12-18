@@ -105,9 +105,12 @@ export function readTornadoBulletin(
     // clock. Validate each but do not infer order from their relative
     // values (or from an Atom updated timestamp).
     const sent = control.DateTime;
+    // Row 19 prescribes both offices; a missing, empty, duplicated,
+    // non-scalar, or wrong-namespace one leaves the issuing
+    // identity unproven. Names are kept verbatim, not allowlisted.
+    const offices = readJmaControlOffices(xml);
     if (!iso(sent) || !sent.endsWith("Z") || Date.parse(sent) > nowMs ||
-        typeof control.EditorialOffice !== "string" || !control.EditorialOffice.trim() ||
-        !readJmaControlOffices(xml).publishing ||
+        !offices.editorial || !offices.publishing ||
         !iso(head.TargetDateTime) ||
         Date.parse(head.TargetDateTime) !== Date.parse(head.ReportDateTime)) {
       return bad("missing or inconsistent JMA tornado transmission/target clock or editorial/publishing office");

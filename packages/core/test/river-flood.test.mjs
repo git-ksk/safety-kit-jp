@@ -468,3 +468,32 @@ test("missing/duplicated PublishingOffice fails closed; training unchanged", () 
   assert.equal(training.ok, true);
   assert.equal(training.data, null);
 });
+
+// Q-01 slice 21: EditorialOffice (row 16) gets the same qualified
+// single-text check as PublishingOffice; local-office names and a
+// correctly qualified alias still pass, training stays skipped.
+test("wrong-namespace/duplicated EditorialOffice fails closed; alias and training unchanged", () => {
+  const office = sample().match(/<EditorialOffice>[^<]*<\/EditorialOffice>/)[0];
+  const name = office.replace(/<\/?EditorialOffice>/g, "");
+  const swap = (v, opts) => sample(opts).replace(office, v);
+  const alias = '<alternate:EditorialOffice xmlns:alternate="http://xml.kishou.go.jp/jmaxml1/">' +
+    name + "</alternate:EditorialOffice>";
+  const qualified = readRiverFloodBulletin(swap(alias), source(), now);
+  assert.equal(qualified.ok, true);
+  assert.equal(qualified.data.editorialOffice, name);
+  for (const v of [
+    "",
+    "<EditorialOffice> </EditorialOffice>",
+    office + office,
+    office + alias,
+    '<alternate:EditorialOffice xmlns:alternate="urn:foreign">' + name + "</alternate:EditorialOffice>",
+    '<EditorialOffice type="override">' + name + "</EditorialOffice>",
+    "<EditorialOffice>" + name + "<Child/></EditorialOffice>",
+  ]) assert.equal(readRiverFloodBulletin(swap(v), source(), now).ok, false, v);
+  assert.equal(readRiverFloodBulletin(
+    swap("", { infoType: "取消" }), source(), now).ok, false);
+  const training = readRiverFloodBulletin(
+    swap("", { status: "訓練" }), source(), now);
+  assert.equal(training.ok, true);
+  assert.equal(training.data, null);
+});

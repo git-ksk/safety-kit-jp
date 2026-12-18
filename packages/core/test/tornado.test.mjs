@@ -192,3 +192,24 @@ test("valued TargetDuration/TargetDTDubious fails closed; empty and training unc
  assert.equal(readTornadoBulletin(
    insert("<TargetDuration>PT1H</TargetDuration>",{control:"訓練"}),source(),now).data,null);
 });
+
+// Q-01 slice 21: EditorialOffice (row 19) gets the same qualified
+// single-text check as PublishingOffice; a correctly qualified
+// alias still passes and training stays skipped.
+test("wrong-namespace/duplicated EditorialOffice fails closed; alias and training unchanged", () => {
+  const office = "<EditorialOffice>気象庁本庁</EditorialOffice>";
+  const swap = (v, opts) => sample(opts).replace(office, v);
+  const alias = '<alternate:EditorialOffice xmlns:alternate="http://xml.kishou.go.jp/jmaxml1/">' +
+    "気象庁本庁</alternate:EditorialOffice>";
+  assert.equal(readTornadoBulletin(swap(alias), source(), now).ok, true);
+  for (const v of [
+    "",
+    office + office,
+    office + alias,
+    '<alternate:EditorialOffice xmlns:alternate="urn:foreign">気象庁本庁</alternate:EditorialOffice>',
+    '<EditorialOffice type="override">気象庁本庁</EditorialOffice>',
+    "<EditorialOffice>気象庁本庁<Child/></EditorialOffice>",
+  ]) assert.equal(readTornadoBulletin(swap(v), source(), now).ok, false, v);
+  assert.equal(readTornadoBulletin(
+    swap("", { control: "訓練" }), source(), now).data, null);
+});
