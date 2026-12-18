@@ -64,6 +64,19 @@ test("pngPixelAt fails closed on garbage and out-of-bounds pixel", () => {
 // Tile-sized fixture for getHazardAt tests, built with node:zlib.
 import { deflateSync } from "node:zlib";
 
+// PNG CRC-32, so synthetic fixtures carry valid chunk CRCs like the
+// tiles the portal serves (the decoder verifies them).
+function pngCrc32(buf) {
+  let crc = 0xffffffff;
+  for (const byte of buf) {
+    crc ^= byte;
+    for (let k = 0; k < 8; k++) {
+      crc = crc & 1 ? 0xedb88320 ^ (crc >>> 1) : crc >>> 1;
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
 function makeTilePng(rgba, width = 256, height = 256) {
   // width x height RGBA, every pixel = rgba, filter 0.
   const stride = width * 4;
@@ -79,8 +92,9 @@ function makeTilePng(rgba, width = 256, height = 256) {
     const len = Buffer.alloc(4);
     len.writeUInt32BE(data.length);
     const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
-    // CRC is not verified by the decoder; write zeros.
-    return Buffer.concat([len, body, Buffer.alloc(4)]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(pngCrc32(body));
+    return Buffer.concat([len, body, crc]);
   };
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
@@ -620,12 +634,10 @@ test("double IHDR cannot bypass tile dimension validation", () => {
   const chunk = (type, data) => {
     const len = Buffer.alloc(4);
     len.writeUInt32BE(data.length);
-    return Buffer.concat([
-      len,
-      Buffer.from(type, "ascii"),
-      data,
-      Buffer.alloc(4), // CRC not verified by the decoder
-    ]);
+    const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(pngCrc32(body));
+    return Buffer.concat([len, body, crc]);
   };
   const ihdr = (width, height, extra = 0) => {
     const data = Buffer.alloc(13 + extra);
@@ -664,6 +676,62 @@ test("double IHDR cannot bypass tile dimension validation", () => {
   assert.equal(pngPixelAt(longIhdr, 0, 0).ok, false);
   // The untouched tile still reads fine.
   assert.equal(hazardTilePixelAt(tile, 0, 0).ok, true);
+});
+
+test("corrupted or truncated PNG tiles fail closed, never read as not-colored", async () => {
+  const clear = makeTilePng([0, 0, 0, 0]); // transparent: not-colored
+  // The intact tile still reads as before.
+  assert.equal(hazardTilePixelAt(clear, 0, 0).ok, true);
+  assert.equal(pngPixelAt(PNG_2X2, 0, 0).ok, true);
+  // A flipped byte in the IHDR CRC, in IDAT data, or in the IEND CRC
+  // is a parse error, not a pixel.
+  const badIhdrCrc = Buffer.from(clear);
+  badIhdrCrc[8 + 8 + 13] ^= 0xff;
+  assert.equal(hazardTilePixelAt(badIhdrCrc, 0, 0).ok, false);
+  const idatAt = clear.indexOf("IDAT");
+  const badIdat = Buffer.from(clear);
+  badIdat[idatAt + 6] ^= 0xff;
+  assert.equal(hazardTilePixelAt(badIdat, 0, 0).ok, false);
+  const badIendCrc = Buffer.from(clear);
+  badIendCrc[badIendCrc.length - 1] ^= 0xff;
+  assert.equal(hazardTilePixelAt(badIendCrc, 0, 0).ok, false);
+  // Truncation inside the IEND CRC, or dropping IEND entirely, is
+  // likewise unknown, not not-colored.
+  assert.equal(
+    hazardTilePixelAt(clear.subarray(0, clear.length - 2), 0, 0).ok,
+    false,
+  );
+  assert.equal(
+    hazardTilePixelAt(clear.subarray(0, clear.length - 12), 0, 0).ok,
+    false,
+  );
+  // Downstream: a corrupted flood tile is a per-layer error (not
+  // not-colored), is not cached, and the intact tsunami layer still
+  // reports normally.
+  const cache = new HazardTileCache();
+  let floodCalls = 0;
+  const fetchFn = async (url) => {
+    if (url.includes("01_flood")) {
+      floodCalls++;
+      return new Response(badIdat, { status: 200 });
+    }
+    return new Response(clear, { status: 200 });
+  };
+  const opts = {
+    lat: 35.4657,
+    lon: 139.6223,
+    layers: ["flood-l2", "tsunami"],
+    fetchFn,
+    tileCache: cache,
+  };
+  const first = await getHazardAt(opts);
+  assert.equal(first.ok, true);
+  assert.equal(first.data.layers[0].status, "error");
+  assert.match(first.data.layers[0].error, /CRC mismatch/);
+  assert.equal(first.data.layers[1].status, "not-colored");
+  const second = await getHazardAt(opts);
+  assert.equal(second.ok, true);
+  assert.equal(floodCalls, 2); // error tile was not cached
 });
 
 test("getHazardAt fails closed per layer on wrong-dimension tiles and does not cache them", async () => {

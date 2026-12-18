@@ -454,6 +454,26 @@ export function landslideZoneForPixel(
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 const CHANNELS: Record<number, number> = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
 
+/** PNG CRC-32 table (polynomial 0xedb88320), built once. */
+const PNG_CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+/** CRC-32 over bytes[start..end), as PNG stores it after each chunk. */
+function pngCrc32(bytes: Uint8Array, start: number, end: number): number {
+  let crc = 0xffffffff;
+  for (let i = start; i < end; i++) {
+    crc = PNG_CRC_TABLE[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
 /**
  * Read one pixel from an 8-bit, non-interlaced PNG (the format the portal
  * serves: 256x256 RGBA, verified 2026-12-08). Supports color types
@@ -462,6 +482,12 @@ const CHANNELS: Record<number, number> = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
  * dimensions the PNG declares, so hazard tiles must go through
  * hazardTilePixelAt, which validates the dimensions first. Exported
  * for tests.
+ *
+ * Integrity: every chunk's CRC-32 (over chunk type + data, per the PNG
+ * specification) is verified before the chunk is used, and a complete
+ * IEND chunk is required. A tile whose bytes were corrupted or
+ * truncated in transit must fail closed as a parse error, never be
+ * read as a (possibly transparent, "not-colored") pixel.
  */
 export function pngPixelAt(
   bytes: Uint8Array,
@@ -481,6 +507,7 @@ export function pngPixelAt(
   let trns: Uint8Array | undefined;
   const idat: Uint8Array[] = [];
   let seenIhdr = false;
+  let seenIend = false;
   let offset = 8;
   while (offset + 8 <= bytes.length) {
     const length =
@@ -496,8 +523,17 @@ export function pngPixelAt(
       bytes[offset + 7],
     );
     const dataStart = offset + 8;
-    if (dataStart + length > bytes.length) {
+    if (dataStart + length + 4 > bytes.length) {
       return fail(`truncated PNG chunk ${type}`);
+    }
+    const storedCrc =
+      ((bytes[dataStart + length] << 24) |
+        (bytes[dataStart + length + 1] << 16) |
+        (bytes[dataStart + length + 2] << 8) |
+        bytes[dataStart + length + 3]) >>>
+      0;
+    if (pngCrc32(bytes, offset + 4, dataStart + length) !== storedCrc) {
+      return fail(`PNG chunk ${type} CRC mismatch`);
     }
     const data = bytes.subarray(dataStart, dataStart + length);
     if (offset === 8 && type !== "IHDR") {
@@ -525,10 +561,12 @@ export function pngPixelAt(
     } else if (type === "IDAT") {
       idat.push(data);
     } else if (type === "IEND") {
+      seenIend = true;
       break;
     }
-    offset = dataStart + length + 4; // skip CRC (not verified)
+    offset = dataStart + length + 4;
   }
+  if (!seenIend) return fail("PNG has no IEND chunk (truncated?)");
   const channels = CHANNELS[colorType];
   if (!width || !height || channels === undefined) {
     return fail(`unsupported PNG color type: ${colorType}`);

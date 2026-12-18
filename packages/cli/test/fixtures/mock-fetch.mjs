@@ -439,9 +439,19 @@ const QUAKES_V2 = [
 
 // --- Hazard tiles ---------------------------------------------------
 
-// Uniform-color 256x256 RGBA PNG (filter 0). CRCs are zeroed; the
-// decoder under test does not verify them (same approach as
-// packages/core/test/hazard.test.mjs).
+// Uniform-color 256x256 RGBA PNG (filter 0) with valid chunk CRCs,
+// like the tiles the portal serves (the decoder verifies them; same
+// approach as packages/core/test/hazard.test.mjs).
+function pngCrc32(buf) {
+  let crc = 0xffffffff;
+  for (const byte of buf) {
+    crc ^= byte;
+    for (let k = 0; k < 8; k++) {
+      crc = crc & 1 ? 0xedb88320 ^ (crc >>> 1) : crc >>> 1;
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
 function makeTilePng(rgba) {
   const width = 256;
   const height = 256;
@@ -455,12 +465,10 @@ function makeTilePng(rgba) {
   const chunk = (type, data) => {
     const len = Buffer.alloc(4);
     len.writeUInt32BE(data.length);
-    return Buffer.concat([
-      len,
-      Buffer.from(type, "ascii"),
-      data,
-      Buffer.alloc(4),
-    ]);
+    const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(pngCrc32(body));
+    return Buffer.concat([len, body, crc]);
   };
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
