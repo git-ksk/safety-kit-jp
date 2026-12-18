@@ -180,19 +180,68 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-/** Parse one probability attribute: official form is a "%.6f" string. */
+/**
+ * Parse one probability attribute. The official API form is a
+ * "%.6f" string (e.g. "0.999005", "1.000000"); a JSON number, a
+ * shorter decimal, surrounding whitespace or exponent notation is
+ * not the documented wire form and is refused, so a value like
+ * 0.0000001 can never be silently rounded to a displayed 0%.
+ */
 function parseProbability(raw: unknown): number | undefined {
-  let value: number;
-  if (typeof raw === "string") {
-    if (!/^\d+(\.\d+)?$/.test(raw.trim())) return undefined;
-    value = Number(raw);
-  } else if (typeof raw === "number") {
-    value = raw;
-  } else {
-    return undefined;
+  if (typeof raw !== "string") return undefined;
+  if (!/^(0\.\d{6}|1\.000000)$/.test(raw)) return undefined;
+  return Number(raw);
+}
+
+/**
+ * 250m meshcode: 10 digits (1st mesh 4, 2nd mesh 2 digits each
+ * 0-7, 3rd mesh 2, then half/quarter splits each 1-4). A trailing
+ * "N" marks old-datum codes in the official specification and is
+ * accepted; geometry containment below proves the mesh itself.
+ */
+const MESHCODE_RE = /^\d{4}[0-7]{2}\d{2}[1-4]{2}N?$/;
+
+/**
+ * The feature geometry must be the axis-aligned 250m mesh polygon
+ * containing the queried point. Coordinates are rounded to about
+ * 5 decimal places upstream, so containment allows 1e-5 degrees
+ * of slack (a boundary point must not fall outside its own mesh
+ * through rounding).
+ */
+function geometryContainsPoint(
+  geometry: unknown,
+  lat: number,
+  lon: number,
+): boolean {
+  if (!isRecord(geometry) || geometry.type !== "Polygon") return false;
+  const rings = geometry.coordinates;
+  if (!Array.isArray(rings) || rings.length !== 1) return false;
+  const ring = rings[0];
+  if (!Array.isArray(ring) || ring.length !== 5) return false;
+  const pts: Array<[number, number]> = [];
+  for (const pt of ring) {
+    if (
+      !Array.isArray(pt) || pt.length !== 2 ||
+      typeof pt[0] !== "number" || typeof pt[1] !== "number" ||
+      !Number.isFinite(pt[0]) || !Number.isFinite(pt[1])
+    ) return false;
+    pts.push([pt[0], pt[1]]);
   }
-  if (!Number.isFinite(value) || value < 0 || value > 1) return undefined;
-  return value;
+  if (pts[0][0] !== pts[4][0] || pts[0][1] !== pts[4][1]) return false;
+  const lons = pts.slice(0, 4).map((p) => p[0]);
+  const lats = pts.slice(0, 4).map((p) => p[1]);
+  const minLon = Math.min(...lons), maxLon = Math.max(...lons);
+  const minLat = Math.min(...lats), maxLat = Math.max(...lats);
+  // Axis-aligned rectangle: every corner on the bounds, and the
+  // 250m mesh extent (11.25s x 7.5s) within rounding slack.
+  if (!pts.slice(0, 4).every(
+    ([x, y]) => (x === minLon || x === maxLon) && (y === minLat || y === maxLat),
+  )) return false;
+  if (Math.abs(maxLon - minLon - 0.003125) > 2e-5) return false;
+  if (Math.abs(maxLat - minLat - 7.5 / 3600) > 2e-5) return false;
+  const slack = 1e-5;
+  return lon >= minLon - slack && lon <= maxLon + slack &&
+    lat >= minLat - slack && lat <= maxLat + slack;
 }
 
 export interface ExpectedSeismicQuery {
@@ -308,9 +357,31 @@ export function parseSeismicHazardResponse(
         `feature had no properties; probability is unknown, not 0%`,
     );
   }
+  // Envelope proof: this response must be the requested mesh in
+  // the requested CRS, not merely a plausible Success body. The
+  // request fixes epsg=4326. (Error bodies are handled above and
+  // never reach here; their features shape differs officially.)
+  if (doc.type !== "FeatureCollection") {
+    return fail("parse", "J-SHIS meshinfo type was not FeatureCollection");
+  }
+  const crs = isRecord(doc.crs) ? doc.crs : undefined;
+  const crsProps = crs && isRecord(crs.properties) ? crs.properties : undefined;
+  if (crs?.type !== "name" || crsProps?.name !== "urn:ogc:def:crs:EPSG:4326") {
+    return fail("parse", "J-SHIS meshinfo crs was not EPSG:4326");
+  }
+  if (!isRecord(feature) || feature.type !== "Feature") {
+    return fail("parse", "J-SHIS meshinfo feature type was not Feature");
+  }
+  if (!geometryContainsPoint(feature.geometry, lat, lon)) {
+    return fail(
+      "parse",
+      "J-SHIS meshinfo geometry was not the 250m mesh containing " +
+        `(${lat}, ${lon}); refusing another mesh's probabilities`,
+    );
+  }
   const meshcode = properties.meshcode;
-  if (typeof meshcode !== "string" || meshcode.trim().length === 0) {
-    return fail("parse", "J-SHIS meshinfo properties had no meshcode");
+  if (typeof meshcode !== "string" || !MESHCODE_RE.test(meshcode)) {
+    return fail("parse", "J-SHIS meshinfo properties had no valid meshcode");
   }
 
   const meta = doc.metaData;
@@ -326,7 +397,7 @@ export function parseSeismicHazardResponse(
       );
     }
   }
-  if (meta.meshcode !== undefined && meta.meshcode !== meshcode) {
+  if (meta.meshcode !== meshcode) {
     return fail(
       "parse",
       `J-SHIS metaData.meshcode ${JSON.stringify(meta.meshcode)} ` +
@@ -366,7 +437,7 @@ export function parseSeismicHazardResponse(
     {
       lat,
       lon,
-      meshcode: meshcode.trim(),
+      meshcode,
       version: expected.version,
       case: expected.case,
       eqcode: expected.eqcode,
