@@ -1913,3 +1913,37 @@ test("a status in another namespace cannot be treated as a drill", () => {
   assert.equal(unknown.ok, false);
   assert.equal(unknown.error.code, "warnings-identity-unverified");
 });
+
+
+test("official Headline geometry and opaque Item additions do not change the warning data", () => {
+  const xml = readFileSync(join(here, "fixtures", "warning-bulletin.xml"), "utf8");
+  const url = "https://example.invalid/bulletin.xml";
+  const eb = "http://xml.kishou.go.jp/jmaxml1/elementBasis1/";
+  const addition = "http://xml.kishou.go.jp/jmaxml1/addition1/";
+  const updated = xml.replace("</Area>", '<eb:Coordinate xmlns:eb="' + eb +
+    '" description="北緯45度 東経142度">+45.0+142.0/</eb:Coordinate></Area>')
+    .replace("</Item>", '<ext:Note xmlns:ext="' + addition + '">補足</ext:Note></Item>');
+  const expected = parseWarningBulletin(xml, url);
+  const result = parseWarningBulletin(updated, url);
+  assert.notEqual(updated, xml);
+  assert.equal(expected.ok, true);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.data, expected.data);
+  const bad = updated.replace("<ext:Note ", "<ext:Kind ").replace("</ext:Note>", "</ext:Kind>");
+  assert.equal(parseWarningBulletin(bad, url).error?.code, "warnings-identity-unverified");
+});
+
+test("extension namespaces cannot qualify the warning status or its clock", () => {
+  const xml = readFileSync(join(here, "fixtures", "warning-bulletin.xml"), "utf8");
+  const url = "https://example.invalid/bulletin.xml";
+  for (const domain of ["elementBasis1", "addition1"]) {
+    for (const [slot, start] of [["Status", "<Status>発表警報・注意報はなし"], ["DateTime", '<DateTime type="発表時刻"']]) {
+      const i = xml.indexOf(start);
+      assert.ok(i >= 0);
+      const scoped = xml.slice(0, i) + xml.slice(i)
+        .replace("<" + slot, '<ext:' + slot + ' xmlns:ext="http://xml.kishou.go.jp/jmaxml1/' + domain + '/"')
+        .replace("</" + slot + ">", "</ext:" + slot + ">");
+      assert.equal(parseWarningBulletin(scoped, url).error?.code, "warnings-identity-unverified");
+    }
+  }
+});

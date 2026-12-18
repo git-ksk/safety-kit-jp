@@ -739,3 +739,13 @@ test("a status in another namespace cannot be treated as a drill", () => {
   assert.equal(res.ok, false);
   assert.equal(res.error.code, "typhoon-identity-unverified");
 });
+
+
+test("official ProbabilityCircle BasePoint is elementBasis, not meteorology", () => {
+  const xml = bulletinXml();
+  assert.deepEqual(parseTyphoonBulletin(xml, url60).data?.forecasts[0].center, { lat: 31.7, lon: 130.5 });
+  const bad = xml.replace(/<jmx_eb:BasePoint [^>]*type="中心位置（度）"/u, '<BasePoint type="中心位置（度）"')
+    .replace("</jmx_eb:BasePoint>", "</BasePoint>");
+  assert.notEqual(bad, xml);
+  assert.equal(parseTyphoonBulletin(bad, url60).error?.code, "typhoon-identity-unverified");
+});
