@@ -257,16 +257,22 @@ export function readLegacyShortHeavyRainBulletin(xml: string, source: SourceInfo
     // The official 2011 sample has report time after transmission; do not require their order.
     // Row 18 prescribes both offices, as in the VPBS50 reader above.
     const offices = readJmaControlOffices(xml);
-    const editorialOffice = offices.editorial;
+    // Keep the historical display bound before normalizing the decoded
+    // text. Lexical padding was trimmed by parser, but a reference can
+    // decode to padding or a control character subsequently.
+    const officeSlot = Object.entries(ctl).find(([name]) =>
+      !name.startsWith("@_") && name.split(":").at(-1) === "EditorialOffice")?.[1];
+    const officeText = typeof officeSlot === "object" && officeSlot !== null
+      ? (officeSlot as Record<string, unknown>)["#text"] : officeSlot;
     if (ctl.Status !== "通常" || !timestamp(ctl.DateTime) || !ctl.DateTime.endsWith("Z") ||
         Date.parse(ctl.DateTime) > nowMs || !timestamp(head.ReportDateTime) || Date.parse(head.ReportDateTime) > nowMs ||
         !timestamp(head.TargetDateTime) || Date.parse(head.TargetDateTime) !== Date.parse(head.ReportDateTime) ||
-        !editorialOffice || !offices.publishing ||
+        !offices.editorial || !displayText(officeText) || !offices.publishing ||
         !legacyEventId(head.EventID, head.ReportDateTime) || typeof head.Serial !== "string" ||
         !/^[1-9]\d*$/u.test(head.Serial)) return bad("missing VPOA50 report metadata");
     const attribution = { ...source, publishedAt: head.ReportDateTime };
     const metadata: ReportHeader = { title: head.Title, eventId: head.EventID, serial: head.Serial,
-      issuedAt: head.ReportDateTime, transmittedAt: ctl.DateTime, editorialOffice, source: attribution };
+      issuedAt: head.ReportDateTime, transmittedAt: ctl.DateTime, editorialOffice: officeText.trim(), source: attribution };
     if (head.InfoType === "取消") return ok({ ...metadata, kind: "cancellation" }, attribution);
     const kind = head.InfoType === "発表" ? "published" : head.InfoType === "訂正" ? "correction" : null;
     const description = head.Headline?.Text;

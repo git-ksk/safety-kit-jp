@@ -446,3 +446,25 @@ test('wrong-namespace/duplicated EditorialOffice fails closed in both generation
     .replace('記録的短時間大雨', '線状降水帯発生').replace('記録雨', '線状降水帯');
   assert.equal(result(other).data.kind, 'not-record-short-heavy-rain');
 });
+
+test('legacy VPOA50 keeps editorial-office display text limits after QName validation', () => {
+  const oldSrc = { ...source, url: source.url.replace('VPBS50', 'VPOA50') };
+  const office = legacy.match(/<EditorialOffice>[^<]+<\/EditorialOffice>/)[0];
+  const qualified = (value) => '<jmx:EditorialOffice xmlns:jmx="http://xml.kishou.go.jp/jmaxml1/">' +
+    value + '</jmx:EditorialOffice>';
+  for (const infoType of ['発表', '取消']) {
+    const doc = legacy.replace('<InfoType>発表</InfoType>', '<InfoType>' + infoType + '</InfoType>');
+    const parse = (value) => readLegacyShortHeavyRainBulletin(doc.replace(office, qualified(value)), oldSrc, now);
+    const limit = '気'.repeat(240);
+    const accepted = parse(limit);
+    assert.equal(accepted.ok, true);
+    assert.equal(accepted.data.kind, infoType === '取消' ? 'cancellation' : 'published');
+    assert.equal(accepted.data.editorialOffice, limit);
+    assert.equal(parse('  ' + limit + '  ').data.editorialOffice, limit);
+    assert.equal(parse('気象\n<![CDATA[台]]>').data.editorialOffice, '気象台');
+    for (const invalid of [limit + '気', limit + '&#x20;', '&#xA;気象台',
+      '気象台&#x9;', '気象\n台', '気象\t台', '気象&#x7F;台']) {
+      assert.equal(parse(invalid).ok, false, JSON.stringify(invalid));
+    }
+  }
+});
