@@ -548,6 +548,14 @@ test("Q-01 slice 81: iLvl 0 kept but never auto-selected; -1 is coordinate-unkno
   assert.equal(normal.data.caution, undefined);
   const fragment = (wire) => wire.match(/<candidate>.*?<\/candidate>/)[0];
   for (const reverse of [false, true]) {
+    const omitted = fragment(xml(5)).replace("<iLvl>5</iLvl>", "");
+    const duplicateUnknown = [fragment(xml(0)), omitted];
+    if (reverse) duplicateUnknown.reverse();
+    const unknownWithOmission = parseGeocodeResponse(
+      xml(5).replace(fragment(xml(5)), duplicateUnknown.join("")), query, CSIS_GEOCODING_HOME_URL);
+    assert.equal(unknownWithOmission.ok, true);
+    assert.equal(unknownWithOmission.data.selection.kind, "ambiguous");
+    assert.equal(unknownWithOmission.data.candidates[0].level, 0);
     for (const differentCoordinates of [false, true]) {
       const candidates = [fragment(xml(5)), fragment(xml(0, differentCoordinates ? "139.63" : "139.6223"))];
       if (reverse) candidates.reverse();

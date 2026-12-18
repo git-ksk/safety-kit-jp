@@ -500,9 +500,11 @@ function parseGeocodeResponseInner(
     const key = `${candidate.title}\0${candidate.lat}\0${candidate.lon}`;
     const existing = seen.get(key);
     if (existing !== undefined) {
-      // Same title and coordinates are one place. Prefer the known level,
-      // regardless of upstream ordering.
-      if (candidates[existing].level === 0 && candidate.level !== 0) {
+      // Same title and coordinates are one place. Prefer an explicit
+      // known level, then an explicit unknown level, then omitted.
+      const rank = (level: number | undefined): number =>
+        level === undefined ? 0 : level === 0 ? 1 : 2;
+      if (rank(candidate.level) > rank(candidates[existing].level)) {
         candidates[existing] = candidate;
       }
       continue;
