@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { QUAKE_TSUNAMI_KINDS } from "../dist/index.js";
+import {
+  QUAKE_FOREIGN_TSUNAMI_KINDS,
+  QUAKE_TSUNAMI_KINDS,
+} from "../dist/index.js";
 import { parseQuakes } from "../dist/quakes.js";
 
 const url = "https://api.p2pquake.net/v2/jma/quake?limit=10";
@@ -92,5 +95,78 @@ test("parseQuakes keeps integer depths and reads fractional depths as unknown", 
     // The rest of the report is unaffected.
     assert.equal(res.data[0].magnitude, 5.1, String(bad));
     assert.equal(res.data[0].hypocenterName, "岩手県沖", String(bad));
+  }
+});
+
+test("parseQuakes keeps every official foreignTsunami value, independent of domestic", () => {
+  assert.deepEqual([...QUAKE_FOREIGN_TSUNAMI_KINDS], [
+    "None",
+    "Unknown",
+    "Checking",
+    "NonEffectiveNearby",
+    "WarningNearby",
+    "WarningPacific",
+    "WarningPacificWide",
+    "WarningIndian",
+    "WarningIndianWide",
+    "Potential",
+  ]);
+  const docForeign = (foreignTsunami, domesticTsunami = "None") =>
+    JSON.stringify([
+      {
+        earthquake: {
+          time: "2026/12/18 12:00:00",
+          maxScale: -1,
+          domesticTsunami,
+          ...(foreignTsunami !== undefined ? { foreignTsunami } : {}),
+        },
+        issue: { type: "Foreign" },
+      },
+    ]);
+  for (const kind of QUAKE_FOREIGN_TSUNAMI_KINDS) {
+    const res = parseQuakes(docForeign(kind), url);
+    assert.equal(res.ok, true, kind);
+    assert.equal(res.data[0].foreignTsunami, kind, kind);
+    // The domestic axis is untouched: overseas possibility must not
+    // rewrite it, and domestic "None" must not hide the overseas one.
+    assert.equal(res.data[0].tsunami, "None", kind);
+  }
+  // Edge whitespace trims as with the domestic value.
+  const trimmed = parseQuakes(docForeign(" WarningPacificWide\n"), url);
+  assert.equal(trimmed.data[0].foreignTsunami, "WarningPacificWide");
+});
+
+test("parseQuakes reads unrecognized foreignTsunami as unknown, never as None", () => {
+  const docForeign = (foreignTsunami) =>
+    JSON.stringify([
+      {
+        earthquake: {
+          time: "2026/12/18 12:00:00",
+          maxScale: 50,
+          domesticTsunami: "Watch",
+          ...(foreignTsunami !== undefined ? { foreignTsunami } : {}),
+        },
+      },
+    ]);
+  for (const bad of [
+    "Warning", // domestic-only value: not an overseas assessment
+    "NonEffective", // domestic-only value
+    "warningPacific", // case drift
+    "Warning\nPacific", // raw upstream text must not reach logs
+    "",
+    "   ",
+    123,
+    null,
+    true,
+    {},
+    [],
+    undefined, // missing field
+  ]) {
+    const res = parseQuakes(docForeign(bad), url);
+    assert.equal(res.ok, true, String(bad));
+    assert.equal(res.data.length, 1, String(bad));
+    assert.equal(res.data[0].foreignTsunami, undefined, String(bad));
+    // The domestic assessment still stands on its own.
+    assert.equal(res.data[0].tsunami, "Watch", String(bad));
   }
 });

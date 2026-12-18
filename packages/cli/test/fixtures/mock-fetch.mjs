@@ -400,11 +400,12 @@ function typhoonScenario() {
 
 // --- P2P quakes -----------------------------------------------------
 
-function quake(time, maxScale, name, magnitude, depth, domesticTsunami = "None") {
+function quake(time, maxScale, name, magnitude, depth, domesticTsunami = "None", foreignTsunami) {
   return {
     code: 551,
     earthquake: {
       domesticTsunami,
+      ...(foreignTsunami !== undefined ? { foreignTsunami } : {}),
       hypocenter: { depth, latitude: 35.4, longitude: 139.6, magnitude, name },
       maxScale,
       time,
@@ -426,8 +427,8 @@ const QUAKES_TSUNAMI = [
   quake("2026/12/09 04:00:00", 30, "千葉県沖", 4.0, 70, "Unknown"),
   // Schema drift: an unrecognized assessment must read as unknown,
   // never as no tsunami concern.
-  quake("2026/12/09 03:00:00", 30, "神奈川県沖", 4.0, 80, "MajorWarning"),
-  { ...quake("2026/12/09 02:00:00", 20, "静岡県沖", 3.5, 0, "None"), issue: { type: "Foreign" } },
+  quake("2026/12/09 03:00:00", 30, "神奈川県沖", 4.0, 80, "MajorWarning", "Warning\nPacific"),
+  { ...quake("2026/12/09 02:00:00", 20, "静岡県沖", 3.5, 0, "None", "WarningPacificWide"), issue: { type: "Foreign" } },
   quake("2026/12/09 01:00:00", 20, "制御\n文字", 3.5, 90, "No\nne"),
 ];
 

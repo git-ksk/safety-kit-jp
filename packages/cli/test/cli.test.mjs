@@ -859,9 +859,14 @@ test("quakes always shows the tsunami assessment, unknown included", () => {
   assert.match(r.stdout, /千葉県沖.*不明（津波なしではありません）/);
   assert.match(r.stdout, /神奈川県沖.*不明（津波なしではありません）/);
   assert.match(r.stdout, /静岡県沖.*ごく浅い.*遠地地震.*報告時点の国内津波区分: 津波の心配なしとされた報告/);
+  // Domestic "no concern" must not hide the overseas assessment,
+  // and an unrecognized overseas value reads as unknown, not raw.
+  assert.match(r.stdout, /静岡県沖.*報告時点の海外津波区分: 太平洋の広域で津波の可能性/);
+  assert.match(r.stdout, /神奈川県沖.*報告時点の海外津波区分: 不明（津波なしではありません）/);
+  assert.match(r.stdout, /岩手県沖.*報告時点の海外津波区分: 不明（津波なしではありません）/);
   assert.match(r.stdout, /01:00:00.*不明（津波なしではありません）/);
   assert.match(r.stdout, /現在の国内津波情報は「tsunami」/);
-  assert.doesNotMatch(r.stdout, /MajorWarning|発表されています|深さ0km|制御|文字/);
+  assert.doesNotMatch(r.stdout, /MajorWarning|WarningPacific(?!Wide)|発表されています|深さ0km|制御|文字/);
   const json = run(["quakes", "--json"], { scenario: "quakes-tsunami" });
   assert.equal(json.status, 0, json.stderr);
   const rows = JSON.parse(json.stdout).data;
@@ -869,6 +874,9 @@ test("quakes always shows the tsunami assessment, unknown included", () => {
   assert.equal(rows[6].depthKm, 0);
   assert.equal(rows[7].hypocenterName, "制御\n文字");
   assert.equal(Object.hasOwn(rows[7], "tsunami"), false);
+  assert.equal(rows[6].foreignTsunami, "WarningPacificWide");
+  assert.equal(Object.hasOwn(rows[0], "foreignTsunami"), false);
+  assert.equal(Object.hasOwn(rows[5], "foreignTsunami"), false);
 });
 
 test("quakes --min-scale accepts 震度 and P2P scale values; --limit reaches the API", () => {
