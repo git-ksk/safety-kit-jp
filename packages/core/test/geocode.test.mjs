@@ -546,6 +546,18 @@ test("Q-01 slice 81: iLvl 0 kept but never auto-selected; -1 is coordinate-unkno
   assert.equal(normal.ok, true);
   assert.equal(normal.data.selection.kind, "exact");
   assert.equal(normal.data.caution, undefined);
+  const fragment = (wire) => wire.match(/<candidate>.*?<\/candidate>/)[0];
+  for (const reverse of [false, true]) {
+    for (const differentCoordinates of [false, true]) {
+      const candidates = [fragment(xml(5)), fragment(xml(0, differentCoordinates ? "139.63" : "139.6223"))];
+      if (reverse) candidates.reverse();
+      const body = xml(5).replace(fragment(xml(5)), candidates.join(""));
+      const pair = parseGeocodeResponse(body, query, CSIS_GEOCODING_HOME_URL);
+      assert.equal(pair.ok, true);
+      assert.equal(pair.data.selection.kind, differentCoordinates ? "ambiguous" : "exact");
+      if (!differentCoordinates) assert.equal(pair.data.selection.candidate.level, 5);
+    }
+  }
   // Non-integer iConf/iLvl spellings and missing geodetic refuse.
   for (const bad of [
     xml(5).replace("<iConf>5</iConf>", "<iConf>5.0</iConf>"),

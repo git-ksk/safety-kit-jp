@@ -2170,7 +2170,7 @@ export async function main(
         .map((l) => l.labelJa)
         .join("、");
       console.log(
-        `注意: ${res.data.summary.judgedLayers.length === 0 ? "全レイヤー" : "一部レイヤー"}は判定できませんでした（不明であり安全ではありません）: ${names}`,
+        `注意: ${res.data.summary.judgedLayers.length === 0 ? "全レイヤー" : "一部レイヤー"}は判定できませんでした（不明であり、安全を意味しません）: ${names}`,
       );
     }
     for (const l of res.data.layers) {

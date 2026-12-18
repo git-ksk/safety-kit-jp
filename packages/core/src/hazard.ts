@@ -849,8 +849,9 @@ export interface HazardAtPoint {
    * `layers` to notice a partial unknown: `unknownLayers` are the
    * requested layers that could not be judged (no-tile or error —
    * unknown, never safe), `judgedLayers` the rest.
-   * `partialUnknown` is true when at least one requested layer is
-   * unknown while the overall result is still ok.
+   * `partialUnknown` is true when at least one layer was judged
+   * and at least one is unknown. All requested layers are unknown
+   * when judgedLayers is empty and unknownLayers is non-empty.
    */
   summary: {
     judgedLayers: HazardLayerId[];

@@ -257,6 +257,16 @@ export function selectGeocodeCandidate(
 ): GeocodeSelection {
   const q = normalizeAddressForMatch(query);
   const querySuffixes = explicitAddressSuffixes(query);
+  // A coordinate at an unknown address level cannot itself be autoselected,
+  // but a plausible alternative must not be erased from the ambiguity check.
+  const hasPlausibleUnknownLevel = candidates.some((c) => {
+    if (c.level !== 0) return false;
+    const title = normalizeAddressForMatch(c.title);
+    const suffixes = explicitAddressSuffixes(c.title);
+    return (title === q && suffixesCompatible(querySuffixes, suffixes)) ||
+      isSafeContainment(q, title, querySuffixes, suffixes);
+  });
+  if (hasPlausibleUnknownLevel) return { kind: "ambiguous", candidates };
   const exact = candidates.filter(
     (c) =>
       c.level !== 0 &&
@@ -453,7 +463,7 @@ function parseGeocodeResponseInner(
     return fail("not-found", "no geocoding candidate found for the queried address");
   }
   const candidates: GeocodeCandidate[] = [];
-  const seen = new Set<string>();
+  const seen = new Map<string, number>();
   let coordinateUnknown = 0;
   for (const block of blocks) {
     const address = singletonText(block, "address");
@@ -488,8 +498,16 @@ function parseGeocodeResponseInner(
       title, lat, lon, ...(level !== undefined ? { level } : {}),
     };
     const key = `${candidate.title}\0${candidate.lat}\0${candidate.lon}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
+    const existing = seen.get(key);
+    if (existing !== undefined) {
+      // Same title and coordinates are one place. Prefer the known level,
+      // regardless of upstream ordering.
+      if (candidates[existing].level === 0 && candidate.level !== 0) {
+        candidates[existing] = candidate;
+      }
+      continue;
+    }
+    seen.set(key, candidates.length);
     candidates.push(candidate);
   }
   if (candidates.length === 0) {
