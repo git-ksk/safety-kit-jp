@@ -59,8 +59,8 @@ export type QuakeCorrectKind = (typeof QUAKE_CORRECT_KINDS)[number];
 /**
  * Domestic tsunami assessments (earthquake.domesticTsunami) in the
  * P2P specification: None / Unknown / Checking / NonEffective /
- * Watch / Warning. "Warning" here does not distinguish 大津波警報
- * from 津波警報. Anything else is schema drift, not an assessment:
+ * Watch / Warning. "Warning" means a tsunami forecast of unknown
+ * category, not proof of a current warning or advisory. Anything else is schema drift, not an assessment:
  * it must never be read as "None" (no tsunami concern).
  */
 export const QUAKE_TSUNAMI_KINDS = [
@@ -87,10 +87,11 @@ export interface Quake {
   maxScaleLabel: string;
   /**
    * Domestic tsunami assessment (earthquake.domesticTsunami), only
-   * when it is one of QUAKE_TSUNAMI_KINDS. Undefined means unknown
+   * when it is one of QUAKE_TSUNAMI_KINDS. It is report-specific and
+   * neither a current status nor an overseas assessment. Undefined means unknown
    * or unrecognized — never "no tsunami concern".
    */
-  tsunami?: QuakeTsunamiKind;
+  tsunami?: string;
   /**
    * Kind of this report (issue.type), if recognized. A missing hypocenter
    * is not a reported location.
@@ -231,19 +232,9 @@ export function parseQuakes(jsonText: string, sourceUrl: string): Result<Quake[]
     // upstream text into notifications and logs, and never as
     // "None". The report itself is kept: dropping the whole quake
     // over an unrecognized assessment would hide the shaking.
-    // A hypocenter name is a place name, never multi-line text.
-    // Control characters (including newlines and Unicode line
-    // separators) would let upstream text forge extra lines in
-    // notifications and logs, so such a name is unknown
-    // (undefined); the quake, its coordinates and its tsunami
-    // assessment are kept. Ordinary names — kanji, spaces, ・,
-    // parentheses — pass unchanged apart from trimming.
-    const hypocenterNameRaw = nonEmpty(eq.hypocenter?.name);
-    const hypocenterName =
-      hypocenterNameRaw !== undefined &&
-      !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(hypocenterNameRaw)
-        ? hypocenterNameRaw
-        : undefined;
+    // Preserve the previous whitespace normalization at the edges.
+    // Only the canonical token is exposed; internal controls cannot
+    // match any enum value.
     const tsunamiRaw = nonEmpty(eq.domesticTsunami);
     const tsunami = (QUAKE_TSUNAMI_KINDS as readonly string[]).includes(
       tsunamiRaw ?? "",
@@ -256,7 +247,7 @@ export function parseQuakes(jsonText: string, sourceUrl: string): Result<Quake[]
         : undefined;
     reports.push({
       time,
-      hypocenterName,
+      hypocenterName: nonEmpty(eq.hypocenter?.name),
       magnitude: finiteIn(eq.hypocenter?.magnitude, 0, Number.MAX_VALUE),
       // Depth is an integer number of km in the specification
       // (0 = ごく浅い, -1 = unknown, dropped by the range check).
@@ -264,7 +255,8 @@ export function parseQuakes(jsonText: string, sourceUrl: string): Result<Quake[]
       // round or display as-is.
       depthKm:
         Number.isInteger(eq.hypocenter?.depth) &&
-        (eq.hypocenter.depth as number) >= 0
+        (eq.hypocenter.depth as number) >= 0 &&
+        (eq.hypocenter.depth as number) <= 0x7fffffff
           ? (eq.hypocenter.depth as number)
           : undefined,
       lat: finiteIn(eq.hypocenter?.latitude, -90, 90),

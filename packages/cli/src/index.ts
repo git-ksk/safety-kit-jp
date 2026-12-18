@@ -1894,29 +1894,27 @@ export async function main(
     // The tsunami assessment is always shown, including unknown:
     // omitting it would let a tsunami warning hide behind a quiet
     // shaking report, and "no mention" must not read as "no tsunami".
-    const tsunamiLabels: Record<string, string> = {
-      Warning:
-        "津波警報・注意報が発表されています" +
-        "（大津波警報か津波警報か・対象沿岸はこの情報では分かりません）",
-      Watch: "津波注意報が発表されています",
-      Checking: "津波の有無は確認中です（不明。津波なしではありません）",
-      NonEffective:
-        "若干の海面変動が予想されています（津波警報・注意報ではありません）",
-      None: "津波の心配はないと発表されています",
-    };
     for (const q of res.data) {
+      const displayName = q.hypocenterName && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(q.hypocenterName)
+        ? q.hypocenterName : "";
       const issueLabel = q.issueType ? issueLabels[q.issueType] : undefined;
       const tsunamiLabel =
-        (q.tsunami !== undefined && tsunamiLabels[q.tsunami]) ||
-        "津波情報は不明です（津波なしではありません）";
+        q.tsunami === "Warning" ? "津波予報あり（種類・対象沿岸不明）" :
+        q.tsunami === "Watch" ? "津波注意報" :
+        q.tsunami === "Checking" ? "確認中（津波なしではありません）" :
+        q.tsunami === "NonEffective" ? "若干の海面変動の見込み" :
+        q.tsunami === "None" ? "津波の心配なしとされた報告" :
+        "不明（津波なしではありません）";
       console.log(
-        `- ${q.time} ${q.maxScaleLabel} ${q.hypocenterName ?? ""}` +
+        `- ${q.time} ${q.maxScaleLabel} ${displayName}` +
           (q.magnitude !== undefined ? ` M${q.magnitude}` : "") +
-          (q.depthKm !== undefined ? ` 深さ${q.depthKm}km` : "") +
+          (q.depthKm === 0 ? " 深さ: ごく浅い" :
+            q.depthKm !== undefined ? ` 深さ${q.depthKm}km` : "") +
           (issueLabel ? `（${issueLabel}）` : "") +
-          ` / ${tsunamiLabel}`,
+          ` / 報告時点の国内津波区分: ${tsunamiLabel}`,
       );
     }
+    console.log("現在の国内津波情報は「tsunami」コマンドまたは気象庁で確認してください。");
     printFooter(res.source, quiet);
     return 0;
   }

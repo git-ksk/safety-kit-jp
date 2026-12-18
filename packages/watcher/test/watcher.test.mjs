@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { parseQuakes } from "../../core/dist/quakes.js";
 import { parseWarningBulletin } from "../../core/dist/warnings.js";
 import { getWarnings, getTsunami, getTyphoons } from "@safety-kit-jp/core";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
@@ -24,6 +25,7 @@ import {
   parseRegisteredPlace,
   parseState,
   pollOnce as pollOnceRaw,
+  quakeKey,
   resolveIntervalSec,
   saveStateFile,
   sendTestNotification,
@@ -245,7 +247,7 @@ test("quake metadata does not rebaseline persisted physical keys, replay old ale
   assert.equal(recovered.configChanged, false);
   assert.deepEqual(recovered.events.map(e => e.kind), ["quake-new"]);
   assert.equal(recovered.events[0].urgency, "critical");
-  assert.match(recovered.events[0].body, /相模湾.*津波警報/);
+  assert.match(recovered.events[0].body, /相模湾.*報告時点の国内津波区分: 津波予報あり/);
   assert.equal(sent.length, 1);
   assert.equal((await run(recovered.nextState, okQuakes([newReport, oldReportWithMetadata]))).events.length, 0);
 });
@@ -2143,8 +2145,8 @@ test("tsunami: assessment floors urgency and is shown in the body", () => {
     )[0];
   const warning = quakeWith("Warning");
   assert.equal(warning.urgency, "critical");
-  assert.match(warning.body, /津波警報・注意報が発表されています/);
-  assert.match(warning.body, /大津波警報か津波警報かの区別/);
+  assert.match(warning.body, /報告時点の国内津波区分: 津波予報あり（種類・対象沿岸・到達予想時刻不明/);
+  assert.match(warning.body, /現在の状況は気象庁/);
   assert.equal(quakeWith("Watch").urgency, "normal");
   assert.match(quakeWith("Watch").body, /津波注意報/);
   for (const t of ["Checking", "Unknown", undefined, "SomethingNew"]) {
@@ -2153,10 +2155,45 @@ test("tsunami: assessment floors urgency and is shown in the body", () => {
     assert.match(e.body, /津波なしではありません/, String(t));
   }
   assert.equal(quakeWith("None").urgency, "quiet");
-  assert.match(quakeWith("None").body, /津波の心配はない/);
+  assert.match(quakeWith("None").body, /報告時点の国内津波区分: 津波の心配なしとされた報告/);
   assert.equal(quakeWith("NonEffective").urgency, "quiet");
   assert.match(quakeWith("NonEffective").body, /若干の海面変動/);
   assert.equal(quakeWith("None", 45).urgency, "critical");
+});
+
+test("quake presentation does not change persisted or legacy identity", () => {
+  const q = { ...quake1, hypocenterName: "制御\n文字", depthKm: 0, tsunami: "None" };
+  const prev = snapshotState([], [q]);
+  const saved = JSON.parse(JSON.stringify(prev));
+  assert.deepEqual(diffState(saved, [], [q], sources), []);
+  const legacy = { ...saved, quakes: [quakeKey(q)] };
+  assert.deepEqual(diffState(legacy, [], [q], sources), []);
+  const upgraded = diffState(saved, [], [{ ...q, tsunami: "Warning" }], sources);
+  assert.equal(upgraded.length, 1);
+  assert.equal(upgraded[0].urgency, "critical");
+  assert.doesNotMatch(upgraded[0].title + upgraded[0].body, /制御|文字|深さ0km/);
+  assert.match(upgraded[0].body, /ごく浅い/);
+});
+
+test("quake normalization preserves old revisions and recognizes a real upgrade", () => {
+  const row = (domesticTsunami) => {
+    const result = parseQuakes(JSON.stringify([{ earthquake: {
+      time: "2026/12/09 00:00:00", maxScale: 30, domesticTsunami,
+      hypocenter: { name: "相模湾" },
+    } }]), quakeSource.url);
+    assert.equal(result.ok, true);
+    return result.data[0];
+  };
+  for (const value of ["None", "NonEffective", "Watch", "Warning"]) {
+    const old = row(value);
+    const prev = JSON.parse(JSON.stringify(snapshotState([], [old])));
+    assert.deepEqual(diffState(prev, [], [row("\n" + value + "\t")], sources), []);
+    if (value !== "Warning") {
+      const events = diffState(prev, [], [row("Warning")], sources);
+      assert.equal(events.length, 1);
+      assert.equal(events[0].urgency, "critical");
+    }
+  }
 });
 
 test("quake revision: upgrade re-notifies, unchanged/downgrade do not", () => {

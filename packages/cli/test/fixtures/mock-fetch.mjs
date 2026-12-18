@@ -427,7 +427,8 @@ const QUAKES_TSUNAMI = [
   // Schema drift: an unrecognized assessment must read as unknown,
   // never as no tsunami concern.
   quake("2026/12/09 03:00:00", 30, "神奈川県沖", 4.0, 80, "MajorWarning"),
-  quake("2026/12/09 02:00:00", 20, "静岡県沖", 3.5, 90, "None"),
+  { ...quake("2026/12/09 02:00:00", 20, "静岡県沖", 3.5, 0, "None"), issue: { type: "Foreign" } },
+  quake("2026/12/09 01:00:00", 20, "制御\n文字", 3.5, 90, "No\nne"),
 ];
 
 const QUAKES_V2 = [
