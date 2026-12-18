@@ -6279,7 +6279,12 @@ export interface PollOptions {
    * and degrades to a partial cycle once a baseline exists.
    */
   municipality?: string;
-  /** Minimum P2P scale value for quakes (30=震度3, 45=震度5弱,...). */
+  /**
+   * Minimum P2P scale value for quakes (30=震度3, 45=震度5弱,...).
+   * Values between real intensities keep their legacy threshold
+   * meaning (46 = 震度5強以上); above 70 (震度7, the maximum scale
+   * value) is a configuration error, never a silent no-quake filter.
+   */
   minScale?: number;
   /**
    * Registered places: notify only events related to a place,
@@ -6692,6 +6697,23 @@ function validatePollOptions(options: PollOptions): string | null {
     (typeof options.minScale !== "number" || !Number.isFinite(options.minScale))
   ) {
     return `minScale must be a finite number, got ${options.minScale}`;
+  }
+  if (options.minScale !== undefined && options.minScale > 70) {
+    // 70 (震度7) is the maximum P2P scale value; a larger threshold
+    // can never match, so every quake notification -- including
+    // 震度7 and unknown-intensity reports -- would be silently
+    // suppressed while cycles report success. The CLI already
+    // refuses this; the library entry must not be weaker. Values
+    // at or below 70, including legacy in-between thresholds such
+    // as 46, keep their existing meaning, and a stored state whose
+    // recorded config exceeds 70 stays readable (parseState is
+    // unchanged) so fixing the option re-baselines instead of
+    // losing the state.
+    return (
+      `minScale must be at most 70 (the maximum P2P scale value, ` +
+      `震度7); a larger threshold can never match and would ` +
+      `silently suppress every quake notification, got ${options.minScale}`
+    );
   }
   if (options.places !== undefined) {
     const invalid = validatePlaces(options.places);

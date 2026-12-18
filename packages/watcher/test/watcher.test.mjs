@@ -1747,18 +1747,41 @@ test("quake window: overlap, non-full window, and baseline are not gaps", async 
 
 test("pollOnce: invalid minScale/quakeLimit fails closed, state unchanged", async () => {
   const prev = snapshotState([heavyRain], [quake1]);
-  for (const extra of [{ minScale: Number.NaN }, { quakeLimit: Number.NaN }]) {
+  for (const extra of [
+    { minScale: Number.NaN },
+    // Above 70 (震度7, the maximum P2P scale value) can never match:
+    // accepting it would silently suppress every quake notification
+    // while cycles report success. Refuse before any fetch, like
+    // the CLI already does.
+    { minScale: 71 },
+    { minScale: 999 },
+    { quakeLimit: Number.NaN },
+  ]) {
     const outcome = await pollOnce({
       prev,
       sinks: [createStdoutSink(() => assert.fail("must not notify"))],
-      fetchWarnings: okWarnings([]),
-      fetchQuakes: okQuakes([quake2]),
+      fetchWarnings: () => assert.fail("must not fetch"),
+      fetchQuakes: () => assert.fail("must not fetch"),
       log: () => {},
       ...extra,
     });
     assert.equal(outcome.status, "fetch-failed");
     assert.equal(outcome.nextState, prev);
     assert.match(outcome.errors[0], /invalid configuration/);
+  }
+  // The maximum itself and legacy in-between thresholds (46 =
+  // 震度5強以上) keep working exactly as before.
+  for (const minScale of [70, 46]) {
+    const outcome = await pollOnce({
+      prev,
+      sinks: [createStdoutSink(() => {})],
+      fetchWarnings: okWarnings([]),
+      fetchQuakes: okQuakes([quake2]),
+      log: () => {},
+      minScale,
+    });
+    assert.equal(outcome.status, "ok", `minScale ${minScale}`);
+    assert.deepEqual(outcome.errors, []);
   }
 });
 
