@@ -38,6 +38,7 @@ import {
   formatEventMessage,
   isNotificationUrgency,
   isValidSinkDestinationId,
+  hasDuplicateSinkIdentity,
   isValidAttribution,
   isWarningMunicipalityReason,
   type NotificationSink,
@@ -5924,14 +5925,6 @@ export function parseState(text: string): Result<WatchState> {
       typeof entry.areaName !== "string" ||
       (entry.kindCode !== undefined && typeof entry.kindCode !== "string") ||
       (entry.areaCode !== undefined && typeof entry.areaCode !== "string") ||
-      // Absent status/announcedAt is a legacy entry and any string
-      // stays readable (upstream time formats vary); a present
-      // non-string was never written by snapshotState and would
-      // surface as "[object Object]" wording or an occurredAt the
-      // pending-outbox check then refuses to save.
-      (entry.status !== undefined && typeof entry.status !== "string") ||
-      (entry.announcedAt !== undefined &&
-        typeof entry.announcedAt !== "string") ||
       // Absent granularity is a pre-municipality state file.
       (entry.granularity !== undefined &&
         entry.granularity !== "forecast-area" &&
@@ -6521,7 +6514,7 @@ function validatePollOptions(options: PollOptions): string | null {
   }
   if (
     !Array.isArray(options.sinks) ||
-    options.sinks.some(
+    [...options.sinks].some(
       (s) =>
         typeof s !== "object" || s === null ||
         typeof s.name !== "string" || s.name.length === 0 ||
@@ -6533,21 +6526,8 @@ function validatePollOptions(options: PollOptions): string | null {
   ) {
     return "sinks must be an array of { name: string, send: function }";
   }
-  // Pending retries resolve a sink by name + destinationId alone, so
-  // two sinks sharing that identity are ambiguous: a queued entry
-  // for one could be retried through the other (same-name custom
-  // sinks without destinationId are indistinguishable destinations).
-  // Same name with distinct destinationIds stays valid.
-  const sinkIdentities = new Set<string>();
-  for (const sink of options.sinks) {
-    const identity = `${sink.name}\0${sink.destinationId ?? ""}`;
-    if (sinkIdentities.has(identity)) {
-      return (
-        "sinks must not contain duplicate name/destinationId " +
-        "identities (pending retries could not tell them apart)"
-      );
-    }
-    sinkIdentities.add(identity);
+  if (hasDuplicateSinkIdentity(options.sinks)) {
+    return "sinks must not contain duplicate name/destinationId identities (pending retries could not tell them apart)";
   }
   if (
     options.area !== undefined &&

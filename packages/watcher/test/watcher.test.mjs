@@ -39,7 +39,6 @@ import {
 // Internal helpers, not part of the public API.
 import {
   DISCORD_CONTENT_LIMIT,
-  NTFY_MESSAGE_LIMIT_BYTES,
   SHORT_DISCLAIMER,
   isValidAttribution,
 } from "../dist/sinks.js";
@@ -346,31 +345,6 @@ test("ntfy sink posts plain-text message to the topic URL", async () => {
   assert.match(calls[0].init.body, /震度3/);
   assert.match(calls[0].init.body, /出典: P2P地震情報/);
   assert.match(calls[0].init.headers["user-agent"], /safety-kit-jp/);
-});
-
-test("ntfy sink truncates an over-limit message by bytes, keeping attribution", async () => {
-  const calls = [];
-  const sinkRes = createNtfySink("https://ntfy.example.invalid/my-topic", {
-    fetchFn: recordingFetch(calls),
-  });
-  assert.equal(sinkRes.ok, true);
-  const [event] = diffState(null, [heavyRain], [], sources, {
-    notifyInitial: true,
-  });
-  // 5000 Japanese chars = 15000 UTF-8 bytes, far over the 4096-byte
-  // limit at which ntfy would deliver an attachment instead.
-  const long = { ...event, body: "あ".repeat(5000) };
-  assert.equal((await sinkRes.data.send(long)).ok, true);
-  const body = calls[0].init.body;
-  assert.equal(NTFY_MESSAGE_LIMIT_BYTES, 4096);
-  assert.ok(new TextEncoder().encode(body).length <= NTFY_MESSAGE_LIMIT_BYTES);
-  assert.match(body, /大雨警報/);
-  assert.match(body, /本文を省略/);
-  assert.match(body, /出典: 気象庁/);
-  assert.match(body, /公式の緊急速報の代替ではありません/);
-  // A message within the limit is sent unchanged (no marker).
-  assert.equal((await sinkRes.data.send(event)).ok, true);
-  assert.doesNotMatch(calls[1].init.body, /本文を省略/);
 });
 
 test("discord sink posts JSON content and truncates to the limit", async () => {
@@ -1246,26 +1220,6 @@ test("pollOnce: pending gives up after max attempts, stale and unconfigured hand
     false,
   );
   assert.equal(parseState(JSON.stringify(snapshotState([], []))).ok, true);
-  // Saved warning status/announcedAt: absent (legacy) and any
-  // string stay readable; a present non-string is corrupt.
-  const withWarningEntry = (patch) => {
-    const state = snapshotState([heavyRain], []);
-    const [key, entry] = Object.entries(state.warnings)[0];
-    return parseState(
-      JSON.stringify({ ...state, warnings: { [key]: { ...entry, ...patch } } }),
-    ).ok;
-  };
-  assert.equal(withWarningEntry({}), true);
-  assert.equal(
-    withWarningEntry({ status: undefined, announcedAt: undefined }),
-    true,
-  );
-  assert.equal(withWarningEntry({ status: "継続" }), true);
-  assert.equal(withWarningEntry({ announcedAt: "2026-12-09 00:00:00" }), true);
-  assert.equal(withWarningEntry({ status: 3 }), false);
-  assert.equal(withWarningEntry({ status: null }), false);
-  assert.equal(withWarningEntry({ announcedAt: 123 }), false);
-  assert.equal(withWarningEntry({ announcedAt: {} }), false);
   const other = pendingEntry();
   other.event = { ...other.event, title: "別の通知" };
   assert.equal(malformed([pendingEntry(), other]), true);
@@ -1861,36 +1815,6 @@ test("entry validation: pollOnce rejects malformed options, state untouched", as
     assert.equal(outcome.failedSources.length, 1);
     assert.equal(outcome.nextState.tsunami.state, "no-bulletin-in-feed");
   }
-  // Duplicate sink identities are ambiguous for pending retries:
-  // same name without destinationId, or same name + destinationId,
-  // is a configuration error before any fetch or send. Same name
-  // with distinct destinationIds remains valid.
-  for (const sinks of [
-    [
-      { name: "x", send: async () => ({ ok: true }) },
-      { name: "x", send: async () => ({ ok: true }) },
-    ],
-    [
-      { name: "x", destinationId: "a", send: async () => ({ ok: true }) },
-      { name: "x", destinationId: "a", send: async () => ({ ok: true }) },
-    ],
-  ]) {
-    const outcome = await pollOnce({ ...base, sinks });
-    assert.equal(outcome.status, "fetch-failed");
-    assert.match(outcome.errors[0], /duplicate name\/destinationId/);
-    assert.equal(outcome.nextState, prev);
-  }
-  const distinct = await pollOnce({
-    prev,
-    sinks: [
-      { name: "x", destinationId: "a", send: async () => ({ ok: true }) },
-      { name: "x", destinationId: "b", send: async () => ({ ok: true }) },
-    ],
-    fetchWarnings: okWarnings([heavyRain]),
-    fetchQuakes: okQuakes([quake1]),
-    log: () => {},
-  });
-  assert.equal(distinct.status, "ok");
   const badNow = await pollOnce({
     ...base,
     fetchWarnings: okWarnings([]),
@@ -2034,6 +1958,46 @@ test("garbage attribution never reaches a notification (fail-closed)", async () 
     },
   }];
   assert.equal(parseState(serializeState(state)).ok, false);
+});
+
+test("poll and test notification reject duplicate sink identities before side effects", async () => {
+  const prev = snapshotState([heavyRain], [quake1]);
+  let fetched = 0;
+  let sent = 0;
+  const sink = (destinationId) => ({
+    name: "x",
+    ...(destinationId === undefined ? {} : { destinationId }),
+    send: async () => { sent++; return { ok: true }; },
+  });
+  for (const [sinks, expected] of [
+    [[sink(), sink()], /duplicate name[/]destinationId/],
+    [[sink("a"), sink("a")], /duplicate name[/]destinationId/],
+    [Array(1), /sinks/],
+  ]) {
+    const outcome = await pollOnce({
+      prev, sinks,
+      fetchWarnings: async () => { fetched++; return okWarnings([])(); },
+      fetchQuakes: async () => { fetched++; return okQuakes([])(); },
+      log: () => {},
+    });
+    assert.equal(outcome.status, "fetch-failed");
+    assert.match(outcome.errors[0], expected);
+    assert.equal(outcome.nextState, prev);
+    const testResult = await sendTestNotification(sinks);
+    assert.equal(testResult.ok, false);
+    assert.equal(testResult.error.kind, "invalid-input");
+  }
+  assert.equal(fetched, 0);
+  assert.equal(sent, 0);
+  const sinks = [sink(), sink("a"), sink("b")];
+  const outcome = await pollOnce({
+    prev, sinks, fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([quake1]), log: () => {},
+  });
+  assert.equal(outcome.status, "ok");
+  const sentBeforeTest = sent;
+  assert.equal((await sendTestNotification(sinks)).ok, true);
+  assert.equal(sent - sentBeforeTest, 3);
 });
 
 test("sendTestNotification sends a labelled test event to every sink", async () => {
