@@ -335,6 +335,12 @@ test("tools/list exposes the fifteen read-only tools with strict schemas", async
     assert.equal(tool.annotations.readOnlyHint, true);
   }
   assert.equal(TOOLS.length, 15);
+  // The tsunami field's semantics must be in the tool description:
+  // a missing value is unknown, never "no tsunami", and Warning
+  // does not distinguish major tsunami warning from warning.
+  const quakes = res.result.tools.find((t) => t.name === "get_quakes");
+  assert.match(quakes.description, /tsunami が無い場合は不明であり、津波なしではありません/);
+  assert.match(quakes.description, /Warning は大津波警報と津波警報を区別せず/);
 });
 
 test("search_shelters returns structured data with source and disclaimer", async () => {

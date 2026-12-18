@@ -273,6 +273,8 @@ export const TOOLS = [
       "minScale は P2P の震度スケール値（10=震度1, 30=震度3, 45=震度5弱, 50=震度5強, 55=震度6弱, 60=震度6強, 70=震度7）。" +
       "震度不明（maxScale -1）の地震は閾値未満と断定できないため、minScale 指定時も除外しない。" +
       "取得した報告を統合せずに返し、issueType/issuedAt/correct は当該報告の発表種類・発表時刻・訂正区分です。" +
+      "tsunami は国内への津波区分（None=心配なし/Unknown=不明/Checking=確認中/NonEffective=若干の海面変動/Watch=津波注意報/Warning=津波警報・注意報発表中）で、" +
+      "Warning は大津波警報と津波警報を区別せず対象沿岸も示しません。tsunami が無い場合は不明であり、津波なしではありません。" +
       "出典：P2P地震情報。",
     inputSchema: {
       type: "object",
