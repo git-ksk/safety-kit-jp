@@ -400,11 +400,11 @@ function typhoonScenario() {
 
 // --- P2P quakes -----------------------------------------------------
 
-function quake(time, maxScale, name, magnitude, depth) {
+function quake(time, maxScale, name, magnitude, depth, domesticTsunami = "None") {
   return {
     code: 551,
     earthquake: {
-      domesticTsunami: "None",
+      domesticTsunami,
       hypocenter: { depth, latitude: 35.4, longitude: 139.6, magnitude, name },
       maxScale,
       time,
@@ -416,6 +416,18 @@ const QUAKES = [
   quake("2026/12/09 07:50:00", 45, "神奈川県東部", 4.2, 30),
   quake("2026/12/09 06:10:00", 30, "千葉県北西部", 3.1, 60),
   quake("2026/12/09 01:05:00", 10, "茨城県南部", 2.4, 40),
+];
+
+const QUAKES_TSUNAMI = [
+  quake("2026/12/09 08:00:00", 50, "岩手県沖", 6.0, 30, "Warning"),
+  quake("2026/12/09 07:00:00", 45, "宮城県沖", 5.5, 40, "Watch"),
+  quake("2026/12/09 06:00:00", 40, "福島県沖", 5.0, 50, "Checking"),
+  quake("2026/12/09 05:00:00", 30, "茨城県沖", 4.5, 60, "NonEffective"),
+  quake("2026/12/09 04:00:00", 30, "千葉県沖", 4.0, 70, "Unknown"),
+  // Schema drift: an unrecognized assessment must read as unknown,
+  // never as no tsunami concern.
+  quake("2026/12/09 03:00:00", 30, "神奈川県沖", 4.0, 80, "MajorWarning"),
+  quake("2026/12/09 02:00:00", 20, "静岡県沖", 3.5, 90, "None"),
 ];
 
 const QUAKES_V2 = [
@@ -546,7 +558,7 @@ globalThis.fetch = async (input, init = {}) => {
   // P2P地震情報. Honor ?limit= like the real API.
   if (u.hostname === "api.p2pquake.net") {
     const limit = Number(u.searchParams.get("limit") ?? "10");
-    const all = scenario === "ok-v2" ? QUAKES_V2 : QUAKES;
+    const all = scenario === "ok-v2" ? QUAKES_V2 : scenario === "quakes-tsunami" ? QUAKES_TSUNAMI : QUAKES;
     return Response.json(all.slice(0, limit));
   }
 

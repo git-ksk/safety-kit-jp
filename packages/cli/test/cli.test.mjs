@@ -849,6 +849,20 @@ test("quakes prints scale labels, magnitude, depth, source, and time", () => {
   assert.equal(new URL(r.requests[0].url).searchParams.get("limit"), "10");
 });
 
+test("quakes always shows the tsunami assessment, unknown included", () => {
+  const r = run(["quakes"], { scenario: "quakes-tsunami" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /岩手県沖.*津波警報・注意報が発表されています/);
+  assert.match(r.stdout, /宮城県沖.*津波注意報が発表されています/);
+  assert.match(r.stdout, /福島県沖.*津波の有無は確認中です（不明。津波なしではありません）/);
+  assert.match(r.stdout, /茨城県沖.*若干の海面変動が予想されています/);
+  assert.match(r.stdout, /千葉県沖.*津波情報は不明です（津波なしではありません）/);
+  // Unrecognized upstream value: unknown, not no-tsunami, raw text hidden.
+  assert.match(r.stdout, /神奈川県沖.*津波情報は不明です（津波なしではありません）/);
+  assert.doesNotMatch(r.stdout, /MajorWarning/);
+  assert.match(r.stdout, /静岡県沖.*津波の心配はないと発表されています/);
+});
+
 test("quakes --min-scale accepts 震度 and P2P scale values; --limit reaches the API", () => {
   // --min-scale 4 means 震度4 (scale 40): only the 震度5弱 quake remains.
   const byShindo = run(["quakes", "--min-scale", "4"], { scenario: "ok" });

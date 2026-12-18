@@ -1891,13 +1891,30 @@ export async function main(
       Foreign: "遠地地震に関する情報",
       Other: "その他の情報",
     };
+    // The tsunami assessment is always shown, including unknown:
+    // omitting it would let a tsunami warning hide behind a quiet
+    // shaking report, and "no mention" must not read as "no tsunami".
+    const tsunamiLabels: Record<string, string> = {
+      Warning:
+        "津波警報・注意報が発表されています" +
+        "（大津波警報か津波警報か・対象沿岸はこの情報では分かりません）",
+      Watch: "津波注意報が発表されています",
+      Checking: "津波の有無は確認中です（不明。津波なしではありません）",
+      NonEffective:
+        "若干の海面変動が予想されています（津波警報・注意報ではありません）",
+      None: "津波の心配はないと発表されています",
+    };
     for (const q of res.data) {
       const issueLabel = q.issueType ? issueLabels[q.issueType] : undefined;
+      const tsunamiLabel =
+        (q.tsunami !== undefined && tsunamiLabels[q.tsunami]) ||
+        "津波情報は不明です（津波なしではありません）";
       console.log(
         `- ${q.time} ${q.maxScaleLabel} ${q.hypocenterName ?? ""}` +
           (q.magnitude !== undefined ? ` M${q.magnitude}` : "") +
           (q.depthKm !== undefined ? ` 深さ${q.depthKm}km` : "") +
-          (issueLabel ? `（${issueLabel}）` : ""),
+          (issueLabel ? `（${issueLabel}）` : "") +
+          ` / ${tsunamiLabel}`,
       );
     }
     printFooter(res.source, quiet);
