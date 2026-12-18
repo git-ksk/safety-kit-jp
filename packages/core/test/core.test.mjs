@@ -1522,6 +1522,57 @@ test("parseFeed refuses duplicated entry identity fields (Q-01)", () => {
   }
 });
 
+test("Atom aliases, scalar metadata and declarations preserve JMA entry data", () => {
+  const ns = "http://www.w3.org/2005/Atom";
+  const feed = '<a:feed xmlns:a="http://www.w3.org/2005/Ato&#109;">' +
+    '<a:entry><a:title xml:lang="ja">気象警報・注意報（集約通報）</a:title>' +
+    '<a:updated xml:lang="ja">2026-12-13T00:00:00Z</a:updated>' +
+    '<href:link xmlns:href="' + ns + '" href="https://example.invalid/a.xml"/>' +
+    '</a:entry></a:feed>';
+  const good = parseFeed(feed);
+  assert.equal(good.ok, true);
+  assert.deepEqual(good.data, [{
+    title: "気象警報・注意報（集約通報）", updated: "2026-12-13T00:00:00Z",
+    link: "https://example.invalid/a.xml",
+  }]);
+  for (const invalid of [
+    feed.replace("</a:updated>", '</a:updated><b:updated xmlns:b="' + ns + '">2026-12-13T00:00:01Z</b:updated>'),
+    feed.replace("</a:title>", "<a:unsupported/>後半</a:title>"),
+    feed.replace("</a:updated>", "<a:unsupported/></a:updated>"),
+    feed.replace("href=\"https", "href:href=\"https"),
+    feed.replace("<a:entry>", '<a:entry xml:base="https://example.invalid/changed/">')
+      .replace("https://example.invalid/a.xml", "a.xml"),
+    feed.replace("<a:entry>", '<a:entry xml:base="https://www.data.jma.go.jp/changed/">')
+      .replace("https://example.invalid/a.xml", "https:a.xml"),
+  ]) {
+    assert.notEqual(invalid, feed);
+    assert.equal(parseFeed(invalid).error?.code, "jma-feed-identity-unverified");
+  }
+});
+
+test("JMA feeds preserve equal-time document order across interleaved Atom aliases", () => {
+  const ns = "http://www.w3.org/2005/Atom";
+  const entry = (prefix, id) => '<' + prefix + ':entry><a:title>' + id +
+    '</a:title><a:updated>2026-12-13T00:00:00Z</a:updated><a:link href="' +
+    id + '.xml"/></' + prefix + ':entry>';
+  const value = parseFeed('<a:feed xmlns:a="' + ns + '" xmlns:b="' + ns + '">' +
+    entry("a", "first") + entry("b", "second") + entry("a", "third") + '</a:feed>');
+  assert.equal(value.ok, true);
+  assert.deepEqual(value.data.map(({ link }) => link), ["first.xml", "second.xml", "third.xml"]);
+});
+
+test("unconsumed xsi:type metadata on Report does not change warnings", () => {
+  const xml = readFileSync(join(here, "fixtures", "warning-bulletin.xml"), "utf8");
+  const url = "https://example.invalid/bulletin.xml";
+  const decorated = xml.replace("<Report ", '<Report xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="jmx:type.report" ');
+  assert.notEqual(decorated, xml);
+  const original = parseWarningBulletin(xml, url);
+  const result = parseWarningBulletin(decorated, url);
+  assert.equal(original.ok, true);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.data, original.data);
+});
+
 test("parseWarningBulletin handles cleared Kinds and rejects unknown/contradictory items (Q-01)", () => {
   const item = (kind, name = "神奈川県", code = "140000") =>
     `<Item>${kind}<Area><Name>${name}</Name><Code>${code}</Code></Area></Item>`;

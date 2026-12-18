@@ -9,7 +9,7 @@ import {
   type Result,
   type SourceInfo,
 } from "./types.js";
-import { unusedHeadFieldHasValue } from "./xml-text.js";
+import { parseBulletinXml, unusedHeadFieldHasValue } from "./xml-text.js";
 import { isJmaEditorialOffice, readJmaControlOffices } from "./jma-editorial-office.js";
 
 /**
@@ -501,7 +501,7 @@ const ATOM_NS = "http://www.w3.org/2005/Atom";
 // as the Atom field candidate selection keys on. Entries and the
 // fields read from them must sit in the Atom namespace, or in the
 // namespace-less legacy form throughout; href stays unqualified.
-function feedNamespacesQualified(xml: string): boolean {
+function readQualifiedFeed(xml: string, feedUrl: string): FeedEntry[] | undefined {
   type Node = Record<string, unknown>;
   const record = (v: unknown): Node | undefined =>
     typeof v === "object" && v !== null && !Array.isArray(v)
@@ -517,105 +517,116 @@ function feedNamespacesQualified(xml: string): boolean {
     return prefix === undefined ? null : undefined;
   };
   try {
-    const doc = record(qualifiedFeedParser.parse(xml));
-    if (!doc) return false;
+    // Resolve QNames after character reference decoding and extract from
+    // this exact tree, without collapsing aliases to local names first.
+    const doc = record(parseBulletinXml(qualifiedFeedParser, xml));
+    if (!doc) return undefined;
     const feedNames = Object.keys(doc).filter((key) =>
       !key.startsWith("@_") && key.split(":").at(-1) === "feed");
-    if (feedNames.length !== 1 || Array.isArray(doc[feedNames[0]])) return false;
-    const feed = record(doc[feedNames[0]]);
-    if (!feed) return false;
-    const feedNs = namespace(feedNames[0], [feed]);
-    if (feedNs !== ATOM_NS && feedNs !== null) return false;
+    if (feedNames.length !== 1) return undefined;
+    const feedName = feedNames[0];
+    const feed = record(doc[feedName]);
+    if (!feed) return undefined;
+    const feedNs = namespace(feedName, [feed]);
+    if (feedNs !== ATOM_NS && feedNs !== null) return undefined;
+    const grouped = new Map<string, FeedEntry[]>();
     for (const [name, value] of Object.entries(feed)) {
       if (name.startsWith("@_") || name.split(":").at(-1) !== "entry") continue;
-      for (const item of Array.isArray(value) ? value : [value]) {
-        const entry = record(item);
-        if (!entry || namespace(name, [entry, feed]) !== feedNs) return false;
+      const group: FeedEntry[] = [];
+      for (const entryValue of asArray(value)) {
+        const entry = record(entryValue);
+        if (!entry || namespace(name, [entry, feed]) !== feedNs) return undefined;
+        const seen = new Set<string>();
+        let title: string | undefined, updated: string | undefined, link: string | undefined;
         for (const [childName, childValue] of Object.entries(entry)) {
           const local = childName.split(":").at(-1);
           if (childName.startsWith("@_") ||
               (local !== "title" && local !== "updated" && local !== "link")) continue;
-          for (const childItem of Array.isArray(childValue) ? childValue : [childValue]) {
-            const child = record(childItem);
-            const scopes = child ? [child, entry, feed] : [entry, feed];
-            if (namespace(childName, scopes) !== feedNs) return false;
-            if (local === "link" && child &&
-                Object.keys(child).some((key) =>
-                  key.startsWith("@_") && key.includes(":") &&
-                  key.slice(2).split(":").at(-1) === "href")) return false;
+          if (Array.isArray(childValue) || seen.has(local)) return undefined;
+          seen.add(local);
+          const child = record(childValue);
+          const scopes = child ? [child, entry, feed] : [entry, feed];
+          if (namespace(childName, scopes) !== feedNs) return undefined;
+          if (local === "link") {
+            if (!child || Object.keys(child).some((key) =>
+              key.startsWith("@_") && !key.startsWith("@_xmlns:") &&
+              key.includes(":") && key.split(":").at(-1) === "href")) return undefined;
+            link = typeof child["@_href"] === "string" ? child["@_href"].trim() : undefined;
+            if (link) {
+              // Keep existing relative-JMA-link resolution and refuse a
+              // supplied xml:base that would silently change its target.
+              const bases = [feed, entry, child].map((node) => node["@_xml:base"]);
+              if (bases.some((base) => typeof base === "string")) {
+                const effective = bases.reduce<string>((base, value) =>
+                  typeof value === "string" ? new URL(value, base).href : base, feedUrl);
+                if (new URL(link, effective).href !== new URL(link, feedUrl).href) return undefined;
+              }
+            }
+            continue;
           }
+          // JMA's entry title and date are scalar text; legitimate
+          // qualified metadata such as xml:lang is not child content.
+          if (child && Object.keys(child).some((key) => key !== "#text" && !key.startsWith("@_"))) {
+            return undefined;
+          }
+          if (local === "updated" && child && Object.keys(child).some((key) =>
+            key.startsWith("@_") && key !== "@_xmlns" && !key.includes(":"))) return undefined;
+          const scalar = text(childValue)?.trim() || undefined;
+          if (local === "title") title = scalar;
+          else updated = scalar;
         }
+        if (!title || !link) return undefined;
+        group.push({ title, updated, link });
       }
+      grouped.set(name, group);
     }
-    return true;
+    if (grouped.size < 2) return grouped.values().next().value ?? [];
+
+    // Compact XML groups siblings by lexical QName. If a conforming feed
+    // interleaves aliases for the same QName, recover document order for
+    // readers whose equal-time ordering is stable (only this rare case
+    // needs the ordered parse). Values are still from the verified tree.
+    const orderParser = new XMLParser({
+      preserveOrder: true, ignoreAttributes: true, parseTagValue: false, processEntities: false,
+    });
+    const ordered = orderParser.parse(xml) as Node[];
+    const root = ordered.find((node) => Object.hasOwn(node, feedName))?.[feedName];
+    if (!Array.isArray(root)) return undefined;
+    const entries: FeedEntry[] = [];
+    const nextIndex = new Map<string, number>();
+    for (const node of root) {
+      const key = Object.keys(node).find((key) => grouped.has(key));
+      if (key === undefined) continue;
+      const i = nextIndex.get(key) ?? 0;
+      const entry = grouped.get(key)?.[i];
+      if (!entry) return undefined;
+      entries.push(entry);
+      nextIndex.set(key, i + 1);
+    }
+    return [...grouped].every(([key, values]) => nextIndex.get(key) === values.length)
+      ? entries : undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
-/** Parse the Atom feed and return its entries. Exported for tests. */
+/** Parse the single-bulletin-link JMA Atom profile. Exported for tests. */
 export function parseFeed(xml: string, feedUrl: string = JMA_FEED_URL): Result<FeedEntry[]> {
   const source: SourceInfo = {
     name: "気象庁",
     url: feedUrl,
     retrievedAt: new Date().toISOString(),
   };
-  // fast-xml-parser can recover entries from non-well-formed XML.
-  // Recovery is not safe for a feed: a truncated tail may hold the
-  // newest bulletin (e.g. a fresh warning), and recovering only the
-  // older entries would let a stale all-clear masquerade as current.
-  // DOCTYPE/ENTITY declarations are refused for the same reason as
-  // in the other JMA parsers: entity expansion must never rewrite a
-  // title or link that candidate selection keys on.
-  if (XMLValidator.validate(xml) !== true || /<!DOCTYPE|<!ENTITY/u.test(xml) ||
-      !feedNamespacesQualified(xml)) {
-    return err("parse", "JMA feed XML is not well formed", source);
+  // A malformed feed can conceal the newest bulletin behind old entries.
+  // This is an observation of unreadable data, not a transport timeout.
+  const entries = XMLValidator.validate(xml) === true && !/<!DOCTYPE|<!ENTITY/u.test(xml)
+    ? readQualifiedFeed(xml, feedUrl) : undefined;
+  if (!entries) {
+    return err("parse", "JMA feed XML structure or entry identity is unverified",
+      source, "jma-feed-identity-unverified");
   }
-  let doc: any;
-  try {
-    doc = parser.parse(xml);
-  } catch (e) {
-    return err(
-      "parse",
-      `failed to parse JMA feed XML: ${(e as Error).message}`,
-      source,
-    );
-  }
-  const entries = asArray(doc?.feed?.entry);
-  if (entries.length === 0) {
-    return err("parse", "JMA feed contained no entries", source);
-  }
-  const out: FeedEntry[] = [];
-  for (const e of entries) {
-    // A duplicated title/updated/link is contradictory identity:
-    // text() would silently drop a duplicated updated to undefined,
-    // hiding which timestamp orders this entry against the others.
-    if (Array.isArray(e?.title) || Array.isArray(e?.updated) ||
-        Array.isArray(e?.link) ||
-        (e?.updated !== undefined && typeof e.updated !== "string")) {
-      return err(
-        "parse",
-        "JMA feed contained an entry with duplicated or non-scalar " +
-          "title/updated/link; refusing to guess its identity or order",
-        source,
-      );
-    }
-    const link = e?.link?.["@_href"];
-    const title = text(e?.title);
-    if (typeof link !== "string" || link.length === 0 || !title) {
-      // Dropping a malformed entry could hide exactly the bulletin
-      // the caller is looking for (e.g. a VTSE41/42 entry without a
-      // title), letting an older bulletin masquerade as current.
-      return err(
-        "parse",
-        "JMA feed contained an entry without a title or link; " +
-          "refusing to silently drop it",
-        source,
-      );
-    }
-    out.push({ title, updated: text(e?.updated), link });
-  }
-  return ok(out, source);
+  if (entries.length === 0) return err("parse", "JMA feed contained no entries", source);
+  return ok(entries, source);
 }
 
 const FORECAST_AREA_BLOCK_TYPE = "気象警報・注意報（府県予報区等）";

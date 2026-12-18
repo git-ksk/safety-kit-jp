@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { parseWarningBulletin } from "../../core/dist/warnings.js";
+import { getWarnings, getTsunami, getTyphoons } from "@safety-kit-jp/core";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7983,6 +7984,45 @@ test("Q-01: unverified Body namespaces cannot release a pending clearance after 
     assert.equal(old.warningsClearanceUnconfirmed, true);
     assert.deepEqual(delivered, []);
   }
+});
+
+test("Q-01: rejected Atom identity is a durable observation, not a transport outage", async () => {
+  const feedUrl = "https://example.invalid/feed";
+  const timestamp = "2026-12-14T02:59:00Z";
+  const xml = '<feed xmlns="http://www.w3.org/2005/Atom"><entry>' +
+    '<title>気象警報・注意報（集約通報）</title><updated>' + timestamp + '</updated>' +
+    '<a:updated xmlns:a="http://www.w3.org/2005/Atom">' + timestamp + '</a:updated>' +
+    '<link href="https://example.invalid/bulletin.xml"/></entry></feed>';
+  const fetchFn = async (url) => {
+    assert.equal(url, feedUrl);
+    return new Response(xml);
+  };
+  const [warnings, tsunami, typhoons] = await Promise.all(
+    [getWarnings, getTsunami, getTyphoons].map((reader) => reader({ feedUrl, fetchFn })));
+  for (const read of [warnings, tsunami, typhoons]) {
+    assert.equal(read.error?.code, "jma-feed-identity-unverified");
+  }
+  const { sink, delivered, kanagawa, state } = await b2QueuedClear();
+  const seen = "2026-12-14T03:00:00.000Z";
+  const rejected = await b2Cycle(state, sink, [], "12", {
+    ...kanagawa, now: at(seen), fetchWarnings: async () => warnings,
+    fetchTsunami: async () => tsunami, fetchTyphoons: async () => typhoons,
+    fetchQuakes: failFetch(), fetchShortHeavyRain: undefined, fetchVolcano: undefined,
+  });
+  assert.equal(rejected.nextState.warningsUnknownOrderObservedAt, seen);
+  assert.equal(rejected.nextState.tsunamiUnknownOrderObservedAt, seen);
+  assert.equal(rejected.nextState.typhoonUnknownOrderObservedAt, seen);
+  const old = await b2Cycle(b2Restart(rejected.nextState), sink, [], "11", {
+    ...kanagawa, now: at("2026-12-14T03:01:00.000Z"),
+  });
+  assert.equal(old.warningsClearanceUnconfirmed, true);
+  assert.deepEqual(delivered, []);
+  const active = await b2Cycle(old.nextState, sink, [heavyRain], "13", {
+    ...kanagawa, now: at("2026-12-14T04:05:00.000Z"),
+    fetchWarnings: stampedWarnings([heavyRain], "2026-12-14T13:00:00+09:00", "2026-12-14T03:59:00Z"),
+  });
+  assert.equal(active.nextState.warningsUnknownOrderObservedAt, undefined);
+  assert.equal(active.pendingNotifications, 0);
 });
 
 test("Q-01: an old covering list can issue a warning but cannot erase a prior one", async () => {

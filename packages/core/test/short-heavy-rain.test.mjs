@@ -610,3 +610,14 @@ test("namespace declarations on rain-filter scalars cannot silently omit an issu
   assert.notEqual(observed, xml);
   assert.equal(result(observed).ok, false);
 });
+
+
+test("another VPBS50 subtype does not inspect Body-only attributes", () => {
+  const other = xml.replace("記録的短時間大雨", "線状降水帯発生").replace("記録雨", "線状降水帯");
+  const decorated = other.replace('<MeteorologicalInfos type="観測実況">',
+    '<MeteorologicalInfos xmlns:x="urn:unknown" x:type="unused" type="観測実況">');
+  assert.notEqual(decorated, other);
+  assert.equal(result(other).data?.kind, "not-record-short-heavy-rain");
+  assert.equal(result(decorated).data?.kind, "not-record-short-heavy-rain");
+  assert.equal(result(decorated.replace("線状降水帯発生", "記録的短時間大雨").replace("線状降水帯", "記録雨")).ok, false);
+});
