@@ -1861,6 +1861,36 @@ test("entry validation: pollOnce rejects malformed options, state untouched", as
     assert.equal(outcome.failedSources.length, 1);
     assert.equal(outcome.nextState.tsunami.state, "no-bulletin-in-feed");
   }
+  // Duplicate sink identities are ambiguous for pending retries:
+  // same name without destinationId, or same name + destinationId,
+  // is a configuration error before any fetch or send. Same name
+  // with distinct destinationIds remains valid.
+  for (const sinks of [
+    [
+      { name: "x", send: async () => ({ ok: true }) },
+      { name: "x", send: async () => ({ ok: true }) },
+    ],
+    [
+      { name: "x", destinationId: "a", send: async () => ({ ok: true }) },
+      { name: "x", destinationId: "a", send: async () => ({ ok: true }) },
+    ],
+  ]) {
+    const outcome = await pollOnce({ ...base, sinks });
+    assert.equal(outcome.status, "fetch-failed");
+    assert.match(outcome.errors[0], /duplicate name\/destinationId/);
+    assert.equal(outcome.nextState, prev);
+  }
+  const distinct = await pollOnce({
+    prev,
+    sinks: [
+      { name: "x", destinationId: "a", send: async () => ({ ok: true }) },
+      { name: "x", destinationId: "b", send: async () => ({ ok: true }) },
+    ],
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([quake1]),
+    log: () => {},
+  });
+  assert.equal(distinct.status, "ok");
   const badNow = await pollOnce({
     ...base,
     fetchWarnings: okWarnings([]),

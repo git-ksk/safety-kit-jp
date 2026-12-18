@@ -6533,6 +6533,22 @@ function validatePollOptions(options: PollOptions): string | null {
   ) {
     return "sinks must be an array of { name: string, send: function }";
   }
+  // Pending retries resolve a sink by name + destinationId alone, so
+  // two sinks sharing that identity are ambiguous: a queued entry
+  // for one could be retried through the other (same-name custom
+  // sinks without destinationId are indistinguishable destinations).
+  // Same name with distinct destinationIds stays valid.
+  const sinkIdentities = new Set<string>();
+  for (const sink of options.sinks) {
+    const identity = `${sink.name}\0${sink.destinationId ?? ""}`;
+    if (sinkIdentities.has(identity)) {
+      return (
+        "sinks must not contain duplicate name/destinationId " +
+        "identities (pending retries could not tell them apart)"
+      );
+    }
+    sinkIdentities.add(identity);
+  }
   if (
     options.area !== undefined &&
     (typeof options.area !== "string" || options.area.trim() === "")
