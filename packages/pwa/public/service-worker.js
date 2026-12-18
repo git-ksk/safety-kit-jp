@@ -7,7 +7,7 @@
 // Keep in sync with the cache constants in logic.js (a test asserts
 // this; a classic service worker cannot import the ES module).
 const CACHE_PREFIX = "safety-kit-jp-";
-const SHELL_CACHE = "safety-kit-jp-shell-v47";
+const SHELL_CACHE = "safety-kit-jp-shell-v48";
 const DATA_CACHE = "safety-kit-jp-data-v1";
 
 const SHELL_FILES = [
@@ -63,7 +63,14 @@ self.addEventListener("install", (event) => {
   event.waitUntil((async () => {
     const responses = await Promise.all(SHELL_URLS.map(readShell));
     const cache = await caches.open(SHELL_CACHE);
-    await Promise.all(SHELL_URLS.map((url, i) => cache.put(url, responses[i])));
+    try {
+      await Promise.all(SHELL_URLS.map((url, i) => cache.put(url, responses[i])));
+    } catch (error) {
+      // A partial new shell must not linger as if installed: remove
+      // only this version's cache, keep the previous shell and data.
+      await caches.delete(SHELL_CACHE).catch(() => {});
+      throw error;
+    }
     await self.skipWaiting();
   })());
 });

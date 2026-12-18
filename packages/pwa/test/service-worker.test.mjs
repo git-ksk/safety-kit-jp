@@ -8,7 +8,7 @@ const source = readFileSync(new URL("../public/service-worker.js", import.meta.u
 const scope = "https://example.invalid/safety-kit-jp/pwa/";
 const absolute = (path) => new URL(path, scope).href;
 
-function boot(fetch) {
+function boot(fetch, options = {}) {
   const handlers = new Map(), storage = new Map(), writes = [];
   let skipped = 0;
   const entries = (name) => {
@@ -28,10 +28,15 @@ function boot(fetch) {
       match: async (request, { cacheName }) => storage.get(cacheName)?.get(key(request))?.clone(),
       open: async (name) => ({
         put: async (request, response) => {
+          if (options.putFailAfter !== undefined && writes.length >= options.putFailAfter) {
+            throw new Error("quota");
+          }
           writes.push([name, key(request)]);
           entries(name).set(key(request), response.clone());
         },
       }),
+      delete: async (name) => storage.delete(name),
+      keys: async () => [...storage.keys()],
     },
   });
   const event = (name, properties = {}) => {
@@ -72,6 +77,18 @@ test("valid installation saves a complete shell; corrupted HTTP 200 shell leaves
   assert.equal(bad.skipped(), 0);
   assert.deepEqual(bad.writes, []);
   assert.equal(await bad.entries("safety-kit-jp-shell-v11").get(absolute("app.js")).text(), "previous working JS");
+});
+
+
+test("Q-03: partial shell write (quota) removes only the incomplete new cache", async () => {
+  const sw = boot(async (url) => shellResponse(url, null), { putFailAfter: 3 });
+  sw.entries("safety-kit-jp-shell-v11").set(absolute("app.js"), new Response("previous working JS"));
+  sw.entries(DATA_CACHE).set(absolute("data/14.json"), new Response("saved data"));
+  await assert.rejects(sw.event("install"), /quota/);
+  assert.equal(sw.skipped(), 0);
+  assert.equal(sw.storage.has(SHELL_CACHE), false);
+  assert.equal(await sw.entries("safety-kit-jp-shell-v11").get(absolute("app.js")).text(), "previous working JS");
+  assert.equal(await sw.entries(DATA_CACHE).get(absolute("data/14.json")).text(), "saved data");
 });
 
 test("a correctly typed generic HTML response cannot activate a new app version", async () => {
