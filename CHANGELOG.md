@@ -10,6 +10,13 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 
 ### 追加
 
+- Q-01スライス84: PWA側CSIS住所検索パーサをcore同等化。
+  XMLコメント内の候補/iConfをデータとして読まず、重複した
+  単独要素・DOCTYPE/ENTITY・1MB超応答を拒否、geodetic=
+  wgs1984必須、iConf/iLvlは整数表記のみ。iLvl=0は保持して
+  自動採用禁止、iLvl=-1は座標不明として明示。シェル
+  キャッシュをv45へ更新。通常応答は従来どおり。
+
 - npm公開準備: publishワークフロー（手動起動のみ・dry-run既定・
   最小権限・タグ/バージョン整合・依存順・provenance）と
   tarball smoke（6パッケージpack→空ディレクトリinstall→

@@ -1115,6 +1115,61 @@ test("geocode: parse + fail-closed selection mirrors core semantics", () => {
 });
 
 
+
+test("geocode: comments, duplicates, geodetic and iLvl follow core parity", () => {
+  const cand = (iLvl, lat = 35.4657, lon = 139.6223) =>
+    `<candidate><address>神奈川県/横浜市/西区/高島</address><longitude>${lon}</longitude>` +
+    `<latitude>${lat}</latitude><iLvl>${iLvl}</iLvl></candidate>`;
+  const wrap = (inner, head = "<geodetic>wgs1984</geodetic><iConf>5</iConf>") =>
+    `<results><query>q</query>${head}${inner}</results>`;
+  const q = "神奈川県横浜市西区高島";
+  // A candidate inside an XML comment is not data.
+  const commented = wrap(`<!-- ${cand(5)} -->` + cand(5, 35.47, 139.63));
+  let res = parseGeocodeResponse(commented, q);
+  assert.equal(res.candidates.length, 1);
+  assert.equal(res.candidates[0].lat, 35.47);
+  // Duplicate singleton fields are malformed, never first-wins.
+  assert.throws(
+    () => parseGeocodeResponse(wrap(cand(5), "<geodetic>wgs1984</geodetic><iConf>3</iConf><iConf>5</iConf>"), q),
+    /重複/,
+  );
+  assert.throws(
+    () => parseGeocodeResponse(wrap(cand(5).replace("</candidate>", "<latitude>35.1</latitude></candidate>")), q),
+    /重複/,
+  );
+  // geodetic is required and must be exactly wgs1984.
+  assert.throws(() => parseGeocodeResponse(wrap(cand(5), "<iConf>5</iConf>"), q), /測地系/);
+  assert.throws(
+    () => parseGeocodeResponse(wrap(cand(5), "<geodetic>tokyo</geodetic><iConf>5</iConf>"), q),
+    /測地系/,
+  );
+  // iConf/iLvl are integer text only.
+  assert.throws(
+    () => parseGeocodeResponse(wrap(cand(5), "<geodetic>wgs1984</geodetic><iConf>5.0</iConf>"), q),
+    /iConf/,
+  );
+  assert.throws(() => parseGeocodeResponse(wrap(cand("5.0")), q), /使える候補がありません/);
+  // iLvl=0 stays visible but is never auto-selected.
+  res = parseGeocodeResponse(wrap(cand(0)), q);
+  assert.equal(res.candidates[0].level, 0);
+  assert.equal(res.selection.kind, "ambiguous");
+  assert.match(res.caution, /iLvl=0/);
+  // iLvl=-1 is coordinate-unknown: explicit not-found, no fabricated point.
+  assert.throws(
+    () => parseGeocodeResponse(wrap(cand(-1, -99999.9, -99999.9)), q),
+    /座標が不明/,
+  );
+  res = parseGeocodeResponse(wrap(cand(-1, -99999.9, -99999.9) + cand(5)), q);
+  assert.equal(res.candidates.length, 1);
+  assert.match(res.caution, /iLvl=-1/);
+  // DOCTYPE / ENTITY and oversized bodies are rejected.
+  assert.throws(
+    () => parseGeocodeResponse(`<!DOCTYPE results [<!ENTITY x "y">]>` + wrap(cand(5)), q),
+    /読み取れません/,
+  );
+  assert.throws(() => parseGeocodeResponse("x".repeat(1_000_001), q), /読み取れません/);
+});
+
 test("hazard: tile pixel + URL mirror core semantics", () => {
   // Yokohama station area; same slippy-map math as core tilePixelForLatLon.
   const tile = hazardTilePixelForLatLon(35.4657, 139.6223);
