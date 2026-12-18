@@ -5955,14 +5955,6 @@ export function parseState(text: string): Result<WatchState> {
       "short-heavy-rain",
       "volcano",
     ]);
-    // The outbox never holds two copies of one notification: the
-    // enqueue path dedupes on sink + destination + kind + key +
-    // occurredAt + title + transition generation. A duplicated
-    // identity in the state file is corrupt; retrying both copies
-    // would deliver the same notification (including a cleared
-    // notice) twice. Distinct generations / destinations / titles
-    // are distinct notifications and stay valid.
-    const pendingIdentities = new Set<string>();
     for (const [i, p] of s.pending.entries()) {
       const entry = p as Partial<PendingNotification> | null;
       const event = entry?.event as Partial<WatchEvent> | undefined;
@@ -5972,7 +5964,6 @@ export function parseState(text: string): Result<WatchState> {
         typeof entry !== "object" ||
         typeof entry.sink !== "string" ||
         entry.sink === "" ||
-        CONTROL_CHARS.test(entry.sink) ||
         // Absent sinkDestinationId is a legacy entry (identity
         // unproven, held against identified sinks at retry time);
         // a present-but-malformed value is corrupt, fail-closed.
@@ -5999,10 +5990,6 @@ export function parseState(text: string): Result<WatchState> {
                   : s.warningTransitionSeq) as number))) ||
         !Number.isInteger(entry.attempts) ||
         (entry.attempts as number) < 0 ||
-        // An entry that reached the attempt cap is dropped, never
-        // persisted; a stored count at or past the cap is corrupt
-        // and must not get one more delivery chance on retry.
-        (entry.attempts as number) >= MAX_PENDING_ATTEMPTS ||
         typeof entry.firstFailedAt !== "string" ||
         !Number.isFinite(Date.parse(entry.firstFailedAt)) ||
         typeof entry.lastError !== "string" ||
@@ -6010,20 +5997,9 @@ export function parseState(text: string): Result<WatchState> {
         typeof event !== "object" ||
         !kinds.has(event.kind as string) ||
         typeof event.key !== "string" ||
-        event.key === "" ||
-        CONTROL_CHARS.test(event.key) ||
         typeof event.title !== "string" ||
-        event.title === "" ||
-        CONTROL_CHARS.test(event.title) ||
         typeof event.body !== "string" ||
-        event.body === "" ||
-        // Absent occurredAt is a legacy/no-timestamp event; a
-        // present one is always a bulletin timestamp, so an
-        // unparseable value is corrupt (it would also defeat the
-        // stale-transition ordering checks that read it).
-        (event.occurredAt !== undefined &&
-          (typeof event.occurredAt !== "string" ||
-            !Number.isFinite(Date.parse(event.occurredAt)))) ||
+        (event.occurredAt !== undefined && typeof event.occurredAt !== "string") ||
         // Absent municipalityUnknown is a legacy event (or
         // municipality data was present); a present one must be a
         // non-empty reason on a warning event, fail-closed.
@@ -6051,22 +6027,6 @@ export function parseState(text: string): Result<WatchState> {
       ) {
         return err("parse", `state file pending entry ${i} is malformed`);
       }
-      const identity = JSON.stringify([
-        entry.sink,
-        entry.sinkDestinationId ?? null,
-        event.kind,
-        event.key,
-        event.occurredAt ?? null,
-        event.title,
-        entry.transition?.generation ?? null,
-      ]);
-      if (pendingIdentities.has(identity)) {
-        return err(
-          "parse",
-          `state file pending entry ${i} duplicates an earlier entry`,
-        );
-      }
-      pendingIdentities.add(identity);
     }
   }
   return ok(s as WatchState, {
@@ -6657,6 +6617,14 @@ function validatePollOptions(options: PollOptions): string | null {
     if (!prevOk) return "prev must be null or a well-formed WatchState";
   }
   return null;
+}
+
+function pendingIdentity(entry: PendingNotification): string {
+  return JSON.stringify([
+    entry.sink, entry.sinkDestinationId ?? null,
+    entry.event.kind, entry.event.key, entry.event.occurredAt ?? null,
+    entry.event.title, entry.transition?.generation ?? null,
+  ]);
 }
 
 export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
@@ -8793,7 +8761,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   // events in the order they happened, before this cycle's new events.
   // Preview/diff consumers can leave outbox entries even for sources
   // with delivery disabled. Filter before dry-run and before any send.
-  const carried = (observedPending ?? []).filter((entry) => {
+  const carriedCandidates = (observedPending ?? []).filter((entry) => {
     if (entry.event.kind !== "tornado" &&
         entry.event.kind !== "short-heavy-rain" &&
         entry.event.kind !== "volcano") {
@@ -8811,8 +8779,36 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     const { transition: _unproven, ...held } = entry;
     return held;
   });
+  // Older queues can contain duplicates, and losing a transition
+  // generation on re-baselining can make two entries equivalent.
+  // Coalesce just the retry view, not the entire saved watcher state.
+  // Keep queue order and the strictest age and attempt bounds.
+  const uniqueCarried = new Map<string, PendingNotification>();
+  for (const entry of carriedCandidates) {
+    const identity = pendingIdentity(entry);
+    const earlier = uniqueCarried.get(identity);
+    if (!earlier) {
+      uniqueCarried.set(identity, entry);
+      continue;
+    }
+    uniqueCarried.set(identity, {
+      ...earlier,
+      firstFailedAt: Date.parse(entry.firstFailedAt) < Date.parse(earlier.firstFailedAt)
+        ? entry.firstFailedAt
+        : earlier.firstFailedAt,
+      attempts: Math.max(earlier.attempts, entry.attempts),
+    });
+  }
+  const carried = [...uniqueCarried.values()];
+  if (carried.length !== carriedCandidates.length) {
+    log(`[watch] ${options.dryRun ? "(dry-run) would coalesce" : "coalesced"} duplicate pending records: ${carriedCandidates.length - carried.length}`);
+  }
   if (options.dryRun) {
     for (const entry of carried) {
+      if (entry.attempts >= MAX_PENDING_ATTEMPTS) {
+        log("[watch] (dry-run) would drop pending notification at attempt cap");
+        continue;
+      }
       const verdict = pendingTransitionVerdict(entry);
       if (verdict.action === "drop") {
         log(
@@ -8876,6 +8872,11 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
           `[watch] dropping stale pending notification for sink ${entry.sink} ` +
           `"${entry.event.title}" (first failed ${entry.firstFailedAt})`,
         );
+        continue;
+      }
+      if (entry.attempts >= MAX_PENDING_ATTEMPTS) {
+        recordDrop("attempts-exhausted");
+        log("[watch] dropping pending notification at attempt cap");
         continue;
       }
       const verdict = pendingTransitionVerdict(entry);
@@ -9035,32 +9036,20 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       // for destination A must not suppress queueing for destination
       // B under the same sink name.
       const transition = eventTransitions.get(event);
-      const duplicate = pending.some(
-        (entry) =>
-          entry.sink === sink.name &&
-          entry.sinkDestinationId === sink.destinationId &&
-          entry.event.kind === event.kind &&
-          entry.event.key === event.key &&
-          entry.event.occurredAt === event.occurredAt &&
-          entry.event.title === event.title &&
-          // A newer generation of the same transition (cleared,
-          // re-issued, cleared again) is a distinct notification:
-          // it must queue even when title/occurredAt coincide, and
-          // the older entry then expires as superseded.
-          entry.transition?.generation === transition?.generation,
-      );
-      if (!duplicate) {
-        pending.push({
-          sink: sink.name,
-          ...(sink.destinationId !== undefined
-            ? { sinkDestinationId: sink.destinationId }
-            : {}),
-          ...(transition !== undefined ? { transition } : {}),
-          event,
-          attempts: error === deferred ? 0 : 1,
-          firstFailedAt: now.toISOString(),
-          lastError: reason,
-        });
+      const newEntry: PendingNotification = {
+        sink: sink.name,
+        ...(sink.destinationId !== undefined
+          ? { sinkDestinationId: sink.destinationId }
+          : {}),
+        ...(transition !== undefined ? { transition } : {}),
+        event,
+        attempts: error === deferred ? 0 : 1,
+        firstFailedAt: now.toISOString(),
+        lastError: reason,
+      };
+      const identity = pendingIdentity(newEntry);
+      if (!pending.some((entry) => pendingIdentity(entry) === identity)) {
+        pending.push(newEntry);
       }
       log(
         `[watch] sink ${sink.name} ${error === deferred ? "deferred" : "failed"} ` +

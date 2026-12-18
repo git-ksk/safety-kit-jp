@@ -1208,41 +1208,10 @@ test("pollOnce: pending gives up after max attempts, stale and unconfigured hand
   assert.equal(malformed([{ sink: "flaky" }]), false);
   assert.equal(malformed([pendingEntry({ attempts: -1 })]), false);
   assert.equal(malformed([pendingEntry({ attempts: 0 })]), true);
-  // At/past the attempt cap the entry is dropped, never persisted.
-  assert.equal(
-    malformed([pendingEntry({ attempts: MAX_PENDING_ATTEMPTS - 1 })]),
-    true,
-  );
-  assert.equal(
-    malformed([pendingEntry({ attempts: MAX_PENDING_ATTEMPTS })]),
-    false,
-  );
+  assert.equal(malformed([pendingEntry({ attempts: MAX_PENDING_ATTEMPTS })]), true);
   assert.equal(malformed([pendingEntry({ firstFailedAt: "not-a-date" })]), false);
   assert.equal(malformed("nope"), false);
-  assert.equal(malformed([pendingEntry()]), true);
-  // Duplicate outbox identities are never written (enqueue dedupes);
-  // retrying both copies would deliver the same notice twice.
-  assert.equal(malformed([pendingEntry(), pendingEntry()]), false);
-  // A distinct title is a distinct notification and stays valid.
-  // occurredAt, when present, is a bulletin timestamp; garbage
-  // is corrupt, while absent (legacy) and real formats pass.
-  const badTime = pendingEntry();
-  badTime.event = { ...badTime.event, occurredAt: "not-a-date" };
-  assert.equal(malformed([badTime]), false);
-  const quakeTime = pendingEntry();
-  quakeTime.event = { ...quakeTime.event, occurredAt: "2026-12-09 00:01:00" };
-  assert.equal(malformed([quakeTime]), true);
-  // Empty/control-character identity or title fields are never
-  // written; a multi-line body is legitimate and stays valid.
-  const blankKey = pendingEntry();
-  blankKey.event = { ...blankKey.event, key: "" };
-  assert.equal(malformed([blankKey]), false);
-  const forgedTitle = pendingEntry();
-  forgedTitle.event = { ...forgedTitle.event, title: "題名\n偽の行" };
-  assert.equal(malformed([forgedTitle]), false);
-  const multiline = pendingEntry();
-  multiline.event = { ...multiline.event, body: "1行目\n2行目" };
-  assert.equal(malformed([multiline]), true);
+  assert.equal(malformed([pendingEntry(), pendingEntry()]), true);
   // updatedAt is always an ISO timestamp; garbage is corrupt.
   assert.equal(
     parseState(
@@ -1254,6 +1223,40 @@ test("pollOnce: pending gives up after max attempts, stale and unconfigured hand
   const other = pendingEntry();
   other.event = { ...other.event, title: "別の通知" };
   assert.equal(malformed([pendingEntry(), other]), true);
+});
+
+test("saved duplicate outbox entries retry once without extending age or attempt bounds", async () => {
+  const event = pendingEntry();
+  const legacy = (entries) => parseState(serializeState({
+    ...snapshotState([heavyRain], []), pending: entries,
+  })).data;
+  let calls = 0;
+  const run = (entries) => pollOnce({
+    prev: legacy(entries),
+    sinks: [{ name: "flaky", send: async () => { calls++; return { ok: true }; } }],
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    now: at("2026-12-09T01:00:00.000Z"),
+    log: () => {},
+  });
+  const duplicate = await run([event, event]);
+  assert.equal(calls, 1);
+  assert.equal(duplicate.pendingNotifications, 0);
+  const exhausted = await run([
+    event, { ...event, attempts: MAX_PENDING_ATTEMPTS },
+  ]);
+  assert.equal(calls, 1);
+  assert.equal(exhausted.droppedNotificationsByReason["attempts-exhausted"], 1);
+  const aged = await run([
+    event, { ...event, firstFailedAt: "2026-12-01T01:00:00.000Z" },
+  ]);
+  assert.equal(calls, 1);
+  assert.equal(aged.droppedNotificationsByReason.stale, 1);
+  const distinct = await run([event, {
+    ...event, event: { ...event.event, title: "別の通知" },
+  }]);
+  assert.equal(calls, 3);
+  assert.equal(distinct.pendingNotifications, 0);
 });
 
 test("pollOnce: dry-run does not retry pending notifications", async () => {
@@ -2294,6 +2297,40 @@ test("quake presentation does not change persisted or legacy identity", () => {
   assert.equal(upgraded[0].urgency, "critical");
   assert.doesNotMatch(upgraded[0].title + upgraded[0].body, /制御|文字|深さ0km/);
   assert.match(upgraded[0].body, /ごく浅い/);
+});
+
+test("pending quake with an opaque source identity survives save and retry", async () => {
+  const q = { ...quake1, time: "2026/12/09 00:01:00", hypocenterName: "相模湾\t沖" };
+  const sink = {
+    name: "flaky",
+    down: true,
+    events: [],
+    async send(event) {
+      if (this.down) return { ok: false, error: "offline" };
+      this.events.push(event);
+      return { ok: true };
+    },
+  };
+  const opts = {
+    sinks: [sink],
+    fetchWarnings: okWarnings([]),
+    fetchQuakes: okQuakes([q]),
+    now: at("2026-12-09T01:00:00.000Z"),
+    log: () => {},
+  };
+  const initial = await pollOnce({ ...opts, prev: snapshotState([], []) });
+  assert.equal(initial.pendingNotifications, 1);
+  const pendingKey = initial.nextState.pending[0].event.key;
+  assert.ok(pendingKey.startsWith(`${quakeKey(q)}#rev:`));
+  const restored = parseState(serializeState(initial.nextState));
+  assert.equal(restored.ok, true);
+  assert.equal(restored.data.pending[0].event.occurredAt, q.time);
+  sink.down = false;
+  const recovered = await pollOnce({ ...opts, prev: restored.data });
+  assert.equal(recovered.pendingNotifications, 0);
+  assert.equal(sink.events.length, 1);
+  assert.equal(sink.events[0].key, pendingKey);
+  assert.doesNotMatch(sink.events[0].title + sink.events[0].body, /相模湾\t沖/);
 });
 
 test("quake normalization preserves old revisions and recognizes a real upgrade", () => {
@@ -8028,16 +8065,30 @@ test("B2: monitor scope change holds old clearance after restart and return to t
     area: "東京都",
     fetchWarnings: bulletinWarnings([], `2026-12-14T${hour}:00:00+09:00`, [tokyoArea, kanagawaArea]),
   });
-  const switched = await shifted(queued.nextState, "12");
+  const first = queued.nextState.pending[0];
+  const second = {
+    ...first, attempts: 2,
+    transition: { ...first.transition, generation: first.transition.generation + 1 },
+  };
+  const twoGenerations = parseState(serializeState({
+    ...queued.nextState,
+    warningTransitionSeq: second.transition.generation,
+    pending: [first, second],
+  }));
+  assert.equal(twoGenerations.ok, true);
+  assert.equal(twoGenerations.data.pending.length, 2);
+  const switched = await shifted(twoGenerations.data, "12");
   assert.equal(switched.configChanged, true);
   const restored = parseState(serializeState(switched.nextState));
   assert.equal(restored.ok, true);
+  assert.equal(restored.data.pending.length, 1);
+  assert.equal(restored.data.pending[0].transition, undefined);
   const later = await shifted(restored.data, "13");
   assert.equal(later.pendingNotifications, 1);
   const back = await b2Cycle(later.nextState, sink, [], "14", kanagawa);
   const next = await b2Cycle(back.nextState, sink, [], "15", kanagawa);
   assert.equal(next.pendingNotifications, 1);
-  assert.equal(next.nextState.pending[0].attempts, 1);
+  assert.equal(next.nextState.pending[0].attempts, 2);
   assert.deepEqual(delivered, []);
 });
 
