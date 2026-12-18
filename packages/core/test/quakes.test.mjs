@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  QUAKE_CORRECT_KINDS,
   QUAKE_FOREIGN_TSUNAMI_KINDS,
+  QUAKE_ISSUE_TYPES,
   QUAKE_TSUNAMI_KINDS,
 } from "../dist/index.js";
 import { parseQuakes } from "../dist/quakes.js";
@@ -168,5 +170,66 @@ test("parseQuakes reads unrecognized foreignTsunami as unknown, never as None", 
     assert.equal(res.data[0].foreignTsunami, undefined, String(bad));
     // The domestic assessment still stands on its own.
     assert.equal(res.data[0].tsunami, "Watch", String(bad));
+  }
+});
+
+test("parseQuakes trims issue type/correct edges, keeps official values as before", () => {
+  const docIssue = (issue) =>
+    JSON.stringify([
+      {
+        earthquake: {
+          time: "2026/12/18 12:00:00",
+          maxScale: 50,
+          domesticTsunami: "None",
+        },
+        ...(issue !== undefined ? { issue } : {}),
+      },
+    ]);
+  for (const type of QUAKE_ISSUE_TYPES) {
+    const res = parseQuakes(docIssue({ type }), url);
+    assert.equal(res.data[0].issueType, type, type);
+  }
+  for (const correct of QUAKE_CORRECT_KINDS) {
+    const res = parseQuakes(docIssue({ correct }), url);
+    assert.equal(res.data[0].correct, correct, correct);
+  }
+  // Padded official values are adopted, as with the tsunami axes:
+  // losing a correction flag to padding would misread the report.
+  const padded = parseQuakes(
+    docIssue({ type: " DetailScale\n", correct: "\tScaleAndDestination " }),
+    url,
+  );
+  assert.equal(padded.data[0].issueType, "DetailScale");
+  assert.equal(padded.data[0].correct, "ScaleAndDestination");
+});
+
+test("parseQuakes reads drifted issue type/correct as unknown, report kept", () => {
+  const docIssue = (issue) =>
+    JSON.stringify([
+      {
+        earthquake: {
+          time: "2026/12/18 12:00:00",
+          maxScale: 50,
+          domesticTsunami: "Watch",
+        },
+        ...(issue !== undefined ? { issue } : {}),
+      },
+    ]);
+  for (const bad of [
+    { type: "detailScale", correct: "scaleOnly" }, // case drift
+    { type: "Detail\nScale", correct: "Scale\u2028Only" }, // internal controls
+    { type: "", correct: "   " },
+    { type: 123, correct: null },
+    { type: {}, correct: [] },
+    {}, // missing fields
+    undefined, // missing issue
+  ]) {
+    const res = parseQuakes(docIssue(bad), url);
+    assert.equal(res.ok, true, JSON.stringify(bad));
+    assert.equal(res.data[0].issueType, undefined, JSON.stringify(bad));
+    assert.equal(res.data[0].correct, undefined, JSON.stringify(bad));
+    // The report and its tsunami assessment are unaffected.
+    assert.equal(res.data[0].maxScale, 50);
+    assert.equal(res.data[0].tsunami, "Watch");
   }
 });

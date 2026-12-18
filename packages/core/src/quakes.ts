@@ -244,15 +244,22 @@ export function parseQuakes(jsonText: string, sourceUrl: string): Result<Quake[]
     const nonEmpty = (v: unknown) =>
       typeof v === "string" && v.trim() !== "" ? v.trim() : undefined;
     const issue = item?.issue;
+    // Edge whitespace trims like every other adopted string here
+    // (name, tsunami assessments, issue time): a padded
+    // " ScaleAndDestination " must not silently lose the report kind
+    // or the correction flag. Internal controls or case drift still
+    // cannot match an official enum value and read as unknown.
+    const issueTypeRaw = nonEmpty(issue?.type);
     const issueType = (QUAKE_ISSUE_TYPES as readonly string[]).includes(
-      issue?.type,
+      issueTypeRaw ?? "",
     )
-      ? (issue.type as QuakeIssueType)
+      ? (issueTypeRaw as QuakeIssueType)
       : undefined;
+    const correctRaw = nonEmpty(issue?.correct);
     const correct = (QUAKE_CORRECT_KINDS as readonly string[]).includes(
-      issue?.correct,
+      correctRaw ?? "",
     )
-      ? (issue.correct as QuakeCorrectKind)
+      ? (correctRaw as QuakeCorrectKind)
       : undefined;
     // Adopt the tsunami assessment only when it is an official
     // value. An unrecognized string (schema drift, a future value,
