@@ -291,6 +291,14 @@ export function parseQuakes(jsonText: string, sourceUrl: string): Result<Quake[]
       typeof issue?.time === "string" && isValidQuakeTime(issue.time.trim())
         ? issue.time.trim()
         : undefined;
+    // Coordinates are adopted as a pair or not at all: the official
+    // unknown form is -200 for both, so a half-valid pair is schema
+    // drift. Presenting one axis alone invites a consumer to pair it
+    // with a default and invent a location; the watcher already
+    // requires both axes before computing any distance.
+    const latRaw = finiteIn(eq.hypocenter?.latitude, -90, 90);
+    const lonRaw = finiteIn(eq.hypocenter?.longitude, -180, 180);
+    const hasLocation = latRaw !== undefined && lonRaw !== undefined;
     reports.push({
       time,
       hypocenterName: nonEmpty(eq.hypocenter?.name),
@@ -305,8 +313,8 @@ export function parseQuakes(jsonText: string, sourceUrl: string): Result<Quake[]
         (eq.hypocenter.depth as number) <= 0x7fffffff
           ? (eq.hypocenter.depth as number)
           : undefined,
-      lat: finiteIn(eq.hypocenter?.latitude, -90, 90),
-      lon: finiteIn(eq.hypocenter?.longitude, -180, 180),
+      lat: hasLocation ? latRaw : undefined,
+      lon: hasLocation ? lonRaw : undefined,
       maxScale: eq.maxScale,
       maxScaleLabel: scaleLabel(eq.maxScale),
       tsunami,

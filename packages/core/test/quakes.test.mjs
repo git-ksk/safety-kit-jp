@@ -233,3 +233,44 @@ test("parseQuakes reads drifted issue type/correct as unknown, report kept", () 
     assert.equal(res.data[0].tsunami, "Watch");
   }
 });
+
+test("parseQuakes adopts hypocenter coordinates as a pair or not at all", () => {
+  const docCoords = (latitude, longitude) =>
+    JSON.stringify([
+      {
+        earthquake: {
+          time: "2026/12/18 12:00:00",
+          maxScale: 50,
+          domesticTsunami: "None",
+          hypocenter: { name: "岩手県沖", magnitude: 5.1, latitude, longitude },
+        },
+      },
+    ]);
+  // Official valid pairs, bounds and the equator/prime-meridian
+  // crossing included, are kept exactly as before.
+  for (const [lat, lon] of [[35.4, 139.6], [0, 0], [-90, -180], [90, 180]]) {
+    const res = parseQuakes(docCoords(lat, lon), url);
+    assert.equal(res.data[0].lat, lat, `${lat},${lon}`);
+    assert.equal(res.data[0].lon, lon, `${lat},${lon}`);
+  }
+  // Official unknown (-200 both) and every half-valid drift pair
+  // read as location unknown on both axes, never one axis alone.
+  for (const [lat, lon] of [
+    [-200, -200],
+    [35.4, -200],
+    [-200, 139.6],
+    [35.4, 181],
+    [91, 139.6],
+    [35.4, "139.6"],
+    [null, 139.6],
+    [35.4, undefined],
+  ]) {
+    const res = parseQuakes(docCoords(lat, lon), url);
+    assert.equal(res.ok, true, `${lat},${lon}`);
+    assert.equal(res.data[0].lat, undefined, `${lat},${lon}`);
+    assert.equal(res.data[0].lon, undefined, `${lat},${lon}`);
+    // The rest of the report is unaffected.
+    assert.equal(res.data[0].hypocenterName, "岩手県沖");
+    assert.equal(res.data[0].magnitude, 5.1);
+  }
+});
