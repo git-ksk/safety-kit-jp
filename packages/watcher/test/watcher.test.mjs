@@ -2319,6 +2319,45 @@ test("Q-01 slice 68: diffState refuses a malformed prev", () => {
   assert.deepEqual(diffState(null, [heavyRain], [quake1], sources), []);
 });
 
+test("Q-01 slice 69: null options and invalid now fail consistently at entry points", async () => {
+  // diffState options: clear TypeError, not a property-access crash.
+  for (const options of [null, [], "x"]) {
+    assert.throws(
+      () => diffState(null, [], [], sources, options),
+      /options must be an object/,
+      JSON.stringify(options),
+    );
+  }
+  assert.deepEqual(diffState(null, [], [], sources, {}), []);
+  // snapshotState now: clear TypeError for invalid/non-Date values.
+  for (const now of [new Date("garbage"), "2026-12-09T01:00:00.000Z", null, 0]) {
+    assert.throws(
+      () => snapshotState([], [], now),
+      /now must be a valid Date/,
+      String(now),
+    );
+  }
+  assert.equal(
+    snapshotState([], [], new Date("2026-12-09T01:00:00.000Z")).updatedAt,
+    "2026-12-09T01:00:00.000Z",
+  );
+  // sendTestNotification options: an error value, never a throw;
+  // a bogus minUrgency tier is rejected before sending, as in pollOnce.
+  let sent = 0;
+  const sink = { name: "x", send: async () => { sent++; return { ok: true }; } };
+  for (const options of [null, [], "x"]) {
+    const result = await sendTestNotification([sink], options);
+    assert.equal(result.ok, false, JSON.stringify(options));
+    assert.match(result.error.message, /options must be an object/);
+  }
+  const bogus = await sendTestNotification([{ ...sink, minUrgency: "bogus" }]);
+  assert.equal(bogus.ok, false);
+  assert.equal(sent, 0);
+  const okResult = await sendTestNotification([sink], {});
+  assert.equal(okResult.ok, true);
+  assert.equal(sent, 1);
+});
+
 test("poll and test notification reject duplicate sink identities before side effects", async () => {
   const prev = snapshotState([heavyRain], [quake1]);
   let fetched = 0;

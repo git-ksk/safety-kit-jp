@@ -10,6 +10,12 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 
 ### 追加
 
+- Q-01スライス69: 入口のnull options・不正nowを一貫した失敗に統一。
+  diffStateのoptionsとsnapshotStateのnowは分かりやすいTypeError、
+  sendTestNotificationのoptionsはエラー値とし、不正なminUrgencyも
+  送信前に拒否（pollOnceと同水準）。正常な呼び出しは従来どおり。
+  合成回帰試験を追加。
+
 - Q-01スライス68: diffState直接呼び出しのprevをpollOnceと同じ
   状態ファイル検証に通し、不正なprevはTypeErrorで明示的に拒否
   （従来は内部で分かりにくく落ちるか、偽の解除・新規イベントを

@@ -1646,6 +1646,9 @@ export function snapshotState(
   if (typhoons !== undefined && !isTyphoonsData(typhoons)) {
     throw new TypeError("typhoons must carry well-formed TyphoonsData");
   }
+  if (!(now instanceof Date) || !Number.isFinite(now.getTime())) {
+    throw new TypeError("now must be a valid Date");
+  }
   return snapshotStateInternal(
     warnings, quakes, now, config, tsunami, typhoons, tornado,
     prevTornado, shortHeavyRain, prevShortHeavyRain, volcano,
@@ -5130,6 +5133,9 @@ export function diffState(
     volcanoBaseline?: boolean;
   } = {},
 ): WatchEvent[] {
+  if (typeof options !== "object" || options === null || Array.isArray(options)) {
+    throw new TypeError("options must be an object");
+  }
   // No Result channel: a malformed prev must not reach the diff,
   // where it would crash cryptically or fabricate cleared/new
   // events. Reuse the state-file validator on the exact in-memory
