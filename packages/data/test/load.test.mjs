@@ -76,6 +76,61 @@ test("loadPrefectureRows validates file shape instead of blind-casting", () => {
   }
 });
 
+test("loadPrefectureRows rejects disaster masks with unknown bits", (t) => {
+  const fixture = (files) => {
+    const dir = dataDirWith(files);
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    return dir;
+  };
+  const withMask = (mask) => [0, "避難場所", "横浜市1-1", 35.46, 139.62, mask, "横浜市", "E1"];
+  // All 8 known bits, and no designation, still load as before.
+  for (const mask of [0, 16, 255]) {
+    const dir = fixture({
+      "manifest.json": manifest,
+      "14.json": { prefecture: "神奈川県", code: "14", rows: [withMask(mask)] },
+    });
+    assert.equal(loadPrefectureRows("14", dir).ok, true, `mask ${mask}`);
+  }
+  // Bits beyond the 8 disaster types are an unknown designation,
+  // never silently dropped.
+  for (const mask of [256, 511, -1, 1.5]) {
+    const dir = fixture({
+      "manifest.json": manifest,
+      "14.json": { prefecture: "神奈川県", code: "14", rows: [withMask(mask)] },
+    });
+    const res = loadPrefectureRows("14", dir);
+    assert.equal(res.ok, false, `mask ${mask}`);
+    assert.equal(res.error.kind, "parse", `mask ${mask}`);
+  }
+});
+
+test("loadPrefectureRows rejects shelter rows carrying a disaster mask", (t) => {
+  const fixture = (files) => {
+    const dir = dataDirWith(files);
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    return dir;
+  };
+  const shelterRow = (mask) =>
+    [1, "指定避難所", "横浜市1-1", 35.46, 139.62, mask, "横浜市", "S1"];
+  // Mask 0 (not designated per type) loads as before, as does an
+  // emergency row with a designation mask.
+  for (const rows of [[shelterRow(0)], [row]]) {
+    const dir = fixture({
+      "manifest.json": manifest,
+      "14.json": { prefecture: "神奈川県", code: "14", rows },
+    });
+    assert.equal(loadPrefectureRows("14", dir).ok, true);
+  }
+  const dir = fixture({
+    "manifest.json": manifest,
+    "14.json": { prefecture: "神奈川県", code: "14", rows: [shelterRow(16)] },
+  });
+  const res = loadPrefectureRows("14", dir);
+  assert.equal(res.ok, false);
+  assert.equal(res.error.kind, "parse");
+  assert.match(res.error.message, /shelter row carrying a disaster mask/);
+});
+
 test("loadManifest rejects a manifest without attribution/retrieval date", () => {
   for (const content of [
     {},

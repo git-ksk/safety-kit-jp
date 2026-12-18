@@ -307,10 +307,22 @@ export function loadPrefectureRows(
       row[3] < -90 || row[3] > 90 ||
       typeof row[4] !== "number" || !Number.isFinite(row[4]) ||
       row[4] < -180 || row[4] > 180 ||
+      // Mask bits are the 8 disaster types (0..255, as verify-data
+      // enforces). An unknown bit is an unknown designation:
+      // dropping it silently could hide a designation the reader
+      // does not understand, so the file fails closed instead.
       !Number.isInteger(row[5]) || (row[5] as number) < 0 ||
+      (row[5] as number) > 255 ||
       typeof row[6] !== "string" || typeof row[7] !== "string"
     ) {
       return bad(`rows[${i}] is not a valid shelter row`);
+    }
+    // 指定避難所 rows are not designated per disaster type, so
+    // their mask is always 0 in the source generation (verify-data
+    // enforces the same). A nonzero mask on a shelter row would
+    // present it as designated for those types; fail closed.
+    if (row[0] === 1 && row[5] !== 0) {
+      return bad(`rows[${i}] is a shelter row carrying a disaster mask`);
     }
     const version = row.length === 11 ? 2 : 1;
     if (rowVersion === null) rowVersion = version;

@@ -454,6 +454,26 @@ export function landslideZoneForPixel(
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 const CHANNELS: Record<number, number> = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
 
+/** PNG CRC-32 table (polynomial 0xedb88320), built once. */
+const PNG_CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+/** CRC-32 over bytes[start..end), as PNG stores it after each chunk. */
+function pngCrc32(bytes: Uint8Array, start: number, end: number): number {
+  let crc = 0xffffffff;
+  for (let i = start; i < end; i++) {
+    crc = PNG_CRC_TABLE[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
 /**
  * Read one pixel from an 8-bit, non-interlaced PNG (the format the portal
  * serves: 256x256 RGBA, verified 2026-12-08). Supports color types
@@ -462,6 +482,18 @@ const CHANNELS: Record<number, number> = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
  * dimensions the PNG declares, so hazard tiles must go through
  * hazardTilePixelAt, which validates the dimensions first. Exported
  * for tests.
+ *
+ * Integrity: every chunk's CRC-32 (over chunk type + data, per the PNG
+ * specification) is verified before the chunk is used, and a complete
+ * IEND chunk is required. A tile whose bytes were corrupted or
+ * truncated in transit must fail closed as a parse error, never be
+ * read as a (possibly transparent, "not-colored") pixel.
+ *
+ * Chunk structure is likewise enforced where it affects the pixel
+ * read: PLTE/tRNS appear at most once and before IDAT (a second or
+ * late palette must not override the colors), IDAT chunks are
+ * consecutive, and IEND is empty and final (nothing after it is read
+ * or silently ignored).
  */
 export function pngPixelAt(
   bytes: Uint8Array,
@@ -481,6 +513,9 @@ export function pngPixelAt(
   let trns: Uint8Array | undefined;
   const idat: Uint8Array[] = [];
   let seenIhdr = false;
+  let seenIend = false;
+  let seenIdat = false;
+  let idatEnded = false;
   let offset = 8;
   while (offset + 8 <= bytes.length) {
     const length =
@@ -495,9 +530,19 @@ export function pngPixelAt(
       bytes[offset + 6],
       bytes[offset + 7],
     );
+    if (!/^[A-Za-z]{4}$/u.test(type)) return fail("invalid PNG chunk type");
     const dataStart = offset + 8;
-    if (dataStart + length > bytes.length) {
+    if (dataStart + length + 4 > bytes.length) {
       return fail(`truncated PNG chunk ${type}`);
+    }
+    const storedCrc =
+      ((bytes[dataStart + length] << 24) |
+        (bytes[dataStart + length + 1] << 16) |
+        (bytes[dataStart + length + 2] << 8) |
+        bytes[dataStart + length + 3]) >>>
+      0;
+    if (pngCrc32(bytes, offset + 4, dataStart + length) !== storedCrc) {
+      return fail(`PNG chunk ${type} CRC mismatch`);
     }
     const data = bytes.subarray(dataStart, dataStart + length);
     if (offset === 8 && type !== "IHDR") {
@@ -519,16 +564,40 @@ export function pngPixelAt(
       colorType = data[9];
       interlace = data[12];
     } else if (type === "PLTE") {
+      if (palette !== undefined) return fail("PNG has multiple PLTE chunks");
+      if (seenIdat) return fail("PNG PLTE chunk after IDAT");
+      if (trns !== undefined) return fail("PNG PLTE chunk after tRNS");
       palette = data;
     } else if (type === "tRNS") {
+      if (trns !== undefined) return fail("PNG has multiple tRNS chunks");
+      if (seenIdat) return fail("PNG tRNS chunk after IDAT");
+      if (colorType === 3 && palette === undefined) return fail("PNG tRNS before PLTE");
+      if (
+        (colorType === 0 && length !== 2) ||
+        (colorType === 2 && length !== 6) ||
+        (colorType === 3 && (length === 0 || length > (palette?.length ?? 0) / 3)) ||
+        colorType === 4 || colorType === 6
+      ) return fail("invalid PNG tRNS for color type");
       trns = data;
     } else if (type === "IDAT") {
+      if (idatEnded) return fail("PNG IDAT chunks are not consecutive");
+      seenIdat = true;
       idat.push(data);
     } else if (type === "IEND") {
+      if (length !== 0) return fail(`invalid IEND length: ${length}`);
+      if (dataStart + length + 4 !== bytes.length) {
+        return fail("trailing bytes after PNG IEND chunk");
+      }
+      seenIend = true;
       break;
+    } else if (seenIdat) {
+      // Any chunk between IDATs ends the IDAT run; a later IDAT is
+      // then rejected above instead of being concatenated across it.
+      idatEnded = true;
     }
-    offset = dataStart + length + 4; // skip CRC (not verified)
+    offset = dataStart + length + 4;
   }
+  if (!seenIend) return fail("PNG has no IEND chunk (truncated?)");
   const channels = CHANNELS[colorType];
   if (!width || !height || channels === undefined) {
     return fail(`unsupported PNG color type: ${colorType}`);
@@ -602,13 +671,17 @@ export function pngPixelAt(
       rgba = { r: row[i], g: row[i + 1], b: row[i + 2], a: row[i + 3] };
       break;
     case 2:
-      rgba = { r: row[i], g: row[i + 1], b: row[i + 2], a: 255 };
+      rgba = {
+        r: row[i], g: row[i + 1], b: row[i + 2],
+        a: trns && row[i] === trns[1] && row[i + 1] === trns[3] && row[i + 2] === trns[5]
+          ? 0 : 255,
+      };
       break;
     case 4:
       rgba = { r: row[i], g: row[i], b: row[i], a: row[i + 1] };
       break;
     case 0:
-      rgba = { r: row[i], g: row[i], b: row[i], a: 255 };
+      rgba = { r: row[i], g: row[i], b: row[i], a: trns && row[i] === trns[1] ? 0 : 255 };
       break;
     case 3: {
       const idx = row[i];
@@ -682,7 +755,7 @@ export function hazardTilePixelAt(
     ((bytes[8] << 24) | (bytes[9] << 16) | (bytes[10] << 8) | bytes[11]) >>> 0;
   const ihdrType = String.fromCharCode(bytes[12], bytes[13], bytes[14], bytes[15]);
   if (ihdrType !== "IHDR" || ihdrLength !== 13) {
-    return fail(`PNG first chunk is not a valid IHDR: ${ihdrType}`);
+    return fail("PNG first chunk is not a valid IHDR");
   }
   if (8 + 8 + ihdrLength > bytes.length) {
     return fail("truncated PNG chunk IHDR");

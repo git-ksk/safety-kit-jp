@@ -258,7 +258,7 @@ test("address assistance never widens a known facility search, even when disaste
   assert.equal(result.townPartIgnored, false);
   const sample = [
     parseRow([1, "夕張市公園別名", "北海道夕張市南部青葉町1", 43, 141, 0, "夕張市", "actual"], "北海道"),
-    parseRow([1, "夕張小学校", "北海道夕張市南部菊水町1", 43, 141, 1, "夕張市", "wrong"], "北海道"),
+    parseRow([0, "夕張小学校", "北海道夕張市南部菊水町1", 43, 141, 1, "夕張市", "wrong"], "北海道"),
   ];
   const rows = browseRecords(sample, { addressAssist: true, query: "夕張市公園別名", disasterType: "flood" });
   assert.equal(rows.total, 0);

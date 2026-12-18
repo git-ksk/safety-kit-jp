@@ -430,6 +430,60 @@ test("geocodeAddress rejects a non-function fetchFn as invalid-input", async () 
   }
 });
 
+test("duplicate singleton elements fail closed, never first-wins", () => {
+  const candidate =
+    "<candidate><address>神奈川県/横浜市/西区/高島</address>" +
+    "<longitude>139.6223</longitude><latitude>35.4657</latitude>" +
+    "<iLvl>5</iLvl></candidate>";
+  const wrap = (head, body = candidate) =>
+    `<results><geodetic>wgs1984</geodetic>${head}${body}</results>`;
+  // The single-occurrence form still parses and auto-selects as before.
+  const good = parseGeocodeResponse(
+    wrap("<iConf>5</iConf>"),
+    "神奈川県横浜市西区高島",
+    CSIS_GEOCODING_HOME_URL,
+  );
+  assert.equal(good.ok, true);
+  assert.equal(good.data.selection.kind, "exact");
+  const bad = [
+    // iConf 5 then 4: first-wins would auto-adopt an ambiguous hit.
+    wrap("<iConf>5</iConf><iConf>4</iConf>"),
+    wrap("<iConf>4</iConf><iConf>5</iConf>"),
+    // Duplicated datum declaration.
+    "<results><geodetic>wgs1984</geodetic><geodetic>tokyo</geodetic>" +
+      `<iConf>5</iConf>${candidate}</results>`,
+    // Duplicated candidate fields: two coordinates / titles / levels.
+    wrap(
+      "<iConf>5</iConf>",
+      candidate.replace(
+        "<latitude>35.4657</latitude>",
+        "<latitude>35.4657</latitude><latitude>41.083328</latitude>",
+      ),
+    ),
+    wrap(
+      "<iConf>5</iConf>",
+      candidate.replace(
+        "</address>",
+        "</address><address>青森県/上北郡/横浜町</address>",
+      ),
+    ),
+    wrap(
+      "<iConf>5</iConf>",
+      candidate.replace("<iLvl>5</iLvl>", "<iLvl>5</iLvl><iLvl>3</iLvl>"),
+    ),
+  ];
+  for (const xml of bad) {
+    const res = parseGeocodeResponse(
+      xml,
+      "神奈川県横浜市西区高島",
+      CSIS_GEOCODING_HOME_URL,
+    );
+    assert.equal(res.ok, false, xml);
+    assert.equal(res.error.kind, "parse", xml);
+    assert.match(res.error.message, /duplicate </, xml);
+  }
+});
+
 test("parseGeocodeResponse rejects a non-wgs1984 geodetic datum", () => {
   const xml =
     "<results><query>q</query><geodetic>tokyo</geodetic><iConf>5</iConf>" +
@@ -439,4 +493,24 @@ test("parseGeocodeResponse rejects a non-wgs1984 geodetic datum", () => {
   assert.equal(res.ok, false);
   assert.equal(res.error.kind, "parse");
   assert.match(res.error.message, /geodetic is not wgs1984/);
+});
+
+test("CSIS counts singleton nodes without counting XML comments", () => {
+  const query = "東京都目黒区駒場";
+  const candidate = (address, latitude) =>
+    `<candidate><address>${address}</address><longitude>139.68</longitude>` +
+    `<latitude>${latitude}</latitude><iLvl>7</iLvl></candidate>`;
+  const first = candidate("東京都/目黒区/駒場", "35.66");
+  const second = candidate("東京都/町田市/駒場", "35.55");
+  const parse = (xml) => parseGeocodeResponse(xml, query, CSIS_GEOCODING_HOME_URL);
+  const result = parse(
+    "<results><geodetic>wgs1984</geodetic><!-- <iConf>5</iConf> -->" +
+    "<iConf>4</iConf>" + first + second + "</results>",
+  );
+  assert.equal(result.ok, true);
+  assert.equal(result.data.selection.kind, "ambiguous");
+  assert.equal(result.data.candidates.length, 2);
+  const duplicate = parse("<results><iConf>5</iConf><iConf />" + first + "</results>");
+  assert.equal(duplicate.ok, false);
+  assert.match(duplicate.error.message, /duplicate <iConf>/);
 });

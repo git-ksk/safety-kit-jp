@@ -64,6 +64,19 @@ test("pngPixelAt fails closed on garbage and out-of-bounds pixel", () => {
 // Tile-sized fixture for getHazardAt tests, built with node:zlib.
 import { deflateSync } from "node:zlib";
 
+// PNG CRC-32, so synthetic fixtures carry valid chunk CRCs like the
+// tiles the portal serves (the decoder verifies them).
+function pngCrc32(buf) {
+  let crc = 0xffffffff;
+  for (const byte of buf) {
+    crc ^= byte;
+    for (let k = 0; k < 8; k++) {
+      crc = crc & 1 ? 0xedb88320 ^ (crc >>> 1) : crc >>> 1;
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
 function makeTilePng(rgba, width = 256, height = 256) {
   // width x height RGBA, every pixel = rgba, filter 0.
   const stride = width * 4;
@@ -79,8 +92,9 @@ function makeTilePng(rgba, width = 256, height = 256) {
     const len = Buffer.alloc(4);
     len.writeUInt32BE(data.length);
     const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
-    // CRC is not verified by the decoder; write zeros.
-    return Buffer.concat([len, body, Buffer.alloc(4)]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(pngCrc32(body));
+    return Buffer.concat([len, body, crc]);
   };
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
@@ -620,12 +634,10 @@ test("double IHDR cannot bypass tile dimension validation", () => {
   const chunk = (type, data) => {
     const len = Buffer.alloc(4);
     len.writeUInt32BE(data.length);
-    return Buffer.concat([
-      len,
-      Buffer.from(type, "ascii"),
-      data,
-      Buffer.alloc(4), // CRC not verified by the decoder
-    ]);
+    const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(pngCrc32(body));
+    return Buffer.concat([len, body, crc]);
   };
   const ihdr = (width, height, extra = 0) => {
     const data = Buffer.alloc(13 + extra);
@@ -664,6 +676,135 @@ test("double IHDR cannot bypass tile dimension validation", () => {
   assert.equal(pngPixelAt(longIhdr, 0, 0).ok, false);
   // The untouched tile still reads fine.
   assert.equal(hazardTilePixelAt(tile, 0, 0).ok, true);
+});
+
+test("corrupted or truncated PNG tiles fail closed, never read as not-colored", async () => {
+  const clear = makeTilePng([0, 0, 0, 0]); // transparent: not-colored
+  // The intact tile still reads as before.
+  assert.equal(hazardTilePixelAt(clear, 0, 0).ok, true);
+  assert.equal(pngPixelAt(PNG_2X2, 0, 0).ok, true);
+  // A flipped byte in the IHDR CRC, in IDAT data, or in the IEND CRC
+  // is a parse error, not a pixel.
+  const badIhdrCrc = Buffer.from(clear);
+  badIhdrCrc[8 + 8 + 13] ^= 0xff;
+  assert.equal(hazardTilePixelAt(badIhdrCrc, 0, 0).ok, false);
+  const idatAt = clear.indexOf("IDAT");
+  const badIdat = Buffer.from(clear);
+  badIdat[idatAt + 6] ^= 0xff;
+  assert.equal(hazardTilePixelAt(badIdat, 0, 0).ok, false);
+  const badIendCrc = Buffer.from(clear);
+  badIendCrc[badIendCrc.length - 1] ^= 0xff;
+  assert.equal(hazardTilePixelAt(badIendCrc, 0, 0).ok, false);
+  // Truncation inside the IEND CRC, or dropping IEND entirely, is
+  // likewise unknown, not not-colored.
+  assert.equal(
+    hazardTilePixelAt(clear.subarray(0, clear.length - 2), 0, 0).ok,
+    false,
+  );
+  assert.equal(
+    hazardTilePixelAt(clear.subarray(0, clear.length - 12), 0, 0).ok,
+    false,
+  );
+  // Downstream: a corrupted flood tile is a per-layer error (not
+  // not-colored), is not cached, and the intact tsunami layer still
+  // reports normally.
+  const cache = new HazardTileCache();
+  let floodCalls = 0;
+  const fetchFn = async (url) => {
+    if (url.includes("01_flood")) {
+      floodCalls++;
+      return new Response(badIdat, { status: 200 });
+    }
+    return new Response(clear, { status: 200 });
+  };
+  const opts = {
+    lat: 35.4657,
+    lon: 139.6223,
+    layers: ["flood-l2", "tsunami"],
+    fetchFn,
+    tileCache: cache,
+  };
+  const first = await getHazardAt(opts);
+  assert.equal(first.ok, true);
+  assert.equal(first.data.layers[0].status, "error");
+  assert.match(first.data.layers[0].error, /CRC mismatch/);
+  assert.equal(first.data.layers[1].status, "not-colored");
+  const second = await getHazardAt(opts);
+  assert.equal(second.ok, true);
+  assert.equal(floodCalls, 2); // error tile was not cached
+});
+
+test("PNG chunk order that would change the pixel read fails closed", () => {
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(pngCrc32(body));
+    return Buffer.concat([len, body, crc]);
+  };
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const ihdr = (colorType) => {
+    const data = Buffer.alloc(13);
+    data.writeUInt32BE(1, 0);
+    data.writeUInt32BE(1, 4);
+    data[8] = 8;
+    data[9] = colorType;
+    return chunk("IHDR", data);
+  };
+  const iend = chunk("IEND", Buffer.alloc(0));
+  // 1x1 palette PNG, pixel = palette index 0. Valid form reads red.
+  const paletteIdat = chunk("IDAT", deflateSync(Buffer.from([0, 0])));
+  const red = chunk("PLTE", Buffer.from([255, 0, 0]));
+  const blue = chunk("PLTE", Buffer.from([0, 0, 255]));
+  const valid = Buffer.concat([sig, ihdr(3), red, paletteIdat, iend]);
+  assert.deepEqual(pngPixelAt(valid, 0, 0).data, { r: 255, g: 0, b: 0, a: 255 });
+  // A second palette must not override the first, and a palette or
+  // transparency chunk after IDAT must not recolor the pixel.
+  const dupPalette = Buffer.concat([sig, ihdr(3), red, blue, paletteIdat, iend]);
+  assert.equal(pngPixelAt(dupPalette, 0, 0).ok, false);
+  const latePalette = Buffer.concat([sig, ihdr(3), paletteIdat, red, iend]);
+  assert.equal(pngPixelAt(latePalette, 0, 0).ok, false);
+  const trns = chunk("tRNS", Buffer.from([0]));
+  const dupTrns = Buffer.concat([sig, ihdr(3), red, trns, trns, paletteIdat, iend]);
+  assert.equal(pngPixelAt(dupTrns, 0, 0).ok, false);
+  const lateTrns = Buffer.concat([sig, ihdr(3), red, paletteIdat, trns, iend]);
+  assert.equal(pngPixelAt(lateTrns, 0, 0).ok, false);
+  // Split IDATs are fine while consecutive; an ancillary chunk
+  // between them is not.
+  const compressed = deflateSync(Buffer.from([0, 255, 0, 0, 255]));
+  const half = Math.ceil(compressed.length / 2);
+  const idatA = chunk("IDAT", compressed.subarray(0, half));
+  const idatB = chunk("IDAT", compressed.subarray(half));
+  const split = Buffer.concat([sig, ihdr(6), idatA, idatB, iend]);
+  assert.deepEqual(pngPixelAt(split, 0, 0).data, { r: 255, g: 0, b: 0, a: 255 });
+  const text = chunk("tEXt", Buffer.from("k\0v"));
+  const interrupted = Buffer.concat([sig, ihdr(6), idatA, text, idatB, iend]);
+  assert.equal(pngPixelAt(interrupted, 0, 0).ok, false);
+  // For grayscale and truecolor, matching the transparency key
+  // is different from drawing the same color as opaque.
+  for (const [type, key, match, other] of [
+    [0, [0, 120], [0, 120], [0, 121]],
+    [2, [0, 120, 0, 90, 0, 60], [0, 120, 90, 60], [0, 120, 90, 61]],
+  ]) {
+    for (const [pixel, alpha] of [[match, 0], [other, 255]]) {
+      const png = Buffer.concat([
+        sig, ihdr(type), chunk("tRNS", Buffer.from(key)),
+        chunk("IDAT", deflateSync(Buffer.from(pixel))), iend,
+      ]);
+      const result = pngPixelAt(png, 0, 0);
+      assert.equal(result.ok, true);
+      assert.equal(result.data.a, alpha);
+    }
+  }
+  // IEND is empty and final: data in IEND or bytes after it are not
+  // silently ignored.
+  const fatIend = Buffer.concat([
+    sig, ihdr(6), chunk("IDAT", compressed), chunk("IEND", Buffer.from([0])),
+  ]);
+  assert.equal(pngPixelAt(fatIend, 0, 0).ok, false);
+  const trailing = Buffer.concat([valid, Buffer.from([0])]);
+  assert.equal(pngPixelAt(trailing, 0, 0).ok, false);
 });
 
 test("getHazardAt fails closed per layer on wrong-dimension tiles and does not cache them", async () => {

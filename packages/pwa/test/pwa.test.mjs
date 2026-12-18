@@ -1784,3 +1784,15 @@ test("v2 facility summary keeps a non-nearest restriction after hazard filtering
     assert.ok(summary.includes(label), label);
   }
 });
+
+test("PWA shelter rows match the bundled disaster-mask contract", () => {
+  for (const facts of [[], ["", "", ""]]) {
+    const shelter = (mask) => [1, "指定避難所", "住所", 35, 139, mask, "市", "id", ...facts];
+    assert.ok(parseRow(shelter(0), "神奈川県"));
+    assert.equal(parseRow(shelter(16), "神奈川県"), null);
+  }
+  const badRow = [1, "指定避難所", "住所", 35, 139, 16, "市", "id"];
+  const refreshed = refreshData({ rows: [badRow, ...rows.slice(1)] });
+  assert.equal(refreshed.skipped, 1);
+  assert.throws(() => validatePrefectureRefresh(refreshManifest, refreshPref, refreshed));
+});

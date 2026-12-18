@@ -266,7 +266,7 @@ export function parseRow(row, prefecture) {
   if (typeof name !== "string" || name === "") return null;
   if (typeof address !== "string") return null;
   if (!isValidCoordinates(lat, lon)) return null;
-  if (!Number.isInteger(mask) || mask < 0 || mask > 0xff) return null;
+  if (!Number.isInteger(mask) || mask < 0 || mask > 0xff || (kind === 1 && mask !== 0)) return null;
   const kindName = kind === 0 ? "emergency" : "shelter";
   let conditions;
   if (row.length === 8) {
@@ -1251,7 +1251,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v43";
+export const SHELL_CACHE = "safety-kit-jp-shell-v44";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create

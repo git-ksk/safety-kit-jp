@@ -214,6 +214,10 @@ export interface ExpectedSeismicQuery {
  * - Success requires metaData echoing the requested
  *   version/case/eqcode and a meshcode; a mismatch is a `parse`
  *   error (never silently present data for a different query).
+ * - A point query asks for the 250m mesh containing the point.
+ *   Multiple features are ambiguous — which mesh's probabilities
+ *   belong to the point cannot be told — so they are a `parse`
+ *   error, never silently resolved by taking the first feature.
  * - Each of the four probabilities must be present and a 0-1
  *   fraction, and must not increase with intensity; anything else
  *   is a `parse` error.
@@ -286,6 +290,13 @@ export function parseSeismicHazardResponse(
       "not-found",
       `no J-SHIS seismic hazard data for (${lat}, ${lon}): ` +
         `response had no features; probability is unknown, not 0%`,
+    );
+  }
+  if (features.length > 1) {
+    return fail(
+      "parse",
+      `J-SHIS meshinfo response had ${features.length} features for a ` +
+        `point query; refusing to guess which mesh contains (${lat}, ${lon})`,
     );
   }
   const feature = features[0];
