@@ -1,6 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { execSync, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -789,5 +796,134 @@ test("empty response, 100 rows and moved PR heads never create a new data PR", (
     const { result } = runExistingPrCheck(t, { prs, generated: prData, prBranchData: prData });
     assert.equal(result.status, 1, result.stderr);
     assert.doesNotMatch(result.stdout, /proceed to create PR/);
+  }
+});
+
+// Q-09 slice 2: every external action / reusable-workflow reference in
+// any YAML under .github (workflows and composite actions, present and
+// future) must be pinned to a full commit SHA. This is a text scan, not
+// a YAML parser, so it fails closed: any `uses:` form it cannot extract
+// a plain value from (alias, block scalar, empty, unterminated quote)
+// is an error rather than a silent skip. A `uses:`-looking string
+// inside a run script or comment-free text is therefore also checked;
+// write such text so it does not look like a key.
+function extractUsesValues(text, label) {
+  const values = [];
+  for (const line of text.split("\n")) {
+    if (line.trimStart().startsWith("#")) continue;
+    const key = /(?:^|[\s{,\[-])["']?uses["']?\s*:\s*/g;
+    for (const match of line.matchAll(key)) {
+      const rest = line.slice(match.index + match[0].length);
+      let value;
+      if (rest.startsWith('"') || rest.startsWith("'")) {
+        const end = rest.indexOf(rest[0], 1);
+        assert.ok(end > 1, `${label}: unterminated quoted uses value: ${line}`);
+        value = rest.slice(1, end);
+      } else {
+        value = rest.match(/^[^\s,}\]]+/)?.[0];
+        assert.ok(value, `${label}: uses with no extractable value: ${line}`);
+      }
+      values.push(value);
+    }
+  }
+  return values;
+}
+
+function assertPinnedUses(value, label) {
+  if (value.startsWith("./")) {
+    // Local action/workflow in this repository: no ref to pin, but the
+    // path must stay inside the repo (no parent traversal, no @ref).
+    assert.match(value, /^\.\/[\w./-]+$/, `${label}: bad local uses ${value}`);
+    assert.ok(
+      !value.split("/").includes(".."),
+      `${label}: local uses escapes the repo: ${value}`,
+    );
+    return;
+  }
+  if (value.startsWith("docker://")) {
+    assert.match(
+      value,
+      /^docker:\/\/[\w./:-]+@sha256:[0-9a-f]{64}$/,
+      `${label}: docker uses must be digest-pinned: ${value}`,
+    );
+    return;
+  }
+  assert.match(
+    value,
+    /^[\w.-]+\/[\w.-]+(?:\/[\w./-]+)?@[0-9a-f]{40}$/,
+    `${label}: uses must be pinned to a full 40-hex commit SHA: ${value}`,
+  );
+}
+
+function yamlFilesUnder(dir) {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
+    entry.isDirectory()
+      ? yamlFilesUnder(join(dir, entry.name))
+      : /\.ya?ml$/.test(entry.name)
+        ? [join(dir, entry.name)]
+        : [],
+  );
+}
+
+test("every uses: under .github is pinned to a full commit SHA", () => {
+  const files = yamlFilesUnder(join(root, ".github"));
+  const names = files.map((file) => file.split("/").at(-1));
+  for (const known of ["ci.yml", "data-update.yml", "pages.yml"]) {
+    assert.ok(names.includes(known), `workflow ${known} is scanned`);
+  }
+  let total = 0;
+  for (const file of files) {
+    const label = file.slice(root.length + 1);
+    for (const value of extractUsesValues(readFileSync(file, "utf8"), label)) {
+      assertPinnedUses(value, label);
+      total += 1;
+    }
+  }
+  // Guard against the scan silently finding nothing (e.g. a moved
+  // directory): the current workflows reference 8 actions.
+  assert.ok(total >= 8, `expected at least 8 uses references, found ${total}`);
+});
+
+test("uses pinning accepts the official spellings and rejects movable refs", () => {
+  const sha = "3d3c42e5aac5ba805825da76410c181273ba90b1";
+  const accepted = [
+    `        uses: actions/checkout@${sha} # v7.0.1`,
+    `      - uses: "actions/checkout@${sha}"`,
+    `        'uses': 'actions/checkout@${sha}'`,
+    `    uses : actions/checkout@${sha}`,
+    `      - { name: Checkout, uses: actions/checkout@${sha} }`,
+    `    uses: owner/repo/.github/workflows/reuse.yml@${sha}`,
+    `        uses: ./local-action`,
+    `        uses: docker://alpine@sha256:${"a".repeat(64)}`,
+    `        # uses: actions/checkout@v7 (comment only)`,
+  ];
+  for (const line of accepted) {
+    for (const value of extractUsesValues(line, "fixture")) {
+      assertPinnedUses(value, "fixture");
+    }
+  }
+  const rejected = [
+    `        uses: actions/checkout@v7`,
+    `        uses: actions/checkout@main`,
+    `        uses: actions/checkout@${sha.slice(0, 12)}`,
+    `        uses: actions/checkout`,
+    `        uses: "actions/checkout@v7"`,
+    `      - { uses: actions/checkout@v7 }`,
+    `        uses: docker://alpine:3.20`,
+    `        uses: ../outside-action`,
+    `        uses: *shared-action`,
+    `        uses:`,
+    `        uses: >-`,
+  ];
+  for (const line of rejected) {
+    assert.throws(
+      () => {
+        for (const value of extractUsesValues(line, "fixture")) {
+          assertPinnedUses(value, "fixture");
+        }
+      },
+      undefined,
+      line,
+    );
   }
 });
