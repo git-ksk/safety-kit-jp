@@ -282,17 +282,7 @@ export type {
  * newer generation -- or a current bulletin that proves the
  * queued assertion stale -- drops the older entry as superseded,
  * and a queued 解除 / forecast downgrade is held while the
- * current tsunami state is unknown. A mixed tsunami transition
- * (B2 slice 8b) additionally queues two structurally generated
- * parts: while the current state is unknown only the issued /
- * continuing areas are retried (marked delayed, current state
- * unconfirmed, no downgrade wording or headline), and the
- * downgrade remainder is delivered only once the same bulletin
- * is proven still in force; a newer generation or a different
- * fresh bulletin supersedes both parts. Invalid split parts in
- * a state file are dropped fail-soft, keeping the whole entry
- * held, never corrupting the rest of the state. A warning-scope
- * re-baseline
+ * current tsunami state is unknown. A warning-scope re-baseline
  * (area / municipality / places change, including one recorded
  * during a warnings outage) invalidates a queued warning
  * 解除's generation: it is then held like a legacy entry even
@@ -750,33 +740,6 @@ export interface PendingNotification {
         intensityClass?: string;
       };
   event: WatchEvent;
-  /**
-   * B2 slice 8b split delivery for a mixed tsunami transition
-   * (containsDowngrade, direction "issued"): the issued /
-   * continuing areas only, generated structurally from the
-   * bulletin items at queue time (never cut out of the saved
-   * body). It may be retried while the current state is unknown
-   * because it asserts no downgrade, partial clear, or headline
-   * and is titled as a delayed resend with the current state
-   * unconfirmed. Split delivery is enabled only when both parts
-   * are present and pass validation; a lone part (preview / old
-   * state) or an invalid part leaves the whole entry held as
-   * before, and invalid parts are dropped fail-soft on load
-   * instead of corrupting the whole state.
-   */
-  issuedPartEvent?: WatchEvent;
-  /** True once issuedPartEvent reached this sink; the remainder is still owed. */
-  issuedPartDelivered?: true;
-  /** Failed issued-part sends, counted separately from attempts. */
-  issuedPartAttempts?: number;
-  /**
-   * The rest of the mixed bulletin: forecast / cleared / none
-   * areas, the downgrade and target-shrink lines, and the
-   * original headline. Delivered only when the same bulletin is
-   * proven still in force (fresh, same snapshot); it is never a
-   * whole-bulletin all-clear and says so.
-   */
-  downgradeRemainderEvent?: WatchEvent;
   /** Actual failed sends so far; zero when first queued during a cooldown. */
   attempts: number;
   /** ISO 8601 time first queued, even if deferred (staleness bound). */
@@ -2557,302 +2520,6 @@ source,
 occurredAt: b?.reportDateTime,
 urgency: urgencyForTsunami(data),
 };
-}
-
-type TsunamiBulletinItem = NonNullable<TsunamiData["bulletin"]>["items"][number];
-
-/** One per-area row, shared by the whole event and its split parts. */
-function tsunamiItemLine(i: TsunamiBulletinItem, state: TsunamiState): string {
-  const parts = ["- " + i.areaName + ": " + i.kindName];
-  if (i.grade === "unknown") {
-    parts.push("区分不明（公式区分を判定できません。不明は安全ではありません）");
-  }
-  const mh = i.maxHeight;
-  if (mh?.description) {
-    parts.push("予想高さ: " + mh.description + "（公式表現）");
-  } else if (mh?.valueMeters !== undefined) {
-    parts.push("予想高さ: 不明（公式表現の記載なし）");
-  } else if (state === "active" || state === "forecast-only") {
-    parts.push("予想高さ: 電文に記載なし（不明）");
-  }
-  const fh = i.firstHeight;
-  if (fh?.arrivalTime) {
-    parts.push(
-      "第一波到達予想: " + fh.arrivalTime +
-      "（予報区内で最も早い第一波の到達予想時刻。場所により" +
-      "遅れる場合があります）",
-    );
-  } else if (fh?.condition) {
-    parts.push(
-      "第一波到達予想: " + fh.condition + "（公式表現。予報区内最速の" +
-      "目安であり、場所により遅れる場合があります）",
-    );
-  }
-  return parts.join(" / ");
-}
-
-const MAX_SPLIT_TITLE_LENGTH = 1000;
-const MAX_SPLIT_BODY_LENGTH = 20000;
-
-/**
- * B2 slice 8b: split a mixed tsunami bulletin into an issued part
- * (major-warning / warning / advisory / unknown areas at their
- * current grade, escalation lines, no headline, no downgrade
- * wording) and a downgrade remainder (forecast / cleared / none
- * areas, downgrade and target-shrink lines, the original
- * headline). Generated structurally from the bulletin items at
- * queue time; the saved whole body is never cut apart. Returns
- * undefined -- whole-entry hold as before -- for forecast-only /
- * cleared / cancelled bulletins, when either side would be
- * empty, or when a generated part fails self-validation.
- * Both parts carry the whole event's key, urgency, occurredAt,
- * places, and source.
- */
-function tsunamiSplitEvents(
-  data: TsunamiData,
-  source: SourceInfo,
-  places: RegisteredPlace[] | undefined,
-  prevAreas: TsunamiSnapshotEntry["areas"] | undefined,
-  fullEvent: WatchEvent,
-): { issuedPartEvent: WatchEvent; downgradeRemainderEvent: WatchEvent } | undefined {
-  if (data.state !== "active" && data.state !== "unknown") return undefined;
-  const b = data.bulletin;
-  if (!b || fullEvent.kind !== "tsunami") return undefined;
-  if (fullEvent.key !== "tsunami|" + tsunamiSnapshotKey(data)) return undefined;
-  const names = places?.map((place) => place.name);
-  const fullNames = fullEvent.places;
-  if (JSON.stringify(names ?? null) !== JSON.stringify(fullNames ?? null)) {
-    return undefined;
-  }
-  if (
-    source.name !== fullEvent.source.name ||
-    source.url !== fullEvent.source.url ||
-    source.retrievedAt !== fullEvent.source.retrievedAt ||
-    source.publishedAt !== fullEvent.source.publishedAt
-  ) {
-    return undefined;
-  }
-  const items = sortTsunamiItems(b.items);
-  const issuedItems = items.filter((i) =>
-    i.grade === "major-warning" || i.grade === "warning" ||
-    i.grade === "advisory" || i.grade === "unknown");
-  const remainderItems = items.filter((i) =>
-    i.grade === "forecast" || i.grade === "cleared" || i.grade === "none");
-  if (issuedItems.length === 0) return undefined;
-  const prevByKey = new Map(
-    (prevAreas ?? []).map((a) => [(a.areaCode ?? "") + "\0" + a.areaName, a]),
-  );
-  const nowKeys = new Set(
-    items.map((i) => (i.areaCode ?? "") + "\0" + i.areaName),
-  );
-  const escalated: string[] = [];
-  const downgraded: string[] = [];
-  for (const i of items) {
-    const prev = prevByKey.get((i.areaCode ?? "") + "\0" + i.areaName);
-    if (!prev || prev.grade === "unknown" || i.grade === "unknown") continue;
-    const label =
-      i.areaName + "（" + tsunamiGradeLabel(prev.grade) + "→" +
-      tsunamiGradeLabel(i.grade) + "）";
-    if (tsunamiGradeRank(i.grade) > tsunamiGradeRank(prev.grade)) {
-      if (issuedItems.includes(i)) escalated.push(label);
-    } else if (tsunamiGradeRank(i.grade) < tsunamiGradeRank(prev.grade)) {
-      downgraded.push(label);
-    }
-  }
-  const removed = (prevAreas ?? []).filter(
-    (a) => !nowKeys.has((a.areaCode ?? "") + "\0" + a.areaName),
-  );
-  if (remainderItems.length === 0 && downgraded.length === 0 &&
-      removed.length === 0) {
-    return undefined;
-  }
-  const prefix = fullNames?.length ? `[${fullNames.join("・")}] ` : "";
-  const expiredPrefix = data.expired ? "【期限切れ】" : "";
-  const areaList = (list: TsunamiBulletinItem[]): string => {
-    const shown = list.slice(0, 5).map((i) => i.areaName).join("、");
-    return list.length > 5 ? shown + "、他" + (list.length - 5) + "件" : shown;
-  };
-  const summarize = (list: string[]): string =>
-    list.length > 8
-      ? list.slice(0, 8).join("、") + "、他" + (list.length - 8) + "件"
-      : list.join("、");
-  const itemBlock = (list: TsunamiBulletinItem[]): string[] => {
-    const omitted = list.slice(25);
-    const byGrade = new Map<string, number>();
-    for (const i of omitted) {
-      const label = tsunamiGradeLabel(i.grade);
-      byGrade.set(label, (byGrade.get(label) ?? 0) + 1);
-    }
-    return [
-      ...(omitted.length > 0
-        ? ["対象予報区は全" + list.length + "件です。本文には深刻度順に25件を" +
-           "表示し、他" + omitted.length + "件を省略しています（省略区分: " +
-           [...byGrade.entries()]
-             .map(([label, n]) => label + " " + n + "件").join("、") +
-           "）。省略された予報区も含め、公式情報を確認してください。"]
-        : []),
-      ...list.slice(0, 25).map((i) => tsunamiItemLine(i, data.state)),
-      ...(omitted.length > 0
-        ? ["他" + omitted.length + "件の予報区を省略しています（上記の省略区分参照）"]
-        : []),
-    ];
-  };
-  const placesNote = fullNames?.length
-    ? ["（対象沿岸と登録地点の対応はこの情報では判定できないため、" +
-       "登録地点で絞り込まず通知しています）"]
-    : [];
-  const timesLine =
-    "発表時刻: " + (b.reportDateTime ?? "不明") + " / 取得時刻: " + source.retrievedAt;
-  const freshness: string[] = [];
-  if (data.expired) {
-    freshness.push(
-      "この電文の有効期限（" + (b.validDateTime ?? "不明") +
-      "）は過ぎています。現在の状態とは限らないため、最新の公式情報を" +
-      "確認してください。",
-    );
-  }
-  if (data.stale) {
-    freshness.push(
-      "この電文の発表時刻は24時間以上前です。配信の遅延・" +
-      "停止の可能性があるため、現在の状態とは限らないものとして" +
-      "最新の公式情報を確認してください。",
-    );
-  }
-  const partBase = {
-    kind: "tsunami" as const,
-    key: fullEvent.key,
-    ...(fullNames?.length ? { places: fullNames } : {}),
-    source: fullEvent.source,
-    ...(fullEvent.occurredAt !== undefined
-      ? { occurredAt: fullEvent.occurredAt } : {}),
-    ...(fullEvent.locale !== undefined ? { locale: fullEvent.locale } : {}),
-    ...(fullEvent.urgency !== undefined ? { urgency: fullEvent.urgency } : {}),
-  };
-
-  const unknownItems = issuedItems.filter((i) => i.grade === "unknown");
-  const maxRank = Math.max(
-    0,
-    ...issuedItems.filter((i) => i.grade !== "unknown")
-      .map((i) => tsunamiGradeRank(i.grade)),
-  );
-  const topItems = issuedItems.filter(
-    (i) => i.grade !== "unknown" && tsunamiGradeRank(i.grade) === maxRank,
-  );
-  const topGrade = topItems[0]?.grade;
-  const issuedLead: string[] = [
-    "これは遅延再送です。元の津波電文のうち、発表・継続中の" +
-    "予報区のみを先に送っています。現在の状態は未確認です。",
-  ];
-  if (topGrade === "major-warning" || topGrade === "warning") {
-    issuedLead.push(
-      tsunamiGradeLabel(topGrade) + "が発表されています。" +
-      "沿岸部や川沿いにいる人は、ただちに高台や避難ビルなど" +
-      "安全な場所へ避難してください。",
-    );
-  } else if (topGrade === "advisory") {
-    issuedLead.push(
-      tsunamiGradeLabel(topGrade) + "が発表されています。" +
-      "海の中にいる人はただちに海から上がって、海岸から" +
-      "離れてください。",
-    );
-  } else {
-    issuedLead.push(
-      "予報区の区分を判定できませんでした。不明であり、津波なし・" +
-      "安全という意味ではありません。気象庁・自治体の公式情報を" +
-      "確認してください。",
-    );
-  }
-  if (unknownItems.length > 0 && topGrade !== undefined) {
-    issuedLead.push(
-      "区分不明の予報区があります（" +
-      unknownItems
-        .map((i) => i.areaName + "（公式区分: " + i.kindName + "）").join("、") +
-      "）。不明な予報区については津波なし・安全とは言えません。" +
-      "公式情報を確認してください。",
-    );
-  }
-  if (escalated.length > 0) {
-    issuedLead.push("引き上げ: " + summarize(escalated) + "。");
-  }
-  const issuedPartEvent: WatchEvent = {
-    ...partBase,
-    title:
-      prefix + "【遅延再送・現在不明】" + expiredPrefix +
-      (topGrade === undefined
-        ? "津波情報（状態不明）: " + areaList(issuedItems)
-        : tsunamiGradeLabel(topGrade) + ": " + areaList(topItems) +
-          (unknownItems.length > 0 ? "（区分不明の予報区あり）" : "")) +
-      "（発表・継続中の予報区のみ）",
-    body: [
-      ...issuedLead,
-      ...freshness,
-      ...itemBlock(issuedItems),
-      ...placesNote,
-      timesLine,
-      "引き下げ・一部解除があるかどうかは含めていないため、" +
-      "現在の状態は未確認です。公式情報を確認してください。",
-    ].join("\n"),
-  };
-
-  const remainderNames = [
-    ...new Set([
-      ...remainderItems.map((i) => i.areaName),
-      ...downgraded.map((label) => label.slice(0, label.indexOf("（"))),
-      ...removed.map((a) => a.areaName),
-    ]),
-  ];
-  const remainderLead: string[] = [
-    "これは遅延再送の残りです。元の津波電文にあった" +
-    "引き下げ・一部解除・対象縮小と、津波予報・解除・津波なしの" +
-    "予報区を送っています。全体の解除ではありません。" +
-    "発表・継続中の予報区が残っている場合があるため、" +
-    "公式情報を確認してください。",
-  ];
-  if (downgraded.length > 0) {
-    remainderLead.push(
-      "引き下げ・一部解除: " + summarize(downgraded) +
-      "。引き下げられた予報区以外では、発表中の区分に従って" +
-      "ください。",
-    );
-  }
-  if (removed.length > 0) {
-    remainderLead.push(
-      "対象縮小: 前回対象だった " +
-      summarize(removed.map(
-        (a) => a.areaName + "（前回: " + tsunamiGradeLabel(a.grade) + "）",
-      )) +
-      " は今回の電文に載っていません。載っていないことは解除の" +
-      "証明ではないため、公式情報を確認してください。",
-    );
-  }
-  if (b.headlineText) {
-    remainderLead.push("元電文の見出し: " + b.headlineText);
-  }
-  const downgradeRemainderEvent: WatchEvent = {
-    ...partBase,
-    title:
-      prefix + "【遅延再送】" + expiredPrefix +
-      "引き下げ・一部解除の残り（全体の解除ではない）: " +
-      remainderNames.slice(0, 5).join("、") +
-      (remainderNames.length > 5
-        ? "、他" + (remainderNames.length - 5) + "件" : ""),
-    body: [
-      ...remainderLead,
-      ...freshness,
-      ...itemBlock(remainderItems),
-      ...placesNote,
-      timesLine,
-    ].join("\n"),
-  };
-  // Self-validation: a part that would not pass load-time
-  // validation is never queued; the whole entry stays held.
-  if (
-    !isValidSplitPart(issuedPartEvent, fullEvent, "issued") ||
-    !isValidSplitPart(downgradeRemainderEvent, fullEvent, "remainder")
-  ) {
-    return undefined;
-  }
-  return { issuedPartEvent, downgradeRemainderEvent };
 }
 
 /**
@@ -5911,192 +5578,6 @@ function tsunamiClearTitle(event: Partial<WatchEvent>): boolean | null {
     title.startsWith("津波警報・注意報から津波予報に切り替え:");
 }
 
-/**
- * Title with the registered-place prefix stripped, or null when
- * the prefix does not match the event's places (a place name may
- * itself contain 解除 or brackets; only the exact prefix is
- * stripped, never a substring search).
- */
-function splitTitleCore(event: Partial<WatchEvent>): string | null {
-  if (typeof event.title !== "string") return null;
-  const prefix = event.places?.length ? `[${event.places.join("・")}] ` : "";
-  if (prefix) {
-    if (!event.title.startsWith(prefix)) return null;
-    return event.title.slice(prefix.length);
-  }
-  return event.title.startsWith("[") ? null : event.title;
-}
-
-/**
- * Shape check for one split part against the whole event it was
- * split from: same key / occurredAt / urgency / places / source /
- * locale, bounded length, no control characters, and role
- * wording -- the issued part is a delayed, current-unknown resend
- * of issued / continuing areas only, with no downgrade assertion,
- * no cleared / none / forecast row, and no headline; the
- * remainder carries downgrade wording and is never titled as a
- * whole-bulletin all-clear. A place or area name containing 解除
- * does not fail either check: all-clear detection strips the
- * place prefix and looks only at the title head / rendered rows.
- */
-function isValidSplitPart(
-  part: unknown,
-  fullEvent: Partial<WatchEvent>,
-  role: "issued" | "remainder",
-): part is WatchEvent {
-  if (!part || typeof part !== "object" || Array.isArray(part)) return false;
-  const e = part as Partial<WatchEvent>;
-  if (
-    e.kind !== "tsunami" ||
-    typeof e.key !== "string" ||
-    e.key !== fullEvent.key ||
-    e.occurredAt !== fullEvent.occurredAt ||
-    e.urgency !== fullEvent.urgency ||
-    e.locale !== fullEvent.locale ||
-    e.municipalityUnknown !== undefined ||
-    JSON.stringify(e.places ?? null) !==
-      JSON.stringify(fullEvent.places ?? null) ||
-    typeof e.title !== "string" ||
-    e.title === "" ||
-    e.title.length > MAX_SPLIT_TITLE_LENGTH ||
-    typeof e.body !== "string" ||
-    e.body === "" ||
-    e.body.length > MAX_SPLIT_BODY_LENGTH ||
-    CONTROL_CHARS.test(e.title) ||
-    /[\u0000-\u0009\u000b-\u001f\u007f]/.test(e.body) ||
-    !isValidAttribution(e.source) ||
-    e.source.name !== fullEvent.source?.name ||
-    e.source.url !== fullEvent.source?.url ||
-    e.source.retrievedAt !== fullEvent.source?.retrievedAt ||
-    e.source.publishedAt !== fullEvent.source?.publishedAt ||
-    tsunamiClearTitle(e) !== false
-  ) {
-    return false;
-  }
-  const core = splitTitleCore(e);
-  if (core === null) return false;
-  if (role === "issued") {
-    return (
-      core.startsWith("【遅延再送・現在不明】") &&
-      core.includes("発表・継続中の予報区のみ") &&
-      e.body.includes("引き下げ・一部解除があるかどうかは含めていない") &&
-      e.body.includes("現在の状態は未確認") &&
-      e.body.includes("公式情報を確認") &&
-      !tsunamiBodyHasDowngrade(e.body) &&
-      !e.body.split("\n").some((line) =>
-        line.startsWith("見出し: ") ||
-        line.startsWith("元電文の見出し: ") ||
-        /^- .+?: (?:警報解除|津波注意報解除|津波なし|津波予報（若干の海面変動）)(?: \/ |$)/u.test(line)) &&
-      e.body.split("\n").some((line) => line.startsWith("- "))
-    );
-  }
-  return (
-    core.startsWith("【遅延再送】") &&
-    !core.startsWith("【遅延再送・現在不明】") &&
-    core.includes("全体の解除ではない") &&
-    e.body.includes("全体の解除ではありません") &&
-    tsunamiBodyHasDowngrade(e.body)
-  );
-}
-
-/**
- * Whether split delivery is enabled for an entry: a mixed
- * tsunami transition (direction issued, containsDowngrade) with
- * BOTH parts present and valid and well-formed delivery flags.
- * A lone part, an invalid part, or a pre-flag / legacy entry is
- * not split-delivered; the whole entry follows the historical
- * hold / retry rules.
- */
-function isValidPendingSplit(entry: PendingNotification): boolean {
-  const t = entry.transition;
-  return (
-    t?.source === "tsunami" &&
-    t.direction === "issued" &&
-    t.containsDowngrade === true &&
-    entry.event.kind === "tsunami" &&
-    tsunamiClearTitle(entry.event) === false &&
-    (entry.issuedPartDelivered === undefined ||
-      entry.issuedPartDelivered === true) &&
-    (entry.issuedPartAttempts === undefined ||
-      (Number.isInteger(entry.issuedPartAttempts) &&
-        entry.issuedPartAttempts >= 0 &&
-        entry.issuedPartAttempts <= 10000)) &&
-    isValidSplitPart(entry.issuedPartEvent, entry.event, "issued") &&
-    isValidSplitPart(entry.downgradeRemainderEvent, entry.event, "remainder") &&
-    entry.issuedPartEvent.title !== entry.downgradeRemainderEvent.title &&
-    entry.issuedPartEvent.body !== entry.downgradeRemainderEvent.body
-  );
-}
-
-/**
- * Fail-soft split cleanup (B2 slice 8a/8b): an invalid split part
- * or flag never corrupts the whole state or entry -- the part is
- * dropped and the whole notification is kept (and held while the
- * current state is unknown). A lone valid part and a delivered
- * flag without a remainder are kept as-is: they stay inert on
- * unknown state, and a delivered flag with no remainder makes a
- * later same-bulletin proof deliver the whole event once.
- * Mutates the (already copied / freshly parsed) entry.
- */
-function sanitizePendingSplit(entry: PendingNotification): void {
-  const e = entry as PendingNotification & Record<string, unknown>;
-  if (
-    e.issuedPartEvent === undefined &&
-    e.downgradeRemainderEvent === undefined &&
-    e.issuedPartDelivered === undefined &&
-    e.issuedPartAttempts === undefined
-  ) {
-    return;
-  }
-  const dropAll = () => {
-    delete e.issuedPartEvent;
-    delete e.downgradeRemainderEvent;
-    delete e.issuedPartDelivered;
-    delete e.issuedPartAttempts;
-  };
-  if (
-    (e.issuedPartDelivered !== undefined && e.issuedPartDelivered !== true) ||
-    (e.issuedPartAttempts !== undefined &&
-      (!Number.isInteger(e.issuedPartAttempts) ||
-        (e.issuedPartAttempts as number) < 0 ||
-        (e.issuedPartAttempts as number) > 10000))
-  ) {
-    dropAll();
-    return;
-  }
-  const t = entry.transition;
-  if (
-    t?.source !== "tsunami" ||
-    t.direction !== "issued" ||
-    t.containsDowngrade !== true ||
-    entry.event?.kind !== "tsunami"
-  ) {
-    dropAll();
-    return;
-  }
-  if (
-    e.issuedPartEvent !== undefined &&
-    !isValidSplitPart(e.issuedPartEvent, entry.event, "issued")
-  ) {
-    delete e.issuedPartEvent;
-  }
-  if (
-    e.downgradeRemainderEvent !== undefined &&
-    !isValidSplitPart(e.downgradeRemainderEvent, entry.event, "remainder")
-  ) {
-    delete e.downgradeRemainderEvent;
-  }
-  if (
-    entry.issuedPartEvent !== undefined &&
-    entry.downgradeRemainderEvent !== undefined &&
-    (entry.issuedPartEvent.title === entry.downgradeRemainderEvent.title ||
-      entry.issuedPartEvent.body === entry.downgradeRemainderEvent.body)
-  ) {
-    delete e.issuedPartEvent;
-    delete e.downgradeRemainderEvent;
-  }
-}
-
 /** Serialize state for the state file. */
 export function serializeState(state: WatchState): string {
   return `${JSON.stringify(state, null, 2)}\n`;
@@ -6506,11 +5987,6 @@ export function parseState(text: string): Result<WatchState> {
         return err("parse", `state file pending entry ${i} is malformed`);
       }
     }
-  }
-  // Fail-soft split parts: drop invalid parts, keep the whole
-  // entry (held on unknown state); never corrupt the state.
-  for (const entry of s.pending ?? []) {
-    sanitizePendingSplit(entry as PendingNotification);
   }
   return ok(s as WatchState, {
     name: "",
@@ -8883,36 +8359,12 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   // failed / order unproven / no bulletin in feed / baseline),
   // and a legacy cleared entry is held until the staleness
   // bound unless a re-issuance is proven.
-  // B2 slice 8b extends the tsunami verdict with split delivery:
-  // retry-issued-part sends only the issued / continuing areas
-  // while the current state is unknown (fetch failed / no
-  // bulletin / baseline / stale or expired bulletin / order
-  // unproven); retry-remainder sends the downgrade remainder
-  // once the same fresh bulletin is proven still in force and
-  // the issued part already reached this sink. A newer
-  // generation or a different fresh bulletin drops the whole
-  // entry (remainder included). Without both valid parts the
-  // historical whole-entry hold / retry is unchanged, except
-  // that a delivered flag with no remainder delivers the whole
-  // event once on a same-bulletin proof.
-  type PendingVerdict = {
-    action: "retry" | "retry-issued-part" | "retry-remainder" | "drop" | "hold";
-    reason?: string;
-  };
   const pendingTsunamiVerdict = (
     entry: PendingNotification,
-  ): PendingVerdict => {
+  ): { action: "retry" | "drop" | "hold"; reason?: string } => {
     const transition =
       entry.transition?.source === "tsunami" ? entry.transition : undefined;
     const titleCleared = tsunamiClearTitle(entry.event);
-    const splitValid = isValidPendingSplit(entry);
-    const issuedDelivered = entry.issuedPartDelivered === true;
-    const issuedAttemptsExhausted =
-      (entry.issuedPartAttempts ?? 0) >= MAX_PENDING_ATTEMPTS;
-    const unknownVerdict = (reason: string): PendingVerdict =>
-      splitValid && !issuedDelivered && !issuedAttemptsExhausted
-        ? { action: "retry-issued-part", reason: reason + "; issued part only" }
-        : { action: "hold", reason };
     // Retain old correction snapshots for ordering, not for delivery.
     // Drop an exactly matched queued correction even on unknown; holding
     // would lose its identity if a newer snapshot replaced the old one.
@@ -8927,13 +8379,11 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     }
     // A mixed transition (some areas downgraded / partially
     // cleared, others issued or still active) asserts a partial
-    // all-clear inside an "issued" event; its whole wording is
-    // held like a cleared entry while the current state is
-    // unknown, so a stale partial clear is never re-sent after a
-    // possible re-issuance. Entries queued before the flag
-    // existed are recognised by their downgrade wording. With
-    // both split parts valid, only the issued part (no downgrade
-    // wording, no headline) is retried in that situation.
+    // all-clear inside an "issued" event; it is held like a
+    // cleared entry while the current state is unknown, so a
+    // stale partial clear is never re-sent after a possible
+    // re-issuance. Entries queued before the flag existed are
+    // recognised by their downgrade wording.
     const cleared =
       transition?.direction === "cleared" ||
       transition?.containsDowngrade === true ||
@@ -8941,9 +8391,8 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       tsunamiBodyHasDowngrade(entry.event.body);
     if (tsunamiHold !== undefined && !tsunamiAfterHold &&
         (cleared || entry.event.body.split("\n").some((line) => line.startsWith("見出し: ")))) {
-      // Even an old positive notice can embed a free-text clearance;
-      // the issued part carries no headline, so it may still go.
-      return unknownVerdict("tsunami clearance or headline order is unverified");
+      // Even an old positive notice can embed a free-text clearance.
+      return { action: "hold", reason: "tsunami clearance or headline order is unverified" };
     }
     // Legacy issued entries keep the historical retry
     // unconditionally, mirroring warnings.
@@ -8965,23 +8414,16 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       tsunamiRes.data.state !== "no-bulletin-in-feed"
     ) {
       if (cleared && (tsunamiRes.data.stale || tsunamiRes.data.expired)) {
-        return unknownVerdict("current tsunami bulletin is stale or expired");
+        return { action: "hold", reason: "current tsunami bulletin is stale or expired" };
       }
       if (transition !== undefined) {
-        if (entry.event.key !==
-            `tsunami|${tsunamiSnapshotKey(tsunamiRes.data)}`) {
-          return {
-            action: "drop",
-            reason: "superseded: a newer tsunami bulletin is in force",
-          };
-        }
-        // Same fresh bulletin proven in force: the remainder if
-        // the issued part already arrived, otherwise the whole
-        // event once (including a delivered flag whose remainder
-        // was dropped as invalid).
-        return splitValid && issuedDelivered
-          ? { action: "retry-remainder" }
-          : { action: "retry" };
+        return entry.event.key ===
+          `tsunami|${tsunamiSnapshotKey(tsunamiRes.data)}`
+          ? { action: "retry" }
+          : {
+              action: "drop",
+              reason: "superseded: a newer tsunami bulletin is in force",
+            };
       }
       // Legacy cleared: only a proven re-issuance drops it; a
       // current all-clear cannot prove this entry is the latest
@@ -9000,7 +8442,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       };
     }
     return cleared
-      ? unknownVerdict("current tsunami state unknown")
+      ? { action: "hold", reason: "current tsunami state unknown" }
       : { action: "retry" };
   };
 
@@ -9118,7 +8560,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
 
   const pendingTransitionVerdict = (
     entry: PendingNotification,
-  ): PendingVerdict => {
+  ): { action: "retry" | "drop" | "hold"; reason?: string } => {
     if (entry.event.kind === "tsunami") {
       return pendingTsunamiVerdict(entry);
     }
@@ -9306,33 +8748,18 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     log(`[watch] ${options.dryRun ? "(dry-run) would discard" : "discarding"} pending notification for disabled source: ${entry.event.kind}`);
     return false;
   }).map((entry) => {
-    // Fail-soft split parts on a copy: an invalid part is dropped
-    // and the whole entry kept held; prev is never mutated.
-    let carried = entry;
-    if (
-      entry.issuedPartEvent !== undefined ||
-      entry.downgradeRemainderEvent !== undefined ||
-      entry.issuedPartDelivered !== undefined ||
-      entry.issuedPartAttempts !== undefined
-    ) {
-      carried = { ...entry };
-      sanitizePendingSplit(carried);
-    }
-    if (!warningsBaseline || carried.event.kind !== "warning-cleared" ||
-        carried.transition === undefined) return carried;
+    if (!warningsBaseline || entry.event.kind !== "warning-cleared" ||
+        entry.transition === undefined) return entry;
     // A new baseline breaks the chain of observations for earlier
     // clearances. Keep age and attempts but no longer trust their
     // generation, even if the old scope is restored.
-    const { transition: _unproven, ...held } = carried;
+    const { transition: _unproven, ...held } = entry;
     return held;
   });
   // Older queues can contain duplicates, and losing a transition
   // generation on re-baselining can make two entries equivalent.
   // Coalesce just the retry view, not the entire saved watcher state.
   // Keep queue order and the strictest age and attempt bounds.
-  // Split state merges conservatively: delivered is OR (the part
-  // reached this same sink/destination), issued attempts are max,
-  // and a valid pair of parts wins over a lone or missing pair.
   const uniqueCarried = new Map<string, PendingNotification>();
   for (const entry of carriedCandidates) {
     const identity = pendingIdentity(entry);
@@ -9341,80 +8768,25 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       uniqueCarried.set(identity, entry);
       continue;
     }
-    const merged: PendingNotification = {
+    uniqueCarried.set(identity, {
       ...earlier,
       firstFailedAt: Date.parse(entry.firstFailedAt) < Date.parse(earlier.firstFailedAt)
         ? entry.firstFailedAt
         : earlier.firstFailedAt,
       attempts: Math.max(earlier.attempts, entry.attempts),
-    };
-    const splitSource = isValidPendingSplit(earlier)
-      ? earlier
-      : isValidPendingSplit(entry)
-        ? entry
-        : earlier.issuedPartEvent !== undefined ||
-            earlier.downgradeRemainderEvent !== undefined
-          ? earlier
-          : entry;
-    if (splitSource.issuedPartEvent !== undefined) {
-      merged.issuedPartEvent = splitSource.issuedPartEvent;
-    } else {
-      delete merged.issuedPartEvent;
-    }
-    if (splitSource.downgradeRemainderEvent !== undefined) {
-      merged.downgradeRemainderEvent = splitSource.downgradeRemainderEvent;
-    } else {
-      delete merged.downgradeRemainderEvent;
-    }
-    if (earlier.issuedPartDelivered === true ||
-        entry.issuedPartDelivered === true) {
-      merged.issuedPartDelivered = true;
-    } else {
-      delete merged.issuedPartDelivered;
-    }
-    const issuedAttempts = Math.max(
-      earlier.issuedPartAttempts ?? 0,
-      entry.issuedPartAttempts ?? 0,
-    );
-    if (issuedAttempts > 0 ||
-        earlier.issuedPartAttempts !== undefined ||
-        entry.issuedPartAttempts !== undefined) {
-      merged.issuedPartAttempts = issuedAttempts;
-    } else {
-      delete merged.issuedPartAttempts;
-    }
-    uniqueCarried.set(identity, merged);
+    });
   }
   const carried = [...uniqueCarried.values()];
   if (carried.length !== carriedCandidates.length) {
     log(`[watch] ${options.dryRun ? "(dry-run) would coalesce" : "coalesced"} duplicate pending records: ${carriedCandidates.length - carried.length}`);
   }
-  // Which event a retry verdict actually sends, and how logs name
-  // it. Min-urgency (wouldSkip / skipped) is judged on sendEvent;
-  // its urgency equals the whole event's by split validation.
-  const sendEventFor = (
-    entry: PendingNotification,
-    verdict: PendingVerdict,
-  ): WatchEvent =>
-    verdict.action === "retry-issued-part"
-      ? entry.issuedPartEvent as WatchEvent
-      : verdict.action === "retry-remainder"
-        ? entry.downgradeRemainderEvent as WatchEvent
-        : entry.event;
-  const partLabel = (verdict: PendingVerdict): string =>
-    verdict.action === "retry-issued-part"
-      ? "issued part of pending notification"
-      : verdict.action === "retry-remainder"
-        ? "downgrade remainder of pending notification"
-        : "pending notification";
   if (options.dryRun) {
     for (const entry of carried) {
-      const verdict = pendingTransitionVerdict(entry);
-      if (entry.attempts >= MAX_PENDING_ATTEMPTS &&
-          verdict.action !== "retry-issued-part") {
+      if (entry.attempts >= MAX_PENDING_ATTEMPTS) {
         log("[watch] (dry-run) would drop pending notification at attempt cap");
         continue;
       }
+      const verdict = pendingTransitionVerdict(entry);
       if (verdict.action === "drop") {
         log(
           `[watch] (dry-run) would drop superseded pending notification ` +
@@ -9431,35 +8803,34 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         );
         continue;
       }
-      const sendEvent = sendEventFor(entry, verdict);
       const resolution = resolvePendingSink(entry, options.sinks);
       if (resolution.kind === "held") {
         log(
-          `[watch] (dry-run) would hold ${partLabel(verdict)} for sink ` +
+          `[watch] (dry-run) would hold pending notification for sink ` +
             `${entry.sink} (${resolution.reason === "legacy-unproven"
               ? "legacy entry without destination identity; " +
                 "original destination unproven"
               : "sink destination changed or unproven"}; ` +
             `not delivered to a different destination): ` +
-            `"${sendEvent.title}"`,
+            `"${entry.event.title}"`,
         );
       } else if (resolution.kind === "unconfigured") {
         log(
-          `[watch] (dry-run) would keep ${partLabel(verdict)} for sink ` +
+          `[watch] (dry-run) would keep pending notification for sink ` +
             `${entry.sink} (sink not configured this run): ` +
-            `"${sendEvent.title}"`,
+            `"${entry.event.title}"`,
         );
-      } else if (wouldSkip(resolution.sink, sendEvent)) {
-        recordSkipped(entry.sink, sendEvent);
+      } else if (wouldSkip(resolution.sink, entry.event)) {
+        recordSkipped(entry.sink, entry.event);
         log(
-          `[watch] (dry-run) would skip ${partLabel(verdict)} for sink ` +
+          `[watch] (dry-run) would skip pending notification for sink ` +
             `${entry.sink} (below its min-urgency filter): ` +
-            `"${sendEvent.title}"`,
+            `"${entry.event.title}"`,
         );
       } else {
         log(
-          `[watch] (dry-run) would retry ${partLabel(verdict)} for sink ` +
-            `${entry.sink}: "${sendEvent.title}"`,
+          `[watch] (dry-run) would retry pending notification for sink ` +
+            `${entry.sink}: "${entry.event.title}"`,
         );
       }
     }
@@ -9480,21 +8851,16 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         );
         continue;
       }
-      const verdict = pendingTransitionVerdict(entry);
-      // The whole/remainder attempt cap drops the entry, but it
-      // must not block a still-undelivered issued part, whose
-      // failures are counted separately.
-      if (entry.attempts >= MAX_PENDING_ATTEMPTS &&
-          verdict.action !== "retry-issued-part") {
+      if (entry.attempts >= MAX_PENDING_ATTEMPTS) {
         recordDrop("attempts-exhausted");
         log("[watch] dropping pending notification at attempt cap");
         continue;
       }
+      const verdict = pendingTransitionVerdict(entry);
       if (verdict.action === "drop") {
         // Superseded by a newer transition / proven stale against
         // the current bulletin: expire it without a delivery
-        // attempt, whatever the sink configuration is now. A
-        // delivered issued part does not save the remainder.
+        // attempt, whatever the sink configuration is now.
         recordDrop("superseded");
         log(
           `[watch] dropping superseded pending notification for sink ` +
@@ -9503,16 +8869,15 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         continue;
       }
       if (verdict.action === "hold") {
-        // A queued 解除 (or downgrade remainder) is never sent
-        // while the current state is unknown (or its generation
-        // is unproven): keep it without charging an attempt until
-        // the state is known or the staleness bound drops it.
+        // A queued 解除 is never sent while the current state is
+        // unknown (or its generation is unproven): keep it without
+        // charging an attempt until the state is known or the
+        // staleness bound drops it.
         heldUnknown++;
         heldUnknownSinks.add(entry.sink);
         pending.push(entry);
         continue;
       }
-      const sendEvent = sendEventFor(entry, verdict);
       const resolution = resolvePendingSink(entry, options.sinks);
       if (resolution.kind === "unconfigured") {
         // Sink removed from the configuration: keep the entry (it may
@@ -9524,89 +8889,50 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       if (resolution.kind === "held") {
         // Same sink name, but the destination changed or the entry's
         // original destination is unproven (legacy queue): never
-        // deliver to a different destination, issued part included.
-        // Keep the entry without charging an attempt until the
-        // staleness bound drops it (or the original destination is
-        // configured again).
+        // deliver to a different destination. Keep the entry without
+        // charging an attempt until the staleness bound drops it (or
+        // the original destination is configured again).
         held++;
         heldSinks.add(entry.sink);
         pending.push(entry);
         continue;
       }
       const sink = resolution.sink;
-      const error = await trySend(sink, sendEvent);
-      if (error === "skipped") recordSkipped(entry.sink, sendEvent);
-      if (error === "skipped") {
-        // The operator raised this sink's minUrgency after the
-        // event was queued; skip discards the whole entry, split
-        // parts included, but say so instead of claiming delivery.
+      const error = await trySend(sink, entry.event);
+      if (error === "skipped") recordSkipped(entry.sink, entry.event);
+      if (error === null || error === "skipped") {
+        // "skipped": the operator raised this sink's minUrgency after
+        // the event was queued; drop it from the outbox, but say so
+        // instead of claiming delivery.
         log(
-          `[watch] ${partLabel(verdict)} skipped for sink ${entry.sink} ` +
-            `(below its min-urgency filter): "${sendEvent.title}"`,
+          error === "skipped"
+            ? `[watch] pending notification skipped for sink ${entry.sink} ` +
+              `(below its min-urgency filter): "${entry.event.title}"`
+            : `[watch] pending notification delivered to sink ${entry.sink} ` +
+              `on attempt ${entry.attempts + 1}: "${entry.event.title}"`,
         );
-        continue;
-      }
-      if (error === null) {
-        if (verdict.action === "retry-issued-part") {
-          // Issued part arrived; the remainder is still owed and
-          // stays queued (not a drop) until the same bulletin is
-          // proven in force or the entry expires.
-          pending.push({ ...entry, issuedPartDelivered: true as const });
-          log(
-            `[watch] issued part of pending notification delivered to sink ` +
-              `${entry.sink}; downgrade remainder held until the same ` +
-              `tsunami bulletin is confirmed: "${sendEvent.title}"`,
-          );
-        } else {
-          log(
-            `[watch] ${partLabel(verdict)} delivered to sink ${entry.sink} ` +
-              `on attempt ${entry.attempts + 1}: "${sendEvent.title}"`,
-          );
-        }
         continue;
       }
       if (error === deferred) {
         pending.push(entry);
         log(
-          `[watch] delivery still deferred for sink ${entry.sink}: "${sendEvent.title}"`,
-        );
-        continue;
-      }
-      sinkFailures.push({ sink: entry.sink, eventTitle: sendEvent.title, error });
-      if (verdict.action === "retry-issued-part") {
-        // Issued-part failures count separately; reaching their
-        // cap keeps the entry (no drop) so a later same-bulletin
-        // proof can still deliver the whole event.
-        const issuedAttempts = (entry.issuedPartAttempts ?? 0) + 1;
-        pending.push({
-          ...entry,
-          issuedPartAttempts: issuedAttempts,
-          lastError: error,
-        });
-        log(
-          issuedAttempts >= MAX_PENDING_ATTEMPTS
-            ? `[watch] giving up on issued part to sink ${entry.sink} ` +
-              `"${sendEvent.title}" after ${issuedAttempts} attempts: ${error}; ` +
-              `whole notification kept until the same tsunami bulletin ` +
-              `is confirmed`
-            : `[watch] sink ${entry.sink} issued-part retry ` +
-              `${issuedAttempts}/${MAX_PENDING_ATTEMPTS} failed for ` +
-              `"${sendEvent.title}": ${error}; will retry next cycle`,
+          `[watch] delivery still deferred for sink ${entry.sink}: "${entry.event.title}"`,
         );
         continue;
       }
       const attempts = entry.attempts + 1;
+      sinkFailures.push({ sink: entry.sink, eventTitle: entry.event.title, error });
       if (attempts >= MAX_PENDING_ATTEMPTS) {
         recordDrop("attempts-exhausted");
         log(
           `[watch] giving up on notification to sink ${entry.sink} ` +
-          `"${sendEvent.title}" after ${attempts} attempts: ${error}`,
+          `"${entry.event.title}" after ${attempts} attempts: ${error}`,
         );
       } else {
         pending.push({ ...entry, attempts, lastError: error });
         log(
           `[watch] sink ${entry.sink} retry ${attempts}/${MAX_PENDING_ATTEMPTS} ` +
-          `failed for "${sendEvent.title}": ${error}; will retry next cycle`,
+          `failed for "${entry.event.title}": ${error}; will retry next cycle`,
         );
       }
     }
@@ -9636,12 +8962,6 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     }
   }
 
-  // Split parts are generated once per mixed tsunami event and
-  // shared by every sink entry queued for it.
-  const eventSplitParts = new Map<
-    WatchEvent,
-    ReturnType<typeof tsunamiSplitEvents>
-  >();
   for (const event of events) {
     if (options.dryRun) {
       // Reflect the min-urgency filter instead of claiming every
@@ -9693,40 +9013,6 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       // for destination A must not suppress queueing for destination
       // B under the same sink name.
       const transition = eventTransitions.get(event);
-      // B2 slice 8b: a mixed tsunami transition queues its two
-      // structurally generated parts alongside the whole event.
-      // Generation is fail-soft: no valid pair, no split fields,
-      // and the whole entry keeps the historical hold.
-      let splitParts: ReturnType<typeof tsunamiSplitEvents>;
-      if (
-        transition?.source === "tsunami" &&
-        transition.direction === "issued" &&
-        transition.containsDowngrade === true &&
-        tsunamiRes.ok
-      ) {
-        if (!eventSplitParts.has(event)) {
-          eventSplitParts.set(event, tsunamiSplitEvents(
-            tsunamiRes.data,
-            event.source,
-            places,
-            // An untimed previous bulletin proves no transition
-            // order: omit downgrade / shrink lines from the
-            // remainder (its rows and headline are the current
-            // bulletin's own content, sent only on same-bulletin
-            // proof), mirroring the whole event's filtering.
-            tsunamiBaseline ||
-            (options.prev?.tsunami !== undefined &&
-              options.prev.tsunami.state !== "no-bulletin-in-feed" &&
-              !Number.isFinite(
-                Date.parse(options.prev.tsunami.reportDateTime ?? ""),
-              ))
-              ? undefined
-              : options.prev?.tsunami?.areas,
-            event,
-          ));
-        }
-        splitParts = eventSplitParts.get(event);
-      }
       const newEntry: PendingNotification = {
         sink: sink.name,
         ...(sink.destinationId !== undefined
@@ -9734,7 +9020,6 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
           : {}),
         ...(transition !== undefined ? { transition } : {}),
         event,
-        ...(splitParts !== undefined ? splitParts : {}),
         attempts: error === deferred ? 0 : 1,
         firstFailedAt: now.toISOString(),
         lastError: reason,

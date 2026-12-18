@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { dirBytes, parseIterations, summarize } from "../scripts/perf/measure.mjs";
+import { dirBytes, parseIterations, summarize, validateMcpInitialize } from "../scripts/perf/measure.mjs";
 
 test("perf summarize: median/p95 nearest-rank (Q-08 slice 1)", () => {
   assert.deepEqual(summarize([5]), { n: 1, minMs: 5, medianMs: 5, p95Ms: 5, maxMs: 5 });
@@ -30,4 +30,20 @@ test("perf parseIterations: fail-closed on invalid values", () => {
   assert.throws(() => parseIterations(["--iterations", "0"]), /\[1, 1000\]/);
   assert.throws(() => parseIterations(["--iterations", "x"]), /\[1, 1000\]/);
   assert.throws(() => parseIterations(["--iterations"]), /\[1, 1000\]/);
+});
+
+test("perf requires a successful correlated MCP initialize and process exit", () => {
+  const reply = {
+    jsonrpc: "2.0", id: 1,
+    result: { protocolVersion: "2024-11-05", serverInfo: { name: "safety-kit-jp", version: "0.1.0" } },
+  };
+  const processResult = { status: 0, signal: null, stdout: JSON.stringify(reply) + "\n" };
+  assert.doesNotThrow(() => validateMcpInitialize(processResult));
+  for (const patch of [
+    { status: 1 }, { status: null, signal: "SIGTERM" },
+    { error: new Error("timed out") }, { stdout: "not JSON" },
+    { stdout: JSON.stringify({ ...reply, id: 10 }) },
+    { stdout: JSON.stringify({ ...reply, error: { code: -32603 } }) },
+    { stdout: JSON.stringify({ ...reply, result: { protocolVersion: "2024-11-05" } }) },
+  ]) assert.throws(() => validateMcpInitialize({ ...processResult, ...patch }), /MCP initialize/);
 });

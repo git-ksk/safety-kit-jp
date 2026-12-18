@@ -139,6 +139,9 @@ node packages/cli/dist/cli.js shelters --lat 35.4657 --lon 139.6223
 - `npx @safety-kit-jp/cli` が使えないのは、npm未公開のためです。
   上記の clone 手順を使ってください。
 
+ほかのCLIの使い方は次のとおりです。
+
+```bash
 # 津波対応の指定緊急避難場所だけ
 node packages/cli/dist/cli.js shelters --lat 35.4657 --lon 139.6223 --type tsunami
 

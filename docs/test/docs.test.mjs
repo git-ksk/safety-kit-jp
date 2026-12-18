@@ -298,6 +298,14 @@ test("docs: quickstart is the shortest offline path in README and docs (Q-11 sli
   assert.ok(readme.includes("Node.js 20以上"), "README must state Node 20+");
   assert.ok(readme.includes("npm未公開のため"), "README must explain npx unavailability");
   assert.ok(readme.includes("dist/cli.js"), "README must cover the missing-dist case");
+  const examples = readme.slice(readme.indexOf("ほかのCLIの使い方"), readme.indexOf("## 使い方（ライブラリ）"));
+  assert.match(examples, /```bash\n(?:(?!^```).*\n)*?node packages\/cli\/dist\/cli\.js shelters [^\n]*--type tsunami\n[\s\S]*?^\x60{3}$\n\n災害種別:/m);
+  let open = false;
+  for (const line of readme.split("\n")) {
+    if (line.startsWith("```")) open = !open;
+    if (line === "## 使い方（ライブラリ）") assert.equal(open, false);
+  }
+  assert.equal(open, false, "top-level code fences must balance");
   const index = read("index.html");
   const pre = index.slice(index.indexOf("はじめ方"), index.indexOf("パッケージ構成"));
   assert.ok(!pre.includes("npm test\n"), "docs quickstart must not run the full test suite first");

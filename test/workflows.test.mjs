@@ -189,7 +189,7 @@ test("weekly diff step reports no change without claiming the PR path works", (t
   const { result, output, summary } = runDiffStep(t, "clean");
   assert.equal(result.status, 0);
   assert.equal(output, "changed=false\n");
-  assert.match(summary, /Verification succeeded and the upstream GSI data is unchanged/);
+  assert.match(summary, /Verification against this retrieval succeeded; no bundled-data changes were produced/);
   assert.match(summary, /retrievedAt was not rewritten/);
   assert.match(summary, /pet overlay is not covered/);
   assert.match(summary, /PR creation path was not exercised/);
@@ -214,7 +214,7 @@ test("weekly diff step fails instead of reporting no change when git fails", (t)
   const { result, output, summary } = runDiffStep(t, "git-fails");
   assert.notEqual(result.status, 0);
   assert.doesNotMatch(output, /changed=/);
-  assert.doesNotMatch(summary, /Verification succeeded/);
+  assert.doesNotMatch(summary, /Verification .*succeeded/);
 });
 
 test("weekly diff fixture ignores inherited Git repository overrides", (t) => {

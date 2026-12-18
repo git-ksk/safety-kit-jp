@@ -205,4 +205,3 @@ export function parseRegisteredPlace(spec: string): Result<RegisteredPlace> {
     retrievedAt: new Date().toISOString(),
   });
 }
-

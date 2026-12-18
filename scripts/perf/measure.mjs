@@ -97,18 +97,42 @@ function measureCliStartup(iterations) {
   return summarize(samples);
 }
 
-function measureMcpStartup(iterations) {
+const mcpProtocolVersion = "2024-11-05";
+
+export function validateMcpInitialize(child) {
+  if (child.error || child.signal || child.status !== 0 ||
+      typeof child.stdout !== "string" || !child.stdout.trim()) {
+    throw new Error("MCP initialize process did not complete successfully");
+  }
+  let response;
+  try {
+    // This measurement sends exactly one request over stdio.
+    response = JSON.parse(child.stdout);
+  } catch {
+    throw new Error("MCP initialize response was not a single JSON object");
+  }
+  if (response?.jsonrpc !== "2.0" || response.id !== 1 ||
+      Object.hasOwn(response, "error") ||
+      response.result?.protocolVersion !== mcpProtocolVersion ||
+      response.result.serverInfo?.name !== "safety-kit-jp" ||
+      typeof response.result.serverInfo.version !== "string" ||
+      !response.result.serverInfo.version.trim()) {
+    throw new Error("MCP initialize response did not confirm this server");
+  }
+}
+
+function measureMcpInitializeProcess(iterations) {
   const samples = [];
   const request = JSON.stringify({
     jsonrpc: "2.0", id: 1, method: "initialize",
-    params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "perf", version: "0" } },
+    params: { protocolVersion: mcpProtocolVersion, capabilities: {}, clientInfo: { name: "perf", version: "0" } },
   }) + "\n";
   for (let i = 0; i < iterations; i++) {
     const { ms, result } = timeSync(() => spawnSync(
       process.execPath, [join(root, "packages/mcp/dist/cli.js")],
       { input: request, encoding: "utf8", timeout: 30000 },
     ));
-    if (!result.stdout.includes('"id":1')) throw new Error(`mcp initialize failed: ${result.stderr}`);
+    validateMcpInitialize(result);
     samples.push(ms);
   }
   return summarize(samples);
@@ -127,12 +151,12 @@ async function main(argv) {
   const iterations = parseIterations(argv);
   for (const pkg of ["shelters", "cli", "mcp"]) {
     if (!existsSync(join(root, "packages", pkg, "dist"))) {
-      throw new Error(`packages/${pkg}/dist missing; run npm run build first (refusing to measure stale/absent build)`);
+      throw new Error(`packages/${pkg}/dist missing; run npm run build first`);
     }
   }
   const manifest = JSON.parse(readFileSync(join(root, "packages/data/data/manifest.json"), "utf8"));
   const memBefore = process.memoryUsage();
-  const warm = await measureWarm(Math.max(iterations, 10));
+  const warm = await measureWarm(iterations);
   const memAfter = process.memoryUsage();
   const report = {
     measuredAt: new Date().toISOString(),
@@ -141,8 +165,8 @@ async function main(argv) {
     iterations,
     cold: measureCold(iterations),
     warmSearch: warm,
-    cliStartupHelp: measureCliStartup(iterations),
-    mcpStartupInitialize: measureMcpStartup(iterations),
+    cliHelpProcessLifetime: measureCliStartup(iterations),
+    mcpInitializeProcessLifetime: measureMcpInitializeProcess(iterations),
     memoryWarmSearch: {
       rssBefore: memBefore.rss, rssAfter: memAfter.rss,
       heapUsedBefore: memBefore.heapUsed, heapUsedAfter: memAfter.heapUsed,
