@@ -1498,6 +1498,30 @@ test("parseFeed refuses foreign-namespace entries and href lookalikes (Q-01)", (
   }
 });
 
+// Q-01 slice 30: a duplicated entry title/updated/link is
+// contradictory identity. A duplicated updated used to drop
+// silently to undefined, hiding the entry's order; it now fails
+// closed like a missing title/link. A single entry still passes.
+test("parseFeed refuses duplicated entry identity fields (Q-01)", () => {
+  const entry =
+    "<entry><title>気象警報・注意報（Ｒ０６）（集約通報）</title>" +
+    "<updated>2026-12-13T00:00:00Z</updated>" +
+    '<link href="https://example.invalid/old.xml"/></entry>';
+  assert.equal(parseFeed(`<feed>${entry}</feed>`).ok, true);
+  for (const doc of [
+    `<feed>${entry.replace("</updated>",
+      "</updated><updated>2026-12-14T00:00:00Z</updated>")}</feed>`,
+    `<feed>${entry.replace("</title>", "</title><title>別題</title>")}</feed>`,
+    `<feed>${entry.replace("</entry>",
+      '<link href="https://example.invalid/other.xml"/></entry>')}</feed>`,
+    `<feed>${entry.replace("<updated>", '<updated type="x">')}</feed>`,
+  ]) {
+    const result = parseFeed(doc);
+    assert.equal(result.ok, false);
+    assert.equal(result.error.kind, "parse");
+  }
+});
+
 test("parseWarningBulletin handles cleared Kinds and rejects unknown/contradictory items (Q-01)", () => {
   const item = (kind, name = "神奈川県", code = "140000") =>
     `<Item>${kind}<Area><Name>${name}</Name><Code>${code}</Code></Area></Item>`;

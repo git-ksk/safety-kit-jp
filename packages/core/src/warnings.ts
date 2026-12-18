@@ -587,6 +587,19 @@ export function parseFeed(xml: string, feedUrl: string = JMA_FEED_URL): Result<F
   }
   const out: FeedEntry[] = [];
   for (const e of entries) {
+    // A duplicated title/updated/link is contradictory identity:
+    // text() would silently drop a duplicated updated to undefined,
+    // hiding which timestamp orders this entry against the others.
+    if (Array.isArray(e?.title) || Array.isArray(e?.updated) ||
+        Array.isArray(e?.link) ||
+        (e?.updated !== undefined && typeof e.updated !== "string")) {
+      return err(
+        "parse",
+        "JMA feed contained an entry with duplicated or non-scalar " +
+          "title/updated/link; refusing to guess its identity or order",
+        source,
+      );
+    }
     const link = e?.link?.["@_href"];
     const title = text(e?.title);
     if (typeof link !== "string" || link.length === 0 || !title) {
