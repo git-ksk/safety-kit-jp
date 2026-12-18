@@ -530,6 +530,7 @@ export function pngPixelAt(
       bytes[offset + 6],
       bytes[offset + 7],
     );
+    if (!/^[A-Za-z]{4}$/u.test(type)) return fail("invalid PNG chunk type");
     const dataStart = offset + 8;
     if (dataStart + length + 4 > bytes.length) {
       return fail(`truncated PNG chunk ${type}`);
@@ -565,10 +566,18 @@ export function pngPixelAt(
     } else if (type === "PLTE") {
       if (palette !== undefined) return fail("PNG has multiple PLTE chunks");
       if (seenIdat) return fail("PNG PLTE chunk after IDAT");
+      if (trns !== undefined) return fail("PNG PLTE chunk after tRNS");
       palette = data;
     } else if (type === "tRNS") {
       if (trns !== undefined) return fail("PNG has multiple tRNS chunks");
       if (seenIdat) return fail("PNG tRNS chunk after IDAT");
+      if (colorType === 3 && palette === undefined) return fail("PNG tRNS before PLTE");
+      if (
+        (colorType === 0 && length !== 2) ||
+        (colorType === 2 && length !== 6) ||
+        (colorType === 3 && (length === 0 || length > (palette?.length ?? 0) / 3)) ||
+        colorType === 4 || colorType === 6
+      ) return fail("invalid PNG tRNS for color type");
       trns = data;
     } else if (type === "IDAT") {
       if (idatEnded) return fail("PNG IDAT chunks are not consecutive");
@@ -662,13 +671,17 @@ export function pngPixelAt(
       rgba = { r: row[i], g: row[i + 1], b: row[i + 2], a: row[i + 3] };
       break;
     case 2:
-      rgba = { r: row[i], g: row[i + 1], b: row[i + 2], a: 255 };
+      rgba = {
+        r: row[i], g: row[i + 1], b: row[i + 2],
+        a: trns && row[i] === trns[1] && row[i + 1] === trns[3] && row[i + 2] === trns[5]
+          ? 0 : 255,
+      };
       break;
     case 4:
       rgba = { r: row[i], g: row[i], b: row[i], a: row[i + 1] };
       break;
     case 0:
-      rgba = { r: row[i], g: row[i], b: row[i], a: 255 };
+      rgba = { r: row[i], g: row[i], b: row[i], a: trns && row[i] === trns[1] ? 0 : 255 };
       break;
     case 3: {
       const idx = row[i];
@@ -742,7 +755,7 @@ export function hazardTilePixelAt(
     ((bytes[8] << 24) | (bytes[9] << 16) | (bytes[10] << 8) | bytes[11]) >>> 0;
   const ihdrType = String.fromCharCode(bytes[12], bytes[13], bytes[14], bytes[15]);
   if (ihdrType !== "IHDR" || ihdrLength !== 13) {
-    return fail(`PNG first chunk is not a valid IHDR: ${ihdrType}`);
+    return fail("PNG first chunk is not a valid IHDR");
   }
   if (8 + 8 + ihdrLength > bytes.length) {
     return fail("truncated PNG chunk IHDR");

@@ -92,6 +92,7 @@ test("parseElevationResponse rejects control characters in hsrc", () => {
     );
     assert.equal(res.ok, false, JSON.stringify(hsrc));
     assert.equal(res.error.kind, "parse");
+    assert.equal(res.error.message, "GSI elevation response hsrc contained control characters");
   }
   // Surrounding whitespace is still trimmed and an unknown future
   // label still passes through, as before.
@@ -195,4 +196,12 @@ test("getElevation rejects a non-function fetchFn as invalid-input", async () =>
     assert.equal(res.error.kind, "invalid-input");
     assert.match(res.error.message, /fetchFn must be a function/);
   }
+});
+
+test("a padded GSI no-data label is never returned as a valid source", () => {
+  const result = parseElevationResponse(
+    '{"elevation":0,"hsrc":"  -----  "}', 35.4657, 139.6223, GSI_ELEVATION_URL,
+  );
+  assert.equal(result.ok, false);
+  assert.equal(result.error.kind, "parse");
 });

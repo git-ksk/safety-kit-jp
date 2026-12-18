@@ -214,7 +214,7 @@ export interface ExpectedSeismicQuery {
  * - Success requires metaData echoing the requested
  *   version/case/eqcode and a meshcode; a mismatch is a `parse`
  *   error (never silently present data for a different query).
- * - A point query returns the one 250m mesh containing the point.
+ * - A point query asks for the 250m mesh containing the point.
  *   Multiple features are ambiguous — which mesh's probabilities
  *   belong to the point cannot be told — so they are a `parse`
  *   error, never silently resolved by taking the first feature.

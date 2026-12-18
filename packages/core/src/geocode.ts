@@ -1,3 +1,4 @@
+import { XMLParser, XMLValidator } from "fast-xml-parser";
 import {
   err,
   fetchText,
@@ -289,11 +290,9 @@ function decodeXmlText(value: string): string {
   const named: Record<string, string> = {
     lt: "<", gt: ">", quot: '"', apos: "'", amp: "&",
   };
-  return value
-    .replace(
-      /<!\[CDATA\[([\s\S]*?)\]\]>|&#x([0-9a-fA-F]+);|&#(\d+);|&(lt|gt|quot|apos|amp);/g,
-      (_m, cdata, hex, dec, name) => {
-        if (cdata !== undefined) return cdata;
+  return value.replace(
+      /&#x([0-9a-fA-F]+);|&#(\d+);|&(lt|gt|quot|apos|amp);/g,
+      (_m, hex, dec, name) => {
         if (name !== undefined) return named[name];
         const cp = parseInt(hex ?? dec, hex !== undefined ? 16 : 10);
         const validXmlChar =
@@ -308,8 +307,7 @@ function decodeXmlText(value: string): string {
         }
         return String.fromCodePoint(cp);
       },
-    )
-    .trim();
+    );
 }
 
 /**
@@ -333,20 +331,35 @@ function isJapanCoordinate(lat: number, lon: number): boolean {
   return lat >= 20 && lat <= 47 && lon >= 122 && lon <= 154;
 }
 
-function xmlTagText(block: string, tag: string): string | undefined {
-  const matches = [
-    ...block.matchAll(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, "g")),
-  ];
-  // Singleton fields (geodetic, iConf, and each candidate's
-  // address/longitude/latitude/iLvl) must appear at most once. A
-  // duplicate must not be resolved first-wins: e.g. <iConf>5</iConf>
-  // followed by <iConf>4</iConf> would auto-adopt a candidate the
-  // second value says is ambiguous, and a duplicated latitude
-  // would silently pick one of two coordinates.
-  if (matches.length > 1) {
-    throw new XmlDecodeError(`duplicate <${tag}> element`);
-  }
-  return matches.length === 1 ? decodeXmlText(matches[0][1]) : undefined;
+type XmlNode = Record<string, unknown>;
+const csisParser = new XMLParser({
+  preserveOrder: true,
+  ignoreAttributes: true,
+  parseTagValue: false,
+  trimValues: false,
+  processEntities: false,
+  cdataPropName: "#cdata",
+});
+
+function childElements(nodes: XmlNode[], name: string): XmlNode[][] {
+  return nodes.flatMap((node) => {
+    const child = node[name];
+    return Array.isArray(child) ? [child as XmlNode[]] : [];
+  });
+}
+
+function singletonText(nodes: XmlNode[], name: string): string | undefined {
+  const matches = childElements(nodes, name);
+  if (matches.length > 1) throw new XmlDecodeError(`duplicate <${name}> element`);
+  if (matches.length === 0) return undefined;
+  return matches[0].map((node) => {
+    if (typeof node["#text"] === "string") return decodeXmlText(node["#text"]);
+    const cdata = node["#cdata"];
+    if (Array.isArray(cdata) && cdata.length === 1 && typeof cdata[0]?.["#text"] === "string") {
+      return cdata[0]["#text"];
+    }
+    throw new XmlDecodeError(`non-text <${name}> element`);
+  }).join("").trim();
 }
 
 /**
@@ -392,19 +405,37 @@ function parseGeocodeResponseInner(
     kind: "parse" | "not-found",
     message: string,
   ): Result<GeocodeData> => err(kind, message, source);
-  if (typeof xmlText !== "string" || !/<results[\s>]/.test(xmlText)) {
+  const invalidXml = () =>
+    fail("parse", "CSIS geocoding response was not a valid XML document");
+  if (typeof xmlText !== "string" || /<\s*!(?:DOCTYPE|ENTITY)\b/iu.test(xmlText)) {
+    return invalidXml();
+  }
+  let document: XmlNode[];
+  try {
+    if (XMLValidator.validate(xmlText) !== true) return invalidXml();
+    document = csisParser.parse(xmlText) as XmlNode[];
+  } catch {
+    // The parser's own limits can reject XML after syntax validation.
+    // Keep the Result contract, without echoing upstream text.
+    return invalidXml();
+  }
+  const roots = document.filter((node) =>
+    Object.keys(node).some((key) => !key.startsWith("?") && key !== "#text"),
+  );
+  const [root] = childElements(roots, "results");
+  if (roots.length !== 1 || root === undefined) {
     return fail("parse", "CSIS geocoding response was not a <results> XML document");
   }
-  const geodetic = xmlTagText(xmlText, "geodetic");
+  const geodetic = singletonText(root, "geodetic");
   if (geodetic !== undefined && geodetic !== "" && geodetic !== "wgs1984") {
-    return fail("parse", `CSIS geocoding response geodetic is not wgs1984: ${geodetic}`);
+    return fail("parse", "CSIS geocoding response geodetic is not wgs1984");
   }
-  const iConfText = xmlTagText(xmlText, "iConf");
+  const iConfText = singletonText(root, "iConf");
   const confidence = parseStrictDecimal(iConfText);
   if (confidence !== 3 && confidence !== 4 && confidence !== 5) {
-    return fail("parse", `CSIS geocoding response has missing/invalid iConf: ${iConfText ?? "(absent)"}`);
+    return fail("parse", "CSIS geocoding response has missing/invalid iConf");
   }
-  const blocks = [...xmlText.matchAll(/<candidate>([\s\S]*?)<\/candidate>/g)].map((m) => m[1]);
+  const blocks = childElements(root, "candidate");
   if (blocks.length === 0) {
     // The queried address is user input: never echo it in an error
     // message that CLI/MCP callers may log or redistribute.
@@ -413,9 +444,10 @@ function parseGeocodeResponseInner(
   const candidates: GeocodeCandidate[] = [];
   const seen = new Set<string>();
   for (const block of blocks) {
-    const address = xmlTagText(block, "address");
-    const lonText = xmlTagText(block, "longitude");
-    const latText = xmlTagText(block, "latitude");
+    const address = singletonText(block, "address");
+    const lonText = singletonText(block, "longitude");
+    const latText = singletonText(block, "latitude");
+    const iLvlText = singletonText(block, "iLvl");
     if (!address || lonText === undefined || latText === undefined) continue;
     const title = address.split("/").map((part) => part.trim()).filter(Boolean).join("");
     const lon = parseStrictDecimal(lonText);
@@ -427,7 +459,6 @@ function parseGeocodeResponseInner(
     ) {
       continue;
     }
-    const iLvlText = xmlTagText(block, "iLvl");
     let level: number | undefined;
     if (iLvlText !== undefined && iLvlText !== "") {
       level = parseStrictDecimal(iLvlText);

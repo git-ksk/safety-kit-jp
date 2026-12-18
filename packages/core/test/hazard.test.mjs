@@ -781,6 +781,22 @@ test("PNG chunk order that would change the pixel read fails closed", () => {
   const text = chunk("tEXt", Buffer.from("k\0v"));
   const interrupted = Buffer.concat([sig, ihdr(6), idatA, text, idatB, iend]);
   assert.equal(pngPixelAt(interrupted, 0, 0).ok, false);
+  // For grayscale and truecolor, matching the transparency key
+  // is different from drawing the same color as opaque.
+  for (const [type, key, match, other] of [
+    [0, [0, 120], [0, 120], [0, 121]],
+    [2, [0, 120, 0, 90, 0, 60], [0, 120, 90, 60], [0, 120, 90, 61]],
+  ]) {
+    for (const [pixel, alpha] of [[match, 0], [other, 255]]) {
+      const png = Buffer.concat([
+        sig, ihdr(type), chunk("tRNS", Buffer.from(key)),
+        chunk("IDAT", deflateSync(Buffer.from(pixel))), iend,
+      ]);
+      const result = pngPixelAt(png, 0, 0);
+      assert.equal(result.ok, true);
+      assert.equal(result.data.a, alpha);
+    }
+  }
   // IEND is empty and final: data in IEND or bytes after it are not
   // silently ignored.
   const fatIend = Buffer.concat([

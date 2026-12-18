@@ -98,11 +98,8 @@ export function parseElevationResponse(
   let doc: unknown;
   try {
     doc = JSON.parse(jsonText);
-  } catch (e) {
-    return fail(
-      "parse",
-      `failed to parse GSI elevation JSON: ${(e as Error).message}`,
-    );
+  } catch {
+    return fail("parse", "failed to parse GSI elevation JSON");
   }
   if (typeof doc !== "object" || doc === null || Array.isArray(doc)) {
     return fail("parse", "GSI elevation response was not an object");
@@ -115,28 +112,28 @@ export function parseElevationResponse(
         `(sea or outside coverage); elevation is unknown, not 0m`,
     );
   }
-  if (elevation === NO_DATA || hsrc === NO_DATA) {
+  if (elevation === NO_DATA || (typeof hsrc === "string" && hsrc.trim() === NO_DATA)) {
     return fail(
       "parse",
-      `GSI elevation response was inconsistent (elevation=${JSON.stringify(elevation)}, hsrc=${JSON.stringify(hsrc)})`,
+      "GSI elevation response had inconsistent no-data fields",
     );
   }
   if (typeof elevation !== "number" || !Number.isFinite(elevation)) {
     return fail(
       "parse",
-      `GSI elevation response had no finite numeric elevation: ${JSON.stringify(elevation)}`,
+      "GSI elevation response had no finite numeric elevation",
     );
   }
   if (typeof hsrc !== "string" || hsrc.trim().length === 0) {
     return fail(
       "parse",
-      `GSI elevation response had no hsrc: ${JSON.stringify(hsrc)}`,
+      "GSI elevation response had no hsrc",
     );
   }
   if (/[\u0000-\u001f\u007f-\u009f]/u.test(hsrc.trim())) {
     return fail(
       "parse",
-      `GSI elevation response hsrc contained control characters: ${JSON.stringify(hsrc)}`,
+      "GSI elevation response hsrc contained control characters",
     );
   }
   return ok({ lat, lon, elevationMeters: elevation, hsrc: hsrc.trim() }, source);

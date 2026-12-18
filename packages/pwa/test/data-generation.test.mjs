@@ -15,7 +15,7 @@ import {
 
 const pref = { name: "神奈川県", code: "14" };
 const retrievedAt = "2026-12-14T00:00:00.000Z";
-const v1Row = [1, "架空避難所", "横浜市西区1-1", 35.466, 139.623, 1, "横浜市", "E1"];
+const v1Row = [1, "架空避難所", "横浜市西区1-1", 35.466, 139.623, 0, "横浜市", "S1"];
 const v2Row = [...v1Row, "備考原文", "要配慮者", ""];
 
 const manifest = (version) => ({

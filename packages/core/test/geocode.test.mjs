@@ -494,3 +494,23 @@ test("parseGeocodeResponse rejects a non-wgs1984 geodetic datum", () => {
   assert.equal(res.error.kind, "parse");
   assert.match(res.error.message, /geodetic is not wgs1984/);
 });
+
+test("CSIS counts singleton nodes without counting XML comments", () => {
+  const query = "東京都目黒区駒場";
+  const candidate = (address, latitude) =>
+    `<candidate><address>${address}</address><longitude>139.68</longitude>` +
+    `<latitude>${latitude}</latitude><iLvl>7</iLvl></candidate>`;
+  const first = candidate("東京都/目黒区/駒場", "35.66");
+  const second = candidate("東京都/町田市/駒場", "35.55");
+  const parse = (xml) => parseGeocodeResponse(xml, query, CSIS_GEOCODING_HOME_URL);
+  const result = parse(
+    "<results><geodetic>wgs1984</geodetic><!-- <iConf>5</iConf> -->" +
+    "<iConf>4</iConf>" + first + second + "</results>",
+  );
+  assert.equal(result.ok, true);
+  assert.equal(result.data.selection.kind, "ambiguous");
+  assert.equal(result.data.candidates.length, 2);
+  const duplicate = parse("<results><iConf>5</iConf><iConf />" + first + "</results>");
+  assert.equal(duplicate.ok, false);
+  assert.match(duplicate.error.message, /duplicate <iConf>/);
+});
