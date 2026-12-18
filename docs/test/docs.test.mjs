@@ -279,3 +279,27 @@ test("docs: public shelters-only PWA is linked and labelled as limited", () => {
     "packages/pwa/README.md: stale unpublished claim",
   );
 });
+
+test("docs: quickstart is the shortest offline path in README and docs (Q-11 slice 1)", () => {
+  const readme = readFileSync(join(docsDir, "..", "README.md"), "utf8");
+  const start = readme.indexOf("まず試す最短手順");
+  assert.ok(start >= 0, "README quickstart missing");
+  const codeStart = readme.indexOf("```bash", start);
+  const section = readme.slice(codeStart, readme.indexOf("```", codeStart + 7));
+  const order = ["node --version", "git clone", "cd safety-kit-jp", "npm install", "npm run build", "shelters --lat"];
+  let pos = -1;
+  for (const step of order) {
+    const next = section.indexOf(step, pos + 1);
+    assert.ok(next > pos, `README quickstart order: ${step}`);
+    pos = next;
+  }
+  assert.ok(!section.includes("npm run update-data"), "update-data must stay out of the quickstart");
+  assert.ok(!section.includes("npm test"), "npm test must stay out of the quickstart");
+  assert.ok(readme.includes("Node.js 20以上"), "README must state Node 20+");
+  assert.ok(readme.includes("npm未公開のため"), "README must explain npx unavailability");
+  assert.ok(readme.includes("dist/cli.js"), "README must cover the missing-dist case");
+  const index = read("index.html");
+  const pre = index.slice(index.indexOf("はじめ方"), index.indexOf("パッケージ構成"));
+  assert.ok(!pre.includes("npm test\n"), "docs quickstart must not run the full test suite first");
+  assert.ok(pre.includes("node --version"), "docs quickstart must check Node version");
+});
