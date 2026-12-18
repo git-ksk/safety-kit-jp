@@ -1158,6 +1158,26 @@ test("pollOnce: pending gives up after max attempts, stale and unconfigured hand
   assert.equal(droppedReasonSum(stale), stale.droppedNotifications);
   assert.equal(stale.pendingNotifications, 0);
 
+  // firstFailedAt in the future (clock moved backwards / corrupt
+  // state): the staleness bound must start ticking from first
+  // observation instead of retaining the entry until real time
+  // passes that future date. Delivery is unaffected.
+  const futureKept = await pollOnce({
+    prev: prevWith(
+      pendingEntry({ firstFailedAt: "2027-01-01T00:00:00.000Z" }),
+    ),
+    sinks: [createStdoutSink(() => {})],
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    now: at("2026-12-09T01:00:00.000Z"),
+    log: () => {},
+  });
+  assert.equal(futureKept.pendingNotifications, 1);
+  assert.equal(
+    futureKept.nextState.pending[0].firstFailedAt,
+    "2026-12-09T01:00:00.000Z",
+  );
+
   // Queue cap: an over-full outbox (sink unconfigured, so nothing
   // retries) drops the oldest entries, counted as queue-full.
   const overFull = await pollOnce({

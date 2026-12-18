@@ -8857,8 +8857,19 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     const heldSinks = new Set<string>();
     let heldUnknown = 0;
     const heldUnknownSinks = new Set<string>();
-    for (const entry of carried) {
-      const ageMs = now.getTime() - Date.parse(entry.firstFailedAt);
+    for (const carriedEntry of carried) {
+      let entry = carriedEntry;
+      let ageMs = now.getTime() - Date.parse(entry.firstFailedAt);
+      if (Number.isFinite(ageMs) && ageMs < 0) {
+        // firstFailedAt in the future (clock moved backwards, or a
+        // corrupt/hand-edited state): without correction the
+        // staleness bound would not start ticking until real time
+        // passes that future date, retaining the entry far beyond
+        // MAX_PENDING_AGE_MS. Rebase it to now so the bound runs
+        // from first observation; delivery itself is unaffected.
+        entry = { ...entry, firstFailedAt: now.toISOString() };
+        ageMs = 0;
+      }
       if (!Number.isFinite(ageMs) || ageMs > MAX_PENDING_AGE_MS) {
         recordDrop("stale");
         log(
