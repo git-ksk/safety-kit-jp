@@ -38,7 +38,6 @@ import {
   formatEventMessage,
   isNotificationUrgency,
   isValidSinkDestinationId,
-  isValidSinkName,
   hasDuplicateSinkIdentity,
   isValidAttribution,
   isWarningMunicipalityReason,
@@ -1416,6 +1415,15 @@ export function quakeKey(q: Quake): string {
   return `${q.time}|${q.hypocenterName ?? ""}|${q.lat ?? ""}|${q.lon ?? ""}`;
 }
 
+/** Array.every skips holes, which are not valid source elements. */
+function isDenseList(value: unknown, predicate: (item: unknown) => boolean): boolean {
+  if (!Array.isArray(value)) return false;
+  for (let i = 0; i < value.length; i++) {
+    if (!Object.hasOwn(value, i) || !predicate(value[i])) return false;
+  }
+  return true;
+}
+
 /**
  * Entry-point shape checks for warning/quake lists, shared by
  * pollOnce (injected fetchers), diffState and snapshotState (direct
@@ -1433,13 +1441,13 @@ export function quakeKey(q: Quake): string {
  * all still pass.
  */
 function isWarningItemList(value: unknown): value is WarningItem[] {
-  return Array.isArray(value) && value.every((v: unknown) => {
+  return isDenseList(value, (v) => {
     if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
     const item = v as Partial<WarningItem>;
     return typeof item.kindName === "string" && item.kindName.trim() !== "" &&
       typeof item.areaName === "string" && item.areaName.trim() !== "" &&
-      (item.kindCode === undefined || typeof item.kindCode === "string") &&
-      (item.areaCode === undefined || typeof item.areaCode === "string") &&
+      (item.kindCode === undefined || (typeof item.kindCode === "string" && item.kindCode.trim() !== "")) &&
+      (item.areaCode === undefined || (typeof item.areaCode === "string" && item.areaCode.trim() !== "")) &&
       (item.status === undefined || typeof item.status === "string") &&
       (item.announcedAt === undefined || typeof item.announcedAt === "string") &&
       (item.granularity === undefined || item.granularity === "forecast-area" ||
@@ -1447,16 +1455,10 @@ function isWarningItemList(value: unknown): value is WarningItem[] {
   });
 }
 
-function isQuakeList(
-  value: unknown,
-  // diffState only: an unknown intensity (missing/NaN maxScale) is
-  // a designed tolerance there -- the event still notifies at
-  // normal urgency, never quiet (see urgencyForQuake). Advancing
-  // state (snapshotState) and the pollOnce fetcher entry point stay
-  // strict: a seen snapshot must record a real severity.
-  allowUnknownScale = false,
-): value is Quake[] {
-  return Array.isArray(value) && value.every((v: unknown) => {
+function isQuakeList(value: unknown): value is Quake[] {
+  // Preserve the prior JS API behavior: missing/NaN intensity uses
+  // unknown urgency/severity rather than discarding the whole batch.
+  return isDenseList(value, (v) => {
     if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
     const q = v as Partial<Quake>;
     const optString = (x: unknown): boolean =>
@@ -1465,8 +1467,7 @@ function isQuakeList(
       x === undefined || (typeof x === "number" && Number.isFinite(x));
     return typeof q.time === "string" && q.time.trim() !== "" &&
       (Number.isFinite(q.maxScale) ||
-        (allowUnknownScale &&
-          (q.maxScale === undefined || Number.isNaN(q.maxScale)))) &&
+        q.maxScale === undefined || Number.isNaN(q.maxScale)) &&
       typeof q.maxScaleLabel === "string" && q.maxScaleLabel.trim() !== "" &&
       optString(q.hypocenterName) && optString(q.tsunami) &&
       optString(q.foreignTsunami) && optString(q.issueType) &&
@@ -5095,7 +5096,7 @@ export function diffState(
   if (options.lang !== undefined && !isWarningLocale(options.lang)) {
     throw new TypeError(`lang must be one of ja | easy | en, got ${String(options.lang)}`);
   }
-  if (!isWarningItemList(warnings) || !isQuakeList(quakes, true)) {
+  if (!isWarningItemList(warnings) || !isQuakeList(quakes)) {
     throw new TypeError(
       "warnings and quakes must be arrays of well-formed WarningItem / Quake entries",
     );
@@ -6585,7 +6586,7 @@ function validatePollOptions(options: PollOptions): string | null {
     [...options.sinks].some(
       (s) =>
         typeof s !== "object" || s === null ||
-        !isValidSinkName(s.name) ||
+        typeof s.name !== "string" || s.name.length === 0 ||
         typeof s.send !== "function" ||
         (s.destinationId !== undefined &&
           !isValidSinkDestinationId(s.destinationId)) ||
@@ -6777,7 +6778,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   // now() is the same configuration error, not a whole-cycle crash.
   let now: Date;
   try {
-    now = options.now?.() ?? new Date();
+    now = options.now === undefined ? new Date() : options.now();
   } catch {
     now = new Date(Number.NaN);
   }
@@ -6927,12 +6928,12 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   const quakesRaw = settledValue(quakesSettled, "quakes");
   const tsunamiResRaw = settledValue(tsunamiSettled, "tsunami");
   const validAreaList = (value: unknown): boolean =>
-    value === undefined || (Array.isArray(value) && value.every((v: unknown) => {
+    value === undefined || isDenseList(value, (v) => {
       if (typeof v !== "object" || v === null) return false;
       const area = v as Partial<WarningArea>;
       return typeof area.name === "string" && area.name.trim() !== "" &&
-        (area.code === undefined || typeof area.code === "string");
-    }));
+        (area.code === undefined || (typeof area.code === "string" && area.code.trim() !== ""));
+    });
   const optionalFilter = (value: unknown, key: string): boolean =>
     value === undefined || (typeof value === "object" && value !== null &&
       Array.isArray((value as Record<string, unknown>)[key]) &&
@@ -9404,7 +9405,7 @@ export async function watchLoop(
           outcome.warningsCount}` +
         `${warningsBulletinSummary(outcome)} ` +
         `${outcome.warningsUnconfirmedCount ? `previous-warnings-unconfirmed=${outcome.warningsUnconfirmedCount} ` : ""}` +
-        `quakes=${outcome.quakesCount} ` +
+        `quakes=${outcome.failedSources.includes("quakes") ? "unknown" : outcome.quakesCount} ` +
         `tsunami=${outcome.tsunamiState ?? "unknown(fetch-failed)"} ` +
         `typhoons=${outcome.typhoonCheck === "fetched" ? `${outcome.typhoonsEndOrderUnconfirmed ? `unknown(end-order-unconfirmed; observed-active=${outcome.typhoonsActiveCount})` : `${outcome.typhoonsState}(active=${outcome.typhoonsActiveCount})`}` : outcome.typhoonCheck} ` +
         `short-heavy-rain=${outcome.shortHeavyRainCheck === "fetched" ? `${outcome.shortHeavyRainState}(bulletins=${outcome.shortHeavyRainCount})` : outcome.shortHeavyRainCheck} ` +

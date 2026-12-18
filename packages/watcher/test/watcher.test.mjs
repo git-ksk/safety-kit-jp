@@ -1963,12 +1963,13 @@ test("garbage attribution never reaches a notification (fail-closed)", async () 
 test("Q-01 slice 59: malformed quake elements fail only the quake source", async () => {
   const prev = snapshotState([heavyRain], [quake1]);
   const malformed = [
+    Array(1),
     [null],
     ["quake"],
     [{ ...quake2, time: "" }],
     [{ ...quake2, time: 123 }],
     [{ ...quake2, maxScale: "40" }],
-    [{ ...quake2, maxScale: Number.NaN }],
+    [{ ...quake2, maxScale: Infinity }],
     [{ ...quake2, maxScaleLabel: undefined }],
     [{ ...quake2, magnitude: {} }],
     [{ ...quake2, tsunami: 123 }],
@@ -2005,16 +2006,32 @@ test("Q-01 slice 59: malformed quake elements fail only the quake source", async
   assert.deepEqual(outcome.failedSources, []);
   assert.deepEqual(outcome.events.map((e) => e.kind), ["quake-new", "quake-new"]);
   assert.equal(outcome.events[0].urgency, "normal");
+  for (const maxScale of [undefined, Number.NaN]) {
+    const unknown = { ...unknownScale, maxScale };
+    const mixed = await pollOnce({
+      prev, sinks: [], log: () => {},
+      fetchWarnings: okWarnings([heavyRain]),
+      fetchQuakes: okQuakes([unknown, oddScale, quake1]),
+    });
+    assert.deepEqual(mixed.failedSources, []);
+    assert.deepEqual(mixed.events.map((e) => e.kind), ["quake-new", "quake-new"]);
+    assert.equal(mixed.events[0].urgency, "normal");
+    const saved = parseState(serializeState(mixed.nextState));
+    assert.equal(saved.ok, true);
+    assert.deepEqual(diffState(saved.data, [heavyRain], [unknown, oddScale, quake1], sources), []);
+  }
 });
 
 test("Q-01 slice 60: malformed warning elements fail only the warning source", async () => {
   const prev = snapshotState([heavyRain], [quake1]);
   const malformed = [
+    Array(1),
     [{ ...strongWind, kindName: "" }],
     [{ ...strongWind, areaName: "  " }],
     [{ ...strongWind, status: 123 }],
     [{ ...strongWind, announcedAt: 123 }],
     [{ ...strongWind, kindCode: 3 }],
+    [{ ...strongWind, kindCode: "", areaCode: " " }],
   ];
   for (const warnings of malformed) {
     const outcome = await pollOnce({
@@ -2041,6 +2058,18 @@ test("Q-01 slice 60: malformed warning elements fail only the warning source", a
   });
   assert.deepEqual(blankArea.failedSources, ["warnings"]);
   assert.deepEqual(blankArea.nextState.warnings, prev.warnings);
+  for (const extra of [{ areas: Array(1) }, { municipalities: Array(1) },
+    { municipalityWarnings: Array(1) }, { areaFilter: { matchedAreas: Array(1) } },
+    { municipalityFilter: { matchedMunicipalities: Array(1) } }]) {
+    const sparse = await pollOnce({
+      prev, sinks: [], log: () => {},
+      fetchWarnings: async () => ({ ok: true, data: { warnings: [], ...extra }, source: warnSource }),
+      fetchQuakes: okQuakes([quake2, quake1]),
+    });
+    assert.deepEqual(sparse.failedSources, ["warnings"]);
+    assert.deepEqual(sparse.nextState.warnings, prev.warnings);
+    assert.deepEqual(sparse.events.map((e) => e.kind), ["quake-new"]);
+  }
   // Unknown status wording and a non-ISO announcedAt string still
   // pass: they are display/identity fields, never judged here.
   const outcome = await pollOnce({
@@ -2061,11 +2090,11 @@ test("Q-01 slice 61: diffState/snapshotState refuse malformed warning/quake entr
   // apply to tsunami/typhoon/tornado/rain/volcano data): a malformed
   // entry is a loud TypeError, never a crash deep in the diff or a
   // snapshot under a fabricated identity.
-  for (const warnings of [[null], [{ ...heavyRain, kindName: "" }], [{ ...heavyRain, status: 1 }]]) {
+  for (const warnings of [Array(1), [null], [{ ...heavyRain, kindName: "" }], [{ ...heavyRain, status: 1 }]]) {
     assert.throws(() => diffState(null, warnings, [], sources), TypeError);
     assert.throws(() => snapshotState(warnings, []), TypeError);
   }
-  for (const quakes of [[null], [{ ...quake1, maxScale: "30" }], [{ ...quake1, time: "" }]]) {
+  for (const quakes of [Array(1), [null], [{ ...quake1, maxScale: "30" }], [{ ...quake1, time: "" }]]) {
     assert.throws(() => diffState(null, [], quakes, sources), TypeError);
     assert.throws(() => snapshotState([], quakes), TypeError);
   }
@@ -2073,14 +2102,14 @@ test("Q-01 slice 61: diffState/snapshotState refuse malformed warning/quake entr
   assert.throws(() => diffState(null, [], null, sources), TypeError);
   // diffState's designed unknown-intensity tolerance is preserved:
   // missing/NaN maxScale still notifies at normal urgency, while
-  // snapshotState (which advances state) refuses to record it.
+  // snapshotState preserves the normalized unknown severity (-1).
   for (const maxScale of [undefined, Number.NaN]) {
     const events = diffState(
       null, [], [{ ...quake1, maxScale, maxScaleLabel: "震度?" }],
       sources, { notifyInitial: true },
     );
     assert.equal(events[0].urgency, "normal");
-    assert.throws(() => snapshotState([], [{ ...quake1, maxScale }]), TypeError);
+    assert.match(snapshotState([], [{ ...quake1, maxScale }]).quakes[0], /#rev:-1,/);
   }
   // Well-formed entries, including unknown status/tsunami wording,
   // still diff and snapshot as before.
@@ -2089,32 +2118,30 @@ test("Q-01 slice 61: diffState/snapshotState refuse malformed warning/quake entr
   assert.equal(snapshotState([heavyRain], [odd]).quakes.length, 1);
 });
 
-test("Q-01 slice 62: blank/control-char sink names are rejected before side effects", async () => {
+test("legacy custom sink identity can still deliver its persisted pending event", async () => {
+  const name = "自宅".repeat(70);
   const prev = snapshotState([heavyRain], [quake1]);
-  let fetched = 0;
-  let sent = 0;
-  for (const name of ["", "  ", "bad\nname", "x".repeat(129), 123]) {
-    const sink = { name, send: async () => { sent++; return { ok: true }; } };
-    const outcome = await pollOnce({
-      prev, sinks: [sink],
-      fetchWarnings: async () => { fetched++; return okWarnings([])(); },
-      fetchQuakes: async () => { fetched++; return okQuakes([])(); },
-      log: () => {},
-    });
-    assert.equal(outcome.status, "fetch-failed", JSON.stringify(name));
-    assert.equal(outcome.nextState, prev);
-    const testResult = await sendTestNotification([sink]);
-    assert.equal(testResult.ok, false, JSON.stringify(name));
-    assert.equal(withMinUrgency(sink, "normal").ok, false, JSON.stringify(name));
-  }
-  assert.equal(fetched, 0);
-  assert.equal(sent, 0);
-  // Ordinary names, including Japanese, still pass everywhere.
-  const sink = { name: "自宅Discord", send: async () => ({ ok: true }) };
-  assert.equal(withMinUrgency(sink, "normal").ok, true);
-  const testResult = await sendTestNotification([sink]);
-  assert.equal(testResult.ok, true);
-  assert.deepEqual(testResult.data.sent, ["自宅Discord"]);
+  const fixedNow = new Date("2026-12-09T03:00:00Z");
+  const sent = [];
+  const sink = { name, send: async () => ({ ok: false, error: "offline" }) };
+  const first = await pollOnce({
+    prev, sinks: [sink], now: () => fixedNow, log: () => {},
+    fetchWarnings: okWarnings([heavyRain, strongWind]), fetchQuakes: okQuakes([quake1]),
+  });
+  assert.equal(first.nextState.pending.length, 1);
+  const loaded = parseState(serializeState(first.nextState));
+  assert.equal(loaded.ok, true);
+  const good = { ...sink, send: async (event) => { sent.push(event); return { ok: true }; } };
+  const second = await pollOnce({
+    prev: loaded.data, sinks: [good],
+    now: () => new Date(fixedNow.getTime() + 60_000), log: () => {},
+    fetchWarnings: okWarnings([heavyRain, strongWind]), fetchQuakes: okQuakes([quake1]),
+  });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].kind, "warning-new");
+  assert.equal((second.nextState.pending ?? []).length, 0);
+  assert.equal(withMinUrgency(good, "normal").ok, true);
+  assert.equal((await sendTestNotification([good])).ok, true);
 });
 
 test("Q-01 slice 63: a throwing or invalid now() skips the cycle without fetching", async () => {
@@ -2123,6 +2150,8 @@ test("Q-01 slice 63: a throwing or invalid now() skips the cycle without fetchin
   for (const now of [
     () => { throw new Error("clock broken"); },
     () => new Date("garbage"),
+    () => null,
+    () => undefined,
     () => "2026-12-09T01:00:00.000Z",
   ]) {
     const outcome = await pollOnce({

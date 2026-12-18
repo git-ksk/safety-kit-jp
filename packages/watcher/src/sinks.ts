@@ -486,22 +486,6 @@ export function isValidSinkDestinationId(value: unknown): value is string {
   );
 }
 
-/**
- * A sink name is recorded in the pending outbox and printed in logs
- * and test-notification reports, so it must be a short, non-blank,
- * control-char-free string (same cap as destinationId). A blank or
- * newline-carrying name would make queued retries and logs
- * ambiguous/forged-looking; built-in names are short ASCII words.
- */
-export function isValidSinkName(value: unknown): value is string {
-  return (
-    typeof value === "string" &&
-    value.trim() !== "" &&
-    value.length <= MAX_SINK_DESTINATION_ID_LENGTH &&
-    !DESTINATION_ID_CONTROL_CHARS.test(value)
-  );
-}
-
 /** With validated sinks, use the same pair as pending retry resolution. */
 export function hasDuplicateSinkIdentity(sinks: NotificationSink[]): boolean {
   const destinationsByName = new Map<string, Set<string | undefined>>();
@@ -569,7 +553,7 @@ export function withMinUrgency(
 ): Result<NotificationSink> {
   if (
     typeof sink !== "object" || sink === null ||
-    !isValidSinkName(sink.name) ||
+    typeof sink.name !== "string" || sink.name.length === 0 ||
     typeof sink.send !== "function" ||
     (sink.destinationId !== undefined &&
       !isValidSinkDestinationId(sink.destinationId))
@@ -1127,7 +1111,7 @@ export async function sendTestNotification(
   for (const [i, sink] of sinks.entries()) {
     if (
       typeof sink !== "object" || sink === null ||
-      !isValidSinkName(sink.name) ||
+      typeof sink.name !== "string" || sink.name.length === 0 ||
       typeof sink.send !== "function" ||
       (sink.destinationId !== undefined &&
         !isValidSinkDestinationId(sink.destinationId))
