@@ -6773,8 +6773,14 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   // time (clock moved backwards) is due immediately. The cycle
   // clock is read once, before fetching, so the throttle decision
   // and the snapshot timestamp agree; an invalid now() is a
-  // configuration error and nothing is fetched under it.
-  const now = options.now?.() ?? new Date();
+  // configuration error and nothing is fetched under it. A throwing
+  // now() is the same configuration error, not a whole-cycle crash.
+  let now: Date;
+  try {
+    now = options.now?.() ?? new Date();
+  } catch {
+    now = new Date(Number.NaN);
+  }
   if (!(now instanceof Date) || !Number.isFinite(now.getTime())) {
     const message = "now() must return a valid Date; skipping cycle, state unchanged";
     log(`[watch] invalid configuration: ${message}`);

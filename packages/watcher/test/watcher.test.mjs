@@ -2117,6 +2117,27 @@ test("Q-01 slice 62: blank/control-char sink names are rejected before side effe
   assert.deepEqual(testResult.data.sent, ["自宅Discord"]);
 });
 
+test("Q-01 slice 63: a throwing or invalid now() skips the cycle without fetching", async () => {
+  const prev = snapshotState([heavyRain], [quake1]);
+  let fetched = 0;
+  for (const now of [
+    () => { throw new Error("clock broken"); },
+    () => new Date("garbage"),
+    () => "2026-12-09T01:00:00.000Z",
+  ]) {
+    const outcome = await pollOnce({
+      prev, sinks: [], log: () => {}, now,
+      fetchWarnings: async () => { fetched++; return okWarnings([])(); },
+      fetchQuakes: async () => { fetched++; return okQuakes([])(); },
+    });
+    assert.equal(outcome.status, "fetch-failed");
+    assert.equal(outcome.nextState, prev);
+    assert.deepEqual(outcome.events, []);
+    assert.match(outcome.errors.join("\n"), /now\(\) must return a valid Date/);
+  }
+  assert.equal(fetched, 0);
+});
+
 test("poll and test notification reject duplicate sink identities before side effects", async () => {
   const prev = snapshotState([heavyRain], [quake1]);
   let fetched = 0;
