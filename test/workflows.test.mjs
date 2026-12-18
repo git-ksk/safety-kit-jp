@@ -927,3 +927,53 @@ test("uses pinning accepts the official spellings and rejects movable refs", () 
     );
   }
 });
+
+// Q-09 slice 6: the per-workflow tests above pin the three known
+// files by name, so a newly added workflow would escape them.
+// Inventory the directory instead: adding a workflow must fail
+// here until its token permissions get a deliberate review, and
+// every workflow keeps exactly one top-level permissions block
+// (no job-level override, no *-all), no trigger that runs
+// untrusted code with a write token, checkout without persisted
+// credentials, and no secret references outside the one pinned
+// github.token use in data-update.
+test("every workflow is inventoried with pinned token scope (Q-09 slice 6)", () => {
+  const dir = join(root, ".github/workflows");
+  const files = readdirSync(dir)
+    .filter((name) => /\.ya?ml$/.test(name))
+    .sort();
+  assert.deepEqual(
+    files,
+    ["ci.yml", "data-update.yml", "pages.yml"],
+    "new workflow: review its permissions/triggers, then extend this inventory",
+  );
+  for (const file of files) {
+    const text = readFileSync(join(dir, file), "utf8");
+    assert.equal(
+      text.match(/^permissions:/gm)?.length,
+      1,
+      `${file}: exactly one top-level permissions block`,
+    );
+    assert.doesNotMatch(text, /^[ \t]+permissions:/m, `${file}: no job-level permissions`);
+    assert.doesNotMatch(text, /permissions:\s*(?:write-all|read-all)/, file);
+    assert.doesNotMatch(
+      text,
+      /^[ \t]*(?:pull_request_target|pull_request_review|workflow_run):/m,
+      `${file}: no write-token trigger for untrusted code`,
+    );
+    const checkouts = text.match(/uses:\s*actions\/checkout@/g)?.length ?? 0;
+    assert.ok(checkouts > 0, `${file}: checkout step exists`);
+    assert.equal(
+      text.match(/^[ \t]+persist-credentials:\s*false/gm)?.length,
+      checkouts,
+      `${file}: every checkout drops persisted credentials`,
+    );
+    assert.doesNotMatch(text, /persist-credentials:\s*true/, file);
+    if (file === "data-update.yml") {
+      assert.equal(text.match(/github\.token/g)?.length, 1, file);
+      assert.doesNotMatch(text, /secrets\./, file);
+    } else {
+      assert.doesNotMatch(text, /github\.token|secrets\./, file);
+    }
+  }
+});

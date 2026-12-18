@@ -10,6 +10,14 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 
 ### 追加
 
+- Q-09スライス6: `.github/workflows` 配下を棚卸しして回帰固定。
+  新規ワークフローはトークン権限のレビューなしに追加できず、
+  全ワークフローでトップレベルpermissionsちょうど1件、
+  ジョブ単位の上書きと `*-all`、書込トークンで未信頼コードを
+  動かすトリガーを禁止。checkoutはpersist-credentials無効、
+  secrets参照はdata-updateの `github.token` 1件のみ。
+  本番コードは不変。
+
 - Q-09スライス5: `redirect:"error"` を無視して3xxを追った注入
   fetchFnの応答（`res.redirected`）を、共通fetchText・ハザード
   タイル・J-SHISで拒否。別オリジンの本文を公式URLの出典で
