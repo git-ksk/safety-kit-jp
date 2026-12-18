@@ -231,6 +231,19 @@ export function parseQuakes(jsonText: string, sourceUrl: string): Result<Quake[]
     // upstream text into notifications and logs, and never as
     // "None". The report itself is kept: dropping the whole quake
     // over an unrecognized assessment would hide the shaking.
+    // A hypocenter name is a place name, never multi-line text.
+    // Control characters (including newlines and Unicode line
+    // separators) would let upstream text forge extra lines in
+    // notifications and logs, so such a name is unknown
+    // (undefined); the quake, its coordinates and its tsunami
+    // assessment are kept. Ordinary names — kanji, spaces, ・,
+    // parentheses — pass unchanged apart from trimming.
+    const hypocenterNameRaw = nonEmpty(eq.hypocenter?.name);
+    const hypocenterName =
+      hypocenterNameRaw !== undefined &&
+      !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(hypocenterNameRaw)
+        ? hypocenterNameRaw
+        : undefined;
     const tsunamiRaw = nonEmpty(eq.domesticTsunami);
     const tsunami = (QUAKE_TSUNAMI_KINDS as readonly string[]).includes(
       tsunamiRaw ?? "",
@@ -243,7 +256,7 @@ export function parseQuakes(jsonText: string, sourceUrl: string): Result<Quake[]
         : undefined;
     reports.push({
       time,
-      hypocenterName: nonEmpty(eq.hypocenter?.name),
+      hypocenterName,
       magnitude: finiteIn(eq.hypocenter?.magnitude, 0, Number.MAX_VALUE),
       depthKm: finiteIn(eq.hypocenter?.depth, 0, Number.MAX_VALUE),
       lat: finiteIn(eq.hypocenter?.latitude, -90, 90),

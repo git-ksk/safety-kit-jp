@@ -61,3 +61,42 @@ test("parseQuakes reads unrecognized domesticTsunami as unknown, never as None",
     assert.equal(res.data[0].tsunami, undefined, String(bad));
   }
 });
+
+test("parseQuakes keeps ordinary hypocenter names and rejects control characters", () => {
+  const named = (name) =>
+    JSON.stringify([
+      {
+        earthquake: {
+          time: "2026/12/18 12:00:00",
+          maxScale: 50,
+          domesticTsunami: "Warning",
+          hypocenter: { name, latitude: 39.3, longitude: 142.1 },
+        },
+      },
+    ]);
+  for (const name of ["宮古島近海", "岩手県沖", "テスト 震源（沖）", "A・B"]) {
+    const res = parseQuakes(named(name), url);
+    assert.equal(res.ok, true, name);
+    assert.equal(res.data[0].hypocenterName, name, name);
+  }
+  assert.equal(
+    parseQuakes(named(" 岩手県沖 "), url).data[0].hypocenterName,
+    "岩手県沖",
+  );
+  for (const bad of [
+    "岩手県沖\n津波の心配はありません",
+    "岩手県沖\r\nforged",
+    "岩手\t県沖",
+    "岩手県沖\u0000",
+    "岩手県沖\u2028forged",
+    "岩手県沖\u0085forged",
+  ]) {
+    const res = parseQuakes(named(bad), url);
+    // Only the name is unknown: the quake, coordinates and tsunami
+    // assessment survive, so the warning is not hidden.
+    assert.equal(res.ok, true, JSON.stringify(bad));
+    assert.equal(res.data[0].hypocenterName, undefined, JSON.stringify(bad));
+    assert.equal(res.data[0].lat, 39.3, JSON.stringify(bad));
+    assert.equal(res.data[0].tsunami, "Warning", JSON.stringify(bad));
+  }
+});

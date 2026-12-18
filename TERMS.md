@@ -469,7 +469,8 @@ entry の同一性が読めないフィードは警報・津波・台風の再�
 - 津波区分の扱い: `domesticTsunami` は公式enum（None／Unknown／
   Checking／NonEffective／Watch／Warning）の場合だけ採用します。
   それ以外は不明として扱い、「津波の心配なし」とは表示しません。
-  Warning は大津波警報と津波警報を区別しません。
+  Warning は大津波警報と津波警報を区別しません。震源名に改行等の
+  制御文字が含まれる場合は震源名を不明として扱います。
 - 根拠URL: https://www.p2pquake.net/develop/json_api_v2/
   （P2P地震情報 JSON API v2 仕様。旧URL
   https://www.p2pquake.net/json_api_v2/#/ から遷移します。
