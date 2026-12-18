@@ -267,3 +267,76 @@ test("parseQuakes preserves independently valid legacy axes for watcher identity
     assert.deepEqual([res.data[0].lat, res.data[0].lon], expected);
   }
 });
+
+test("parseQuakes preserves the P2P numeric magnitude contract", () => {
+  const withMagnitude = (magnitude) =>
+    JSON.stringify([
+      {
+        earthquake: {
+          time: "2026/12/18 12:00:00",
+          maxScale: 50,
+          domesticTsunami: "Watch",
+          hypocenter: { name: "岩手県沖", magnitude },
+        },
+      },
+    ]);
+  // Keep the previously accepted values verbatim. The P2P JSON
+  // contract does not declare a precision or upper bound.
+  for (const good of [0, 0.9, 5.1, 5.44, 5.10000000001, 9.5, 10, 10.1]) {
+    const res = parseQuakes(withMagnitude(good), url);
+    assert.equal(res.ok, true, String(good));
+    assert.equal(res.data[0].magnitude, good, String(good));
+  }
+  // The official unknown sentinel, invalid types and negative
+  // values still follow the existing unknown-field behavior.
+  for (const bad of [-1, -0.5, "5.1", null]) {
+    const res = parseQuakes(withMagnitude(bad), url);
+    assert.equal(res.ok, true, String(bad));
+    assert.equal(res.data[0].magnitude, undefined, String(bad));
+    // The report and its tsunami assessment are unaffected.
+    assert.equal(res.data[0].maxScale, 50);
+    assert.equal(res.data[0].tsunami, "Watch");
+  }
+  // JSON 1e999 parses to Infinity and stays unknown.
+  const raw = (magnitude) =>
+    `[{"earthquake":{"time":"2026/12/18 12:00:00","maxScale":50,` +
+    `"hypocenter":{"magnitude":${magnitude}}}}]`;
+  assert.equal(parseQuakes(raw("1e999"), url).data[0].magnitude, undefined);
+});
+
+test("parseQuakes validates report timestamps independently of the quake time", () => {
+  const withIssueTime = (issueTime) =>
+    JSON.stringify([
+      {
+        // The P2P v2 documentation example has distinct reception,
+        // occurrence and issue timestamps.
+        time: "2019/08/26 21:04:06.958",
+        earthquake: {
+          time: "2019/08/26 20:53:00",
+          maxScale: 10,
+        },
+        issue: { type: "DetailScale", time: issueTime, correct: "None" },
+      },
+    ]);
+  for (const issueTime of [
+    "2019/08/26 20:57:00",
+    "2019/08/26 20:53:00",
+    // Synthetic compatibility case: the converter uses different
+    // source fields depending on the report type. Do not assume an
+    // ordering invariant not specified in the public JSON contract.
+    " 2019/08/26 20:52:59 ",
+  ]) {
+    const res = parseQuakes(withIssueTime(issueTime), url);
+    assert.equal(res.ok, true, issueTime);
+    assert.equal(res.data[0].time, "2019/08/26 20:53:00");
+    assert.equal(res.data[0].issuedAt, issueTime.trim(), issueTime);
+    assert.equal(res.data[0].maxScale, 10);
+    assert.equal(res.data[0].issueType, "DetailScale");
+  }
+  for (const issueTime of ["2019/02/30 20:57:00", "", null]) {
+    const res = parseQuakes(withIssueTime(issueTime), url);
+    assert.equal(res.ok, true);
+    assert.equal(res.data[0].issuedAt, undefined);
+    assert.equal(res.data[0].time, "2019/08/26 20:53:00");
+  }
+});
