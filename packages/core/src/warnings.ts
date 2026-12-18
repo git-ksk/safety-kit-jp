@@ -486,6 +486,73 @@ function isWarningTransmissionTime(value: string | undefined): value is string {
     Number.isFinite(Date.parse(value));
 }
 
+const qualifiedFeedParser = new XMLParser({
+  ignoreAttributes: false,
+  attributeNamePrefix: "@_",
+  removeNSPrefix: false,
+  parseTagValue: false,
+  processEntities: false,
+  trimValues: false,
+});
+const ATOM_NS = "http://www.w3.org/2005/Atom";
+
+// The ordinary parser strips prefixes, so a foreign-namespace
+// entry/title/link lookalike (or a prefixed x:href) would be read
+// as the Atom field candidate selection keys on. Entries and the
+// fields read from them must sit in the Atom namespace, or in the
+// namespace-less legacy form throughout; href stays unqualified.
+function feedNamespacesQualified(xml: string): boolean {
+  type Node = Record<string, unknown>;
+  const record = (v: unknown): Node | undefined =>
+    typeof v === "object" && v !== null && !Array.isArray(v)
+      ? v as Node : undefined;
+  const namespace = (name: string, scopes: Node[]): string | null | undefined => {
+    const parts = name.split(":");
+    if (parts.length > 2 || parts.includes("")) return undefined;
+    const prefix = parts.length === 2 ? parts[0] : undefined;
+    if (prefix === "xml" || prefix === "xmlns") return undefined;
+    const binding = prefix === undefined ? "@_xmlns" : "@_xmlns:" + prefix;
+    const value = scopes.find((scope) => Object.hasOwn(scope, binding))?.[binding];
+    if (typeof value === "string" && value !== "") return value;
+    return prefix === undefined ? null : undefined;
+  };
+  try {
+    const doc = record(qualifiedFeedParser.parse(xml));
+    if (!doc) return false;
+    const feedNames = Object.keys(doc).filter((key) =>
+      !key.startsWith("@_") && key.split(":").at(-1) === "feed");
+    if (feedNames.length !== 1 || Array.isArray(doc[feedNames[0]])) return false;
+    const feed = record(doc[feedNames[0]]);
+    if (!feed) return false;
+    const feedNs = namespace(feedNames[0], [feed]);
+    if (feedNs !== ATOM_NS && feedNs !== null) return false;
+    for (const [name, value] of Object.entries(feed)) {
+      if (name.startsWith("@_") || name.split(":").at(-1) !== "entry") continue;
+      for (const item of Array.isArray(value) ? value : [value]) {
+        const entry = record(item);
+        if (!entry || namespace(name, [entry, feed]) !== feedNs) return false;
+        for (const [childName, childValue] of Object.entries(entry)) {
+          const local = childName.split(":").at(-1);
+          if (childName.startsWith("@_") ||
+              (local !== "title" && local !== "updated" && local !== "link")) continue;
+          for (const childItem of Array.isArray(childValue) ? childValue : [childValue]) {
+            const child = record(childItem);
+            const scopes = child ? [child, entry, feed] : [entry, feed];
+            if (namespace(childName, scopes) !== feedNs) return false;
+            if (local === "link" && child &&
+                Object.keys(child).some((key) =>
+                  key.startsWith("@_") && key.includes(":") &&
+                  key.slice(2).split(":").at(-1) === "href")) return false;
+          }
+        }
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Parse the Atom feed and return its entries. Exported for tests. */
 export function parseFeed(xml: string, feedUrl: string = JMA_FEED_URL): Result<FeedEntry[]> {
   const source: SourceInfo = {
@@ -500,7 +567,8 @@ export function parseFeed(xml: string, feedUrl: string = JMA_FEED_URL): Result<F
   // DOCTYPE/ENTITY declarations are refused for the same reason as
   // in the other JMA parsers: entity expansion must never rewrite a
   // title or link that candidate selection keys on.
-  if (XMLValidator.validate(xml) !== true || /<!DOCTYPE|<!ENTITY/u.test(xml)) {
+  if (XMLValidator.validate(xml) !== true || /<!DOCTYPE|<!ENTITY/u.test(xml) ||
+      !feedNamespacesQualified(xml)) {
     return err("parse", "JMA feed XML is not well formed", source);
   }
   let doc: any;

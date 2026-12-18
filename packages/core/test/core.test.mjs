@@ -1464,6 +1464,40 @@ test("parseFeed refuses non-well-formed XML instead of recovering older entries 
   }
 });
 
+// Q-01 slice 29: feed entries and the title/updated/link fields
+// candidate selection keys on must sit in the Atom namespace (or
+// the namespace-less legacy form throughout). A foreign lookalike
+// entry or a prefixed x:href must not supply a bulletin link.
+test("parseFeed refuses foreign-namespace entries and href lookalikes (Q-01)", () => {
+  const entry =
+    "<entry><title>気象警報・注意報（Ｒ０６）（集約通報）</title>" +
+    "<updated>2026-12-13T00:00:00Z</updated>" +
+    '<link href="https://example.invalid/old.xml"/></entry>';
+  const atom = `<feed xmlns="http://www.w3.org/2005/Atom">${entry}</feed>`;
+  assert.equal(parseFeed(atom).ok, true);
+  assert.equal(parseFeed(`<feed>${entry}</feed>`).ok, true);
+  const alias = '<a:feed xmlns:a="http://www.w3.org/2005/Atom">' +
+    "<a:entry><a:title>気象警報・注意報（Ｒ０６）（集約通報）</a:title>" +
+    "<a:updated>2026-12-13T00:00:00Z</a:updated>" +
+    '<a:link href="https://example.invalid/old.xml"/></a:entry></a:feed>';
+  assert.equal(parseFeed(alias).ok, true);
+  for (const doc of [
+    atom.replace("<entry>", '<x:entry xmlns:x="urn:foreign">')
+      .replace("</entry>", "</x:entry>"),
+    atom.replace("<title>", '<x:title xmlns:x="urn:foreign">')
+      .replace("</title>", "</x:title>"),
+    atom.replace('<link href=', '<link x:href="https://example.invalid/evil.xml" xmlns:x="urn:foreign" href='),
+    atom.replace('xmlns="http://www.w3.org/2005/Atom"', 'xmlns="urn:foreign"'),
+    // Namespace reset inside an Atom feed is not the legacy form.
+    atom.replace("<entry>", '<entry xmlns="">'),
+  ]) {
+    assert.notEqual(doc, atom);
+    const result = parseFeed(doc);
+    assert.equal(result.ok, false);
+    assert.equal(result.error.kind, "parse");
+  }
+});
+
 test("parseWarningBulletin handles cleared Kinds and rejects unknown/contradictory items (Q-01)", () => {
   const item = (kind, name = "神奈川県", code = "140000") =>
     `<Item>${kind}<Area><Name>${name}</Name><Code>${code}</Code></Area></Item>`;
