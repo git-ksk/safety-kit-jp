@@ -568,3 +568,45 @@ test('record-rain readers do not publish from only the unprefixed part of a mixe
   assert.equal(result().ok, true);
   assert.equal(result(xml.replace(met, met + aliasedMet)).ok, false);
 });
+
+
+test("VPBS50 classifies all qualified tag descendants but cannot publish a partial aliased payload", () => {
+  const ib = "http://xml.kishou.go.jp/jmaxml1/informationBasis1/";
+  const group = xml.match(/<Information type="情報タグ">[\s\S]*?<\/Information>/u)?.[0];
+  assert.ok(group);
+  const other = xml.replace("記録的短時間大雨", "線状降水帯発生");
+  const alias = (doc, slot) => doc
+    .replace("<" + slot + ">", "<a:" + slot + ' xmlns:a="' + ib + '">')
+    .replace("</" + slot + ">", "</a:" + slot + ">");
+  for (const field of ["Item", "Kind", "Condition"]) {
+    const aliased = alias(group, field);
+    assert.notEqual(aliased, group);
+    assert.equal(result(other.replace(group, aliased)).ok, false);
+    assert.equal(result(other.replace(group, aliased.replace("記録雨", "線状降水帯"))).data?.kind,
+      "not-record-short-heavy-rain");
+    assert.equal(result(xml.replace(group, group + aliased)).ok, false);
+  }
+});
+
+test("VPBS50 does not read rain quantity from a locally rebound elementBasis prefix", () => {
+  const scoped = xml.replace("<jmx_eb:Precipitation ",
+    '<jmx_eb:Precipitation xmlns:jmx_eb="http://xml.kishou.go.jp/jmaxml1/body/meteorology1/" ');
+  assert.notEqual(scoped, xml);
+  assert.equal(result(scoped).ok, false);
+  assert.deepEqual(result().data?.observations.map((item) => item.millimeters), [100, 93]);
+});
+
+
+test("namespace declarations on rain-filter scalars cannot silently omit an issuance area or observation", () => {
+  const group = xml.match(/<Item>[\s\S]*?<\/Item>/u)?.[0];
+  assert.ok(group?.includes("記録雨"));
+  const second = group.replace("013010", "013020").replace("網走地方", "北見地方");
+  const declared = second.replace("<Condition>",
+    '<Condition xmlns="http://xml.kishou.go.jp/jmaxml1/informationBasis1/">');
+  assert.notEqual(declared, second);
+  assert.equal(result(xml.replace(group, group + second)).data?.issuanceAreas.length, 2);
+  assert.equal(result(xml.replace(group, group + declared)).ok, false);
+  const observed = xml.replace("<Type>雨の実況", '<Type xmlns="http://xml.kishou.go.jp/jmaxml1/body/meteorology1/">雨の実況');
+  assert.notEqual(observed, xml);
+  assert.equal(result(observed).ok, false);
+});

@@ -101,7 +101,72 @@ function slotsQualified(
 }
 
 type BodyDictionary = "meteorology1" | "seismology1" | "volcanology1";
-const BODY_PAYLOAD = new Set(["Warning", "MeteorologicalInfos", "Tsunami", "VolcanoInfo"]);
+const ELEMENT_BASIS = JMX + "elementBasis1/";
+const ADDITION = JMX + "addition1/";
+// Keys that the prefix-stripping product parsers read. An opaque extension
+// may not stand in for these fields. Where the XSD references elementBasis,
+// a consumed element is allowed only at its corresponding parent.
+const BODY_FIELDS = new Set([
+  "Area", "AreaClass", "Areas", "ArrivalTime", "Axes", "Axis", "BasePoint",
+  "Category", "CenterPart", "Circle", "City", "ClassPart", "Code", "Condition",
+  "Coordinate", "DateTime", "Direction", "FirstHeight", "Forecast",
+  "IntensityClass", "Item", "Kind", "LastKind", "Location", "MaxHeight",
+  "MeteorologicalInfo", "MeteorologicalInfos", "Name", "NameKana", "Number",
+  "Precipitation", "PrecipitationPart", "Pressure", "ProbabilityCircle",
+  "Property", "Radius", "Remark", "Revise", "Speed", "Station", "Status",
+  "Text", "Time", "Tsunami", "TsunamiHeight", "Type", "TyphoonClass",
+  "TyphoonNamePart", "VolcanoInfo", "Warning", "WarningAreaPart", "WindPart",
+  "WindSpeed",
+]);
+const BODY_EB_PARENTS: Partial<Record<string, readonly string[]>> = {
+  AreaClass: ["ClassPart"],
+  Axes: ["Circle", "ProbabilityCircle"],
+  Axis: ["Axes"],
+  BasePoint: ["Circle", "ProbabilityCircle"],
+  Circle: ["Area", "TargetArea", "WarningAreaPart"],
+  Coordinate: ["Area", "CenterPart", "Coordinate", "CoordinatePart", "Station", "TargetArea"],
+  DateTime: ["WindAboveCrater"],
+  Direction: ["Axis", "CenterPart", "LongAxis", "ShortAxis"],
+  IntensityClass: ["ClassPart"],
+  Precipitation: ["Base", "Becoming", "ClimateValuesPart", "Local", "PrecipitationForecastPart", "PrecipitationPart", "SubArea", "Temporary"],
+  Pressure: ["Base", "Becoming", "CenterPart", "IsobarPart", "Local", "PressurePart", "SubArea", "Temporary"],
+  Radius: ["Axis", "CenterPart", "LongAxis", "ShortAxis"],
+  Speed: ["CenterPart"],
+  Text: ["SignificantClimateElement"],
+  TsunamiHeight: ["CurrentHeight", "FirstHeight", "MaxHeight"],
+  TyphoonClass: ["ClassPart"],
+  WindSpeed: ["Base", "Becoming", "Local", "SubArea", "Temporary", "WarningAreaPart", "WindAboveCraterElements", "WindForecastPart", "WindPart", "WindSpeedPart"],
+};
+// Typed values used by the supported readers. In the official body
+// dictionaries these positions reference elementBasis, not a lexical prefix
+// or a local element. Retain the historic inherited/namespace-less forms.
+const METEO_TYPED_EB: Partial<Record<string, readonly string[]>> = {
+  CenterPart: ["Coordinate", "Direction", "Pressure", "Radius", "Speed"],
+  ClassPart: ["AreaClass", "IntensityClass", "TyphoonClass"],
+  PrecipitationPart: ["Precipitation"],
+  ProbabilityCircle: ["Axes", "BasePoint"],
+  WarningAreaPart: ["Circle", "WindSpeed"],
+  WindPart: ["WindSpeed"],
+};
+function isTypedBasisSlot(
+  bodyNs: string | null, parentName: string, parentNs: string | null, local: string,
+): boolean {
+  if (parentNs === ELEMENT_BASIS && bodyNs === JMX + "body/meteorology1/") {
+    return ((parentName === "Circle" || parentName === "ProbabilityCircle") &&
+      (local === "Axes" || local === "BasePoint")) ||
+      (parentName === "Axes" && local === "Axis") ||
+      (parentName === "Axis" && (local === "Direction" || local === "Radius"));
+  }
+  return (bodyNs === JMX + "body/meteorology1/" &&
+    METEO_TYPED_EB[parentName]?.includes(local) === true) ||
+    (bodyNs === JMX + "body/seismology1/" && parentName === "MaxHeight" &&
+     local === "TsunamiHeight");
+}
+const HEADLINE_FIELDS = new Set([
+  "Area", "Areas", "Code", "Condition", "Information", "Item", "Kind", "Name", "Text",
+]);
+const AREA_GEOMETRY = new Set(["Circle", "Coordinate", "Line", "Polygon"]);
+
 
 // A present Body belongs to this product's JMA dictionary. Keep the
 // inherited-jmaxml1 and genuinely namespace-less compatibility forms;
@@ -117,22 +182,42 @@ function bodyQualified(root: RecordNode, reportNs: string | null, dictionary: Bo
   const officialNs = JMX + "body/" + dictionary + "/";
   if (ns !== reportNs && !(reportNs === JMX && ns === officialNs)) return false;
   if (!element) return true;
+  return bodyDescendantsQualified(element, [element, root], ns, "Body", ns);
+}
 
+// Every element under Body must sit in Body's namespace, except
+// the official elementBasis1/addition1 extension elements. The
+// ordinary parser strips prefixes, so a foreign-namespace
+// Status/Kind/Area lookalike nested under a genuine Warning or
+// Tsunami must never be read as content (e.g. an all-clear the
+// bulletin never issued). Payload elements themselves are only
+// ever accepted in Body's own namespace.
+function bodyDescendantsQualified(
+  parent: RecordNode, scopes: RecordNode[], ns: string | null, parentName: string, parentNs: string | null,
+): boolean {
   let tsunamiCount = 0;
-  for (const [childName, childValue] of Object.entries(element)) {
+  for (const [childName, childValue] of Object.entries(parent)) {
     if (childName.startsWith("@_") || childName === "#text") continue;
     const local = childName.split(":").at(-1)!;
     const items = Array.isArray(childValue) ? childValue : [childValue];
-    if (local === "Tsunami" && (tsunamiCount += items.length) > 1) return false;
+    if (parentName === "Body" && local === "Tsunami" && (tsunamiCount += items.length) > 1) {
+      return false;
+    }
     for (const item of items) {
       const child = record(item);
-      const childNs = namespace(
-        childName, child ? [child, element, root] : [element, root]);
-      if (childNs === ns) continue;
-      // The ordinary parser strips prefixes. A payload lookalike in
-      // an extension namespace must never be read as content.
-      if (ns === null || BODY_PAYLOAD.has(local) ||
-          (childNs !== JMX + "elementBasis1/" && childNs !== JMX + "addition1/")) {
+      const childScopes = child ? [child, ...scopes] : scopes;
+      const childNs = namespace(childName, childScopes);
+      if (childNs === undefined) return false;
+      if (childNs !== ELEMENT_BASIS &&
+          isTypedBasisSlot(ns, parentName, parentNs, local)) return false;
+      if (childNs !== ns) {
+        const protectsContent = BODY_FIELDS.has(local);
+        const extension = childNs === ELEMENT_BASIS
+          ? !protectsContent || BODY_EB_PARENTS[local]?.includes(parentName)
+          : childNs === ADDITION && !protectsContent;
+        if (ns === null || !extension) return false;
+      }
+      if (child && !bodyDescendantsQualified(child, childScopes, ns, local, childNs)) {
         return false;
       }
     }
@@ -140,10 +225,12 @@ function bodyQualified(root: RecordNode, reportNs: string | null, dictionary: Bo
   return true;
 }
 
-// Headline direct children (Text/Information) carry the areas
-// and wording headline-only parsers present. They must sit in
-// the same namespace as Head itself; a foreign-namespace
-// Information/Text lookalike must not supply them.
+// Headline children (Text/Information) and everything under
+// them (Item/Kind/Areas/Area/Name/Code/Condition) carry the
+// areas, kinds and wording headline-only parsers present.
+// Consumed fields belong to Head. Preserve the XSD's elementBasis
+// area geometry and scoped addition wildcard without letting a
+// lookalike in either namespace supply an interpreted field.
 function headlineQualified(
   head: RecordNode, root: RecordNode, headNs: string | null,
 ): boolean {
@@ -155,17 +242,40 @@ function headlineQualified(
   if (count !== 1) return false;
   const element = record(headlines[0][1]);
   if (!element) return true;
-  let textCount = 0;
-  for (const [childName, childValue] of Object.entries(element)) {
+  const texts = Object.entries(element)
+    .filter(([name]) => !name.startsWith("@_") && name.split(":").at(-1) === "Text")
+    .reduce((n, [, value]) => n + (Array.isArray(value) ? value.length : 1), 0);
+  if (texts > 1) return false;
+  return headlineDescendantsQualified(element, [element, head, root], headNs, "Headline", headNs);
+}
+
+function headlineDescendantsQualified(
+  parent: RecordNode, scopes: RecordNode[], headNs: string | null,
+  parentName: string, parentNs: string | null,
+): boolean {
+  for (const [childName, childValue] of Object.entries(parent)) {
     if (childName.startsWith("@_") || childName === "#text") continue;
     const items = Array.isArray(childValue) ? childValue : [childValue];
-    if (childName.split(":").at(-1) === "Text" && (textCount += items.length) > 1) return false;
     for (const item of items) {
       const child = record(item);
-      const childNs = namespace(
-        childName,
-        child ? [child, element, head, root] : [element, head, root]);
-      if (childNs !== headNs) return false;
+      const childScopes = child ? [child, ...scopes] : scopes;
+      const childNs = namespace(childName, childScopes);
+      if (childNs === undefined) return false;
+      const local = childName.split(":").at(-1)!;
+      if (HEADLINE_FIELDS.has(local) && childNs !== headNs) return false;
+      if (childNs !== parentNs &&
+          !(headNs !== null &&
+            ((parentNs === headNs && parentName === "Area" &&
+              childNs === ELEMENT_BASIS && AREA_GEOMETRY.has(local)) ||
+             (childNs === ADDITION &&
+              ((parentNs === headNs && parentName === "Item") ||
+               (parentNs === ELEMENT_BASIS && (parentName === "Circle" || parentName === "Axis" ||
+               parentName === "LongAxis" || parentName === "ShortAxis"))))))) {
+        return false;
+      }
+      if (child && !headlineDescendantsQualified(child, childScopes, headNs, local, childNs)) {
+        return false;
+      }
     }
   }
   return true;

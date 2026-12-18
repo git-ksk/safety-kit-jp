@@ -43,9 +43,36 @@ function informationSlots(headline: unknown): [string, unknown][] {
     : [];
 }
 
-function hasPrefixedSlot(element: unknown, localName: string): boolean {
-  return !!element && typeof element === "object" && Object.keys(element).some((name) =>
-    !name.startsWith("@_") && name !== localName && name.split(":").at(-1) === localName);
+function allLocalSlots(element: unknown, name: string): unknown[] {
+  if (!element || typeof element !== "object") return [];
+  return Object.entries(element).flatMap(([key, value]) =>
+    !key.startsWith("@_") && key.split(":").at(-1) === name ? array(value) : []);
+}
+
+function containsUnsupportedAlias(element: unknown, fields: ReadonlySet<string>): boolean {
+  if (!element || typeof element !== "object") return false;
+  return Object.entries(element).some(([key, value]) =>
+    !key.startsWith("@_") &&
+    ((key !== "jmx_eb:Precipitation" && key.includes(":") && fields.has(key.split(":").at(-1)!)) ||
+      array(value).some((item) => containsUnsupportedAlias(item, fields))));
+}
+
+const RAIN_HEAD_FIELDS = new Set([
+  "Information", "Item", "Kind", "Condition", "Name", "Code", "Areas", "Area",
+]);
+const RAIN_BODY_FIELDS = new Set([
+  "MeteorologicalInfos", "MeteorologicalInfo", "DateTime", "Item", "Kind",
+  "Property", "Type", "PrecipitationPart", "Precipitation", "Time", "Area",
+  "Station", "Name", "Code", "Status", "Location",
+]);
+
+function hasRainTagCondition(item: unknown): boolean {
+  return allLocalSlots(item, "Kind").some((kind) =>
+    allLocalSlots(kind, "Condition").some((condition) => {
+      const value = condition && typeof condition === "object"
+        ? (condition as Record<string, unknown>)["#text"] : condition;
+      return typeof value === "string" && value.split(/\s+/u).includes("記録雨");
+    }));
 }
 
 function exactRainInfoType(head: Record<string, unknown>, qualified?: string): string | undefined {
@@ -90,8 +117,11 @@ function observationsFromBody(body: any, issued: string): RainObservation[] | nu
   for (const group of groups as any[]) for (const info of array(group.MeteorologicalInfo) as any[]) {
     if (!timestamp(info?.DateTime) || Date.parse(info.DateTime) > Date.parse(issued)) return null;
     for (const item of array(info.Item) as any[]) {
-      const properties = array(item?.Kind?.Property).filter((x: any) => x?.Type === "雨の実況");
-      for (const prop of properties as any[]) {
+      const properties = array(item?.Kind?.Property);
+      // A redundant namespace declaration still makes FXP expose a
+      // scalar as an object. Don't silently omit such a rain observation.
+      if (properties.some((x: any) => x?.Type?.["#text"] === "雨の実況")) return null;
+      for (const prop of properties.filter((x: any) => x?.Type === "雨の実況") as any[]) {
         const part = prop.PrecipitationPart;
         const rain = part?.["jmx_eb:Precipitation"];
         const amount = rain?.["#text"];
@@ -187,13 +217,14 @@ export function readShortHeavyRainBulletin(xml: string, source: SourceInfo, nowM
     const headline = headSlot(head, "Headline") as { Information?: unknown } | undefined;
     const titleMatches = head.Title.endsWith(titleSuffix);
     const blocks = informationSlots(headline);
-    const tagItems = blocks.flatMap(([, value]) => array(value))
-      .filter((block: any) => block?.["@_type"] === "情報タグ")
-      .flatMap((block: any) => array(block.Item))
+    const tagBlocks = blocks.flatMap(([, value]) => array(value))
+      .filter((block: any) => block?.["@_type"] === "情報タグ");
+    const contradictionItems = tagBlocks.flatMap((block) => allLocalSlots(block, "Item"));
+    const tagItems = tagBlocks.flatMap((block: any) => array(block.Item))
       .filter((item: any) => typeof item?.Kind?.Condition === "string" &&
         item.Kind.Condition.split(/\s+/u).includes("記録雨"));
     if (!titleMatches) {
-      if (tagItems.length) return bad("VPBS50 rain title and information tags disagree");
+      if (contradictionItems.some(hasRainTagCondition)) return bad("VPBS50 rain title and information tags disagree");
       // An unclassified cancellation without a tagged subtype must never read as all-clear.
       if (infoType === "取消" && !/気象防災速報（[^（）]+）$/u.test(head.Title)) {
         return bad("unclassified VPBS50 cancellation");
@@ -203,8 +234,9 @@ export function readShortHeavyRainBulletin(xml: string, source: SourceInfo, nowM
     // A qualified alias can disprove another subtype, but don't broaden
     // the historical publication body/heading parser in this header check.
     if (infoType !== "取消" && (headline !== head.Headline ||
-        blocks.some(([name]) => name !== "Information") ||
-        hasPrefixedSlot(report.Body, "MeteorologicalInfos"))) {
+        contradictionItems.some((item) => hasRainTagCondition(item) && !tagItems.includes(item)) ||
+        containsUnsupportedAlias(headline, RAIN_HEAD_FIELDS) ||
+        containsUnsupportedAlias(report.Body, RAIN_BODY_FIELDS))) {
       return bad("unsupported VPBS50 record-rain payload representation");
     }
     // Row 82 leaves TargetDTDubious/TargetDuration/ValidDateTime
@@ -319,7 +351,7 @@ export function readLegacyShortHeavyRainBulletin(xml: string, source: SourceInfo
       issuedAt: head.ReportDateTime, transmittedAt: ctl.DateTime, editorialOffice: officeText.trim(), source: attribution };
     if (infoType === "取消") return ok({ ...metadata, kind: "cancellation" }, attribution);
     const kind = infoType === "発表" ? "published" : infoType === "訂正" ? "correction" : null;
-    if (hasPrefixedSlot(headline, "Information")) {
+    if (containsUnsupportedAlias(headline, RAIN_HEAD_FIELDS)) {
       return bad("unsupported VPOA50 record-rain Headline representation");
     }
     const description = headline?.Text;

@@ -275,7 +275,7 @@ function typhoonBulletinXml({
       `<Kind><Property><Type>中心</Type><CenterPart>` +
       `<ProbabilityCircle type="予報円">` +
       `<jmx_eb:BasePoint ${EB} type="中心位置（度）">+31.7+130.5/</jmx_eb:BasePoint>` +
-      `<jmx_eb:Axes><jmx_eb:Axis>` +
+      `<jmx_eb:Axes ${EB}><jmx_eb:Axis>` +
       `<jmx_eb:Direction type="方向" condition="全域" unit="８方位漢字"/>` +
       `<jmx_eb:Radius type="７０パーセント確率半径" unit="km">190</jmx_eb:Radius>` +
       `</jmx_eb:Axis></jmx_eb:Axes></ProbabilityCircle>` +

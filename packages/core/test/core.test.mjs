@@ -1811,6 +1811,50 @@ test("foreign Headline child fails closed; qualified child passes", () => {
   assert.equal(res.error.code, "warnings-identity-unverified");
 });
 
+// Q-01 slice 26: Headline descendants (Information/Item/Kind/
+// Areas/Area/...) must also sit in the Head namespace; a foreign
+// nested Area fails closed, a correctly qualified one passes
+// with identical data.
+test("foreign nested Headline element fails closed; qualified passes", () => {
+  const xml = readFileSync(join(here, "fixtures", "warning-bulletin.xml"), "utf8");
+  const url = "https://example.invalid/bulletin.xml";
+  const baseline = parseWarningBulletin(xml, url);
+  assert.equal(baseline.ok, true);
+  const qualified = xml.replace("<Area>",
+    '<ib:Area xmlns:ib="http://xml.kishou.go.jp/jmaxml1/informationBasis1/">')
+    .replace("</Area>", "</ib:Area>");
+  assert.notEqual(qualified, xml);
+  const equivalent = parseWarningBulletin(qualified, url);
+  assert.equal(equivalent.ok, true);
+  assert.deepEqual(equivalent.data, baseline.data);
+  const foreign = xml.replace("<Area>", '<x:Area xmlns:x="urn:foreign">')
+    .replace("</Area>", "</x:Area>");
+  const res = parseWarningBulletin(foreign, url);
+  assert.equal(res.ok, false);
+  assert.equal(res.error.code, "warnings-identity-unverified");
+});
+
+// Q-01 slice 27: Body descendants must sit in Body's namespace
+// (official elementBasis1/addition1 extensions excepted); a
+// foreign nested Status fails closed, an elementBasis1 element
+// still passes.
+test("foreign nested Body element fails closed; elementBasis passes", () => {
+  const xml = readFileSync(join(here, "fixtures", "warning-bulletin.xml"), "utf8");
+  const url = "https://example.invalid/bulletin.xml";
+  assert.equal(parseWarningBulletin(xml, url).ok, true);
+  const extended = xml.replace(
+    '<Warning type="気象警報・注意報（府県予報区等）">\n<Item>',
+    '<Warning type="気象警報・注意報（府県予報区等）">\n<Item><jmx_eb:Note/>');
+  assert.notEqual(extended, xml);
+  assert.equal(parseWarningBulletin(extended, url).ok, true);
+  const foreign = xml.replace("<Status>継続</Status>",
+    '<x:Status xmlns:x="urn:foreign">発表警報・注意報はなし</x:Status>');
+  assert.notEqual(foreign, xml);
+  const res = parseWarningBulletin(foreign, url);
+  assert.equal(res.ok, false);
+  assert.equal(res.error.code, "warnings-identity-unverified");
+});
+
 test("Body payload uses the product dictionary, not an arbitrary JMA-like URI", () => {
   const xml = readFileSync(join(here, "fixtures", "warning-bulletin.xml"), "utf8");
   const url = "https://example.invalid/bulletin.xml";
@@ -1868,4 +1912,38 @@ test("a status in another namespace cannot be treated as a drill", () => {
   const unknown = parseWarningBulletin(unknownStatus, "https://example.invalid/bulletin.xml");
   assert.equal(unknown.ok, false);
   assert.equal(unknown.error.code, "warnings-identity-unverified");
+});
+
+
+test("official Headline geometry and opaque Item additions do not change the warning data", () => {
+  const xml = readFileSync(join(here, "fixtures", "warning-bulletin.xml"), "utf8");
+  const url = "https://example.invalid/bulletin.xml";
+  const eb = "http://xml.kishou.go.jp/jmaxml1/elementBasis1/";
+  const addition = "http://xml.kishou.go.jp/jmaxml1/addition1/";
+  const updated = xml.replace("</Area>", '<eb:Coordinate xmlns:eb="' + eb +
+    '" description="北緯45度 東経142度">+45.0+142.0/</eb:Coordinate></Area>')
+    .replace("</Item>", '<ext:Note xmlns:ext="' + addition + '">補足</ext:Note></Item>');
+  const expected = parseWarningBulletin(xml, url);
+  const result = parseWarningBulletin(updated, url);
+  assert.notEqual(updated, xml);
+  assert.equal(expected.ok, true);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.data, expected.data);
+  const bad = updated.replace("<ext:Note ", "<ext:Kind ").replace("</ext:Note>", "</ext:Kind>");
+  assert.equal(parseWarningBulletin(bad, url).error?.code, "warnings-identity-unverified");
+});
+
+test("extension namespaces cannot qualify the warning status or its clock", () => {
+  const xml = readFileSync(join(here, "fixtures", "warning-bulletin.xml"), "utf8");
+  const url = "https://example.invalid/bulletin.xml";
+  for (const domain of ["elementBasis1", "addition1"]) {
+    for (const [slot, start] of [["Status", "<Status>発表警報・注意報はなし"], ["DateTime", '<DateTime type="発表時刻"']]) {
+      const i = xml.indexOf(start);
+      assert.ok(i >= 0);
+      const scoped = xml.slice(0, i) + xml.slice(i)
+        .replace("<" + slot, '<ext:' + slot + ' xmlns:ext="http://xml.kishou.go.jp/jmaxml1/' + domain + '/"')
+        .replace("</" + slot + ">", "</ext:" + slot + ">");
+      assert.equal(parseWarningBulletin(scoped, url).error?.code, "warnings-identity-unverified");
+    }
+  }
 });

@@ -1061,3 +1061,14 @@ test("a status in another namespace cannot be treated as a drill", () => {
   assert.equal(unknown.ok, false);
   assert.equal(unknown.error.code, "tsunami-identity-unverified");
 });
+
+
+test("tsunami height requires the official elementBasis QName in a seismology bulletin", () => {
+  const doc = bulletinXml({ items: ACTIVE_ITEMS });
+  const good = parseTsunamiBulletin(doc, BULLETIN_URL);
+  assert.equal(good.ok, true);
+  const bad = doc.replace(/<jmx_eb:TsunamiHeight xmlns:jmx_eb="[^"]+"/u, "<TsunamiHeight")
+    .replace("</jmx_eb:TsunamiHeight>", "</TsunamiHeight>");
+  assert.notEqual(bad, doc);
+  assert.equal(parseTsunamiBulletin(bad, BULLETIN_URL).error?.code, "tsunami-identity-unverified");
+});

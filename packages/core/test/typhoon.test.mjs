@@ -88,7 +88,7 @@ function forecastInfo(hours, validTime) {
         <ProbabilityCircle type="予報円">
           <jmx_eb:BasePoint ${EB} type="中心位置（度）" description="北緯３１．７度東経１３０．５度">+31.7+130.5/</jmx_eb:BasePoint>
           <jmx_eb:BasePoint ${EB} type="中心位置（度分）" description="北緯３１度４０分東経１３０度３０分">+3140+13030/</jmx_eb:BasePoint>
-          <jmx_eb:Axes><jmx_eb:Axis>
+          <jmx_eb:Axes ${EB}><jmx_eb:Axis>
             <jmx_eb:Direction type="方向" condition="全域" description="全域" unit="８方位漢字"/>
             <jmx_eb:Radius type="７０パーセント確率半径" description="半径１００海里" unit="海里">100</jmx_eb:Radius>
             <jmx_eb:Radius type="７０パーセント確率半径" description="半径１９０キロ" unit="km">190</jmx_eb:Radius>
@@ -738,4 +738,14 @@ test("a status in another namespace cannot be treated as a drill", () => {
   const res = parseTyphoonBulletin(doc, url60);
   assert.equal(res.ok, false);
   assert.equal(res.error.code, "typhoon-identity-unverified");
+});
+
+
+test("official ProbabilityCircle BasePoint is elementBasis, not meteorology", () => {
+  const xml = bulletinXml();
+  assert.deepEqual(parseTyphoonBulletin(xml, url60).data?.forecasts[0].center, { lat: 31.7, lon: 130.5 });
+  const bad = xml.replace(/<jmx_eb:BasePoint [^>]*type="中心位置（度）"/u, '<BasePoint type="中心位置（度）"')
+    .replace("</jmx_eb:BasePoint>", "</BasePoint>");
+  assert.notEqual(bad, xml);
+  assert.equal(parseTyphoonBulletin(bad, url60).error?.code, "typhoon-identity-unverified");
 });
