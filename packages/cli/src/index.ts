@@ -2164,6 +2164,15 @@ export async function main(
     if (json) return emitJsonResult(res, coords);
     if (!res.ok) return failResult(res, false, quiet);
     console.log(`座標 (${lat}, ${lon}) のハザード判定（公表レイヤーの着色）:`);
+    if (res.data.summary.partialUnknown) {
+      const names = res.data.layers
+        .filter((l) => res.data.summary.unknownLayers.includes(l.layer))
+        .map((l) => l.labelJa)
+        .join("、");
+      console.log(
+        `注意: 一部レイヤーは判定できませんでした（不明であり安全ではありません）: ${names}`,
+      );
+    }
     for (const l of res.data.layers) {
       const rgba = l.rgba
         ? ` RGBA(${l.rgba.r},${l.rgba.g},${l.rgba.b},${l.rgba.a})`

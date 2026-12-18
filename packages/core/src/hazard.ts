@@ -844,6 +844,19 @@ export interface HazardAtPoint {
   inlandFloodIncluded: boolean;
   /** Coverage / 未判定 notice for the inland-flood layer; always present */
   inlandFloodNotice: string;
+  /**
+   * Machine-readable aggregate so callers never have to recount
+   * `layers` to notice a partial unknown: `unknownLayers` are the
+   * requested layers that could not be judged (no-tile or error —
+   * unknown, never safe), `judgedLayers` the rest.
+   * `partialUnknown` is true when at least one requested layer is
+   * unknown while the overall result is still ok.
+   */
+  summary: {
+    judgedLayers: HazardLayerId[];
+    unknownLayers: HazardLayerId[];
+    partialUnknown: boolean;
+  };
   disclaimer: string;
 }
 
@@ -1246,6 +1259,17 @@ export async function getHazardAt(
       landslideNotice,
       inlandFloodIncluded,
       inlandFloodNotice,
+      summary: {
+        judgedLayers: layers
+          .filter((l) => l.status === "colored" || l.status === "not-colored")
+          .map((l) => l.layer),
+        unknownLayers: layers
+          .filter((l) => l.status === "no-tile" || l.status === "error")
+          .map((l) => l.layer),
+        partialUnknown: layers.some(
+          (l) => l.status === "no-tile" || l.status === "error",
+        ),
+      },
       disclaimer: `${HAZARD_DISCLAIMER}${landslideNotice}${inlandFloodNotice}`,
     },
     {

@@ -1109,3 +1109,32 @@ test("getHazardAt: inland-flood is explicit-only, unjudged is 未判定 not safe
   assert.equal(noTile.data.layers[0].status, "no-tile");
   assert.equal(noTile.data.layers[0].depthBand, undefined);
 });
+
+test("Q-01 slice 83: summary names partial-unknown layers explicitly", async () => {
+  const clear = makeTilePng([0, 0, 0, 0]);
+  let calls = 0;
+  const res = await getHazardAt({
+    lat: 35.4657, lon: 139.6223, tileCache: false,
+    fetchFn: async () => {
+      calls++;
+      // First layer: no tile (unknown). Rest: judged clear.
+      return calls === 1
+        ? new Response("not found", { status: 404 })
+        : new Response(clear);
+    },
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.data.summary.partialUnknown, true);
+  assert.equal(res.data.summary.unknownLayers.length, 1);
+  assert.equal(res.data.summary.judgedLayers.length, 2);
+  assert.deepEqual(
+    [...res.data.summary.judgedLayers, ...res.data.summary.unknownLayers].sort(),
+    res.data.layers.map((l) => l.layer).sort(),
+  );
+  const allClear = await getHazardAt({
+    lat: 35.4657, lon: 139.6223, tileCache: false,
+    fetchFn: async () => new Response(clear),
+  });
+  assert.equal(allClear.data.summary.partialUnknown, false);
+  assert.deepEqual(allClear.data.summary.unknownLayers, []);
+});
