@@ -10,6 +10,11 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 
 ### 追加
 
+- Q-01スライス76: hazard PNGのIDAT展開をIHDR寸法どおりの
+  scanline量に上限化（maxOutputLength＋完全一致）。余分・不足の
+  scanline、非0のcompression/filter method、過大寸法を拒否。
+  正常なタイルは従来どおり。合成回帰試験を追加。
+
 - Q-01スライス78: ハザード判定（getHazardAt）のnull zoomが黙って
   zoom 17で判定せず取得前にinvalid-inputで拒否し、
   HazardTileCacheのnull maxEntriesも既定値へフォールバックせず
