@@ -15,7 +15,7 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
   scanline、非0のcompression/filter method、過大寸法を拒否。
   正常なタイルは従来どおり。合成回帰試験を追加。
 
-- Q-01スライス78: ハザード判定（getHazardAt）のnull zoomが黙って
+- Q-01スライス79: ハザード判定（getHazardAt）のnull zoomが黙って
   zoom 17で判定せず取得前にinvalid-inputで拒否し、
   HazardTileCacheのnull maxEntriesも既定値へフォールバックせず
   RangeErrorにするようにした。公式の「期限なし」を表す

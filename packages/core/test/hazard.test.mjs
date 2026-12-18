@@ -574,7 +574,7 @@ test("HazardTileCache and tileCache option reject invalid values", async () => {
   assert.throws(() => new HazardTileCache({ maxEntries: 1.5 }), RangeError);
   assert.throws(() => new HazardTileCache({ ttlMs: 0 }), RangeError);
   assert.throws(() => new HazardTileCache({ ttlMs: Number.NaN }), RangeError);
-  // Q-01 slice 78: null maxEntries is not "omitted"; ttlMs: null
+  // Q-01 slice 79: null maxEntries is not "omitted"; ttlMs: null
   // remains the official no-expiry form and still constructs.
   assert.throws(() => new HazardTileCache({ maxEntries: null }), RangeError);
   assert.ok(new HazardTileCache({ ttlMs: null }));
@@ -592,7 +592,7 @@ test("HazardTileCache and tileCache option reject invalid values", async () => {
   assert.equal(res.ok, false);
   assert.equal(res.error.kind, "invalid-input");
   assert.equal(called, false);
-  // Q-01 slice 78: a null zoom must not silently judge at zoom 17.
+  // Q-01 slice 79: a null zoom must not silently judge at zoom 17.
   const nullZoom = await getHazardAt({
     lat: 35.4657,
     lon: 139.6223,
