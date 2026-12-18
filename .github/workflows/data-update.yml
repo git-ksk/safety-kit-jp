@@ -81,7 +81,7 @@ jobs:
             --json-out /tmp/verify-data-report.json 2>&1 | tee /tmp/verify-data.log
           {
             echo "Independent verification against the same retrieval:"
-            grep -E '^(verify-data:|condition non-blank|csv sha256)' /tmp/verify-data.log
+            grep -E '^(verify-data:|condition non-blank|csv sha256|データ取得日|照合時刻)' /tmp/verify-data.log
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Check for data changes
@@ -90,10 +90,13 @@ jobs:
           data_status="$(git status --porcelain -- packages/data/data)" || exit 1
           if [ -z "$data_status" ]; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
-            echo "No GSI data changes; nothing to do." >> "$GITHUB_STEP_SUMMARY"
+            echo "Verification against this retrieval succeeded; no bundled-data changes were produced. The bundled retrievedAt was not rewritten to the check time." >> "$GITHUB_STEP_SUMMARY"
+            echo "Scope: GSI emergency/shelter CSVs for 47 prefectures; the pet overlay is not covered by this check." >> "$GITHUB_STEP_SUMMARY"
             echo "The PR creation path was not exercised in this run (no diff), so this run does not prove it works." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "Verification succeeded and a data diff exists; adoption still depends on the build/test and PR gates below, so this is not yet an update." >> "$GITHUB_STEP_SUMMARY"
+            echo "Scope: GSI emergency/shelter CSVs for 47 prefectures; the pet overlay is not covered by this check." >> "$GITHUB_STEP_SUMMARY"
             echo "GSI data changed:" >> "$GITHUB_STEP_SUMMARY"
             git diff --stat -- packages/data/data >> "$GITHUB_STEP_SUMMARY" || true
           fi
@@ -208,7 +211,7 @@ jobs:
           print("\n".join(changed) if changed else "- (per-prefecture counts unchanged)")
           PYEOF
           grep '^sanity:' /tmp/update-data.log > /tmp/sanity.md || echo "(no sanity lines captured)" > /tmp/sanity.md
-          grep -E '^(verify-data:|condition non-blank|csv sha256)' /tmp/verify-data.log > /tmp/verify.md || echo "(no verification lines captured)" > /tmp/verify.md
+          grep -E '^(verify-data:|condition non-blank|csv sha256|データ取得日|照合時刻)' /tmp/verify-data.log > /tmp/verify.md || echo "(no verification lines captured)" > /tmp/verify.md
           cat > /tmp/pr-body.md <<EOF
           Automated weekly check found updated GSI shelter data.
 

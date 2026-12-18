@@ -26,14 +26,15 @@
 </ul>
 <h2>はじめ方</h2>
 <p>npmには未公開です。リポジトリをクローンしてモノレポとして利用してください（Node.js 20以上）。</p>
-<pre><code>git clone https://github.com/git-ksk/safety-kit-jp.git
+<pre><code>node --version   # v20 以上であること
+git clone https://github.com/git-ksk/safety-kit-jp.git
 cd safety-kit-jp
 npm install
 npm run build
-npm test
 
 # 横浜駅近くの避難場所・避難所（オフラインで動作）
 node packages/cli/dist/cli.js shelters --lat 35.4657 --lon 139.6223</code></pre>
+<p>成功すると避難場所・避難所の一覧に加えて出典・データ取得日・免責が表示されます。データ更新（<code>npm run update-data</code>、通信して同梱データを書き換えます）と全テスト（<code>npm test</code>）は初回確認には不要な任意の手順です。<code>Cannot find module .../dist/cli.js</code> と出る場合は、<code>npm run build</code> の実行とカレントディレクトリを確認してください。</p>
 <h2>パッケージ構成</h2>
 <table><tr><th>パッケージ</th><th>内容</th></tr>
 <tr><td><code>@safety-kit-jp/core</code></td><td>共通型、気象庁警報・津波警報等・P2P地震クライアント、ハザード判定、住所ジオコーディング、標高、地震ハザード確率、警報の多言語変換</td></tr>

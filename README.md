@@ -111,16 +111,37 @@ https://git-ksk.github.io/safety-kit-jp/app/
 > npm install @safety-kit-jp/shelters   # ライブラリとして組み込む場合
 > ```
 
-現在はリポジトリを clone して使います。
+現在はリポジトリを clone して使います。まず試す最短手順は次のとおりです
+（Node.js 20以上が必要です）。
 
 ```bash
+node --version   # v20 以上であること
+git clone https://github.com/git-ksk/safety-kit-jp.git
+cd safety-kit-jp
 npm install
 npm run build
-npm run update-data   # 国土地理院から最新データを取得して同梱データを更新
 
 # 横浜駅近くの避難場所・避難所（オフラインで動作）
 node packages/cli/dist/cli.js shelters --lat 35.4657 --lon 139.6223
+```
 
+成功すると、避難場所・避難所の一覧に加えて出典・データ取得日・免責が
+表示されます。同梱データの鮮度は表示側で警告されるため、初回確認に
+データ更新は不要です。`npm run update-data`（国土地理院から最新データを
+取得して同梱データを書き換える通信操作）と `npm test`（貢献者向けの
+全テスト）は、必要になったときに行う任意の手順です。
+
+詰まったら:
+
+- `Cannot find module .../dist/cli.js` と出る場合は、`npm run build` を
+  実行したか、リポジトリのルートにいるかを確認してください。
+- Node.js が20未満の場合は、20以上へ更新してください。
+- `npx @safety-kit-jp/cli` が使えないのは、npm未公開のためです。
+  上記の clone 手順を使ってください。
+
+ほかのCLIの使い方は次のとおりです。
+
+```bash
 # 津波対応の指定緊急避難場所だけ
 node packages/cli/dist/cli.js shelters --lat 35.4657 --lon 139.6223 --type tsunami
 

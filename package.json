@@ -16,7 +16,8 @@
     "test": "npm run build && node --test test/*.test.mjs packages/core/test/*.test.mjs packages/data/test/*.test.mjs packages/shelters/test/*.test.mjs packages/mcp/test/*.test.mjs packages/watcher/test/*.test.mjs packages/cli/test/*.test.mjs packages/pwa/test/*.test.mjs docs/test/*.test.mjs",
     "typecheck": "tsc -b packages/core packages/data packages/shelters packages/mcp packages/watcher packages/cli --pretty false",
     "update-data": "node packages/data/scripts/update-data.mjs",
-    "verify-data": "node packages/data/scripts/verify-data.mjs"
+    "verify-data": "node packages/data/scripts/verify-data.mjs",
+    "perf": "node scripts/perf/measure.mjs"
   },
   "type": "module",
   "version": "0.1.0",
