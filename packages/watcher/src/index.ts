@@ -6959,12 +6959,14 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   const isRejectedBulletinError = (res: Result<unknown>, source: "warnings" | "tsunami") =>
     !res.ok && res.error.kind === "parse" &&
     (res.error.code === `${source}-unused-head-field` ||
-      res.error.code === `${source}-identity-unverified`);
+      res.error.code === `${source}-identity-unverified` ||
+     res.error.code === "jma-feed-identity-unverified");
   const warningRejected = isRejectedBulletinError(warningsRes, "warnings");
   const tsunamiRejected = isRejectedBulletinError(tsunamiRes, "tsunami");
   const typhoonIdentityUnknown = typhoonsRes?.ok === false &&
     typhoonsRes.error.kind === "parse" &&
-    typhoonsRes.error.code === "typhoon-identity-unverified";
+    (typhoonsRes.error.code === "typhoon-identity-unverified" ||
+     typhoonsRes.error.code === "jma-feed-identity-unverified");
   const unreadOrderThisCycle = typhoonsRes?.ok === true
     ? (typhoonsRes.data.feedCoverage.orderingGapSlots?.length ?? 0) > 0
     // A rejected operational identity can conceal a withdrawal. Retain

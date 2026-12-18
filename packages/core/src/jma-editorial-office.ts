@@ -281,6 +281,48 @@ function headlineDescendantsQualified(
   return true;
 }
 
+// The ordinary parser strips attribute prefixes. Check only attributes
+// read by the product readers, at their interpreted parent/child slots.
+// Namespace declarations and metadata at unrelated slots are not data.
+const NUMERIC = ["type", "unit", "condition"];
+const CONSUMED_ATTRIBUTES: ReadonlyMap<string, readonly string[]> = new Map([
+  ["Body/Warning", ["type"]],
+  ["Body/VolcanoInfo", ["type"]],
+  ["Body/MeteorologicalInfos", ["type"]],
+  ["Headline/Information", ["type"]],
+  ["Item/Areas", ["codeType"]],
+  ["Item/Area", ["codeType"]],
+  ["Station/Code", ["type"]],
+  ["PrecipitationPart/Precipitation", ["type", "unit", "description", "condition"]],
+  ["MaxHeight/TsunamiHeight", ["description", "unit", "condition"]],
+  ["MeteorologicalInfo/DateTime", ["type"]],
+  ["Property/WarningAreaPart", ["type"]],
+  ["CenterPart/Coordinate", ["type", "condition"]],
+  ["CenterPart/Direction", ["condition"]],
+  ["CenterPart/Pressure", NUMERIC],
+  ["CenterPart/Speed", NUMERIC],
+  ["ProbabilityCircle/BasePoint", ["type"]],
+  ["Axis/Direction", ["condition"]],
+  ["Axis/Radius", NUMERIC],
+  ["WindPart/WindSpeed", NUMERIC],
+]);
+function attributesQualified(node: RecordNode, local: string, parent: string): boolean {
+  const consumed = CONSUMED_ATTRIBUTES.get(parent + "/" + local);
+  for (const [name, value] of Object.entries(node)) {
+    if (name.startsWith("@_")) {
+      if (name === "@_xmlns" || name.startsWith("@_xmlns:")) continue;
+      if (name.includes(":") && consumed?.includes(name.split(":").at(-1)!)) return false;
+      continue;
+    }
+    if (name === "#text") continue;
+    for (const item of Array.isArray(value) ? value : [value]) {
+      const child = record(item);
+      if (child && !attributesQualified(child, name.split(":").at(-1)!, local)) return false;
+    }
+  }
+  return true;
+}
+
 /** Validate the header and extract qualified Control text in one pass. */
 export function readJmaControlOffices(
   xml: string,
@@ -302,6 +344,7 @@ export function readJmaControlOffices(
     const qualifiedHead = head && headRecord &&
       namespace(head.name, [headRecord, root]) === headNs ? headRecord : undefined;
     const headerQualified = !!qualifiedHead &&
+      attributesQualified(root, "Report", "") &&
       slotsQualified(metadata, root, CONTROL_SLOTS, ns) &&
       slotsQualified(qualifiedHead, root, HEAD_SLOTS, headNs) &&
       headlineQualified(qualifiedHead, root, headNs) &&
@@ -313,6 +356,7 @@ export function readJmaControlOffices(
       infoType: qualifiedHead ? qualifiedText("InfoType", qualifiedHead, root, headNs) : undefined,
       headerQualified,
       classificationQualified: !!qualifiedHead &&
+        attributesQualified(qualifiedHead, "Head", "Report") &&
         slotsQualified(metadata, root, CLASS_CONTROL, ns) &&
         slotsQualified(qualifiedHead, root, CLASS_HEAD, headNs) &&
         headlineQualified(qualifiedHead, root, headNs),

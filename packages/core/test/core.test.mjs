@@ -1464,6 +1464,115 @@ test("parseFeed refuses non-well-formed XML instead of recovering older entries 
   }
 });
 
+// Q-01 slice 29: feed entries and the title/updated/link fields
+// candidate selection keys on must sit in the Atom namespace (or
+// the namespace-less legacy form throughout). A foreign lookalike
+// entry or a prefixed x:href must not supply a bulletin link.
+test("parseFeed refuses foreign-namespace entries and href lookalikes (Q-01)", () => {
+  const entry =
+    "<entry><title>気象警報・注意報（Ｒ０６）（集約通報）</title>" +
+    "<updated>2026-12-13T00:00:00Z</updated>" +
+    '<link href="https://example.invalid/old.xml"/></entry>';
+  const atom = `<feed xmlns="http://www.w3.org/2005/Atom">${entry}</feed>`;
+  assert.equal(parseFeed(atom).ok, true);
+  assert.equal(parseFeed(`<feed>${entry}</feed>`).ok, true);
+  const alias = '<a:feed xmlns:a="http://www.w3.org/2005/Atom">' +
+    "<a:entry><a:title>気象警報・注意報（Ｒ０６）（集約通報）</a:title>" +
+    "<a:updated>2026-12-13T00:00:00Z</a:updated>" +
+    '<a:link href="https://example.invalid/old.xml"/></a:entry></a:feed>';
+  assert.equal(parseFeed(alias).ok, true);
+  for (const doc of [
+    atom.replace("<entry>", '<x:entry xmlns:x="urn:foreign">')
+      .replace("</entry>", "</x:entry>"),
+    atom.replace("<title>", '<x:title xmlns:x="urn:foreign">')
+      .replace("</title>", "</x:title>"),
+    atom.replace('<link href=', '<link x:href="https://example.invalid/evil.xml" xmlns:x="urn:foreign" href='),
+    atom.replace('xmlns="http://www.w3.org/2005/Atom"', 'xmlns="urn:foreign"'),
+    // Namespace reset inside an Atom feed is not the legacy form.
+    atom.replace("<entry>", '<entry xmlns="">'),
+  ]) {
+    assert.notEqual(doc, atom);
+    const result = parseFeed(doc);
+    assert.equal(result.ok, false);
+    assert.equal(result.error.kind, "parse");
+  }
+});
+
+// Q-01 slice 30: a duplicated entry title/updated/link is
+// contradictory identity. A duplicated updated used to drop
+// silently to undefined, hiding the entry's order; it now fails
+// closed like a missing title/link. A single entry still passes.
+test("parseFeed refuses duplicated entry identity fields (Q-01)", () => {
+  const entry =
+    "<entry><title>気象警報・注意報（Ｒ０６）（集約通報）</title>" +
+    "<updated>2026-12-13T00:00:00Z</updated>" +
+    '<link href="https://example.invalid/old.xml"/></entry>';
+  assert.equal(parseFeed(`<feed>${entry}</feed>`).ok, true);
+  for (const doc of [
+    `<feed>${entry.replace("</updated>",
+      "</updated><updated>2026-12-14T00:00:00Z</updated>")}</feed>`,
+    `<feed>${entry.replace("</title>", "</title><title>別題</title>")}</feed>`,
+    `<feed>${entry.replace("</entry>",
+      '<link href="https://example.invalid/other.xml"/></entry>')}</feed>`,
+    `<feed>${entry.replace("<updated>", '<updated type="x">')}</feed>`,
+  ]) {
+    const result = parseFeed(doc);
+    assert.equal(result.ok, false);
+    assert.equal(result.error.kind, "parse");
+  }
+});
+
+test("Atom aliases, scalar metadata and declarations preserve JMA entry data", () => {
+  const ns = "http://www.w3.org/2005/Atom";
+  const feed = '<a:feed xmlns:a="http://www.w3.org/2005/Ato&#109;">' +
+    '<a:entry><a:title xml:lang="ja">気象警報・注意報（集約通報）</a:title>' +
+    '<a:updated xml:lang="ja">2026-12-13T00:00:00Z</a:updated>' +
+    '<href:link xmlns:href="' + ns + '" href="https://example.invalid/a.xml"/>' +
+    '</a:entry></a:feed>';
+  const good = parseFeed(feed);
+  assert.equal(good.ok, true);
+  assert.deepEqual(good.data, [{
+    title: "気象警報・注意報（集約通報）", updated: "2026-12-13T00:00:00Z",
+    link: "https://example.invalid/a.xml",
+  }]);
+  for (const invalid of [
+    feed.replace("</a:updated>", '</a:updated><b:updated xmlns:b="' + ns + '">2026-12-13T00:00:01Z</b:updated>'),
+    feed.replace("</a:title>", "<a:unsupported/>後半</a:title>"),
+    feed.replace("</a:updated>", "<a:unsupported/></a:updated>"),
+    feed.replace("href=\"https", "href:href=\"https"),
+    feed.replace("<a:entry>", '<a:entry xml:base="https://example.invalid/changed/">')
+      .replace("https://example.invalid/a.xml", "a.xml"),
+    feed.replace("<a:entry>", '<a:entry xml:base="https://www.data.jma.go.jp/changed/">')
+      .replace("https://example.invalid/a.xml", "https:a.xml"),
+  ]) {
+    assert.notEqual(invalid, feed);
+    assert.equal(parseFeed(invalid).error?.code, "jma-feed-identity-unverified");
+  }
+});
+
+test("JMA feeds preserve equal-time document order across interleaved Atom aliases", () => {
+  const ns = "http://www.w3.org/2005/Atom";
+  const entry = (prefix, id) => '<' + prefix + ':entry><a:title>' + id +
+    '</a:title><a:updated>2026-12-13T00:00:00Z</a:updated><a:link href="' +
+    id + '.xml"/></' + prefix + ':entry>';
+  const value = parseFeed('<a:feed xmlns:a="' + ns + '" xmlns:b="' + ns + '">' +
+    entry("a", "first") + entry("b", "second") + entry("a", "third") + '</a:feed>');
+  assert.equal(value.ok, true);
+  assert.deepEqual(value.data.map(({ link }) => link), ["first.xml", "second.xml", "third.xml"]);
+});
+
+test("unconsumed xsi:type metadata on Report does not change warnings", () => {
+  const xml = readFileSync(join(here, "fixtures", "warning-bulletin.xml"), "utf8");
+  const url = "https://example.invalid/bulletin.xml";
+  const decorated = xml.replace("<Report ", '<Report xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="jmx:type.report" ');
+  assert.notEqual(decorated, xml);
+  const original = parseWarningBulletin(xml, url);
+  const result = parseWarningBulletin(decorated, url);
+  assert.equal(original.ok, true);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.data, original.data);
+});
+
 test("parseWarningBulletin handles cleared Kinds and rejects unknown/contradictory items (Q-01)", () => {
   const item = (kind, name = "神奈川県", code = "140000") =>
     `<Item>${kind}<Area><Name>${name}</Name><Code>${code}</Code></Area></Item>`;
@@ -1853,6 +1962,40 @@ test("foreign nested Body element fails closed; elementBasis passes", () => {
   const res = parseWarningBulletin(foreign, url);
   assert.equal(res.ok, false);
   assert.equal(res.error.code, "warnings-identity-unverified");
+});
+
+// Q-01 slice 28: attributes the parsers read (type/codeType/...)
+// are unqualified in the official form. The ordinary parser strips
+// attribute prefixes, so a foreign x:type was read as the JMA type
+// and could overwrite a genuine one; it now fails closed, while
+// unrelated prefixed attributes still pass.
+test("foreign-namespace consumed attribute fails closed; unrelated passes", () => {
+  const xml = readFileSync(join(here, "fixtures", "warning-bulletin.xml"), "utf8");
+  const url = "https://example.invalid/bulletin.xml";
+  const baseline = parseWarningBulletin(xml, url);
+  assert.equal(baseline.ok, true);
+  const unrelated = xml.replace("<Warning type=",
+    '<Warning x:note="n" xmlns:x="urn:foreign" type=');
+  assert.notEqual(unrelated, xml);
+  const equivalent = parseWarningBulletin(unrelated, url);
+  assert.equal(equivalent.ok, true);
+  assert.deepEqual(equivalent.data, baseline.data);
+  for (const doc of [
+    // Foreign type alone, read as the block type before this slice.
+    xml.replace('<Information type="気象警報・注意報（府県予報区等）">',
+      '<Information x:type="気象警報・注意報（府県予報区等）" xmlns:x="urn:foreign">'),
+    // Foreign type after a genuine one, overwriting it in the
+    // prefix-stripping parser.
+    xml.replace('<Warning type="気象警報・注意報（府県予報区等）">',
+      '<Warning type="気象警報・注意報（府県予報区等）" x:type="気象警報・注意報（市町村等）" xmlns:x="urn:foreign">'),
+    xml.replace('<Areas codeType="気象情報／府県予報区・細分区域等">',
+      '<Areas x:codeType="気象情報／府県予報区・細分区域等" xmlns:x="urn:foreign">'),
+  ]) {
+    assert.notEqual(doc, xml);
+    const res = parseWarningBulletin(doc, url);
+    assert.equal(res.ok, false);
+    assert.equal(res.error.code, "warnings-identity-unverified");
+  }
 });
 
 test("Body payload uses the product dictionary, not an arbitrary JMA-like URI", () => {
