@@ -1,6 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { QUAKE_TSUNAMI_KINDS } from "../dist/index.js";
+import {
+  QUAKE_CORRECT_KINDS,
+  QUAKE_FOREIGN_TSUNAMI_KINDS,
+  QUAKE_ISSUE_TYPES,
+  QUAKE_TSUNAMI_KINDS,
+} from "../dist/index.js";
 import { parseQuakes } from "../dist/quakes.js";
 
 const url = "https://api.p2pquake.net/v2/jma/quake?limit=10";
@@ -92,5 +97,173 @@ test("parseQuakes keeps integer depths and reads fractional depths as unknown", 
     // The rest of the report is unaffected.
     assert.equal(res.data[0].magnitude, 5.1, String(bad));
     assert.equal(res.data[0].hypocenterName, "岩手県沖", String(bad));
+  }
+});
+
+test("parseQuakes keeps every official foreignTsunami value, independent of domestic", () => {
+  assert.deepEqual([...QUAKE_FOREIGN_TSUNAMI_KINDS], [
+    "None",
+    "Unknown",
+    "Checking",
+    "NonEffectiveNearby",
+    "WarningNearby",
+    "WarningPacific",
+    "WarningPacificWide",
+    "WarningIndian",
+    "WarningIndianWide",
+    "Potential",
+  ]);
+  const docForeign = (foreignTsunami, domesticTsunami = "None") =>
+    JSON.stringify([
+      {
+        earthquake: {
+          time: "2026/12/18 12:00:00",
+          maxScale: -1,
+          domesticTsunami,
+          ...(foreignTsunami !== undefined ? { foreignTsunami } : {}),
+        },
+        issue: { type: "Foreign" },
+      },
+    ]);
+  for (const kind of QUAKE_FOREIGN_TSUNAMI_KINDS) {
+    const res = parseQuakes(docForeign(kind), url);
+    assert.equal(res.ok, true, kind);
+    assert.equal(res.data[0].foreignTsunami, kind, kind);
+    // The domestic axis is untouched: overseas possibility must not
+    // rewrite it, and domestic "None" must not hide the overseas one.
+    assert.equal(res.data[0].tsunami, "None", kind);
+  }
+  // Edge whitespace trims as with the domestic value.
+  const trimmed = parseQuakes(docForeign(" WarningPacificWide\n"), url);
+  assert.equal(trimmed.data[0].foreignTsunami, "WarningPacificWide");
+});
+
+test("parseQuakes reads unrecognized foreignTsunami as unknown, never as None", () => {
+  const docForeign = (foreignTsunami) =>
+    JSON.stringify([
+      {
+        earthquake: {
+          time: "2026/12/18 12:00:00",
+          maxScale: 50,
+          domesticTsunami: "Watch",
+          ...(foreignTsunami !== undefined ? { foreignTsunami } : {}),
+        },
+      },
+    ]);
+  for (const bad of [
+    "Warning", // domestic-only value: not an overseas assessment
+    "NonEffective", // domestic-only value
+    "warningPacific", // case drift
+    "Warning\nPacific", // raw upstream text must not reach logs
+    "",
+    "   ",
+    123,
+    null,
+    true,
+    {},
+    [],
+    undefined, // missing field
+  ]) {
+    const res = parseQuakes(docForeign(bad), url);
+    assert.equal(res.ok, true, String(bad));
+    assert.equal(res.data.length, 1, String(bad));
+    assert.equal(res.data[0].foreignTsunami, undefined, String(bad));
+    // The domestic assessment still stands on its own.
+    assert.equal(res.data[0].tsunami, "Watch", String(bad));
+  }
+});
+
+test("parseQuakes trims issue type/correct edges, keeps official values as before", () => {
+  const docIssue = (issue) =>
+    JSON.stringify([
+      {
+        earthquake: {
+          time: "2026/12/18 12:00:00",
+          maxScale: 50,
+          domesticTsunami: "None",
+        },
+        ...(issue !== undefined ? { issue } : {}),
+      },
+    ]);
+  for (const type of QUAKE_ISSUE_TYPES) {
+    const res = parseQuakes(docIssue({ type }), url);
+    assert.equal(res.data[0].issueType, type, type);
+  }
+  for (const correct of QUAKE_CORRECT_KINDS) {
+    const res = parseQuakes(docIssue({ correct }), url);
+    assert.equal(res.data[0].correct, correct, correct);
+  }
+  // Padded official values are adopted, as with the tsunami axes:
+  // losing a correction flag to padding would misread the report.
+  const padded = parseQuakes(
+    docIssue({ type: " DetailScale\n", correct: "\tScaleAndDestination " }),
+    url,
+  );
+  assert.equal(padded.data[0].issueType, "DetailScale");
+  assert.equal(padded.data[0].correct, "ScaleAndDestination");
+});
+
+test("parseQuakes reads drifted issue type/correct as unknown, report kept", () => {
+  const docIssue = (issue) =>
+    JSON.stringify([
+      {
+        earthquake: {
+          time: "2026/12/18 12:00:00",
+          maxScale: 50,
+          domesticTsunami: "Watch",
+        },
+        ...(issue !== undefined ? { issue } : {}),
+      },
+    ]);
+  for (const bad of [
+    { type: "detailScale", correct: "scaleOnly" }, // case drift
+    { type: "Detail\nScale", correct: "Scale\u2028Only" }, // internal controls
+    { type: "", correct: "   " },
+    { type: 123, correct: null },
+    { type: {}, correct: [] },
+    {}, // missing fields
+    undefined, // missing issue
+  ]) {
+    const res = parseQuakes(docIssue(bad), url);
+    assert.equal(res.ok, true, JSON.stringify(bad));
+    assert.equal(res.data[0].issueType, undefined, JSON.stringify(bad));
+    assert.equal(res.data[0].correct, undefined, JSON.stringify(bad));
+    // The report and its tsunami assessment are unaffected.
+    assert.equal(res.data[0].maxScale, 50);
+    assert.equal(res.data[0].tsunami, "Watch");
+  }
+});
+
+test("parseQuakes preserves independently valid legacy axes for watcher identity", () => {
+  const docCoords = (latitude, longitude) =>
+    JSON.stringify([
+      {
+        earthquake: {
+          time: "2026/12/18 12:00:00",
+          maxScale: 50,
+          domesticTsunami: "None",
+          hypocenter: { name: "岩手県沖", magnitude: 5.1, latitude, longitude },
+        },
+      },
+    ]);
+  // Official valid pairs, bounds and the equator/prime-meridian
+  // crossing included, are kept exactly as before.
+  for (const [lat, lon] of [[35.4, 139.6], [0, 0], [-90, -180], [90, 180]]) {
+    const res = parseQuakes(docCoords(lat, lon), url);
+    assert.equal(res.data[0].lat, lat, `${lat},${lon}`);
+    assert.equal(res.data[0].lon, lon, `${lat},${lon}`);
+  }
+  // Never fill in an unknown axis; retain a valid partner as on
+  // earlier versions, until watcher identity can migrate safely.
+  for (const [lat, lon, expected] of [
+    [-200, -200, [undefined, undefined]],
+    [35.4, -200, [35.4, undefined]],
+    [-200, 139.6, [undefined, 139.6]],
+    [35.4, undefined, [35.4, undefined]],
+    [undefined, 139.6, [undefined, 139.6]],
+  ]) {
+    const res = parseQuakes(docCoords(lat, lon), url);
+    assert.equal(res.ok, true);
+    assert.deepEqual([res.data[0].lat, res.data[0].lon], expected);
   }
 });

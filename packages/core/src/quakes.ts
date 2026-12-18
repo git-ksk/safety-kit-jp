@@ -73,6 +73,29 @@ export const QUAKE_TSUNAMI_KINDS = [
 ] as const;
 export type QuakeTsunamiKind = (typeof QUAKE_TSUNAMI_KINDS)[number];
 
+/**
+ * Overseas tsunami assessments (earthquake.foreignTsunami) in the
+ * P2P specification. This is a separate axis from domesticTsunami:
+ * a report can say "None" domestically while a tsunami is possible
+ * overseas (typical for a Foreign report), so dropping it would let
+ * the domestic value read as a global all-clear. Anything outside
+ * this enum is schema drift and reads as unknown, never "None".
+ */
+export const QUAKE_FOREIGN_TSUNAMI_KINDS = [
+  "None",
+  "Unknown",
+  "Checking",
+  "NonEffectiveNearby",
+  "WarningNearby",
+  "WarningPacific",
+  "WarningPacificWide",
+  "WarningIndian",
+  "WarningIndianWide",
+  "Potential",
+] as const;
+export type QuakeForeignTsunamiKind =
+  (typeof QUAKE_FOREIGN_TSUNAMI_KINDS)[number];
+
 export interface Quake {
   /** ISO 8601-ish occurrence time as reported by the API */
   time: string;
@@ -92,6 +115,13 @@ export interface Quake {
    * or unrecognized — never "no tsunami concern".
    */
   tsunami?: string;
+  /**
+   * Overseas tsunami assessment (earthquake.foreignTsunami), only
+   * when it is one of QUAKE_FOREIGN_TSUNAMI_KINDS. Report-specific,
+   * like tsunami; undefined means unknown or unrecognized — never
+   * "no tsunami concern" overseas, and it says nothing about Japan.
+   */
+  foreignTsunami?: string;
   /**
    * Kind of this report (issue.type), if recognized. A missing hypocenter
    * is not a reported location.
@@ -214,15 +244,22 @@ export function parseQuakes(jsonText: string, sourceUrl: string): Result<Quake[]
     const nonEmpty = (v: unknown) =>
       typeof v === "string" && v.trim() !== "" ? v.trim() : undefined;
     const issue = item?.issue;
+    // Edge whitespace trims like every other adopted string here
+    // (name, tsunami assessments, issue time): a padded
+    // " ScaleAndDestination " must not silently lose the report kind
+    // or the correction flag. Internal controls or case drift still
+    // cannot match an official enum value and read as unknown.
+    const issueTypeRaw = nonEmpty(issue?.type);
     const issueType = (QUAKE_ISSUE_TYPES as readonly string[]).includes(
-      issue?.type,
+      issueTypeRaw ?? "",
     )
-      ? (issue.type as QuakeIssueType)
+      ? (issueTypeRaw as QuakeIssueType)
       : undefined;
+    const correctRaw = nonEmpty(issue?.correct);
     const correct = (QUAKE_CORRECT_KINDS as readonly string[]).includes(
-      issue?.correct,
+      correctRaw ?? "",
     )
-      ? (issue.correct as QuakeCorrectKind)
+      ? (correctRaw as QuakeCorrectKind)
       : undefined;
     // Adopt the tsunami assessment only when it is an official
     // value. An unrecognized string (schema drift, a future value,
@@ -240,6 +277,15 @@ export function parseQuakes(jsonText: string, sourceUrl: string): Result<Quake[]
       tsunamiRaw ?? "",
     )
       ? (tsunamiRaw as QuakeTsunamiKind)
+      : undefined;
+    // Same adoption rule for the overseas assessment: official enum
+    // only, edge whitespace trimmed, anything else unknown. The two
+    // axes are independent; neither substitutes for the other.
+    const foreignRaw = nonEmpty(eq.foreignTsunami);
+    const foreignTsunami = (
+      QUAKE_FOREIGN_TSUNAMI_KINDS as readonly string[]
+    ).includes(foreignRaw ?? "")
+      ? (foreignRaw as QuakeForeignTsunamiKind)
       : undefined;
     const issuedAt =
       typeof issue?.time === "string" && isValidQuakeTime(issue.time.trim())
@@ -264,6 +310,7 @@ export function parseQuakes(jsonText: string, sourceUrl: string): Result<Quake[]
       maxScale: eq.maxScale,
       maxScaleLabel: scaleLabel(eq.maxScale),
       tsunami,
+      foreignTsunami,
       ...(issueType !== undefined ? { issueType } : {}),
       ...(issuedAt !== undefined ? { issuedAt } : {}),
       ...(correct !== undefined ? { correct } : {}),

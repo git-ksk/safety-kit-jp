@@ -2196,6 +2196,22 @@ test("quake normalization preserves old revisions and recognizes a real upgrade"
   }
 });
 
+test("quake partial coordinates still match a saved watcher notice", () => {
+  const priorQuake = { ...quake1, time: "2026/12/09 00:01:00", lat: 35.4, lon: undefined, tsunami: "Watch" };
+  const raw = (tsunami) => parseQuakes(JSON.stringify([{ earthquake: {
+    time: priorQuake.time, maxScale: priorQuake.maxScale, domesticTsunami: tsunami,
+    foreignTsunami: "WarningPacificWide",
+    hypocenter: { name: priorQuake.hypocenterName, latitude: 35.4, longitude: -200 },
+  } }]), quakeSource.url);
+  const current = raw("Watch");
+  assert.equal(current.ok, true);
+  const previous = JSON.parse(JSON.stringify(snapshotState([], [priorQuake])));
+  assert.deepEqual(diffState(previous, [], current.data, sources), []);
+  const escalation = diffState(previous, [], raw("Warning").data, sources);
+  assert.equal(escalation.length, 1);
+  assert.equal(escalation[0].urgency, "critical");
+});
+
 test("quake revision: upgrade re-notifies, unchanged/downgrade do not", () => {
   const prev = snapshotState([], [quake1]);
   assert.deepEqual(diffState(prev, [], [{ ...quake1, magnitude: 9.9 }], sources), []);

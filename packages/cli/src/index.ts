@@ -1905,13 +1905,28 @@ export async function main(
         q.tsunami === "NonEffective" ? "若干の海面変動の見込み" :
         q.tsunami === "None" ? "津波の心配なしとされた報告" :
         "不明（津波なしではありません）";
+      // The overseas assessment is shown on the same terms: a
+      // domestic "no concern" must not read as a global all-clear
+      // for a Foreign report, and unknown stays unknown.
+      const foreignLabel =
+        q.foreignTsunami === "WarningPacificWide" ? "太平洋の広域で津波の可能性" :
+        q.foreignTsunami === "WarningPacific" ? "太平洋で津波の可能性" :
+        q.foreignTsunami === "WarningIndianWide" ? "インド洋の広域で津波の可能性" :
+        q.foreignTsunami === "WarningIndian" ? "インド洋で津波の可能性" :
+        q.foreignTsunami === "WarningNearby" ? "震源近傍で津波の可能性" :
+        q.foreignTsunami === "NonEffectiveNearby" ? "震源近傍で小さな津波の可能性（被害の心配なしとされた報告）" :
+        q.foreignTsunami === "Potential" ? "この規模では一般に津波の可能性" :
+        q.foreignTsunami === "Checking" ? "確認中（津波なしではありません）" :
+        q.foreignTsunami === "None" ? "津波の心配なしとされた報告" :
+        "不明（津波なしではありません）";
       console.log(
         `- ${q.time} ${q.maxScaleLabel} ${displayName}` +
           (q.magnitude !== undefined ? ` M${q.magnitude}` : "") +
           (q.depthKm === 0 ? " 深さ: ごく浅い" :
             q.depthKm !== undefined ? ` 深さ${q.depthKm}km` : "") +
           (issueLabel ? `（${issueLabel}）` : "") +
-          ` / 報告時点の国内津波区分: ${tsunamiLabel}`,
+          ` / 報告時点の国内津波区分: ${tsunamiLabel}` +
+          ` / 報告時点の海外津波区分: ${foreignLabel}`,
       );
     }
     console.log("現在の国内津波情報は「tsunami」コマンドまたは気象庁で確認してください。");

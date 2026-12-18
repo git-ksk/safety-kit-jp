@@ -344,6 +344,8 @@ test("tools/list exposes the fifteen read-only tools with strict schemas", async
   assert.match(quakes.description, /Warning=津波予報あり・種類不明/);
   assert.match(quakes.description, /現在の国内津波情報は get_tsunami/);
   assert.match(quakes.description, /depthKm=0 は「ごく浅い」/);
+  assert.match(quakes.description, /foreignTsunami は報告時点の海外での津波区分/);
+  assert.match(quakes.description, /foreignTsunami が無い場合も不明であり、海外で津波なしではありません/);
 });
 
 test("search_shelters returns structured data with source and disclaimer", async () => {

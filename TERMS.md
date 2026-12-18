@@ -471,9 +471,15 @@ entry の同一性が読めないフィードは警報・津波・台風の再�
   従来どおり前後の空白は除き、内部に制御文字があるなど一致しない値は
   不明として扱い、「津波の心配なし」とは表示しません。
   各報告時点の国内の値であり、Warning は津波予報あり（種類不明）。
-  現在の区分・対象沿岸や海外の状況を判定せず、現在の国内状況は
+  `foreignTsunami`（海外での津波区分）も公式enum（None／Unknown／
+  Checking／NonEffectiveNearby／WarningNearby／WarningPacific／
+  WarningPacificWide／WarningIndian／WarningIndianWide／Potential）
+  の場合だけ同じ規則で採用し、国内区分とは独立に表示します。
+  国内が「心配なし」でも海外の可能性は隠さず、欠落・未認識は
+  海外でも不明です。現在の区分・対象沿岸を判定せず、現在の国内状況は
   気象庁の津波情報で確認してください。震源の深さは整数km（0はごく浅い）。
   震源名の制御文字はCLI・watcherの新規の人向け文面では表示しません。
+  緯度・経度が片方だけ有効な場合は震源位置不明で、欠けた軸を補いません。
   照合キー、既存の保留通知、構造化データの移行は別途課題です。
 - 根拠URL: https://www.p2pquake.net/develop/json_api_v2/
   （P2P地震情報 JSON API v2 仕様。旧URL
