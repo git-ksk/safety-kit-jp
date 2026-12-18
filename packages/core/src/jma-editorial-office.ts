@@ -281,6 +281,33 @@ function headlineDescendantsQualified(
   return true;
 }
 
+// Attributes the product parsers read (block/area selection and
+// typed values). In the official form they are unqualified. The
+// ordinary parser strips attribute prefixes too, so a foreign
+// x:type would be read as the JMA type -- and, placed after a
+// genuine type, would silently overwrite it. Namespace
+// declarations and unrelated prefixed attributes (xsi:nil,
+// xml:lang) are not consumed fields and stay allowed.
+const CONSUMED_ATTRIBUTES = new Set([
+  "type", "codeType", "unit", "description", "condition",
+]);
+function attributesQualified(node: RecordNode): boolean {
+  for (const [name, value] of Object.entries(node)) {
+    if (name.startsWith("@_")) {
+      if (name === "@_xmlns" || name.startsWith("@_xmlns:")) continue;
+      const local = name.slice(2).split(":").at(-1)!;
+      if (name.includes(":") && CONSUMED_ATTRIBUTES.has(local)) return false;
+      continue;
+    }
+    if (name === "#text") continue;
+    for (const item of Array.isArray(value) ? value : [value]) {
+      const child = record(item);
+      if (child && !attributesQualified(child)) return false;
+    }
+  }
+  return true;
+}
+
 /** Validate the header and extract qualified Control text in one pass. */
 export function readJmaControlOffices(
   xml: string,
@@ -302,6 +329,7 @@ export function readJmaControlOffices(
     const qualifiedHead = head && headRecord &&
       namespace(head.name, [headRecord, root]) === headNs ? headRecord : undefined;
     const headerQualified = !!qualifiedHead &&
+      attributesQualified(root) &&
       slotsQualified(metadata, root, CONTROL_SLOTS, ns) &&
       slotsQualified(qualifiedHead, root, HEAD_SLOTS, headNs) &&
       headlineQualified(qualifiedHead, root, headNs) &&
@@ -313,6 +341,7 @@ export function readJmaControlOffices(
       infoType: qualifiedHead ? qualifiedText("InfoType", qualifiedHead, root, headNs) : undefined,
       headerQualified,
       classificationQualified: !!qualifiedHead &&
+        attributesQualified(root) &&
         slotsQualified(metadata, root, CLASS_CONTROL, ns) &&
         slotsQualified(qualifiedHead, root, CLASS_HEAD, headNs) &&
         headlineQualified(qualifiedHead, root, headNs),

@@ -1855,6 +1855,40 @@ test("foreign nested Body element fails closed; elementBasis passes", () => {
   assert.equal(res.error.code, "warnings-identity-unverified");
 });
 
+// Q-01 slice 28: attributes the parsers read (type/codeType/...)
+// are unqualified in the official form. The ordinary parser strips
+// attribute prefixes, so a foreign x:type was read as the JMA type
+// and could overwrite a genuine one; it now fails closed, while
+// unrelated prefixed attributes still pass.
+test("foreign-namespace consumed attribute fails closed; unrelated passes", () => {
+  const xml = readFileSync(join(here, "fixtures", "warning-bulletin.xml"), "utf8");
+  const url = "https://example.invalid/bulletin.xml";
+  const baseline = parseWarningBulletin(xml, url);
+  assert.equal(baseline.ok, true);
+  const unrelated = xml.replace("<Warning type=",
+    '<Warning x:note="n" xmlns:x="urn:foreign" type=');
+  assert.notEqual(unrelated, xml);
+  const equivalent = parseWarningBulletin(unrelated, url);
+  assert.equal(equivalent.ok, true);
+  assert.deepEqual(equivalent.data, baseline.data);
+  for (const doc of [
+    // Foreign type alone, read as the block type before this slice.
+    xml.replace('<Information type="気象警報・注意報（府県予報区等）">',
+      '<Information x:type="気象警報・注意報（府県予報区等）" xmlns:x="urn:foreign">'),
+    // Foreign type after a genuine one, overwriting it in the
+    // prefix-stripping parser.
+    xml.replace('<Warning type="気象警報・注意報（府県予報区等）">',
+      '<Warning type="気象警報・注意報（府県予報区等）" x:type="気象警報・注意報（市町村等）" xmlns:x="urn:foreign">'),
+    xml.replace('<Areas codeType="気象情報／府県予報区・細分区域等">',
+      '<Areas x:codeType="気象情報／府県予報区・細分区域等" xmlns:x="urn:foreign">'),
+  ]) {
+    assert.notEqual(doc, xml);
+    const res = parseWarningBulletin(doc, url);
+    assert.equal(res.ok, false);
+    assert.equal(res.error.code, "warnings-identity-unverified");
+  }
+});
+
 test("Body payload uses the product dictionary, not an arbitrary JMA-like URI", () => {
   const xml = readFileSync(join(here, "fixtures", "warning-bulletin.xml"), "utf8");
   const url = "https://example.invalid/bulletin.xml";
