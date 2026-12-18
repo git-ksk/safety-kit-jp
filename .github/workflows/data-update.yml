@@ -109,14 +109,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # A2 staging: let CI convert and test v2, but do not open a data
-          # adoption PR until the new PWA reader and offline migration pass.
+          # BEGIN generated-data-version-gate (extracted by test/workflows.test.mjs)
+          # v2 data is bundled on main and served by the public PWA, so a
+          # v2 generation proceeds to the PR step (merging stays a manual
+          # owner decision). Any other version is a generator regression
+          # or an unknown format: fail the job instead of silently
+          # succeeding without proposing the update (ROADMAP D2).
           generated_version="$(jq -er 'if has("rowFormatVersion") then .rowFormatVersion else 1 end' packages/data/data/manifest.json)" || exit 1
-          if [ "$generated_version" != "1" ]; then
-            echo "::notice::Data adoption blocked pending the v2 reader and offline acceptance (ROADMAP A2)."
-            echo "Data adoption held: the v2 reader and offline acceptance are not complete (ROADMAP A2)." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+          if [ "$generated_version" != "2" ]; then
+            echo "::error::Generated data rowFormatVersion is $generated_version, expected 2. Failing instead of holding the update silently."
+            echo "Data update failed: generated rowFormatVersion $generated_version is not the bundled v2 format." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
           fi
+          # END generated-data-version-gate
           # BEGIN existing-data-update-pr-check (extracted by test/workflows.test.mjs)
           # Only a PR this workflow itself opened counts as an existing
           # data-update PR: same repository (not a fork), base main,
