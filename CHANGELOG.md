@@ -10,6 +10,15 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 
 ### 追加
 
+- Q-01スライス24: 対象の気象庁電文で、Body 直下の要素が
+  気象庁の名前空間（body／elementBasis／addition、jmaxml1、
+  名前空間なし旧形式）にあることを要求するよう厳格化した。
+  従来は別名前空間の Warning／Tsunami／VolcanoInfo 等の同名
+  要素が本文として読まれ得た。訓練・試験の読み飛ばしと他種別
+  VPBS50 の判定は従来どおり。警報・津波では
+  identity-unverified として watcher の保留対象になる。
+  合成回帰試験を追加、build＋フル1015件通過。TERMS.mdにも記録。
+
 - Q-01スライス23: 対象の気象庁電文で、Body がある場合は単一の
   気象庁 Body（公式の body 名前空間 meteorology1／seismology1／
   volcanology1 等、jmaxml1 継承、名前空間なし旧形式）であることを

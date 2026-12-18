@@ -222,3 +222,15 @@ test("foreign Body fails closed; exercise unchanged", () => {
     parseVolcanoBulletin(foreign.replace("<Status>通常", "<Status>訓練")),
     { status: "exercise" });
 });
+
+// Q-01 slice 24: a foreign-namespace Body child fails closed;
+// an exercise with the same child stays an exercise.
+test("foreign Body child fails closed; exercise unchanged", () => {
+  const foreign = source.replace(/<Body[^>]*>/,
+    (tag) => tag + '<x:VolcanoInfo xmlns:x="urn:foreign"/>');
+  assert.notEqual(foreign, source);
+  assert.throws(() => parseVolcanoBulletin(foreign), /VFVO50/);
+  assert.deepEqual(
+    parseVolcanoBulletin(foreign.replace("<Status>通常", "<Status>訓練")),
+    { status: "exercise" });
+});

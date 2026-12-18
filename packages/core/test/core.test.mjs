@@ -1777,6 +1777,23 @@ test("foreign or duplicated Body fails closed; official and legacy Body pass", (
   }
 });
 
+// Q-01 slice 24: direct Body children must sit in a JMA
+// namespace; a foreign lookalike child fails closed, an
+// elementBasis1 child and the official fixture still pass.
+test("foreign Body child fails closed; JMA-namespace child passes", () => {
+  const xml = readFileSync(join(here, "fixtures", "warning-bulletin.xml"), "utf8");
+  const url = "https://example.invalid/bulletin.xml";
+  const bodyTag = xml.match(/<Body[^>]*>/)[0];
+  const jmaChild = xml.replace(bodyTag, bodyTag +
+    '<jmx_eb:Note xmlns:jmx_eb="http://xml.kishou.go.jp/jmaxml1/elementBasis1/"/>');
+  assert.equal(parseWarningBulletin(jmaChild, url).ok, true);
+  const foreign = xml.replace(bodyTag, bodyTag +
+    '<x:Warning xmlns:x="urn:foreign" type="気象警報・注意報（府県予報区等）"/>');
+  const res = parseWarningBulletin(foreign, url);
+  assert.equal(res.ok, false);
+  assert.equal(res.error.code, "warnings-identity-unverified");
+});
+
 test("a status in another namespace cannot be treated as a drill", () => {
   const original = readFileSync(join(here, "fixtures", "warning-bulletin.xml"), "utf8");
   const doc = original.replace(/<Control(\s|>)/, '<Control xmlns:other="urn:example:other"$1')

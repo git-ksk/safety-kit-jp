@@ -1031,6 +1031,22 @@ test("foreign Body fails closed; training unchanged", () => {
   assert.equal(parseTsunamiBulletin(training, BULLETIN_URL).ok, true);
 });
 
+// Q-01 slice 24: a foreign-namespace Body child on a
+// cancellation is identity-unverified; training stays skipped.
+test("foreign Body child fails closed; training unchanged", () => {
+  const insert = (doc) => doc.replace(
+    '<Body xmlns="http://xml.kishou.go.jp/jmaxml1/body/seismology1/">',
+    '<Body xmlns="http://xml.kishou.go.jp/jmaxml1/body/seismology1/">' +
+    '<x:Tsunami xmlns:x="urn:foreign"/>');
+  const res = parseTsunamiBulletin(
+    insert(bulletinXml({ infoType: "取消" })), BULLETIN_URL);
+  assert.equal(res.ok, false);
+  assert.equal(res.error.code, "tsunami-identity-unverified");
+  assert.equal(parseTsunamiBulletin(
+    insert(bulletinXml({ status: "訓練", infoType: "取消" })),
+    BULLETIN_URL).ok, true);
+});
+
 test("a status in another namespace cannot be treated as a drill", () => {
   const original = bulletinXml();
   const doc = original.replace(/<Control(\s|>)/, '<Control xmlns:other="urn:example:other"$1')

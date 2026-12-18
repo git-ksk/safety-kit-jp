@@ -122,8 +122,32 @@ function bodyQualified(root: RecordNode): boolean {
   const [name, value] = bodies[0];
   const element = record(value);
   const ns = namespace(name, element ? [element, root] : [root]);
-  return ns === null || ns === JMX ||
-    (typeof ns === "string" && BODY_NAMESPACE.test(ns));
+  if (!(ns === null || ns === JMX ||
+      (typeof ns === "string" && BODY_NAMESPACE.test(ns)))) return false;
+  if (!element) return true;
+  // Direct Body children carry the content each parser reads
+  // (Warning/Tsunami/VolcanoInfo/MeteorologicalInfos...). A
+  // foreign-namespace lookalike child would be read the same way
+  // as a foreign Body, so every direct child must sit in a JMA
+  // namespace (body/elementBasis/addition, jmaxml1, or the
+  // namespace-less legacy form). Deeper elements are each
+  // parser's own contract and are not re-judged here.
+  for (const [childName, childValue] of Object.entries(element)) {
+    if (childName.startsWith("@_") || childName === "#text") continue;
+    const items = Array.isArray(childValue) ? childValue : [childValue];
+    for (const item of items) {
+      const child = record(item);
+      const childNs = namespace(
+        childName, child ? [child, element, root] : [element, root]);
+      if (!(childNs === null || childNs === JMX ||
+          childNs === JMX + "elementBasis1/" ||
+          childNs === JMX + "addition1/" ||
+          (typeof childNs === "string" && BODY_NAMESPACE.test(childNs)))) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 /** Validate the header and extract qualified Control text in one pass. */
