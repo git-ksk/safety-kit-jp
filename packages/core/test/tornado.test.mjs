@@ -276,6 +276,17 @@ test("foreign nested Headline Area fails closed; training unchanged", () => {
   assert.equal(readTornadoBulletin(training, source(), now).data, null);
 });
 
+// Q-01 slice 27: a foreign-namespace element nested under a
+// genuine Body payload fails closed; training stays skipped.
+test("foreign nested Body element fails closed; training unchanged", () => {
+  const body = '<Body><Warning><x:Item xmlns:x="urn:foreign"/></Warning></Body>';
+  assert.equal(readTornadoBulletin(
+    sample().replace("</Report>", body + "</Report>"), source(), now).ok, false);
+  assert.equal(readTornadoBulletin(
+    sample({ control: "訓練" }).replace("</Report>", body + "</Report>"),
+    source(), now).data, null);
+});
+
 test("a status in another namespace cannot be treated as a drill", () => {
   const original = sample();
   const doc = original.replace(/<Control(\s|>)/, '<Control xmlns:other="urn:example:other"$1')

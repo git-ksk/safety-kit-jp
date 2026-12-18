@@ -117,22 +117,38 @@ function bodyQualified(root: RecordNode, reportNs: string | null, dictionary: Bo
   const officialNs = JMX + "body/" + dictionary + "/";
   if (ns !== reportNs && !(reportNs === JMX && ns === officialNs)) return false;
   if (!element) return true;
+  return bodyDescendantsQualified(element, [element, root], ns, true);
+}
 
+// Every element under Body must sit in Body's namespace, except
+// the official elementBasis1/addition1 extension elements. The
+// ordinary parser strips prefixes, so a foreign-namespace
+// Status/Kind/Area lookalike nested under a genuine Warning or
+// Tsunami must never be read as content (e.g. an all-clear the
+// bulletin never issued). Payload elements themselves are only
+// ever accepted in Body's own namespace.
+function bodyDescendantsQualified(
+  parent: RecordNode, scopes: RecordNode[], ns: string | null, direct: boolean,
+): boolean {
   let tsunamiCount = 0;
-  for (const [childName, childValue] of Object.entries(element)) {
+  for (const [childName, childValue] of Object.entries(parent)) {
     if (childName.startsWith("@_") || childName === "#text") continue;
     const local = childName.split(":").at(-1)!;
     const items = Array.isArray(childValue) ? childValue : [childValue];
-    if (local === "Tsunami" && (tsunamiCount += items.length) > 1) return false;
+    if (direct && local === "Tsunami" && (tsunamiCount += items.length) > 1) {
+      return false;
+    }
     for (const item of items) {
       const child = record(item);
-      const childNs = namespace(
-        childName, child ? [child, element, root] : [element, root]);
-      if (childNs === ns) continue;
-      // The ordinary parser strips prefixes. A payload lookalike in
-      // an extension namespace must never be read as content.
-      if (ns === null || BODY_PAYLOAD.has(local) ||
-          (childNs !== JMX + "elementBasis1/" && childNs !== JMX + "addition1/")) {
+      const childScopes = child ? [child, ...scopes] : scopes;
+      const childNs = namespace(childName, childScopes);
+      if (childNs !== ns &&
+          (ns === null || BODY_PAYLOAD.has(local) ||
+           (childNs !== JMX + "elementBasis1/" &&
+            childNs !== JMX + "addition1/"))) {
+        return false;
+      }
+      if (child && !bodyDescendantsQualified(child, childScopes, ns, false)) {
         return false;
       }
     }

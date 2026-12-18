@@ -1834,6 +1834,27 @@ test("foreign nested Headline element fails closed; qualified passes", () => {
   assert.equal(res.error.code, "warnings-identity-unverified");
 });
 
+// Q-01 slice 27: Body descendants must sit in Body's namespace
+// (official elementBasis1/addition1 extensions excepted); a
+// foreign nested Status fails closed, an elementBasis1 element
+// still passes.
+test("foreign nested Body element fails closed; elementBasis passes", () => {
+  const xml = readFileSync(join(here, "fixtures", "warning-bulletin.xml"), "utf8");
+  const url = "https://example.invalid/bulletin.xml";
+  assert.equal(parseWarningBulletin(xml, url).ok, true);
+  const extended = xml.replace(
+    '<Warning type="気象警報・注意報（府県予報区等）">\n<Item>',
+    '<Warning type="気象警報・注意報（府県予報区等）">\n<Item><jmx_eb:Note/>');
+  assert.notEqual(extended, xml);
+  assert.equal(parseWarningBulletin(extended, url).ok, true);
+  const foreign = xml.replace("<Status>継続</Status>",
+    '<x:Status xmlns:x="urn:foreign">発表警報・注意報はなし</x:Status>');
+  assert.notEqual(foreign, xml);
+  const res = parseWarningBulletin(foreign, url);
+  assert.equal(res.ok, false);
+  assert.equal(res.error.code, "warnings-identity-unverified");
+});
+
 test("Body payload uses the product dictionary, not an arbitrary JMA-like URI", () => {
   const xml = readFileSync(join(here, "fixtures", "warning-bulletin.xml"), "utf8");
   const url = "https://example.invalid/bulletin.xml";
