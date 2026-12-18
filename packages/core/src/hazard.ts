@@ -235,7 +235,7 @@ export function tilePixelForLatLon(
     return err("invalid-input", `longitude out of range: ${lon}`);
   }
   if (!Number.isInteger(zoom) || zoom < 2 || zoom > 17) {
-    return err("invalid-input", `zoom must be an integer in 2..17: ${zoom}`);
+    return err("invalid-input", "zoom must be an integer in 2..17");
   }
   const n = 2 ** zoom;
   const xFloat = ((lon + 180) / 360) * n;
@@ -509,6 +509,8 @@ export function pngPixelAt(
   let bitDepth = 0;
   let colorType = -1;
   let interlace = 0;
+  let compression = 0;
+  let filterMethod = 0;
   let palette: Uint8Array | undefined;
   let trns: Uint8Array | undefined;
   const idat: Uint8Array[] = [];
@@ -562,6 +564,8 @@ export function pngPixelAt(
       height = ((data[4] << 24) | (data[5] << 16) | (data[6] << 8) | data[7]) >>> 0;
       bitDepth = data[8];
       colorType = data[9];
+      compression = data[10];
+      filterMethod = data[11];
       interlace = data[12];
     } else if (type === "PLTE") {
       if (palette !== undefined) return fail("PNG has multiple PLTE chunks");
@@ -602,9 +606,11 @@ export function pngPixelAt(
   if (!width || !height || channels === undefined) {
     return fail(`unsupported PNG color type: ${colorType}`);
   }
-  if (bitDepth !== 8 || interlace !== 0) {
+  if (bitDepth !== 8 || interlace !== 0 || compression !== 0 || filterMethod !== 0) {
+    // PNG defines only compression/filter method 0; anything else is
+    // not a tile this decoder can trust.
     return fail(
-      `unsupported PNG encoding: bitDepth=${bitDepth} interlace=${interlace}`,
+      `unsupported PNG encoding: bitDepth=${bitDepth} interlace=${interlace} compression=${compression} filter=${filterMethod}`,
     );
   }
   if (pixelX < 0 || pixelX >= width || pixelY < 0 || pixelY >= height) {
@@ -614,15 +620,25 @@ export function pngPixelAt(
     );
   }
   if (idat.length === 0) return fail("PNG has no IDAT chunk");
+  const stride = width * channels;
+  // The inflated IDAT must be exactly the scanlines IHDR declares.
+  // Cap the output before inflating so a highly compressible crafted
+  // tile cannot expand without bound, and reject extra scanlines
+  // instead of silently ignoring them.
+  const expectedRawLength = height * (stride + 1);
+  if (!Number.isSafeInteger(expectedRawLength) || expectedRawLength > 64 * 1024 * 1024) {
+    return fail(`PNG dimensions too large: ${width}x${height}`);
+  }
   let raw: Buffer;
   try {
-    raw = inflateSync(Buffer.concat(idat.map((c) => Buffer.from(c))));
+    raw = inflateSync(Buffer.concat(idat.map((c) => Buffer.from(c))), {
+      maxOutputLength: expectedRawLength,
+    });
   } catch (e) {
     return fail(`failed to inflate PNG data: ${(e as Error).message}`);
   }
-  const stride = width * channels;
-  if (raw.length < height * (stride + 1)) {
-    return fail("PNG pixel data shorter than IHDR dimensions");
+  if (raw.length !== expectedRawLength) {
+    return fail("PNG pixel data does not match IHDR dimensions");
   }
   // Undo per-scanline filters, keeping only the previous row.
   let prev = new Uint8Array(stride);
@@ -877,11 +893,16 @@ export class HazardTileCache {
   private readonly nowFn: () => number;
 
   constructor(options: HazardTileCacheOptions = {}) {
+    // Only `undefined` means "omitted": a null maxEntries is
+    // rejected below, not silently replaced with the default.
+    // (ttlMs: null below stays valid: it officially means no expiry.)
     const maxEntries =
-      options.maxEntries ?? DEFAULT_HAZARD_TILE_CACHE_MAX_ENTRIES;
+      options.maxEntries === undefined
+        ? DEFAULT_HAZARD_TILE_CACHE_MAX_ENTRIES
+        : options.maxEntries;
     if (!Number.isInteger(maxEntries) || maxEntries <= 0) {
       throw new RangeError(
-        `maxEntries must be a positive integer, got ${options.maxEntries}`,
+        "maxEntries must be a positive integer",
       );
     }
     const ttlMs =
@@ -1012,7 +1033,14 @@ export async function getHazardAt(
       typeof (options as { fetchFn?: unknown }).fetchFn !== "function") {
     return err("invalid-input", "fetchFn must be a function");
   }
-  const tileRes = tilePixelForLatLon(options.lat, options.lon, options.zoom ?? 17);
+  // Only `undefined` means "omitted": a null zoom is rejected by
+  // tilePixelForLatLon, not silently replaced with zoom 17 (a
+  // different tile/pixel than the caller asked to judge).
+  const tileRes = tilePixelForLatLon(
+    options.lat,
+    options.lon,
+    options.zoom === undefined ? 17 : options.zoom,
+  );
   if (!tileRes.ok) return tileRes;
   const tile = tileRes.data;
   if (options.layers !== undefined) {

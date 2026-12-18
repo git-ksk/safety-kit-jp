@@ -574,6 +574,11 @@ test("HazardTileCache and tileCache option reject invalid values", async () => {
   assert.throws(() => new HazardTileCache({ maxEntries: 1.5 }), RangeError);
   assert.throws(() => new HazardTileCache({ ttlMs: 0 }), RangeError);
   assert.throws(() => new HazardTileCache({ ttlMs: Number.NaN }), RangeError);
+  // Q-01 slice 79: null maxEntries is not "omitted"; ttlMs: null
+  // remains the official no-expiry form and still constructs.
+  assert.throws(() => new HazardTileCache({ maxEntries: null }), RangeError);
+  assert.throws(() => new HazardTileCache({ maxEntries: Symbol("invalid") }), RangeError);
+  assert.ok(new HazardTileCache({ ttlMs: null }));
   let called = false;
   const res = await getHazardAt({
     lat: 35.4657,
@@ -587,6 +592,21 @@ test("HazardTileCache and tileCache option reject invalid values", async () => {
   });
   assert.equal(res.ok, false);
   assert.equal(res.error.kind, "invalid-input");
+  assert.equal(called, false);
+  // Q-01 slice 79: a null zoom must not silently judge at zoom 17.
+  const nullZoom = await getHazardAt({
+    lat: 35.4657,
+    lon: 139.6223,
+    layers: ["flood-l2"],
+    zoom: null,
+    tileCache: false,
+    fetchFn: async () => {
+      called = true;
+      return new Response("x");
+    },
+  });
+  assert.equal(nullZoom.ok, false);
+  assert.equal(nullZoom.error.kind, "invalid-input");
   assert.equal(called, false);
 });
 
@@ -796,6 +816,29 @@ test("PNG chunk order that would change the pixel read fails closed", () => {
       assert.equal(result.ok, true);
       assert.equal(result.data.a, alpha);
     }
+  }
+  // Inflated IDAT must be exactly the declared scanlines: extra or
+  // missing rows, and non-zero compression/filter methods (PNG only
+  // defines 0), fail closed. The valid 1x1 above still reads.
+  const extraRow = Buffer.concat([
+    sig, ihdr(6),
+    chunk("IDAT", deflateSync(Buffer.from([0, 255, 0, 0, 255, 0, 0, 0, 0, 255]))),
+    iend,
+  ]);
+  assert.equal(pngPixelAt(extraRow, 0, 0).ok, false);
+  const shortRow = Buffer.concat([
+    sig, ihdr(6), chunk("IDAT", deflateSync(Buffer.from([0, 255, 0]))), iend,
+  ]);
+  assert.equal(pngPixelAt(shortRow, 0, 0).ok, false);
+  for (const byteIndex of [10, 11]) {
+    const data = Buffer.alloc(13);
+    data.writeUInt32BE(1, 0);
+    data.writeUInt32BE(1, 4);
+    data[8] = 8;
+    data[9] = 6;
+    data[byteIndex] = 1;
+    const png = Buffer.concat([sig, chunk("IHDR", data), chunk("IDAT", compressed), iend]);
+    assert.equal(pngPixelAt(png, 0, 0).ok, false);
   }
   // IEND is empty and final: data in IEND or bytes after it are not
   // silently ignored.

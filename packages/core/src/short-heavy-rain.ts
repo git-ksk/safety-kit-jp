@@ -1,6 +1,6 @@
 import { XMLParser, XMLValidator } from "fast-xml-parser";
 import { readJmaControlOffices } from "./jma-editorial-office.js";
-import { err, fetchText, ok, withErrorSource, type FetchFn, type Result, type SourceInfo } from "./types.js";
+import { err, fetchText, isOptionsObject, ok, withErrorSource, type FetchFn, type Result, type SourceInfo } from "./types.js";
 import { assessCrossGenerationRainIdentity, type CrossGenerationRainIdentity } from "./rain-format-identity.js";
 import { parseFeed } from "./warnings.js";
 import { parseBulletinXml, unusedHeadFieldHasValue } from "./xml-text.js";
@@ -405,6 +405,20 @@ export interface ShortHeavyRainFeedRead {
  * current conditions, point-level alerts, expiry, or all-clear.
  */
 export async function getShortHeavyRainBulletins(options: { fetchFn?: FetchFn; nowMs?: number } = {}): Promise<Result<ShortHeavyRainFeedRead>> {
+  // Entry-point validation like the other core getters: only
+  // `undefined` means "omitted". A null options object must not
+  // throw, and a non-function fetchFn / non-finite nowMs must not
+  // be misreported as a network/parse failure (or, when no
+  // document matches, silently pass as "no bulletin in feed").
+  if (!isOptionsObject(options)) {
+    return err("invalid-input", "options must be an object");
+  }
+  if (options.fetchFn !== undefined && typeof options.fetchFn !== "function") {
+    return err("invalid-input", "fetchFn must be a function");
+  }
+  if (options.nowMs !== undefined && !Number.isFinite(options.nowMs)) {
+    return err("invalid-input", "nowMs must be a finite number");
+  }
   const fetchFn = options.fetchFn ?? fetch;
   const noRedirect: FetchFn = (input, init) => fetchFn(input, { ...init, redirect: "error" });
   const atom = withErrorSource(await fetchText(feed, noRedirect), feedSource, feed);

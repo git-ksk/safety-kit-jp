@@ -10,6 +10,57 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 
 ### 追加
 
+- Q-01スライス78: hazard PNGのIDAT展開をIHDR寸法どおりの
+  scanline量に上限化（maxOutputLength＋完全一致）。余分・不足の
+  scanline、非0のcompression/filter method、過大寸法を拒否。
+  正常なタイルは従来どおり。合成回帰試験を追加。
+
+- Q-01スライス79: ハザード判定（getHazardAt）のnull zoomが黙って
+  zoom 17で判定せず取得前にinvalid-inputで拒否し、
+  HazardTileCacheのnull maxEntriesも既定値へフォールバックせず
+  RangeErrorにするようにした。公式の「期限なし」を表す
+  ttlMs: nullは従来どおり有効。正常な値・省略時は従来どおり。
+  合成回帰試験を追加。
+
+- Q-01スライス77: J-SHIS地震動予測の取得（getSeismicHazard）で
+  nullのversion・case・eqcodeが黙って既定の版・平均ケース・
+  全ての地震へフォールバックせず、取得前にinvalid-inputで
+  拒否するようにした（他のcore取得関数の「省略はundefinedのみ」
+  と統一）。正常な値・省略時は従来どおり。合成回帰試験を追加。
+
+- mcp／watcher の README にも他パッケージと同じ「npmには未公開」
+  表記を追加し、公開対象6パッケージ全てで統一。回帰試験で固定。
+
+- data READMEの陳腐化を修正: 件数・取得日・行形式版の固定表記
+  （旧115,990件・v1表記）をやめ、`data/manifest.json` を正本として
+  参照する形に変更。週次データ更新で再び古くならないよう、
+  READMEに件数・取得日を固定しないことを回帰試験で固定。
+
+- Q-01スライス76: 指定河川洪水予報の取得
+  （getRiverFloodForecasts）の入口検証を他のcore取得関数と
+  同水準に統一。非関数fetchFnは通信エラーに誤分類せず取得前に
+  invalid-inputで拒否し、nullのfetchFn・nowMsが黙って全体fetch・
+  現在時刻へフォールバックしないようにした（空フィードでは
+  呼び出し側が選んでいない基準時刻で「電文なし」の正常結果に
+  なっていた）。正常な呼び出し・省略時は従来どおり。
+  合成回帰試験を追加。
+
+- Q-01スライス75: 記録的短時間大雨の取得
+  （getShortHeavyRainBulletins）の入口検証を他のcore取得関数と
+  同水準に統一。null optionsはTypeErrorでなくinvalid-input、
+  非関数fetchFn・非有限nowMsは取得前に拒否（従来は通信／解析
+  エラーに誤分類され、対象電文がないフィードでは不正な基準時刻
+  でも「対象電文なし」の正常結果になっていた）。正常な呼び出し・
+  省略時は従来どおり。合成回帰試験を追加。
+
+- Q-01スライス74: 竜巻電文取得（getTornadoBulletins）の入口検証を
+  他のcore取得関数と同水準に統一。null optionsはTypeErrorでなく
+  invalid-input、非関数fetchFn・非有限nowMsは取得前に拒否（従来は
+  通信／解析エラーに誤分類され、空フィードでは不正な基準時刻でも
+  「電文なし」の正常結果になっていた）。feedの"toString"等の
+  Object継承キーも拒否（従来は関数をURLとして取得しようとした）。
+  正常なfeed・省略時は従来どおり。合成回帰試験を追加。
+
 - Q-01スライス73: core共通のtimeoutMsがsetTimeout上限（2^31-1ミリ秒）を
   超える場合は設定エラーとして取得前に拒否（Nodeでは範囲に応じて
   約1ミリ秒のタイマーへの縮退や範囲エラーが起きるため。
