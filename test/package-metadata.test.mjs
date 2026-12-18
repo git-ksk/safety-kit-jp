@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -140,5 +140,71 @@ test("package-lock workspace entries stay in sync with package.json", () => {
         `${key || "root"}: package-lock ${field} diverges from package.json (run npm install)`,
       );
     }
+  }
+});
+
+// Q-09 slice 4: pin the external dependency inventory. The only
+// external runtime dependency is fast-xml-parser (core); everything
+// else is a workspace sibling. A new external dependency — direct or
+// transitive in the lockfile — must be a deliberate, reviewed change
+// (supply-chain surface, audit, terms), never a silent side effect of
+// an unrelated edit. `npm audit` reported 0 vulnerabilities on
+// 2026-12-19; that is a point-in-time result, not a standing claim.
+test("external dependency inventory is exactly the reviewed set", () => {
+  const packageNames = readdirSync(join(root, "packages"), {
+    withFileTypes: true,
+  })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort();
+  const externalRuntime = {};
+  for (const name of packageNames) {
+    const pkg = readJson(join(root, "packages", name, "package.json"));
+    for (const field of [
+      "devDependencies",
+      "peerDependencies",
+      "optionalDependencies",
+      "bundledDependencies",
+    ]) {
+      assert.equal(pkg[field], undefined, `${name}: unexpected ${field}`);
+    }
+    const external = Object.keys(pkg.dependencies ?? {})
+      .filter((dep) => !dep.startsWith("@safety-kit-jp/"))
+      .sort();
+    if (external.length > 0) externalRuntime[name] = external;
+  }
+  assert.deepEqual(externalRuntime, { core: ["fast-xml-parser"] });
+
+  const rootPkg = readJson(join(root, "package.json"));
+  assert.equal(rootPkg.dependencies, undefined, "root: no runtime deps");
+  assert.deepEqual(Object.keys(rootPkg.devDependencies).sort(), [
+    "@types/node",
+    "typescript",
+  ]);
+
+  const lock = readJson(join(root, "package-lock.json"));
+  const lockedExternal = Object.keys(lock.packages)
+    .filter((key) => key.startsWith("node_modules/"))
+    .map((key) => key.slice("node_modules/".length))
+    .filter((name) => !name.startsWith("@safety-kit-jp/"))
+    .sort();
+  assert.deepEqual(lockedExternal, [
+    "@nodable/entities",
+    "@types/node",
+    "anynum",
+    "fast-xml-builder",
+    "fast-xml-parser",
+    "is-unsafe",
+    "path-expression-matcher",
+    "strnum",
+    "typescript",
+    "undici-types",
+    "xml-naming",
+  ]);
+  // Every locked external package carries registry integrity metadata.
+  for (const name of lockedExternal) {
+    const entry = lock.packages[`node_modules/${name}`];
+    assert.match(entry.resolved ?? "", /^https:\/\/registry\.npmjs\.org\//, name);
+    assert.match(entry.integrity ?? "", /^sha512-/, name);
   }
 });
