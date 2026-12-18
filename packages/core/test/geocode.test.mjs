@@ -510,7 +510,47 @@ test("CSIS counts singleton nodes without counting XML comments", () => {
   assert.equal(result.ok, true);
   assert.equal(result.data.selection.kind, "ambiguous");
   assert.equal(result.data.candidates.length, 2);
-  const duplicate = parse("<results><iConf>5</iConf><iConf />" + first + "</results>");
+  const duplicate = parse("<results><geodetic>wgs1984</geodetic><iConf>5</iConf><iConf />" + first + "</results>");
   assert.equal(duplicate.ok, false);
   assert.match(duplicate.error.message, /duplicate <iConf>/);
+});
+
+test("Q-01 slice 81: iLvl 0 kept but never auto-selected; -1 is coordinate-unknown", () => {
+  const xml = (iLvl, lon = "139.6223", lat = "35.4657") =>
+    "<results><query>q</query><geodetic>wgs1984</geodetic><iConf>5</iConf>" +
+    "<converted>横浜市西区高島</converted>" +
+    `<candidate><address>神奈川県/横浜市/西区/高島</address><longitude>${lon}</longitude>` +
+    `<latitude>${lat}</latitude><iLvl>${iLvl}</iLvl></candidate></results>`;
+  const query = "神奈川県横浜市西区高島";
+  // Official iLvl=0 （レベル不明）: candidate kept with level 0,
+  // selection ambiguous with caution, never exact/single.
+  const zero = parseGeocodeResponse(xml(0), query, CSIS_GEOCODING_HOME_URL);
+  assert.equal(zero.ok, true);
+  assert.equal(zero.data.candidates[0].level, 0);
+  assert.equal(zero.data.selection.kind, "ambiguous");
+  assert.match(zero.data.caution, /iLvl=0/);
+  // Official iLvl=-1 （座標不明） with sentinel coordinates:
+  // explicit not-found, not a parse error and not a coordinate.
+  const unknown = parseGeocodeResponse(
+    xml(-1, "-99999.9", "-99999.9"), query, CSIS_GEOCODING_HOME_URL);
+  assert.equal(unknown.ok, false);
+  assert.equal(unknown.error.kind, "not-found");
+  assert.match(unknown.error.message, /iLvl=-1/);
+  // Normal level still auto-selects exactly as before.
+  const normal = parseGeocodeResponse(xml(5), query, CSIS_GEOCODING_HOME_URL);
+  assert.equal(normal.ok, true);
+  assert.equal(normal.data.selection.kind, "exact");
+  assert.equal(normal.data.caution, undefined);
+  // Non-integer iConf/iLvl spellings and missing geodetic refuse.
+  for (const bad of [
+    xml(5).replace("<iConf>5</iConf>", "<iConf>5.0</iConf>"),
+    xml(5).replace("<iConf>5</iConf>", "<iConf>+5</iConf>"),
+    xml("5.0"),
+    xml(9),
+    xml(5).replace("<geodetic>wgs1984</geodetic>", ""),
+  ]) {
+    const res = parseGeocodeResponse(bad, query, CSIS_GEOCODING_HOME_URL);
+    assert.equal(res.ok, false, bad);
+    assert.equal(res.error.kind, "parse", bad);
+  }
 });

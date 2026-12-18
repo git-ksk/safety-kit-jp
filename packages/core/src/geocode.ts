@@ -32,7 +32,9 @@ import {
  * Response semantics (XML): <iConf> is 3 (only a coarse level
  * matched; lower levels may not match), 4 (same-name ambiguity;
  * never adopt the first candidate unconditionally) or 5 (no
- * ambiguity). <iLvl> is the match level (1=都道府県 .. 8=号).
+ * ambiguity; 1 and 2 are never returned). <iLvl> is the match
+ * level (1=都道府県 .. 5=大字, 6=丁目・小字, 7=街区・地番, 8=号;
+ * 0=レベル不明, -1=座標不明 — both official values, not breakage).
  * Coordinates can be the sentinel (-99999.9, -99999.9), so range
  * validation is mandatory. For iConf 3/4 this module never
  * auto-selects a candidate: selection is "ambiguous" and `caution`
@@ -53,7 +55,11 @@ export interface GeocodeCandidate {
   title: string;
   lat: number;
   lon: number;
-  /** CSIS match level (iLvl): 1=都道府県 .. 8=号; omitted if absent */
+  /**
+   * CSIS match level (iLvl): 1=都道府県 .. 8=号, 0=レベル不明
+   * (kept, but never auto-selected); omitted if absent. Candidates
+   * with iLvl=-1 （座標不明） are not listed as coordinates.
+   */
   level?: number;
   /**
    * @deprecated CSIS does not return an address code; kept optional
@@ -253,12 +259,14 @@ export function selectGeocodeCandidate(
   const querySuffixes = explicitAddressSuffixes(query);
   const exact = candidates.filter(
     (c) =>
+      c.level !== 0 &&
       normalizeAddressForMatch(c.title) === q &&
       suffixesCompatible(querySuffixes, explicitAddressSuffixes(c.title)),
   );
   if (exact.length === 1) return { kind: "exact", candidate: exact[0] };
   if (exact.length > 1) return { kind: "ambiguous", candidates };
   const containment = candidates.filter((c) =>
+    c.level !== 0 &&
     isSafeContainment(
       q,
       normalizeAddressForMatch(c.title),
@@ -427,11 +435,14 @@ function parseGeocodeResponseInner(
     return fail("parse", "CSIS geocoding response was not a <results> XML document");
   }
   const geodetic = singletonText(root, "geodetic");
-  if (geodetic !== undefined && geodetic !== "" && geodetic !== "wgs1984") {
+  if (geodetic !== "wgs1984") {
     return fail("parse", "CSIS geocoding response geodetic is not wgs1984");
   }
   const iConfText = singletonText(root, "iConf");
-  const confidence = parseStrictDecimal(iConfText);
+  const confidence =
+    iConfText !== undefined && /^-?\d+$/.test(iConfText)
+      ? Number(iConfText)
+      : NaN;
   if (confidence !== 3 && confidence !== 4 && confidence !== 5) {
     return fail("parse", "CSIS geocoding response has missing/invalid iConf");
   }
@@ -443,6 +454,7 @@ function parseGeocodeResponseInner(
   }
   const candidates: GeocodeCandidate[] = [];
   const seen = new Set<string>();
+  let coordinateUnknown = 0;
   for (const block of blocks) {
     const address = singletonText(block, "address");
     const lonText = singletonText(block, "longitude");
@@ -452,17 +464,25 @@ function parseGeocodeResponseInner(
     const title = address.split("/").map((part) => part.trim()).filter(Boolean).join("");
     const lon = parseStrictDecimal(lonText);
     const lat = parseStrictDecimal(latText);
+    let level: number | undefined;
+    if (iLvlText !== undefined && iLvlText !== "") {
+      if (!/^-?\d+$/.test(iLvlText)) continue;
+      level = Number(iLvlText);
+      if (level < -1 || level > 8) continue;
+      if (level === -1) {
+        // Official 座標不明: the candidate exists but has no usable
+        // coordinate. Never list it as one; count it so an all-(-1)
+        // response is an explicit not-found, not a parse error.
+        coordinateUnknown++;
+        continue;
+      }
+    }
     if (
       title.length === 0 ||
       !Number.isFinite(lat) || !Number.isFinite(lon) ||
       !isJapanCoordinate(lat, lon)
     ) {
       continue;
-    }
-    let level: number | undefined;
-    if (iLvlText !== undefined && iLvlText !== "") {
-      level = parseStrictDecimal(iLvlText);
-      if (!Number.isInteger(level) || level < 1 || level > 8) continue;
     }
     const candidate: GeocodeCandidate = {
       title, lat, lon, ...(level !== undefined ? { level } : {}),
@@ -473,14 +493,25 @@ function parseGeocodeResponseInner(
     candidates.push(candidate);
   }
   if (candidates.length === 0) {
+    if (coordinateUnknown > 0) {
+      return fail(
+        "not-found",
+        "CSIS geocoding candidate exists but its coordinate is unknown (iLvl=-1)",
+      );
+    }
     return fail("parse", "CSIS geocoding response contained no usable candidate");
   }
+  const levelCaution = candidates.some((c) => c.level === 0)
+    ? "候補の住所レベルが不明です（CSIS iLvl=0）。自動採用せず、候補を確認してください。"
+    : coordinateUnknown > 0
+      ? "座標不明の候補（CSIS iLvl=-1）は座標として表示していません。"
+      : undefined;
   const caution =
     confidence === 3
       ? "住所の一部（下位の地名・番地など）が一致していない可能性があります（CSIS iConf=3）。候補を確認してください。"
       : confidence === 4
         ? "同名の候補があり曖昧です（CSIS iConf=4）。先頭候補を無条件に採用せず、候補を確認してください。"
-        : undefined;
+        : levelCaution;
   return ok(
     {
       query,

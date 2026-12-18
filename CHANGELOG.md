@@ -10,6 +10,12 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 
 ### 追加
 
+- Q-01スライス81: CSIS iLvl=0（レベル不明、公式値）を候補として
+  保持しつつ自動採用禁止＋注意表示、iLvl=-1（座標不明）は
+  座標として出さず全件なら明示not-found。iConf/iLvlは整数表記
+  のみ、geodetic=wgs1984必須化。converted要素・通常レベルは
+  従来どおり。
+
 - Q-01スライス80: J-SHIS応答の封筒検証（FeatureCollection・
   EPSG:4326・Feature・照会点を含む250mメッシュPolygon・
   meshcode形式・metaData.meshcode必須一致）を追加し、確率を
