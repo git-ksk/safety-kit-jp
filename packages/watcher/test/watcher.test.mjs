@@ -2242,6 +2242,31 @@ test("Q-01 slice 65: a throwing log() never crashes the cycle or loop", async ()
   assert.match(lines.join("\n"), /invalid configuration/);
 });
 
+test("Q-01 slice 66: fetchDeadlineMs above the setTimeout ceiling is rejected", async () => {
+  let fetched = 0;
+  const fetchWarnings = async () => { fetched++; return okWarnings([])(); };
+  // 2^31 ms would overflow setTimeout into a ~1ms deadline and fail
+  // every source; reject it as configuration before fetching.
+  for (const fetchDeadlineMs of [2_147_483_648, 99_999_999_999]) {
+    const outcome = await pollOnce({
+      prev: null, sinks: [], log: () => {}, fetchDeadlineMs,
+      fetchWarnings, fetchQuakes: okQuakes([]),
+    });
+    assert.equal(outcome.status, "fetch-failed");
+    assert.match(outcome.errors.join("\n"), /fetchDeadlineMs must be/);
+  }
+  assert.equal(fetched, 0);
+  // The ceiling itself, and ordinary values, still work as before.
+  for (const fetchDeadlineMs of [2_147_483_647, 30_000]) {
+    const outcome = await pollOnce({
+      prev: null, sinks: [], log: () => {}, fetchDeadlineMs,
+      fetchWarnings, fetchQuakes: okQuakes([]),
+    });
+    assert.equal(outcome.status, "ok");
+  }
+  assert.equal(fetched, 2);
+});
+
 test("poll and test notification reject duplicate sink identities before side effects", async () => {
   const prev = snapshotState([heavyRain], [quake1]);
   let fetched = 0;

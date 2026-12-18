@@ -6688,9 +6688,13 @@ function validatePollOptions(options: PollOptions): string | null {
     options.fetchDeadlineMs !== undefined &&
     (typeof options.fetchDeadlineMs !== "number" ||
       !Number.isFinite(options.fetchDeadlineMs) ||
-      options.fetchDeadlineMs <= 0)
+      options.fetchDeadlineMs <= 0 ||
+      // Above the setTimeout ceiling (2^31-1 ms) Node fires the
+      // deadline after ~1ms instead, failing every source in the
+      // cycle -- the opposite of the generous deadline intended.
+      options.fetchDeadlineMs > 2_147_483_647)
   ) {
-    return `fetchDeadlineMs must be a positive finite number, got ${options.fetchDeadlineMs}`;
+    return `fetchDeadlineMs must be a positive finite number of at most 2147483647, got ${options.fetchDeadlineMs}`;
   }
   if (options.lang !== undefined && !isWarningLocale(options.lang)) {
     return `lang must be one of ja | easy | en, got ${String(options.lang)}`;
