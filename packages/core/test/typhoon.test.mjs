@@ -729,3 +729,13 @@ test("foreign-namespace header slots fail closed; alias and training unchanged",
       '<x:InfoType xmlns:x="urn:foreign">取消</x:InfoType>');
   assert.equal(parseTyphoonBulletin(training, url60).ok, true);
 });
+
+test("a status in another namespace cannot be treated as a drill", () => {
+  const original = bulletinXml();
+  const doc = original.replace(/<Control(\s|>)/, '<Control xmlns:other="urn:example:other"$1')
+    .replace("<Status>通常</Status>", "<other:Status>訓練</other:Status>");
+  assert.notEqual(doc, original);
+  const res = parseTyphoonBulletin(doc, url60);
+  assert.equal(res.ok, false);
+  assert.equal(res.error.code, "typhoon-identity-unverified");
+});

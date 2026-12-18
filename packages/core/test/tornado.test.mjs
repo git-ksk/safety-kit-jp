@@ -232,3 +232,12 @@ test("foreign-namespace header slots fail closed; alias and training unchanged",
     '<x:InfoType xmlns:x="urn:foreign">発表</x:InfoType>');
   assert.equal(readTornadoBulletin(training, source(), now).data, null);
 });
+
+test("a status in another namespace cannot be treated as a drill", () => {
+  const original = sample();
+  const doc = original.replace(/<Control(\s|>)/, '<Control xmlns:other="urn:example:other"$1')
+    .replace("<Status>通常</Status>", "<other:Status>訓練</other:Status>");
+  assert.notEqual(doc, original);
+  const res = readTornadoBulletin(doc, source(), now);
+  assert.equal(res.ok, false);
+});

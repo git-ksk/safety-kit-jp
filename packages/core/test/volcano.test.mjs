@@ -203,3 +203,10 @@ test("foreign-namespace header slots fail closed; alias and exercise unchanged",
   const exercise = foreign.replace("<Status>通常", "<Status>訓練");
   assert.deepEqual(parseVolcanoBulletin(exercise), { status: "exercise" });
 });
+
+test("VFVO50 does not count an unqualified status as a drill", () => {
+  const doc = source.replace(/<Control(\s|>)/, '<Control xmlns:other="urn:example:other"$1')
+    .replace("<Status>通常</Status>", "<other:Status>訓練</other:Status>");
+  assert.notEqual(doc, source);
+  assert.throws(() => parseVolcanoBulletin(doc), /Control\/Status/);
+});

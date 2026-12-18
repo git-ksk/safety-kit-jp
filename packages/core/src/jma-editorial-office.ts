@@ -45,8 +45,8 @@ function namespace(name: string, scopes: RecordNode[]): string | null | undefine
   return prefix === undefined ? null : undefined;
 }
 
-function singleOffice(
-  name: "EditorialOffice" | "PublishingOffice",
+function qualifiedText(
+  name: "EditorialOffice" | "PublishingOffice" | "Status" | "InfoType",
   metadata: RecordNode,
   root: RecordNode,
   ns: string | null,
@@ -66,8 +66,11 @@ function singleOffice(
 }
 
 const CONTROL_SLOTS = new Set([
-  "Title", "DateTime", "Status", "EditorialOffice", "PublishingOffice",
+  // Office fields are validated independently as required scalars.
+  "Title", "DateTime", "Status",
 ]);
+const CLASS_CONTROL = new Set(["Title"]);
+const CLASS_HEAD = new Set(["Title", "InfoType", "InfoKind", "InfoKindVersion", "Headline"]);
 const HEAD_SLOTS = new Set([
   "Title", "ReportDateTime", "TargetDateTime", "ValidDateTime",
   "TargetDuration", "TargetDTDubious", "EventID", "InfoType", "Serial",
@@ -84,21 +87,23 @@ function slotsQualified(
   parent: RecordNode, root: RecordNode,
   slots: Set<string>, expected: string | null,
 ): boolean {
+  const seen = new Set<string>();
   for (const [name, value] of Object.entries(parent)) {
-    if (name.startsWith("@_") || !slots.has(name.split(":").at(-1)!)) continue;
-    for (const item of Array.isArray(value) ? value : [value]) {
-      const element = record(item);
-      const scopes = element ? [element, parent, root] : [parent, root];
-      if (namespace(name, scopes) !== expected) return false;
-    }
+    const localName = name.split(":").at(-1)!;
+    if (name.startsWith("@_") || !slots.has(localName)) continue;
+    if (seen.has(localName) || Array.isArray(value)) return false;
+    seen.add(localName);
+    const element = record(value);
+    const scopes = element ? [element, parent, root] : [parent, root];
+    if (namespace(name, scopes) !== expected) return false;
   }
   return true;
 }
 
-/** Extract the two qualified Control office values in one pass. */
+/** Validate the header and extract qualified Control text in one pass. */
 export function readJmaControlOffices(
   xml: string,
-): { editorial?: string; publishing?: string; headerQualified: boolean } {
+): { editorial?: string; publishing?: string; status?: string; infoType?: string; headerQualified: boolean; classificationQualified?: boolean } {
   try {
     const parsed = record(parseBulletinXml(qualifiedParser, xml));
     const report = parsed && singleChild(parsed, "Report");
@@ -112,14 +117,20 @@ export function readJmaControlOffices(
     const head = singleChild(root, "Head");
     const headRecord = record(head?.value);
     const headNs = ns === null ? null : INFORMATION_BASIS;
-    const headerQualified = !!head && !!headRecord &&
-      namespace(head.name, [headRecord, root]) === headNs &&
+    const qualifiedHead = head && headRecord &&
+      namespace(head.name, [headRecord, root]) === headNs ? headRecord : undefined;
+    const headerQualified = !!qualifiedHead &&
       slotsQualified(metadata, root, CONTROL_SLOTS, ns) &&
-      slotsQualified(headRecord, root, HEAD_SLOTS, headNs);
+      slotsQualified(qualifiedHead, root, HEAD_SLOTS, headNs);
     return {
-      editorial: singleOffice("EditorialOffice", metadata, root, ns),
-      publishing: singleOffice("PublishingOffice", metadata, root, ns),
+      editorial: qualifiedText("EditorialOffice", metadata, root, ns),
+      publishing: qualifiedText("PublishingOffice", metadata, root, ns),
+      status: qualifiedText("Status", metadata, root, ns),
+      infoType: qualifiedHead ? qualifiedText("InfoType", qualifiedHead, root, headNs) : undefined,
       headerQualified,
+      classificationQualified: !!qualifiedHead &&
+        slotsQualified(metadata, root, CLASS_CONTROL, ns) &&
+        slotsQualified(qualifiedHead, root, CLASS_HEAD, headNs),
     };
   } catch {
     return { headerQualified: false };

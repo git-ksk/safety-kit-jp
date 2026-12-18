@@ -257,6 +257,8 @@ export function readRiverFloodBulletin(
   try {
     const report = parser.parse(xml)?.Report;
     const control = report?.Control;
+    const offices = readJmaControlOffices(xml);
+    if (!offices.status || offices.status !== control?.Status) return bad("unverified JMA river-flood Control/Status");
     if (control?.Status === "訓練" || control?.Status === "試験") {
       return ok(null, source);
     }
@@ -297,7 +299,6 @@ export function readRiverFloodBulletin(
     // unproven, including for a headline-only cancellation. Office
     // names vary (local offices, joint publication) and are kept
     // verbatim; only the qualified single-text form is required.
-    const offices = readJmaControlOffices(xml);
     const editorialOffice = offices.editorial;
     const publishingOffice = offices.publishing;
     if (!offices.headerQualified || !iso(control.DateTime) || !editorialOffice || !publishingOffice) {

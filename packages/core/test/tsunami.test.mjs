@@ -710,7 +710,8 @@ test("B3: malformed operational Serial and false EventID delimiters are unknown"
     const res = parseTsunamiBulletin(
       bulletin.replace("<Serial></Serial>", serial), BULLETIN_URL);
     assert.equal(res.ok, false);
-    assert.match(res.error.message, /carries a Serial/);
+    if ((serial.match(/<Serial[\/>]/g) ?? []).length > 1) assert.equal(res.error.code, "tsunami-identity-unverified");
+    else assert.match(res.error.message, /carries a Serial/);
   }
   for (const eventIdXml of [
     "<EventID>20261209000100<Unrelated/></EventID>",
@@ -719,7 +720,8 @@ test("B3: malformed operational Serial and false EventID delimiters are unknown"
     const res = parseTsunamiBulletin(
       bulletin.replace(/<EventID>[^<]+<\/EventID>/, eventIdXml), BULLETIN_URL);
     assert.equal(res.ok, false);
-    assert.match(res.error.message, /14-digit/);
+    if ((eventIdXml.match(/<EventID>/g) ?? []).length > 1) assert.equal(res.error.code, "tsunami-identity-unverified");
+    else assert.match(res.error.message, /14-digit/);
   }
   const eventIds = ["20261209000000", "20261209010000"];
   const res = parseTsunamiBulletin(
@@ -1014,4 +1016,19 @@ test("foreign-namespace header slots fail closed; alias and training unchanged",
     .replace("<InfoType>取消</InfoType>",
       '<x:InfoType xmlns:x="urn:foreign">取消</x:InfoType>');
   assert.equal(parseTsunamiBulletin(training, BULLETIN_URL).ok, true);
+});
+
+test("a status in another namespace cannot be treated as a drill", () => {
+  const original = bulletinXml();
+  const doc = original.replace(/<Control(\s|>)/, '<Control xmlns:other="urn:example:other"$1')
+    .replace("<Status>通常</Status>", "<other:Status>訓練</other:Status>");
+  assert.notEqual(doc, original);
+  const res = parseTsunamiBulletin(doc, BULLETIN_URL);
+  assert.equal(res.ok, false);
+  assert.equal(res.error.code, "tsunami-identity-unverified");
+  const unknownStatus = original.replace("<Status>通常</Status>", "<Status>不明</Status>");
+  assert.notEqual(unknownStatus, original);
+  const unknown = parseTsunamiBulletin(unknownStatus, BULLETIN_URL);
+  assert.equal(unknown.ok, false);
+  assert.equal(unknown.error.code, "tsunami-identity-unverified");
 });

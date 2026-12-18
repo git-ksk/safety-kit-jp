@@ -391,6 +391,12 @@ export function parseTyphoonBulletin(
   const report = doc?.Report;
   if (!report) return fail("JMA typhoon bulletin had no Report element");
   const status = report?.Control?.Status;
+  const offices = readJmaControlOffices(xml);
+  if (!offices.status || offices.status !== status ||
+      (status === "通常" && !offices.headerQualified)) {
+    return fail("JMA typhoon bulletin Control/Status or operational " +
+      "header namespaces are unverified", "typhoon-identity-unverified");
+  }
   // If operational status is unknown, this document may be a withdrawal.
   // A recognized drill/test cannot invalidate the operational series.
   const identityHold = status === "訓練" || status === "試験"
@@ -430,7 +436,6 @@ export function parseTyphoonBulletin(
   const operational = status === "通常";
   // JMA row 10: the 5-day bulletin has one office, 気象庁本庁.
   // A rejection must not imply that an existing cyclone has ended.
-  const offices = operational ? readJmaControlOffices(xml) : { headerQualified: false };
   if (operational && !isJmaEditorialOffice(offices.editorial)) {
     return fail(
       "JMA typhoon bulletin Control/EditorialOffice is not one " +
@@ -445,14 +450,6 @@ export function parseTyphoonBulletin(
     return fail(
       "JMA typhoon bulletin Control/PublishingOffice is not one " +
         "non-empty qualified scalar; refusing to group or cancel a cyclone " +
-        "whose issuing identity is unproven",
-      "typhoon-identity-unverified",
-    );
-  }
-  if (operational && !offices.headerQualified) {
-    return fail(
-      "JMA typhoon bulletin Control/Head identity fields are not in " +
-        "their official namespaces; refusing to group or cancel a cyclone " +
         "whose issuing identity is unproven",
       "typhoon-identity-unverified",
     );

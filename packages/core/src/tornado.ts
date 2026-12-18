@@ -75,6 +75,8 @@ export function readTornadoBulletin(
   try {
     const report = parser.parse(xml)?.Report;
     const control = report?.Control;
+    const offices = readJmaControlOffices(xml);
+    if (!offices.status || offices.status !== control?.Status) return bad("unverified JMA tornado Control/Status");
     if (control?.Status === "訓練" || control?.Status === "試験") return ok(null, source);
     if (control?.Status !== "通常") return bad("unknown JMA tornado data status");
     const head = report?.Head;
@@ -108,7 +110,6 @@ export function readTornadoBulletin(
     // Row 19 prescribes both offices; a missing, empty, duplicated,
     // non-scalar, or wrong-namespace one leaves the issuing
     // identity unproven. Names are kept verbatim, not allowlisted.
-    const offices = readJmaControlOffices(xml);
     if (!iso(sent) || !sent.endsWith("Z") || Date.parse(sent) > nowMs ||
         !offices.headerQualified || !offices.editorial || !offices.publishing ||
         !iso(head.TargetDateTime) ||

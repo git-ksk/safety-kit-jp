@@ -1750,3 +1750,18 @@ test("foreign-namespace header slots fail closed; qualified alias passes", () =>
     assert.equal(res.error.code, "warnings-identity-unverified");
   }
 });
+
+test("a status in another namespace cannot be treated as a drill", () => {
+  const original = readFileSync(join(here, "fixtures", "warning-bulletin.xml"), "utf8");
+  const doc = original.replace(/<Control(\s|>)/, '<Control xmlns:other="urn:example:other"$1')
+    .replace("<Status>通常</Status>", "<other:Status>訓練</other:Status>");
+  assert.notEqual(doc, original);
+  const res = parseWarningBulletin(doc, "https://example.invalid/bulletin.xml");
+  assert.equal(res.ok, false);
+  assert.equal(res.error.code, "warnings-identity-unverified");
+  const unknownStatus = original.replace("<Status>通常</Status>", "<Status>不明</Status>");
+  assert.notEqual(unknownStatus, original);
+  const unknown = parseWarningBulletin(unknownStatus, "https://example.invalid/bulletin.xml");
+  assert.equal(unknown.ok, false);
+  assert.equal(unknown.error.code, "warnings-identity-unverified");
+});

@@ -347,6 +347,14 @@ export function parseTsunamiBulletin(
   const report = doc?.Report;
   if (!report)
     return err("parse", "JMA tsunami bulletin had no Report element", source);
+  const offices = readJmaControlOffices(xml);
+  const status = scalarText(report?.Control?.Status);
+  if (!offices.status || offices.status !== status ||
+      (status !== "通常" && status !== "訓練" && status !== "試験") ||
+      (status === "通常" && !offices.headerQualified)) {
+    return err("parse", "JMA tsunami bulletin Control/Status or operational " +
+      "header namespaces are unverified", source, "tsunami-identity-unverified");
+  }
   const infoKind = scalarText(report?.Head?.InfoKind);
   if (infoKind !== "津波警報・注意報・予報") {
     return err(
@@ -356,7 +364,6 @@ export function parseTsunamiBulletin(
       source,
     );
   }
-  const status = scalarText(report?.Control?.Status);
   const infoType = scalarText(report?.Head?.InfoType);
   if (!status) {
     return err(
@@ -379,7 +386,6 @@ export function parseTsunamiBulletin(
   const operational = status === "通常";
   // JMA row 39 permits Tokyo and Osaka; an office transition is
   // legitimate and does not change the tsunami event identity.
-  const offices = operational ? readJmaControlOffices(xml) : { headerQualified: false };
   if (operational && !isJmaEditorialOffice(offices.editorial, true)) {
     return err(
       "parse",
@@ -397,16 +403,6 @@ export function parseTsunamiBulletin(
       "parse",
       "JMA tsunami bulletin Control/PublishingOffice is not one " +
         "non-empty qualified scalar; refusing to present it as tsunami " +
-        "information",
-      source,
-      "tsunami-identity-unverified",
-    );
-  }
-  if (operational && !offices.headerQualified) {
-    return err(
-      "parse",
-      "JMA tsunami bulletin Control/Head identity fields are not in " +
-        "their official namespaces; refusing to present it as tsunami " +
         "information",
       source,
       "tsunami-identity-unverified",

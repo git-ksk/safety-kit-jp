@@ -485,3 +485,52 @@ test('foreign-namespace header slots fail closed in both generations', () => {
     assert.equal(parse(training).data.kind, 'non-operational');
   }
 });
+
+test('both record-rain formats accept one qualified InfoType, not contradictory aliases', () => {
+  const oldSrc = { ...source, url: source.url.replace('VPBS50', 'VPOA50') };
+  const alias = '<h:InfoType xmlns:h="http://xml.kishou.go.jp/jmaxml1/informationBasis1/">取消</h:InfoType>';
+  const plain = '<InfoType>発表</InfoType>';
+  for (const [doc, parse] of [
+    [xml, result],
+    [legacy, (input) => readLegacyShortHeavyRainBulletin(input, oldSrc, now)],
+  ]) {
+    assert.ok(doc.includes(plain));
+    assert.equal(parse(doc.replace(plain, alias)).data?.kind, 'cancellation');
+    for (const padded of [alias.replace('取消<', '取消&#x20;<'), '<InfoType>&#x20;取消</InfoType>']) {
+      assert.equal(parse(doc.replace(plain, padded)).ok, false);
+    }
+    for (const both of [alias + plain, plain + alias]) {
+      assert.equal(parse(doc.replace(plain, both)).ok, false);
+    }
+    const unverified = doc.replace(/<Control(\s|>)/, '<Control xmlns:other="urn:example:other"$1')
+      .replace("<Status>通常</Status>", '<other:Status>訓練</other:Status>');
+    assert.notEqual(unverified, doc);
+    assert.equal(parse(unverified).ok, false);
+  }
+});
+
+test('a correctly prefixed VPBS50 Headline still participates in rain subtype matching', () => {
+  const otherTitle = xml.replace('記録的短時間大雨', '線状降水帯発生');
+  assert.equal(result(otherTitle).ok, false);
+  const alias = otherTitle.replace('<Headline>', '<h:Headline xmlns:h="http://xml.kishou.go.jp/jmaxml1/informationBasis1/">')
+    .replace('</Headline>', '</h:Headline>');
+  assert.notEqual(otherTitle, alias);
+  assert.equal(result(alias).ok, false);
+  const other = alias.replace('記録雨', '線状降水帯');
+  assert.equal(result(other).data?.kind, 'not-record-short-heavy-rain');
+  for (const type of ['', '<InfoType>不明</InfoType>', '<InfoType>取消&#x20;</InfoType>']) {
+    assert.equal(result(other.replace('<InfoType>発表</InfoType>', type)).ok, false);
+  }
+});
+
+test('localized Headline recognition does not broaden valid publication payloads', () => {
+  const aliasHeading = (doc) => doc
+    .replace('<Headline>', '<h:Headline xmlns:h="http://xml.kishou.go.jp/jmaxml1/informationBasis1/">')
+    .replace('</Headline>', '</h:Headline>');
+  const oldSrc = { ...source, url: source.url.replace('VPBS50', 'VPOA50') };
+  assert.notEqual(aliasHeading(xml), xml);
+  assert.notEqual(aliasHeading(legacy), legacy);
+  assert.equal(result(aliasHeading(xml)).ok, false);
+  assert.equal(readLegacyShortHeavyRainBulletin(aliasHeading(legacy), oldSrc, now).ok, false);
+  assert.equal(result(aliasHeading(xml).replace('<InfoType>発表</InfoType>', '<InfoType>取消</InfoType>')).data?.kind, 'cancellation');
+});
