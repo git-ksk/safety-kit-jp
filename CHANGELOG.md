@@ -10,6 +10,14 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 
 ### 追加
 
+- Q-01スライス75: 記録的短時間大雨の取得
+  （getShortHeavyRainBulletins）の入口検証を他のcore取得関数と
+  同水準に統一。null optionsはTypeErrorでなくinvalid-input、
+  非関数fetchFn・非有限nowMsは取得前に拒否（従来は通信／解析
+  エラーに誤分類され、対象電文がないフィードでは不正な基準時刻
+  でも「対象電文なし」の正常結果になっていた）。正常な呼び出し・
+  省略時は従来どおり。合成回帰試験を追加。
+
 - Q-01スライス74: 竜巻電文取得（getTornadoBulletins）の入口検証を
   他のcore取得関数と同水準に統一。null optionsはTypeErrorでなく
   invalid-input、非関数fetchFn・非有限nowMsは取得前に拒否（従来は

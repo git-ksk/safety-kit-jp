@@ -621,3 +621,31 @@ test("another VPBS50 subtype does not inspect Body-only attributes", () => {
   assert.equal(result(decorated).data?.kind, "not-record-short-heavy-rain");
   assert.equal(result(decorated.replace("線状降水帯発生", "記録的短時間大雨").replace("線状降水帯", "記録雨")).ok, false);
 });
+
+// Q-01 slice 75: entry-point validation, same level as
+// getTornadoBulletins (slice 74). Invalid options are
+// invalid-input before any fetch; a valid empty sample and
+// omitted options behave as before.
+test("invalid options are rejected before fetching; valid sample unchanged", async () => {
+  let calls = 0;
+  const atom = '<feed><entry><title>気象情報</title><updated>' + source.retrievedAt +
+    '</updated><link href="https://www.data.jma.go.jp/developer/xml/data/other.xml"/></entry></feed>';
+  const fetchFn = async () => { calls++; return new Response(atom); };
+  for (const bad of [
+    null, "options", 42,
+    { fetchFn: "x" }, { fetchFn: null },
+    { nowMs: NaN, fetchFn }, { nowMs: Infinity, fetchFn },
+    { nowMs: null, fetchFn }, { nowMs: "now", fetchFn },
+  ]) {
+    const r = await getShortHeavyRainBulletins(bad);
+    assert.equal(r.ok, false, JSON.stringify(bad));
+    assert.equal(r.error.kind, "invalid-input", JSON.stringify(bad));
+  }
+  assert.equal(calls, 0);
+  for (const good of [{ nowMs: now, fetchFn }, { fetchFn }]) {
+    const r = await getShortHeavyRainBulletins(good);
+    assert.equal(r.ok, true);
+    assert.equal(r.data.state, "no-supported-bulletin-in-feed");
+  }
+  assert.equal(calls, 2);
+});
