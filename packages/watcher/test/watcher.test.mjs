@@ -1211,6 +1211,13 @@ test("pollOnce: pending gives up after max attempts, stale and unconfigured hand
   assert.equal(malformed([pendingEntry({ firstFailedAt: "not-a-date" })]), false);
   assert.equal(malformed("nope"), false);
   assert.equal(malformed([pendingEntry()]), true);
+  // Duplicate outbox identities are never written (enqueue dedupes);
+  // retrying both copies would deliver the same notice twice.
+  assert.equal(malformed([pendingEntry(), pendingEntry()]), false);
+  // A distinct title is a distinct notification and stays valid.
+  const other = pendingEntry();
+  other.event = { ...other.event, title: "別の通知" };
+  assert.equal(malformed([pendingEntry(), other]), true);
 });
 
 test("pollOnce: dry-run does not retry pending notifications", async () => {

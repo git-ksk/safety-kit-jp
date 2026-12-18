@@ -5951,6 +5951,14 @@ export function parseState(text: string): Result<WatchState> {
       "short-heavy-rain",
       "volcano",
     ]);
+    // The outbox never holds two copies of one notification: the
+    // enqueue path dedupes on sink + destination + kind + key +
+    // occurredAt + title + transition generation. A duplicated
+    // identity in the state file is corrupt; retrying both copies
+    // would deliver the same notification (including a cleared
+    // notice) twice. Distinct generations / destinations / titles
+    // are distinct notifications and stay valid.
+    const pendingIdentities = new Set<string>();
     for (const [i, p] of s.pending.entries()) {
       const entry = p as Partial<PendingNotification> | null;
       const event = entry?.event as Partial<WatchEvent> | undefined;
@@ -6023,6 +6031,22 @@ export function parseState(text: string): Result<WatchState> {
       ) {
         return err("parse", `state file pending entry ${i} is malformed`);
       }
+      const identity = JSON.stringify([
+        entry.sink,
+        entry.sinkDestinationId ?? null,
+        event.kind,
+        event.key,
+        event.occurredAt ?? null,
+        event.title,
+        entry.transition?.generation ?? null,
+      ]);
+      if (pendingIdentities.has(identity)) {
+        return err(
+          "parse",
+          `state file pending entry ${i} duplicates an earlier entry`,
+        );
+      }
+      pendingIdentities.add(identity);
     }
   }
   return ok(s as WatchState, {
