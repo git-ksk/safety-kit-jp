@@ -88,3 +88,48 @@ test("palette parser distinguishes inherited and explicit dark colors", () => {
   assert.throws(() => cssVars("--border: rgb(17 17 17);"), /unsupported static color/);
   assert.throws(() => cssVars("--border: #fff; --border: #111;"), /duplicate palette/);
 });
+
+test("Q-07 slice 3: document structure keeps names, labels and zoom", () => {
+  // Language and zoom: screen readers need the page language, and
+  // pinch zoom must stay available for low-vision users (WCAG 1.4.4).
+  assert.match(html, /<html lang="ja">/);
+  const viewport = html.match(/<meta name="viewport" content="([^"]*)">/)[1];
+  assert.doesNotMatch(viewport, /maximum-scale|user-scalable\s*=\s*no/);
+
+  // Exactly one h1 and heading levels never skip upward, so the
+  // heading outline stays navigable.
+  const levels = [...html.matchAll(/<h([1-6])[\s>]/g)].map((m) => Number(m[1]));
+  assert.equal(levels.filter((level) => level === 1).length, 1);
+  for (let i = 1; i < levels.length; i += 1) {
+    assert.ok(levels[i] <= levels[i - 1] + 1, `h${levels[i - 1]} -> h${levels[i]}`);
+  }
+
+  // Ids are unique and every aria-labelledby target exists.
+  const ids = [...html.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]);
+  assert.equal(new Set(ids).size, ids.length, "duplicate id");
+  for (const match of html.matchAll(/aria-labelledby="([^"]+)"/g)) {
+    for (const target of match[1].split(/\s+/)) {
+      assert.ok(ids.includes(target), `aria-labelledby target ${target}`);
+    }
+  }
+
+  // Every form control present in the markup (derived, not a fixed
+  // list, so new controls cannot slip in unlabelled) has a label.
+  const labelFors = new Set(
+    [...html.matchAll(/<label[^>]*\sfor="([^"]+)"/g)].map((m) => m[1]),
+  );
+  const controls = [...html.matchAll(/<(?:input|select|textarea)\b[^>]*\sid="([^"]+)"/g)]
+    .map((m) => m[1]);
+  assert.ok(controls.length >= 10, "expected the search controls");
+  for (const id of controls) {
+    assert.ok(labelFors.has(id), `unlabelled control #${id}`);
+  }
+
+  // Buttons and links carry a non-empty accessible name in text.
+  for (const match of html.matchAll(/<button\b[^>]*>([\s\S]*?)<\/button>/g)) {
+    assert.ok(match[1].replace(/<[^>]*>/g, "").trim().length > 0, "empty button");
+  }
+  for (const match of html.matchAll(/<a\b[^>]*>([\s\S]*?)<\/a>/g)) {
+    assert.ok(match[1].replace(/<[^>]*>/g, "").trim().length > 0, "empty link");
+  }
+});
