@@ -124,13 +124,27 @@ export function parseElevationResponse(
       "GSI elevation response had no finite numeric elevation",
     );
   }
+  // Japan's land elevation spans a few meters below sea level to
+  // Mt. Fuji (3776m). A generous -500..4500m bound still refuses
+  // sentinel-like or unit-confused values instead of displaying
+  // them as a real elevation.
+  if (elevation < -500 || elevation > 4500) {
+    return fail(
+      "parse",
+      "GSI elevation response elevation was outside the plausible range",
+    );
+  }
   if (typeof hsrc !== "string" || hsrc.trim().length === 0) {
     return fail(
       "parse",
       "GSI elevation response had no hsrc",
     );
   }
-  if (/[\u0000-\u001f\u007f-\u009f]/u.test(hsrc.trim())) {
+  if (
+    hsrc.trim().length > 64 ||
+    /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/u
+      .test(hsrc.trim())
+  ) {
     return fail(
       "parse",
       "GSI elevation response hsrc contained control characters",

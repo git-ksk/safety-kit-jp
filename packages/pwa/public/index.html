@@ -2,6 +2,8 @@
 <html lang="ja">
 <head>
   <meta charset="utf-8">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https://geocode.csis.u-tokyo.ac.jp https://disaportaldata.gsi.go.jp; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="同梱の指定緊急避難場所・指定避難所データを端末に保存し、通信が落ちても近くの避難場所を検索できるオフラインPWA（safety-kit-jp）">
   <meta name="theme-color" content="#0b6e4f">
@@ -12,6 +14,7 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <a class="skip-link" href="#main">検索へスキップ</a>
   <header>
     <h1>避難場所検索（オフライン対応）</h1>
     <p class="lead">
@@ -27,7 +30,7 @@
     <p id="net-status" class="net-status" role="status">接続状態を確認中…</p>
   </header>
 
-  <main>
+  <main id="main" tabindex="-1">
     <section aria-labelledby="search-heading">
       <h2 id="search-heading">検索</h2>
 

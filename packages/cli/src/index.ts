@@ -2164,6 +2164,15 @@ export async function main(
     if (json) return emitJsonResult(res, coords);
     if (!res.ok) return failResult(res, false, quiet);
     console.log(`座標 (${lat}, ${lon}) のハザード判定（公表レイヤーの着色）:`);
+    if (res.data.summary.unknownLayers.length > 0) {
+      const names = res.data.layers
+        .filter((l) => res.data.summary.unknownLayers.includes(l.layer))
+        .map((l) => l.labelJa)
+        .join("、");
+      console.log(
+        `注意: ${res.data.summary.judgedLayers.length === 0 ? "全レイヤー" : "一部レイヤー"}は判定できませんでした（不明であり、安全を意味しません）: ${names}`,
+      );
+    }
     for (const l of res.data.layers) {
       const rgba = l.rgba
         ? ` RGBA(${l.rgba.r},${l.rgba.g},${l.rgba.b},${l.rgba.a})`
@@ -2173,8 +2182,11 @@ export async function main(
         ? ` 想定浸水深の目安: ${l.depthBand.labelJa}`
         : "";
       const zone = l.zone ? ` 区域区分: ${l.zone.labelJa}` : "";
+      const freshness = l.tileFetchedAt
+        ? ` [タイル取得: ${l.tileFetchedAt}${l.tileFromCache ? "（キャッシュ）" : ""}]`
+        : "";
       console.log(
-        `- ${l.labelJa}: ${HAZARD_STATUS_LABELS[l.status]}${depth}${zone}${rgba}${error}`,
+        `- ${l.labelJa}: ${HAZARD_STATUS_LABELS[l.status]}${depth}${zone}${rgba}${error}${freshness}`,
       );
     }
     console.log(res.data.disclaimer);

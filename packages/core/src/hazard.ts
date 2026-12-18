@@ -844,6 +844,20 @@ export interface HazardAtPoint {
   inlandFloodIncluded: boolean;
   /** Coverage / 未判定 notice for the inland-flood layer; always present */
   inlandFloodNotice: string;
+  /**
+   * Machine-readable aggregate so callers never have to recount
+   * `layers` to notice a partial unknown: `unknownLayers` are the
+   * requested layers that could not be judged (no-tile or error —
+   * unknown, never safe), `judgedLayers` the rest.
+   * `partialUnknown` is true when at least one layer was judged
+   * and at least one is unknown. All requested layers are unknown
+   * when judgedLayers is empty and unknownLayers is non-empty.
+   */
+  summary: {
+    judgedLayers: HazardLayerId[];
+    unknownLayers: HazardLayerId[];
+    partialUnknown: boolean;
+  };
   disclaimer: string;
 }
 
@@ -940,10 +954,10 @@ export class HazardTileCache {
   get(key: string): HazardTileCacheEntry | undefined {
     const entry = this.entries.get(key);
     if (!entry) return undefined;
-    if (
-      this.ttlMs !== null &&
-      this.nowMs() - entry.fetchedAtMs >= this.ttlMs
-    ) {
+    const ageMs = this.nowMs() - entry.fetchedAtMs;
+    // A future-dated entry (clock skew / tampered cache) must not
+    // look fresh forever: treat it as expired and refetch.
+    if (ageMs < 0 || (this.ttlMs !== null && ageMs >= this.ttlMs)) {
       this.entries.delete(key);
       return undefined;
     }
@@ -957,6 +971,7 @@ export class HazardTileCache {
 
   set(key: string, entry: HazardTileCacheEntry): void {
     if (!Number.isFinite(entry.fetchedAtMs)) return;
+    if (entry.fetchedAtMs > this.nowMs()) return;
     this.entries.delete(key);
     this.entries.set(
       key,
@@ -1246,6 +1261,19 @@ export async function getHazardAt(
       landslideNotice,
       inlandFloodIncluded,
       inlandFloodNotice,
+      summary: {
+        judgedLayers: layers
+          .filter((l) => l.status === "colored" || l.status === "not-colored")
+          .map((l) => l.layer),
+        unknownLayers: layers
+          .filter((l) => l.status === "no-tile" || l.status === "error")
+          .map((l) => l.layer),
+        partialUnknown: layers.some(
+          (l) => l.status === "no-tile" || l.status === "error",
+        ) && layers.some(
+          (l) => l.status === "colored" || l.status === "not-colored",
+        ),
+      },
       disclaimer: `${HAZARD_DISCLAIMER}${landslideNotice}${inlandFloodNotice}`,
     },
     {

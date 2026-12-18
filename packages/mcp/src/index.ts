@@ -151,6 +151,56 @@ export const HAZARD_LAYER_IDS: readonly HazardLayerId[] = HAZARD_LAYERS.map(
   (l) => l.id,
 );
 
+
+/**
+ * Common structuredContent envelope for every tool (Q-05 contract):
+ * success is { ok:true, data, source, disclaimer }, failure is
+ * { ok:false, error:{kind,message,code?}, source?, disclaimer }.
+ * Unknown is never encoded as an empty success.
+ */
+export const RESULT_OUTPUT_SCHEMA = {
+  type: "object",
+  properties: {
+    ok: { type: "boolean" },
+    data: {},
+    error: {
+      type: "object",
+      properties: {
+        kind: { type: "string" },
+        message: { type: "string" },
+        code: { type: "string" },
+      },
+      required: ["kind", "message"],
+      additionalProperties: false,
+    },
+    source: {
+      type: "object",
+      properties: {
+        name: { type: "string" },
+        url: { type: "string" },
+        retrievedAt: { type: "string" },
+      },
+      required: ["name", "url", "retrievedAt"],
+      additionalProperties: true,
+    },
+    disclaimer: { type: "string" },
+  },
+  required: ["ok", "disclaimer"],
+  additionalProperties: false,
+  anyOf: [
+    {
+      properties: { ok: { const: true } },
+      required: ["data", "source"],
+      not: { required: ["error"] },
+    },
+    {
+      properties: { ok: { const: false } },
+      required: ["error"],
+      not: { required: ["data"] },
+    },
+  ],
+} as const;
+
 export const TOOLS = [
   {
     name: "search_shelters",
@@ -205,6 +255,7 @@ export const TOOLS = [
       required: ["lat", "lon"],
       additionalProperties: false,
     },
+    outputSchema: RESULT_OUTPUT_SCHEMA,
     annotations: { readOnlyHint: true, openWorldHint: false },
   },
   {
@@ -264,6 +315,7 @@ export const TOOLS = [
       },
       additionalProperties: false,
     },
+    outputSchema: RESULT_OUTPUT_SCHEMA,
     annotations: { readOnlyHint: true, openWorldHint: true },
   },
   {
@@ -286,6 +338,7 @@ export const TOOLS = [
       },
       additionalProperties: false,
     },
+    outputSchema: RESULT_OUTPUT_SCHEMA,
     annotations: { readOnlyHint: true, openWorldHint: true },
   },
   {
@@ -326,24 +379,28 @@ export const TOOLS = [
       },
       additionalProperties: false,
     },
+    outputSchema: RESULT_OUTPUT_SCHEMA,
     annotations: { readOnlyHint: true, openWorldHint: true },
   },
   {
     name: "get_tornado_bulletins",
     description: "気象庁の随時長期フィードに載る竜巻注意・目撃の電文（VPHW50/51）を最大8件照会。発表・訂正、記載期限と期限経過、発表区域・出典を返す。発表区域は電文の発表細分で、一次細分区域や竜巻の発生地点と同一とは限らない。未掲載・期限経過・未確認分は安全を意味しない。通知は行わない。",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    outputSchema: RESULT_OUTPUT_SCHEMA,
     annotations: { readOnlyHint: true, openWorldHint: true },
   },
   {
     name: "get_short_heavy_rain_bulletins",
     description: "気象庁の随時長期フィードの新形式VPBS50と旧形式VPOA50を合わせて最大8件照会し、記録的短時間大雨の発表・訂正・取消を形式別に返す。新形式の観測・解析雨量と旧形式の原文を混ぜず、同一事象かは推定しない。発表区域は雨の観測地点ではなく、未掲載・取消は安全や降雨終了を意味しない。未取得件数・出典を保持。通知は行わない。",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    outputSchema: RESULT_OUTPUT_SCHEMA,
     annotations: { readOnlyHint: true, openWorldHint: true },
   },
   {
     name: "get_volcano_observations",
     description: "気象庁の地震火山長期フィードから噴火警報・予報（VFVO50）の配信履歴を最大4件照会。対象火山、市町村等、発表官署・時刻、出典、未取得範囲を返す。市町村一覧は危険範囲そのものではなく、現在の警報や安全性を判定しない。通知しない。",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    outputSchema: RESULT_OUTPUT_SCHEMA,
     annotations: { readOnlyHint: true, openWorldHint: true },
   },
   {
@@ -375,6 +432,7 @@ export const TOOLS = [
       },
       additionalProperties: false,
     },
+    outputSchema: RESULT_OUTPUT_SCHEMA,
     annotations: { readOnlyHint: true, openWorldHint: true },
   },
   {
@@ -412,6 +470,7 @@ export const TOOLS = [
       },
       additionalProperties: false,
     },
+    outputSchema: RESULT_OUTPUT_SCHEMA,
     annotations: { readOnlyHint: true, openWorldHint: true },
   },
   {
@@ -427,6 +486,7 @@ export const TOOLS = [
       required: ["stationCode", "yearMonth"],
       additionalProperties: false,
     },
+    outputSchema: RESULT_OUTPUT_SCHEMA,
     annotations: { readOnlyHint: true, openWorldHint: true },
   },
   {
@@ -436,6 +496,7 @@ export const TOOLS = [
       date:{type:"string",pattern:"^[0-9]{4}/[0-9]{2}/[0-9]{2}$"},
       hour:{type:"string",enum:["05","10","14","17"]},
     }, required:["date","hour"],additionalProperties:false},
+    outputSchema: RESULT_OUTPUT_SCHEMA,
     annotations:{readOnlyHint:true,openWorldHint:true},
   },
   {
@@ -495,6 +556,7 @@ export const TOOLS = [
       required: ["lat", "lon"],
       additionalProperties: false,
     },
+    outputSchema: RESULT_OUTPUT_SCHEMA,
     annotations: { readOnlyHint: true, openWorldHint: true },
   },
   {
@@ -522,6 +584,7 @@ export const TOOLS = [
       required: ["address"],
       additionalProperties: false,
     },
+    outputSchema: RESULT_OUTPUT_SCHEMA,
     annotations: { readOnlyHint: true, openWorldHint: true },
   },
   {
@@ -545,6 +608,7 @@ export const TOOLS = [
       required: ["lat", "lon"],
       additionalProperties: false,
     },
+    outputSchema: RESULT_OUTPUT_SCHEMA,
     annotations: { readOnlyHint: true, openWorldHint: true },
   },
   {
@@ -586,6 +650,7 @@ export const TOOLS = [
       required: ["lat", "lon"],
       additionalProperties: false,
     },
+    outputSchema: RESULT_OUTPUT_SCHEMA,
     annotations: { readOnlyHint: true, openWorldHint: true },
   },
 ] as const;

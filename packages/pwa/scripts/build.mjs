@@ -272,8 +272,8 @@ function prepareSheltersOnlyShell(outDir) {
   }
   const limited = html.replace(fullOnly, "")
     .replace('<html lang="ja">', '<html lang="ja" data-profile="shelters-only">')
-    .replace('<meta charset="utf-8">', `<meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">`)
+    .replace(/<meta http-equiv="Content-Security-Policy" content="[^"]*">/,
+      `<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">`)
     .replace("データ出典情報・ペット同行データ・選択中の都道府県データ",
       "データ出典情報と選択中の都道府県データ")
     .replace('<p id="manifest-date">', '<p>都道府県のデータを取得すると、配信元にファイルのリクエストとIPアドレスが伝わります。検索の緯度・経度は送信しません。</p>\n    <p id="manifest-date">');

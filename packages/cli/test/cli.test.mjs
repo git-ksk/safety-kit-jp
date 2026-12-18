@@ -928,6 +928,7 @@ test("hazard reports colored / not-colored / no-tile per layer, never 'safe'", (
   assert.match(r.stdout, /神奈川・京都・和歌山・広島・長崎・鳥取/);
   assert.match(r.stdout, /洪水浸水想定区域（想定最大規模）: 着色あり/);
   assert.match(r.stdout, /RGBA\(255,0,0,200\)/);
+  assert.match(r.stdout, /\[タイル取得: \d{4}-\d{2}-\d{2}T/);
   assert.match(r.stdout, /津波浸水想定: 着色なし（安全を意味しません）/);
   assert.match(r.stdout, /タイルなし（不明・安全を意味しません）/);
   assert.match(r.stdout, /着色なし・タイルなしは安全を意味しません/);
@@ -935,6 +936,13 @@ test("hazard reports colored / not-colored / no-tile per layer, never 'safe'", (
   assert.match(r.stdout, new RegExp(`取得時刻: ${ISO_TIME.source}`));
   assert.equal(r.requests.length, 3);
   for (const req of r.requests) assert.match(req.url, /\/17\/\d+\/\d+\.png$/);
+});
+
+test("hazard with one unjudged layer reports all layers unknown", () => {
+  const r = run(["hazard", ...YOKOHAMA, "--layers", "storm-surge-l2"], { scenario: "ok" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /全レイヤーは判定できませんでした/);
+  assert.doesNotMatch(r.stdout, /一部レイヤーは判定できませんでした/);
 });
 
 test("hazard --layers/--zoom fetch only the requested tiles, deduplicated", () => {

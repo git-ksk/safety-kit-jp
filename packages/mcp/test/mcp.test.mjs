@@ -333,6 +333,11 @@ test("tools/list exposes the fifteen read-only tools with strict schemas", async
   for (const tool of res.result.tools) {
     assert.equal(tool.inputSchema.additionalProperties, false);
     assert.equal(tool.annotations.readOnlyHint, true);
+    // Q-05: every tool declares the common Result envelope.
+    assert.equal(tool.outputSchema.type, "object", tool.name);
+    assert.deepEqual(tool.outputSchema.required, ["ok", "disclaimer"], tool.name);
+    assert.equal(tool.outputSchema.additionalProperties, false, tool.name);
+    assert.equal(tool.outputSchema.anyOf.length, 2, tool.name);
   }
   assert.equal(TOOLS.length, 15);
   // The tsunami field's semantics must be in the tool description:

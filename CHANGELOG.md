@@ -10,6 +10,45 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 
 ### 追加
 
+- Q-05スライス1: MCP全15ツールに共通Result封筒の
+  outputSchemaを宣言。成功はok/data/source/disclaimer、
+  失敗はok/error/disclaimerで、不明を空の成功にしない契約を
+  機械可読化。既存の応答形は不変。
+
+- Q-09スライス1: フルPWAにCSP（script/styleはself、
+  connectはselfと明示したCSIS・ハザードタイルのみ）と
+  referrer no-referrerを追加。公開shelters-only版は
+  従来どおりconnect selfのみ。シェルキャッシュv48。
+
+- Q-07スライス1: PWAにスキップリンクと見える
+  focus-visible輪郭を追加し、summaryとチェックボックスの
+  タップ領域を拡大、forced-colorsに対応。シェルキャッシュ
+  v48。VoiceOver実操作は未検証。
+
+- Q-01スライス85: ハザードタイルの未来日付キャッシュを
+  期限切れとして再取得（時計ずれで鮮度が未来に見えるのを防止）。
+  CLIのレイヤー行にタイル取得時刻とキャッシュ有無を表示。
+  同一時刻・通常キャッシュは従来どおり。
+
+- Q-01スライス83: ハザード判定にsummary（judgedLayers/
+  unknownLayers/partialUnknown）を追加し、CLI冒頭でも全件・一部不明
+  レイヤーを明示。レイヤー単位の判定・免責は従来どおり。
+
+- Q-01スライス82: 標高の妥当域（-500〜4500m）とhsrcの長さ・
+  双方向/ゼロ幅制御文字を検証。海面下・富士山頂・0mは従来どおり。
+
+- Q-01スライス81: CSIS iLvl=0（レベル不明、公式値）を候補として
+  保持しつつ自動採用禁止＋注意表示、iLvl=-1（座標不明）は
+  座標として出さず全件なら明示not-found。iConf/iLvlは整数表記
+  のみ、geodetic=wgs1984必須化。converted要素・通常レベルは
+  従来どおり。
+
+- 実電文の回帰固定: 気象庁防災情報XMLデータベース（CC BY 4.0）
+  から津波VTSE41（警報・一部解除・全解除）、台風VPTW60（活動中・
+  消滅）、指定河川VXKO55（レベル4・レベル5氾濫発生・解除）の
+  過去電文9件を取得し、パーサが実形式を通すことをテストで固定
+  （出典は packages/core/test/fixtures/ARCHIVE.md）。
+
 - Q-01スライス78: hazard PNGのIDAT展開をIHDR寸法どおりの
   scanline量に上限化（maxOutputLength＋完全一致）。余分・不足の
   scanline、非0のcompression/filter method、過大寸法を拒否。
