@@ -436,8 +436,22 @@ export async function getRiverFloodForecasts(
       (typeof options.areaCode !== "string" || !/^\d{12}$/u.test(options.areaCode))) {
     return err("invalid-input", "areaCode must be an exact 12-digit forecast-area code");
   }
+  // Entry-point validation like the other core getters: only
+  // `undefined` means "omitted". A non-function fetchFn must not be
+  // misreported as a network failure, and a null fetchFn/nowMs must
+  // not silently fall back to the global fetch / current time (on
+  // an empty feed that would pass as "no bulletin" at a reference
+  // time the caller never chose).
+  if (
+    (options as { fetchFn?: unknown }).fetchFn !== undefined &&
+    typeof (options as { fetchFn?: unknown }).fetchFn !== "function"
+  ) {
+    return err("invalid-input", "fetchFn must be a function");
+  }
+  if (options.nowMs !== undefined && !Number.isFinite(options.nowMs)) {
+    return err("invalid-input", `nowMs must be a finite number, got ${options.nowMs}`);
+  }
   const nowMs = options.nowMs ?? Date.now();
-  if (!Number.isFinite(nowMs)) return err("invalid-input", "nowMs must be finite");
   const timeout = resolveTimeoutMs(options.timeoutMs);
   if (!timeout.ok) return timeout;
   const transport = options.fetchFn ?? fetch;

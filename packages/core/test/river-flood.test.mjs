@@ -592,3 +592,31 @@ test("a status in another namespace cannot be treated as a drill", () => {
   const res = readRiverFloodBulletin(doc, source(), now);
   assert.equal(res.ok, false);
 });
+
+// Q-01 slice 76: entry-point validation matches the other core
+// getters. A non-function fetchFn is invalid input, not a network
+// failure; null fetchFn/nowMs do not silently fall back to the
+// global fetch / current time. Omitted and valid values still work.
+test("entry validation: bad fetchFn/nowMs rejected before any fetch", async () => {
+  let fetched = 0;
+  const countingFetch = async () => {
+    fetched++;
+    return new Response(feed([host + "/data/other.xml"]));
+  };
+  for (const bad of [
+    { fetchFn: "fetch" },
+    { fetchFn: null },
+    { fetchFn: countingFetch, nowMs: null },
+    { fetchFn: countingFetch, nowMs: NaN },
+    { fetchFn: countingFetch, nowMs: Infinity },
+  ]) {
+    const r = await getRiverFloodForecasts(bad);
+    assert.equal(r.ok, false, JSON.stringify(Object.keys(bad)));
+    assert.equal(r.error.kind, "invalid-input");
+  }
+  assert.equal(fetched, 0);
+  const okRead = await getRiverFloodForecasts({ fetchFn: countingFetch, nowMs: now });
+  assert.equal(okRead.ok, true);
+  assert.equal(okRead.data.state, "no-bulletin-in-feed");
+  assert.equal(fetched, 1);
+});
