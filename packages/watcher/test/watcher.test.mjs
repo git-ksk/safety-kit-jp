@@ -1208,6 +1208,15 @@ test("pollOnce: pending gives up after max attempts, stale and unconfigured hand
   assert.equal(malformed([{ sink: "flaky" }]), false);
   assert.equal(malformed([pendingEntry({ attempts: -1 })]), false);
   assert.equal(malformed([pendingEntry({ attempts: 0 })]), true);
+  // At/past the attempt cap the entry is dropped, never persisted.
+  assert.equal(
+    malformed([pendingEntry({ attempts: MAX_PENDING_ATTEMPTS - 1 })]),
+    true,
+  );
+  assert.equal(
+    malformed([pendingEntry({ attempts: MAX_PENDING_ATTEMPTS })]),
+    false,
+  );
   assert.equal(malformed([pendingEntry({ firstFailedAt: "not-a-date" })]), false);
   assert.equal(malformed("nope"), false);
   assert.equal(malformed([pendingEntry()]), true);

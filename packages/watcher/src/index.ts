@@ -5994,6 +5994,10 @@ export function parseState(text: string): Result<WatchState> {
                   : s.warningTransitionSeq) as number))) ||
         !Number.isInteger(entry.attempts) ||
         (entry.attempts as number) < 0 ||
+        // An entry that reached the attempt cap is dropped, never
+        // persisted; a stored count at or past the cap is corrupt
+        // and must not get one more delivery chance on retry.
+        (entry.attempts as number) >= MAX_PENDING_ATTEMPTS ||
         typeof entry.firstFailedAt !== "string" ||
         !Number.isFinite(Date.parse(entry.firstFailedAt)) ||
         typeof entry.lastError !== "string" ||
