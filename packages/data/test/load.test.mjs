@@ -76,6 +76,29 @@ test("loadPrefectureRows validates file shape instead of blind-casting", () => {
   }
 });
 
+test("loadPrefectureRows rejects disaster masks with unknown bits", () => {
+  const withMask = (mask) => [0, "避難場所", "横浜市1-1", 35.46, 139.62, mask, "横浜市", "E1"];
+  // All 8 known bits, and no designation, still load as before.
+  for (const mask of [0, 16, 255]) {
+    const dir = dataDirWith({
+      "manifest.json": manifest,
+      "14.json": { prefecture: "神奈川県", code: "14", rows: [withMask(mask)] },
+    });
+    assert.equal(loadPrefectureRows("14", dir).ok, true, `mask ${mask}`);
+  }
+  // Bits beyond the 8 disaster types are an unknown designation,
+  // never silently dropped.
+  for (const mask of [256, 511, -1, 1.5]) {
+    const dir = dataDirWith({
+      "manifest.json": manifest,
+      "14.json": { prefecture: "神奈川県", code: "14", rows: [withMask(mask)] },
+    });
+    const res = loadPrefectureRows("14", dir);
+    assert.equal(res.ok, false, `mask ${mask}`);
+    assert.equal(res.error.kind, "parse", `mask ${mask}`);
+  }
+});
+
 test("loadManifest rejects a manifest without attribution/retrieval date", () => {
   for (const content of [
     {},
