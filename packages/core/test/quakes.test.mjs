@@ -304,3 +304,38 @@ test("parseQuakes adopts only one-decimal magnitudes in 0..10", () => {
   assert.equal(parseQuakes(raw("1e999"), url).data[0].magnitude, undefined);
   assert.equal(Object.is(parseQuakes(raw("-0"), url).data[0].magnitude, -0), false);
 });
+
+test("parseQuakes drops an issue time earlier than the occurrence", () => {
+  const withIssueTime = (issueTime) =>
+    JSON.stringify([
+      {
+        earthquake: {
+          time: "2026/12/18 12:00:00",
+          maxScale: 50,
+          domesticTsunami: "Watch",
+        },
+        issue: { type: "DetailScale", time: issueTime, correct: "None" },
+      },
+    ]);
+  // Issued at or after the occurrence: adopted exactly as before,
+  // surrounding whitespace included.
+  for (const good of [
+    "2026/12/18 12:00:00",
+    "2026/12/18 12:01:30",
+    " 2026/12/18 13:00:00 ",
+  ]) {
+    const res = parseQuakes(withIssueTime(good), url);
+    assert.equal(res.ok, true, good);
+    assert.equal(res.data[0].issuedAt, good.trim(), good);
+  }
+  // Issued before the occurrence cannot be a real report time; it
+  // reads unknown while the report itself is kept.
+  for (const bad of ["2026/12/18 11:59:59", "2026/12/17 12:00:00"]) {
+    const res = parseQuakes(withIssueTime(bad), url);
+    assert.equal(res.ok, true, bad);
+    assert.equal(res.data[0].issuedAt, undefined, bad);
+    assert.equal(res.data[0].maxScale, 50);
+    assert.equal(res.data[0].tsunami, "Watch");
+    assert.equal(res.data[0].issueType, "DetailScale");
+  }
+});

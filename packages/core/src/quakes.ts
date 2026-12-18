@@ -287,9 +287,19 @@ export function parseQuakes(jsonText: string, sourceUrl: string): Result<Quake[]
     ).includes(foreignRaw ?? "")
       ? (foreignRaw as QuakeForeignTsunamiKind)
       : undefined;
-    const issuedAt =
+    // A report cannot be issued before the quake occurred. An
+    // issue time earlier than the occurrence time is schema drift
+    // (or swapped fields), not a timestamp to present or order by;
+    // the report itself is kept with the issue time unknown. Equal
+    // times stay adopted: both use the same fixed-width format, so
+    // string order is chronological order.
+    const issuedAtRaw =
       typeof issue?.time === "string" && isValidQuakeTime(issue.time.trim())
         ? issue.time.trim()
+        : undefined;
+    const issuedAt =
+      issuedAtRaw !== undefined && issuedAtRaw >= time
+        ? issuedAtRaw
         : undefined;
     // Magnitude is reported to one decimal place, and the official
     // unknown form is -1. A value outside 0..10 or with finer
