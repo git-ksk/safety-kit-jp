@@ -43,6 +43,10 @@ export const GSI_ELEVATION_SOURCE_NAME = "国土地理院（標高API・試験�
  * The raw `hsrc` string is preserved as returned; an unlisted value
  * is passed through rather than rejected, so a future GSI addition
  * does not break lookups — but it is never invented when absent.
+ * Control characters are the exception: `hsrc` is a short provenance
+ * label that callers print (CLI), so a value carrying terminal
+ * controls is not a label this module will pass on; the lookup
+ * fails closed as a parse error instead.
  */
 export const ELEVATION_HSRC_KNOWN = [
   "1m（レーザ）",
@@ -127,6 +131,12 @@ export function parseElevationResponse(
     return fail(
       "parse",
       `GSI elevation response had no hsrc: ${JSON.stringify(hsrc)}`,
+    );
+  }
+  if (/[\u0000-\u001f\u007f-\u009f]/u.test(hsrc.trim())) {
+    return fail(
+      "parse",
+      `GSI elevation response hsrc contained control characters: ${JSON.stringify(hsrc)}`,
     );
   }
   return ok({ lat, lon, elevationMeters: elevation, hsrc: hsrc.trim() }, source);

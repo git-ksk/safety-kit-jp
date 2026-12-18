@@ -80,6 +80,31 @@ test("parseElevationResponse preserves negative elevation and unknown hsrc as-is
   assert.equal(res.data.hsrc, "将来の新区分");
 });
 
+test("parseElevationResponse rejects control characters in hsrc", () => {
+  // hsrc is printed by the CLI; terminal controls in a provenance
+  // label fail closed instead of reaching the terminal.
+  for (const hsrc of ["1m\u001b[2K（レーザ）", "1m\n（レーザ）", "1m\u007f"]) {
+    const res = parseElevationResponse(
+      JSON.stringify({ elevation: 3.6, hsrc }),
+      35.4657,
+      139.6223,
+      GSI_ELEVATION_URL,
+    );
+    assert.equal(res.ok, false, JSON.stringify(hsrc));
+    assert.equal(res.error.kind, "parse");
+  }
+  // Surrounding whitespace is still trimmed and an unknown future
+  // label still passes through, as before.
+  const res = parseElevationResponse(
+    '{"elevation":3.6,"hsrc":"  将来の新区分  "}',
+    35.4657,
+    139.6223,
+    GSI_ELEVATION_URL,
+  );
+  assert.equal(res.ok, true);
+  assert.equal(res.data.hsrc, "将来の新区分");
+});
+
 test("getElevation builds the official URL and returns source attribution", async () => {
   let seenUrl;
   let seenInit;
