@@ -734,6 +734,63 @@ test("corrupted or truncated PNG tiles fail closed, never read as not-colored", 
   assert.equal(floodCalls, 2); // error tile was not cached
 });
 
+test("PNG chunk order that would change the pixel read fails closed", () => {
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(pngCrc32(body));
+    return Buffer.concat([len, body, crc]);
+  };
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const ihdr = (colorType) => {
+    const data = Buffer.alloc(13);
+    data.writeUInt32BE(1, 0);
+    data.writeUInt32BE(1, 4);
+    data[8] = 8;
+    data[9] = colorType;
+    return chunk("IHDR", data);
+  };
+  const iend = chunk("IEND", Buffer.alloc(0));
+  // 1x1 palette PNG, pixel = palette index 0. Valid form reads red.
+  const paletteIdat = chunk("IDAT", deflateSync(Buffer.from([0, 0])));
+  const red = chunk("PLTE", Buffer.from([255, 0, 0]));
+  const blue = chunk("PLTE", Buffer.from([0, 0, 255]));
+  const valid = Buffer.concat([sig, ihdr(3), red, paletteIdat, iend]);
+  assert.deepEqual(pngPixelAt(valid, 0, 0).data, { r: 255, g: 0, b: 0, a: 255 });
+  // A second palette must not override the first, and a palette or
+  // transparency chunk after IDAT must not recolor the pixel.
+  const dupPalette = Buffer.concat([sig, ihdr(3), red, blue, paletteIdat, iend]);
+  assert.equal(pngPixelAt(dupPalette, 0, 0).ok, false);
+  const latePalette = Buffer.concat([sig, ihdr(3), paletteIdat, red, iend]);
+  assert.equal(pngPixelAt(latePalette, 0, 0).ok, false);
+  const trns = chunk("tRNS", Buffer.from([0]));
+  const dupTrns = Buffer.concat([sig, ihdr(3), red, trns, trns, paletteIdat, iend]);
+  assert.equal(pngPixelAt(dupTrns, 0, 0).ok, false);
+  const lateTrns = Buffer.concat([sig, ihdr(3), red, paletteIdat, trns, iend]);
+  assert.equal(pngPixelAt(lateTrns, 0, 0).ok, false);
+  // Split IDATs are fine while consecutive; an ancillary chunk
+  // between them is not.
+  const compressed = deflateSync(Buffer.from([0, 255, 0, 0, 255]));
+  const half = Math.ceil(compressed.length / 2);
+  const idatA = chunk("IDAT", compressed.subarray(0, half));
+  const idatB = chunk("IDAT", compressed.subarray(half));
+  const split = Buffer.concat([sig, ihdr(6), idatA, idatB, iend]);
+  assert.deepEqual(pngPixelAt(split, 0, 0).data, { r: 255, g: 0, b: 0, a: 255 });
+  const text = chunk("tEXt", Buffer.from("k\0v"));
+  const interrupted = Buffer.concat([sig, ihdr(6), idatA, text, idatB, iend]);
+  assert.equal(pngPixelAt(interrupted, 0, 0).ok, false);
+  // IEND is empty and final: data in IEND or bytes after it are not
+  // silently ignored.
+  const fatIend = Buffer.concat([
+    sig, ihdr(6), chunk("IDAT", compressed), chunk("IEND", Buffer.from([0])),
+  ]);
+  assert.equal(pngPixelAt(fatIend, 0, 0).ok, false);
+  const trailing = Buffer.concat([valid, Buffer.from([0])]);
+  assert.equal(pngPixelAt(trailing, 0, 0).ok, false);
+});
+
 test("getHazardAt fails closed per layer on wrong-dimension tiles and does not cache them", async () => {
   const cache = new HazardTileCache();
   const clear = makeTilePng([0, 0, 0, 0]);

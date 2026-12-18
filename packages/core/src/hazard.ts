@@ -488,6 +488,12 @@ function pngCrc32(bytes: Uint8Array, start: number, end: number): number {
  * IEND chunk is required. A tile whose bytes were corrupted or
  * truncated in transit must fail closed as a parse error, never be
  * read as a (possibly transparent, "not-colored") pixel.
+ *
+ * Chunk structure is likewise enforced where it affects the pixel
+ * read: PLTE/tRNS appear at most once and before IDAT (a second or
+ * late palette must not override the colors), IDAT chunks are
+ * consecutive, and IEND is empty and final (nothing after it is read
+ * or silently ignored).
  */
 export function pngPixelAt(
   bytes: Uint8Array,
@@ -508,6 +514,8 @@ export function pngPixelAt(
   const idat: Uint8Array[] = [];
   let seenIhdr = false;
   let seenIend = false;
+  let seenIdat = false;
+  let idatEnded = false;
   let offset = 8;
   while (offset + 8 <= bytes.length) {
     const length =
@@ -555,14 +563,28 @@ export function pngPixelAt(
       colorType = data[9];
       interlace = data[12];
     } else if (type === "PLTE") {
+      if (palette !== undefined) return fail("PNG has multiple PLTE chunks");
+      if (seenIdat) return fail("PNG PLTE chunk after IDAT");
       palette = data;
     } else if (type === "tRNS") {
+      if (trns !== undefined) return fail("PNG has multiple tRNS chunks");
+      if (seenIdat) return fail("PNG tRNS chunk after IDAT");
       trns = data;
     } else if (type === "IDAT") {
+      if (idatEnded) return fail("PNG IDAT chunks are not consecutive");
+      seenIdat = true;
       idat.push(data);
     } else if (type === "IEND") {
+      if (length !== 0) return fail(`invalid IEND length: ${length}`);
+      if (dataStart + length + 4 !== bytes.length) {
+        return fail("trailing bytes after PNG IEND chunk");
+      }
       seenIend = true;
       break;
+    } else if (seenIdat) {
+      // Any chunk between IDATs ends the IDAT run; a later IDAT is
+      // then rejected above instead of being concatenated across it.
+      idatEnded = true;
     }
     offset = dataStart + length + 4;
   }
