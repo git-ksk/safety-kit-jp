@@ -100,3 +100,31 @@ test("parseQuakes keeps ordinary hypocenter names and rejects control characters
     assert.equal(res.data[0].tsunami, "Warning", JSON.stringify(bad));
   }
 });
+
+test("parseQuakes keeps integer depths and reads fractional depths as unknown", () => {
+  const withDepth = (depth) =>
+    JSON.stringify([
+      {
+        earthquake: {
+          time: "2026/12/18 12:00:00",
+          maxScale: 50,
+          domesticTsunami: "None",
+          hypocenter: { name: "岩手県沖", depth, magnitude: 5.1 },
+        },
+      },
+    ]);
+  // Official forms: 0 = ごく浅い, positive integers as-is.
+  for (const depth of [0, 10, 50, 700]) {
+    const res = parseQuakes(withDepth(depth), url);
+    assert.equal(res.ok, true, String(depth));
+    assert.equal(res.data[0].depthKm, depth, String(depth));
+  }
+  for (const bad of [10.5, -1, -10, "10", null, true]) {
+    const res = parseQuakes(withDepth(bad), url);
+    assert.equal(res.ok, true, String(bad));
+    assert.equal(res.data[0].depthKm, undefined, String(bad));
+    // The rest of the report is unaffected.
+    assert.equal(res.data[0].magnitude, 5.1, String(bad));
+    assert.equal(res.data[0].hypocenterName, "岩手県沖", String(bad));
+  }
+});

@@ -258,7 +258,15 @@ export function parseQuakes(jsonText: string, sourceUrl: string): Result<Quake[]
       time,
       hypocenterName,
       magnitude: finiteIn(eq.hypocenter?.magnitude, 0, Number.MAX_VALUE),
-      depthKm: finiteIn(eq.hypocenter?.depth, 0, Number.MAX_VALUE),
+      // Depth is an integer number of km in the specification
+      // (0 = ごく浅い, -1 = unknown, dropped by the range check).
+      // A fractional depth is schema drift, not a measurement to
+      // round or display as-is.
+      depthKm:
+        Number.isInteger(eq.hypocenter?.depth) &&
+        (eq.hypocenter.depth as number) >= 0
+          ? (eq.hypocenter.depth as number)
+          : undefined,
       lat: finiteIn(eq.hypocenter?.latitude, -90, 90),
       lon: finiteIn(eq.hypocenter?.longitude, -180, 180),
       maxScale: eq.maxScale,
