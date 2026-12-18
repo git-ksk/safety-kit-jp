@@ -238,6 +238,11 @@ test("getSeismicHazard validates input without fetching", async () => {
     [{ lat: 35.4657, lon: 139.6223 }, { eqcode: "ttl_mttl" }],
     [{ lat: 35.4657, lon: 139.6223 }, { eqcode: "../TTL_MTTL" }],
     [{ lat: 35.4657, lon: 139.6223 }, { timeoutMs: 0 }],
+    // Q-01 slice 77: null is not "omitted" for version/case/eqcode;
+    // it must not silently fall back to the defaults.
+    [{ lat: 35.4657, lon: 139.6223 }, { version: null }],
+    [{ lat: 35.4657, lon: 139.6223 }, { case: null }],
+    [{ lat: 35.4657, lon: 139.6223 }, { eqcode: null }],
   ];
   for (const [point, options] of badCalls) {
     const res = await getSeismicHazard(point, { ...options, fetchFn });

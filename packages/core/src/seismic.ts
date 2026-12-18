@@ -447,21 +447,24 @@ export async function getSeismicHazard(
         `(J-SHIS position range), got ${lon}`,
     );
   }
-  const version = options.version ?? JSHIS_DEFAULT_VERSION;
+  // Only `undefined` means "omitted" (see entry validation above):
+  // a null version/case/eqcode must be rejected below, not silently
+  // replaced with the default edition/case/earthquake code.
+  const version = options.version === undefined ? JSHIS_DEFAULT_VERSION : options.version;
   if (!(JSHIS_VERSIONS as readonly string[]).includes(version)) {
     return err(
       "invalid-input",
       `version must be one of: ${JSHIS_VERSIONS.join(", ")}, got ${version}`,
     );
   }
-  const probabilityCase = options.case ?? "AVR";
+  const probabilityCase = options.case === undefined ? "AVR" : options.case;
   if (probabilityCase !== "AVR" && probabilityCase !== "MAX") {
     return err(
       "invalid-input",
       `case must be "AVR" （平均ケース） or "MAX" （最大ケース）, got ${probabilityCase}`,
     );
   }
-  const eqcode = options.eqcode ?? JSHIS_DEFAULT_EQCODE;
+  const eqcode = options.eqcode === undefined ? JSHIS_DEFAULT_EQCODE : options.eqcode;
   if (typeof eqcode !== "string" || !/^[A-Z0-9_]+$/.test(eqcode)) {
     return err(
       "invalid-input",
