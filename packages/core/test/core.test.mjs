@@ -1811,6 +1811,29 @@ test("foreign Headline child fails closed; qualified child passes", () => {
   assert.equal(res.error.code, "warnings-identity-unverified");
 });
 
+// Q-01 slice 26: Headline descendants (Information/Item/Kind/
+// Areas/Area/...) must also sit in the Head namespace; a foreign
+// nested Area fails closed, a correctly qualified one passes
+// with identical data.
+test("foreign nested Headline element fails closed; qualified passes", () => {
+  const xml = readFileSync(join(here, "fixtures", "warning-bulletin.xml"), "utf8");
+  const url = "https://example.invalid/bulletin.xml";
+  const baseline = parseWarningBulletin(xml, url);
+  assert.equal(baseline.ok, true);
+  const qualified = xml.replace("<Area>",
+    '<ib:Area xmlns:ib="http://xml.kishou.go.jp/jmaxml1/informationBasis1/">')
+    .replace("</Area>", "</ib:Area>");
+  assert.notEqual(qualified, xml);
+  const equivalent = parseWarningBulletin(qualified, url);
+  assert.equal(equivalent.ok, true);
+  assert.deepEqual(equivalent.data, baseline.data);
+  const foreign = xml.replace("<Area>", '<x:Area xmlns:x="urn:foreign">')
+    .replace("</Area>", "</x:Area>");
+  const res = parseWarningBulletin(foreign, url);
+  assert.equal(res.ok, false);
+  assert.equal(res.error.code, "warnings-identity-unverified");
+});
+
 test("Body payload uses the product dictionary, not an arbitrary JMA-like URI", () => {
   const xml = readFileSync(join(here, "fixtures", "warning-bulletin.xml"), "utf8");
   const url = "https://example.invalid/bulletin.xml";

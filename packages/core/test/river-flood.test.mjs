@@ -558,6 +558,22 @@ test("foreign Headline child fails closed; training unchanged", () => {
   assert.equal(readRiverFloodBulletin(training, source(), now).data, null);
 });
 
+// Q-01 slice 26: a foreign-namespace Item nested under a genuine
+// Headline Information fails closed; training stays skipped.
+test("foreign nested Headline Item fails closed; training unchanged", () => {
+  const foreign = sample()
+    .replace("<Information type=\"指定河川洪水予報（予報区域）\"><Item>",
+      "<Information type=\"指定河川洪水予報（予報区域）\"><x:Item xmlns:x=\"urn:foreign\">")
+    .replace("</Item>", "</x:Item>");
+  assert.notEqual(foreign, sample());
+  assert.equal(readRiverFloodBulletin(foreign, source(), now).ok, false);
+  const training = sample({ status: "訓練" })
+    .replace("<Information type=\"指定河川洪水予報（予報区域）\"><Item>",
+      "<Information type=\"指定河川洪水予報（予報区域）\"><x:Item xmlns:x=\"urn:foreign\">")
+    .replace("</Item>", "</x:Item>");
+  assert.equal(readRiverFloodBulletin(training, source(), now).data, null);
+});
+
 test("a status in another namespace cannot be treated as a drill", () => {
   const original = sample();
   const doc = original.replace(/<Control(\s|>)/, '<Control xmlns:other="urn:example:other"$1')

@@ -140,10 +140,12 @@ function bodyQualified(root: RecordNode, reportNs: string | null, dictionary: Bo
   return true;
 }
 
-// Headline direct children (Text/Information) carry the areas
-// and wording headline-only parsers present. They must sit in
-// the same namespace as Head itself; a foreign-namespace
-// Information/Text lookalike must not supply them.
+// Headline children (Text/Information) and everything under
+// them (Item/Kind/Areas/Area/Name/Code/Condition) carry the
+// areas, kinds and wording headline-only parsers present.
+// Every element must sit in the same namespace as Head itself;
+// a foreign-namespace lookalike at any depth must not supply
+// them, because the ordinary parser strips prefixes.
 function headlineQualified(
   head: RecordNode, root: RecordNode, headNs: string | null,
 ): boolean {
@@ -155,17 +157,26 @@ function headlineQualified(
   if (count !== 1) return false;
   const element = record(headlines[0][1]);
   if (!element) return true;
-  let textCount = 0;
-  for (const [childName, childValue] of Object.entries(element)) {
+  const texts = Object.entries(element)
+    .filter(([name]) => !name.startsWith("@_") && name.split(":").at(-1) === "Text")
+    .reduce((n, [, value]) => n + (Array.isArray(value) ? value.length : 1), 0);
+  if (texts > 1) return false;
+  return headlineDescendantsQualified(element, [element, head, root], headNs);
+}
+
+function headlineDescendantsQualified(
+  parent: RecordNode, scopes: RecordNode[], headNs: string | null,
+): boolean {
+  for (const [childName, childValue] of Object.entries(parent)) {
     if (childName.startsWith("@_") || childName === "#text") continue;
     const items = Array.isArray(childValue) ? childValue : [childValue];
-    if (childName.split(":").at(-1) === "Text" && (textCount += items.length) > 1) return false;
     for (const item of items) {
       const child = record(item);
-      const childNs = namespace(
-        childName,
-        child ? [child, element, head, root] : [element, head, root]);
-      if (childNs !== headNs) return false;
+      const childScopes = child ? [child, ...scopes] : scopes;
+      if (namespace(childName, childScopes) !== headNs) return false;
+      if (child && !headlineDescendantsQualified(child, childScopes, headNs)) {
+        return false;
+      }
     }
   }
   return true;

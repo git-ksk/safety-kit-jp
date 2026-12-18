@@ -261,6 +261,21 @@ test("foreign Headline child fails closed; training unchanged", () => {
   assert.equal(readTornadoBulletin(training, source(), now).data, null);
 });
 
+// Q-01 slice 26: a foreign-namespace Area nested under a genuine
+// Headline Information/Item fails closed; training stays skipped.
+test("foreign nested Headline Area fails closed; training unchanged", () => {
+  const foreign = sample().replace("<Area><Name>伊豆諸島北部</Name>",
+    '<x:Area xmlns:x="urn:foreign"><Name>伊豆諸島北部</Name>')
+    .replace("<Code>130020</Code></Area>", "<Code>130020</Code></x:Area>");
+  assert.notEqual(foreign, sample());
+  assert.equal(readTornadoBulletin(foreign, source(), now).ok, false);
+  const training = sample({ control: "訓練" })
+    .replace("<Area><Name>伊豆諸島北部</Name>",
+      '<x:Area xmlns:x="urn:foreign"><Name>伊豆諸島北部</Name>')
+    .replace("<Code>130020</Code></Area>", "<Code>130020</Code></x:Area>");
+  assert.equal(readTornadoBulletin(training, source(), now).data, null);
+});
+
 test("a status in another namespace cannot be treated as a drill", () => {
   const original = sample();
   const doc = original.replace(/<Control(\s|>)/, '<Control xmlns:other="urn:example:other"$1')

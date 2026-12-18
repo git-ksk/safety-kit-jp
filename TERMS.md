@@ -81,9 +81,10 @@ jmaxml1 継承形式、文書全体が名前空間なしの旧形式、Body の�
 見出しのみの形式は維持します。名前空間付き文書の途中で名前空間が
 消える形式は旧形式と扱いません。本文として読む Warning、
 MeteorologicalInfos、Tsunami、VolcanoInfo は Body と同じ名前空間
-に限り、拡張名前空間の同名要素は不明に倒します。Headline 直下の
-Text・Information は Head と同じ名前空間に限り、Text の重複は
-認めず、正規の複数 Information は維持します。記録雨の他種別判定は
+に限り、拡張名前空間の同名要素は不明に倒します。Headline 配下の
+Text・Information と、その下の Item・Kind・Areas・Area・Name・
+Code・Condition 等の全要素は Head と同じ名前空間に限り、Text の
+重複は認めず、正規の複数 Information は維持します。記録雨の他種別判定は
 同じ名前空間の接頭辞付き Information も矛盾の確認に使いますが、
 発表・訂正で従来未対応の本文表記を新たに受理するものではありません。
 
