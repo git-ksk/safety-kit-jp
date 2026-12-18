@@ -317,6 +317,13 @@ export function loadPrefectureRows(
     ) {
       return bad(`rows[${i}] is not a valid shelter row`);
     }
+    // 指定避難所 rows are not designated per disaster type, so
+    // their mask is always 0 in the source generation (verify-data
+    // enforces the same). A nonzero mask on a shelter row would
+    // present it as designated for those types; fail closed.
+    if (row[0] === 1 && row[5] !== 0) {
+      return bad(`rows[${i}] is a shelter row carrying a disaster mask`);
+    }
     const version = row.length === 11 ? 2 : 1;
     if (rowVersion === null) rowVersion = version;
     if (version !== rowVersion) {

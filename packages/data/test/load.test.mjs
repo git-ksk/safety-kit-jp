@@ -99,6 +99,28 @@ test("loadPrefectureRows rejects disaster masks with unknown bits", () => {
   }
 });
 
+test("loadPrefectureRows rejects shelter rows carrying a disaster mask", () => {
+  const shelterRow = (mask) =>
+    [1, "指定避難所", "横浜市1-1", 35.46, 139.62, mask, "横浜市", "S1"];
+  // Mask 0 (not designated per type) loads as before, as does an
+  // emergency row with a designation mask.
+  for (const rows of [[shelterRow(0)], [row]]) {
+    const dir = dataDirWith({
+      "manifest.json": manifest,
+      "14.json": { prefecture: "神奈川県", code: "14", rows },
+    });
+    assert.equal(loadPrefectureRows("14", dir).ok, true);
+  }
+  const dir = dataDirWith({
+    "manifest.json": manifest,
+    "14.json": { prefecture: "神奈川県", code: "14", rows: [shelterRow(16)] },
+  });
+  const res = loadPrefectureRows("14", dir);
+  assert.equal(res.ok, false);
+  assert.equal(res.error.kind, "parse");
+  assert.match(res.error.message, /shelter row carrying a disaster mask/);
+});
+
 test("loadManifest rejects a manifest without attribution/retrieval date", () => {
   for (const content of [
     {},
