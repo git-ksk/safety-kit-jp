@@ -10,6 +10,18 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 
 ### 追加
 
+- Q-05スライス2: CLIのhelpに掲載する現行16サブコマンドを照合し、
+  照会系14コマンドの未知フラグ拒否（終了コード2、JSONの
+  ok:false／invalid-input／免責、fetchモックの呼び出し0件）を回帰試験。
+  本番コードは不変。
+
+- Q-07スライス3: PWAのソースHTMLの文書構造を静的に回帰試験。
+  言語、拡大を制限しない現行viewport設定、h1と見出し順、IDと
+  aria-labelledby参照、input／select／textareaの明示ラベル、
+  ボタン／リンクにソース上の空でない本文があることを確認。
+  ブラウザーのアクセシブルネーム、生成後DOM、文字拡大・狭い画面・
+  VoiceOver実操作は本試験の対象外。本番コードは不変。
+
 - Q-08スライス1: Node側の性能計測ハーネス（scripts/perf/measure.mjs、
   npm run perf）を新設。冷起動import・初回全国検索、温検索3経路、
   CLI help・MCP initialize（プロセス起動から終了まで）の時間を中央値/p95で

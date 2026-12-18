@@ -88,3 +88,73 @@ test("palette parser distinguishes inherited and explicit dark colors", () => {
   assert.throws(() => cssVars("--border: rgb(17 17 17);"), /unsupported static color/);
   assert.throws(() => cssVars("--border: #fff; --border: #111;"), /duplicate palette/);
 });
+
+// Static guard for the authored shell conventions, not a browser a11y tree.
+const authoredText = (html) => html.replace(/<[^>]*>/g, "")
+  .replace(/&(?:nbsp|#0*160|#x0*a0);/gi, " ").trim();
+
+function assertShellControls(source) {
+  const markup = source.replace(/<!--[\s\S]*?-->/g, "");
+  const labels = new Set([...markup.matchAll(/<label\b([^>]*)>([\s\S]*?)<\/label\s*>/gi)]
+    .filter(([, , body]) => authoredText(body))
+    .map(([, attrs]) => attrs.match(/(?:^|\s)for\s*=\s*(["'])(.*?)\1/i)?.[2]));
+  const controls = [...markup.matchAll(/<(?:input|select|textarea)(?=[\s/>])([^>]*)>/gi)];
+  assert.ok(controls.length >= 10, "expected the search controls");
+  for (const [, attrs] of controls) {
+    const id = attrs.match(/(?:^|\s)id\s*=\s*(["'])([^"'\s]+)\1/i)?.[2];
+    assert.ok(id, "control without an id");
+    assert.ok(labels.has(id), 'unlabelled control #' + id);
+  }
+}
+
+function assertShellViewport(source) {
+  const markup = source.replace(/<!--[\s\S]*?-->/g, "");
+  const readAttr = (attrs, name) => attrs.match(
+    new RegExp('(?:^|\\s)' + name + '\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\'|([^\\s"\'>]+))', "i"),
+  )?.slice(1).find((value) => value !== undefined);
+  const metas = [...markup.matchAll(/<meta(?=[\s/>])((?:"[^"]*"|'[^']*'|[^'">])*)>/gi)];
+  const viewports = metas.filter(([, attrs]) => readAttr(attrs, "name")?.toLowerCase() === "viewport");
+  assert.equal(viewports.length, 1, "expected exactly one viewport declaration");
+  const content = readAttr(viewports[0][1], "content");
+  assert.ok(content, "expected viewport content");
+  assert.deepEqual(content.toLowerCase().split(",")
+    .map((directive) => directive.trim().replace(/\s*=\s*/g, "=")).sort(),
+  ["initial-scale=1", "width=device-width"], "only the current zoom-neutral directives");
+}
+
+test("Q-07 slice 3: authored shell structure and zoom directives", () => {
+  assert.match(html, /<html lang="ja">/);
+  assertShellViewport(html);
+  const levels = [...html.matchAll(/<h([1-6])[\s>]/g)].map((m) => Number(m[1]));
+  assert.equal(levels[0], 1);
+  assert.equal(levels.filter((level) => level === 1).length, 1);
+  for (let i = 1; i < levels.length; i += 1) {
+    assert.ok(levels[i] <= levels[i - 1] + 1, "heading level skipped");
+  }
+
+  const ids = [...html.matchAll(/\sid=(["'])([^"']+)\1/g)].map((m) => m[2]);
+  assert.equal(new Set(ids).size, ids.length, "duplicate id");
+  for (const match of html.matchAll(/\saria-labelledby=(["'])([^"']*)\1/g)) {
+    const targets = match[2].trim().split(/\s+/);
+    for (const target of targets) assert.ok(ids.includes(target), "missing label target " + target);
+  }
+
+  assertShellControls(html);
+  for (const match of html.matchAll(/<(button|a)(?=[\s>])[^>]*>([\s\S]*?)<\/\1>/gi)) {
+    assert.ok(authoredText(match[2]), "empty authored text in " + match[1]);
+  }
+});
+
+test("Q-07 slice 3: static checks reject missing and empty labels and viewport changes", () => {
+  assert.throws(() => assertShellControls(html + "<input>"), /control without an id/);
+  assert.throws(() => assertShellControls(html + "<select id='extra'></select>"), /unlabelled control #extra/);
+  assert.throws(() => assertShellControls(html + "<textarea id='extra'></textarea><label for='extra'>&nbsp;</label>"),
+    /unlabelled control #extra/);
+  assert.doesNotThrow(() => assertShellControls(html + "<input id='extra'><label for='extra'>検索</label>"));
+  assert.throws(() => assertShellViewport(html.replace("initial-scale=1", "initial-scale=1, user-scalable=0")),
+    /zoom-neutral directives/);
+  assert.throws(() => assertShellViewport(html.replace("</head>",
+    "<meta content='user-scalable=0' name=VIEWPORT></head>")), /exactly one viewport/);
+  assert.doesNotThrow(() => assertShellViewport(html.replace("</head>",
+    "<!-- <meta name='viewport' content='user-scalable=0'> --></head>")));
+});
