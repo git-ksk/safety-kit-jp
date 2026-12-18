@@ -474,6 +474,16 @@ export async function fetchText(
       attemptSource,
     );
   }
+  if (res.redirected) {
+    // redirect:"error" above makes the real fetch reject; an
+    // injected fetchFn that ignores it and follows a 3xx must not
+    // pass another origin's body off under this URL's attribution.
+    return err(
+      "network",
+      `refused redirected response fetching ${url}`,
+      attemptSource,
+    );
+  }
   if (!res.ok) {
     return err("http", `HTTP ${res.status} fetching ${url}`, attemptSource);
   }

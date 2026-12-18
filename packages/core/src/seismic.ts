@@ -509,6 +509,15 @@ export async function getSeismicHazard(
       attemptSource,
     );
   }
+  if (res.redirected) {
+    // As in fetchText: a body obtained by following a 3xx is not
+    // J-SHIS data, whatever its error code claims.
+    return err(
+      "network",
+      "refused redirected response fetching J-SHIS meshinfo",
+      attemptSource,
+    );
+  }
   let text: string;
   try {
     // Read the body even on HTTP errors: J-SHIS returns a GeoJSON
