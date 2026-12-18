@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { parseQuakes } from "../../core/dist/quakes.js";
 import { parseWarningBulletin } from "../../core/dist/warnings.js";
 import { getWarnings, getTsunami, getTyphoons } from "@safety-kit-jp/core";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -264,6 +264,25 @@ test("state persistence round-trip and fail-closed parsing", async () => {
     parseState('{"version":1,"updatedAt":"x","warnings":{"k":{"kindName":1}},"quakes":[]}').ok,
     false,
   );
+
+  // The warning key and the entry identify the same entity.
+  const badKey = JSON.parse(serializeState(state));
+  badKey.warnings = { "wrong|key": Object.values(badKey.warnings)[0] };
+  assert.equal(parseState(JSON.stringify(badKey)).ok, false);
+  const legacy = JSON.parse(serializeState(state));
+  const areaName = "神奈川県";
+  const kindName = "大雨警報";
+  legacy.warnings = {
+    [areaName + "|" + kindName]: { kindName, areaName },
+  };
+  // Opaque historic identities and pre-enum severities remain readable.
+  legacy.quakes = [
+    "2026-12-09T00:00:00+09:00|相模湾\t沖|35|139",
+    "2026-12-09T01:00:00+09:00|相模湾\t沖|35|139#rev:15,0",
+  ];
+  const parsedLegacy = parseState(JSON.stringify(legacy));
+  assert.equal(parsedLegacy.ok, true);
+  assert.deepEqual(parsedLegacy.data.quakes, legacy.quakes);
 
   const dir = await mkdtemp(join(tmpdir(), "skj-watcher-"));
   const path = join(dir, "nested", "state.json");
@@ -962,6 +981,45 @@ const pendingEntry = (over = {}) => {
   };
 };
 const at = (iso) => () => new Date(iso);
+test("future pending age survives all-source failure and restart", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "skj-pending-clock-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const statePath = join(dir, "watch.json");
+  const origin = "2026-12-09T01:00:00.000Z";
+  const prev = {
+    ...snapshotState([heavyRain], [], new Date("2026-12-08T01:00:00.000Z")),
+    pending: [pendingEntry({ firstFailedAt: "2027-01-01T00:00:00.000Z" })],
+  };
+  assert.equal((await saveStateFile(statePath, prev)).ok, true);
+  let sent = 0;
+  const sinks = [{ name: "flaky", send: async () => { sent++; return { ok: true }; } }];
+  const unavailable = {
+    statePath, sinks, maxCycles: 1, now: at(origin),
+    fetchWarnings: failFetch(), fetchQuakes: failFetch(),
+    fetchTsunami: failFetch(), fetchTyphoons: failFetch(),
+    fetchShortHeavyRain: failFetch(), fetchVolcano: failFetch(), log: () => {},
+  };
+  const preview = await watchLoop({ ...unavailable, dryRun: true });
+  assert.equal(preview.data.lastOutcome.status, "fetch-failed");
+  assert.deepEqual((await loadStateFile(statePath)).data, prev);
+  const outage = await watchLoop(unavailable);
+  assert.equal(outage.data.lastOutcome.status, "fetch-failed");
+  assert.equal(sent, 0);
+  const restored = await loadStateFile(statePath);
+  assert.equal(restored.ok, true);
+  assert.deepEqual(restored.data, {
+    ...prev, pending: [{ ...prev.pending[0], firstFailedAt: origin }],
+  });
+  const recovered = await watchLoop({
+    statePath, sinks, maxCycles: 1, now: at("2026-12-17T01:00:00.000Z"),
+    fetchWarnings: okWarnings([heavyRain]), fetchQuakes: okQuakes([]), log: () => {},
+  });
+  assert.equal(recovered.ok, true);
+  assert.equal(recovered.data.lastOutcome.droppedNotificationsByReason.stale, 1);
+  assert.equal(recovered.data.lastOutcome.pendingNotifications, 0);
+  assert.equal(sent, 0);
+});
+
 // B2: per-reason drop counts must always sum to the total.
 const droppedReasonSum = (outcome) =>
   Object.values(outcome.droppedNotificationsByReason).reduce(
@@ -1096,6 +1154,26 @@ test("pollOnce: pending gives up after max attempts, stale and unconfigured hand
   assert.equal(stale.droppedNotificationsByReason.stale, 1);
   assert.equal(droppedReasonSum(stale), stale.droppedNotifications);
   assert.equal(stale.pendingNotifications, 0);
+
+  // firstFailedAt in the future (clock moved backwards / corrupt
+  // state): the staleness bound must start ticking from first
+  // observation instead of retaining the entry until real time
+  // passes that future date. Delivery is unaffected.
+  const futureKept = await pollOnce({
+    prev: prevWith(
+      pendingEntry({ firstFailedAt: "2027-01-01T00:00:00.000Z" }),
+    ),
+    sinks: [createStdoutSink(() => {})],
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([]),
+    now: at("2026-12-09T01:00:00.000Z"),
+    log: () => {},
+  });
+  assert.equal(futureKept.pendingNotifications, 1);
+  assert.equal(
+    futureKept.nextState.pending[0].firstFailedAt,
+    "2026-12-09T01:00:00.000Z",
+  );
 
   // Queue cap: an over-full outbox (sink unconfigured, so nothing
   // retries) drops the oldest entries, counted as queue-full.

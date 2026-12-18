@@ -5915,15 +5915,18 @@ export function parseState(text: string): Result<WatchState> {
     if (
       !entry ||
       typeof entry !== "object" ||
+      Array.isArray(entry) ||
       typeof entry.kindName !== "string" ||
       typeof entry.areaName !== "string" ||
-      // Absent granularity is a pre-municipality state file; a
-      // present-but-unknown value is malformed, fail-closed.
+      (entry.kindCode !== undefined && typeof entry.kindCode !== "string") ||
+      (entry.areaCode !== undefined && typeof entry.areaCode !== "string") ||
+      // Absent granularity is a pre-municipality state file.
       (entry.granularity !== undefined &&
         entry.granularity !== "forecast-area" &&
-        entry.granularity !== "municipality")
+        entry.granularity !== "municipality") ||
+      warningKey(entry as WarningSnapshotEntry) !== key
     ) {
-      return err("parse", `state file warning entry ${key} is malformed`);
+      return err("parse", "state file warning entry has malformed identity");
     }
   }
   if (
@@ -6713,6 +6716,16 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       quakesCount: 0,
     };
   }
+  // Observe inconsistent pending clocks before fetching. Even on an
+  // all-source outage, persist only the adjusted age origin (plus any
+  // bulletin fences). Dry-run never changes the persisted state.
+  const previousPending = options.prev?.pending;
+  const observedPending = options.dryRun ? previousPending : previousPending?.map((entry) =>
+    Date.parse(entry.firstFailedAt) > now.getTime()
+      ? { ...entry, firstFailedAt: now.toISOString() }
+      : entry,
+  );
+  const pendingClockChanged = observedPending?.some((entry, i) => entry !== previousPending?.[i]) === true;
   const typhoonsCheckedAtMs =
     options.prev?.typhoonsCheckedAt !== undefined
       ? Date.parse(options.prev.typhoonsCheckedAt)
@@ -7154,20 +7167,21 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         prev?.typhoonUnknownOrderObservedAt !== observedHold) ||
       prev?.warningsUnknownOrderObservedAt !== warningHold ||
       prev?.tsunamiUnknownOrderObservedAt !== tsunamiHold;
-    const holdOnlyState = !options.dryRun && holdChanged
+    const holdOnlyState = !options.dryRun && (holdChanged || pendingClockChanged)
       ? {
           ...(prev ?? {
             ...snapshotState([], [], now, config),
             baselined: { warnings: false, quakes: false, tsunami: false, typhoons: false,
               tornado: false, shortHeavyRain: false, volcano: false },
           }),
+          ...(pendingClockChanged ? { pending: observedPending } : {}),
           ...(typhoonIdentityUnknown ? { typhoonUnknownOrderObservedAt: observedHold } : {}),
           ...(warningHold !== undefined ? { warningsUnknownOrderObservedAt: warningHold } : {}),
           ...(tsunamiHold !== undefined ? { tsunamiUnknownOrderObservedAt: tsunamiHold } : {}),
         } : prev;
     const allFailedAction = holdOnlyState === prev
       ? "skipping cycle, state unchanged"
-      : "skipping notifications and snapshot updates; retaining bulletin uncertainty";
+      : "skipping notifications and snapshot updates; preserving observation metadata";
     for (const e of errors) log(`[watch] ${e}; ${allFailedAction}`);
     log(`[watch] \u203b${GENERAL_DISCLAIMER}`);
     return {
@@ -7872,7 +7886,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     const at = typhoonPublishedAt(receipt.reportDateTime);
     // A withdrawal/conflict that fenced a carried notice must remain
     // until that notice ages out, not just while reports are fresh.
-    const matchingPending = key !== "*" && options.prev?.pending?.some((entry) => {
+    const matchingPending = key !== "*" && observedPending?.some((entry) => {
       const age = now.getTime() - Date.parse(entry.firstFailedAt);
       const queuedAt = typhoonPublishedAt(entry.event.occurredAt);
       return entry.event.kind === "typhoon" && entry.event.key.startsWith(`${key}|`) &&
@@ -8735,7 +8749,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   // events in the order they happened, before this cycle's new events.
   // Preview/diff consumers can leave outbox entries even for sources
   // with delivery disabled. Filter before dry-run and before any send.
-  const carried = (options.prev?.pending ?? []).filter((entry) => {
+  const carried = (observedPending ?? []).filter((entry) => {
     if (entry.event.kind !== "tornado" &&
         entry.event.kind !== "short-heavy-rain" &&
         entry.event.kind !== "volcano") {
