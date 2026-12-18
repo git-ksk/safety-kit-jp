@@ -1633,6 +1633,54 @@ export function snapshotState(
   prevShortHeavyRain?: Record<string, ShortHeavyRainSnapshotEntry>,
   volcano?: VolcanoObservations,
   prevVolcano?: Record<string, VolcanoSnapshotEntry>,
+  warningsBulletin?: WarningsBulletinSnapshot,
+): WatchState {
+  // Fail-closed on malformed tsunami/typhoon data: snapshotTsunami
+  // would otherwise turn a malformed object into a fabricated
+  // "none" snapshot (a false all-clear baseline), and
+  // snapshotTyphoons would crash deep inside. diffState already
+  // refuses both; snapshotState must not advance state on them.
+  if (tsunami !== undefined && !isTsunamiData(tsunami)) {
+    throw new TypeError("tsunami must carry well-formed TsunamiData");
+  }
+  if (typhoons !== undefined && !isTyphoonsData(typhoons)) {
+    throw new TypeError("typhoons must carry well-formed TyphoonsData");
+  }
+  let timestamp = NaN;
+  try {
+    timestamp = Date.prototype.getTime.call(now);
+  } catch {
+    // Not a Date; the intrinsic also accepts Date instances from another realm.
+  }
+  if (!Number.isFinite(timestamp)) {
+    throw new TypeError("now must be a valid Date");
+  }
+  return snapshotStateInternal(
+    warnings, quakes, now, config, tsunami, typhoons, tornado,
+    prevTornado, shortHeavyRain, prevShortHeavyRain, volcano,
+    prevVolcano, warningsBulletin,
+  );
+}
+
+/**
+ * snapshotState without the tsunami/typhoon entry validation, for
+ * pollOnce only: it validates both at the fetcher entry point and
+ * then filters typhoons for ordering holds, so the filtered list
+ * intentionally no longer matches the fetched counts/state.
+ */
+function snapshotStateInternal(
+  warnings: WarningItem[],
+  quakes: Quake[],
+  now: Date = new Date(),
+  config: WatchConfig = {},
+  tsunami?: TsunamiData,
+  typhoons?: TyphoonsData,
+  tornado?: TornadoFeedRead,
+  prevTornado?: Record<string, TornadoSnapshotEntry>,
+  shortHeavyRain?: ShortHeavyRainFeedRead,
+  prevShortHeavyRain?: Record<string, ShortHeavyRainSnapshotEntry>,
+  volcano?: VolcanoObservations,
+  prevVolcano?: Record<string, VolcanoSnapshotEntry>,
   /**
    * Bulletin the warnings list was taken from (B1). Recorded as
    * state.warningsBulletin so a later diffState call can compare
@@ -5091,6 +5139,28 @@ export function diffState(
     volcanoBaseline?: boolean;
   } = {},
 ): WatchEvent[] {
+  if (typeof options !== "object" || options === null || Array.isArray(options)) {
+    throw new TypeError("options must be an object");
+  }
+  // Boolean options must be booleans: a truthy string like "false"
+  // would otherwise silently baseline a source (suppressing its
+  // new/cleared events) or flood the first run with notifyInitial.
+  for (const key of [
+    "notifyInitial",
+    "warningsBaseline",
+    "quakesBaseline",
+    "tsunamiBaseline",
+    "typhoonsBaseline",
+    "tornadoBaseline",
+    "shortHeavyRainBaseline",
+    "volcanoBaseline",
+  ] as const) {
+    if (options[key] !== undefined && typeof options[key] !== "boolean") {
+      throw new TypeError(
+        `${key} must be a boolean, got ${typeof options[key]}`,
+      );
+    }
+  }
   // No Result channel: an unknown lang would crash inside the i18n
   // dictionary lookup (or mislabel the message), so reject it loudly.
   if (options.lang !== undefined && !isWarningLocale(options.lang)) {
@@ -6649,9 +6719,13 @@ function validatePollOptions(options: PollOptions): string | null {
     options.fetchDeadlineMs !== undefined &&
     (typeof options.fetchDeadlineMs !== "number" ||
       !Number.isFinite(options.fetchDeadlineMs) ||
-      options.fetchDeadlineMs <= 0)
+      options.fetchDeadlineMs <= 0 ||
+      // Above the setTimeout ceiling (2^31-1 ms) Node fires the
+      // deadline after ~1ms instead, failing every source in the
+      // cycle -- the opposite of the generous deadline intended.
+      options.fetchDeadlineMs > 2_147_483_647)
   ) {
-    return `fetchDeadlineMs must be a positive finite number, got ${options.fetchDeadlineMs}`;
+    return `fetchDeadlineMs must be a positive finite number of at most 2147483647, got ${options.fetchDeadlineMs}`;
   }
   if (options.lang !== undefined && !isWarningLocale(options.lang)) {
     return `lang must be one of ja | easy | en, got ${String(options.lang)}`;
@@ -6700,11 +6774,28 @@ function pendingIdentity(entry: PendingNotification): string {
   ]);
 }
 
+/**
+ * Wrap the operator log callback so a throwing logger can never
+ * crash a cycle or the loop when it throws synchronously. Stream
+ * errors emitted asynchronously are outside this callback guard. The log is
+ * best-effort diagnostics; outcomes/errors still carry the facts.
+ */
+function safeLog(log: (line: string) => void): (line: string) => void {
+  return (line: string) => {
+    try {
+      log(line);
+    } catch {
+      // Best-effort only; see above.
+    }
+  };
+}
+
 export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
-  const log =
+  const log = safeLog(
     typeof options?.log === "function"
       ? options.log
-      : (line: string) => console.log(line);
+      : (line: string) => console.log(line),
+  );
   // Fail-closed on invalid options: skip the cycle, keep the state
   // untouched, never fetch or notify under a misunderstood config.
   const invalid = validatePollOptions(options);
@@ -8039,7 +8130,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   // fetched window is not "new" again if it reappears; cap the list.
   // The seen set tracks the full fetched window (before minScale
   // filtering), which is also what the gap check below compares.
-  const fresh = snapshotState(
+  const fresh = snapshotStateInternal(
     warningsUsable ? warnings : [],
     quakesUsable ? rawQuakes : [],
     now,
@@ -9341,10 +9432,10 @@ function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
 export async function watchLoop(
   options: WatchLoopOptions,
 ): Promise<Result<{ cycles: number; lastOutcome?: PollOutcome ;}>> {
-  const log =
-    typeof options?.log === "function"
-      ? options.log
-      : (line: string) => console.log(line);
+  const operatorLog = typeof options?.log === "function"
+    ? options.log
+    : (line: string) => console.log(line);
+  const log = safeLog(operatorLog);
   if (typeof options !== "object" || options === null || Array.isArray(options)) {
     return err("invalid-input", "options must be an object");
   }
@@ -9429,12 +9520,37 @@ export async function watchLoop(
       state = outcome.nextState;
       if (options.statePath) {
         const saved = await saveStateFile(options.statePath, state);
-        if (!saved.ok) log(`[watch] failed to save state: ${saved.error.message}`);
+        if (!saved.ok) {
+          const message = `failed to save state: ${saved.error.message}`;
+          try {
+            operatorLog(`[watch] ${message}`);
+          } catch {
+            // If diagnostics also failed, the caller must still learn that
+            // the state was not durably saved.
+            return err("io", message);
+          }
+        }
       }
     }
     if (options.maxCycles !== undefined && cycles >= options.maxCycles) break;
     if (options.signal?.aborted) break;
-    await sleep(interval.data * 1000, options.signal);
+    try {
+      await sleep(interval.data * 1000, options.signal);
+    } catch (e) {
+      if (options.signal?.aborted &&
+        (e === options.signal.reason || (e instanceof Error && e.name === "AbortError"))) {
+        break;
+      }
+      // A broken sleep must not crash the loop with a raw throw, and
+      // must not be retried in a tight loop either (that would poll
+      // the JMA/P2P APIs at full speed): stop loudly as an error
+      // value. Completed cycles already attempted their state save above.
+      const message =
+        `sleep failed after ${cycles} cycle(s); stopping the watch loop: ` +
+        `${(e as Error)?.message ?? String(e)}`;
+      log(`[watch] ${message}`);
+      return err("io", message);
+    }
   }
   return ok(
     { cycles, lastOutcome },

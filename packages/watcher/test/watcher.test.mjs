@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { parseQuakes } from "../../core/dist/quakes.js";
 import { parseWarningBulletin } from "../../core/dist/warnings.js";
 import { getWarnings, getTsunami, getTyphoons } from "@safety-kit-jp/core";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -2165,6 +2165,202 @@ test("Q-01 slice 63: a throwing or invalid now() skips the cycle without fetchin
     assert.match(outcome.errors.join("\n"), /now\(\) must return a valid Date/);
   }
   assert.equal(fetched, 0);
+});
+
+test("Q-01 slice 64: snapshotState refuses malformed tsunami/typhoon data", () => {
+  const now = new Date("2026-12-09T01:00:00.000Z");
+  // Malformed tsunami data must not become a fabricated "none"
+  // snapshot (false all-clear baseline); malformed typhoon data
+  // must fail loudly here, not crash inside the snapshot builder.
+  for (const tsunami of [
+    { state: "none", areas: "x" },
+    { state: "no-bulletin-in-feed", areas: [] },
+    null,
+    "none",
+  ]) {
+    assert.throws(
+      () => snapshotState([], [], now, {}, tsunami),
+      /tsunami must carry well-formed TsunamiData/,
+      JSON.stringify(tsunami),
+    );
+  }
+  for (const typhoons of [
+    { state: "no-bulletin-in-feed", typhoons: "x" },
+    { ...noTyphoonsData, activeCount: 1 },
+    null,
+  ]) {
+    assert.throws(
+      () => snapshotState([], [], now, {}, undefined, typhoons),
+      /typhoons must carry well-formed TyphoonsData/,
+      JSON.stringify(typhoons),
+    );
+  }
+  // Well-formed data (the core shapes) still snapshots as before.
+  const state = snapshotState([], [], now, {}, noTsunamiData, noTyphoonsData);
+  assert.equal(state.tsunami.state, "no-bulletin-in-feed");
+  assert.deepEqual(state.typhoons, {});
+  assert.equal(state.typhoonsCheckedAt, now.toISOString());
+  // Omitting both keeps the legacy snapshot shape.
+  const legacy = snapshotState([], [], now);
+  assert.equal("tsunami" in legacy, false);
+  assert.equal("typhoons" in legacy, false);
+});
+
+test("Q-01 slice 65: a throwing log() never crashes the cycle or loop", async () => {
+  const throwingLog = () => { throw new Error("EPIPE"); };
+  // Invalid-configuration path logs before returning.
+  const invalid = await pollOnce({
+    prev: null, sinks: [], area: "  ", log: throwingLog,
+    fetchWarnings: okWarnings([]), fetchQuakes: okQuakes([]),
+  });
+  assert.equal(invalid.status, "fetch-failed");
+  assert.match(invalid.errors.join("\n"), /invalid configuration/);
+  // A normal cycle still diffs and dispatches despite the logger.
+  const received = [];
+  const sink = { name: "x", send: async (e) => { received.push(e); return { ok: true }; } };
+  const prev = snapshotState([], []);
+  const outcome = await pollOnce({
+    prev, sinks: [sink], log: throwingLog,
+    fetchWarnings: okWarnings([heavyRain]), fetchQuakes: okQuakes([]),
+  });
+  assert.equal(outcome.status, "ok");
+  assert.equal(outcome.events.length, 1);
+  assert.equal(received.length, 1);
+  // The loop likewise completes its cycle summary logging.
+  const loop = await watchLoop({
+    sinks: [], log: throwingLog, maxCycles: 1,
+    fetchWarnings: okWarnings([]), fetchQuakes: okQuakes([]),
+  });
+  assert.equal(loop.ok, true);
+  assert.equal(loop.data.cycles, 1);
+  // An ordinary logger still receives the lines.
+  const lines = [];
+  await pollOnce({
+    prev: null, sinks: [], area: "  ", log: (line) => lines.push(line),
+    fetchWarnings: okWarnings([]), fetchQuakes: okQuakes([]),
+  });
+  assert.match(lines.join("\n"), /invalid configuration/);
+});
+
+test("Q-01 slice 66: fetchDeadlineMs above the setTimeout ceiling is rejected", async () => {
+  let fetched = 0;
+  const fetchWarnings = async () => { fetched++; return okWarnings([])(); };
+  // 2^31 ms would overflow setTimeout into a ~1ms deadline and fail
+  // every source; reject it as configuration before fetching.
+  for (const fetchDeadlineMs of [2_147_483_648, 99_999_999_999]) {
+    const outcome = await pollOnce({
+      prev: null, sinks: [], log: () => {}, fetchDeadlineMs,
+      fetchWarnings, fetchQuakes: okQuakes([]),
+    });
+    assert.equal(outcome.status, "fetch-failed");
+    assert.match(outcome.errors.join("\n"), /fetchDeadlineMs must be/);
+  }
+  assert.equal(fetched, 0);
+  // The ceiling itself, and ordinary values, still work as before.
+  for (const fetchDeadlineMs of [2_147_483_647, 30_000]) {
+    const outcome = await pollOnce({
+      prev: null, sinks: [], log: () => {}, fetchDeadlineMs,
+      fetchWarnings, fetchQuakes: okQuakes([]),
+    });
+    assert.equal(outcome.status, "ok");
+  }
+  assert.equal(fetched, 2);
+});
+
+test("Q-01 slice 67: a throwing sleep stops watchLoop as an error value", async () => {
+  const lines = [];
+  let polls = 0;
+  const result = await watchLoop({
+    sinks: [], intervalSec: 60, maxCycles: 5,
+    log: (line) => lines.push(line),
+    sleep: async () => { throw new Error("sleep broken"); },
+    fetchWarnings: async () => { polls++; return okWarnings([])(); },
+    fetchQuakes: okQuakes([]),
+  });
+  // No raw throw, no tight retry loop: exactly one cycle ran, then
+  // the loop stopped loudly.
+  assert.equal(result.ok, false);
+  assert.match(result.error.message, /sleep failed after 1 cycle/);
+  assert.match(result.error.message, /sleep broken/);
+  assert.equal(polls, 1);
+  assert.match(lines.join("\n"), /sleep failed/);
+  // An ordinary sleep still paces the loop as before.
+  let slept = 0;
+  const okResult = await watchLoop({
+    sinks: [], intervalSec: 60, maxCycles: 2, log: () => {},
+    sleep: async () => { slept++; },
+    fetchWarnings: okWarnings([]), fetchQuakes: okQuakes([]),
+  });
+  assert.equal(okResult.ok, true);
+  assert.equal(okResult.data.cycles, 2);
+  assert.equal(slept, 1);
+});
+
+test("Q-01 slice 69: null options and invalid now fail consistently at entry points", async () => {
+  // diffState options: clear TypeError, not a property-access crash.
+  for (const options of [null, [], "x"]) {
+    assert.throws(
+      () => diffState(null, [], [], sources, options),
+      /options must be an object/,
+      JSON.stringify(options),
+    );
+  }
+  assert.deepEqual(diffState(null, [], [], sources, {}), []);
+  // snapshotState now: clear TypeError for invalid/non-Date values.
+  for (const now of [new Date("garbage"), "2026-12-09T01:00:00.000Z", null, 0]) {
+    assert.throws(
+      () => snapshotState([], [], now),
+      /now must be a valid Date/,
+      String(now),
+    );
+  }
+  assert.equal(
+    snapshotState([], [], new Date("2026-12-09T01:00:00.000Z")).updatedAt,
+    "2026-12-09T01:00:00.000Z",
+  );
+  // sendTestNotification options: an error value, never a throw;
+  // a bogus minUrgency tier is rejected before sending, as in pollOnce.
+  let sent = 0;
+  const sink = { name: "x", send: async () => { sent++; return { ok: true }; } };
+  for (const options of [null, [], "x"]) {
+    const result = await sendTestNotification([sink], options);
+    assert.equal(result.ok, false, JSON.stringify(options));
+    assert.match(result.error.message, /options must be an object/);
+  }
+  const bogus = await sendTestNotification([{ ...sink, minUrgency: "bogus" }]);
+  assert.equal(bogus.ok, false);
+  assert.equal(sent, 0);
+  const okResult = await sendTestNotification([sink], {});
+  assert.equal(okResult.ok, true);
+  assert.equal(sent, 1);
+});
+
+test("Q-01 slice 70: diffState boolean options must be booleans", () => {
+  const prev = snapshotState([heavyRain], [quake1]);
+  for (const key of [
+    "notifyInitial", "warningsBaseline", "quakesBaseline",
+    "tsunamiBaseline", "typhoonsBaseline", "tornadoBaseline",
+    "shortHeavyRainBaseline", "volcanoBaseline",
+  ]) {
+    for (const value of ["false", "true", 0, 1, null]) {
+      assert.throws(
+        () => diffState(prev, [], [quake1], sources, { [key]: value }),
+        new RegExp(`${key} must be a boolean`),
+        `${key}=${JSON.stringify(value)}`,
+      );
+    }
+  }
+  // Real booleans keep their meaning: baseline suppresses the
+  // cleared event, false/absent diffs normally.
+  assert.deepEqual(
+    diffState(prev, [], [quake1], sources, { warningsBaseline: true }),
+    [],
+  );
+  assert.deepEqual(
+    diffState(prev, [], [quake1], sources, { warningsBaseline: false })
+      .map((e) => e.kind),
+    ["warning-cleared"],
+  );
 });
 
 test("poll and test notification reject duplicate sink identities before side effects", async () => {
@@ -10297,4 +10493,78 @@ test("tornado/rain identity: incoming strict, old snapshots readable", () => {
   const oldRain = JSON.parse(serializeState(rainState));
   oldRain.shortHeavyRain[rainUrl].eventId = "JPSB-20261212-140000";
   assert.equal(parseState(JSON.stringify(oldRain)).ok, true);
+});
+
+test("watcher: saved legacy area still loads and a changed filter can resume", async () => {
+  const legacyArea = "あ".repeat(51);
+  const now = new Date("2026-12-09T01:00:00.000Z");
+  const saved = parseState(serializeState(snapshotState([], [], now, { area: legacyArea })));
+  assert.equal(saved.ok, true);
+  assert.equal(saved.data.config.area, legacyArea);
+  assert.deepEqual(normalizeWatchConfig({ area: "\t神奈川県\n" }), { area: "神奈川県" });
+  const res = await pollOnce({
+    prev: saved.data, now: () => now, area: "\t神奈川県\n", sinks: [], log: () => {},
+    fetchWarnings: okWarnings([]), fetchQuakes: okQuakes([]),
+  });
+  assert.equal(res.status, "ok");
+  assert.equal(res.nextState.config.area, "神奈川県");
+});
+
+test("watchLoop: abortable timer stops normally; unrelated error still fails", async () => {
+  const { setTimeout: sleepTimer } = await import("node:timers/promises");
+  for (const unrelated of [false, true]) {
+    const controller = new AbortController();
+    const res = await watchLoop({
+      sinks: [], intervalSec: 60, maxCycles: 2, signal: controller.signal, log: () => {},
+      fetchWarnings: okWarnings([]), fetchQuakes: okQuakes([]),
+      sleep: async (ms, signal) => {
+        controller.abort();
+        if (unrelated) throw new Error("unrelated sleep error");
+        await sleepTimer(ms, undefined, { signal });
+      },
+    });
+    assert.equal(res.ok, !unrelated);
+    if (res.ok) assert.equal(res.data.cycles, 1);
+    else assert.match(res.error.message, /unrelated sleep error/);
+  }
+});
+
+test("direct diff: tsunami snapshot with global warning and local forecast remains valid", () => {
+  const item = tsunamiItem({ areaName: "青森県太平洋沿岸", areaCode: "200",
+    kindName: "津波予報", kindCode: "71", grade: "forecast" });
+  const data = tsunamiData({
+    globalState: "active", filteredState: "forecast-only",
+    gradeCounts: { warning: 1, forecast: 1 },
+    areaFilter: { query: item.areaName, matchedAreas: [{ name: item.areaName, code: item.areaCode }],
+      state: "forecast-only", gradeCounts: { forecast: 1 } },
+    bulletin: { ...tsunamiData().bulletin, items: [item] },
+  });
+  const now = new Date("2026-12-08T15:04:00.000Z");
+  const prev = snapshotState([], [], now, {}, data);
+  assert.equal(prev.tsunami.state, "active");
+  assert.deepEqual(diffState(prev, [], [], sources, { tsunami: { data, source: tsunamiSource } }), []);
+});
+
+test("snapshotState accepts a valid Date from another realm", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const timestamp = "2026-12-09T01:00:00.000Z";
+  const now = runInNewContext("new Date(timestamp)", { timestamp });
+  assert.equal(snapshotState([], [], now).updatedAt, timestamp);
+});
+
+test("watchLoop does not report success if both state persistence and its log fail", async () => {
+  const root = await mkdtemp(join(tmpdir(), "watch-save-log-"));
+  try {
+    const statePath = join(root, "state.json");
+    const res = await watchLoop({
+      statePath, maxCycles: 1, sinks: [], log: () => { throw new Error("logger unavailable"); },
+      fetchWarnings: async () => { await mkdir(statePath); return okWarnings([])(); },
+      fetchQuakes: okQuakes([]),
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.error.kind, "io");
+    assert.match(res.error.message, /failed to save state/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

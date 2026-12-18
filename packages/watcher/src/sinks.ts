@@ -1108,6 +1108,9 @@ export async function sendTestNotification(
   if (!Array.isArray(sinks) || sinks.length === 0) {
     return err("invalid-input", "sinks must be a non-empty array");
   }
+  if (typeof options !== "object" || options === null || Array.isArray(options)) {
+    return err("invalid-input", "options must be an object");
+  }
   for (const [i, sink] of sinks.entries()) {
     if (
       typeof sink !== "object" || sink === null ||
@@ -1117,6 +1120,9 @@ export async function sendTestNotification(
         !isValidSinkDestinationId(sink.destinationId))
     ) {
       return err("invalid-input", `sinks[${i}] must have a name and a send function`);
+    }
+    if (sink.minUrgency !== undefined && !isNotificationUrgency(sink.minUrgency)) {
+      return err("invalid-input", `sinks[${i}].minUrgency must be a valid notification urgency`);
     }
   }
   if (hasDuplicateSinkIdentity(sinks)) {
