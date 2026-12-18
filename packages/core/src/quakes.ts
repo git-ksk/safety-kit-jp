@@ -291,10 +291,27 @@ export function parseQuakes(jsonText: string, sourceUrl: string): Result<Quake[]
       typeof issue?.time === "string" && isValidQuakeTime(issue.time.trim())
         ? issue.time.trim()
         : undefined;
+    // Magnitude is reported to one decimal place, and the official
+    // unknown form is -1. A value outside 0..10 or with finer
+    // precision is schema drift, not a measurement: presenting M99
+    // or M5.44 in a notification would state a size no agency
+    // reported. The quake itself is kept; only the magnitude reads
+    // unknown. Recorded extremes (M9.5) stay adopted as before.
+    const magnitudeRaw = eq.hypocenter?.magnitude;
+    const magnitude =
+      typeof magnitudeRaw === "number" &&
+      Number.isFinite(magnitudeRaw) &&
+      magnitudeRaw >= 0 &&
+      magnitudeRaw <= 10 &&
+      Math.abs(magnitudeRaw * 10 - Math.round(magnitudeRaw * 10)) < 1e-9
+        ? magnitudeRaw === 0
+          ? 0
+          : magnitudeRaw
+        : undefined;
     reports.push({
       time,
       hypocenterName: nonEmpty(eq.hypocenter?.name),
-      magnitude: finiteIn(eq.hypocenter?.magnitude, 0, Number.MAX_VALUE),
+      magnitude,
       // Depth is an integer number of km in the specification
       // (0 = ごく浅い, -1 = unknown, dropped by the range check).
       // A fractional depth is schema drift, not a measurement to

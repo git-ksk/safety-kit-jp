@@ -267,3 +267,40 @@ test("parseQuakes preserves independently valid legacy axes for watcher identity
     assert.deepEqual([res.data[0].lat, res.data[0].lon], expected);
   }
 });
+
+test("parseQuakes adopts only one-decimal magnitudes in 0..10", () => {
+  const withMagnitude = (magnitude) =>
+    JSON.stringify([
+      {
+        earthquake: {
+          time: "2026/12/18 12:00:00",
+          maxScale: 50,
+          domesticTsunami: "Watch",
+          hypocenter: { name: "岩手県沖", magnitude },
+        },
+      },
+    ]);
+  // Reported forms keep passing exactly, bounds and recorded
+  // extremes included.
+  for (const good of [0, 0.9, 5.1, 9.0, 9.5, 10]) {
+    const res = parseQuakes(withMagnitude(good), url);
+    assert.equal(res.ok, true, String(good));
+    assert.equal(res.data[0].magnitude, good, String(good));
+  }
+  // -1 is the official unknown form; anything else outside the
+  // reported domain is drift and reads unknown, never displayed.
+  for (const bad of [-1, -0.5, 10.1, 99, 5.44, 5.15, "5.1", null]) {
+    const res = parseQuakes(withMagnitude(bad), url);
+    assert.equal(res.ok, true, String(bad));
+    assert.equal(res.data[0].magnitude, undefined, String(bad));
+    // The report and its tsunami assessment are unaffected.
+    assert.equal(res.data[0].maxScale, 50);
+    assert.equal(res.data[0].tsunami, "Watch");
+  }
+  // JSON 1e999 parses to Infinity and stays unknown; -0 normalizes.
+  const raw = (magnitude) =>
+    `[{"earthquake":{"time":"2026/12/18 12:00:00","maxScale":50,` +
+    `"hypocenter":{"magnitude":${magnitude}}}}]`;
+  assert.equal(parseQuakes(raw("1e999"), url).data[0].magnitude, undefined);
+  assert.equal(Object.is(parseQuakes(raw("-0"), url).data[0].magnitude, -0), false);
+});
