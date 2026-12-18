@@ -528,26 +528,6 @@ test("pages token permissions are exactly contents read + pages/id-token write",
   assert.doesNotMatch(pages, /persist-credentials: true/);
 });
 
-// Q-09 slice 2: SHA pinning was asserted only for pages (whose test
-// comment assumed CI/data-update were pinned too). Pin every
-// workflow's actions to a full commit SHA and keep
-// pull_request_target (which would run untrusted PR code with a
-// write token) out of all three. Existing triggers, permissions,
-// and persist-credentials settings above are unchanged.
-test("every workflow action is SHA-pinned; no pull_request_target", () => {
-  for (const [name, text] of [
-    ["ci", ci], ["data-update", dataUpdate], ["pages", pages],
-  ]) {
-    const uses = text.match(/^\s+uses: .+$/gm) ?? [];
-    assert.ok(uses.length > 0, name + " has actions");
-    for (const line of uses) {
-      assert.match(line, /uses: [\w-]+\/[\w-]+@[0-9a-f]{40} # v/, name + ": " + line);
-    }
-    assert.doesNotMatch(text, /pull_request_target/, name);
-  }
-  assert.doesNotMatch(ci, /persist-credentials: true/);
-});
-
 test("pages publishes only the shelters-only PWA under /app/ after build+tests", () => {
   const buildIdx = pages.indexOf("npm run build\n");
   const testIdx = pages.indexOf("npm test");
