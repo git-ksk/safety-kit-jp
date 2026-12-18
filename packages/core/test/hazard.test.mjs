@@ -440,6 +440,32 @@ test("getHazardAt caches tiles: second call in same tile does not refetch", asyn
   assert.equal(cache.size, 1);
 });
 
+
+test("hazard tile cache rejects future-dated entries instead of looking fresh", async () => {
+  const tile = makeTilePng([255, 183, 183, 255]);
+  let calls = 0;
+  let now = 1_700_000_000_000;
+  const cache = new HazardTileCache({ now: () => now });
+  const opts = {
+    lat: 35.4657, lon: 139.6223, layers: ["flood-l2"], tileCache: cache,
+    fetchFn: async () => { calls++; return new Response(tile); },
+  };
+  await getHazardAt(opts);
+  assert.equal(calls, 1);
+  // Clock moves backwards: the cached entry is now future-dated and
+  // must be refetched, not replayed as fresh.
+  now -= 60_000;
+  const refetched = await getHazardAt(opts);
+  assert.equal(calls, 2);
+  assert.equal(refetched.data.layers[0].tileFromCache, false);
+  // Direct future-dated set is refused.
+  cache.set("k", { kind: "no-tile", fetchedAtMs: now + 60_000 });
+  assert.equal(cache.get("k"), undefined);
+  // Same-instant entry is legitimate and still hits.
+  cache.set("k2", { kind: "no-tile", fetchedAtMs: now });
+  assert.equal(cache.get("k2")?.kind, "no-tile");
+});
+
 test("getHazardAt caches 404 no-tile but never caches errors", async () => {
   let calls = 0;
   const noTileCache = new HazardTileCache();

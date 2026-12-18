@@ -953,10 +953,10 @@ export class HazardTileCache {
   get(key: string): HazardTileCacheEntry | undefined {
     const entry = this.entries.get(key);
     if (!entry) return undefined;
-    if (
-      this.ttlMs !== null &&
-      this.nowMs() - entry.fetchedAtMs >= this.ttlMs
-    ) {
+    const ageMs = this.nowMs() - entry.fetchedAtMs;
+    // A future-dated entry (clock skew / tampered cache) must not
+    // look fresh forever: treat it as expired and refetch.
+    if (ageMs < 0 || (this.ttlMs !== null && ageMs >= this.ttlMs)) {
       this.entries.delete(key);
       return undefined;
     }
@@ -970,6 +970,7 @@ export class HazardTileCache {
 
   set(key: string, entry: HazardTileCacheEntry): void {
     if (!Number.isFinite(entry.fetchedAtMs)) return;
+    if (entry.fetchedAtMs > this.nowMs()) return;
     this.entries.delete(key);
     this.entries.set(
       key,

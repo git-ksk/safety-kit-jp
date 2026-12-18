@@ -2182,8 +2182,11 @@ export async function main(
         ? ` 想定浸水深の目安: ${l.depthBand.labelJa}`
         : "";
       const zone = l.zone ? ` 区域区分: ${l.zone.labelJa}` : "";
+      const freshness = l.tileFetchedAt
+        ? ` [タイル取得: ${l.tileFetchedAt}${l.tileFromCache ? "（キャッシュ）" : ""}]`
+        : "";
       console.log(
-        `- ${l.labelJa}: ${HAZARD_STATUS_LABELS[l.status]}${depth}${zone}${rgba}${error}`,
+        `- ${l.labelJa}: ${HAZARD_STATUS_LABELS[l.status]}${depth}${zone}${rgba}${error}${freshness}`,
       );
     }
     console.log(res.data.disclaimer);
