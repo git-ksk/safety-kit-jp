@@ -1243,6 +1243,14 @@ test("pollOnce: pending gives up after max attempts, stale and unconfigured hand
   const multiline = pendingEntry();
   multiline.event = { ...multiline.event, body: "1行目\n2行目" };
   assert.equal(malformed([multiline]), true);
+  // updatedAt is always an ISO timestamp; garbage is corrupt.
+  assert.equal(
+    parseState(
+      JSON.stringify({ ...snapshotState([], []), updatedAt: "not-a-date" }),
+    ).ok,
+    false,
+  );
+  assert.equal(parseState(JSON.stringify(snapshotState([], []))).ok, true);
   const other = pendingEntry();
   other.event = { ...other.event, title: "別の通知" };
   assert.equal(malformed([pendingEntry(), other]), true);

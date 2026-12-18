@@ -5644,6 +5644,10 @@ export function parseState(text: string): Result<WatchState> {
     typeof s !== "object" ||
     s.version !== 1 ||
     typeof s.updatedAt !== "string" ||
+    // updatedAt is always written as an ISO timestamp and is
+    // quoted to the user as the last-checked time (quake-gap
+    // notice); an unparseable value is corrupt, not a time.
+    !Number.isFinite(Date.parse(s.updatedAt)) ||
     !s.warnings ||
     typeof s.warnings !== "object" ||
     Array.isArray(s.warnings) ||
