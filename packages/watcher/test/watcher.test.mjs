@@ -1224,6 +1224,14 @@ test("pollOnce: pending gives up after max attempts, stale and unconfigured hand
   // retrying both copies would deliver the same notice twice.
   assert.equal(malformed([pendingEntry(), pendingEntry()]), false);
   // A distinct title is a distinct notification and stays valid.
+  // occurredAt, when present, is a bulletin timestamp; garbage
+  // is corrupt, while absent (legacy) and real formats pass.
+  const badTime = pendingEntry();
+  badTime.event = { ...badTime.event, occurredAt: "not-a-date" };
+  assert.equal(malformed([badTime]), false);
+  const quakeTime = pendingEntry();
+  quakeTime.event = { ...quakeTime.event, occurredAt: "2026-12-09 00:01:00" };
+  assert.equal(malformed([quakeTime]), true);
   const other = pendingEntry();
   other.event = { ...other.event, title: "別の通知" };
   assert.equal(malformed([pendingEntry(), other]), true);

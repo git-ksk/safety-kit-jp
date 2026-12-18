@@ -6007,7 +6007,13 @@ export function parseState(text: string): Result<WatchState> {
         typeof event.key !== "string" ||
         typeof event.title !== "string" ||
         typeof event.body !== "string" ||
-        (event.occurredAt !== undefined && typeof event.occurredAt !== "string") ||
+        // Absent occurredAt is a legacy/no-timestamp event; a
+        // present one is always a bulletin timestamp, so an
+        // unparseable value is corrupt (it would also defeat the
+        // stale-transition ordering checks that read it).
+        (event.occurredAt !== undefined &&
+          (typeof event.occurredAt !== "string" ||
+            !Number.isFinite(Date.parse(event.occurredAt)))) ||
         // Absent municipalityUnknown is a legacy event (or
         // municipality data was present); a present one must be a
         // non-empty reason on a warning event, fail-closed.
