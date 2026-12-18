@@ -11,7 +11,7 @@ const url=(code="51", seq="0")=>host+"/data/20261207202700_"+seq+"_VPHW"+code+"_
 const source=(link=url())=>({name:"気象庁防災情報XML（加工）",url:link,retrievedAt:new Date(now).toISOString()});
 function sample({title="東京都気象防災速報（竜巻注意）", control="通常", kind="発表", exp=expiry, version="1.1_0", infoKind="竜巻注意情報"}={}){
  return `<Report xmlns="http://xml.kishou.go.jp/jmaxml1/"><Control><Title>${version==="1.0_0"?"竜巻注意情報":"竜巻注意情報（目撃情報付き）"}</Title><DateTime>2026-12-07T20:26:00Z</DateTime><Status>${control}</Status><EditorialOffice>気象庁本庁</EditorialOffice><PublishingOffice>気象庁</PublishingOffice></Control>
- <Head><Title>${title}</Title><InfoKind>${infoKind}</InfoKind><InfoKindVersion>${version}</InfoKindVersion><ReportDateTime>${issued}</ReportDateTime>
+ <Head xmlns="http://xml.kishou.go.jp/jmaxml1/informationBasis1/"><Title>${title}</Title><InfoKind>${infoKind}</InfoKind><InfoKindVersion>${version}</InfoKindVersion><ReportDateTime>${issued}</ReportDateTime>
  <TargetDateTime>${issued}</TargetDateTime><ValidDateTime>${exp}</ValidDateTime><InfoType>${kind}</InfoType><Serial>4</Serial>
  <Headline><Information type="竜巻注意情報（発表細分）"><Item><Kind><Name>竜巻注意情報</Name><Code>1</Code><Condition>発表</Condition></Kind>
  <Areas codeType="気象情報／府県予報区・細分区域等"><Area><Name>伊豆諸島北部</Name><Code>130020</Code></Area></Areas></Item></Information>
@@ -212,4 +212,23 @@ test("wrong-namespace/duplicated EditorialOffice fails closed; alias and trainin
   ]) assert.equal(readTornadoBulletin(swap(v), source(), now).ok, false, v);
   assert.equal(readTornadoBulletin(
     swap("", { control: "訓練" }), source(), now).data, null);
+});
+
+// Q-01 slice 22: Control/Head identity slots must sit in their
+// official namespaces; a foreign ValidDateTime/InfoType lookalike
+// fails closed, a correctly qualified alias passes, training
+// stays skipped.
+test("foreign-namespace header slots fail closed; alias and training unchanged", () => {
+  const alias = sample().replace("<InfoType>発表</InfoType>",
+    '<ib:InfoType xmlns:ib="http://xml.kishou.go.jp/jmaxml1/informationBasis1/">発表</ib:InfoType>');
+  assert.equal(readTornadoBulletin(alias, source(), now).ok, true);
+  for (const doc of [
+    sample().replace("<InfoType>発表</InfoType>",
+      '<x:InfoType xmlns:x="urn:foreign">発表</x:InfoType>'),
+    sample().replace(
+      '<Head xmlns="http://xml.kishou.go.jp/jmaxml1/informationBasis1/">', "<Head>"),
+  ]) assert.equal(readTornadoBulletin(doc, source(), now).ok, false);
+  const training = sample({ control: "訓練" }).replace("<InfoType>発表</InfoType>",
+    '<x:InfoType xmlns:x="urn:foreign">発表</x:InfoType>');
+  assert.equal(readTornadoBulletin(training, source(), now).data, null);
 });

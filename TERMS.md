@@ -60,6 +60,20 @@ safety-kit-jp のコードは MIT ライセンスです。ただし、扱うデ�
   （PDL1.0の出典記載例・加工記載例を含む）。データ公開ページは
   https://hinanmap.gsi.go.jp/hinanjocp/hinanbasho/koukaidate.html
 
+## 気象庁 防災情報XMLの共通の同一性確認
+
+警報集約・台風・津波・竜巻・記録的短時間大雨・噴火・指定河川
+洪水予報の通常電文では、Control 配下の同一性項目（Title・
+DateTime・Status・編集官署・発表官署）が jmaxml1 名前空間に、
+Head とその同一性項目（Title・ReportDateTime・TargetDateTime・
+ValidDateTime・TargetDuration・TargetDTDubious・EventID・
+InfoType・Serial・InfoKind・InfoKindVersion・Headline）が
+informationBasis1 名前空間にあることを要求します。別名前空間の
+同名要素（取消・解除・通常等を名乗るものを含む）は気象庁の
+項目として読まず、不明に倒します。名前空間なしの旧形式入力と、
+正しい名前空間への接頭辞付き表記は従来どおり受け付けます。
+訓練・試験電文の読み飛ばしは従来どおりです。
+
 ## 警報・注意報（気象庁 防災情報XML）
 
 - 出典表記例: 「出典：気象庁 防災情報XML（PULL型）」＋発表時刻・取得時刻

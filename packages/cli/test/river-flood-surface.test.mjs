@@ -13,7 +13,7 @@ const kind =
   "<Kind><Name>レベル３氾濫警報</Name><Code>30</Code>" +
   "<Condition>レベル３氾濫警報（発表）</Condition></Kind>";
 const sample = `<Report xmlns="http://xml.kishou.go.jp/jmaxml1/"><Control><Title>指定河川洪水予報</Title><Status>通常</Status><DateTime>2026-12-06T08:00:00+09:00</DateTime><EditorialOffice>例地方気象台</EditorialOffice><PublishingOffice>例川河川事務所 例地方気象台</PublishingOffice></Control>
-<Head><Title>例川上流部レベル３氾濫警報</Title><ReportDateTime>2026-12-06T08:00:00+09:00</ReportDateTime><EventID>890000000100</EventID><InfoType>発表</InfoType><Serial>1</Serial><InfoKind>指定河川洪水予報</InfoKind><InfoKindVersion>1.1_1</InfoKindVersion>
+<Head xmlns="http://xml.kishou.go.jp/jmaxml1/informationBasis1/"><Title>例川上流部レベル３氾濫警報</Title><ReportDateTime>2026-12-06T08:00:00+09:00</ReportDateTime><EventID>890000000100</EventID><InfoType>発表</InfoType><Serial>1</Serial><InfoKind>指定河川洪水予報</InfoKind><InfoKindVersion>1.1_1</InfoKindVersion>
 <Headline><Text>例川上流部では、避難判断水位に到達</Text>
 <Information type="指定河川洪水予報（予報区域）"><Item>${kind}<Areas codeType="指定河川洪水予報（予報区域）"><Area><Name>例川上流部</Name><Code>890000000100</Code></Area></Areas></Item></Information>
 <Information type="指定河川洪水予報（河川）"><Item>${kind}<Areas codeType="河川"><Area><Name>例川</Name><Code>8900000001</Code></Area><Area><Name>支例川</Name><Code>8900000120</Code></Area></Areas></Item></Information>

@@ -189,3 +189,17 @@ test("wrong-namespace/duplicated EditorialOffice fails closed; alias and exercis
     .replace("<Status>通常", "<Status>訓練")
     .replace(office, "")), { status: "exercise" });
 });
+
+// Q-01 slice 22: Control/Head identity slots must sit in their
+// official namespaces; a foreign InfoType lookalike fails closed,
+// a correctly qualified alias passes, exercises unchanged.
+test("foreign-namespace header slots fail closed; alias and exercise unchanged", () => {
+  const alias = source.replace(/<InfoType>([^<]+)<\/InfoType>/,
+    '<ib:InfoType xmlns:ib="http://xml.kishou.go.jp/jmaxml1/informationBasis1/">$1</ib:InfoType>');
+  assert.equal(parseVolcanoBulletin(alias).status, "issued");
+  const foreign = source.replace(/<InfoType>([^<]+)<\/InfoType>/,
+    '<x:InfoType xmlns:x="urn:foreign">$1</x:InfoType>');
+  assert.throws(() => parseVolcanoBulletin(foreign), /header namespaces/);
+  const exercise = foreign.replace("<Status>通常", "<Status>訓練");
+  assert.deepEqual(parseVolcanoBulletin(exercise), { status: "exercise" });
+});

@@ -185,7 +185,7 @@ export function readShortHeavyRainBulletin(xml: string, source: SourceInfo, nowM
     const offices = readJmaControlOffices(xml);
     const office = offices.editorial;
     if (!timestamp(sent) || !sent.endsWith("Z") || Date.parse(sent) > nowMs ||
-        !office || !offices.publishing || !timestamp(head.ReportDateTime) || Date.parse(head.ReportDateTime) > nowMs ||
+        !offices.headerQualified || !office || !offices.publishing || !timestamp(head.ReportDateTime) || Date.parse(head.ReportDateTime) > nowMs ||
         !timestamp(head.TargetDateTime) || Date.parse(head.TargetDateTime) !== Date.parse(head.ReportDateTime) ||
         !modernEventId(head.EventID) ||
         typeof head.Serial !== "string" || !/^[1-9]\d*$/u.test(head.Serial)) {
@@ -267,7 +267,7 @@ export function readLegacyShortHeavyRainBulletin(xml: string, source: SourceInfo
     if (ctl.Status !== "通常" || !timestamp(ctl.DateTime) || !ctl.DateTime.endsWith("Z") ||
         Date.parse(ctl.DateTime) > nowMs || !timestamp(head.ReportDateTime) || Date.parse(head.ReportDateTime) > nowMs ||
         !timestamp(head.TargetDateTime) || Date.parse(head.TargetDateTime) !== Date.parse(head.ReportDateTime) ||
-        !offices.editorial || !displayText(officeText) || !offices.publishing ||
+        !offices.headerQualified || !offices.editorial || !displayText(officeText) || !offices.publishing ||
         !legacyEventId(head.EventID, head.ReportDateTime) || typeof head.Serial !== "string" ||
         !/^[1-9]\d*$/u.test(head.Serial)) return bad("missing VPOA50 report metadata");
     const attribution = { ...source, publishedAt: head.ReportDateTime };

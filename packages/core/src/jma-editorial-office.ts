@@ -2,6 +2,7 @@ import { XMLParser } from "fast-xml-parser";
 import { parseBulletinXml } from "./xml-text.js";
 
 const JMX = "http://xml.kishou.go.jp/jmaxml1/";
+const INFORMATION_BASIS = JMX + "informationBasis1/";
 const HEAD_OFFICE = "気象庁本庁";
 const OSAKA_OFFICE = "大阪管区気象台";
 
@@ -64,24 +65,64 @@ function singleOffice(
   return typeof value === "string" ? value.trim() || undefined : undefined;
 }
 
+const CONTROL_SLOTS = new Set([
+  "Title", "DateTime", "Status", "EditorialOffice", "PublishingOffice",
+]);
+const HEAD_SLOTS = new Set([
+  "Title", "ReportDateTime", "TargetDateTime", "ValidDateTime",
+  "TargetDuration", "TargetDTDubious", "EventID", "InfoType", "Serial",
+  "InfoKind", "InfoKindVersion", "Headline",
+]);
+
+// Every identity/clock slot that is present must sit in the namespace
+// the official form assigns it (Control in jmaxml1, Head in
+// informationBasis1; both namespace-less in the legacy form). The
+// ordinary parser strips prefixes, so without this a foreign-namespace
+// InfoType/Status/clock lookalike would be read as the JMA field --
+// e.g. a cancellation or all-clear the bulletin never issued.
+function slotsQualified(
+  parent: RecordNode, root: RecordNode,
+  slots: Set<string>, expected: string | null,
+): boolean {
+  for (const [name, value] of Object.entries(parent)) {
+    if (name.startsWith("@_") || !slots.has(name.split(":").at(-1)!)) continue;
+    for (const item of Array.isArray(value) ? value : [value]) {
+      const element = record(item);
+      const scopes = element ? [element, parent, root] : [parent, root];
+      if (namespace(name, scopes) !== expected) return false;
+    }
+  }
+  return true;
+}
+
 /** Extract the two qualified Control office values in one pass. */
-export function readJmaControlOffices(xml: string): { editorial?: string; publishing?: string } {
+export function readJmaControlOffices(
+  xml: string,
+): { editorial?: string; publishing?: string; headerQualified: boolean } {
   try {
     const parsed = record(parseBulletinXml(qualifiedParser, xml));
     const report = parsed && singleChild(parsed, "Report");
     const root = record(report?.value);
-    if (!report || !root) return {};
+    if (!report || !root) return { headerQualified: false };
     const ns = namespace(report.name, [root]);
-    if (ns !== JMX && ns !== null) return {};
+    if (ns !== JMX && ns !== null) return { headerQualified: false };
     const control = singleChild(root, "Control");
     const metadata = record(control?.value);
-    if (!control || !metadata || namespace(control.name, [metadata, root]) !== ns) return {};
+    if (!control || !metadata || namespace(control.name, [metadata, root]) !== ns) return { headerQualified: false };
+    const head = singleChild(root, "Head");
+    const headRecord = record(head?.value);
+    const headNs = ns === null ? null : INFORMATION_BASIS;
+    const headerQualified = !!head && !!headRecord &&
+      namespace(head.name, [headRecord, root]) === headNs &&
+      slotsQualified(metadata, root, CONTROL_SLOTS, ns) &&
+      slotsQualified(headRecord, root, HEAD_SLOTS, headNs);
     return {
       editorial: singleOffice("EditorialOffice", metadata, root, ns),
       publishing: singleOffice("PublishingOffice", metadata, root, ns),
+      headerQualified,
     };
   } catch {
-    return {};
+    return { headerQualified: false };
   }
 }
 

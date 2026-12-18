@@ -997,3 +997,21 @@ test("missing/duplicated PublishingOffice fails closed; training unchanged", () 
   assert.equal(parseTsunamiBulletin(
     swap("", { status: "訓練" }), BULLETIN_URL).ok, true);
 });
+
+// Q-01 slice 22: a foreign-namespace InfoType (e.g. a lookalike
+// cancellation) is identity-unverified, never an all-clear; a
+// correctly qualified alias passes and training stays skipped.
+test("foreign-namespace header slots fail closed; alias and training unchanged", () => {
+  const alias = bulletinXml({ infoType: "取消" }).replace("<InfoType>取消</InfoType>",
+    '<ib:InfoType xmlns:ib="http://xml.kishou.go.jp/jmaxml1/informationBasis1/">取消</ib:InfoType>');
+  assert.equal(parseTsunamiBulletin(alias, BULLETIN_URL).ok, true);
+  const foreign = bulletinXml({ infoType: "取消" }).replace("<InfoType>取消</InfoType>",
+    '<x:InfoType xmlns:x="urn:foreign">取消</x:InfoType>');
+  const res = parseTsunamiBulletin(foreign, BULLETIN_URL);
+  assert.equal(res.ok, false);
+  assert.equal(res.error.code, "tsunami-identity-unverified");
+  const training = bulletinXml({ status: "訓練", infoType: "取消" })
+    .replace("<InfoType>取消</InfoType>",
+      '<x:InfoType xmlns:x="urn:foreign">取消</x:InfoType>');
+  assert.equal(parseTsunamiBulletin(training, BULLETIN_URL).ok, true);
+});

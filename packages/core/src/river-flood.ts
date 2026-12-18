@@ -300,7 +300,7 @@ export function readRiverFloodBulletin(
     const offices = readJmaControlOffices(xml);
     const editorialOffice = offices.editorial;
     const publishingOffice = offices.publishing;
-    if (!iso(control.DateTime) || !editorialOffice || !publishingOffice) {
+    if (!offices.headerQualified || !iso(control.DateTime) || !editorialOffice || !publishingOffice) {
       return bad("missing/invalid transmission time or editorial/publishing office");
     }
     const blocks = array(head.Headline?.Information);

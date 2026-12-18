@@ -110,7 +110,7 @@ export function readTornadoBulletin(
     // identity unproven. Names are kept verbatim, not allowlisted.
     const offices = readJmaControlOffices(xml);
     if (!iso(sent) || !sent.endsWith("Z") || Date.parse(sent) > nowMs ||
-        !offices.editorial || !offices.publishing ||
+        !offices.headerQualified || !offices.editorial || !offices.publishing ||
         !iso(head.TargetDateTime) ||
         Date.parse(head.TargetDateTime) !== Date.parse(head.ReportDateTime)) {
       return bad("missing or inconsistent JMA tornado transmission/target clock or editorial/publishing office");

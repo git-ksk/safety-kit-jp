@@ -129,6 +129,7 @@ export function parseVolcanoBulletin(xml: string): VolcanoBulletin {
   const editorialOffice = offices.editorial;
   if (!editorialOffice) throw new Error("Invalid VFVO50 editorial office");
   if (!offices.publishing) throw new Error("Invalid VFVO50 publishing office");
+  if (!offices.headerQualified) throw new Error("Invalid VFVO50 header namespaces");
   const reportDateTime = string(head.ReportDateTime, /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))$/u);
   const reportMs = Date.parse(reportDateTime);
   const day = reportDateTime.slice(0, 10);

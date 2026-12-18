@@ -468,3 +468,20 @@ test('legacy VPOA50 keeps editorial-office display text limits after QName valid
     }
   }
 });
+
+// Q-01 slice 22: Control/Head identity slots must sit in their
+// official namespaces in both generations; a foreign InfoType
+// lookalike fails closed, training stays non-operational.
+test('foreign-namespace header slots fail closed in both generations', () => {
+  const oldSrc = { ...source, url: source.url.replace('VPBS50', 'VPOA50') };
+  for (const [doc, parse] of [
+    [xml, result],
+    [legacy, (input) => readLegacyShortHeavyRainBulletin(input, oldSrc, now)],
+  ]) {
+    const foreign = doc.replace(/<InfoType>([^<]+)<\/InfoType>/,
+      '<x:InfoType xmlns:x="urn:foreign">$1</x:InfoType>');
+    assert.equal(parse(foreign).ok, false);
+    const training = foreign.replace('>通常<', '>訓練<');
+    assert.equal(parse(training).data.kind, 'non-operational');
+  }
+});

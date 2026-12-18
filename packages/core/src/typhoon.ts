@@ -430,7 +430,7 @@ export function parseTyphoonBulletin(
   const operational = status === "通常";
   // JMA row 10: the 5-day bulletin has one office, 気象庁本庁.
   // A rejection must not imply that an existing cyclone has ended.
-  const offices = operational ? readJmaControlOffices(xml) : {};
+  const offices = operational ? readJmaControlOffices(xml) : { headerQualified: false };
   if (operational && !isJmaEditorialOffice(offices.editorial)) {
     return fail(
       "JMA typhoon bulletin Control/EditorialOffice is not one " +
@@ -445,6 +445,14 @@ export function parseTyphoonBulletin(
     return fail(
       "JMA typhoon bulletin Control/PublishingOffice is not one " +
         "non-empty qualified scalar; refusing to group or cancel a cyclone " +
+        "whose issuing identity is unproven",
+      "typhoon-identity-unverified",
+    );
+  }
+  if (operational && !offices.headerQualified) {
+    return fail(
+      "JMA typhoon bulletin Control/Head identity fields are not in " +
+        "their official namespaces; refusing to group or cancel a cyclone " +
         "whose issuing identity is unproven",
       "typhoon-identity-unverified",
     );

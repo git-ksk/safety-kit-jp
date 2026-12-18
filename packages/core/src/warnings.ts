@@ -789,6 +789,16 @@ export function parseWarningBulletin(
       "warnings-identity-unverified",
     );
   }
+  if (!offices.headerQualified) {
+    return err(
+      "parse",
+      "JMA warning bulletin Control/Head identity fields are not in " +
+        "their official namespaces; refusing to present it as the " +
+        "nationwide aggregate",
+      source,
+      "warnings-identity-unverified",
+    );
+  }
   // Official operation table (管理部・ヘッダ部の運用整理表,
   // updated 2026-12-09, row 15 気象特別警報・警報・注意報 including
   // the 集約通報 form): InfoType is 発表/訂正 only — there is no
