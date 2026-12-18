@@ -5924,6 +5924,14 @@ export function parseState(text: string): Result<WatchState> {
       typeof entry.areaName !== "string" ||
       (entry.kindCode !== undefined && typeof entry.kindCode !== "string") ||
       (entry.areaCode !== undefined && typeof entry.areaCode !== "string") ||
+      // Absent status/announcedAt is a legacy entry and any string
+      // stays readable (upstream time formats vary); a present
+      // non-string was never written by snapshotState and would
+      // surface as "[object Object]" wording or an occurredAt the
+      // pending-outbox check then refuses to save.
+      (entry.status !== undefined && typeof entry.status !== "string") ||
+      (entry.announcedAt !== undefined &&
+        typeof entry.announcedAt !== "string") ||
       // Absent granularity is a pre-municipality state file.
       (entry.granularity !== undefined &&
         entry.granularity !== "forecast-area" &&

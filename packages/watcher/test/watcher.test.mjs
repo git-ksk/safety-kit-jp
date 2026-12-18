@@ -1220,6 +1220,26 @@ test("pollOnce: pending gives up after max attempts, stale and unconfigured hand
     false,
   );
   assert.equal(parseState(JSON.stringify(snapshotState([], []))).ok, true);
+  // Saved warning status/announcedAt: absent (legacy) and any
+  // string stay readable; a present non-string is corrupt.
+  const withWarningEntry = (patch) => {
+    const state = snapshotState([heavyRain], []);
+    const [key, entry] = Object.entries(state.warnings)[0];
+    return parseState(
+      JSON.stringify({ ...state, warnings: { [key]: { ...entry, ...patch } } }),
+    ).ok;
+  };
+  assert.equal(withWarningEntry({}), true);
+  assert.equal(
+    withWarningEntry({ status: undefined, announcedAt: undefined }),
+    true,
+  );
+  assert.equal(withWarningEntry({ status: "継続" }), true);
+  assert.equal(withWarningEntry({ announcedAt: "2026-12-09 00:00:00" }), true);
+  assert.equal(withWarningEntry({ status: 3 }), false);
+  assert.equal(withWarningEntry({ status: null }), false);
+  assert.equal(withWarningEntry({ announcedAt: 123 }), false);
+  assert.equal(withWarningEntry({ announcedAt: {} }), false);
   const other = pendingEntry();
   other.event = { ...other.event, title: "別の通知" };
   assert.equal(malformed([pendingEntry(), other]), true);
