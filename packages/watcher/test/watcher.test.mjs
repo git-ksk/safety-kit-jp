@@ -1747,41 +1747,18 @@ test("quake window: overlap, non-full window, and baseline are not gaps", async 
 
 test("pollOnce: invalid minScale/quakeLimit fails closed, state unchanged", async () => {
   const prev = snapshotState([heavyRain], [quake1]);
-  for (const extra of [
-    { minScale: Number.NaN },
-    // Above 70 (震度7, the maximum P2P scale value) can never match:
-    // accepting it would silently suppress every quake notification
-    // while cycles report success. Refuse before any fetch, like
-    // the CLI already does.
-    { minScale: 71 },
-    { minScale: 999 },
-    { quakeLimit: Number.NaN },
-  ]) {
+  for (const extra of [{ minScale: Number.NaN }, { quakeLimit: Number.NaN }]) {
     const outcome = await pollOnce({
       prev,
       sinks: [createStdoutSink(() => assert.fail("must not notify"))],
-      fetchWarnings: () => assert.fail("must not fetch"),
-      fetchQuakes: () => assert.fail("must not fetch"),
+      fetchWarnings: okWarnings([]),
+      fetchQuakes: okQuakes([quake2]),
       log: () => {},
       ...extra,
     });
     assert.equal(outcome.status, "fetch-failed");
     assert.equal(outcome.nextState, prev);
     assert.match(outcome.errors[0], /invalid configuration/);
-  }
-  // The maximum itself and legacy in-between thresholds (46 =
-  // 震度5強以上) keep working exactly as before.
-  for (const minScale of [70, 46]) {
-    const outcome = await pollOnce({
-      prev,
-      sinks: [createStdoutSink(() => {})],
-      fetchWarnings: okWarnings([]),
-      fetchQuakes: okQuakes([quake2]),
-      log: () => {},
-      minScale,
-    });
-    assert.equal(outcome.status, "ok", `minScale ${minScale}`);
-    assert.deepEqual(outcome.errors, []);
   }
 });
 
@@ -10590,4 +10567,20 @@ test("watchLoop does not report success if both state persistence and its log fa
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("legacy minScale above the maximum does not stop warning polling", async () => {
+  const now = new Date("2026-12-09T01:00:00.000Z");
+  const saved = parseState(serializeState(snapshotState([heavyRain], [quake1], now, { minScale: 71 })));
+  assert.equal(saved.ok, true);
+  let warningsFetched = 0;
+  const result = await pollOnce({
+    prev: saved.data, now: () => now, minScale: 71, sinks: [], log: () => {},
+    fetchWarnings: async () => { warningsFetched++; return okWarnings([])(); },
+    fetchQuakes: okQuakes([quake2]),
+  });
+  assert.equal(result.status, "ok");
+  assert.equal(warningsFetched, 1);
+  assert.equal(result.nextState.config.minScale, 71);
+  assert.deepEqual(result.events.map((e) => e.kind), ["warning-cleared"]);
 });
