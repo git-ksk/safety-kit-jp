@@ -5130,6 +5130,22 @@ export function diffState(
     volcanoBaseline?: boolean;
   } = {},
 ): WatchEvent[] {
+  // No Result channel: a malformed prev must not reach the diff,
+  // where it would crash cryptically or fabricate cleared/new
+  // events. Reuse the state-file validator on the exact in-memory
+  // shape, exactly as pollOnce validates its prev.
+  if (prev !== null) {
+    let prevOk = false;
+    try {
+      prevOk =
+        typeof prev === "object" && parseState(serializeState(prev)).ok;
+    } catch {
+      prevOk = false;
+    }
+    if (!prevOk) {
+      throw new TypeError("prev must be null or a well-formed WatchState");
+    }
+  }
   // No Result channel: an unknown lang would crash inside the i18n
   // dictionary lookup (or mislabel the message), so reject it loudly.
   if (options.lang !== undefined && !isWarningLocale(options.lang)) {

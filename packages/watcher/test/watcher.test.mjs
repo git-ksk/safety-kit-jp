@@ -2296,6 +2296,29 @@ test("Q-01 slice 67: a throwing sleep stops watchLoop as an error value", async 
   assert.equal(slept, 1);
 });
 
+test("Q-01 slice 68: diffState refuses a malformed prev", () => {
+  for (const prev of [
+    { warnings: { k: null }, quakes: [] },
+    { warnings: { k: {} }, quakes: [] },
+    { warnings: {}, quakes: [123] },
+    { warnings: [], quakes: [] },
+    "x",
+    42,
+    undefined,
+  ]) {
+    assert.throws(
+      () => diffState(prev, [], [], sources),
+      /prev must be null or a well-formed WatchState/,
+      JSON.stringify(prev),
+    );
+  }
+  // A real snapshot still diffs as before, and null is the baseline.
+  const prev = snapshotState([heavyRain], [quake1]);
+  const cleared = diffState(prev, [], [quake1], sources);
+  assert.deepEqual(cleared.map((e) => e.kind), ["warning-cleared"]);
+  assert.deepEqual(diffState(null, [heavyRain], [quake1], sources), []);
+});
+
 test("poll and test notification reject duplicate sink identities before side effects", async () => {
   const prev = snapshotState([heavyRain], [quake1]);
   let fetched = 0;
