@@ -145,6 +145,29 @@ test("parseSeismicHazardResponse fails closed on malformed or mismatched payload
   }
 });
 
+test("multiple features for a point query fail closed, never first-wins", () => {
+  const good = JSON.parse(fixture("seismic.json"));
+  // The single-feature response still parses as before.
+  assert.equal(parse(JSON.stringify(good)).ok, true);
+  // A second feature (another mesh, lower probabilities) must not be
+  // silently dropped in favor of the first, nor vice versa.
+  const other = JSON.parse(JSON.stringify(good.features[0]));
+  other.properties.meshcode = "5339145945";
+  other.properties.T30_I45_PS = "0.100000";
+  for (const features of [
+    [good.features[0], other],
+    [other, good.features[0]],
+    [good.features[0], good.features[0]],
+  ]) {
+    const doc = { ...good, features };
+    const res = parse(JSON.stringify(doc));
+    assert.equal(res.ok, false);
+    assert.equal(res.error.kind, "parse");
+    assert.match(res.error.message, /refusing to guess which mesh/);
+    assert.equal(res.data, undefined);
+  }
+});
+
 test("getSeismicHazard builds the official URL in one request and returns attribution", async () => {
   let calls = 0;
   let seenUrl;
