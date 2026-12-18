@@ -9496,7 +9496,19 @@ export async function watchLoop(
     }
     if (options.maxCycles !== undefined && cycles >= options.maxCycles) break;
     if (options.signal?.aborted) break;
-    await sleep(interval.data * 1000, options.signal);
+    try {
+      await sleep(interval.data * 1000, options.signal);
+    } catch (e) {
+      // A broken sleep must not crash the loop with a raw throw, and
+      // must not be retried in a tight loop either (that would poll
+      // the JMA/P2P APIs at full speed): stop loudly as an error
+      // value. Completed cycles already saved their state above.
+      const message =
+        `sleep failed after ${cycles} cycle(s); stopping the watch loop: ` +
+        `${(e as Error)?.message ?? String(e)}`;
+      log(`[watch] ${message}`);
+      return err("io", message);
+    }
   }
   return ok(
     { cycles, lastOutcome },

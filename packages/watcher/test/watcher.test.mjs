@@ -2267,6 +2267,35 @@ test("Q-01 slice 66: fetchDeadlineMs above the setTimeout ceiling is rejected", 
   assert.equal(fetched, 2);
 });
 
+test("Q-01 slice 67: a throwing sleep stops watchLoop as an error value", async () => {
+  const lines = [];
+  let polls = 0;
+  const result = await watchLoop({
+    sinks: [], intervalSec: 60, maxCycles: 5,
+    log: (line) => lines.push(line),
+    sleep: async () => { throw new Error("sleep broken"); },
+    fetchWarnings: async () => { polls++; return okWarnings([])(); },
+    fetchQuakes: okQuakes([]),
+  });
+  // No raw throw, no tight retry loop: exactly one cycle ran, then
+  // the loop stopped loudly.
+  assert.equal(result.ok, false);
+  assert.match(result.error.message, /sleep failed after 1 cycle/);
+  assert.match(result.error.message, /sleep broken/);
+  assert.equal(polls, 1);
+  assert.match(lines.join("\n"), /sleep failed/);
+  // An ordinary sleep still paces the loop as before.
+  let slept = 0;
+  const okResult = await watchLoop({
+    sinks: [], intervalSec: 60, maxCycles: 2, log: () => {},
+    sleep: async () => { slept++; },
+    fetchWarnings: okWarnings([]), fetchQuakes: okQuakes([]),
+  });
+  assert.equal(okResult.ok, true);
+  assert.equal(okResult.data.cycles, 2);
+  assert.equal(slept, 1);
+});
+
 test("poll and test notification reject duplicate sink identities before side effects", async () => {
   const prev = snapshotState([heavyRain], [quake1]);
   let fetched = 0;
