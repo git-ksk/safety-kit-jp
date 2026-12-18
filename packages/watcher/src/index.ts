@@ -11,6 +11,7 @@ import {
   isWarningLocale,
   localizeWarning,
   ok,
+  QUAKE_SCALES,
   resolveForecastAreaQuery,
   resolveMunicipalityQuery,
   warningLevelForKind,
@@ -5943,6 +5944,33 @@ export function parseState(text: string): Result<WatchState> {
       warningKey(entry as WarningSnapshotEntry) !== key
     ) {
       return err("parse", `state file warning entry ${key} is malformed`);
+    }
+  }
+  {
+    // Seen-quake entries carry the strongest severity observed so
+    // far; an out-of-range severity (e.g. #rev:9999,99) would
+    // suppress every later severity-upgrade re-notification for
+    // that quake, and duplicate identities are never written
+    // (mergeSeenQuakes dedupes). Bare legacy entries (no #rev
+    // suffix, severity unknown) stay valid.
+    const seenQuakeBases = new Set<string>();
+    for (const [i, entry] of s.quakes.entries()) {
+      const { base, severity } = parseSeenQuakeEntry(entry);
+      if (
+        entry === "" ||
+        CONTROL_CHARS.test(entry) ||
+        base === "" ||
+        seenQuakeBases.has(base) ||
+        (severity !== null &&
+          ((severity.scale !== -1 &&
+            !(QUAKE_SCALES as readonly number[]).includes(
+              severity.scale,
+            )) ||
+            severity.tsunamiRank > 4))
+      ) {
+        return err("parse", `state file quake entry ${i} is malformed`);
+      }
+      seenQuakeBases.add(base);
     }
   }
   if (

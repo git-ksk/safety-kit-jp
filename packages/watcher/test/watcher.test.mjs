@@ -302,6 +302,30 @@ test("state persistence round-trip and fail-closed parsing", async () => {
   };
   assert.equal(parseState(JSON.stringify(legacyNameOnly)).ok, true);
 
+  // Seen-quake severities outside the official scale / tsunami
+  // rank range would suppress severity-upgrade re-notification
+  // forever; duplicate identities are never written. Bare legacy
+  // entries and in-range severities still parse.
+  for (const quakes of [
+    [""],
+    ["x#rev:9999,99"],
+    ["x#rev:10,5"],
+    ["x#rev:15,0"],
+    ["a#rev:10,0", "a#rev:70,4"],
+    ["#rev:10,0"],
+  ]) {
+    const doc = JSON.parse(serializeState(state));
+    doc.quakes = quakes;
+    assert.equal(parseState(JSON.stringify(doc)).ok, false, quakes.join());
+  }
+  const validQuakes = JSON.parse(serializeState(state));
+  validQuakes.quakes = [
+    "2026-12-09T00:00:00+09:00|相模湾|35|139",
+    "y#rev:-1,2",
+    "z#rev:70,4",
+  ];
+  assert.equal(parseState(JSON.stringify(validQuakes)).ok, true);
+
   const dir = await mkdtemp(join(tmpdir(), "skj-watcher-"));
   const path = join(dir, "nested", "state.json");
   // Missing file = first run, not an error.
