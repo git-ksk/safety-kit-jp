@@ -39,6 +39,7 @@ import {
 // Internal helpers, not part of the public API.
 import {
   DISCORD_CONTENT_LIMIT,
+  NTFY_MESSAGE_LIMIT_BYTES,
   SHORT_DISCLAIMER,
   isValidAttribution,
 } from "../dist/sinks.js";
@@ -345,6 +346,31 @@ test("ntfy sink posts plain-text message to the topic URL", async () => {
   assert.match(calls[0].init.body, /震度3/);
   assert.match(calls[0].init.body, /出典: P2P地震情報/);
   assert.match(calls[0].init.headers["user-agent"], /safety-kit-jp/);
+});
+
+test("ntfy sink truncates an over-limit message by bytes, keeping attribution", async () => {
+  const calls = [];
+  const sinkRes = createNtfySink("https://ntfy.example.invalid/my-topic", {
+    fetchFn: recordingFetch(calls),
+  });
+  assert.equal(sinkRes.ok, true);
+  const [event] = diffState(null, [heavyRain], [], sources, {
+    notifyInitial: true,
+  });
+  // 5000 Japanese chars = 15000 UTF-8 bytes, far over the 4096-byte
+  // limit at which ntfy would deliver an attachment instead.
+  const long = { ...event, body: "あ".repeat(5000) };
+  assert.equal((await sinkRes.data.send(long)).ok, true);
+  const body = calls[0].init.body;
+  assert.equal(NTFY_MESSAGE_LIMIT_BYTES, 4096);
+  assert.ok(new TextEncoder().encode(body).length <= NTFY_MESSAGE_LIMIT_BYTES);
+  assert.match(body, /大雨警報/);
+  assert.match(body, /本文を省略/);
+  assert.match(body, /出典: 気象庁/);
+  assert.match(body, /公式の緊急速報の代替ではありません/);
+  // A message within the limit is sent unchanged (no marker).
+  assert.equal((await sinkRes.data.send(event)).ok, true);
+  assert.doesNotMatch(calls[1].init.body, /本文を省略/);
 });
 
 test("discord sink posts JSON content and truncates to the limit", async () => {

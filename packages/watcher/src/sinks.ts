@@ -719,6 +719,14 @@ async function postToSink(
 }
 
 /**
+ * ntfy message size limit in bytes (docs.ntfy.sh publish
+ * limitations; the server default). A longer message is delivered
+ * as an attachment instead of a readable message, so the title,
+ * attribution and disclaimer would not be visible at a glance.
+ */
+export const NTFY_MESSAGE_LIMIT_BYTES = 4096;
+
+/**
  * ntfy sink: POSTs the message as plain text to a topic URL such as
  * https://ntfy.sh/<topic> (or a self-hosted equivalent). The topic
  * name acts as a shared secret — pass it via CLI arg / env only.
@@ -771,7 +779,44 @@ export function createNtfySink(
         }
         let body: string;
         try {
-          body = formatEventMessage(event);
+          const encoder = new TextEncoder();
+          const bytes = (text: string) => encoder.encode(text).length;
+          const parts = formatEventMessageParts(event);
+          body = `${parts.head}\n${parts.tail}`;
+          if (bytes(body) > NTFY_MESSAGE_LIMIT_BYTES) {
+            // Over the limit the message would arrive as an
+            // attachment: cap the place names, then truncate the
+            // body only (by UTF-8 bytes, never splitting a code
+            // point), keeping title, marker and attribution tail.
+            // If even those cannot fit, fail closed like the
+            // Discord/Slack sinks instead of sending unattributed.
+            const capped = formatEventMessageParts(
+              event,
+              DISCORD_PLACES_LIMIT,
+            );
+            const marker = "…（本文を省略）";
+            const minimum =
+              bytes(capped.title) + 1 + bytes(marker) + 1 + bytes(capped.tail);
+            if (minimum > NTFY_MESSAGE_LIMIT_BYTES) {
+              return sinkErr(
+                "ntfy sink failed: title and attribution tail exceed the " +
+                  `${NTFY_MESSAGE_LIMIT_BYTES}-byte message limit; ` +
+                  "not sending without title or attribution",
+              );
+            }
+            const room = NTFY_MESSAGE_LIMIT_BYTES - minimum - 1;
+            let excerpt = "";
+            let excerptBytes = 0;
+            for (const char of capped.body) {
+              const charBytes = bytes(char);
+              if (excerptBytes + charBytes > room) break;
+              excerpt += char;
+              excerptBytes += charBytes;
+            }
+            body = excerpt
+              ? `${capped.title}\n${excerpt}\n${marker}\n${capped.tail}`
+              : `${capped.title}\n${marker}\n${capped.tail}`;
+          }
         } catch (e) {
           return sinkErr(
             `ntfy sink failed: ${(e as Error)?.message ?? String(e)}`,
