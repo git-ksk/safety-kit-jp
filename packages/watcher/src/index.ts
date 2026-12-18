@@ -6856,7 +6856,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     value === undefined || (Array.isArray(value) && value.every((v: unknown) => {
       if (typeof v !== "object" || v === null) return false;
       const area = v as Partial<WarningArea>;
-      return typeof area.name === "string" &&
+      return typeof area.name === "string" && area.name.trim() !== "" &&
         (area.code === undefined || typeof area.code === "string");
     }));
   const optionalFilter = (value: unknown, key: string): boolean =>
@@ -6867,9 +6867,19 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     Array.isArray(value) && value.every((v: unknown) => {
       if (typeof v !== "object" || v === null) return false;
       const item = v as Partial<WarningItem>;
-      return typeof item.kindName === "string" && typeof item.areaName === "string" &&
+      // Non-empty names and string status/announcedAt are part of
+      // the WarningItem contract core guarantees: an empty name
+      // would snapshot under a blank identity ("|") and notify a
+      // nameless warning, and a non-string status/announcedAt is
+      // copied verbatim into the persisted snapshot and the event's
+      // occurredAt. Unknown status strings and unparsed announcedAt
+      // strings still pass (display/identity only, never judged).
+      return typeof item.kindName === "string" && item.kindName.trim() !== "" &&
+        typeof item.areaName === "string" && item.areaName.trim() !== "" &&
         (item.kindCode === undefined || typeof item.kindCode === "string") &&
         (item.areaCode === undefined || typeof item.areaCode === "string") &&
+        (item.status === undefined || typeof item.status === "string") &&
+        (item.announcedAt === undefined || typeof item.announcedAt === "string") &&
         (item.granularity === undefined || item.granularity === "forecast-area" ||
           item.granularity === "municipality");
     });

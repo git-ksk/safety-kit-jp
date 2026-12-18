@@ -2007,6 +2007,54 @@ test("Q-01 slice 59: malformed quake elements fail only the quake source", async
   assert.equal(outcome.events[0].urgency, "normal");
 });
 
+test("Q-01 slice 60: malformed warning elements fail only the warning source", async () => {
+  const prev = snapshotState([heavyRain], [quake1]);
+  const malformed = [
+    [{ ...strongWind, kindName: "" }],
+    [{ ...strongWind, areaName: "  " }],
+    [{ ...strongWind, status: 123 }],
+    [{ ...strongWind, announcedAt: 123 }],
+    [{ ...strongWind, kindCode: 3 }],
+  ];
+  for (const warnings of malformed) {
+    const outcome = await pollOnce({
+      prev, sinks: [], log: () => {},
+      fetchWarnings: okWarnings(warnings),
+      fetchQuakes: okQuakes([quake2, quake1]),
+    });
+    // Warnings fail closed (snapshot kept, no fabricated new/cleared
+    // event) while the quake source still notifies.
+    assert.equal(outcome.status, "partial", JSON.stringify(warnings));
+    assert.deepEqual(outcome.failedSources, ["warnings"]);
+    assert.deepEqual(outcome.nextState.warnings, prev.warnings);
+    assert.deepEqual(outcome.events.map((e) => e.kind), ["quake-new"]);
+  }
+  // A coverage area with a blank name is malformed the same way.
+  const blankArea = await pollOnce({
+    prev, sinks: [], log: () => {},
+    fetchWarnings: async () => ({
+      ok: true,
+      data: { warnings: [heavyRain], areas: [{ name: "", code: "140000" }] },
+      source: warnSource,
+    }),
+    fetchQuakes: okQuakes([quake1]),
+  });
+  assert.deepEqual(blankArea.failedSources, ["warnings"]);
+  assert.deepEqual(blankArea.nextState.warnings, prev.warnings);
+  // Unknown status wording and a non-ISO announcedAt string still
+  // pass: they are display/identity fields, never judged here.
+  const outcome = await pollOnce({
+    prev, sinks: [], log: () => {},
+    fetchWarnings: okWarnings([
+      heavyRain,
+      { ...strongWind, status: "未知の状態", announcedAt: "2026/12/09 01:00" },
+    ]),
+    fetchQuakes: okQuakes([quake1]),
+  });
+  assert.deepEqual(outcome.failedSources, []);
+  assert.deepEqual(outcome.events.map((e) => e.kind), ["warning-new"]);
+});
+
 test("poll and test notification reject duplicate sink identities before side effects", async () => {
   const prev = snapshotState([heavyRain], [quake1]);
   let fetched = 0;
