@@ -10,6 +10,11 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 
 ### 追加
 
+- Q-05スライス1: MCP全15ツールに共通Result封筒の
+  outputSchemaを宣言。成功はok/data/source/disclaimer、
+  失敗はok/error/disclaimerで、不明を空の成功にしない契約を
+  機械可読化。既存の応答形は不変。
+
 - Q-09スライス1: フルPWAにCSP（script/styleはself、
   connectはselfと明示したCSIS・ハザードタイルのみ）と
   referrer no-referrerを追加。公開shelters-only版は

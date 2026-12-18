@@ -201,6 +201,7 @@ const SURFACE = {
       "DISCLAIMER",
       "HAZARD_LAYER_IDS",
       "QUAKE_SCALES",
+      "RESULT_OUTPUT_SCHEMA",
       "SERVER_INFO",
       "SUPPORTED_PROTOCOL_VERSIONS",
       "TOOLS",
