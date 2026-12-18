@@ -48,7 +48,7 @@ function sample({
   const areas = (list) =>
     list.map(([n, c]) => `<Area><Name>${n}</Name><Code>${c}</Code></Area>`).join("");
   return `<Report xmlns="http://xml.kishou.go.jp/jmaxml1/"><Control><Title>指定河川洪水予報</Title><Status>${status}</Status><DateTime>${transmitted}</DateTime><EditorialOffice>${office}</EditorialOffice><PublishingOffice>例川河川事務所 例地方気象台</PublishingOffice></Control>
-<Head><Title>${areaName}${kindName ?? name}</Title><ReportDateTime>${issued}</ReportDateTime><EventID>${areaCode}</EventID><InfoType>${infoType}</InfoType><Serial>${serial}</Serial><InfoKind>指定河川洪水予報</InfoKind><InfoKindVersion>${version}</InfoKindVersion>
+<Head xmlns="http://xml.kishou.go.jp/jmaxml1/informationBasis1/"><Title>${areaName}${kindName ?? name}</Title><ReportDateTime>${issued}</ReportDateTime><EventID>${areaCode}</EventID><InfoType>${infoType}</InfoType><Serial>${serial}</Serial><InfoKind>指定河川洪水予報</InfoKind><InfoKindVersion>${version}</InfoKindVersion>
 <Headline><Text>${areaName}では、氾濫注意水位に到達</Text>
 <Information type="指定河川洪水予報（予報区域）"><Item>${kind}<Areas codeType="指定河川洪水予報（予報区域）">${areas([[areaName, areaCode]])}</Areas></Item></Information>
 <Information type="指定河川洪水予報（河川）"><Item>${kind}<Areas codeType="河川">${areas(rivers)}</Areas></Item></Information>
@@ -258,7 +258,7 @@ function headlineOnlyCancellation({
   serial = "2",
 } = {}) {
   return `<Report xmlns="http://xml.kishou.go.jp/jmaxml1/"><Control><Title>指定河川洪水予報</Title><Status>通常</Status><DateTime>${transmitted}</DateTime><EditorialOffice>例地方気象台</EditorialOffice><PublishingOffice>例川河川事務所 例地方気象台</PublishingOffice></Control>
-<Head><Title>${title}</Title><ReportDateTime>${issued}</ReportDateTime><EventID>${areaCode}</EventID><InfoType>${infoType}</InfoType>${serial === null ? "" : `<Serial>${serial}</Serial>`}<InfoKind>指定河川洪水予報</InfoKind><InfoKindVersion>1.1_1</InfoKindVersion>
+<Head xmlns="http://xml.kishou.go.jp/jmaxml1/informationBasis1/"><Title>${title}</Title><ReportDateTime>${issued}</ReportDateTime><EventID>${areaCode}</EventID><InfoType>${infoType}</InfoType>${serial === null ? "" : `<Serial>${serial}</Serial>`}<InfoKind>指定河川洪水予報</InfoKind><InfoKindVersion>1.1_1</InfoKindVersion>
 <Headline><Text>${text}</Text></Headline></Head><Body/></Report>`;
 }
 
@@ -496,4 +496,35 @@ test("wrong-namespace/duplicated EditorialOffice fails closed; alias and trainin
     swap("", { status: "訓練" }), source(), now);
   assert.equal(training.ok, true);
   assert.equal(training.data, null);
+});
+
+// Q-01 slice 22: Control/Head identity slots must sit in their
+// official namespaces; a foreign InfoType lookalike (or a Head
+// left in jmaxml1 instead of informationBasis1) fails closed,
+// a correctly qualified alias passes, training stays skipped.
+test("foreign-namespace header slots fail closed; alias and training unchanged", () => {
+  const alias = sample({ infoType: "取消" }).replace("<InfoType>取消</InfoType>",
+    '<ib:InfoType xmlns:ib="http://xml.kishou.go.jp/jmaxml1/informationBasis1/">取消</ib:InfoType>');
+  assert.equal(readRiverFloodBulletin(alias, source(), now).ok, true);
+  for (const doc of [
+    sample({ infoType: "取消" }).replace("<InfoType>取消</InfoType>",
+      '<x:InfoType xmlns:x="urn:foreign">取消</x:InfoType>'),
+    sample().replace(
+      '<Head xmlns="http://xml.kishou.go.jp/jmaxml1/informationBasis1/">', "<Head>"),
+    sample().replace("<Status>通常</Status>",
+      '<x:Status xmlns:x="urn:foreign">通常</x:Status>'),
+  ]) assert.equal(readRiverFloodBulletin(doc, source(), now).ok, false);
+  const training = sample({ status: "訓練", infoType: "取消" })
+    .replace("<InfoType>取消</InfoType>",
+      '<x:InfoType xmlns:x="urn:foreign">取消</x:InfoType>');
+  assert.equal(readRiverFloodBulletin(training, source(), now).data, null);
+});
+
+test("a status in another namespace cannot be treated as a drill", () => {
+  const original = sample();
+  const doc = original.replace(/<Control(\s|>)/, '<Control xmlns:other="urn:example:other"$1')
+    .replace("<Status>通常</Status>", "<other:Status>訓練</other:Status>");
+  assert.notEqual(doc, original);
+  const res = readRiverFloodBulletin(doc, source(), now);
+  assert.equal(res.ok, false);
 });

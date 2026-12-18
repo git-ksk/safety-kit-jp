@@ -711,3 +711,31 @@ test("missing/duplicated PublishingOffice fails closed; training unchanged", () 
   assert.equal(parseTyphoonBulletin(
     swap("", { status: "訓練" }), url60).ok, true);
 });
+
+// Q-01 slice 22: a foreign-namespace InfoType (e.g. a lookalike
+// cancellation) is identity-unverified; a correctly qualified
+// alias passes and training stays skipped.
+test("foreign-namespace header slots fail closed; alias and training unchanged", () => {
+  const alias = bulletinXml({ infoType: "取消" }).replace("<InfoType>取消</InfoType>",
+    '<ib:InfoType xmlns:ib="http://xml.kishou.go.jp/jmaxml1/informationBasis1/">取消</ib:InfoType>');
+  assert.equal(parseTyphoonBulletin(alias, url60).ok, true);
+  const foreign = bulletinXml({ infoType: "取消" }).replace("<InfoType>取消</InfoType>",
+    '<x:InfoType xmlns:x="urn:foreign">取消</x:InfoType>');
+  const res = parseTyphoonBulletin(foreign, url60);
+  assert.equal(res.ok, false);
+  assert.equal(res.error.code, "typhoon-identity-unverified");
+  const training = bulletinXml({ status: "訓練", infoType: "取消" })
+    .replace("<InfoType>取消</InfoType>",
+      '<x:InfoType xmlns:x="urn:foreign">取消</x:InfoType>');
+  assert.equal(parseTyphoonBulletin(training, url60).ok, true);
+});
+
+test("a status in another namespace cannot be treated as a drill", () => {
+  const original = bulletinXml();
+  const doc = original.replace(/<Control(\s|>)/, '<Control xmlns:other="urn:example:other"$1')
+    .replace("<Status>通常</Status>", "<other:Status>訓練</other:Status>");
+  assert.notEqual(doc, original);
+  const res = parseTyphoonBulletin(doc, url60);
+  assert.equal(res.ok, false);
+  assert.equal(res.error.code, "typhoon-identity-unverified");
+});

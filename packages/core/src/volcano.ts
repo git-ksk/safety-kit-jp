@@ -100,6 +100,8 @@ export function parseVolcanoBulletin(xml: string): VolcanoBulletin {
   if (control.Title !== INFO_KIND || head.InfoKind !== INFO_KIND || head.InfoKindVersion !== "1.0_0") {
     throw new Error("Unrecognized VFVO50 bulletin");
   }
+  const offices = readJmaControlOffices(xml);
+  if (!offices.status || offices.status !== control.Status) throw new Error("Invalid VFVO50 Control/Status namespace or structure");
   if (control.Status === "訓練" || control.Status === "試験") return { status: "exercise" };
   if (control.Status !== "通常") throw new Error("Unrecognized VFVO50 status");
   // Row 45 leaves Serial/TargetDTDubious/TargetDuration/
@@ -125,10 +127,10 @@ export function parseVolcanoBulletin(xml: string): VolcanoBulletin {
   // joint); a missing, empty, duplicated, non-scalar, or
   // wrong-namespace one leaves the issuing identity unproven.
   // Local-office names are kept verbatim. Exercises returned above.
-  const offices = readJmaControlOffices(xml);
   const editorialOffice = offices.editorial;
   if (!editorialOffice) throw new Error("Invalid VFVO50 editorial office");
   if (!offices.publishing) throw new Error("Invalid VFVO50 publishing office");
+  if (!offices.headerQualified) throw new Error("Invalid VFVO50 header namespaces");
   const reportDateTime = string(head.ReportDateTime, /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))$/u);
   const reportMs = Date.parse(reportDateTime);
   const day = reportDateTime.slice(0, 10);

@@ -12,7 +12,7 @@ const atom = (...entries) => '<feed xmlns="http://www.w3.org/2005/Atom">' + entr
   `<entry><title>気象情報</title><updated>${stamp}</updated><link href="${link}"/></entry>`).join("") + "</feed>";
 const xml = `<Report xmlns="http://xml.kishou.go.jp/jmaxml1/">
   <Control><Title>竜巻注意情報（目撃情報付き）</Title><DateTime>2026-12-07T20:26:00Z</DateTime><Status>通常</Status><EditorialOffice>気象庁本庁</EditorialOffice><PublishingOffice>気象庁</PublishingOffice></Control>
-  <Head><Title>東京都気象防災速報（竜巻目撃）</Title><InfoKind>竜巻注意情報</InfoKind>
+  <Head xmlns="http://xml.kishou.go.jp/jmaxml1/informationBasis1/"><Title>東京都気象防災速報（竜巻目撃）</Title><InfoKind>竜巻注意情報</InfoKind>
   <InfoKindVersion>1.1_0</InfoKindVersion><ReportDateTime>${stamp}</ReportDateTime>
   <TargetDateTime>${stamp}</TargetDateTime>
   <ValidDateTime>2026-12-08T06:40:00+09:00</ValidDateTime><InfoType>発表</InfoType><EventID /><Serial>1</Serial>

@@ -2,6 +2,7 @@ import { XMLParser } from "fast-xml-parser";
 import { parseBulletinXml } from "./xml-text.js";
 
 const JMX = "http://xml.kishou.go.jp/jmaxml1/";
+const INFORMATION_BASIS = JMX + "informationBasis1/";
 const HEAD_OFFICE = "気象庁本庁";
 const OSAKA_OFFICE = "大阪管区気象台";
 
@@ -44,8 +45,8 @@ function namespace(name: string, scopes: RecordNode[]): string | null | undefine
   return prefix === undefined ? null : undefined;
 }
 
-function singleOffice(
-  name: "EditorialOffice" | "PublishingOffice",
+function qualifiedText(
+  name: "EditorialOffice" | "PublishingOffice" | "Status" | "InfoType",
   metadata: RecordNode,
   root: RecordNode,
   ns: string | null,
@@ -64,24 +65,75 @@ function singleOffice(
   return typeof value === "string" ? value.trim() || undefined : undefined;
 }
 
-/** Extract the two qualified Control office values in one pass. */
-export function readJmaControlOffices(xml: string): { editorial?: string; publishing?: string } {
+const CONTROL_SLOTS = new Set([
+  // Office fields are validated independently as required scalars.
+  "Title", "DateTime", "Status",
+]);
+const CLASS_CONTROL = new Set(["Title"]);
+const CLASS_HEAD = new Set(["Title", "InfoType", "InfoKind", "InfoKindVersion", "Headline"]);
+const HEAD_SLOTS = new Set([
+  "Title", "ReportDateTime", "TargetDateTime", "ValidDateTime",
+  "TargetDuration", "TargetDTDubious", "EventID", "InfoType", "Serial",
+  "InfoKind", "InfoKindVersion", "Headline",
+]);
+
+// Every identity/clock slot that is present must sit in the namespace
+// the official form assigns it (Control in jmaxml1, Head in
+// informationBasis1; both namespace-less in the legacy form). The
+// ordinary parser strips prefixes, so without this a foreign-namespace
+// InfoType/Status/clock lookalike would be read as the JMA field --
+// e.g. a cancellation or all-clear the bulletin never issued.
+function slotsQualified(
+  parent: RecordNode, root: RecordNode,
+  slots: Set<string>, expected: string | null,
+): boolean {
+  const seen = new Set<string>();
+  for (const [name, value] of Object.entries(parent)) {
+    const localName = name.split(":").at(-1)!;
+    if (name.startsWith("@_") || !slots.has(localName)) continue;
+    if (seen.has(localName) || Array.isArray(value)) return false;
+    seen.add(localName);
+    const element = record(value);
+    const scopes = element ? [element, parent, root] : [parent, root];
+    if (namespace(name, scopes) !== expected) return false;
+  }
+  return true;
+}
+
+/** Validate the header and extract qualified Control text in one pass. */
+export function readJmaControlOffices(
+  xml: string,
+): { editorial?: string; publishing?: string; status?: string; infoType?: string; headerQualified: boolean; classificationQualified?: boolean } {
   try {
     const parsed = record(parseBulletinXml(qualifiedParser, xml));
     const report = parsed && singleChild(parsed, "Report");
     const root = record(report?.value);
-    if (!report || !root) return {};
+    if (!report || !root) return { headerQualified: false };
     const ns = namespace(report.name, [root]);
-    if (ns !== JMX && ns !== null) return {};
+    if (ns !== JMX && ns !== null) return { headerQualified: false };
     const control = singleChild(root, "Control");
     const metadata = record(control?.value);
-    if (!control || !metadata || namespace(control.name, [metadata, root]) !== ns) return {};
+    if (!control || !metadata || namespace(control.name, [metadata, root]) !== ns) return { headerQualified: false };
+    const head = singleChild(root, "Head");
+    const headRecord = record(head?.value);
+    const headNs = ns === null ? null : INFORMATION_BASIS;
+    const qualifiedHead = head && headRecord &&
+      namespace(head.name, [headRecord, root]) === headNs ? headRecord : undefined;
+    const headerQualified = !!qualifiedHead &&
+      slotsQualified(metadata, root, CONTROL_SLOTS, ns) &&
+      slotsQualified(qualifiedHead, root, HEAD_SLOTS, headNs);
     return {
-      editorial: singleOffice("EditorialOffice", metadata, root, ns),
-      publishing: singleOffice("PublishingOffice", metadata, root, ns),
+      editorial: qualifiedText("EditorialOffice", metadata, root, ns),
+      publishing: qualifiedText("PublishingOffice", metadata, root, ns),
+      status: qualifiedText("Status", metadata, root, ns),
+      infoType: qualifiedHead ? qualifiedText("InfoType", qualifiedHead, root, headNs) : undefined,
+      headerQualified,
+      classificationQualified: !!qualifiedHead &&
+        slotsQualified(metadata, root, CLASS_CONTROL, ns) &&
+        slotsQualified(qualifiedHead, root, CLASS_HEAD, headNs),
     };
   } catch {
-    return {};
+    return { headerQualified: false };
   }
 }
 

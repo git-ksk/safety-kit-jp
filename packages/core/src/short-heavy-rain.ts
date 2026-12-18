@@ -31,6 +31,20 @@ const informationNs = "http://xml.kishou.go.jp/jmaxml1/informationBasis1/";
 
 // Preserve namespace prefixes for the Body. For each checked Head slot,
 // count unprefixed and equivalent qualified spellings together.
+function headSlot(head: Record<string, unknown>, localName: string): unknown {
+  return Object.entries(head).find(([name]) =>
+    !name.startsWith("@_") && name.split(":").at(-1) === localName)?.[1];
+}
+
+function exactRainInfoType(head: Record<string, unknown>, qualified?: string): string | undefined {
+  const slot = headSlot(head, "InfoType");
+  const raw = typeof slot === "object" && slot !== null
+    ? (slot as Record<string, unknown>)["#text"] : slot;
+  // Qualified scan establishes unique QName, not the product parser's
+  // lexical value. Do not accept reference-introduced padding as 取消.
+  return typeof raw === "string" && raw === qualified ? raw : undefined;
+}
+
 function carriesUnusedValidity(report: any, field = "ValidDateTime"): boolean {
   const head = report.Head;
   const entries: [string, unknown][] = Object.entries(head);
@@ -146,13 +160,21 @@ export function readShortHeavyRainBulletin(xml: string, source: SourceInfo, nowM
         report?.Head?.["@_xmlns"] !== informationNs ||
         report?.Control?.Title !== "府県気象防災速報") return bad("unexpected VPBS50 control");
     const status = report.Control.Status;
+    const offices = readJmaControlOffices(xml);
+    if (!offices.status || offices.status !== status) return bad("unverified VPBS50 Control/Status");
     if (status === "訓練" || status === "試験") return ok({ kind: "non-operational", dataStatus: status }, source);
     if (status !== "通常") return bad("unknown VPBS50 data status");
+    if (!offices.classificationQualified) return bad("unverified VPBS50 subtype header");
     const head = report.Head;
     if (head.InfoKind !== "気象解説情報" || head.InfoKindVersion !== "1.5_0" ||
         typeof head.Title !== "string" || !head.Title.trim()) return bad("unsupported VPBS50 header");
+    const infoType = exactRainInfoType(head, offices.infoType);
+    if (infoType !== "発表" && infoType !== "訂正" && infoType !== "取消") {
+      return bad("unverified VPBS50 publication type");
+    }
+    const headline = headSlot(head, "Headline") as { Information?: unknown } | undefined;
     const titleMatches = head.Title.endsWith(titleSuffix);
-    const tagItems = array(head.Headline?.Information)
+    const tagItems = array(headline?.Information)
       .filter((block: any) => block?.["@_type"] === "情報タグ")
       .flatMap((block: any) => array(block.Item))
       .filter((item: any) => typeof item?.Kind?.Condition === "string" &&
@@ -160,10 +182,15 @@ export function readShortHeavyRainBulletin(xml: string, source: SourceInfo, nowM
     if (!titleMatches) {
       if (tagItems.length) return bad("VPBS50 rain title and information tags disagree");
       // An unclassified cancellation without a tagged subtype must never read as all-clear.
-      if (head.InfoType === "取消" && !/気象防災速報（[^（）]+）$/u.test(head.Title)) {
+      if (infoType === "取消" && !/気象防災速報（[^（）]+）$/u.test(head.Title)) {
         return bad("unclassified VPBS50 cancellation");
       }
       return ok({ kind: "not-record-short-heavy-rain" }, source);
+    }
+    // A qualified alias can disprove another subtype, but don't broaden
+    // the historical publication body/heading parser in this header check.
+    if (infoType !== "取消" && headline !== head.Headline) {
+      return bad("unsupported VPBS50 record-rain Headline representation");
     }
     // Row 82 leaves TargetDTDubious/TargetDuration/ValidDateTime
     // unused for record rain; a valued, duplicated, or non-scalar
@@ -182,10 +209,9 @@ export function readShortHeavyRainBulletin(xml: string, source: SourceInfo, nowM
     // Row 82 prescribes both offices; a missing, empty, duplicated,
     // non-scalar, or wrong-namespace one leaves the issuing
     // identity unproven. Local-office names are kept verbatim.
-    const offices = readJmaControlOffices(xml);
     const office = offices.editorial;
     if (!timestamp(sent) || !sent.endsWith("Z") || Date.parse(sent) > nowMs ||
-        !office || !offices.publishing || !timestamp(head.ReportDateTime) || Date.parse(head.ReportDateTime) > nowMs ||
+        !offices.headerQualified || !office || !offices.publishing || !timestamp(head.ReportDateTime) || Date.parse(head.ReportDateTime) > nowMs ||
         !timestamp(head.TargetDateTime) || Date.parse(head.TargetDateTime) !== Date.parse(head.ReportDateTime) ||
         !modernEventId(head.EventID) ||
         typeof head.Serial !== "string" || !/^[1-9]\d*$/u.test(head.Serial)) {
@@ -194,8 +220,8 @@ export function readShortHeavyRainBulletin(xml: string, source: SourceInfo, nowM
     const attribution = { ...source, publishedAt: head.ReportDateTime };
     const metadata: ReportHeader = { title: head.Title, eventId: head.EventID, serial: head.Serial,
       issuedAt: head.ReportDateTime, transmittedAt: sent, editorialOffice: office, source: attribution };
-    if (head.InfoType === "取消") return ok({ ...metadata, kind: "cancellation" }, attribution);
-    const kind = head.InfoType === "発表" ? "published" : head.InfoType === "訂正" ? "correction" : null;
+    if (infoType === "取消") return ok({ ...metadata, kind: "cancellation" }, attribution);
+    const kind = infoType === "発表" ? "published" : infoType === "訂正" ? "correction" : null;
     if (!kind || !tagItems.length) return bad("missing VPBS50 rain tag or unsupported bulletin type");
     const areas = new Map<string, RainArea>();
     for (const item of tagItems as any[]) {
@@ -245,6 +271,8 @@ export function readLegacyShortHeavyRainBulletin(xml: string, source: SourceInfo
         head?.["@_xmlns"] !== informationNs ||
         ctl?.Title !== legacyTitle || head.InfoKind !== legacyTitle || head.InfoKindVersion !== "1.0_0" ||
         !displayText(head.Title) || !head.Title.endsWith(legacyTitle)) return bad("unsupported VPOA50 header");
+    const offices = readJmaControlOffices(xml);
+    if (!offices.status || offices.status !== ctl.Status) return bad("unverified VPOA50 Control/Status");
     if (ctl.Status === "訓練" || ctl.Status === "試験") return ok({ kind: "non-operational", dataStatus: ctl.Status }, source);
     // Row 18 leaves TargetDTDubious/TargetDuration/ValidDateTime
     // unused for VPOA50 record rain.
@@ -256,7 +284,6 @@ export function readLegacyShortHeavyRainBulletin(xml: string, source: SourceInfo
     }
     // The official 2011 sample has report time after transmission; do not require their order.
     // Row 18 prescribes both offices, as in the VPBS50 reader above.
-    const offices = readJmaControlOffices(xml);
     // Keep the historical display bound before normalizing the decoded
     // text. Lexical padding was trimmed by parser, but a reference can
     // decode to padding or a control character subsequently.
@@ -267,19 +294,21 @@ export function readLegacyShortHeavyRainBulletin(xml: string, source: SourceInfo
     if (ctl.Status !== "通常" || !timestamp(ctl.DateTime) || !ctl.DateTime.endsWith("Z") ||
         Date.parse(ctl.DateTime) > nowMs || !timestamp(head.ReportDateTime) || Date.parse(head.ReportDateTime) > nowMs ||
         !timestamp(head.TargetDateTime) || Date.parse(head.TargetDateTime) !== Date.parse(head.ReportDateTime) ||
-        !offices.editorial || !displayText(officeText) || !offices.publishing ||
+        !offices.headerQualified || !offices.editorial || !displayText(officeText) || !offices.publishing ||
         !legacyEventId(head.EventID, head.ReportDateTime) || typeof head.Serial !== "string" ||
         !/^[1-9]\d*$/u.test(head.Serial)) return bad("missing VPOA50 report metadata");
+    const infoType = exactRainInfoType(head, offices.infoType);
+    const headline = head.Headline;
     const attribution = { ...source, publishedAt: head.ReportDateTime };
     const metadata: ReportHeader = { title: head.Title, eventId: head.EventID, serial: head.Serial,
       issuedAt: head.ReportDateTime, transmittedAt: ctl.DateTime, editorialOffice: officeText.trim(), source: attribution };
-    if (head.InfoType === "取消") return ok({ ...metadata, kind: "cancellation" }, attribution);
-    const kind = head.InfoType === "発表" ? "published" : head.InfoType === "訂正" ? "correction" : null;
-    const description = head.Headline?.Text;
+    if (infoType === "取消") return ok({ ...metadata, kind: "cancellation" }, attribution);
+    const kind = infoType === "発表" ? "published" : infoType === "訂正" ? "correction" : null;
+    const description = headline?.Text;
     if (!kind || typeof description !== "string" || !description.trim() || description.length > 6000 ||
         /[\u0000-\u0008\u000b-\u001f\u007f]/u.test(description)) return bad("missing VPOA50 official headline");
     const areas = new Map<string, RainArea>();
-    const blocks = array(head.Headline.Information).filter((x: any) => x?.["@_type"] === legacyArea);
+    const blocks = array(headline?.Information).filter((x: any) => x?.["@_type"] === legacyArea);
     for (const block of blocks as any[]) for (const item of array(block.Item) as any[]) {
       if (item?.Kind?.Name !== legacyTitle || item.Kind.Code !== "1" || item.Kind.Condition !== "発表" ||
           item.Areas?.["@_codeType"] !== "気象情報／府県予報区・細分区域等") return bad("invalid VPOA50 issuance area kind");

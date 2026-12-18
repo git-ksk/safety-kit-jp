@@ -741,6 +741,14 @@ export function parseWarningBulletin(
   // Warning block type would otherwise read as nationwide coverage
   // (areas it never mentions looking like all-clears), and a missing
   // Control/Status cannot be assumed operational (通常).
+  const offices = readJmaControlOffices(xml);
+  const controlStatus = scalarText(report?.Control?.Status);
+  if (!offices.status || offices.status !== controlStatus ||
+      (controlStatus !== "通常" && controlStatus !== "訓練" && controlStatus !== "試験") ||
+      (controlStatus === "通常" && !offices.headerQualified)) {
+    return err("parse", "JMA warning bulletin Control/Status or operational " +
+      "header namespaces are unverified", source, "warnings-identity-unverified");
+  }
   const title = scalarText(report?.Control?.Title);
   if (
     title === undefined ||
@@ -755,7 +763,6 @@ export function parseWarningBulletin(
       source,
     );
   }
-  const controlStatus = scalarText(report?.Control?.Status);
   if (controlStatus !== "通常") {
     return err(
       "parse",
@@ -766,7 +773,6 @@ export function parseWarningBulletin(
   // JMA operation table row 15: the nationwide aggregate has one
   // EditorialOffice, 気象庁本庁. Do not turn an unverified office into
   // current data or allow retry of an older clearance after rejection.
-  const offices = readJmaControlOffices(xml);
   if (!isJmaEditorialOffice(offices.editorial)) {
     return err(
       "parse",

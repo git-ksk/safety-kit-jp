@@ -1725,3 +1725,43 @@ test("parseWarningBulletin requires aggregate identity and report time (Q-01)", 
     assert.doesNotMatch(result.error.message, /fixture-status-marker|second-line-marker/);
   }
 });
+
+// Q-01 slice 22: Control/Head identity slots must sit in their
+// official namespaces (jmaxml1 / informationBasis1). A foreign
+// InfoType/Status lookalike must not be read as the JMA field; a
+// correctly qualified alias and the namespace-less legacy form
+// (covered above) still pass.
+test("foreign-namespace header slots fail closed; qualified alias passes", () => {
+  const xml = readFileSync(join(here, "fixtures", "warning-bulletin.xml"), "utf8");
+  const url = "https://example.invalid/bulletin.xml";
+  const alias = xml.replace("<InfoType>発表</InfoType>",
+    '<ib:InfoType xmlns:ib="http://xml.kishou.go.jp/jmaxml1/informationBasis1/">発表</ib:InfoType>');
+  assert.equal(parseWarningBulletin(alias, url).ok, true);
+  for (const doc of [
+    xml.replace("<InfoType>発表</InfoType>",
+      '<x:InfoType xmlns:x="urn:foreign">発表</x:InfoType>'),
+    xml.replace("<Status>通常</Status>",
+      '<x:Status xmlns:x="urn:foreign">通常</x:Status>'),
+    xml.replace('xmlns="http://xml.kishou.go.jp/jmaxml1/informationBasis1/"',
+      'xmlns="urn:foreign"'),
+  ]) {
+    const res = parseWarningBulletin(doc, url);
+    assert.equal(res.ok, false);
+    assert.equal(res.error.code, "warnings-identity-unverified");
+  }
+});
+
+test("a status in another namespace cannot be treated as a drill", () => {
+  const original = readFileSync(join(here, "fixtures", "warning-bulletin.xml"), "utf8");
+  const doc = original.replace(/<Control(\s|>)/, '<Control xmlns:other="urn:example:other"$1')
+    .replace("<Status>通常</Status>", "<other:Status>訓練</other:Status>");
+  assert.notEqual(doc, original);
+  const res = parseWarningBulletin(doc, "https://example.invalid/bulletin.xml");
+  assert.equal(res.ok, false);
+  assert.equal(res.error.code, "warnings-identity-unverified");
+  const unknownStatus = original.replace("<Status>通常</Status>", "<Status>不明</Status>");
+  assert.notEqual(unknownStatus, original);
+  const unknown = parseWarningBulletin(unknownStatus, "https://example.invalid/bulletin.xml");
+  assert.equal(unknown.ok, false);
+  assert.equal(unknown.error.code, "warnings-identity-unverified");
+});

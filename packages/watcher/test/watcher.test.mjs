@@ -9607,6 +9607,16 @@ test("typhoon: rejected operational identity fences an older end across restart"
     typhoonsData([b2EndedBulletin()]), b2TyphoonAt(2));
   assert.deepEqual(oldEnd.events, []);
   assert.equal(oldEnd.nextState.typhoons["tc:TC2610"].ended, false);
+  served = cancel.replace("<Child/>", "").replace("<Control>", '<Control xmlns:other="urn:example:other">')
+    .replace("<Status>通常</Status>", "<other:Status>訓練</other:Status>");
+  const wrongStatus = await b2TyphoonCycle(baseline.nextState, sink, null, b2TyphoonAt(1), allFail);
+  assert.equal(wrongStatus.nextState.typhoonUnknownOrderObservedAt, b2TyphoonAt(1).toISOString());
+  const restoredStatus = parseState(serializeState(wrongStatus.nextState));
+  assert.equal(restoredStatus.ok, true);
+  const oldEndAfterStatus = await b2TyphoonCycle(restoredStatus.data, sink,
+    typhoonsData([b2EndedBulletin()]), b2TyphoonAt(2));
+  assert.deepEqual(oldEndAfterStatus.events, []);
+  assert.equal(oldEndAfterStatus.nextState.typhoons["tc:TC2610"].ended, false);
   const other = typhoonBulletin({ eventId: "TC2611", number: "2611",
     reportDateTime: "2026-12-11T04:03:00+09:00" });
   const replay = await b2TyphoonCycle(restarted.data, sink,
