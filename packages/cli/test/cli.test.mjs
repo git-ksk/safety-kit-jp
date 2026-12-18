@@ -209,6 +209,14 @@ test("-h and per-subcommand --help exit 0 and list every subcommand", () => {
       "shelters",
       "warnings",
       "quakes",
+      "tsunami",
+      "typhoon",
+      "tornado",
+      "short-heavy-rain",
+      "volcano",
+      "river-flood",
+      "wbgt",
+      "heat-alert-archive",
       "hazard",
       "elevation",
       "seismic",
@@ -2297,5 +2305,41 @@ test("--json warnings keeps local zero, unknown municipality, and upstream outag
     assert.match(answer.source.name, /気象庁/);
     assert.match(answer.source.retrievedAt, ISO_TIME);
     assert.match(answer.disclaimer, /公式の緊急速報/);
+  }
+});
+
+// ------------------------------------------------------------------
+// Q-05 slice 2: cross-subcommand usage-error contract. Every query
+// subcommand rejects an unknown flag the same way: exit 2, the JSON
+// error envelope (ok:false / invalid-input / disclaimer) on stdout,
+// and no fetch. watch and update-data reject --json itself (above).
+// ------------------------------------------------------------------
+
+test("Q-05 slice 2: every query subcommand shares the --json usage-error envelope", () => {
+  const queryCommands = [
+    "shelters",
+    "warnings",
+    "quakes",
+    "tsunami",
+    "typhoon",
+    "tornado",
+    "short-heavy-rain",
+    "volcano",
+    "river-flood",
+    "wbgt",
+    "heat-alert-archive",
+    "hazard",
+    "elevation",
+    "seismic",
+  ];
+  for (const cmd of queryCommands) {
+    const r = run([cmd, "--bogus-flag", "x", "--json"], { scenario: "ok" });
+    assert.equal(r.status, 2, cmd);
+    const out = parseJsonRun(r);
+    assert.equal(out.ok, false, cmd);
+    assert.equal(out.error.kind, "invalid-input", cmd);
+    assert.match(out.error.message, new RegExp(`${cmd} では使えないフラグです: --bogus-flag`), cmd);
+    assert.match(out.disclaimer, /公式の緊急速報/, cmd);
+    assert.equal(r.requests.length, 0, cmd);
   }
 });
