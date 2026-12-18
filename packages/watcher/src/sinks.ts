@@ -486,6 +486,18 @@ export function isValidSinkDestinationId(value: unknown): value is string {
   );
 }
 
+/** With validated sinks, use the same pair as pending retry resolution. */
+export function hasDuplicateSinkIdentity(sinks: NotificationSink[]): boolean {
+  const destinationsByName = new Map<string, Set<string | undefined>>();
+  for (const { name, destinationId } of sinks) {
+    const known = destinationsByName.get(name);
+    if (known?.has(destinationId)) return true;
+    if (known) known.add(destinationId);
+    else destinationsByName.set(name, new Set([destinationId]));
+  }
+  return false;
+}
+
 /** Opaque destination identity: sha256 hex of a canonical target string. */
 function destinationIdFor(canonical: string): string {
   return createHash("sha256").update(canonical).digest("hex");
@@ -1106,6 +1118,9 @@ export async function sendTestNotification(
     ) {
       return err("invalid-input", `sinks[${i}] must have a name and a send function`);
     }
+  }
+  if (hasDuplicateSinkIdentity(sinks)) {
+    return err("invalid-input", "sinks must not contain duplicate name/destinationId identities");
   }
   const locale = options.locale ?? "ja";
   if (locale !== "ja" && locale !== "easy" && locale !== "en") {

@@ -1960,6 +1960,46 @@ test("garbage attribution never reaches a notification (fail-closed)", async () 
   assert.equal(parseState(serializeState(state)).ok, false);
 });
 
+test("poll and test notification reject duplicate sink identities before side effects", async () => {
+  const prev = snapshotState([heavyRain], [quake1]);
+  let fetched = 0;
+  let sent = 0;
+  const sink = (destinationId) => ({
+    name: "x",
+    ...(destinationId === undefined ? {} : { destinationId }),
+    send: async () => { sent++; return { ok: true }; },
+  });
+  for (const [sinks, expected] of [
+    [[sink(), sink()], /duplicate name[/]destinationId/],
+    [[sink("a"), sink("a")], /duplicate name[/]destinationId/],
+    [Array(1), /sinks/],
+  ]) {
+    const outcome = await pollOnce({
+      prev, sinks,
+      fetchWarnings: async () => { fetched++; return okWarnings([])(); },
+      fetchQuakes: async () => { fetched++; return okQuakes([])(); },
+      log: () => {},
+    });
+    assert.equal(outcome.status, "fetch-failed");
+    assert.match(outcome.errors[0], expected);
+    assert.equal(outcome.nextState, prev);
+    const testResult = await sendTestNotification(sinks);
+    assert.equal(testResult.ok, false);
+    assert.equal(testResult.error.kind, "invalid-input");
+  }
+  assert.equal(fetched, 0);
+  assert.equal(sent, 0);
+  const sinks = [sink(), sink("a"), sink("b")];
+  const outcome = await pollOnce({
+    prev, sinks, fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([quake1]), log: () => {},
+  });
+  assert.equal(outcome.status, "ok");
+  const sentBeforeTest = sent;
+  assert.equal((await sendTestNotification(sinks)).ok, true);
+  assert.equal(sent - sentBeforeTest, 3);
+});
+
 test("sendTestNotification sends a labelled test event to every sink", async () => {
   const received = [];
   const sinks = [

@@ -38,6 +38,7 @@ import {
   formatEventMessage,
   isNotificationUrgency,
   isValidSinkDestinationId,
+  hasDuplicateSinkIdentity,
   isValidAttribution,
   isWarningMunicipalityReason,
   type NotificationSink,
@@ -6513,7 +6514,7 @@ function validatePollOptions(options: PollOptions): string | null {
   }
   if (
     !Array.isArray(options.sinks) ||
-    options.sinks.some(
+    [...options.sinks].some(
       (s) =>
         typeof s !== "object" || s === null ||
         typeof s.name !== "string" || s.name.length === 0 ||
@@ -6524,6 +6525,9 @@ function validatePollOptions(options: PollOptions): string | null {
     )
   ) {
     return "sinks must be an array of { name: string, send: function }";
+  }
+  if (hasDuplicateSinkIdentity(options.sinks)) {
+    return "sinks must not contain duplicate name/destinationId identities (pending retries could not tell them apart)";
   }
   if (
     options.area !== undefined &&
