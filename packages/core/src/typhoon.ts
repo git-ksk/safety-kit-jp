@@ -391,7 +391,7 @@ export function parseTyphoonBulletin(
   const report = doc?.Report;
   if (!report) return fail("JMA typhoon bulletin had no Report element");
   const status = report?.Control?.Status;
-  const offices = readJmaControlOffices(xml);
+  const offices = readJmaControlOffices(xml, "meteorology1");
   if (!offices.status || offices.status !== status ||
       (status === "通常" && !offices.headerQualified)) {
     return fail("JMA typhoon bulletin Control/Status or operational " +

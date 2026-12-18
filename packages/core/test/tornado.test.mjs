@@ -233,6 +233,34 @@ test("foreign-namespace header slots fail closed; alias and training unchanged",
   assert.equal(readTornadoBulletin(training, source(), now).data, null);
 });
 
+// Q-01 slice 23: the headline-only form without a Body keeps
+// passing; an added foreign or duplicated Body fails closed and
+// an official body namespace passes. Training stays skipped.
+test("foreign or duplicated Body fails closed; no-Body and official Body pass", () => {
+  assert.equal(readTornadoBulletin(sample(), source(), now).ok, true);
+  const official = sample().replace("</Report>",
+    '<Body xmlns="http://xml.kishou.go.jp/jmaxml1/body/meteorology1/"/></Report>');
+  assert.equal(readTornadoBulletin(official, source(), now).ok, true);
+  for (const doc of [
+    sample().replace("</Report>", '<Body xmlns="urn:foreign"/></Report>'),
+    sample().replace("</Report>", "<Body/><Body/></Report>"),
+  ]) assert.equal(readTornadoBulletin(doc, source(), now).ok, false);
+  const training = sample({ control: "訓練" }).replace(
+    "</Report>", '<Body xmlns="urn:foreign"/></Report>');
+  assert.equal(readTornadoBulletin(training, source(), now).data, null);
+});
+
+// Q-01 slice 25: a foreign-namespace Headline Information
+// lookalike fails closed; training stays skipped.
+test("foreign Headline child fails closed; training unchanged", () => {
+  const foreign = sample().replace("<Headline>", "<Headline>" +
+    '<x:Information xmlns:x="urn:foreign" type="竜巻注意情報（発表細分）"/>');
+  assert.equal(readTornadoBulletin(foreign, source(), now).ok, false);
+  const training = sample({ control: "訓練" }).replace("<Headline>",
+    '<Headline><x:Information xmlns:x="urn:foreign"/>');
+  assert.equal(readTornadoBulletin(training, source(), now).data, null);
+});
+
 test("a status in another namespace cannot be treated as a drill", () => {
   const original = sample();
   const doc = original.replace(/<Control(\s|>)/, '<Control xmlns:other="urn:example:other"$1')

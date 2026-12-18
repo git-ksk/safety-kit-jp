@@ -36,6 +36,18 @@ function headSlot(head: Record<string, unknown>, localName: string): unknown {
     !name.startsWith("@_") && name.split(":").at(-1) === localName)?.[1];
 }
 
+function informationSlots(headline: unknown): [string, unknown][] {
+  return headline && typeof headline === "object"
+    ? Object.entries(headline).filter(([name]) =>
+      !name.startsWith("@_") && name.split(":").at(-1) === "Information")
+    : [];
+}
+
+function hasPrefixedSlot(element: unknown, localName: string): boolean {
+  return !!element && typeof element === "object" && Object.keys(element).some((name) =>
+    !name.startsWith("@_") && name !== localName && name.split(":").at(-1) === localName);
+}
+
 function exactRainInfoType(head: Record<string, unknown>, qualified?: string): string | undefined {
   const slot = headSlot(head, "InfoType");
   const raw = typeof slot === "object" && slot !== null
@@ -160,7 +172,7 @@ export function readShortHeavyRainBulletin(xml: string, source: SourceInfo, nowM
         report?.Head?.["@_xmlns"] !== informationNs ||
         report?.Control?.Title !== "府県気象防災速報") return bad("unexpected VPBS50 control");
     const status = report.Control.Status;
-    const offices = readJmaControlOffices(xml);
+    const offices = readJmaControlOffices(xml, "meteorology1");
     if (!offices.status || offices.status !== status) return bad("unverified VPBS50 Control/Status");
     if (status === "訓練" || status === "試験") return ok({ kind: "non-operational", dataStatus: status }, source);
     if (status !== "通常") return bad("unknown VPBS50 data status");
@@ -174,7 +186,8 @@ export function readShortHeavyRainBulletin(xml: string, source: SourceInfo, nowM
     }
     const headline = headSlot(head, "Headline") as { Information?: unknown } | undefined;
     const titleMatches = head.Title.endsWith(titleSuffix);
-    const tagItems = array(headline?.Information)
+    const blocks = informationSlots(headline);
+    const tagItems = blocks.flatMap(([, value]) => array(value))
       .filter((block: any) => block?.["@_type"] === "情報タグ")
       .flatMap((block: any) => array(block.Item))
       .filter((item: any) => typeof item?.Kind?.Condition === "string" &&
@@ -189,8 +202,10 @@ export function readShortHeavyRainBulletin(xml: string, source: SourceInfo, nowM
     }
     // A qualified alias can disprove another subtype, but don't broaden
     // the historical publication body/heading parser in this header check.
-    if (infoType !== "取消" && headline !== head.Headline) {
-      return bad("unsupported VPBS50 record-rain Headline representation");
+    if (infoType !== "取消" && (headline !== head.Headline ||
+        blocks.some(([name]) => name !== "Information") ||
+        hasPrefixedSlot(report.Body, "MeteorologicalInfos"))) {
+      return bad("unsupported VPBS50 record-rain payload representation");
     }
     // Row 82 leaves TargetDTDubious/TargetDuration/ValidDateTime
     // unused for record rain; a valued, duplicated, or non-scalar
@@ -271,7 +286,7 @@ export function readLegacyShortHeavyRainBulletin(xml: string, source: SourceInfo
         head?.["@_xmlns"] !== informationNs ||
         ctl?.Title !== legacyTitle || head.InfoKind !== legacyTitle || head.InfoKindVersion !== "1.0_0" ||
         !displayText(head.Title) || !head.Title.endsWith(legacyTitle)) return bad("unsupported VPOA50 header");
-    const offices = readJmaControlOffices(xml);
+    const offices = readJmaControlOffices(xml, "meteorology1");
     if (!offices.status || offices.status !== ctl.Status) return bad("unverified VPOA50 Control/Status");
     if (ctl.Status === "訓練" || ctl.Status === "試験") return ok({ kind: "non-operational", dataStatus: ctl.Status }, source);
     // Row 18 leaves TargetDTDubious/TargetDuration/ValidDateTime
@@ -304,6 +319,9 @@ export function readLegacyShortHeavyRainBulletin(xml: string, source: SourceInfo
       issuedAt: head.ReportDateTime, transmittedAt: ctl.DateTime, editorialOffice: officeText.trim(), source: attribution };
     if (infoType === "取消") return ok({ ...metadata, kind: "cancellation" }, attribution);
     const kind = infoType === "発表" ? "published" : infoType === "訂正" ? "correction" : null;
+    if (hasPrefixedSlot(headline, "Information")) {
+      return bad("unsupported VPOA50 record-rain Headline representation");
+    }
     const description = headline?.Text;
     if (!kind || typeof description !== "string" || !description.trim() || description.length > 6000 ||
         /[\u0000-\u0008\u000b-\u001f\u007f]/u.test(description)) return bad("missing VPOA50 official headline");

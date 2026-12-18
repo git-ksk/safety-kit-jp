@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { parseWarningBulletin } from "../../core/dist/warnings.js";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7944,6 +7945,29 @@ test("Q-01: an identity-unverified aggregate holds an old pending clearance", as
     fetchWarnings: async () => ({ ok: false, error: {
       kind: "parse", code: "warnings-identity-unverified",
       message: "missing EditorialOffice" } }),
+    fetchQuakes: failFetch(), fetchTsunami: failFetch(), fetchTyphoons: failFetch(),
+    fetchShortHeavyRain: undefined, fetchVolcano: undefined,
+  });
+  assert.equal(rejected.nextState.warningsUnknownOrderObservedAt, seen);
+  const old = await b2Cycle(b2Restart(rejected.nextState), sink, [], "11", {
+    ...kanagawa, now: at("2026-12-14T03:01:00.000Z"),
+  });
+  assert.equal(old.warningsClearanceUnconfirmed, true);
+  assert.deepEqual(delivered, []);
+});
+
+test("Q-01: a malformed Body dictionary cannot release a pending clearance after restart", async () => {
+  const { sink, delivered, kanagawa, state } = await b2QueuedClear();
+  const xml = await readFile(new URL("../../core/test/fixtures/warning-bulletin.xml", import.meta.url), "utf8");
+  const url = "https://example.invalid/bulletin.xml";
+  assert.equal(parseWarningBulletin(xml, url).ok, true);
+  const malformed = xml.replace("/body/meteorology1/", "/body/unknown1/");
+  assert.notEqual(malformed, xml);
+  const parsed = parseWarningBulletin(malformed, url);
+  assert.equal(parsed.error?.code, "warnings-identity-unverified");
+  const seen = "2026-12-14T03:00:00.000Z";
+  const rejected = await b2Cycle(state, sink, [], "12", {
+    ...kanagawa, now: at(seen), fetchWarnings: async () => parsed,
     fetchQuakes: failFetch(), fetchTsunami: failFetch(), fetchTyphoons: failFetch(),
     fetchShortHeavyRain: undefined, fetchVolcano: undefined,
   });

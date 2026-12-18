@@ -100,9 +100,81 @@ function slotsQualified(
   return true;
 }
 
+type BodyDictionary = "meteorology1" | "seismology1" | "volcanology1";
+const BODY_PAYLOAD = new Set(["Warning", "MeteorologicalInfos", "Tsunami", "VolcanoInfo"]);
+
+// A present Body belongs to this product's JMA dictionary. Keep the
+// inherited-jmaxml1 and genuinely namespace-less compatibility forms;
+// an explicit namespace reset in a qualified report is not legacy.
+function bodyQualified(root: RecordNode, reportNs: string | null, dictionary: BodyDictionary): boolean {
+  const bodies = Object.entries(root).filter(([name]) =>
+    !name.startsWith("@_") && name.split(":").at(-1) === "Body");
+  if (bodies.length === 0) return true;
+  const body = singleChild(root, "Body");
+  if (!body) return false;
+  const element = record(body.value);
+  const ns = namespace(body.name, element ? [element, root] : [root]);
+  const officialNs = JMX + "body/" + dictionary + "/";
+  if (ns !== reportNs && !(reportNs === JMX && ns === officialNs)) return false;
+  if (!element) return true;
+
+  let tsunamiCount = 0;
+  for (const [childName, childValue] of Object.entries(element)) {
+    if (childName.startsWith("@_") || childName === "#text") continue;
+    const local = childName.split(":").at(-1)!;
+    const items = Array.isArray(childValue) ? childValue : [childValue];
+    if (local === "Tsunami" && (tsunamiCount += items.length) > 1) return false;
+    for (const item of items) {
+      const child = record(item);
+      const childNs = namespace(
+        childName, child ? [child, element, root] : [element, root]);
+      if (childNs === ns) continue;
+      // The ordinary parser strips prefixes. A payload lookalike in
+      // an extension namespace must never be read as content.
+      if (ns === null || BODY_PAYLOAD.has(local) ||
+          (childNs !== JMX + "elementBasis1/" && childNs !== JMX + "addition1/")) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+// Headline direct children (Text/Information) carry the areas
+// and wording headline-only parsers present. They must sit in
+// the same namespace as Head itself; a foreign-namespace
+// Information/Text lookalike must not supply them.
+function headlineQualified(
+  head: RecordNode, root: RecordNode, headNs: string | null,
+): boolean {
+  const headlines = Object.entries(head).filter(([name]) =>
+    !name.startsWith("@_") && name.split(":").at(-1) === "Headline");
+  const count = headlines.reduce(
+    (n, [, value]) => n + (Array.isArray(value) ? value.length : 1), 0);
+  if (count === 0) return true;
+  if (count !== 1) return false;
+  const element = record(headlines[0][1]);
+  if (!element) return true;
+  let textCount = 0;
+  for (const [childName, childValue] of Object.entries(element)) {
+    if (childName.startsWith("@_") || childName === "#text") continue;
+    const items = Array.isArray(childValue) ? childValue : [childValue];
+    if (childName.split(":").at(-1) === "Text" && (textCount += items.length) > 1) return false;
+    for (const item of items) {
+      const child = record(item);
+      const childNs = namespace(
+        childName,
+        child ? [child, element, head, root] : [element, head, root]);
+      if (childNs !== headNs) return false;
+    }
+  }
+  return true;
+}
+
 /** Validate the header and extract qualified Control text in one pass. */
 export function readJmaControlOffices(
   xml: string,
+  dictionary: BodyDictionary,
 ): { editorial?: string; publishing?: string; status?: string; infoType?: string; headerQualified: boolean; classificationQualified?: boolean } {
   try {
     const parsed = record(parseBulletinXml(qualifiedParser, xml));
@@ -121,7 +193,9 @@ export function readJmaControlOffices(
       namespace(head.name, [headRecord, root]) === headNs ? headRecord : undefined;
     const headerQualified = !!qualifiedHead &&
       slotsQualified(metadata, root, CONTROL_SLOTS, ns) &&
-      slotsQualified(qualifiedHead, root, HEAD_SLOTS, headNs);
+      slotsQualified(qualifiedHead, root, HEAD_SLOTS, headNs) &&
+      headlineQualified(qualifiedHead, root, headNs) &&
+      bodyQualified(root, ns, dictionary);
     return {
       editorial: qualifiedText("EditorialOffice", metadata, root, ns),
       publishing: qualifiedText("PublishingOffice", metadata, root, ns),
@@ -130,7 +204,8 @@ export function readJmaControlOffices(
       headerQualified,
       classificationQualified: !!qualifiedHead &&
         slotsQualified(metadata, root, CLASS_CONTROL, ns) &&
-        slotsQualified(qualifiedHead, root, CLASS_HEAD, headNs),
+        slotsQualified(qualifiedHead, root, CLASS_HEAD, headNs) &&
+        headlineQualified(qualifiedHead, root, headNs),
     };
   } catch {
     return { headerQualified: false };

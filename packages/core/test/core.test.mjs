@@ -1751,6 +1751,110 @@ test("foreign-namespace header slots fail closed; qualified alias passes", () =>
   }
 });
 
+// Q-01 slice 23: a present Body must be the single JMA body. A
+// foreign-namespace or duplicated Body lookalike must not supply
+// all-clear Warning blocks; the official body namespace and the
+// namespace-less legacy Body still pass.
+test("foreign or duplicated Body fails closed; official and legacy Body pass", () => {
+  const xml = readFileSync(join(here, "fixtures", "warning-bulletin.xml"), "utf8");
+  const url = "https://example.invalid/bulletin.xml";
+  assert.equal(parseWarningBulletin(xml, url).ok, true);
+  const legacy = xml.replace(
+    /<Body xmlns="http:\/\/xml\.kishou\.go\.jp\/jmaxml1\/body\/meteorology1\/"[^>]*>/,
+    "<Body>");
+  assert.notEqual(legacy, xml);
+  assert.equal(parseWarningBulletin(legacy, url).ok, true);
+  for (const doc of [
+    xml.replace("http://xml.kishou.go.jp/jmaxml1/body/meteorology1/",
+      "urn:foreign"),
+    xml.replace("http://xml.kishou.go.jp/jmaxml1/body/meteorology1/",
+      "http://xml.kishou.go.jp/jmaxml1/informationBasis1/"),
+    xml.replace("</Report>", "<Body/></Report>"),
+  ]) {
+    const res = parseWarningBulletin(doc, url);
+    assert.equal(res.ok, false);
+    assert.equal(res.error.code, "warnings-identity-unverified");
+  }
+});
+
+// Q-01 slice 24: direct Body children must sit in a JMA
+// namespace; a foreign lookalike child fails closed, an
+// elementBasis1 child and the official fixture still pass.
+test("foreign Body child fails closed; JMA-namespace child passes", () => {
+  const xml = readFileSync(join(here, "fixtures", "warning-bulletin.xml"), "utf8");
+  const url = "https://example.invalid/bulletin.xml";
+  const bodyTag = xml.match(/<Body[^>]*>/)[0];
+  const jmaChild = xml.replace(bodyTag, bodyTag +
+    '<jmx_eb:Note xmlns:jmx_eb="http://xml.kishou.go.jp/jmaxml1/elementBasis1/"/>');
+  assert.equal(parseWarningBulletin(jmaChild, url).ok, true);
+  const foreign = xml.replace(bodyTag, bodyTag +
+    '<x:Warning xmlns:x="urn:foreign" type="気象警報・注意報（府県予報区等）"/>');
+  const res = parseWarningBulletin(foreign, url);
+  assert.equal(res.ok, false);
+  assert.equal(res.error.code, "warnings-identity-unverified");
+});
+
+// Q-01 slice 25: Headline direct children must sit in the Head
+// namespace; a foreign Text lookalike fails closed, a correctly
+// qualified child passes.
+test("foreign Headline child fails closed; qualified child passes", () => {
+  const xml = readFileSync(join(here, "fixtures", "warning-bulletin.xml"), "utf8");
+  const url = "https://example.invalid/bulletin.xml";
+  assert.ok(xml.includes("<Headline>"));
+  const qualified = xml.replace("<Headline>", "<Headline>" +
+    '<ib:Note xmlns:ib="http://xml.kishou.go.jp/jmaxml1/informationBasis1/"/>');
+  assert.equal(parseWarningBulletin(qualified, url).ok, true);
+  const foreign = xml.replace("<Headline>",
+    '<Headline><x:Text xmlns:x="urn:foreign">解除</x:Text>');
+  const res = parseWarningBulletin(foreign, url);
+  assert.equal(res.ok, false);
+  assert.equal(res.error.code, "warnings-identity-unverified");
+});
+
+test("Body payload uses the product dictionary, not an arbitrary JMA-like URI", () => {
+  const xml = readFileSync(join(here, "fixtures", "warning-bulletin.xml"), "utf8");
+  const url = "https://example.invalid/bulletin.xml";
+  const met = "http://xml.kishou.go.jp/jmaxml1/body/meteorology1/";
+  const eb = "http://xml.kishou.go.jp/jmaxml1/elementBasis1/";
+  const alias = xml.replaceAll("<Warning ", '<m:Warning xmlns:m="' + met + '" ')
+    .replaceAll("</Warning>", "</m:Warning>");
+  assert.notEqual(alias, xml);
+  const baseline = parseWarningBulletin(xml, url);
+  const equivalent = parseWarningBulletin(alias, url);
+  assert.equal(baseline.ok, true);
+  assert.equal(equivalent.ok, true);
+  assert.deepEqual(equivalent.data, baseline.data);
+  for (const bad of [
+    xml.replace(met, met.replace("meteorology1", "unknown1")),
+    xml.replace(met, met.replace("meteorology1", "seismology1")),
+    xml.replace(met, ""),
+    xml.replace("<Warning ", '<Warning xmlns="" '),
+    xml.replace("<Warning ", '<Warning xmlns="' + eb + '" '),
+  ]) {
+    assert.notEqual(bad, xml);
+    assert.equal(parseWarningBulletin(bad, url).error?.code, "warnings-identity-unverified");
+  }
+});
+
+test("Headline Text aliases cannot create a second scalar display value", () => {
+  const xml = readFileSync(join(here, "fixtures", "warning-bulletin.xml"), "utf8");
+  const url = "https://example.invalid/bulletin.xml";
+  const ib = ' xmlns:h="http://xml.kishou.go.jp/jmaxml1/informationBasis1/"';
+  const normalized = xml.replace(/(<Headline>\s*)<Text\/>/u, "$1<Text>通常見出し</Text>");
+  assert.notEqual(normalized, xml);
+  const aliased = normalized.replace("<Text>", "<h:Text" + ib + ">")
+    .replace("</Text>", "</h:Text>");
+  assert.notEqual(aliased, normalized);
+  const baseline = parseWarningBulletin(normalized, url);
+  const equivalent = parseWarningBulletin(aliased, url);
+  assert.equal(baseline.ok, true);
+  assert.equal(equivalent.ok, true);
+  assert.equal(baseline.data.headlineText, "通常見出し");
+  assert.deepEqual(equivalent.data, baseline.data);
+  const double = xml.replace("<Headline>", "<Headline><h:Text" + ib + ">別の見出し</h:Text>");
+  assert.equal(parseWarningBulletin(double, url).error?.code, "warnings-identity-unverified");
+});
+
 test("a status in another namespace cannot be treated as a drill", () => {
   const original = readFileSync(join(here, "fixtures", "warning-bulletin.xml"), "utf8");
   const doc = original.replace(/<Control(\s|>)/, '<Control xmlns:other="urn:example:other"$1')

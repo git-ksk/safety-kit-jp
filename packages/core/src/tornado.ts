@@ -75,7 +75,7 @@ export function readTornadoBulletin(
   try {
     const report = parser.parse(xml)?.Report;
     const control = report?.Control;
-    const offices = readJmaControlOffices(xml);
+    const offices = readJmaControlOffices(xml, "meteorology1");
     if (!offices.status || offices.status !== control?.Status) return bad("unverified JMA tornado Control/Status");
     if (control?.Status === "訓練" || control?.Status === "試験") return ok(null, source);
     if (control?.Status !== "通常") return bad("unknown JMA tornado data status");
