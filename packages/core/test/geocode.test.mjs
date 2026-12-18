@@ -430,6 +430,60 @@ test("geocodeAddress rejects a non-function fetchFn as invalid-input", async () 
   }
 });
 
+test("duplicate singleton elements fail closed, never first-wins", () => {
+  const candidate =
+    "<candidate><address>神奈川県/横浜市/西区/高島</address>" +
+    "<longitude>139.6223</longitude><latitude>35.4657</latitude>" +
+    "<iLvl>5</iLvl></candidate>";
+  const wrap = (head, body = candidate) =>
+    `<results><geodetic>wgs1984</geodetic>${head}${body}</results>`;
+  // The single-occurrence form still parses and auto-selects as before.
+  const good = parseGeocodeResponse(
+    wrap("<iConf>5</iConf>"),
+    "神奈川県横浜市西区高島",
+    CSIS_GEOCODING_HOME_URL,
+  );
+  assert.equal(good.ok, true);
+  assert.equal(good.data.selection.kind, "exact");
+  const bad = [
+    // iConf 5 then 4: first-wins would auto-adopt an ambiguous hit.
+    wrap("<iConf>5</iConf><iConf>4</iConf>"),
+    wrap("<iConf>4</iConf><iConf>5</iConf>"),
+    // Duplicated datum declaration.
+    "<results><geodetic>wgs1984</geodetic><geodetic>tokyo</geodetic>" +
+      `<iConf>5</iConf>${candidate}</results>`,
+    // Duplicated candidate fields: two coordinates / titles / levels.
+    wrap(
+      "<iConf>5</iConf>",
+      candidate.replace(
+        "<latitude>35.4657</latitude>",
+        "<latitude>35.4657</latitude><latitude>41.083328</latitude>",
+      ),
+    ),
+    wrap(
+      "<iConf>5</iConf>",
+      candidate.replace(
+        "</address>",
+        "</address><address>青森県/上北郡/横浜町</address>",
+      ),
+    ),
+    wrap(
+      "<iConf>5</iConf>",
+      candidate.replace("<iLvl>5</iLvl>", "<iLvl>5</iLvl><iLvl>3</iLvl>"),
+    ),
+  ];
+  for (const xml of bad) {
+    const res = parseGeocodeResponse(
+      xml,
+      "神奈川県横浜市西区高島",
+      CSIS_GEOCODING_HOME_URL,
+    );
+    assert.equal(res.ok, false, xml);
+    assert.equal(res.error.kind, "parse", xml);
+    assert.match(res.error.message, /duplicate </, xml);
+  }
+});
+
 test("parseGeocodeResponse rejects a non-wgs1984 geodetic datum", () => {
   const xml =
     "<results><query>q</query><geodetic>tokyo</geodetic><iConf>5</iConf>" +

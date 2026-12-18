@@ -334,8 +334,19 @@ function isJapanCoordinate(lat: number, lon: number): boolean {
 }
 
 function xmlTagText(block: string, tag: string): string | undefined {
-  const m = block.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`));
-  return m ? decodeXmlText(m[1]) : undefined;
+  const matches = [
+    ...block.matchAll(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, "g")),
+  ];
+  // Singleton fields (geodetic, iConf, and each candidate's
+  // address/longitude/latitude/iLvl) must appear at most once. A
+  // duplicate must not be resolved first-wins: e.g. <iConf>5</iConf>
+  // followed by <iConf>4</iConf> would auto-adopt a candidate the
+  // second value says is ambiguous, and a duplicated latitude
+  // would silently pick one of two coordinates.
+  if (matches.length > 1) {
+    throw new XmlDecodeError(`duplicate <${tag}> element`);
+  }
+  return matches.length === 1 ? decodeXmlText(matches[0][1]) : undefined;
 }
 
 /**
