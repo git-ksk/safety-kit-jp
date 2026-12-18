@@ -6895,9 +6895,35 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         "warnings fetcher returned a malformed Result; treating " +
           "warnings as unknown (not as no warnings)",
       );
-  const quakesRes: Result<Quake[]> = shapeOk(quakesRaw, (d) =>
-    Array.isArray(d),
-  )
+  // Quake elements get the same entry-point check as the other
+  // sources: core's parseQuakes already guarantees this shape, but
+  // an injected fetcher returning [null] would otherwise crash the
+  // whole cycle in quakeKey, and a shape-less object would advance
+  // the seen snapshot under a fabricated identity ("undefined|...")
+  // while notifying "地震: undefined". Only the Quake type contract
+  // is enforced: an unrecognized tsunami string still reads as
+  // unknown (never "None"), a finite non-standard maxScale still
+  // fails upward in urgencyForQuake, and the time format is not
+  // pinned (core emits YYYY/MM/DD HH:MM:SS, hand-built fetchers may
+  // emit ISO-ish strings; identity only needs a non-empty string).
+  const validQuakeList = (value: unknown): boolean =>
+    Array.isArray(value) && value.every((v: unknown) => {
+      if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
+      const q = v as Partial<Quake>;
+      const optString = (x: unknown): boolean =>
+        x === undefined || typeof x === "string";
+      const optFinite = (x: unknown): boolean =>
+        x === undefined || (typeof x === "number" && Number.isFinite(x));
+      return typeof q.time === "string" && q.time.trim() !== "" &&
+        typeof q.maxScale === "number" && Number.isFinite(q.maxScale) &&
+        typeof q.maxScaleLabel === "string" && q.maxScaleLabel.trim() !== "" &&
+        optString(q.hypocenterName) && optString(q.tsunami) &&
+        optString(q.foreignTsunami) && optString(q.issueType) &&
+        optString(q.issuedAt) && optString(q.correct) &&
+        optFinite(q.magnitude) && optFinite(q.depthKm) &&
+        optFinite(q.lat) && optFinite(q.lon);
+    });
+  const quakesRes: Result<Quake[]> = shapeOk(quakesRaw, validQuakeList)
     ? (quakesRaw as Result<Quake[]>)
     : err(
         "parse",
