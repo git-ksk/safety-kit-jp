@@ -2167,6 +2167,45 @@ test("Q-01 slice 63: a throwing or invalid now() skips the cycle without fetchin
   assert.equal(fetched, 0);
 });
 
+test("Q-01 slice 64: snapshotState refuses malformed tsunami/typhoon data", () => {
+  const now = new Date("2026-12-09T01:00:00.000Z");
+  // Malformed tsunami data must not become a fabricated "none"
+  // snapshot (false all-clear baseline); malformed typhoon data
+  // must fail loudly here, not crash inside the snapshot builder.
+  for (const tsunami of [
+    { state: "none", areas: "x" },
+    { state: "no-bulletin-in-feed", areas: [] },
+    null,
+    "none",
+  ]) {
+    assert.throws(
+      () => snapshotState([], [], now, {}, tsunami),
+      /tsunami must carry well-formed TsunamiData/,
+      JSON.stringify(tsunami),
+    );
+  }
+  for (const typhoons of [
+    { state: "no-bulletin-in-feed", typhoons: "x" },
+    { ...noTyphoonsData, activeCount: 1 },
+    null,
+  ]) {
+    assert.throws(
+      () => snapshotState([], [], now, {}, undefined, typhoons),
+      /typhoons must carry well-formed TyphoonsData/,
+      JSON.stringify(typhoons),
+    );
+  }
+  // Well-formed data (the core shapes) still snapshots as before.
+  const state = snapshotState([], [], now, {}, noTsunamiData, noTyphoonsData);
+  assert.equal(state.tsunami.state, "no-bulletin-in-feed");
+  assert.deepEqual(state.typhoons, {});
+  assert.equal(state.typhoonsCheckedAt, now.toISOString());
+  // Omitting both keeps the legacy snapshot shape.
+  const legacy = snapshotState([], [], now);
+  assert.equal("tsunami" in legacy, false);
+  assert.equal("typhoons" in legacy, false);
+});
+
 test("poll and test notification reject duplicate sink identities before side effects", async () => {
   const prev = snapshotState([heavyRain], [quake1]);
   let fetched = 0;

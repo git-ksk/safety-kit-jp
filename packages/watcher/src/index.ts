@@ -1633,6 +1633,45 @@ export function snapshotState(
   prevShortHeavyRain?: Record<string, ShortHeavyRainSnapshotEntry>,
   volcano?: VolcanoObservations,
   prevVolcano?: Record<string, VolcanoSnapshotEntry>,
+  warningsBulletin?: WarningsBulletinSnapshot,
+): WatchState {
+  // Fail-closed on malformed tsunami/typhoon data: snapshotTsunami
+  // would otherwise turn a malformed object into a fabricated
+  // "none" snapshot (a false all-clear baseline), and
+  // snapshotTyphoons would crash deep inside. diffState already
+  // refuses both; snapshotState must not advance state on them.
+  if (tsunami !== undefined && !isTsunamiData(tsunami)) {
+    throw new TypeError("tsunami must carry well-formed TsunamiData");
+  }
+  if (typhoons !== undefined && !isTyphoonsData(typhoons)) {
+    throw new TypeError("typhoons must carry well-formed TyphoonsData");
+  }
+  return snapshotStateInternal(
+    warnings, quakes, now, config, tsunami, typhoons, tornado,
+    prevTornado, shortHeavyRain, prevShortHeavyRain, volcano,
+    prevVolcano, warningsBulletin,
+  );
+}
+
+/**
+ * snapshotState without the tsunami/typhoon entry validation, for
+ * pollOnce only: it validates both at the fetcher entry point and
+ * then filters typhoons for ordering holds, so the filtered list
+ * intentionally no longer matches the fetched counts/state.
+ */
+function snapshotStateInternal(
+  warnings: WarningItem[],
+  quakes: Quake[],
+  now: Date = new Date(),
+  config: WatchConfig = {},
+  tsunami?: TsunamiData,
+  typhoons?: TyphoonsData,
+  tornado?: TornadoFeedRead,
+  prevTornado?: Record<string, TornadoSnapshotEntry>,
+  shortHeavyRain?: ShortHeavyRainFeedRead,
+  prevShortHeavyRain?: Record<string, ShortHeavyRainSnapshotEntry>,
+  volcano?: VolcanoObservations,
+  prevVolcano?: Record<string, VolcanoSnapshotEntry>,
   /**
    * Bulletin the warnings list was taken from (B1). Recorded as
    * state.warningsBulletin so a later diffState call can compare
@@ -8039,7 +8078,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   // fetched window is not "new" again if it reappears; cap the list.
   // The seen set tracks the full fetched window (before minScale
   // filtering), which is also what the gap check below compares.
-  const fresh = snapshotState(
+  const fresh = snapshotStateInternal(
     warningsUsable ? warnings : [],
     quakesUsable ? rawQuakes : [],
     now,
