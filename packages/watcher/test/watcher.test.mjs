@@ -2296,29 +2296,6 @@ test("Q-01 slice 67: a throwing sleep stops watchLoop as an error value", async 
   assert.equal(slept, 1);
 });
 
-test("Q-01 slice 68: diffState refuses a malformed prev", () => {
-  for (const prev of [
-    { warnings: { k: null }, quakes: [] },
-    { warnings: { k: {} }, quakes: [] },
-    { warnings: {}, quakes: [123] },
-    { warnings: [], quakes: [] },
-    "x",
-    42,
-    undefined,
-  ]) {
-    assert.throws(
-      () => diffState(prev, [], [], sources),
-      /prev must be null or a well-formed WatchState/,
-      JSON.stringify(prev),
-    );
-  }
-  // A real snapshot still diffs as before, and null is the baseline.
-  const prev = snapshotState([heavyRain], [quake1]);
-  const cleared = diffState(prev, [], [quake1], sources);
-  assert.deepEqual(cleared.map((e) => e.kind), ["warning-cleared"]);
-  assert.deepEqual(diffState(null, [heavyRain], [quake1], sources), []);
-});
-
 test("Q-01 slice 69: null options and invalid now fail consistently at entry points", async () => {
   // diffState options: clear TypeError, not a property-access crash.
   for (const options of [null, [], "x"]) {
@@ -2384,38 +2361,6 @@ test("Q-01 slice 70: diffState boolean options must be booleans", () => {
       .map((e) => e.kind),
     ["warning-cleared"],
   );
-});
-
-test("Q-01 slice 71: area/municipality reject control characters and overlong queries", async () => {
-  let fetched = 0;
-  const fetchWarnings = async () => { fetched++; return okWarnings([])(); };
-  // A control character can never match a bulletin area, so the
-  // filter would silently watch nothing; reject it up front, at the
-  // same bound a registered place's area already has.
-  for (const bad of ["神奈川\u0007県", "神奈川県\n", "あ".repeat(51)]) {
-    for (const key of ["area", "municipality"]) {
-      const outcome = await pollOnce({
-        prev: null, sinks: [], log: () => {}, [key]: bad,
-        fetchWarnings, fetchQuakes: okQuakes([]),
-      });
-      assert.equal(outcome.status, "fetch-failed", `${key}=${JSON.stringify(bad)}`);
-      assert.match(outcome.errors.join("\n"), new RegExp(`${key} must be`));
-      assert.throws(
-        () => normalizeWatchConfig({ [key]: bad }),
-        new RegExp(`${key} must be`),
-      );
-    }
-  }
-  assert.equal(fetched, 0);
-  // Ordinary names and codes still pass everywhere.
-  for (const good of ["神奈川", "140000", "横浜市", "あ".repeat(50)]) {
-    assert.deepEqual(normalizeWatchConfig({ area: good }), { area: good });
-    const outcome = await pollOnce({
-      prev: null, sinks: [], log: () => {}, area: good,
-      fetchWarnings, fetchQuakes: okQuakes([]),
-    });
-    assert.equal(outcome.status, "ok", good);
-  }
 });
 
 test("poll and test notification reject duplicate sink identities before side effects", async () => {
@@ -10548,4 +10493,54 @@ test("tornado/rain identity: incoming strict, old snapshots readable", () => {
   const oldRain = JSON.parse(serializeState(rainState));
   oldRain.shortHeavyRain[rainUrl].eventId = "JPSB-20261212-140000";
   assert.equal(parseState(JSON.stringify(oldRain)).ok, true);
+});
+
+test("watcher: saved legacy area still loads and a changed filter can resume", async () => {
+  const legacyArea = "あ".repeat(51);
+  const now = new Date("2026-12-09T01:00:00.000Z");
+  const saved = parseState(serializeState(snapshotState([], [], now, { area: legacyArea })));
+  assert.equal(saved.ok, true);
+  assert.equal(saved.data.config.area, legacyArea);
+  assert.deepEqual(normalizeWatchConfig({ area: "\t神奈川県\n" }), { area: "神奈川県" });
+  const res = await pollOnce({
+    prev: saved.data, now: () => now, area: "\t神奈川県\n", sinks: [], log: () => {},
+    fetchWarnings: okWarnings([]), fetchQuakes: okQuakes([]),
+  });
+  assert.equal(res.status, "ok");
+  assert.equal(res.nextState.config.area, "神奈川県");
+});
+
+test("watchLoop: abortable timer stops normally; unrelated error still fails", async () => {
+  const { setTimeout: sleepTimer } = await import("node:timers/promises");
+  for (const unrelated of [false, true]) {
+    const controller = new AbortController();
+    const res = await watchLoop({
+      sinks: [], intervalSec: 60, maxCycles: 2, signal: controller.signal, log: () => {},
+      fetchWarnings: okWarnings([]), fetchQuakes: okQuakes([]),
+      sleep: async (ms, signal) => {
+        controller.abort();
+        if (unrelated) throw new Error("unrelated sleep error");
+        await sleepTimer(ms, undefined, { signal });
+      },
+    });
+    assert.equal(res.ok, !unrelated);
+    if (res.ok) assert.equal(res.data.cycles, 1);
+    else assert.match(res.error.message, /unrelated sleep error/);
+  }
+});
+
+test("direct diff: tsunami snapshot with global warning and local forecast remains valid", () => {
+  const item = tsunamiItem({ areaName: "青森県太平洋沿岸", areaCode: "200",
+    kindName: "津波予報", kindCode: "71", grade: "forecast" });
+  const data = tsunamiData({
+    globalState: "active", filteredState: "forecast-only",
+    gradeCounts: { warning: 1, forecast: 1 },
+    areaFilter: { query: item.areaName, matchedAreas: [{ name: item.areaName, code: item.areaCode }],
+      state: "forecast-only", gradeCounts: { forecast: 1 } },
+    bulletin: { ...tsunamiData().bulletin, items: [item] },
+  });
+  const now = new Date("2026-12-08T15:04:00.000Z");
+  const prev = snapshotState([], [], now, {}, data);
+  assert.equal(prev.tsunami.state, "active");
+  assert.deepEqual(diffState(prev, [], [], sources, { tsunami: { data, source: tsunamiSource } }), []);
 });

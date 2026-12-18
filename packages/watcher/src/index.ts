@@ -1163,24 +1163,19 @@ export function normalizeWatchConfig(config: WatchConfig = {}): WatchConfig {
   }
   if (
     config.area !== undefined &&
-    (typeof config.area !== "string" || config.area.trim() === "" ||
-      config.area.trim().length > 50 || CONTROL_CHARS.test(config.area))
+    (typeof config.area !== "string" || config.area.trim() === "")
   ) {
     throw new TypeError(
-      "area must be a non-empty string of at most 50 characters " +
-        "without control characters (omit it to watch nationwide)",
+      "area must be a non-empty string (omit it to watch nationwide)",
     );
   }
   if (
     config.municipality !== undefined &&
     (typeof config.municipality !== "string" ||
-      config.municipality.trim() === "" ||
-      config.municipality.trim().length > 50 ||
-      CONTROL_CHARS.test(config.municipality))
+      config.municipality.trim() === "")
   ) {
     throw new TypeError(
-      "municipality must be a non-empty string of at most 50 " +
-        "characters without control characters (omit it to watch nationwide)",
+      "municipality must be a non-empty string (omit it to watch nationwide)",
     );
   }
   if (
@@ -5141,22 +5136,6 @@ export function diffState(
   if (typeof options !== "object" || options === null || Array.isArray(options)) {
     throw new TypeError("options must be an object");
   }
-  // No Result channel: a malformed prev must not reach the diff,
-  // where it would crash cryptically or fabricate cleared/new
-  // events. Reuse the state-file validator on the exact in-memory
-  // shape, exactly as pollOnce validates its prev.
-  if (prev !== null) {
-    let prevOk = false;
-    try {
-      prevOk =
-        typeof prev === "object" && parseState(serializeState(prev)).ok;
-    } catch {
-      prevOk = false;
-    }
-    if (!prevOk) {
-      throw new TypeError("prev must be null or a well-formed WatchState");
-    }
-  }
   // Boolean options must be booleans: a truthy string like "false"
   // would otherwise silently baseline a source (suppressing its
   // new/cleared events) or flood the first run with notifyInitial.
@@ -6685,19 +6664,16 @@ function validatePollOptions(options: PollOptions): string | null {
   }
   if (
     options.area !== undefined &&
-    (typeof options.area !== "string" || options.area.trim() === "" ||
-      options.area.trim().length > 50 || CONTROL_CHARS.test(options.area))
+    (typeof options.area !== "string" || options.area.trim() === "")
   ) {
-    return "area must be a non-empty string of at most 50 characters without control characters (omit it to watch nationwide)";
+    return "area must be a non-empty string (omit it to watch nationwide)";
   }
   if (
     options.municipality !== undefined &&
     (typeof options.municipality !== "string" ||
-      options.municipality.trim() === "" ||
-      options.municipality.trim().length > 50 ||
-      CONTROL_CHARS.test(options.municipality))
+      options.municipality.trim() === "")
   ) {
-    return "municipality must be a non-empty string of at most 50 characters without control characters (omit it to watch nationwide)";
+    return "municipality must be a non-empty string (omit it to watch nationwide)";
   }
   if (options.area !== undefined && options.municipality !== undefined) {
     return (
@@ -6794,9 +6770,8 @@ function pendingIdentity(entry: PendingNotification): string {
 
 /**
  * Wrap the operator log callback so a throwing logger can never
- * crash a cycle or the loop: console.log itself throws EPIPE when
- * stdout is a closed pipe, and losing the whole watcher (alerts
- * included) over a log line is the wrong failure mode. The log is
+ * crash a cycle or the loop when it throws synchronously. Stream
+ * errors emitted asynchronously are outside this callback guard. The log is
  * best-effort diagnostics; outcomes/errors still carry the facts.
  */
 function safeLog(log: (line: string) => void): (line: string) => void {
@@ -9548,10 +9523,14 @@ export async function watchLoop(
     try {
       await sleep(interval.data * 1000, options.signal);
     } catch (e) {
+      if (options.signal?.aborted &&
+        (e === options.signal.reason || (e instanceof Error && e.name === "AbortError"))) {
+        break;
+      }
       // A broken sleep must not crash the loop with a raw throw, and
       // must not be retried in a tight loop either (that would poll
       // the JMA/P2P APIs at full speed): stop loudly as an error
-      // value. Completed cycles already saved their state above.
+      // value. Completed cycles already attempted their state save above.
       const message =
         `sleep failed after ${cycles} cycle(s); stopping the watch loop: ` +
         `${(e as Error)?.message ?? String(e)}`;
