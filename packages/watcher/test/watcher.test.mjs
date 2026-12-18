@@ -265,6 +265,43 @@ test("state persistence round-trip and fail-closed parsing", async () => {
     false,
   );
 
+  // A warning snapshot whose record key is not the identity its
+  // entry carries (warningKey) is corrupt: the next diff would
+  // re-notify the still-active warning as new and fabricate a
+  // cleared event for the phantom key. Malformed optional fields
+  // fail closed the same way; the well-formed snapshot above and
+  // a legacy name-only entry (no codes/granularity) still parse.
+  const corruptWarnings = [
+    (doc) => {
+      doc.warnings = { "wrong|key": Object.values(doc.warnings)[0] };
+    },
+    (doc) => {
+      Object.values(doc.warnings)[0].kindCode = 3;
+    },
+    (doc) => {
+      Object.values(doc.warnings)[0].areaCode = "";
+    },
+    (doc) => {
+      Object.values(doc.warnings)[0].status = 1;
+    },
+    (doc) => {
+      Object.values(doc.warnings)[0].announcedAt = "garbage";
+    },
+    (doc) => {
+      Object.values(doc.warnings)[0].kindName = "";
+    },
+  ];
+  for (const corrupt of corruptWarnings) {
+    const doc = JSON.parse(serializeState(state));
+    corrupt(doc);
+    assert.equal(parseState(JSON.stringify(doc)).ok, false);
+  }
+  const legacyNameOnly = JSON.parse(serializeState(state));
+  legacyNameOnly.warnings = {
+    "神奈川県|大雨警報": { kindName: "大雨警報", areaName: "神奈川県" },
+  };
+  assert.equal(parseState(JSON.stringify(legacyNameOnly)).ok, true);
+
   const dir = await mkdtemp(join(tmpdir(), "skj-watcher-"));
   const path = join(dir, "nested", "state.json");
   // Missing file = first run, not an error.

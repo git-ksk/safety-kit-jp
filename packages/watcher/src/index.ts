@@ -5912,16 +5912,35 @@ export function parseState(text: string): Result<WatchState> {
   }
   for (const [key, w] of Object.entries(s.warnings)) {
     const entry = w as Partial<WarningSnapshotEntry> | null;
+    const isOptString = (v: unknown): boolean =>
+      v === undefined ||
+      (typeof v === "string" && v !== "" && !CONTROL_CHARS.test(v));
     if (
       !entry ||
       typeof entry !== "object" ||
+      Array.isArray(entry) ||
       typeof entry.kindName !== "string" ||
+      entry.kindName === "" ||
+      CONTROL_CHARS.test(entry.kindName) ||
       typeof entry.areaName !== "string" ||
+      entry.areaName === "" ||
+      CONTROL_CHARS.test(entry.areaName) ||
+      !isOptString(entry.kindCode) ||
+      !isOptString(entry.areaCode) ||
+      !isOptString(entry.status) ||
+      (entry.announcedAt !== undefined &&
+        (typeof entry.announcedAt !== "string" ||
+          !Number.isFinite(Date.parse(entry.announcedAt)))) ||
       // Absent granularity is a pre-municipality state file; a
       // present-but-unknown value is malformed, fail-closed.
       (entry.granularity !== undefined &&
         entry.granularity !== "forecast-area" &&
-        entry.granularity !== "municipality")
+        entry.granularity !== "municipality") ||
+      // The record key must be the identity the entry itself
+      // carries; a mismatched key would corrupt the next diff
+      // (the still-active warning re-notified as new, plus a
+      // fabricated cleared event for the phantom key).
+      warningKey(entry as WarningSnapshotEntry) !== key
     ) {
       return err("parse", `state file warning entry ${key} is malformed`);
     }
