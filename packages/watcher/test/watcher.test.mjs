@@ -2386,6 +2386,38 @@ test("Q-01 slice 70: diffState boolean options must be booleans", () => {
   );
 });
 
+test("Q-01 slice 71: area/municipality reject control characters and overlong queries", async () => {
+  let fetched = 0;
+  const fetchWarnings = async () => { fetched++; return okWarnings([])(); };
+  // A control character can never match a bulletin area, so the
+  // filter would silently watch nothing; reject it up front, at the
+  // same bound a registered place's area already has.
+  for (const bad of ["神奈川\u0007県", "神奈川県\n", "あ".repeat(51)]) {
+    for (const key of ["area", "municipality"]) {
+      const outcome = await pollOnce({
+        prev: null, sinks: [], log: () => {}, [key]: bad,
+        fetchWarnings, fetchQuakes: okQuakes([]),
+      });
+      assert.equal(outcome.status, "fetch-failed", `${key}=${JSON.stringify(bad)}`);
+      assert.match(outcome.errors.join("\n"), new RegExp(`${key} must be`));
+      assert.throws(
+        () => normalizeWatchConfig({ [key]: bad }),
+        new RegExp(`${key} must be`),
+      );
+    }
+  }
+  assert.equal(fetched, 0);
+  // Ordinary names and codes still pass everywhere.
+  for (const good of ["神奈川", "140000", "横浜市", "あ".repeat(50)]) {
+    assert.deepEqual(normalizeWatchConfig({ area: good }), { area: good });
+    const outcome = await pollOnce({
+      prev: null, sinks: [], log: () => {}, area: good,
+      fetchWarnings, fetchQuakes: okQuakes([]),
+    });
+    assert.equal(outcome.status, "ok", good);
+  }
+});
+
 test("poll and test notification reject duplicate sink identities before side effects", async () => {
   const prev = snapshotState([heavyRain], [quake1]);
   let fetched = 0;

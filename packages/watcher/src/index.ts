@@ -1163,19 +1163,24 @@ export function normalizeWatchConfig(config: WatchConfig = {}): WatchConfig {
   }
   if (
     config.area !== undefined &&
-    (typeof config.area !== "string" || config.area.trim() === "")
+    (typeof config.area !== "string" || config.area.trim() === "" ||
+      config.area.trim().length > 50 || CONTROL_CHARS.test(config.area))
   ) {
     throw new TypeError(
-      "area must be a non-empty string (omit it to watch nationwide)",
+      "area must be a non-empty string of at most 50 characters " +
+        "without control characters (omit it to watch nationwide)",
     );
   }
   if (
     config.municipality !== undefined &&
     (typeof config.municipality !== "string" ||
-      config.municipality.trim() === "")
+      config.municipality.trim() === "" ||
+      config.municipality.trim().length > 50 ||
+      CONTROL_CHARS.test(config.municipality))
   ) {
     throw new TypeError(
-      "municipality must be a non-empty string (omit it to watch nationwide)",
+      "municipality must be a non-empty string of at most 50 " +
+        "characters without control characters (omit it to watch nationwide)",
     );
   }
   if (
@@ -6680,16 +6685,19 @@ function validatePollOptions(options: PollOptions): string | null {
   }
   if (
     options.area !== undefined &&
-    (typeof options.area !== "string" || options.area.trim() === "")
+    (typeof options.area !== "string" || options.area.trim() === "" ||
+      options.area.trim().length > 50 || CONTROL_CHARS.test(options.area))
   ) {
-    return "area must be a non-empty string (omit it to watch nationwide)";
+    return "area must be a non-empty string of at most 50 characters without control characters (omit it to watch nationwide)";
   }
   if (
     options.municipality !== undefined &&
     (typeof options.municipality !== "string" ||
-      options.municipality.trim() === "")
+      options.municipality.trim() === "" ||
+      options.municipality.trim().length > 50 ||
+      CONTROL_CHARS.test(options.municipality))
   ) {
-    return "municipality must be a non-empty string (omit it to watch nationwide)";
+    return "municipality must be a non-empty string of at most 50 characters without control characters (omit it to watch nationwide)";
   }
   if (options.area !== undefined && options.municipality !== undefined) {
     return (
