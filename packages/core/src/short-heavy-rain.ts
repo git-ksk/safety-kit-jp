@@ -1,6 +1,6 @@
 import { XMLParser, XMLValidator } from "fast-xml-parser";
 import { readJmaControlOffices } from "./jma-editorial-office.js";
-import { err, fetchText, isOptionsObject, ok, withErrorSource, type FetchFn, type Result, type SourceInfo } from "./types.js";
+import { err, fetchXmlText, isOptionsObject, ok, withErrorSource, type FetchFn, type Result, type SourceInfo } from "./types.js";
 import { assessCrossGenerationRainIdentity, type CrossGenerationRainIdentity } from "./rain-format-identity.js";
 import { parseFeed } from "./warnings.js";
 import { parseBulletinXml, unusedHeadFieldHasValue } from "./xml-text.js";
@@ -421,7 +421,7 @@ export async function getShortHeavyRainBulletins(options: { fetchFn?: FetchFn; n
   }
   const fetchFn = options.fetchFn ?? fetch;
   const noRedirect: FetchFn = (input, init) => fetchFn(input, { ...init, redirect: "error" });
-  const atom = withErrorSource(await fetchText(feed, noRedirect), feedSource, feed);
+  const atom = withErrorSource(await fetchXmlText(feed, noRedirect), feedSource, feed);
   if (!atom.ok) return atom;
   const attribution = { ...atom.source, name: feedSource };
   if (XMLValidator.validate(atom.data) !== true || /<!DOCTYPE|<!ENTITY/u.test(atom.data)) {
@@ -452,7 +452,7 @@ export async function getShortHeavyRainBulletins(options: { fetchFn?: FetchFn; n
   const bulletins: RainBulletin[] = [], legacyBulletins: LegacyRainBulletin[] = [];
   let fetched = 0, legacyFetched = 0;
   for (const { link, generation } of sorted.slice(0, maxDocuments)) {
-    const loaded = withErrorSource(await fetchText(link, noRedirect), feedSource, link);
+    const loaded = withErrorSource(await fetchXmlText(link, noRedirect), feedSource, link);
     if (!loaded.ok) return loaded;
     const source = { ...loaded.source, name: feedSource };
     if (generation === "legacy") {

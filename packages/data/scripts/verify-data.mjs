@@ -610,7 +610,8 @@ async function main() {
     }
   }
 
-  const decoder = new TextDecoder("utf-8", { fatal: true });
+  // The independent CSV parser, not the decoder, handles a signature.
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   const report = {
     ...verifyGeneration({
       emergencyCsv: decoder.decode(emergencyBytes),

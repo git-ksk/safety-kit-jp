@@ -2,7 +2,7 @@ import { XMLParser, XMLValidator } from "fast-xml-parser";
 import { isJmaNilTargetDateTime } from "./jma-nil-target.js";
 import {
   err,
-  fetchText,
+  fetchXmlText,
   isOptionsObject,
   ok,
   withErrorSource,
@@ -845,7 +845,7 @@ export async function getTyphoons(
     return err("invalid-input", "feedUrl must be an http(s) URL without userinfo");
   }
 
-  const feedRes = await fetchText(feedUrl, fetchFn, options.timeoutMs);
+  const feedRes = await fetchXmlText(feedUrl, fetchFn, options.timeoutMs);
   if (!feedRes.ok) return withErrorSource(feedRes, "気象庁", feedUrl);
   const feed = parseFeed(feedRes.data, feedUrl);
   if (!feed.ok) return feed;
@@ -972,7 +972,7 @@ export async function getTyphoons(
       }
       fetches++;
       fetchedPerSlot.set(slot, (fetchedPerSlot.get(slot) ?? 0) + 1);
-      const bulletinRes = await fetchText(bulletinUrl, fetchFn, options.timeoutMs);
+      const bulletinRes = await fetchXmlText(bulletinUrl, fetchFn, options.timeoutMs);
       if (!bulletinRes.ok)
         return withErrorSource(bulletinRes, "気象庁", bulletinUrl);
       const parsed = parseTyphoonBulletin(bulletinRes.data, bulletinUrl);

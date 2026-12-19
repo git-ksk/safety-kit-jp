@@ -2933,6 +2933,11 @@ function xmlTagText(block, tag) {
  * coordinates are dropped. Returns
  * { query, candidates, selection, confidence, caution? }.
  */
+export function parseGeocodeResponseBytes(bytes, query) {
+  // XML validation owns the single leading BOM; never strip one here.
+  return parseGeocodeResponse(new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes), query);
+}
+
 export function parseGeocodeResponse(xmlText, query) {
   if (typeof xmlText !== "string" || !/<results[\s>]/.test(xmlText)) {
     throw new Error("住所検索の応答を読み取れませんでした（XML形式ではありません）");

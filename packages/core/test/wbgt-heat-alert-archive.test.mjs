@@ -64,6 +64,16 @@ test("archive fetch is exact historical one-shot with provenance and no redirect
   const future=await fetchHeatAlertArchive({date:"2026/08/01",hour:"05",fetchFn});
   assert.equal(future.error.kind,"invalid-input");
   assert.equal(calls,1);
+  const read = (prefix) => fetchHeatAlertArchive({
+    date:"2026/07/31", hour:"05",
+    fetchFn: async () => new Response(new TextEncoder().encode(prefix + fixture)),
+  });
+  const oneBom = await read("\ufeff");
+  assert.equal(oneBom.ok, true);
+  assert.deepEqual(oneBom.data, r.data);
+  const twoBoms = await read("\ufeff\ufeff");
+  assert.equal(twoBoms.ok, false);
+  assert.equal(twoBoms.error.kind, "parse");
   for (const [status, code] of [["訓練", "training-archive"], ["試験", "test-archive"]]) {
     const r = await fetchHeatAlertArchive({
       date: "2026/07/31", hour: "05",

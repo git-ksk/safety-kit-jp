@@ -50,7 +50,7 @@ import {
   inundationDepthBandForPixel,
   landslideZoneForPixel,
   parseCoordinateInput,
-  parseGeocodeResponse,
+  parseGeocodeResponseBytes,
   parseJsonStrict,
   parsePetStatusOverlay,
   petScopeLabel,
@@ -1646,7 +1646,7 @@ async function onGeocode() {
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 10000);
-    let text;
+    let bytes;
     try {
       const res = await fetch(
         `${CSIS_GEOCODING_URL}?addr=${encodeURIComponent(query)}&charset=UTF8`,
@@ -1661,15 +1661,13 @@ async function onGeocode() {
         cancelUnreadBody(res);
         throw new Error(`住所検索が失敗しました（HTTP ${geoMeta.status}）`);
       }
-      text = new TextDecoder().decode(
-        await readBoundedResponseBytes(res, MAX_GEOCODE_BYTES),
-      );
+      bytes = await readBoundedResponseBytes(res, MAX_GEOCODE_BYTES);
     } finally {
       clearTimeout(timer);
     }
     if (generation !== geocodeGeneration || els.address.value.trim() !== query) return;
     const retrievedAt = new Date().toISOString();
-    const { candidates, selection, caution } = parseGeocodeResponse(text, query);
+    const { candidates, selection, caution } = parseGeocodeResponseBytes(bytes, query);
     if (selection.kind !== "ambiguous") {
       applyGeocodeCandidate(selection.candidate, retrievedAt, generation);
       return;

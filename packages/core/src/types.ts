@@ -526,6 +526,7 @@ export async function fetchText(
   timeoutMs?: number,
   /** Query-free attribution for a sensitive request; suppresses opaque error text. */
   safeDiagnosticUrl?: string,
+  preserveLeadingBom = false,
 ): Promise<Result<string>> {
   const diagnosticUrl = safeDiagnosticUrl ?? url;
   const timeout = resolveTimeoutMs(timeoutMs);
@@ -588,7 +589,9 @@ export async function fetchText(
   }
   try {
     const bytes = await readResponseBytes(res, MAX_TEXT_RESPONSE_BYTES);
-    const text = new TextDecoder().decode(bytes);
+    // XML parsers enforce the one-signature rule themselves. Leave the
+    // default decoding (including JSON callers) unchanged.
+    const text = new TextDecoder("utf-8", { ignoreBOM: preserveLeadingBom }).decode(bytes);
     return ok(text, {
       name: "",
       url: diagnosticUrl,
@@ -611,4 +614,9 @@ export async function fetchText(
       attemptSource,
     );
   }
+}
+
+/** Preserve the original UTF-8 BOM for the XML parser's signature check. */
+export function fetchXmlText(url: string, fetchFn: FetchFn, timeoutMs?: number): Promise<Result<string>> {
+  return fetchText(url, fetchFn, timeoutMs, undefined, true);
 }

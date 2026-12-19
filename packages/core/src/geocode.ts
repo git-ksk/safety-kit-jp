@@ -1,7 +1,7 @@
 import { XMLParser, XMLValidator } from "fast-xml-parser";
 import {
   err,
-  fetchText,
+  fetchXmlText,
   isOptionsObject,
   ok,
   withErrorSource,
@@ -594,9 +594,9 @@ export async function geocodeAddress(
   }
   const fetchFn = options.fetchFn ?? fetch;
   const url = `${CSIS_GEOCODING_URL}?addr=${encodeURIComponent(query)}&charset=UTF8`;
-  const res = await fetchText(url, fetchFn, options.timeoutMs);
+  const res = await fetchXmlText(url, fetchFn, options.timeoutMs);
   if (!res.ok) {
-    // fetchText error messages embed the request URL, which carries
+    // fetchXmlText error messages embed the request URL, which carries
     // the queried address. Strip the full URL, its encoded query and
     // the raw address before this reaches CLI/MCP output or logs.
     const message = res.error.message

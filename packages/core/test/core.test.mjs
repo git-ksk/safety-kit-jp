@@ -1233,6 +1233,22 @@ test("getWarnings resolves a relative bulletin link against the feed URL", async
     "https://www.data.jma.go.jp/developer/xml/data/test_VPWS50.xml",
   );
   assert.equal(res.source.url, fetched[1]);
+
+  const read = (feedPrefix, bulletinPrefix) => getWarnings({
+    fetchFn: async (url) => new Response(new TextEncoder().encode(
+      String(url).endsWith("regular.xml")
+        ? feedPrefix + feed : bulletinPrefix + BULLETIN_XML,
+    )),
+  });
+  const oneBomEach = await read("\ufeff", "\ufeff");
+  assert.equal(oneBomEach.ok, true);
+  assert.deepEqual(oneBomEach.data, res.data);
+  const twoFeedBoms = await read("\ufeff\ufeff", "");
+  assert.equal(twoFeedBoms.ok, false);
+  assert.equal(twoFeedBoms.error.code, "jma-feed-identity-unverified");
+  const twoBulletinBoms = await read("", "\ufeff\ufeff");
+  assert.equal(twoBulletinBoms.ok, false);
+  assert.equal(twoBulletinBoms.error.code, "warnings-identity-unverified");
 });
 
 test("getWarnings rejects a non-http(s) feedUrl before any fetch", async () => {

@@ -120,6 +120,18 @@ test("parseTsunamiBulletin: grades, qualitative height kept non-numeric", () => 
   assert.equal(res.source.publishedAt, "2026-12-09T09:00:00+09:00");
 });
 
+test("parseTsunamiBulletin preserves the unread identity on a repeated BOM", () => {
+  const xml = bulletinXml({ items: ACTIVE_ITEMS });
+  const plain = parseTsunamiBulletin(xml, BULLETIN_URL);
+  assert.equal(plain.ok, true);
+  const oneBom = parseTsunamiBulletin("\ufeff" + xml, BULLETIN_URL);
+  assert.equal(oneBom.ok, true);
+  assert.deepEqual(oneBom.data, plain.data);
+  const twoBoms = parseTsunamiBulletin("\ufeff\ufeff" + xml, BULLETIN_URL);
+  assert.equal(twoBoms.ok, false);
+  assert.equal(twoBoms.error.code, "tsunami-identity-unverified");
+});
+
 test("parseTsunamiBulletin: VTSE42 cities are exposed when present", () => {
   const items = `
   <Item>

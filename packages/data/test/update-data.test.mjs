@@ -537,8 +537,13 @@ test("downloadCsvBytes preserves raw bytes and downloadCsv decodes them", async 
     await downloadCsvBytes("https://example.invalid/x.csv", fetchImpl),
     bytes,
   );
-  const text = await downloadCsv("https://example.invalid/x.csv", fetchImpl);
-  assert.equal(text.replace(/^\uFEFF/, ""), "a\n");
+  const read = (prefix) => downloadCsv("https://example.invalid/x.csv", async () =>
+    new Response(new TextEncoder().encode(prefix + "a\n")));
+  for (const prefix of ["", "\ufeff"]) {
+    assert.deepEqual(parseCsv(await read(prefix)), [["a"]]);
+  }
+  const repeated = await read("\ufeff\ufeff");
+  assert.throws(() => parseCsv(repeated), /control character/);
 });
 
 test("v2 change detection treats changes to each original condition as an update", () => {

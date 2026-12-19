@@ -342,8 +342,13 @@ export async function downloadCsvBytes(url, fetchImpl = fetch) {
   return await readBoundedBytes(res, MAX_CSV_BYTES);
 }
 
+function decodeSourceCsv(bytes) {
+  // parseCsv handles the optional leading signature exactly once.
+  return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+}
+
 export async function downloadCsv(url, fetchImpl = fetch) {
-  return new TextDecoder("utf-8", { fatal: true }).decode(await downloadCsvBytes(url, fetchImpl));
+  return decodeSourceCsv(await downloadCsvBytes(url, fetchImpl));
 }
 
 /** Strict CLI parsing: only --csv-out-dir <dir>, at most once. */
@@ -736,8 +741,8 @@ async function main() {
       `source CSVs saved for verification: ${saved.emergencyPath}, ${saved.shelterPath}`,
     );
   }
-  const emergencyCsv = new TextDecoder("utf-8", { fatal: true }).decode(emergencyBytes);
-  const shelterCsv = new TextDecoder("utf-8", { fatal: true }).decode(shelterBytes);
+  const emergencyCsv = decodeSourceCsv(emergencyBytes);
+  const shelterCsv = decodeSourceCsv(shelterBytes);
 
   const emergency = convertCsv(emergencyCsv, 0, true);
   const shelter = convertCsv(shelterCsv, 1, false);

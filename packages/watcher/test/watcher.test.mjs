@@ -8875,6 +8875,53 @@ test("Q-09: invalid attribution does not discard a typed bulletin hold across re
   assert.equal(ordinaryFailure.nextState.typhoonUnknownOrderObservedAt, undefined);
 });
 
+test("Q-09: an unreadable warning report timestamp cannot advance state or lose the next alert", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "skj-warning-date-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "state.json");
+  const { sink, delivered, kanagawa, state } = await b2QueuedClear();
+  const observedAt = "2026-12-14T03:00:00.000Z";
+  const legacyDate = "2026/12/14 11:59:00 GMT+0900";
+  const malformedDate = "\ufeff" + legacyDate;
+  assert.equal(Date.parse(malformedDate), Date.parse(legacyDate));
+  assert.ok(Date.parse(malformedDate) > Date.parse(state.warningsBulletin.reportDateTime));
+  const rejected = await b2Cycle(state, sink, [heavyRain], "12", {
+    ...kanagawa, now: at(observedAt), fetchWarnings: stampedWarnings(
+      [heavyRain], malformedDate, "2026-12-14T02:59:00Z", "2026-12-14T02:59:00Z"),
+  });
+  assert.ok(rejected.failedSources.includes("warnings"));
+  assert.deepEqual(rejected.nextState.warnings, state.warnings);
+  assert.deepEqual(rejected.nextState.warningsBulletin, state.warningsBulletin);
+  assert.equal(rejected.nextState.warningsUnknownOrderObservedAt, observedAt);
+  assert.deepEqual(delivered, []);
+  assert.equal((await saveStateFile(path, rejected.nextState)).ok, true);
+  const restored = await loadStateFile(path);
+  assert.equal(restored.ok, true);
+  const old = await b2Cycle(restored.data, sink, [], "11", {
+    ...kanagawa, now: at("2026-12-14T03:01:00Z"),
+  });
+  assert.equal(old.warningsClearanceUnconfirmed, true);
+  assert.deepEqual(delivered, []);
+  const active = await b2Cycle(old.nextState, sink, [heavyRain], "13", {
+    ...kanagawa, now: at("2026-12-14T04:05:00Z"),
+    fetchWarnings: stampedWarnings([heavyRain], "2026/12/14 13:00:00 GMT+0900",
+      "2026-12-14T03:59:00Z", "2026-12-14T04:00:00Z"),
+  });
+  assert.deepEqual(active.events.map((e) => e.kind), ["warning-new"]);
+  assert.deepEqual(delivered, ["警報・注意報: 神奈川県: 大雨警報"]);
+  // A clean legacy date can notify but cannot independently prove the
+  // hold is over. A newer standard report/transmission does that.
+  assert.equal(active.nextState.warningsUnknownOrderObservedAt, observedAt);
+  const confirmed = await b2Cycle(active.nextState, sink, [heavyRain], "14", {
+    ...kanagawa, now: at("2026-12-14T05:05:00Z"),
+    fetchWarnings: stampedWarnings([heavyRain], "2026-12-14T05:00:00Z",
+      "2026-12-14T04:59:00Z"),
+  });
+  assert.equal(confirmed.pendingNotifications, 0);
+  assert.equal(confirmed.nextState.warningsUnknownOrderObservedAt, undefined);
+  assert.deepEqual(delivered, ["警報・注意報: 神奈川県: 大雨警報"]);
+});
+
 test("Q-01/Q-09: unverified bulletin content cannot release a pending clearance after restart", async () => {
   const xml = await readFile(new URL("../../core/test/fixtures/warning-bulletin.xml", import.meta.url), "utf8");
   const url = "https://example.invalid/bulletin.xml";

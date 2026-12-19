@@ -324,6 +324,22 @@ test("geocodeAddress URL-encodes the query and returns candidates with source", 
   assert.equal(res.source.url, CSIS_GEOCODING_HOME_URL);
 });
 
+test("CSIS byte responses accept at most one UTF-8 BOM", async () => {
+  const query = "神奈川県横浜市";
+  const xml = csisXml(5, [{ address: "神奈川県/横浜市", lon: 139.62, lat: 35.46 }]);
+  const read = (prefix) => geocodeAddress(query, {
+    fetchFn: async () => new Response(new TextEncoder().encode(prefix + xml)),
+  });
+  const plain = await read("");
+  assert.equal(plain.ok, true);
+  const oneBom = await read("\ufeff");
+  assert.equal(oneBom.ok, true);
+  assert.deepEqual(oneBom.data, plain.data);
+  const twoBoms = await read("\ufeff\ufeff");
+  assert.equal(twoBoms.ok, false);
+  assert.equal(twoBoms.error.kind, "parse");
+});
+
 test("geocodeAddress fails closed on network and HTTP errors", async () => {
   const net = await geocodeAddress("横浜市", {
     fetchFn: async () => {

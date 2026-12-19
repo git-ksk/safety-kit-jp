@@ -1,7 +1,7 @@
 import { XMLParser, XMLValidator } from "fast-xml-parser";
 import {
   err,
-  fetchText,
+  fetchXmlText,
   isOptionsObject,
   ok,
   withErrorSource,
@@ -9,7 +9,7 @@ import {
   type Result,
   type SourceInfo,
 } from "./types.js";
-import { InvalidXmlCharacterReferenceError, parseBulletinXml, unusedHeadFieldHasValue } from "./xml-text.js";
+import { hasRepeatedXmlBom, InvalidXmlCharacterReferenceError, parseBulletinXml, unusedHeadFieldHasValue } from "./xml-text.js";
 import { isJmaEditorialOffice, readJmaControlOffices } from "./jma-editorial-office.js";
 
 /**
@@ -813,6 +813,11 @@ export function parseWarningBulletin(
   // DOCTYPE/ENTITY declarations are refused as in parseFeed: entity
   // expansion must never rewrite a Kind Status (e.g. 解除) or title
   // that the identity checks below key on.
+  // The raw XML validator would otherwise reject at the prolog before
+  // the application policy can retain the unread bulletin identity.
+  if (hasRepeatedXmlBom(xml)) {
+    return err("parse", "Repeated UTF-8 signature in JMA bulletin", source, "warnings-identity-unverified");
+  }
   const xmlValidation = XMLValidator.validate(xml);
   if (xmlValidation !== true || /<!DOCTYPE|<!ENTITY/u.test(xml)) {
     return err("parse", "JMA warning bulletin XML is not well formed", source);
@@ -1175,7 +1180,7 @@ export async function getWarnings(
     return err("invalid-input", "feedUrl must be an http(s) URL without userinfo");
   }
 
-  const feedRes = await fetchText(feedUrl, fetchFn, options.timeoutMs);
+  const feedRes = await fetchXmlText(feedUrl, fetchFn, options.timeoutMs);
   if (!feedRes.ok) return withErrorSource(feedRes, "気象庁", feedUrl);
   const feed = parseFeed(feedRes.data, feedUrl);
   if (!feed.ok) return feed;
@@ -1255,7 +1260,7 @@ export async function getWarnings(
     );
   }
 
-  const bulletinRes = await fetchText(bulletinUrl, fetchFn, options.timeoutMs);
+  const bulletinRes = await fetchXmlText(bulletinUrl, fetchFn, options.timeoutMs);
   if (!bulletinRes.ok) return withErrorSource(bulletinRes, "気象庁", bulletinUrl);
   const parsed = parseWarningBulletin(bulletinRes.data, bulletinUrl);
   if (!parsed.ok) return parsed;

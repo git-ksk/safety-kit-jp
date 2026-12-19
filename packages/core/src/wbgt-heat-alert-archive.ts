@@ -126,7 +126,7 @@ export async function fetchHeatAlertArchive(options: {
   }
   const now=new Date();
   try {
-    const result=parseHeatAlertArchive(new TextDecoder("utf-8",{fatal:true}).decode(bytes),options.date,options.hour,now);
+    const result=parseHeatAlertArchive(new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(bytes),options.date,options.hour,now);
     return ok(result,{...source,retrievedAt:now.toISOString(),publishedAt:result.reportAt});
   } catch (cause) {
     if (cause instanceof NonOperationalArchive) {

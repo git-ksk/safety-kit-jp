@@ -7093,6 +7093,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     return !!data && isWarningItemList(data.warnings, checkText) &&
       (data.reportDateTime === undefined ||
         (typeof data.reportDateTime === "string" &&
+          (!checkText || !hasDisallowedTextControl(data.reportDateTime)) &&
           Number.isFinite(Date.parse(data.reportDateTime)))) &&
       (data.municipalityUnavailableReason === undefined ||
         typeof data.municipalityUnavailableReason === "string") &&

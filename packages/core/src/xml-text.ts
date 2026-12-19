@@ -12,6 +12,11 @@
  */
 export class InvalidXmlCharacterReferenceError extends Error {}
 
+/** Fast XML validation may reject a duplicate BOM before identity checks. */
+export function hasRepeatedXmlBom(xml: string): boolean {
+  return xml.startsWith("\ufeff\ufeff");
+}
+
 const NAMED: Record<string, string> = {
   lt: "<", gt: ">", quot: '"', apos: "'", amp: "&",
 };

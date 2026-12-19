@@ -34,6 +34,7 @@ import {
   normalizeAddressForMatch,
   parseCoordinateInput,
   parseGeocodeResponse,
+  parseGeocodeResponseBytes,
   parsePetStatusOverlay,
   parsePrefectureData,
   parseRow,
@@ -1224,7 +1225,10 @@ test("geocode: parse + fail-closed selection mirrors core semantics", () => {
   const query = "神奈川県横浜市西区高島";
   const expected = parseGeocodeResponse(good, query);
   // A single leading BOM still parses exactly as before.
-  assert.deepEqual(parseGeocodeResponse("\ufeff" + good, query), expected);
+  const bytes = (prefix) => new TextEncoder().encode(prefix + good);
+  assert.deepEqual(parseGeocodeResponseBytes(bytes(""), query), expected);
+  assert.deepEqual(parseGeocodeResponseBytes(bytes("\ufeff"), query), expected);
+  assert.throws(() => parseGeocodeResponseBytes(bytes("\ufeff\ufeff"), query), /制御文字/);
   for (const control of ["\u0085", "\u200e", "\u061c", "\u2060", "\ufeff"]) {
     for (const metadata of ["<!-- 注記" + control + " -->", "<?metadata note=\"注記" + control + "\"?>"]) {
       assert.deepEqual(parseGeocodeResponse(metadata + good, query), expected);

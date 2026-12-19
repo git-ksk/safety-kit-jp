@@ -2,7 +2,7 @@ import { XMLParser, XMLValidator } from "fast-xml-parser";
 import { readJmaControlOffices } from "./jma-editorial-office.js";
 import {
   err,
-  fetchText,
+  fetchXmlText,
   isOptionsObject,
   ok,
   resolveTimeoutMs,
@@ -461,7 +461,7 @@ export async function getRiverFloodForecasts(
   const transport = options.fetchFn ?? fetch;
   const fetchFn: FetchFn = (input, init) => transport(input, { ...init, redirect: "error" });
   const atom = withErrorSource(
-    await fetchText(FEED_URL, fetchFn, timeout.data), SOURCE, FEED_URL);
+    await fetchXmlText(FEED_URL, fetchFn, timeout.data), SOURCE, FEED_URL);
   if (!atom.ok) return atom;
   const attribution = { ...atom.source, name: SOURCE };
   if (XMLValidator.validate(atom.data) !== true || /<!DOCTYPE|<!ENTITY/u.test(atom.data)) {
@@ -493,7 +493,7 @@ export async function getRiverFloodForecasts(
   let fetched = 0;
   for (const entry of entries.slice(0, MAX_FETCH)) {
     const r = withErrorSource(
-      await fetchText(entry.link, fetchFn, timeout.data), SOURCE, entry.link);
+      await fetchXmlText(entry.link, fetchFn, timeout.data), SOURCE, entry.link);
     if (!r.ok) return r;
     // During a live read an official bulletin can be issued while either
     // request is in flight. Compare against receipt, not invocation.
