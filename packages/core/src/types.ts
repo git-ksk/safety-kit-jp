@@ -205,7 +205,12 @@ function isShelterConditionField(
   const f = value as Record<string, unknown>;
   switch (f.status) {
     case "stated":
-      return typeof f.text === "string" && f.text.trim().length > 0;
+      // Control characters other than tab/LF/CR, and DEL, never appear
+      // in the official condition text; a stated field carrying a raw
+      // ESC is malformed, so it resolves to not-collected (unknown)
+      // instead of reaching terminals verbatim (Q-09 slice 57).
+      return typeof f.text === "string" && f.text.trim().length > 0 &&
+        !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(f.text);
     case "not-stated":
     case "not-collected":
       return f.text === undefined;

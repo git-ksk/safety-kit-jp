@@ -199,6 +199,67 @@ test("injected records are validated element by element (fail-closed)", () => {
   }
 });
 
+test("control characters in injected records/sources are invalid-input (Q-09 slice 57)", () => {
+  const base = { lat: 35.4657, lon: 139.6223 };
+  for (const bad of [
+    [{ ...records[0], name: "避難場所\u001b[2K" }],
+    [{ ...records[0], address: "横浜市\u0007" }],
+    [{ ...records[0], commonId: "E1\u007f" }],
+    [{
+      ...records[2],
+      conditions: {
+        remarks: { status: "stated", text: "備考\u001b[2K" },
+        acceptedPersons: { status: "not-stated" },
+        mayorNotes: { status: "not-stated" },
+      },
+    }],
+  ]) {
+    const res = searchShelters({ ...base, records: bad });
+    assert.equal(res.ok, false, JSON.stringify(bad));
+    assert.equal(res.error.kind, "invalid-input");
+    assert.ok(!res.error.message.includes("\u001b"), "diagnostic echoes no ESC");
+  }
+  const good = { name: "x", url: "https://example.invalid", retrievedAt: "2026-12-01" };
+  for (const badSource of [
+    { ...good, name: "出典\u001b[2K" },
+    { ...good, url: "https://example.invalid/\u0007" },
+    { ...good, publishedAt: "2026-12-01\u007f" },
+    { ...good, publishedAt: ["2026-12-01"] },
+  ]) {
+    const res = searchShelters({ ...base, records, recordsSource: badSource });
+    assert.equal(res.ok, false);
+    assert.equal(res.error.kind, "invalid-input");
+    const pet = searchShelters({
+      ...base, records, petStatusRecords: [], petStatusSource: badSource,
+    });
+    assert.equal(pet.ok, false);
+    assert.equal(pet.error.kind, "invalid-input");
+  }
+  for (const source of [good, { ...good, publishedAt: "2026-12-01" }]) {
+    const res = searchShelters({
+      ...base, records, recordsSource: source,
+      petStatusRecords: [], petStatusSource: source,
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.source.publishedAt, source.publishedAt);
+    assert.equal(res.data.petSource.publishedAt, source.publishedAt);
+  }
+  // Tab/newline condition text stays valid, exactly as before.
+  const okRes = searchShelters({
+    ...base,
+    records: [{
+      ...records[2],
+      conditions: {
+        remarks: { status: "stated", text: "備考\t別館\r\n2階" },
+        acceptedPersons: { status: "not-stated" },
+        mayorNotes: { status: "not-stated" },
+      },
+    }],
+  });
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.data.hits[0].conditions.remarks.text, "備考\t別館\r\n2階");
+});
+
 test("injected search carries manifest: null, never the bundled manifest", () => {
   const res = searchShelters({ lat: 35.4657, lon: 139.6223, records });
   assert.equal(res.ok, true);

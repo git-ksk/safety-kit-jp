@@ -30,6 +30,7 @@ import { fileURLToPath } from "node:url";
 import {
   DISASTER_TYPES,
   PREFECTURES,
+  manifestTextProblem,
   parseJsonStrict,
   parsePetStatusOverlay,
   parseRow,
@@ -214,6 +215,14 @@ function validateData(dataDir, sheltersOnly) {
   const manifest = readJson(join(dataDir, "manifest.json"), "data manifest");
   if (!manifest?.source?.attribution || !manifest?.retrievedAt) {
     throw new Error("data manifest lacks source.attribution or retrievedAt");
+  }
+  // Apply the same metadata text checks as browser display and save.
+  const textProblem = manifestTextProblem(manifest);
+  if (textProblem === "type") {
+    throw new Error("data manifest source or metadata field is not a string");
+  }
+  if (textProblem === "control") {
+    throw new Error("data manifest source or retrievedAt contains a control character");
   }
   // An absent rowFormatVersion is the legacy v1 generation; an
   // unknown version is never guessed at (mirrors the data reader).

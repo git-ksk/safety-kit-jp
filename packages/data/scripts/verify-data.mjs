@@ -357,9 +357,29 @@ export function verifyGeneration({ emergencyCsv, shelterCsv, manifest, files }) 
         `expected 2 (a v1 generation does not collect the condition columns)`,
     );
   }
-  const retrievedAt = manifest.retrievedAt;
-  if (typeof retrievedAt !== "string" || Number.isNaN(Date.parse(retrievedAt))) {
-    problems.push(`manifest retrievedAt is not a valid timestamp: ${JSON.stringify(retrievedAt ?? null)}`);
+  const rawRetrievedAt = manifest.retrievedAt;
+  const retrievedAt = typeof rawRetrievedAt === "string" &&
+    !DISALLOWED_TEXT_CONTROL.test(rawRetrievedAt) &&
+    Number.isFinite(Date.parse(rawRetrievedAt)) ? rawRetrievedAt : null;
+  if (retrievedAt === null) problems.push("manifest retrievedAt is not a valid timestamp");
+  // Manifest attribution is displayed verbatim downstream; control
+  // characters there fail verification without echoing the value
+  // (Q-09 slice 56).
+  const manifestText = [
+    manifest.source?.name, manifest.source?.publicPageUrl,
+    manifest.source?.attribution, manifest.source?.emergencyCsvUrl,
+    manifest.source?.shelterCsvUrl, manifest.source?.licenseNote,
+    manifest.retrievedAt, manifest.rowFormat,
+  ];
+  const invalidManifestTextType = manifestText.some((v) => v !== undefined &&
+    typeof v !== "string");
+  const invalidManifestTextControl = manifestText.some((v) => typeof v === "string" &&
+    DISALLOWED_TEXT_CONTROL.test(v));
+  if (invalidManifestTextType) {
+    problems.push("manifest source or metadata field is not a string");
+  }
+  if (invalidManifestTextControl) {
+    problems.push("manifest source or retrievedAt contains a disallowed control character");
   }
   const counts = manifest.counts ?? {};
   const expectedCounts = {
@@ -423,12 +443,8 @@ export function verifyGeneration({ emergencyCsv, shelterCsv, manifest, files }) 
           `${JSON.stringify(file.rowFormatVersion ?? null)}, expected 2`,
       );
     }
-    if (file.retrievedAt !== retrievedAt) {
-      problems.push(
-        `${prefecture} (${code}.json): retrievedAt ` +
-          `${JSON.stringify(file.retrievedAt ?? null)} does not match the ` +
-          `manifest generation ${JSON.stringify(retrievedAt ?? null)}`,
-      );
+    if (retrievedAt !== null && file.retrievedAt !== retrievedAt) {
+      problems.push(`${prefecture} (${code}.json): retrievedAt does not match the manifest generation`);
     }
     const actual = Array.isArray(file.rows) ? file.rows : null;
     if (!actual) {
@@ -492,7 +508,10 @@ export function verifyGeneration({ emergencyCsv, shelterCsv, manifest, files }) 
   });
   for (const name of Object.keys(manifest.prefectureCounts ?? {})) {
     if (!VERIFY_PREFECTURES.includes(name)) {
-      problems.push(`manifest prefectureCounts has unknown prefecture: ${name}`);
+      problems.push(
+        "manifest prefectureCounts has unknown prefecture" +
+          (DISALLOWED_TEXT_CONTROL.test(name) ? "" : `: ${JSON.stringify(name)}`),
+      );
     }
   }
 
@@ -516,9 +535,9 @@ export function verifyGeneration({ emergencyCsv, shelterCsv, manifest, files }) 
   return {
     ok: problems.length === 0,
     problems,
-    retrievedAt: retrievedAt ?? null,
+    retrievedAt,
     rowFormatVersion: manifest.rowFormatVersion ?? null,
-    source: manifest.source ?? null,
+    source: invalidManifestTextType || invalidManifestTextControl ? null : manifest.source ?? null,
     counts: {
       emergency: {
         csvRows: emergency.csvRows,
@@ -627,7 +646,9 @@ async function main() {
   console.log(
     `出典: 国土地理院 指定緊急避難場所・指定避難所データ ${PUBLIC_PAGE_URL}`,
   );
-  console.log(`データ取得日 (manifest retrievedAt): ${report.retrievedAt}`);
+  if (report.retrievedAt !== null) {
+    console.log(`データ取得日 (manifest retrievedAt): ${report.retrievedAt}`);
+  }
   console.log(`照合時刻: ${report.verifiedAt}`);
   console.log(`※ ${GENERAL_DISCLAIMER}`);
   if (!report.ok) process.exit(1);

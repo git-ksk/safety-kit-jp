@@ -99,6 +99,20 @@ test("exact generation reconciles, duplicates and conditions included", () => {
   assert.equal(report.prefectures["北海道"].expected, 4);
 });
 
+test("control characters in manifest text fail verification (Q-09 slice 56)", () => {
+  const report = verifyGeneration(
+    makeGeneration(({ manifest }) => {
+      manifest.source = { name: "GSI\u001b[2K", attribution: "出典\u0007" };
+      manifest.prefectureCounts["未知\u001b県"] = 0;
+    }),
+  );
+  assert.equal(report.ok, false);
+  assert.ok(report.problems.some((p) =>
+    p.includes("manifest source or retrievedAt contains a disallowed control character")));
+  assert.ok(report.problems.every((p) => !p.includes("\u001b") && !p.includes("\u0007")),
+    "diagnostics echo no raw control characters");
+});
+
 test("malformed bundled text fails verification without echoing row contents", () => {
   const label = "fixture label";
   const report = verifyGeneration(
@@ -220,6 +234,31 @@ test("verify-data CLI catches unexpected prefecture files and malformed source b
     "--emergency", emergency, "--shelter", shelter, "--data-dir", dir,
   ], { encoding: "utf8" });
   assert.equal(run().status, 0);
+
+  const malformed = structuredClone(manifest);
+  malformed.retrievedAt = "invalid manifest date\u007f";
+  malformed.source.attribution = ["not primitive attribution"];
+  malformed.prefectureCounts["unrecognized key\u007f"] = 0;
+  writeFileSync(join(dir, "manifest.json"), JSON.stringify(malformed));
+  const badMetadata = run();
+  assert.equal(badMetadata.status, 1);
+  assert.match(badMetadata.stderr, /retrievedAt is not a valid timestamp/);
+  assert.match(badMetadata.stderr, /metadata field is not a string/);
+  assert.match(badMetadata.stderr, /unknown prefecture/);
+  assert.doesNotMatch(badMetadata.stdout, /manifest retrievedAt/);
+  assert.doesNotMatch(badMetadata.stdout + badMetadata.stderr,
+    /\u007f|invalid manifest date|not primitive attribution|unrecognized key/);
+  writeFileSync(join(dir, "manifest.json"), JSON.stringify(manifest));
+  assert.ok(run().stdout.includes(retrievedAt), "valid manifest date is visible");
+
+  const firstPath = join(dir, "01.json");
+  writeFileSync(firstPath, JSON.stringify({ ...files.get("01"), retrievedAt: "invalid file date\u007f" }));
+  const badFile = run();
+  assert.equal(badFile.status, 1);
+  assert.match(badFile.stderr, /retrievedAt does not match the manifest generation/);
+  assert.doesNotMatch(badFile.stdout + badFile.stderr, /\u007f|invalid file date/);
+  writeFileSync(firstPath, JSON.stringify(files.get("01")));
+
   writeFileSync(join(dir, "48.json"), "{}");
   const extra = run();
   assert.equal(extra.status, 1);

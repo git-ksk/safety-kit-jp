@@ -308,8 +308,7 @@ export function parseRow(row, prefecture) {
   // Control characters other than tab/LF/CR never appear in the
   // official data; a crafted bundle row carrying a raw ESC is
   // malformed and skipped like any other bad row (Q-09 slice 54).
-  if (row.some((v) => typeof v === "string" &&
-      /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(v))) {
+  if (row.some(hasDisallowedTextControl)) {
     return null;
   }
   if (typeof name !== "string" || name === "") return null;
@@ -1300,7 +1299,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v55";
+export const SHELL_CACHE = "safety-kit-jp-shell-v56";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create
@@ -1974,6 +1973,41 @@ export function savedPrefecturePaths(prefectureCode) {
   ];
 }
 
+// C0 control characters other than tab/LF/CR, and DEL (data parity,
+// Q-09 slices 53-56). Manifest attribution is displayed verbatim and
+// may be copied to a terminal; a crafted manifest must not smuggle a
+// raw ESC through it. Optional source fields stay optional.
+function hasDisallowedTextControl(v) {
+  return typeof v === "string" && /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(v);
+}
+
+// Shared by build, display, download and saved-bundle validation.
+export function manifestTextProblem(manifest) {
+  const source = manifest?.source;
+  const fields = [
+    source?.name, source?.publicPageUrl, source?.attribution,
+    source?.emergencyCsvUrl, source?.shelterCsvUrl, source?.licenseNote,
+    manifest?.retrievedAt, manifest?.rowFormat,
+  ];
+  if (fields.some((v) => v !== undefined && typeof v !== "string")) return "type";
+  if (fields.some(hasDisallowedTextControl)) return "control";
+  return null;
+}
+
+function assertManifestText(manifest, plan) {
+  const problem = manifestTextProblem(manifest);
+  if (problem === "type") {
+    throw new Error(
+      "'" + plan.manifest + "' の出典または取得日などの文字列が不正です（保存済みデータは置き換えません）",
+    );
+  }
+  if (problem === "control") {
+    throw new Error(
+      `${plan.manifest} の出典または取得日に制御文字が含まれているため読み取れませんでした（保存済みデータは置き換えません）`,
+    );
+  }
+}
+
 function assertManifestGeneration(manifest, plan) {
   const version = manifest?.rowFormatVersion;
   if (plan.generation === "v2" && version !== 2) {
@@ -2011,6 +2045,7 @@ async function readManifestResponse(res, plan, meta) {
     );
   }
   assertManifestGeneration(manifest, plan);
+  assertManifestText(manifest, plan);
   return manifest;
 }
 
@@ -2075,6 +2110,7 @@ export async function fetchValidatedPrefecture(pref, fetchFresh) {
 
 async function parseVerifiedPrefecture(pref, plan, manifest, bytes) {
   assertManifestGeneration(manifest, plan);
+  assertManifestText(manifest, plan);
   if (typeof manifest?.source?.attribution !== "string" ||
       !manifest.source.attribution.trim() ||
       typeof manifest?.retrievedAt !== "string" ||
@@ -2377,7 +2413,7 @@ function isNonEmptyString(v) {
   // Control characters other than tab/LF/CR never appear in sourced
   // overlay text (data parity, Q-09 slice 55).
   return typeof v === "string" && v.trim().length > 0 &&
-    !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(v);
+    !hasDisallowedTextControl(v);
 }
 
 const DISASTER_TYPE_IDS = DISASTER_TYPES.map((t) => t.id);

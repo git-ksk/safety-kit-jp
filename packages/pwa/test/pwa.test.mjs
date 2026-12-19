@@ -845,6 +845,26 @@ test("build refuses duplicate JSON keys in bundled data (Q-09 slice 49)", () => 
     assert.notEqual(sibling.status, 0);
     assert.match(sibling.stderr, /lacks source\.attribution or retrievedAt/);
     assert.doesNotMatch(sibling.stderr, /duplicate JSON object key/);
+    // Control characters in the manifest attribution refuse the build
+    // without echoing the value (Q-09 slice 56).
+    writeFileSync(manifestPath, JSON.stringify({
+      retrievedAt: "2026-01-01T00:00:00Z",
+      source: { attribution: "fixture\u001b[2K" },
+    }));
+    const ctrl = run();
+    assert.notEqual(ctrl.status, 0);
+    assert.match(ctrl.stderr, /contains a control character/);
+    assert.ok(!ctrl.stderr.includes("\u001b"), "diagnostic echoes no ESC");
+    assert.equal(existsSync(out), false, "no dist is produced from malformed data");
+    writeFileSync(manifestPath, JSON.stringify({
+      retrievedAt: "2026-01-01T00:00:00Z",
+      source: { attribution: ["not primitive attribution"] },
+    }));
+    const nonString = run();
+    assert.notEqual(nonString.status, 0);
+    assert.match(nonString.stderr, /metadata field is not a string/);
+    assert.doesNotMatch(nonString.stderr, /not primitive attribution/);
+    assert.equal(existsSync(out), false, "no dist is produced from malformed metadata");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

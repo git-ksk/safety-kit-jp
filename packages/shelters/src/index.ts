@@ -218,6 +218,13 @@ function loadAllRecords(
   return ok(records, source);
 }
 
+// C0 control characters other than tab/LF/CR, and DEL (Q-09 slices
+// 53-57): injected record/source text is printed to terminals
+// verbatim, so a raw ESC there is invalid input, never a hit.
+const DISALLOWED_TEXT_CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u;
+const hasDisallowedTextControl = (v: unknown): boolean =>
+  typeof v === "string" && DISALLOWED_TEXT_CONTROL.test(v);
+
 export function searchShelters(
   options: SearchSheltersOptions,
 ): Result<ShelterSearchData> {
@@ -313,9 +320,11 @@ export function searchShelters(
         );
       if (typeof r !== "object" || r === null) return bad("(record)");
       if (r.kind !== "emergency" && r.kind !== "shelter") return bad("kind");
-      if (typeof r.name !== "string" || r.name.length === 0) return bad("name");
+      if (typeof r.name !== "string" || r.name.length === 0 ||
+          hasDisallowedTextControl(r.name)) return bad("name");
       for (const field of ["address", "prefecture", "municipality", "commonId"] as const) {
-        if (typeof r[field] !== "string") return bad(field);
+        if (typeof r[field] !== "string" ||
+            hasDisallowedTextControl(r[field])) return bad(field);
       }
       if (
         typeof r.lat !== "number" || !Number.isFinite(r.lat) ||
@@ -363,11 +372,16 @@ export function searchShelters(
       typeof source.name !== "string" || source.name.trim().length === 0 ||
       typeof source.url !== "string" || !/^https?:\/\//.test(source.url) ||
       typeof source.retrievedAt !== "string" ||
-      Number.isNaN(Date.parse(source.retrievedAt))
+      hasDisallowedTextControl(source.name) ||
+      hasDisallowedTextControl(source.url) ||
+      hasDisallowedTextControl(source.retrievedAt) ||
+      Number.isNaN(Date.parse(source.retrievedAt)) ||
+      (source.publishedAt !== undefined &&
+        (typeof source.publishedAt !== "string" || hasDisallowedTextControl(source.publishedAt)))
     ) {
       return err(
         "invalid-input",
-        `${field} needs a non-empty name, an http(s) url and a valid retrievedAt date`,
+        `${field} needs a non-empty name, an http(s) url, a valid retrievedAt date and well-formed optional publishedAt text`,
       );
     }
     return null;
