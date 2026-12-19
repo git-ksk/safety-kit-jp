@@ -485,6 +485,15 @@ test("numeric character references: out of range is parse error, no double decod
   );
   assert.equal(zwjRes.ok, true);
   assert.equal(zwjRes.data.candidates[0].title, "神奈川県横浜市\u200d西区");
+  // Zero-width space also stays: official shelter condition text
+  // (Ibaraki bundled data) contains it mid-sentence.
+  const zwspRes = parseGeocodeResponse(
+    csisXml(5, [{ address: "神奈川県/横浜市&#x200b;/西区", lon: 139.62, lat: 35.46 }]),
+    "神奈川県横浜市西区",
+    CSIS_GEOCODING_HOME_URL,
+  );
+  assert.equal(zwspRes.ok, true);
+  assert.equal(zwspRes.data.candidates[0].title, "神奈川県横浜市\u200b西区");
 });
 
 test("CSIS ignores legal comment and PI metadata, not displayed text", () => {
@@ -495,7 +504,7 @@ test("CSIS ignores legal comment and PI metadata, not displayed text", () => {
   assert.equal(expected.ok, true);
   // A single leading BOM still parses exactly as before.
   assert.deepEqual(parse("\ufeff" + good).data, expected.data);
-  for (const control of ["\u0085", "\u200e", "\u061c", "\u2060", "\u206a", "\ufff9", "\u{E0041}", "\ufeff"]) {
+  for (const control of ["\u0085", "\u00ad", "\u034f", "\u115f", "\u1160", "\u200e", "\u2800", "\u3164", "\u061c", "\u2060", "\u206a", "\uffa0", "\ufff9", "\u{E0041}", "\ufeff"]) {
     const comment = "<!-- 注記" + control + " -->";
     const pi = "<?metadata note=\"注記" + control + "\"?>";
     for (const xml of [comment + good, pi + good, good.replace("<geodetic>", comment + pi + "<geodetic>")]) {

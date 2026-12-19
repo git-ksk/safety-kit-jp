@@ -51,7 +51,7 @@ export interface RegisteredPlace {
   radiusKm?: number;
 }
 
-export const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u206a-\u206f\ufff9-\ufffb\ufeff\u{E0001}\u{E0020}-\u{E007F}]/u;
+export const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u2800\u3164\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u206a-\u206f\uffa0\ufff9-\ufffb\ufeff\u{E0001}\u{E0020}-\u{E007F}]/u;
 
 /**
  * Validate a places list. Returns an error message or null. Any

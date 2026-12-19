@@ -143,7 +143,7 @@ export function parseElevationResponse(
   }
   if (
     hsrc.trim().length > 64 ||
-    /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u206a-\u206f\ufff9-\ufffb\ufeff\u{E0001}\u{E0020}-\u{E007F}]/u
+    /[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u2800\u3164\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u206a-\u206f\uffa0\ufff9-\ufffb\ufeff\u{E0001}\u{E0020}-\u{E007F}]/u
       .test(hsrc.trim())
   ) {
     return fail(
