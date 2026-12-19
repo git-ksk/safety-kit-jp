@@ -1299,7 +1299,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v57";
+export const SHELL_CACHE = "safety-kit-jp-shell-v58";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create
@@ -1973,12 +1973,13 @@ export function savedPrefecturePaths(prefectureCode) {
   ];
 }
 
-// C0 control characters other than tab/LF/CR, and DEL (data parity,
+// C0 controls other than tab/LF/CR, DEL, and C1 controls (slice 62,
+// data parity,
 // Q-09 slices 53-56). Manifest attribution is displayed verbatim and
 // may be copied to a terminal; a crafted manifest must not smuggle a
 // raw ESC through it. Optional source fields stay optional.
 function hasDisallowedTextControl(v) {
-  return typeof v === "string" && /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(v);
+  return typeof v === "string" && /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u.test(v);
 }
 
 // Shared by build, display, download and saved-bundle validation.
