@@ -514,3 +514,26 @@ test("downloadCsv refuses an already-redirected response and cancels unread bodi
     );
   }
 });
+
+test("downloadCsv refuses malformed body chunks, never coerces them", async () => {
+  assert.equal(
+    await downloadCsv("https://example.invalid/x.csv", async () => new Response("a,b\n")),
+    "a,b\n",
+  );
+  for (const value of ["ab", [65, 66], { byteLength: 2 }]) {
+    let cancels = 0;
+    await assert.rejects(
+      readBoundedText({
+        headers: { get: () => null },
+        body: {
+          getReader: () => ({
+            read: async () => ({ done: false, value }),
+            cancel: async () => { cancels += 1; },
+          }),
+        },
+      }, 100),
+      /not a Uint8Array/,
+    );
+    assert.equal(cancels, 1);
+  }
+});

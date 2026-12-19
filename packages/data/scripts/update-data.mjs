@@ -202,6 +202,16 @@ export async function readBoundedBytes(res, maxBytes) {
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
+    if (!(value instanceof Uint8Array)) {
+      // A malformed injected stream must not be coerced into bytes
+      // (a string chunk would silently become zero bytes).
+      try {
+        await Promise.resolve(reader.cancel()).catch(() => undefined);
+      } catch {
+        // A cancel failure must not mask the malformed chunk.
+      }
+      throw new Error("response body chunk was not a Uint8Array");
+    }
     total += value.byteLength;
     if (total > maxBytes) {
       try {

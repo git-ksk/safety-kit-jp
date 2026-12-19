@@ -351,3 +351,37 @@ test("a cancel that throws or returns no promise does not mask the byte cap (Q-0
     );
   }
 });
+
+test("malformed body chunks are refused, never coerced to bytes (Q-09)", async () => {
+  // Normal streamed and stream-less bodies still read as before.
+  assert.equal(
+    new TextDecoder().decode(await readResponseBytes(new Response("hello"), 16)),
+    "hello",
+  );
+  for (const value of ["ab", [65, 66], { byteLength: 2 }, undefined, null]) {
+    let cancels = 0;
+    await assert.rejects(
+      readResponseBytes({
+        headers: { get: () => null },
+        body: {
+          getReader: () => ({
+            read: async () => ({ done: false, value }),
+            cancel: async () => { cancels += 1; },
+          }),
+        },
+      }, 100),
+      /not a Uint8Array/,
+    );
+    assert.equal(cancels, 1);
+  }
+  for (const buffer of ["ab", [65, 66], null]) {
+    await assert.rejects(
+      readResponseBytes({
+        headers: { get: () => null },
+        body: null,
+        arrayBuffer: async () => buffer,
+      }, 100),
+      /not an ArrayBuffer/,
+    );
+  }
+});

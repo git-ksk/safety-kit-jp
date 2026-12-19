@@ -417,7 +417,11 @@ export async function readResponseBytes(
   if (!res.body) {
     // No readable stream (e.g. a hand-built mock): fall back to
     // arrayBuffer(), still enforcing the cap on what arrived.
-    const bytes = new Uint8Array(await res.arrayBuffer());
+    const buffer = await res.arrayBuffer();
+    if (!(buffer instanceof ArrayBuffer)) {
+      throw new Error("response body was not an ArrayBuffer");
+    }
+    const bytes = new Uint8Array(buffer);
     if (bytes.byteLength > maxBytes) {
       throw new ResponseByteLimitError(maxBytes);
     }
@@ -429,6 +433,16 @@ export async function readResponseBytes(
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
+    if (!(value instanceof Uint8Array)) {
+      // A malformed injected stream must not be coerced into bytes
+      // (a string chunk would silently become zero bytes).
+      try {
+        await Promise.resolve(reader.cancel()).catch(() => undefined);
+      } catch {
+        // A cancel failure must not mask the malformed chunk.
+      }
+      throw new Error("response body chunk was not a Uint8Array");
+    }
     total += value.byteLength;
     if (total > maxBytes) {
       try {
