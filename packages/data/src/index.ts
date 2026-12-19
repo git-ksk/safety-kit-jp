@@ -6,6 +6,7 @@ import {
   err,
   notCollectedShelterConditions,
   ok,
+  parseJsonStrict,
   type DisasterType,
   type Result,
   type ShelterConditionField,
@@ -197,7 +198,7 @@ export function loadManifest(dataDir: string = getDataDir()): Result<DataManifes
     );
   }
   try {
-    const manifest = JSON.parse(readTextFileCapped(path, MAX_MANIFEST_BYTES)) as DataManifest;
+    const manifest = parseJsonStrict(readTextFileCapped(path, MAX_MANIFEST_BYTES)) as DataManifest;
     // Minimal shape check: attribution and the data retrieval date are
     // part of the public contract, so a manifest without them is a
     // parse error, never an ok with an empty retrievedAt.
@@ -304,7 +305,7 @@ export function loadPrefectureRows(
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(readTextFileCapped(path, MAX_PREFECTURE_BYTES));
+    parsed = parseJsonStrict(readTextFileCapped(path, MAX_PREFECTURE_BYTES));
   } catch (e) {
     return err(
       "io",
@@ -726,7 +727,7 @@ export function loadPetStatus(
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(readTextFileCapped(path, MAX_PET_STATUS_BYTES));
+    parsed = parseJsonStrict(readTextFileCapped(path, MAX_PET_STATUS_BYTES));
   } catch (e) {
     return err("parse", `failed to parse pet-status.json: ${(e as Error).message}`, {
       name: "ペット同行可否オーバーレイ",

@@ -335,3 +335,34 @@ test("oversized bundled JSON files are refused before parsing (Q-09)", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("duplicate JSON keys in bundled data fail closed, never last-wins", () => {
+  const dir = dataDirWith({ "manifest.json": manifest, "14.json": { prefecture: "神奈川県", code: "14", rows: [row] } });
+  // A second retrievedAt must not conceal a stale first one.
+  // (Error kinds are each reader's existing kind, unchanged.)
+  writeFileSync(join(dir, "manifest.json"),
+    '{"source":{"name":"テスト出典","publicPageUrl":"https://example.invalid/source"},' +
+    '"retrievedAt":"2020-01-01T00:00:00.000Z","retrievedAt":"2026-12-01T00:00:00.000Z"}');
+  const dupManifest = loadManifest(dir);
+  assert.equal(dupManifest.ok, false);
+  assert.equal(dupManifest.error.kind, "io");
+  // Caller after rejection: the normal manifest loads as before.
+  writeFileSync(join(dir, "manifest.json"), JSON.stringify(manifest));
+  assert.equal(loadManifest(dir).ok, true);
+  // A second prefecture must not conceal a wrong first one.
+  writeFileSync(join(dir, "14.json"),
+    `{"prefecture":"東京都","prefecture":"神奈川県","code":"14","rows":${JSON.stringify([row])}}`);
+  const dupPref = loadPrefectureRows("14", dir);
+  assert.equal(dupPref.ok, false);
+  assert.equal(dupPref.error.kind, "io");
+  writeFileSync(join(dir, "14.json"),
+    JSON.stringify({ prefecture: "神奈川県", code: "14", rows: [row] }));
+  assert.equal(loadPrefectureRows("14", dir).ok, true);
+  // A second pet-overlay version must not conceal the first.
+  writeFileSync(join(dir, "pet-status.json"), '{"version":2,"version":1,"records":[]}');
+  const dupPet = loadPetStatus(dir);
+  assert.equal(dupPet.ok, false);
+  assert.equal(dupPet.error.kind, "parse");
+  writeFileSync(join(dir, "pet-status.json"), '{"version":1,"records":[]}');
+  assert.equal(loadPetStatus(dir).ok, true);
+});
