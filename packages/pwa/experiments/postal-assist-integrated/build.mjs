@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
+import { parseJsonStrict } from "../../public/logic.js";
 
 const ORIGIN = "http://127.0.0.1:48319";
 const WORKER = "postal-preview-worker.js";
@@ -92,7 +93,7 @@ function build() {
     html = spliceOne(html, "<title>避難場所検索（オフライン） | safety-kit-jp</title>",
       "<title>開発用試作：郵便番号入力補助 | safety-kit-jp</title>");
 
-    const manifest = JSON.parse(read("manifest.webmanifest"));
+    const manifest = parseJsonStrict(read("manifest.webmanifest"));
     manifest.name = "開発用試作：郵便番号入力補助";
     manifest.short_name = "郵便番号試作";
     const boot = `if (location.origin !== ${JSON.stringify(ORIGIN)}) {

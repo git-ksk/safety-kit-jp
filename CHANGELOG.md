@@ -10,6 +10,13 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 
 ### 追加
 
+- Q-09スライス50: perf計測スクリプト（data manifest・
+  子プロセスのJSON・MCP initialize応答）と郵便番号試作
+  ビルドのWebアプリmanifestでも重複JSONキーを
+  fail-closedにした。これでリポジトリ内の素のJSON.parseは
+  厳格パーサの内部だけになった。通常の計測・試作ビルドと
+  兄弟オブジェクトでの同名キーは従来どおり。
+
 - Q-09スライス49: PWAビルド（build.mjs）が読むmanifest・
   県データ・ペットでも重複JSONキーをfail-closedにした。
   後勝ちのretrievedAtで世代が隠れたままdistを生成することは
