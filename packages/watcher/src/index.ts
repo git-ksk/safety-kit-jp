@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import {
   err,
@@ -6009,6 +6009,13 @@ export async function loadStateFile(
   }
   let text: string;
   try {
+    const info = await stat(path);
+    if (info.size > MAX_STATE_FILE_BYTES) {
+      return err(
+        "io",
+        `state file ${path} is too large (${info.size} bytes); refusing to read it`,
+      );
+    }
     text = await readFile(path, "utf8");
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") {
@@ -6018,6 +6025,12 @@ export async function loadStateFile(
   }
   return parseState(text);
 }
+
+// Upper bound on the state file. Every collection inside is
+// capped (pending queue, seen bulletins, quakes), so a legitimate
+// v1 state stays far below this; a larger file is corrupt or
+// hostile and must not be read unbounded into memory (Q-09).
+const MAX_STATE_FILE_BYTES = 16 * 1024 * 1024;
 
 // Known persisted shape of the v1 state file (Q-09 inventory).
 // saveStateFile refuses unknown fields instead of persisting them:
@@ -6157,6 +6170,9 @@ export async function saveStateFile(
   }
   // Unknown fields are refused without echoing their names or
   // values into the error (they may be credentials).
+  if (Buffer.byteLength(serialized, "utf8") > MAX_STATE_FILE_BYTES) {
+    return err("invalid-input", "refusing to save oversized state");
+  }
   const doc = JSON.parse(serialized) as Record<string, unknown>;
   const pending = Array.isArray(doc.pending) ? doc.pending : [];
   const pendingUnknown = pending.some((entry) => {
