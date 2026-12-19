@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -803,6 +803,41 @@ test("build script assembles a complete dist/ with validated data", () => {
     }
   } finally {
     rmSync(out, { recursive: true, force: true });
+  }
+});
+
+test("build refuses duplicate JSON keys in bundled data (Q-09 slice 49)", () => {
+  const root = mkdtempSync(join(tmpdir(), "skj-pwa-build-dup-"));
+  try {
+    mkdirSync(join(root, "pwa", "scripts"), { recursive: true });
+    mkdirSync(join(root, "pwa", "public"), { recursive: true });
+    mkdirSync(join(root, "data", "data"), { recursive: true });
+    copyFileSync(join(packageDir, "scripts", "build.mjs"), join(root, "pwa", "scripts", "build.mjs"));
+    copyFileSync(join(packageDir, "public", "logic.js"), join(root, "pwa", "public", "logic.js"));
+    const manifestPath = join(root, "data", "data", "manifest.json");
+    const out = join(root, "out");
+    const run = () => spawnSync(
+      process.execPath,
+      [join(root, "pwa", "scripts", "build.mjs"), "--out", out],
+      { encoding: "utf8" },
+    );
+    // A second retrievedAt must not conceal the first generation.
+    writeFileSync(manifestPath,
+      '{"retrievedAt":"2026-01-01T00:00:00Z","retrievedAt":"2026-01-02T00:00:00Z","source":{"attribution":"x"}}');
+    const dup = run();
+    assert.notEqual(dup.status, 0);
+    assert.match(dup.stderr, /data manifest is not valid JSON.*duplicate JSON object key/);
+    assert.equal(existsSync(out), false, "no dist is produced from ambiguous data");
+    // Sibling objects may still reuse a key; the build then fails on
+    // the next real validation, proving rejection left no stale state.
+    writeFileSync(manifestPath,
+      '{"a":{"retrievedAt":1},"b":{"retrievedAt":2},"source":{}}');
+    const sibling = run();
+    assert.notEqual(sibling.status, 0);
+    assert.match(sibling.stderr, /lacks source\.attribution or retrievedAt/);
+    assert.doesNotMatch(sibling.stderr, /duplicate JSON object key/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
 

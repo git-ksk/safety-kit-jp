@@ -10,6 +10,12 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 
 ### 追加
 
+- Q-09スライス49: PWAビルド（build.mjs）が読むmanifest・
+  県データ・ペットでも重複JSONキーをfail-closedにした。
+  後勝ちのretrievedAtで世代が隠れたままdistを生成することは
+  なく、曖昧な入力では出力を作らずに停止する。兄弟オブジェクト
+  での同名キーと通常のビルドは従来どおり。
+
 - Q-09スライス48: データ更新・照合スクリプト
   （update-data／verify-data／compare-update-pr）でも
   重複JSONキーをfail-closedにした。後勝ちのretrievedAtで

@@ -30,6 +30,7 @@ import { fileURLToPath } from "node:url";
 import {
   DISASTER_TYPES,
   PREFECTURES,
+  parseJsonStrict,
   parsePetStatusOverlay,
   parseRow,
 } from "../public/logic.js";
@@ -153,7 +154,7 @@ function assertSafeOutDir(requestedOut, dataDir) {
 function readJson(path, label) {
   if (!existsSync(path)) throw new Error(`${label} not found: ${path}`);
   try {
-    return JSON.parse(readFileSync(path, "utf8"));
+    return parseJsonStrict(readFileSync(path, "utf8"));
   } catch (e) {
     throw new Error(`${label} is not valid JSON (${path}): ${e.message}`);
   }
