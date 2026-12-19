@@ -17,7 +17,7 @@ function boot(fetch, { storage = new Map(), worker = source, failPut = null } = 
   };
   const key = (request) => typeof request === "string" ? request : request.url;
   runInNewContext(worker, {
-    URL, fetch, Response, TextDecoder,
+    URL, fetch, Headers, Response, TextDecoder,
     self: {
       location: { origin: new URL(scope).origin },
       registration: { scope },
@@ -32,6 +32,9 @@ function boot(fetch, { storage = new Map(), worker = source, failPut = null } = 
       open: async (name) => ({
         put: async (request, response) => {
           if (key(request) === failPut) throw new Error("cache write unavailable");
+          if (response.headers.get("Vary")?.split(",").some((field) => field.trim() === "*")) {
+            throw new TypeError("Vary: * is not cacheable");
+          }
           writes.push([name, key(request)]);
           entries(name).set(key(request), response.clone());
         },
@@ -235,4 +238,63 @@ test("oversized shell bodies fail the install and leave the old shell intact", a
   const saved = good.entries(SHELL_CACHE).get(absolute("app.js"));
   assert.equal(await saved.text(), "const good = true;");
   assert.equal(saved.headers.get("content-type"), "text/javascript");
+});
+
+test("rebuilt shell keeps response policy and Vary but does not relabel the decoded body", async () => {
+  const page = '<!doctype html><button id="search"></button><script type="module" src="app.js"></script>';
+  const policy = "default-src 'self'";
+  const network = async (url) => {
+    if (url !== scope) return shellResponse(url, null);
+    // Represent Fetch's decoded bytes with the original wire headers.
+    const response = new Response(page, { headers: {
+      "Content-Type": "text/html; charset=UTF-8",
+      "Content-Security-Policy": policy,
+      "Referrer-Policy": "no-referrer",
+      "Permissions-Policy": "geolocation=(self)",
+      "Cache-Control": "public, max-age=60",
+      "Vary": "Accept-Encoding",
+      "Content-Encoding": "gzip",
+      "Content-Length": "47",
+      "Content-Digest": "sha-256=:d2lyZQ==:",
+      "Connection": "X-Connection-Only, keep-alive",
+      "X-Connection-Only": "discard",
+      "Keep-Alive": "timeout=5",
+    } });
+    Object.defineProperty(response, "type", { value: "basic" });
+    return response;
+  };
+  const get = (sw) => sw.event("fetch", { request: new Request(scope) });
+  const sw = boot(network);
+  const cold = await get(sw); // cache miss: same rebuilt response contract
+  await sw.event("install");
+  const warm = await get(sw); // cache hit: same end-to-end policy
+  for (const response of [cold, warm]) {
+    assert.equal(await response.text(), page);
+    assert.equal(response.headers.get("Content-Type"), "text/html; charset=UTF-8");
+    assert.equal(response.headers.get("Content-Security-Policy"), policy);
+    assert.equal(response.headers.get("Referrer-Policy"), "no-referrer");
+    assert.equal(response.headers.get("Permissions-Policy"), "geolocation=(self)");
+    assert.equal(response.headers.get("Cache-Control"), "public, max-age=60");
+    assert.equal(response.headers.get("Vary"), "Accept-Encoding");
+    for (const field of [
+      "Content-Encoding", "Content-Length", "Content-Digest", "Connection",
+      "X-Connection-Only", "Keep-Alive",
+    ]) assert.equal(response.headers.has(field), false, field);
+  }
+});
+
+test("a Vary wildcard still prevents activation and retains the previous shell and saved data", async () => {
+  const previous = "safety-kit-jp-shell-v49";
+  const sw = boot(async (url) => {
+    const response = shellResponse(url, null);
+    if (url === scope) response.headers.set("Vary", "Accept-Encoding, *");
+    return response;
+  });
+  const saved = absolute("data/14.json");
+  sw.entries(previous).set(scope, new Response("working offline page"));
+  sw.entries(DATA_CACHE).set(saved, new Response("saved prefecture"));
+  await assert.rejects(sw.event("install"), /Vary: \*/);
+  assert.equal(sw.skipped(), 0);
+  assert.equal(await sw.entries(previous).get(scope).text(), "working offline page");
+  assert.equal(await sw.entries(DATA_CACHE).get(saved).text(), "saved prefecture");
 });

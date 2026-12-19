@@ -102,6 +102,30 @@ async function readBoundedShellBytes(response, pathname) {
   return out;
 }
 
+function shellResponseFromBytes(response, bytes) {
+  const headers = new Headers(response.headers);
+  // Keep end-to-end policy (e.g. CSP and Referrer-Policy) and cache
+  // selectors (Vary) for both stored and cache-miss shell responses.
+  // The Fetch stream already yielded decoded bytes. Do not advertise
+  // wire framing or digests of the original response bytes.
+  const connectionOptions = (headers.get("Connection") ?? "").split(",");
+  for (const option of connectionOptions) {
+    const name = option.trim();
+    if (/^[!#$%&'*+.^_\`|~0-9A-Za-z-]+$/.test(name)) headers.delete(name);
+  }
+  for (const name of [
+    "Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization",
+    "Proxy-Connection", "TE", "Trailer", "Transfer-Encoding", "Upgrade",
+    "Content-Encoding", "Content-Length", "Content-Range", "Content-MD5",
+    "Content-Digest", "Repr-Digest", "Digest",
+  ]) headers.delete(name);
+  return new Response(bytes, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 /** Check before storing any part of the new version. */
 async function readShell(url) {
   const response = await fetch(url, { cache: "no-store", redirect: "error" });
@@ -142,7 +166,7 @@ async function readShell(url) {
       throw new Error("Invalid app manifest: " + pathname);
     }
   }
-  return new Response(bytes, { status: 200, headers: { "Content-Type": contentType } });
+  return shellResponseFromBytes(response, bytes);
 }
 
 self.addEventListener("install", (event) => {
