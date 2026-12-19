@@ -6055,6 +6055,43 @@ const STATE_EVENT_KEYS = new Set([
 const STATE_SOURCE_KEYS = new Set([
   "name", "url", "retrievedAt", "publishedAt",
 ]);
+const STATE_WARNING_ENTRY_KEYS = new Set([
+  "kindName", "kindCode", "areaName", "areaCode", "status",
+  "announcedAt", "granularity",
+]);
+const STATE_BULLETIN_KEYS = new Set(["reportDateTime", "sourceUrl"]);
+const STATE_TSUNAMI_KEYS = new Set([
+  "state", "key", "infoType", "reportDateTime", "validDateTime",
+  "expired", "hasUnknownGrade", "stale", "areas",
+]);
+const STATE_TSUNAMI_AREA_KEYS = new Set([
+  "areaName", "areaCode", "kindName", "grade",
+]);
+const STATE_TYPHOON_ENTRY_KEYS = new Set([
+  "bulletinProof", "eventId", "number", "name", "nameKana", "ended",
+  "stale", "reportDateTime", "serial", "remark", "cycloneClass",
+  "sizeClass", "intensityClass", "location", "centralPressureHpa",
+  "maxWindSpeedMs",
+]);
+const STATE_TORNADO_ENTRY_KEYS = new Set([
+  "code", "title", "variant", "kind", "issuedAt", "validUntil",
+  "serial", "issuanceAreas", "sourceUrl",
+]);
+const STATE_RAIN_ENTRY_KEYS = new Set([
+  "generation", "code", "title", "kind", "eventId", "serial",
+  "issuedAt", "transmittedAt", "editorialOffice", "issuanceAreas",
+  "sourceUrl",
+]);
+const STATE_VOLCANO_ENTRY_KEYS = new Set([
+  "status", "eventId", "title", "issuedAt", "feedUpdatedAt",
+  "reportDateTime", "editorialOffice", "volcanoName", "volcanoCode",
+  "kindName", "kindCode", "lastKindName", "lastKindCode",
+  "municipalityCount", "sourceUrl",
+]);
+const STATE_ISSUANCE_AREA_KEYS = new Set(["name", "code"]);
+const STATE_ORDER_EXCLUSION_KEYS = new Set([
+  "reportDateTime", "reason", "sourceUrls",
+]);
 // Union of the warnings/tsunami/typhoon transition shapes.
 const STATE_TRANSITION_KEYS = new Set([
   "source", "key", "direction", "generation", "kindName", "kindCode",
@@ -6069,6 +6106,25 @@ function hasUnknownKeys(value: unknown, allowed: Set<string>): boolean {
     value !== null &&
     !Array.isArray(value) &&
     Object.keys(value).some((key) => !allowed.has(key))
+  );
+}
+
+function recordHasUnknownKeys(
+  value: unknown,
+  allowed: Set<string>,
+): boolean {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  return Object.values(value).some((entry) =>
+    hasUnknownKeys(entry, allowed),
+  );
+}
+
+function listHasUnknownKeys(value: unknown, allowed: Set<string>): boolean {
+  return (
+    Array.isArray(value) &&
+    value.some((entry) => hasUnknownKeys(entry, allowed))
   );
 }
 
@@ -6113,11 +6169,36 @@ export async function saveStateFile(
       hasUnknownKeys(e?.transition, STATE_TRANSITION_KEYS)
     );
   });
+  const tsunami = doc.tsunami as Record<string, unknown> | undefined;
+  const issuanceUnknown = (record: unknown): boolean =>
+    typeof record === "object" &&
+    record !== null &&
+    !Array.isArray(record) &&
+    Object.values(record).some((entry) =>
+      listHasUnknownKeys(
+        (entry as Record<string, unknown> | null)?.issuanceAreas,
+        STATE_ISSUANCE_AREA_KEYS,
+      ),
+    );
   if (
     hasUnknownKeys(doc, STATE_FILE_KEYS) ||
     hasUnknownKeys(doc.config, STATE_CONFIG_KEYS) ||
     hasUnknownKeys(doc.baselined, STATE_BASELINED_KEYS) ||
-    pendingUnknown
+    pendingUnknown ||
+    recordHasUnknownKeys(doc.warnings, STATE_WARNING_ENTRY_KEYS) ||
+    hasUnknownKeys(doc.warningsBulletin, STATE_BULLETIN_KEYS) ||
+    hasUnknownKeys(tsunami, STATE_TSUNAMI_KEYS) ||
+    listHasUnknownKeys(tsunami?.areas, STATE_TSUNAMI_AREA_KEYS) ||
+    recordHasUnknownKeys(doc.typhoons, STATE_TYPHOON_ENTRY_KEYS) ||
+    recordHasUnknownKeys(doc.tornado, STATE_TORNADO_ENTRY_KEYS) ||
+    recordHasUnknownKeys(doc.shortHeavyRain, STATE_RAIN_ENTRY_KEYS) ||
+    recordHasUnknownKeys(doc.volcano, STATE_VOLCANO_ENTRY_KEYS) ||
+    issuanceUnknown(doc.tornado) ||
+    issuanceUnknown(doc.shortHeavyRain) ||
+    recordHasUnknownKeys(
+      doc.typhoonOrderExclusions,
+      STATE_ORDER_EXCLUSION_KEYS,
+    )
   ) {
     return err("invalid-input", "refusing to save state with unknown field(s)");
   }

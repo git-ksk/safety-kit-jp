@@ -10691,3 +10691,39 @@ test("pending queue save refuses unknown nested fields (Q-09)", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("snapshot entry save refuses unknown nested fields (Q-09)", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "skj-state-"));
+  try {
+    const path = join(dir, "state.json");
+    const base = snapshotState([heavyRain], []);
+    // A known-shape snapshot still saves as before.
+    assert.equal((await saveStateFile(path, base)).ok, true);
+    const secret = "https://hooks.example.invalid/SECRET";
+    const [warningKey, warningEntry] = Object.entries(base.warnings)[0];
+    for (const bad of [
+      {
+        ...base,
+        warnings: {
+          [warningKey]: { ...warningEntry, webhookUrl: secret },
+        },
+      },
+      {
+        ...base,
+        warningsBulletin: {
+          reportDateTime: "2026-12-09T00:00:00+09:00",
+          sourceUrl: "https://example.invalid/bulletin.xml",
+          webhookUrl: secret,
+        },
+      },
+    ]) {
+      const res = await saveStateFile(path, bad);
+      assert.equal(res.ok, false);
+      assert.equal(res.error.kind, "invalid-input");
+      assert.ok(!res.error.message.includes(secret));
+      assert.ok(!(await readFile(path, "utf8")).includes(secret));
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
