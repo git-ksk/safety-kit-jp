@@ -1,4 +1,4 @@
-import { DEFAULT_FETCH_TIMEOUT_MS, err, isOptionsObject, isTimeoutError, ok, readResponseBytes,
+import { cancelResponseBody, DEFAULT_FETCH_TIMEOUT_MS, err, isOptionsObject, isTimeoutError, ok, readResponseBytes,
   USER_AGENT, type FetchFn, type Result } from "./types.js";
 
 // MOE electronic service manual, §4 (2-A): https://www.wbgt.env.go.jp/man15NH/R08_wbgt_data_service_manual.pdf
@@ -82,7 +82,7 @@ export async function fetchWbgtObservationMonth(
     });
     if (response.status !== 200 || response.redirected) {
       // Don't wait for or display an upstream error body.
-      void response.body?.cancel().catch(() => undefined);
+      cancelResponseBody(response);
       if (response.status === 404 && !response.redirected) {
         return err("not-found", "指定の地点・年月の実況値ファイルが見つかりません。暑さがないことを示すものではありません。",
           attemptedSource, "station-month-not-found");
