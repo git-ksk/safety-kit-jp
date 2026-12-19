@@ -1831,3 +1831,12 @@ test("app fetch paths validate response metadata before trusting it (Q-09 slice 
   assert.ok(app.includes("tileMeta.status === 404 && !tileMeta.redirected"));
   assert.ok(!app.includes("res.status === 404"));
 });
+
+test("pet/geocode/hazard bodies are read with byte caps (Q-09 slice 38)", () => {
+  const app = readPublic("app.js");
+  assert.ok(app.includes("readBoundedResponseBytes(res, MAX_PET_STATUS_BYTES)"));
+  assert.ok(app.includes("readBoundedResponseBytes(petRes, MAX_PET_STATUS_BYTES)"));
+  assert.ok(app.includes("readBoundedResponseBytes(res, MAX_GEOCODE_BYTES)"));
+  assert.ok(app.includes("readBoundedResponseBytes(res, MAX_HAZARD_TILE_BYTES)"));
+  assert.ok(!app.includes("res.blob()"));
+});

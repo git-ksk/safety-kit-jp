@@ -291,3 +291,14 @@ test("contradictory cached metadata is unknown, never a usable saved copy (Q-09 
     "saved",
   );
 });
+
+test("oversized cached bundle is unknown, not parsed unbounded (Q-09 slice 38)", async () => {
+  const huge = new Response("{}", {
+    headers: { "content-length": String(64 * 1024 * 1024) },
+  });
+  assert.deepEqual(
+    await selectSavedPrefecture(pref, async (path) =>
+      path === bundlePath ? huge : Response.json(savedLegacy)),
+    { state: "unknown" },
+  );
+});

@@ -1275,9 +1275,9 @@ async function decodePrefectureBundle(cached, pref) {
   }
   // A rejected body read is not evidence of corruption. Only a fully
   // read but invalid bundle can be replaced after validating fresh data.
-  const bytes = await cached.text();
+  const bytes = await readBoundedResponseBytes(cached, MAX_BUNDLE_BYTES);
   let bundle;
-  try { bundle = JSON.parse(bytes); }
+  try { bundle = JSON.parse(new TextDecoder().decode(bytes)); }
   catch { return { state: "invalid" }; }
   if (bundle?.schema !== 1 || bundle.code !== pref.code ||
       !["legacy", "v2"].includes(bundle.generation) || typeof bundle.body !== "string") {
@@ -1314,7 +1314,8 @@ export async function selectSavedPrefecture(pref, match) {
       if (!cached) continue;
       const meta = readResponseMetadata(cached);
       if (!meta || meta.redirected || !meta.ok) { sawUnusable = true; continue; }
-      const data = parsePrefectureData(await cached.json());
+      const cachedBytes = await readBoundedResponseBytes(cached, MAX_PREFECTURE_BYTES);
+      const data = parsePrefectureData(JSON.parse(new TextDecoder().decode(cachedBytes)));
       const version = i === 0 ? 2 : 1;
       if (data.prefecture !== pref.name ||
           (data.code !== undefined && data.code !== pref.code) ||
@@ -1595,6 +1596,13 @@ export function readResponseMetadata(res) {
 // is a fail-closed error, never a truncated parse.
 export const MAX_MANIFEST_BYTES = 1024 * 1024;
 export const MAX_PREFECTURE_BYTES = 16 * 1024 * 1024;
+// A saved bundle embeds the prefecture body as a JSON string.
+export const MAX_BUNDLE_BYTES = 32 * 1024 * 1024;
+// Pet overlay is ~0.25MB shipped; geocode replies and one 256px
+// hazard tile are far below these caps.
+export const MAX_PET_STATUS_BYTES = 4 * 1024 * 1024;
+export const MAX_GEOCODE_BYTES = 1024 * 1024;
+export const MAX_HAZARD_TILE_BYTES = 4 * 1024 * 1024;
 
 /**
  * Read a clone of the response body with a hard byte cap (the
@@ -1780,7 +1788,9 @@ export async function assertRefreshNotRolledBack(pref, result, match, loadedData
       if (!cached || !isUsableCachedResponse(cached)) continue;
       let body;
       try {
-        body = await cached.text();
+        body = new TextDecoder().decode(
+          await readBoundedResponseBytes(cached, MAX_PREFECTURE_BYTES),
+        );
       } catch {
         throw new Error(
           "保存済みデータ本文を読み取れず新旧を比較できないため、更新を中止しました（保存済みデータは置き換えません）",

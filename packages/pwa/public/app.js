@@ -70,6 +70,10 @@ import {
   searchRecords,
   readResponseMetadata,
   cancelUnreadBody,
+  readBoundedResponseBytes,
+  MAX_PET_STATUS_BYTES,
+  MAX_GEOCODE_BYTES,
+  MAX_HAZARD_TILE_BYTES,
 } from "./logic.js";
 const SHELTERS_ONLY = document.documentElement.dataset.profile === "shelters-only";
 const preferencePrefix = SHELTERS_ONLY ? "safety-kit-shelters" : "safety-kit-jp";
@@ -486,7 +490,10 @@ async function loadPetDataOnce() {
       throw new Error(`HTTP ${petMeta.status}`);
     }
     const forCache = res.clone();
-    const { records, coverage } = parsePetStatusOverlay(await res.json());
+    const petBytes = await readBoundedResponseBytes(res, MAX_PET_STATUS_BYTES);
+    const { records, coverage } = parsePetStatusOverlay(
+      JSON.parse(new TextDecoder().decode(petBytes)),
+    );
     if ("caches" in window) {
       try {
         const cache = await caches.open(DATA_CACHE);
@@ -702,7 +709,10 @@ async function onForceRefresh() {
           cancelUnreadBody(petRes);
           throw new Error(`${plan.pet} の取得に失敗しました（HTTP ${petMeta.status}）`);
         }
-        petParsed = parsePetStatusOverlay(await petRes.clone().json());
+        const petBytes = await readBoundedResponseBytes(petRes, MAX_PET_STATUS_BYTES);
+        petParsed = parsePetStatusOverlay(
+          JSON.parse(new TextDecoder().decode(petBytes)),
+        );
       } catch (e) {
         petRes = null;
         petParsed = null;
@@ -1640,7 +1650,9 @@ async function onGeocode() {
         cancelUnreadBody(res);
         throw new Error(`住所検索が失敗しました（HTTP ${geoMeta.status}）`);
       }
-      text = await res.text();
+      text = new TextDecoder().decode(
+        await readBoundedResponseBytes(res, MAX_GEOCODE_BYTES),
+      );
     } finally {
       clearTimeout(timer);
     }
@@ -1714,7 +1726,10 @@ async function hazardLayerResult(layer, tile) {
       cancelUnreadBody(res);
       return { layer, status: "error" };
     }
-    const bitmap = await createImageBitmap(await res.blob());
+    const tileBytes = await readBoundedResponseBytes(res, MAX_HAZARD_TILE_BYTES);
+    const bitmap = await createImageBitmap(
+      new Blob([tileBytes], { type: "image/png" }),
+    );
     try {
       if (bitmap.width !== HAZARD_TILE_SIZE_PX ||
           bitmap.height !== HAZARD_TILE_SIZE_PX) {
