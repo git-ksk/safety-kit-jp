@@ -288,3 +288,29 @@ test("readResponseMetadata: genuine metadata passes, contradictions do not", () 
     assert.equal(readResponseMetadata(bad), undefined, JSON.stringify(bad));
   }
 });
+
+test("oversized manifest/prefecture bodies fail closed, never truncated (Q-09 slice 37)", async () => {
+  // Streamed body over the manifest cap: broken v2, no legacy downgrade.
+  const padded = { ...manifest(2), padding: "x".repeat(1024 * 1024) };
+  const bigManifest = stubFetch({
+    "data/v2/manifest.json": () => Response.json(padded),
+  });
+  await assert.rejects(fetchValidatedPrefecture(pref, bigManifest.fetchFn), /読み取れません/);
+  assert.deepEqual(bigManifest.urls, ["data/v2/manifest.json"]);
+
+  // Declared Content-Length over the prefecture cap: refused up front.
+  const bigPref = stubFetch({
+    "data/v2/manifest.json": json(manifest(2)),
+    "data/v2/14.json": () => new Response(JSON.stringify(prefFile(2)), {
+      headers: { "content-length": String(64 * 1024 * 1024) },
+    }),
+  });
+  await assert.rejects(fetchValidatedPrefecture(pref, bigPref.fetchFn), /上限/);
+
+  // Normal-sized manifest and prefecture still pass (also covered above).
+  const normal = stubFetch({
+    "data/v2/manifest.json": json(manifest(2)),
+    "data/v2/14.json": json(prefFile(2)),
+  });
+  assert.equal((await fetchValidatedPrefecture(pref, normal.fetchFn)).plan.generation, "v2");
+});

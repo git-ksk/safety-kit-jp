@@ -1347,7 +1347,7 @@ export async function saveRefreshedPrefecture(cache, pref, result) {
   // Keep the original UTF-8 bytes (including a BOM if present) for v2 hash
   // validation after reopening. Invalid UTF-8 is not persistable.
   const body = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
-    .decode(await prefRes.clone().arrayBuffer());
+    .decode(await readBoundedResponseBytes(prefRes, MAX_PREFECTURE_BYTES));
   await parseVerifiedPrefecture(pref, plan, manifest, new Response(body));
   await cache.put(savedPrefectureBundlePath(pref.code),
     Response.json({ schema: 1, code: pref.code, generation: plan.generation, manifest, body }));
@@ -1586,6 +1586,78 @@ export function readResponseMetadata(res) {
   } catch {
     return undefined;
   }
+}
+
+// Body-size caps for the data-generation fetch path. The shipped
+// manifest is a few KiB and the largest prefecture file ~1.8MB, so
+// these leave ample headroom while bounding memory if a compromised
+// or misconfigured host streams an unbounded body. Exceeding a cap
+// is a fail-closed error, never a truncated parse.
+export const MAX_MANIFEST_BYTES = 1024 * 1024;
+export const MAX_PREFECTURE_BYTES = 16 * 1024 * 1024;
+
+/**
+ * Read a clone of the response body with a hard byte cap (the
+ * original stays readable for Cache Storage). A declared
+ * Content-Length over the cap is refused before reading; the
+ * streamed count is authoritative. Throws on cap violation,
+ * malformed chunks, or stream errors.
+ */
+export async function readBoundedResponseBytes(res, maxBytes) {
+  let declared;
+  try {
+    declared = Number(res.headers?.get?.("content-length"));
+  } catch {
+    throw new Error("応答ヘッダーが不正です");
+  }
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    cancelUnreadBody(res);
+    throw new Error(`応答が上限 ${maxBytes} バイトを超えています`);
+  }
+  const source = typeof res.clone === "function" ? res.clone() : res;
+  if (typeof source.body?.getReader !== "function") {
+    const buffer = await source.arrayBuffer();
+    if (!(buffer instanceof ArrayBuffer)) {
+      throw new Error("応答本文が不正です");
+    }
+    if (buffer.byteLength > maxBytes) {
+      throw new Error(`応答が上限 ${maxBytes} バイトを超えています`);
+    }
+    return new Uint8Array(buffer);
+  }
+  const reader = source.body.getReader();
+  const chunks = [];
+  let total = 0;
+  let eof = false;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) { eof = true; break; }
+      if (!(value instanceof Uint8Array)) {
+        throw new Error("応答本文が不正です");
+      }
+      total += value.byteLength;
+      if (total > maxBytes) {
+        throw new Error(`応答が上限 ${maxBytes} バイトを超えています`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    if (!eof) {
+      // Cleanup must not delay or replace the determined error.
+      try {
+        void Promise.resolve(reader.cancel()).catch(() => undefined);
+      } catch { /* best effort */ }
+    }
+    try { reader.releaseLock(); } catch { /* best effort */ }
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
 }
 
 function isUsableCachedResponse(cached) {
@@ -1857,7 +1929,8 @@ async function readManifestResponse(res, plan) {
   }
   let manifest;
   try {
-    manifest = await res.clone().json();
+    const bytes = await readBoundedResponseBytes(res, MAX_MANIFEST_BYTES);
+    manifest = JSON.parse(new TextDecoder().decode(bytes));
   } catch {
     throw new Error(
       `${plan.manifest} を読み取れませんでした（保存済みデータは置き換えません）`,
@@ -1933,19 +2006,19 @@ async function parseVerifiedPrefecture(pref, plan, manifest, prefRes) {
       !Number.isFinite(Date.parse(manifest.retrievedAt))) {
     throw new Error("manifest.json に出典または有効な取得日がありません（保存済みデータは置き換えません）");
   }
+  const bytes = await readBoundedResponseBytes(prefRes, MAX_PREFECTURE_BYTES);
   if (plan.generation === "v2") {
     const expected = manifest.prefectureSha256?.[pref.code];
     if (typeof expected !== "string" || !/^[0-9a-f]{64}$/.test(expected) || !globalThis.crypto?.subtle) {
       throw new Error("v2県データのSHA-256を確認できません（保存済みデータは置き換えません）");
     }
-    const bytes = await prefRes.clone().arrayBuffer();
     const hash = await globalThis.crypto.subtle.digest("SHA-256", bytes);
     const actual = Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
     if (actual !== expected) {
       throw new Error("v2県データのSHA-256が一致しません（保存済みデータは置き換えません）");
     }
   }
-  const data = parsePrefectureData(await prefRes.clone().json());
+  const data = parsePrefectureData(JSON.parse(new TextDecoder().decode(bytes)));
   validatePrefectureRefresh(manifest, pref, data);
   return data;
 }
