@@ -140,3 +140,22 @@ test("active month cannot enter the historical endpoint, even at the JST month b
   assert.equal((await fetchMonth({...monthly,yearMonth:"202604",fetchFn})).ok,true);
   assert.equal(calls,1);
 });
+
+test("a body whose cancel throws or returns no promise does not mask 404/http refusal", async () => {
+  // Normal refusal still reads as before with a real Response body.
+  const normal = await fetchMonth({...monthly, fetchFn: async () => new Response("no", {status: 404})});
+  assert.equal(normal.error.kind, "not-found");
+  for (const [status, kind, cancel] of [
+    [404, "not-found", () => { throw new Error("boom"); }],
+    [500, "http", () => undefined],
+    [404, "not-found", async () => { throw new Error("boom"); }],
+  ]) {
+    const r = await fetchMonth({...monthly, fetchFn: async () => ({status, redirected: false, body: {cancel}})});
+    assert.equal(r.ok, false);
+    assert.equal(r.error.kind, kind);
+  }
+  const redirected = await fetchMonth({...monthly, fetchFn: async () => ({
+    status: 200, redirected: true, body: {cancel: () => { throw new Error("boom"); }},
+  })});
+  assert.equal(redirected.error.kind, "http");
+});

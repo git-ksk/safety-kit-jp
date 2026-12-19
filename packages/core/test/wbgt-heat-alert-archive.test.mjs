@@ -69,3 +69,28 @@ test("archive fetch is exact historical one-shot with provenance and no redirect
     assert.equal(result.error.kind,kind);
   }
 });
+
+test("a body whose cancel throws or returns no promise does not mask 404/http refusal", async () => {
+  const normal = await fetchHeatAlertArchive({
+    date: "2026/07/31", hour: "05",
+    fetchFn: async () => new Response("no", {status: 404}),
+  });
+  assert.equal(normal.error.kind, "not-found");
+  for (const [status, kind, cancel] of [
+    [404, "not-found", () => { throw new Error("boom"); }],
+    [500, "http", () => undefined],
+    [404, "not-found", async () => { throw new Error("boom"); }],
+  ]) {
+    const r = await fetchHeatAlertArchive({
+      date: "2026/07/31", hour: "05",
+      fetchFn: async () => ({status, redirected: false, body: {cancel}}),
+    });
+    assert.equal(r.ok, false);
+    assert.equal(r.error.kind, kind);
+  }
+  const redirected = await fetchHeatAlertArchive({
+    date: "2026/07/31", hour: "05",
+    fetchFn: async () => ({status: 200, redirected: true, body: {cancel: () => { throw new Error("boom"); }}}),
+  });
+  assert.equal(redirected.error.kind, "http");
+});
