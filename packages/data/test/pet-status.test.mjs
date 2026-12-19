@@ -102,6 +102,17 @@ test("petStatusForShelter fails closed (unknown) on wrong-typed JS input", () =>
   ]) {
     assert.deepEqual(petStatusForShelter(s, records), { status: "unknown" });
   }
+  // Hand-built matching records must obey the same overlay text guard,
+  // but valid tab and CR/LF formatting must survive a direct lookup.
+  const withNote = { ...good[0], note: "備考\r\n対象\t小型犬" };
+  assert.equal(petStatusForShelter(shelter, [withNote]).note, withNote.note);
+  for (const bad of [
+    { ...withNote, name: "避難所\u0000" },
+    { ...withNote, note: "備考\u007f" },
+    { ...withNote, source: { ...source, updatedAt: "2026-12\u0000" } },
+  ]) {
+    assert.deepEqual(petStatusForShelter(shelter, [withNote, bad]), { status: "unknown" });
+  }
   // Optional overlay fields, when present, must be strings.
   const badNote = parsePetStatusOverlay({
     version: 1,

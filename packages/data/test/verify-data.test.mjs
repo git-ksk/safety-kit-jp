@@ -99,6 +99,18 @@ test("exact generation reconciles, duplicates and conditions included", () => {
   assert.equal(report.prefectures["北海道"].expected, 4);
 });
 
+test("malformed bundled text fails verification without echoing row contents", () => {
+  const label = "fixture label";
+  const report = verifyGeneration(
+    makeGeneration(({ files }) => {
+      files.get("01").rows[0][1] = label + "\u007f";
+    }),
+  );
+  assert.equal(report.ok, false);
+  assert.ok(report.problems.some((p) => p.includes("malformed row (disallowed control character)")));
+  assert.ok(report.problems.every((p) => !p.includes(label) && !p.includes("\u007f")));
+});
+
 test("altered condition text is a mismatch, not a silent pass", () => {
   const report = verifyGeneration(
     makeGeneration(({ files }) => {

@@ -130,12 +130,12 @@ const EXPECTED_HEADERS = {
  * RFC 4180 CSV parser written independently of update-data.mjs.
  * Throws on an unterminated quoted field (truncated source).
  */
+const DISALLOWED_TEXT_CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u;
+
 export function parseCsvForVerify(text) {
   if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
-  // Control characters other than tab/LF/CR have no place in the
-  // official CSVs; a raw ESC in a facility name or remark would
-  // otherwise be bundled and reach terminals verbatim (Q-09 slice 53).
-  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(text)) {
+  // Exclude C0 except tab/LF/CR, and DEL (Q-09 slice 53).
+  if (DISALLOWED_TEXT_CONTROL.test(text)) {
     throw new Error("CSV contains a control character");
   }
   const records = [];
@@ -306,13 +306,16 @@ function rowLabel(row) {
 }
 
 function checkRowShape(row, prefecture, problems) {
-  const bad = (why) =>
-    problems.push(`${prefecture}: malformed row (${why}): ${JSON.stringify(row)?.slice(0, 160)}`);
+  // Never echo untrusted malformed row values in the CLI diagnostic.
+  const bad = (why) => problems.push(`${prefecture}: malformed row (${why})`);
   if (!Array.isArray(row) || row.length !== 11) {
     bad(`expected 11 columns, got ${Array.isArray(row) ? row.length : typeof row}`);
     return false;
   }
   if (row[0] !== 0 && row[0] !== 1) return bad("kind is not 0/1"), false;
+  if (row.some((v) => typeof v === "string" && DISALLOWED_TEXT_CONTROL.test(v))) {
+    return bad("disallowed control character"), false;
+  }
   for (const i of [1, 2, 6, 7, 8]) {
     if (typeof row[i] !== "string") return bad(`column ${i} is not a string`), false;
   }

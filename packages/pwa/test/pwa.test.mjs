@@ -822,6 +822,7 @@ test("build refuses duplicate JSON keys in bundled data (Q-09 slice 49)", () => 
     mkdirSync(join(root, "data", "data"), { recursive: true });
     copyFileSync(join(packageDir, "scripts", "build.mjs"), join(root, "pwa", "scripts", "build.mjs"));
     copyFileSync(join(packageDir, "public", "logic.js"), join(root, "pwa", "public", "logic.js"));
+    writeFileSync(join(root, "pwa", "package.json"), '{"type":"module"}');
     const manifestPath = join(root, "data", "data", "manifest.json");
     const out = join(root, "out");
     const run = () => spawnSync(
@@ -962,6 +963,18 @@ test("parsePetStatusOverlay fails closed on unsourced or malformed records", () 
   // Control characters in overlay text fail closed (Q-09 slice 55).
   assert.throws(bad([{ ...petRecords[0], name: "近い津波避難場所\u001b[2K" }]));
   assert.throws(bad([{ ...petRecords[0], note: "風水害時のみ\u0000" }]));
+});
+
+test("pet direct lookup uses the same overlay text guard as parsing", () => {
+  const good = { ...petRecords[0], note: "備考\r\n対象\t小型犬" };
+  assert.equal(petStatusForShelter(records[0], [good]).note, good.note);
+  for (const bad of [
+    { ...good, name: "避難所\u0000" },
+    { ...good, note: "備考\u007f" },
+    { ...good, source: { ...petSource, updatedAt: "2026-12\u0000" } },
+  ]) {
+    assert.deepEqual(petStatusForShelter(records[0], [good, bad]), { status: "unknown" });
+  }
 });
 
 test("petStatusForShelter: sourced status, unknown when unmatched or conflicting", () => {

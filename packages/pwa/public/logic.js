@@ -2517,13 +2517,18 @@ export function petStatusForShelter(shelter, records, context) {
   const usable = records.filter(
     (r) =>
       typeof r === "object" && r !== null &&
-      typeof r.name === "string" &&
+      isNonEmptyString(r.name) &&
+      (r.commonId === undefined || isNonEmptyString(r.commonId)) &&
+      (r.prefecture === undefined || isNonEmptyString(r.prefecture)) &&
+      (r.municipality === undefined || isNonEmptyString(r.municipality)) &&
+      (r.note === undefined || isNonEmptyString(r.note)) &&
       (r.status === "allowed" || r.status === "not-allowed") &&
       isValidPetScope(r) &&
       typeof r.source === "object" && r.source !== null &&
       isNonEmptyString(r.source.name) &&
       isNonEmptyString(r.source.url) &&
-      isNonEmptyString(r.source.retrievedAt),
+      isNonEmptyString(r.source.retrievedAt) &&
+      (r.source.updatedAt === undefined || isNonEmptyString(r.source.updatedAt)),
   );
   if (usable.length !== records.length) {
     const usableSet = new Set(usable);
@@ -2790,10 +2795,10 @@ export function selectGeocodeCandidate(query, candidates) {
  * a DTD-free document (core validateXmlCharacterReferences parity):
  * undeclared entities, bare ampersands, and numeric references
  * outside the XML character range, wherever they appear (address,
- * attributes, or elements never read). Comments, processing
- * instructions, and CDATA sections are literal text and stay
- * accepted; the five predefined entities and valid numeric
- * references decode as before.
+ * attributes, or elements never read). The reference scan skips
+ * comments, processing instructions, and CDATA. This does not validate
+ * document structure or change how the existing field extractor
+ * handles inline comments and processing instructions.
  */
 function validateXmlCharacterReferences(xml) {
   // Raw C0 controls other than tab/LF/CR (and U+FFFE/U+FFFF) are
@@ -2869,9 +2874,10 @@ function xmlTagText(block, tag) {
 }
 
 /**
- * Parse a CSIS Simple Geocoding XML response (core parity). Throws
- * with a user-facing message on malformed XML, missing/invalid
- * iConf, no candidates (not-found), or no usable candidate —
+ * Parse the expected CSIS Simple Geocoding XML response fields.
+ * Reference validation is shared in intent with core; field extraction
+ * still uses the existing tag matcher rather than a full XML parser.
+ * Missing/invalid iConf and unusable candidates fail closed;
  * coordinates are never fabricated and sentinel/out-of-range
  * coordinates are dropped. Returns
  * { query, candidates, selection, confidence, caution? }.

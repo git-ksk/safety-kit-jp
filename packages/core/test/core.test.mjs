@@ -2099,7 +2099,7 @@ test("Q-09 slice 40: warning bulletin character references decode once or fail c
   );
   assert.equal(encoded.ok, true);
   assert.equal(encoded.data.areas[0].name, "神奈川県");
-  for (const bad of ["&#0;", "&#xD800;", "&foo;"]) {
+  for (const bad of ["&#0;", "&#xD800;", "&foo;", "\u0000"]) {
     const res = parseWarningBulletin(
       BULLETIN_XML.replace("<Name>神奈川県</Name>", `<Name>${bad}</Name>`),
       "https://example.invalid/b.xml",

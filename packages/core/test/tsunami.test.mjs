@@ -1093,7 +1093,7 @@ test("Q-09 slice 40: invalid character references fail closed, valid ones decode
   assert.equal(cdata.data.headlineText, "&lt;");
   // References outside the XML character range, and undeclared
   // entities, are parse errors -- not silently emptied text.
-  for (const bad of ["&#0;", "&#xD800;", "&#999999999;", "&foo;"]) {
+  for (const bad of ["&#0;", "&#xD800;", "&#999999999;", "&foo;", "\u0000"]) {
     const res = parseTsunamiBulletin(
       base.replace(headline, `<Headline><Text>${bad}</Text></Headline>`),
       BULLETIN_URL,

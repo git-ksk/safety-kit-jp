@@ -809,13 +809,18 @@ export function petStatusForShelter(
   const usable = records.filter(
     (r) =>
       typeof r === "object" && r !== null &&
-      typeof r.name === "string" &&
+      isNonEmptyString(r.name) &&
+      (r.commonId === undefined || isNonEmptyString(r.commonId)) &&
+      (r.prefecture === undefined || isNonEmptyString(r.prefecture)) &&
+      (r.municipality === undefined || isNonEmptyString(r.municipality)) &&
+      (r.note === undefined || isNonEmptyString(r.note)) &&
       (r.status === "allowed" || r.status === "not-allowed") &&
       isValidPetScope(r) &&
       typeof r.source === "object" && r.source !== null &&
       isNonEmptyString(r.source.name) &&
       isNonEmptyString(r.source.url) &&
-      isNonEmptyString(r.source.retrievedAt),
+      isNonEmptyString(r.source.retrievedAt) &&
+      (r.source.updatedAt === undefined || isNonEmptyString(r.source.updatedAt)),
   );
   // A malformed record that would have matched poisons the answer to
   // "unknown" rather than being silently dropped in favour of another.
