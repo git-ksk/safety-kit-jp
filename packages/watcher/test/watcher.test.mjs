@@ -509,6 +509,41 @@ test("sink failures are values and never leak the target URL", async () => {
   assert.equal(res2.ok, false);
   assert.doesNotMatch(res2.error, /SECRET-TOPIC/);
 
+  // Some fetch implementations / proxies embed the full request URL
+  // in the exception message. That message must never be echoed:
+  // the sink error is logged and persisted as the pending entry's
+  // lastError, so echoing it would store the credential URL in the
+  // state file. Cover both non-Slack HTTP sinks (Slack already
+  // returned a bare message).
+  for (const [create, url, secret] of [
+    [createNtfySink, "https://ntfy.example.invalid/SECRET-TOPIC", /SECRET-TOPIC/],
+    [createDiscordSink, secretUrl, /SECRET-TOKEN/],
+  ]) {
+    const leaky = create(url, {
+      fetchFn: async (target) => {
+        throw new Error(`request to ${target} failed, reason: offline`);
+      },
+    }).data;
+    const res3 = await leaky.send(event);
+    assert.equal(res3.ok, false);
+    assert.doesNotMatch(res3.error, secret);
+    assert.doesNotMatch(res3.error, /example\.invalid/);
+    assert.match(res3.error, /request failed$/);
+  }
+
+  // A timeout stays distinguishable without echoing the message.
+  const timedOut = createNtfySink("https://ntfy.example.invalid/SECRET-TOPIC", {
+    fetchFn: async (target) => {
+      const e = new Error(`The operation was aborted for ${target}`);
+      e.name = "TimeoutError";
+      throw e;
+    },
+  }).data;
+  const res4 = await timedOut.send(event);
+  assert.equal(res4.ok, false);
+  assert.match(res4.error, /request failed: timeout$/);
+  assert.doesNotMatch(res4.error, /SECRET-TOPIC/);
+
   // Invalid targets are rejected at construction, fail-closed.
   assert.equal(createNtfySink("not-a-url").ok, false);
   assert.equal(createDiscordSink("ftp://example.invalid/x").ok, false);
