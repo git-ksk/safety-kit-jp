@@ -171,7 +171,13 @@ function readTextFileCapped(path: string, maxBytes: number): string {
     }
     return Buffer.concat(parts, total).toString("utf8");
   } finally {
-    closeSync(fd);
+    try {
+      closeSync(fd);
+    } catch {
+      // Cleanup must not replace an already determined result: a
+      // close failure neither invalidates bytes already read nor
+      // turns a cap refusal into a different error.
+    }
   }
 }
 
