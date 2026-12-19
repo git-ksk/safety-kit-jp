@@ -165,11 +165,25 @@ export const DOWNLOAD_TIMEOUT_MS = 60_000;
 // complete.
 export const MAX_CSV_BYTES = 64 * 1024 * 1024;
 
+/**
+ * Best-effort cancellation of a response body that will not be read
+ * (refused redirect, HTTP error, declared length over the cap).
+ * Never throws, whatever an injected fetch implementation handed
+ * back: a cancel failure must not mask the refusal itself.
+ */
+function cancelUnreadBody(res) {
+  try {
+    void Promise.resolve(res.body?.cancel?.()).catch(() => undefined);
+  } catch {
+    // A malformed body object must not mask the refusal itself.
+  }
+}
+
 /** Read a response body as bytes with a hard byte cap (streaming). */
 export async function readBoundedBytes(res, maxBytes) {
   const declared = Number(res.headers?.get?.("content-length"));
   if (Number.isFinite(declared) && declared > maxBytes) {
-    await res.body?.cancel?.().catch(() => undefined);
+    cancelUnreadBody(res);
     throw new Error(
       `response body exceeded ${maxBytes} bytes (declared content-length ${declared})`,
     );
@@ -190,7 +204,11 @@ export async function readBoundedBytes(res, maxBytes) {
     if (done) break;
     total += value.byteLength;
     if (total > maxBytes) {
-      await reader.cancel().catch(() => undefined);
+      try {
+        await Promise.resolve(reader.cancel()).catch(() => undefined);
+      } catch {
+        // A cancel failure must not mask the cap violation.
+      }
       throw new Error(`response body exceeded ${maxBytes} bytes`);
     }
     chunks.push(value);
@@ -221,7 +239,16 @@ export async function downloadCsvBytes(url, fetchImpl = fetch) {
     // serve a forged shelter dataset to the weekly update).
     redirect: "error",
   });
-  if (!res.ok) throw new Error(`HTTP ${res.status} downloading ${url}`);
+  // An injected fetch that ignores redirect:"error" and followed a
+  // 3xx must not pass another origin's body off as the official CSV.
+  if (res.redirected) {
+    cancelUnreadBody(res);
+    throw new Error(`refused redirected response downloading ${url}`);
+  }
+  if (!res.ok) {
+    cancelUnreadBody(res);
+    throw new Error(`HTTP ${res.status} downloading ${url}`);
+  }
   return await readBoundedBytes(res, MAX_CSV_BYTES);
 }
 

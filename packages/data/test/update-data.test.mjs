@@ -473,3 +473,44 @@ test("v2 change detection treats changes to each original condition as an update
     assert.equal(isUnchanged(edited), false, "changed condition column " + column);
   }
 });
+
+test("downloadCsv refuses an already-redirected response and cancels unread bodies", async () => {
+  // Normal direct 200 still passes as before.
+  assert.equal(
+    await downloadCsv("https://example.invalid/x.csv", async () => new Response("a,b\n")),
+    "a,b\n",
+  );
+  let cancels = 0;
+  const body = { cancel: async () => { cancels += 1; } };
+  await assert.rejects(
+    downloadCsv("https://example.invalid/x.csv", async () => ({
+      ok: true, status: 200, redirected: true, body,
+      text: async () => "forged",
+    })),
+    /redirected/,
+  );
+  assert.equal(cancels, 1);
+  await assert.rejects(
+    downloadCsv("https://example.invalid/x.csv", async () => ({
+      ok: false, status: 503, redirected: false, body,
+    })),
+    /HTTP 503/,
+  );
+  assert.equal(cancels, 2);
+  // A cancel that throws or returns no promise must not mask the refusal.
+  for (const cancel of [() => { throw new Error("boom"); }, () => undefined]) {
+    await assert.rejects(
+      downloadCsv("https://example.invalid/x.csv", async () => ({
+        ok: false, status: 503, redirected: false, body: { cancel },
+      })),
+      /HTTP 503/,
+    );
+    await assert.rejects(
+      readBoundedText({
+        headers: { get: () => "101" },
+        body: { cancel, getReader: () => { throw new Error("must not read"); } },
+      }, 100),
+      /exceeded 100 bytes/,
+    );
+  }
+});
