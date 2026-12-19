@@ -1,6 +1,7 @@
 import {
   cancelResponseBody,
   err,
+  isMalformedFetchResponse,
   isOptionsObject,
   isTimeoutError,
   ok,
@@ -507,6 +508,14 @@ export async function getSeismicHazard(
       // No exception text: it may embed the request URL, which
       // carries the exact coordinates.
       "failed to fetch J-SHIS meshinfo",
+      attemptSource,
+    );
+  }
+  if (isMalformedFetchResponse(res)) {
+    if (typeof res === "object" && res !== null) cancelResponseBody(res);
+    return err(
+      "network",
+      "fetch returned a malformed response fetching J-SHIS meshinfo",
       attemptSource,
     );
   }

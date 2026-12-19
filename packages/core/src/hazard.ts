@@ -2,6 +2,7 @@ import { inflateSync } from "node:zlib";
 import {
   cancelResponseBody,
   err,
+  isMalformedFetchResponse,
   isOptionsObject,
   isTimeoutError,
   ok,
@@ -1198,6 +1199,12 @@ export async function getHazardAt(
         };
       }
       const fetchedAtMs = cache ? cache.nowMs() : Date.now();
+      if (isMalformedFetchResponse(res)) {
+        // A non-Response resolution is a layer error (unknown),
+        // never a throw and never cached as no-tile.
+        if (typeof res === "object" && res !== null) cancelResponseBody(res);
+        return { ...base, status: "error", error: "malformed response" };
+      }
       if (res.redirected) {
         // As in fetchText: never accept (or cache as no-tile) a
         // body an injected fetchFn obtained by following a 3xx.

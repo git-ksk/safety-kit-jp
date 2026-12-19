@@ -252,6 +252,43 @@ test("fetchText fails closed on a malformed response object (Q-09)", async () =>
   assert.equal(direct.data, "direct body");
 });
 
+test("hazard tile and J-SHIS fail closed on malformed responses (Q-09)", async () => {
+  // Hazard: a null resolution is a layer error, never cached, so a
+  // genuine 404 on the next call is still a cacheable no-tile.
+  const cache = new HazardTileCache();
+  let fetches = 0;
+  const args = {
+    lat: 35.4657,
+    lon: 139.6223,
+    layers: ["flood-l2"],
+    tileCache: cache,
+  };
+  const malformed = await getHazardAt({
+    ...args,
+    fetchFn: async () => { fetches += 1; return null; },
+  });
+  assert.equal(malformed.ok, false);
+  assert.match(malformed.error.message, /malformed response/);
+  const noTile = await getHazardAt({
+    ...args,
+    fetchFn: async () => { fetches += 1; return new Response(null, { status: 404 }); },
+  });
+  assert.equal(fetches, 2);
+  assert.equal(noTile.ok, true);
+  assert.equal(noTile.data.layers[0].status, "no-tile");
+
+  // J-SHIS: malformed resolutions are network errors, not throws.
+  for (const value of [null, { ok: "yes" }]) {
+    const res = await getSeismicHazard(
+      { lat: 35.4657, lon: 139.6223 },
+      { fetchFn: async () => value },
+    );
+    assert.equal(res.ok, false);
+    assert.equal(res.error.kind, "network");
+    assert.match(res.error.message, /malformed response/);
+  }
+});
+
 test("getSeismicHazard refuses a followed redirect, not a J-SHIS answer", async () => {
   const res = await getSeismicHazard(
     { lat: 35.4657, lon: 139.6223 },
