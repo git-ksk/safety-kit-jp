@@ -7,7 +7,7 @@
 // Keep in sync with the cache constants in logic.js (a test asserts
 // this; a classic service worker cannot import the ES module).
 const CACHE_PREFIX = "safety-kit-jp-";
-const SHELL_CACHE = "safety-kit-jp-shell-v48";
+const SHELL_CACHE = "safety-kit-jp-shell-v49";
 const DATA_CACHE = "safety-kit-jp-data-v1";
 
 const SHELL_FILES = [
@@ -36,7 +36,8 @@ async function readShell(url) {
     : pathname.endsWith(".svg") ? /^image\/svg\+xml$/
     : pathname.endsWith(".png") ? /^image\/png$/
     : /^text\/html$/;
-  if (response.status !== 200 || response.type !== "basic" || !expected.test(mime ?? "")) {
+  if (response.status !== 200 || response.ok !== true || response.redirected ||
+      response.type !== "basic" || !expected.test(mime ?? "")) {
     throw new Error("Invalid app shell response: " + pathname);
   }
   if (pathname.endsWith(".js") || pathname.endsWith(".css")) {

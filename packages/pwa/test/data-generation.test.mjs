@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createHash } from "node:crypto";
 import {
+  assertLegacyWithdrawalStillCurrent,
   fetchDataManifest,
+  readResponseMetadata,
+  readBoundedResponseBytes,
   fetchValidatedPrefecture,
   refreshPlan,
   savedPrefecturePaths,
@@ -185,4 +188,189 @@ test("v2 rejects a different condition even if version, date and row counts matc
   });
   await assert.rejects(fetchValidatedPrefecture(pref, fetchFn), /SHA-256が一致しません/);
   assert.deepEqual(urls, ["data/v2/manifest.json", "data/v2/14.json"]);
+});
+
+// Q-09 slice 34: contradictory response metadata (ok/status/type,
+// redirected, unreadable getters) must fail closed. It must never
+// prove v2 absent/withdrawn (silent legacy downgrade) nor pass an
+// error body off as manifest/prefecture data. Genuine 404 fallback
+// and normal 200 handling are covered by the tests above.
+const fakeResponse = ({ ok, status, redirected = false, type = "basic", body = null, cancel }) => ({
+  ok,
+  status,
+  redirected,
+  type,
+  body: { cancel: cancel ?? (async () => {}) },
+  clone() { return this; },
+  json: async () => body,
+});
+
+test("contradictory v2 manifest metadata never downgrades to legacy", async () => {
+  const cases = [
+    // ok=true with 404: not proof of absence.
+    () => fakeResponse({ ok: true, status: 404, body: manifest(2) }),
+    // ok=true with 500: error body is not a manifest.
+    () => fakeResponse({ ok: true, status: 500, body: manifest(2) }),
+    // Redirected 200: another path's body is not this generation.
+    () => fakeResponse({ ok: true, status: 200, redirected: true, body: manifest(2) }),
+    // Opaque type cannot carry a readable 200.
+    () => fakeResponse({ ok: true, status: 200, type: "opaque", body: manifest(2) }),
+    // Metadata getter that throws.
+    () => Object.defineProperty({}, "ok", { get() { throw new Error("boom"); } }),
+    // Cleanup that never settles must not mask the refusal.
+    () => fakeResponse({
+      ok: true, status: 404, body: manifest(2),
+      cancel: () => new Promise(() => {}),
+    }),
+  ];
+  for (const route of cases) {
+    const { fetchFn, urls } = stubFetch({ "data/v2/manifest.json": route });
+    await assert.rejects(fetchValidatedPrefecture(pref, fetchFn), /不正/);
+    assert.deepEqual(urls, ["data/v2/manifest.json"]);
+  }
+});
+
+test("contradictory prefecture metadata is rejected, not parsed", async () => {
+  const { fetchFn, urls } = stubFetch({
+    "data/v2/manifest.json": json(manifest(2)),
+    "data/v2/14.json": () => fakeResponse({ ok: true, status: 500, body: prefFile(2) }),
+  });
+  await assert.rejects(fetchValidatedPrefecture(pref, fetchFn), /不正/);
+  assert.deepEqual(urls, ["data/v2/manifest.json", "data/v2/14.json"]);
+});
+
+test("display manifest: contradictory 404 does not fall back to legacy", async () => {
+  const { fetchFn, urls } = stubFetch({
+    "data/v2/manifest.json": () => fakeResponse({ ok: true, status: 404, body: manifest(2) }),
+  });
+  await assert.rejects(fetchDataManifest(fetchFn), /不正/);
+  assert.deepEqual(urls, ["data/v2/manifest.json"]);
+});
+
+test("withdrawal recheck: only a genuine unredirected 404 retires v2", async () => {
+  const legacy = { generation: "legacy" };
+  for (const response of [
+    fakeResponse({ ok: true, status: 404 }),
+    fakeResponse({ ok: false, status: 404, redirected: true }),
+    fakeResponse({ ok: false, status: 404, type: "opaque" }),
+  ]) {
+    await assert.rejects(
+      assertLegacyWithdrawalStillCurrent(pref, legacy, async () => response),
+      /取り下げを確認できない/,
+    );
+  }
+  await assertLegacyWithdrawalStillCurrent(
+    pref, legacy, async () => new Response(null, { status: 404 }),
+  );
+});
+
+test("readResponseMetadata: genuine metadata passes, contradictions do not", () => {
+  assert.deepEqual(
+    readResponseMetadata({ ok: true, status: 200, redirected: false, type: "basic" }),
+    { ok: true, status: 200, redirected: false },
+  );
+  // Genuine 404 and the opaque status-0 form stay readable as such.
+  assert.equal(readResponseMetadata(new Response(null, { status: 404 })).status, 404);
+  assert.deepEqual(
+    readResponseMetadata({ ok: false, status: 0, type: "opaque" }),
+    { ok: false, status: 0, redirected: false },
+  );
+  for (const bad of [
+    { ok: true, status: 404 },
+    { ok: true, status: 500 },
+    { ok: false, status: 200 },
+    { ok: true, status: 200.5 },
+    { ok: true, status: 200, type: "opaque" },
+    { ok: false, status: 0, type: "basic" },
+    { ok: true, status: 200, redirected: "yes" },
+    null,
+    "ok",
+  ]) {
+    assert.equal(readResponseMetadata(bad), undefined, JSON.stringify(bad));
+  }
+});
+
+test("oversized manifest/prefecture bodies fail closed, never truncated (Q-09 slice 37)", async () => {
+  // Streamed body over the manifest cap: broken v2, no legacy downgrade.
+  const padded = { ...manifest(2), padding: "x".repeat(1024 * 1024) };
+  const bigManifest = stubFetch({
+    "data/v2/manifest.json": () => Response.json(padded),
+  });
+  await assert.rejects(fetchValidatedPrefecture(pref, bigManifest.fetchFn), /読み取れません/);
+  assert.deepEqual(bigManifest.urls, ["data/v2/manifest.json"]);
+
+  // Declared Content-Length over the prefecture cap: refused up front.
+  const bigPref = stubFetch({
+    "data/v2/manifest.json": json(manifest(2)),
+    "data/v2/14.json": () => new Response(JSON.stringify(prefFile(2)), {
+      headers: { "content-length": String(64 * 1024 * 1024) },
+    }),
+  });
+  await assert.rejects(fetchValidatedPrefecture(pref, bigPref.fetchFn), /上限/);
+
+  // Normal-sized manifest and prefecture still pass (also covered above).
+  const normal = stubFetch({
+    "data/v2/manifest.json": json(manifest(2)),
+    "data/v2/14.json": json(prefFile(2)),
+  });
+  assert.equal((await fetchValidatedPrefecture(pref, normal.fetchFn)).plan.generation, "v2");
+});
+
+test("data manifest trusts one metadata snapshot and only fetch rejection means offline", async () => {
+  for (const value of [null, undefined, false]) {
+    const { fetchFn, urls } = stubFetch({ "data/v2/manifest.json": () => value });
+    await assert.rejects(fetchDataManifest(fetchFn), /不正/);
+    assert.deepEqual(urls, ["data/v2/manifest.json"]);
+  }
+  for (const load of [
+    (fetchFn) => fetchValidatedPrefecture(pref, fetchFn),
+    fetchDataManifest,
+  ]) {
+    for (const initialOK of [false, true]) {
+      const response = Response.json(manifest(2));
+      let reads = 0;
+      Object.defineProperty(response, "ok", { get() {
+        reads++;
+        if (reads === 1) return initialOK;
+        throw new Error("metadata must not be read twice");
+      } });
+      const { fetchFn, urls } = stubFetch({
+        "data/v2/manifest.json": () => response,
+        "data/v2/14.json": json(prefFile(2)),
+      });
+      if (initialOK) await assert.doesNotReject(load(fetchFn));
+      else {
+        await assert.rejects(load(fetchFn), /不正/);
+        assert.deepEqual(urls, ["data/v2/manifest.json"]);
+      }
+      assert.equal(reads, 1);
+    }
+  }
+  const offline = stubFetch({
+    "data/v2/manifest.json": new Error("offline"),
+    "data/manifest.json": json(manifest(1)),
+  });
+  assert.equal((await fetchDataManifest(offline.fetchFn)).generation, "legacy");
+});
+
+test("bounded reader consumes one stream, cancels excess and never buffers adapters", async () => {
+  const bytes = new Uint8Array([1, 2, 3, 4]);
+  let cancelled = 0;
+  const body = new ReadableStream({
+    start(controller) { controller.enqueue(bytes); },
+    cancel() { cancelled++; return new Promise(() => {}); },
+  });
+  const response = new Response(body);
+  response.clone = () => assert.fail("must not tee");
+  await assert.rejects(readBoundedResponseBytes(response, 3), /上限/);
+  assert.equal(cancelled, 1);
+  assert.equal(body.locked, false);
+  const good = new Response(bytes);
+  good.clone = response.clone;
+  assert.deepEqual(await readBoundedResponseBytes(good, 4), bytes);
+  assert.equal(good.bodyUsed, true);
+  assert.deepEqual(await readBoundedResponseBytes(new Response(null), 4), new Uint8Array());
+  await assert.rejects(readBoundedResponseBytes({
+    arrayBuffer: () => assert.fail("must not allocate an unbounded body"),
+  }, 4), /ストリーム/);
 });

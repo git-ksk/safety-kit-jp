@@ -698,7 +698,7 @@ test("forced refresh bypasses caches, validates before replacing saved data", ()
     logic.indexOf("export async function fetchDataManifest"),
   );
   assert.ok(fetchValidated.includes("validatePrefectureRefresh(manifest, pref, data)"));
-  assert.ok(fetchValidated.includes("manifestRes.status === 404"));
+  assert.ok(fetchValidated.includes("!meta.redirected && meta.status === 404"));
   // Same for the normal load path: a corrupt response must not
   // overwrite the good on-device copy, and saved copies of both
   // generations are read before any download.
@@ -1817,4 +1817,43 @@ test("PWA current scripts inventory direct storage writes (Q-09)", () => {
   const app = readPublic("app.js");
   assert.match(app, /localStorage\.setItem\(PREF_KEY,\s*pref\.code\)/);
   assert.match(app, /localStorage\.setItem\(TYPE_KEY,\s*els\.disasterType\.value\)/);
+});
+
+test("app fetch paths validate response metadata before trusting it (Q-09 slice 35)", () => {
+  const app = readPublic("app.js");
+  // Pet overlay (same-origin): contradictory/redirected is refused.
+  assert.ok(app.includes("readResponseMetadata(res)"));
+  assert.ok(app.includes("!petMeta || petMeta.redirected"));
+  // Geocode (external): contradictory metadata is an error, not results.
+  assert.ok(app.includes("readResponseMetadata(res);\n      if (!geoMeta)"));
+  // Hazard tile: only a genuine unredirected 404 means no-tile;
+  // contradictory metadata is a layer error, never "not colored".
+  assert.ok(app.includes("tileMeta.status === 404 && !tileMeta.redirected"));
+  assert.ok(!app.includes("res.status === 404"));
+});
+
+test("pet/geocode/hazard bodies are read with byte caps (Q-09 slice 38)", () => {
+  const app = readPublic("app.js");
+  assert.ok(app.includes("readBoundedResponseBytes(res, MAX_PET_STATUS_BYTES)"));
+  assert.ok(app.includes("readBoundedResponseBytes(petRes, MAX_PET_STATUS_BYTES)"));
+  assert.ok(app.includes("readBoundedResponseBytes(res, MAX_GEOCODE_BYTES)"));
+  assert.ok(app.includes("readBoundedResponseBytes(res, MAX_HAZARD_TILE_BYTES)"));
+  assert.ok(!app.includes("res.blob()"));
+});
+
+test("only a complete pet response can generate a Cache.put candidate", () => {
+  const app = readPublic("app.js");
+  for (const [start, end] of [
+    ["async function loadPetDataOnce(", "async function reconfirmLegacyWithdrawal("],
+    ["async function onForceRefresh(", "async function onGeocode("],
+  ]) {
+    const path = app.slice(app.indexOf(start), app.indexOf(end));
+    assert.match(path, /petMeta.status !== 200/);
+    assert.ok(path.indexOf("petMeta.status !== 200") < path.indexOf("readBoundedResponseBytes("));
+    assert.ok(path.indexOf("parsePetStatusOverlay(") < path.indexOf("petResponseForCache("));
+  }
+  const helper = app.slice(app.indexOf("function petResponseForCache("),app.indexOf("async function loadPetDataOnce("));
+  assert.match(helper, /get\?\.\("vary"\)/);
+  assert.match(helper, /headers.set\("vary", vary\)/);
+  assert.doesNotMatch(helper, /headers\.(?:set|append)\("content-(?:length|encoding)"/i);
 });

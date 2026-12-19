@@ -8,26 +8,30 @@ const source = readFileSync(new URL("../public/service-worker.js", import.meta.u
 const scope = "https://example.invalid/safety-kit-jp/pwa/";
 const absolute = (path) => new URL(path, scope).href;
 
-function boot(fetch) {
-  const handlers = new Map(), storage = new Map(), writes = [];
+function boot(fetch, { storage = new Map(), worker = source, failPut = null } = {}) {
+  const handlers = new Map(), writes = [];
   let skipped = 0;
   const entries = (name) => {
     if (!storage.has(name)) storage.set(name, new Map());
     return storage.get(name);
   };
   const key = (request) => typeof request === "string" ? request : request.url;
-  runInNewContext(source, {
+  runInNewContext(worker, {
     URL, fetch,
     self: {
       location: { origin: new URL(scope).origin },
       registration: { scope },
       addEventListener: (type, callback) => handlers.set(type, callback),
       skipWaiting: async () => { skipped++; },
+      clients: { claim: async () => {} },
     },
     caches: {
+      keys: async () => [...storage.keys()],
+      delete: async (name) => storage.delete(name),
       match: async (request, { cacheName }) => storage.get(cacheName)?.get(key(request))?.clone(),
       open: async (name) => ({
         put: async (request, response) => {
+          if (key(request) === failPut) throw new Error("cache write unavailable");
           writes.push([name, key(request)]);
           entries(name).set(key(request), response.clone());
         },
@@ -142,4 +146,36 @@ test("v2 generation data gets the same data-cache treatment, never shell treatme
   assert.equal(await (await get(v2Url)).text(), good);
   assert.deepEqual(requested, [freshUrl, absolute("data/v2/01.json")]);
   assert.deepEqual(sw.writes, []);
+});
+
+test("interrupted shell upgrade neither rewrites the installed shell nor removes saved data", async () => {
+  const previous = "safety-kit-jp-shell-v48";
+  assert.notEqual(SHELL_CACHE, previous);
+  const network = async (url) => shellResponse(url, null);
+  const failed = boot(network, { failPut: absolute("logic.js") });
+  const offlinePage = '<!doctype html><button id="search">old</button>';
+  failed.entries(previous).set(scope, new Response(offlinePage));
+  failed.entries(previous).set(absolute("app.js"), new Response("old app JS"));
+  failed.entries(previous).set(absolute("logic.js"), new Response("old logic JS"));
+  const saved = absolute("data/14.json");
+  failed.entries(DATA_CACHE).set(saved, new Response('{"saved":true}'));
+  const old = boot(async () => { throw new Error("offline"); }, {
+    storage: failed.storage,
+    worker: source.replace(SHELL_CACHE, previous),
+  });
+  await assert.rejects(failed.event("install"), /cache write unavailable/);
+  assert.equal(failed.skipped(), 0);
+  assert.ok(failed.writes.some(([name]) => name === SHELL_CACHE));
+  const get = (sw, url) => sw.event("fetch", { request: new Request(url) });
+  assert.equal(await (await get(old, scope)).text(), offlinePage);
+  assert.equal(await (await get(old, absolute("app.js"))).text(), "old app JS");
+  assert.equal(await (await get(old, absolute("logic.js"))).text(), "old logic JS");
+  assert.equal(await (await get(old, saved)).text(), '{"saved":true}');
+  const next = boot(network, { storage: failed.storage });
+  await next.event("install");
+  await next.event("activate");
+  assert.equal(next.skipped(), 1);
+  assert.ok(!next.storage.has(previous));
+  assert.equal(await (await get(next, absolute("logic.js"))).text(), "const good = true;");
+  assert.equal(await (await get(next, saved)).text(), '{"saved":true}');
 });

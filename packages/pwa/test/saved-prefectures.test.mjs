@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DATA_CACHE, PREFECTURES, readPrefectureStorage, selectSavedPrefecture, fetchValidatedPrefecture, saveRefreshedPrefecture, savedPrefectureBundlePath, assertRefreshNotRolledBack, assertV2OfferStillCurrent, refreshPlan } from "../public/logic.js";
+import { DATA_CACHE, MAX_PREFECTURE_BYTES, PREFECTURES, readPrefectureStorage, selectSavedPrefecture, fetchValidatedPrefecture, saveRefreshedPrefecture, savedPrefectureBundlePath, assertRefreshNotRolledBack, assertV2OfferStillCurrent, refreshPlan } from "../public/logic.js";
 
 const pref = PREFECTURES[0];
 const v2Path = `data/v2/${pref.code}.json`;
@@ -143,9 +143,9 @@ test("server failure is not evidence of v2 withdrawal", async () => {
 
 const fixture = (file) => ({
   plan: refreshPlan(pref.code, "legacy"),
-  manifestRes: Response.json({ source: { attribution: "試験" },
-    retrievedAt: file.retrievedAt, prefectureCounts: { [pref.name]: file.rows.length } }),
-  prefRes: Response.json(file),
+  manifest: { source: { attribution: "試験" },
+    retrievedAt: file.retrievedAt, prefectureCounts: { [pref.name]: file.rows.length } },
+  prefBytes: new TextEncoder().encode(JSON.stringify(file)),
 });
 
 test("failed atomic put cannot delete another tab's successful save or old-shell keys", async () => {
@@ -198,7 +198,7 @@ test("cached bundle is authoritative; invalid or unreadable never falls back to 
 });
 test("preparation failure never calls Cache.put", async () => {
   const candidate = fixture(savedLegacy);
-  candidate.prefRes = new Response("bad");
+  candidate.prefBytes = new TextEncoder().encode("bad");
   await assert.rejects(saveRefreshedPrefecture({
     put: () => assert.fail("must validate complete body before writing"),
   }, pref, candidate), SyntaxError);
@@ -226,7 +226,9 @@ test("a v2 response acquired before a legacy withdrawal cannot be committed late
 test("an unreadable bundle body is distinct from a readable damaged bundle", async () => {
   const result = { plan: refreshPlan(pref.code,"legacy"),
     data: { retrievedAt: savedLegacy.retrievedAt, records: [] } };
-  const unreadable = { ok:true, text:async()=>{throw new Error("body I/O");} };
+  const unreadable = new Response(new ReadableStream({
+    start(controller) { controller.error(new Error("body I/O")); },
+  }));
   await assert.rejects(assertRefreshNotRolledBack(pref,result,async()=>unreadable), /更新を中止/);
   const entries = new Map([[bundlePath,new Response("truncated JSON")]]);
   const match = async (path)=>entries.get(path)?.clone();
@@ -245,7 +247,7 @@ test("v2 stores and verifies the original bytes in the same bundle", async () =>
     prefectureSha256:{[pref.code]:sha} };
   const entries = new Map();
   const cache = {put:async(path,value)=>entries.set(path,value), match:async(path)=>entries.get(path)?.clone()};
-  await saveRefreshedPrefecture(cache, pref, {plan, manifestRes:Response.json(manifest), prefRes:new Response(bytes)});
+  await saveRefreshedPrefecture(cache, pref, {plan, manifest, prefBytes:bytes});
   assert.equal(entries.size,1);
   const stored = await entries.get(bundlePath).clone().json();
   assert.equal(stored.body,raw);
@@ -254,4 +256,76 @@ test("v2 stores and verifies the original bytes in the same bundle", async () =>
   entries.set(bundlePath, Response.json(stored));
   entries.set(legacyPath,Response.json(savedLegacy));
   assert.deepEqual(await selectSavedPrefecture(pref,cache.match),{state:"unknown"});
+});
+
+test("contradictory cached metadata is unknown, never a usable saved copy (Q-09 slice 36)", async () => {
+  const fake = (meta, body) => ({
+    ...meta,
+    clone() { return this; },
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  });
+  // Bundle entry with ok=true on an error status: authoritative but
+  // unusable -> unknown, and the legacy copy is not resurrected.
+  const bundle = fake(
+    { ok: true, status: 500, redirected: false, type: "basic" },
+    { schema: 1, code: pref.code, generation: "legacy", manifest: {}, body: "{}" },
+  );
+  assert.deepEqual(
+    await selectSavedPrefecture(pref, async (path) =>
+      path === bundlePath ? bundle : Response.json(savedLegacy)),
+    { state: "unknown" },
+  );
+  // Legacy entry with contradictory metadata: unusable, not saved.
+  const legacy = fake(
+    { ok: true, status: 404, redirected: false, type: "basic" },
+    savedLegacy,
+  );
+  assert.deepEqual(
+    await selectSavedPrefecture(pref, async (path) =>
+      path === legacyPath ? legacy : undefined),
+    { state: "unknown" },
+  );
+  // Genuine saved copies still read as before (covered above, and):
+  assert.equal(
+    (await selectSavedPrefecture(pref, async (path) =>
+      path === legacyPath ? Response.json(savedLegacy) : undefined)).state,
+    "saved",
+  );
+});
+
+test("oversized cached bundle is unknown, not parsed unbounded (Q-09 slice 38)", async () => {
+  const huge = new Response("{}", {
+    headers: { "content-length": String(64 * 1024 * 1024) },
+  });
+  assert.deepEqual(
+    await selectSavedPrefecture(pref, async (path) =>
+      path === bundlePath ? huge : Response.json(savedLegacy)),
+    { state: "unknown" },
+  );
+});
+
+test("unreadable legacy cache metadata cannot be skipped during freshness comparison", async () => {
+  const candidate = { plan: refreshPlan(pref.code, "legacy"),
+    data: { retrievedAt: savedLegacy.retrievedAt, records: [] } };
+  for (const entry of [
+    { ok: true, status: 503 },
+    { ok: true, status: 200, redirected: true },
+    { status: 200, get ok() { throw new Error("unknown"); } },
+  ]) {
+    await assert.rejects(assertRefreshNotRolledBack(pref, candidate, async (path) =>
+      path === legacyPath ? entry : undefined), /状態が不明.*更新を中止/);
+  }
+  await assert.doesNotReject(assertRefreshNotRolledBack(pref, candidate, async (path) =>
+    path === legacyPath ? new Response(null, {status: 404}) : undefined));
+});
+
+test("serialized bundle beyond the read cap cannot overwrite the saved copy", async () => {
+  const padding = "\\".repeat(MAX_PREFECTURE_BYTES / 2 - 256);
+  const candidate = fixture({ ...savedLegacy, padding });
+  assert.ok(candidate.prefBytes.byteLength < MAX_PREFECTURE_BYTES);
+  candidate.manifest.padding = "x".repeat(2048);
+  await assert.rejects(saveRefreshedPrefecture({
+    put: () => assert.fail("over-limit bundle must not enter Cache Storage"),
+  }, pref, candidate), /保存済み県データの上限/);
 });
