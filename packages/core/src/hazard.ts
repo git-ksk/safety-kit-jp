@@ -1,5 +1,6 @@
 import { inflateSync } from "node:zlib";
 import {
+  cancelResponseBody,
   err,
   isOptionsObject,
   isTimeoutError,
@@ -1200,6 +1201,7 @@ export async function getHazardAt(
       if (res.redirected) {
         // As in fetchText: never accept (or cache as no-tile) a
         // body an injected fetchFn obtained by following a 3xx.
+        cancelResponseBody(res);
         return {
           ...base,
           status: "error",
@@ -1207,11 +1209,13 @@ export async function getHazardAt(
         };
       }
       if (res.status === 404) {
+        cancelResponseBody(res);
         const entry: HazardTileCacheEntry = { kind: "no-tile", fetchedAtMs };
         cache?.set(cacheKey, entry);
         return fromEntry(entry, false);
       }
       if (!res.ok) {
+        cancelResponseBody(res);
         return { ...base, status: "error", error: `HTTP ${res.status}` };
       }
       let bytes: Uint8Array;

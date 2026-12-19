@@ -445,6 +445,21 @@ export async function readResponseBytes(
   return out;
 }
 
+/**
+ * Best-effort cancellation of a response body that will not be read
+ * (refused redirect, HTTP error): releases the connection promptly
+ * instead of leaving an unread stream to the garbage collector in a
+ * long-lived watcher/MCP process. Never throws, whatever an injected
+ * fetchFn handed back.
+ */
+export function cancelResponseBody(res: Response): void {
+  try {
+    void Promise.resolve(res.body?.cancel()).catch(() => undefined);
+  } catch {
+    // A malformed body object must not mask the refusal itself.
+  }
+}
+
 export async function fetchText(
   url: string,
   fetchFn: FetchFn,
@@ -491,6 +506,7 @@ export async function fetchText(
     // redirect:"error" above makes the real fetch reject; an
     // injected fetchFn that ignores it and follows a 3xx must not
     // pass another origin's body off under this URL's attribution.
+    cancelResponseBody(res);
     return err(
       "network",
       `refused redirected response fetching ${diagnosticUrl}`,
@@ -498,6 +514,7 @@ export async function fetchText(
     );
   }
   if (!res.ok) {
+    cancelResponseBody(res);
     return err("http", `HTTP ${res.status} fetching ${diagnosticUrl}`, attemptSource);
   }
   try {

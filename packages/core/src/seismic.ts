@@ -1,4 +1,5 @@
 import {
+  cancelResponseBody,
   err,
   isOptionsObject,
   isTimeoutError,
@@ -512,6 +513,7 @@ export async function getSeismicHazard(
   if (res.redirected) {
     // As in fetchText: a body obtained by following a 3xx is not
     // J-SHIS data, whatever its error code claims.
+    cancelResponseBody(res);
     return err(
       "network",
       "refused redirected response fetching J-SHIS meshinfo",
