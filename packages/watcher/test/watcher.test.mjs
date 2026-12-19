@@ -10660,3 +10660,34 @@ test("state file save refuses unknown fields so secrets cannot persist (Q-09)", 
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("pending queue save refuses unknown nested fields (Q-09)", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "skj-state-"));
+  try {
+    const path = join(dir, "state.json");
+    const base = { ...snapshotState([], []), pending: [pendingEntry()] };
+    // A known-shape pending entry still saves as before.
+    assert.equal((await saveStateFile(path, base)).ok, true);
+    const secret = "https://hooks.example.invalid/SECRET";
+    const entry = base.pending[0];
+    for (const badEntry of [
+      { ...entry, webhookUrl: secret },
+      { ...entry, event: { ...entry.event, webhookUrl: secret } },
+      {
+        ...entry,
+        event: {
+          ...entry.event,
+          source: { ...entry.event.source, webhookUrl: secret },
+        },
+      },
+    ]) {
+      const res = await saveStateFile(path, { ...base, pending: [badEntry] });
+      assert.equal(res.ok, false);
+      assert.equal(res.error.kind, "invalid-input");
+      assert.ok(!res.error.message.includes(secret));
+      assert.ok(!(await readFile(path, "utf8")).includes(secret));
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
