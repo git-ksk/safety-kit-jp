@@ -10,28 +10,26 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 
 ### 追加
 
-- Q-09スライス9: PWAのWebストレージ書き込みを棚卸し固定。
-  localStorageは都道府県・災害種別の2キーのみで、座標・住所・
-  検索語は保存されず、sessionStorage・IndexedDB・cookieは
-  不使用であることを回帰試験。本番コードは不変。
+- Q-09スライス9: PWAの現行3スクリプトで都道府県・災害種別の
+  直接localStorage書き込みのキーと値の式を静的確認。
+  sessionStorage・IndexedDB・cookieへの特定の直接参照も検査する。
+  間接アクセスや実ブラウザの計測は対象外。本番コードは不変。
 
 - Q-09スライス8: 標高（GSI）・地震ハザード確率（J-SHIS）の
-  取得エラーから正確な座標を除外。標高は住所ジオコーディングと
-  同じく座標入りURLを伏せ、J-SHISは例外文を転記しない
-  （容量超過の数値文言・timeout文言・出典URLは従来どおり）。
+  エラーから座標を除外。座標入りURL、未検証の例外・応答文言を
+  転記せず、HTTPステータス、内部で判定した容量超過、タイムアウト、
+  取得試行時刻、座標を含まない出典URLは維持。成功時の座標も維持。
 
 - Q-09スライス7: HTTP通知sink（ntfy/Discord/Slack）のfetch例外文を
   エラーへ転記しないよう統一。例外文に資格情報URL（webhook/topic）が
   埋まるfetch実装・プロキシでも、ログと未達キューのlastError
-  （状態ファイルへ保存）へ秘密が残らない。timeout分類のみ保持し、
+  （状態ファイルへ保存）へ秘密が残らない。TimeoutErrorのみ
+  タイムアウトと表示し、AbortErrorは一般の通信失敗とする。
   HTTPステータス・リダイレクト拒否・通常配送は従来どおり。
 
-- Q-09スライス6: `.github/workflows` 配下を棚卸しして回帰固定。
-  新規ワークフローはトークン権限のレビューなしに追加できず、
-  全ワークフローでトップレベルpermissionsちょうど1件、
-  ジョブ単位の上書きと `*-all`、書込トークンで未信頼コードを
-  動かすトリガーを禁止。checkoutはpersist-credentials無効、
-  secrets参照はdata-updateの `github.token` 1件のみ。
+- Q-09スライス6: `.github/workflows` 配下の現行ファイル名と、
+  静的テキスト検査で認識するpermissions・書込トリガー・checkoutの
+  persist-credentials・secrets参照を照合。YAMLの意味解析ではない。
   本番コードは不変。
 
 - Q-09スライス5: `redirect:"error"` を無視して3xxを追った注入

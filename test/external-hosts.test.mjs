@@ -58,19 +58,14 @@ function scannedFiles() {
     .filter((entry) => entry.isDirectory())
     .map((entry) => entry.name);
   const dirs = [
-    ...packages.map((name) => join(root, "packages", name, "src")),
+    ...packages.filter((name) => name !== "pwa")
+      .map((name) => join(root, "packages", name, "src")),
     join(root, "packages/pwa/public"),
     join(root, "packages/pwa/scripts"),
     join(root, "packages/data/scripts"),
     join(root, "scripts"),
   ];
-  return dirs.flatMap((dir) => {
-    try {
-      return filesUnder(dir);
-    } catch {
-      return [];
-    }
-  });
+  return dirs.flatMap(filesUnder);
 }
 
 test("literal external hosts in shipped code match the allowlist", () => {

@@ -544,6 +544,12 @@ test("sink failures are values and never leak the target URL", async () => {
   assert.match(res4.error, /request failed: timeout$/);
   assert.doesNotMatch(res4.error, /SECRET-TOPIC/);
 
+  // Cancellation alone is not evidence of a deadline.
+  const aborted = createNtfySink("https://ntfy.example.invalid/SECRET-TOPIC", {
+    fetchFn: async () => { throw new DOMException("request aborted", "AbortError"); },
+  }).data;
+  assert.deepEqual(await aborted.send(event), { ok: false, error: "ntfy request failed" });
+
   // Invalid targets are rejected at construction, fail-closed.
   assert.equal(createNtfySink("not-a-url").ok, false);
   assert.equal(createDiscordSink("ftp://example.invalid/x").ok, false);

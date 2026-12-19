@@ -385,6 +385,17 @@ export function isTimeoutError(e: unknown): boolean {
  */
 export const MAX_TEXT_RESPONSE_BYTES = 16 * 1024 * 1024;
 
+/** Internal byte-limit failure; never inferred from exception text. */
+export class ResponseByteLimitError extends Error {
+  constructor(maxBytes: number, declaredBytes?: number) {
+    super(
+      declaredBytes === undefined
+        ? `response body exceeded ${maxBytes} bytes`
+        : `response body exceeded ${maxBytes} bytes (declared content-length ${declaredBytes})`,
+    );
+  }
+}
+
 /**
  * Read a response body with a hard byte cap, streaming so an oversized
  * body is rejected (and the stream cancelled) without first buffering
@@ -401,16 +412,14 @@ export async function readResponseBytes(
   const declared = Number(res.headers?.get?.("content-length"));
   if (Number.isFinite(declared) && declared > maxBytes) {
     await res.body?.cancel().catch(() => undefined);
-    throw new Error(
-      `response body exceeded ${maxBytes} bytes (declared content-length ${declared})`,
-    );
+    throw new ResponseByteLimitError(maxBytes, declared);
   }
   if (!res.body) {
     // No readable stream (e.g. a hand-built mock): fall back to
     // arrayBuffer(), still enforcing the cap on what arrived.
     const bytes = new Uint8Array(await res.arrayBuffer());
     if (bytes.byteLength > maxBytes) {
-      throw new Error(`response body exceeded ${maxBytes} bytes`);
+      throw new ResponseByteLimitError(maxBytes);
     }
     return bytes;
   }
@@ -423,7 +432,7 @@ export async function readResponseBytes(
     total += value.byteLength;
     if (total > maxBytes) {
       await reader.cancel().catch(() => undefined);
-      throw new Error(`response body exceeded ${maxBytes} bytes`);
+      throw new ResponseByteLimitError(maxBytes);
     }
     chunks.push(value);
   }
@@ -440,14 +449,17 @@ export async function fetchText(
   url: string,
   fetchFn: FetchFn,
   timeoutMs?: number,
+  /** Query-free attribution for a sensitive request; suppresses opaque error text. */
+  safeDiagnosticUrl?: string,
 ): Promise<Result<string>> {
+  const diagnosticUrl = safeDiagnosticUrl ?? url;
   const timeout = resolveTimeoutMs(timeoutMs);
   if (!timeout.ok) return timeout;
   // Attempt time: carried on error results so presenters can show
   // when retrieval was tried. The source name is filled in by the
   // caller via withErrorSource (fetchText only knows the URL).
   const attemptedAt = new Date().toISOString();
-  const attemptSource = { name: "", url, retrievedAt: attemptedAt };
+  const attemptSource = { name: "", url: diagnosticUrl, retrievedAt: attemptedAt };
   let res: Response;
   try {
     res = await fetchFn(url, {
@@ -464,13 +476,14 @@ export async function fetchText(
     if (isTimeoutError(e)) {
       return err(
         "network",
-        `timed out after ${timeout.data}ms fetching ${url}`,
+        `timed out after ${timeout.data}ms fetching ${diagnosticUrl}`,
         attemptSource,
       );
     }
     return err(
       "network",
-      `failed to fetch ${url}: ${(e as Error).message}`,
+      `failed to fetch ${diagnosticUrl}` +
+        (safeDiagnosticUrl === undefined ? `: ${(e as Error)?.message}` : ""),
       attemptSource,
     );
   }
@@ -480,32 +493,35 @@ export async function fetchText(
     // pass another origin's body off under this URL's attribution.
     return err(
       "network",
-      `refused redirected response fetching ${url}`,
+      `refused redirected response fetching ${diagnosticUrl}`,
       attemptSource,
     );
   }
   if (!res.ok) {
-    return err("http", `HTTP ${res.status} fetching ${url}`, attemptSource);
+    return err("http", `HTTP ${res.status} fetching ${diagnosticUrl}`, attemptSource);
   }
   try {
     const bytes = await readResponseBytes(res, MAX_TEXT_RESPONSE_BYTES);
     const text = new TextDecoder().decode(bytes);
     return ok(text, {
       name: "",
-      url,
+      url: diagnosticUrl,
       retrievedAt: new Date().toISOString(),
     });
   } catch (e) {
     if (isTimeoutError(e)) {
       return err(
         "network",
-        `timed out after ${timeout.data}ms reading body of ${url}`,
+        `timed out after ${timeout.data}ms reading body of ${diagnosticUrl}`,
         attemptSource,
       );
     }
     return err(
       "network",
-      `failed to read body of ${url}: ${(e as Error).message}`,
+      `failed to read body of ${diagnosticUrl}` +
+        (e instanceof ResponseByteLimitError || safeDiagnosticUrl === undefined
+          ? `: ${(e as Error)?.message}`
+          : ""),
       attemptSource,
     );
   }

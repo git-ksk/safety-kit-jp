@@ -702,7 +702,7 @@ async function postToSink(
     // network failures.
     const name = (e as Error)?.name;
     return sinkErr(
-      name === "TimeoutError" || name === "AbortError"
+      name === "TimeoutError"
         ? `${label} request failed: timeout`
         : `${label} request failed`,
     );

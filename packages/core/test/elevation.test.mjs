@@ -45,7 +45,7 @@ test('parseElevationResponse: "-----" is explicit not-found, never 0m', () => {
   );
   assert.equal(res.ok, false);
   assert.equal(res.error.kind, "not-found");
-  assert.match(res.error.message, /unknown, not 0m/);
+  assert.equal(res.error.message, 'no elevation data: GSI returned "-----" (sea or outside coverage); elevation is unknown, not 0m');
   assert.equal(res.data, undefined);
 });
 
@@ -243,4 +243,29 @@ test("getElevation errors never carry the exact coordinates", async () => {
   assert.match(http.error.message, /HTTP 503/);
   assert.ok(!http.error.message.includes("35.4657123"), http.error.message);
   assert.ok(!http.error.message.includes("139.6223456"), http.error.message);
+});
+
+test("getElevation reports request failure categories without opaque diagnostic details", async () => {
+  const point = { lat: 35.5, lon: 139.5 };
+  const options = { timeoutMs: 25 };
+  const endpoint = GSI_ELEVATION_URL;
+  const cases = [
+    [async () => { throw new Error("transport diagnostic"); },
+      "network", `failed to fetch ${endpoint}`],
+    [async () => new Response(new ReadableStream({
+      start(controller) { controller.error(new Error("body read diagnostic")); },
+    })), "network", `failed to read body of ${endpoint}`],
+    [async () => { throw new DOMException("transport diagnostic", "TimeoutError"); },
+      "network", `timed out after 25ms fetching ${endpoint}`],
+    [async () => new Response("nope", { status: 503 }), "http", `HTTP 503 fetching ${endpoint}`],
+    [async () => new Response("oversized", { headers: { "content-length": "20000000" } }),
+      "network", `failed to read body of ${endpoint}: response body exceeded 16777216 bytes (declared content-length 20000000)`],
+  ];
+  for (const [fetchFn, kind, message] of cases) {
+    const res = await getElevation(point, { ...options, fetchFn });
+    assert.equal(res.ok, false);
+    assert.deepEqual(res.error, { kind, message });
+    assert.equal(res.source.url, endpoint);
+    assert.ok(Number.isFinite(Date.parse(res.source.retrievedAt)));
+  }
 });

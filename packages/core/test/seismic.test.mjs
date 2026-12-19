@@ -103,7 +103,7 @@ test("other Error bodies are http errors carrying the upstream code", () => {
   );
   assert.equal(res.ok, false);
   assert.equal(res.error.kind, "http");
-  assert.match(res.error.message, /INVALID_REQUEST/);
+  assert.equal(res.error.message, "J-SHIS meshinfo error (HTTP 400) INVALID_REQUEST");
   const unavailable = parse("Service Unavailable", 503);
   assert.equal(unavailable.ok, false);
   assert.equal(unavailable.error.kind, "http");
@@ -282,7 +282,7 @@ test("getSeismicHazard fails closed on network, HTTP, and no-data responses", as
   );
   assert.equal(sea.ok, false);
   assert.equal(sea.error.kind, "not-found");
-  assert.match(sea.error.message, /not 0%/);
+  assert.equal(sea.error.message, "no J-SHIS seismic hazard data: NOT_FOUND; probability is unknown, not 0%");
 });
 
 test("getSeismicHazard rejects a non-function fetchFn as invalid-input", async () => {
@@ -307,4 +307,44 @@ test("getSeismicHazard errors never carry the exact coordinates", async () => {
   assert.ok(!res.error.message.includes("35.4657123"), res.error.message);
   assert.ok(!res.error.message.includes("139.6223456"), res.error.message);
   assert.ok(!res.source.url.includes("position="), res.source.url);
+});
+
+test("getSeismicHazard distinguishes an opaque body failure, deadline and actual byte limit", async () => {
+  const point = { lat: 35.5, lon: 139.5 };
+  const bodyFailure = (e) => new Response(new ReadableStream({
+    start(controller) { controller.error(e); },
+  }));
+  const cases = [
+    [async () => bodyFailure(new Error("body reader stopped")),
+      "failed to read body of J-SHIS meshinfo"],
+    [async () => bodyFailure({ message: 123 }),
+      "failed to read body of J-SHIS meshinfo"],
+    [async () => bodyFailure(new DOMException("reader stopped", "TimeoutError")),
+      "timed out after 25ms reading body of J-SHIS meshinfo"],
+    [async () => new Response("oversized", { headers: { "content-length": "5000000" } }),
+      "failed to read body of J-SHIS meshinfo: response body exceeded 4194304 bytes (declared content-length 5000000)"],
+  ];
+  for (const [fetchFn, message] of cases) {
+    const res = await getSeismicHazard(point, { fetchFn, timeoutMs: 25 });
+    assert.equal(res.ok, false);
+    assert.deepEqual(res.error, { kind: "network", message });
+    assert.equal(new URL(res.source.url).search, "");
+    assert.ok(Number.isFinite(Date.parse(res.source.retrievedAt)));
+  }
+});
+
+test("J-SHIS parser uses stable diagnostics for unknown upstream responses", () => {
+  const cases = [
+    ["invalid JSON", 200, "parse", "failed to parse J-SHIS meshinfo JSON"],
+    [JSON.stringify({ status: "Unknown" }), 200, "parse", 'J-SHIS meshinfo status was not "Success"'],
+    [JSON.stringify({ status: "Error", error: { code: "UNKNOWN", message: "upstream diagnostic" } }),
+      502, "http", "J-SHIS meshinfo error (HTTP 502)"],
+    [JSON.stringify({ status: "Success", features: [] }), 200, "not-found",
+      "no J-SHIS seismic hazard data: response had no features; probability is unknown, not 0%"],
+  ];
+  for (const [payload, status, kind, message] of cases) {
+    const res = parse(payload, status);
+    assert.equal(res.ok, false);
+    assert.deepEqual(res.error, { kind, message });
+  }
 });

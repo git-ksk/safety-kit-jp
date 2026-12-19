@@ -4,6 +4,7 @@ import {
   isTimeoutError,
   ok,
   readResponseBytes,
+  ResponseByteLimitError,
   resolveTimeoutMs,
   USER_AGENT,
   type FetchFn,
@@ -244,13 +245,13 @@ export function parseSeismicHazardResponse(
   let doc: unknown;
   try {
     doc = JSON.parse(jsonText);
-  } catch (e) {
+  } catch {
     if (httpStatus !== 200) {
       return fail("http", `HTTP ${httpStatus} fetching J-SHIS meshinfo`);
     }
     return fail(
       "parse",
-      `failed to parse J-SHIS meshinfo JSON: ${(e as Error).message}`,
+      "failed to parse J-SHIS meshinfo JSON",
     );
   }
   if (!isRecord(doc)) {
@@ -259,20 +260,16 @@ export function parseSeismicHazardResponse(
 
   if (doc.status === "Error") {
     const error = isRecord(doc.error) ? doc.error : {};
-    const code = typeof error.code === "string" ? error.code : "UNKNOWN";
-    const message =
-      typeof error.message === "string" ? error.message : "(no message)";
-    if (code === "NOT_FOUND") {
+    if (error.code === "NOT_FOUND") {
       return fail(
         "not-found",
-        `no J-SHIS seismic hazard data for (${lat}, ${lon}): ` +
-          `${code}: ${message}; probability is unknown, not 0%`,
+        "no J-SHIS seismic hazard data: NOT_FOUND; probability is unknown, not 0%",
       );
     }
-    return fail(
-      "http",
-      `J-SHIS meshinfo error (HTTP ${httpStatus}) ${code}: ${message}`,
-    );
+    // The upstream message and unknown error codes are opaque and may
+    // echo request input. Keep the known code and numeric HTTP status only.
+    const code = error.code === "INVALID_REQUEST" ? " INVALID_REQUEST" : "";
+    return fail("http", `J-SHIS meshinfo error (HTTP ${httpStatus})${code}`);
   }
   if (httpStatus !== 200) {
     return fail("http", `HTTP ${httpStatus} fetching J-SHIS meshinfo`);
@@ -280,7 +277,7 @@ export function parseSeismicHazardResponse(
   if (doc.status !== "Success") {
     return fail(
       "parse",
-      `J-SHIS meshinfo status was not "Success": ${JSON.stringify(doc.status)}`,
+      'J-SHIS meshinfo status was not "Success"',
     );
   }
 
@@ -288,7 +285,7 @@ export function parseSeismicHazardResponse(
   if (!Array.isArray(features) || features.length === 0) {
     return fail(
       "not-found",
-      `no J-SHIS seismic hazard data for (${lat}, ${lon}): ` +
+      `no J-SHIS seismic hazard data: ` +
         `response had no features; probability is unknown, not 0%`,
     );
   }
@@ -296,7 +293,7 @@ export function parseSeismicHazardResponse(
     return fail(
       "parse",
       `J-SHIS meshinfo response had ${features.length} features for a ` +
-        `point query; refusing to guess which mesh contains (${lat}, ${lon})`,
+        `point query; refusing to guess which mesh contains the point`,
     );
   }
   const feature = features[0];
@@ -304,7 +301,7 @@ export function parseSeismicHazardResponse(
   if (!isRecord(properties)) {
     return fail(
       "not-found",
-      `no J-SHIS seismic hazard data for (${lat}, ${lon}): ` +
+      `no J-SHIS seismic hazard data: ` +
         `feature had no properties; probability is unknown, not 0%`,
     );
   }
@@ -321,7 +318,7 @@ export function parseSeismicHazardResponse(
     if (meta[key] !== expected[key]) {
       return fail(
         "parse",
-        `J-SHIS metaData.${key} was ${JSON.stringify(meta[key])}, ` +
+        `J-SHIS metaData.${key} did not match the request; ` +
           `expected ${JSON.stringify(expected[key])}; refusing mismatched data`,
       );
     }
@@ -329,8 +326,7 @@ export function parseSeismicHazardResponse(
   if (meta.meshcode !== undefined && meta.meshcode !== meshcode) {
     return fail(
       "parse",
-      `J-SHIS metaData.meshcode ${JSON.stringify(meta.meshcode)} ` +
-        `did not match properties.meshcode ${JSON.stringify(meshcode)}`,
+      "J-SHIS metaData.meshcode did not match properties.meshcode",
     );
   }
 
@@ -340,8 +336,7 @@ export function parseSeismicHazardResponse(
     if (fraction === undefined) {
       return fail(
         "parse",
-        `J-SHIS attribute ${band.attr} was not a 0-1 fraction: ` +
-          JSON.stringify(properties[band.attr]),
+        `J-SHIS attribute ${band.attr} was not a 0-1 fraction`,
       );
     }
     const prev = probabilities[probabilities.length - 1];
@@ -432,7 +427,7 @@ export async function getSeismicHazard(
     return err(
       "invalid-input",
       `lat must be a finite number in [${minLat}, ${maxLat}] ` +
-        `(J-SHIS position range), got ${lat}`,
+        `(J-SHIS position range)`,
     );
   }
   if (
@@ -444,7 +439,7 @@ export async function getSeismicHazard(
     return err(
       "invalid-input",
       `lon must be a finite number in [${minLon}, ${maxLon}] ` +
-        `(J-SHIS position range), got ${lon}`,
+        `(J-SHIS position range)`,
     );
   }
   // Only `undefined` means "omitted" (see entry validation above):
@@ -537,14 +532,12 @@ export async function getSeismicHazard(
         attemptSource,
       );
     }
-    // The byte-cap message from readResponseBytes carries only
-    // counts, so it stays; any other exception text may embed the
-    // coordinate-bearing request URL and is not echoed.
-    const detail = (e as Error)?.message ?? "";
+    // Only the byte-cap error constructed by readResponseBytes carries
+    // trusted diagnostics. Do not classify opaque errors by their text.
     return err(
       "network",
-      detail.includes("exceeded")
-        ? `failed to read body of J-SHIS meshinfo: ${detail}`
+      e instanceof ResponseByteLimitError
+        ? `failed to read body of J-SHIS meshinfo: ${e.message}`
         : "failed to read body of J-SHIS meshinfo",
       attemptSource,
     );
