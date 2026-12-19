@@ -424,6 +424,9 @@ test("numeric character references: out of range is parse error, no double decod
     csisXml(5, [{ address: "<![CDATA[神奈川県/横浜市\u0085]]>", lon: 139.62, lat: 35.46 }]),
     csisXml(5, [{ address: "神奈川県/横浜市&#x7f;", lon: 139.62, lat: 35.46 }]),
     csisXml(5, [{ address: "神奈川県/横浜市&#133;", lon: 139.62, lat: 35.46 }]),
+    // Bidi controls (slice 65), raw and as references.
+    csisXml(5, [{ address: "神奈川県/横浜市\u202e", lon: 139.62, lat: 35.46 }]),
+    csisXml(5, [{ address: "神奈川県/横浜市&#x2066;", lon: 139.62, lat: 35.46 }]),
   ]) {
     const res = parseGeocodeResponse(bad, "神奈川県横浜市", CSIS_GEOCODING_HOME_URL);
     assert.equal(res.ok, false);
@@ -451,6 +454,13 @@ test("numeric character references: out of range is parse error, no double decod
     CSIS_GEOCODING_HOME_URL,
   );
   assert.equal(nbspRes.ok, true);
+  // Zero-width joiner is not a bidi control and still parses.
+  const zwjRes = parseGeocodeResponse(
+    csisXml(5, [{ address: "神奈川県/横浜市&#x200d;/西区", lon: 139.62, lat: 35.46 }]),
+    "神奈川県横浜市西区",
+    CSIS_GEOCODING_HOME_URL,
+  );
+  assert.equal(zwjRes.ok, true);
 });
 
 test("undeclared entities and invalid references fail closed anywhere; CDATA stays literal", async () => {

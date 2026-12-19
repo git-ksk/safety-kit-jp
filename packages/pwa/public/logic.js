@@ -1299,7 +1299,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v58";
+export const SHELL_CACHE = "safety-kit-jp-shell-v59";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create
@@ -2842,7 +2842,7 @@ function validateXmlCharacterReferences(xml) {
   // 61), and U+FFFE/U+FFFF are
   // invalid XML everywhere, including CDATA: a raw ESC in an address
   // would otherwise reach the display verbatim.
-  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\ufffe\uffff]/u.test(xml)) {
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069\ufffe\uffff]/u.test(xml)) {
     throw new Error("住所検索の応答形式が不正です（制御文字が含まれています）");
   }
   xml.replace(
@@ -2854,11 +2854,14 @@ function validateXmlCharacterReferences(xml) {
       if (hex !== undefined || dec !== undefined) {
         const cp = parseInt(hex ?? dec, hex !== undefined ? 16 : 10);
         const validXmlChar =
-          cp === 0x9 || cp === 0xa || cp === 0xd ||
+          (cp === 0x9 || cp === 0xa || cp === 0xd ||
           (cp >= 0x20 && cp <= 0x7e) ||
           (cp >= 0xa0 && cp <= 0xd7ff) ||
           (cp >= 0xe000 && cp <= 0xfffd) ||
-          (cp >= 0x10000 && cp <= 0x10ffff);
+          (cp >= 0x10000 && cp <= 0x10ffff)) &&
+          cp !== 0x200e && cp !== 0x200f &&
+          !(cp >= 0x202a && cp <= 0x202e) &&
+          !(cp >= 0x2066 && cp <= 0x2069);
         if (!validXmlChar) {
           throw new Error("住所検索の応答形式が不正です（文字参照が範囲外です）");
         }
@@ -2878,11 +2881,14 @@ function decodeXmlText(value) {
         if (name !== undefined) return named[name];
         const cp = parseInt(hex ?? dec, hex !== undefined ? 16 : 10);
         const validXmlChar =
-          cp === 0x9 || cp === 0xa || cp === 0xd ||
+          (cp === 0x9 || cp === 0xa || cp === 0xd ||
           (cp >= 0x20 && cp <= 0x7e) ||
           (cp >= 0xa0 && cp <= 0xd7ff) ||
           (cp >= 0xe000 && cp <= 0xfffd) ||
-          (cp >= 0x10000 && cp <= 0x10ffff);
+          (cp >= 0x10000 && cp <= 0x10ffff)) &&
+          cp !== 0x200e && cp !== 0x200f &&
+          !(cp >= 0x202a && cp <= 0x202e) &&
+          !(cp >= 0x2066 && cp <= 0x2069);
         if (!validXmlChar) {
           throw new Error("住所検索の応答形式が不正です（文字参照が範囲外です）");
         }

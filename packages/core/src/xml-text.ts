@@ -22,6 +22,13 @@ function isValidXmlChar(cp: number): boolean {
   // rejected below, they would reach terminals and notification
   // bodies verbatim (Q-09 slice 61), so references to them fail
   // closed too. U+00A0 and above stay accepted as before.
+  // Bidi controls (LRM/RLM, embeddings, overrides, isolates) are
+  // likewise never legitimate bulletin/address text and can spoof
+  // display order in terminals and notifications (slice 65).
+  // Zero-width joiner/non-joiner stay accepted as before.
+  if (cp === 0x200e || cp === 0x200f ||
+      (cp >= 0x202a && cp <= 0x202e) ||
+      (cp >= 0x2066 && cp <= 0x2069)) return false;
   return cp === 0x9 || cp === 0xa || cp === 0xd ||
     (cp >= 0x20 && cp <= 0x7e) ||
     (cp >= 0xa0 && cp <= 0xd7ff) ||
@@ -60,7 +67,7 @@ export function validateXmlCharacterReferences(xml: string): void {
   // comments: a raw ESC in a headline or address would otherwise
   // reach terminals and notification bodies verbatim. Tab, LF, and
   // CR remain accepted as before.
-  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\ufffe\uffff]/u.test(xml)) {
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069\ufffe\uffff]/u.test(xml)) {
     throw new InvalidXmlCharacterReferenceError("raw control character in XML");
   }
   xml.replace(
