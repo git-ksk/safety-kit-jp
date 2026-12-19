@@ -1037,6 +1037,8 @@ test("control characters in pending event text fail closed (Q-09 slice 59)", () 
     (e) => { e.event = { ...e.event, body: e.event.body + "\u0007" }; },
     (e) => { e.event = { ...e.event, key: e.event.key + "\u007f" }; },
     (e) => { e.sink = "flaky\u001b[2K"; },
+    // C1 controls fail closed too (slice 63).
+    (e) => { e.event = { ...e.event, title: e.event.title + "\u0085" }; },
   ]) {
     const entry = pendingEntry();
     mutate(entry);
@@ -1068,6 +1070,7 @@ test("control characters in warning snapshot/config fail closed (Q-09 slice 60)"
     { ...entry, kindName: entry.kindName + "\u001b[2K" },
     { ...entry, areaName: entry.areaName + "\u0007" },
     { ...entry, status: "発表\u007f" },
+    { ...entry, kindName: entry.kindName + "\u009b" },
   ]) {
     const state = {
       ...base,

@@ -3849,7 +3849,7 @@ function isShortHeavyRainBulletin(
     typeof bulletin.officialHeadline !== "string" ||
     bulletin.officialHeadline.trim() === "" ||
     bulletin.officialHeadline.length > 6000 ||
-    /[\u0000-\u0008\u000b-\u001f\u007f]/u.test(bulletin.officialHeadline)
+    /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/u.test(bulletin.officialHeadline)
   ) {
     return false;
   }
@@ -9395,7 +9395,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
  */
 function logSafeSourceName(name: string | undefined): string {
   const collapsed = (name ?? "")
-    .replace(/[\u0000-\u001f\u007f"]/g, " ")
+    .replace(/[\u0000-\u001f\u007f-\u009f"]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
   return collapsed
@@ -9405,7 +9405,7 @@ function logSafeSourceName(name: string | undefined): string {
 
 /** Source URL for the cycle summary; anything else is unknown. */
 function logSafeSourceUrl(url: string | undefined): string {
-  if (url === undefined || /[\s\u0000-\u001f\u007f]/.test(url)) {
+  if (url === undefined || /[\s\u0000-\u001f\u007f-\u009f]/.test(url)) {
     return "unknown(invalid source url)";
   }
   try {
@@ -9422,7 +9422,7 @@ function logSafeSourceUrl(url: string | undefined): string {
 function logSafeTimestamp(value: string | undefined): string {
   return value !== undefined &&
     Number.isFinite(Date.parse(value)) &&
-    !/[\s\u0000-\u001f\u007f]/.test(value)
+    !/[\s\u0000-\u001f\u007f-\u009f]/.test(value)
     ? value
     : "unknown";
 }

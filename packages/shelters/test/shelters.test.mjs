@@ -205,6 +205,7 @@ test("control characters in injected records/sources are invalid-input (Q-09 sli
     [{ ...records[0], name: "避難場所\u001b[2K" }],
     [{ ...records[0], address: "横浜市\u0007" }],
     [{ ...records[0], commonId: "E1\u007f" }],
+    [{ ...records[0], name: "避難場所\u0085" }],
     [{
       ...records[2],
       conditions: {
