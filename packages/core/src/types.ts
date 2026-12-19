@@ -16,6 +16,8 @@
  * data was fetched/read) carry the disclaimer but no source.
  */
 
+import { types as nodeTypes } from "node:util";
+
 /**
  * General disclaimer attached to every Result and printed by every
  * CLI/MCP output path that presents disaster data (success, empty
@@ -418,7 +420,7 @@ export async function readResponseBytes(
     // No readable stream (e.g. a hand-built mock): fall back to
     // arrayBuffer(), still enforcing the cap on what arrived.
     const buffer = await res.arrayBuffer();
-    if (!(buffer instanceof ArrayBuffer)) {
+    if (!nodeTypes.isArrayBuffer(buffer)) {
       throw new Error("response body was not an ArrayBuffer");
     }
     const bytes = new Uint8Array(buffer);
@@ -430,29 +432,37 @@ export async function readResponseBytes(
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (!(value instanceof Uint8Array)) {
-      // A malformed injected stream must not be coerced into bytes
-      // (a string chunk would silently become zero bytes).
-      try {
-        await Promise.resolve(reader.cancel()).catch(() => undefined);
-      } catch {
-        // A cancel failure must not mask the malformed chunk.
+  let eof = false;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        eof = true;
+        break;
       }
-      throw new Error("response body chunk was not a Uint8Array");
-    }
-    total += value.byteLength;
-    if (total > maxBytes) {
-      try {
-        await Promise.resolve(reader.cancel()).catch(() => undefined);
-      } catch {
-        // A cancel failure must not mask the cap violation.
+      // Genuine bytes from another realm (and Node Buffers) are valid.
+      // Do not coerce a non-byte chunk into a seemingly empty response.
+      if (!nodeTypes.isUint8Array(value)) {
+        throw new Error("response body chunk was not a Uint8Array");
       }
-      throw new ResponseByteLimitError(maxBytes);
+      total += value.byteLength;
+      if (total > maxBytes) throw new ResponseByteLimitError(maxBytes);
+      chunks.push(value);
     }
-    chunks.push(value);
+  } finally {
+    if (!eof) {
+      // Cleanup must not delay or replace an already determined error.
+      try {
+        void Promise.resolve(reader.cancel()).catch(() => undefined);
+      } catch {
+        // An injected reader may throw synchronously.
+      }
+    }
+    try {
+      reader.releaseLock();
+    } catch {
+      // Best effort, including readers supplied by injected fetch.
+    }
   }
   const out = new Uint8Array(total);
   let offset = 0;

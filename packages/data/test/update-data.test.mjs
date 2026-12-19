@@ -1,5 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { runInNewContext } from "node:vm";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -536,4 +538,58 @@ test("downloadCsv refuses malformed body chunks, never coerces them", async () =
     );
     assert.equal(cancels, 1);
   }
+});
+
+test("readBoundedText releases the reader after success and after a rejected read", async () => {
+  const response = new Response("ok");
+  await readBoundedText(response, 2);
+  assert.equal(response.body.locked, false);
+
+  const stream = new ReadableStream({
+    pull(controller) { controller.error(new Error("read interrupted")); },
+  });
+  await assert.rejects(readBoundedText(new Response(stream), 2), /read interrupted/);
+  assert.equal(stream.locked, false);
+});
+
+test("readBoundedText reports refusal before deferred cancellation finishes", async () => {
+  for (const [value, reason] of [
+    [new Uint8Array([65, 66, 67]), /exceeded 2 bytes/],
+    ["not-bytes", /not a Uint8Array/],
+  ]) {
+    let completeCleanup;
+    const cleanup = new Promise((resolve) => { completeCleanup = resolve; });
+    let cancellations = 0;
+    const stream = new ReadableStream({
+      start(controller) { controller.enqueue(value); },
+      cancel() {
+        cancellations += 1;
+        return cleanup;
+      },
+    });
+    const check = assert.rejects(readBoundedText(new Response(stream), 2), reason);
+    try {
+      assert.equal(await Promise.race([
+        check.then(() => "refused"),
+        nextTurn("still waiting"),
+      ]), "refused");
+      assert.equal(cancellations, 1);
+      assert.equal(stream.locked, false);
+    } finally {
+      completeCleanup();
+      await check;
+    }
+  }
+});
+
+test("readBoundedText accepts cross-realm Uint8Array and Buffer chunks", async () => {
+  const [foreign, nodeBuffer] = [runInNewContext("new Uint8Array([65])"), Buffer.from("B")];
+  const stream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(foreign);
+      controller.enqueue(nodeBuffer);
+      controller.close();
+    },
+  });
+  assert.equal(await readBoundedText(new Response(stream), 2), "AB");
 });

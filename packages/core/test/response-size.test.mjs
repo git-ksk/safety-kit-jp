@@ -1,5 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { runInNewContext } from "node:vm";
 import {
   getHazardAt,
   getSeismicHazard,
@@ -384,4 +386,68 @@ test("malformed body chunks are refused, never coerced to bytes (Q-09)", async (
       /not an ArrayBuffer/,
     );
   }
+});
+
+test("readResponseBytes releases the reader after success and after a rejected read", async () => {
+  const response = new Response("ok");
+  await readResponseBytes(response, 2);
+  assert.equal(response.body.locked, false);
+
+  const stream = new ReadableStream({
+    pull(controller) { controller.error(new Error("read interrupted")); },
+  });
+  await assert.rejects(readResponseBytes(new Response(stream), 2), /read interrupted/);
+  assert.equal(stream.locked, false);
+});
+
+test("readResponseBytes reports refusal before deferred cancellation finishes", async () => {
+  for (const [value, reason] of [
+    [new Uint8Array([65, 66, 67]), /exceeded 2 bytes/],
+    ["not-bytes", /not a Uint8Array/],
+  ]) {
+    let completeCleanup;
+    const cleanup = new Promise((resolve) => { completeCleanup = resolve; });
+    let cancellations = 0;
+    const stream = new ReadableStream({
+      start(controller) { controller.enqueue(value); },
+      cancel() {
+        cancellations += 1;
+        return cleanup;
+      },
+    });
+    const check = assert.rejects(readResponseBytes(new Response(stream), 2), reason);
+    try {
+      assert.equal(await Promise.race([
+        check.then(() => "refused"),
+        nextTurn("still waiting"),
+      ]), "refused");
+      assert.equal(cancellations, 1);
+      assert.equal(stream.locked, false);
+    } finally {
+      completeCleanup();
+      await check;
+    }
+  }
+});
+
+test("readResponseBytes accepts cross-realm Uint8Array and Buffer chunks", async () => {
+  const [foreign, nodeBuffer] = [runInNewContext("new Uint8Array([65])"), Buffer.from("B")];
+  const stream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(foreign);
+      controller.enqueue(nodeBuffer);
+      controller.close();
+    },
+  });
+  assert.equal(new TextDecoder().decode(await readResponseBytes(new Response(stream), 2)), "AB");
+});
+
+test("readResponseBytes accepts a cross-realm ArrayBuffer in a stream-less response", async () => {
+  const foreign = runInNewContext("new Uint8Array([65, 66]).buffer");
+  const bytes = await readResponseBytes({ body: null, arrayBuffer: async () => foreign }, 2);
+  assert.deepEqual(Array.from(bytes), [65, 66]);
+  await assert.rejects(
+    readResponseBytes({ body: null, arrayBuffer: async () => foreign }, 1),
+    /exceeded 1 bytes/,
+  );
 });

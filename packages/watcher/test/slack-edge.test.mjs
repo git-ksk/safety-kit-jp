@@ -190,7 +190,7 @@ test("Slack ack cancel/releaseLock failure does not mask the delivery result (Q-
           getReader: () => ({
             read: async () => ({ done: false, value: new Uint8Array(2048) }),
             cancel,
-            releaseLock: () => { released += 1; },
+            releaseLock: () => { released += 1; throw new Error("cleanup"); },
           }),
         },
       }),

@@ -37,6 +37,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { types as nodeTypes } from "node:util";
 
 const SHELTER_CSV_URL =
   "https://hinanmap.gsi.go.jp/hinanjocp/defaultFtpData/csv/mergeFromCity_1.csv";
@@ -199,29 +200,39 @@ export async function readBoundedBytes(res, maxBytes) {
   const reader = res.body.getReader();
   const chunks = [];
   let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (!(value instanceof Uint8Array)) {
-      // A malformed injected stream must not be coerced into bytes
-      // (a string chunk would silently become zero bytes).
-      try {
-        await Promise.resolve(reader.cancel()).catch(() => undefined);
-      } catch {
-        // A cancel failure must not mask the malformed chunk.
+  let eof = false;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        eof = true;
+        break;
       }
-      throw new Error("response body chunk was not a Uint8Array");
-    }
-    total += value.byteLength;
-    if (total > maxBytes) {
-      try {
-        await Promise.resolve(reader.cancel()).catch(() => undefined);
-      } catch {
-        // A cancel failure must not mask the cap violation.
+      // Genuine bytes from another realm (and Node Buffers) are valid.
+      // Do not coerce a non-byte chunk into a seemingly empty response.
+      if (!nodeTypes.isUint8Array(value)) {
+        throw new Error("response body chunk was not a Uint8Array");
       }
-      throw new Error(`response body exceeded ${maxBytes} bytes`);
+      total += value.byteLength;
+      if (total > maxBytes) {
+        throw new Error(`response body exceeded ${maxBytes} bytes`);
+      }
+      chunks.push(value);
     }
-    chunks.push(value);
+  } finally {
+    if (!eof) {
+      // Cleanup must not delay or replace an already determined error.
+      try {
+        void Promise.resolve(reader.cancel()).catch(() => undefined);
+      } catch {
+        // An injected reader may throw synchronously.
+      }
+    }
+    try {
+      reader.releaseLock();
+    } catch {
+      // Best effort, including readers supplied by injected fetch.
+    }
   }
   const bytes = new Uint8Array(total);
   let offset = 0;
