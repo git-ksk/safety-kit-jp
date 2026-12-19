@@ -530,6 +530,25 @@ export async function fetchText(
       attemptSource,
     );
   }
+  // An injected fetchFn that resolves to a non-Response (null, a
+  // primitive, ok not boolean, a throwing getter) must fail closed
+  // as a network error, not throw past the Result contract into
+  // callers that only handle Result failures.
+  let malformedResponse: boolean;
+  try {
+    malformedResponse =
+      typeof res !== "object" || res === null || typeof res.ok !== "boolean";
+  } catch {
+    malformedResponse = true;
+  }
+  if (malformedResponse) {
+    if (typeof res === "object" && res !== null) cancelResponseBody(res);
+    return err(
+      "network",
+      `fetch returned a malformed response fetching ${diagnosticUrl}`,
+      attemptSource,
+    );
+  }
   if (res.redirected) {
     // redirect:"error" above makes the real fetch reject; an
     // injected fetchFn that ignores it and follows a 3xx must not

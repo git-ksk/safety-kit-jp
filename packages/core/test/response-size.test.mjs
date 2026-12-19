@@ -222,6 +222,36 @@ test("fetchText refuses a response obtained by following a redirect", async () =
   assert.equal(direct.data, "direct body");
 });
 
+test("fetchText fails closed on a malformed response object (Q-09)", async () => {
+  let cancels = 0;
+  const malformed = [
+    null,
+    undefined,
+    42,
+    { ok: "yes", body: { cancel: async () => { cancels += 1; } } },
+    { get ok() { throw new Error("getter boom"); } },
+  ];
+  for (const value of malformed) {
+    const res = await fetchText(
+      "https://example.invalid/feed.xml",
+      async () => value,
+    );
+    assert.equal(res.ok, false);
+    assert.equal(res.error.kind, "network");
+    assert.match(res.error.message, /malformed response/);
+    assert.equal(res.source.url, "https://example.invalid/feed.xml");
+  }
+  // The unread body of a malformed object response is still cancelled.
+  assert.equal(cancels, 1);
+  // A genuine Response still passes as before.
+  const direct = await fetchText(
+    "https://example.invalid/feed.xml",
+    async () => new Response("direct body"),
+  );
+  assert.equal(direct.ok, true);
+  assert.equal(direct.data, "direct body");
+});
+
 test("getSeismicHazard refuses a followed redirect, not a J-SHIS answer", async () => {
   const res = await getSeismicHazard(
     { lat: 35.4657, lon: 139.6223 },
