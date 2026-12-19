@@ -209,9 +209,9 @@ export interface ExpectedSeismicQuery {
  * - `status: "Error"` with code NOT_FOUND, or a Success response
  *   with missing/empty features or a feature without properties, is
  *   an explicit `not-found` (probability unknown, never 0).
- * - Other `status: "Error"` bodies are `http` errors carrying the
- *   upstream code/message; a non-200 status without an Error body
- *   is also `http`.
+ * - Other `status: "Error"` bodies are `http` errors carrying only
+ *   known upstream codes, not free-form messages; a non-200 status
+ *   without an Error body is also `http`.
  * - Success requires metaData echoing the requested
  *   version/case/eqcode and a meshcode; a mismatch is a `parse`
  *   error (never silently present data for a different query).
@@ -268,7 +268,10 @@ export function parseSeismicHazardResponse(
     }
     // The upstream message and unknown error codes are opaque and may
     // echo request input. Keep the known code and numeric HTTP status only.
-    const code = error.code === "INVALID_REQUEST" ? " INVALID_REQUEST" : "";
+    const code = error.code === "INVALID_REQUEST" ||
+      error.code === "DB_CONNECT_ERROR" || error.code === "UNKNOWN_ERROR"
+      ? ` ${error.code}`
+      : "";
     return fail("http", `J-SHIS meshinfo error (HTTP ${httpStatus})${code}`);
   }
   if (httpStatus !== 200) {

@@ -1036,7 +1036,8 @@ test("elevation no-data (sea) exits 1 as unknown, never 0m, with source", () => 
     scenario: "ok",
   });
   assert.equal(r.status, 1);
-  assert.match(r.stderr, /標高データがありません/);
+  assert.match(r.stderr, /指定地点の標高データがありません/);
+  assert.doesNotMatch(r.stderr, /\(30, 145\)/);
   assert.match(r.stderr, /標高は不明であり、0mではありません/);
   assert.match(r.stderr, /出典: 国土地理院（標高API・試験公開）/);
   assert.doesNotMatch(r.stdout, /標高: 0/);
@@ -1083,10 +1084,28 @@ test("seismic no-data exits 1 as unknown, never 0%, with source", () => {
     scenario: "ok",
   });
   assert.equal(r.status, 1);
-  assert.match(r.stderr, /地震ハザードデータがありません/);
+  assert.match(r.stderr, /指定地点の地震ハザードデータがありません/);
+  assert.doesNotMatch(r.stderr, /\(30, 145\)/);
   assert.match(r.stderr, /確率は不明であり、0%ではありません/);
   assert.match(r.stderr, /出典: 防災科学技術研究所 J-SHIS/);
   assert.doesNotMatch(r.stdout, /となる確率: 0%/);
+});
+
+test("elevation and seismic --address JSON retain successful geocode separately from no-data", () => {
+  for (const command of ["elevation", "seismic"]) {
+    const r = run([command, "--address", "試験用住所", "--json"], {
+      scenario: "lookup-no-data",
+    });
+    assert.equal(r.status, 1, r.stderr);
+    assert.equal(r.stderr, "");
+    const result = parseJsonRun(r);
+    assert.equal(result.error.kind, "not-found");
+    assert.equal(result.data, undefined);
+    assert.equal(result.geocode.ok, true);
+    assert.equal(result.geocode.data.selection.candidate.lat, 30);
+    assert.equal(result.geocode.data.selection.candidate.lon, 145);
+    assert.doesNotMatch(result.error.message, /\(30, 145\)/);
+  }
 });
 
 test("seismic outside the J-SHIS range fails closed before any fetch", () => {
