@@ -1036,16 +1036,60 @@ export type CommandRunner = (
   args: string[],
 ) => Promise<{ code: number | null; stderr: string }>;
 
-const defaultRunner: CommandRunner = (command, args) =>
-  new Promise((resolve) => {
+/** Retained stderr cap for the default command runner (diagnostics only). */
+export const MAX_COMMAND_STDERR_BYTES = 4096;
+/** Default per-command timeout; a hung helper must not stall a cycle. */
+export const DEFAULT_COMMAND_TIMEOUT_MS = 10_000;
+
+/**
+ * Default CommandRunner: bounded stderr retention and a hard timeout.
+ * Only the first MAX_COMMAND_STDERR_BYTES of stderr are kept (the rest
+ * is drained and dropped, marked as truncated); on timeout the child
+ * is killed and the result resolves with code null instead of hanging
+ * the notification cycle forever.
+ */
+export function runCommandBounded(
+  command: string,
+  args: string[],
+  timeoutMs: number = DEFAULT_COMMAND_TIMEOUT_MS,
+): Promise<{ code: number | null; stderr: string }> {
+  return new Promise((resolve) => {
     const child = spawn(command, args, { stdio: ["ignore", "ignore", "pipe"] });
-    let stderr = "";
-    child.stderr.on("data", (chunk) => {
-      stderr += String(chunk);
+    const parts: Buffer[] = [];
+    let retained = 0;
+    let truncated = false;
+    let settled = false;
+    const finish = (code: number | null, stderr: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ code, stderr });
+    };
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      finish(null, `command timed out after ${timeoutMs} ms`);
+    }, timeoutMs);
+    child.stderr.on("data", (chunk: Buffer) => {
+      if (retained >= MAX_COMMAND_STDERR_BYTES) {
+        truncated = true;
+        return;
+      }
+      const keep = chunk.subarray(0, MAX_COMMAND_STDERR_BYTES - retained);
+      if (keep.length < chunk.length) truncated = true;
+      parts.push(keep);
+      retained += keep.length;
     });
-    child.on("error", (e) => resolve({ code: null, stderr: e.message }));
-    child.on("close", (code) => resolve({ code, stderr }));
+    child.on("error", (e) => finish(null, e.message));
+    child.on("close", (code) => {
+      const stderr = Buffer.concat(parts, retained).toString("utf8") +
+        (truncated ? "\n[stderr truncated]" : "");
+      finish(code, stderr);
+    });
   });
+}
+
+const defaultRunner: CommandRunner = (command, args) =>
+  runCommandBounded(command, args);
 
 /**
  * macOS notification sink via osascript. Only use when explicitly
@@ -1124,7 +1168,13 @@ export function createMacOsSink(
         return sinkErr("macOS notification failed: runner returned a malformed result");
       }
       if (result.code !== 0) {
-        const detail = result.stderr.trim();
+        // Bound the echoed detail: sink errors are logged and stored
+        // as lastError in the state file, so an injected runner (or a
+        // verbose helper) must not grow them without limit.
+        const trimmed = result.stderr.trim();
+        const detail = trimmed.length > 512
+          ? trimmed.slice(0, 512) + "…[truncated]"
+          : trimmed;
         return sinkErr(
           `macOS notification failed: osascript exited with ${result.code}` +
             (detail ? `: ${detail}` : ""),

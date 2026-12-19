@@ -39,8 +39,10 @@ import {
 // Internal helpers, not part of the public API.
 import {
   DISCORD_CONTENT_LIMIT,
+  MAX_COMMAND_STDERR_BYTES,
   SHORT_DISCLAIMER,
   isValidAttribution,
+  runCommandBounded,
 } from "../dist/sinks.js";
 
 // All tests are offline: fetchers and sink fetches are injected mocks.
@@ -10816,4 +10818,39 @@ test("state serialization failure does not publish exception details or replace 
   assert.equal(result.error?.kind, "invalid-input");
   assert.equal(result.error?.message, "state is not serializable");
   assert.equal(await readFile(path, "utf8"), before);
+});
+
+test("command runner caps retained stderr, times out, and bounds error detail (Q-09)", async () => {
+  const noisy = await runCommandBounded(process.execPath, [
+    "-e", "process.stderr.write('x'.repeat(100000)); process.exit(3);",
+  ]);
+  assert.equal(noisy.code, 3);
+  assert.ok(noisy.stderr.length <= MAX_COMMAND_STDERR_BYTES + 32, noisy.stderr.length);
+  assert.match(noisy.stderr, /\[stderr truncated\]$/);
+
+  const quiet = await runCommandBounded(process.execPath, [
+    "-e", "process.stderr.write('small');",
+  ]);
+  assert.deepEqual(quiet, { code: 0, stderr: "small" });
+
+  const started = Date.now();
+  const hung = await runCommandBounded(process.execPath, [
+    "-e", "setTimeout(() => {}, 30000);",
+  ], 100);
+  assert.equal(hung.code, null);
+  assert.match(hung.stderr, /timed out after 100 ms/);
+  assert.ok(Date.now() - started < 5000, "timeout must not wait for the child");
+
+  const missing = await runCommandBounded("skj-no-such-command-xyz", []);
+  assert.equal(missing.code, null);
+  assert.ok(missing.stderr.length > 0);
+
+  // An injected runner returning huge stderr cannot grow the sink
+  // error (logged and stored as lastError) without bound.
+  const [event] = diffState(null, [heavyRain], [], sources, { notifyInitial: true });
+  const failing = createMacOsSink(async () => ({ code: 1, stderr: "y".repeat(100000) }));
+  const res = await failing.send(event);
+  assert.equal(res.ok, false);
+  assert.ok(res.error.length < 700, res.error.length);
+  assert.match(res.error, /osascript exited with 1: y+…\[truncated\]$/);
 });
