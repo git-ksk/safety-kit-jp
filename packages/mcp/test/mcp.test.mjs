@@ -1269,3 +1269,26 @@ test("get_tsunami distinguishes an unresolved local result from an unavailable o
     assert.deepEqual(JSON.parse(tool.content[0].text), result);
   }
 });
+
+test("tool call exception text is not echoed to the host (Q-09)", async () => {
+  const secret = "https://hooks.example.invalid/SECRET";
+  const res = await handleMessage(
+    req(99, "tools/call", { name: "get_warnings", arguments: {} }),
+    {
+      ...deps,
+      getWarnings: async () => {
+        throw new Error(`fetch failed for ${secret}`);
+      },
+    },
+  );
+  assert.equal(res.result.isError, true);
+  assert.equal(res.result.structuredContent.ok, false);
+  assert.equal(res.result.structuredContent.error.kind, "io");
+  assert.ok(!JSON.stringify(res).includes(secret));
+  // A normal call through the same path still succeeds as before.
+  const okRes = await handleMessage(
+    req(100, "tools/call", { name: "get_warnings", arguments: {} }),
+    deps,
+  );
+  assert.equal(okRes.result.isError, false);
+});

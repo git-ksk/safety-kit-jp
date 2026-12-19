@@ -10,6 +10,12 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 
 ### 追加
 
+- Q-09スライス11: 予期しない例外の出力から例外文・スタックを除外。
+  MCPのtools/call失敗・stdio transport・CLI入口の最上位catchで、
+  例外文に埋まり得る住所・座標・資格情報URLをホストやログへ
+  転記しない。MCP transportは内部エラーを返して処理を継続する。
+  通常の失敗（Resultエラー・終了コード）は従来どおり。
+
 - Q-09スライス10: watcher状態ファイルの保存を棚卸し固定。
   既知のトップレベル／config／baselinedフィールド以外を
   saveStateFileが拒否し、webhook URL等の資格情報が誤って

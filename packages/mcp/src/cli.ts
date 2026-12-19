@@ -25,6 +25,21 @@ for await (const line of rl) {
     );
     continue;
   }
-  const response = await handleMessage(message);
+  let response;
+  try {
+    response = await handleMessage(message);
+  } catch {
+    // Unexpected failure: answer with a generic internal error and
+    // keep serving. The exception text/stack is not written out:
+    // it can embed tool arguments (address/coordinates) (Q-09).
+    process.stdout.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: null,
+        error: { code: -32603, message: "internal error" },
+      }) + "\n",
+    );
+    continue;
+  }
   if (response) process.stdout.write(JSON.stringify(response) + "\n");
 }
