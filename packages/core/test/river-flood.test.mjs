@@ -707,3 +707,23 @@ test("live clock admits a bulletin transmitted during fetch, but not after recei
     assert.match(result.error.message, /future transmission/);
   }
 });
+
+
+test("Q-09 slice 41: invalid character references fail closed, valid ones decode", () => {
+  const headline = "<Headline><Text>例川上流部では、氾濫注意水位に到達</Text>";
+  const encoded = readRiverFloodBulletin(
+    sample().replace(headline, "<Headline><Text>&#x4f8b;川上流部では、氾濫注意水位に到達</Text>"),
+    source(), now,
+  );
+  assert.equal(encoded.ok, true);
+  assert.equal(encoded.data.headlineText, "例川上流部では、氾濫注意水位に到達");
+  for (const bad of ["&#0;", "&#xD800;", "&foo;"]) {
+    assert.equal(
+      readRiverFloodBulletin(
+        sample().replace(headline, `<Headline><Text>${bad}では、氾濫注意水位に到達</Text>`),
+        source(), now,
+      ).ok,
+      false, bad,
+    );
+  }
+});

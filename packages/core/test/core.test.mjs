@@ -2090,3 +2090,22 @@ test("extension namespaces cannot qualify the warning status or its clock", () =
     }
   }
 });
+
+
+test("Q-09 slice 40: warning bulletin character references decode once or fail closed", () => {
+  const encoded = parseWarningBulletin(
+    BULLETIN_XML.replace("<Name>神奈川県</Name>", "<Name>&#x795e;奈川県</Name>"),
+    "https://example.invalid/b.xml",
+  );
+  assert.equal(encoded.ok, true);
+  assert.equal(encoded.data.areas[0].name, "神奈川県");
+  for (const bad of ["&#0;", "&#xD800;", "&foo;"]) {
+    const res = parseWarningBulletin(
+      BULLETIN_XML.replace("<Name>神奈川県</Name>", `<Name>${bad}</Name>`),
+      "https://example.invalid/b.xml",
+    );
+    assert.equal(res.ok, false, bad);
+    assert.equal(res.error.kind, "parse", bad);
+    assert.equal(res.error.code, "warnings-identity-unverified", bad);
+  }
+});

@@ -1072,3 +1072,34 @@ test("tsunami height requires the official elementBasis QName in a seismology bu
   assert.notEqual(bad, doc);
   assert.equal(parseTsunamiBulletin(bad, BULLETIN_URL).error?.code, "tsunami-identity-unverified");
 });
+
+
+test("Q-09 slice 40: invalid character references fail closed, valid ones decode", () => {
+  const base = bulletinXml({ items: ACTIVE_ITEMS });
+  const headline = "<Headline><Text>見出し</Text></Headline>";
+  // Historical numeric-reference form still decodes to the same text.
+  const encoded = parseTsunamiBulletin(
+    base.replace(headline, "<Headline><Text>&#x898b;&#x51fa;&#x3057;</Text></Headline>"),
+    BULLETIN_URL,
+  );
+  assert.equal(encoded.ok, true);
+  assert.equal(encoded.data.headlineText, "見出し");
+  // CDATA ampersands stay literal text, never re-scanned as markup.
+  const cdata = parseTsunamiBulletin(
+    base.replace(headline, "<Headline><Text><![CDATA[&]]>lt;</Text></Headline>"),
+    BULLETIN_URL,
+  );
+  assert.equal(cdata.ok, true);
+  assert.equal(cdata.data.headlineText, "&lt;");
+  // References outside the XML character range, and undeclared
+  // entities, are parse errors -- not silently emptied text.
+  for (const bad of ["&#0;", "&#xD800;", "&#999999999;", "&foo;"]) {
+    const res = parseTsunamiBulletin(
+      base.replace(headline, `<Headline><Text>${bad}</Text></Headline>`),
+      BULLETIN_URL,
+    );
+    assert.equal(res.ok, false, bad);
+    assert.equal(res.error.kind, "parse", bad);
+    assert.equal(res.error.code, "tsunami-identity-unverified", bad);
+  }
+});

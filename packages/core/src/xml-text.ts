@@ -10,6 +10,8 @@
  * References outside the XML 1.0 character range throw, so callers
  * fail closed instead of fabricating a character.
  */
+export class InvalidXmlCharacterReferenceError extends Error {}
+
 const NAMED: Record<string, string> = {
   lt: "<", gt: ">", quot: '"', apos: "'", amp: "&",
 };
@@ -26,7 +28,7 @@ function decodeText(value: string): string {
         (cp >= 0xe000 && cp <= 0xfffd) ||
         (cp >= 0x10000 && cp <= 0x10ffff);
       if (!validXmlChar) {
-        throw new Error(`invalid numeric character reference: &#${hex !== undefined ? "x" + hex : dec};`);
+        throw new InvalidXmlCharacterReferenceError("invalid numeric character reference");
       }
       return String.fromCodePoint(cp);
     },
@@ -56,7 +58,7 @@ export function parseBulletinXml(parser: { parse(xml: string): any }, xml: strin
   const protectedXml = xml.replace(
     /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|&(?!(?:#x[0-9a-fA-F]+|#\d+|lt|gt|quot|apos|amp);)/gu,
     part => {
-      if (part === "&") throw new Error("Invalid XML character reference");
+      if (part === "&") throw new InvalidXmlCharacterReferenceError("Invalid XML character reference");
       return part.startsWith("<![CDATA[") ? part.replaceAll("&", "&amp;") : part;
     },
   );
