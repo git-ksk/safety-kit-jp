@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -327,6 +328,46 @@ const oneRow = (kindName, fields) => {
   const quote = (v) => `"${String(v).replaceAll('"', '""')}"`;
   return [header.join(","), header.map((name) => quote(cells[name])).join(",")].join("\n");
 };
+
+test("update CLI refuses an ambiguous existing manifest without writing the bundle", (t) => {
+  // Node canonicalizes the main module URL; match that path for the CLI guard.
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "safety-kit-updater-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const script = join(dir, "scripts", "update-data.mjs");
+  const dataDir = join(dir, "data");
+  const preload = join(dir, "offline-fetch.mjs");
+  mkdirSync(join(dir, "scripts"));
+  mkdirSync(dataDir);
+  copyFileSync(new URL("../scripts/update-data.mjs", import.meta.url), script);
+  const csvByName = {
+    "mergeFromCity_2.csv": oneRow("emergency", {}),
+    "mergeFromCity_1.csv": oneRow("shelter", {}),
+  };
+  writeFileSync(preload, [
+    "const csv = new Map(Object.entries(" + JSON.stringify(csvByName) + "));",
+    "globalThis.fetch = async (url) => {",
+    "  const body = csv.get(new URL(url).pathname.split('/').at(-1));",
+    "  if (!body) throw new Error('Unexpected URL in offline updater test');",
+    "  return new Response(body);",
+    "};",
+  ].join("\n"));
+  const bundle = {
+    "manifest.json": '{"retrievedAt":"2026-12-08T00:00:00.000Z","retrievedAt":"2026-12-15T00:00:00.000Z"}',
+    "01.json": file("01", manifest().retrievedAt),
+  };
+  for (const [name, content] of Object.entries(bundle)) writeFileSync(join(dataDir, name), content);
+
+  const result = spawnSync(process.execPath, ["--import", preload, script], {
+    cwd: dir, encoding: "utf8", timeout: 10_000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /update-data failed: duplicate JSON object key/);
+  assert.deepEqual(readdirSync(dataDir).sort(), Object.keys(bundle).sort());
+  for (const [name, content] of Object.entries(bundle)) {
+    assert.equal(readFileSync(join(dataDir, name), "utf8"), content);
+  }
+});
 
 test("convertCsv emits v2 rows with verbatim conditions (emergency nulls)", () => {
   const emergency = convertCsv(
