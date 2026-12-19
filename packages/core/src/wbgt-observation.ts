@@ -1,4 +1,4 @@
-import { cancelResponseBody, DEFAULT_FETCH_TIMEOUT_MS, err, isOptionsObject, isTimeoutError, ok, readResponseBytes,
+import { cancelResponseBody, DEFAULT_FETCH_TIMEOUT_MS, err, isOptionsObject, isTimeoutError, ok, readFetchResponseMetadata, readResponseBytes,
   USER_AGENT, type FetchFn, type Result } from "./types.js";
 
 // MOE electronic service manual, §4 (2-A): https://www.wbgt.env.go.jp/man15NH/R08_wbgt_data_service_manual.pdf
@@ -80,14 +80,21 @@ export async function fetchWbgtObservationMonth(
       redirect: "error",
       credentials: "omit",
     });
-    if (response.status !== 200 || response.redirected) {
+    // Snapshot metadata once: a contradictory ok/status pair must not
+    // be read as a 404 (not-found) or as a usable 200.
+    const meta = readFetchResponseMetadata(response);
+    if (!meta) {
+      if (typeof response === "object" && response !== null) cancelResponseBody(response);
+      return err("network", "地点別実況値CSVの取得に失敗しました（応答メタデータ不正）。", attemptedSource);
+    }
+    if (meta.status !== 200 || meta.redirected) {
       // Don't wait for or display an upstream error body.
       cancelResponseBody(response);
-      if (response.status === 404 && !response.redirected) {
+      if (meta.status === 404 && !meta.redirected) {
         return err("not-found", "指定の地点・年月の実況値ファイルが見つかりません。暑さがないことを示すものではありません。",
           attemptedSource, "station-month-not-found");
       }
-      return err("http", `地点別実況値CSVを取得できません（HTTP ${response.status}）。`, attemptedSource);
+      return err("http", `地点別実況値CSVを取得できません（HTTP ${meta.status}）。`, attemptedSource);
     }
     bytes = await readResponseBytes(response, MAX_CSV_BYTES);
   } catch (cause) {

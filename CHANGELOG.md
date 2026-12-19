@@ -10,6 +10,11 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 
 ### 追加
 
+- Q-09スライス32: WBGT実況値・熱中症警戒アーカイブ取得でも共通の
+  メタデータ確認を使い、ok・statusの矛盾や読取失敗を404（not-found）
+  や利用可能な200として扱わずnetworkエラーでfail-closedに返す。
+  正規404・redirected・通常200の扱いは従来どおり。
+
 - Q-09スライス31: HTTP通知sink（ntfy／Discord／Slack）でも応答
   メタデータ（ok・status・redirected・type）を一度だけ取得して整合性を
   検証し、矛盾・型不正・読取失敗は配送成功にせずmalformed response
