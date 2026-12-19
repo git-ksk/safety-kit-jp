@@ -340,3 +340,20 @@ test("parseQuakes validates report timestamps independently of the quake time", 
     assert.equal(res.data[0].time, "2019/08/26 20:53:00");
   }
 });
+
+test("duplicate JSON keys fail closed, never last-wins on maxScale", () => {
+  const dup =
+    '[{"earthquake":{"time":"2026/12/18 12:00:00",' +
+    '"maxScale":-1,"maxScale":70}}]';
+  const res = parseQuakes(dup, url);
+  assert.equal(res.ok, false);
+  assert.equal(res.error.kind, "parse");
+  // The same key in sibling entries is ordinary JSON and still parses.
+  const siblings = JSON.stringify([
+    { earthquake: { time: "2026/12/18 12:00:00", maxScale: 50 } },
+    { earthquake: { time: "2026/12/18 12:01:00", maxScale: 40 } },
+  ]);
+  const okRes = parseQuakes(siblings, url);
+  assert.equal(okRes.ok, true);
+  assert.deepEqual(okRes.data.map((q) => q.maxScale), [50, 40]);
+});

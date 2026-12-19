@@ -8,6 +8,7 @@ import {
   type Result,
   type SourceInfo,
 } from "./types.js";
+import { parseJsonStrict } from "./json-text.js";
 
 /**
  * Recent earthquakes via the P2P地震情報 API.
@@ -177,7 +178,7 @@ export function parseQuakes(jsonText: string, sourceUrl: string): Result<Quake[]
   };
   let doc: unknown;
   try {
-    doc = JSON.parse(jsonText);
+    doc = parseJsonStrict(jsonText);
   } catch (e) {
     return err(
       "parse",

@@ -8,6 +8,7 @@ import {
   type Result,
   type SourceInfo,
 } from "./types.js";
+import { parseJsonStrict } from "./json-text.js";
 
 /**
  * Elevation lookup via the GSI (国土地理院) elevation API:
@@ -97,7 +98,7 @@ export function parseElevationResponse(
   ): Result<ElevationData> => err(kind, message, source);
   let doc: unknown;
   try {
-    doc = JSON.parse(jsonText);
+    doc = parseJsonStrict(jsonText);
   } catch {
     return fail("parse", "failed to parse GSI elevation JSON");
   }
