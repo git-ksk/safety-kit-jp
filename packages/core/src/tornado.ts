@@ -2,7 +2,7 @@ import { XMLParser, XMLValidator } from "fast-xml-parser";
 import { readJmaControlOffices } from "./jma-editorial-office.js";
 import { err, fetchText, isOptionsObject, ok, withErrorSource, type FetchFn, type Result, type SourceInfo } from "./types.js";
 import { parseFeed } from "./warnings.js";
-import { unusedHeadFieldHasValue } from "./xml-text.js";
+import { parseBulletinXml, unusedHeadFieldHasValue } from "./xml-text.js";
 
 // VPHW50/51 are both retained after the May 2026 title-only change:
 // https://www.data.jma.go.jp/suishin/oshirase/pdf/20251222.pdf#page=8
@@ -73,7 +73,7 @@ export function readTornadoBulletin(
   if (!acceptableUrl.test(source.url) || !Number.isFinite(nowMs)) return bad("invalid JMA location or reference time");
   if (XMLValidator.validate(xml) !== true || /<!DOCTYPE|<!ENTITY/u.test(xml)) return bad("invalid JMA tornado XML");
   try {
-    const report = parser.parse(xml)?.Report;
+    const report = parseBulletinXml(parser, xml)?.Report;
     const control = report?.Control;
     const offices = readJmaControlOffices(xml, "meteorology1");
     if (!offices.status || offices.status !== control?.Status) return bad("unverified JMA tornado Control/Status");

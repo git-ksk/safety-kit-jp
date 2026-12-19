@@ -330,3 +330,18 @@ test("invalid options are rejected before fetching; valid feeds unchanged", asyn
   }
   assert.equal(calls, 4);
 });
+
+
+test("Q-09 slice 41: invalid character references fail closed, valid ones decode", () => {
+  const encoded = readTornadoBulletin(
+    sample().replace("伊豆諸島北部", "&#x4f0a;&#x8c46;&#x8af8;&#x5cf6;&#x5317;&#x90e8;"),
+    source(), now,
+  );
+  assert.equal(encoded.ok, true);
+  for (const bad of ["&#0;", "&#xD800;", "&foo;"]) {
+    assert.equal(
+      readTornadoBulletin(sample().replace("伊豆諸島北部", bad), source(), now).ok,
+      false, bad,
+    );
+  }
+});

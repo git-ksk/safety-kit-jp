@@ -12,7 +12,7 @@ import {
   type SourceInfo,
 } from "./types.js";
 import { parseFeed } from "./warnings.js";
-import { unusedHeadFieldHasValue } from "./xml-text.js";
+import { parseBulletinXml, unusedHeadFieldHasValue } from "./xml-text.js";
 
 // Designated-river flood forecasts (指定河川洪水予報, VXKOii ii=50-89),
 // jointly issued by JMA and MLIT / prefectures for designated rivers
@@ -255,7 +255,7 @@ export function readRiverFloodBulletin(
     return bad("invalid JMA river-flood XML");
   }
   try {
-    const report = parser.parse(xml)?.Report;
+    const report = parseBulletinXml(parser, xml)?.Report;
     const control = report?.Control;
     const offices = readJmaControlOffices(xml, "meteorology1");
     if (!offices.status || offices.status !== control?.Status) return bad("unverified JMA river-flood Control/Status");
