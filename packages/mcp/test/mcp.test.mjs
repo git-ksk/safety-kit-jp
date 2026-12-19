@@ -1416,3 +1416,32 @@ test("MCP CLI handles lone CR and CRLF framing with notification silence", () =>
     { jsonrpc: "2.0", id: "last", result: {} },
   ]);
 });
+
+test("stdio duplicate JSON keys are a parse error, never dispatched last-wins (Q-09)", async () => {
+  let dispatched = 0;
+  const counting = async (request) => {
+    dispatched++;
+    return handleMessage(request, deps);
+  };
+  for (const line of [
+    '{"jsonrpc":"2.0","id":1,"method":"ping","method":"tools/call","params":{"name":"get_warnings","arguments":{}}}',
+    '{"jsonrpc":"2.0","id":1,"id":2,"method":"ping"}',
+    '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ping","name":"get_warnings","arguments":{}}}',
+  ]) {
+    const reply = JSON.parse(await encodeStdioReply(line, counting));
+    assert.deepEqual(reply, {
+      jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" },
+    }, line);
+  }
+  assert.equal(dispatched, 0);
+  // Caller after rejection: the next normal frame still dispatches,
+  // and the same key in sibling objects is ordinary JSON.
+  const after = JSON.parse(await encodeStdioReply(
+    JSON.stringify(req("after", "ping")), counting));
+  assert.deepEqual(after, { jsonrpc: "2.0", id: "after", result: {} });
+  const siblings = JSON.parse(await encodeStdioReply(
+    '{"jsonrpc":"2.0","id":"sib","method":"ping","params":{"name":"a","arguments":{"name":"b"}}}',
+    counting));
+  assert.deepEqual(siblings, { jsonrpc: "2.0", id: "sib", result: {} });
+  assert.equal(dispatched, 2);
+});

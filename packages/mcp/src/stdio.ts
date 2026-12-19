@@ -1,3 +1,4 @@
+import { parseJsonStrict } from "@safety-kit-jp/core";
 import type { JsonRpcId, JsonRpcResponse } from "./index.js";
 
 /**
@@ -106,7 +107,10 @@ export async function encodeStdioReply(
   if (trimmed === "") return null;
   let request: unknown;
   try {
-    request = JSON.parse(trimmed);
+    // Duplicate keys (a second method/id/params concealing the
+    // first) are a malformed frame: parse error, never dispatched
+    // last-wins. The next frame is unaffected.
+    request = parseJsonStrict(trimmed);
   } catch {
     return errorReply(null, -32700, "parse error");
   }
