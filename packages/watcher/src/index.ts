@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { chmod, mkdir, open, rename, writeFile } from "node:fs/promises";
+import { chmod, mkdir, open, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import {
   err,
@@ -6021,27 +6021,29 @@ export async function loadStateFile(
   }
   let text: string;
   try {
-    try {
-      const info = await file.stat();
-      if (!info.isFile()) return err("io", "state file must be a regular file");
-      if (info.size > MAX_STATE_FILE_BYTES) return err("io", "state file is too large");
-      // Bound the actual bytes read, even if the file grows after the stat.
-      const chunks: Buffer[] = [];
-      let total = 0;
-      while (total <= MAX_STATE_FILE_BYTES) {
-        const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, MAX_STATE_FILE_BYTES + 1 - total));
-        const { bytesRead } = await file.read(chunk, 0, chunk.length, null);
-        if (bytesRead === 0) break;
-        total += bytesRead;
-        if (total > MAX_STATE_FILE_BYTES) return err("io", "state file is too large");
-        chunks.push(chunk.subarray(0, bytesRead));
-      }
-      text = Buffer.concat(chunks, total).toString("utf8");
-    } finally {
-      await file.close();
+    const info = await file.stat();
+    if (!info.isFile()) return err("io", "state file must be a regular file");
+    if (info.size > MAX_STATE_FILE_BYTES) return err("io", "state file is too large");
+    // Bound the actual bytes read, even if the file grows after the stat.
+    const chunks: Buffer[] = [];
+    let total = 0;
+    while (total <= MAX_STATE_FILE_BYTES) {
+      const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, MAX_STATE_FILE_BYTES + 1 - total));
+      const { bytesRead } = await file.read(chunk, 0, chunk.length, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > MAX_STATE_FILE_BYTES) return err("io", "state file is too large");
+      chunks.push(chunk.subarray(0, bytesRead));
     }
+    text = Buffer.concat(chunks, total).toString("utf8");
   } catch {
     return err("io", `failed to read state file ${path}`);
+  } finally {
+    // Cleanup must not delay or replace an already determined result:
+    // a close that fails or never settles (e.g. a stalled filesystem)
+    // must not mask the read outcome, the same rule as response-body
+    // cancellation. The pending close still runs to completion.
+    void file.close().catch(() => undefined);
   }
   const parsed = parseState(text);
   if (!parsed.ok) return parsed;
@@ -6228,6 +6230,11 @@ export async function saveStateFile(
     await chmod(tmp, 0o600);
     await rename(tmp, path);
   } catch (e) {
+    // Best-effort removal of the temp file: it holds the same
+    // sensitive state as the state file itself, so it must not
+    // linger after a failed save. A cleanup failure must not mask
+    // the original error.
+    await unlink(tmp).catch(() => undefined);
     return err("io", `failed to write state file ${path}: ${(e as Error).message}`);
   }
   return ok(undefined, { name: "", url: "", retrievedAt: new Date().toISOString() });

@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { parseQuakes } from "../../core/dist/quakes.js";
 import { parseWarningBulletin } from "../../core/dist/warnings.js";
 import { getWarnings, getTsunami, getTyphoons } from "@safety-kit-jp/core";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -10748,6 +10748,30 @@ test("oversized state file is refused without being read (Q-09)", async () => {
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("failed state save removes its temp file and keeps the io error (Q-09 slice 26)", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "skj-state-tmp-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  // A normal save still works as before and leaves no temp file.
+  const path = join(dir, "state.json");
+  assert.equal((await saveStateFile(path, snapshotState([], []))).ok, true);
+  assert.deepEqual(await readdir(dir), ["state.json"]);
+  assert.equal((await loadStateFile(path)).ok, true);
+  // Renaming onto an existing non-empty directory fails after the
+  // temp file (holding the same sensitive state) was written; the
+  // failed save must not leave that temp file behind, and the
+  // original io error must reach the caller unchanged.
+  const blocked = join(dir, "blocked");
+  await mkdir(blocked);
+  await writeFile(join(blocked, "keep"), "x");
+  const res = await saveStateFile(blocked, snapshotState([], []));
+  assert.equal(res.ok, false);
+  assert.equal(res.error.kind, "io");
+  assert.match(res.error.message, /failed to write state file/);
+  const entries = await readdir(dir);
+  assert.deepEqual(entries.filter((name) => name.includes(".tmp-")), []);
+  assert.equal(await readFile(join(blocked, "keep"), "utf8"), "x");
 });
 
 test("additive state fields load and do not block saving held or partial cycles (Q-09)", async (t) => {
