@@ -1,4 +1,4 @@
-import { readFileSync, existsSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -138,6 +138,43 @@ function bundledSource(url: string): SourceInfo {
   };
 }
 
+
+/**
+ * Size caps for bundled JSON reads. Current files are far below these
+ * (manifest ~3 KiB, largest prefecture ~1.8 MiB, pet-status ~0.25 MiB);
+ * the caps only refuse a corrupt or substituted file before it is read
+ * whole into memory and parsed. Reading goes through one open file
+ * descriptor and counts bytes as they arrive, so a file that grows
+ * between the size check and the read is still refused.
+ */
+const MAX_MANIFEST_BYTES = 1024 * 1024;
+const MAX_PREFECTURE_BYTES = 16 * 1024 * 1024;
+const MAX_PET_STATUS_BYTES = 4 * 1024 * 1024;
+
+function readTextFileCapped(path: string, maxBytes: number): string {
+  const fd = openSync(path, "r");
+  try {
+    if (fstatSync(fd).size > maxBytes) {
+      throw new Error(`file exceeds ${maxBytes} bytes: ${path}`);
+    }
+    const parts: Buffer[] = [];
+    let total = 0;
+    for (;;) {
+      const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, maxBytes + 1 - total));
+      const read = readSync(fd, chunk, 0, chunk.length, null);
+      if (read === 0) break;
+      total += read;
+      if (total > maxBytes) {
+        throw new Error(`file exceeds ${maxBytes} bytes: ${path}`);
+      }
+      parts.push(chunk.subarray(0, read));
+    }
+    return Buffer.concat(parts, total).toString("utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
 export function getDataDir(): string {
   return join(dirname(fileURLToPath(import.meta.url)), "..", "data");
 }
@@ -155,7 +192,7 @@ export function loadManifest(dataDir: string = getDataDir()): Result<DataManifes
     );
   }
   try {
-    const manifest = JSON.parse(readFileSync(path, "utf8")) as DataManifest;
+    const manifest = JSON.parse(readTextFileCapped(path, MAX_MANIFEST_BYTES)) as DataManifest;
     // Minimal shape check: attribution and the data retrieval date are
     // part of the public contract, so a manifest without them is a
     // parse error, never an ok with an empty retrievedAt.
@@ -262,7 +299,7 @@ export function loadPrefectureRows(
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(readFileSync(path, "utf8"));
+    parsed = JSON.parse(readTextFileCapped(path, MAX_PREFECTURE_BYTES));
   } catch (e) {
     return err(
       "io",
@@ -684,7 +721,7 @@ export function loadPetStatus(
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(readFileSync(path, "utf8"));
+    parsed = JSON.parse(readTextFileCapped(path, MAX_PET_STATUS_BYTES));
   } catch (e) {
     return err("parse", `failed to parse pet-status.json: ${(e as Error).message}`, {
       name: "ペット同行可否オーバーレイ",

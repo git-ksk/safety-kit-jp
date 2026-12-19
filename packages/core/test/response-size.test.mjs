@@ -260,3 +260,63 @@ test("getHazardAt refuses a followed redirect and never caches it as no-tile", a
   assert.equal(noTile.ok, true);
   assert.equal(noTile.data.layers[0].status, "no-tile");
 });
+
+test("refused responses have their unread bodies cancelled (Q-09)", async () => {
+  let cancels = 0;
+  const unread = (fields) => ({
+    headers: { get: () => null },
+    body: { cancel: async () => { cancels += 1; } },
+    arrayBuffer: async () => new ArrayBuffer(0),
+    ...fields,
+  });
+
+  // fetchText: followed redirect and HTTP error both cancel.
+  const redirected = await fetchText(
+    "https://example.invalid/feed.xml",
+    async () => unread({ redirected: true, ok: true, status: 200 }),
+  );
+  assert.equal(redirected.ok, false);
+  const httpError = await fetchText(
+    "https://example.invalid/feed.xml",
+    async () => unread({ redirected: false, ok: false, status: 503 }),
+  );
+  assert.equal(httpError.ok, false);
+  assert.equal(httpError.error.kind, "http");
+  assert.equal(cancels, 2);
+
+  // J-SHIS followed redirect cancels; a normal answer is still read.
+  const seismic = await getSeismicHazard(
+    { lat: 35.4657, lon: 139.6223 },
+    { fetchFn: async () => unread({ redirected: true, ok: true, status: 200 }) },
+  );
+  assert.equal(seismic.ok, false);
+  assert.equal(cancels, 3);
+
+  // Hazard tile 404 (cacheable no-tile) and HTTP error cancel too.
+  const args = { lat: 35.4657, lon: 139.6223, layers: ["flood-l2"], tileCache: new HazardTileCache() };
+  const noTile = await getHazardAt({
+    ...args,
+    fetchFn: async () => unread({ redirected: false, ok: false, status: 404 }),
+  });
+  assert.equal(noTile.ok, true);
+  assert.equal(noTile.data.layers[0].status, "no-tile");
+  const tileError = await getHazardAt({
+    ...args, tileCache: new HazardTileCache(),
+    fetchFn: async () => unread({ redirected: false, ok: false, status: 500 }),
+  });
+  assert.equal(tileError.ok, false);
+  assert.equal(cancels, 5);
+
+  // A body whose cancel throws must not mask the refusal.
+  const hostile = await fetchText(
+    "https://example.invalid/feed.xml",
+    async () => ({
+      redirected: true, ok: true, status: 200,
+      headers: { get: () => null },
+      body: { cancel: () => { throw new Error("boom"); } },
+      arrayBuffer: async () => new ArrayBuffer(0),
+    }),
+  );
+  assert.equal(hostile.ok, false);
+  assert.match(hostile.error.message, /redirected/);
+});

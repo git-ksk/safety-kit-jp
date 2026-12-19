@@ -704,6 +704,20 @@ async function readSlackAck(res: Response, signal: AbortSignal): Promise<string 
   }
 }
 
+/**
+ * Best-effort cancellation of a sink response body that will not be
+ * read (every path except the Slack ack): releases the connection
+ * promptly in a long-lived watcher instead of leaving an unread
+ * stream to the garbage collector. Never throws.
+ */
+function cancelSinkBody(res: Response): void {
+  try {
+    void Promise.resolve(res.body?.cancel()).catch(() => undefined);
+  } catch {
+    // A malformed body object must not mask the delivery result.
+  }
+}
+
 async function postToSink(
   label: string,
   url: URL,
@@ -750,12 +764,14 @@ async function postToSink(
     );
   }
   if (typeof res !== "object" || res === null || typeof res.ok !== "boolean") {
+    if (typeof res === "object" && res !== null) cancelSinkBody(res);
     return sinkErr(`${label} request failed: fetch returned a malformed response`);
   }
   if (
     res.type === "opaqueredirect" ||
     (typeof res.status === "number" && res.status >= 300 && res.status < 400)
   ) {
+    cancelSinkBody(res);
     // Deliberately no URL here: the target URL is a credential.
     return sinkErr(
       `${label} request failed: HTTP ${res.status} redirect refused; ` +
@@ -765,12 +781,17 @@ async function postToSink(
   }
   if (slackRateLimited && res.status === 429) {
     slackRateLimited(res.headers?.get?.("Retry-After") ?? null);
+    cancelSinkBody(res);
     return sinkErr("Slack webhook request failed: HTTP 429 (rate limited)");
   }
   if (!res.ok) {
+    cancelSinkBody(res);
     return sinkErr(`${label} request failed: HTTP ${res.status}`);
   }
   if (slackRateLimited) {
+    // Only a 200 ack body is read (readSlackAck cancels its stream
+    // when it does not reach EOF); any other status body is unread.
+    if (res.status !== 200) cancelSinkBody(res);
     try {
       const ack = res.status === 200 ? await readSlackAck(res, signal) : null;
       if (signal.aborted) return sinkErr(`${label} request failed: timeout`);
@@ -782,6 +803,8 @@ async function postToSink(
         ? `${label} request failed: timeout`
         : `${label} request failed: delivery not acknowledged`);
     }
+  } else {
+    cancelSinkBody(res);
   }
   return sinkOk();
 }
@@ -1036,16 +1059,59 @@ export type CommandRunner = (
   args: string[],
 ) => Promise<{ code: number | null; stderr: string }>;
 
-const defaultRunner: CommandRunner = (command, args) =>
-  new Promise((resolve) => {
+/** Retained stderr cap for the default command runner (diagnostics only). */
+export const MAX_COMMAND_STDERR_BYTES = 4096;
+/** Default per-command timeout; a hung helper must not stall a cycle. */
+export const DEFAULT_COMMAND_TIMEOUT_MS = 10_000;
+
+/**
+ * Default CommandRunner: bounded stderr retention and a timeout.
+ * Keep only the first MAX_COMMAND_STDERR_BYTES of stderr (not content
+ * redaction). On timeout request SIGKILL for the immediate child and
+ * return code null without waiting for exit or descendant cleanup.
+ */
+export function runCommandBounded(
+  command: string,
+  args: string[],
+  timeoutMs: number = DEFAULT_COMMAND_TIMEOUT_MS,
+): Promise<{ code: number | null; stderr: string }> {
+  return new Promise((resolve) => {
     const child = spawn(command, args, { stdio: ["ignore", "ignore", "pipe"] });
-    let stderr = "";
-    child.stderr.on("data", (chunk) => {
-      stderr += String(chunk);
+    const stderrBytes = Buffer.allocUnsafe(MAX_COMMAND_STDERR_BYTES);
+    let retained = 0;
+    let truncated = false;
+    let settled = false;
+    const finish = (code: number | null, stderr: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ code, stderr });
+    };
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      finish(null, `command timed out after ${timeoutMs} ms`);
+    }, timeoutMs);
+    child.stderr.on("data", (chunk: Buffer) => {
+      if (retained >= MAX_COMMAND_STDERR_BYTES) {
+        truncated = true;
+        return;
+      }
+      const keep = chunk.subarray(0, MAX_COMMAND_STDERR_BYTES - retained);
+      if (keep.length < chunk.length) truncated = true;
+      stderrBytes.set(keep, retained);
+      retained += keep.length;
     });
-    child.on("error", (e) => resolve({ code: null, stderr: e.message }));
-    child.on("close", (code) => resolve({ code, stderr }));
+    child.on("error", (e) => finish(null, e.message));
+    child.on("close", (code) => {
+      const stderr = stderrBytes.toString("utf8", 0, retained) +
+        (truncated ? "\n[stderr truncated]" : "");
+      finish(code, stderr);
+    });
   });
+}
+
+const defaultRunner: CommandRunner = (command, args) =>
+  runCommandBounded(command, args);
 
 /**
  * macOS notification sink via osascript. Only use when explicitly
@@ -1112,21 +1178,30 @@ export function createMacOsSink(
           `macOS notification failed: ${(e as Error)?.message ?? String(e)}`,
         );
       }
-      let result: { code: number | null; stderr: string };
+      let code: number | null;
+      let stderr: string;
       try {
-        result = await runner("osascript", ["-e", script, title, body]);
-      } catch (e) {
-        return sinkErr(
-          `macOS notification failed: ${(e as Error)?.message ?? String(e)}`,
-        );
+        const result = await runner("osascript", ["-e", script, title, body]);
+        if (typeof result !== "object" || result === null) {
+          return sinkErr("macOS notification failed: runner returned a malformed result");
+        }
+        ({ code, stderr } = result);
+      } catch {
+        return sinkErr("macOS notification failed: runner failed");
       }
-      if (typeof result !== "object" || result === null || typeof result.stderr !== "string") {
+      if ((code !== null && !Number.isInteger(code)) || typeof stderr !== "string") {
         return sinkErr("macOS notification failed: runner returned a malformed result");
       }
-      if (result.code !== 0) {
-        const detail = result.stderr.trim();
+      if (code !== 0) {
+        // Bound the echoed detail: sink errors are logged and stored
+        // as lastError in the state file, so an injected runner (or a
+        // verbose helper) must not grow them without limit.
+        const trimmed = stderr.trim();
+        const detail = trimmed.length > 512
+          ? trimmed.slice(0, 512) + "…[truncated]"
+          : trimmed;
         return sinkErr(
-          `macOS notification failed: osascript exited with ${result.code}` +
+          `macOS notification failed: osascript exited with ${code}` +
             (detail ? `: ${detail}` : ""),
         );
       }

@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { DISCLAIMER, TOOLS, handleMessage } from "../dist/index.js";
-import { encodeStdioReply } from "../dist/stdio.js";
+import { encodeStdioReply, encodeStdioFrameReply, readStdioFrames, MAX_STDIO_FRAME_BYTES } from "../dist/stdio.js";
 
 const source = {
   name: "テスト出典",
@@ -1313,4 +1313,106 @@ test("stdio frame boundaries preserve the ID, silence notifications, and continu
     JSON.parse(await encodeStdioReply("\uFEFF " + JSON.stringify(req("next", "ping")) + " ", handleMessage)),
     { jsonrpc: "2.0", id: "next", result: {} },
   );
+});
+
+test("stdio frames are size-capped while reading and the transport continues (Q-09)", async () => {
+  const collect = async (chunks) => {
+    const frames = [];
+    for await (const frame of readStdioFrames(chunks)) frames.push(frame);
+    return frames;
+  };
+  const ping = JSON.stringify(req("after", "ping"));
+
+  // Normal frames survive chunk splits (including inside a multi-byte
+  // character), CRLF endings, empty lines, and a missing final newline.
+  const jp = Buffer.from(JSON.stringify(req("あ", "ping")) + "\r\n", "utf8");
+  const frames = await collect([
+    jp.subarray(0, jp.length - 4),
+    jp.subarray(jp.length - 4),
+    Buffer.from("\n" + ping, "utf8"),
+  ]);
+  assert.deepEqual(frames.map((f) => f.kind), ["line", "line", "line"]);
+  assert.equal(JSON.parse(frames[0].line).id, "あ");
+  assert.equal(frames[1].line, "");
+  assert.equal(frames[2].line, ping);
+
+  // A frame at exactly the cap is accepted; one byte over is refused
+  // without dispatch, and the next frame is still processed.
+  const atCap = await collect([Buffer.from(" ".repeat(MAX_STDIO_FRAME_BYTES) + "\n", "utf8")]);
+  assert.deepEqual(atCap.map((f) => f.kind), ["line"]);
+  const oversized = "x".repeat(MAX_STDIO_FRAME_BYTES + 1);
+  const mixed = await collect([
+    Buffer.from(oversized.slice(0, 100), "utf8"),
+    Buffer.from(oversized.slice(100) + "\r", "utf8"),
+    Buffer.from("\n" + ping + "\n", "utf8"),
+  ]);
+  assert.deepEqual(mixed.map((f) => f.kind), ["oversized", "line"]);
+  assert.deepEqual(
+    JSON.parse(await encodeStdioFrameReply(mixed[0], handleMessage)),
+    { jsonrpc: "2.0", id: null, error: { code: -32600, message: "invalid request: frame too large" } },
+  );
+  assert.deepEqual(
+    JSON.parse(await encodeStdioFrameReply(mixed[1], handleMessage)),
+    { jsonrpc: "2.0", id: "after", result: {} },
+  );
+
+  // An oversized frame cut off by EOF is reported once, not dropped.
+  const atEof = await collect([Buffer.from(oversized, "utf8")]);
+  assert.deepEqual(atEof, [{ kind: "oversized" }]);
+
+  // The single-line entry point enforces the same cap before parsing.
+  const noDispatch = async () => { throw new Error("must not dispatch"); };
+  assert.deepEqual(
+    JSON.parse(await encodeStdioReply(oversized, noDispatch)),
+    { jsonrpc: "2.0", id: null, error: { code: -32600, message: "invalid request: frame too large" } },
+  );
+});
+
+test("stdio counts payload bytes and preserves CR across input boundaries", async () => {
+  const ping = JSON.stringify(req("あ", "ping"));
+  const payload = Buffer.from(ping + " ".repeat(MAX_STDIO_FRAME_BYTES - Buffer.byteLength(ping)));
+  const second = JSON.stringify(req(0, "ping"));
+  // Split CRLF over an empty chunk; a lone CR also terminates a frame.
+  const chunks = [payload, Buffer.from("\r"), Buffer.alloc(0), Buffer.from("\n" + second + "\r\r")];
+  const frames = [];
+  for await (const frame of readStdioFrames(chunks)) frames.push(frame);
+  assert.deepEqual(frames.map(({ kind }) => kind), ["line", "line", "line"]);
+  assert.equal(Buffer.byteLength(frames[0].line), MAX_STDIO_FRAME_BYTES);
+  assert.equal(frames[1].line, second);
+  assert.equal(frames[2].line, "");
+  const replies = await Promise.all(frames.map((frame) => encodeStdioFrameReply(frame, handleMessage)));
+  assert.deepEqual(replies.map((reply) => reply === null ? null : JSON.parse(reply)), [
+    { jsonrpc: "2.0", id: "あ", result: {} },
+    { jsonrpc: "2.0", id: 0, result: {} },
+    null,
+  ]);
+});
+
+test("stdio owns retained bytes even when input reuses a typed array", async () => {
+  async function* chunks() {
+    const bytes = new Uint8Array(4);
+    bytes.set([0x61, 0xe3, 0x81, 0]); // 'a' and the first two bytes of 'あ'
+    yield bytes.subarray(0, 3);
+    bytes.fill(0);
+    bytes.set([0x82, 0x0d, 0x62, 0x0a]); // finish 'あ', then a separate frame
+    yield bytes;
+  }
+  const frames = [];
+  for await (const frame of readStdioFrames(chunks())) frames.push(frame);
+  assert.deepEqual(frames, [{ kind: "line", line: "aあ" }, { kind: "line", line: "b" }]);
+});
+
+test("MCP CLI handles lone CR and CRLF framing with notification silence", () => {
+  const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
+  const input = JSON.stringify(req("first", "ping")) + "\r" +
+    JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\r\n" +
+    JSON.stringify(req("last", "ping"));
+  const proc = spawnSync(process.execPath, [cli], { input, encoding: "utf8", timeout: 30000 });
+  assert.ifError(proc.error);
+  assert.equal(proc.status, 0);
+  assert.equal(proc.stderr, "");
+  assert.deepEqual(proc.stdout.trim().split("\n").map((line) => JSON.parse(line)), [
+    { jsonrpc: "2.0", id: "first", result: {} },
+    { jsonrpc: "2.0", id: "last", result: {} },
+  ]);
 });
