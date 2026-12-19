@@ -1794,7 +1794,7 @@ function quakeEvent(
 ): WatchEvent {
   const parts = [q.maxScaleLabel];
   // Presentation only: preserve quakeKey and legacy snapshot matching.
-  const displayName = q.hypocenterName && !/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/.test(q.hypocenterName)
+  const displayName = q.hypocenterName && !/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/.test(q.hypocenterName)
     ? q.hypocenterName : undefined;
   if (displayName) parts.push(displayName);
   if (q.magnitude !== undefined) parts.push(`M${q.magnitude}`);
@@ -3849,7 +3849,7 @@ function isShortHeavyRainBulletin(
     typeof bulletin.officialHeadline !== "string" ||
     bulletin.officialHeadline.trim() === "" ||
     bulletin.officialHeadline.length > 6000 ||
-    /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(bulletin.officialHeadline)
+    /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/u.test(bulletin.officialHeadline)
   ) {
     return false;
   }
@@ -7093,6 +7093,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     return !!data && isWarningItemList(data.warnings, checkText) &&
       (data.reportDateTime === undefined ||
         (typeof data.reportDateTime === "string" &&
+          (!checkText || !hasDisallowedTextControl(data.reportDateTime)) &&
           Number.isFinite(Date.parse(data.reportDateTime)))) &&
       (data.municipalityUnavailableReason === undefined ||
         typeof data.municipalityUnavailableReason === "string") &&
@@ -9395,7 +9396,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
  */
 function logSafeSourceName(name: string | undefined): string {
   const collapsed = (name ?? "")
-    .replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069"]/g, " ")
+    .replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff"]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
   return collapsed
@@ -9405,7 +9406,7 @@ function logSafeSourceName(name: string | undefined): string {
 
 /** Source URL for the cycle summary; anything else is unknown. */
 function logSafeSourceUrl(url: string | undefined): string {
-  if (url === undefined || /[\s\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(url)) {
+  if (url === undefined || /[\s\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/.test(url)) {
     return "unknown(invalid source url)";
   }
   try {
@@ -9422,7 +9423,7 @@ function logSafeSourceUrl(url: string | undefined): string {
 function logSafeTimestamp(value: string | undefined): string {
   return value !== undefined &&
     Number.isFinite(Date.parse(value)) &&
-    !/[\s\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(value)
+    !/[\s\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/.test(value)
     ? value
     : "unknown";
 }

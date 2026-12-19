@@ -12,13 +12,19 @@
  */
 export class InvalidXmlCharacterReferenceError extends Error {}
 
+/** Fast XML validation may reject a duplicate BOM before identity checks. */
+export function hasRepeatedXmlBom(xml: string): boolean {
+  return xml.startsWith("\ufeff\ufeff");
+}
+
 const NAMED: Record<string, string> = {
   lt: "<", gt: ">", quot: '"', apos: "'", amp: "&",
 };
 
-// Application policy, not XML syntax: DEL/C1, LRM/RLM, bidi embeddings,
-// overrides and isolates. This list does not cover every bidi control.
-const DISALLOWED_XML_DISPLAY_CONTROL = /[\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
+// Application policy, not XML syntax: DEL/C1, every Unicode
+// Bidi_Control character, and invisible format characters
+// (word joiner, invisible operators, zero-width no-break space).
+const DISALLOWED_XML_DISPLAY_CONTROL = /[\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/u;
 const XML_VALIDATION_TOKEN = new RegExp(
   /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|&#x([0-9a-fA-F]+);|&#(\d+);|&(?!(?:lt|gt|quot|apos|amp);)/u.source +
     "|" + DISALLOWED_XML_DISPLAY_CONTROL.source,
@@ -59,6 +65,8 @@ function decodeText(value: string): string {
  * same error type so callers keep their existing identity holds.
  */
 export function validateXmlCharacterReferences(xml: string): void {
+  // A single leading BOM is a file signature, not displayed text.
+  if (xml.charCodeAt(0) === 0xfeff) xml = xml.slice(1);
   // Raw XML-forbidden characters remain invalid even in comments and PIs.
   if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/u.test(xml)) {
     throw new InvalidXmlCharacterReferenceError("raw control character in XML");

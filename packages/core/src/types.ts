@@ -210,7 +210,7 @@ function isShelterConditionField(
       // ESC is malformed, so it resolves to not-collected (unknown)
       // instead of reaching terminals verbatim (Q-09 slice 57).
       return typeof f.text === "string" && f.text.trim().length > 0 &&
-        !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(f.text);
+        !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/u.test(f.text);
     case "not-stated":
     case "not-collected":
       return f.text === undefined;
@@ -526,6 +526,7 @@ export async function fetchText(
   timeoutMs?: number,
   /** Query-free attribution for a sensitive request; suppresses opaque error text. */
   safeDiagnosticUrl?: string,
+  preserveLeadingBom = false,
 ): Promise<Result<string>> {
   const diagnosticUrl = safeDiagnosticUrl ?? url;
   const timeout = resolveTimeoutMs(timeoutMs);
@@ -588,7 +589,9 @@ export async function fetchText(
   }
   try {
     const bytes = await readResponseBytes(res, MAX_TEXT_RESPONSE_BYTES);
-    const text = new TextDecoder().decode(bytes);
+    // XML parsers enforce the one-signature rule themselves. Leave the
+    // default decoding (including JSON callers) unchanged.
+    const text = new TextDecoder("utf-8", { ignoreBOM: preserveLeadingBom }).decode(bytes);
     return ok(text, {
       name: "",
       url: diagnosticUrl,
@@ -611,4 +614,9 @@ export async function fetchText(
       attemptSource,
     );
   }
+}
+
+/** Preserve the original UTF-8 BOM for the XML parser's signature check. */
+export function fetchXmlText(url: string, fetchFn: FetchFn, timeoutMs?: number): Promise<Result<string>> {
+  return fetchText(url, fetchFn, timeoutMs, undefined, true);
 }

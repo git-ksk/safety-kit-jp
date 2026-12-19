@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -235,6 +236,19 @@ test("verify-data CLI catches unexpected prefecture files and malformed source b
     "--emergency", emergency, "--shelter", shelter, "--data-dir", dir,
   ], { encoding: "utf8" });
   assert.equal(run().status, 0);
+
+  const sourceWithBom = Buffer.from("\ufeff" + emergencyCsv);
+  writeFileSync(emergency, sourceWithBom);
+  const oneBom = run();
+  assert.equal(oneBom.status, 0);
+  assert.ok(oneBom.stdout.includes("csv sha256 emergency=" +
+    createHash("sha256").update(sourceWithBom).digest("hex")));
+  assert.deepEqual(readFileSync(emergency), sourceWithBom);
+  writeFileSync(emergency, "\ufeff\ufeff" + emergencyCsv);
+  const twoBoms = run();
+  assert.equal(twoBoms.status, 1);
+  assert.match(twoBoms.stderr, /CSV contains a control character/);
+  writeFileSync(emergency, emergencyCsv);
 
   const malformed = structuredClone(manifest);
   malformed.retrievedAt = "invalid manifest date\u007f";

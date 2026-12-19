@@ -2,7 +2,7 @@ import { XMLParser, XMLValidator } from "fast-xml-parser";
 import { isJmaNilTargetDateTime } from "./jma-nil-target.js";
 import {
   err,
-  fetchText,
+  fetchXmlText,
   isOptionsObject,
   ok,
   withErrorSource,
@@ -11,7 +11,7 @@ import {
   type SourceInfo,
 } from "./types.js";
 import { parseFeed } from "./warnings.js";
-import { InvalidXmlCharacterReferenceError, parseBulletinXml, unusedHeadFieldHasValue } from "./xml-text.js";
+import { hasRepeatedXmlBom, InvalidXmlCharacterReferenceError, parseBulletinXml, unusedHeadFieldHasValue } from "./xml-text.js";
 import { isJmaEditorialOffice, readJmaControlOffices } from "./jma-editorial-office.js";
 
 /**
@@ -331,6 +331,11 @@ export function parseTsunamiBulletin(
   // the cleared/forecast areas would fabricate an all-clear.
   // DOCTYPE/ENTITY declarations are refused likewise: entity
   // expansion must never rewrite a Kind name/code grade keys on.
+  // The raw XML validator would otherwise reject at the prolog before
+  // the application policy can retain the unread bulletin identity.
+  if (hasRepeatedXmlBom(xml)) {
+    return err("parse", "Repeated UTF-8 signature in JMA bulletin", source, "tsunami-identity-unverified");
+  }
   if (XMLValidator.validate(xml) !== true || /<!DOCTYPE|<!ENTITY/u.test(xml)) {
     return err(
       "parse",
@@ -860,7 +865,7 @@ export async function getTsunami(
     return err("invalid-input", "feedUrl must be an http(s) URL without userinfo");
   }
 
-  const feedRes = await fetchText(feedUrl, fetchFn, options.timeoutMs);
+  const feedRes = await fetchXmlText(feedUrl, fetchFn, options.timeoutMs);
   if (!feedRes.ok) return withErrorSource(feedRes, "気象庁", feedUrl);
   const feed = parseFeed(feedRes.data, feedUrl);
   if (!feed.ok) return feed;
@@ -968,7 +973,7 @@ export async function getTsunami(
       );
     }
     fetches++;
-    const bulletinRes = await fetchText(bulletinUrl, fetchFn, options.timeoutMs);
+    const bulletinRes = await fetchXmlText(bulletinUrl, fetchFn, options.timeoutMs);
     if (!bulletinRes.ok)
       return withErrorSource(bulletinRes, "気象庁", bulletinUrl);
     return parseTsunamiBulletin(bulletinRes.data, bulletinUrl);

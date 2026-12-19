@@ -324,6 +324,22 @@ test("geocodeAddress URL-encodes the query and returns candidates with source", 
   assert.equal(res.source.url, CSIS_GEOCODING_HOME_URL);
 });
 
+test("CSIS byte responses accept at most one UTF-8 BOM", async () => {
+  const query = "神奈川県横浜市";
+  const xml = csisXml(5, [{ address: "神奈川県/横浜市", lon: 139.62, lat: 35.46 }]);
+  const read = (prefix) => geocodeAddress(query, {
+    fetchFn: async () => new Response(new TextEncoder().encode(prefix + xml)),
+  });
+  const plain = await read("");
+  assert.equal(plain.ok, true);
+  const oneBom = await read("\ufeff");
+  assert.equal(oneBom.ok, true);
+  assert.deepEqual(oneBom.data, plain.data);
+  const twoBoms = await read("\ufeff\ufeff");
+  assert.equal(twoBoms.ok, false);
+  assert.equal(twoBoms.error.kind, "parse");
+});
+
 test("geocodeAddress fails closed on network and HTTP errors", async () => {
   const net = await geocodeAddress("横浜市", {
     fetchFn: async () => {
@@ -427,6 +443,12 @@ test("numeric character references: out of range is parse error, no double decod
     // Bidi controls (slice 65), raw and as references.
     csisXml(5, [{ address: "神奈川県/横浜市\u202e", lon: 139.62, lat: 35.46 }]),
     csisXml(5, [{ address: "神奈川県/横浜市&#x2066;", lon: 139.62, lat: 35.46 }]),
+    // ALM (slice 67) completes the Bidi_Control set, raw and as a reference.
+    csisXml(5, [{ address: "神奈川県/横浜市\u061c", lon: 139.62, lat: 35.46 }]),
+    csisXml(5, [{ address: "神奈川県/横浜市&#x61c;", lon: 139.62, lat: 35.46 }]),
+    // Invisible format characters (slice 68), raw and as references.
+    csisXml(5, [{ address: "神奈川県/横浜市\u2060", lon: 139.62, lat: 35.46 }]),
+    csisXml(5, [{ address: "神奈川県/横浜市&#xfeff;", lon: 139.62, lat: 35.46 }]),
   ]) {
     const res = parseGeocodeResponse(bad, "神奈川県横浜市", CSIS_GEOCODING_HOME_URL);
     assert.equal(res.ok, false);
@@ -471,7 +493,9 @@ test("CSIS ignores legal comment and PI metadata, not displayed text", () => {
   const parse = (xml) => parseGeocodeResponse(xml, query, CSIS_GEOCODING_HOME_URL);
   const expected = parse(good);
   assert.equal(expected.ok, true);
-  for (const control of ["\u0085", "\u200e"]) {
+  // A single leading BOM still parses exactly as before.
+  assert.deepEqual(parse("\ufeff" + good).data, expected.data);
+  for (const control of ["\u0085", "\u200e", "\u061c", "\u2060", "\ufeff"]) {
     const comment = "<!-- 注記" + control + " -->";
     const pi = "<?metadata note=\"注記" + control + "\"?>";
     for (const xml of [comment + good, pi + good, good.replace("<geodetic>", comment + pi + "<geodetic>")]) {

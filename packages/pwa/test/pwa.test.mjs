@@ -34,6 +34,7 @@ import {
   normalizeAddressForMatch,
   parseCoordinateInput,
   parseGeocodeResponse,
+  parseGeocodeResponseBytes,
   parsePetStatusOverlay,
   parsePrefectureData,
   parseRow,
@@ -93,6 +94,9 @@ test("parseRow rejects malformed rows instead of guessing", () => {
   // C1 controls are malformed too (slice 62); U+00A0 is not.
   assert.equal(parseRow([0, "x\u0085", "y", 35, 139, 0, "m", "id"], "神奈川県"), null);
   assert.equal(parseRow([0, "x\u202e", "y", 35, 139, 0, "m", "id"], "神奈川県"), null);
+  assert.equal(parseRow([0, "x\u061c", "y", 35, 139, 0, "m", "id"], "神奈川県"), null);
+  assert.equal(parseRow([0, "x\u2060", "y", 35, 139, 0, "m", "id"], "神奈川県"), null);
+  assert.equal(parseRow([0, "x\ufeff", "y", 35, 139, 0, "m", "id"], "神奈川県"), null);
   assert.notEqual(parseRow([0, "x\u00a0y", "y", 35, 139, 0, "m", "id"], "神奈川県"), null);
   assert.equal(
     parseRow([1, "x", "y", 35, 139, 0, "m", "id", "備考\t別館\r\n2階", "", ""], "神奈川県")
@@ -1208,6 +1212,10 @@ test("geocode: parse + fail-closed selection mirrors core semantics", () => {
     // Bidi controls (slice 65), raw and as references.
     body([candidate("神奈川県/横浜市/西区/高島\u202e", 35.4657, 139.6223)]),
     body([candidate("神奈川県/横浜市/西区/高島&#x200f;", 35.4657, 139.6223)]),
+    body([candidate("神奈川県/横浜市/西区/高島\u061c", 35.4657, 139.6223)]),
+    body([candidate("神奈川県/横浜市/西区/高島&#x61c;", 35.4657, 139.6223)]),
+    body([candidate("神奈川県/横浜市/西区/高島\u2064", 35.4657, 139.6223)]),
+    body([candidate("神奈川県/横浜市/西区/高島&#xfeff;", 35.4657, 139.6223)]),
   ]) {
     assert.throws(() => parseGeocodeResponse(bad, "x"), /文字参照|制御文字/);
   }
@@ -1216,7 +1224,12 @@ test("geocode: parse + fail-closed selection mirrors core semantics", () => {
   const good = body([candidate("神奈川県/横浜市/西区/高島", 35.4657, 139.6223)]);
   const query = "神奈川県横浜市西区高島";
   const expected = parseGeocodeResponse(good, query);
-  for (const control of ["\u0085", "\u200e"]) {
+  // A single leading BOM still parses exactly as before.
+  const bytes = (prefix) => new TextEncoder().encode(prefix + good);
+  assert.deepEqual(parseGeocodeResponseBytes(bytes(""), query), expected);
+  assert.deepEqual(parseGeocodeResponseBytes(bytes("\ufeff"), query), expected);
+  assert.throws(() => parseGeocodeResponseBytes(bytes("\ufeff\ufeff"), query), /制御文字/);
+  for (const control of ["\u0085", "\u200e", "\u061c", "\u2060", "\ufeff"]) {
     for (const metadata of ["<!-- 注記" + control + " -->", "<?metadata note=\"注記" + control + "\"?>"]) {
       assert.deepEqual(parseGeocodeResponse(metadata + good, query), expected);
       assert.deepEqual(parseGeocodeResponse(good.replace("<candidate>", metadata + "<candidate>"), query), expected);

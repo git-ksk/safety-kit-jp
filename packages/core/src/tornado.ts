@@ -1,6 +1,6 @@
 import { XMLParser, XMLValidator } from "fast-xml-parser";
 import { readJmaControlOffices } from "./jma-editorial-office.js";
-import { err, fetchText, isOptionsObject, ok, withErrorSource, type FetchFn, type Result, type SourceInfo } from "./types.js";
+import { err, fetchXmlText, isOptionsObject, ok, withErrorSource, type FetchFn, type Result, type SourceInfo } from "./types.js";
 import { parseFeed } from "./warnings.js";
 import { parseBulletinXml, unusedHeadFieldHasValue } from "./xml-text.js";
 
@@ -190,7 +190,7 @@ export async function getTornadoBulletins(options: { fetchFn?: FetchFn; nowMs?: 
   const feed = FEEDS[feedKind];
   const transport = options.fetchFn ?? fetch;
   const fetchFn: FetchFn = (input, init) => transport(input, { ...init, redirect: "error" });
-  const atom = withErrorSource(await fetchText(feed, fetchFn), SOURCE, feed);
+  const atom = withErrorSource(await fetchXmlText(feed, fetchFn), SOURCE, feed);
   if (!atom.ok) return atom;
   const attribution = { ...atom.source, name: SOURCE };
   if (XMLValidator.validate(atom.data) !== true || /<!DOCTYPE|<!ENTITY/u.test(atom.data)) {
@@ -217,7 +217,7 @@ export async function getTornadoBulletins(options: { fetchFn?: FetchFn; nowMs?: 
   let skippedNonOperational = 0;
   let fetched = 0;
   for (const entry of entries.slice(0, maxFetch)) {
-    const r = withErrorSource(await fetchText(entry.link, fetchFn), SOURCE, entry.link);
+    const r = withErrorSource(await fetchXmlText(entry.link, fetchFn), SOURCE, entry.link);
     if (!r.ok) return r;
     const result = readTornadoBulletin(r.data, { ...r.source, name: SOURCE }, options.nowMs ?? Date.now());
     if (!result.ok) return result;

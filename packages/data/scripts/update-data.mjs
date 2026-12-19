@@ -156,7 +156,7 @@ export function parseCsv(text) {
   // Control characters other than tab/LF/CR have no place in the
   // official CSVs; a raw ESC in a facility name or remark would
   // otherwise be bundled and reach terminals verbatim (Q-09 slice 53).
-  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(text)) {
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/u.test(text)) {
     throw new Error("CSV contains a control character");
   }
   const rows = [];
@@ -342,8 +342,13 @@ export async function downloadCsvBytes(url, fetchImpl = fetch) {
   return await readBoundedBytes(res, MAX_CSV_BYTES);
 }
 
+function decodeSourceCsv(bytes) {
+  // parseCsv handles the optional leading signature exactly once.
+  return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+}
+
 export async function downloadCsv(url, fetchImpl = fetch) {
-  return new TextDecoder("utf-8", { fatal: true }).decode(await downloadCsvBytes(url, fetchImpl));
+  return decodeSourceCsv(await downloadCsvBytes(url, fetchImpl));
 }
 
 /** Strict CLI parsing: only --csv-out-dir <dir>, at most once. */
@@ -736,8 +741,8 @@ async function main() {
       `source CSVs saved for verification: ${saved.emergencyPath}, ${saved.shelterPath}`,
     );
   }
-  const emergencyCsv = new TextDecoder("utf-8", { fatal: true }).decode(emergencyBytes);
-  const shelterCsv = new TextDecoder("utf-8", { fatal: true }).decode(shelterBytes);
+  const emergencyCsv = decodeSourceCsv(emergencyBytes);
+  const shelterCsv = decodeSourceCsv(shelterBytes);
 
   const emergency = convertCsv(emergencyCsv, 0, true);
   const shelter = convertCsv(shelterCsv, 1, false);

@@ -1,5 +1,5 @@
 import { XMLValidator } from "fast-xml-parser";
-import { fetchText, err, isOptionsObject, ok, withErrorSource, type FetchFn, type Result, type SourceInfo } from "./types.js";
+import { fetchXmlText, err, isOptionsObject, ok, withErrorSource, type FetchFn, type Result, type SourceInfo } from "./types.js";
 import { parseFeed } from "./warnings.js";
 import { parseVolcanoBulletin, type VolcanoBulletin } from "./volcano.js";
 
@@ -49,7 +49,7 @@ export async function getVolcanoObservations(options: VolcanoObservationOptions 
   if (typeof fetchFn !== "function") return err("invalid-input", "fetchFn must be a function");
 
   const feedUrl = JMA_VOLCANO_OBSERVATION_FEED_URL;
-  const fetched = await fetchText(feedUrl, fetchFn, timeoutMs);
+  const fetched = await fetchXmlText(feedUrl, fetchFn, timeoutMs);
   if (!fetched.ok) return withErrorSource(fetched, "気象庁", feedUrl);
   const source = { ...fetched.source, name: "気象庁" };
   if (/<\s*!(?:DOCTYPE|ENTITY)\b/i.test(fetched.data) || XMLValidator.validate(fetched.data) !== true) {
@@ -83,7 +83,7 @@ export async function getVolcanoObservations(options: VolcanoObservationOptions 
   const bulletins: VolcanoObservations["bulletins"] = [];
   let nonOperationalSkipped = 0;
   for (const entry of selected) {
-    const xml = await fetchText(entry.url, fetchFn, timeoutMs);
+    const xml = await fetchXmlText(entry.url, fetchFn, timeoutMs);
     if (!xml.ok) return withErrorSource(xml, "気象庁", entry.url);
     try {
       const bulletin = parseVolcanoBulletin(xml.data);

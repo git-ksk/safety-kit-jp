@@ -40,10 +40,12 @@ function archiveAddress(expectedDate: string, expectedHour: ArchiveHour, now: Da
 }
 
 export function parseHeatAlertArchive(raw: string, expectedDate: string, expectedHour: ArchiveHour, now: Date) {
-  if (raw.length > 160_000 || /[\u0000-\u0009\u000b-\u000c\u000e-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069\ufffd]/u.test(raw))
+  // A single leading BOM is a file signature; interior FEFF rejects.
+  const text = raw.replace(/^\uFEFF/, "");
+  if (raw.length > 160_000 || /[\u0000-\u0009\u000b-\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\ufffd]/u.test(text))
     throw new Error("Invalid archive text");
   const {iso, tomorrow, sourceUrl} = archiveAddress(expectedDate, expectedHour, now);
-  const lines = raw.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n");
+  const lines = text.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n");
   const start = lines.indexOf(header);
   if (start !== 22 || lines.length !== start + 59) throw new Error("Incomplete or unsupported archive layout");
   const metadata = new Map<string, string>();
@@ -124,7 +126,7 @@ export async function fetchHeatAlertArchive(options: {
   }
   const now=new Date();
   try {
-    const result=parseHeatAlertArchive(new TextDecoder("utf-8",{fatal:true}).decode(bytes),options.date,options.hour,now);
+    const result=parseHeatAlertArchive(new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(bytes),options.date,options.hour,now);
     return ok(result,{...source,retrievedAt:now.toISOString(),publishedAt:result.reportAt});
   } catch (cause) {
     if (cause instanceof NonOperationalArchive) {

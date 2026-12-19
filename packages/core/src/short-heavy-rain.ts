@@ -1,6 +1,6 @@
 import { XMLParser, XMLValidator } from "fast-xml-parser";
 import { readJmaControlOffices } from "./jma-editorial-office.js";
-import { err, fetchText, isOptionsObject, ok, withErrorSource, type FetchFn, type Result, type SourceInfo } from "./types.js";
+import { err, fetchXmlText, isOptionsObject, ok, withErrorSource, type FetchFn, type Result, type SourceInfo } from "./types.js";
 import { assessCrossGenerationRainIdentity, type CrossGenerationRainIdentity } from "./rain-format-identity.js";
 import { parseFeed } from "./warnings.js";
 import { parseBulletinXml, unusedHeadFieldHasValue } from "./xml-text.js";
@@ -108,7 +108,7 @@ function carriesUnusedValidity(report: any, field = "ValidDateTime"): boolean {
 
 const bodyNs = "http://xml.kishou.go.jp/jmaxml1/body/meteorology1/";
 const elementsNs = "http://xml.kishou.go.jp/jmaxml1/elementBasis1/";
-const displayText = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0 && v.length <= 240 && !/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(v);
+const displayText = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0 && v.length <= 240 && !/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/u.test(v);
 
 function observationsFromBody(body: any, issued: string): RainObservation[] | null {
   if (body?.["@_xmlns"] !== bodyNs || body?.["@_xmlns:jmx_eb"] !== elementsNs) return null;
@@ -356,7 +356,7 @@ export function readLegacyShortHeavyRainBulletin(xml: string, source: SourceInfo
     }
     const description = headline?.Text;
     if (!kind || typeof description !== "string" || !description.trim() || description.length > 6000 ||
-        /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(description)) return bad("missing VPOA50 official headline");
+        /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/u.test(description)) return bad("missing VPOA50 official headline");
     const areas = new Map<string, RainArea>();
     const blocks = array(headline?.Information).filter((x: any) => x?.["@_type"] === legacyArea);
     for (const block of blocks as any[]) for (const item of array(block.Item) as any[]) {
@@ -421,7 +421,7 @@ export async function getShortHeavyRainBulletins(options: { fetchFn?: FetchFn; n
   }
   const fetchFn = options.fetchFn ?? fetch;
   const noRedirect: FetchFn = (input, init) => fetchFn(input, { ...init, redirect: "error" });
-  const atom = withErrorSource(await fetchText(feed, noRedirect), feedSource, feed);
+  const atom = withErrorSource(await fetchXmlText(feed, noRedirect), feedSource, feed);
   if (!atom.ok) return atom;
   const attribution = { ...atom.source, name: feedSource };
   if (XMLValidator.validate(atom.data) !== true || /<!DOCTYPE|<!ENTITY/u.test(atom.data)) {
@@ -452,7 +452,7 @@ export async function getShortHeavyRainBulletins(options: { fetchFn?: FetchFn; n
   const bulletins: RainBulletin[] = [], legacyBulletins: LegacyRainBulletin[] = [];
   let fetched = 0, legacyFetched = 0;
   for (const { link, generation } of sorted.slice(0, maxDocuments)) {
-    const loaded = withErrorSource(await fetchText(link, noRedirect), feedSource, link);
+    const loaded = withErrorSource(await fetchXmlText(link, noRedirect), feedSource, link);
     if (!loaded.ok) return loaded;
     const source = { ...loaded.source, name: feedSource };
     if (generation === "legacy") {

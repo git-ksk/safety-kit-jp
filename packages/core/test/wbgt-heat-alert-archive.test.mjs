@@ -38,6 +38,10 @@ test("reject incomplete, duplicates, unknown flags, HTML and invalid quoting", (
   assert.throws(()=>parse(fixture.replace("架空区域0","架空区域0\u007f"),...args),/Invalid archive text/);
   assert.throws(()=>parse(fixture.replace("架空区域0","架空区域0\u0085"),...args),/Invalid archive text/);
   assert.throws(()=>parse(fixture.replace("架空区域0","架空区域0\u200e"),...args),/Invalid archive text/);
+  assert.throws(()=>parse(fixture.replace("架空区域0","架空区域0\u061c"),...args),/Invalid archive text/);
+  assert.throws(()=>parse(fixture.replace("架空区域0","架空区域0\u2060"),...args),/Invalid archive text/);
+  // Interior FEFF rejects; the leading-BOM case above still parses.
+  assert.throws(()=>parse(fixture.replace("架空区域0","架空区域0\ufeff"),...args),/Invalid archive text/);
 });
 
 test("archive fetch is exact historical one-shot with provenance and no redirects", async t => {
@@ -60,6 +64,16 @@ test("archive fetch is exact historical one-shot with provenance and no redirect
   const future=await fetchHeatAlertArchive({date:"2026/08/01",hour:"05",fetchFn});
   assert.equal(future.error.kind,"invalid-input");
   assert.equal(calls,1);
+  const read = (prefix) => fetchHeatAlertArchive({
+    date:"2026/07/31", hour:"05",
+    fetchFn: async () => new Response(new TextEncoder().encode(prefix + fixture)),
+  });
+  const oneBom = await read("\ufeff");
+  assert.equal(oneBom.ok, true);
+  assert.deepEqual(oneBom.data, r.data);
+  const twoBoms = await read("\ufeff\ufeff");
+  assert.equal(twoBoms.ok, false);
+  assert.equal(twoBoms.error.kind, "parse");
   for (const [status, code] of [["訓練", "training-archive"], ["試験", "test-archive"]]) {
     const r = await fetchHeatAlertArchive({
       date: "2026/07/31", hour: "05",
