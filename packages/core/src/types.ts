@@ -488,6 +488,33 @@ export function cancelResponseBody(res: Response): void {
   }
 }
 
+/**
+ * Snapshot the fetch metadata these callers consume, once, before making
+ * any decision. A lightweight injected response may omit redirected, but
+ * it still needs a consistent HTTP status and success flag.
+ * Internal helper, not public API.
+ */
+export function readFetchResponseMetadata(
+  res: unknown,
+): { ok: boolean; status: number; redirected: boolean } | undefined {
+  if (typeof res !== "object" || res === null) return undefined;
+  try {
+    const { ok, status, redirected } = res as Partial<Response>;
+    if (
+      typeof ok !== "boolean" ||
+      typeof status !== "number" ||
+      !Number.isInteger(status) ||
+      // Fetch's network/opaque response uses 0 with ok=false.
+      (status !== 0 && (status < 100 || status > 599)) ||
+      ok !== (status >= 200 && status < 300) ||
+      (redirected !== undefined && typeof redirected !== "boolean")
+    ) return undefined;
+    return { ok, status, redirected: redirected ?? false };
+  } catch {
+    return undefined;
+  }
+}
+
 export async function fetchText(
   url: string,
   fetchFn: FetchFn,
@@ -530,7 +557,16 @@ export async function fetchText(
       attemptSource,
     );
   }
-  if (res.redirected) {
+  const response = readFetchResponseMetadata(res);
+  if (!response) {
+    if (typeof res === "object" && res !== null) cancelResponseBody(res);
+    return err(
+      "network",
+      `fetch returned a malformed response fetching ${diagnosticUrl}`,
+      attemptSource,
+    );
+  }
+  if (response.redirected) {
     // redirect:"error" above makes the real fetch reject; an
     // injected fetchFn that ignores it and follows a 3xx must not
     // pass another origin's body off under this URL's attribution.
@@ -541,9 +577,9 @@ export async function fetchText(
       attemptSource,
     );
   }
-  if (!res.ok) {
+  if (!response.ok) {
     cancelResponseBody(res);
-    return err("http", `HTTP ${res.status} fetching ${diagnosticUrl}`, attemptSource);
+    return err("http", `HTTP ${response.status} fetching ${diagnosticUrl}`, attemptSource);
   }
   try {
     const bytes = await readResponseBytes(res, MAX_TEXT_RESPONSE_BYTES);

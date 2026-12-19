@@ -5,7 +5,9 @@ import {
   isOptionsObject,
   isTimeoutError,
   ok,
+  readFetchResponseMetadata,
   readResponseBytes,
+  ResponseByteLimitError,
   resolveTimeoutMs,
   USER_AGENT,
   type FetchFn,
@@ -1198,7 +1200,14 @@ export async function getHazardAt(
         };
       }
       const fetchedAtMs = cache ? cache.nowMs() : Date.now();
-      if (res.redirected) {
+      const response = readFetchResponseMetadata(res);
+      if (!response) {
+        // A non-Response resolution is a layer error (unknown),
+        // never a throw and never cached as no-tile.
+        if (typeof res === "object" && res !== null) cancelResponseBody(res);
+        return { ...base, status: "error", error: "malformed response" };
+      }
+      if (response.redirected) {
         // As in fetchText: never accept (or cache as no-tile) a
         // body an injected fetchFn obtained by following a 3xx.
         cancelResponseBody(res);
@@ -1208,15 +1217,15 @@ export async function getHazardAt(
           error: "redirected response refused",
         };
       }
-      if (res.status === 404) {
+      if (response.status === 404) {
         cancelResponseBody(res);
         const entry: HazardTileCacheEntry = { kind: "no-tile", fetchedAtMs };
         cache?.set(cacheKey, entry);
         return fromEntry(entry, false);
       }
-      if (!res.ok) {
+      if (!response.ok) {
         cancelResponseBody(res);
-        return { ...base, status: "error", error: `HTTP ${res.status}` };
+        return { ...base, status: "error", error: `HTTP ${response.status}` };
       }
       let bytes: Uint8Array;
       try {
@@ -1230,9 +1239,9 @@ export async function getHazardAt(
           status: "error",
           error: isTimeoutError(e)
             ? `timed out after ${timeout.data}ms reading tile body`
-            : (e as Error).message.includes("exceeded")
-              ? (e as Error).message
-              : `network: ${(e as Error).message}`,
+            : e instanceof ResponseByteLimitError
+              ? e.message
+              : "failed to read tile body",
         };
       }
       const entry: HazardTileCacheEntry = {
