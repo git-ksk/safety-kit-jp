@@ -289,6 +289,137 @@ test("hazard tile and J-SHIS fail closed on malformed responses (Q-09)", async (
   }
 });
 
+test("fetchers fail closed on invalid or unreadable response metadata", async () => {
+  const url = "https://example.invalid/feed.xml";
+  const point = { lat: 35.4657, lon: 139.6223 };
+  const privateDiagnostic = "adapter internal diagnostic";
+  const brokenResponses = [
+    { ok: true },
+    { ok: true, status: "200" },
+    { ok: true, status: 200.5 },
+    { ok: false, status: 600 },
+    { ok: true, status: 404 },
+    { ok: false, status: 200 },
+    { ok: true, status: 200, redirected: "no" },
+    { ok: true, get status() { throw new Error(privateDiagnostic); } },
+    { ok: true, status: 200, get redirected() { throw new Error(privateDiagnostic); } },
+  ];
+  for (const shape of brokenResponses) {
+    let reads = 0;
+    let cancels = 0;
+    const value = Object.defineProperties({
+      body: {
+        getReader() { reads += 1; throw new Error("unexpected body read"); },
+        async cancel() { cancels += 1; },
+      },
+    }, Object.getOwnPropertyDescriptors(shape));
+    const fetchFn = async () => value;
+    for (const result of [
+      await fetchText(url, fetchFn),
+      await getHazardAt({ ...point, layers: ["flood-l2"], tileCache: false, fetchFn }),
+      await getSeismicHazard(point, { fetchFn }),
+    ]) {
+      assert.equal(result.ok, false);
+      assert.equal(result.error.kind, "network");
+      assert.match(result.error.message, /malformed response/);
+      assert.ok(!result.error.message.includes(privateDiagnostic));
+      assert.ok(result.source.retrievedAt);
+    }
+    assert.equal(reads, 0);
+    assert.equal(cancels, 3);
+  }
+});
+
+test("all three fetchers only read response metadata once", async () => {
+  const point = { lat: 35.4657, lon: 139.6223 };
+  const withStatus = (status) => {
+    const calls = { ok: 0, status: 0, redirected: 0 };
+    const value = { ok: status === 200, status, redirected: false };
+    const response = {
+      body: null,
+      arrayBuffer: async () => new TextEncoder().encode("fixture").buffer,
+    };
+    for (const key of Object.keys(calls)) {
+      Object.defineProperty(response, key, {
+        get() {
+          assert.equal(++calls[key], 1, `unexpected second read of ${key}`);
+          return value[key];
+        },
+      });
+    }
+    return { fetchFn: async () => response, calls };
+  };
+  const http = withStatus(503);
+  const text = await fetchText("https://example.invalid/feed.xml", http.fetchFn);
+  assert.equal(text.ok, false);
+  assert.match(text.error.message, /HTTP 503/);
+  assert.deepEqual(http.calls, { ok: 1, status: 1, redirected: 1 });
+
+  const tiles = withStatus(404);
+  const hazard = await getHazardAt({ ...point, layers: ["flood-l2"], tileCache: false, fetchFn: tiles.fetchFn });
+  assert.equal(hazard.ok, true);
+  assert.equal(hazard.data.layers[0].status, "no-tile");
+  assert.deepEqual(tiles.calls, { ok: 1, status: 1, redirected: 1 });
+
+  const jshis = withStatus(503);
+  const seismic = await getSeismicHazard(point, { fetchFn: jshis.fetchFn });
+  assert.equal(seismic.ok, false);
+  assert.equal(seismic.error.kind, "http");
+  assert.match(seismic.error.message, /HTTP 503/);
+  assert.deepEqual(jshis.calls, { ok: 1, status: 1, redirected: 1 });
+});
+
+test("valid injected responses and native Response.error preserve their results", async () => {
+  const url = "https://example.invalid/feed.xml";
+  const success = await fetchText(url, async () => ({
+    status: 200, ok: true, body: null,
+    arrayBuffer: async () => new TextEncoder().encode("fixture").buffer,
+  }));
+  assert.equal(success.ok, true);
+  assert.equal(success.data, "fixture");
+  const networkResponse = await fetchText(url, async () => Response.error());
+  assert.equal(networkResponse.ok, false);
+  assert.equal(networkResponse.error.kind, "http");
+  assert.match(networkResponse.error.message, /HTTP 0/);
+});
+
+test("bad hazard metadata or body does not poison sibling layers or the 404 cache", async () => {
+  const tileCache = new HazardTileCache();
+  let floodFetches = 0;
+  let tsunamiFetches = 0;
+  const args = {
+    lat: 35.4657, lon: 139.6223,
+    layers: ["flood-l2", "tsunami"], tileCache,
+    fetchFn: async (url) => {
+      if (!url.includes("01_flood")) {
+        tsunamiFetches += 1;
+        return new Response(null, { status: 404 });
+      }
+      floodFetches += 1;
+      if (floodFetches === 1) return { ok: true, status: 404 };
+      if (floodFetches === 2) {
+        return { ok: true, status: 200, body: null, arrayBuffer: async () => { throw "adapter interrupted"; } };
+      }
+      return new Response(null, { status: 404 });
+    },
+  };
+  for (const error of ["malformed response", "failed to read tile body"]) {
+    const batch = await getHazardAt(args);
+    assert.equal(batch.ok, true);
+    assert.equal(batch.data.layers[0].status, "error");
+    assert.equal(batch.data.layers[0].error, error);
+    assert.equal(batch.data.layers[1].status, "no-tile");
+  }
+  for (const servedFromCache of [false, true]) {
+    const batch = await getHazardAt(args);
+    assert.equal(batch.ok, true);
+    assert.equal(batch.data.layers[0].status, "no-tile");
+    assert.equal(batch.data.layers[0].tileFromCache, servedFromCache);
+  }
+  assert.equal(floodFetches, 3);
+  assert.equal(tsunamiFetches, 1);
+});
+
 test("getSeismicHazard refuses a followed redirect, not a J-SHIS answer", async () => {
   const res = await getSeismicHazard(
     { lat: 35.4657, lon: 139.6223 },

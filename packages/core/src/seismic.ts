@@ -1,10 +1,10 @@
 import {
   cancelResponseBody,
   err,
-  isMalformedFetchResponse,
   isOptionsObject,
   isTimeoutError,
   ok,
+  readFetchResponseMetadata,
   readResponseBytes,
   ResponseByteLimitError,
   resolveTimeoutMs,
@@ -511,7 +511,8 @@ export async function getSeismicHazard(
       attemptSource,
     );
   }
-  if (isMalformedFetchResponse(res)) {
+  const response = readFetchResponseMetadata(res);
+  if (!response) {
     if (typeof res === "object" && res !== null) cancelResponseBody(res);
     return err(
       "network",
@@ -519,7 +520,7 @@ export async function getSeismicHazard(
       attemptSource,
     );
   }
-  if (res.redirected) {
+  if (response.redirected) {
     // As in fetchText: a body obtained by following a 3xx is not
     // J-SHIS data, whatever its error code claims.
     cancelResponseBody(res);
@@ -562,6 +563,6 @@ export async function getSeismicHazard(
     lon,
     { version, case: probabilityCase, eqcode },
     sourceUrl,
-    res.status,
+    response.status,
   );
 }
