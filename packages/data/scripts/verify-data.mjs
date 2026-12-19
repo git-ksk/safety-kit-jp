@@ -132,6 +132,12 @@ const EXPECTED_HEADERS = {
  */
 export function parseCsvForVerify(text) {
   if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+  // Control characters other than tab/LF/CR have no place in the
+  // official CSVs; a raw ESC in a facility name or remark would
+  // otherwise be bundled and reach terminals verbatim (Q-09 slice 53).
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(text)) {
+    throw new Error("CSV contains a control character");
+  }
   const records = [];
   let record = [];
   let field = "";

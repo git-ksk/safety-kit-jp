@@ -186,6 +186,10 @@ test("independent CSV parser handles quotes, CRLF and truncation", () => {
     [["a", "b"], ['x,"y"', "z"]],
   );
   assert.throws(() => parseCsvForVerify('a\n"unterminated'), /quoted field/);
+  // Control characters fail closed here too (Q-09 slice 53), so a
+  // crafted bundle cannot reconcile against a poisoned source CSV.
+  assert.throws(() => parseCsvForVerify("a,b\n1,体育館\u001b[2K\n"), /control character/);
+  assert.deepEqual(parseCsvForVerify('a,b\n1,"体育館\t別館"\n'), [["a", "b"], ["1", "体育館\t別館"]]);
 });
 
 test("verify-data CLI catches unexpected prefecture files and malformed source bytes", (t) => {
