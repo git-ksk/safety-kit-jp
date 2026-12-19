@@ -302,3 +302,36 @@ test("loadPrefectureRows accepts v2 rows only under a v2 manifest generation", (
   const badManifest = dataDirWith({ "manifest.json": { ...manifest, rowFormatVersion: 3 } });
   assert.equal(loadManifest(badManifest).ok, false);
 });
+
+test("oversized bundled JSON files are refused before parsing (Q-09)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "skj-data-oversized-"));
+  try {
+    // Manifest cap is 1 MiB; the bundled manifest is ~3 KiB.
+    writeFileSync(join(dir, "manifest.json"), " ".repeat(1024 * 1024 + 1));
+    const badManifest = loadManifest(dir);
+    assert.equal(badManifest.ok, false);
+    assert.match(badManifest.error.message, /exceeds 1048576 bytes/);
+
+    // Prefecture cap is 16 MiB; the largest bundled file is ~1.8 MiB.
+    writeFileSync(join(dir, "manifest.json"), JSON.stringify(manifest));
+    writeFileSync(join(dir, "14.json"), " ".repeat(16 * 1024 * 1024 + 1));
+    const badPrefecture = loadPrefectureRows("14", dir);
+    assert.equal(badPrefecture.ok, false);
+    assert.match(badPrefecture.error.message, /exceeds 16777216 bytes/);
+
+    // Pet-status cap is 4 MiB; the bundled overlay is ~0.25 MiB.
+    writeFileSync(join(dir, "pet-status.json"), " ".repeat(4 * 1024 * 1024 + 1));
+    const badPet = loadPetStatus(dir);
+    assert.equal(badPet.ok, false);
+    assert.match(badPet.error.message, /exceeds 4194304 bytes/);
+
+    // The same directory with normal-sized files still loads.
+    writeFileSync(join(dir, "14.json"), JSON.stringify({
+      prefecture: "神奈川県", code: "14", rows: [row],
+    }));
+    assert.equal(loadManifest(dir).ok, true);
+    assert.equal(loadPrefectureRows("14", dir).ok, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
