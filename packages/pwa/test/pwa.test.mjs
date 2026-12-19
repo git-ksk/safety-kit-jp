@@ -1798,3 +1798,22 @@ test("PWA shelter rows match the bundled disaster-mask contract", () => {
   assert.equal(refreshed.skipped, 1);
   assert.throws(() => validatePrefectureRefresh(refreshManifest, refreshPref, refreshed));
 });
+
+test("PWA web storage holds only prefecture and disaster type (Q-09)", () => {
+  // Privacy contract in app.js: coordinates, addresses and browse
+  // queries are never remembered. Inventory every web-storage write
+  // in the shipped scripts so a new persisted value cannot slip in
+  // without a privacy review. Cache Storage (shell/data bundles) is
+  // a separate, already-disclosed route.
+  const writes = [];
+  for (const name of ["app.js", "logic.js", "service-worker.js"]) {
+    const src = readPublic(name);
+    assert.ok(!src.includes("sessionStorage"), `${name}: sessionStorage`);
+    assert.ok(!src.includes("indexedDB"), `${name}: indexedDB`);
+    assert.ok(!src.includes("document.cookie"), `${name}: document.cookie`);
+    for (const m of src.matchAll(/localStorage\.setItem\(\s*([A-Za-z_$][\w$]*)/g)) {
+      writes.push(`${name}:${m[1]}`);
+    }
+  }
+  assert.deepEqual(writes.sort(), ["app.js:PREF_KEY", "app.js:TYPE_KEY"]);
+});
