@@ -6019,6 +6019,41 @@ export async function loadStateFile(
   return parseState(text);
 }
 
+// Known persisted shape of the v1 state file (Q-09 inventory).
+// saveStateFile refuses unknown fields instead of persisting them:
+// a caller that accidentally attaches a credential (webhook URL,
+// token) or raw places to the state object must not write it to
+// disk, since PRIVACY.md promises credentials are never stored in
+// the state file. parseState stays tolerant on read so a file
+// written by a newer build still loads; only the write side is
+// strict, and pollOnce always builds the next state from this
+// known shape, so unknown fields are dropped rather than kept.
+const STATE_FILE_KEYS = new Set([
+  "version", "config", "baselined", "updatedAt", "warnings",
+  "warningsBulletin", "warningTransitionSeq", "tsunamiTransitionSeq",
+  "typhoonTransitionSeq", "typhoonUnknownOrderObservedAt",
+  "warningsUnknownOrderObservedAt", "tsunamiUnknownOrderObservedAt",
+  "typhoonOrderExclusions", "quakes", "tsunami", "typhoons",
+  "typhoonsCheckedAt", "tornado", "shortHeavyRain", "volcano",
+  "pending",
+]);
+const STATE_CONFIG_KEYS = new Set([
+  "area", "municipality", "minScale", "placesHash",
+]);
+const STATE_BASELINED_KEYS = new Set([
+  "warnings", "quakes", "tsunami", "typhoons", "tornado",
+  "shortHeavyRain", "volcano",
+]);
+
+function hasUnknownKeys(value: unknown, allowed: Set<string>): boolean {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.keys(value).some((key) => !allowed.has(key))
+  );
+}
+
 /**
  * Persist state atomically (write temp file in same dir, then
  * rename). The file is written 0o600: it can contain pending
@@ -6045,6 +6080,16 @@ export async function saveStateFile(
   const roundTrip = parseState(serialized);
   if (!roundTrip.ok) {
     return err("invalid-input", `refusing to save malformed state: ${roundTrip.error.message}`);
+  }
+  // Unknown fields are refused without echoing their names or
+  // values into the error (they may be credentials).
+  const doc = JSON.parse(serialized) as Record<string, unknown>;
+  if (
+    hasUnknownKeys(doc, STATE_FILE_KEYS) ||
+    hasUnknownKeys(doc.config, STATE_CONFIG_KEYS) ||
+    hasUnknownKeys(doc.baselined, STATE_BASELINED_KEYS)
+  ) {
+    return err("invalid-input", "refusing to save state with unknown field(s)");
   }
   const tmp = `${path}.tmp-${process.pid}`;
   try {
