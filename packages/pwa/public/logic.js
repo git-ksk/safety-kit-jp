@@ -1299,7 +1299,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v56";
+export const SHELL_CACHE = "safety-kit-jp-shell-v57";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create
@@ -2837,10 +2837,11 @@ export function selectGeocodeCandidate(query, candidates) {
  * handles inline comments and processing instructions.
  */
 function validateXmlCharacterReferences(xml) {
-  // Raw C0 controls other than tab/LF/CR (and U+FFFE/U+FFFF) are
+  // Raw C0 controls other than tab/LF/CR, DEL/C1 controls (slice
+  // 61), and U+FFFE/U+FFFF are
   // invalid XML everywhere, including CDATA: a raw ESC in an address
   // would otherwise reach the display verbatim.
-  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/u.test(xml)) {
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\ufffe\uffff]/u.test(xml)) {
     throw new Error("住所検索の応答形式が不正です（制御文字が含まれています）");
   }
   xml.replace(
@@ -2853,7 +2854,8 @@ function validateXmlCharacterReferences(xml) {
         const cp = parseInt(hex ?? dec, hex !== undefined ? 16 : 10);
         const validXmlChar =
           cp === 0x9 || cp === 0xa || cp === 0xd ||
-          (cp >= 0x20 && cp <= 0xd7ff) ||
+          (cp >= 0x20 && cp <= 0x7e) ||
+          (cp >= 0xa0 && cp <= 0xd7ff) ||
           (cp >= 0xe000 && cp <= 0xfffd) ||
           (cp >= 0x10000 && cp <= 0x10ffff);
         if (!validXmlChar) {
@@ -2876,7 +2878,8 @@ function decodeXmlText(value) {
         const cp = parseInt(hex ?? dec, hex !== undefined ? 16 : 10);
         const validXmlChar =
           cp === 0x9 || cp === 0xa || cp === 0xd ||
-          (cp >= 0x20 && cp <= 0xd7ff) ||
+          (cp >= 0x20 && cp <= 0x7e) ||
+          (cp >= 0xa0 && cp <= 0xd7ff) ||
           (cp >= 0xe000 && cp <= 0xfffd) ||
           (cp >= 0x10000 && cp <= 0x10ffff);
         if (!validXmlChar) {

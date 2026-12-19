@@ -17,8 +17,14 @@ const NAMED: Record<string, string> = {
 };
 
 function isValidXmlChar(cp: number): boolean {
+  // DEL and the C1 controls (U+007F-U+009F) are legal XML 1.0 but
+  // never legitimate bulletin/address text: like the C0 controls
+  // rejected below, they would reach terminals and notification
+  // bodies verbatim (Q-09 slice 61), so references to them fail
+  // closed too. U+00A0 and above stay accepted as before.
   return cp === 0x9 || cp === 0xa || cp === 0xd ||
-    (cp >= 0x20 && cp <= 0xd7ff) ||
+    (cp >= 0x20 && cp <= 0x7e) ||
+    (cp >= 0xa0 && cp <= 0xd7ff) ||
     (cp >= 0xe000 && cp <= 0xfffd) ||
     (cp >= 0x10000 && cp <= 0x10ffff);
 }
@@ -49,11 +55,12 @@ function decodeText(value: string): string {
  */
 export function validateXmlCharacterReferences(xml: string): void {
   // Raw characters XML 1.0 forbids (C0 controls other than tab/LF/CR,
+  // plus DEL/C1 controls per slice 61,
   // U+FFFE/U+FFFF) are invalid everywhere, including CDATA and
   // comments: a raw ESC in a headline or address would otherwise
   // reach terminals and notification bodies verbatim. Tab, LF, and
   // CR remain accepted as before.
-  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/u.test(xml)) {
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\ufffe\uffff]/u.test(xml)) {
     throw new InvalidXmlCharacterReferenceError("raw control character in XML");
   }
   xml.replace(

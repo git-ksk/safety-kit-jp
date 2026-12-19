@@ -418,6 +418,12 @@ test("numeric character references: out of range is parse error, no double decod
     csisXml(5, [{ address: "<![CDATA[神奈川県/横浜市\u001b]]>", lon: 139.62, lat: 35.46 }]),
     csisXml(5, [{ address: "神奈川県/横浜市/西区", lon: 139.62, lat: 35.46 }])
       .replace("</results>", "<note>\u0000</note></results>"),
+    // DEL and C1 controls (slice 61), raw, in CDATA, and as
+    // character references, fail closed the same way.
+    csisXml(5, [{ address: "神奈川県/横浜市\u007f", lon: 139.62, lat: 35.46 }]),
+    csisXml(5, [{ address: "<![CDATA[神奈川県/横浜市\u0085]]>", lon: 139.62, lat: 35.46 }]),
+    csisXml(5, [{ address: "神奈川県/横浜市&#x7f;", lon: 139.62, lat: 35.46 }]),
+    csisXml(5, [{ address: "神奈川県/横浜市&#133;", lon: 139.62, lat: 35.46 }]),
   ]) {
     const res = parseGeocodeResponse(bad, "神奈川県横浜市", CSIS_GEOCODING_HOME_URL);
     assert.equal(res.ok, false);
@@ -437,6 +443,14 @@ test("numeric character references: out of range is parse error, no double decod
   );
   assert.equal(okRes.ok, true);
   assert.equal(okRes.data.candidates[0].title, "神奈川県横浜市西区");
+  // U+00A0 (just above the C1 range) is not a control and a
+  // reference to it still parses after the rejections above.
+  const nbspRes = parseGeocodeResponse(
+    csisXml(5, [{ address: "神奈川県/横浜市&#xa0;/西区", lon: 139.62, lat: 35.46 }]),
+    "神奈川県横浜市西区",
+    CSIS_GEOCODING_HOME_URL,
+  );
+  assert.equal(nbspRes.ok, true);
 });
 
 test("undeclared entities and invalid references fail closed anywhere; CDATA stays literal", async () => {

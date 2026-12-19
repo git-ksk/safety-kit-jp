@@ -1198,6 +1198,9 @@ test("geocode: parse + fail-closed selection mirrors core semantics", () => {
     // including inside CDATA.
     body([candidate("神奈川県/横浜市/西区/高島\u001b[2K", 35.4657, 139.6223)]),
     body([candidate("<![CDATA[神奈川県/横浜市/西区/高島\u001b]]>", 35.4657, 139.6223)]),
+    // DEL and C1 controls (slice 61), raw and as references.
+    body([candidate("神奈川県/横浜市/西区/高島\u007f", 35.4657, 139.6223)]),
+    body([candidate("神奈川県/横浜市/西区/高島&#x85;", 35.4657, 139.6223)]),
   ]) {
     assert.throws(() => parseGeocodeResponse(bad, "x"), /文字参照|制御文字/);
   }
