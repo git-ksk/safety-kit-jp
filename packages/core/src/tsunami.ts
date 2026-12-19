@@ -11,7 +11,7 @@ import {
   type SourceInfo,
 } from "./types.js";
 import { parseFeed } from "./warnings.js";
-import { unusedHeadFieldHasValue } from "./xml-text.js";
+import { parseBulletinXml, unusedHeadFieldHasValue } from "./xml-text.js";
 import { isJmaEditorialOffice, readJmaControlOffices } from "./jma-editorial-office.js";
 
 /**
@@ -247,6 +247,10 @@ const parser = new XMLParser({
   attributeNamePrefix: "@_",
   removeNSPrefix: true,
   parseTagValue: false,
+  // Character references are decoded once, after parsing, by
+  // parseBulletinXml: invalid references fail closed instead of
+  // being silently dropped to empty text by the parser.
+  processEntities: false,
   trimValues: true,
 });
 
@@ -336,7 +340,7 @@ export function parseTsunamiBulletin(
   }
   let doc: any;
   try {
-    doc = parser.parse(xml);
+    doc = parseBulletinXml(parser, xml);
   } catch (e) {
     return err(
       "parse",

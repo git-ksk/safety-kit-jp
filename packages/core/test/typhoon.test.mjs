@@ -749,3 +749,22 @@ test("official ProbabilityCircle BasePoint is elementBasis, not meteorology", ()
   assert.notEqual(bad, xml);
   assert.equal(parseTyphoonBulletin(bad, url60).error?.code, "typhoon-identity-unverified");
 });
+
+
+test("Q-09 slice 40: invalid character references fail closed, valid ones decode", () => {
+  const base = bulletinXml();
+  const headline = "<Headline><Text></Text></Headline>";
+  const encoded = parseTyphoonBulletin(
+    base.replace(headline, "<Headline><Text>&#x53f0;&#x98a8;</Text></Headline>"),
+    url60,
+  );
+  assert.equal(encoded.ok, true);
+  for (const bad of ["&#0;", "&#xD800;", "&foo;"]) {
+    const res = parseTyphoonBulletin(
+      base.replace(headline, `<Headline><Text>${bad}</Text></Headline>`),
+      url60,
+    );
+    assert.equal(res.ok, false, bad);
+    assert.equal(res.error.kind, "parse", bad);
+  }
+});

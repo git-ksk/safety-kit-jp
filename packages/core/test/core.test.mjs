@@ -2090,3 +2090,20 @@ test("extension namespaces cannot qualify the warning status or its clock", () =
     }
   }
 });
+
+
+test("Q-09 slice 40: warning bulletin character references decode once or fail closed", () => {
+  const encoded = parseWarningBulletin(
+    BULLETIN_XML.replace("<Title>集約</Title>", "<Title>&#x96c6;&#x7d04;</Title>"),
+    "https://example.invalid/b.xml",
+  );
+  assert.equal(encoded.ok, true);
+  for (const bad of ["&#0;", "&#xD800;", "&foo;"]) {
+    const res = parseWarningBulletin(
+      BULLETIN_XML.replace("<Title>集約</Title>", `<Title>${bad}</Title>`),
+      "https://example.invalid/b.xml",
+    );
+    assert.equal(res.ok, false, bad);
+    assert.equal(res.error.kind, "parse", bad);
+  }
+});
