@@ -68,6 +68,8 @@ import {
   selectSavedPrefecture,
   saveRefreshedPrefecture,
   searchRecords,
+  readResponseMetadata,
+  cancelUnreadBody,
 } from "./logic.js";
 const SHELTERS_ONLY = document.documentElement.dataset.profile === "shelters-only";
 const preferencePrefix = SHELTERS_ONLY ? "safety-kit-shelters" : "safety-kit-jp";
@@ -474,7 +476,15 @@ async function loadPetDataOnce() {
     } finally {
       clearTimeout(timer);
     }
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const petMeta = readResponseMetadata(res);
+    if (!petMeta || petMeta.redirected) {
+      cancelUnreadBody(res);
+      throw new Error("ペット同行データの応答が不正です");
+    }
+    if (!petMeta.ok) {
+      cancelUnreadBody(res);
+      throw new Error(`HTTP ${petMeta.status}`);
+    }
     const forCache = res.clone();
     const { records, coverage } = parsePetStatusOverlay(await res.json());
     if ("caches" in window) {
@@ -683,7 +693,15 @@ async function onForceRefresh() {
     if (!SHELTERS_ONLY) {
       try {
         petRes = await fetchFresh(plan.pet);
-        if (!petRes.ok) throw new Error(`${plan.pet} の取得に失敗しました（HTTP ${petRes.status}）`);
+        const petMeta = readResponseMetadata(petRes);
+        if (!petMeta || petMeta.redirected) {
+          cancelUnreadBody(petRes);
+          throw new Error(`${plan.pet} の応答が不正なため読み取れませんでした`);
+        }
+        if (!petMeta.ok) {
+          cancelUnreadBody(petRes);
+          throw new Error(`${plan.pet} の取得に失敗しました（HTTP ${petMeta.status}）`);
+        }
         petParsed = parsePetStatusOverlay(await petRes.clone().json());
       } catch (e) {
         petRes = null;
@@ -1613,7 +1631,15 @@ async function onGeocode() {
         `${CSIS_GEOCODING_URL}?addr=${encodeURIComponent(query)}&charset=UTF8`,
         { ...EXTERNAL_FETCH_OPTIONS, signal: controller.signal },
       );
-      if (!res.ok) throw new Error(`住所検索が失敗しました（HTTP ${res.status}）`);
+      const geoMeta = readResponseMetadata(res);
+      if (!geoMeta) {
+        cancelUnreadBody(res);
+        throw new Error("住所検索の応答が不正です");
+      }
+      if (!geoMeta.ok) {
+        cancelUnreadBody(res);
+        throw new Error(`住所検索が失敗しました（HTTP ${geoMeta.status}）`);
+      }
       text = await res.text();
     } finally {
       clearTimeout(timer);
@@ -1675,8 +1701,19 @@ async function hazardLayerResult(layer, tile) {
       ...EXTERNAL_FETCH_OPTIONS,
       signal: controller.signal,
     });
-    if (res.status === 404) return { layer, status: "no-tile" };
-    if (!res.ok) return { layer, status: "error" };
+    const tileMeta = readResponseMetadata(res);
+    if (!tileMeta) {
+      cancelUnreadBody(res);
+      return { layer, status: "error" };
+    }
+    if (tileMeta.status === 404 && !tileMeta.redirected) {
+      cancelUnreadBody(res);
+      return { layer, status: "no-tile" };
+    }
+    if (!tileMeta.ok) {
+      cancelUnreadBody(res);
+      return { layer, status: "error" };
+    }
     const bitmap = await createImageBitmap(await res.blob());
     try {
       if (bitmap.width !== HAZARD_TILE_SIZE_PX ||

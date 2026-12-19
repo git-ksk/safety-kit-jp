@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import {
   assertLegacyWithdrawalStillCurrent,
   fetchDataManifest,
+  readResponseMetadata,
   fetchValidatedPrefecture,
   refreshPlan,
   savedPrefecturePaths,
@@ -260,4 +261,30 @@ test("withdrawal recheck: only a genuine unredirected 404 retires v2", async () 
   await assertLegacyWithdrawalStillCurrent(
     pref, legacy, async () => new Response(null, { status: 404 }),
   );
+});
+
+test("readResponseMetadata: genuine metadata passes, contradictions do not", () => {
+  assert.deepEqual(
+    readResponseMetadata({ ok: true, status: 200, redirected: false, type: "basic" }),
+    { ok: true, status: 200, redirected: false },
+  );
+  // Genuine 404 and the opaque status-0 form stay readable as such.
+  assert.equal(readResponseMetadata(new Response(null, { status: 404 })).status, 404);
+  assert.deepEqual(
+    readResponseMetadata({ ok: false, status: 0, type: "opaque" }),
+    { ok: false, status: 0, redirected: false },
+  );
+  for (const bad of [
+    { ok: true, status: 404 },
+    { ok: true, status: 500 },
+    { ok: false, status: 200 },
+    { ok: true, status: 200.5 },
+    { ok: true, status: 200, type: "opaque" },
+    { ok: false, status: 0, type: "basic" },
+    { ok: true, status: 200, redirected: "yes" },
+    null,
+    "ok",
+  ]) {
+    assert.equal(readResponseMetadata(bad), undefined, JSON.stringify(bad));
+  }
 });

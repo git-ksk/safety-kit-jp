@@ -1559,7 +1559,7 @@ export function withPrefectureCacheWrite(locks, operation) {
 // or unreadable metadata must never prove the v2 generation absent or
 // withdrawn, nor pass an error body off as manifest/prefecture data.
 // Lightweight injected responses may omit redirected/type.
-function readResponseMetadata(res) {
+export function readResponseMetadata(res) {
   if (typeof res !== "object" || res === null) return undefined;
   try {
     const { ok, status, redirected, type } = res;
@@ -1584,7 +1584,7 @@ function readResponseMetadata(res) {
 
 // Fire-and-forget: cleanup that never settles must not keep the
 // refusal itself from reaching the caller.
-function cancelUnreadBody(res) {
+export function cancelUnreadBody(res) {
   try {
     void Promise.resolve(res.body?.cancel()).catch(() => undefined);
   } catch {

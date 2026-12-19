@@ -1818,3 +1818,16 @@ test("PWA current scripts inventory direct storage writes (Q-09)", () => {
   assert.match(app, /localStorage\.setItem\(PREF_KEY,\s*pref\.code\)/);
   assert.match(app, /localStorage\.setItem\(TYPE_KEY,\s*els\.disasterType\.value\)/);
 });
+
+test("app fetch paths validate response metadata before trusting it (Q-09 slice 35)", () => {
+  const app = readPublic("app.js");
+  // Pet overlay (same-origin): contradictory/redirected is refused.
+  assert.ok(app.includes("readResponseMetadata(res)"));
+  assert.ok(app.includes("!petMeta || petMeta.redirected"));
+  // Geocode (external): contradictory metadata is an error, not results.
+  assert.ok(app.includes("readResponseMetadata(res);\n      if (!geoMeta)"));
+  // Hazard tile: only a genuine unredirected 404 means no-tile;
+  // contradictory metadata is a layer error, never "not colored".
+  assert.ok(app.includes("tileMeta.status === 404 && !tileMeta.redirected"));
+  assert.ok(!app.includes("res.status === 404"));
+});
