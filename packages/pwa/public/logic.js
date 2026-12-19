@@ -1293,7 +1293,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v51";
+export const SHELL_CACHE = "safety-kit-jp-shell-v52";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create
@@ -2775,6 +2775,39 @@ export function selectGeocodeCandidate(query, candidates) {
  * throw a user-facing Error (parse failure), never a raw RangeError
  * from String.fromCodePoint.
  */
+/**
+ * Reject every character/entity reference XML 1.0 does not permit in
+ * a DTD-free document (core validateXmlCharacterReferences parity):
+ * undeclared entities, bare ampersands, and numeric references
+ * outside the XML character range, wherever they appear (address,
+ * attributes, or elements never read). Comments, processing
+ * instructions, and CDATA sections are literal text and stay
+ * accepted; the five predefined entities and valid numeric
+ * references decode as before.
+ */
+function validateXmlCharacterReferences(xml) {
+  xml.replace(
+    /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|&#x([0-9a-fA-F]+);|&#(\d+);|&(?!(?:lt|gt|quot|apos|amp);)/gu,
+    (part, hex, dec) => {
+      if (part === "&") {
+        throw new Error("住所検索の応答形式が不正です（文字参照が不正です）");
+      }
+      if (hex !== undefined || dec !== undefined) {
+        const cp = parseInt(hex ?? dec, hex !== undefined ? 16 : 10);
+        const validXmlChar =
+          cp === 0x9 || cp === 0xa || cp === 0xd ||
+          (cp >= 0x20 && cp <= 0xd7ff) ||
+          (cp >= 0xe000 && cp <= 0xfffd) ||
+          (cp >= 0x10000 && cp <= 0x10ffff);
+        if (!validXmlChar) {
+          throw new Error("住所検索の応答形式が不正です（文字参照が範囲外です）");
+        }
+      }
+      return part;
+    },
+  );
+}
+
 function decodeXmlText(value) {
   const named = { lt: "<", gt: ">", quot: '"', apos: "'", amp: "&" };
   return value
@@ -2831,6 +2864,7 @@ export function parseGeocodeResponse(xmlText, query) {
   if (typeof xmlText !== "string" || !/<results[\s>]/.test(xmlText)) {
     throw new Error("住所検索の応答を読み取れませんでした（XML形式ではありません）");
   }
+  validateXmlCharacterReferences(xmlText);
   const geodetic = xmlTagText(xmlText, "geodetic");
   if (geodetic !== undefined && geodetic !== "" && geodetic !== "wgs1984") {
     throw new Error("住所検索の応答形式が不正です（測地系が想定と異なります）");

@@ -1139,6 +1139,34 @@ test("geocode: parse + fail-closed selection mirrors core semantics", () => {
     () => parseGeocodeResponse(body([candidate("", 35, 139), candidate("壊れた候補", -99999.9, -99999.9, 1)]), "x"),
     /使える候補がありません/,
   );
+  // Invalid character references fail closed anywhere in the
+  // document (core parity, Q-09 slice 51): undeclared entities and
+  // bare ampersands in the address, out-of-range references in an
+  // unread element or an attribute.
+  for (const bad of [
+    body([candidate("神奈川県/横浜市/西区/高島&foo;", 35.4657, 139.6223)]),
+    body([candidate("神奈川県/横浜市/西区/高島 & 島", 35.4657, 139.6223)]),
+    body([candidate("神奈川県/横浜市/西区/高島", 35.4657, 139.6223)])
+      .replace("</results>", "<note>&#x0;</note></results>"),
+    body([candidate("神奈川県/横浜市/西区/高島", 35.4657, 139.6223)])
+      .replace("<results>", '<results data-note="&#xD800;">'),
+  ]) {
+    assert.throws(() => parseGeocodeResponse(bad, "x"), /文字参照/);
+  }
+  // Literal text stays literal: CDATA and comments may contain
+  // reference-looking text, valid numeric references still decode,
+  // and a normal response after a rejection parses as before.
+  res = parseGeocodeResponse(
+    body([candidate("<![CDATA[神奈川県/横浜市/西区/高島&foo;]]>", 35.4657, 139.6223)])
+      .replace("</results>", "<!-- &foo; &#x0; --></results>"),
+    "x",
+  );
+  assert.equal(res.candidates[0].title, "神奈川県横浜市西区高島&foo;");
+  res = parseGeocodeResponse(
+    body([candidate("神奈川県/横浜市/西区/&#x9ad8;島", 35.4657, 139.6223)]),
+    "神奈川県横浜市西区高島",
+  );
+  assert.equal(res.selection.kind, "exact");
   // Duplicates are removed.
   res = parseGeocodeResponse(body([
     candidate("神奈川県/横浜市/西区/高島", 35.4657, 139.6223),
