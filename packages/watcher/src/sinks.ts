@@ -774,23 +774,49 @@ async function postToSink(
         : `${label} request failed`,
     );
   }
-  if (typeof res !== "object" || res === null || typeof res.ok !== "boolean") {
+  // Snapshot the response metadata once, before deciding delivery.
+  // A contradictory or unreadable ok/status pair (e.g. ok=true with
+  // status 500 from an injected fetch) must never count as delivered:
+  // that would drop the alert instead of retrying it. Lightweight
+  // injected responses may omit redirected/type.
+  let meta: { ok: boolean; status: number; redirected: boolean; type: string } | undefined;
+  if (typeof res === "object" && res !== null) {
+    try {
+      const { ok, status, redirected, type } = res as Partial<Response>;
+      if (
+        typeof ok === "boolean" &&
+        typeof status === "number" &&
+        Number.isInteger(status) &&
+        // Fetch's network/opaque response uses 0 with ok=false.
+        (status === 0 || (status >= 100 && status <= 599)) &&
+        ok === (status >= 200 && status < 300) &&
+        (redirected === undefined || typeof redirected === "boolean") &&
+        (type === undefined || typeof type === "string")
+      ) {
+        meta = { ok, status, redirected: redirected ?? false, type: type ?? "" };
+      }
+    } catch {
+      meta = undefined;
+    }
+  }
+  if (!meta) {
     if (typeof res === "object" && res !== null) cancelSinkBody(res);
     return sinkErr(`${label} request failed: fetch returned a malformed response`);
   }
   if (
-    res.type === "opaqueredirect" ||
-    (typeof res.status === "number" && res.status >= 300 && res.status < 400)
+    meta.type === "opaqueredirect" ||
+    meta.redirected ||
+    (meta.status >= 300 && meta.status < 400)
   ) {
     cancelSinkBody(res);
     // Deliberately no URL here: the target URL is a credential.
     return sinkErr(
-      `${label} request failed: HTTP ${res.status} redirect refused; ` +
+      `${label} request failed: HTTP ${meta.status} redirect refused; ` +
         "specify the final URL that does not redirect" +
         "（リダイレクトしない最終URLを指定してください）",
     );
   }
-  if (slackRateLimited && res.status === 429) {
+  if (slackRateLimited && meta.status === 429) {
     // A malformed headers object must not turn the rate-limit
     // refusal into a throw (which would lose the deferral and spend
     // an outbox attempt): unreadable Retry-After uses the bounded
@@ -806,16 +832,16 @@ async function postToSink(
     cancelSinkBody(res);
     return sinkErr("Slack webhook request failed: HTTP 429 (rate limited)");
   }
-  if (!res.ok) {
+  if (!meta.ok) {
     cancelSinkBody(res);
-    return sinkErr(`${label} request failed: HTTP ${res.status}`);
+    return sinkErr(`${label} request failed: HTTP ${meta.status}`);
   }
   if (slackRateLimited) {
     // Only a 200 ack body is read (readSlackAck cancels its stream
     // when it does not reach EOF); any other status body is unread.
-    if (res.status !== 200) cancelSinkBody(res);
+    if (meta.status !== 200) cancelSinkBody(res);
     try {
-      const ack = res.status === 200 ? await readSlackAck(res, signal) : null;
+      const ack = meta.status === 200 ? await readSlackAck(res, signal) : null;
       if (signal.aborted) return sinkErr(`${label} request failed: timeout`);
       if (ack === null || ack.trim() !== "ok") {
         return sinkErr(`${label} request failed: delivery not acknowledged`);
