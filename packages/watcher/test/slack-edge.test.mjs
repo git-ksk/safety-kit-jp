@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createSlackSink, formatEventMessage } from "../dist/index.js";
+import { createDiscordSink, createNtfySink, createSlackSink, formatEventMessage } from "../dist/index.js";
 
 const url = "https://hooks.slack.com/services/TMOCK/BMOCK/SECRET-MOCK";
 const event = {
@@ -144,4 +144,35 @@ test("Slack timeout initialization still fails by value for a non-integer delay"
     fetchFn: async () => assert.fail("must not post with an invalid runtime timeout"),
   }).data;
   assert.deepEqual(await sink.send(event), { ok: false, error: "Slack webhook request failed" });
+});
+
+test("HTTP sinks cancel unread response bodies on every path (Q-09)", async () => {
+  let cancels = 0;
+  const unread = (fields) => ({
+    type: "basic",
+    headers: { get: () => null },
+    body: { cancel: async () => { cancels += 1; } },
+    ...fields,
+  });
+  const send = async (make, fields) => {
+    const sink = make(async () => unread(fields));
+    assert.equal(sink.ok, true);
+    return sink.data.send(event);
+  };
+  const ntfy = (fetchFn) => createNtfySink("https://ntfy.example.invalid/topic", { fetchFn });
+  const discord = (fetchFn) => createDiscordSink("https://discord.example.invalid/hook", { fetchFn });
+  const slack = (fetchFn) => createSlackSink(url, { fetchFn });
+
+  assert.equal((await send(ntfy, { ok: true, status: 200 })).ok, true);
+  assert.equal((await send(discord, { ok: true, status: 204 })).ok, true);
+  assert.equal((await send(ntfy, { ok: false, status: 500 })).ok, false);
+  assert.equal((await send(discord, { ok: false, status: 302 })).ok, false);
+  assert.equal((await send(slack, { ok: false, status: 429 })).ok, false);
+  // Slack 204 is not an ack: refused as before, body still cancelled.
+  assert.equal((await send(slack, { ok: true, status: 204 })).ok, false);
+  assert.equal(cancels, 6);
+
+  // A normal Slack "ok" ack is still read and accepted.
+  const ackSink = createSlackSink(url, { fetchFn: async () => new Response("ok") }).data;
+  assert.equal((await ackSink.send(event)).ok, true);
 });

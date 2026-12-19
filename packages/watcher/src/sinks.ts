@@ -704,6 +704,20 @@ async function readSlackAck(res: Response, signal: AbortSignal): Promise<string 
   }
 }
 
+/**
+ * Best-effort cancellation of a sink response body that will not be
+ * read (every path except the Slack ack): releases the connection
+ * promptly in a long-lived watcher instead of leaving an unread
+ * stream to the garbage collector. Never throws.
+ */
+function cancelSinkBody(res: Response): void {
+  try {
+    void Promise.resolve(res.body?.cancel()).catch(() => undefined);
+  } catch {
+    // A malformed body object must not mask the delivery result.
+  }
+}
+
 async function postToSink(
   label: string,
   url: URL,
@@ -750,12 +764,14 @@ async function postToSink(
     );
   }
   if (typeof res !== "object" || res === null || typeof res.ok !== "boolean") {
+    if (typeof res === "object" && res !== null) cancelSinkBody(res);
     return sinkErr(`${label} request failed: fetch returned a malformed response`);
   }
   if (
     res.type === "opaqueredirect" ||
     (typeof res.status === "number" && res.status >= 300 && res.status < 400)
   ) {
+    cancelSinkBody(res);
     // Deliberately no URL here: the target URL is a credential.
     return sinkErr(
       `${label} request failed: HTTP ${res.status} redirect refused; ` +
@@ -765,12 +781,17 @@ async function postToSink(
   }
   if (slackRateLimited && res.status === 429) {
     slackRateLimited(res.headers?.get?.("Retry-After") ?? null);
+    cancelSinkBody(res);
     return sinkErr("Slack webhook request failed: HTTP 429 (rate limited)");
   }
   if (!res.ok) {
+    cancelSinkBody(res);
     return sinkErr(`${label} request failed: HTTP ${res.status}`);
   }
   if (slackRateLimited) {
+    // Only a 200 ack body is read (readSlackAck cancels its stream
+    // when it does not reach EOF); any other status body is unread.
+    if (res.status !== 200) cancelSinkBody(res);
     try {
       const ack = res.status === 200 ? await readSlackAck(res, signal) : null;
       if (signal.aborted) return sinkErr(`${label} request failed: timeout`);
@@ -782,6 +803,8 @@ async function postToSink(
         ? `${label} request failed: timeout`
         : `${label} request failed: delivery not acknowledged`);
     }
+  } else {
+    cancelSinkBody(res);
   }
   return sinkOk();
 }
