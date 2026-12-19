@@ -210,7 +210,7 @@ function isShelterConditionField(
       // ESC is malformed, so it resolves to not-collected (unknown)
       // instead of reaching terminals verbatim (Q-09 slice 57).
       return typeof f.text === "string" && f.text.trim().length > 0 &&
-        !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(f.text);
+        !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(f.text);
     case "not-stated":
     case "not-collected":
       return f.text === undefined;

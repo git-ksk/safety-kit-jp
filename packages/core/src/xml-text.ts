@@ -16,9 +16,9 @@ const NAMED: Record<string, string> = {
   lt: "<", gt: ">", quot: '"', apos: "'", amp: "&",
 };
 
-// Application policy, not XML syntax: DEL/C1, LRM/RLM, bidi embeddings,
-// overrides and isolates. This list does not cover every bidi control.
-const DISALLOWED_XML_DISPLAY_CONTROL = /[\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
+// Application policy, not XML syntax: DEL/C1 plus every Unicode
+// Bidi_Control character (ALM, LRM/RLM, embeddings, overrides, isolates).
+const DISALLOWED_XML_DISPLAY_CONTROL = /[\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
 const XML_VALIDATION_TOKEN = new RegExp(
   /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|&#x([0-9a-fA-F]+);|&#(\d+);|&(?!(?:lt|gt|quot|apos|amp);)/u.source +
     "|" + DISALLOWED_XML_DISPLAY_CONTROL.source,
