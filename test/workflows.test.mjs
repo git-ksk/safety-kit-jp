@@ -338,8 +338,12 @@ function runExistingPrCheck(t, { prs, generated, prBranchData, ghStatus = 0, inh
   mkdirSync(helper, { recursive: true });
   writeFileSync(join(helper, "compare-update-pr.mjs"),
     readFileSync(join(root, "packages/data/scripts/compare-update-pr.mjs")));
-  const writeData = (manifest, rows, { prefectureDate, invalidTail } = {}) => {
-    writeFileSync(join(dataDir, "manifest.json"), JSON.stringify(manifest) +
+  const writeData = (manifest, rows, { prefectureDate, invalidTail, duplicateKey } = {}) => {
+    const manifestText = JSON.stringify(manifest);
+    writeFileSync(join(dataDir, "manifest.json"),
+      (duplicateKey
+        ? '{"retrievedAt":"2020-01-01T00:00:00Z",' + manifestText.slice(1)
+        : manifestText) +
       (invalidTail ? "\nnot-json" : "\n"));
     for (let i = 1; i <= 47; i++) {
       const code = String(i).padStart(2, "0");
@@ -463,6 +467,21 @@ test("stale existing PR fails instead of silently skipping the update", (t) => {
   assert.doesNotMatch(result.stdout, /proceed to create PR/);
   assert.match(result.stdout + result.stderr, /does not contain this update \(stale\)/);
   assert.match(summary, /Stale data-update PR blocks this update/);
+});
+
+test("duplicate JSON keys in the existing PR bundle fail closed (Q-09 slice 48)", (t) => {
+  // Last-wins parsing would read the second retrievedAt, match the
+  // generated bundle and skip as "already proposed", concealing the
+  // ambiguous first value. The compare must refuse instead.
+  const { result, summary } = runExistingPrCheck(t, {
+    prs: (oid) => [genuinePr(oid)],
+    generated: prData,
+    prBranchData: { ...prData, duplicateKey: true },
+  });
+  assert.equal(result.status, 1);
+  assert.doesNotMatch(result.stdout, /proceed to create PR/);
+  assert.doesNotMatch(summary, /already proposed/);
+  assert.match(result.stdout + result.stderr, /Cannot verify/);
 });
 
 test("multiple genuine PRs and gh failure fail closed", (t) => {

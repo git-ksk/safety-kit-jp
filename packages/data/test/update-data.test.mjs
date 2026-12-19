@@ -83,6 +83,35 @@ test("same-row generation drift requires repair rather than a no-op", () => {
   }), false);
 });
 
+test("duplicate JSON keys in a bundle file are not unchanged (Q-09 slice 48)", () => {
+  // Last-wins parsing would read the second retrievedAt, match the
+  // manifest generation and report the bundle unchanged, concealing
+  // the first (stale) value. Strict parsing must force a rewrite.
+  const dup = '{"code":"01","retrievedAt":"2020-01-01T00:00:00.000Z",'
+    + '"retrievedAt":"' + manifest().retrievedAt + '","rows":[]}';
+  assert.equal(
+    isDataUnchanged({ ...bundle, existingFiles: [dup, bundle.existingFiles[1]] }),
+    false,
+  );
+  // Sibling objects may still reuse a key, and escaped keys decode
+  // before comparison: "retrieved\\u0041t" is retrievedAt.
+  const siblings = '{"code":"01","retrievedAt":"' + manifest().retrievedAt
+    + '","rows":[],"meta":{"code":"01","rows":[]}}';
+  const nextSiblings = '{"code":"01","retrievedAt":"' + nextDate
+    + '","rows":[],"meta":{"code":"01","rows":[]}}';
+  assert.equal(isDataUnchanged({
+    ...bundle,
+    existingFiles: [siblings, bundle.existingFiles[1]],
+    nextFiles: [nextSiblings, bundle.nextFiles[1]],
+  }), true);
+  const escapedDup = '{"code":"01","retrievedAt":"' + manifest().retrievedAt
+    + '","retrieved\\u0041t":"' + manifest().retrievedAt + '","rows":[]}';
+  assert.equal(
+    isDataUnchanged({ ...bundle, existingFiles: [escapedDup, bundle.existingFiles[1]] }),
+    false,
+  );
+});
+
 test("parseCsv handles quoted fields with commas", () => {
   assert.deepEqual(parseCsv('a,"b,c"\r\nd,e\n'), [
     ["a", "b,c"],

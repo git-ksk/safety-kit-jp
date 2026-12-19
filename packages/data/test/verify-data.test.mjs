@@ -213,6 +213,20 @@ test("verify-data CLI catches unexpected prefecture files and malformed source b
   const invalid = run();
   assert.equal(invalid.status, 1);
   assert.match(invalid.stderr, /UTF-8/i);
+  // Duplicate JSON keys fail closed (Q-09 slice 48): last-wins would
+  // let a second retrievedAt conceal the first and still verify.
+  writeFileSync(emergency, emergencyCsv);
+  const manifestText = JSON.stringify(manifest);
+  writeFileSync(join(dir, "manifest.json"),
+    '{"retrievedAt":"2020-01-01T00:00:00.000Z",' + manifestText.slice(1));
+  assert.equal(run().status, 1);
+  writeFileSync(join(dir, "manifest.json"), manifestText);
+  assert.equal(run().status, 0);
+  const [firstCode, firstFile] = [...files][0];
+  writeFileSync(join(dir, `${firstCode}.json`),
+    '{"retrievedAt":"2020-01-01T00:00:00.000Z",'
+    + JSON.stringify(firstFile).slice(1));
+  assert.equal(run().status, 1);
 });
 
 test("matching per-column totals cannot hide a condition reassigned to another designation", () => {

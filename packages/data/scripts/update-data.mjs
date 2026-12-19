@@ -39,6 +39,49 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { types as nodeTypes } from "node:util";
 
+/**
+ * Strict JSON parsing: JSON.parse keeps the LAST value of a
+ * duplicated object key, so a second retrievedAt / rowFormatVersion
+ * could conceal the first and let an ambiguous bundle pass as the
+ * current generation. Ambiguous documents fail closed, mirroring
+ * parseJsonStrict in @safety-kit-jp/core (this script runs
+ * standalone, so the check is duplicated; keep the copies in sync).
+ * Keys compare after escape decoding; sibling objects may reuse a
+ * key, and native syntax errors are preserved.
+ */
+export function parseJsonStrict(text) {
+  if (typeof text !== "string") throw new TypeError("JSON input must be a string");
+  const value = JSON.parse(text);
+
+  // Syntax is already checked by JSON.parse. Track object key sets and
+  // array frames without recursion; a string before a colon is a key.
+  const containers = [];
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "{") containers.push(new Set());
+    else if (ch === "[") containers.push(null);
+    else if (ch === "}" || ch === "]") containers.pop();
+    else if (ch === '"') {
+      const start = i++;
+      while (text[i] !== '"') {
+        if (text[i] === "\\") i++;
+        i++;
+      }
+      const keys = containers[containers.length - 1];
+      if (!keys) continue;
+      let next = i + 1;
+      while (next < text.length && " \t\r\n".includes(text[next])) next++;
+      if (text[next] !== ":") continue;
+      const key = JSON.parse(text.slice(start, i + 1));
+      // Never echo keys from upstream content.
+      if (keys.has(key)) throw new SyntaxError("duplicate JSON object key");
+      keys.add(key);
+      i = next;
+    }
+  }
+  return value;
+}
+
 const SHELTER_CSV_URL =
   "https://hinanmap.gsi.go.jp/hinanjocp/defaultFtpData/csv/mergeFromCity_1.csv";
 const EMERGENCY_CSV_URL =
@@ -639,7 +682,7 @@ export function isDataUnchanged({
   const comparableFile = (content, date, allowLegacy) => {
     if (typeof content !== "string") return null;
     try {
-      const parsed = JSON.parse(content);
+      const parsed = parseJsonStrict(content);
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
       // Match the reader's compatibility with legacy files that predate
       // the embedded generation. New output must always declare it.
@@ -702,7 +745,7 @@ async function main() {
 
   const existingManifestText = await readIfExists(join(dataDir, "manifest.json"));
   const existingManifest = existingManifestText
-    ? JSON.parse(existingManifestText)
+    ? parseJsonStrict(existingManifestText)
     : null;
   const prefectureCounts = {};
   for (const pref of PREFECTURES) {

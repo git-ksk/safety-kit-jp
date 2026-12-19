@@ -48,6 +48,49 @@ const GENERAL_DISCLAIMER =
   "避難所データは最新でない場合や未掲載の場合があります。" +
   "最新の指定状況は各市町村にご確認ください。出典と取得・発表時刻を併記してください。";
 
+/**
+ * Strict JSON parsing: JSON.parse keeps the LAST value of a
+ * duplicated object key, so a second retrievedAt / rowFormatVersion
+ * could conceal the first and let an ambiguous bundle pass as the
+ * current generation. Ambiguous documents fail closed, mirroring
+ * parseJsonStrict in @safety-kit-jp/core (this script runs
+ * standalone, so the check is duplicated; keep the copies in sync).
+ * Keys compare after escape decoding; sibling objects may reuse a
+ * key, and native syntax errors are preserved.
+ */
+export function parseJsonStrict(text) {
+  if (typeof text !== "string") throw new TypeError("JSON input must be a string");
+  const value = JSON.parse(text);
+
+  // Syntax is already checked by JSON.parse. Track object key sets and
+  // array frames without recursion; a string before a colon is a key.
+  const containers = [];
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "{") containers.push(new Set());
+    else if (ch === "[") containers.push(null);
+    else if (ch === "}" || ch === "]") containers.pop();
+    else if (ch === '"') {
+      const start = i++;
+      while (text[i] !== '"') {
+        if (text[i] === "\\") i++;
+        i++;
+      }
+      const keys = containers[containers.length - 1];
+      if (!keys) continue;
+      let next = i + 1;
+      while (next < text.length && " \t\r\n".includes(text[next])) next++;
+      if (text[next] !== ":") continue;
+      const key = JSON.parse(text.slice(start, i + 1));
+      // Never echo keys from upstream content.
+      if (keys.has(key)) throw new SyntaxError("duplicate JSON object key");
+      keys.add(key);
+      i = next;
+    }
+  }
+  return value;
+}
+
 // Independent copies of the official schema tables (see header note).
 // If the upstream schema changes, both scripts must be reviewed; each
 // fails closed on an unexpected header in the meantime.
@@ -523,7 +566,7 @@ async function main() {
 
   let manifest = null;
   try {
-    manifest = JSON.parse(await readFile(join(dataDir, "manifest.json"), "utf8"));
+    manifest = parseJsonStrict(await readFile(join(dataDir, "manifest.json"), "utf8"));
   } catch {
     manifest = null;
   }
@@ -533,7 +576,7 @@ async function main() {
     if (!/^\d+\.json$/.test(name)) continue;
     const code = name.slice(0, -5);
     try {
-      files.set(code, JSON.parse(await readFile(join(dataDir, name), "utf8")));
+      files.set(code, parseJsonStrict(await readFile(join(dataDir, name), "utf8")));
     } catch {
       files.set(code, null);
     }
