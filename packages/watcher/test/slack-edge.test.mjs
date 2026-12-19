@@ -83,3 +83,18 @@ test("Slack uses bounded fallback for missing, invalid and overflowing Retry-Aft
     assert.equal(calls, 2);
   }
 });
+
+test("Slack acknowledgement body is read with a size cap (Q-09)", async () => {
+  const send = (body) =>
+    createSlackSink(url, {
+      fetchFn: async () => new Response(body),
+    }).data.send(event);
+  // The real acknowledgement, with or without surrounding space,
+  // still counts as delivered.
+  assert.equal((await send("ok")).ok, true);
+  assert.equal((await send(" ok\n")).ok, true);
+  // An oversized body is not an acknowledgement, however it starts:
+  // it must not be read unbounded into memory nor counted delivered.
+  assert.equal((await send("ok" + "x".repeat(100_000))).ok, false);
+  assert.equal((await send("x".repeat(100_000))).ok, false);
+});

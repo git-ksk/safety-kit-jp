@@ -664,6 +664,51 @@ function validateHttpSinkOptions(
   return ok(options, { name: "", url: "", retrievedAt: new Date().toISOString() });
 }
 
+// Slack's acknowledgement body is the two bytes "ok". Read it with
+// a hard cap so a broken or hostile endpoint cannot stream an
+// unbounded body into memory (the request timeout bounds time,
+// not bytes) (Q-09). Returns null when the cap is exceeded.
+const MAX_SLACK_ACK_BYTES = 1024;
+
+async function readSlackAck(res: Response): Promise<string | null> {
+  const body = (res as { body?: unknown }).body as
+    | { getReader?: unknown }
+    | null
+    | undefined;
+  if (body && typeof body.getReader === "function") {
+    const reader = (
+      body as ReadableStream<Uint8Array>
+    ).getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > MAX_SLACK_ACK_BYTES) {
+          await reader.cancel().catch(() => {});
+          return null;
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return new TextDecoder().decode(bytes);
+  }
+  // Injected fetch implementations without a body stream: the
+  // length check still applies to what they hand back.
+  const text = await res.text();
+  return text.length <= MAX_SLACK_ACK_BYTES ? text : null;
+}
+
 async function postToSink(
   label: string,
   url: URL,
@@ -730,7 +775,8 @@ async function postToSink(
   }
   if (slackRateLimited) {
     try {
-      if (res.status !== 200 || (await res.text()).trim() !== "ok") {
+      const ack = res.status === 200 ? await readSlackAck(res) : null;
+      if (ack === null || ack.trim() !== "ok") {
         return sinkErr(`${label} request failed: delivery not acknowledged`);
       }
     } catch {
