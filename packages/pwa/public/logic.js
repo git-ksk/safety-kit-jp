@@ -1251,7 +1251,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v48";
+export const SHELL_CACHE = "safety-kit-jp-shell-v49";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create
@@ -1288,7 +1288,8 @@ async function decodePrefectureBundle(cached, pref) {
   }
   const plan = refreshPlan(pref.code, bundle.generation);
   try {
-    const data = await parseVerifiedPrefecture(pref, plan, bundle.manifest, new Response(bundle.body));
+    const bytes = new TextEncoder().encode(bundle.body);
+    const data = await parseVerifiedPrefecture(pref, plan, bundle.manifest, bytes);
     return { state: "saved", data, generation: plan.generation };
   } catch {
     return { state: "invalid" };
@@ -1343,15 +1344,20 @@ export async function readPrefectureStorage(cacheStorage, pref) {
 // other keys, so a failed write never restores or deletes their data.
 // Callers serialize the freshness decision and put across tabs.
 export async function saveRefreshedPrefecture(cache, pref, result) {
-  const { plan, manifestRes, prefRes } = result;
-  const manifest = await readManifestResponse(manifestRes, plan);
+  const { plan, manifest, prefBytes } = result;
   // Keep the original UTF-8 bytes (including a BOM if present) for v2 hash
   // validation after reopening. Invalid UTF-8 is not persistable.
-  const body = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
-    .decode(await readBoundedResponseBytes(prefRes, MAX_PREFECTURE_BYTES));
-  await parseVerifiedPrefecture(pref, plan, manifest, new Response(body));
-  await cache.put(savedPrefectureBundlePath(pref.code),
-    Response.json({ schema: 1, code: pref.code, generation: plan.generation, manifest, body }));
+  await parseVerifiedPrefecture(pref, plan, manifest, prefBytes);
+  const body = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(prefBytes);
+  const bundleBytes = new TextEncoder().encode(JSON.stringify(
+    { schema: 1, code: pref.code, generation: plan.generation, manifest, body },
+  ));
+  // JSON escaping and the embedded manifest add to the byte count.
+  // Do not replace a saved copy with a bundle the reader would refuse.
+  if (bundleBytes.byteLength > MAX_BUNDLE_BYTES) throw new Error("保存済み県データの上限を超えています");
+  await cache.put(savedPrefectureBundlePath(pref.code), new Response(bundleBytes, {
+    headers: { "content-type": "application/json" },
+  }));
 }
 
 /** App-shell files precached by the service worker (never data files). */
@@ -1605,35 +1611,33 @@ export const MAX_GEOCODE_BYTES = 1024 * 1024;
 export const MAX_HAZARD_TILE_BYTES = 4 * 1024 * 1024;
 
 /**
- * Read a clone of the response body with a hard byte cap (the
- * original stays readable for Cache Storage). A declared
- * Content-Length over the cap is refused before reading; the
- * streamed count is authoritative. Throws on cap violation,
- * malformed chunks, or stream errors.
+ * Consume the original stream once, without an unread tee branch.
+ * Cache writers use the validated bytes, not the original response.
+ * A declared Content-Length over the cap is refused before reading;
+ * the streamed count is authoritative. An empty body is still empty,
+ * but adapters without a bounded stream must not buffer it for us.
  */
 export async function readBoundedResponseBytes(res, maxBytes) {
   let declared;
   try {
     declared = Number(res.headers?.get?.("content-length"));
   } catch {
+    cancelUnreadBody(res);
     throw new Error("応答ヘッダーが不正です");
   }
   if (Number.isFinite(declared) && declared > maxBytes) {
     cancelUnreadBody(res);
     throw new Error(`応答が上限 ${maxBytes} バイトを超えています`);
   }
-  const source = typeof res.clone === "function" ? res.clone() : res;
-  if (typeof source.body?.getReader !== "function") {
-    const buffer = await source.arrayBuffer();
-    if (!(buffer instanceof ArrayBuffer)) {
-      throw new Error("応答本文が不正です");
-    }
-    if (buffer.byteLength > maxBytes) {
-      throw new Error(`応答が上限 ${maxBytes} バイトを超えています`);
-    }
-    return new Uint8Array(buffer);
+  let reader;
+  try {
+    const body = res.body;
+    if (body === null) return new Uint8Array(0);
+    reader = body.getReader();
+  } catch {
+    cancelUnreadBody(res);
+    throw new Error("応答本文ストリームを読み取れません");
   }
-  const reader = source.body.getReader();
   const chunks = [];
   let total = 0;
   let eof = false;
@@ -1689,8 +1693,8 @@ export async function assertLegacyWithdrawalStillCurrent(pref, plan, fetchFresh)
   if (plan.generation !== "legacy") return;
   const response = await fetchFresh(refreshPlan(pref.code, "v2").manifest);
   const meta = readResponseMetadata(response);
+  cancelUnreadBody(response);
   if (!meta || meta.redirected || meta.status !== 404) {
-    if (typeof response === "object" && response !== null) cancelUnreadBody(response);
     throw new Error(
       "最新の配信でv2の取り下げを確認できないため、旧形式への更新を中止しました",
     );
@@ -1700,7 +1704,8 @@ export async function assertLegacyWithdrawalStillCurrent(pref, plan, fetchFresh)
 // A pre-withdrawal v2 response can arrive late. If the saved bundle
 // was already replaced by legacy, prove this exact v2 is still offered.
 export async function assertV2OfferStillCurrent(pref, plan, candidateManifest, fetchFresh) {
-  const current = await readManifestResponse(await fetchFresh(plan.manifest), plan);
+  const response = await fetchFresh(plan.manifest);
+  const current = await readManifestResponse(response, plan, readResponseMetadata(response));
   const hash = candidateManifest.prefectureSha256?.[pref.code];
   if (!hash || hash !== current.prefectureSha256?.[pref.code] ||
       candidateManifest.retrievedAt !== current.retrievedAt) {
@@ -1785,7 +1790,18 @@ export async function assertRefreshNotRolledBack(pref, result, match, loadedData
           "保存済みデータを読み取れず新旧を比較できないため、更新を中止しました（保存済みデータは置き換えません）",
         );
       }
-      if (!cached || !isUsableCachedResponse(cached)) continue;
+      if (!cached) continue;
+      const meta = readResponseMetadata(cached);
+      if (!meta || meta.redirected) {
+        cancelUnreadBody(cached);
+        throw new Error(
+          "保存済みデータの状態が不明なため更新を中止しました（保存済みデータは置き換えません）",
+        );
+      }
+      if (!meta.ok) {
+        cancelUnreadBody(cached);
+        continue;
+      }
       let body;
       try {
         body = new TextDecoder().decode(
@@ -1923,8 +1939,7 @@ function assertManifestGeneration(manifest, plan) {
   }
 }
 
-async function readManifestResponse(res, plan) {
-  const meta = readResponseMetadata(res);
+async function readManifestResponse(res, plan, meta) {
   if (!meta || meta.redirected) {
     if (typeof res === "object" && res !== null) cancelUnreadBody(res);
     throw new Error(
@@ -1972,16 +1987,16 @@ async function readManifestResponse(res, plan) {
 export async function fetchValidatedPrefecture(pref, fetchFresh) {
   let plan = refreshPlan(pref.code, "v2");
   let manifestRes = await fetchFresh(plan.manifest);
-  const v2Meta = readResponseMetadata(manifestRes);
-  // Only a genuine, unredirected 404 proves v2 absent; contradictory
-  // metadata falls through to readManifestResponse and throws there,
-  // never downgrading to legacy.
-  if (v2Meta && !v2Meta.redirected && v2Meta.status === 404) {
+  let meta = readResponseMetadata(manifestRes);
+  // Only a genuine, unredirected 404 proves v2 absent; the single
+  // metadata snapshot also determines whether the manifest can be read.
+  if (meta && !meta.redirected && meta.status === 404) {
     cancelUnreadBody(manifestRes);
     plan = refreshPlan(pref.code, "legacy");
     manifestRes = await fetchFresh(plan.manifest);
+    meta = readResponseMetadata(manifestRes);
   }
-  const manifest = await readManifestResponse(manifestRes, plan);
+  const manifest = await readManifestResponse(manifestRes, plan, meta);
   if (
     typeof manifest?.source?.attribution !== "string" ||
     manifest.source.attribution.trim() === "" ||
@@ -2004,11 +2019,12 @@ export async function fetchValidatedPrefecture(pref, fetchFresh) {
       `${plan.prefecture} の取得に失敗しました（HTTP ${prefMeta.status}）。保存済みデータは置き換えません`,
     );
   }
-  const data = await parseVerifiedPrefecture(pref, plan, manifest, prefRes);
-  return { plan, manifest, manifestRes, prefRes, data };
+  const prefBytes = await readBoundedResponseBytes(prefRes, MAX_PREFECTURE_BYTES);
+  const data = await parseVerifiedPrefecture(pref, plan, manifest, prefBytes);
+  return { plan, manifest, prefBytes, data };
 }
 
-async function parseVerifiedPrefecture(pref, plan, manifest, prefRes) {
+async function parseVerifiedPrefecture(pref, plan, manifest, bytes) {
   assertManifestGeneration(manifest, plan);
   if (typeof manifest?.source?.attribution !== "string" ||
       !manifest.source.attribution.trim() ||
@@ -2016,7 +2032,7 @@ async function parseVerifiedPrefecture(pref, plan, manifest, prefRes) {
       !Number.isFinite(Date.parse(manifest.retrievedAt))) {
     throw new Error("manifest.json に出典または有効な取得日がありません（保存済みデータは置き換えません）");
   }
-  const bytes = await readBoundedResponseBytes(prefRes, MAX_PREFECTURE_BYTES);
+  if (bytes.byteLength > MAX_PREFECTURE_BYTES) throw new Error("県データの上限を超えています");
   if (plan.generation === "v2") {
     const expected = manifest.prefectureSha256?.[pref.code];
     if (typeof expected !== "string" || !/^[0-9a-f]{64}$/.test(expected) || !globalThis.crypto?.subtle) {
@@ -2047,24 +2063,25 @@ async function parseVerifiedPrefecture(pref, plan, manifest, prefRes) {
  */
 export async function fetchDataManifest(fetchFn) {
   const v2Plan = { generation: "v2", manifest: "data/v2/manifest.json" };
-  let v2Res = null;
+  let v2Res;
+  let unreachable = false;
   try {
     v2Res = await fetchFn(v2Plan.manifest);
   } catch {
-    v2Res = null; // offline/unreachable: legacy saved copy may answer
+    unreachable = true; // offline/unreachable: legacy saved copy may answer
   }
-  if (v2Res) {
+  if (!unreachable) {
     const meta = readResponseMetadata(v2Res);
     // Only a genuine, unredirected 404 falls back to legacy display;
     // contradictory metadata is broken v2, shown as unknown upstream.
     if (!meta || meta.redirected || meta.status !== 404) {
-      return { generation: "v2", manifest: await readManifestResponse(v2Res, v2Plan) };
+      return { generation: "v2", manifest: await readManifestResponse(v2Res, v2Plan, meta) };
     }
     cancelUnreadBody(v2Res);
   }
   const legacyPlan = { generation: "legacy", manifest: "data/manifest.json" };
   const legacyRes = await fetchFn(legacyPlan.manifest);
-  return { generation: "legacy", manifest: await readManifestResponse(legacyRes, legacyPlan) };
+  return { generation: "legacy", manifest: await readManifestResponse(legacyRes, legacyPlan, readResponseMetadata(legacyRes)) };
 }
 
 /** Days after which bundled data is flagged stale (mirrors @safety-kit-jp/data). */

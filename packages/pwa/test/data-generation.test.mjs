@@ -5,6 +5,7 @@ import {
   assertLegacyWithdrawalStillCurrent,
   fetchDataManifest,
   readResponseMetadata,
+  readBoundedResponseBytes,
   fetchValidatedPrefecture,
   refreshPlan,
   savedPrefecturePaths,
@@ -313,4 +314,63 @@ test("oversized manifest/prefecture bodies fail closed, never truncated (Q-09 sl
     "data/v2/14.json": json(prefFile(2)),
   });
   assert.equal((await fetchValidatedPrefecture(pref, normal.fetchFn)).plan.generation, "v2");
+});
+
+test("data manifest trusts one metadata snapshot and only fetch rejection means offline", async () => {
+  for (const value of [null, undefined, false]) {
+    const { fetchFn, urls } = stubFetch({ "data/v2/manifest.json": () => value });
+    await assert.rejects(fetchDataManifest(fetchFn), /不正/);
+    assert.deepEqual(urls, ["data/v2/manifest.json"]);
+  }
+  for (const load of [
+    (fetchFn) => fetchValidatedPrefecture(pref, fetchFn),
+    fetchDataManifest,
+  ]) {
+    for (const initialOK of [false, true]) {
+      const response = Response.json(manifest(2));
+      let reads = 0;
+      Object.defineProperty(response, "ok", { get() {
+        reads++;
+        if (reads === 1) return initialOK;
+        throw new Error("metadata must not be read twice");
+      } });
+      const { fetchFn, urls } = stubFetch({
+        "data/v2/manifest.json": () => response,
+        "data/v2/14.json": json(prefFile(2)),
+      });
+      if (initialOK) await assert.doesNotReject(load(fetchFn));
+      else {
+        await assert.rejects(load(fetchFn), /不正/);
+        assert.deepEqual(urls, ["data/v2/manifest.json"]);
+      }
+      assert.equal(reads, 1);
+    }
+  }
+  const offline = stubFetch({
+    "data/v2/manifest.json": new Error("offline"),
+    "data/manifest.json": json(manifest(1)),
+  });
+  assert.equal((await fetchDataManifest(offline.fetchFn)).generation, "legacy");
+});
+
+test("bounded reader consumes one stream, cancels excess and never buffers adapters", async () => {
+  const bytes = new Uint8Array([1, 2, 3, 4]);
+  let cancelled = 0;
+  const body = new ReadableStream({
+    start(controller) { controller.enqueue(bytes); },
+    cancel() { cancelled++; return new Promise(() => {}); },
+  });
+  const response = new Response(body);
+  response.clone = () => assert.fail("must not tee");
+  await assert.rejects(readBoundedResponseBytes(response, 3), /上限/);
+  assert.equal(cancelled, 1);
+  assert.equal(body.locked, false);
+  const good = new Response(bytes);
+  good.clone = response.clone;
+  assert.deepEqual(await readBoundedResponseBytes(good, 4), bytes);
+  assert.equal(good.bodyUsed, true);
+  assert.deepEqual(await readBoundedResponseBytes(new Response(null), 4), new Uint8Array());
+  await assert.rejects(readBoundedResponseBytes({
+    arrayBuffer: () => assert.fail("must not allocate an unbounded body"),
+  }, 4), /ストリーム/);
 });

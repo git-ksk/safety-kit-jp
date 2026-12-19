@@ -698,7 +698,7 @@ test("forced refresh bypasses caches, validates before replacing saved data", ()
     logic.indexOf("export async function fetchDataManifest"),
   );
   assert.ok(fetchValidated.includes("validatePrefectureRefresh(manifest, pref, data)"));
-  assert.ok(fetchValidated.includes("!v2Meta.redirected && v2Meta.status === 404"));
+  assert.ok(fetchValidated.includes("!meta.redirected && meta.status === 404"));
   // Same for the normal load path: a corrupt response must not
   // overwrite the good on-device copy, and saved copies of both
   // generations are read before any download.
@@ -1839,4 +1839,21 @@ test("pet/geocode/hazard bodies are read with byte caps (Q-09 slice 38)", () => 
   assert.ok(app.includes("readBoundedResponseBytes(res, MAX_GEOCODE_BYTES)"));
   assert.ok(app.includes("readBoundedResponseBytes(res, MAX_HAZARD_TILE_BYTES)"));
   assert.ok(!app.includes("res.blob()"));
+});
+
+test("only a complete pet response can generate a Cache.put candidate", () => {
+  const app = readPublic("app.js");
+  for (const [start, end] of [
+    ["async function loadPetDataOnce(", "async function reconfirmLegacyWithdrawal("],
+    ["async function onForceRefresh(", "async function onGeocode("],
+  ]) {
+    const path = app.slice(app.indexOf(start), app.indexOf(end));
+    assert.match(path, /petMeta.status !== 200/);
+    assert.ok(path.indexOf("petMeta.status !== 200") < path.indexOf("readBoundedResponseBytes("));
+    assert.ok(path.indexOf("parsePetStatusOverlay(") < path.indexOf("petResponseForCache("));
+  }
+  const helper = app.slice(app.indexOf("function petResponseForCache("),app.indexOf("async function loadPetDataOnce("));
+  assert.match(helper, /get\?\.\("vary"\)/);
+  assert.match(helper, /headers.set\("vary", vary\)/);
+  assert.doesNotMatch(helper, /headers\.(?:set|append)\("content-(?:length|encoding)"/i);
 });

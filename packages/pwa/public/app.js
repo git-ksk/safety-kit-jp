@@ -469,6 +469,15 @@ function loadPetData() {
   return petLoadPromise;
 }
 
+function petResponseForCache(bytes, source) {
+  const headers = new Headers({ "content-type": "application/json" });
+  // Keep Cache.put's rejection of Vary: * and its existing vary keys.
+  // The bytes are already decoded; do not copy wire encoding or length.
+  const vary = source.headers?.get?.("vary");
+  if (typeof vary === "string") headers.set("vary", vary);
+  return new Response(bytes, { headers });
+}
+
 async function loadPetDataOnce() {
   try {
     // Bounded: a hung overlay fetch must not block shelter search.
@@ -485,11 +494,10 @@ async function loadPetDataOnce() {
       cancelUnreadBody(res);
       throw new Error("ペット同行データの応答が不正です");
     }
-    if (!petMeta.ok) {
+    if (petMeta.status !== 200) {
       cancelUnreadBody(res);
       throw new Error(`HTTP ${petMeta.status}`);
     }
-    const forCache = res.clone();
     const petBytes = await readBoundedResponseBytes(res, MAX_PET_STATUS_BYTES);
     const { records, coverage } = parsePetStatusOverlay(
       JSON.parse(new TextDecoder().decode(petBytes)),
@@ -497,7 +505,7 @@ async function loadPetDataOnce() {
     if ("caches" in window) {
       try {
         const cache = await caches.open(DATA_CACHE);
-        await cache.put("data/pet-status.json", forCache);
+        await cache.put("data/pet-status.json", petResponseForCache(petBytes, res));
       } catch {
         // e.g. quota / private mode — the service worker runtime cache
         // may still hold it; the data is usable for this visit either way.
@@ -565,8 +573,8 @@ async function fetchAndCachePrefecture(pref) {
   // any older worker before it can cache unvalidated bytes.
   const token = Date.now().toString(36);
   const get = (file) => fetch(cacheBustingUrl(file, token), { cache: "no-store" });
-  const { plan, manifest, manifestRes, prefRes: res, data } =
-    await fetchValidatedPrefecture(pref, get);
+  const result = await fetchValidatedPrefecture(pref, get);
+  const { plan, manifest, data } = result;
   if (cache && typeof navigator.locks?.request === "function") {
     try {
       // Recheck storage before replacing an unusable or missing copy.
@@ -579,7 +587,7 @@ async function fetchAndCachePrefecture(pref) {
         await reconfirmLegacyWithdrawal(pref, plan, token);
         await assertRefreshNotRolledBack(pref, { plan, data }, match, loaded,
           () => reconfirmV2Offer(pref, plan, manifest, token));
-        await saveRefreshedPrefecture(cache, pref, { plan, manifestRes, prefRes: res });
+        await saveRefreshedPrefecture(cache, pref, result);
         return { data, saved: true };
       });
     } catch { /* e.g. quota/private mode; disclosed below */ }
@@ -686,8 +694,8 @@ async function onForceRefresh() {
     // Fetch and validate everything (one generation only: data/v2/
     // preferred, legacy data/ only when v2 is absent) before
     // touching any cache.
-    const { plan, manifest, manifestRes, prefRes, data: parsedPrefecture } =
-      await fetchValidatedPrefecture(pref, fetchFresh);
+    const result = await fetchValidatedPrefecture(pref, fetchFresh);
+    const { plan, manifest, data: parsedPrefecture } = result;
     const { prefecture, records, skipped, retrievedAt } = parsedPrefecture;
     // Pet overlay: refresh it too, but a failure here (e.g. an older
     // deployment without pet-status.json) must not block refreshing
@@ -695,6 +703,7 @@ async function onForceRefresh() {
     // copy and state are kept untouched and the failure is disclosed
     // below — never presented as refreshed.
     let petRes = null;
+    let petBytes = null;
     let petParsed = null;
     let petNote = "";
     if (!SHELTERS_ONLY) {
@@ -705,16 +714,17 @@ async function onForceRefresh() {
           cancelUnreadBody(petRes);
           throw new Error(`${plan.pet} の応答が不正なため読み取れませんでした`);
         }
-        if (!petMeta.ok) {
+        if (petMeta.status !== 200) {
           cancelUnreadBody(petRes);
           throw new Error(`${plan.pet} の取得に失敗しました（HTTP ${petMeta.status}）`);
         }
-        const petBytes = await readBoundedResponseBytes(petRes, MAX_PET_STATUS_BYTES);
+        petBytes = await readBoundedResponseBytes(petRes, MAX_PET_STATUS_BYTES);
         petParsed = parsePetStatusOverlay(
           JSON.parse(new TextDecoder().decode(petBytes)),
         );
       } catch (e) {
         petRes = null;
+        petBytes = null;
         petParsed = null;
         petNote =
           `（ペット同行データは更新できませんでした: ${e.message}。` +
@@ -735,9 +745,9 @@ async function onForceRefresh() {
       );
       if (!dataCache || typeof navigator.locks?.request !== "function") return false;
       try {
-        await saveRefreshedPrefecture(dataCache, pref, { plan, manifestRes, prefRes });
-        if (petRes) {
-          try { await dataCache.put(plan.pet, petRes); }
+        await saveRefreshedPrefecture(dataCache, pref, result);
+        if (petBytes) {
+          try { await dataCache.put(plan.pet, petResponseForCache(petBytes, petRes)); }
           catch { petNote = "（ペット同行データは端末に保存できませんでした）"; }
         }
         return true;
