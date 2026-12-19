@@ -84,6 +84,31 @@ test("Slack uses bounded fallback for missing, invalid and overflowing Retry-Aft
   }
 });
 
+test("Slack 429 with unreadable Retry-After still defers (Q-09)", async () => {
+  let calls = 0;
+  let cancels = 0;
+  const sink = createSlackSink(url, {
+    fetchFn: async () => {
+      calls++;
+      return {
+        ok: false,
+        status: 429,
+        headers: { get() { throw new Error("headers boom"); } },
+        body: { cancel: async () => { cancels += 1; } },
+      };
+    },
+  }).data;
+  const first = await sink.send(event);
+  assert.equal(first.ok, false);
+  assert.match(first.error, /429 \(rate limited\)/);
+  assert.equal(cancels, 1);
+  // The bounded fallback deferral is in effect: no second fetch.
+  const second = await sink.send(event);
+  assert.equal(second.ok, false);
+  assert.equal(second.deferred, true);
+  assert.equal(calls, 1);
+});
+
 test("Slack acknowledgement body is read with a size cap (Q-09)", async () => {
   const send = (body) =>
     createSlackSink(url, {

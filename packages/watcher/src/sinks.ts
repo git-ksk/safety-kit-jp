@@ -791,7 +791,18 @@ async function postToSink(
     );
   }
   if (slackRateLimited && res.status === 429) {
-    slackRateLimited(res.headers?.get?.("Retry-After") ?? null);
+    // A malformed headers object must not turn the rate-limit
+    // refusal into a throw (which would lose the deferral and spend
+    // an outbox attempt): unreadable Retry-After uses the bounded
+    // fallback, exactly like a missing or invalid one.
+    let retryAfter: string | null = null;
+    try {
+      const value: unknown = res.headers?.get?.("Retry-After");
+      retryAfter = typeof value === "string" ? value : null;
+    } catch {
+      retryAfter = null;
+    }
+    slackRateLimited(retryAfter);
     cancelSinkBody(res);
     return sinkErr("Slack webhook request failed: HTTP 429 (rate limited)");
   }
