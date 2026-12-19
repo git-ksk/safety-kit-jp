@@ -174,9 +174,8 @@ function readTextFileCapped(path: string, maxBytes: number): string {
     try {
       closeSync(fd);
     } catch {
-      // Cleanup must not replace an already determined result: a
-      // close failure neither invalidates bytes already read nor
-      // turns a cap refusal into a different error.
+      // A close exception must not replace bytes already read or a
+      // cap refusal. This cannot make a synchronous close non-blocking.
     }
   }
 }
