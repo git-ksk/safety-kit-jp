@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { chmod, mkdir, open, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import {
   err,
@@ -5594,8 +5595,8 @@ export function parseState(text: string): Result<WatchState> {
   let doc: unknown;
   try {
     doc = JSON.parse(text);
-  } catch (e) {
-    return err("parse", `state file is not valid JSON: ${(e as Error).message}`);
+  } catch {
+    return err("parse", "state file is not valid JSON");
   }
   const s = doc as Partial<WatchState> | null;
   if (
@@ -5883,6 +5884,8 @@ export function parseState(text: string): Result<WatchState> {
       typeof entry.areaName !== "string" ||
       (entry.kindCode !== undefined && typeof entry.kindCode !== "string") ||
       (entry.areaCode !== undefined && typeof entry.areaCode !== "string") ||
+      (entry.status !== undefined && typeof entry.status !== "string") ||
+      (entry.announcedAt !== undefined && typeof entry.announcedAt !== "string") ||
       // Absent granularity is a pre-municipality state file.
       (entry.granularity !== undefined &&
         entry.granularity !== "forecast-area" &&
@@ -6007,16 +6010,180 @@ export async function loadStateFile(
   if (typeof path !== "string" || path.length === 0) {
     return err("invalid-input", "state file path must be a non-empty string");
   }
-  let text: string;
+  let file;
   try {
-    text = await readFile(path, "utf8");
+    file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") {
       return ok(null, { name: "", url: "", retrievedAt: new Date().toISOString() });
     }
-    return err("io", `failed to read state file ${path}: ${(e as Error).message}`);
+    return err("io", `failed to open state file ${path}`);
   }
-  return parseState(text);
+  let text: string;
+  try {
+    try {
+      const info = await file.stat();
+      if (!info.isFile()) return err("io", "state file must be a regular file");
+      if (info.size > MAX_STATE_FILE_BYTES) return err("io", "state file is too large");
+      // Bound the actual bytes read, even if the file grows after the stat.
+      const chunks: Buffer[] = [];
+      let total = 0;
+      while (total <= MAX_STATE_FILE_BYTES) {
+        const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, MAX_STATE_FILE_BYTES + 1 - total));
+        const { bytesRead } = await file.read(chunk, 0, chunk.length, null);
+        if (bytesRead === 0) break;
+        total += bytesRead;
+        if (total > MAX_STATE_FILE_BYTES) return err("io", "state file is too large");
+        chunks.push(chunk.subarray(0, bytesRead));
+      }
+      text = Buffer.concat(chunks, total).toString("utf8");
+    } finally {
+      await file.close();
+    }
+  } catch {
+    return err("io", `failed to read state file ${path}`);
+  }
+  const parsed = parseState(text);
+  if (!parsed.ok) return parsed;
+  // Tolerate future additive v1 fields but don't carry them through a
+  // held/partial cycle into the strict writer. Leave the original file
+  // intact until the next normal save.
+  return { ...parsed, data: projectStateFields(parsed.data).state };
+}
+
+// Upper bound on the state file. Every collection inside is
+// capped (pending queue, seen bulletins, quakes), so a legitimate
+// v1 state stays far below this; a larger file is corrupt or
+// hostile and must not be read unbounded into memory (Q-09).
+const MAX_STATE_FILE_BYTES = 16 * 1024 * 1024;
+
+// Known persisted shape of the v1 state file (Q-09 inventory).
+// saveStateFile refuses unknown fields instead of persisting them:
+// a caller that accidentally attaches a credential (webhook URL,
+// token) or raw places to the state object must not write it to
+// disk. The disk loader tolerates additive v1 fields, projecting the
+// same known shape so later partial/held cycles remain writable.
+const STATE_FILE_KEYS = new Set([
+  "version", "config", "baselined", "updatedAt", "warnings",
+  "warningsBulletin", "warningTransitionSeq", "tsunamiTransitionSeq",
+  "typhoonTransitionSeq", "typhoonUnknownOrderObservedAt",
+  "warningsUnknownOrderObservedAt", "tsunamiUnknownOrderObservedAt",
+  "typhoonOrderExclusions", "quakes", "tsunami", "typhoons",
+  "typhoonsCheckedAt", "tornado", "shortHeavyRain", "volcano",
+  "pending",
+]);
+const STATE_CONFIG_KEYS = new Set([
+  "area", "municipality", "minScale", "placesHash",
+]);
+const STATE_BASELINED_KEYS = new Set([
+  "warnings", "quakes", "tsunami", "typhoons", "tornado",
+  "shortHeavyRain", "volcano",
+]);
+const STATE_PENDING_KEYS = new Set([
+  "sink", "sinkDestinationId", "transition", "event", "attempts",
+  "firstFailedAt", "lastError",
+]);
+const STATE_EVENT_KEYS = new Set([
+  "kind", "key", "title", "body", "source", "occurredAt", "locale",
+  "urgency", "places", "municipalityUnknown",
+]);
+const STATE_SOURCE_KEYS = new Set([
+  "name", "url", "retrievedAt", "publishedAt",
+]);
+const STATE_WARNING_ENTRY_KEYS = new Set([
+  "kindName", "kindCode", "areaName", "areaCode", "status",
+  "announcedAt", "granularity",
+]);
+const STATE_BULLETIN_KEYS = new Set(["reportDateTime", "sourceUrl"]);
+const STATE_TSUNAMI_KEYS = new Set([
+  "state", "key", "infoType", "reportDateTime", "validDateTime",
+  "expired", "hasUnknownGrade", "stale", "areas",
+]);
+const STATE_TSUNAMI_AREA_KEYS = new Set([
+  "areaName", "areaCode", "kindName", "grade",
+]);
+const STATE_TYPHOON_ENTRY_KEYS = new Set([
+  "bulletinProof", "eventId", "number", "name", "nameKana", "ended",
+  "stale", "reportDateTime", "serial", "remark", "cycloneClass",
+  "sizeClass", "intensityClass", "location", "centralPressureHpa",
+  "maxWindSpeedMs",
+]);
+const STATE_TORNADO_ENTRY_KEYS = new Set([
+  "code", "title", "variant", "kind", "issuedAt", "validUntil",
+  "serial", "issuanceAreas", "sourceUrl",
+]);
+const STATE_RAIN_ENTRY_KEYS = new Set([
+  "generation", "code", "title", "kind", "eventId", "serial",
+  "issuedAt", "transmittedAt", "editorialOffice", "issuanceAreas",
+  "sourceUrl",
+]);
+const STATE_VOLCANO_ENTRY_KEYS = new Set([
+  "status", "eventId", "title", "issuedAt", "feedUpdatedAt",
+  "reportDateTime", "editorialOffice", "volcanoName", "volcanoCode",
+  "kindName", "kindCode", "lastKindName", "lastKindCode",
+  "municipalityCount", "sourceUrl",
+]);
+const STATE_ISSUANCE_AREA_KEYS = new Set(["name", "code"]);
+const STATE_ORDER_EXCLUSION_KEYS = new Set([
+  "reportDateTime", "reason", "sourceUrls",
+]);
+const STATE_TRANSITION_COMMON_KEYS = ["source", "key", "direction", "generation"];
+const STATE_WARNING_TRANSITION_KEYS = new Set([
+  ...STATE_TRANSITION_COMMON_KEYS, "kindName", "kindCode", "areaName", "areaCode", "granularity",
+]);
+const STATE_TSUNAMI_TRANSITION_KEYS = new Set([
+  ...STATE_TRANSITION_COMMON_KEYS, "state", "prevState", "containsDowngrade", "snapshotKey",
+]);
+const STATE_TYPHOON_TRANSITION_KEYS = new Set([
+  ...STATE_TRANSITION_COMMON_KEYS, "change", "bulletinProof", "intensityClass",
+]);
+
+/** Field inventory shared by tolerant disk reads and strict saves. */
+function projectStateFields(input: WatchState): { state: WatchState; unknown: boolean } {
+  type Dict = Record<string, unknown>;
+  let unknown = false;
+  const dict = (value: unknown): value is Dict =>
+    typeof value === "object" && value !== null && !Array.isArray(value);
+  const record = (value: unknown, entry: (v: unknown) => unknown): unknown =>
+    dict(value) ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, entry(v)])) : value;
+  const list = (value: unknown, entry: (v: unknown) => unknown): unknown =>
+    Array.isArray(value) ? value.map(entry) : value;
+  const pick = (value: unknown, keys: Set<string>, children: Record<string, (v: unknown) => unknown> = {}): unknown => {
+    if (!dict(value)) return value;
+    return Object.fromEntries(Object.entries(value).flatMap(([key, v]) => {
+      if (!keys.has(key)) {
+        unknown = true;
+        return [];
+      }
+      const child = Object.hasOwn(children, key) ? children[key] : undefined;
+      return [[key, child ? child(v) : v]];
+    }));
+  };
+  const pending = (value: unknown): unknown =>
+    pick(value, STATE_PENDING_KEYS, {
+      event: (v) => pick(v, STATE_EVENT_KEYS, { source: (source) => pick(source, STATE_SOURCE_KEYS) }),
+      transition: (v) => pick(v, dict(v) && v.source === "tsunami" ? STATE_TSUNAMI_TRANSITION_KEYS
+        : dict(v) && v.source === "typhoon" ? STATE_TYPHOON_TRANSITION_KEYS : STATE_WARNING_TRANSITION_KEYS),
+    });
+  const bulletin = (v: unknown, keys: Set<string>): unknown => pick(v, keys, {
+    issuanceAreas: (areas) => list(areas, (area) => pick(area, STATE_ISSUANCE_AREA_KEYS)),
+  });
+  const state = pick(input, STATE_FILE_KEYS, {
+    config: (v) => pick(v, STATE_CONFIG_KEYS),
+    baselined: (v) => pick(v, STATE_BASELINED_KEYS),
+    pending: (v) => list(v, pending),
+    warnings: (v) => record(v, (entry) => pick(entry, STATE_WARNING_ENTRY_KEYS)),
+    warningsBulletin: (v) => pick(v, STATE_BULLETIN_KEYS),
+    tsunami: (v) => pick(v, STATE_TSUNAMI_KEYS, {
+      areas: (areas) => list(areas, (area) => pick(area, STATE_TSUNAMI_AREA_KEYS)),
+    }),
+    typhoons: (v) => record(v, (entry) => pick(entry, STATE_TYPHOON_ENTRY_KEYS)),
+    tornado: (v) => record(v, (entry) => bulletin(entry, STATE_TORNADO_ENTRY_KEYS)),
+    shortHeavyRain: (v) => record(v, (entry) => bulletin(entry, STATE_RAIN_ENTRY_KEYS)),
+    volcano: (v) => record(v, (entry) => pick(entry, STATE_VOLCANO_ENTRY_KEYS)),
+    typhoonOrderExclusions: (v) => record(v, (entry) => pick(entry, STATE_ORDER_EXCLUSION_KEYS)),
+  }) as WatchState;
+  return { state, unknown };
 }
 
 /**
@@ -6039,12 +6206,19 @@ export async function saveStateFile(
   let serialized: string;
   try {
     serialized = serializeState(state);
-  } catch (e) {
-    return err("invalid-input", `state is not serializable: ${(e as Error).message}`);
+  } catch {
+    return err("invalid-input", "state is not serializable");
+  }
+  if (Buffer.byteLength(serialized, "utf8") > MAX_STATE_FILE_BYTES) {
+    return err("invalid-input", "refusing to save oversized state");
   }
   const roundTrip = parseState(serialized);
   if (!roundTrip.ok) {
     return err("invalid-input", `refusing to save malformed state: ${roundTrip.error.message}`);
+  }
+  // Never echo unknown field names or values into diagnostics.
+  if (projectStateFields(roundTrip.data).unknown) {
+    return err("invalid-input", "refusing to save state with unknown field(s)");
   }
   const tmp = `${path}.tmp-${process.pid}`;
   try {

@@ -83,3 +83,65 @@ test("Slack uses bounded fallback for missing, invalid and overflowing Retry-Aft
     assert.equal(calls, 2);
   }
 });
+
+test("Slack acknowledgement body is read with a size cap (Q-09)", async () => {
+  const send = (body) =>
+    createSlackSink(url, {
+      fetchFn: async () => new Response(body),
+    }).data.send(event);
+  // The real acknowledgement, with or without surrounding space,
+  // still counts as delivered.
+  assert.equal((await send("ok")).ok, true);
+  assert.equal((await send(" ok\n")).ok, true);
+  // An oversized body is not an acknowledgement, however it starts:
+  // it must not be read unbounded into memory nor counted delivered.
+  assert.equal((await send("ok" + "x".repeat(100_000))).ok, false);
+  assert.equal((await send("x".repeat(100_000))).ok, false);
+});
+
+test("Slack byte limit includes UTF-8 whitespace and accepts the exact edge (Q-09)", async () => {
+  const send = (body) => createSlackSink(url, { fetchFn: async () => new Response(body) }).data.send(event);
+  assert.equal((await send("ok" + " ".repeat(1022))).ok, true);
+  assert.equal((await send("ok" + " ".repeat(1023))).ok, false);
+  assert.equal((await send("ok" + "　".repeat(341))).ok, false);
+});
+
+test("Slack expects a stream and treats an ordinary late acknowledgement as timed out (Q-09)", async () => {
+  let textCalls = 0;
+  const noStream = createSlackSink(url, {
+    fetchFn: async () => ({ ok: true, status: 200, text: async () => { textCalls++; return "ok"; } }),
+  }).data;
+  assert.equal((await noStream.send(event)).ok, false);
+  assert.equal(textCalls, 0);
+  let ackTimer;
+  let cancelled = false;
+  const delayed = createSlackSink(url, {
+    timeoutMs: 25,
+    fetchFn: async () => new Response(new ReadableStream({
+      start(controller) {
+        ackTimer = setTimeout(() => {
+          controller.enqueue(new TextEncoder().encode("ok"));
+          controller.close();
+        }, 250);
+      },
+      cancel() {
+        cancelled = true;
+        clearTimeout(ackTimer);
+      },
+    })),
+  }).data;
+  try {
+    assert.deepEqual(await delayed.send(event), { ok: false, error: "Slack webhook request failed: timeout" });
+    assert.equal(cancelled, true);
+  } finally {
+    clearTimeout(ackTimer);
+  }
+});
+
+test("Slack timeout initialization still fails by value for a non-integer delay", async () => {
+  const sink = createSlackSink(url, {
+    timeoutMs: 1.5,
+    fetchFn: async () => assert.fail("must not post with an invalid runtime timeout"),
+  }).data;
+  assert.deepEqual(await sink.send(event), { ok: false, error: "Slack webhook request failed" });
+});

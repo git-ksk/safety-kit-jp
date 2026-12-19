@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
@@ -66,4 +66,42 @@ test("PRIVACY.md disclosures are scoped and accurate", () => {
   // --address pre-send noted; no absolute "saves nothing" claim.
   assert.match(privacy, /--address` の場合は先にジオコーディング/);
   assert.ok(!privacy.includes("自分では何も保存しません"));
+});
+
+test("direct process.env references in package TS entry directories match the three disclosed notification vars (Q-09)", () => {
+  // Inventory direct literal process.env references in the enumerated
+  // source files; this is not an analysis of indirect or dynamic access.
+  const found = [];
+  let envMentions = 0;
+  for (const pkg of readdirSync(join(root, "packages"))) {
+    const srcDir = join(root, "packages", pkg, "src");
+    let names;
+    try {
+      names = readdirSync(srcDir);
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      if (!name.endsWith(".ts")) continue;
+      const src = readFileSync(join(srcDir, name), "utf8");
+      envMentions += src.split("process.env").length - 1;
+      for (const m of src.matchAll(/process\.env\.([A-Z0-9_]+)/g)) {
+        found.push(`${pkg}/${name}:${m[1]}`);
+      }
+    }
+  }
+  assert.deepEqual(found.sort(), [
+    "cli/index.ts:SAFETY_KIT_JP_DISCORD_WEBHOOK_URL",
+    "cli/index.ts:SAFETY_KIT_JP_NTFY_URL",
+    "cli/index.ts:SAFETY_KIT_JP_SLACK_WEBHOOK_URL",
+  ]);
+  assert.equal(envMentions, 3);
+  const cliDoc = readFileSync(join(root, "docs", "cli.html"), "utf8");
+  for (const name of [
+    "SAFETY_KIT_JP_NTFY_URL",
+    "SAFETY_KIT_JP_DISCORD_WEBHOOK_URL",
+    "SAFETY_KIT_JP_SLACK_WEBHOOK_URL",
+  ]) {
+    assert.ok(cliDoc.includes(name), `docs/cli.html missing ${name}`);
+  }
 });
