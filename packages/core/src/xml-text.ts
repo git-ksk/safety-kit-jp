@@ -25,10 +25,11 @@ const NAMED: Record<string, string> = {
 // Bidi_Control character, invisible format characters
 // (word joiner, invisible operators, zero-width no-break space),
 // deprecated format controls, interlinear annotation anchors,
-// invisible tag characters, and invisible filler / soft-hyphen
+// invisible tag characters, script-specific invisible format
+// characters, and invisible filler / soft-hyphen
 // characters. Zero-width space stays allowed: official shelter
 // condition text contains it.
-const DISALLOWED_XML_DISPLAY_CONTROL = /[\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u2800\u3164\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u206a-\u206f\uffa0\ufff9-\ufffb\ufeff\u{E0001}\u{E0020}-\u{E007F}]/u;
+const DISALLOWED_XML_DISPLAY_CONTROL = /[\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u206a-\u206f\uffa0\ufff9-\ufffb\ufeff\u{E0001}\u{E0020}-\u{E007F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}]/u;
 const XML_VALIDATION_TOKEN = new RegExp(
   /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|&#x([0-9a-fA-F]+);|&#(\d+);|&(?!(?:lt|gt|quot|apos|amp);)/u.source +
     "|" + DISALLOWED_XML_DISPLAY_CONTROL.source,

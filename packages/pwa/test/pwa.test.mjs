@@ -100,6 +100,7 @@ test("parseRow rejects malformed rows instead of guessing", () => {
   assert.equal(parseRow([0, "x\ufffb", "y", 35, 139, 0, "m", "id"], "神奈川県"), null);
   assert.equal(parseRow([0, "x\u{E0041}", "y", 35, 139, 0, "m", "id"], "神奈川県"), null);
   assert.equal(parseRow([0, "x\u034f", "y", 35, 139, 0, "m", "id"], "神奈川県"), null);
+  assert.equal(parseRow([0, "x\u{1BCA0}", "y", 35, 139, 0, "m", "id"], "神奈川県"), null);
   assert.equal(parseRow([0, "x\ufeff", "y", 35, 139, 0, "m", "id"], "神奈川県"), null);
   assert.notEqual(parseRow([0, "x\u00a0y", "y", 35, 139, 0, "m", "id"], "神奈川県"), null);
   assert.equal(
@@ -1233,7 +1234,7 @@ test("geocode: parse + fail-closed selection mirrors core semantics", () => {
   assert.deepEqual(parseGeocodeResponseBytes(bytes(""), query), expected);
   assert.deepEqual(parseGeocodeResponseBytes(bytes("\ufeff"), query), expected);
   assert.throws(() => parseGeocodeResponseBytes(bytes("\ufeff\ufeff"), query), /制御文字/);
-  for (const control of ["\u0085", "\u00ad", "\u034f", "\u115f", "\u1160", "\u200e", "\u2800", "\u3164", "\u061c", "\u2060", "\u206a", "\uffa0", "\ufff9", "\u{E0041}", "\ufeff"]) {
+  for (const control of ["\u0085", "\u00ad", "\u034f", "\u115f", "\u1160", "\u17b4", "\u17b5", "\u180b", "\u180e", "\u180f", "\u200e", "\u2800", "\u3164", "\u061c", "\u2060", "\u206a", "\uffa0", "\ufff9", "\u{1BCA0}", "\u{1D173}", "\u{E0041}", "\ufeff"]) {
     for (const metadata of ["<!-- 注記" + control + " -->", "<?metadata note=\"注記" + control + "\"?>"]) {
       assert.deepEqual(parseGeocodeResponse(metadata + good, query), expected);
       assert.deepEqual(parseGeocodeResponse(good.replace("<candidate>", metadata + "<candidate>"), query), expected);

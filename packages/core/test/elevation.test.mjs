@@ -219,6 +219,7 @@ test("Q-01 slice 82: implausible elevation and spoofed hsrc fail closed", () => 
     { elevation: 3.6, hsrc: "1m\ufff9（レーザ）" },
     { elevation: 3.6, hsrc: "1m\u{E0041}（レーザ）" },
     { elevation: 3.6, hsrc: "1m\u3164（レーザ）" },
+    { elevation: 3.6, hsrc: "1m\u{1D173}（レーザ）" },
     { elevation: 3.6, hsrc: "x".repeat(65) },
   ]) {
     const res = parse(doc);

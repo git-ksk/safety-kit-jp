@@ -221,7 +221,7 @@ function loadAllRecords(
 // C0 control characters other than tab/LF/CR, and DEL (Q-09 slices
 // 53-57): injected record/source text is printed to terminals
 // verbatim, so a raw ESC there is invalid input, never a hit.
-const DISALLOWED_TEXT_CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u2800\u3164\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u206a-\u206f\uffa0\ufff9-\ufffb\ufeff\u{E0001}\u{E0020}-\u{E007F}]/u;
+const DISALLOWED_TEXT_CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u206a-\u206f\uffa0\ufff9-\ufffb\ufeff\u{E0001}\u{E0020}-\u{E007F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}]/u;
 const hasDisallowedTextControl = (v: unknown): boolean =>
   typeof v === "string" && DISALLOWED_TEXT_CONTROL.test(v);
 

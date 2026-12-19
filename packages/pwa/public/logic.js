@@ -1299,7 +1299,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v65";
+export const SHELL_CACHE = "safety-kit-jp-shell-v66";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create
@@ -1979,7 +1979,7 @@ export function savedPrefecturePaths(prefectureCode) {
 // may be copied to a terminal; a crafted manifest must not smuggle a
 // raw ESC through it. Optional source fields stay optional.
 function hasDisallowedTextControl(v) {
-  return typeof v === "string" && /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u2800\u3164\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u206a-\u206f\uffa0\ufff9-\ufffb\ufeff\u{E0001}\u{E0020}-\u{E007F}]/u.test(v);
+  return typeof v === "string" && /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u206a-\u206f\uffa0\ufff9-\ufffb\ufeff\u{E0001}\u{E0020}-\u{E007F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}]/u.test(v);
 }
 
 // Shared by build, display, download and saved-bundle validation.
@@ -2829,7 +2829,7 @@ export function selectGeocodeCandidate(query, candidates) {
  */
 // Same application policy as core: DEL/C1, every Bidi_Control
 // character, and invisible format characters (all XML-legal).
-const DISALLOWED_XML_DISPLAY_CONTROL = /[\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u2800\u3164\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u206a-\u206f\uffa0\ufff9-\ufffb\ufeff\u{E0001}\u{E0020}-\u{E007F}]/u;
+const DISALLOWED_XML_DISPLAY_CONTROL = /[\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u206a-\u206f\uffa0\ufff9-\ufffb\ufeff\u{E0001}\u{E0020}-\u{E007F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}]/u;
 const XML_VALIDATION_TOKEN = new RegExp(
   /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|&#x([0-9a-fA-F]+);|&#(\d+);|&(?!(?:lt|gt|quot|apos|amp);)/u.source +
     "|" + DISALLOWED_XML_DISPLAY_CONTROL.source,
