@@ -186,13 +186,14 @@ export function getDataDir(): string {
 }
 
 /**
- * C0 control characters other than tab/LF/CR, and DEL. They never
+ * C0 control characters other than tab/LF/CR, DEL, and C1 controls
+ * (slice 62). They never
  * appear in the official CSVs or the generated manifest; a crafted
  * bundle must not smuggle a raw ESC in a facility name, condition
  * column, overlay text, or manifest attribution to terminals
  * (Q-09 slices 53-56).
  */
-const DISALLOWED_TEXT_CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u;
+const DISALLOWED_TEXT_CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
 function hasDisallowedTextControl(v: unknown): boolean {
   return typeof v === "string" && DISALLOWED_TEXT_CONTROL.test(v);
 }

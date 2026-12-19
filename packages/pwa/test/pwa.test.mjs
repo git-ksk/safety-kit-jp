@@ -90,6 +90,10 @@ test("parseRow rejects malformed rows instead of guessing", () => {
   // Control characters in row text are malformed (Q-09 slice 54);
   // tab/newline condition text stays valid.
   assert.equal(parseRow([0, "x\u001b[2K", "y", 35, 139, 0, "m", "id"], "神奈川県"), null);
+  // C1 controls are malformed too (slice 62); U+00A0 is not.
+  assert.equal(parseRow([0, "x\u0085", "y", 35, 139, 0, "m", "id"], "神奈川県"), null);
+  assert.equal(parseRow([0, "x\u202e", "y", 35, 139, 0, "m", "id"], "神奈川県"), null);
+  assert.notEqual(parseRow([0, "x\u00a0y", "y", 35, 139, 0, "m", "id"], "神奈川県"), null);
   assert.equal(
     parseRow([1, "x", "y", 35, 139, 0, "m", "id", "備考\t別館\r\n2階", "", ""], "神奈川県")
       .conditions.remarks.text,
@@ -1198,9 +1202,31 @@ test("geocode: parse + fail-closed selection mirrors core semantics", () => {
     // including inside CDATA.
     body([candidate("神奈川県/横浜市/西区/高島\u001b[2K", 35.4657, 139.6223)]),
     body([candidate("<![CDATA[神奈川県/横浜市/西区/高島\u001b]]>", 35.4657, 139.6223)]),
+    // DEL and C1 controls (slice 61), raw and as references.
+    body([candidate("神奈川県/横浜市/西区/高島\u007f", 35.4657, 139.6223)]),
+    body([candidate("神奈川県/横浜市/西区/高島&#x85;", 35.4657, 139.6223)]),
+    // Bidi controls (slice 65), raw and as references.
+    body([candidate("神奈川県/横浜市/西区/高島\u202e", 35.4657, 139.6223)]),
+    body([candidate("神奈川県/横浜市/西区/高島&#x200f;", 35.4657, 139.6223)]),
   ]) {
     assert.throws(() => parseGeocodeResponse(bad, "x"), /文字参照|制御文字/);
   }
+  // XML-legal metadata outside the legacy extractor's fields is inert.
+  // Inside a field, it may still be read literally and is still checked.
+  const good = body([candidate("神奈川県/横浜市/西区/高島", 35.4657, 139.6223)]);
+  const query = "神奈川県横浜市西区高島";
+  const expected = parseGeocodeResponse(good, query);
+  for (const control of ["\u0085", "\u200e"]) {
+    for (const metadata of ["<!-- 注記" + control + " -->", "<?metadata note=\"注記" + control + "\"?>"]) {
+      assert.deepEqual(parseGeocodeResponse(metadata + good, query), expected);
+      assert.deepEqual(parseGeocodeResponse(good.replace("<candidate>", metadata + "<candidate>"), query), expected);
+      const inline = good.replace("<address>", "<address>" + metadata);
+      assert.throws(() => parseGeocodeResponse(inline, query), /制御文字/);
+    }
+    const literal = good.replace("高島", "<![CDATA[高" + control + "島]]>");
+    assert.throws(() => parseGeocodeResponse(literal, query), /制御文字/);
+  }
+  assert.throws(() => parseGeocodeResponse("<!-- 注記\u0000 -->" + good, query), /制御文字/);
   // Literal text stays literal: CDATA and comments may contain
   // reference-looking text, valid numeric references still decode,
   // and a normal response after a rejection parses as before.

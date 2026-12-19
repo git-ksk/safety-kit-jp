@@ -33,6 +33,11 @@ test("reject incomplete, duplicates, unknown flags, HTML and invalid quoting", (
   assert.throws(()=>parse(fixture.replace(",01,1,9",",01,4,9"),...args));
   assert.throws(()=>parse("<html>404</html>",...args));
   assert.throws(()=>parse(fixture.replace("架空区域0",'"架空区域0'),...args));
+  // DEL and C1 controls in area text fail closed (Q-09 slice 64);
+  // the normal fixture above still parses.
+  assert.throws(()=>parse(fixture.replace("架空区域0","架空区域0\u007f"),...args),/Invalid archive text/);
+  assert.throws(()=>parse(fixture.replace("架空区域0","架空区域0\u0085"),...args),/Invalid archive text/);
+  assert.throws(()=>parse(fixture.replace("架空区域0","架空区域0\u200e"),...args),/Invalid archive text/);
 });
 
 test("archive fetch is exact historical one-shot with provenance and no redirects", async t => {

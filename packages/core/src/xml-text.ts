@@ -7,8 +7,8 @@
  * Decoding after parsing keeps the document structure fixed: a decoded
  * "<" or "&" is text, never markup, and is never re-scanned, so
  * "&#38;lt;" stays the literal text "&lt;".
- * References outside the XML 1.0 character range throw, so callers
- * fail closed instead of fabricating a character.
+ * Disallowed numeric references throw, so callers fail closed instead
+ * of fabricating a character.
  */
 export class InvalidXmlCharacterReferenceError extends Error {}
 
@@ -16,11 +16,21 @@ const NAMED: Record<string, string> = {
   lt: "<", gt: ">", quot: '"', apos: "'", amp: "&",
 };
 
-function isValidXmlChar(cp: number): boolean {
-  return cp === 0x9 || cp === 0xa || cp === 0xd ||
+// Application policy, not XML syntax: DEL/C1, LRM/RLM, bidi embeddings,
+// overrides and isolates. This list does not cover every bidi control.
+const DISALLOWED_XML_DISPLAY_CONTROL = /[\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
+const XML_VALIDATION_TOKEN = new RegExp(
+  /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|&#x([0-9a-fA-F]+);|&#(\d+);|&(?!(?:lt|gt|quot|apos|amp);)/u.source +
+    "|" + DISALLOWED_XML_DISPLAY_CONTROL.source,
+  "gu",
+);
+
+function isAllowedXmlReference(cp: number): boolean {
+  const inXmlRange = cp === 0x9 || cp === 0xa || cp === 0xd ||
     (cp >= 0x20 && cp <= 0xd7ff) ||
     (cp >= 0xe000 && cp <= 0xfffd) ||
     (cp >= 0x10000 && cp <= 0x10ffff);
+  return inXmlRange && !DISALLOWED_XML_DISPLAY_CONTROL.test(String.fromCodePoint(cp));
 }
 
 function decodeText(value: string): string {
@@ -29,7 +39,7 @@ function decodeText(value: string): string {
     (_m, hex: string | undefined, dec: string | undefined, name: string | undefined) => {
       if (name !== undefined) return NAMED[name];
       const cp = parseInt(hex ?? dec!, hex !== undefined ? 16 : 10);
-      if (!isValidXmlChar(cp)) {
+      if (!isAllowedXmlReference(cp)) {
         throw new InvalidXmlCharacterReferenceError("invalid numeric character reference");
       }
       return String.fromCodePoint(cp);
@@ -42,29 +52,30 @@ function decodeText(value: string): string {
  * a DTD-free document: undeclared entities, bare ampersands, and
  * numeric references outside the XML character range, wherever they
  * appear (text, attributes, or fields the caller never reads).
- * Comments, processing instructions, and CDATA sections are literal
- * text, so references there are not references at all and stay
- * accepted. Throws InvalidXmlCharacterReferenceError, the same
- * error parseBulletinXml has always raised for these inputs.
+ * Comments, processing instructions and CDATA are literal, so
+ * reference-like text there is not resolved. The separate application
+ * policy rejects its selected controls in text, attributes and CDATA,
+ * not in unconsumed comment or PI metadata. Both checks throw the
+ * same error type so callers keep their existing identity holds.
  */
 export function validateXmlCharacterReferences(xml: string): void {
-  // Raw characters XML 1.0 forbids (C0 controls other than tab/LF/CR,
-  // U+FFFE/U+FFFF) are invalid everywhere, including CDATA and
-  // comments: a raw ESC in a headline or address would otherwise
-  // reach terminals and notification bodies verbatim. Tab, LF, and
-  // CR remain accepted as before.
+  // Raw XML-forbidden characters remain invalid even in comments and PIs.
   if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/u.test(xml)) {
     throw new InvalidXmlCharacterReferenceError("raw control character in XML");
   }
   xml.replace(
-    /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|&#x([0-9a-fA-F]+);|&#(\d+);|&(?!(?:lt|gt|quot|apos|amp);)/gu,
+    XML_VALIDATION_TOKEN,
     (part, hex: string | undefined, dec: string | undefined) => {
+      if (part.startsWith("<!--") || part.startsWith("<?")) return part;
+      if (DISALLOWED_XML_DISPLAY_CONTROL.test(part)) {
+        throw new InvalidXmlCharacterReferenceError("raw control character in XML");
+      }
       if (part === "&") {
         throw new InvalidXmlCharacterReferenceError("Invalid XML character reference");
       }
       if (hex !== undefined || dec !== undefined) {
         const cp = parseInt(hex ?? dec!, hex !== undefined ? 16 : 10);
-        if (!isValidXmlChar(cp)) {
+        if (!isAllowedXmlReference(cp)) {
           throw new InvalidXmlCharacterReferenceError("invalid numeric character reference");
         }
       }
@@ -73,13 +84,18 @@ export function validateXmlCharacterReferences(xml: string): void {
   );
 }
 
-/** Recursively decode character references in every string value. */
+/** Recursively decode references in parsed text and attribute values. */
 function decodeXmlCharacterReferences<T>(value: T): T {
   if (typeof value === "string") return decodeText(value) as T;
   if (Array.isArray(value)) return value.map(decodeXmlCharacterReferences) as T;
   if (typeof value === "object" && value !== null) {
     const out: Record<string, unknown> = Object.create(null);
-    for (const [k, v] of Object.entries(value)) out[k] = decodeXmlCharacterReferences(v);
+    for (const [k, v] of Object.entries(value)) {
+      // The XML parser exposes processing instructions (including the XML
+      // declaration) under ?-prefixed keys, impossible for element names.
+      // Their pseudo-attributes are literal PI data, not XML references.
+      out[k] = k.startsWith("?") ? v : decodeXmlCharacterReferences(v);
+    }
     return out as T;
   }
   return value;

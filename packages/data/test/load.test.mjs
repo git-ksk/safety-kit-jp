@@ -79,6 +79,8 @@ test("loadPrefectureRows validates file shape instead of blind-casting", () => {
 test("loadPrefectureRows rejects control characters in row text (Q-09 slice 54)", (t) => {
   for (const badRow of [
     [0, "避難場所\u001b[2K", "横浜市1-1", 35.46, 139.62, 16, "横浜市", "E1"],
+    [0, "避難場所\u0085", "横浜市1-1", 35.46, 139.62, 16, "横浜市", "E1"],
+    [0, "避難場所\u202e", "横浜市1-1", 35.46, 139.62, 16, "横浜市", "E1"],
     [1, "避難所", "横浜市1-1", 35.46, 139.62, 0, "横浜市", "S1", "備考\u0000", "", ""],
   ]) {
     const dir = dataDirWith({
