@@ -172,17 +172,23 @@ export const SHORT_DISCLAIMER =
  * injected fetchers, restored pending state, hand-built events —
  * never print as "出典:  / 取得時刻: garbage".
  */
+/**
+ * C0 control characters other than tab/LF/CR, and DEL. They never
+ * appear in official bulletin text; a raw ESC must not reach a
+ * terminal through a notification, log line, or restored pending
+ * entry (Q-09 slices 58-59). Tab/LF/CR stay valid as before; log
+ * formatting already neutralizes them so they cannot forge lines.
+ */
+export function hasDisallowedTextControl(v: unknown): boolean {
+  return typeof v === "string" &&
+    /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(v);
+}
+
 export function isValidAttribution(source: unknown): source is SourceInfo {
   if (typeof source !== "object" || source === null) return false;
   const s = source as Partial<SourceInfo>;
-  // Control characters other than tab/LF/CR, and DEL, are garbage
-  // attribution: a raw ESC must not reach a terminal through a
-  // notification or log line (Q-09 slice 58). Tab/LF/CR stay valid
-  // as before; log formatting already neutralizes them so they
-  // cannot forge log lines.
   const cleanText = (v: unknown): v is string =>
-    typeof v === "string" &&
-    !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(v);
+    typeof v === "string" && !hasDisallowedTextControl(v);
   return (
     cleanText(s.name) && s.name.trim().length > 0 &&
     cleanText(s.url) && s.url.trim().length > 0 &&
@@ -376,6 +382,8 @@ function formatEventMessageParts(
   if (
     typeof event !== "object" || event === null ||
     typeof event.title !== "string" || typeof event.body !== "string" ||
+    hasDisallowedTextControl(event.title) ||
+    hasDisallowedTextControl(event.body) ||
     !isValidAttribution(event.source)
   ) {
     throw new TypeError(

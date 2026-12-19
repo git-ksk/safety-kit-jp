@@ -1023,6 +1023,36 @@ const pendingEntry = (over = {}) => {
     ...over,
   };
 };
+test("control characters in pending event text fail closed (Q-09 slice 59)", () => {
+  const stateWith = (entry) => ({
+    ...snapshotState([heavyRain], []),
+    pending: [entry],
+  });
+  // Normal pending entries, multiline body included, round-trip.
+  const normal = pendingEntry();
+  normal.event = { ...normal.event, body: normal.event.body + "\n\t補足" };
+  assert.equal(parseState(serializeState(stateWith(normal))).ok, true);
+  for (const mutate of [
+    (e) => { e.event = { ...e.event, title: e.event.title + "\u001b[2K" }; },
+    (e) => { e.event = { ...e.event, body: e.event.body + "\u0007" }; },
+    (e) => { e.event = { ...e.event, key: e.event.key + "\u007f" }; },
+    (e) => { e.sink = "flaky\u001b[2K"; },
+  ]) {
+    const entry = pendingEntry();
+    mutate(entry);
+    const res = parseState(serializeState(stateWith(entry)));
+    assert.equal(res.ok, false);
+    assert.equal(res.error.kind, "parse");
+  }
+  // Hand-built events are rejected at formatting, never sent.
+  const [event] = diffState(null, [heavyRain], [], sources, { notifyInitial: true });
+  assert.throws(
+    () => formatEventMessage({ ...event, title: event.title + "\u001b[2K" }),
+    TypeError,
+  );
+  assert.match(formatEventMessage(event), /大雨警報/);
+});
+
 const at = (iso) => () => new Date(iso);
 test("future pending age survives all-source failure and restart", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "skj-pending-clock-"));

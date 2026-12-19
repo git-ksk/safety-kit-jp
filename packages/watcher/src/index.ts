@@ -40,6 +40,7 @@ import {
   formatEventMessage,
   isNotificationUrgency,
   isValidSinkDestinationId,
+  hasDisallowedTextControl,
   hasDuplicateSinkIdentity,
   isValidAttribution,
   isWarningMunicipalityReason,
@@ -5931,6 +5932,7 @@ export function parseState(text: string): Result<WatchState> {
         typeof entry !== "object" ||
         typeof entry.sink !== "string" ||
         entry.sink === "" ||
+        hasDisallowedTextControl(entry.sink) ||
         // Absent sinkDestinationId is a legacy entry (identity
         // unproven, held against identified sinks at retry time);
         // a present-but-malformed value is corrupt, fail-closed.
@@ -5966,6 +5968,15 @@ export function parseState(text: string): Result<WatchState> {
         typeof event.key !== "string" ||
         typeof event.title !== "string" ||
         typeof event.body !== "string" ||
+        // A restored pending entry is re-sent verbatim; control
+        // characters in its identity or text must fail closed here
+        // instead of reaching a sink on retry (Q-09 slice 59).
+        // lastError stays exempt: it is a diagnostic excerpt, never
+        // sent to a sink.
+        hasDisallowedTextControl(event.key) ||
+        hasDisallowedTextControl(event.title) ||
+        hasDisallowedTextControl(event.body) ||
+        hasDisallowedTextControl(event.occurredAt) ||
         (event.occurredAt !== undefined && typeof event.occurredAt !== "string") ||
         // Absent municipalityUnknown is a legacy event (or
         // municipality data was present); a present one must be a
