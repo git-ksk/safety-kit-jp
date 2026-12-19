@@ -40,7 +40,7 @@ function archiveAddress(expectedDate: string, expectedHour: ArchiveHour, now: Da
 }
 
 export function parseHeatAlertArchive(raw: string, expectedDate: string, expectedHour: ArchiveHour, now: Date) {
-  if (raw.length > 160_000 || /[\u0000-\u0009\u000b-\u000c\u000e-\u001f\u007f-\u009f\ufffd]/u.test(raw))
+  if (raw.length > 160_000 || /[\u0000-\u0009\u000b-\u000c\u000e-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069\ufffd]/u.test(raw))
     throw new Error("Invalid archive text");
   const {iso, tomorrow, sourceUrl} = archiveAddress(expectedDate, expectedHour, now);
   const lines = raw.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n");

@@ -92,6 +92,7 @@ test("parseRow rejects malformed rows instead of guessing", () => {
   assert.equal(parseRow([0, "x\u001b[2K", "y", 35, 139, 0, "m", "id"], "神奈川県"), null);
   // C1 controls are malformed too (slice 62); U+00A0 is not.
   assert.equal(parseRow([0, "x\u0085", "y", 35, 139, 0, "m", "id"], "神奈川県"), null);
+  assert.equal(parseRow([0, "x\u202e", "y", 35, 139, 0, "m", "id"], "神奈川県"), null);
   assert.notEqual(parseRow([0, "x\u00a0y", "y", 35, 139, 0, "m", "id"], "神奈川県"), null);
   assert.equal(
     parseRow([1, "x", "y", 35, 139, 0, "m", "id", "備考\t別館\r\n2階", "", ""], "神奈川県")

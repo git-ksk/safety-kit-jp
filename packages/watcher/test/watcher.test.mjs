@@ -1039,6 +1039,7 @@ test("control characters in pending event text fail closed (Q-09 slice 59)", () 
     (e) => { e.sink = "flaky\u001b[2K"; },
     // C1 controls fail closed too (slice 63).
     (e) => { e.event = { ...e.event, title: e.event.title + "\u0085" }; },
+    (e) => { e.event = { ...e.event, title: e.event.title + "\u2066" }; },
   ]) {
     const entry = pendingEntry();
     mutate(entry);

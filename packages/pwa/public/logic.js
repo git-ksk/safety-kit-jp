@@ -1299,7 +1299,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v59";
+export const SHELL_CACHE = "safety-kit-jp-shell-v60";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create
@@ -1979,7 +1979,7 @@ export function savedPrefecturePaths(prefectureCode) {
 // may be copied to a terminal; a crafted manifest must not smuggle a
 // raw ESC through it. Optional source fields stay optional.
 function hasDisallowedTextControl(v) {
-  return typeof v === "string" && /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u.test(v);
+  return typeof v === "string" && /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(v);
 }
 
 // Shared by build, display, download and saved-bundle validation.
