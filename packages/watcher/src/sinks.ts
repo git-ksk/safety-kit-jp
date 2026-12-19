@@ -699,8 +699,19 @@ async function readSlackAck(res: Response, signal: AbortSignal): Promise<string 
     signal.removeEventListener("abort", abortRead);
     // A producer might never settle its cancellation. Don't keep a
     // failed notification waiting on that producer.
-    if (!eof) void reader.cancel().catch(() => {});
-    reader.releaseLock();
+    if (!eof) {
+      try {
+        void Promise.resolve(reader.cancel()).catch(() => {});
+      } catch {
+        // A cancel failure must not mask the ack result or skip
+        // releasing the lock below.
+      }
+    }
+    try {
+      reader.releaseLock();
+    } catch {
+      // A malformed reader must not mask the ack result.
+    }
   }
 }
 

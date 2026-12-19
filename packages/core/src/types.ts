@@ -411,7 +411,7 @@ export async function readResponseBytes(
 ): Promise<Uint8Array> {
   const declared = Number(res.headers?.get?.("content-length"));
   if (Number.isFinite(declared) && declared > maxBytes) {
-    await res.body?.cancel().catch(() => undefined);
+    cancelResponseBody(res);
     throw new ResponseByteLimitError(maxBytes, declared);
   }
   if (!res.body) {
@@ -431,7 +431,11 @@ export async function readResponseBytes(
     if (done) break;
     total += value.byteLength;
     if (total > maxBytes) {
-      await reader.cancel().catch(() => undefined);
+      try {
+        await Promise.resolve(reader.cancel()).catch(() => undefined);
+      } catch {
+        // A cancel failure must not mask the cap violation.
+      }
       throw new ResponseByteLimitError(maxBytes);
     }
     chunks.push(value);

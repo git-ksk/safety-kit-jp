@@ -176,3 +176,28 @@ test("HTTP sinks cancel unread response bodies on every path (Q-09)", async () =
   const ackSink = createSlackSink(url, { fetchFn: async () => new Response("ok") }).data;
   assert.equal((await ackSink.send(event)).ok, true);
 });
+
+test("Slack ack cancel/releaseLock failure does not mask the delivery result (Q-09)", async () => {
+  // Normal ack still accepted as before.
+  const normal = createSlackSink(url, { fetchFn: async () => new Response("ok") }).data;
+  assert.equal((await normal.send(event)).ok, true);
+  for (const cancel of [() => { throw new Error("boom"); }, () => undefined]) {
+    let released = 0;
+    const sink = createSlackSink(url, {
+      fetchFn: async () => ({
+        type: "basic", ok: true, status: 200, headers: { get: () => null },
+        body: {
+          getReader: () => ({
+            read: async () => ({ done: false, value: new Uint8Array(2048) }),
+            cancel,
+            releaseLock: () => { released += 1; },
+          }),
+        },
+      }),
+    }).data;
+    const result = await sink.send(event);
+    assert.equal(result.ok, false);
+    assert.match(result.error, /delivery not acknowledged/);
+    assert.equal(released, 1);
+  }
+});

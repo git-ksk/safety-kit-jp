@@ -320,3 +320,34 @@ test("refused responses have their unread bodies cancelled (Q-09)", async () => 
   assert.equal(hostile.ok, false);
   assert.match(hostile.error.message, /redirected/);
 });
+
+test("a cancel that throws or returns no promise does not mask the byte cap (Q-09)", async () => {
+  // Within-cap bodies still read as before.
+  assert.equal(
+    new TextDecoder().decode(await readResponseBytes(new Response("hello"), 16)),
+    "hello",
+  );
+  for (const cancel of [() => { throw new Error("boom"); }, () => undefined]) {
+    // Declared length over the cap: refused before reading.
+    await assert.rejects(
+      readResponseBytes({
+        headers: { get: () => "101" },
+        body: { cancel, getReader: () => { throw new Error("must not read"); } },
+      }, 100),
+      /exceeded 100 bytes/,
+    );
+    // Streamed body over the cap.
+    await assert.rejects(
+      readResponseBytes({
+        headers: { get: () => null },
+        body: {
+          getReader: () => ({
+            read: async () => ({ done: false, value: new Uint8Array(101) }),
+            cancel,
+          }),
+        },
+      }, 100),
+      /exceeded 100 bytes/,
+    );
+  }
+});
