@@ -698,7 +698,7 @@ test("forced refresh bypasses caches, validates before replacing saved data", ()
     logic.indexOf("export async function fetchDataManifest"),
   );
   assert.ok(fetchValidated.includes("validatePrefectureRefresh(manifest, pref, data)"));
-  assert.ok(fetchValidated.includes("manifestRes.status === 404"));
+  assert.ok(fetchValidated.includes("!v2Meta.redirected && v2Meta.status === 404"));
   // Same for the normal load path: a corrupt response must not
   // overwrite the good on-device copy, and saved copies of both
   // generations are read before any download.

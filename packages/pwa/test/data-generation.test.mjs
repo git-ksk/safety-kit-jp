@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createHash } from "node:crypto";
 import {
+  assertLegacyWithdrawalStillCurrent,
   fetchDataManifest,
   fetchValidatedPrefecture,
   refreshPlan,
@@ -185,4 +186,78 @@ test("v2 rejects a different condition even if version, date and row counts matc
   });
   await assert.rejects(fetchValidatedPrefecture(pref, fetchFn), /SHA-256が一致しません/);
   assert.deepEqual(urls, ["data/v2/manifest.json", "data/v2/14.json"]);
+});
+
+// Q-09 slice 34: contradictory response metadata (ok/status/type,
+// redirected, unreadable getters) must fail closed. It must never
+// prove v2 absent/withdrawn (silent legacy downgrade) nor pass an
+// error body off as manifest/prefecture data. Genuine 404 fallback
+// and normal 200 handling are covered by the tests above.
+const fakeResponse = ({ ok, status, redirected = false, type = "basic", body = null, cancel }) => ({
+  ok,
+  status,
+  redirected,
+  type,
+  body: { cancel: cancel ?? (async () => {}) },
+  clone() { return this; },
+  json: async () => body,
+});
+
+test("contradictory v2 manifest metadata never downgrades to legacy", async () => {
+  const cases = [
+    // ok=true with 404: not proof of absence.
+    () => fakeResponse({ ok: true, status: 404, body: manifest(2) }),
+    // ok=true with 500: error body is not a manifest.
+    () => fakeResponse({ ok: true, status: 500, body: manifest(2) }),
+    // Redirected 200: another path's body is not this generation.
+    () => fakeResponse({ ok: true, status: 200, redirected: true, body: manifest(2) }),
+    // Opaque type cannot carry a readable 200.
+    () => fakeResponse({ ok: true, status: 200, type: "opaque", body: manifest(2) }),
+    // Metadata getter that throws.
+    () => Object.defineProperty({}, "ok", { get() { throw new Error("boom"); } }),
+    // Cleanup that never settles must not mask the refusal.
+    () => fakeResponse({
+      ok: true, status: 404, body: manifest(2),
+      cancel: () => new Promise(() => {}),
+    }),
+  ];
+  for (const route of cases) {
+    const { fetchFn, urls } = stubFetch({ "data/v2/manifest.json": route });
+    await assert.rejects(fetchValidatedPrefecture(pref, fetchFn), /不正/);
+    assert.deepEqual(urls, ["data/v2/manifest.json"]);
+  }
+});
+
+test("contradictory prefecture metadata is rejected, not parsed", async () => {
+  const { fetchFn, urls } = stubFetch({
+    "data/v2/manifest.json": json(manifest(2)),
+    "data/v2/14.json": () => fakeResponse({ ok: true, status: 500, body: prefFile(2) }),
+  });
+  await assert.rejects(fetchValidatedPrefecture(pref, fetchFn), /不正/);
+  assert.deepEqual(urls, ["data/v2/manifest.json", "data/v2/14.json"]);
+});
+
+test("display manifest: contradictory 404 does not fall back to legacy", async () => {
+  const { fetchFn, urls } = stubFetch({
+    "data/v2/manifest.json": () => fakeResponse({ ok: true, status: 404, body: manifest(2) }),
+  });
+  await assert.rejects(fetchDataManifest(fetchFn), /不正/);
+  assert.deepEqual(urls, ["data/v2/manifest.json"]);
+});
+
+test("withdrawal recheck: only a genuine unredirected 404 retires v2", async () => {
+  const legacy = { generation: "legacy" };
+  for (const response of [
+    fakeResponse({ ok: true, status: 404 }),
+    fakeResponse({ ok: false, status: 404, redirected: true }),
+    fakeResponse({ ok: false, status: 404, type: "opaque" }),
+  ]) {
+    await assert.rejects(
+      assertLegacyWithdrawalStillCurrent(pref, legacy, async () => response),
+      /取り下げを確認できない/,
+    );
+  }
+  await assertLegacyWithdrawalStillCurrent(
+    pref, legacy, async () => new Response(null, { status: 404 }),
+  );
 });

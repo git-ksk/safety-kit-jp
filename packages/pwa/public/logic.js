@@ -1554,12 +1554,52 @@ export function withPrefectureCacheWrite(locks, operation) {
   return next;
 }
 
+// Snapshot the fetch metadata once, before deciding anything from it.
+// A contradictory ok/status pair, a bogus type, a redirected response,
+// or unreadable metadata must never prove the v2 generation absent or
+// withdrawn, nor pass an error body off as manifest/prefecture data.
+// Lightweight injected responses may omit redirected/type.
+function readResponseMetadata(res) {
+  if (typeof res !== "object" || res === null) return undefined;
+  try {
+    const { ok, status, redirected, type } = res;
+    if (
+      typeof ok !== "boolean" ||
+      typeof status !== "number" ||
+      !Number.isInteger(status) ||
+      // Fetch's network/opaque response uses 0 with ok=false.
+      (status !== 0 && (status < 100 || status > 599)) ||
+      ok !== (status >= 200 && status < 300) ||
+      (redirected !== undefined && typeof redirected !== "boolean") ||
+      (type !== undefined &&
+        (status === 0
+          ? type !== "error" && type !== "opaque" && type !== "opaqueredirect"
+          : type !== "basic" && type !== "cors" && type !== "default"))
+    ) return undefined;
+    return { ok, status, redirected: redirected ?? false };
+  } catch {
+    return undefined;
+  }
+}
+
+// Fire-and-forget: cleanup that never settles must not keep the
+// refusal itself from reaching the caller.
+function cancelUnreadBody(res) {
+  try {
+    void Promise.resolve(res.body?.cancel()).catch(() => undefined);
+  } catch {
+    // The refusal stands whatever the body object does.
+  }
+}
+
 // The first 404 may have arrived before a concurrent v2 save. Confirm
 // withdrawal again inside the serialized write window before retiring v2.
 export async function assertLegacyWithdrawalStillCurrent(pref, plan, fetchFresh) {
   if (plan.generation !== "legacy") return;
   const response = await fetchFresh(refreshPlan(pref.code, "v2").manifest);
-  if (response.status !== 404) {
+  const meta = readResponseMetadata(response);
+  if (!meta || meta.redirected || meta.status !== 404) {
+    if (typeof response === "object" && response !== null) cancelUnreadBody(response);
     throw new Error(
       "最新の配信でv2の取り下げを確認できないため、旧形式への更新を中止しました",
     );
@@ -1791,9 +1831,17 @@ function assertManifestGeneration(manifest, plan) {
 }
 
 async function readManifestResponse(res, plan) {
-  if (!res.ok) {
+  const meta = readResponseMetadata(res);
+  if (!meta || meta.redirected) {
+    if (typeof res === "object" && res !== null) cancelUnreadBody(res);
     throw new Error(
-      `${plan.manifest} の取得に失敗しました（HTTP ${res.status}）。保存済みデータは置き換えません`,
+      `${plan.manifest} の応答が不正なため読み取れませんでした（保存済みデータは置き換えません）`,
+    );
+  }
+  if (!meta.ok) {
+    cancelUnreadBody(res);
+    throw new Error(
+      `${plan.manifest} の取得に失敗しました（HTTP ${meta.status}）。保存済みデータは置き換えません`,
     );
   }
   let manifest;
@@ -1830,7 +1878,12 @@ async function readManifestResponse(res, plan) {
 export async function fetchValidatedPrefecture(pref, fetchFresh) {
   let plan = refreshPlan(pref.code, "v2");
   let manifestRes = await fetchFresh(plan.manifest);
-  if (manifestRes.status === 404) {
+  const v2Meta = readResponseMetadata(manifestRes);
+  // Only a genuine, unredirected 404 proves v2 absent; contradictory
+  // metadata falls through to readManifestResponse and throws there,
+  // never downgrading to legacy.
+  if (v2Meta && !v2Meta.redirected && v2Meta.status === 404) {
+    cancelUnreadBody(manifestRes);
     plan = refreshPlan(pref.code, "legacy");
     manifestRes = await fetchFresh(plan.manifest);
   }
@@ -1844,9 +1897,17 @@ export async function fetchValidatedPrefecture(pref, fetchFresh) {
     throw new Error("manifest.json に出典または取得日がありません（保存済みデータは置き換えません）");
   }
   const prefRes = await fetchFresh(plan.prefecture);
-  if (!prefRes.ok) {
+  const prefMeta = readResponseMetadata(prefRes);
+  if (!prefMeta || prefMeta.redirected) {
+    if (typeof prefRes === "object" && prefRes !== null) cancelUnreadBody(prefRes);
     throw new Error(
-      `${plan.prefecture} の取得に失敗しました（HTTP ${prefRes.status}）。保存済みデータは置き換えません`,
+      `${plan.prefecture} の応答が不正なため読み取れませんでした（保存済みデータは置き換えません）`,
+    );
+  }
+  if (!prefMeta.ok) {
+    cancelUnreadBody(prefRes);
+    throw new Error(
+      `${plan.prefecture} の取得に失敗しました（HTTP ${prefMeta.status}）。保存済みデータは置き換えません`,
     );
   }
   const data = await parseVerifiedPrefecture(pref, plan, manifest, prefRes);
@@ -1898,8 +1959,14 @@ export async function fetchDataManifest(fetchFn) {
   } catch {
     v2Res = null; // offline/unreachable: legacy saved copy may answer
   }
-  if (v2Res && v2Res.status !== 404) {
-    return { generation: "v2", manifest: await readManifestResponse(v2Res, v2Plan) };
+  if (v2Res) {
+    const meta = readResponseMetadata(v2Res);
+    // Only a genuine, unredirected 404 falls back to legacy display;
+    // contradictory metadata is broken v2, shown as unknown upstream.
+    if (!meta || meta.redirected || meta.status !== 404) {
+      return { generation: "v2", manifest: await readManifestResponse(v2Res, v2Plan) };
+    }
+    cancelUnreadBody(v2Res);
   }
   const legacyPlan = { generation: "legacy", manifest: "data/manifest.json" };
   const legacyRes = await fetchFn(legacyPlan.manifest);
