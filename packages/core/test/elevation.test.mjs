@@ -224,3 +224,23 @@ test("Q-01 slice 82: implausible elevation and spoofed hsrc fail closed", () => 
   assert.equal(parse({ elevation: 3776, hsrc: "10m" }).ok, true);
   assert.equal(parse({ elevation: 0, hsrc: "1m（レーザ）" }).ok, true);
 });
+
+test("getElevation errors never carry the exact coordinates", async () => {
+  const point = { lat: 35.4657123, lon: 139.6223456 };
+  const net = await getElevation(point, {
+    fetchFn: async (url) => {
+      throw new Error(`request to ${url} failed`);
+    },
+  });
+  assert.equal(net.ok, false);
+  assert.ok(!net.error.message.includes("35.4657123"), net.error.message);
+  assert.ok(!net.error.message.includes("139.6223456"), net.error.message);
+  assert.equal(net.source.url, GSI_ELEVATION_URL);
+  const http = await getElevation(point, {
+    fetchFn: async () => new Response("nope", { status: 503 }),
+  });
+  assert.equal(http.ok, false);
+  assert.match(http.error.message, /HTTP 503/);
+  assert.ok(!http.error.message.includes("35.4657123"), http.error.message);
+  assert.ok(!http.error.message.includes("139.6223456"), http.error.message);
+});

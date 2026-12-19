@@ -192,7 +192,20 @@ export async function getElevation(
   const fetchFn = options.fetchFn ?? fetch;
   const url = `${GSI_ELEVATION_URL}?lon=${lon}&lat=${lat}&outtype=JSON`;
   const res = await fetchText(url, fetchFn, options.timeoutMs);
-  if (!res.ok)
-    return withErrorSource(res, GSI_ELEVATION_SOURCE_NAME, GSI_ELEVATION_URL);
+  if (!res.ok) {
+    // fetchText error messages embed the request URL, which carries
+    // the exact coordinates (and an exception message may repeat
+    // it). Strip the full URL and its coordinate query before this
+    // reaches CLI/MCP output or logs, as geocoding does for the
+    // address. The base URL stays for attribution.
+    const message = res.error.message
+      .split(url).join(GSI_ELEVATION_URL)
+      .split(`lon=${lon}&lat=${lat}`).join("[coordinates withheld]");
+    return withErrorSource(
+      { ...res, error: { ...res.error, message } },
+      GSI_ELEVATION_SOURCE_NAME,
+      GSI_ELEVATION_URL,
+    );
+  }
   return parseElevationResponse(res.data, lat, lon, GSI_ELEVATION_URL);
 }

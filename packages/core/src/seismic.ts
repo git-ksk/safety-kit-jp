@@ -505,7 +505,9 @@ export async function getSeismicHazard(
     }
     return err(
       "network",
-      `failed to fetch J-SHIS meshinfo: ${(e as Error).message}`,
+      // No exception text: it may embed the request URL, which
+      // carries the exact coordinates.
+      "failed to fetch J-SHIS meshinfo",
       attemptSource,
     );
   }
@@ -535,9 +537,15 @@ export async function getSeismicHazard(
         attemptSource,
       );
     }
+    // The byte-cap message from readResponseBytes carries only
+    // counts, so it stays; any other exception text may embed the
+    // coordinate-bearing request URL and is not echoed.
+    const detail = (e as Error)?.message ?? "";
     return err(
       "network",
-      `failed to read body of J-SHIS meshinfo: ${(e as Error).message}`,
+      detail.includes("exceeded")
+        ? `failed to read body of J-SHIS meshinfo: ${detail}`
+        : "failed to read body of J-SHIS meshinfo",
       attemptSource,
     );
   }

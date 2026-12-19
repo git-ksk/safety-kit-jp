@@ -293,3 +293,18 @@ test("getSeismicHazard rejects a non-function fetchFn as invalid-input", async (
     assert.match(res.error.message, /fetchFn must be a function/);
   }
 });
+
+test("getSeismicHazard errors never carry the exact coordinates", async () => {
+  const res = await getSeismicHazard(
+    { lat: 35.4657123, lon: 139.6223456 },
+    {
+      fetchFn: async (url) => {
+        throw new Error(`request to ${url} failed`);
+      },
+    },
+  );
+  assert.equal(res.ok, false);
+  assert.ok(!res.error.message.includes("35.4657123"), res.error.message);
+  assert.ok(!res.error.message.includes("139.6223456"), res.error.message);
+  assert.ok(!res.source.url.includes("position="), res.source.url);
+});
