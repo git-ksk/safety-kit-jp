@@ -566,7 +566,11 @@ function petUnknown(): PetAccompaniment {
 }
 
 function isNonEmptyString(v: unknown): v is string {
-  return typeof v === "string" && v.trim().length > 0;
+  // Control characters other than tab/LF/CR never appear in sourced
+  // overlay text; a crafted record must not smuggle a raw ESC in a
+  // name, note, or source label to terminals (Q-09 slice 55).
+  return typeof v === "string" && v.trim().length > 0 &&
+    !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(v);
 }
 
 /** True for a real calendar date in YYYY-MM-DD form (2026-02-30 is not). */

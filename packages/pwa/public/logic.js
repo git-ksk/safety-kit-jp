@@ -1300,7 +1300,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v54";
+export const SHELL_CACHE = "safety-kit-jp-shell-v55";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create
@@ -2374,7 +2374,10 @@ export function formatSchematicMapText(map) {
  *   status as unknown/取得失敗 and keeps shelter search working.
  */
 function isNonEmptyString(v) {
-  return typeof v === "string" && v.trim().length > 0;
+  // Control characters other than tab/LF/CR never appear in sourced
+  // overlay text (data parity, Q-09 slice 55).
+  return typeof v === "string" && v.trim().length > 0 &&
+    !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(v);
 }
 
 const DISASTER_TYPE_IDS = DISASTER_TYPES.map((t) => t.id);

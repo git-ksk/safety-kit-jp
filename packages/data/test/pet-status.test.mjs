@@ -36,6 +36,10 @@ test("overlay validation fails closed on unsourced or unknown records", () => {
     { version: 1, records: [{ name: "x", commonId: "E1", status: "unknown", source }] },
     { version: 1, records: [{ name: "x", commonId: "E1", status: "allowed" }] },
     { version: 1, records: [{ name: "x", status: "allowed", source }] },
+    // Control characters in overlay text fail closed (Q-09 slice 55).
+    { version: 1, records: [{ name: "x\u001b[2K", commonId: "E1", status: "allowed", source }] },
+    { version: 1, records: [{ name: "x", commonId: "E1", status: "allowed", note: "備考\u0000", source }] },
+    { version: 1, records: [{ name: "x", commonId: "E1", status: "allowed", source: { ...source, name: "出典\u007f" } }] },
     {
       version: 1,
       records: [

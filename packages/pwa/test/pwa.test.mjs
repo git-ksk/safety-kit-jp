@@ -959,6 +959,9 @@ test("parsePetStatusOverlay fails closed on unsourced or malformed records", () 
   assert.throws(bad([{ name: "x", status: "allowed", source: petSource }]),
     "needs commonId or coordinates");
   assert.throws(bad([petRecords[0], petRecords[0]]), "duplicate commonId");
+  // Control characters in overlay text fail closed (Q-09 slice 55).
+  assert.throws(bad([{ ...petRecords[0], name: "近い津波避難場所\u001b[2K" }]));
+  assert.throws(bad([{ ...petRecords[0], note: "風水害時のみ\u0000" }]));
 });
 
 test("petStatusForShelter: sourced status, unknown when unmatched or conflicting", () => {
