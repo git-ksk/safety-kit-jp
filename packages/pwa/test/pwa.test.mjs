@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -87,6 +87,14 @@ test("parseRow rejects malformed rows instead of guessing", () => {
   assert.equal(parseRow([0, "x", "y", 35, 139, 256, "m", "id"], "神奈川県"), null);
   assert.equal(parseRow([0, "x", "y", 35, 139, 1.5, "m", "id"], "神奈川県"), null);
   assert.equal(parseRow("nope", "神奈川県"), null);
+  // Control characters in row text are malformed (Q-09 slice 54);
+  // tab/newline condition text stays valid.
+  assert.equal(parseRow([0, "x\u001b[2K", "y", 35, 139, 0, "m", "id"], "神奈川県"), null);
+  assert.equal(
+    parseRow([1, "x", "y", 35, 139, 0, "m", "id", "備考\t別館\r\n2階", "", ""], "神奈川県")
+      .conditions.remarks.text,
+    "備考\t別館\r\n2階",
+  );
 });
 
 test("parseRow carries designation conditions, v1 rows are not-collected", () => {
@@ -806,6 +814,42 @@ test("build script assembles a complete dist/ with validated data", () => {
   }
 });
 
+test("build refuses duplicate JSON keys in bundled data (Q-09 slice 49)", () => {
+  const root = mkdtempSync(join(tmpdir(), "skj-pwa-build-dup-"));
+  try {
+    mkdirSync(join(root, "pwa", "scripts"), { recursive: true });
+    mkdirSync(join(root, "pwa", "public"), { recursive: true });
+    mkdirSync(join(root, "data", "data"), { recursive: true });
+    copyFileSync(join(packageDir, "scripts", "build.mjs"), join(root, "pwa", "scripts", "build.mjs"));
+    copyFileSync(join(packageDir, "public", "logic.js"), join(root, "pwa", "public", "logic.js"));
+    writeFileSync(join(root, "pwa", "package.json"), '{"type":"module"}');
+    const manifestPath = join(root, "data", "data", "manifest.json");
+    const out = join(root, "out");
+    const run = () => spawnSync(
+      process.execPath,
+      [join(root, "pwa", "scripts", "build.mjs"), "--out", out],
+      { encoding: "utf8" },
+    );
+    // A second retrievedAt must not conceal the first generation.
+    writeFileSync(manifestPath,
+      '{"retrievedAt":"2026-01-01T00:00:00Z","retrievedAt":"2026-01-02T00:00:00Z","source":{"attribution":"x"}}');
+    const dup = run();
+    assert.notEqual(dup.status, 0);
+    assert.match(dup.stderr, /data manifest is not valid JSON.*duplicate JSON object key/);
+    assert.equal(existsSync(out), false, "no dist is produced from ambiguous data");
+    // Sibling objects may still reuse a key; the build then fails on
+    // the next real validation, proving rejection left no stale state.
+    writeFileSync(manifestPath,
+      '{"a":{"retrievedAt":1},"b":{"retrievedAt":2},"source":{}}');
+    const sibling = run();
+    assert.notEqual(sibling.status, 0);
+    assert.match(sibling.stderr, /lacks source\.attribution or retrievedAt/);
+    assert.doesNotMatch(sibling.stderr, /duplicate JSON object key/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("shelters-only build omits excluded controls and overlay and isolates network and caches", () => {
   const out = mkdtempSync(join(tmpdir(), "skj-pwa-shelters-release-"));
   try {
@@ -916,6 +960,21 @@ test("parsePetStatusOverlay fails closed on unsourced or malformed records", () 
   assert.throws(bad([{ name: "x", status: "allowed", source: petSource }]),
     "needs commonId or coordinates");
   assert.throws(bad([petRecords[0], petRecords[0]]), "duplicate commonId");
+  // Control characters in overlay text fail closed (Q-09 slice 55).
+  assert.throws(bad([{ ...petRecords[0], name: "近い津波避難場所\u001b[2K" }]));
+  assert.throws(bad([{ ...petRecords[0], note: "風水害時のみ\u0000" }]));
+});
+
+test("pet direct lookup uses the same overlay text guard as parsing", () => {
+  const good = { ...petRecords[0], note: "備考\r\n対象\t小型犬" };
+  assert.equal(petStatusForShelter(records[0], [good]).note, good.note);
+  for (const bad of [
+    { ...good, name: "避難所\u0000" },
+    { ...good, note: "備考\u007f" },
+    { ...good, source: { ...petSource, updatedAt: "2026-12\u0000" } },
+  ]) {
+    assert.deepEqual(petStatusForShelter(records[0], [good, bad]), { status: "unknown" });
+  }
 });
 
 test("petStatusForShelter: sourced status, unknown when unmatched or conflicting", () => {
@@ -1104,6 +1163,38 @@ test("geocode: parse + fail-closed selection mirrors core semantics", () => {
     () => parseGeocodeResponse(body([candidate("", 35, 139), candidate("壊れた候補", -99999.9, -99999.9, 1)]), "x"),
     /使える候補がありません/,
   );
+  // Invalid character references fail closed anywhere in the
+  // document (core parity, Q-09 slice 51): undeclared entities and
+  // bare ampersands in the address, out-of-range references in an
+  // unread element or an attribute.
+  for (const bad of [
+    body([candidate("神奈川県/横浜市/西区/高島&foo;", 35.4657, 139.6223)]),
+    body([candidate("神奈川県/横浜市/西区/高島 & 島", 35.4657, 139.6223)]),
+    body([candidate("神奈川県/横浜市/西区/高島", 35.4657, 139.6223)])
+      .replace("</results>", "<note>&#x0;</note></results>"),
+    body([candidate("神奈川県/横浜市/西区/高島", 35.4657, 139.6223)])
+      .replace("<results>", '<results data-note="&#xD800;">'),
+    // Raw control characters are invalid XML anywhere (slice 52),
+    // including inside CDATA.
+    body([candidate("神奈川県/横浜市/西区/高島\u001b[2K", 35.4657, 139.6223)]),
+    body([candidate("<![CDATA[神奈川県/横浜市/西区/高島\u001b]]>", 35.4657, 139.6223)]),
+  ]) {
+    assert.throws(() => parseGeocodeResponse(bad, "x"), /文字参照|制御文字/);
+  }
+  // Literal text stays literal: CDATA and comments may contain
+  // reference-looking text, valid numeric references still decode,
+  // and a normal response after a rejection parses as before.
+  res = parseGeocodeResponse(
+    body([candidate("<![CDATA[神奈川県/横浜市/西区/高島&foo;]]>", 35.4657, 139.6223)])
+      .replace("</results>", "<!-- &foo; &#x0; --></results>"),
+    "x",
+  );
+  assert.equal(res.candidates[0].title, "神奈川県横浜市西区高島&foo;");
+  res = parseGeocodeResponse(
+    body([candidate("神奈川県/横浜市/西区/&#x9ad8;島", 35.4657, 139.6223)]),
+    "神奈川県横浜市西区高島",
+  );
+  assert.equal(res.selection.kind, "exact");
   // Duplicates are removed.
   res = parseGeocodeResponse(body([
     candidate("神奈川県/横浜市/西区/高島", 35.4657, 139.6223),

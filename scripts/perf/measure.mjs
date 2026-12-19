@@ -7,6 +7,12 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+// Duplicate JSON keys fail closed everywhere else in the repo; the
+// measurement harness reads the data manifest and child-process JSON,
+// so it shares the PWA's dependency-free strict parser instead of
+// letting a second retrievedAt / result conceal the first.
+import { parseJsonStrict } from "../../packages/pwa/public/logic.js";
+
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const YOKOHAMA = { lat: 35.4657, lon: 139.6223 };
 
@@ -77,7 +83,7 @@ function measureCold(iterations) {
       encoding: "utf8", timeout: 60000,
     });
     if (child.status !== 0) throw new Error(`cold case failed: ${child.stderr}`);
-    const parsed = JSON.parse(child.stdout.trim().split("\n").at(-1));
+    const parsed = parseJsonStrict(child.stdout.trim().split("\n").at(-1));
     importSamples.push(parsed.importMs);
     searchSamples.push(parsed.searchMs);
   }
@@ -107,7 +113,7 @@ export function validateMcpInitialize(child) {
   let response;
   try {
     // This measurement sends exactly one request over stdio.
-    response = JSON.parse(child.stdout);
+    response = parseJsonStrict(child.stdout);
   } catch {
     throw new Error("MCP initialize response was not a single JSON object");
   }
@@ -154,7 +160,7 @@ async function main(argv) {
       throw new Error(`packages/${pkg}/dist missing; run npm run build first`);
     }
   }
-  const manifest = JSON.parse(readFileSync(join(root, "packages/data/data/manifest.json"), "utf8"));
+  const manifest = parseJsonStrict(readFileSync(join(root, "packages/data/data/manifest.json"), "utf8"));
   const memBefore = process.memoryUsage();
   const warm = await measureWarm(iterations);
   const memAfter = process.memoryUsage();

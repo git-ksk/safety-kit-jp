@@ -760,7 +760,7 @@ test("Q-09 slice 40: invalid character references fail closed, valid ones decode
   );
   assert.equal(encoded.ok, true);
   assert.equal(encoded.data.title, "台風解析・予報情報");
-  for (const bad of ["&#0;", "&#xD800;", "&foo;"]) {
+  for (const bad of ["&#0;", "&#xD800;", "&foo;", "\u0000"]) {
     const res = parseTyphoonBulletin(
       base.replace(title, `<Title>${bad}</Title>`),
       url60,

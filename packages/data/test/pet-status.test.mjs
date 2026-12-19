@@ -36,6 +36,10 @@ test("overlay validation fails closed on unsourced or unknown records", () => {
     { version: 1, records: [{ name: "x", commonId: "E1", status: "unknown", source }] },
     { version: 1, records: [{ name: "x", commonId: "E1", status: "allowed" }] },
     { version: 1, records: [{ name: "x", status: "allowed", source }] },
+    // Control characters in overlay text fail closed (Q-09 slice 55).
+    { version: 1, records: [{ name: "x\u001b[2K", commonId: "E1", status: "allowed", source }] },
+    { version: 1, records: [{ name: "x", commonId: "E1", status: "allowed", note: "備考\u0000", source }] },
+    { version: 1, records: [{ name: "x", commonId: "E1", status: "allowed", source: { ...source, name: "出典\u007f" } }] },
     {
       version: 1,
       records: [
@@ -97,6 +101,17 @@ test("petStatusForShelter fails closed (unknown) on wrong-typed JS input", () =>
      [{ name: "テスト避難所", lat: 35, lon: 139, status: "allowed", source }]],
   ]) {
     assert.deepEqual(petStatusForShelter(s, records), { status: "unknown" });
+  }
+  // Hand-built matching records must obey the same overlay text guard,
+  // but valid tab and CR/LF formatting must survive a direct lookup.
+  const withNote = { ...good[0], note: "備考\r\n対象\t小型犬" };
+  assert.equal(petStatusForShelter(shelter, [withNote]).note, withNote.note);
+  for (const bad of [
+    { ...withNote, name: "避難所\u0000" },
+    { ...withNote, note: "備考\u007f" },
+    { ...withNote, source: { ...source, updatedAt: "2026-12\u0000" } },
+  ]) {
+    assert.deepEqual(petStatusForShelter(shelter, [withNote, bad]), { status: "unknown" });
   }
   // Optional overlay fields, when present, must be strings.
   const badNote = parsePetStatusOverlay({

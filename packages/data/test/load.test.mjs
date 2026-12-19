@@ -76,6 +76,32 @@ test("loadPrefectureRows validates file shape instead of blind-casting", () => {
   }
 });
 
+test("loadPrefectureRows rejects control characters in row text (Q-09 slice 54)", (t) => {
+  for (const badRow of [
+    [0, "避難場所\u001b[2K", "横浜市1-1", 35.46, 139.62, 16, "横浜市", "E1"],
+    [1, "避難所", "横浜市1-1", 35.46, 139.62, 0, "横浜市", "S1", "備考\u0000", "", ""],
+  ]) {
+    const dir = dataDirWith({
+      "manifest.json": { ...manifest, rowFormatVersion: badRow.length === 11 ? 2 : 1 },
+      "14.json": { prefecture: "神奈川県", code: "14", rows: [badRow] },
+    });
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const res = loadPrefectureRows("14", dir);
+    assert.equal(res.ok, false);
+    assert.equal(res.error.kind, "parse");
+  }
+  // Tab and quoted-newline text from the official CSV stays valid.
+  const dir = dataDirWith({
+    "manifest.json": { ...manifest, rowFormatVersion: 2 },
+    "14.json": {
+      prefecture: "神奈川県", code: "14",
+      rows: [[1, "避難所", "横浜市1-1", 35.46, 139.62, 0, "横浜市", "S1", "備考\t別館\r\n2階", "", ""]],
+    },
+  });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  assert.equal(loadPrefectureRows("14", dir).ok, true);
+});
+
 test("loadPrefectureRows rejects disaster masks with unknown bits", (t) => {
   const fixture = (files) => {
     const dir = dataDirWith(files);

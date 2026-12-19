@@ -342,8 +342,16 @@ export function loadPrefectureRows(
   // what. One file is one generation, so lengths must be uniform.
   let rowVersion: 1 | 2 | null = null;
   for (const [i, row] of o.rows.entries()) {
+    // Control characters other than tab/LF/CR never appear in the
+    // official CSVs (the generator and verifier reject them); a
+    // crafted bundle must not smuggle a raw ESC in a facility name
+    // or condition column to terminals (Q-09 slice 54).
+    const hasControl = (v: unknown): boolean =>
+      typeof v === "string" &&
+      /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(v);
     if (
       !Array.isArray(row) || (row.length !== 8 && row.length !== 11) ||
+      row.some(hasControl) ||
       (row[0] !== 0 && row[0] !== 1) ||
       typeof row[1] !== "string" || typeof row[2] !== "string" ||
       typeof row[3] !== "number" || !Number.isFinite(row[3]) ||
@@ -558,7 +566,11 @@ function petUnknown(): PetAccompaniment {
 }
 
 function isNonEmptyString(v: unknown): v is string {
-  return typeof v === "string" && v.trim().length > 0;
+  // Control characters other than tab/LF/CR never appear in sourced
+  // overlay text; a crafted record must not smuggle a raw ESC in a
+  // name, note, or source label to terminals (Q-09 slice 55).
+  return typeof v === "string" && v.trim().length > 0 &&
+    !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(v);
 }
 
 /** True for a real calendar date in YYYY-MM-DD form (2026-02-30 is not). */
@@ -797,13 +809,18 @@ export function petStatusForShelter(
   const usable = records.filter(
     (r) =>
       typeof r === "object" && r !== null &&
-      typeof r.name === "string" &&
+      isNonEmptyString(r.name) &&
+      (r.commonId === undefined || isNonEmptyString(r.commonId)) &&
+      (r.prefecture === undefined || isNonEmptyString(r.prefecture)) &&
+      (r.municipality === undefined || isNonEmptyString(r.municipality)) &&
+      (r.note === undefined || isNonEmptyString(r.note)) &&
       (r.status === "allowed" || r.status === "not-allowed") &&
       isValidPetScope(r) &&
       typeof r.source === "object" && r.source !== null &&
       isNonEmptyString(r.source.name) &&
       isNonEmptyString(r.source.url) &&
-      isNonEmptyString(r.source.retrievedAt),
+      isNonEmptyString(r.source.retrievedAt) &&
+      (r.source.updatedAt === undefined || isNonEmptyString(r.source.updatedAt)),
   );
   // A malformed record that would have matched poisons the answer to
   // "unknown" rather than being silently dropped in favour of another.

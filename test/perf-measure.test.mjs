@@ -46,4 +46,17 @@ test("perf requires a successful correlated MCP initialize and process exit", ()
     { stdout: JSON.stringify({ ...reply, error: { code: -32603 } }) },
     { stdout: JSON.stringify({ ...reply, result: { protocolVersion: "2024-11-05" } }) },
   ]) assert.throws(() => validateMcpInitialize({ ...processResult, ...patch }), /MCP initialize/);
+  // A duplicated key must not let a later result conceal the
+  // first; sibling objects may still reuse a key.
+  const dup = '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"1999-01-01"},"result":'
+    + JSON.stringify(reply.result) + '}';
+  assert.throws(
+    () => validateMcpInitialize({ ...processResult, stdout: dup }),
+    /not a single JSON object/,
+  );
+  const sibling = JSON.stringify({
+    ...reply,
+    result: { ...reply.result, serverInfo: { name: "safety-kit-jp", version: "0.1.0" } },
+  });
+  assert.doesNotThrow(() => validateMcpInitialize({ ...processResult, stdout: sibling }));
 });

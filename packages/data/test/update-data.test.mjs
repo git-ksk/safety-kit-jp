@@ -134,6 +134,20 @@ test("parseCsv rejects input truncated inside a quoted field", () => {
   }
 });
 
+test("parseCsv rejects control characters but keeps tab and quoted newlines (Q-09 slice 53)", () => {
+  for (const csv of [
+    "id,name\n1,体育館\u001b[2K\n",
+    'id,name\n1,"体育館\u0000"\n',
+    "id,name\n1,体育館\u007f\n",
+  ]) {
+    assert.throws(() => parseCsv(csv), /control character/);
+  }
+  assert.deepEqual(parseCsv('id,name\n1,"体育館\t別館\r\n2階"\n'), [
+    ["id", "name"],
+    ["1", "体育館\t別館\r\n2階"],
+  ]);
+});
+
 test("downloadCsv bounds the download with a timeout signal", async () => {
   let seen;
   const fetchImpl = async (url, init) => {

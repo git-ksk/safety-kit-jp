@@ -411,6 +411,24 @@ test("numeric character references: out of range is parse error, no double decod
     assert.equal(res.ok, true, ref);
     assert.equal(res.data.candidates[0].title, "神奈川県横浜市&lt;");
   }
+  // Raw control characters (Q-09 slice 52) fail closed anywhere,
+  // including CDATA; tab stays accepted as XML whitespace.
+  for (const bad of [
+    csisXml(5, [{ address: "神奈川県/横浜市\u001b[2K", lon: 139.62, lat: 35.46 }]),
+    csisXml(5, [{ address: "<![CDATA[神奈川県/横浜市\u001b]]>", lon: 139.62, lat: 35.46 }]),
+    csisXml(5, [{ address: "神奈川県/横浜市/西区", lon: 139.62, lat: 35.46 }])
+      .replace("</results>", "<note>\u0000</note></results>"),
+  ]) {
+    const res = parseGeocodeResponse(bad, "神奈川県横浜市", CSIS_GEOCODING_HOME_URL);
+    assert.equal(res.ok, false);
+    assert.equal(res.error.kind, "parse");
+  }
+  const tabRes = parseGeocodeResponse(
+    csisXml(5, [{ address: "神奈川県/横浜市\t/西区", lon: 139.62, lat: 35.46 }]),
+    "神奈川県横浜市西区",
+    CSIS_GEOCODING_HOME_URL,
+  );
+  assert.equal(tabRes.ok, true);
   // A valid reference still decodes.
   const okRes = parseGeocodeResponse(
     csisXml(5, [{ address: "神奈川県/横浜市&#x897f;区", lon: 139.62, lat: 35.46 }]),

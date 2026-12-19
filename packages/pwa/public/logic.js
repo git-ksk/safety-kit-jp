@@ -305,6 +305,13 @@ export function parseRow(row, prefecture) {
   }
   const [kind, name, address, lat, lon, mask, municipality, commonId] = row;
   if (kind !== 0 && kind !== 1) return null;
+  // Control characters other than tab/LF/CR never appear in the
+  // official data; a crafted bundle row carrying a raw ESC is
+  // malformed and skipped like any other bad row (Q-09 slice 54).
+  if (row.some((v) => typeof v === "string" &&
+      /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(v))) {
+    return null;
+  }
   if (typeof name !== "string" || name === "") return null;
   if (typeof address !== "string") return null;
   if (!isValidCoordinates(lat, lon)) return null;
@@ -1293,7 +1300,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v51";
+export const SHELL_CACHE = "safety-kit-jp-shell-v55";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create
@@ -2367,7 +2374,10 @@ export function formatSchematicMapText(map) {
  *   status as unknown/取得失敗 and keeps shelter search working.
  */
 function isNonEmptyString(v) {
-  return typeof v === "string" && v.trim().length > 0;
+  // Control characters other than tab/LF/CR never appear in sourced
+  // overlay text (data parity, Q-09 slice 55).
+  return typeof v === "string" && v.trim().length > 0 &&
+    !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(v);
 }
 
 const DISASTER_TYPE_IDS = DISASTER_TYPES.map((t) => t.id);
@@ -2507,13 +2517,18 @@ export function petStatusForShelter(shelter, records, context) {
   const usable = records.filter(
     (r) =>
       typeof r === "object" && r !== null &&
-      typeof r.name === "string" &&
+      isNonEmptyString(r.name) &&
+      (r.commonId === undefined || isNonEmptyString(r.commonId)) &&
+      (r.prefecture === undefined || isNonEmptyString(r.prefecture)) &&
+      (r.municipality === undefined || isNonEmptyString(r.municipality)) &&
+      (r.note === undefined || isNonEmptyString(r.note)) &&
       (r.status === "allowed" || r.status === "not-allowed") &&
       isValidPetScope(r) &&
       typeof r.source === "object" && r.source !== null &&
       isNonEmptyString(r.source.name) &&
       isNonEmptyString(r.source.url) &&
-      isNonEmptyString(r.source.retrievedAt),
+      isNonEmptyString(r.source.retrievedAt) &&
+      (r.source.updatedAt === undefined || isNonEmptyString(r.source.updatedAt)),
   );
   if (usable.length !== records.length) {
     const usableSet = new Set(usable);
@@ -2775,6 +2790,45 @@ export function selectGeocodeCandidate(query, candidates) {
  * throw a user-facing Error (parse failure), never a raw RangeError
  * from String.fromCodePoint.
  */
+/**
+ * Reject every character/entity reference XML 1.0 does not permit in
+ * a DTD-free document (core validateXmlCharacterReferences parity):
+ * undeclared entities, bare ampersands, and numeric references
+ * outside the XML character range, wherever they appear (address,
+ * attributes, or elements never read). The reference scan skips
+ * comments, processing instructions, and CDATA. This does not validate
+ * document structure or change how the existing field extractor
+ * handles inline comments and processing instructions.
+ */
+function validateXmlCharacterReferences(xml) {
+  // Raw C0 controls other than tab/LF/CR (and U+FFFE/U+FFFF) are
+  // invalid XML everywhere, including CDATA: a raw ESC in an address
+  // would otherwise reach the display verbatim.
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/u.test(xml)) {
+    throw new Error("住所検索の応答形式が不正です（制御文字が含まれています）");
+  }
+  xml.replace(
+    /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|&#x([0-9a-fA-F]+);|&#(\d+);|&(?!(?:lt|gt|quot|apos|amp);)/gu,
+    (part, hex, dec) => {
+      if (part === "&") {
+        throw new Error("住所検索の応答形式が不正です（文字参照が不正です）");
+      }
+      if (hex !== undefined || dec !== undefined) {
+        const cp = parseInt(hex ?? dec, hex !== undefined ? 16 : 10);
+        const validXmlChar =
+          cp === 0x9 || cp === 0xa || cp === 0xd ||
+          (cp >= 0x20 && cp <= 0xd7ff) ||
+          (cp >= 0xe000 && cp <= 0xfffd) ||
+          (cp >= 0x10000 && cp <= 0x10ffff);
+        if (!validXmlChar) {
+          throw new Error("住所検索の応答形式が不正です（文字参照が範囲外です）");
+        }
+      }
+      return part;
+    },
+  );
+}
+
 function decodeXmlText(value) {
   const named = { lt: "<", gt: ">", quot: '"', apos: "'", amp: "&" };
   return value
@@ -2820,9 +2874,10 @@ function xmlTagText(block, tag) {
 }
 
 /**
- * Parse a CSIS Simple Geocoding XML response (core parity). Throws
- * with a user-facing message on malformed XML, missing/invalid
- * iConf, no candidates (not-found), or no usable candidate —
+ * Parse the expected CSIS Simple Geocoding XML response fields.
+ * Reference validation is shared in intent with core; field extraction
+ * still uses the existing tag matcher rather than a full XML parser.
+ * Missing/invalid iConf and unusable candidates fail closed;
  * coordinates are never fabricated and sentinel/out-of-range
  * coordinates are dropped. Returns
  * { query, candidates, selection, confidence, caution? }.
@@ -2831,6 +2886,7 @@ export function parseGeocodeResponse(xmlText, query) {
   if (typeof xmlText !== "string" || !/<results[\s>]/.test(xmlText)) {
     throw new Error("住所検索の応答を読み取れませんでした（XML形式ではありません）");
   }
+  validateXmlCharacterReferences(xmlText);
   const geodetic = xmlTagText(xmlText, "geodetic");
   if (geodetic !== undefined && geodetic !== "" && geodetic !== "wgs1984") {
     throw new Error("住所検索の応答形式が不正です（測地系が想定と異なります）");
