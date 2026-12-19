@@ -271,3 +271,60 @@ test("HTTP sinks never count contradictory response metadata as delivered (Q-09)
   assert.equal(reads, 1);
   assert.ok(cancels >= malformed.length);
 });
+
+
+test("HTTP sink response types agree with delivery status (Q-09)", async () => {
+  const send = (response) => createNtfySink("https://ntfy.example.invalid/topic", {
+    fetchFn: async () => response,
+  }).data.send(event);
+
+  for (const type of [undefined, "basic", "cors", "default"]) {
+    assert.equal((await send({ ok: true, status: 204, type })).ok, true);
+  }
+  for (const type of ["error", "opaque", "opaqueredirect", "unknown", ""]) {
+    const result = await send({ ok: true, status: 204, type });
+    assert.equal(result.ok, false, type);
+    assert.match(result.error, /malformed response/);
+  }
+
+  const networkError = await send(Response.error());
+  assert.equal(networkError.ok, false);
+  assert.match(networkError.error, /HTTP 0$/);
+  const opaque = await send({ ok: false, status: 0, type: "opaque" });
+  assert.equal(opaque.ok, false);
+  assert.match(opaque.error, /HTTP 0$/);
+  const opaqueRedirect = await send({ ok: false, status: 0, type: "opaqueredirect" });
+  assert.equal(opaqueRedirect.ok, false);
+  assert.match(opaqueRedirect.error, /redirect refused/);
+});
+
+test("Slack invalid response type neither installs cooldown nor consumes an ACK (Q-09)", async () => {
+  let calls = 0;
+  let cancelCalls = 0;
+  let ackReads = 0;
+  let retryAfterReads = 0;
+  const responses = [
+    {
+      ok: false, status: 429, type: "opaque",
+      headers: { get() { retryAfterReads++; return "60"; } },
+      body: { cancel() { cancelCalls++; } },
+    },
+    {
+      ok: true, status: 200, type: "error",
+      body: { cancel() { cancelCalls++; }, getReader() { ackReads++; throw new Error("bad read"); } },
+    },
+    new Response("ok"),
+  ];
+  const sink = createSlackSink(url, { fetchFn: async () => responses[calls++] }).data;
+  for (let i = 0; i < 2; i++) {
+    const result = await sink.send(event);
+    assert.equal(result.ok, false);
+    assert.match(result.error, /malformed response/);
+    assert.notEqual(result.deferred, true);
+  }
+  assert.equal((await sink.send(event)).ok, true);
+  assert.equal(calls, 3);
+  assert.equal(cancelCalls, 2);
+  assert.equal(ackReads, 0);
+  assert.equal(retryAfterReads, 0);
+});

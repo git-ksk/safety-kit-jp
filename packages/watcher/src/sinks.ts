@@ -779,7 +779,7 @@ async function postToSink(
   // status 500 from an injected fetch) must never count as delivered:
   // that would drop the alert instead of retrying it. Lightweight
   // injected responses may omit redirected/type.
-  let meta: { ok: boolean; status: number; redirected: boolean; type: string } | undefined;
+  let meta: { ok: boolean; status: number; redirected: boolean; type: Response["type"] | undefined } | undefined;
   if (typeof res === "object" && res !== null) {
     try {
       const { ok, status, redirected, type } = res as Partial<Response>;
@@ -791,9 +791,14 @@ async function postToSink(
         (status === 0 || (status >= 100 && status <= 599)) &&
         ok === (status >= 200 && status < 300) &&
         (redirected === undefined || typeof redirected === "boolean") &&
-        (type === undefined || typeof type === "string")
+        // Only the unobservable Fetch response types use status 0.
+        // Otherwise a bogus type could confirm delivery or set a cooldown.
+        (type === undefined ||
+          (status === 0
+            ? type === "error" || type === "opaque" || type === "opaqueredirect"
+            : type === "basic" || type === "cors" || type === "default"))
       ) {
-        meta = { ok, status, redirected: redirected ?? false, type: type ?? "" };
+        meta = { ok, status, redirected: redirected ?? false, type };
       }
     } catch {
       meta = undefined;
