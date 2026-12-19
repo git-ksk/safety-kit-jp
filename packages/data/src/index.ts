@@ -193,7 +193,7 @@ export function getDataDir(): string {
  * column, overlay text, or manifest attribution to terminals
  * (Q-09 slices 53-56).
  */
-const DISALLOWED_TEXT_CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/u;
+const DISALLOWED_TEXT_CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u206a-\u206f\ufff9-\ufffb\ufeff]/u;
 function hasDisallowedTextControl(v: unknown): boolean {
   return typeof v === "string" && DISALLOWED_TEXT_CONTROL.test(v);
 }

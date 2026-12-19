@@ -1897,7 +1897,7 @@ export async function main(
     // omitting it would let a tsunami warning hide behind a quiet
     // shaking report, and "no mention" must not read as "no tsunami".
     for (const q of res.data) {
-      const displayName = q.hypocenterName && !/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/.test(q.hypocenterName)
+      const displayName = q.hypocenterName && !/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2060-\u2064\u2066-\u2069\u206a-\u206f\ufff9-\ufffb\ufeff]/.test(q.hypocenterName)
         ? q.hypocenterName : "";
       const issueLabel = q.issueType ? issueLabels[q.issueType] : undefined;
       const tsunamiLabel =
