@@ -16,21 +16,51 @@ const NAMED: Record<string, string> = {
   lt: "<", gt: ">", quot: '"', apos: "'", amp: "&",
 };
 
+function isValidXmlChar(cp: number): boolean {
+  return cp === 0x9 || cp === 0xa || cp === 0xd ||
+    (cp >= 0x20 && cp <= 0xd7ff) ||
+    (cp >= 0xe000 && cp <= 0xfffd) ||
+    (cp >= 0x10000 && cp <= 0x10ffff);
+}
+
 function decodeText(value: string): string {
   return value.replace(
     /&#x([0-9a-fA-F]+);|&#(\d+);|&(lt|gt|quot|apos|amp);/g,
     (_m, hex: string | undefined, dec: string | undefined, name: string | undefined) => {
       if (name !== undefined) return NAMED[name];
       const cp = parseInt(hex ?? dec!, hex !== undefined ? 16 : 10);
-      const validXmlChar =
-        cp === 0x9 || cp === 0xa || cp === 0xd ||
-        (cp >= 0x20 && cp <= 0xd7ff) ||
-        (cp >= 0xe000 && cp <= 0xfffd) ||
-        (cp >= 0x10000 && cp <= 0x10ffff);
-      if (!validXmlChar) {
+      if (!isValidXmlChar(cp)) {
         throw new InvalidXmlCharacterReferenceError("invalid numeric character reference");
       }
       return String.fromCodePoint(cp);
+    },
+  );
+}
+
+/**
+ * Reject every character/entity reference XML 1.0 does not permit in
+ * a DTD-free document: undeclared entities, bare ampersands, and
+ * numeric references outside the XML character range, wherever they
+ * appear (text, attributes, or fields the caller never reads).
+ * Comments, processing instructions, and CDATA sections are literal
+ * text, so references there are not references at all and stay
+ * accepted. Throws InvalidXmlCharacterReferenceError, the same
+ * error parseBulletinXml has always raised for these inputs.
+ */
+export function validateXmlCharacterReferences(xml: string): void {
+  xml.replace(
+    /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|&#x([0-9a-fA-F]+);|&#(\d+);|&(?!(?:lt|gt|quot|apos|amp);)/gu,
+    (part, hex: string | undefined, dec: string | undefined) => {
+      if (part === "&") {
+        throw new InvalidXmlCharacterReferenceError("Invalid XML character reference");
+      }
+      if (hex !== undefined || dec !== undefined) {
+        const cp = parseInt(hex ?? dec!, hex !== undefined ? 16 : 10);
+        if (!isValidXmlChar(cp)) {
+          throw new InvalidXmlCharacterReferenceError("invalid numeric character reference");
+        }
+      }
+      return part;
     },
   );
 }
@@ -55,12 +85,10 @@ function decodeXmlCharacterReferences<T>(value: T): T {
  * CDATA-looking text). Reject undeclared entities before text is joined.
  */
 export function parseBulletinXml(parser: { parse(xml: string): any }, xml: string) {
+  validateXmlCharacterReferences(xml);
   const protectedXml = xml.replace(
-    /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|&(?!(?:#x[0-9a-fA-F]+|#\d+|lt|gt|quot|apos|amp);)/gu,
-    part => {
-      if (part === "&") throw new InvalidXmlCharacterReferenceError("Invalid XML character reference");
-      return part.startsWith("<![CDATA[") ? part.replaceAll("&", "&amp;") : part;
-    },
+    /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>/gu,
+    part => part.startsWith("<![CDATA[") ? part.replaceAll("&", "&amp;") : part,
   );
   return decodeXmlCharacterReferences(parser.parse(protectedXml));
 }

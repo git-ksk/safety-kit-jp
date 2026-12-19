@@ -421,6 +421,54 @@ test("numeric character references: out of range is parse error, no double decod
   assert.equal(okRes.data.candidates[0].title, "神奈川県横浜市西区");
 });
 
+test("undeclared entities and invalid references fail closed anywhere; CDATA stays literal", async () => {
+  const good = csisXml(5, [
+    { address: "神奈川県/横浜市/西区", lon: 139.62, lat: 35.46 },
+  ]);
+  const rejected = {
+    // In a read field: previously accepted as literal title text.
+    address: csisXml(5, [
+      { address: "神奈川県/横浜市&foo;区", lon: 139.62, lat: 35.46 },
+    ]),
+    // In fields/attributes this parser never reads.
+    query: good.replace("<query>q</query>", "<query>&#0;</query>"),
+    attributeEntity: good.replace("<candidate>", '<candidate x="&foo;">'),
+    attributeNumeric: good.replace("<candidate>", '<candidate x="&#xD800;">'),
+  };
+  for (const [name, xml] of Object.entries(rejected)) {
+    const res = parseGeocodeResponse(xml, "神奈川県横浜市西区", CSIS_GEOCODING_HOME_URL);
+    assert.equal(res.ok, false, name);
+    assert.equal(res.error.kind, "parse", name);
+  }
+  // Official literal forms still parse as before: CDATA and comment
+  // content is not a reference, and a named reference still decodes.
+  const cdata = parseGeocodeResponse(
+    csisXml(5, [{ address: "<![CDATA[神奈川県/横浜市&foo;区]]>", lon: 139.62, lat: 35.46 }]),
+    "神奈川県横浜市",
+    CSIS_GEOCODING_HOME_URL,
+  );
+  assert.equal(cdata.ok, true);
+  assert.equal(cdata.data.candidates[0].title, "神奈川県横浜市&foo;区");
+  const comment = parseGeocodeResponse(
+    good.replace("<geodetic>", "<!-- &foo; &#0; --><geodetic>"),
+    "神奈川県横浜市西区",
+    CSIS_GEOCODING_HOME_URL,
+  );
+  assert.equal(comment.ok, true);
+  assert.equal(comment.data.candidates[0].title, "神奈川県横浜市西区");
+  // Caller behavior after rejection: geocodeAddress reports the same
+  // parse error (no candidate adopted), and a later normal response
+  // through the same caller still succeeds.
+  const bodies = [rejected.address, good];
+  const fetchFn = async () => new Response(bodies.shift(), { status: 200 });
+  const bad = await geocodeAddress("神奈川県横浜市西区", { fetchFn });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.error.kind, "parse");
+  const after = await geocodeAddress("神奈川県横浜市西区", { fetchFn });
+  assert.equal(after.ok, true);
+  assert.equal(after.data.candidates[0].title, "神奈川県横浜市西区");
+});
+
 test("geocodeAddress rejects a non-function fetchFn as invalid-input", async () => {
   for (const fetchFn of ["fetch", 42, null, {}]) {
     const res = await geocodeAddress("神奈川県横浜市西区高島2丁目16-1", { fetchFn });

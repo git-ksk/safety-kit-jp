@@ -9,6 +9,7 @@ import {
   type Result,
   type SourceInfo,
 } from "./types.js";
+import { validateXmlCharacterReferences } from "./xml-text.js";
 
 /**
  * Address geocoding via the CSIS Simple Geocoding experiment
@@ -431,6 +432,11 @@ function parseGeocodeResponseInner(
   let document: XmlNode[];
   try {
     if (XMLValidator.validate(xmlText) !== true) return invalidXml();
+    // DTDs are rejected above, so an undeclared entity or an
+    // out-of-range numeric reference is malformed wherever it sits,
+    // including the echoed <query>, ignored attributes, and fields
+    // this parser never reads. CDATA/comment text stays literal.
+    validateXmlCharacterReferences(xmlText);
     document = csisParser.parse(xmlText) as XmlNode[];
   } catch {
     // The parser's own limits can reject XML after syntax validation.
