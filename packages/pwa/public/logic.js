@@ -1981,14 +1981,27 @@ function hasDisallowedTextControl(v) {
   return typeof v === "string" && /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(v);
 }
 
-function assertManifestText(manifest, plan) {
+// Shared by build, display, download and saved-bundle validation.
+export function manifestTextProblem(manifest) {
   const source = manifest?.source;
   const fields = [
     source?.name, source?.publicPageUrl, source?.attribution,
     source?.emergencyCsvUrl, source?.shelterCsvUrl, source?.licenseNote,
     manifest?.retrievedAt, manifest?.rowFormat,
   ];
-  if (fields.some(hasDisallowedTextControl)) {
+  if (fields.some((v) => v !== undefined && typeof v !== "string")) return "type";
+  if (fields.some(hasDisallowedTextControl)) return "control";
+  return null;
+}
+
+function assertManifestText(manifest, plan) {
+  const problem = manifestTextProblem(manifest);
+  if (problem === "type") {
+    throw new Error(
+      "'" + plan.manifest + "' の出典または取得日などの文字列が不正です（保存済みデータは置き換えません）",
+    );
+  }
+  if (problem === "control") {
     throw new Error(
       `${plan.manifest} の出典または取得日に制御文字が含まれているため読み取れませんでした（保存済みデータは置き換えません）`,
     );

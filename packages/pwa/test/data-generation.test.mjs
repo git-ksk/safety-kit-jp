@@ -9,6 +9,8 @@ import {
   readBoundedResponseBytes,
   fetchValidatedPrefecture,
   refreshPlan,
+  saveRefreshedPrefecture,
+  selectSavedPrefecture,
   savedPrefecturePaths,
 } from "../public/logic.js";
 
@@ -75,6 +77,39 @@ test("control characters in manifest attribution fail closed (Q-09 slice 56)", a
     "data/v2/14.json": json(prefFile(2)),
   });
   assert.equal((await fetchValidatedPrefecture(pref, okFetch.fetchFn)).plan.generation, "v2");
+});
+
+test("non-string manifest text cannot display or overwrite a valid saved copy", async () => {
+  const goodManifest = manifest(2);
+  goodManifest.source.attribution = "出典\t加工\r\n明記";
+  const goodFetch = stubFetch({
+    "data/v2/manifest.json": json(goodManifest),
+    "data/v2/14.json": json(prefFile(2)),
+  });
+  const good = await fetchValidatedPrefecture(pref, goodFetch.fetchFn);
+  const saved = new Map();
+  const cache = { async put(path, response) { saved.set(path, response); } };
+  await saveRefreshedPrefecture(cache, pref, good);
+  const before = [...saved];
+  for (const source of [
+    { attribution: ["文字列ではない出典"] },
+    { attribution: "正常な出典", licenseNote: null },
+  ]) {
+    const malformed = { ...goodManifest, source };
+    const badFetch = stubFetch({ "data/v2/manifest.json": json(malformed) });
+    await assert.rejects(fetchDataManifest(badFetch.fetchFn), /文字列が不正/);
+    await assert.rejects(fetchValidatedPrefecture(pref, badFetch.fetchFn), /文字列が不正/);
+    assert.deepEqual(badFetch.urls, ["data/v2/manifest.json", "data/v2/manifest.json"]);
+    await assert.rejects(
+      saveRefreshedPrefecture(cache, pref, { ...good, manifest: malformed }),
+      /文字列が不正/,
+    );
+  }
+  assert.deepEqual([...saved], before, "the invalid candidate never reached cache.put");
+  const reopened = await selectSavedPrefecture(pref, async (path) => saved.get(path)?.clone());
+  assert.equal(reopened.state, "saved");
+  assert.equal(reopened.data.retrievedAt, retrievedAt);
+  assert.equal(reopened.data.records[0].name, v2Row[1]);
 });
 
 test("v2 generation present: manifest and prefecture both come from data/v2/", async () => {

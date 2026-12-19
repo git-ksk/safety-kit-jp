@@ -375,11 +375,13 @@ export function searchShelters(
       hasDisallowedTextControl(source.name) ||
       hasDisallowedTextControl(source.url) ||
       hasDisallowedTextControl(source.retrievedAt) ||
-      Number.isNaN(Date.parse(source.retrievedAt))
+      Number.isNaN(Date.parse(source.retrievedAt)) ||
+      (source.publishedAt !== undefined &&
+        (typeof source.publishedAt !== "string" || hasDisallowedTextControl(source.publishedAt)))
     ) {
       return err(
         "invalid-input",
-        `${field} needs a non-empty name, an http(s) url and a valid retrievedAt date`,
+        `${field} needs a non-empty name, an http(s) url, a valid retrievedAt date and well-formed optional publishedAt text`,
       );
     }
     return null;

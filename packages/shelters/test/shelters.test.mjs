@@ -223,6 +223,8 @@ test("control characters in injected records/sources are invalid-input (Q-09 sli
   for (const badSource of [
     { ...good, name: "出典\u001b[2K" },
     { ...good, url: "https://example.invalid/\u0007" },
+    { ...good, publishedAt: "2026-12-01\u007f" },
+    { ...good, publishedAt: ["2026-12-01"] },
   ]) {
     const res = searchShelters({ ...base, records, recordsSource: badSource });
     assert.equal(res.ok, false);
@@ -231,6 +233,16 @@ test("control characters in injected records/sources are invalid-input (Q-09 sli
       ...base, records, petStatusRecords: [], petStatusSource: badSource,
     });
     assert.equal(pet.ok, false);
+    assert.equal(pet.error.kind, "invalid-input");
+  }
+  for (const source of [good, { ...good, publishedAt: "2026-12-01" }]) {
+    const res = searchShelters({
+      ...base, records, recordsSource: source,
+      petStatusRecords: [], petStatusSource: source,
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.source.publishedAt, source.publishedAt);
+    assert.equal(res.data.petSource.publishedAt, source.publishedAt);
   }
   // Tab/newline condition text stays valid, exactly as before.
   const okRes = searchShelters({

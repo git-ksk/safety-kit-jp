@@ -1051,6 +1051,13 @@ test("control characters in pending event text fail closed (Q-09 slice 59)", () 
     TypeError,
   );
   assert.match(formatEventMessage(event), /大雨警報/);
+  for (const invalid of [
+    { occurredAt: "不明\u0000" },
+    { places: ["登録地点\u0000"] },
+    { places: ["登録\n地点"] },
+  ]) assert.throws(() => formatEventMessage({ ...event, ...invalid }), TypeError);
+  assert.match(formatEventMessage({ ...event, places: ["登録地点"], body: "注意\r\n\t補足" }),
+    /注意\r\n\t補足[\s\S]*登録地点: 登録地点/);
 });
 
 test("control characters in warning snapshot/config fail closed (Q-09 slice 60)", () => {
@@ -2178,6 +2185,100 @@ test("Q-01 slice 60: malformed warning elements fail only the warning source", a
   });
   assert.deepEqual(outcome.failedSources, []);
   assert.deepEqual(outcome.events.map((e) => e.kind), ["warning-new"]);
+});
+
+test("Q-09: rejecting invalid warning text leaves a writable snapshot and allows the next poll", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "skj-warning-text-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "state.json");
+  const prev = snapshotState([heavyRain], [quake1], new Date("2026-12-09T00:01:00Z"));
+  const settings = { sinks: [], log: () => {}, now: at("2026-12-09T01:10:00Z") };
+  const invalid = await pollOnce({
+    ...settings, prev,
+    fetchWarnings: okWarnings([{ ...strongWind, status: "発表\u0000" }]),
+    fetchQuakes: okQuakes([quake2, quake1]),
+  });
+  assert.deepEqual(invalid.failedSources, ["warnings"]);
+  assert.deepEqual(invalid.events.map((e) => e.kind), ["quake-new"]);
+  assert.deepEqual(invalid.nextState.warnings, prev.warnings);
+  assert.equal((await saveStateFile(path, invalid.nextState)).ok, true);
+  const restored = await loadStateFile(path);
+  assert.equal(restored.ok, true);
+  const good = await pollOnce({
+    ...settings, prev: restored.data, now: at("2026-12-09T01:12:00Z"),
+    fetchWarnings: async () => {
+      const publication = "2026-12-09T01:11:00Z";
+      const result = await okWarnings([heavyRain, { ...strongWind, status: "発表\r\n\t補足" }])();
+      return { ...result, data: { ...result.data, reportDateTime: publication, controlDateTime: publication },
+        source: { ...result.source, publishedAt: publication } };
+    },
+    fetchQuakes: okQuakes([quake2, quake1]),
+  });
+  assert.deepEqual(good.failedSources, []);
+  assert.deepEqual(good.events.map((e) => e.kind), ["warning-new"]);
+  assert.match(good.events[0].body, /発表\r\n\t補足/);
+  assert.equal((await saveStateFile(path, good.nextState)).ok, true);
+});
+
+test("Q-09: invalid warning config and sink names are refused before fetch", async () => {
+  for (const config of [{ area: "神奈川\u0000" }, { municipality: "横浜\u0000" }]) {
+    assert.throws(() => normalizeWatchConfig(config), TypeError);
+  }
+  let fetched = 0;
+  for (const extra of [
+    { area: "神奈川\u0000" }, { municipality: "横浜\u0000" },
+    { sinks: [{ name: "fixture\u0000", send: async () => { assert.fail("unexpected send"); } }] },
+  ]) {
+    const prev = snapshotState([heavyRain], [quake1]);
+    const outcome = await pollOnce({
+      prev, sinks: [], log: () => {},
+      fetchWarnings: async () => { fetched++; return okWarnings([heavyRain])(); },
+      ...extra,
+    });
+    assert.equal(outcome.status, "fetch-failed");
+    assert.equal(outcome.nextState, prev);
+  }
+  assert.equal(fetched, 0);
+});
+
+test("Q-09: an opaque quake identity survives failed delivery, persistence and retry", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "skj-quake-identity-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const statePath = join(dir, "state.json");
+  const quake = { ...quake2, hypocenterName: "非表示\u0000地域" };
+  const delivered = [];
+  let available = false;
+  const sink = {
+    name: "fixture",
+    send: async (event) => {
+      if (!available) return { ok: false, error: "offline" };
+      delivered.push({ key: event.key, display: formatEventMessage(event) });
+      return { ok: true };
+    },
+  };
+  const settings = {
+    sinks: [sink], log: () => {}, fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([quake, quake1]),
+  };
+  const first = await pollOnce({
+    ...settings, prev: snapshotState([heavyRain], [quake1]),
+    now: at("2026-12-09T01:00:00Z"),
+  });
+  const [entry] = first.nextState.pending;
+  assert.ok(entry.event.key.startsWith(quakeKey(quake)));
+  assert.equal((await saveStateFile(statePath, first.nextState)).ok, true);
+  const loaded = await loadStateFile(statePath);
+  assert.equal(loaded.ok, true);
+  available = true;
+  const second = await pollOnce({
+    ...settings, prev: loaded.data, now: at("2026-12-09T01:01:00Z"),
+  });
+  assert.deepEqual(second.events, []);
+  assert.equal(second.pendingNotifications, 0);
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0].key, entry.event.key);
+  assert.doesNotMatch(delivered[0].display, /非表示|地域|\u0000/);
+  assert.match(delivered[0].display, /震度4|津波/);
 });
 
 test("Q-01 slice 61: diffState/snapshotState refuse malformed warning/quake entries", () => {
@@ -8728,6 +8829,45 @@ test("Q-01: an identity-unverified aggregate holds an old pending clearance", as
   assert.deepEqual(delivered, []);
 });
 
+test("Q-09: invalid attribution does not discard a typed bulletin hold across restart", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "skj-warning-hold-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "state.json");
+  const { sink, delivered, kanagawa, state } = await b2QueuedClear();
+  const seen = "2026-12-14T03:00:00.000Z";
+  const bad = (code, kind = "parse") => async () => ({
+    ok: false, error: { kind, code, message: "diagnostic\u0000" },
+    source: { ...warnSource, name: "invalid\u0000 attribution" },
+  });
+  const rejected = await b2Cycle(state, sink, [], "12", {
+    ...kanagawa, now: at(seen), fetchWarnings: bad("warnings-identity-unverified"),
+    fetchTsunami: bad("tsunami-unused-head-field"),
+    fetchTyphoons: bad("typhoon-identity-unverified"),
+    fetchQuakes: failFetch(), fetchShortHeavyRain: undefined, fetchVolcano: undefined,
+  });
+  assert.equal(rejected.nextState.warningsUnknownOrderObservedAt, seen);
+  assert.equal(rejected.nextState.tsunamiUnknownOrderObservedAt, seen);
+  assert.equal(rejected.nextState.typhoonUnknownOrderObservedAt, seen);
+  assert.doesNotMatch(rejected.errors.join("\n"), /diagnostic|invalid.*attribution|\u0000/);
+  assert.equal((await saveStateFile(path, rejected.nextState)).ok, true);
+  const restored = await loadStateFile(path);
+  assert.equal(restored.ok, true);
+  const old = await b2Cycle(restored.data, sink, [], "11", {
+    ...kanagawa, now: at("2026-12-14T03:01:00.000Z"),
+  });
+  assert.equal(old.warningsClearanceUnconfirmed, true);
+  assert.deepEqual(delivered, []);
+
+  const ordinaryFailure = await b2Cycle(state, sink, [], "12", {
+    ...kanagawa, now: at(seen), fetchWarnings: bad("tsunami-identity-unverified"),
+    fetchTsunami: bad("tsunami-identity-unverified", "network"),
+    fetchTyphoons: bad("typhoon-unused-head-field"),
+  });
+  assert.equal(ordinaryFailure.nextState.warningsUnknownOrderObservedAt, undefined);
+  assert.equal(ordinaryFailure.nextState.tsunamiUnknownOrderObservedAt, undefined);
+  assert.equal(ordinaryFailure.nextState.typhoonUnknownOrderObservedAt, undefined);
+});
+
 test("Q-01/Q-09: unverified bulletin content cannot release a pending clearance after restart", async () => {
   const xml = await readFile(new URL("../../core/test/fixtures/warning-bulletin.xml", import.meta.url), "utf8");
   const url = "https://example.invalid/bulletin.xml";
@@ -9426,6 +9566,78 @@ const b2TsunamiMixed = (hour) =>
 const stampedTsunami = (data) => async () => ({
   ok: true, data, source: { ...tsunamiSource, publishedAt: data.bulletin?.reportDateTime },
 });
+test("Q-09: malformed tsunami display text isolates the source and conservatively holds stale clear", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "skj-tsunami-text-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "state.json");
+  const { sink, delivered } = b2Sink();
+  const initial = await b2TsunamiCycle(null, sink, b2TsunamiActive("10"), "01", {
+    fetchQuakes: okQuakes([quake1]),
+  });
+  const bad = b2TsunamiActive("11");
+  bad.bulletin.headlineText = "津波警報\u0000";
+  const preview = await b2TsunamiCycle(initial.nextState, sink, stampedTsunami(bad), "03", {
+    dryRun: true, fetchQuakes: okQuakes([quake2, quake1]),
+  });
+  assert.equal(preview.nextState, initial.nextState);
+  assert.deepEqual(preview.failedSources, ["tsunami"]);
+  assert.deepEqual(preview.events.map((event) => event.kind), ["quake-new"]);
+  assert.deepEqual(delivered, []);
+  const rejected = await b2TsunamiCycle(initial.nextState, sink, stampedTsunami(bad), "03", {
+    fetchQuakes: okQuakes([quake2, quake1]),
+  });
+  assert.deepEqual(rejected.failedSources, ["tsunami"]);
+  assert.deepEqual(rejected.nextState.tsunami, initial.nextState.tsunami);
+  assert.equal(rejected.nextState.tsunamiUnknownOrderObservedAt, "2026-12-15T03:05:00.000Z");
+  assert.equal((await saveStateFile(path, rejected.nextState)).ok, true);
+  const restored = await loadStateFile(path);
+  assert.equal(restored.ok, true);
+  const olderClear = await b2TsunamiCycle(restored.data, sink, stampedTsunami(b2TsunamiCleared("11")), "04", {
+    fetchQuakes: okQuakes([quake2, quake1]),
+  });
+  assert.equal(olderClear.tsunamiState, undefined);
+  assert.deepEqual(olderClear.events, []);
+  const good = b2TsunamiCleared("13");
+  good.bulletin.headlineText = "解除しました\r\n\t補足";
+  const accepted = await b2TsunamiCycle(olderClear.nextState, sink, stampedTsunami(good), "06", {
+    fetchQuakes: okQuakes([quake2, quake1]),
+  });
+  assert.deepEqual(accepted.failedSources, []);
+  assert.equal(accepted.nextState.tsunamiUnknownOrderObservedAt, undefined);
+  assert.equal(accepted.tsunamiState, "cleared");
+  assert.deepEqual(accepted.events.map((event) => event.kind), ["tsunami"]);
+  assert.match(accepted.events[0].title, /解除: 津波警報・注意報/);
+  assert.match(accepted.events[0].body, /解除しました\r\n\t補足/);
+  assert.equal((await saveStateFile(path, accepted.nextState)).ok, true);
+});
+
+test("Q-09: previously well-shaped tsunami attribution can hold an older clear without being exposed", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "skj-tsunami-attribution-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "state.json");
+  const { sink, delivered } = b2Sink();
+  const initial = await b2TsunamiCycle(null, sink, stampedTsunami(b2TsunamiActive("10")), "01");
+  const newer = await stampedTsunami(b2TsunamiActive("12"))();
+  const malformedName = "信頼できない出典\u0000";
+  const rejected = await b2TsunamiCycle(initial.nextState, sink,
+    async () => ({ ...newer, source: { ...newer.source, name: malformedName } }), "03");
+  assert.deepEqual(rejected.failedSources, ["tsunami"]);
+  assert.equal(rejected.nextState.tsunamiUnknownOrderObservedAt, "2026-12-15T03:05:00.000Z");
+  assert.deepEqual(rejected.nextState.tsunami, initial.nextState.tsunami);
+  assert.doesNotMatch(JSON.stringify(rejected), /信頼できない出典/);
+  assert.equal((await saveStateFile(path, rejected.nextState)).ok, true);
+  const restored = await loadStateFile(path);
+  assert.equal(restored.ok, true);
+  const olderClear = await b2TsunamiCycle(restored.data, sink, stampedTsunami(b2TsunamiCleared("11")), "04");
+  assert.equal(olderClear.tsunamiState, undefined);
+  assert.deepEqual(delivered, []);
+
+  const invalidShape = await b2TsunamiCycle(initial.nextState, sink,
+    async () => ({ ...newer, source: { ...newer.source, name: malformedName, retrievedAt: "not a date" } }), "03");
+  assert.deepEqual(invalidShape.failedSources, ["tsunami"]);
+  assert.equal(invalidShape.nextState.tsunamiUnknownOrderObservedAt, undefined);
+});
+
 test("Q-01: rejected tsunami bulletin survives restart and stops replay of a pending clear", async () => {
   const { sink, delivered } = b2Sink();
   const initial = await b2TsunamiCycle(null, sink, b2TsunamiActive("10"), "01");

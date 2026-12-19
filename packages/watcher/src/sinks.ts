@@ -11,6 +11,7 @@ import {
   type SourceInfo,
   type WarningLocale,
 } from "@safety-kit-jp/core";
+import { CONTROL_CHARS } from "./places.js";
 
 /**
  * Notification sinks for the push-relay watcher.
@@ -177,27 +178,32 @@ export const SHORT_DISCLAIMER =
  * appear in official bulletin text; a raw ESC must not reach a
  * terminal through a notification, log line, or restored pending
  * entry (Q-09 slices 58-59). Tab/LF/CR stay valid as before; log
- * formatting already neutralizes them so they cannot forge lines.
+ * cycle-summary formatting already neutralizes them.
  */
 export function hasDisallowedTextControl(v: unknown): boolean {
   return typeof v === "string" &&
     /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(v);
 }
 
-export function isValidAttribution(source: unknown): source is SourceInfo {
+/** Previously accepted shape, used only to retain a hold for rejected observations. */
+export function hasAttributionShape(source: unknown): source is SourceInfo {
   if (typeof source !== "object" || source === null) return false;
   const s = source as Partial<SourceInfo>;
-  const cleanText = (v: unknown): v is string =>
-    typeof v === "string" && !hasDisallowedTextControl(v);
   return (
-    cleanText(s.name) && s.name.trim().length > 0 &&
-    cleanText(s.url) && s.url.trim().length > 0 &&
-    cleanText(s.retrievedAt) &&
+    typeof s.name === "string" && s.name.trim().length > 0 &&
+    typeof s.url === "string" && s.url.trim().length > 0 &&
+    typeof s.retrievedAt === "string" &&
     Number.isFinite(Date.parse(s.retrievedAt)) &&
     (s.publishedAt === undefined ||
-      (cleanText(s.publishedAt) &&
+      (typeof s.publishedAt === "string" &&
         Number.isFinite(Date.parse(s.publishedAt))))
   );
+}
+
+export function isValidAttribution(source: unknown): source is SourceInfo {
+  return hasAttributionShape(source) &&
+    ![source.name, source.url, source.retrievedAt, source.publishedAt]
+      .some(hasDisallowedTextControl);
 }
 
 /**
@@ -359,6 +365,18 @@ function municipalityUnknownLine(
   );
 }
 
+/** Text written to a notification; place names have their existing stricter contract. */
+export function isValidNotificationText(event: Partial<WatchEvent>): boolean {
+  return typeof event.title === "string" && !hasDisallowedTextControl(event.title) &&
+    typeof event.body === "string" && !hasDisallowedTextControl(event.body) &&
+    (event.occurredAt === undefined ||
+      (typeof event.occurredAt === "string" && !hasDisallowedTextControl(event.occurredAt))) &&
+    (event.places === undefined || (Array.isArray(event.places) && event.places.length > 0 &&
+      Array.from(event.places).every(
+        (name) => typeof name === "string" && name.trim() !== "" && !CONTROL_CHARS.test(name),
+      )));
+}
+
 /**
  * Format one event as title, body, head (title + body) and tail
  * (places, time, source attribution, retrieved-at, disclaimer).
@@ -381,10 +399,7 @@ function formatEventMessageParts(
   // loudly instead. Events built by pollOnce/parseState always pass.
   if (
     typeof event !== "object" || event === null ||
-    typeof event.title !== "string" || typeof event.body !== "string" ||
-    hasDisallowedTextControl(event.title) ||
-    hasDisallowedTextControl(event.body) ||
-    !isValidAttribution(event.source)
+    !isValidNotificationText(event) || !isValidAttribution(event.source)
   ) {
     throw new TypeError(
       "event must have title, body and source {name, url, retrievedAt} " +
@@ -408,18 +423,6 @@ function formatEventMessageParts(
     throw new TypeError(
       "event.municipalityUnknown must be a non-empty reason string " +
         "on warning events when present",
-    );
-  }
-  if (
-    event.places !== undefined &&
-    (!Array.isArray(event.places) ||
-      event.places.length === 0 ||
-      !event.places.every(
-        (name) => typeof name === "string" && name.trim() !== "",
-      ))
-  ) {
-    throw new TypeError(
-      "event.places must be a non-empty array of place names when present",
     );
   }
   const labels = {

@@ -41,7 +41,9 @@ import {
   isNotificationUrgency,
   isValidSinkDestinationId,
   hasDisallowedTextControl,
+  isValidNotificationText,
   hasDuplicateSinkIdentity,
+  hasAttributionShape,
   isValidAttribution,
   isWarningMunicipalityReason,
   type NotificationSink,
@@ -985,7 +987,8 @@ export function normalizeWatchConfig(config: WatchConfig = {}): WatchConfig {
   }
   if (
     config.area !== undefined &&
-    (typeof config.area !== "string" || config.area.trim() === "")
+    (typeof config.area !== "string" || config.area.trim() === "" ||
+      hasDisallowedTextControl(config.area))
   ) {
     throw new TypeError(
       "area must be a non-empty string (omit it to watch nationwide)",
@@ -994,7 +997,7 @@ export function normalizeWatchConfig(config: WatchConfig = {}): WatchConfig {
   if (
     config.municipality !== undefined &&
     (typeof config.municipality !== "string" ||
-      config.municipality.trim() === "")
+      config.municipality.trim() === "" || hasDisallowedTextControl(config.municipality))
   ) {
     throw new TypeError(
       "municipality must be a non-empty string (omit it to watch nationwide)",
@@ -1254,19 +1257,22 @@ function isDenseList(value: unknown, predicate: (item: unknown) => boolean): boo
  * guarantee this shape; a hand-built or injected list that does not
  * carry it must not crash the cycle in warningKey/quakeKey, snapshot
  * under a fabricated blank identity ("|" / "undefined|..."), or
- * notify a nameless warning / "地震: undefined". Only the type
- * contract is enforced: unknown status wording, unparsed
+ * notify a nameless warning / "地震: undefined". Persisted and
+ * rendered warning fields also exclude forbidden controls while
+ * preserving ordinary multiline text. Unknown status wording, unparsed
  * announcedAt strings, an unrecognized tsunami string (reads as
  * unknown, never "None"), a finite non-standard maxScale (fails
  * upward in urgencyForQuake) and either time format (core emits
  * YYYY/MM/DD HH:MM:SS, hand-built callers may emit ISO-ish strings)
  * all still pass.
  */
-function isWarningItemList(value: unknown): value is WarningItem[] {
+function isWarningItemList(value: unknown, checkText = true): value is WarningItem[] {
   return isDenseList(value, (v) => {
     if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
     const item = v as Partial<WarningItem>;
-    return typeof item.kindName === "string" && item.kindName.trim() !== "" &&
+    return (!checkText || ![item.kindName, item.areaName, item.kindCode, item.areaCode, item.status, item.announcedAt]
+      .some(hasDisallowedTextControl)) &&
+      typeof item.kindName === "string" && item.kindName.trim() !== "" &&
       typeof item.areaName === "string" && item.areaName.trim() !== "" &&
       (item.kindCode === undefined || (typeof item.kindCode === "string" && item.kindCode.trim() !== "")) &&
       (item.areaCode === undefined || (typeof item.areaCode === "string" && item.areaCode.trim() !== "")) &&
@@ -1288,6 +1294,7 @@ function isQuakeList(value: unknown): value is Quake[] {
     const optFinite = (x: unknown): boolean =>
       x === undefined || (typeof x === "number" && Number.isFinite(x));
     return typeof q.time === "string" && q.time.trim() !== "" &&
+      !hasDisallowedTextControl(q.time) && !hasDisallowedTextControl(q.maxScaleLabel) &&
       (Number.isFinite(q.maxScale) ||
         q.maxScale === undefined || Number.isNaN(q.maxScale)) &&
       typeof q.maxScaleLabel === "string" && q.maxScaleLabel.trim() !== "" &&
@@ -2027,13 +2034,13 @@ function snapshotTsunami(data: TsunamiData): TsunamiSnapshotEntry {
  * global state is checked against globalState/filteredState
  * instead of being re-derived from the subset.
  */
-function isTsunamiData(d: unknown): d is TsunamiData {
+function isTsunamiData(d: unknown, checkText = true): d is TsunamiData {
   if (typeof d !== "object" || d === null || Array.isArray(d)) return false;
   const data = d as Partial<TsunamiData>;
   const isDate = (v: unknown): boolean =>
-    typeof v === "string" && Number.isFinite(Date.parse(v));
+    typeof v === "string" && (!checkText || !hasDisallowedTextControl(v)) && Number.isFinite(Date.parse(v));
   const isOptString = (v: unknown): boolean =>
-    v === undefined || typeof v === "string";
+    v === undefined || (typeof v === "string" && (!checkText || !hasDisallowedTextControl(v)));
   const isOptBool = (v: unknown): boolean =>
     v === undefined || typeof v === "boolean";
   if (!TSUNAMI_STATES.includes(data.state as TsunamiState)) return false;
@@ -2116,7 +2123,7 @@ function isTsunamiData(d: unknown): d is TsunamiData {
   const b = data.bulletin;
   if (
     !b ||
-    typeof b.title !== "string" || b.title === "" ||
+    typeof b.title !== "string" || b.title === "" || (checkText && hasDisallowedTextControl(b.title)) ||
     b.status !== "通常" ||
     !["発表", "取消"].includes(b.infoType) ||
     (b.infoKindVersion !== undefined &&
@@ -2139,8 +2146,8 @@ function isTsunamiData(d: unknown): d is TsunamiData {
   const seenAreas = new Set<string>();
   for (const i of b.items) {
     if (
-      typeof i?.areaName !== "string" || i.areaName === "" ||
-      typeof i?.kindName !== "string" || i.kindName === "" ||
+      typeof i?.areaName !== "string" || i.areaName === "" || (checkText && hasDisallowedTextControl(i.areaName)) ||
+      typeof i?.kindName !== "string" || i.kindName === "" || (checkText && hasDisallowedTextControl(i.kindName)) ||
       !isOptString(i?.areaCode) ||
       !isOptString(i?.kindCode) ||
       !isOptString(i?.lastKindName) ||
@@ -2410,7 +2417,8 @@ lead.push(
 "対象縮小: 前回対象だった " +
 summarize(
 removed.map(
-(a) => a.areaName + "（前回: " + tsunamiGradeLabel(a.grade) + "）",
+(a) => (hasDisallowedTextControl(a.areaName) ? "名称不明" : a.areaName) +
+  "（前回: " + tsunamiGradeLabel(a.grade) + "）",
 ),
 ) +
 " は今回の電文に載っていません。載っていないことは解除の" +
@@ -2760,13 +2768,13 @@ function validTyphoonOrderExclusion(value: unknown, persisted = false): boolean 
     });
 }
 
-function isTyphoonsData(d: unknown): d is TyphoonsData {
+function isTyphoonsData(d: unknown, checkText = true): d is TyphoonsData {
   if (typeof d !== "object" || d === null || Array.isArray(d)) return false;
   const data = d as Partial<TyphoonsData>;
   const isDate = (v: unknown): boolean =>
-    typeof v === "string" && Number.isFinite(Date.parse(v));
+    typeof v === "string" && (!checkText || !hasDisallowedTextControl(v)) && Number.isFinite(Date.parse(v));
   const isOptString = (v: unknown): boolean =>
-    v === undefined || typeof v === "string";
+    v === undefined || (typeof v === "string" && (!checkText || !hasDisallowedTextControl(v)));
   const isOptBool = (v: unknown): boolean =>
     v === undefined || typeof v === "boolean";
   const isCount = (v: unknown): boolean =>
@@ -2833,7 +2841,7 @@ function isTyphoonsData(d: unknown): d is TyphoonsData {
       !b ||
       typeof b !== "object" ||
       typeof b.title !== "string" ||
-      b.title === "" ||
+      b.title === "" || (checkText && hasDisallowedTextControl(b.title)) ||
       b.status !== "通常" ||
       !["発表", "訂正"].includes(b.infoType) ||
       typeof b.ended !== "boolean" ||
@@ -2861,6 +2869,8 @@ function isTyphoonsData(d: unknown): d is TyphoonsData {
         typeof a !== "object" ||
         a === null ||
         !isDate(a.validTime) ||
+        (checkText && [a.cycloneClass, a.sizeClass, a.intensityClass, a.location,
+          a.movementDirection, a.movementDirectionCondition, a.movementSpeedCondition].some(hasDisallowedTextControl)) ||
         !Array.isArray(a.windAreas) ||
         (a.center !== undefined &&
           (typeof a.center !== "object" ||
@@ -5977,18 +5987,14 @@ export function parseState(text: string): Result<WatchState> {
         typeof event !== "object" ||
         !kinds.has(event.kind as string) ||
         typeof event.key !== "string" ||
-        typeof event.title !== "string" ||
-        typeof event.body !== "string" ||
+        !isValidNotificationText(event) ||
         // A restored pending entry is re-sent verbatim; control
-        // characters in its identity or text must fail closed here
-        // instead of reaching a sink on retry (Q-09 slice 59).
-        // lastError stays exempt: it is a diagnostic excerpt, never
-        // sent to a sink.
-        hasDisallowedTextControl(event.key) ||
-        hasDisallowedTextControl(event.title) ||
-        hasDisallowedTextControl(event.body) ||
-        hasDisallowedTextControl(event.occurredAt) ||
-        (event.occurredAt !== undefined && typeof event.occurredAt !== "string") ||
+        // characters in displayed text must fail closed here instead
+        // of reaching a sink on retry (Q-09 slice 59). The legacy
+        // quake identity can include a raw region label that the
+        // renderer deliberately excludes; keep that opaque key for
+        // matching, never as display text. lastError stays exempt.
+        (event.kind !== "quake-new" && hasDisallowedTextControl(event.key)) ||
         // Absent municipalityUnknown is a legacy event (or
         // municipality data was present); a present one must be a
         // non-empty reason on a warning event, fail-closed.
@@ -6001,17 +6007,6 @@ export function parseState(text: string): Result<WatchState> {
         // a present-but-invalid value is malformed, fail-closed.
         (event.urgency !== undefined &&
           !isNotificationUrgency(event.urgency)) ||
-        // Absent places is a legacy/no-places event; a present one
-        // must be a non-empty list of place names.
-        (event.places !== undefined &&
-          (!Array.isArray(event.places) ||
-            event.places.length === 0 ||
-            !event.places.every(
-              (name) =>
-                typeof name === "string" &&
-                name.trim() !== "" &&
-                !CONTROL_CHARS.test(name),
-            ))) ||
         !isValidAttribution(source)
       ) {
         return err("parse", `state file pending entry ${i} is malformed`);
@@ -6701,6 +6696,7 @@ function validatePollOptions(options: PollOptions): string | null {
       (s) =>
         typeof s !== "object" || s === null ||
         typeof s.name !== "string" || s.name.length === 0 ||
+        hasDisallowedTextControl(s.name) ||
         typeof s.send !== "function" ||
         (s.destinationId !== undefined &&
           !isValidSinkDestinationId(s.destinationId)) ||
@@ -6714,14 +6710,15 @@ function validatePollOptions(options: PollOptions): string | null {
   }
   if (
     options.area !== undefined &&
-    (typeof options.area !== "string" || options.area.trim() === "")
+    (typeof options.area !== "string" || options.area.trim() === "" ||
+      hasDisallowedTextControl(options.area))
   ) {
     return "area must be a non-empty string (omit it to watch nationwide)";
   }
   if (
     options.municipality !== undefined &&
     (typeof options.municipality !== "string" ||
-      options.municipality.trim() === "")
+      options.municipality.trim() === "" || hasDisallowedTextControl(options.municipality))
   ) {
     return "municipality must be a non-empty string (omit it to watch nationwide)";
   }
@@ -7051,7 +7048,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
       const e = r.error as { kind?: unknown; message?: unknown } | null;
       return (
         typeof e === "object" && e !== null &&
-        typeof e.message === "string" &&
+        typeof e.message === "string" && !hasDisallowedTextControl(e.message) &&
         // An error source, when present, is printed as attempted
         // attribution: garbage there is malformed too.
         (r.source === undefined || isValidAttribution(r.source))
@@ -7059,41 +7056,72 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     }
     return false;
   };
+  // Invalid attribution/diagnostic text is never echoed. A known
+  // parse rejection still tells us a newer bulletin was unreadable;
+  // do not lose the existing restart/ordering hold by dropping its code.
+  const rejectionCode = (raw: unknown, source: "warnings" | "tsunami" | "typhoon"): string | undefined => {
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+    const r = raw as { ok?: unknown; error?: unknown };
+    if (r.ok !== false || typeof r.error !== "object" || r.error === null || Array.isArray(r.error)) {
+      return undefined;
+    }
+    const e = r.error as { kind?: unknown; code?: unknown; message?: unknown };
+    if (e.kind !== "parse" || typeof e.message !== "string" || typeof e.code !== "string") return undefined;
+    return e.code === "jma-feed-identity-unverified" ||
+      e.code === source + "-identity-unverified" ||
+      (source !== "typhoon" && e.code === source + "-unused-head-field")
+      ? e.code : undefined;
+  };
   const warningsRaw = settledValue(warningsSettled, "warnings");
   const quakesRaw = settledValue(quakesSettled, "quakes");
   const tsunamiResRaw = settledValue(tsunamiSettled, "tsunami");
-  const validAreaList = (value: unknown): boolean =>
+  const validAreaList = (value: unknown, checkText: boolean): boolean =>
     value === undefined || isDenseList(value, (v) => {
       if (typeof v !== "object" || v === null) return false;
       const area = v as Partial<WarningArea>;
       return typeof area.name === "string" && area.name.trim() !== "" &&
-        (area.code === undefined || (typeof area.code === "string" && area.code.trim() !== ""));
+        (!checkText || !hasDisallowedTextControl(area.name)) &&
+        (area.code === undefined || (typeof area.code === "string" && area.code.trim() !== "" &&
+          (!checkText || !hasDisallowedTextControl(area.code))));
     });
-  const optionalFilter = (value: unknown, key: string): boolean =>
+  const optionalFilter = (value: unknown, key: string, checkText: boolean): boolean =>
     value === undefined || (typeof value === "object" && value !== null &&
       Array.isArray((value as Record<string, unknown>)[key]) &&
-      validAreaList((value as Record<string, unknown>)[key]));
-  const warningsRes: Result<WarningsData> = shapeOk(warningsRaw, (d) => {
+      validAreaList((value as Record<string, unknown>)[key], checkText));
+  const warningDataOk = (d: unknown, checkText = true): boolean => {
     const data = d as WarningsData | null;
-    return !!data && isWarningItemList(data.warnings) &&
+    return !!data && isWarningItemList(data.warnings, checkText) &&
       (data.reportDateTime === undefined ||
         (typeof data.reportDateTime === "string" &&
           Number.isFinite(Date.parse(data.reportDateTime)))) &&
       (data.municipalityUnavailableReason === undefined ||
         typeof data.municipalityUnavailableReason === "string") &&
-      (data.municipalityWarnings === undefined || isWarningItemList(data.municipalityWarnings)) &&
-      validAreaList(data.areas) && validAreaList(data.municipalities) &&
-      optionalFilter(data.areaFilter, "matchedAreas") &&
-      optionalFilter(data.municipalityFilter, "matchedMunicipalities") &&
+      (data.municipalityWarnings === undefined || isWarningItemList(data.municipalityWarnings, checkText)) &&
+      validAreaList(data.areas, checkText) && validAreaList(data.municipalities, checkText) &&
+      optionalFilter(data.areaFilter, "matchedAreas", checkText) &&
+      optionalFilter(data.municipalityFilter, "matchedMunicipalities", checkText) &&
       (data.municipalityFilter?.areaConstraint === undefined ||
         data.municipalityFilter.areaConstraint ===
           "prefecture-prefix-only");
-  })
+  };
+  // A structurally valid observation with forbidden display text is not
+  // a routine outage: keep the established identity hold so an older
+  // clean clearance cannot be interpreted as a confirmed transition.
+  const malformedBulletinCode = <T>(
+    raw: Result<T>,
+    source: "warnings" | "tsunami" | "typhoon",
+    legacyDataOk: (data: unknown) => boolean,
+  ): string | undefined =>
+    rejectionCode(raw, source) ??
+    (raw?.ok === true && legacyDataOk(raw.data) && hasAttributionShape(raw.source)
+      ? source + "-identity-unverified" : undefined);
+  const warningsRes: Result<WarningsData> = shapeOk(warningsRaw, warningDataOk)
     ? (warningsRaw as Result<WarningsData>)
     : err(
         "parse",
         "warnings fetcher returned a malformed Result; treating " +
           "warnings as unknown (not as no warnings)",
+        undefined, malformedBulletinCode(warningsRaw, "warnings", (d) => warningDataOk(d, false)),
       );
   const quakesRes: Result<Quake[]> = shapeOk(quakesRaw, isQuakeList)
     ? (quakesRaw as Result<Quake[]>)
@@ -7112,6 +7140,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         "parse",
         "tsunami fetcher returned a malformed Result; treating the " +
           "tsunami state as unknown (not as no tsunami)",
+        undefined, malformedBulletinCode(tsunamiResRaw, "tsunami", (d) => isTsunamiData(d, false)),
       );
   // Reject before both diffing and snapshotting, including identical
   // older reissues that would silently move the ordering fence back.
@@ -7139,6 +7168,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
             "parse",
             "typhoons fetcher returned a malformed Result; treating " +
               "the typhoon state as unknown (not as no typhoon)",
+            undefined, malformedBulletinCode(typhoonsResRaw, "typhoon", (d) => isTyphoonsData(d, false)),
           );
   const typhoonCheck: PollOutcome["typhoonCheck"] =
     typhoonsRes === null
@@ -8434,6 +8464,19 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     );
   }
 
+  // Source gates reject malformed bulletins before any snapshot
+  // advances. As a final invariant, never dispatch or persist an
+  // event whose text/identity the outbox could not read back.
+  let malformedEvent = false;
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i];
+    if (isValidNotificationText(event) && isValidAttribution(event.source) &&
+        (event.kind === "quake-new" || !hasDisallowedTextControl(event.key))) continue;
+    events.splice(i, 1);
+    malformedEvent = true;
+    errors.push("malformed notification was not sent or queued");
+  }
+
   // B2: assign each warning (slice 2), tsunami (slice 4) and
   // typhoon (slice 7)
   // transition this cycle a generation from its persisted
@@ -9274,7 +9317,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   }
 
   return {
-    status: failedSources.length > 0 ? "partial" : "ok",
+    status: failedSources.length > 0 || malformedEvent ? "partial" : "ok",
     failedSources,
     baseline: options.prev === null,
     events,

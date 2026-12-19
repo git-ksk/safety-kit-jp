@@ -178,6 +178,8 @@ test("loadManifest rejects control characters in manifest text (Q-09 slice 56)",
     { ...manifest.source, publicPageUrl: "https://example.invalid/\u0007" },
     { ...manifest.source, attribution: "出典\u007f" },
     { ...manifest.source, licenseNote: "注記\u0000" },
+    { ...manifest.source, attribution: ["文字列ではない出典"] },
+    { ...manifest.source, emergencyCsvUrl: null },
   ]) {
     const dir = dataDirWith({ "manifest.json": { ...manifest, source } });
     t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -191,7 +193,11 @@ test("loadManifest rejects control characters in manifest text (Q-09 slice 56)",
   const dir = dataDirWith({
     "manifest.json": {
       ...manifest,
-      source: { ...manifest.source, attribution: "出典\t加工\r\n明記" },
+      source: {
+        name: manifest.source.name,
+        publicPageUrl: manifest.source.publicPageUrl,
+        attribution: "出典\t加工\r\n明記",
+      },
     },
   });
   t.after(() => rmSync(dir, { recursive: true, force: true }));

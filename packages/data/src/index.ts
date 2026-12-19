@@ -197,6 +197,10 @@ function hasDisallowedTextControl(v: unknown): boolean {
   return typeof v === "string" && DISALLOWED_TEXT_CONTROL.test(v);
 }
 
+function invalidOptionalManifestText(v: unknown): boolean {
+  return v !== undefined && (typeof v !== "string" || hasDisallowedTextControl(v));
+}
+
 export function loadManifest(dataDir: string = getDataDir()): Result<DataManifest> {
   if (typeof dataDir !== "string" || dataDir.length === 0) {
     return err("invalid-input", "dataDir must be a non-empty string");
@@ -215,8 +219,8 @@ export function loadManifest(dataDir: string = getDataDir()): Result<DataManifes
     // part of the public contract, so a manifest without them is a
     // parse error, never an ok with an empty retrievedAt. Optional
     // source text fields stay optional (legacy manifests), but when
-    // present they must not carry control characters: the attribution
-    // is printed to terminals verbatim (Q-09 slice 56).
+    // present they must be strings without disallowed control characters:
+    // attribution is printed to terminals (Q-09 slice 56).
     if (
       typeof manifest !== "object" || manifest === null ||
       typeof manifest.source?.name !== "string" || !manifest.source.name ||
@@ -224,12 +228,12 @@ export function loadManifest(dataDir: string = getDataDir()): Result<DataManifes
       !manifest.source.publicPageUrl ||
       hasDisallowedTextControl(manifest.source?.name) ||
       hasDisallowedTextControl(manifest.source?.publicPageUrl) ||
-      hasDisallowedTextControl(manifest.source?.attribution) ||
-      hasDisallowedTextControl(manifest.source?.emergencyCsvUrl) ||
-      hasDisallowedTextControl(manifest.source?.shelterCsvUrl) ||
-      hasDisallowedTextControl(manifest.source?.licenseNote) ||
+      invalidOptionalManifestText(manifest.source?.attribution) ||
+      invalidOptionalManifestText(manifest.source?.emergencyCsvUrl) ||
+      invalidOptionalManifestText(manifest.source?.shelterCsvUrl) ||
+      invalidOptionalManifestText(manifest.source?.licenseNote) ||
       hasDisallowedTextControl(manifest.retrievedAt) ||
-      hasDisallowedTextControl(manifest.rowFormat) ||
+      invalidOptionalManifestText(manifest.rowFormat) ||
       typeof manifest.retrievedAt !== "string" ||
       Number.isNaN(Date.parse(manifest.retrievedAt)) ||
       (manifest.rowFormatVersion !== undefined &&
@@ -240,7 +244,7 @@ export function loadManifest(dataDir: string = getDataDir()): Result<DataManifes
         "parse",
         `manifest at ${path} lacks source.name, source.publicPageUrl, ` +
           `a valid retrievedAt date, or declares an unknown ` +
-          `rowFormatVersion (expected 1 or 2)`,
+          `rowFormatVersion (expected 1 or 2) or invalid manifest text`,
         bundledSource(path),
       );
     }
