@@ -2827,42 +2827,50 @@ export function selectGeocodeCandidate(query, candidates) {
  * throw a user-facing Error (parse failure), never a raw RangeError
  * from String.fromCodePoint.
  */
+// Same application policy as core; the listed C1/DEL and direction
+// controls are XML-legal, not a complete list of bidi controls.
+const DISALLOWED_XML_DISPLAY_CONTROL = /[\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
+const XML_VALIDATION_TOKEN = new RegExp(
+  /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|&#x([0-9a-fA-F]+);|&#(\d+);|&(?!(?:lt|gt|quot|apos|amp);)/u.source +
+    "|" + DISALLOWED_XML_DISPLAY_CONTROL.source,
+  "gu",
+);
+
+function isAllowedXmlReference(cp) {
+  const inXmlRange = cp === 0x9 || cp === 0xa || cp === 0xd ||
+    (cp >= 0x20 && cp <= 0xd7ff) ||
+    (cp >= 0xe000 && cp <= 0xfffd) ||
+    (cp >= 0x10000 && cp <= 0x10ffff);
+  return inXmlRange && !DISALLOWED_XML_DISPLAY_CONTROL.test(String.fromCodePoint(cp));
+}
+
+function checkXmlDisplayText(text) {
+  if (DISALLOWED_XML_DISPLAY_CONTROL.test(text)) {
+    throw new Error("住所検索の応答形式が不正です（制御文字が含まれています）");
+  }
+}
+
 /**
- * Reject every character/entity reference XML 1.0 does not permit in
- * a DTD-free document (core validateXmlCharacterReferences parity):
- * undeclared entities, bare ampersands, and numeric references
- * outside the XML character range, wherever they appear (address,
- * attributes, or elements never read). The reference scan skips
- * comments, processing instructions, and CDATA. This does not validate
- * document structure or change how the existing field extractor
- * handles inline comments and processing instructions.
+ * Reject illegal characters/references and disallowed display controls,
+ * including in CDATA. Comment and PI metadata are skipped by this scan,
+ * but the legacy regex extractor separately checks every field it reads.
+ * This function does not validate the XML document structure.
  */
 function validateXmlCharacterReferences(xml) {
-  // Raw C0 controls other than tab/LF/CR, DEL/C1 controls (slice
-  // 61), and U+FFFE/U+FFFF are
-  // invalid XML everywhere, including CDATA: a raw ESC in an address
-  // would otherwise reach the display verbatim.
-  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069\ufffe\uffff]/u.test(xml)) {
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/u.test(xml)) {
     throw new Error("住所検索の応答形式が不正です（制御文字が含まれています）");
   }
   xml.replace(
-    /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|&#x([0-9a-fA-F]+);|&#(\d+);|&(?!(?:lt|gt|quot|apos|amp);)/gu,
+    XML_VALIDATION_TOKEN,
     (part, hex, dec) => {
+      if (part.startsWith("<!--") || part.startsWith("<?")) return part;
+      checkXmlDisplayText(part);
       if (part === "&") {
         throw new Error("住所検索の応答形式が不正です（文字参照が不正です）");
       }
       if (hex !== undefined || dec !== undefined) {
         const cp = parseInt(hex ?? dec, hex !== undefined ? 16 : 10);
-        const validXmlChar =
-          (cp === 0x9 || cp === 0xa || cp === 0xd ||
-          (cp >= 0x20 && cp <= 0x7e) ||
-          (cp >= 0xa0 && cp <= 0xd7ff) ||
-          (cp >= 0xe000 && cp <= 0xfffd) ||
-          (cp >= 0x10000 && cp <= 0x10ffff)) &&
-          cp !== 0x200e && cp !== 0x200f &&
-          !(cp >= 0x202a && cp <= 0x202e) &&
-          !(cp >= 0x2066 && cp <= 0x2069);
-        if (!validXmlChar) {
+        if (!isAllowedXmlReference(cp)) {
           throw new Error("住所検索の応答形式が不正です（文字参照が範囲外です）");
         }
       }
@@ -2880,16 +2888,7 @@ function decodeXmlText(value) {
         if (cdata !== undefined) return cdata;
         if (name !== undefined) return named[name];
         const cp = parseInt(hex ?? dec, hex !== undefined ? 16 : 10);
-        const validXmlChar =
-          (cp === 0x9 || cp === 0xa || cp === 0xd ||
-          (cp >= 0x20 && cp <= 0x7e) ||
-          (cp >= 0xa0 && cp <= 0xd7ff) ||
-          (cp >= 0xe000 && cp <= 0xfffd) ||
-          (cp >= 0x10000 && cp <= 0x10ffff)) &&
-          cp !== 0x200e && cp !== 0x200f &&
-          !(cp >= 0x202a && cp <= 0x202e) &&
-          !(cp >= 0x2066 && cp <= 0x2069);
-        if (!validXmlChar) {
+        if (!isAllowedXmlReference(cp)) {
           throw new Error("住所検索の応答形式が不正です（文字参照が範囲外です）");
         }
         return String.fromCodePoint(cp);
@@ -2916,7 +2915,11 @@ function isJapanCoordinate(lat, lon) {
 }
 function xmlTagText(block, tag) {
   const m = block.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`));
-  return m ? decodeXmlText(m[1]) : undefined;
+  if (m === null) return undefined;
+  // Inline comments or PIs can remain literal in this legacy read. Do
+  // not allow controls just because the outer XML reference scan skipped them.
+  checkXmlDisplayText(m[1]);
+  return decodeXmlText(m[1]);
 }
 
 /**

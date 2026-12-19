@@ -7,8 +7,8 @@
  * Decoding after parsing keeps the document structure fixed: a decoded
  * "<" or "&" is text, never markup, and is never re-scanned, so
  * "&#38;lt;" stays the literal text "&lt;".
- * References outside the XML 1.0 character range throw, so callers
- * fail closed instead of fabricating a character.
+ * Disallowed numeric references throw, so callers fail closed instead
+ * of fabricating a character.
  */
 export class InvalidXmlCharacterReferenceError extends Error {}
 
@@ -16,24 +16,21 @@ const NAMED: Record<string, string> = {
   lt: "<", gt: ">", quot: '"', apos: "'", amp: "&",
 };
 
-function isValidXmlChar(cp: number): boolean {
-  // DEL and the C1 controls (U+007F-U+009F) are legal XML 1.0 but
-  // never legitimate bulletin/address text: like the C0 controls
-  // rejected below, they would reach terminals and notification
-  // bodies verbatim (Q-09 slice 61), so references to them fail
-  // closed too. U+00A0 and above stay accepted as before.
-  // Bidi controls (LRM/RLM, embeddings, overrides, isolates) are
-  // likewise never legitimate bulletin/address text and can spoof
-  // display order in terminals and notifications (slice 65).
-  // Zero-width joiner/non-joiner stay accepted as before.
-  if (cp === 0x200e || cp === 0x200f ||
-      (cp >= 0x202a && cp <= 0x202e) ||
-      (cp >= 0x2066 && cp <= 0x2069)) return false;
-  return cp === 0x9 || cp === 0xa || cp === 0xd ||
-    (cp >= 0x20 && cp <= 0x7e) ||
-    (cp >= 0xa0 && cp <= 0xd7ff) ||
+// Application policy, not XML syntax: DEL/C1, LRM/RLM, bidi embeddings,
+// overrides and isolates. This list does not cover every bidi control.
+const DISALLOWED_XML_DISPLAY_CONTROL = /[\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
+const XML_VALIDATION_TOKEN = new RegExp(
+  /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|&#x([0-9a-fA-F]+);|&#(\d+);|&(?!(?:lt|gt|quot|apos|amp);)/u.source +
+    "|" + DISALLOWED_XML_DISPLAY_CONTROL.source,
+  "gu",
+);
+
+function isAllowedXmlReference(cp: number): boolean {
+  const inXmlRange = cp === 0x9 || cp === 0xa || cp === 0xd ||
+    (cp >= 0x20 && cp <= 0xd7ff) ||
     (cp >= 0xe000 && cp <= 0xfffd) ||
     (cp >= 0x10000 && cp <= 0x10ffff);
+  return inXmlRange && !DISALLOWED_XML_DISPLAY_CONTROL.test(String.fromCodePoint(cp));
 }
 
 function decodeText(value: string): string {
@@ -42,7 +39,7 @@ function decodeText(value: string): string {
     (_m, hex: string | undefined, dec: string | undefined, name: string | undefined) => {
       if (name !== undefined) return NAMED[name];
       const cp = parseInt(hex ?? dec!, hex !== undefined ? 16 : 10);
-      if (!isValidXmlChar(cp)) {
+      if (!isAllowedXmlReference(cp)) {
         throw new InvalidXmlCharacterReferenceError("invalid numeric character reference");
       }
       return String.fromCodePoint(cp);
@@ -55,30 +52,30 @@ function decodeText(value: string): string {
  * a DTD-free document: undeclared entities, bare ampersands, and
  * numeric references outside the XML character range, wherever they
  * appear (text, attributes, or fields the caller never reads).
- * Comments, processing instructions, and CDATA sections are literal
- * text, so references there are not references at all and stay
- * accepted. Throws InvalidXmlCharacterReferenceError, the same
- * error parseBulletinXml has always raised for these inputs.
+ * Comments, processing instructions and CDATA are literal, so
+ * reference-like text there is not resolved. The separate application
+ * policy rejects its selected controls in text, attributes and CDATA,
+ * not in unconsumed comment or PI metadata. Both checks throw the
+ * same error type so callers keep their existing identity holds.
  */
 export function validateXmlCharacterReferences(xml: string): void {
-  // Raw characters XML 1.0 forbids (C0 controls other than tab/LF/CR,
-  // plus DEL/C1 controls per slice 61,
-  // U+FFFE/U+FFFF) are invalid everywhere, including CDATA and
-  // comments: a raw ESC in a headline or address would otherwise
-  // reach terminals and notification bodies verbatim. Tab, LF, and
-  // CR remain accepted as before.
-  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069\ufffe\uffff]/u.test(xml)) {
+  // Raw XML-forbidden characters remain invalid even in comments and PIs.
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/u.test(xml)) {
     throw new InvalidXmlCharacterReferenceError("raw control character in XML");
   }
   xml.replace(
-    /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|&#x([0-9a-fA-F]+);|&#(\d+);|&(?!(?:lt|gt|quot|apos|amp);)/gu,
+    XML_VALIDATION_TOKEN,
     (part, hex: string | undefined, dec: string | undefined) => {
+      if (part.startsWith("<!--") || part.startsWith("<?")) return part;
+      if (DISALLOWED_XML_DISPLAY_CONTROL.test(part)) {
+        throw new InvalidXmlCharacterReferenceError("raw control character in XML");
+      }
       if (part === "&") {
         throw new InvalidXmlCharacterReferenceError("Invalid XML character reference");
       }
       if (hex !== undefined || dec !== undefined) {
         const cp = parseInt(hex ?? dec!, hex !== undefined ? 16 : 10);
-        if (!isValidXmlChar(cp)) {
+        if (!isAllowedXmlReference(cp)) {
           throw new InvalidXmlCharacterReferenceError("invalid numeric character reference");
         }
       }

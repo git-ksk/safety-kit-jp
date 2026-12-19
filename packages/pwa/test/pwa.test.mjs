@@ -1211,6 +1211,22 @@ test("geocode: parse + fail-closed selection mirrors core semantics", () => {
   ]) {
     assert.throws(() => parseGeocodeResponse(bad, "x"), /文字参照|制御文字/);
   }
+  // XML-legal metadata outside the legacy extractor's fields is inert.
+  // Inside a field, it may still be read literally and is still checked.
+  const good = body([candidate("神奈川県/横浜市/西区/高島", 35.4657, 139.6223)]);
+  const query = "神奈川県横浜市西区高島";
+  const expected = parseGeocodeResponse(good, query);
+  for (const control of ["\u0085", "\u200e"]) {
+    for (const metadata of ["<!-- 注記" + control + " -->", "<?metadata note=\"注記" + control + "\"?>"]) {
+      assert.deepEqual(parseGeocodeResponse(metadata + good, query), expected);
+      assert.deepEqual(parseGeocodeResponse(good.replace("<candidate>", metadata + "<candidate>"), query), expected);
+      const inline = good.replace("<address>", "<address>" + metadata);
+      assert.throws(() => parseGeocodeResponse(inline, query), /制御文字/);
+    }
+    const literal = good.replace("高島", "<![CDATA[高" + control + "島]]>");
+    assert.throws(() => parseGeocodeResponse(literal, query), /制御文字/);
+  }
+  assert.throws(() => parseGeocodeResponse("<!-- 注記\u0000 -->" + good, query), /制御文字/);
   // Literal text stays literal: CDATA and comments may contain
   // reference-looking text, valid numeric references still decode,
   // and a normal response after a rejection parses as before.

@@ -449,11 +449,12 @@ test("numeric character references: out of range is parse error, no double decod
   // U+00A0 (just above the C1 range) is not a control and a
   // reference to it still parses after the rejections above.
   const nbspRes = parseGeocodeResponse(
-    csisXml(5, [{ address: "神奈川県/横浜市&#xa0;/西区", lon: 139.62, lat: 35.46 }]),
+    csisXml(5, [{ address: "神奈川県/横浜&#xa0;市/西区", lon: 139.62, lat: 35.46 }]),
     "神奈川県横浜市西区",
     CSIS_GEOCODING_HOME_URL,
   );
   assert.equal(nbspRes.ok, true);
+  assert.equal(nbspRes.data.candidates[0].title, "神奈川県横浜\u00a0市西区");
   // Zero-width joiner is not a bidi control and still parses.
   const zwjRes = parseGeocodeResponse(
     csisXml(5, [{ address: "神奈川県/横浜市&#x200d;/西区", lon: 139.62, lat: 35.46 }]),
@@ -461,6 +462,28 @@ test("numeric character references: out of range is parse error, no double decod
     CSIS_GEOCODING_HOME_URL,
   );
   assert.equal(zwjRes.ok, true);
+  assert.equal(zwjRes.data.candidates[0].title, "神奈川県横浜市\u200d西区");
+});
+
+test("CSIS ignores legal comment and PI metadata, not displayed text", () => {
+  const query = "神奈川県横浜市西区";
+  const good = csisXml(5, [{ address: "神奈川県/横浜市/西区", lon: 139.62, lat: 35.46 }]);
+  const parse = (xml) => parseGeocodeResponse(xml, query, CSIS_GEOCODING_HOME_URL);
+  const expected = parse(good);
+  assert.equal(expected.ok, true);
+  for (const control of ["\u0085", "\u200e"]) {
+    const comment = "<!-- 注記" + control + " -->";
+    const pi = "<?metadata note=\"注記" + control + "\"?>";
+    for (const xml of [comment + good, pi + good, good.replace("<geodetic>", comment + pi + "<geodetic>")]) {
+      const result = parse(xml);
+      assert.equal(result.ok, true);
+      assert.deepEqual(result.data, expected.data);
+    }
+    const literal = parse(good.replace("横浜市", "<![CDATA[横浜" + control + "市]]>"));
+    assert.equal(literal.error?.kind, "parse");
+  }
+  const invalid = parse("<!-- 注記\u0000 -->" + good);
+  assert.equal(invalid.error?.kind, "parse");
 });
 
 test("undeclared entities and invalid references fail closed anywhere; CDATA stays literal", async () => {

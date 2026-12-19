@@ -1439,6 +1439,30 @@ test("getWarnings orders Atom candidates and refuses a newest training bulletin"
   assert.deepEqual(seen, ["/developer/xml/feed/regular.xml"]);
 });
 
+test("Atom ignores legal comment and PI metadata without changing entry identity", () => {
+  const entry =
+    "<entry><title>気象警報・注意報（Ｒ０６）（集約通報）</title>" +
+    "<updated>2026-12-13T00:00:00Z</updated>" +
+    '<link href="https://example.invalid/warning.xml"/></entry>';
+  const atom = '<feed xmlns="http://www.w3.org/2005/Atom">' + entry + "</feed>";
+  const expected = parseFeed(atom);
+  assert.equal(expected.ok, true);
+  assert.equal(expected.data[0].link, "https://example.invalid/warning.xml");
+  for (const control of ["\u0085", "\u200e"]) {
+    const comment = "<!-- 注記" + control + " -->";
+    const pi = "<?metadata note=\"注記" + control + "\"?>";
+    for (const xml of [comment + atom, pi + atom, atom.replace("<entry>", comment + pi + "<entry>")]) {
+      const result = parseFeed(xml);
+      assert.equal(result.ok, true);
+      assert.deepEqual(result.data, expected.data);
+    }
+    const badTitle = parseFeed(atom.replace("気象警報", "気象" + control + "警報"));
+    assert.equal(badTitle.error?.kind, "parse");
+  }
+  const invalid = parseFeed("<?metadata note=\"注記\u0000\"?>" + atom);
+  assert.equal(invalid.error?.kind, "parse");
+});
+
 test("parseFeed refuses non-well-formed XML instead of recovering older entries (Q-01)", () => {
   const entry =
     "<entry><title>気象警報・注意報（Ｒ０６）（集約通報）</title>" +
@@ -2099,7 +2123,7 @@ test("Q-09 slice 40: warning bulletin character references decode once or fail c
   );
   assert.equal(encoded.ok, true);
   assert.equal(encoded.data.areas[0].name, "神奈川県");
-  for (const bad of ["&#0;", "&#xD800;", "&foo;", "\u0000"]) {
+  for (const bad of ["&#0;", "&#xD800;", "&foo;", "\u0000", "\u0085", "\u200e"]) {
     const res = parseWarningBulletin(
       BULLETIN_XML.replace("<Name>神奈川県</Name>", `<Name>${bad}</Name>`),
       "https://example.invalid/b.xml",
