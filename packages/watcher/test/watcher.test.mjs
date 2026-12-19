@@ -10721,3 +10721,23 @@ test("snapshot entry save refuses unknown nested fields (Q-09)", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("oversized state file is refused without being read (Q-09)", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "skj-state-"));
+  try {
+    const path = join(dir, "state.json");
+    // A normal state file still loads as before.
+    assert.equal((await saveStateFile(path, snapshotState([], []))).ok, true);
+    assert.equal((await loadStateFile(path)).ok, true);
+    // Grow it past the cap sparsely; the loader must refuse by size
+    // (io error), not try to parse it or silently re-baseline.
+    const { truncate } = await import("node:fs/promises");
+    await truncate(path, 16 * 1024 * 1024 + 1);
+    const res = await loadStateFile(path);
+    assert.equal(res.ok, false);
+    assert.equal(res.error.kind, "io");
+    assert.match(res.error.message, /too large/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
