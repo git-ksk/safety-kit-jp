@@ -10619,3 +10619,38 @@ test("legacy minScale above the maximum does not stop warning polling", async ()
   assert.equal(result.nextState.config.minScale, 71);
   assert.deepEqual(result.events.map((e) => e.kind), ["warning-cleared"]);
 });
+
+test("state file save refuses unknown fields so secrets cannot persist (Q-09)", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "skj-state-"));
+  try {
+    const path = join(dir, "state.json");
+    const base = snapshotState([], []);
+    // The known shape still saves as before.
+    assert.equal((await saveStateFile(path, base)).ok, true);
+    const secret = "https://hooks.example.invalid/SECRET";
+    for (const bad of [
+      { ...base, webhookUrl: secret },
+      { ...base, config: { webhookUrl: secret } },
+      {
+        ...base,
+        baselined: { warnings: true, quakes: true, webhookUrl: secret },
+      },
+    ]) {
+      const res = await saveStateFile(path, bad);
+      assert.equal(res.ok, false);
+      assert.equal(res.error.kind, "invalid-input");
+      assert.ok(!res.error.message.includes(secret));
+      // The previously saved known-shape file is left untouched.
+      assert.ok(!(await readFile(path, "utf8")).includes(secret));
+    }
+    // Reading stays tolerant: a state file carrying an extra field
+    // (e.g. written by a newer build) still loads; only saving an
+    // unknown field is refused.
+    assert.equal(
+      parseState(JSON.stringify({ ...base, futureField: 1 })).ok,
+      true,
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
