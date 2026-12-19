@@ -175,13 +175,21 @@ export const SHORT_DISCLAIMER =
 export function isValidAttribution(source: unknown): source is SourceInfo {
   if (typeof source !== "object" || source === null) return false;
   const s = source as Partial<SourceInfo>;
+  // Control characters other than tab/LF/CR, and DEL, are garbage
+  // attribution: a raw ESC must not reach a terminal through a
+  // notification or log line (Q-09 slice 58). Tab/LF/CR stay valid
+  // as before; log formatting already neutralizes them so they
+  // cannot forge log lines.
+  const cleanText = (v: unknown): v is string =>
+    typeof v === "string" &&
+    !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(v);
   return (
-    typeof s.name === "string" && s.name.trim().length > 0 &&
-    typeof s.url === "string" && s.url.trim().length > 0 &&
-    typeof s.retrievedAt === "string" &&
+    cleanText(s.name) && s.name.trim().length > 0 &&
+    cleanText(s.url) && s.url.trim().length > 0 &&
+    cleanText(s.retrievedAt) &&
     Number.isFinite(Date.parse(s.retrievedAt)) &&
     (s.publishedAt === undefined ||
-      (typeof s.publishedAt === "string" &&
+      (cleanText(s.publishedAt) &&
         Number.isFinite(Date.parse(s.publishedAt))))
   );
 }

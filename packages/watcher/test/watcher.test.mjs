@@ -3556,6 +3556,9 @@ test("isValidAttribution fails closed on empty or garbage attribution", () => {
     isValidAttribution({ ...good, publishedAt: "2026-12-09T15:00:00.000Z" }),
     true,
   );
+  // Tab/LF/CR in the name stay valid as before (log formatting
+  // neutralizes them); only other controls are garbage.
+  assert.equal(isValidAttribution({ ...good, name: "気象庁\t\r\n" }), true);
   for (const bad of [
     undefined,
     null,
@@ -3568,6 +3571,10 @@ test("isValidAttribution fails closed on empty or garbage attribution", () => {
     { ...good, retrievedAt: 1765350000000 },
     { ...good, publishedAt: "garbage" },
     { ...good, publishedAt: null },
+    // Control characters other than tab/LF/CR (Q-09 slice 58).
+    { ...good, name: "気象庁\u001b[2K" },
+    { ...good, url: "https://example.invalid/\u0007" },
+    { ...good, retrievedAt: "2026-12-09T16:00:00.000Z\u007f" },
   ]) {
     assert.equal(isValidAttribution(bad), false, JSON.stringify(bad));
   }
