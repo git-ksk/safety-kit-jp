@@ -84,13 +84,18 @@ export function validateXmlCharacterReferences(xml: string): void {
   );
 }
 
-/** Recursively decode character references in every string value. */
+/** Recursively decode references in parsed text and attribute values. */
 function decodeXmlCharacterReferences<T>(value: T): T {
   if (typeof value === "string") return decodeText(value) as T;
   if (Array.isArray(value)) return value.map(decodeXmlCharacterReferences) as T;
   if (typeof value === "object" && value !== null) {
     const out: Record<string, unknown> = Object.create(null);
-    for (const [k, v] of Object.entries(value)) out[k] = decodeXmlCharacterReferences(v);
+    for (const [k, v] of Object.entries(value)) {
+      // The XML parser exposes processing instructions (including the XML
+      // declaration) under ?-prefixed keys, impossible for element names.
+      // Their pseudo-attributes are literal PI data, not XML references.
+      out[k] = k.startsWith("?") ? v : decodeXmlCharacterReferences(v);
+    }
     return out as T;
   }
   return value;

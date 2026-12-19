@@ -1448,6 +1448,12 @@ test("Atom ignores legal comment and PI metadata without changing entry identity
   const expected = parseFeed(atom);
   assert.equal(expected.ok, true);
   assert.equal(expected.data[0].link, "https://example.invalid/warning.xml");
+  const literalPi = '<?metadata note="注記 &#133; &#x200e;"?>';
+  for (const xml of [literalPi + atom, atom.replace("<entry>", literalPi + "<entry>")]) {
+    const result = parseFeed(xml);
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.data, expected.data);
+  }
   for (const control of ["\u0085", "\u200e"]) {
     const comment = "<!-- 注記" + control + " -->";
     const pi = "<?metadata note=\"注記" + control + "\"?>";
@@ -2123,7 +2129,16 @@ test("Q-09 slice 40: warning bulletin character references decode once or fail c
   );
   assert.equal(encoded.ok, true);
   assert.equal(encoded.data.areas[0].name, "神奈川県");
-  for (const bad of ["&#0;", "&#xD800;", "&foo;", "\u0000", "\u0085", "\u200e"]) {
+  const url = "https://example.invalid/b.xml";
+  const metadata = '<?metadata note="注記 &#133; &#x200e;"?>';
+  const expected = parseWarningBulletin(BULLETIN_XML, url);
+  assert.equal(expected.ok, true);
+  const withMetadata = parseWarningBulletin(
+    BULLETIN_XML.replace("<Control>", metadata + "<Control>"), url,
+  );
+  assert.equal(withMetadata.ok, true);
+  assert.deepEqual(withMetadata.data, expected.data);
+  for (const bad of ["&#0;", "&#xD800;", "&foo;", "\u0000", "\u0085", "\u200e", "&#133;", "&#x200e;"]) {
     const res = parseWarningBulletin(
       BULLETIN_XML.replace("<Name>神奈川県</Name>", `<Name>${bad}</Name>`),
       "https://example.invalid/b.xml",
