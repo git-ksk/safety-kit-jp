@@ -10747,3 +10747,73 @@ test("oversized state file is refused without being read (Q-09)", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("additive state fields load and do not block saving held or partial cycles (Q-09)", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "skj-state-v1-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "state.json");
+  const old = snapshotState([heavyRain], [], new Date("2026-12-09T00:00:00Z"));
+  const pending = pendingEntry();
+  const [key, warning] = Object.entries(old.warnings)[0];
+  const transition = {
+    source: "warnings", key, direction: "issued", generation: 1,
+    kindName: warning.kindName, areaName: warning.areaName,
+    kindCode: warning.kindCode, areaCode: warning.areaCode,
+  };
+  const base = { ...old, warningTransitionSeq: 1, pending: [{ ...pending, transition }] };
+  const added = {
+    ...base, futureTop: "fixture",
+    warnings: { [key]: { ...warning, futureWarning: "fixture" } },
+    pending: [{
+      ...base.pending[0],
+      transition: { ...transition, intensityClass: "fixture" },
+      event: { ...pending.event, source: { ...pending.event.source, futureSource: "fixture" } },
+    }],
+  };
+  assert.equal((await saveStateFile(path, {
+    ...base, pending: [{ ...base.pending[0], transition: added.pending[0].transition }],
+  })).ok, false);
+  await writeFile(path, JSON.stringify(added));
+  const loaded = await loadStateFile(path);
+  assert.equal(loaded.ok, true, loaded.error?.message);
+  assert.deepEqual(loaded.data, JSON.parse(JSON.stringify(base)));
+  const failures = {
+    sinks: [{ name: pending.sink, send: async () => ({ ok: false, error: "fixture unavailable" }) }],
+    fetchWarnings: failFetch(), fetchQuakes: failFetch(),
+    fetchTsunami: failFetch(), fetchTyphoons: failFetch(),
+    fetchShortHeavyRain: failFetch(), fetchVolcano: failFetch(),
+    now: at("2026-12-09T00:01:00Z"), log: () => {},
+  };
+  const held = await pollOnce({ ...failures, prev: loaded.data });
+  assert.equal(held.status, "fetch-failed");
+  assert.equal((await saveStateFile(path, held.nextState)).ok, true);
+  const partial = await pollOnce({ ...failures, prev: held.nextState, fetchQuakes: okQuakes([]) });
+  assert.equal(partial.status, "partial");
+  assert.equal((await saveStateFile(path, partial.nextState)).ok, true);
+  const persisted = JSON.parse(await readFile(path, "utf8"));
+  assert.equal(persisted.pending.length, 1);
+  assert.deepEqual(persisted.pending[0].transition, JSON.parse(JSON.stringify(transition)));
+  assert.doesNotMatch(JSON.stringify(persisted), /futureTop|futureWarning|futureSource|intensityClass/);
+});
+
+test("state file byte limit accepts a valid file exactly at the boundary (Q-09)", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "skj-state-size-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "state.json");
+  const data = JSON.stringify(snapshotState([], []));
+  await writeFile(path, data + " ".repeat(16 * 1024 * 1024 - Buffer.byteLength(data)));
+  assert.equal((await loadStateFile(path)).ok, true);
+});
+
+test("state serialization failure does not publish exception details or replace the saved state", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "skj-state-serialize-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "state.json");
+  const state = snapshotState([], []);
+  assert.equal((await saveStateFile(path, state)).ok, true);
+  const before = await readFile(path, "utf8");
+  const result = await saveStateFile(path, { ...state, toJSON() { throw new Error("fixture detail"); } });
+  assert.equal(result.error?.kind, "invalid-input");
+  assert.equal(result.error?.message, "state is not serializable");
+  assert.equal(await readFile(path, "utf8"), before);
+});

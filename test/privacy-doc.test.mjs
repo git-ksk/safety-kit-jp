@@ -68,12 +68,9 @@ test("PRIVACY.md disclosures are scoped and accurate", () => {
   assert.ok(!privacy.includes("自分では何も保存しません"));
 });
 
-test("shipped code reads only the three notification env vars (Q-09)", () => {
-  // Environment variables are a credential input route: the only
-  // ones shipped code may read are the three notification-target
-  // URLs in the CLI watch command, each disclosed in docs/cli.html.
-  // A new env read (or a bracket/destructuring spelling that evades
-  // the name scan) must fail here until it is reviewed/disclosed.
+test("direct process.env references in package TS entry directories match the three disclosed notification vars (Q-09)", () => {
+  // Inventory direct literal process.env references in the enumerated
+  // source files; this is not an analysis of indirect or dynamic access.
   const found = [];
   let envMentions = 0;
   for (const pkg of readdirSync(join(root, "packages"))) {

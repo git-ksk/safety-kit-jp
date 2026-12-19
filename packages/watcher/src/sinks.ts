@@ -664,49 +664,44 @@ function validateHttpSinkOptions(
   return ok(options, { name: "", url: "", retrievedAt: new Date().toISOString() });
 }
 
-// Slack's acknowledgement body is the two bytes "ok". Read it with
-// a hard cap so a broken or hostile endpoint cannot stream an
-// unbounded body into memory (the request timeout bounds time,
-// not bytes) (Q-09). Returns null when the cap is exceeded.
+// Read only an actual byte stream; Response.text() would buffer it
+// before the cap could be checked. This includes injected fetches.
 const MAX_SLACK_ACK_BYTES = 1024;
 
-async function readSlackAck(res: Response): Promise<string | null> {
-  const body = (res as { body?: unknown }).body as
-    | { getReader?: unknown }
-    | null
-    | undefined;
-  if (body && typeof body.getReader === "function") {
-    const reader = (
-      body as ReadableStream<Uint8Array>
-    ).getReader();
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        total += value.byteLength;
-        if (total > MAX_SLACK_ACK_BYTES) {
-          await reader.cancel().catch(() => {});
-          return null;
-        }
-        chunks.push(value);
+async function readSlackAck(res: Response, signal: AbortSignal): Promise<string | null> {
+  if (signal.aborted || !res.body || typeof res.body.getReader !== "function") return null;
+  const reader = res.body.getReader();
+  const bytes = new Uint8Array(MAX_SLACK_ACK_BYTES);
+  let total = 0;
+  let eof = false;
+  let abortRead!: () => void;
+  const aborted = new Promise<null>((resolve) => { abortRead = () => resolve(null); });
+  signal.addEventListener("abort", abortRead, { once: true });
+  const read = async (): Promise<string | null> => {
+    for (;;) {
+      if (signal.aborted) return null;
+      const chunk = await reader.read();
+      if (signal.aborted) return null;
+      if (chunk.done) {
+        eof = true;
+        return new TextDecoder().decode(bytes.subarray(0, total));
       }
-    } finally {
-      reader.releaseLock();
+      if (!(chunk.value instanceof Uint8Array) || chunk.value.byteLength > MAX_SLACK_ACK_BYTES - total) {
+        return null;
+      }
+      bytes.set(chunk.value, total);
+      total += chunk.value.byteLength;
     }
-    const bytes = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-      bytes.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    return new TextDecoder().decode(bytes);
+  };
+  try {
+    return await Promise.race([read(), aborted]);
+  } finally {
+    signal.removeEventListener("abort", abortRead);
+    // A producer might never settle its cancellation. Don't keep a
+    // failed notification waiting on that producer.
+    if (!eof) void reader.cancel().catch(() => {});
+    reader.releaseLock();
   }
-  // Injected fetch implementations without a body stream: the
-  // length check still applies to what they hand back.
-  const text = await res.text();
-  return text.length <= MAX_SLACK_ACK_BYTES ? text : null;
 }
 
 async function postToSink(
@@ -719,8 +714,10 @@ async function postToSink(
   const timeout = resolveTimeoutMs(options.timeoutMs);
   if (!timeout.ok) return sinkErr(timeout.error.message);
   const fetchFn = options.fetchFn ?? fetch;
+  let signal: AbortSignal | undefined;
   let res: Response;
   try {
+    signal = AbortSignal.timeout(timeout.data);
     res = await fetchFn(url.toString(), {
       method: "POST",
       headers: { "user-agent": USER_AGENT, ...init.headers },
@@ -734,7 +731,7 @@ async function postToSink(
       // instead of an opaque fetch failure the operator cannot act
       // on: they must configure the final, non-redirecting URL.
       redirect: "manual",
-      signal: AbortSignal.timeout(timeout.data),
+      signal,
     });
   } catch (e) {
     // Deliberately neither the URL nor the exception message: the
@@ -747,7 +744,7 @@ async function postToSink(
     // network failures.
     const name = (e as Error)?.name;
     return sinkErr(
-      name === "TimeoutError"
+      signal?.aborted || name === "TimeoutError"
         ? `${label} request failed: timeout`
         : `${label} request failed`,
     );
@@ -775,12 +772,15 @@ async function postToSink(
   }
   if (slackRateLimited) {
     try {
-      const ack = res.status === 200 ? await readSlackAck(res) : null;
+      const ack = res.status === 200 ? await readSlackAck(res, signal) : null;
+      if (signal.aborted) return sinkErr(`${label} request failed: timeout`);
       if (ack === null || ack.trim() !== "ok") {
         return sinkErr(`${label} request failed: delivery not acknowledged`);
       }
     } catch {
-      return sinkErr(`${label} request failed: delivery not acknowledged`);
+      return sinkErr(signal.aborted
+        ? `${label} request failed: timeout`
+        : `${label} request failed: delivery not acknowledged`);
     }
   }
   return sinkOk();

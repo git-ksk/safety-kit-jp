@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { DISCLAIMER, TOOLS, handleMessage } from "../dist/index.js";
+import { encodeStdioReply } from "../dist/stdio.js";
 
 const source = {
   name: "テスト出典",
@@ -1291,4 +1292,25 @@ test("tool call exception text is not echoed to the host (Q-09)", async () => {
     deps,
   );
   assert.equal(okRes.result.isError, false);
+});
+
+test("stdio frame boundaries preserve the ID, silence notifications, and continue (Q-09)", async () => {
+  const notification = JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" });
+  const dispatchFailure = async () => { throw new Error("fixture detail"); };
+  const encodeFailure = async () => {
+    const result = {};
+    result.self = result;
+    return { jsonrpc: "2.0", id: "second", result };
+  };
+  assert.equal(await encodeStdioReply(notification, dispatchFailure), null);
+  for (const [id, dispatch] of [[0, dispatchFailure], ["second", encodeFailure]]) {
+    const reply = await encodeStdioReply(JSON.stringify(req(id, "ping")), dispatch);
+    assert.deepEqual(JSON.parse(reply), {
+      jsonrpc: "2.0", id, error: { code: -32603, message: "internal error" },
+    });
+  }
+  assert.deepEqual(
+    JSON.parse(await encodeStdioReply("\uFEFF " + JSON.stringify(req("next", "ping")) + " ", handleMessage)),
+    { jsonrpc: "2.0", id: "next", result: {} },
+  );
 });
