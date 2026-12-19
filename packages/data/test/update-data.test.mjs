@@ -593,3 +593,26 @@ test("readBoundedText accepts cross-realm Uint8Array and Buffer chunks", async (
   });
   assert.equal(await readBoundedText(new Response(stream), 2), "AB");
 });
+
+test("downloadCsv refuses contradictory response metadata (Q-09)", async () => {
+  // A normal lightweight 200 still downloads as before.
+  assert.equal(
+    await downloadCsv("https://example.invalid/x.csv",
+      async () => ({ ok: true, status: 200, text: async () => "a,b\n" })),
+    "a,b\n",
+  );
+  let cancels = 0;
+  const body = { cancel: async () => { cancels += 1; } };
+  for (const response of [
+    { ok: true, status: 503, body },
+    { ok: false, status: 200, body },
+    { ok: true, body },
+    null,
+  ]) {
+    await assert.rejects(
+      downloadCsv("https://example.invalid/x.csv", async () => response),
+      /malformed response/,
+    );
+  }
+  assert.equal(cancels, 3);
+});

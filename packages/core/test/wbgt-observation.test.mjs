@@ -150,12 +150,27 @@ test("a body whose cancel throws or returns no promise does not mask 404/http re
     [500, "http", () => undefined],
     [404, "not-found", async () => { throw new Error("boom"); }],
   ]) {
-    const r = await fetchMonth({...monthly, fetchFn: async () => ({status, redirected: false, body: {cancel}})});
+    const r = await fetchMonth({...monthly, fetchFn: async () => ({ok: status >= 200 && status < 300, status, redirected: false, body: {cancel}})});
     assert.equal(r.ok, false);
     assert.equal(r.error.kind, kind);
   }
   const redirected = await fetchMonth({...monthly, fetchFn: async () => ({
-    status: 200, redirected: true, body: {cancel: () => { throw new Error("boom"); }},
+    ok: true, status: 200, redirected: true, body: {cancel: () => { throw new Error("boom"); }},
   })});
   assert.equal(redirected.error.kind, "http");
+});
+
+test("contradictory WBGT response metadata is neither not-found nor usable (Q-09)", async () => {
+  // A consistent 404 still reads as not-found, as before.
+  const normal = await fetchMonth({...monthly, fetchFn: async () => new Response("no", {status: 404})});
+  assert.equal(normal.error.kind, "not-found");
+  for (const response of [
+    {ok: true, status: 404, redirected: false, body: {cancel: async () => {}}},
+    {ok: false, status: 200, redirected: false, body: {cancel: async () => {}}},
+    null,
+  ]) {
+    const r = await fetchMonth({...monthly, fetchFn: async () => response});
+    assert.equal(r.ok, false);
+    assert.equal(r.error.kind, "network");
+  }
 });

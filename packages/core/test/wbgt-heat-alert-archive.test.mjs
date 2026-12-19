@@ -83,14 +83,31 @@ test("a body whose cancel throws or returns no promise does not mask 404/http re
   ]) {
     const r = await fetchHeatAlertArchive({
       date: "2026/07/31", hour: "05",
-      fetchFn: async () => ({status, redirected: false, body: {cancel}}),
+      fetchFn: async () => ({ok: status >= 200 && status < 300, status, redirected: false, body: {cancel}}),
     });
     assert.equal(r.ok, false);
     assert.equal(r.error.kind, kind);
   }
   const redirected = await fetchHeatAlertArchive({
     date: "2026/07/31", hour: "05",
-    fetchFn: async () => ({status: 200, redirected: true, body: {cancel: () => { throw new Error("boom"); }}}),
+    fetchFn: async () => ({ok: true, status: 200, redirected: true, body: {cancel: () => { throw new Error("boom"); }}}),
   });
   assert.equal(redirected.error.kind, "http");
+});
+
+test("contradictory archive response metadata is neither not-found nor usable (Q-09)", async () => {
+  const normal = await fetchHeatAlertArchive({
+    date: "2026/07/31", hour: "05",
+    fetchFn: async () => new Response("no", {status: 404}),
+  });
+  assert.equal(normal.error.kind, "not-found");
+  for (const response of [
+    {ok: true, status: 404, redirected: false, body: {cancel: async () => {}}},
+    {ok: false, status: 200, redirected: false, body: {cancel: async () => {}}},
+    null,
+  ]) {
+    const r = await fetchHeatAlertArchive({date: "2026/07/31", hour: "05", fetchFn: async () => response});
+    assert.equal(r.ok, false);
+    assert.equal(r.error.kind, "network");
+  }
 });

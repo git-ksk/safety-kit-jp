@@ -10,6 +10,23 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 
 ### 追加
 
+- Q-09スライス33: データ更新のCSV取得でも応答メタデータを一度だけ
+  取得して整合性を検証し、ok・statusの矛盾や読取失敗はCSVとして
+  取り込まずmalformed responseで中止する。通常200・HTTPエラー・
+  リダイレクト拒否は従来どおり。
+
+- Q-09スライス32: WBGT実況値・熱中症警戒アーカイブ取得でも共通の
+  メタデータ確認を使い、ok・statusの矛盾や読取失敗を404（not-found）
+  や利用可能な200として扱わずnetworkエラーでfail-closedに返す。
+  正規404・redirected・通常200の扱いは従来どおり。
+
+- Q-09スライス31: HTTP通知sink（ntfy／Discord／Slack）でも応答
+  メタデータ（ok・status・redirected・type）を一度だけ取得して整合性を
+  検証し、矛盾・型不正・読取失敗は配送成功にせずmalformed response
+  としてfail-closedに返す。不明なtypeや、error・opaque・opaqueredirectと
+  非0のstatusの組み合わせは、配送確認やSlack再送延期に使わない。
+  正規の2xx、3xxおよびopaque redirectの拒否、Slack 429延期・200 ackは従来どおり。
+
 - Q-09スライス30: Slackの429応答でRetry-Afterヘッダーが読めない
   （不正なheadersオブジェクト等）場合も例外にせず、欠落・不正時と
   同じ有界フォールバックで送信を延期する。未読bodyのcancelと

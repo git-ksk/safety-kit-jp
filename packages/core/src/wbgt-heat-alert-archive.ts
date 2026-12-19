@@ -1,4 +1,4 @@
-import { cancelResponseBody, DEFAULT_FETCH_TIMEOUT_MS, err, isOptionsObject, isTimeoutError, ok, readResponseBytes,
+import { cancelResponseBody, DEFAULT_FETCH_TIMEOUT_MS, err, isOptionsObject, isTimeoutError, ok, readFetchResponseMetadata, readResponseBytes,
   USER_AGENT, type FetchFn, type Result } from "./types.js";
 
 /** Historical snapshots only. No live status, fetch, distribution, or notifications. */
@@ -106,9 +106,14 @@ export async function fetchHeatAlertArchive(options: {
       headers: {"user-agent":USER_AGENT, accept:"text/csv"},
       signal:AbortSignal.timeout(DEFAULT_FETCH_TIMEOUT_MS),
     });
-    if (response.redirected || response.status !== 200) {
+    const meta = readFetchResponseMetadata(response);
+    if (!meta) {
+      if (typeof response === "object" && response !== null) cancelResponseBody(response);
+      return err("network", "過去の配信ファイルの取得に失敗しました（応答メタデータ不正）。",source);
+    }
+    if (meta.redirected || meta.status !== 200) {
       cancelResponseBody(response);
-      return response.status === 404 && !response.redirected
+      return meta.status === 404 && !meta.redirected
         ? err("not-found", "過去の配信ファイルが見つかりません。アラートがなかったことを示すものではありません。",source)
         : err("http", "過去の配信ファイルを取得できませんでした。",source);
     }

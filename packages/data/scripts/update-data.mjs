@@ -260,15 +260,35 @@ export async function downloadCsvBytes(url, fetchImpl = fetch) {
     // serve a forged shelter dataset to the weekly update).
     redirect: "error",
   });
+  // Snapshot the metadata once: a contradictory ok/status pair from
+  // an injected fetch must not pass an error body off as the CSV.
+  let meta;
+  if (typeof res === "object" && res !== null) {
+    try {
+      const { ok, status, redirected } = res;
+      if (
+        typeof ok === "boolean" &&
+        typeof status === "number" &&
+        Number.isInteger(status) &&
+        (status === 0 || (status >= 100 && status <= 599)) &&
+        ok === (status >= 200 && status < 300) &&
+        (redirected === undefined || typeof redirected === "boolean")
+      ) meta = { ok, status, redirected: redirected ?? false };
+    } catch { meta = undefined; }
+  }
+  if (!meta) {
+    if (typeof res === "object" && res !== null) cancelUnreadBody(res);
+    throw new Error(`fetch returned a malformed response downloading ${url}`);
+  }
   // An injected fetch that ignores redirect:"error" and followed a
   // 3xx must not pass another origin's body off as the official CSV.
-  if (res.redirected) {
+  if (meta.redirected) {
     cancelUnreadBody(res);
     throw new Error(`refused redirected response downloading ${url}`);
   }
-  if (!res.ok) {
+  if (!meta.ok) {
     cancelUnreadBody(res);
-    throw new Error(`HTTP ${res.status} downloading ${url}`);
+    throw new Error(`HTTP ${meta.status} downloading ${url}`);
   }
   return await readBoundedBytes(res, MAX_CSV_BYTES);
 }

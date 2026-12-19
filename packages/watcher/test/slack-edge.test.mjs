@@ -226,3 +226,105 @@ test("Slack ack cancel/releaseLock failure does not mask the delivery result (Q-
     assert.equal(released, 1);
   }
 });
+
+test("HTTP sinks never count contradictory response metadata as delivered (Q-09)", async () => {
+  let cancels = 0;
+  const body = { cancel: async () => { cancels += 1; } };
+  const ntfy = (fetchFn) => createNtfySink("https://ntfy.example.invalid/topic", { fetchFn }).data;
+  // Normal lightweight and real responses still deliver as before.
+  assert.equal((await ntfy(async () => ({ ok: true, status: 200, body })).send(event)).ok, true);
+  assert.equal((await ntfy(async () => new Response(null, { status: 204 })).send(event)).ok, true);
+  const malformed = [
+    { ok: true, status: 500, body }, // would previously count as delivered
+    { ok: false, status: 200, body },
+    { ok: true, body },
+    { ok: true, status: 200.5, body },
+    { ok: true, status: "200", body },
+    { ok: true, status: 200, redirected: "yes", body },
+    null,
+    "ok",
+  ];
+  for (const response of malformed) {
+    const result = await ntfy(async () => response).send(event);
+    assert.equal(result.ok, false, JSON.stringify(response));
+    assert.match(result.error, /malformed response/);
+  }
+  // Throwing metadata getters fail closed instead of escaping send().
+  const throwing = { body };
+  Object.defineProperty(throwing, "ok", { get() { throw new Error("ok boom"); } });
+  const thrown = await ntfy(async () => throwing).send(event);
+  assert.equal(thrown.ok, false);
+  assert.match(thrown.error, /malformed response/);
+  // A followed redirect is refused even when the final status is 200:
+  // delivery to some other destination is not delivery to this one.
+  const redirected = await ntfy(async () => ({ ok: true, status: 200, redirected: true, body })).send(event);
+  assert.equal(redirected.ok, false);
+  assert.match(redirected.error, /redirect refused/);
+  // Metadata is read once: a status that changes on re-read cannot
+  // turn the first (failing) snapshot into a success.
+  let reads = 0;
+  const shifting = { ok: false, body };
+  Object.defineProperty(shifting, "status", { get() { reads += 1; return reads === 1 ? 500 : 200; } });
+  const shifted = await ntfy(async () => shifting).send(event);
+  assert.equal(shifted.ok, false);
+  assert.match(shifted.error, /HTTP 500/);
+  assert.equal(reads, 1);
+  assert.ok(cancels >= malformed.length);
+});
+
+
+test("HTTP sink response types agree with delivery status (Q-09)", async () => {
+  const send = (response) => createNtfySink("https://ntfy.example.invalid/topic", {
+    fetchFn: async () => response,
+  }).data.send(event);
+
+  for (const type of [undefined, "basic", "cors", "default"]) {
+    assert.equal((await send({ ok: true, status: 204, type })).ok, true);
+  }
+  for (const type of ["error", "opaque", "opaqueredirect", "unknown", ""]) {
+    const result = await send({ ok: true, status: 204, type });
+    assert.equal(result.ok, false, type);
+    assert.match(result.error, /malformed response/);
+  }
+
+  const networkError = await send(Response.error());
+  assert.equal(networkError.ok, false);
+  assert.match(networkError.error, /HTTP 0$/);
+  const opaque = await send({ ok: false, status: 0, type: "opaque" });
+  assert.equal(opaque.ok, false);
+  assert.match(opaque.error, /HTTP 0$/);
+  const opaqueRedirect = await send({ ok: false, status: 0, type: "opaqueredirect" });
+  assert.equal(opaqueRedirect.ok, false);
+  assert.match(opaqueRedirect.error, /redirect refused/);
+});
+
+test("Slack invalid response type neither installs cooldown nor consumes an ACK (Q-09)", async () => {
+  let calls = 0;
+  let cancelCalls = 0;
+  let ackReads = 0;
+  let retryAfterReads = 0;
+  const responses = [
+    {
+      ok: false, status: 429, type: "opaque",
+      headers: { get() { retryAfterReads++; return "60"; } },
+      body: { cancel() { cancelCalls++; } },
+    },
+    {
+      ok: true, status: 200, type: "error",
+      body: { cancel() { cancelCalls++; }, getReader() { ackReads++; throw new Error("bad read"); } },
+    },
+    new Response("ok"),
+  ];
+  const sink = createSlackSink(url, { fetchFn: async () => responses[calls++] }).data;
+  for (let i = 0; i < 2; i++) {
+    const result = await sink.send(event);
+    assert.equal(result.ok, false);
+    assert.match(result.error, /malformed response/);
+    assert.notEqual(result.deferred, true);
+  }
+  assert.equal((await sink.send(event)).ok, true);
+  assert.equal(calls, 3);
+  assert.equal(cancelCalls, 2);
+  assert.equal(ackReads, 0);
+  assert.equal(retryAfterReads, 0);
+});
