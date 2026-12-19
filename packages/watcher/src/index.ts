@@ -6044,6 +6044,24 @@ const STATE_BASELINED_KEYS = new Set([
   "warnings", "quakes", "tsunami", "typhoons", "tornado",
   "shortHeavyRain", "volcano",
 ]);
+const STATE_PENDING_KEYS = new Set([
+  "sink", "sinkDestinationId", "transition", "event", "attempts",
+  "firstFailedAt", "lastError",
+]);
+const STATE_EVENT_KEYS = new Set([
+  "kind", "key", "title", "body", "source", "occurredAt", "locale",
+  "urgency", "places", "municipalityUnknown",
+]);
+const STATE_SOURCE_KEYS = new Set([
+  "name", "url", "retrievedAt", "publishedAt",
+]);
+// Union of the warnings/tsunami/typhoon transition shapes.
+const STATE_TRANSITION_KEYS = new Set([
+  "source", "key", "direction", "generation", "kindName", "kindCode",
+  "areaName", "areaCode", "granularity", "state", "prevState",
+  "containsDowngrade", "snapshotKey", "change", "bulletinProof",
+  "intensityClass",
+]);
 
 function hasUnknownKeys(value: unknown, allowed: Set<string>): boolean {
   return (
@@ -6084,10 +6102,22 @@ export async function saveStateFile(
   // Unknown fields are refused without echoing their names or
   // values into the error (they may be credentials).
   const doc = JSON.parse(serialized) as Record<string, unknown>;
+  const pending = Array.isArray(doc.pending) ? doc.pending : [];
+  const pendingUnknown = pending.some((entry) => {
+    const e = entry as Record<string, unknown> | null;
+    const event = e?.event as Record<string, unknown> | undefined;
+    return (
+      hasUnknownKeys(entry, STATE_PENDING_KEYS) ||
+      hasUnknownKeys(event, STATE_EVENT_KEYS) ||
+      hasUnknownKeys(event?.source, STATE_SOURCE_KEYS) ||
+      hasUnknownKeys(e?.transition, STATE_TRANSITION_KEYS)
+    );
+  });
   if (
     hasUnknownKeys(doc, STATE_FILE_KEYS) ||
     hasUnknownKeys(doc.config, STATE_CONFIG_KEYS) ||
-    hasUnknownKeys(doc.baselined, STATE_BASELINED_KEYS)
+    hasUnknownKeys(doc.baselined, STATE_BASELINED_KEYS) ||
+    pendingUnknown
   ) {
     return err("invalid-input", "refusing to save state with unknown field(s)");
   }
