@@ -1053,6 +1053,29 @@ test("control characters in pending event text fail closed (Q-09 slice 59)", () 
   assert.match(formatEventMessage(event), /大雨警報/);
 });
 
+test("control characters in warning snapshot/config fail closed (Q-09 slice 60)", () => {
+  const base = snapshotState([heavyRain], []);
+  assert.equal(parseState(serializeState(base)).ok, true);
+  const [entry] = Object.values(base.warnings);
+  for (const badEntry of [
+    { ...entry, kindName: entry.kindName + "\u001b[2K" },
+    { ...entry, areaName: entry.areaName + "\u0007" },
+    { ...entry, status: "発表\u007f" },
+  ]) {
+    const state = {
+      ...base,
+      warnings: { [warningKey(badEntry)]: badEntry },
+    };
+    const res = parseState(serializeState(state));
+    assert.equal(res.ok, false, JSON.stringify(badEntry));
+    assert.equal(res.error.kind, "parse");
+  }
+  const badConfig = { ...base, config: { area: "神奈\u001b川県" } };
+  assert.equal(parseState(serializeState(badConfig)).ok, false);
+  const okConfig = { ...base, config: { area: "神奈川県" } };
+  assert.equal(parseState(serializeState(okConfig)).ok, true);
+});
+
 const at = (iso) => () => new Date(iso);
 test("future pending age survives all-source failure and restart", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "skj-pending-clock-"));

@@ -5629,10 +5629,12 @@ export function parseState(text: string): Result<WatchState> {
       typeof config !== "object" ||
       Array.isArray(config) ||
       (config.area !== undefined &&
-        (typeof config.area !== "string" || config.area.trim() === "")) ||
+        (typeof config.area !== "string" || config.area.trim() === "" ||
+          hasDisallowedTextControl(config.area))) ||
       (config.municipality !== undefined &&
         (typeof config.municipality !== "string" ||
-          config.municipality.trim() === "")) ||
+          config.municipality.trim() === "" ||
+          hasDisallowedTextControl(config.municipality))) ||
       (config.minScale !== undefined &&
         (typeof config.minScale !== "number" ||
           !Number.isFinite(config.minScale))) ||
@@ -5888,6 +5890,15 @@ export function parseState(text: string): Result<WatchState> {
       Array.isArray(entry) ||
       typeof entry.kindName !== "string" ||
       typeof entry.areaName !== "string" ||
+      // Snapshot names are quoted verbatim in the next cleared/new
+      // event after a restart; control characters there fail closed
+      // at load instead of reaching a sink (Q-09 slice 60).
+      hasDisallowedTextControl(entry.kindName) ||
+      hasDisallowedTextControl(entry.areaName) ||
+      hasDisallowedTextControl(entry.kindCode) ||
+      hasDisallowedTextControl(entry.areaCode) ||
+      hasDisallowedTextControl(entry.status) ||
+      hasDisallowedTextControl(entry.announcedAt) ||
       (entry.kindCode !== undefined && typeof entry.kindCode !== "string") ||
       (entry.areaCode !== undefined && typeof entry.areaCode !== "string") ||
       (entry.status !== undefined && typeof entry.status !== "string") ||
