@@ -1150,8 +1150,12 @@ test("geocode: parse + fail-closed selection mirrors core semantics", () => {
       .replace("</results>", "<note>&#x0;</note></results>"),
     body([candidate("神奈川県/横浜市/西区/高島", 35.4657, 139.6223)])
       .replace("<results>", '<results data-note="&#xD800;">'),
+    // Raw control characters are invalid XML anywhere (slice 52),
+    // including inside CDATA.
+    body([candidate("神奈川県/横浜市/西区/高島\u001b[2K", 35.4657, 139.6223)]),
+    body([candidate("<![CDATA[神奈川県/横浜市/西区/高島\u001b]]>", 35.4657, 139.6223)]),
   ]) {
-    assert.throws(() => parseGeocodeResponse(bad, "x"), /文字参照/);
+    assert.throws(() => parseGeocodeResponse(bad, "x"), /文字参照|制御文字/);
   }
   // Literal text stays literal: CDATA and comments may contain
   // reference-looking text, valid numeric references still decode,

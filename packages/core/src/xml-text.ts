@@ -48,6 +48,14 @@ function decodeText(value: string): string {
  * error parseBulletinXml has always raised for these inputs.
  */
 export function validateXmlCharacterReferences(xml: string): void {
+  // Raw characters XML 1.0 forbids (C0 controls other than tab/LF/CR,
+  // U+FFFE/U+FFFF) are invalid everywhere, including CDATA and
+  // comments: a raw ESC in a headline or address would otherwise
+  // reach terminals and notification bodies verbatim. Tab, LF, and
+  // CR remain accepted as before.
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/u.test(xml)) {
+    throw new InvalidXmlCharacterReferenceError("raw control character in XML");
+  }
   xml.replace(
     /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|&#x([0-9a-fA-F]+);|&#(\d+);|&(?!(?:lt|gt|quot|apos|amp);)/gu,
     (part, hex: string | undefined, dec: string | undefined) => {

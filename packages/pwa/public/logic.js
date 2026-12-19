@@ -1293,7 +1293,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v52";
+export const SHELL_CACHE = "safety-kit-jp-shell-v53";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create
@@ -2786,6 +2786,12 @@ export function selectGeocodeCandidate(query, candidates) {
  * references decode as before.
  */
 function validateXmlCharacterReferences(xml) {
+  // Raw C0 controls other than tab/LF/CR (and U+FFFE/U+FFFF) are
+  // invalid XML everywhere, including CDATA: a raw ESC in an address
+  // would otherwise reach the display verbatim.
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/u.test(xml)) {
+    throw new Error("住所検索の応答形式が不正です（制御文字が含まれています）");
+  }
   xml.replace(
     /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|&#x([0-9a-fA-F]+);|&#(\d+);|&(?!(?:lt|gt|quot|apos|amp);)/gu,
     (part, hex, dec) => {
