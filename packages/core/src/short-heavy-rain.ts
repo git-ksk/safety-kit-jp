@@ -108,7 +108,7 @@ function carriesUnusedValidity(report: any, field = "ValidDateTime"): boolean {
 
 const bodyNs = "http://xml.kishou.go.jp/jmaxml1/body/meteorology1/";
 const elementsNs = "http://xml.kishou.go.jp/jmaxml1/elementBasis1/";
-const displayText = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0 && v.length <= 240 && !/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u206a-\u206f\ufff9-\ufffb\ufeff]/u.test(v);
+const displayText = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0 && v.length <= 240 && !/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u206a-\u206f\ufff9-\ufffb\ufeff\u{E0001}\u{E0020}-\u{E007F}]/u.test(v);
 
 function observationsFromBody(body: any, issued: string): RainObservation[] | null {
   if (body?.["@_xmlns"] !== bodyNs || body?.["@_xmlns:jmx_eb"] !== elementsNs) return null;
@@ -356,7 +356,7 @@ export function readLegacyShortHeavyRainBulletin(xml: string, source: SourceInfo
     }
     const description = headline?.Text;
     if (!kind || typeof description !== "string" || !description.trim() || description.length > 6000 ||
-        /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u206a-\u206f\ufff9-\ufffb\ufeff]/u.test(description)) return bad("missing VPOA50 official headline");
+        /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u206a-\u206f\ufff9-\ufffb\ufeff\u{E0001}\u{E0020}-\u{E007F}]/u.test(description)) return bad("missing VPOA50 official headline");
     const areas = new Map<string, RainArea>();
     const blocks = array(headline?.Information).filter((x: any) => x?.["@_type"] === legacyArea);
     for (const block of blocks as any[]) for (const item of array(block.Item) as any[]) {

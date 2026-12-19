@@ -130,7 +130,7 @@ const EXPECTED_HEADERS = {
  * RFC 4180 CSV parser written independently of update-data.mjs.
  * Throws on an unterminated quoted field (truncated source).
  */
-const DISALLOWED_TEXT_CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u206a-\u206f\ufff9-\ufffb\ufeff]/u;
+const DISALLOWED_TEXT_CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u206a-\u206f\ufff9-\ufffb\ufeff\u{E0001}\u{E0020}-\u{E007F}]/u;
 
 export function parseCsvForVerify(text) {
   if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);

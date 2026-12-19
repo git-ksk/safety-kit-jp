@@ -495,7 +495,7 @@ test("CSIS ignores legal comment and PI metadata, not displayed text", () => {
   assert.equal(expected.ok, true);
   // A single leading BOM still parses exactly as before.
   assert.deepEqual(parse("\ufeff" + good).data, expected.data);
-  for (const control of ["\u0085", "\u200e", "\u061c", "\u2060", "\u206a", "\ufff9", "\ufeff"]) {
+  for (const control of ["\u0085", "\u200e", "\u061c", "\u2060", "\u206a", "\ufff9", "\u{E0041}", "\ufeff"]) {
     const comment = "<!-- 注記" + control + " -->";
     const pi = "<?metadata note=\"注記" + control + "\"?>";
     for (const xml of [comment + good, pi + good, good.replace("<geodetic>", comment + pi + "<geodetic>")]) {
