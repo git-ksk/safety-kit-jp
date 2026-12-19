@@ -15,6 +15,8 @@
  * - Shared primitives other workspace packages import from the package
  *   root (ok/err, DISASTER_TYPES, DISASTER_TYPE_BIT,
  *   disasterTypesFromMask, DEFAULT_FETCH_TIMEOUT_MS, USER_AGENT,
+ *   parseJsonStrict (duplicate-key rejection shared so state/data
+ *   readers cannot drift from the upstream JSON parsers),
  *   resolveTimeoutMs, JSHIS_CASE_LABELS_JA, and the warning-area
  *   query resolvers the watcher shares so ambiguity rules cannot
  *   drift between surfaces); the exports map blocks
@@ -38,6 +40,7 @@ export {
   resolveShelterConditions,
   resolveTimeoutMs,
 } from "./types.js";
+export { parseJsonStrict } from "./json-text.js";
 export type {
   DisasterType,
   FetchError,

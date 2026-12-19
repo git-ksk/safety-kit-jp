@@ -62,6 +62,7 @@ const SURFACE = {
       "localizeWarning",
       "notCollectedShelterConditions",
       "ok",
+      "parseJsonStrict",
       "resolveForecastAreaQuery",
       "resolveMunicipalityQuery",
       "resolveShelterConditions",
