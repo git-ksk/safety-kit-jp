@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { createInterface } from "node:readline";
 import { handleMessage } from "./index.js";
+import { encodeStdioReply } from "./stdio.js";
 
 /**
  * Stdio transport: newline-delimited JSON-RPC on stdin/stdout.
@@ -10,21 +11,6 @@ import { handleMessage } from "./index.js";
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
 
 for await (const line of rl) {
-  const trimmed = line.trim();
-  if (!trimmed) continue;
-  let message: unknown;
-  try {
-    message = JSON.parse(trimmed);
-  } catch {
-    process.stdout.write(
-      JSON.stringify({
-        jsonrpc: "2.0",
-        id: null,
-        error: { code: -32700, message: "parse error" },
-      }) + "\n",
-    );
-    continue;
-  }
-  const response = await handleMessage(message);
-  if (response) process.stdout.write(JSON.stringify(response) + "\n");
+  const reply = await encodeStdioReply(line, handleMessage);
+  if (reply !== null) process.stdout.write(reply + "\n");
 }

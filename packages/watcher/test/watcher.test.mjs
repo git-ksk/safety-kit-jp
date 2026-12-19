@@ -10625,3 +10625,195 @@ test("legacy minScale above the maximum does not stop warning polling", async ()
   assert.equal(result.nextState.config.minScale, 71);
   assert.deepEqual(result.events.map((e) => e.kind), ["warning-cleared"]);
 });
+
+test("state file save refuses unknown fields so secrets cannot persist (Q-09)", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "skj-state-"));
+  try {
+    const path = join(dir, "state.json");
+    const base = snapshotState([], []);
+    // The known shape still saves as before.
+    assert.equal((await saveStateFile(path, base)).ok, true);
+    const secret = "https://hooks.example.invalid/SECRET";
+    for (const bad of [
+      { ...base, webhookUrl: secret },
+      { ...base, config: { webhookUrl: secret } },
+      {
+        ...base,
+        baselined: { warnings: true, quakes: true, webhookUrl: secret },
+      },
+    ]) {
+      const res = await saveStateFile(path, bad);
+      assert.equal(res.ok, false);
+      assert.equal(res.error.kind, "invalid-input");
+      assert.ok(!res.error.message.includes(secret));
+      // The previously saved known-shape file is left untouched.
+      assert.ok(!(await readFile(path, "utf8")).includes(secret));
+    }
+    // Reading stays tolerant: a state file carrying an extra field
+    // (e.g. written by a newer build) still loads; only saving an
+    // unknown field is refused.
+    assert.equal(
+      parseState(JSON.stringify({ ...base, futureField: 1 })).ok,
+      true,
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("pending queue save refuses unknown nested fields (Q-09)", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "skj-state-"));
+  try {
+    const path = join(dir, "state.json");
+    const base = { ...snapshotState([], []), pending: [pendingEntry()] };
+    // A known-shape pending entry still saves as before.
+    assert.equal((await saveStateFile(path, base)).ok, true);
+    const secret = "https://hooks.example.invalid/SECRET";
+    const entry = base.pending[0];
+    for (const badEntry of [
+      { ...entry, webhookUrl: secret },
+      { ...entry, event: { ...entry.event, webhookUrl: secret } },
+      {
+        ...entry,
+        event: {
+          ...entry.event,
+          source: { ...entry.event.source, webhookUrl: secret },
+        },
+      },
+    ]) {
+      const res = await saveStateFile(path, { ...base, pending: [badEntry] });
+      assert.equal(res.ok, false);
+      assert.equal(res.error.kind, "invalid-input");
+      assert.ok(!res.error.message.includes(secret));
+      assert.ok(!(await readFile(path, "utf8")).includes(secret));
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("snapshot entry save refuses unknown nested fields (Q-09)", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "skj-state-"));
+  try {
+    const path = join(dir, "state.json");
+    const base = snapshotState([heavyRain], []);
+    // A known-shape snapshot still saves as before.
+    assert.equal((await saveStateFile(path, base)).ok, true);
+    const secret = "https://hooks.example.invalid/SECRET";
+    const [warningKey, warningEntry] = Object.entries(base.warnings)[0];
+    for (const bad of [
+      {
+        ...base,
+        warnings: {
+          [warningKey]: { ...warningEntry, webhookUrl: secret },
+        },
+      },
+      {
+        ...base,
+        warningsBulletin: {
+          reportDateTime: "2026-12-09T00:00:00+09:00",
+          sourceUrl: "https://example.invalid/bulletin.xml",
+          webhookUrl: secret,
+        },
+      },
+    ]) {
+      const res = await saveStateFile(path, bad);
+      assert.equal(res.ok, false);
+      assert.equal(res.error.kind, "invalid-input");
+      assert.ok(!res.error.message.includes(secret));
+      assert.ok(!(await readFile(path, "utf8")).includes(secret));
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("oversized state file is refused without being read (Q-09)", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "skj-state-"));
+  try {
+    const path = join(dir, "state.json");
+    // A normal state file still loads as before.
+    assert.equal((await saveStateFile(path, snapshotState([], []))).ok, true);
+    assert.equal((await loadStateFile(path)).ok, true);
+    // Grow it past the cap sparsely; the loader must refuse by size
+    // (io error), not try to parse it or silently re-baseline.
+    const { truncate } = await import("node:fs/promises");
+    await truncate(path, 16 * 1024 * 1024 + 1);
+    const res = await loadStateFile(path);
+    assert.equal(res.ok, false);
+    assert.equal(res.error.kind, "io");
+    assert.match(res.error.message, /too large/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("additive state fields load and do not block saving held or partial cycles (Q-09)", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "skj-state-v1-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "state.json");
+  const old = snapshotState([heavyRain], [], new Date("2026-12-09T00:00:00Z"));
+  const pending = pendingEntry();
+  const [key, warning] = Object.entries(old.warnings)[0];
+  const transition = {
+    source: "warnings", key, direction: "issued", generation: 1,
+    kindName: warning.kindName, areaName: warning.areaName,
+    kindCode: warning.kindCode, areaCode: warning.areaCode,
+  };
+  const base = { ...old, warningTransitionSeq: 1, pending: [{ ...pending, transition }] };
+  const added = {
+    ...base, futureTop: "fixture",
+    warnings: { [key]: { ...warning, futureWarning: "fixture" } },
+    pending: [{
+      ...base.pending[0],
+      transition: { ...transition, intensityClass: "fixture" },
+      event: { ...pending.event, source: { ...pending.event.source, futureSource: "fixture" } },
+    }],
+  };
+  assert.equal((await saveStateFile(path, {
+    ...base, pending: [{ ...base.pending[0], transition: added.pending[0].transition }],
+  })).ok, false);
+  await writeFile(path, JSON.stringify(added));
+  const loaded = await loadStateFile(path);
+  assert.equal(loaded.ok, true, loaded.error?.message);
+  assert.deepEqual(loaded.data, JSON.parse(JSON.stringify(base)));
+  const failures = {
+    sinks: [{ name: pending.sink, send: async () => ({ ok: false, error: "fixture unavailable" }) }],
+    fetchWarnings: failFetch(), fetchQuakes: failFetch(),
+    fetchTsunami: failFetch(), fetchTyphoons: failFetch(),
+    fetchShortHeavyRain: failFetch(), fetchVolcano: failFetch(),
+    now: at("2026-12-09T00:01:00Z"), log: () => {},
+  };
+  const held = await pollOnce({ ...failures, prev: loaded.data });
+  assert.equal(held.status, "fetch-failed");
+  assert.equal((await saveStateFile(path, held.nextState)).ok, true);
+  const partial = await pollOnce({ ...failures, prev: held.nextState, fetchQuakes: okQuakes([]) });
+  assert.equal(partial.status, "partial");
+  assert.equal((await saveStateFile(path, partial.nextState)).ok, true);
+  const persisted = JSON.parse(await readFile(path, "utf8"));
+  assert.equal(persisted.pending.length, 1);
+  assert.deepEqual(persisted.pending[0].transition, JSON.parse(JSON.stringify(transition)));
+  assert.doesNotMatch(JSON.stringify(persisted), /futureTop|futureWarning|futureSource|intensityClass/);
+});
+
+test("state file byte limit accepts a valid file exactly at the boundary (Q-09)", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "skj-state-size-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "state.json");
+  const data = JSON.stringify(snapshotState([], []));
+  await writeFile(path, data + " ".repeat(16 * 1024 * 1024 - Buffer.byteLength(data)));
+  assert.equal((await loadStateFile(path)).ok, true);
+});
+
+test("state serialization failure does not publish exception details or replace the saved state", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "skj-state-serialize-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "state.json");
+  const state = snapshotState([], []);
+  assert.equal((await saveStateFile(path, state)).ok, true);
+  const before = await readFile(path, "utf8");
+  const result = await saveStateFile(path, { ...state, toJSON() { throw new Error("fixture detail"); } });
+  assert.equal(result.error?.kind, "invalid-input");
+  assert.equal(result.error?.message, "state is not serializable");
+  assert.equal(await readFile(path, "utf8"), before);
+});

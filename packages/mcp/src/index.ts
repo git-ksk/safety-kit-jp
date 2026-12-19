@@ -1377,12 +1377,12 @@ export async function handleMessage(
           return rpcError(id, -32602, outcome.rpcErrorMessage);
         }
         return rpcResult(id, outcome);
-      } catch (e) {
+      } catch {
         // Fail closed: report the failure, never fabricate data.
-        return rpcResult(
-          id,
-          toolError("io", `tool call failed: ${(e as Error).message}`),
-        );
+        // The exception text is not echoed: it can embed upstream
+        // URLs or user input (address/coordinates) that the host
+        // does not need in an error string (Q-09).
+        return rpcResult(id, toolError("io", "tool call failed"));
       }
     }
     default:

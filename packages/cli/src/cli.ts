@@ -9,8 +9,12 @@ import { main } from "./index.js";
  */
 main().then(
   (code) => process.exit(code),
-  (e) => {
-    console.error(e);
+  () => {
+    // Unexpected failure: do not print the exception text/stack,
+    // which can embed user input or credential URLs (Q-09).
+    // Expected failures are reported by main() itself with
+    // sanitized messages and their own exit codes.
+    console.error("エラー: 予期しないエラーが発生しました。");
     console.error(`※ ${GENERAL_DISCLAIMER}`);
     process.exit(1);
   },
