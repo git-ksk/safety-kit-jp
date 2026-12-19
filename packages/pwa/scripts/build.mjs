@@ -215,6 +215,19 @@ function validateData(dataDir, sheltersOnly) {
   if (!manifest?.source?.attribution || !manifest?.retrievedAt) {
     throw new Error("data manifest lacks source.attribution or retrievedAt");
   }
+  // Control characters other than tab/LF/CR, and DEL, never appear in
+  // the generated manifest; refuse to ship an attribution carrying a
+  // raw ESC (Q-09 slice 56). The value itself is never echoed.
+  const manifestText = [
+    manifest.source?.name, manifest.source?.publicPageUrl,
+    manifest.source?.attribution, manifest.source?.emergencyCsvUrl,
+    manifest.source?.shelterCsvUrl, manifest.source?.licenseNote,
+    manifest.retrievedAt, manifest.rowFormat,
+  ];
+  if (manifestText.some((v) => typeof v === "string" &&
+      /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(v))) {
+    throw new Error("data manifest source or retrievedAt contains a control character");
+  }
   // An absent rowFormatVersion is the legacy v1 generation; an
   // unknown version is never guessed at (mirrors the data reader).
   const manifestVersion =

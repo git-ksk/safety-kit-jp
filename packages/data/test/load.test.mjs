@@ -172,6 +172,32 @@ test("loadManifest rejects a manifest without attribution/retrieval date", () =>
   }
 });
 
+test("loadManifest rejects control characters in manifest text (Q-09 slice 56)", (t) => {
+  for (const source of [
+    { ...manifest.source, name: "出典\u001b[2K" },
+    { ...manifest.source, publicPageUrl: "https://example.invalid/\u0007" },
+    { ...manifest.source, attribution: "出典\u007f" },
+    { ...manifest.source, licenseNote: "注記\u0000" },
+  ]) {
+    const dir = dataDirWith({ "manifest.json": { ...manifest, source } });
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const res = loadManifest(dir);
+    assert.equal(res.ok, false);
+    assert.equal(res.error.kind, "parse");
+    assert.ok(!res.error.message.includes("\u001b"), "diagnostic echoes no ESC");
+  }
+  // Tab/newline text and absent optional source fields stay valid,
+  // exactly as before.
+  const dir = dataDirWith({
+    "manifest.json": {
+      ...manifest,
+      source: { ...manifest.source, attribution: "出典\t加工\r\n明記" },
+    },
+  });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  assert.equal(loadManifest(dir).ok, true);
+});
+
 test("pet overlay source retrievedAt is never empty", () => {
   const empty = parsePetStatusOverlay({ version: 1, records: [] });
   assert.equal(empty.ok, true);

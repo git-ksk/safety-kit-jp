@@ -55,6 +55,28 @@ function stubFetch(routes) {
   return { fetchFn, urls };
 }
 
+test("control characters in manifest attribution fail closed (Q-09 slice 56)", async () => {
+  const bad = manifest(2);
+  bad.source = { attribution: "fixture\u001b[2K" };
+  const { fetchFn, urls } = stubFetch({
+    "data/v2/manifest.json": json(bad),
+    "data/v2/14.json": json(prefFile(2)),
+  });
+  await assert.rejects(fetchValidatedPrefecture(pref, fetchFn), /制御文字/);
+  assert.deepEqual(urls, ["data/v2/manifest.json"],
+    "prefecture file is not fetched under a malformed manifest");
+  const display = stubFetch({ "data/v2/manifest.json": json(bad) });
+  await assert.rejects(fetchDataManifest(display.fetchFn), /制御文字/);
+  // Tab/newline attribution stays valid, exactly as before.
+  const okManifest = manifest(2);
+  okManifest.source = { attribution: "fixture\t加工\r\n明記" };
+  const okFetch = stubFetch({
+    "data/v2/manifest.json": json(okManifest),
+    "data/v2/14.json": json(prefFile(2)),
+  });
+  assert.equal((await fetchValidatedPrefecture(pref, okFetch.fetchFn)).plan.generation, "v2");
+});
+
 test("v2 generation present: manifest and prefecture both come from data/v2/", async () => {
   const { fetchFn, urls } = stubFetch({
     "data/v2/manifest.json": json(manifest(2)),

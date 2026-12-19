@@ -361,6 +361,19 @@ export function verifyGeneration({ emergencyCsv, shelterCsv, manifest, files }) 
   if (typeof retrievedAt !== "string" || Number.isNaN(Date.parse(retrievedAt))) {
     problems.push(`manifest retrievedAt is not a valid timestamp: ${JSON.stringify(retrievedAt ?? null)}`);
   }
+  // Manifest attribution is displayed verbatim downstream; control
+  // characters there fail verification without echoing the value
+  // (Q-09 slice 56).
+  const manifestText = [
+    manifest.source?.name, manifest.source?.publicPageUrl,
+    manifest.source?.attribution, manifest.source?.emergencyCsvUrl,
+    manifest.source?.shelterCsvUrl, manifest.source?.licenseNote,
+    manifest.retrievedAt, manifest.rowFormat,
+  ];
+  if (manifestText.some((v) => typeof v === "string" &&
+      DISALLOWED_TEXT_CONTROL.test(v))) {
+    problems.push("manifest source or retrievedAt contains a disallowed control character");
+  }
   const counts = manifest.counts ?? {};
   const expectedCounts = {
     emergency: emergency.published,
@@ -492,7 +505,9 @@ export function verifyGeneration({ emergencyCsv, shelterCsv, manifest, files }) 
   });
   for (const name of Object.keys(manifest.prefectureCounts ?? {})) {
     if (!VERIFY_PREFECTURES.includes(name)) {
-      problems.push(`manifest prefectureCounts has unknown prefecture: ${name}`);
+      problems.push(
+        `manifest prefectureCounts has unknown prefecture: ${JSON.stringify(name)}`,
+      );
     }
   }
 

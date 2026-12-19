@@ -185,6 +185,18 @@ export function getDataDir(): string {
   return join(dirname(fileURLToPath(import.meta.url)), "..", "data");
 }
 
+/**
+ * C0 control characters other than tab/LF/CR, and DEL. They never
+ * appear in the official CSVs or the generated manifest; a crafted
+ * bundle must not smuggle a raw ESC in a facility name, condition
+ * column, overlay text, or manifest attribution to terminals
+ * (Q-09 slices 53-56).
+ */
+const DISALLOWED_TEXT_CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u;
+function hasDisallowedTextControl(v: unknown): boolean {
+  return typeof v === "string" && DISALLOWED_TEXT_CONTROL.test(v);
+}
+
 export function loadManifest(dataDir: string = getDataDir()): Result<DataManifest> {
   if (typeof dataDir !== "string" || dataDir.length === 0) {
     return err("invalid-input", "dataDir must be a non-empty string");
@@ -201,12 +213,23 @@ export function loadManifest(dataDir: string = getDataDir()): Result<DataManifes
     const manifest = parseJsonStrict(readTextFileCapped(path, MAX_MANIFEST_BYTES)) as DataManifest;
     // Minimal shape check: attribution and the data retrieval date are
     // part of the public contract, so a manifest without them is a
-    // parse error, never an ok with an empty retrievedAt.
+    // parse error, never an ok with an empty retrievedAt. Optional
+    // source text fields stay optional (legacy manifests), but when
+    // present they must not carry control characters: the attribution
+    // is printed to terminals verbatim (Q-09 slice 56).
     if (
       typeof manifest !== "object" || manifest === null ||
       typeof manifest.source?.name !== "string" || !manifest.source.name ||
       typeof manifest.source?.publicPageUrl !== "string" ||
       !manifest.source.publicPageUrl ||
+      hasDisallowedTextControl(manifest.source?.name) ||
+      hasDisallowedTextControl(manifest.source?.publicPageUrl) ||
+      hasDisallowedTextControl(manifest.source?.attribution) ||
+      hasDisallowedTextControl(manifest.source?.emergencyCsvUrl) ||
+      hasDisallowedTextControl(manifest.source?.shelterCsvUrl) ||
+      hasDisallowedTextControl(manifest.source?.licenseNote) ||
+      hasDisallowedTextControl(manifest.retrievedAt) ||
+      hasDisallowedTextControl(manifest.rowFormat) ||
       typeof manifest.retrievedAt !== "string" ||
       Number.isNaN(Date.parse(manifest.retrievedAt)) ||
       (manifest.rowFormatVersion !== undefined &&
@@ -346,9 +369,7 @@ export function loadPrefectureRows(
     // official CSVs (the generator and verifier reject them); a
     // crafted bundle must not smuggle a raw ESC in a facility name
     // or condition column to terminals (Q-09 slice 54).
-    const hasControl = (v: unknown): boolean =>
-      typeof v === "string" &&
-      /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(v);
+    const hasControl = hasDisallowedTextControl;
     if (
       !Array.isArray(row) || (row.length !== 8 && row.length !== 11) ||
       row.some(hasControl) ||
@@ -570,7 +591,7 @@ function isNonEmptyString(v: unknown): v is string {
   // overlay text; a crafted record must not smuggle a raw ESC in a
   // name, note, or source label to terminals (Q-09 slice 55).
   return typeof v === "string" && v.trim().length > 0 &&
-    !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(v);
+    !hasDisallowedTextControl(v);
 }
 
 /** True for a real calendar date in YYYY-MM-DD form (2026-02-30 is not). */

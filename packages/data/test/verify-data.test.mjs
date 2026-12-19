@@ -99,6 +99,20 @@ test("exact generation reconciles, duplicates and conditions included", () => {
   assert.equal(report.prefectures["北海道"].expected, 4);
 });
 
+test("control characters in manifest text fail verification (Q-09 slice 56)", () => {
+  const report = verifyGeneration(
+    makeGeneration(({ manifest }) => {
+      manifest.source = { name: "GSI\u001b[2K", attribution: "出典\u0007" };
+      manifest.prefectureCounts["未知\u001b県"] = 0;
+    }),
+  );
+  assert.equal(report.ok, false);
+  assert.ok(report.problems.some((p) =>
+    p.includes("manifest source or retrievedAt contains a disallowed control character")));
+  assert.ok(report.problems.every((p) => !p.includes("\u001b") && !p.includes("\u0007")),
+    "diagnostics echo no raw control characters");
+});
+
 test("malformed bundled text fails verification without echoing row contents", () => {
   const label = "fixture label";
   const report = verifyGeneration(
