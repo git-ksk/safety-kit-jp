@@ -39,6 +39,9 @@ test("reject incomplete, duplicates, unknown flags, HTML and invalid quoting", (
   assert.throws(()=>parse(fixture.replace("架空区域0","架空区域0\u0085"),...args),/Invalid archive text/);
   assert.throws(()=>parse(fixture.replace("架空区域0","架空区域0\u200e"),...args),/Invalid archive text/);
   assert.throws(()=>parse(fixture.replace("架空区域0","架空区域0\u061c"),...args),/Invalid archive text/);
+  assert.throws(()=>parse(fixture.replace("架空区域0","架空区域0\u2060"),...args),/Invalid archive text/);
+  // Interior FEFF rejects; the leading-BOM case above still parses.
+  assert.throws(()=>parse(fixture.replace("架空区域0","架空区域0\ufeff"),...args),/Invalid archive text/);
 });
 
 test("archive fetch is exact historical one-shot with provenance and no redirects", async t => {

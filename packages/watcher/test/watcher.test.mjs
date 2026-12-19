@@ -1041,6 +1041,8 @@ test("control characters in pending event text fail closed (Q-09 slice 59)", () 
     (e) => { e.event = { ...e.event, title: e.event.title + "\u0085" }; },
     (e) => { e.event = { ...e.event, title: e.event.title + "\u2066" }; },
     (e) => { e.event = { ...e.event, title: e.event.title + "\u061c" }; },
+    (e) => { e.event = { ...e.event, title: e.event.title + "\u2060" }; },
+    (e) => { e.event = { ...e.event, title: e.event.title + "\ufeff" }; },
   ]) {
     const entry = pendingEntry();
     mutate(entry);

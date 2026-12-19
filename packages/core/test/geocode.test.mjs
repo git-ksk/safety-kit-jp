@@ -430,6 +430,9 @@ test("numeric character references: out of range is parse error, no double decod
     // ALM (slice 67) completes the Bidi_Control set, raw and as a reference.
     csisXml(5, [{ address: "神奈川県/横浜市\u061c", lon: 139.62, lat: 35.46 }]),
     csisXml(5, [{ address: "神奈川県/横浜市&#x61c;", lon: 139.62, lat: 35.46 }]),
+    // Invisible format characters (slice 68), raw and as references.
+    csisXml(5, [{ address: "神奈川県/横浜市\u2060", lon: 139.62, lat: 35.46 }]),
+    csisXml(5, [{ address: "神奈川県/横浜市&#xfeff;", lon: 139.62, lat: 35.46 }]),
   ]) {
     const res = parseGeocodeResponse(bad, "神奈川県横浜市", CSIS_GEOCODING_HOME_URL);
     assert.equal(res.ok, false);
@@ -474,7 +477,9 @@ test("CSIS ignores legal comment and PI metadata, not displayed text", () => {
   const parse = (xml) => parseGeocodeResponse(xml, query, CSIS_GEOCODING_HOME_URL);
   const expected = parse(good);
   assert.equal(expected.ok, true);
-  for (const control of ["\u0085", "\u200e", "\u061c"]) {
+  // A single leading BOM still parses exactly as before.
+  assert.deepEqual(parse("\ufeff" + good).data, expected.data);
+  for (const control of ["\u0085", "\u200e", "\u061c", "\u2060", "\ufeff"]) {
     const comment = "<!-- 注記" + control + " -->";
     const pi = "<?metadata note=\"注記" + control + "\"?>";
     for (const xml of [comment + good, pi + good, good.replace("<geodetic>", comment + pi + "<geodetic>")]) {

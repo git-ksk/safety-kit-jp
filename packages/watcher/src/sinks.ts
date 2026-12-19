@@ -182,7 +182,7 @@ export const SHORT_DISCLAIMER =
  */
 export function hasDisallowedTextControl(v: unknown): boolean {
   return typeof v === "string" &&
-    /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(v);
+    /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/u.test(v);
 }
 
 /** Previously accepted shape, used only to retain a hold for rejected observations. */
@@ -336,7 +336,7 @@ function warningBulletinAgeLine(
  */
 export function isWarningMunicipalityReason(value: unknown): value is string {
   return typeof value === "string" && value.trim() !== "" &&
-    value.length <= 200 && !/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(value);
+    value.length <= 200 && !/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/.test(value);
 }
 
 function municipalityUnknownLine(
@@ -488,7 +488,7 @@ export type SinkResult =
 /** Upper bound for a sink destinationId (built-ins use 64-char sha256 hex). */
 export const MAX_SINK_DESTINATION_ID_LENGTH = 128;
 
-const DESTINATION_ID_CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+const DESTINATION_ID_CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/;
 
 /**
  * A destinationId must be a non-empty, control-char-free string within
