@@ -716,6 +716,7 @@ test("Q-09 slice 41: invalid character references fail closed, valid ones decode
     source(), now,
   );
   assert.equal(encoded.ok, true);
+  assert.equal(encoded.data.headlineText, "例川上流部では、氾濫注意水位に到達");
   for (const bad of ["&#0;", "&#xD800;", "&foo;"]) {
     assert.equal(
       readRiverFloodBulletin(

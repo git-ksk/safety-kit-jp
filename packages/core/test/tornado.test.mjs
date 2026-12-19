@@ -338,6 +338,7 @@ test("Q-09 slice 41: invalid character references fail closed, valid ones decode
     source(), now,
   );
   assert.equal(encoded.ok, true);
+  assert.equal(encoded.data.issuanceAreas[0].name, "伊豆諸島北部");
   for (const bad of ["&#0;", "&#xD800;", "&foo;"]) {
     assert.equal(
       readTornadoBulletin(sample().replace("伊豆諸島北部", bad), source(), now).ok,

@@ -11,7 +11,7 @@ import {
   type SourceInfo,
 } from "./types.js";
 import { parseFeed } from "./warnings.js";
-import { parseBulletinXml, unusedHeadFieldHasValue } from "./xml-text.js";
+import { InvalidXmlCharacterReferenceError, parseBulletinXml, unusedHeadFieldHasValue } from "./xml-text.js";
 import { isJmaEditorialOffice, readJmaControlOffices } from "./jma-editorial-office.js";
 
 /**
@@ -390,6 +390,11 @@ export function parseTyphoonBulletin(
   try {
     doc = parseBulletinXml(parser, xml);
   } catch (e) {
+    // The qualified Control reader already rejected these references.
+    // Keep the identity hold so an older bulletin cannot release a clearance.
+    if (e instanceof InvalidXmlCharacterReferenceError) {
+      return fail("JMA typhoon bulletin has an invalid XML character reference", "typhoon-identity-unverified");
+    }
     return fail(`failed to parse JMA typhoon bulletin XML: ${(e as Error).message}`);
   }
   const report = doc?.Report;

@@ -1100,5 +1100,6 @@ test("Q-09 slice 40: invalid character references fail closed, valid ones decode
     );
     assert.equal(res.ok, false, bad);
     assert.equal(res.error.kind, "parse", bad);
+    assert.equal(res.error.code, "tsunami-identity-unverified", bad);
   }
 });

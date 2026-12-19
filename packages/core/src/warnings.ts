@@ -9,7 +9,7 @@ import {
   type Result,
   type SourceInfo,
 } from "./types.js";
-import { parseBulletinXml, unusedHeadFieldHasValue } from "./xml-text.js";
+import { InvalidXmlCharacterReferenceError, parseBulletinXml, unusedHeadFieldHasValue } from "./xml-text.js";
 import { isJmaEditorialOffice, readJmaControlOffices } from "./jma-editorial-office.js";
 
 /**
@@ -821,6 +821,12 @@ export function parseWarningBulletin(
   try {
     doc = parseBulletinXml(parser, xml);
   } catch (e) {
+    // The qualified Control reader already rejected these references.
+    // Keep the identity hold so an older bulletin cannot release a clearance.
+    if (e instanceof InvalidXmlCharacterReferenceError) {
+      return err("parse", "JMA warning bulletin has an invalid XML character reference",
+        source, "warnings-identity-unverified");
+    }
     return err(
       "parse",
       `failed to parse JMA bulletin XML: ${(e as Error).message}`,

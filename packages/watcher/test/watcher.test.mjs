@@ -8668,7 +8668,7 @@ test("Q-01: an identity-unverified aggregate holds an old pending clearance", as
   assert.deepEqual(delivered, []);
 });
 
-test("Q-01: unverified Body namespaces cannot release a pending clearance after restart", async () => {
+test("Q-01/Q-09: unverified bulletin content cannot release a pending clearance after restart", async () => {
   const xml = await readFile(new URL("../../core/test/fixtures/warning-bulletin.xml", import.meta.url), "utf8");
   const url = "https://example.invalid/bulletin.xml";
   assert.equal(parseWarningBulletin(xml, url).ok, true);
@@ -8676,6 +8676,7 @@ test("Q-01: unverified Body namespaces cannot release a pending clearance after 
     xml.replace("/body/meteorology1/", "/body/unknown1/"),
     xml.replace("<Status>発表警報・注意報はなし</Status>",
       '<eb:Status xmlns:eb="http://xml.kishou.go.jp/jmaxml1/elementBasis1/">発表警報・注意報はなし</eb:Status>'),
+    xml.replace("<Status>発表警報・注意報はなし</Status>", "<Status>&#0;</Status>"),
   ];
   for (const malformed of cases) {
     const { sink, delivered, kanagawa, state } = await b2QueuedClear();
