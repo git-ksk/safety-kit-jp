@@ -87,6 +87,14 @@ test("parseRow rejects malformed rows instead of guessing", () => {
   assert.equal(parseRow([0, "x", "y", 35, 139, 256, "m", "id"], "神奈川県"), null);
   assert.equal(parseRow([0, "x", "y", 35, 139, 1.5, "m", "id"], "神奈川県"), null);
   assert.equal(parseRow("nope", "神奈川県"), null);
+  // Control characters in row text are malformed (Q-09 slice 54);
+  // tab/newline condition text stays valid.
+  assert.equal(parseRow([0, "x\u001b[2K", "y", 35, 139, 0, "m", "id"], "神奈川県"), null);
+  assert.equal(
+    parseRow([1, "x", "y", 35, 139, 0, "m", "id", "備考\t別館\r\n2階", "", ""], "神奈川県")
+      .conditions.remarks.text,
+    "備考\t別館\r\n2階",
+  );
 });
 
 test("parseRow carries designation conditions, v1 rows are not-collected", () => {

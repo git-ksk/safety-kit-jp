@@ -342,8 +342,16 @@ export function loadPrefectureRows(
   // what. One file is one generation, so lengths must be uniform.
   let rowVersion: 1 | 2 | null = null;
   for (const [i, row] of o.rows.entries()) {
+    // Control characters other than tab/LF/CR never appear in the
+    // official CSVs (the generator and verifier reject them); a
+    // crafted bundle must not smuggle a raw ESC in a facility name
+    // or condition column to terminals (Q-09 slice 54).
+    const hasControl = (v: unknown): boolean =>
+      typeof v === "string" &&
+      /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(v);
     if (
       !Array.isArray(row) || (row.length !== 8 && row.length !== 11) ||
+      row.some(hasControl) ||
       (row[0] !== 0 && row[0] !== 1) ||
       typeof row[1] !== "string" || typeof row[2] !== "string" ||
       typeof row[3] !== "number" || !Number.isFinite(row[3]) ||

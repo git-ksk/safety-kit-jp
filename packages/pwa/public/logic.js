@@ -305,6 +305,13 @@ export function parseRow(row, prefecture) {
   }
   const [kind, name, address, lat, lon, mask, municipality, commonId] = row;
   if (kind !== 0 && kind !== 1) return null;
+  // Control characters other than tab/LF/CR never appear in the
+  // official data; a crafted bundle row carrying a raw ESC is
+  // malformed and skipped like any other bad row (Q-09 slice 54).
+  if (row.some((v) => typeof v === "string" &&
+      /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(v))) {
+    return null;
+  }
   if (typeof name !== "string" || name === "") return null;
   if (typeof address !== "string") return null;
   if (!isValidCoordinates(lat, lon)) return null;
@@ -1293,7 +1300,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v53";
+export const SHELL_CACHE = "safety-kit-jp-shell-v54";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create
