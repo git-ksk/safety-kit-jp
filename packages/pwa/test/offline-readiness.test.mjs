@@ -137,3 +137,15 @@ test("offline readiness shows shell and prefecture data separately", async () =>
   assert.ok(app.includes("describeAppShellStorage"));
   assert.ok(app.includes("appendShellNoteToRefreshStatus"));
 });
+
+test("contradictory shell entry metadata is unknown, not saved (Q-09 slice 36)", async () => {
+  const cache = {
+    async match(url) {
+      if (url === "app.js") {
+        return { ok: true, status: 500, redirected: false, type: "basic" };
+      }
+      return new Response("ok");
+    },
+  };
+  assert.equal((await readAppShellStorage(cache)).state, "unknown");
+});

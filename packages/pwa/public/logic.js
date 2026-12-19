@@ -1269,7 +1269,10 @@ export function savedPrefectureBundlePath(code) {
 }
 
 async function decodePrefectureBundle(cached, pref) {
-  if (!cached.ok) throw new Error("保存済み県データの状態不明");
+  const meta = readResponseMetadata(cached);
+  if (!meta || meta.redirected || !meta.ok) {
+    throw new Error("保存済み県データの状態不明");
+  }
   // A rejected body read is not evidence of corruption. Only a fully
   // read but invalid bundle can be replaced after validating fresh data.
   const bytes = await cached.text();
@@ -1309,7 +1312,8 @@ export async function selectSavedPrefecture(pref, match) {
     try {
       const cached = await match(path);
       if (!cached) continue;
-      if (!cached.ok) { sawUnusable = true; continue; }
+      const meta = readResponseMetadata(cached);
+      if (!meta || meta.redirected || !meta.ok) { sawUnusable = true; continue; }
       const data = parsePrefectureData(await cached.json());
       const version = i === 0 ? 2 : 1;
       if (data.prefecture !== pref.name ||
@@ -1384,7 +1388,9 @@ export async function readAppShellStorage(cacheStorage) {
     for (const file of SHELL_FILES) {
       const cached = await cacheStorage.match(file, { cacheName: SHELL_CACHE });
       if (!cached) missing.push(file);
-      else if (!cached.ok) return { state: "unknown", present, total, missing: [] };
+      else if (!isUsableCachedResponse(cached)) {
+        return { state: "unknown", present, total, missing: [] };
+      }
       else present += 1;
     }
     return {
@@ -1582,6 +1588,11 @@ export function readResponseMetadata(res) {
   }
 }
 
+function isUsableCachedResponse(cached) {
+  const meta = readResponseMetadata(cached);
+  return Boolean(meta && !meta.redirected && meta.ok);
+}
+
 // Fire-and-forget: cleanup that never settles must not keep the
 // refusal itself from reaching the caller.
 export function cancelUnreadBody(res) {
@@ -1694,7 +1705,7 @@ export async function assertRefreshNotRolledBack(pref, result, match, loadedData
           "保存済みデータを読み取れず新旧を比較できないため、更新を中止しました（保存済みデータは置き換えません）",
         );
       }
-      if (!cached || !cached.ok) continue;
+      if (!cached || !isUsableCachedResponse(cached)) continue;
       let body;
       try {
         body = await cached.text();

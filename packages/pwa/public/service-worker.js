@@ -36,7 +36,8 @@ async function readShell(url) {
     : pathname.endsWith(".svg") ? /^image\/svg\+xml$/
     : pathname.endsWith(".png") ? /^image\/png$/
     : /^text\/html$/;
-  if (response.status !== 200 || response.type !== "basic" || !expected.test(mime ?? "")) {
+  if (response.status !== 200 || response.ok !== true || response.redirected ||
+      response.type !== "basic" || !expected.test(mime ?? "")) {
     throw new Error("Invalid app shell response: " + pathname);
   }
   if (pathname.endsWith(".js") || pathname.endsWith(".css")) {

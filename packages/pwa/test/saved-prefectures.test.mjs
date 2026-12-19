@@ -255,3 +255,39 @@ test("v2 stores and verifies the original bytes in the same bundle", async () =>
   entries.set(legacyPath,Response.json(savedLegacy));
   assert.deepEqual(await selectSavedPrefecture(pref,cache.match),{state:"unknown"});
 });
+
+test("contradictory cached metadata is unknown, never a usable saved copy (Q-09 slice 36)", async () => {
+  const fake = (meta, body) => ({
+    ...meta,
+    clone() { return this; },
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  });
+  // Bundle entry with ok=true on an error status: authoritative but
+  // unusable -> unknown, and the legacy copy is not resurrected.
+  const bundle = fake(
+    { ok: true, status: 500, redirected: false, type: "basic" },
+    { schema: 1, code: pref.code, generation: "legacy", manifest: {}, body: "{}" },
+  );
+  assert.deepEqual(
+    await selectSavedPrefecture(pref, async (path) =>
+      path === bundlePath ? bundle : Response.json(savedLegacy)),
+    { state: "unknown" },
+  );
+  // Legacy entry with contradictory metadata: unusable, not saved.
+  const legacy = fake(
+    { ok: true, status: 404, redirected: false, type: "basic" },
+    savedLegacy,
+  );
+  assert.deepEqual(
+    await selectSavedPrefecture(pref, async (path) =>
+      path === legacyPath ? legacy : undefined),
+    { state: "unknown" },
+  );
+  // Genuine saved copies still read as before (covered above, and):
+  assert.equal(
+    (await selectSavedPrefecture(pref, async (path) =>
+      path === legacyPath ? Response.json(savedLegacy) : undefined)).state,
+    "saved",
+  );
+});
