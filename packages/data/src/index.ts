@@ -171,7 +171,12 @@ function readTextFileCapped(path: string, maxBytes: number): string {
     }
     return Buffer.concat(parts, total).toString("utf8");
   } finally {
-    closeSync(fd);
+    try {
+      closeSync(fd);
+    } catch {
+      // A close exception must not replace bytes already read or a
+      // cap refusal. This cannot make a synchronous close non-blocking.
+    }
   }
 }
 

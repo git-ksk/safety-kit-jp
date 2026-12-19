@@ -1,7 +1,7 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { chmod, mkdir, open, rename, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { mkdir, open, rename, unlink, type FileHandle } from "node:fs/promises";
+import { basename, dirname } from "node:path";
 import {
   err,
   GENERAL_DISCLAIMER,
@@ -6021,27 +6021,27 @@ export async function loadStateFile(
   }
   let text: string;
   try {
-    try {
-      const info = await file.stat();
-      if (!info.isFile()) return err("io", "state file must be a regular file");
-      if (info.size > MAX_STATE_FILE_BYTES) return err("io", "state file is too large");
-      // Bound the actual bytes read, even if the file grows after the stat.
-      const chunks: Buffer[] = [];
-      let total = 0;
-      while (total <= MAX_STATE_FILE_BYTES) {
-        const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, MAX_STATE_FILE_BYTES + 1 - total));
-        const { bytesRead } = await file.read(chunk, 0, chunk.length, null);
-        if (bytesRead === 0) break;
-        total += bytesRead;
-        if (total > MAX_STATE_FILE_BYTES) return err("io", "state file is too large");
-        chunks.push(chunk.subarray(0, bytesRead));
-      }
-      text = Buffer.concat(chunks, total).toString("utf8");
-    } finally {
-      await file.close();
+    const info = await file.stat();
+    if (!info.isFile()) return err("io", "state file must be a regular file");
+    if (info.size > MAX_STATE_FILE_BYTES) return err("io", "state file is too large");
+    // Bound the actual bytes read, even if the file grows after the stat.
+    const chunks: Buffer[] = [];
+    let total = 0;
+    while (total <= MAX_STATE_FILE_BYTES) {
+      const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, MAX_STATE_FILE_BYTES + 1 - total));
+      const { bytesRead } = await file.read(chunk, 0, chunk.length, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > MAX_STATE_FILE_BYTES) return err("io", "state file is too large");
+      chunks.push(chunk.subarray(0, bytesRead));
     }
+    text = Buffer.concat(chunks, total).toString("utf8");
   } catch {
     return err("io", `failed to read state file ${path}`);
+  } finally {
+    // Closing is best effort and must not replace or delay a determined
+    // read result. A pending close is not guaranteed to finish.
+    closeStateHandleLater(file);
   }
   const parsed = parseState(text);
   if (!parsed.ok) return parsed;
@@ -6186,6 +6186,10 @@ function projectStateFields(input: WatchState): { state: WatchState; unknown: bo
   return { state, unknown };
 }
 
+function closeStateHandleLater(file: FileHandle): void {
+  void Promise.resolve().then(() => file.close()).catch(() => undefined);
+}
+
 /**
  * Persist state atomically (write temp file in same dir, then
  * rename). The file is written 0o600: it can contain pending
@@ -6220,14 +6224,34 @@ export async function saveStateFile(
   if (projectStateFields(roundTrip.data).unknown) {
     return err("invalid-input", "refusing to save state with unknown field(s)");
   }
-  const tmp = `${path}.tmp-${process.pid}`;
+  // A save owns only the file it exclusively created, not another
+  // save's temporary file or anything that predated this invocation.
+  const parent = dirname(path);
+  // Keep the destination's raw parent prefix: normalizing a symlink
+  // followed by `..` can silently choose a different parent directory.
+  const leafStart = path.lastIndexOf(basename(path));
+  const tmp = `${path.slice(0, leafStart)}.safety-kit-state.tmp-${randomUUID()}`;
+  let owned = false;
+  let file: FileHandle | undefined;
   try {
-    await mkdir(dirname(path), { recursive: true });
-    await writeFile(tmp, serialized, { encoding: "utf8", mode: 0o600 });
-    // A pre-existing temp file keeps its old mode on write; force it.
-    await chmod(tmp, 0o600);
+    await mkdir(parent, { recursive: true });
+    file = await open(tmp, "wx", 0o600);
+    owned = true;
+    await file.writeFile(serialized, "utf8");
+    await file.chmod(0o600);
+    const written = file;
+    file = undefined;
+    // Completion of close is required to report a successful save.
+    await written.close();
     await rename(tmp, path);
   } catch (e) {
+    if (file) closeStateHandleLater(file);
+    if (owned) {
+      // Attempt deletion independently of any pending close; neither
+      // cleanup operation may hide a known write error. Deletion can
+      // fail, e.g. on filesystems that cannot unlink an open handle.
+      void Promise.resolve().then(() => unlink(tmp)).catch(() => undefined);
+    }
     return err("io", `failed to write state file ${path}: ${(e as Error).message}`);
   }
   return ok(undefined, { name: "", url: "", retrievedAt: new Date().toISOString() });
