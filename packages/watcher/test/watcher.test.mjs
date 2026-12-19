@@ -10822,7 +10822,7 @@ test("state serialization failure does not publish exception details or replace 
 
 test("command runner caps retained stderr, times out, and bounds error detail (Q-09)", async () => {
   const noisy = await runCommandBounded(process.execPath, [
-    "-e", "process.stderr.write('x'.repeat(100000)); process.exit(3);",
+    "-e", "process.stderr.write('x'.repeat(100000)); process.exitCode = 3;",
   ]);
   assert.equal(noisy.code, 3);
   assert.ok(noisy.stderr.length <= MAX_COMMAND_STDERR_BYTES + 32, noisy.stderr.length);
@@ -10853,4 +10853,28 @@ test("command runner caps retained stderr, times out, and bounds error detail (Q
   assert.equal(res.ok, false);
   assert.ok(res.error.length < 700, res.error.length);
   assert.match(res.error, /osascript exited with 1: y+…\[truncated\]$/);
+});
+
+test("macOS sink handles runner faults without leaking exceptions or accepting malformed results", async () => {
+  const [event] = diffState(null, [heavyRain], [], sources, { notifyInitial: true });
+  const rejected = createMacOsSink(async () => { throw new Error("fixture detail"); });
+  assert.deepEqual(await rejected.send(event), {
+    ok: false, error: "macOS notification failed: runner failed",
+  });
+
+  for (const result of [
+    { code: "1", stderr: "" },
+    { code: 1.5, stderr: "" },
+    { stderr: "missing code" },
+    { code: 0, stderr: 3 },
+  ]) {
+    assert.deepEqual(await createMacOsSink(async () => result).send(event), {
+      ok: false, error: "macOS notification failed: runner returned a malformed result",
+    });
+  }
+
+  const inheritedDiagnostic = createMacOsSink(async () => ({ code: null, stderr: "helper unavailable" }));
+  assert.deepEqual(await inheritedDiagnostic.send(event), {
+    ok: false, error: "macOS notification failed: osascript exited with null: helper unavailable",
+  });
 });

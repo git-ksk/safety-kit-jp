@@ -1065,11 +1065,10 @@ export const MAX_COMMAND_STDERR_BYTES = 4096;
 export const DEFAULT_COMMAND_TIMEOUT_MS = 10_000;
 
 /**
- * Default CommandRunner: bounded stderr retention and a hard timeout.
- * Only the first MAX_COMMAND_STDERR_BYTES of stderr are kept (the rest
- * is drained and dropped, marked as truncated); on timeout the child
- * is killed and the result resolves with code null instead of hanging
- * the notification cycle forever.
+ * Default CommandRunner: bounded stderr retention and a timeout.
+ * Keep only the first MAX_COMMAND_STDERR_BYTES of stderr (not content
+ * redaction). On timeout request SIGKILL for the immediate child and
+ * return code null without waiting for exit or descendant cleanup.
  */
 export function runCommandBounded(
   command: string,
@@ -1078,7 +1077,7 @@ export function runCommandBounded(
 ): Promise<{ code: number | null; stderr: string }> {
   return new Promise((resolve) => {
     const child = spawn(command, args, { stdio: ["ignore", "ignore", "pipe"] });
-    const parts: Buffer[] = [];
+    const stderrBytes = Buffer.allocUnsafe(MAX_COMMAND_STDERR_BYTES);
     let retained = 0;
     let truncated = false;
     let settled = false;
@@ -1099,12 +1098,12 @@ export function runCommandBounded(
       }
       const keep = chunk.subarray(0, MAX_COMMAND_STDERR_BYTES - retained);
       if (keep.length < chunk.length) truncated = true;
-      parts.push(keep);
+      stderrBytes.set(keep, retained);
       retained += keep.length;
     });
     child.on("error", (e) => finish(null, e.message));
     child.on("close", (code) => {
-      const stderr = Buffer.concat(parts, retained).toString("utf8") +
+      const stderr = stderrBytes.toString("utf8", 0, retained) +
         (truncated ? "\n[stderr truncated]" : "");
       finish(code, stderr);
     });
@@ -1179,27 +1178,30 @@ export function createMacOsSink(
           `macOS notification failed: ${(e as Error)?.message ?? String(e)}`,
         );
       }
-      let result: { code: number | null; stderr: string };
+      let code: number | null;
+      let stderr: string;
       try {
-        result = await runner("osascript", ["-e", script, title, body]);
-      } catch (e) {
-        return sinkErr(
-          `macOS notification failed: ${(e as Error)?.message ?? String(e)}`,
-        );
+        const result = await runner("osascript", ["-e", script, title, body]);
+        if (typeof result !== "object" || result === null) {
+          return sinkErr("macOS notification failed: runner returned a malformed result");
+        }
+        ({ code, stderr } = result);
+      } catch {
+        return sinkErr("macOS notification failed: runner failed");
       }
-      if (typeof result !== "object" || result === null || typeof result.stderr !== "string") {
+      if ((code !== null && !Number.isInteger(code)) || typeof stderr !== "string") {
         return sinkErr("macOS notification failed: runner returned a malformed result");
       }
-      if (result.code !== 0) {
+      if (code !== 0) {
         // Bound the echoed detail: sink errors are logged and stored
         // as lastError in the state file, so an injected runner (or a
         // verbose helper) must not grow them without limit.
-        const trimmed = result.stderr.trim();
+        const trimmed = stderr.trim();
         const detail = trimmed.length > 512
           ? trimmed.slice(0, 512) + "…[truncated]"
           : trimmed;
         return sinkErr(
-          `macOS notification failed: osascript exited with ${result.code}` +
+          `macOS notification failed: osascript exited with ${code}` +
             (detail ? `: ${detail}` : ""),
         );
       }

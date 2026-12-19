@@ -13,56 +13,68 @@ export type StdioFrame =
   | { kind: "oversized" };
 
 /**
- * Split a byte stream into newline-delimited frames, enforcing
- * MAX_STDIO_FRAME_BYTES per frame while reading. An oversized frame
- * is discarded up to its newline and reported once as
- * `{ kind: "oversized" }`, so the following frame is still read.
- * A final frame without a trailing newline is yielded at EOF.
- * CRLF line endings are accepted, matching the previous readline
- * transport. Bytes are decoded only once a whole frame is present,
- * so multi-byte characters split across chunks survive intact.
+ * Split bytes at CR, LF or CRLF, as the previous readline transport did.
+ * The cap counts payload bytes, not line endings. Over-limit frames are
+ * discarded up to the next delimiter and reported once, then reading
+ * continues. Decode completed frames once to preserve split UTF-8.
  */
 export async function* readStdioFrames(
   input: AsyncIterable<Uint8Array | string>,
 ): AsyncGenerator<StdioFrame> {
-  let parts: Buffer[] = [];
+  let buffer = Buffer.alloc(0);
   let bufferedBytes = 0;
   let oversized = false;
+  let skipNextLf = false;
+
+  const append = (part: Uint8Array): void => {
+    if (oversized || part.length === 0) return;
+    const next = bufferedBytes + part.length;
+    if (next > MAX_STDIO_FRAME_BYTES) {
+      oversized = true;
+      buffer = Buffer.alloc(0);
+      bufferedBytes = 0;
+      return;
+    }
+    if (next > buffer.length) {
+      const grown = Buffer.allocUnsafe(
+        Math.min(MAX_STDIO_FRAME_BYTES, Math.max(next, buffer.length * 2, 4096)),
+      );
+      buffer.copy(grown, 0, 0, bufferedBytes);
+      buffer = grown;
+    }
+    // Copy the payload, not the full input chunk: a source may reuse
+    // its bytes, and slices could retain arbitrarily large backing buffers.
+    buffer.set(part, bufferedBytes);
+    bufferedBytes = next;
+  };
 
   const takeFrame = (): StdioFrame => {
-    if (oversized) {
-      oversized = false;
-      parts = [];
-      bufferedBytes = 0;
-      return { kind: "oversized" };
-    }
-    let line = Buffer.concat(parts, bufferedBytes).toString("utf8");
-    parts = [];
+    const frame: StdioFrame = oversized
+      ? { kind: "oversized" }
+      : { kind: "line", line: buffer.toString("utf8", 0, bufferedBytes) };
+    oversized = false;
+    buffer = Buffer.alloc(0);
     bufferedBytes = 0;
-    if (line.endsWith("\r")) line = line.slice(0, -1);
-    return { kind: "line", line };
+    return frame;
   };
 
   for await (const chunk of input) {
-    const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : Buffer.from(chunk);
-    let start = 0;
-    for (;;) {
-      const newline = buf.indexOf(0x0a, start);
-      const end = newline === -1 ? buf.length : newline;
-      if (!oversized && end > start) {
-        if (bufferedBytes + (end - start) > MAX_STDIO_FRAME_BYTES) {
-          oversized = true;
-          parts = [];
-          bufferedBytes = 0;
-        } else {
-          parts.push(buf.subarray(start, end));
-          bufferedBytes += end - start;
-        }
+    const bytes = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
+    if (bytes.length === 0) continue;
+    let start = skipNextLf && bytes[0] === 0x0a ? 1 : 0;
+    skipNextLf = false;
+    for (let i = start; i < bytes.length; i++) {
+      const byte = bytes[i];
+      if (byte !== 0x0a && byte !== 0x0d) continue;
+      append(bytes.subarray(start, i));
+      if (byte === 0x0d) {
+        if (i + 1 === bytes.length) skipNextLf = true;
+        else if (bytes[i + 1] === 0x0a) i++;
       }
-      if (newline === -1) break;
+      start = i + 1;
       yield takeFrame();
-      start = newline + 1;
     }
+    append(bytes.subarray(start));
   }
   if (oversized || bufferedBytes > 0) yield takeFrame();
 }
