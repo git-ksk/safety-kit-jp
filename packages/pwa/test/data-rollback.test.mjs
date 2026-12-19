@@ -49,12 +49,17 @@ const savedV2 = (retrievedAt, rows = [v2Row, v2Row2]) =>
 const savedLegacy = (retrievedAt, rows = [row, row2]) =>
   Response.json(file(rows, retrievedAt, 1));
 
-test("an older v2 candidate is rejected as a rollback", async () => {
+test("an older v2 candidate cannot replace current saved data with nested metadata", async () => {
+  const saved = file([v2Row, v2Row2], "2026-12-14T00:00:00Z", 2);
+  const current = Response.json({
+    ...saved,
+    metadata: { origin: [{ name: "fixture", details: { name: "generation v2" } }] },
+  });
   await assert.rejects(
     assertRefreshNotRolledBack(
       pref,
       candidate([v2Row], "2026-12-10T00:00:00Z", "v2"),
-      matchWith({ [v2Path]: savedV2("2026-12-14T00:00:00Z") }),
+      matchWith({ [v2Path]: current }),
     ),
     /巻戻り/,
   );

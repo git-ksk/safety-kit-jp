@@ -298,3 +298,58 @@ test("a Vary wildcard still prevents activation and retains the previous shell a
   assert.equal(await sw.entries(previous).get(scope).text(), "working offline page");
   assert.equal(await sw.entries(DATA_CACHE).get(saved).text(), "saved prefecture");
 });
+
+test("strict JSON scanner stays in sync across core, PWA and classic service worker", () => {
+  const logic = readFileSync(new URL("../public/logic.js", import.meta.url), "utf8");
+  const core = readFileSync(new URL("../../core/src/json-text.ts", import.meta.url), "utf8");
+  const extract = (code) => {
+    const match = code.match(/^(?:export )?function parseJsonStrict\([\s\S]*?^\}/m);
+    assert.ok(match);
+    return match[0].replace(/^export /, "")
+      .replace("text: string): unknown", "text)")
+      .replace(": unknown =", " =")
+      .replace(": Array<Set<string> | null> =", " =")
+      .replace("new Set<string>()", "new Set()")
+      .replace(" as string;", ";");
+  };
+  assert.equal(extract(logic), extract(core));
+  assert.equal(extract(source), extract(logic));
+});
+
+test("manifest rejection leaves v50 and saved data; a valid nested manifest can install v51", async () => {
+  const previous = "safety-kit-jp-shell-v50";
+  const saved = absolute("data/14.json");
+  const manifestURL = absolute("manifest.webmanifest");
+  const good = JSON.stringify({
+    start_url: ".",
+    shortcuts: [{ name: "避難所", url: ".", icons: [{ src: "icons/icon.svg" }] }],
+  });
+  const shell = (manifest) => async (url) => {
+    if (url !== manifestURL) return shellResponse(url, null);
+    const response = new Response(manifest, { headers: { "Content-Type": "application/manifest+json" } });
+    Object.defineProperty(response, "type", { value: "basic" });
+    return response;
+  };
+
+  const failed = boot(shell('{"start_url":".","start_url":"./"}'));
+  failed.entries(previous).set(scope, new Response("old offline page"));
+  failed.entries(DATA_CACHE).set(saved, new Response('{"saved":true}'));
+  const old = boot(async () => { throw new Error("offline"); }, {
+    storage: failed.storage,
+    worker: source.replace(SHELL_CACHE, previous),
+  });
+  const get = (sw, url) => sw.event("fetch", { request: new Request(url) });
+  await assert.rejects(failed.event("install"), /Invalid app manifest/);
+  assert.equal(failed.skipped(), 0);
+  assert.deepEqual(failed.writes, []);
+  assert.equal(await (await get(old, scope)).text(), "old offline page");
+  assert.equal(await (await get(old, saved)).text(), '{"saved":true}');
+
+  const next = boot(shell(good), { storage: failed.storage });
+  await next.event("install");
+  await next.event("activate");
+  assert.equal(next.skipped(), 1);
+  assert.ok(!next.storage.has(previous));
+  assert.equal(await (await get(next, manifestURL)).text(), good);
+  assert.equal(await (await get(next, saved)).text(), '{"saved":true}');
+});

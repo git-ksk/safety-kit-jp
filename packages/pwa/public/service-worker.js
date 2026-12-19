@@ -32,58 +32,35 @@ const SHELL_FILES = [
  * after escape decoding; sibling objects may reuse a key.
  */
 function parseJsonStrict(text) {
+  if (typeof text !== "string") throw new TypeError("JSON input must be a string");
   const value = JSON.parse(text);
-  let i = 0;
-  const skipWs = () => {
-    while (i < text.length && " \t\n\r".includes(text[i])) i++;
-  };
-  const readString = () => {
-    const start = i;
-    i++;
-    while (text[i] !== '"') {
-      if (text[i] === "\\") i++;
-      i++;
-    }
-    i++;
-    return JSON.parse(text.slice(start, i));
-  };
-  const readValue = () => {
-    skipWs();
+
+  // Syntax is already checked by JSON.parse. Track object key sets and
+  // array frames without recursion; a string before a colon is a key.
+  const containers = [];
+  for (let i = 0; i < text.length; i++) {
     const ch = text[i];
-    if (ch === "{") {
-      i++;
-      const keys = new Set();
-      skipWs();
-      if (text[i] === "}") { i++; return; }
-      for (;;) {
-        skipWs();
-        const key = readString();
-        if (keys.has(key)) throw new SyntaxError("duplicate JSON object key");
-        keys.add(key);
-        skipWs();
-        i++;
-        readValue();
-        skipWs();
-        if (text[i] === "}") { i++; return; }
+    if (ch === "{") containers.push(new Set());
+    else if (ch === "[") containers.push(null);
+    else if (ch === "}" || ch === "]") containers.pop();
+    else if (ch === '"') {
+      const start = i++;
+      while (text[i] !== '"') {
+        if (text[i] === "\\") i++;
         i++;
       }
-    } else if (ch === "[") {
-      i++;
-      skipWs();
-      if (text[i] === "]") { i++; return; }
-      for (;;) {
-        readValue();
-        skipWs();
-        if (text[i] === "]") { i++; return; }
-        i++;
-      }
-    } else if (ch === '"') {
-      readString();
-    } else {
-      while (i < text.length && !" \t\n\r,}]".includes(text[i])) i++;
+      const keys = containers[containers.length - 1];
+      if (!keys) continue;
+      let next = i + 1;
+      while (next < text.length && " \t\r\n".includes(text[next])) next++;
+      if (text[next] !== ":") continue;
+      const key = JSON.parse(text.slice(start, i + 1));
+      // Never echo keys from upstream content.
+      if (keys.has(key)) throw new SyntaxError("duplicate JSON object key");
+      keys.add(key);
+      i = next;
     }
-  };
-  readValue();
+  }
   return value;
 }
 

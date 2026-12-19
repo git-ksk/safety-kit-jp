@@ -1437,7 +1437,9 @@ test("stdio duplicate JSON keys are a parse error, never dispatched last-wins (Q
   // Caller after rejection: the next normal frame still dispatches,
   // and the same key in sibling objects is ordinary JSON.
   const after = JSON.parse(await encodeStdioReply(
-    JSON.stringify(req("after", "ping")), counting));
+    JSON.stringify({ ...req("after", "ping"), params: {
+      _meta: { client: { capabilities: [{ kind: "offline", versions: ["v1", "v2"] }] } },
+    } }), counting));
   assert.deepEqual(after, { jsonrpc: "2.0", id: "after", result: {} });
   const siblings = JSON.parse(await encodeStdioReply(
     '{"jsonrpc":"2.0","id":"sib","method":"ping","params":{"name":"a","arguments":{"name":"b"}}}',
