@@ -7,7 +7,7 @@
 // Keep in sync with the cache constants in logic.js (a test asserts
 // this; a classic service worker cannot import the ES module).
 const CACHE_PREFIX = "safety-kit-jp-";
-const SHELL_CACHE = "safety-kit-jp-shell-v49";
+const SHELL_CACHE = "safety-kit-jp-shell-v50";
 const DATA_CACHE = "safety-kit-jp-data-v1";
 
 const SHELL_FILES = [
@@ -25,11 +25,89 @@ const SHELL_FILES = [
 const scope = self.registration.scope;
 const SHELL_URLS = SHELL_FILES.map((file) => new URL(file, scope).href);
 
+// The largest shipped shell file (logic.js) is well under 1MiB, so
+// this leaves ample headroom while bounding what a compromised or
+// misconfigured host can make install buffer or store. Exceeding the
+// cap fails the install; the previous shell stays untouched.
+const MAX_SHELL_FILE_BYTES = 4 * 1024 * 1024;
+
+// Fire-and-forget: cleanup that never settles must not keep the
+// refusal itself from reaching the caller.
+function cancelUnreadBody(response) {
+  try {
+    void Promise.resolve(response.body?.cancel()).catch(() => undefined);
+  } catch {
+    // The refusal stands whatever the body object does.
+  }
+}
+
+/**
+ * Consume the original stream once, without an unread tee branch.
+ * A declared Content-Length over the cap is refused before reading;
+ * the streamed count is authoritative. Cache writers store the
+ * validated bytes, not the original response.
+ */
+async function readBoundedShellBytes(response, pathname) {
+  let declared;
+  try {
+    declared = Number(response.headers?.get?.("content-length"));
+  } catch {
+    cancelUnreadBody(response);
+    throw new Error("Invalid app shell response: " + pathname);
+  }
+  if (Number.isFinite(declared) && declared > MAX_SHELL_FILE_BYTES) {
+    cancelUnreadBody(response);
+    throw new Error("App shell file too large: " + pathname);
+  }
+  let reader;
+  try {
+    if (response.body === null) return new Uint8Array(0);
+    reader = response.body.getReader();
+  } catch {
+    cancelUnreadBody(response);
+    throw new Error("Invalid app shell body: " + pathname);
+  }
+  const chunks = [];
+  let total = 0;
+  let eof = false;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) { eof = true; break; }
+      // Cross-realm safe Uint8Array check (a plain instanceof would
+      // reject byte chunks from another realm).
+      if (Object.prototype.toString.call(value) !== "[object Uint8Array]") {
+        throw new Error("Invalid app shell body: " + pathname);
+      }
+      total += value.byteLength;
+      if (total > MAX_SHELL_FILE_BYTES) {
+        throw new Error("App shell file too large: " + pathname);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    if (!eof) {
+      try {
+        void Promise.resolve(reader.cancel()).catch(() => undefined);
+      } catch { /* best effort */ }
+    }
+    try { reader.releaseLock(); } catch { /* best effort */ }
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
 /** Check before storing any part of the new version. */
 async function readShell(url) {
   const response = await fetch(url, { cache: "no-store", redirect: "error" });
   const pathname = new URL(url).pathname;
-  const mime = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+  const contentType = response.headers.get("content-type");
+  const mime = contentType?.split(";")[0].trim().toLowerCase();
   const expected = pathname.endsWith(".js") ? /^(?:text|application)\/(?:java|ecma)script$/
     : pathname.endsWith(".css") ? /^text\/css$/
     : pathname.endsWith(".webmanifest") ? /^application\/(?:manifest\+json|json)$/
@@ -38,13 +116,15 @@ async function readShell(url) {
     : /^text\/html$/;
   if (response.status !== 200 || response.ok !== true || response.redirected ||
       response.type !== "basic" || !expected.test(mime ?? "")) {
+    cancelUnreadBody(response);
     throw new Error("Invalid app shell response: " + pathname);
   }
+  const bytes = await readBoundedShellBytes(response, pathname);
   if (pathname.endsWith(".js") || pathname.endsWith(".css")) {
-    const body = (await response.clone().text()).trimStart();
+    const body = new TextDecoder().decode(bytes).trimStart();
     if (!body || body.startsWith("<")) throw new Error("Invalid app shell body: " + pathname);
   } else if (expected.test("text/html")) {
-    const html = await response.clone().text();
+    const html = new TextDecoder().decode(bytes);
     // Our own entry point has a search control and loads the app module.
     // An HTTP-200 hosting error page must not activate a new shell.
     if (!/<button\s[^>]*\bid=["']search["']/i.test(html) ||
@@ -52,12 +132,17 @@ async function readShell(url) {
       throw new Error("Invalid app entry page: " + pathname);
     }
   } else if (pathname.endsWith(".webmanifest")) {
-    const manifest = await response.clone().json();
+    let manifest;
+    try {
+      manifest = JSON.parse(new TextDecoder().decode(bytes));
+    } catch {
+      throw new Error("Invalid app manifest: " + pathname);
+    }
     if (!manifest || typeof manifest.start_url !== "string") {
       throw new Error("Invalid app manifest: " + pathname);
     }
   }
-  return response;
+  return new Response(bytes, { status: 200, headers: { "Content-Type": contentType } });
 }
 
 self.addEventListener("install", (event) => {

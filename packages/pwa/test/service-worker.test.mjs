@@ -17,7 +17,7 @@ function boot(fetch, { storage = new Map(), worker = source, failPut = null } = 
   };
   const key = (request) => typeof request === "string" ? request : request.url;
   runInNewContext(worker, {
-    URL, fetch,
+    URL, fetch, Response, TextDecoder,
     self: {
       location: { origin: new URL(scope).origin },
       registration: { scope },
@@ -149,7 +149,7 @@ test("v2 generation data gets the same data-cache treatment, never shell treatme
 });
 
 test("interrupted shell upgrade neither rewrites the installed shell nor removes saved data", async () => {
-  const previous = "safety-kit-jp-shell-v48";
+  const previous = "safety-kit-jp-shell-v49";
   assert.notEqual(SHELL_CACHE, previous);
   const network = async (url) => shellResponse(url, null);
   const failed = boot(network, { failPut: absolute("logic.js") });
@@ -178,4 +178,61 @@ test("interrupted shell upgrade neither rewrites the installed shell nor removes
   assert.ok(!next.storage.has(previous));
   assert.equal(await (await get(next, absolute("logic.js"))).text(), "const good = true;");
   assert.equal(await (await get(next, saved)).text(), '{"saved":true}');
+});
+
+test("oversized shell bodies fail the install and leave the old shell intact", async () => {
+  const chunk = new Uint8Array(1024 * 1024).fill(0x78);
+  // A streamed body over the cap (no declared length), an icon body
+  // that used to be stored unread, and a declared length over the
+  // cap. Cleanup that never settles must not delay the refusal.
+  const cases = [
+    ["app.js", (url) => ({
+      status: 200, ok: true, redirected: false, type: "basic",
+      headers: { get: (name) => name === "content-type" ? "text/javascript" : null },
+      body: {
+        getReader: () => ({
+          read: async () => ({ done: false, value: chunk }),
+          cancel: () => new Promise(() => {}),
+          releaseLock: () => {},
+        }),
+        cancel: () => new Promise(() => {}),
+      },
+    })],
+    ["icons/icon-512.png", () => {
+      const value = new Response(new Uint8Array(4 * 1024 * 1024 + 1),
+        { headers: { "Content-Type": "image/png" } });
+      Object.defineProperty(value, "type", { value: "basic" });
+      return value;
+    }],
+    ["logic.js", () => ({
+      status: 200, ok: true, redirected: false, type: "basic",
+      headers: {
+        get: (name) => name === "content-type" ? "text/javascript"
+          : name === "content-length" ? String(4 * 1024 * 1024 + 1) : null,
+      },
+      body: {
+        getReader: () => { throw new Error("must not read past a declared cap"); },
+        cancel: async () => {},
+      },
+    })],
+  ];
+  for (const [file, oversized] of cases) {
+    const sw = boot(async (url) =>
+      url.endsWith(file) ? oversized(url) : shellResponse(url, null));
+    sw.entries("safety-kit-jp-shell-v49").set(absolute("app.js"),
+      new Response("previous working JS"));
+    await assert.rejects(sw.event("install"), /App shell file too large/);
+    assert.equal(sw.skipped(), 0);
+    assert.deepEqual(sw.writes, []);
+    assert.equal(
+      await sw.entries("safety-kit-jp-shell-v49").get(absolute("app.js")).text(),
+      "previous working JS");
+  }
+
+  // Normal-sized shell files still install with body and type intact.
+  const good = boot(async (url) => shellResponse(url, null));
+  await good.event("install");
+  const saved = good.entries(SHELL_CACHE).get(absolute("app.js"));
+  assert.equal(await saved.text(), "const good = true;");
+  assert.equal(saved.headers.get("content-type"), "text/javascript");
 });
