@@ -7,7 +7,7 @@
 // Keep in sync with the cache constants in logic.js (a test asserts
 // this; a classic service worker cannot import the ES module).
 const CACHE_PREFIX = "safety-kit-jp-";
-const SHELL_CACHE = "safety-kit-jp-shell-v50";
+const SHELL_CACHE = "safety-kit-jp-shell-v51";
 const DATA_CACHE = "safety-kit-jp-data-v1";
 
 const SHELL_FILES = [
@@ -21,6 +21,48 @@ const SHELL_FILES = [
   "icons/icon-192.png",
   "icons/icon-512.png",
 ];
+
+/**
+ * Strict JSON parsing: JSON.parse keeps the LAST value of a
+ * duplicated object key, so a second retrievedAt / rowFormatVersion
+ * / status could conceal the first. Ambiguous documents fail
+ * closed, mirroring parseJsonStrict in @safety-kit-jp/core (this
+ * module is dependency-free, so the check is duplicated here and
+ * in service-worker.js; keep the three in sync). Keys compare
+ * after escape decoding; sibling objects may reuse a key.
+ */
+function parseJsonStrict(text) {
+  if (typeof text !== "string") throw new TypeError("JSON input must be a string");
+  const value = JSON.parse(text);
+
+  // Syntax is already checked by JSON.parse. Track object key sets and
+  // array frames without recursion; a string before a colon is a key.
+  const containers = [];
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "{") containers.push(new Set());
+    else if (ch === "[") containers.push(null);
+    else if (ch === "}" || ch === "]") containers.pop();
+    else if (ch === '"') {
+      const start = i++;
+      while (text[i] !== '"') {
+        if (text[i] === "\\") i++;
+        i++;
+      }
+      const keys = containers[containers.length - 1];
+      if (!keys) continue;
+      let next = i + 1;
+      while (next < text.length && " \t\r\n".includes(text[next])) next++;
+      if (text[next] !== ":") continue;
+      const key = JSON.parse(text.slice(start, i + 1));
+      // Never echo keys from upstream content.
+      if (keys.has(key)) throw new SyntaxError("duplicate JSON object key");
+      keys.add(key);
+      i = next;
+    }
+  }
+  return value;
+}
 
 const scope = self.registration.scope;
 const SHELL_URLS = SHELL_FILES.map((file) => new URL(file, scope).href);
@@ -158,7 +200,7 @@ async function readShell(url) {
   } else if (pathname.endsWith(".webmanifest")) {
     let manifest;
     try {
-      manifest = JSON.parse(new TextDecoder().decode(bytes));
+      manifest = parseJsonStrict(new TextDecoder().decode(bytes));
     } catch {
       throw new Error("Invalid app manifest: " + pathname);
     }

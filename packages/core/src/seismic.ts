@@ -14,6 +14,7 @@ import {
   type Result,
   type SourceInfo,
 } from "./types.js";
+import { parseJsonStrict } from "./json-text.js";
 
 /**
  * Seismic hazard probabilities via the J-SHIS (地震ハザードステーション,
@@ -246,7 +247,7 @@ export function parseSeismicHazardResponse(
   ): Result<SeismicHazardData> => err(kind, message, source);
   let doc: unknown;
   try {
-    doc = JSON.parse(jsonText);
+    doc = parseJsonStrict(jsonText);
   } catch {
     if (httpStatus !== 200) {
       return fail("http", `HTTP ${httpStatus} fetching J-SHIS meshinfo`);

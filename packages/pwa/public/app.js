@@ -51,6 +51,7 @@ import {
   landslideZoneForPixel,
   parseCoordinateInput,
   parseGeocodeResponse,
+  parseJsonStrict,
   parsePetStatusOverlay,
   petScopeLabel,
   petStatusLabel,
@@ -500,7 +501,7 @@ async function loadPetDataOnce() {
     }
     const petBytes = await readBoundedResponseBytes(res, MAX_PET_STATUS_BYTES);
     const { records, coverage } = parsePetStatusOverlay(
-      JSON.parse(new TextDecoder().decode(petBytes)),
+      parseJsonStrict(new TextDecoder().decode(petBytes)),
     );
     if ("caches" in window) {
       try {
@@ -720,7 +721,7 @@ async function onForceRefresh() {
         }
         petBytes = await readBoundedResponseBytes(petRes, MAX_PET_STATUS_BYTES);
         petParsed = parsePetStatusOverlay(
-          JSON.parse(new TextDecoder().decode(petBytes)),
+          parseJsonStrict(new TextDecoder().decode(petBytes)),
         );
       } catch (e) {
         petRes = null;

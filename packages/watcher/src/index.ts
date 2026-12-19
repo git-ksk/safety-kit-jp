@@ -12,6 +12,7 @@ import {
   isWarningLocale,
   localizeWarning,
   ok,
+  parseJsonStrict,
   resolveForecastAreaQuery,
   resolveMunicipalityQuery,
   warningLevelForKind,
@@ -5594,7 +5595,11 @@ export function parseState(text: string): Result<WatchState> {
   }
   let doc: unknown;
   try {
-    doc = JSON.parse(text);
+    // Duplicate keys are ambiguous state (e.g. a second
+    // "baselined" or "pending" concealing the first): reject
+    // like any other corrupt state, never last-wins and never a
+    // silent re-baseline.
+    doc = parseJsonStrict(text);
   } catch {
     return err("parse", "state file is not valid JSON");
   }

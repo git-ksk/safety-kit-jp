@@ -10910,3 +10910,32 @@ test("macOS sink handles runner faults without leaking exceptions or accepting m
     ok: false, error: "macOS notification failed: osascript exited with null: helper unavailable",
   });
 });
+
+test("duplicate JSON keys in state fail closed, never last-wins or re-baseline", async () => {
+  const tail = '"updatedAt":"2026-12-09T00:00:00.000Z","warnings":{},"quakes":[]}';
+  for (const text of [
+    // A second version must not conceal the first.
+    `{"version":2,"version":1,${tail}`,
+    // Nor a second baselined flag set.
+    `{"version":1,${tail.slice(0, -1)},"baselined":{"warnings":true,"quakes":true},` +
+      '"baselined":{"warnings":false,"quakes":false}}',
+  ]) {
+    const res = parseState(text);
+    assert.equal(res.ok, false, text);
+    assert.equal(res.error.kind, "parse", text);
+  }
+  // The ordinary serialized form still round-trips, and the file
+  // caller reports the duplicate as an error (not first-run null),
+  // then loads a normal state file as before.
+  const dir = await mkdtemp(join(tmpdir(), "skj-watcher-dup-"));
+  const path = join(dir, "state.json");
+  await writeFile(path, `{"version":2,"version":1,${tail}`, "utf8");
+  const bad = await loadStateFile(path);
+  assert.equal(bad.ok, false);
+  assert.equal(bad.error.kind, "parse");
+  const state = snapshotState([], []);
+  assert.equal((await saveStateFile(path, state)).ok, true);
+  const loaded = await loadStateFile(path);
+  assert.equal(loaded.ok, true);
+  assert.deepEqual(loaded.data, state);
+});

@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import {
   assertLegacyWithdrawalStillCurrent,
   fetchDataManifest,
+  parseJsonStrict,
   readResponseMetadata,
   readBoundedResponseBytes,
   fetchValidatedPrefecture,
@@ -373,4 +374,21 @@ test("bounded reader consumes one stream, cancels excess and never buffers adapt
   await assert.rejects(readBoundedResponseBytes({
     arrayBuffer: () => assert.fail("must not allocate an unbounded body"),
   }, 4), /ストリーム/);
+});
+
+test("duplicate JSON keys fail closed; normal manifest still loads after", async () => {
+  assert.throws(() => parseJsonStrict('{"a":1,"a":2}'), /duplicate/);
+  assert.deepEqual(parseJsonStrict(JSON.stringify({ a: { a: 1 }, b: '{"a":2}' })),
+    { a: { a: 1 }, b: '{"a":2}' });
+  // A second rowFormatVersion must not conceal an unknown first
+  // one: broken v2, no legacy downgrade, saved data untouched.
+  const dup = stubFetch({
+    "data/v2/manifest.json": () => new Response(
+      '{"rowFormatVersion":3,"rowFormatVersion":2,"retrievedAt":"' +
+      retrievedAt + '","prefectureCounts":{"' + pref.name + '":1}}'),
+  });
+  await assert.rejects(fetchDataManifest(dup.fetchFn));
+  assert.deepEqual(dup.urls, ["data/v2/manifest.json"]);
+  const normal = stubFetch({ "data/v2/manifest.json": json(manifest(2)) });
+  assert.equal((await fetchDataManifest(normal.fetchFn)).generation, "v2");
 });

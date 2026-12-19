@@ -269,3 +269,41 @@ test("getElevation reports request failure categories without opaque diagnostic 
     assert.ok(Number.isFinite(Date.parse(res.source.retrievedAt)));
   }
 });
+
+test("duplicate JSON keys fail closed; sibling keys and string braces stay valid", async () => {
+  // A duplicated key must not let the last value conceal the
+  // explicit no-data marker (or an inconsistent hsrc).
+  for (const body of [
+    '{"elevation":"-----","elevation":10,"hsrc":"x"}',
+    '{"elevation":10,"hsrc":"-----","hsrc":"x"}',
+    // Escape-decoded keys collide too.
+    '{"elevation":10,"\\u0065levation":20,"hsrc":"x"}',
+  ]) {
+    const res = parseElevationResponse(body, 35, 139, GSI_ELEVATION_URL);
+    assert.equal(res.ok, false, body);
+    assert.equal(res.error.kind, "parse", body);
+  }
+  // Ordinary forms still parse: the no-data pair is not-found, and
+  // braces/quotes inside a string value are not structure.
+  const sea = parseElevationResponse(
+    '{"elevation":"-----","hsrc":"-----"}', 35, 139, GSI_ELEVATION_URL);
+  assert.equal(sea.ok, false);
+  assert.equal(sea.error.kind, "not-found");
+  const braces = parseElevationResponse(
+    '{"elevation":10,"hsrc":"a{b}\\"c"}', 35, 139, GSI_ELEVATION_URL);
+  assert.equal(braces.ok, true);
+  assert.equal(braces.data.elevationMeters, 10);
+  // Caller behavior after rejection: getElevation reports parse,
+  // and a later normal response through the same caller succeeds.
+  const bodies = [
+    '{"elevation":"-----","elevation":10,"hsrc":"x"}',
+    '{"elevation":10,"hsrc":"x"}',
+  ];
+  const fetchFn = async () => new Response(bodies.shift(), { status: 200 });
+  const bad = await getElevation({ lat: 35, lon: 139 }, { fetchFn });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.error.kind, "parse");
+  const after = await getElevation({ lat: 35, lon: 139 }, { fetchFn });
+  assert.equal(after.ok, true);
+  assert.equal(after.data.elevationMeters, 10);
+});

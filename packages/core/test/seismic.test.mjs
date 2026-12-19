@@ -348,3 +348,18 @@ test("J-SHIS parser uses stable diagnostics for unknown upstream responses", () 
     assert.deepEqual(res.error, { kind, message });
   }
 });
+
+test("duplicate JSON keys fail closed, never last-wins on status", () => {
+  // An Error body must not be overwritten into a Success by a
+  // duplicated status key, nor the reverse.
+  for (const body of [
+    '{"status":"Error","status":"Success","features":[]}',
+    '{"status":"Success","status":"Error","error":{"code":"NOT_FOUND"}}',
+  ]) {
+    const res = parse(body);
+    assert.equal(res.ok, false, body);
+    assert.equal(res.error.kind, "parse", body);
+  }
+  // The normal fixture still parses as before.
+  assert.equal(parse(fixture("seismic.json")).ok, true);
+});
