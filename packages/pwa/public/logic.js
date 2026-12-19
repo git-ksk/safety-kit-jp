@@ -19,6 +19,71 @@
  *   sourced "allowed" hits.
  */
 
+/**
+ * Strict JSON parsing: JSON.parse keeps the LAST value of a
+ * duplicated object key, so a second retrievedAt / rowFormatVersion
+ * / status could conceal the first. Ambiguous documents fail
+ * closed, mirroring parseJsonStrict in @safety-kit-jp/core (this
+ * module is dependency-free, so the check is duplicated here and
+ * in service-worker.js; keep the three in sync). Keys compare
+ * after escape decoding; sibling objects may reuse a key.
+ */
+export function parseJsonStrict(text) {
+  const value = JSON.parse(text);
+  let i = 0;
+  const skipWs = () => {
+    while (i < text.length && " \t\n\r".includes(text[i])) i++;
+  };
+  const readString = () => {
+    const start = i;
+    i++;
+    while (text[i] !== '"') {
+      if (text[i] === "\\") i++;
+      i++;
+    }
+    i++;
+    return JSON.parse(text.slice(start, i));
+  };
+  const readValue = () => {
+    skipWs();
+    const ch = text[i];
+    if (ch === "{") {
+      i++;
+      const keys = new Set();
+      skipWs();
+      if (text[i] === "}") { i++; return; }
+      for (;;) {
+        skipWs();
+        const key = readString();
+        if (keys.has(key)) throw new SyntaxError("duplicate JSON object key");
+        keys.add(key);
+        skipWs();
+        i++;
+        readValue();
+        skipWs();
+        if (text[i] === "}") { i++; return; }
+        i++;
+      }
+    } else if (ch === "[") {
+      i++;
+      skipWs();
+      if (text[i] === "]") { i++; return; }
+      for (;;) {
+        readValue();
+        skipWs();
+        if (text[i] === "]") { i++; return; }
+        i++;
+      }
+    } else if (ch === '"') {
+      readString();
+    } else {
+      while (i < text.length && !" \t\n\r,}]".includes(text[i])) i++;
+    }
+  };
+  readValue();
+  return value;
+}
+
 /** JIS prefecture codes 01..47, same order as @safety-kit-jp/data. */
 export const PREFECTURES = [
   "北海道", "青森県", "岩手県", "宮城県", "秋田県", "山形県", "福島県",
@@ -1251,7 +1316,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v50";
+export const SHELL_CACHE = "safety-kit-jp-shell-v51";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create
@@ -1277,7 +1342,7 @@ async function decodePrefectureBundle(cached, pref) {
   // read but invalid bundle can be replaced after validating fresh data.
   const bytes = await readBoundedResponseBytes(cached, MAX_BUNDLE_BYTES);
   let bundle;
-  try { bundle = JSON.parse(new TextDecoder().decode(bytes)); }
+  try { bundle = parseJsonStrict(new TextDecoder().decode(bytes)); }
   catch { return { state: "invalid" }; }
   if (bundle?.schema !== 1 || bundle.code !== pref.code ||
       !["legacy", "v2"].includes(bundle.generation) || typeof bundle.body !== "string") {
@@ -1316,7 +1381,7 @@ export async function selectSavedPrefecture(pref, match) {
       const meta = readResponseMetadata(cached);
       if (!meta || meta.redirected || !meta.ok) { sawUnusable = true; continue; }
       const cachedBytes = await readBoundedResponseBytes(cached, MAX_PREFECTURE_BYTES);
-      const data = parsePrefectureData(JSON.parse(new TextDecoder().decode(cachedBytes)));
+      const data = parsePrefectureData(parseJsonStrict(new TextDecoder().decode(cachedBytes)));
       const version = i === 0 ? 2 : 1;
       if (data.prefecture !== pref.name ||
           (data.code !== undefined && data.code !== pref.code) ||
@@ -1813,7 +1878,7 @@ export async function assertRefreshNotRolledBack(pref, result, match, loadedData
         );
       }
       try {
-        const data = parsePrefectureData(JSON.parse(body));
+        const data = parsePrefectureData(parseJsonStrict(body));
         const version = i === 0 ? 2 : 1;
         if (
           data.prefecture === pref.name &&
@@ -1955,7 +2020,7 @@ async function readManifestResponse(res, plan, meta) {
   let manifest;
   try {
     const bytes = await readBoundedResponseBytes(res, MAX_MANIFEST_BYTES);
-    manifest = JSON.parse(new TextDecoder().decode(bytes));
+    manifest = parseJsonStrict(new TextDecoder().decode(bytes));
   } catch {
     throw new Error(
       `${plan.manifest} を読み取れませんでした（保存済みデータは置き換えません）`,
@@ -2044,7 +2109,7 @@ async function parseVerifiedPrefecture(pref, plan, manifest, bytes) {
       throw new Error("v2県データのSHA-256が一致しません（保存済みデータは置き換えません）");
     }
   }
-  const data = parsePrefectureData(JSON.parse(new TextDecoder().decode(bytes)));
+  const data = parsePrefectureData(parseJsonStrict(new TextDecoder().decode(bytes)));
   validatePrefectureRefresh(manifest, pref, data);
   return data;
 }

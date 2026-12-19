@@ -7,7 +7,7 @@
 // Keep in sync with the cache constants in logic.js (a test asserts
 // this; a classic service worker cannot import the ES module).
 const CACHE_PREFIX = "safety-kit-jp-";
-const SHELL_CACHE = "safety-kit-jp-shell-v50";
+const SHELL_CACHE = "safety-kit-jp-shell-v51";
 const DATA_CACHE = "safety-kit-jp-data-v1";
 
 const SHELL_FILES = [
@@ -21,6 +21,71 @@ const SHELL_FILES = [
   "icons/icon-192.png",
   "icons/icon-512.png",
 ];
+
+/**
+ * Strict JSON parsing: JSON.parse keeps the LAST value of a
+ * duplicated object key, so a second retrievedAt / rowFormatVersion
+ * / status could conceal the first. Ambiguous documents fail
+ * closed, mirroring parseJsonStrict in @safety-kit-jp/core (this
+ * module is dependency-free, so the check is duplicated here and
+ * in service-worker.js; keep the three in sync). Keys compare
+ * after escape decoding; sibling objects may reuse a key.
+ */
+function parseJsonStrict(text) {
+  const value = JSON.parse(text);
+  let i = 0;
+  const skipWs = () => {
+    while (i < text.length && " \t\n\r".includes(text[i])) i++;
+  };
+  const readString = () => {
+    const start = i;
+    i++;
+    while (text[i] !== '"') {
+      if (text[i] === "\\") i++;
+      i++;
+    }
+    i++;
+    return JSON.parse(text.slice(start, i));
+  };
+  const readValue = () => {
+    skipWs();
+    const ch = text[i];
+    if (ch === "{") {
+      i++;
+      const keys = new Set();
+      skipWs();
+      if (text[i] === "}") { i++; return; }
+      for (;;) {
+        skipWs();
+        const key = readString();
+        if (keys.has(key)) throw new SyntaxError("duplicate JSON object key");
+        keys.add(key);
+        skipWs();
+        i++;
+        readValue();
+        skipWs();
+        if (text[i] === "}") { i++; return; }
+        i++;
+      }
+    } else if (ch === "[") {
+      i++;
+      skipWs();
+      if (text[i] === "]") { i++; return; }
+      for (;;) {
+        readValue();
+        skipWs();
+        if (text[i] === "]") { i++; return; }
+        i++;
+      }
+    } else if (ch === '"') {
+      readString();
+    } else {
+      while (i < text.length && !" \t\n\r,}]".includes(text[i])) i++;
+    }
+  };
+  readValue();
+  return value;
+}
 
 const scope = self.registration.scope;
 const SHELL_URLS = SHELL_FILES.map((file) => new URL(file, scope).href);
@@ -158,7 +223,7 @@ async function readShell(url) {
   } else if (pathname.endsWith(".webmanifest")) {
     let manifest;
     try {
-      manifest = JSON.parse(new TextDecoder().decode(bytes));
+      manifest = parseJsonStrict(new TextDecoder().decode(bytes));
     } catch {
       throw new Error("Invalid app manifest: " + pathname);
     }
