@@ -1197,6 +1197,15 @@ export async function getHazardAt(
         };
       }
       const fetchedAtMs = cache ? cache.nowMs() : Date.now();
+      if (res.redirected) {
+        // As in fetchText: never accept (or cache as no-tile) a
+        // body an injected fetchFn obtained by following a 3xx.
+        return {
+          ...base,
+          status: "error",
+          error: "redirected response refused",
+        };
+      }
       if (res.status === 404) {
         const entry: HazardTileCacheEntry = { kind: "no-tile", fetchedAtMs };
         cache?.set(cacheKey, entry);

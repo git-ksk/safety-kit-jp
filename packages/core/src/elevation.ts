@@ -108,7 +108,7 @@ export function parseElevationResponse(
   if (elevation === NO_DATA && hsrc === NO_DATA) {
     return fail(
       "not-found",
-      `no elevation data for (${lat}, ${lon}): GSI returned "${NO_DATA}" ` +
+      `no elevation data: GSI returned "${NO_DATA}" ` +
         `(sea or outside coverage); elevation is unknown, not 0m`,
     );
   }
@@ -184,14 +184,14 @@ export async function getElevation(
   }
   const { lat, lon } = point ?? ({} as ElevationPoint);
   if (typeof lat !== "number" || !Number.isFinite(lat) || lat < -90 || lat > 90) {
-    return err("invalid-input", `lat must be a finite number in [-90, 90], got ${lat}`);
+    return err("invalid-input", `lat must be a finite number in [-90, 90]`);
   }
   if (typeof lon !== "number" || !Number.isFinite(lon) || lon < -180 || lon > 180) {
-    return err("invalid-input", `lon must be a finite number in [-180, 180], got ${lon}`);
+    return err("invalid-input", `lon must be a finite number in [-180, 180]`);
   }
   const fetchFn = options.fetchFn ?? fetch;
   const url = `${GSI_ELEVATION_URL}?lon=${lon}&lat=${lat}&outtype=JSON`;
-  const res = await fetchText(url, fetchFn, options.timeoutMs);
+  const res = await fetchText(url, fetchFn, options.timeoutMs, GSI_ELEVATION_URL);
   if (!res.ok)
     return withErrorSource(res, GSI_ELEVATION_SOURCE_NAME, GSI_ELEVATION_URL);
   return parseElevationResponse(res.data, lat, lon, GSI_ELEVATION_URL);

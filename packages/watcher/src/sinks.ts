@@ -692,10 +692,20 @@ async function postToSink(
       signal: AbortSignal.timeout(timeout.data),
     });
   } catch (e) {
-    // Deliberately no URL here: the target URL is a credential.
-    return sinkErr(slackRateLimited
-      ? `${label} request failed`
-      : `${label} request failed: ${(e as Error)?.message ?? String(e)}`);
+    // Deliberately neither the URL nor the exception message: the
+    // target URL is a credential, and some fetch implementations /
+    // proxies embed the full request URL in their error message.
+    // This error is logged and persisted as the pending entry's
+    // lastError, so echoing the message would store the secret in
+    // the state file. Only a whitelisted timeout classification is
+    // kept, so operators can still tell a timeout from other
+    // network failures.
+    const name = (e as Error)?.name;
+    return sinkErr(
+      name === "TimeoutError"
+        ? `${label} request failed: timeout`
+        : `${label} request failed`,
+    );
   }
   if (typeof res !== "object" || res === null || typeof res.ok !== "boolean") {
     return sinkErr(`${label} request failed: fetch returned a malformed response`);

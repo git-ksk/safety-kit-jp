@@ -1798,3 +1798,23 @@ test("PWA shelter rows match the bundled disaster-mask contract", () => {
   assert.equal(refreshed.skipped, 1);
   assert.throws(() => validatePrefectureRefresh(refreshManifest, refreshPref, refreshed));
 });
+
+test("PWA current scripts inventory direct storage writes (Q-09)", () => {
+  // This is a source check for the current scripts and direct API
+  // syntax, not a comprehensive browser storage or data-flow audit.
+  // Cache Storage (shell/data bundles) is a separate route.
+  const writes = [];
+  for (const name of ["app.js", "logic.js", "service-worker.js"]) {
+    const src = readPublic(name);
+    assert.ok(!src.includes("sessionStorage"), `${name}: sessionStorage`);
+    assert.ok(!src.includes("indexedDB"), `${name}: indexedDB`);
+    assert.ok(!src.includes("document.cookie"), `${name}: document.cookie`);
+    for (const m of src.matchAll(/localStorage\.setItem\(\s*([A-Za-z_$][\w$]*)/g)) {
+      writes.push(`${name}:${m[1]}`);
+    }
+  }
+  assert.deepEqual(writes.sort(), ["app.js:PREF_KEY", "app.js:TYPE_KEY"]);
+  const app = readPublic("app.js");
+  assert.match(app, /localStorage\.setItem\(PREF_KEY,\s*pref\.code\)/);
+  assert.match(app, /localStorage\.setItem\(TYPE_KEY,\s*els\.disasterType\.value\)/);
+});

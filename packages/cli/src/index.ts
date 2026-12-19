@@ -1055,8 +1055,10 @@ function failResult<T>(res: Result<T>, json = false, quiet = false): number {
 
 /**
  * Emit a Result as JSON (with the geocode Result attached when the
- * coordinates came from --address) and return the exit code. The
- * Result is printed as-is: source and disclaimer are never dropped.
+ * coordinates came from --address), including on downstream lookup
+ * failure, and return the exit code. The geocode Result is intentional
+ * output separate from the lookup diagnostic. Source and disclaimer
+ * are never dropped.
  */
 function emitJsonResult<T>(
   res: Result<T>,
@@ -2205,7 +2207,7 @@ export async function main(
     if (!res.ok && res.error.kind === "not-found") {
         // Explicit no-data (e.g. at sea): unknown, never 0m.
         console.error(
-          `座標 (${lat}, ${lon}) の標高データがありません（海上または提供範囲外）。` +
+          "指定地点の標高データがありません（海上または提供範囲外）。" +
             `標高は不明であり、0mではありません。`,
         );
       for (const line of errorFooterLines(res, quiet)) console.error(line);
@@ -2245,7 +2247,7 @@ export async function main(
     if (!res.ok && res.error.kind === "not-found") {
         // Explicit no-data: unknown, never 0%.
         console.error(
-          `座標 (${lat}, ${lon}) の地震ハザードデータがありません（提供範囲外など）。` +
+          "指定地点の地震ハザードデータがありません（提供範囲外など）。" +
             `確率は不明であり、0%ではありません。`,
         );
       for (const line of errorFooterLines(res, quiet)) console.error(line);

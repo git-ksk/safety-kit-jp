@@ -1,6 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { getHazardAt, getSeismicHazard } from "../dist/index.js";
+import {
+  getHazardAt,
+  getSeismicHazard,
+  HazardTileCache,
+} from "../dist/index.js";
 // Internal helpers, not part of the public API.
 import {
   fetchText,
@@ -180,4 +184,79 @@ test("readResponseBytes boundary: exactly at cap passes, cap+1 fails", async () 
     ),
     /exceeded 100 bytes/,
   );
+});
+
+// An injected fetchFn may ignore redirect:"error" and follow the
+// 3xx itself; the resulting response must still be refused, so a
+// body from another origin is never attributed to the official
+// URL (the WBGT readers already check this; these paths did not).
+function followedRedirectResponse(status = 200) {
+  return {
+    redirected: true,
+    ok: status >= 200 && status < 300,
+    status,
+    headers: { get: () => null },
+    body: null,
+    arrayBuffer: async () =>
+      new TextEncoder().encode("redirected body").buffer,
+  };
+}
+
+test("fetchText refuses a response obtained by following a redirect", async () => {
+  const res = await fetchText(
+    "https://example.invalid/feed.xml",
+    async () => followedRedirectResponse(),
+  );
+  assert.equal(res.ok, false);
+  assert.equal(res.error.kind, "network");
+  assert.match(res.error.message, /redirected/);
+  assert.equal(res.source.url, "https://example.invalid/feed.xml");
+  // The non-redirected form still passes as before.
+  const direct = await fetchText(
+    "https://example.invalid/feed.xml",
+    async () => new Response("direct body"),
+  );
+  assert.equal(direct.ok, true);
+  assert.equal(direct.data, "direct body");
+});
+
+test("getSeismicHazard refuses a followed redirect, not a J-SHIS answer", async () => {
+  const res = await getSeismicHazard(
+    { lat: 35.4657, lon: 139.6223 },
+    { fetchFn: async () => followedRedirectResponse() },
+  );
+  assert.equal(res.ok, false);
+  assert.match(res.error.message, /redirected/);
+});
+
+test("getHazardAt refuses a followed redirect and never caches it as no-tile", async () => {
+  const cache = new HazardTileCache();
+  let fetches = 0;
+  const args = {
+    lat: 35.4657,
+    lon: 139.6223,
+    layers: ["flood-l2"],
+    tileCache: cache,
+  };
+  const redirected = await getHazardAt({
+    ...args,
+    fetchFn: async () => {
+      fetches += 1;
+      return followedRedirectResponse(404);
+    },
+  });
+  assert.equal(redirected.ok, false);
+  assert.match(redirected.error.message, /redirected/);
+  // A genuine non-redirected 404 is still a cacheable no-tile, and
+  // reaching the network again proves the redirect was not cached.
+  const noTile = await getHazardAt({
+    ...args,
+    fetchFn: async () => {
+      fetches += 1;
+      return new Response(null, { status: 404 });
+    },
+  });
+  assert.equal(fetches, 2);
+  assert.equal(noTile.ok, true);
+  assert.equal(noTile.data.layers[0].status, "no-tile");
 });

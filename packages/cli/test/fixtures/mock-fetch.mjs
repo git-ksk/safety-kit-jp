@@ -27,6 +27,7 @@
 //   typhoon-cancelled newest VPTW60 bulletin is a cancellation
 //   hazard-all-error every hazard tile returns HTTP 503
 //   http-error       every fetch returns HTTP 503
+//   lookup-no-data   exact geocode at the existing offshore no-data fixture point
 //   network-error    every fetch throws
 //   sink-error       like ok, but notification POSTs return HTTP 500
 //
@@ -590,6 +591,9 @@ globalThis.fetch = async (input, init = {}) => {
         { address: "神奈川県/横浜市/西区/高島二丁目/16番", lon: 139.623001, lat: 35.465988, iLvl: 7 },
         { address: "青森県/上北郡/横浜町", lon: 141.247498, lat: 41.083328, iLvl: 3 },
       ]);
+    }
+    if (scenario === "lookup-no-data") {
+      return xml(5, [{ address: q, lon: 145, lat: 30, iLvl: 7 }]);
     }
     // Exact-title candidate at Yokohama station coordinates.
     return xml(5, [{ address: q, lon: 139.6223, lat: 35.4657, iLvl: 7 }]);

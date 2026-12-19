@@ -10,6 +10,36 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 
 ### 追加
 
+- Q-09スライス9: PWAの現行3スクリプトで都道府県・災害種別の
+  直接localStorage書き込みのキーと値の式を静的確認。
+  sessionStorage・IndexedDB・cookieへの特定の直接参照も検査する。
+  間接アクセスや実ブラウザの計測は対象外。本番コードは不変。
+
+- Q-09スライス8: 標高（GSI）・地震ハザード確率（J-SHIS）の
+  coreエラーとCLIのデータなし診断から座標を除外。
+  座標入りURLや未検証の例外・応答文言を転記せず、HTTPステータス、
+  容量超過、タイムアウト、取得試行時刻、出典は維持。
+  成功時の座標やCLIの --address による位置照合結果
+  （下流失敗時のJSON内geocodeを含む）は従来のまま。
+
+- Q-09スライス7: HTTP通知sink（ntfy/Discord/Slack）のfetch例外文を
+  エラーへ転記しないよう統一。例外文に資格情報URL（webhook/topic）が
+  埋まるfetch実装・プロキシでも、ログと未達キューのlastError
+  （状態ファイルへ保存）へ秘密が残らない。TimeoutErrorのみ
+  タイムアウトと表示し、AbortErrorは一般の通信失敗とする。
+  HTTPステータス・リダイレクト拒否・通常配送は従来どおり。
+
+- Q-09スライス6: `.github/workflows` 配下の現行ファイル名と、
+  静的テキスト検査で認識するpermissions・書込トリガー・checkoutの
+  persist-credentials・secrets参照を照合。YAMLの意味解析ではない。
+  本番コードは不変。
+
+- Q-09スライス5: `redirect:"error"` を無視して3xxを追った注入
+  fetchFnの応答（`res.redirected`）を、共通fetchText・ハザード
+  タイル・J-SHISで拒否。別オリジンの本文を公式URLの出典で
+  通さず、タイルはno-tileとしてキャッシュもしない。
+  リダイレクトなしの通常応答・ 非リダイレクトの404 no-tileは従来どおり。
+
 - Q-05スライス2: CLIのhelpに掲載する現行16サブコマンドを照合し、
   照会系14コマンドの未知フラグ拒否（終了コード2、JSONの
   ok:false／invalid-input／免責、fetchモックの呼び出し0件）を回帰試験。
