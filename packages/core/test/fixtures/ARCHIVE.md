@@ -1,12 +1,10 @@
 # 過去電文の出典と利用条件
 
+## 国立情報学研究所のデータベースから取得した12件
+
 発表：気象庁。河川3件は秋田河川国道事務所・秋田地方気象台の共同発表（[防災情報XML FAQ](https://xml.kishou.go.jp/qanda.html)）。
 取得元：[気象庁防災情報XMLデータベース](https://agora.ex.nii.ac.jp/cps/weather/report/index.html.ja)
 （Asanobu KITAMOTO / 国立情報学研究所）。取得日：2026-12-17（記録雨・噴火の3件）、2026-12-18（津波・台風・河川の9件）。
-tsunami-vtse41-20261218-forecast.xml のみ例外で、2026-12-20に気象庁の実フィード
-（eqvol_l.xml）から直接取得した運用電文（発表：気象庁、CC BY 4.0）。
-取得元URL：https://www.data.jma.go.jp/developer/xml/data/20261218130055_0_VTSE41_010000.xml
-
 | 試験用ファイル | データベースの電文ID |
 | --- | --- |
 | record-rain-vpbs50-20260813-chiba.xml | [20260813092815_0_VPBS50_120000](https://agora.ex.nii.ac.jp/cgi-bin/cps/report_xml.pl?id=20260813092815_0_VPBS50_120000) |
@@ -27,3 +25,11 @@ tsunami-vtse41-20261218-forecast.xml のみ例外で、2026-12-20に気象庁の
 取得元HTMLのpreから抽出してHTMLエスケープを一度解除したXMLとはバイト一致しないが、
 前後の空白を除く正規化（C14N、strip_text=True）後は一致（2026-12-17・18取得分で確認）。
 テストの気象庁URLは入力形式を再現したもので、実際の取得元は上記データベース。
+
+## 気象庁から直接取得した津波予報1件
+
+- ファイル: tsunami-vtse41-20261218-forecast.xml
+- 出典・発表: 気象庁「[津波予報（若干の海面変動）](https://www.data.jma.go.jp/developer/xml/data/20261218130055_0_VTSE41_010000.xml)」
+- 取得日: 2026-12-20。[地震火山情報（長期フィード）](https://www.data.jma.go.jp/developer/xml/feed/eqvol_l.xml) 経由で、電文本文を直接取得。
+- 加工: ファイル名のみ変更。試験用XMLと配信元の本文はバイト一致を確認済み。
+- 利用条件: [気象庁防災情報XMLのFAQ（二次利用）](https://xml.kishou.go.jp/qanda.html) および [気象庁ホームページ利用規約（公共データ利用規約 第1.0版）](https://www.jma.go.jp/jma/kishou/info/coment.html) を参照。この電文はリポジトリのMITライセンスとは別扱い。

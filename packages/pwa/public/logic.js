@@ -2851,15 +2851,15 @@ function checkXmlDisplayText(text) {
 }
 
 /**
- * Reject illegal characters/references and disallowed display controls,
- * including in CDATA. Comment and PI metadata are skipped by this scan,
+ * Reject raw XML-forbidden characters everywhere, including comments
+ * and PIs. The later reference and display scan skips inert metadata,
  * but the legacy regex extractor separately checks every field it reads.
  * This function does not validate the XML document structure.
  */
 function validateXmlCharacterReferences(xml) {
   // A single leading BOM is a file signature, not displayed text.
   if (xml.charCodeAt(0) === 0xfeff) xml = xml.slice(1);
-  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/u.test(xml)) {
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff\ufffe\uffff]/u.test(xml)) {
     throw new Error("住所検索の応答形式が不正です（制御文字が含まれています）");
   }
   xml.replace(

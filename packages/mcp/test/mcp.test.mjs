@@ -1478,3 +1478,21 @@ test("stdio lone surrogates are a parse error, never dispatched (Q-09 slice 79)"
   }
   assert.equal(dispatched, 2);
 });
+
+test("MCP CLI accepts valid wide metadata below the stdio frame cap", () => {
+  const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
+  const samples = Array.from({ length: 150_000 }, (_, i) => i % 1000);
+  const wide = JSON.stringify(req("samples", "ping", { _meta: { samples } }));
+  assert.ok(Buffer.byteLength(wide, "utf8") < MAX_STDIO_FRAME_BYTES);
+  const input = [JSON.stringify(req("before", "ping")), wide,
+    JSON.stringify(req("after", "ping"))].join("\n") + "\n";
+  const proc = spawnSync(process.execPath, [cli], { input, encoding: "utf8", timeout: 30000 });
+  assert.ifError(proc.error);
+  assert.equal(proc.status, 0, proc.stderr);
+  assert.equal(proc.stderr, "");
+  assert.deepEqual(proc.stdout.trim().split("\n").map((line) => JSON.parse(line)), [
+    { jsonrpc: "2.0", id: "before", result: {} },
+    { jsonrpc: "2.0", id: "samples", result: {} },
+    { jsonrpc: "2.0", id: "after", result: {} },
+  ]);
+});

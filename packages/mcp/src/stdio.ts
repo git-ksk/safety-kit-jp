@@ -81,10 +81,10 @@ export async function* readStdioFrames(
 }
 
 // A lone surrogate (reachable via a JSON \uXXXX escape) is not a
-// Unicode scalar value: it can never match a real name, and echoing
-// it back would emit ill-formed text. Valid astral characters
-// (surrogate pairs) do not match this /u pattern. Iterative, so a
-// deeply nested frame within the size cap cannot overflow the stack.
+// Unicode scalar value. Do not pass these non-interoperable string
+// values (RFC 8259 §8.2) to the dispatcher. Valid astral characters
+// (surrogate pairs) do not match this /u pattern. Walk iteratively,
+// without recursion or using the array width as a function's arity.
 const LONE_SURROGATE = /[\ud800-\udfff]/u;
 function hasLoneSurrogate(value: unknown): boolean {
   const stack: unknown[] = [value];
@@ -93,7 +93,7 @@ function hasLoneSurrogate(value: unknown): boolean {
     if (typeof current === "string") {
       if (LONE_SURROGATE.test(current)) return true;
     } else if (Array.isArray(current)) {
-      stack.push(...current);
+      for (const entry of current) stack.push(entry);
     } else if (typeof current === "object" && current !== null) {
       for (const [key, entry] of Object.entries(current)) {
         if (LONE_SURROGATE.test(key)) return true;
