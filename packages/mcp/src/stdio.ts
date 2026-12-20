@@ -80,6 +80,30 @@ export async function* readStdioFrames(
   if (oversized || bufferedBytes > 0) yield takeFrame();
 }
 
+// A lone surrogate (reachable via a JSON \uXXXX escape) is not a
+// Unicode scalar value. Do not pass these non-interoperable string
+// values (RFC 8259 §8.2) to the dispatcher. Valid astral characters
+// (surrogate pairs) do not match this /u pattern. Walk iteratively,
+// without recursion or using the array width as a function's arity.
+const LONE_SURROGATE = /[\ud800-\udfff]/u;
+function hasLoneSurrogate(value: unknown): boolean {
+  const stack: unknown[] = [value];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (typeof current === "string") {
+      if (LONE_SURROGATE.test(current)) return true;
+    } else if (Array.isArray(current)) {
+      for (const entry of current) stack.push(entry);
+    } else if (typeof current === "object" && current !== null) {
+      for (const [key, entry] of Object.entries(current)) {
+        if (LONE_SURROGATE.test(key)) return true;
+        stack.push(entry);
+      }
+    }
+  }
+  return false;
+}
+
 const errorReply = (id: JsonRpcId, code: number, message: string): string =>
   JSON.stringify({ jsonrpc: "2.0", id, error: { code, message } });
 
@@ -111,6 +135,11 @@ export async function encodeStdioReply(
     // first) are a malformed frame: parse error, never dispatched
     // last-wins. The next frame is unaffected.
     request = parseJsonStrict(trimmed);
+    // Ill-formed strings anywhere in the frame (id, method, params,
+    // keys) are a malformed frame, never dispatched.
+    if (hasLoneSurrogate(request)) {
+      return errorReply(null, -32700, "parse error");
+    }
   } catch {
     return errorReply(null, -32700, "parse error");
   }

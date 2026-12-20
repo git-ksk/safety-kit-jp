@@ -225,6 +225,8 @@ test("Q-01 slice 82: implausible elevation and spoofed hsrc fail closed", () => 
     { elevation: 3.6, hsrc: "1m\u{10FFFF}（レーザ）" },
     { elevation: 3.6, hsrc: "1m\u2029（レーザ）" },
     { elevation: 3.6, hsrc: "1m\ufffc（レーザ）" },
+    { elevation: 3.6, hsrc: "1m\ud800（レーザ）" },
+    { elevation: 3.6, hsrc: "1m\udc00（レーザ）" },
     { elevation: 3.6, hsrc: "x".repeat(65) },
   ]) {
     const res = parse(doc);
@@ -235,6 +237,8 @@ test("Q-01 slice 82: implausible elevation and spoofed hsrc fail closed", () => 
   assert.equal(parse({ elevation: -4, hsrc: "5m（レーザ）" }).ok, true);
   assert.equal(parse({ elevation: 3776, hsrc: "10m" }).ok, true);
   assert.equal(parse({ elevation: 0, hsrc: "1m（レーザ）" }).ok, true);
+  // A valid astral character is not a lone surrogate.
+  assert.equal(parse({ elevation: 3.6, hsrc: "1m\u{20BB7}（レーザ）" }).ok, true);
 });
 
 test("getElevation errors never carry the exact coordinates", async () => {

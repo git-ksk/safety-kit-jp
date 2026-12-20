@@ -1447,3 +1447,52 @@ test("stdio duplicate JSON keys are a parse error, never dispatched last-wins (Q
   assert.deepEqual(siblings, { jsonrpc: "2.0", id: "sib", result: {} });
   assert.equal(dispatched, 2);
 });
+
+test("stdio lone surrogates are a parse error, never dispatched (Q-09 slice 79)", async () => {
+  let dispatched = 0;
+  const counting = async (request) => {
+    dispatched++;
+    return handleMessage(request, deps);
+  };
+  for (const line of [
+    '{"jsonrpc":"2.0","id":"\\ud800","method":"ping"}',
+    '{"jsonrpc":"2.0","id":1,"method":"ping\\udc00"}',
+    '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_warnings","arguments":{"area":"\\ud800"}}}',
+    '{"jsonrpc":"2.0","id":1,"method":"ping","params":{"\\ud800":1}}',
+  ]) {
+    const reply = JSON.parse(await encodeStdioReply(line, counting));
+    assert.deepEqual(reply, {
+      jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" },
+    }, line);
+  }
+  assert.equal(dispatched, 0);
+  // Caller after rejection: a valid astral character (paired
+  // surrogates, raw or escaped) and the next normal frame dispatch
+  // exactly as before.
+  for (const line of [
+    '{"jsonrpc":"2.0","id":"\\ud842\\udfb7","method":"ping"}',
+    JSON.stringify({ ...req("\u{20BB7}", "ping") }),
+  ]) {
+    const reply = JSON.parse(await encodeStdioReply(line, counting));
+    assert.deepEqual(reply, { jsonrpc: "2.0", id: "\u{20BB7}", result: {} }, line);
+  }
+  assert.equal(dispatched, 2);
+});
+
+test("MCP CLI accepts valid wide metadata below the stdio frame cap", () => {
+  const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
+  const samples = Array.from({ length: 150_000 }, (_, i) => i % 1000);
+  const wide = JSON.stringify(req("samples", "ping", { _meta: { samples } }));
+  assert.ok(Buffer.byteLength(wide, "utf8") < MAX_STDIO_FRAME_BYTES);
+  const input = [JSON.stringify(req("before", "ping")), wide,
+    JSON.stringify(req("after", "ping"))].join("\n") + "\n";
+  const proc = spawnSync(process.execPath, [cli], { input, encoding: "utf8", timeout: 30000 });
+  assert.ifError(proc.error);
+  assert.equal(proc.status, 0, proc.stderr);
+  assert.equal(proc.stderr, "");
+  assert.deepEqual(proc.stdout.trim().split("\n").map((line) => JSON.parse(line)), [
+    { jsonrpc: "2.0", id: "before", result: {} },
+    { jsonrpc: "2.0", id: "samples", result: {} },
+    { jsonrpc: "2.0", id: "after", result: {} },
+  ]);
+});

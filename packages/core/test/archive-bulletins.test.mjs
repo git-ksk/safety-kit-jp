@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { parseTsunamiBulletin } from "../dist/tsunami.js";
+import { getTsunami, parseTsunamiBulletin } from "../dist/tsunami.js";
 import { parseTyphoonBulletin } from "../dist/typhoon.js";
 import { readRiverFloodBulletin } from "../dist/river-flood.js";
 
-// Real operational bulletins from the JMA disaster-information XML
-// database (see fixtures/ARCHIVE.md for IDs, retrieval date and the
-// CC BY 4.0 terms). These pin the parsers against real wire format,
+// Real operational bulletins from the NII archive and the JMA feed
+// (see fixtures/ARCHIVE.md for provenance and terms for each).
+// These pin the parsers against real wire format,
 // not only synthetic fixtures: VTSE41 warning / partial clear / full
 // clear in one event series, VPTW60 active + dissipation, and VXKO55
 // level 4 / level 5 inundation / level-2 cancellation.
@@ -37,6 +37,48 @@ test("archive VTSE41: warning, partial clear and full clear parse", () => {
   assert.equal(cleared.ok, true);
   assert.ok(cleared.data.items.length === 66);
   assert.ok(cleared.data.items.every((i) => i.grade === "forecast"));
+});
+
+test("live-feed VTSE41: forecast-only bulletin parses and retains freshness flags (B3)", async (t) => {
+  // Retrieved 2026-12-20 from the operational eqvol_l feed; see
+  // fixtures/ARCHIVE.md. A forecast-only (若干の海面変動) bulletin:
+  // five areas, no warning/advisory grade anywhere.
+  const xml = fixture("tsunami-vtse41-20261218-forecast.xml");
+  const url = JMA + "20261218130055_0_VTSE41_010000.xml";
+  const r = parseTsunamiBulletin(xml, url);
+  assert.equal(r.ok, true);
+  assert.equal(r.data.infoType, "発表");
+  assert.equal(r.data.status, "通常");
+  assert.deepEqual(r.data.eventIds, ["20261218215508"]);
+  assert.equal(r.data.reportDateTime, "2026-12-18T22:00:00+09:00");
+  assert.equal(r.data.validDateTime, "2026-12-19T11:00:00+09:00");
+  assert.equal(r.data.items.length, 5);
+  assert.ok(r.data.items.every(
+    (i) => i.grade === "forecast" && i.kindCode === "71"));
+
+  // Exercise feed selection and current-state flags without live requests.
+  const feedUrl = "https://www.data.jma.go.jp/developer/xml/feed/eqvol_l.xml";
+  const feed = '<feed xmlns="http://www.w3.org/2005/Atom"><entry>' +
+    '<title>津波予報</title><updated>2026-12-18T13:00:55Z</updated>' +
+    '<link href="' + url + '"/></entry></feed>';
+  const fetchFn = async (requestUrl) => {
+    if (requestUrl === feedUrl) return new Response(feed);
+    assert.equal(requestUrl, url);
+    return new Response(xml);
+  };
+  let now = Date.parse("2026-12-18T22:30:00+09:00");
+  t.mock.method(Date, "now", () => now);
+  const fresh = await getTsunami({ feedUrl, fetchFn });
+  assert.equal(fresh.ok, true, JSON.stringify(fresh.error));
+  assert.equal(fresh.data.state, "forecast-only");
+  assert.equal(fresh.data.expired, false);
+  assert.notEqual(fresh.data.stale, true);
+  now = Date.parse("2026-12-20T11:01:00+09:00");
+  const old = await getTsunami({ feedUrl, fetchFn });
+  assert.equal(old.ok, true, JSON.stringify(old.error));
+  assert.equal(old.data.state, "forecast-only");
+  assert.equal(old.data.expired, true);
+  assert.equal(old.data.stale, true);
 });
 
 test("archive VPTW60: active typhoon and dissipation parse", () => {

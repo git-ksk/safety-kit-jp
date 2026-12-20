@@ -1234,6 +1234,9 @@ test("geocode: parse + fail-closed selection mirrors core semantics", () => {
     const result = parseGeocodeResponse(good.replace("高島", "高島" + variant), query);
     assert.equal(result.candidates[0].title, "神奈川県横浜市西区高島\u1820\u180b");
   }
+  // A valid astral character in displayed text still parses.
+  assert.equal(parseGeocodeResponse(good.replace("高島", "高島\u{20BB7}"), query)
+    .candidates[0].title, "神奈川県横浜市西区高島\u{20BB7}");
   for (const control of ["\u0085", "\u00ad", "\u034f", "\u115f", "\u1160", "\u17b4", "\u17b5", "\u180e", "\u200e", "\u2800", "\u3164", "\u061c", "\u2060", "\u206a", "\uffa0", "\ufff9", "\u{1BCA0}", "\u{1D173}", "\u{E0041}", "\ufeff", "\u0600", "\u06dd", "\u070f", "\u0890", "\u08e2", "\u{110BD}", "\u{13430}", "\u2065", "\ufff0", "\u{E0000}", "\u{E0080}", "\u{E01F0}", "\ufdd0", "\u{1FFFE}", "\u{10FFFF}", "\u2028", "\u2029", "\ufffc", "\ufffd"]) {
     for (const metadata of ["<!-- 注記" + control + " -->", "<?metadata note=\"注記" + control + "\"?>"]) {
       assert.deepEqual(parseGeocodeResponse(metadata + good, query), expected);
@@ -1245,9 +1248,13 @@ test("geocode: parse + fail-closed selection mirrors core semantics", () => {
     assert.throws(() => parseGeocodeResponse(literal, query), /制御文字/);
   }
   assert.throws(() => parseGeocodeResponse("<!-- 注記\u0000 -->" + good, query), /制御文字/);
-  for (const nonchar of ["\ufffe", "\uffff"]) {
-    assert.throws(() => parseGeocodeResponse("<!-- 注記" + nonchar + " -->" + good, query), /制御文字/);
+  for (const invalidChar of ["\ufffe", "\uffff", "\ud800", "\udc00"]) {
+    assert.throws(() => parseGeocodeResponse("<!-- 注記" + invalidChar + " -->" + good, query), /制御文字/);
+    assert.throws(() => parseGeocodeResponse('<?metadata note="注記' + invalidChar + '"?>' + good, query), /制御文字/);
+    assert.throws(() => parseGeocodeResponse(good.replace("高島", "<![CDATA[高" + invalidChar + "島]]>"), query), /制御文字/);
   }
+  assert.deepEqual(parseGeocodeResponse("<!-- 注記\u{20BB7} &#xD800; -->" + good, query), expected);
+  assert.deepEqual(parseGeocodeResponse('<?metadata note="注記\u{20BB7} &#xD800;"?>' + good, query), expected);
   // Literal text stays literal: CDATA and comments may contain
   // reference-looking text, valid numeric references still decode,
   // and a normal response after a rejection parses as before.
