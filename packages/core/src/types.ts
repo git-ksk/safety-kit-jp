@@ -56,6 +56,8 @@ export interface FetchError {
    * anomaly). Absent when kind is unambiguous.
    */
   code?: string;
+  /** Scoped warnings error: a fetched municipality block had an unreadable identity. */
+  municipalityIdentityUnverified?: true;
 }
 
 export type Result<T> =

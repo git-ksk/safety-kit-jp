@@ -482,8 +482,14 @@ export function parseTsunamiBulletin(
     );
   }
   const title = scalarText(report?.Head?.Title);
-  if (!title) {
-    return err("parse", "JMA tsunami bulletin had no Head/Title", source);
+  // Title and area/kind/city names are single-line display/identity
+  // text; XML still permits tab/newline inside them. A cancellation
+  // title carrying one is a parse error, never a presented
+  // cancellation. Headline free text is not covered here.
+  if (!title) return err("parse", "JMA tsunami bulletin had no Head/Title", source);
+  if (operational && /[\u0000-\u001f\u007f]/.test(title)) {
+    return err("parse", "JMA tsunami bulletin title carries display controls",
+      source, "tsunami-identity-unverified");
   }
   const reportDateTime = scalarText(report?.Head?.ReportDateTime);
   if (!parseableDate(reportDateTime)) {
@@ -575,6 +581,10 @@ export function parseTsunamiBulletin(
         source,
       );
     }
+    if (operational && (/[\u0000-\u001f\u007f]/.test(areaName) || /[\u0000-\u001f\u007f]/.test(kindName))) {
+      return err("parse", "JMA tsunami bulletin area or kind name carries display controls",
+        source, "tsunami-identity-unverified");
+    }
     const areaCode = text(item?.Area?.Code);
     const areaKey = `${areaCode ?? ""}\0${areaName}`;
     if (seenAreas.has(areaKey)) {
@@ -587,6 +597,11 @@ export function parseTsunamiBulletin(
     }
     seenAreas.add(areaKey);
     const kindCode = text(item?.Category?.Kind?.Code);
+    const lastKindName = text(item?.Category?.LastKind?.Name);
+    if (operational && lastKindName !== undefined && /[\u0000-\u001f\u007f]/.test(lastKindName)) {
+      return err("parse", "JMA tsunami bulletin last-kind name carries display controls",
+        source, "tsunami-identity-unverified");
+    }
     const cities: { name: string; code?: string }[] = [];
     for (const c of asArray(item?.Area?.City)) {
       const cityName = text(c?.Name);
@@ -597,6 +612,10 @@ export function parseTsunamiBulletin(
             "refusing to silently drop a municipality",
           source,
         );
+      }
+      if (operational && /[\u0000-\u001f\u007f]/.test(cityName)) {
+        return err("parse", "JMA tsunami bulletin city name carries display controls",
+          source, "tsunami-identity-unverified");
       }
       const cityCode = text(c?.Code);
       cities.push({ name: cityName, ...(cityCode ? { code: cityCode } : {}) });
@@ -646,7 +665,7 @@ export function parseTsunamiBulletin(
       kindName,
       kindCode,
       grade: gradeFor(kindCode, kindName),
-      lastKindName: text(item?.Category?.LastKind?.Name),
+      lastKindName,
       lastKindCode: text(item?.Category?.LastKind?.Code),
       ...(fh
         ? {

@@ -265,7 +265,10 @@ export function readShortHeavyRainBulletin(xml: string, source: SourceInfo, nowM
     // identity unproven. Local-office names are kept verbatim.
     const office = offices.editorial;
     if (!timestamp(sent) || !sent.endsWith("Z") || Date.parse(sent) > nowMs ||
-        !offices.headerQualified || !office || !offices.publishing || !timestamp(head.ReportDateTime) || Date.parse(head.ReportDateTime) > nowMs ||
+        !offices.headerQualified || !office || !offices.publishing ||
+        /[\u0000-\u001f\u007f]/.test(office) ||
+        /[\u0000-\u001f\u007f]/.test(offices.publishing) ||
+        !timestamp(head.ReportDateTime) || Date.parse(head.ReportDateTime) > nowMs ||
         !timestamp(head.TargetDateTime) || Date.parse(head.TargetDateTime) !== Date.parse(head.ReportDateTime) ||
         !modernEventId(head.EventID) ||
         typeof head.Serial !== "string" || !/^[1-9]\d*$/u.test(head.Serial)) {

@@ -680,3 +680,14 @@ test('qualified unrelated VPBS50 formatting does not hide record rain in a mixed
   assert.equal(mixed.result.data.bulletins.length, 1);
   assert.match(mixed.result.data.bulletins[0].title, /記録的短時間大雨/);
 });
+
+// Q-09 slice 90: VPBS50 office names are single-line; controls fail
+// closed via the same metadata gate as missing offices.
+test("VPBS50 office names carrying controls fail closed", () => {
+  assert.equal(result().ok, true);
+  const editorial = xml.match(/<EditorialOffice>[^<]+<\/EditorialOffice>/)[0];
+  const publishing = xml.match(/<PublishingOffice>[^<]+<\/PublishingOffice>/)[0];
+  const withControl = (tag) => tag.replace(/>(.)/, ">$1\n");
+  assert.equal(result(xml.replace(editorial, withControl(editorial))).ok, false);
+  assert.equal(result(xml.replace(publishing, withControl(publishing))).ok, false);
+});

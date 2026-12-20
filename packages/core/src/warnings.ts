@@ -153,6 +153,8 @@ export interface WarningsData {
    * the bulletin simply had no municipality block.
    */
   municipalityUnavailableReason?: string;
+  /** Municipality names were unreadable; forecast-area data remains usable. */
+  municipalityIdentityUnverified?: true;
 }
 
 /** True when an area query matches a bulletin area (name substring or code prefix). */
@@ -639,6 +641,7 @@ const NO_WARNINGS_STATUS = "発表警報・注意報はなし";
 
 const ACTIVE_WARNING_STATUSES = new Set(["発表", "継続"]);
 const CLEARED_WARNING_STATUS = "解除";
+const invalidWarningDisplayName = Symbol("invalid warning display name");
 
 /**
  * Parse one complete block. Every item must describe a named area and
@@ -665,7 +668,7 @@ const CLEARED_WARNING_STATUS = "解除";
 function parseWarningBlock(
   block: any,
   granularity: WarningGranularity,
-): { warnings: WarningItem[]; areas: WarningArea[] } | null {
+): { warnings: WarningItem[]; areas: WarningArea[] } | typeof invalidWarningDisplayName | null {
   const warnings: WarningItem[] = [];
   const areas: WarningArea[] = [];
   const areaState = new Map<
@@ -682,6 +685,11 @@ function parseWarningBlock(
   for (const item of asArray(block.Item)) {
     const areaName = text(item?.Area?.Name);
     const kinds = asArray(item?.Kind);
+    // Area/kind names are single-line display/identity text; XML
+    // still permits tab/newline inside them, so a name carrying one
+    // makes the block malformed (forecast block: parse error;
+    // municipality block: degrades to unavailable, as before).
+    if (areaName && /[\u0000-\u001f\u007f]/.test(areaName)) return invalidWarningDisplayName;
     if (!areaName || kinds.length === 0) return null;
     const areaCode = text(item?.Area?.Code);
     if (areaCode !== undefined) {
@@ -704,6 +712,8 @@ function parseWarningBlock(
     }
     for (const kind of kinds) {
       const kindName = text(kind?.Name);
+      if (kindName !== undefined &&
+          /[\u0000-\u001f\u007f]/.test(kindName)) return invalidWarningDisplayName;
       const kindCode = text(kind?.Code);
       const status = text(kind?.Status);
       const announcedAt = text(kind?.DateTime);
@@ -1050,6 +1060,12 @@ export function parseWarningBulletin(
   }
 
   const forecast = parseWarningBlock(forecastBlocks[0], "forecast-area");
+  if (forecast === invalidWarningDisplayName) {
+    // This is a newly unreadable operational bulletin, not an outage.
+    // The watcher must not let an earlier bulletin release a warning.
+    return err("parse", "JMA forecast-area name or kind name carries display controls",
+      source, "warnings-identity-unverified");
+  }
   if (!forecast || forecast.areas.length === 0) {
     // A real aggregated bulletin always names every forecast area,
     // including all-clear ones. Zero areas means a corrupt/truncated
@@ -1082,7 +1098,10 @@ export function parseWarningBulletin(
       municipalityBlocks[0],
       "municipality",
     );
-    if (!municipality || municipality.areas.length === 0) {
+    if (!municipality || municipality === invalidWarningDisplayName || municipality.areas.length === 0) {
+      // Preserve why this operational block cannot confirm a clearance
+      // without turning a forecast-area result into an error.
+      if (municipality === invalidWarningDisplayName) data.municipalityIdentityUnverified = true;
       // A present-but-empty municipality block is corrupt, not a
       // nationwide municipality-level all-clear; degrade the same
       // way instead of failing forecast-area consumers.
@@ -1313,7 +1332,7 @@ export async function getWarnings(
       // The bulletin carried no municipality block: municipality
       // status is unknown. Falling back to forecast-area warnings
       // would present coarser data as municipality-level.
-      return err(
+      const unavailable = err<WarningsData>(
         "not-found",
         "municipality-level warnings unavailable: " +
           (parsed.data.municipalityUnavailableReason ??
@@ -1323,6 +1342,10 @@ export async function getWarnings(
         parsed.source,
         "municipality-unavailable",
       );
+      if (!unavailable.ok && parsed.data.municipalityIdentityUnverified === true) {
+        unavailable.error.municipalityIdentityUnverified = true;
+      }
+      return unavailable;
     }
     // Scope by the forecast area's prefecture when both filters are
     // given, so a same-named municipality in another prefecture

@@ -234,3 +234,38 @@ test("foreign Body child fails closed; exercise unchanged", () => {
     parseVolcanoBulletin(foreign.replace("<Status>通常", "<Status>訓練")),
     { status: "exercise" });
 });
+
+// Q-09 slice 85: adopted VFVO50 texts are single-line; a title, kind
+// name or area name carrying a tab/newline (still legal XML) fails
+// closed instead of reaching display lines and identity keys. The
+// official double-space title wording still parses as before.
+test("VFVO50 title/kind/area names carrying controls fail closed", () => {
+  assert.equal(parseVolcanoBulletin(source).title, "火山名  浅間山  噴火警報（火口周辺）");
+  for (const invalid of [
+    source.replace("<Title>火山名  浅間山", "<Title>火山名\n浅間山"),
+    source.replaceAll("<Name>レベル３（入山規制）</Name>", "<Name>レベル３\t（入山規制）</Name>"),
+    source.replaceAll("<Name>浅間山</Name>", "<Name>浅間\r山</Name>"),
+    source.replaceAll("<Name>群馬県嬬恋村</Name>", "<Name>群馬県&#9;嬬恋村</Name>"),
+  ]) {
+    assert.notEqual(invalid, source);
+    assert.throws(() => parseVolcanoBulletin(invalid), /VFVO50/);
+  }
+});
+
+// Q-09 slice 89: editorial/publishing office names are single-line;
+// controls make the office unreadable and the bulletin fails closed.
+// A joint office separated by a plain space still parses.
+test("VFVO50 office names carrying controls fail closed", () => {
+  assert.equal(parseVolcanoBulletin(source.replace(
+    "<PublishingOffice>気象庁</PublishingOffice>",
+    "<PublishingOffice>気象庁 本庁</PublishingOffice>")).status, "issued");
+  for (const invalid of [
+    source.replace("<EditorialOffice>気象庁本庁</EditorialOffice>",
+      "<EditorialOffice>気象庁\n本庁</EditorialOffice>"),
+    source.replace("<PublishingOffice>気象庁</PublishingOffice>",
+      "<PublishingOffice>気象\t庁</PublishingOffice>"),
+  ]) {
+    assert.notEqual(invalid, source);
+    assert.throws(() => parseVolcanoBulletin(invalid), /VFVO50/);
+  }
+});

@@ -690,8 +690,12 @@ test("B3: synthetic training/test metadata cannot mask an operational warning", 
   const items = mkItem("宮城県", "220", "津波警報", "51");
   const warning = bulletinXml({ items });
   for (const status of ["訓練", "試験"]) {
-    const simulated = bulletinXml({ status, infoType: "訂正", eventId: "simulation", items })
-      .replace("<Serial></Serial>", "<Serial>1</Serial>");
+    // New display checks must not prevent a recognized drill or test
+    // from being skipped, even when compared at the same epoch.
+    const simulated = bulletinXml({
+      status, infoType: "訂正", eventId: "simulation", title: "津波\t訓練",
+      items: items.replace("<Name>宮城県</Name>", "<Name>宮城&#10;県</Name>"),
+    }).replace("<Serial></Serial>", "<Serial>1</Serial>");
     const alone = await getTsunami({
       feedUrl: FEED_URL,
       fetchFn: fetchFor(sameTimeFeed([sameTimeUrl(0)]), { [sameTimeUrl(0)]: simulated }),
@@ -1113,5 +1117,29 @@ test("Q-09 slice 40: invalid character references fail closed, valid ones decode
     assert.equal(res.ok, false, bad);
     assert.equal(res.error.kind, "parse", bad);
     assert.equal(res.error.code, "tsunami-identity-unverified", bad);
+  }
+});
+
+// Q-09 slice 87: title/area/kind/last-kind/city names are
+// single-line; controls fail closed, including on a cancellation
+// title (never presented as cancelled). Ordinary names unchanged.
+test("parseTsunamiBulletin: title/name controls fail closed", () => {
+  assert.equal(
+    parseTsunamiBulletin(bulletinXml({ items: ACTIVE_ITEMS }), BULLETIN_URL).ok,
+    true);
+  for (const xml of [
+    bulletinXml({ items: ACTIVE_ITEMS, title: "大津波警報\n・津波警報" }),
+    bulletinXml({ infoType: "取消", title: "津波警報\t取消" }),
+    bulletinXml({ items: ACTIVE_ITEMS.replace("<Name>宮城県</Name>", "<Name>宮城\n県</Name>") }),
+    bulletinXml({ items: ACTIVE_ITEMS.replace("<Name>津波警報</Name>", "<Name>津波\t警報</Name>") }),
+    bulletinXml({ items: ACTIVE_ITEMS.replace("<Name>津波注意報</Name>", "<Name>津波\r注意報</Name>") }),
+    bulletinXml({ items: ACTIVE_ITEMS.replace(
+      "<Area><Name>宮城県</Name><Code>220</Code></Area>",
+      "<Area><Name>宮城県</Name><Code>220</Code><City><Name>仙台\t市</Name></City></Area>") }),
+  ]) {
+    const res = parseTsunamiBulletin(xml, BULLETIN_URL);
+    assert.equal(res.ok, false);
+    assert.equal(res.error.kind, "parse");
+    assert.equal(res.error.code, "tsunami-identity-unverified");
   }
 });

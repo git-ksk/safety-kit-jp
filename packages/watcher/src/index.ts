@@ -7097,6 +7097,9 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
           Number.isFinite(Date.parse(data.reportDateTime)))) &&
       (data.municipalityUnavailableReason === undefined ||
         typeof data.municipalityUnavailableReason === "string") &&
+      (data.municipalityIdentityUnverified === undefined ||
+        (data.municipalityIdentityUnverified === true &&
+          data.municipalityWarnings === undefined && data.municipalities === undefined)) &&
       (data.municipalityWarnings === undefined || isWarningItemList(data.municipalityWarnings, checkText)) &&
       validAreaList(data.areas, checkText) && validAreaList(data.municipalities, checkText) &&
       optionalFilter(data.areaFilter, "matchedAreas", checkText) &&
@@ -7216,7 +7219,18 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     (res.error.code === `${source}-unused-head-field` ||
       res.error.code === `${source}-identity-unverified` ||
      res.error.code === "jma-feed-identity-unverified");
-  const warningRejected = isRejectedBulletinError(warningsRes, "warnings");
+  const municipalityIdentityUnknown = warningsRes.ok
+    ? warningsRes.data.municipalityIdentityUnverified === true
+    : warningsRes.error.kind === "not-found" &&
+      warningsRes.error.code === "municipality-unavailable" &&
+      warningsRes.error.municipalityIdentityUnverified === true;
+  // A forecast-only watch can use the intact part of the bulletin.
+  // Municipality watches and places that need that block may not
+  // take a previously queued clearance from the next older bulletin.
+  const watchesMunicipality = config.municipality !== undefined ||
+    places?.some((place) => place.municipality !== undefined) === true;
+  const warningRejected = isRejectedBulletinError(warningsRes, "warnings") ||
+    (watchesMunicipality && municipalityIdentityUnknown);
   const tsunamiRejected = isRejectedBulletinError(tsunamiRes, "tsunami");
   const typhoonIdentityUnknown = typhoonsRes?.ok === false &&
     typhoonsRes.error.kind === "parse" &&
@@ -7509,7 +7523,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
           (w) => w?.granularity !== "municipality",
         )
       ) {
-        problems.push(
+        (municipalityIdentityUnknown ? upstreamScopeProblems : problems).push(
           "warnings data carries no municipality-level warnings, so " +
             "the configured municipality cannot be watched" +
             municipalityScopeDetail,
@@ -7653,7 +7667,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
             (w) => w?.granularity !== "municipality",
           )
         ) {
-          problems.push(
+          (municipalityIdentityUnknown ? upstreamScopeProblems : problems).push(
             "warnings data carries no municipality list, so registered " +
               "place municipalities cannot be verified (the bulletin " +
               "may have no municipality block; not falling back to " +

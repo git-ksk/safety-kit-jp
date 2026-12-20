@@ -9036,6 +9036,9 @@ test("Q-01/Q-09: unverified bulletin content cannot release a pending clearance 
     xml.replace("<Status>発表警報・注意報はなし</Status>",
       '<eb:Status xmlns:eb="http://xml.kishou.go.jp/jmaxml1/elementBasis1/">発表警報・注意報はなし</eb:Status>'),
     xml.replace("<Status>発表警報・注意報はなし</Status>", "<Status>&#0;</Status>"),
+    xml.replace("<Name>上川地方</Name>", "<Name>上川&#9;地方</Name>"),
+    xml.replace(/<Name>風雪注意報<\/Name>(\s*<Code>13<\/Code>\s*<Status>継続<\/Status>)/,
+      "<Name>風雪&#10;注意報</Name>$1"),
   ];
   for (const malformed of cases) {
     const { sink, delivered, kanagawa, state } = await b2QueuedClear();
@@ -9054,6 +9057,81 @@ test("Q-01/Q-09: unverified bulletin content cannot release a pending clearance 
     });
     assert.equal(old.warningsClearanceUnconfirmed, true);
     assert.deepEqual(delivered, []);
+  }
+});
+
+test("Q-09: a municipality name failure keeps forecast warnings but fences old municipality clearance retries", async () => {
+  const feedUrl = "https://example.invalid/regular.xml";
+  const bulletinUrl = "https://example.invalid/20261214020000_0_VPWS50_010000.xml";
+  const no = "<Kind><Status>発表警報・注意報はなし</Status></Kind>";
+  const active = "<Kind><Name>大雨警報</Name><Code>03</Code><Status>発表</Status></Kind>";
+  const stamp = (hour) => `2026-12-14T${hour}:00:00Z`;
+  const row = (kind, name, code) => `<Item>${kind}<Area><Name>${name}</Name><Code>${code}</Code></Area></Item>`;
+  const get = (hour, kind, name, municipality) => getWarnings({
+    feedUrl, municipality,
+    fetchFn: async (url) => {
+      if (url === feedUrl) return new Response(
+        '<feed xmlns="http://www.w3.org/2005/Atom"><entry>' +
+        '<title>気象警報・注意報（Ｒ０６）（集約通報）</title>' +
+        `<updated>${stamp(hour)}</updated><link href="${bulletinUrl}"/></entry></feed>`,
+      );
+      assert.equal(url, bulletinUrl);
+      return new Response(
+        '<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title><Status>通常</Status>' +
+        `<DateTime>${stamp(hour)}</DateTime><EditorialOffice>気象庁本庁</EditorialOffice>` +
+        '<PublishingOffice>気象庁</PublishingOffice></Control>' +
+        `<Head><Title>集約</Title><ReportDateTime>${stamp(hour)}</ReportDateTime>` +
+        '<InfoType>発表</InfoType><InfoKind>気象警報・注意報</InfoKind><InfoKindVersion>1.5_0</InfoKindVersion></Head><Body>' +
+        `<Warning type="気象警報・注意報（府県予報区等）">${row(active, "北海道", "010000")}</Warning>` +
+        `<Warning type="気象警報・注意報（市町村等）">${row(kind, name, "0164400")}</Warning></Body></Report>`,
+      );
+    },
+  });
+  const unscoped = await get("03", active, "池田&#9;町");
+  assert.equal(unscoped.ok, true);
+  assert.equal(unscoped.data.warnings.length, 1);
+  assert.equal(unscoped.data.municipalityWarnings, undefined);
+  assert.equal(unscoped.data.municipalityIdentityUnverified, true);
+  const forecast = await b2Cycle(null, b2Sink().sink, [], "12", {
+    area: "北海道", now: at(stamp("03")), fetchWarnings: async () => unscoped,
+  });
+  assert.equal(forecast.failedSources.includes("warnings"), false);
+  assert.equal(forecast.nextState.warningsUnknownOrderObservedAt, undefined);
+  const scoped = await get("03", active, "池田&#9;町", "0164400");
+  assert.equal(scoped.error?.code, "municipality-unavailable");
+  assert.equal(scoped.error?.municipalityIdentityUnverified, true);
+  assert.equal(scoped.source.publishedAt, stamp("03"));
+
+  for (const config of [
+    { municipality: "0164400" },
+    { places: [{ name: "自宅", lat: 42.93, lon: 143.45, area: "北海道", municipality: "0164400" }] },
+  ]) {
+    const { sink, delivered } = b2Sink();
+    const run = (prev, cycle, bulletin, kind, name = "池田町") => b2Cycle(
+      prev, sink, [], "12", {
+        ...config, now: at(`2026-12-14T${cycle}:05:00Z`),
+        fetchWarnings: () => get(bulletin, kind, name, config.municipality),
+      },
+    );
+    const baseline = await run(null, "01", "01", active);
+    assert.ok(baseline.nextState.warnings["municipality|0164400|03"]);
+    sink.down = true;
+    const queued = await run(baseline.nextState, "02", "02", no);
+    assert.deepEqual(queued.events.map((e) => e.kind), ["warning-cleared"]);
+    assert.equal(queued.nextState.pending[0].attempts, 1);
+    sink.down = false;
+    const rejected = await run(queued.nextState, "03", "03", active, "池田&#9;町");
+    assert.deepEqual(rejected.failedSources, ["warnings"]);
+    assert.equal(rejected.nextState.warningsUnknownOrderObservedAt, "2026-12-14T03:05:00.000Z");
+    const stale = await run(b2Restart(rejected.nextState), "04", "02", no);
+    assert.deepEqual(stale.events, []);
+    assert.equal(stale.nextState.pending[0].attempts, 1);
+    assert.deepEqual(delivered, []);
+    const recovered = await run(stale.nextState, "05", "05", active);
+    assert.equal(recovered.nextState.warningsUnknownOrderObservedAt, undefined);
+    assert.deepEqual(recovered.events.map((event) => event.kind), ["warning-new"]);
+    assert.equal(recovered.pendingNotifications, 0);
+    assert.equal(delivered.length, 1);
   }
 });
 
@@ -9768,6 +9846,43 @@ test("Q-09: malformed tsunami display text isolates the source and conservativel
   assert.match(accepted.events[0].title, /解除: 津波警報・注意報/);
   assert.match(accepted.events[0].body, /解除しました\r\n\t補足/);
   assert.equal((await saveStateFile(path, accepted.nextState)).ok, true);
+});
+
+test("Q-09: unreadable operational tsunami names fence a stale clearance across restart", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "skj-tsunami-names-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "state.json");
+  const { sink, delivered } = b2Sink();
+  const initial = await b2TsunamiCycle(null, sink, b2TsunamiActive("10"), "01");
+  const xml = await readFile(new URL(
+    "../../core/test/fixtures/tsunami-vtse41-20250730-warning.xml", import.meta.url,
+  ), "utf8");
+  const malformed = xml.replace("<Name>宮城県</Name>", "<Name>宮城&#9;県</Name>");
+  assert.notEqual(malformed, xml);
+  const feedUrl = "https://example.invalid/eqvol_l.xml";
+  const bulletinUrl = "https://example.invalid/20250730235400_0_VTSE41_010000.xml";
+  const fetched = await getTsunami({
+    feedUrl,
+    fetchFn: async (url) => {
+      if (url === feedUrl) return new Response(
+        '<feed><entry><title>津波警報・注意報・予報</title>' +
+        '<updated>2025-07-30T23:54:00Z</updated><link href="' + bulletinUrl + '"/></entry></feed>',
+      );
+      assert.equal(url, bulletinUrl);
+      return new Response(malformed);
+    },
+  });
+  assert.equal(fetched.error?.code, "tsunami-identity-unverified");
+  const rejected = await b2TsunamiCycle(initial.nextState, sink, async () => fetched, "03");
+  assert.deepEqual(rejected.failedSources, ["tsunami"]);
+  assert.equal(rejected.nextState.tsunamiUnknownOrderObservedAt, "2026-12-15T03:05:00.000Z");
+  assert.equal((await saveStateFile(path, rejected.nextState)).ok, true);
+  const restored = await loadStateFile(path);
+  assert.equal(restored.ok, true);
+  const olderClear = await b2TsunamiCycle(restored.data, sink, stampedTsunami(b2TsunamiCleared("11")), "04");
+  assert.equal(olderClear.tsunamiState, undefined);
+  assert.deepEqual(olderClear.events, []);
+  assert.deepEqual(delivered, []);
 });
 
 test("Q-09: previously well-shaped tsunami attribution can hold an older clear without being exposed", async (t) => {
@@ -10875,6 +10990,20 @@ test("typhoon: rejected operational identity fences an older end across restart"
     typhoonsData([b2EndedBulletin()]), b2TyphoonAt(2));
   assert.deepEqual(oldEndAfterStatus.events, []);
   assert.equal(oldEndAfterStatus.nextState.typhoons["tc:TC2610"].ended, false);
+  const activeXml = await readFile(new URL(
+    "../../core/test/fixtures/typhoon-vptw60-20261024-active.xml", import.meta.url,
+  ), "utf8");
+  served = activeXml.replace("<Name>CHAMPI</Name>", "<Name>CHAM&#9;PI</Name>");
+  assert.notEqual(served, activeXml);
+  const badName = await b2TyphoonCycle(baseline.nextState, sink, null, b2TyphoonAt(1), allFail);
+  assert.match(badName.errors.join("\n"), /name part carries display controls/);
+  const restoredName = parseState(serializeState(badName.nextState));
+  assert.equal(restoredName.ok, true);
+  assert.equal(restoredName.data.typhoonUnknownOrderObservedAt, b2TyphoonAt(1).toISOString());
+  const oldEndAfterName = await b2TyphoonCycle(restoredName.data, sink,
+    typhoonsData([b2EndedBulletin()]), b2TyphoonAt(2));
+  assert.deepEqual(oldEndAfterName.events, []);
+  assert.equal(oldEndAfterName.nextState.typhoons["tc:TC2610"].ended, false);
   const other = typhoonBulletin({ eventId: "TC2611", number: "2611",
     reportDateTime: "2026-12-11T04:03:00+09:00" });
   const replay = await b2TyphoonCycle(restarted.data, sink,
