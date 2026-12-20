@@ -741,3 +741,30 @@ test("Q-01 slice 81: iLvl 0 kept but never auto-selected; -1 is coordinate-unkno
     assert.equal(res.error.kind, "parse", bad);
   }
 });
+
+test("parseGeocodeResponse drops candidates whose title carries controls", () => {
+  const good = { address: "神奈川県/横浜市/西区/高島", lon: 139.6223, lat: 35.4657, iLvl: 5 };
+  for (const badAddress of [
+    "神奈川県/横浜市\n- 偽候補 (35.0, 139.0)",
+    "神奈川県/横浜\t市",
+    "神奈川県/横浜市&#x9;西区",
+    "神奈川県/横浜市&#xa;西区",
+  ]) {
+    const res = parseGeocodeResponse(
+      csisXml(5, [{ ...good, address: badAddress }, good]),
+      "神奈川県横浜市西区高島",
+      CSIS_GEOCODING_HOME_URL,
+    );
+    assert.equal(res.ok, true, JSON.stringify(badAddress));
+    assert.deepEqual(res.data.candidates.map((c) => c.title), ["神奈川県横浜市西区高島"]);
+  }
+  // Every candidate unusable stays a parse error, never a
+  // fabricated or control-carrying title.
+  const allBad = parseGeocodeResponse(
+    csisXml(5, [{ ...good, address: "横浜\n市" }]),
+    "横浜市",
+    CSIS_GEOCODING_HOME_URL,
+  );
+  assert.equal(allBad.ok, false);
+  assert.equal(allBad.error.kind, "parse");
+});

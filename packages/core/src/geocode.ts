@@ -493,8 +493,14 @@ function parseGeocodeResponseInner(
         continue;
       }
     }
+    // A title carrying C0/DEL controls (tab/newline/CR are legal
+    // XML text, incl. via character references) would break the
+    // one-candidate-per-line CLI display and reach MCP JSON raw.
+    // Official CSIS addresses never contain them; drop such a
+    // candidate like a sentinel coordinate, keeping the rest.
     if (
       title.length === 0 ||
+      /[\u0000-\u001f\u007f]/.test(title) ||
       !Number.isFinite(lat) || !Number.isFinite(lon) ||
       !isJapanCoordinate(lat, lon)
     ) {
