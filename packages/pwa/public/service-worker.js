@@ -9,7 +9,7 @@
 const CACHE_PREFIX = "safety-kit-jp-";
 // Every changed shell needs a new version. An older worker may still
 // be serving the cache for its own version during install.
-const SHELL_CACHE = "safety-kit-jp-shell-v77";
+const SHELL_CACHE = "safety-kit-jp-shell-v78";
 const DATA_CACHE = "safety-kit-jp-data-v1";
 
 const SHELL_FILES = [
@@ -265,6 +265,22 @@ self.addEventListener("activate", (event) => {
   })());
 });
 
+/**
+ * A cache read can fail when storage is corrupted or was evicted
+ * mid-flight. That is a miss, not a verdict: online loading falls
+ * back to the network, and offline the original network error is
+ * what reaches the caller. Nothing is written or deleted here, so
+ * a failed read never destroys entries that are actually saved,
+ * and unvalidated network data is still never stored by the worker.
+ */
+async function matchSaved(request, cacheName) {
+  try {
+    return await caches.match(request, { cacheName });
+  } catch {
+    return undefined;
+  }
+}
+
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   if (request.method !== "GET") return;
@@ -283,13 +299,13 @@ self.addEventListener("fetch", (event) => {
     if (/\/data\/pet-status\.json$/.test(url.pathname)) {
       // Keep the existing overlay policy: network first, offline fallback.
       event.respondWith(fetch(request).catch(async (error) => {
-        const cached = await caches.match(request, { cacheName: DATA_CACHE });
+        const cached = await matchSaved(request, DATA_CACHE);
         if (cached) return cached;
         throw error;
       }));
     } else {
       event.respondWith((async () =>
-        (await caches.match(request, { cacheName: DATA_CACHE })) ?? fetch(request))());
+        (await matchSaved(request, DATA_CACHE)) ?? fetch(request))());
     }
     return;
   }
@@ -297,6 +313,6 @@ self.addEventListener("fetch", (event) => {
   url.search = "";
   if (SHELL_URLS.includes(url.href)) {
     event.respondWith((async () =>
-      (await caches.match(url.href, { cacheName: SHELL_CACHE })) ?? readShell(url.href))());
+      (await matchSaved(url.href, SHELL_CACHE)) ?? readShell(url.href))());
   }
 });

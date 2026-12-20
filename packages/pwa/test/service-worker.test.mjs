@@ -8,7 +8,7 @@ const source = readFileSync(new URL("../public/service-worker.js", import.meta.u
 const scope = "https://example.invalid/safety-kit-jp/pwa/";
 const absolute = (path) => new URL(path, scope).href;
 
-function boot(fetch, { storage = new Map(), worker = source, failPut = null, failDelete = null, failKeys = false, failSkip = false } = {}) {
+function boot(fetch, { storage = new Map(), worker = source, failPut = null, failDelete = null, failKeys = false, failSkip = false, failMatch = false } = {}) {
   const handlers = new Map(), writes = [];
   let skipped = 0, claimed = 0;
   const entries = (name) => {
@@ -38,7 +38,12 @@ function boot(fetch, { storage = new Map(), worker = source, failPut = null, fai
         if (name === failDelete) throw new Error("cache delete unavailable");
         return storage.delete(name);
       },
-      match: async (request, { cacheName }) => storage.get(cacheName)?.get(key(request))?.clone(),
+      match: async (request, { cacheName }) => {
+        if (failMatch === true || failMatch === cacheName) {
+          throw new Error("cache read unavailable");
+        }
+        return storage.get(cacheName)?.get(key(request))?.clone();
+      },
       open: async (name) => ({
         put: async (request, response) => {
           const fail = typeof failPut === "function"
@@ -480,4 +485,40 @@ test("activate cleanup failure neither blocks claim nor deletes shell or saved d
       assert.ok(sw.storage.has("safety-kit-jp-shell-v49"));
     }
   }
+});
+
+test("cache read failure falls back to network online and never masks the network error offline", async () => {
+  const dataUrl = absolute("data/14.json");
+  const shellUrl = absolute("app.js");
+  const petUrl = absolute("data/pet-status.json");
+  // Online: a corrupted / vanished cache must not block loading.
+  // The worker still writes nothing itself, and entries that are
+  // actually stored are not deleted by the failed read.
+  const online = boot(async (request) => {
+    const url = typeof request === "string" ? request : request.url;
+    return url.endsWith(".json")
+      ? new Response('{"rows": [')
+      : shellResponse(url, null);
+  }, { failMatch: true });
+  online.entries(DATA_CACHE).set(dataUrl, new Response('{"saved":true}'));
+  online.entries(SHELL_CACHE).set(shellUrl, new Response("saved shell"));
+  const getOnline = (url) => online.event("fetch", { request: new Request(url) });
+  assert.equal(await (await getOnline(shellUrl)).text(), "const good = true;");
+  // Unvalidated network data reaches the page for its own
+  // validation, exactly as on a cache miss; it is not saved.
+  assert.equal(await (await getOnline(dataUrl)).text(), '{"rows": [');
+  assert.deepEqual(online.writes, []);
+  assert.equal(await online.entries(DATA_CACHE).get(dataUrl).clone().text(), '{"saved":true}');
+  assert.equal(await online.entries(SHELL_CACHE).get(shellUrl).clone().text(), "saved shell");
+
+  // Offline: the original network failure reaches the caller.
+  // A cache-read failure must not replace it, and no saved or
+  // "all clear" result is fabricated.
+  const offline = boot(async () => { throw new Error("network offline"); },
+    { failMatch: true });
+  const getOffline = (url) => offline.event("fetch", { request: new Request(url) });
+  await assert.rejects(getOffline(shellUrl), /network offline/);
+  await assert.rejects(getOffline(dataUrl), /network offline/);
+  await assert.rejects(getOffline(petUrl), /network offline/);
+  assert.deepEqual(offline.writes, []);
 });
