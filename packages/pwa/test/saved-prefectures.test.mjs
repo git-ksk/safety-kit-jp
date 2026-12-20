@@ -237,6 +237,28 @@ test("an unreadable bundle body is distinct from a readable damaged bundle", asy
   assert.equal((await selectSavedPrefecture(pref,match)).state,"saved");
 });
 
+test("a saved v2 county from the previous shell reopens without altering condition text", async () => {
+  // v62 accepted these valid characters in free text. Construct its
+  // persisted bundle without running the new shell's write validator.
+  const remarks = "備考 \u1820\u180b\u2028別館\u20292階 a\u034f\u0301";
+  const file = { ...savedV2, rows: [[...row, remarks, null, null]] };
+  const body = JSON.stringify(file);
+  const bytes = new TextEncoder().encode(body);
+  const sha = Buffer.from(await crypto.subtle.digest("SHA-256", bytes)).toString("hex");
+  const manifest = { source: { attribution: "試験" }, rowFormatVersion: 2,
+    retrievedAt: file.retrievedAt, prefectureCounts: { [pref.name]: 1 },
+    prefectureSha256: { [pref.code]: sha } };
+  const stored = { schema: 1, code: pref.code, generation: "v2", manifest, body };
+  for (const [path, payload] of [[bundlePath, stored], [v2Path, file]]) {
+    const reopened = await selectSavedPrefecture(pref, async (key) =>
+      key === path ? Response.json(payload) : undefined);
+    assert.equal(reopened.state, "saved", path);
+    assert.equal(reopened.generation, "v2");
+    assert.equal(reopened.data.skipped, 0);
+    assert.deepEqual(reopened.data.records[0].conditions.remarks, { status: "stated", text: remarks });
+  }
+});
+
 test("v2 stores and verifies the original bytes in the same bundle", async () => {
   const plan = refreshPlan(pref.code, "v2");
   const raw = "\uFEFF" + JSON.stringify(savedV2, null, 2);
