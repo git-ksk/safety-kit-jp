@@ -1794,7 +1794,7 @@ function quakeEvent(
 ): WatchEvent {
   const parts = [q.maxScaleLabel];
   // Presentation only: preserve quakeKey and legacy snapshot matching.
-  const displayName = q.hypocenterName && !/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/.test(q.hypocenterName)
+  const displayName = q.hypocenterName && !SINGLE_LINE_DISPLAY_CONTROLS.test(q.hypocenterName)
     ? q.hypocenterName : undefined;
   if (displayName) parts.push(displayName);
   if (q.magnitude !== undefined) parts.push(`M${q.magnitude}`);
@@ -7279,9 +7279,18 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     !res.ok && res.source?.name
       ? ` [出典: ${res.source.name} ${res.source.url} / 取得試行時刻: ${res.source.retrievedAt}]`
       : "";
+  const warningRejection = !warningsRes.ok ? warningsRes.error.code : undefined;
+  const scopeUnconfirmed = warningRejection === "area-code-missing" ||
+    warningRejection === "municipality-code-missing";
+  const hasMunicipalityCoverageFailure = warningRejection === "municipality-unavailable" || scopeUnconfirmed;
   if (!warningsRes.ok) {
+    // Keep the Result and provenance untouched. Only the diagnostic
+    // projection of these typed scope failures must be single-line.
+    const message = hasMunicipalityCoverageFailure && SINGLE_LINE_DISPLAY_CONTROLS.test(warningsRes.error.message)
+      ? `${warningRejection}: 市町村単位の警報・注意報を確認できません`
+      : warningsRes.error.message;
     errors.push(
-      `warnings fetch failed (${warningsRes.error.kind}): ${warningsRes.error.message}${attempted(warningsRes)}`,
+      `warnings fetch failed (${warningsRes.error.kind}): ${message}${attempted(warningsRes)}`,
     );
   }
   if (!quakesRes.ok) {
@@ -7371,12 +7380,8 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   // For these reasons core successfully parsed the warning bulletin
   // but could not prove municipality coverage. Keep attribution even
   // when there is no other usable source to advance the cycle.
-  const warningRejection = !warningsRes.ok ? warningsRes.error.code : undefined;
-  const scopeUnconfirmed = warningRejection === "area-code-missing" ||
-    warningRejection === "municipality-code-missing";
   const rejectedWarningsBulletin: PollOutcome["warningsBulletin"] =
-    !warningsRes.ok && warningsRes.source &&
-      (warningRejection === "municipality-unavailable" || scopeUnconfirmed)
+    !warningsRes.ok && warningsRes.source && hasMunicipalityCoverageFailure
       ? (() => {
           const { name, url, retrievedAt, publishedAt } = warningsRes.source;
           const prefix = "municipality-level warnings unavailable: ";
@@ -7395,7 +7400,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
             sourceUrl: url,
             ...(scopeUnconfirmed
               ? { scopeUnconfirmed: true as const }
-              : { municipalityUnknown: isWarningMunicipalityReason(candidate)
+              : { municipalityUnknown: isSingleLineMunicipalityReason(candidate)
                   ? candidate : "集約通報の市町村等ブロックが使えません" }),
           };
         })()
@@ -7478,6 +7483,15 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     areas
       .map((a) => (a.code ? `${a.name}（コード ${a.code}）` : a.name))
       .join("、");
+  const rawMunicipalityReason = warningsRes.ok
+    ? warningsRes.data.municipalityUnavailableReason
+    : undefined;
+  const municipalityReason = isSingleLineMunicipalityReason(rawMunicipalityReason)
+    ? rawMunicipalityReason
+    : undefined;
+  const municipalityScopeDetail = rawMunicipalityReason
+    ? ` (${municipalityReason ?? "市町村単位の警報・注意報を確認できません"})`
+    : "";
   if (warningsRes.ok && (places || config.municipality)) {
     const data = warningsRes.data;
     const problems: string[] = [];
@@ -7498,9 +7512,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         problems.push(
           "warnings data carries no municipality-level warnings, so " +
             "the configured municipality cannot be watched" +
-            (data.municipalityUnavailableReason
-              ? ` (${data.municipalityUnavailableReason})`
-              : ""),
+            municipalityScopeDetail,
         );
       } else {
         const resolution = resolveMunicipalityQuery(
@@ -7646,9 +7658,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
               "place municipalities cannot be verified (the bulletin " +
               "may have no municipality block; not falling back to " +
               "forecast-area matching)" +
-              (data.municipalityUnavailableReason
-                ? ` (${data.municipalityUnavailableReason})`
-                : ""),
+              municipalityScopeDetail,
           );
         } else {
           for (const place of municipalityPlaces) {
@@ -8335,17 +8345,9 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   // explicitly so neither a 解除 notice nor a warnings=0 summary
   // reads as a municipality-level all-clear. Municipality watches
   // already degraded above and emit no warning events.
-  const municipalityReason = warningsRes.ok
-    ? warningsRes.data.municipalityUnavailableReason
-    : undefined;
   const warningsMunicipalityUnknown =
     warningsRes.ok && warningsRes.data.municipalityWarnings === undefined
-      ? isWarningMunicipalityReason(municipalityReason)
-        ? municipalityReason
-        : // A malformed/overlong injected reason must not break
-          // notification formatting; the generic reason still
-          // states the unknown truthfully.
-          "集約通報に市町村等ブロックがありません"
+      ? municipalityReason ?? "集約通報に市町村等ブロックがありません"
       : undefined;
   const warningAttribution: SourceInfo | undefined = warningsRes.ok ? (() => {
     const { publishedAt, ...source } = warningsRes.source;
@@ -9390,13 +9392,18 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   };
 }
 
+// Presentation-only: v1 snapshots, outbox identities and configurations
+// keep their previous validation contract. Mongolian FVS stay displayable.
+const SINGLE_LINE_DISPLAY_CONTROLS = /[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u0600-\u0605\u061c\u06dd\u070f\u0890\u0891\u08e2\u115f\u1160\u17b4\u17b5\u180e\u2800\u3164\u200e\u200f\u2028\u2029\u202a-\u202e\u2060-\u2064\u2065-\u206f\uffa0\ufff0-\ufffd\ufdd0-\ufdef\ufeff\ufffe\uffff\u{E0000}-\u{E007F}\u{E0080}-\u{E00FF}\u{E01F0}-\u{E0FFF}\u{110BD}\u{110CD}\u{13430}-\u{1343F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{1FFFE}\u{1FFFF}\u{2FFFE}\u{2FFFF}\u{3FFFE}\u{3FFFF}\u{4FFFE}\u{4FFFF}\u{5FFFE}\u{5FFFF}\u{6FFFE}\u{6FFFF}\u{7FFFE}\u{7FFFF}\u{8FFFE}\u{8FFFF}\u{9FFFE}\u{9FFFF}\u{AFFFE}\u{AFFFF}\u{BFFFE}\u{BFFFF}\u{CFFFE}\u{CFFFF}\u{DFFFE}\u{DFFFF}\u{EFFFE}\u{EFFFF}\u{FFFFE}\u{FFFFF}\u{10FFFE}\u{10FFFF}]/u;
+const SOURCE_NAME_DISPLAY_CONTROLS = new RegExp(SINGLE_LINE_DISPLAY_CONTROLS.source + '|"', "gu");
+
 /**
  * One-line-safe source name for the cycle summary: an injected
  * fetcher's attribution must not forge extra log lines.
  */
 function logSafeSourceName(name: string | undefined): string {
   const collapsed = (name ?? "")
-    .replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff"]/g, " ")
+    .replace(SOURCE_NAME_DISPLAY_CONTROLS, " ")
     .replace(/\s+/g, " ")
     .trim();
   return collapsed
@@ -9404,9 +9411,14 @@ function logSafeSourceName(name: string | undefined): string {
     : "unknown";
 }
 
+/** Projection only: do not use to validate v1 stored event data. */
+function isSingleLineMunicipalityReason(value: unknown): value is string {
+  return isWarningMunicipalityReason(value) && !SINGLE_LINE_DISPLAY_CONTROLS.test(value);
+}
+
 /** Source URL for the cycle summary; anything else is unknown. */
 function logSafeSourceUrl(url: string | undefined): string {
-  if (url === undefined || /[\s\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/.test(url)) {
+  if (url === undefined || /\s/u.test(url) || SINGLE_LINE_DISPLAY_CONTROLS.test(url)) {
     return "unknown(invalid source url)";
   }
   try {
@@ -9423,7 +9435,7 @@ function logSafeSourceUrl(url: string | undefined): string {
 function logSafeTimestamp(value: string | undefined): string {
   return value !== undefined &&
     Number.isFinite(Date.parse(value)) &&
-    !/[\s\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/.test(value)
+    !/\s/u.test(value) && !SINGLE_LINE_DISPLAY_CONTROLS.test(value)
     ? value
     : "unknown";
 }

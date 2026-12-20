@@ -100,6 +100,19 @@ test("exact generation reconciles, duplicates and conditions included", () => {
   assert.equal(report.prefectures["北海道"].expected, 4);
 });
 
+test("independent verification still reconciles previously accepted condition text verbatim", () => {
+  const remarks = "備考 \u1820\u180b\u2028別館\u20292階 a\u034f\u0301";
+  const report = verifyGeneration(makeGeneration((generation) => {
+    generation.emergencyCsv = generation.emergencyCsv.replaceAll("津波時は3階以上", remarks);
+    for (const row of generation.files.get("01").rows.filter((row) => row[0] === 0)) {
+      row[8] = remarks;
+    }
+  }));
+  assert.deepEqual(report.problems, []);
+  assert.equal(report.ok, true);
+  assert.equal(report.conditionCounts.expected.emergency.remarks, 2);
+});
+
 test("control characters in manifest text fail verification (Q-09 slice 56)", () => {
   const report = verifyGeneration(
     makeGeneration(({ manifest }) => {

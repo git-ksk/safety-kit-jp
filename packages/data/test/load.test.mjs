@@ -52,6 +52,20 @@ test("loadPrefectureRows returns manifest attribution + retrieval date", () => {
   assert.equal(res.source.retrievedAt, "2026-12-01T00:00:00.000Z");
 });
 
+test("loadPrefectureRows still exposes previously accepted condition text verbatim", (t) => {
+  const remarks = "備考 \u1820\u180b\u2028別館\u20292階 a\u034f\u0301";
+  const originalRow = [1, "避難所", "横浜市1-1", 35.46, 139.62, 0, "横浜市", "S1", remarks, "", ""];
+  const dir = dataDirWith({
+    "manifest.json": { ...manifest, rowFormatVersion: 2 },
+    "14.json": { prefecture: "神奈川県", code: "14", rows: [originalRow] },
+  });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const loaded = loadPrefectureRows("14", dir);
+  assert.equal(loaded.ok, true);
+  assert.deepEqual(loaded.data.rows, [originalRow]);
+  assert.deepEqual(shelterConditionsFromRow(loaded.data.rows[0]).remarks, { status: "stated", text: remarks });
+});
+
 test("loadPrefectureRows fails closed without a readable manifest", () => {
   const dir = dataDirWith({ "14.json": { prefecture: "神奈川県", code: "14", rows: [row] } });
   const res = loadPrefectureRows("14", dir);

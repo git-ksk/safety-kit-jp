@@ -412,6 +412,13 @@ test("convertCsv emits v2 rows with verbatim conditions (emergency nulls)", () =
   });
 });
 
+test("GSI-format CSV conversion still preserves previously accepted condition text verbatim", () => {
+  const remarks = "備考 \u1820\u180b\u2028別館\u20292階 a\u034f\u0301";
+  const converted = convertCsv(oneRow("emergency", { "備考": remarks }), 0, true);
+  assert.deepEqual(converted.byPref.get("北海道")[0].slice(8), [remarks, null, null]);
+  assert.equal(converted.conditionCounts.remarks, 1);
+});
+
 test("convertCsv reads by header name even if columns are reordered", () => {
   const header = [...EXPECTED_CSV_HEADERS.shelter].reverse();
   const cells = Object.fromEntries(header.map((name) => [name, ""]));

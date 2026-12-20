@@ -40,6 +40,16 @@ test("reject incomplete, duplicates, unknown flags, HTML and invalid quoting", (
   assert.throws(()=>parse(fixture.replace("架空区域0","架空区域0\u200e"),...args),/Invalid archive text/);
   assert.throws(()=>parse(fixture.replace("架空区域0","架空区域0\u061c"),...args),/Invalid archive text/);
   assert.throws(()=>parse(fixture.replace("架空区域0","架空区域0\u2060"),...args),/Invalid archive text/);
+  assert.throws(()=>parse(fixture.replace("架空区域0","架空区域0\u206a"),...args),/Invalid archive text/);
+  assert.throws(()=>parse(fixture.replace("架空区域0","架空区域0\ufff9"),...args),/Invalid archive text/);
+  assert.throws(()=>parse(fixture.replace("架空区域0","架空区域0\u{E0041}"),...args),/Invalid archive text/);
+  assert.throws(()=>parse(fixture.replace("架空区域0","架空区域0\u00ad"),...args),/Invalid archive text/);
+  assert.throws(()=>parse(fixture.replace("架空区域0","架空区域0\u180e"),...args),/Invalid archive text/);
+  assert.throws(()=>parse(fixture.replace("架空区域0","架空区域0\u0600"),...args),/Invalid archive text/);
+  assert.throws(()=>parse(fixture.replace("架空区域0","架空区域0\u2065"),...args),/Invalid archive text/);
+  assert.throws(()=>parse(fixture.replace("架空区域0","架空区域0\ufdd0"),...args),/Invalid archive text/);
+  assert.throws(()=>parse(fixture.replace("架空区域0","架空区域0\u2028"),...args),/Invalid archive text/);
+  assert.throws(()=>parse(fixture.replace("架空区域0","架空区域0\ufffd"),...args),/Invalid archive text/);
   // Interior FEFF rejects; the leading-BOM case above still parses.
   assert.throws(()=>parse(fixture.replace("架空区域0","架空区域0\ufeff"),...args),/Invalid archive text/);
 });

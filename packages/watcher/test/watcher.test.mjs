@@ -688,6 +688,56 @@ test("pollOnce: all sources failing skips cycle and keeps state", async () => {
   assert.equal(outcome.warningsBulletin, undefined);
 });
 
+
+test("typed municipality fetch failures keep single-line diagnostics and provenance", async () => {
+  const normal = "市町村一覧が利用できません (\u1820\u180b)";
+  const unsafe = "市町村一覧\u2029確認不能";
+  const opts = { municipality: "横浜市", sinks: [], fetchQuakes: okQuakes([]) };
+  const source = {
+    ...warnSource, publishedAt: "2026-12-09T08:30:00+09:00", retrievedAt: "2026-12-09T11:00:00+09:00",
+  };
+  const prev = snapshotState([heavyRain], [], new Date(source.retrievedAt), { municipality: "横浜市" });
+  for (const code of ["municipality-unavailable", "area-code-missing", "municipality-code-missing"]) {
+    const scope = code !== "municipality-unavailable";
+    for (const detail of [normal, unsafe]) {
+      const message = scope
+        ? code + ": " + detail
+        : "municipality-level warnings unavailable: " + detail + "。市町村単位の警報・注意報は不明であり、警報なしではありません";
+      const logs = [];
+      const result = await pollOnce({
+        ...opts,
+        prev,
+        log: (line) => logs.push(line),
+        fetchWarnings: async () => ({
+          ok: false, error: { kind: "not-found", code, message }, source, disclaimer: "test",
+        }),
+      });
+      assert.equal(result.status, "partial");
+      assert.ok(result.failedSources.includes("warnings"));
+      assert.deepEqual(result.nextState.warnings, prev.warnings);
+      assert.deepEqual(result.events.filter(({ kind }) => kind.startsWith("warning-")), []);
+      assert.equal(result.warningsBulletin.sourceName, source.name);
+      assert.equal(result.warningsBulletin.sourceUrl, source.url);
+      assert.equal(result.warningsBulletin.reportDateTime, source.publishedAt);
+      assert.equal(result.warningsBulletin.retrievedAt, source.retrievedAt);
+      assert.equal(result.warningsBulletin.scopeUnconfirmed, scope ? true : undefined);
+      const diagnostic = result.errors.find((line) => line.startsWith("warnings fetch failed"));
+      assert.ok(diagnostic?.includes(source.url));
+      if (detail === normal) {
+        assert.ok(diagnostic.includes(message));
+        assert.ok(logs.some((line) => line.includes(message)));
+      } else {
+        assert.ok(!diagnostic.includes("\u2029"), "typed diagnostics must be single-line");
+        assert.ok(diagnostic.includes(code));
+        assert.ok(logs.some((line) => line.includes(diagnostic)));
+        assert.ok(logs.every((line) => !line.includes("\u2029")));
+      }
+      assert.equal(result.warningsBulletin.municipalityUnknown, scope ? undefined :
+        detail === normal ? normal : "集約通報の市町村等ブロックが使えません");
+    }
+  }
+});
+
 test("B4: rejected but fetched warnings retain provenance through full and partial failures", async () => {
   const { nextState: prev } = await pollOnce({
     prev: null, sinks: [], municipality: "横浜市", log: () => {},
@@ -1091,6 +1141,61 @@ test("control characters in warning snapshot/config fail closed (Q-09 slice 60)"
 });
 
 const at = (iso) => () => new Date(iso);
+
+test("watchLoop preserves v1 Unicode outbox and warning continuity across restart", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "skj-v1-unicode-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const statePath = join(dir, "watch.json");
+  // A Mongolian letter and its registered free variation selector.
+  // The v1 outbox permits such text and a paragraph separator in
+  // free-form bodies. Neither changes the warning or sink identity.
+  const label = "\u1820\u180b";
+  const destinationId = "local-test";
+  const [event] = diffState(null, [heavyRain], [], sources, { notifyInitial: true });
+  const queuedEvent = { ...event, body: event.body + "\u2029補足", places: [label] };
+  const before = {
+    ...snapshotState([heavyRain], [], new Date("2026-12-09T00:00:00.000Z"), {}),
+    pending: [pendingEntry({ event: queuedEvent, sinkDestinationId: destinationId })],
+  };
+  // Emulate pre-upgrade disk bytes, without calling the new writer.
+  await writeFile(statePath, serializeState(before), { mode: 0o600 });
+
+  const delivered = [];
+  let polls = 0;
+  const fetchWarnings = okWarnings([heavyRain, strongWind]);
+  const options = {
+    statePath,
+    sinks: [{ name: "flaky", destinationId, send: async (notice) => {
+      delivered.push(notice);
+      return { ok: true };
+    }}],
+    maxCycles: 1,
+    fetchWarnings: async () => { polls++; return fetchWarnings(); },
+    fetchQuakes: okQuakes([]),
+    log: () => {},
+  };
+  const first = await watchLoop({ ...options, now: at("2026-12-09T00:05:00.000Z") });
+  assert.equal(first.ok, true, first.error?.message);
+  assert.equal(polls, 1);
+  assert.equal(first.data.lastOutcome.configChanged, false);
+  assert.deepEqual(first.data.lastOutcome.events.map(({ kind, key }) => [kind, key]),
+    [["warning-new", warningKey(strongWind)]]);
+  assert.equal(delivered.length, 2);
+  assert.equal(delivered.filter((notice) => notice.key === event.key).length, 1);
+  assert.ok(delivered.some((notice) => notice.body === queuedEvent.body &&
+    notice.places?.[0] === label));
+  const saved = await loadStateFile(statePath);
+  assert.equal(saved.ok, true, saved.error?.message);
+  assert.equal(saved.data.warnings[warningKey(heavyRain)].kindName, heavyRain.kindName);
+  assert.equal(saved.data.pending, undefined);
+
+  const restarted = await watchLoop({ ...options, now: at("2026-12-09T00:06:00.000Z") });
+  assert.equal(restarted.ok, true, restarted.error?.message);
+  assert.equal(polls, 2);
+  assert.deepEqual(restarted.data.lastOutcome.events, []);
+  assert.equal(delivered.length, 2, "neither the retried entry nor new warning is duplicated");
+});
+
 test("future pending age survives all-source failure and restart", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "skj-pending-clock-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -10488,6 +10593,51 @@ test("B4 slice 7: pollOnce stamps municipality-unknown and outcome bulletin; cle
     coreDegraded.events.filter((e) => e.kind.startsWith("warning-")).length,
     0,
   );
+});
+
+
+test("municipality scope diagnostics keep normal reasons and suppress malformed ones", async () => {
+  const name = "\u1820\u180b";
+  const validReason = '市町村一覧は確認できません (' + name + ')';
+  const malformedReason = "詳細\u2029未確認";
+  const cases = [
+    { municipality: "横浜市" },
+    { places: [{ name, lat: 35.4, lon: 139.6, area: "神奈川", municipality: "横浜市" }] },
+  ];
+  for (const scope of cases) {
+    for (const reason of [validReason, malformedReason]) {
+      const logs = [];
+      const outcome = await pollOnce({
+        ...scope,
+        prev: null,
+        sinks: [],
+        log: (line) => logs.push(line),
+        fetchWarnings: async () => ({
+          ok: true,
+          data: {
+            title: "気象警報・注意報",
+            warnings: [heavyRain],
+            areas: [{ name: "神奈川県", code: "140000" }],
+            municipalityUnavailableReason: reason,
+          },
+          source: warnSource,
+        }),
+        fetchQuakes: okQuakes([]),
+      });
+      assert.ok(outcome.failedSources.includes("warnings"));
+      assert.deepEqual(outcome.events.filter((notice) => notice.kind.startsWith("warning-")), []);
+      const errors = outcome.errors.join("\n");
+      assert.match(errors, /warnings scope verification failed/);
+      if (reason === validReason) {
+        assert.ok(errors.includes(validReason));
+        assert.ok(logs.some((line) => line.includes(validReason)));
+      } else {
+        assert.match(errors, /市町村単位の警報・注意報を確認できません/);
+        assert.ok(!errors.includes("\u2029"));
+        assert.ok(logs.every((line) => !line.includes("\u2029")));
+      }
+    }
+  }
 });
 
 test("warning event and summary share bulletin time, or both show unknown on conflict", async () => {

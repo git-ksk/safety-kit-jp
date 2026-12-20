@@ -485,6 +485,15 @@ test("numeric character references: out of range is parse error, no double decod
   );
   assert.equal(zwjRes.ok, true);
   assert.equal(zwjRes.data.candidates[0].title, "神奈川県横浜市\u200d西区");
+  // Zero-width space also stays: official shelter condition text
+  // (Ibaraki bundled data) contains it mid-sentence.
+  const zwspRes = parseGeocodeResponse(
+    csisXml(5, [{ address: "神奈川県/横浜市&#x200b;/西区", lon: 139.62, lat: 35.46 }]),
+    "神奈川県横浜市西区",
+    CSIS_GEOCODING_HOME_URL,
+  );
+  assert.equal(zwspRes.ok, true);
+  assert.equal(zwspRes.data.candidates[0].title, "神奈川県横浜市\u200b西区");
 });
 
 test("CSIS ignores legal comment and PI metadata, not displayed text", () => {
@@ -495,7 +504,13 @@ test("CSIS ignores legal comment and PI metadata, not displayed text", () => {
   assert.equal(expected.ok, true);
   // A single leading BOM still parses exactly as before.
   assert.deepEqual(parse("\ufeff" + good).data, expected.data);
-  for (const control of ["\u0085", "\u200e", "\u061c", "\u2060", "\ufeff"]) {
+  // Unicode StandardizedVariants.txt specifies this Mongolian sequence.
+  for (const variant of ["\u1820\u180b", "&#x1820;&#x180B;"]) {
+    const result = parse(good.replace("西区", "西区" + variant));
+    assert.equal(result.ok, true);
+    assert.equal(result.data.candidates[0].title, "神奈川県横浜市西区\u1820\u180b");
+  }
+  for (const control of ["\u0085", "\u00ad", "\u034f", "\u115f", "\u1160", "\u17b4", "\u17b5", "\u180e", "\u200e", "\u2800", "\u3164", "\u061c", "\u2060", "\u206a", "\uffa0", "\ufff9", "\u{1BCA0}", "\u{1D173}", "\u{E0041}", "\ufeff", "\u0600", "\u06dd", "\u070f", "\u0890", "\u08e2", "\u{110BD}", "\u{13430}", "\u2065", "\ufff0", "\u{E0000}", "\u{E0080}", "\u{E01F0}", "\ufdd0", "\u{1FFFE}", "\u{10FFFF}", "\u2028", "\u2029", "\ufffc", "\ufffd"]) {
     const comment = "<!-- 注記" + control + " -->";
     const pi = "<?metadata note=\"注記" + control + "\"?>";
     for (const xml of [comment + good, pi + good, good.replace("<geodetic>", comment + pi + "<geodetic>")]) {
@@ -508,6 +523,11 @@ test("CSIS ignores legal comment and PI metadata, not displayed text", () => {
   }
   const invalid = parse("<!-- 注記\u0000 -->" + good);
   assert.equal(invalid.error?.kind, "parse");
+  // U+FFFE/U+FFFF are not XML characters at all: rejected even
+  // inside comments, unlike the display controls above.
+  for (const nonchar of ["\ufffe", "\uffff"]) {
+    assert.equal(parse("<!-- 注記" + nonchar + " -->" + good).error?.kind, "parse");
+  }
 });
 
 test("undeclared entities and invalid references fail closed anywhere; CDATA stays literal", async () => {

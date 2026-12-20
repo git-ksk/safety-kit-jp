@@ -1229,7 +1229,12 @@ test("geocode: parse + fail-closed selection mirrors core semantics", () => {
   assert.deepEqual(parseGeocodeResponseBytes(bytes(""), query), expected);
   assert.deepEqual(parseGeocodeResponseBytes(bytes("\ufeff"), query), expected);
   assert.throws(() => parseGeocodeResponseBytes(bytes("\ufeff\ufeff"), query), /制御文字/);
-  for (const control of ["\u0085", "\u200e", "\u061c", "\u2060", "\ufeff"]) {
+  // Unicode StandardizedVariants.txt specifies this Mongolian sequence.
+  for (const variant of ["\u1820\u180b", "&#x1820;&#x180B;"]) {
+    const result = parseGeocodeResponse(good.replace("高島", "高島" + variant), query);
+    assert.equal(result.candidates[0].title, "神奈川県横浜市西区高島\u1820\u180b");
+  }
+  for (const control of ["\u0085", "\u00ad", "\u034f", "\u115f", "\u1160", "\u17b4", "\u17b5", "\u180e", "\u200e", "\u2800", "\u3164", "\u061c", "\u2060", "\u206a", "\uffa0", "\ufff9", "\u{1BCA0}", "\u{1D173}", "\u{E0041}", "\ufeff", "\u0600", "\u06dd", "\u070f", "\u0890", "\u08e2", "\u{110BD}", "\u{13430}", "\u2065", "\ufff0", "\u{E0000}", "\u{E0080}", "\u{E01F0}", "\ufdd0", "\u{1FFFE}", "\u{10FFFF}", "\u2028", "\u2029", "\ufffc", "\ufffd"]) {
     for (const metadata of ["<!-- 注記" + control + " -->", "<?metadata note=\"注記" + control + "\"?>"]) {
       assert.deepEqual(parseGeocodeResponse(metadata + good, query), expected);
       assert.deepEqual(parseGeocodeResponse(good.replace("<candidate>", metadata + "<candidate>"), query), expected);
@@ -1240,6 +1245,9 @@ test("geocode: parse + fail-closed selection mirrors core semantics", () => {
     assert.throws(() => parseGeocodeResponse(literal, query), /制御文字/);
   }
   assert.throws(() => parseGeocodeResponse("<!-- 注記\u0000 -->" + good, query), /制御文字/);
+  for (const nonchar of ["\ufffe", "\uffff"]) {
+    assert.throws(() => parseGeocodeResponse("<!-- 注記" + nonchar + " -->" + good, query), /制御文字/);
+  }
   // Literal text stays literal: CDATA and comments may contain
   // reference-looking text, valid numeric references still decode,
   // and a normal response after a rejection parses as before.
