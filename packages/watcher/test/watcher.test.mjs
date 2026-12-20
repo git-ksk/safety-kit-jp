@@ -9037,7 +9037,8 @@ test("Q-01/Q-09: unverified bulletin content cannot release a pending clearance 
       '<eb:Status xmlns:eb="http://xml.kishou.go.jp/jmaxml1/elementBasis1/">発表警報・注意報はなし</eb:Status>'),
     xml.replace("<Status>発表警報・注意報はなし</Status>", "<Status>&#0;</Status>"),
     xml.replace("<Name>上川地方</Name>", "<Name>上川&#9;地方</Name>"),
-    xml.replace(/<Kind>\s*<Name>風雪注意報<\/Name>/, "<Kind><Name>風雪&#10;注意報</Name>"),
+    xml.replace(/<Name>風雪注意報<\/Name>(\s*<Code>13<\/Code>\s*<Status>継続<\/Status>)/,
+      "<Name>風雪&#10;注意報</Name>$1"),
   ];
   for (const malformed of cases) {
     const { sink, delivered, kanagawa, state } = await b2QueuedClear();
@@ -9056,6 +9057,81 @@ test("Q-01/Q-09: unverified bulletin content cannot release a pending clearance 
     });
     assert.equal(old.warningsClearanceUnconfirmed, true);
     assert.deepEqual(delivered, []);
+  }
+});
+
+test("Q-09: a municipality name failure keeps forecast warnings but fences old municipality clearance retries", async () => {
+  const feedUrl = "https://example.invalid/regular.xml";
+  const bulletinUrl = "https://example.invalid/20261214020000_0_VPWS50_010000.xml";
+  const no = "<Kind><Status>発表警報・注意報はなし</Status></Kind>";
+  const active = "<Kind><Name>大雨警報</Name><Code>03</Code><Status>発表</Status></Kind>";
+  const stamp = (hour) => `2026-12-14T${hour}:00:00Z`;
+  const row = (kind, name, code) => `<Item>${kind}<Area><Name>${name}</Name><Code>${code}</Code></Area></Item>`;
+  const get = (hour, kind, name, municipality) => getWarnings({
+    feedUrl, municipality,
+    fetchFn: async (url) => {
+      if (url === feedUrl) return new Response(
+        '<feed xmlns="http://www.w3.org/2005/Atom"><entry>' +
+        '<title>気象警報・注意報（Ｒ０６）（集約通報）</title>' +
+        `<updated>${stamp(hour)}</updated><link href="${bulletinUrl}"/></entry></feed>`,
+      );
+      assert.equal(url, bulletinUrl);
+      return new Response(
+        '<Report><Control><Title>気象警報・注意報（Ｒ０６）（集約通報）</Title><Status>通常</Status>' +
+        `<DateTime>${stamp(hour)}</DateTime><EditorialOffice>気象庁本庁</EditorialOffice>` +
+        '<PublishingOffice>気象庁</PublishingOffice></Control>' +
+        `<Head><Title>集約</Title><ReportDateTime>${stamp(hour)}</ReportDateTime>` +
+        '<InfoType>発表</InfoType><InfoKind>気象警報・注意報</InfoKind><InfoKindVersion>1.5_0</InfoKindVersion></Head><Body>' +
+        `<Warning type="気象警報・注意報（府県予報区等）">${row(active, "北海道", "010000")}</Warning>` +
+        `<Warning type="気象警報・注意報（市町村等）">${row(kind, name, "0164400")}</Warning></Body></Report>`,
+      );
+    },
+  });
+  const unscoped = await get("03", active, "池田&#9;町");
+  assert.equal(unscoped.ok, true);
+  assert.equal(unscoped.data.warnings.length, 1);
+  assert.equal(unscoped.data.municipalityWarnings, undefined);
+  assert.equal(unscoped.data.municipalityIdentityUnverified, true);
+  const forecast = await b2Cycle(null, b2Sink().sink, [], "12", {
+    area: "北海道", now: at(stamp("03")), fetchWarnings: async () => unscoped,
+  });
+  assert.equal(forecast.failedSources.includes("warnings"), false);
+  assert.equal(forecast.nextState.warningsUnknownOrderObservedAt, undefined);
+  const scoped = await get("03", active, "池田&#9;町", "0164400");
+  assert.equal(scoped.error?.code, "municipality-unavailable");
+  assert.equal(scoped.error?.municipalityIdentityUnverified, true);
+  assert.equal(scoped.source.publishedAt, stamp("03"));
+
+  for (const config of [
+    { municipality: "0164400" },
+    { places: [{ name: "自宅", lat: 42.93, lon: 143.45, area: "北海道", municipality: "0164400" }] },
+  ]) {
+    const { sink, delivered } = b2Sink();
+    const run = (prev, cycle, bulletin, kind, name = "池田町") => b2Cycle(
+      prev, sink, [], "12", {
+        ...config, now: at(`2026-12-14T${cycle}:05:00Z`),
+        fetchWarnings: () => get(bulletin, kind, name, config.municipality),
+      },
+    );
+    const baseline = await run(null, "01", "01", active);
+    assert.ok(baseline.nextState.warnings["municipality|0164400|03"]);
+    sink.down = true;
+    const queued = await run(baseline.nextState, "02", "02", no);
+    assert.deepEqual(queued.events.map((e) => e.kind), ["warning-cleared"]);
+    assert.equal(queued.nextState.pending[0].attempts, 1);
+    sink.down = false;
+    const rejected = await run(queued.nextState, "03", "03", active, "池田&#9;町");
+    assert.deepEqual(rejected.failedSources, ["warnings"]);
+    assert.equal(rejected.nextState.warningsUnknownOrderObservedAt, "2026-12-14T03:05:00.000Z");
+    const stale = await run(b2Restart(rejected.nextState), "04", "02", no);
+    assert.deepEqual(stale.events, []);
+    assert.equal(stale.nextState.pending[0].attempts, 1);
+    assert.deepEqual(delivered, []);
+    const recovered = await run(stale.nextState, "05", "05", active);
+    assert.equal(recovered.nextState.warningsUnknownOrderObservedAt, undefined);
+    assert.deepEqual(recovered.events.map((event) => event.kind), ["warning-new"]);
+    assert.equal(recovered.pendingNotifications, 0);
+    assert.equal(delivered.length, 1);
   }
 });
 

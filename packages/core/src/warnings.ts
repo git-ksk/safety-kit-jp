@@ -153,6 +153,8 @@ export interface WarningsData {
    * the bulletin simply had no municipality block.
    */
   municipalityUnavailableReason?: string;
+  /** Municipality names were unreadable; forecast-area data remains usable. */
+  municipalityIdentityUnverified?: true;
 }
 
 /** True when an area query matches a bulletin area (name substring or code prefix). */
@@ -1097,6 +1099,9 @@ export function parseWarningBulletin(
       "municipality",
     );
     if (!municipality || municipality === invalidWarningDisplayName || municipality.areas.length === 0) {
+      // Preserve why this operational block cannot confirm a clearance
+      // without turning a forecast-area result into an error.
+      if (municipality === invalidWarningDisplayName) data.municipalityIdentityUnverified = true;
       // A present-but-empty municipality block is corrupt, not a
       // nationwide municipality-level all-clear; degrade the same
       // way instead of failing forecast-area consumers.
@@ -1327,7 +1332,7 @@ export async function getWarnings(
       // The bulletin carried no municipality block: municipality
       // status is unknown. Falling back to forecast-area warnings
       // would present coarser data as municipality-level.
-      return err(
+      const unavailable = err<WarningsData>(
         "not-found",
         "municipality-level warnings unavailable: " +
           (parsed.data.municipalityUnavailableReason ??
@@ -1337,6 +1342,10 @@ export async function getWarnings(
         parsed.source,
         "municipality-unavailable",
       );
+      if (!unavailable.ok && parsed.data.municipalityIdentityUnverified === true) {
+        unavailable.error.municipalityIdentityUnverified = true;
+      }
+      return unavailable;
     }
     // Scope by the forecast area's prefecture when both filters are
     // given, so a same-named municipality in another prefecture

@@ -2193,4 +2193,5 @@ test("parseWarningBulletin: area/kind name controls fail closed", () => {
   assert.equal(degraded.data.warnings.length, 1);
   assert.equal(degraded.data.municipalityWarnings, undefined);
   assert.ok(degraded.data.municipalityUnavailableReason);
+  assert.equal(degraded.data.municipalityIdentityUnverified, true);
 });
