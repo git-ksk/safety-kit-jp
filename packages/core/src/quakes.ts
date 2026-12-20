@@ -169,6 +169,19 @@ function isValidQuakeTime(time: string): boolean {
   );
 }
 
+// The hypocenter name is the one free-text field adopted from the
+// P2P JSON feed. CLI and watcher already suppress names carrying
+// display controls (newlines, bidi/format marks, lone surrogates
+// reachable via JSON unicode escapes, noncharacters, ...), but the
+// raw value still reached MCP JSON output and watcher identity
+// keys. Drop such a name at parse time (unknown, like an
+// unrecognized tsunami assessment) while keeping the report
+// itself: hiding the shaking would be worse. Ordinary names,
+// astral-plane characters (surrogate pairs) and the zero-width
+// joiner/non-joiner/space trio are kept as before; edge
+// whitespace still trims.
+const HYPOCENTER_NAME_CONTROLS = /[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u0600-\u0605\u061c\u06dd\u070f\u0890\u0891\u08e2\u115f\u1160\u17b4\u17b5\u180e\u2800\u3164\u200e\u200f\u2028\u2029\u202a-\u202e\u2060-\u2064\u2065-\u206f\ud800-\udfff\uffa0\ufff0-\ufffd\ufdd0-\ufdef\ufeff\ufffe\uffff\u{E0000}-\u{E007F}\u{E0080}-\u{E00FF}\u{E01F0}-\u{E0FFF}\u{110BD}\u{110CD}\u{13430}-\u{1343F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{1FFFE}\u{1FFFF}\u{2FFFE}\u{2FFFF}\u{3FFFE}\u{3FFFF}\u{4FFFE}\u{4FFFF}\u{5FFFE}\u{5FFFF}\u{6FFFE}\u{6FFFF}\u{7FFFE}\u{7FFFF}\u{8FFFE}\u{8FFFF}\u{9FFFE}\u{9FFFF}\u{AFFFE}\u{AFFFF}\u{BFFFE}\u{BFFFF}\u{CFFFE}\u{CFFFF}\u{DFFFE}\u{DFFFF}\u{EFFFE}\u{EFFFF}\u{FFFFE}\u{FFFFF}\u{10FFFE}\u{10FFFF}]/u;
+
 /** Parse the P2P地震情報 quake response JSON. Exported for tests. */
 export function parseQuakes(jsonText: string, sourceUrl: string): Result<Quake[]> {
   const source: SourceInfo = {
@@ -292,9 +305,14 @@ export function parseQuakes(jsonText: string, sourceUrl: string): Result<Quake[]
       typeof issue?.time === "string" && isValidQuakeTime(issue.time.trim())
         ? issue.time.trim()
         : undefined;
+    const hypocenterNameRaw = nonEmpty(eq.hypocenter?.name);
+    const hypocenterName =
+      hypocenterNameRaw && !HYPOCENTER_NAME_CONTROLS.test(hypocenterNameRaw)
+        ? hypocenterNameRaw
+        : undefined;
     reports.push({
       time,
-      hypocenterName: nonEmpty(eq.hypocenter?.name),
+      hypocenterName,
       magnitude: finiteIn(eq.hypocenter?.magnitude, 0, Number.MAX_VALUE),
       // Depth is an integer number of km in the specification
       // (0 = ごく浅い, -1 = unknown, dropped by the range check).

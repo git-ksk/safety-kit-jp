@@ -357,3 +357,53 @@ test("duplicate JSON keys fail closed, never last-wins on maxScale", () => {
   assert.equal(okRes.ok, true);
   assert.deepEqual(okRes.data.map((q) => q.maxScale), [50, 40]);
 });
+
+test("parseQuakes drops a hypocenter name carrying display controls, keeps the report", () => {
+  const withName = (name) =>
+    JSON.stringify([
+      {
+        earthquake: {
+          time: "2026/12/18 12:00:00",
+          maxScale: 50,
+          domesticTsunami: "None",
+          hypocenter: { name, depth: 10, magnitude: 5.1 },
+        },
+      },
+    ]);
+  // Ordinary names as before: edge whitespace trims, astral-plane
+  // characters (a surrogate pair, not a lone surrogate) and the
+  // zero-width trio stay.
+  for (const [name, kept] of [
+    ["岩手県沖", "岩手県沖"],
+    [" 岩手県沖 ", "岩手県沖"],
+    ["\u{20bb7}野沖", "\u{20bb7}野沖"],
+    ["岩手\u200d県沖", "岩手\u200d県沖"],
+  ]) {
+    const res = parseQuakes(withName(name), url);
+    assert.equal(res.ok, true, name);
+    assert.equal(res.data[0].hypocenterName, kept, name);
+  }
+  // Raw upstream display controls must not reach MCP JSON output,
+  // logs or watcher identity keys; the name reads as unknown and
+  // the rest of the report is unaffected.
+  for (const bad of [
+    "岩手県沖\n津波の心配はありません",
+    "岩手\t県沖",
+    "岩手\u202e県沖",
+    "岩手\u2028県沖",
+    "岩手\ud800県沖",
+    "岩手\udfff県沖",
+    "岩手\u0000県沖",
+    "岩手\ufffd県沖",
+    "岩手\ufeff県沖",
+    "岩手\u{e0001}県沖",
+  ]) {
+    const res = parseQuakes(withName(bad), url);
+    assert.equal(res.ok, true, JSON.stringify(bad));
+    assert.equal(res.data.length, 1, JSON.stringify(bad));
+    assert.equal(res.data[0].hypocenterName, undefined, JSON.stringify(bad));
+    assert.equal(res.data[0].maxScale, 50, JSON.stringify(bad));
+    assert.equal(res.data[0].magnitude, 5.1, JSON.stringify(bad));
+    assert.equal(res.data[0].tsunami, "None", JSON.stringify(bad));
+  }
+});
