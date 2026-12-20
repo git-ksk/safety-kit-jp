@@ -193,7 +193,7 @@ export function getDataDir(): string {
  * column, overlay text, or manifest attribution to terminals
  * (Q-09 slices 53-56).
  */
-const DISALLOWED_TEXT_CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u034f\u0600-\u0605\u061c\u06dd\u070f\u0890\u0891\u08e2\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u206a-\u206f\uffa0\ufff9-\ufffb\ufeff\u{E0001}\u{E0020}-\u{E007F}\u{110BD}\u{110CD}\u{13430}-\u{1343F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}]/u;
+const DISALLOWED_TEXT_CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u034f\u0600-\u0605\u061c\u06dd\u070f\u0890\u0891\u08e2\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\u200e\u200f\u202a-\u202e\u2060-\u2064\u2065-\u206f\uffa0\ufff0-\ufffb\ufeff\u{E0000}-\u{E007F}\u{E0080}-\u{E00FF}\u{E01F0}-\u{E0FFF}\u{110BD}\u{110CD}\u{13430}-\u{1343F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}]/u;
 function hasDisallowedTextControl(v: unknown): boolean {
   return typeof v === "string" && DISALLOWED_TEXT_CONTROL.test(v);
 }
