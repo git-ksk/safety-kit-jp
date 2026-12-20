@@ -1157,3 +1157,22 @@ test("publishing office carrying controls fails closed; training unchanged", () 
     bulletinXml({ items: ACTIVE_ITEMS, status: "訓練" }).replace(office, bad),
     BULLETIN_URL).ok, true);
 });
+
+// Q-09 slice 95: area/kind/last-kind/city codes are single-line
+// identity text; controls fail closed, ordinary codes unchanged.
+test("area/kind/city codes carrying controls fail closed", () => {
+  const xml = bulletinXml({ items: ACTIVE_ITEMS });
+  assert.equal(parseTsunamiBulletin(xml, BULLETIN_URL).ok, true);
+  for (const bad of [
+    xml.replace("<Code>220</Code>", "<Code>22\n0</Code>"),
+    xml.replace("<Code>53</Code>", "<Code>5\t3</Code>"),
+    xml.replace("<Code>62</Code>", "<Code>6\r2</Code>"),
+    xml.replace("<Area><Name>宮城県</Name><Code>220</Code></Area>",
+      "<Area><Name>宮城県</Name><Code>220</Code>" +
+      "<City><Name>仙台市</Name><Code>04100\n0</Code></City></Area>"),
+  ]) {
+    const res = parseTsunamiBulletin(bad, BULLETIN_URL);
+    assert.equal(res.ok, false);
+    assert.equal(res.error.kind, "parse");
+  }
+});

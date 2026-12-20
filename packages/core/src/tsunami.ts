@@ -588,6 +588,14 @@ export function parseTsunamiBulletin(
         source, "tsunami-identity-unverified");
     }
     const areaCode = text(item?.Area?.Code);
+    // Codes are single-line identity/display text too; like the
+    // names above, an operational code carrying controls is an
+    // identity hold, while training/test stays as before.
+    if (operational && areaCode !== undefined &&
+        /[\u0000-\u001f\u007f]/.test(areaCode)) {
+      return err("parse", "JMA tsunami bulletin area code carries display controls",
+        source, "tsunami-identity-unverified");
+    }
     const areaKey = `${areaCode ?? ""}\0${areaName}`;
     if (seenAreas.has(areaKey)) {
       return err(
@@ -600,6 +608,14 @@ export function parseTsunamiBulletin(
     seenAreas.add(areaKey);
     const kindCode = text(item?.Category?.Kind?.Code);
     const lastKindName = text(item?.Category?.LastKind?.Name);
+    const lastKindCode = text(item?.Category?.LastKind?.Code);
+    if (operational && ((kindCode !== undefined &&
+        /[\u0000-\u001f\u007f]/.test(kindCode)) ||
+        (lastKindCode !== undefined &&
+        /[\u0000-\u001f\u007f]/.test(lastKindCode)))) {
+      return err("parse", "JMA tsunami bulletin kind code carries display controls",
+        source, "tsunami-identity-unverified");
+    }
     if (operational && lastKindName !== undefined && /[\u0000-\u001f\u007f]/.test(lastKindName)) {
       return err("parse", "JMA tsunami bulletin last-kind name carries display controls",
         source, "tsunami-identity-unverified");
@@ -620,6 +636,11 @@ export function parseTsunamiBulletin(
           source, "tsunami-identity-unverified");
       }
       const cityCode = text(c?.Code);
+      if (operational && cityCode !== undefined &&
+          /[\u0000-\u001f\u007f]/.test(cityCode)) {
+        return err("parse", "JMA tsunami bulletin city code carries display controls",
+          source, "tsunami-identity-unverified");
+      }
       cities.push({ name: cityName, ...(cityCode ? { code: cityCode } : {}) });
     }
     const fh = item?.FirstHeight;
@@ -668,7 +689,7 @@ export function parseTsunamiBulletin(
       kindCode,
       grade: gradeFor(kindCode, kindName),
       lastKindName,
-      lastKindCode: text(item?.Category?.LastKind?.Code),
+      lastKindCode,
       ...(fh
         ? {
             firstHeight: {
