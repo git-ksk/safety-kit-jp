@@ -454,8 +454,10 @@ export function parseTyphoonBulletin(
     );
   }
   // The operation table and a sample use different publisher spellings.
-  // Require the qualified scalar without guessing an exhaustive list.
-  if (operational && !offices.publishing) {
+  // Require the qualified scalar without guessing an exhaustive list;
+  // as single-line identity text it must not carry controls either.
+  if (operational && (!offices.publishing ||
+      /[\u0000-\u001f\u007f]/.test(offices.publishing))) {
     return fail(
       "JMA typhoon bulletin Control/PublishingOffice is not one " +
         "non-empty qualified scalar; refusing to group or cancel a cyclone " +

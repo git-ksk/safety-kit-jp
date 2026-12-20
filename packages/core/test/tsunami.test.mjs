@@ -1143,3 +1143,17 @@ test("parseTsunamiBulletin: title/name controls fail closed", () => {
     assert.equal(res.error.code, "tsunami-identity-unverified");
   }
 });
+
+// Q-09 slice 92: PublishingOffice controls keep the same
+// identity-unverified rejection; training unchanged.
+test("publishing office carrying controls fails closed; training unchanged", () => {
+  const office = "<PublishingOffice>気象庁</PublishingOffice>";
+  const bad = "<PublishingOffice>気象\t庁</PublishingOffice>";
+  const res = parseTsunamiBulletin(
+    bulletinXml({ items: ACTIVE_ITEMS }).replace(office, bad), BULLETIN_URL);
+  assert.equal(res.ok, false);
+  assert.equal(res.error.code, "tsunami-identity-unverified");
+  assert.equal(parseTsunamiBulletin(
+    bulletinXml({ items: ACTIVE_ITEMS, status: "訓練" }).replace(office, bad),
+    BULLETIN_URL).ok, true);
+});

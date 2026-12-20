@@ -353,6 +353,7 @@ export function readLegacyShortHeavyRainBulletin(xml: string, source: SourceInfo
         Date.parse(ctl.DateTime) > nowMs || !timestamp(head.ReportDateTime) || Date.parse(head.ReportDateTime) > nowMs ||
         !timestamp(head.TargetDateTime) || Date.parse(head.TargetDateTime) !== Date.parse(head.ReportDateTime) ||
         !offices.headerQualified || !offices.editorial || !displayText(officeText) || !offices.publishing ||
+        /[\u0000-\u001f\u007f]/.test(offices.publishing) ||
         !legacyEventId(head.EventID, head.ReportDateTime) || typeof head.Serial !== "string" ||
         !/^[1-9]\d*$/u.test(head.Serial)) return bad("missing VPOA50 report metadata");
     const infoType = exactRainInfoType(head, offices.infoType);

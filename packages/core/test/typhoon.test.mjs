@@ -802,3 +802,15 @@ test("parseTyphoonBulletin: title/name controls fail closed", () => {
     assert.equal(res.error.code, "typhoon-identity-unverified");
   }
 });
+
+// Q-09 slice 92: PublishingOffice controls keep the same
+// identity-unverified rejection; training unchanged.
+test("publishing office carrying controls fails closed; training unchanged", () => {
+  const office = "<PublishingOffice>気象庁予報部</PublishingOffice>";
+  const bad = "<PublishingOffice>気象庁\n予報部</PublishingOffice>";
+  const res = parseTyphoonBulletin(bulletinXml().replace(office, bad), url60);
+  assert.equal(res.ok, false);
+  assert.equal(res.error.code, "typhoon-identity-unverified");
+  assert.equal(parseTyphoonBulletin(
+    bulletinXml({ status: "訓練" }).replace(office, bad), url60).ok, true);
+});

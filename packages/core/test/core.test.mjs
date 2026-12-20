@@ -2195,3 +2195,15 @@ test("parseWarningBulletin: area/kind name controls fail closed", () => {
   assert.ok(degraded.data.municipalityUnavailableReason);
   assert.equal(degraded.data.municipalityIdentityUnverified, true);
 });
+
+// Q-09 slice 92: PublishingOffice is single-line identity text;
+// controls keep the identity-unverified rejection, normal unchanged.
+test("publishing office carrying controls fails closed", () => {
+  const url = "https://example.invalid/bulletin.xml";
+  assert.equal(parseWarningBulletin(BULLETIN_XML, url).ok, true);
+  const res = parseWarningBulletin(
+    BULLETIN_XML.replace("<PublishingOffice>気象庁</PublishingOffice>",
+      "<PublishingOffice>気象\n庁</PublishingOffice>"), url);
+  assert.equal(res.ok, false);
+  assert.equal(res.error.code, "warnings-identity-unverified");
+});

@@ -691,3 +691,14 @@ test("VPBS50 office names carrying controls fail closed", () => {
   assert.equal(result(xml.replace(editorial, withControl(editorial))).ok, false);
   assert.equal(result(xml.replace(publishing, withControl(publishing))).ok, false);
 });
+
+// Q-09 slice 92: VPOA50 publishing office is single-line too;
+// controls fail closed via the metadata gate, normal unchanged.
+test("VPOA50 publishing office carrying controls fails closed", () => {
+  const src = { ...source, url: oldUrl };
+  assert.equal(readLegacyShortHeavyRainBulletin(legacy, src, now).ok, true);
+  const publishing = legacy.match(/<PublishingOffice>[^<]+<\/PublishingOffice>/)[0];
+  const bad = publishing.replace(/>(.)/, ">$1\n");
+  assert.equal(readLegacyShortHeavyRainBulletin(
+    legacy.replace(publishing, bad), src, now).ok, false);
+});

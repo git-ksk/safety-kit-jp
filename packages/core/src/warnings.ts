@@ -901,8 +901,10 @@ export function parseWarningBulletin(
     );
   }
   // Row 15 and the real aggregate fixture carry PublishingOffice.
-  // Require its qualified scalar structure; this is not publisher authentication.
-  if (!offices.publishing) {
+  // Require its qualified scalar structure; this is not publisher
+  // authentication. As single-line identity text it must not carry
+  // controls either (joint offices use a plain space).
+  if (!offices.publishing || /[\u0000-\u001f\u007f]/.test(offices.publishing)) {
     return err(
       "parse",
       "JMA warning bulletin Control/PublishingOffice is not one " +
