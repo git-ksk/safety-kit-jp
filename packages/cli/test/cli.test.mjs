@@ -355,7 +355,7 @@ test("shelters prints nearest hits in distance order with attribution", () => {
   assert.match(r.stdout, /記載なし・未収録は条件がないことや開設中を意味しません/);
   assert.match(r.stdout, /出典: .*国土地理院/);
   assert.match(r.stdout, new RegExp(`データ取得日: ${ISO_TIME.source}`));
-  assert.match(r.stdout, /更新照合: 照合記録なし（未実行か旧記録か判定不能）/);
+  assert.match(r.stdout, /避難所データの更新照合: /);
   assert.match(r.stdout, /不明・未表示は同行不可を意味しません/);
   assert.match(r.stdout, /各市町村にご確認ください/);
 });

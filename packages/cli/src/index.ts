@@ -1209,7 +1209,7 @@ export async function main(
           (freshness ? `（${freshness.ageDays}日前）` : "（経過日数不明）"),
       );
       console.log(
-        `更新照合: ${dataUpdateCheckLabel(dataUpdateCheck(manifest))}`,
+        `避難所データの更新照合: ${dataUpdateCheckLabel(dataUpdateCheck(manifest))}`,
       );
       if (freshness?.stale) {
         console.log(

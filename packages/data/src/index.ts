@@ -129,7 +129,8 @@ export interface DataManifest {
    * absence means "unknown" (never-run and pre-record bundles are
    * indistinguishable), never "never-run". Read it through
    * `dataUpdateCheck`, which fails closed to unknown on any
-   * malformed record.
+   * malformed record. The loader omits malformed records rather
+   * than returning them to JSON/structured output consumers.
    */
   updateCheck?: DataUpdateCheckRecord;
   rowFormat: string;
@@ -260,6 +261,11 @@ export function loadManifest(dataDir: string = getDataDir()): Result<DataManifes
         bundledSource(path),
       );
     }
+    if (manifest.updateCheck !== undefined) {
+      const check = dataUpdateCheck(manifest);
+      if (check.status === "unknown") delete manifest.updateCheck;
+      else manifest.updateCheck = check;
+    }
     return ok(manifest, {
       name: manifest.source.name,
       url: manifest.source.publicPageUrl,
@@ -322,7 +328,9 @@ export function dataFreshness(
  * `attemptedAt` is when the update was last tried, `checkedAt` when
  * a comparison last succeeded (with or without a diff), and
  * `lastSucceededAt` preserves the previous success across a failure.
- * None of these is the bundled data's `retrievedAt`.
+ * None of these is the bundled data's `retrievedAt`. Timestamps use
+ * the four-digit-year UTC format from Date.toISOString(), including
+ * milliseconds (YYYY-MM-DDTHH:mm:ss.sssZ).
  */
 export type DataUpdateCheckRecord =
   | { status: "never-run" }
@@ -347,12 +355,11 @@ export type DataUpdateCheckRecord =
 export type DataUpdateCheck = { status: "unknown" } | DataUpdateCheckRecord;
 
 function updateCheckTimestamp(v: unknown, nowMs: number): number | null {
-  if (typeof v !== "string" || hasDisallowedTextControl(v)) return null;
-  // Records are written as ISO timestamps; anything looser (a bare
-  // date, a locale string) is not a record this code produced.
-  if (!/^\d{4}-\d{2}-\d{2}T/.test(v)) return null;
+  if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(v)) return null;
   const ms = Date.parse(v);
-  if (Number.isNaN(ms) || ms > nowMs) return null;
+  // Round-trip the stored format to reject calendar normalization
+  // (e.g. a nonexistent date becoming a date in the next month).
+  if (!Number.isFinite(ms) || ms > nowMs || new Date(ms).toISOString() !== v) return null;
   return ms;
 }
 
@@ -434,7 +441,8 @@ export function dataUpdateCheckLabel(check: DataUpdateCheck): string {
     case "succeeded":
       return (
         `最終照合成功: ${check.checkedAt}` +
-        (check.changed ? "（差分あり）" : "（差分なし）")
+        (check.changed ? "（差分あり）" : "（差分なし）") +
+        `／最終更新試行: ${check.attemptedAt}`
       );
     case "failed":
       return (

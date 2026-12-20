@@ -276,7 +276,10 @@ test("dataUpdateCheck distinguishes succeeded, failed, and never-run records", (
     changed: false,
   };
   assert.deepEqual(dataUpdateCheck({ updateCheck: unchanged }, now), unchanged);
-  assert.match(dataUpdateCheckLabel(unchanged), /最終照合成功: .*差分なし/);
+  assert.equal(
+    dataUpdateCheckLabel(unchanged),
+    "最終照合成功: 2026-12-20T03:18:00.000Z（差分なし）／最終更新試行: 2026-12-20T03:17:00.000Z",
+  );
   const changed = { ...unchanged, changed: true };
   assert.match(dataUpdateCheckLabel(dataUpdateCheck({ updateCheck: changed }, now)), /差分あり/);
   const failed = {
@@ -327,6 +330,61 @@ test("dataUpdateCheck fails closed to unknown, legacy manifests included", () =>
   const res = loadManifest(dir);
   assert.equal(res.ok, true);
   assert.deepEqual(dataUpdateCheck(res.data, now), { status: "unknown" });
+});
+
+test("dataUpdateCheck requires canonical UTC calendar timestamps", () => {
+  const now = new Date("2024-03-01T00:00:00.000Z");
+  const record = {
+    status: "succeeded",
+    attemptedAt: "2024-02-29T23:59:59.999Z",
+    checkedAt: "2024-03-01T00:00:00.000Z",
+    changed: false,
+  };
+  assert.deepEqual(dataUpdateCheck({ updateCheck: record }, now), record);
+  for (const invalid of [
+    "2023-02-29T03:17:00.000Z",
+    "2024-02-30T03:17:00.000Z",
+    "2024-02-29T24:00:00.000Z",
+    "2024-02-29T03:17:00.000",
+    "2024-02-29T03:17:00.000+09:00",
+    "2024-02-29T03:17:00Z",
+    "2024-02-29T03:17:00.000Z\n",
+    "2024-02-29T03:17:00.000Z\u0000",
+  ]) {
+    assert.deepEqual(
+      dataUpdateCheck({ updateCheck: { ...record, attemptedAt: invalid } }, now),
+      { status: "unknown" },
+      JSON.stringify(invalid),
+    );
+  }
+});
+
+test("loadManifest omits malformed optional checks but preserves valid shelter data", (t) => {
+  const record = {
+    status: "succeeded",
+    attemptedAt: "2024-02-29T03:17:00.000Z",
+    checkedAt: "2024-02-29T03:18:00.000Z",
+    changed: false,
+  };
+  const dir = dataDirWith({ "manifest.json": { ...manifest, updateCheck: record } });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const valid = loadManifest(dir);
+  assert.equal(valid.ok, true);
+  assert.deepEqual(valid.data, { ...manifest, updateCheck: record });
+  for (const bad of [
+    { ...record, checkedAt: "2024-02-30T03:18:00.000Z" },
+    { ...record, checkedAt: "2024-02-29T03:18:00.000" },
+    { ...record, checkedAt: "2024-02-29T03:18:00.000Z\n" },
+    { ...record, extra: 1 },
+    null,
+  ]) {
+    writeFileSync(join(dir, "manifest.json"), JSON.stringify({ ...manifest, updateCheck: bad }));
+    const result = loadManifest(dir);
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.data, manifest);
+    assert.equal(result.source.retrievedAt, manifest.retrievedAt);
+    assert.deepEqual(dataUpdateCheck(result.data), { status: "unknown" });
+  }
 });
 
 test("data loaders reject an invalid dataDir as invalid-input", () => {
