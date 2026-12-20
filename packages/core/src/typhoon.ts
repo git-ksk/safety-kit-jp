@@ -517,7 +517,13 @@ export function parseTyphoonBulletin(
     );
   }
   const title = scalarText(report?.Head?.Title);
-  if (!title) return fail("JMA typhoon bulletin needs one scalar Head/Title", identityHold);
+  // Title and the typhoon name part are single-line display/identity
+  // text; XML still permits tab/newline inside them. A cancellation
+  // carrying one fails with the same identity hold as a missing
+  // title, never as a presented cancellation.
+  if (!title || /[\u0000-\u001f\u007f]/.test(title)) {
+    return fail("JMA typhoon bulletin needs one scalar Head/Title", identityHold);
+  }
   const reportDateTime = scalarText(report?.Head?.ReportDateTime);
   if (!parseableDate(reportDateTime)) {
     return fail(
@@ -618,6 +624,10 @@ export function parseTyphoonBulletin(
       bulletin.name = text(namePart?.Name);
       bulletin.nameKana = text(namePart?.NameKana);
       bulletin.number = text(namePart?.Number);
+      if ([bulletin.name, bulletin.nameKana, bulletin.number].some(
+        (v) => v !== undefined && /[\u0000-\u001f\u007f]/.test(v))) {
+        return fail("JMA typhoon bulletin name part carries display controls");
+      }
       bulletin.remark = text(namePart?.Remark);
       bulletin.ended =
         bulletin.remark !== undefined &&

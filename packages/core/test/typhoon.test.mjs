@@ -770,3 +770,22 @@ test("Q-09 slice 40: invalid character references fail closed, valid ones decode
     assert.equal(res.error.code, "typhoon-identity-unverified", bad);
   }
 });
+
+// Q-09 slice 86: title and name part are single-line; controls fail
+// closed, and a cancellation title carrying one is an error, never a
+// presented cancellation. Ordinary names parse as before.
+test("parseTyphoonBulletin: title/name controls fail closed", () => {
+  assert.equal(parseTyphoonBulletin(bulletinXml(), url60).data.name, "MORAKOT");
+  for (const xml of [
+    bulletinXml().replace("<Title>台風解析・予報情報</Title>", "<Title>台風解析\n・予報情報</Title>"),
+    bulletinXml({ infoType: "取消" }).replace(
+      "<Title>台風解析・予報情報</Title>", "<Title>台風解析\t・予報情報</Title>"),
+    bulletinXml({ infos: analysisInfo({ name: "MORA\tKOT" }) }),
+    bulletinXml({ infos: analysisInfo({ nameKana: "モーラ\nコット" }) }),
+    bulletinXml({ infos: analysisInfo({ number: "26\r08" }) }),
+  ]) {
+    const res = parseTyphoonBulletin(xml, url60);
+    assert.equal(res.ok, false);
+    assert.equal(res.error.kind, "parse");
+  }
+});
