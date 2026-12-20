@@ -121,6 +121,18 @@ export interface DataManifest {
    * generation mismatch and fails closed in loadPrefectureRows.
    */
   rowFormatVersion?: number;
+  /**
+   * Record of the last update check (Q-04), kept separate from
+   * `retrievedAt`: a check that finds no diff must not rewrite the
+   * bundled data's retrieval date, and a failed or never-run check
+   * must not read as a successful one. Absent in legacy manifests;
+   * absence means "unknown" (never-run and pre-record bundles are
+   * indistinguishable), never "never-run". Read it through
+   * `dataUpdateCheck`, which fails closed to unknown on any
+   * malformed record. The loader omits malformed records rather
+   * than returning them to JSON/structured output consumers.
+   */
+  updateCheck?: DataUpdateCheckRecord;
   rowFormat: string;
   disasterMaskOrder: string[];
 }
@@ -249,6 +261,11 @@ export function loadManifest(dataDir: string = getDataDir()): Result<DataManifes
         bundledSource(path),
       );
     }
+    if (manifest.updateCheck !== undefined) {
+      const check = dataUpdateCheck(manifest);
+      if (check.status === "unknown") delete manifest.updateCheck;
+      else manifest.updateCheck = check;
+    }
     return ok(manifest, {
       name: manifest.source.name,
       url: manifest.source.publicPageUrl,
@@ -304,6 +321,137 @@ export function dataFreshness(
     stale: ageDays > DATA_STALE_AFTER_DAYS,
     staleAfterDays: DATA_STALE_AFTER_DAYS,
   };
+}
+
+/**
+ * Stored record of one update check against the official source.
+ * `attemptedAt` is when the update was last tried, `checkedAt` when
+ * a comparison last succeeded (with or without a diff), and
+ * `lastSucceededAt` preserves the previous success across a failure.
+ * None of these is the bundled data's `retrievedAt`. Timestamps use
+ * the four-digit-year UTC format from Date.toISOString(), including
+ * milliseconds (YYYY-MM-DDTHH:mm:ss.sssZ).
+ */
+export type DataUpdateCheckRecord =
+  | { status: "never-run" }
+  | {
+      status: "succeeded";
+      attemptedAt: string;
+      checkedAt: string;
+      changed: boolean;
+    }
+  | {
+      status: "failed";
+      attemptedAt: string;
+      lastSucceededAt: string | null;
+    };
+
+/**
+ * Update-check state for display. `unknown` covers a missing record
+ * (legacy bundle: never-run cannot be told apart from a check that
+ * predates recording) and any malformed record; it must never be
+ * shown as a successful or never-run check.
+ */
+export type DataUpdateCheck = { status: "unknown" } | DataUpdateCheckRecord;
+
+function updateCheckTimestamp(v: unknown, nowMs: number): number | null {
+  if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(v)) return null;
+  const ms = Date.parse(v);
+  // Round-trip the stored format to reject calendar normalization
+  // (e.g. a nonexistent date becoming a date in the next month).
+  if (!Number.isFinite(ms) || ms > nowMs || new Date(ms).toISOString() !== v) return null;
+  return ms;
+}
+
+function hasExactKeys(v: Record<string, unknown>, keys: string[]): boolean {
+  const actual = Object.keys(v).sort();
+  return (
+    actual.length === keys.length &&
+    actual.every((k, i) => k === [...keys].sort()[i])
+  );
+}
+
+/**
+ * Read the manifest's update-check record, failing closed to
+ * `unknown` on absence, malformed shapes, inconsistent timestamps
+ * (a success before its attempt, a last success after a failure),
+ * or timestamps in the future. A legacy manifest without the field
+ * stays readable exactly as before, as `unknown`.
+ */
+export function dataUpdateCheck(
+  manifest: Pick<DataManifest, "updateCheck"> | null | undefined,
+  now: Date = new Date(),
+): DataUpdateCheck {
+  const nowMs = now instanceof Date ? now.getTime() : Number.NaN;
+  const rec: unknown = manifest?.updateCheck;
+  if (Number.isNaN(nowMs) || typeof rec !== "object" || rec === null) {
+    return { status: "unknown" };
+  }
+  const r = rec as Record<string, unknown>;
+  if (r.status === "never-run" && hasExactKeys(r, ["status"])) {
+    return { status: "never-run" };
+  }
+  if (
+    r.status === "succeeded" &&
+    hasExactKeys(r, ["status", "attemptedAt", "checkedAt", "changed"]) &&
+    typeof r.changed === "boolean"
+  ) {
+    const attemptedMs = updateCheckTimestamp(r.attemptedAt, nowMs);
+    const checkedMs = updateCheckTimestamp(r.checkedAt, nowMs);
+    if (attemptedMs !== null && checkedMs !== null && checkedMs >= attemptedMs) {
+      return {
+        status: "succeeded",
+        attemptedAt: r.attemptedAt as string,
+        checkedAt: r.checkedAt as string,
+        changed: r.changed,
+      };
+    }
+    return { status: "unknown" };
+  }
+  if (
+    r.status === "failed" &&
+    hasExactKeys(r, ["status", "attemptedAt", "lastSucceededAt"])
+  ) {
+    const attemptedMs = updateCheckTimestamp(r.attemptedAt, nowMs);
+    const lastMs =
+      r.lastSucceededAt === null
+        ? null
+        : updateCheckTimestamp(r.lastSucceededAt, nowMs);
+    if (
+      attemptedMs !== null &&
+      (r.lastSucceededAt === null ||
+        (lastMs !== null && lastMs <= attemptedMs))
+    ) {
+      return {
+        status: "failed",
+        attemptedAt: r.attemptedAt as string,
+        lastSucceededAt: r.lastSucceededAt as string | null,
+      };
+    }
+    return { status: "unknown" };
+  }
+  return { status: "unknown" };
+}
+
+/** One-line Japanese label distinguishing the four check states. */
+export function dataUpdateCheckLabel(check: DataUpdateCheck): string {
+  switch (check.status) {
+    case "never-run":
+      return "未実行";
+    case "succeeded":
+      return (
+        `最終照合成功: ${check.checkedAt}` +
+        (check.changed ? "（差分あり）" : "（差分なし）") +
+        `／最終更新試行: ${check.attemptedAt}`
+      );
+    case "failed":
+      return (
+        `最終更新試行: ${check.attemptedAt} に失敗` +
+        `（最終照合成功: ${check.lastSucceededAt ?? "記録なし"}）`
+      );
+    default:
+      return "照合記録なし（未実行か旧記録か判定不能）";
+  }
 }
 
 export function loadPrefectureRows(

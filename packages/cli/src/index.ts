@@ -51,7 +51,11 @@ import {
   type WarningLocale,
 } from "@safety-kit-jp/core";
 import { searchShelters } from "@safety-kit-jp/shelters";
-import { dataFreshness } from "@safety-kit-jp/data";
+import {
+  dataFreshness,
+  dataUpdateCheck,
+  dataUpdateCheckLabel,
+} from "@safety-kit-jp/data";
 import {
   createDiscordSink,
   createMacOsSink,
@@ -1203,6 +1207,9 @@ export async function main(
       console.log(
         `データ取得日: ${manifest.retrievedAt}` +
           (freshness ? `（${freshness.ageDays}日前）` : "（経過日数不明）"),
+      );
+      console.log(
+        `避難所データの更新照合: ${dataUpdateCheckLabel(dataUpdateCheck(manifest))}`,
       );
       if (freshness?.stale) {
         console.log(
