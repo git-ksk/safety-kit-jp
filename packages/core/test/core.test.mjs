@@ -2209,7 +2209,8 @@ test("publishing office carrying controls fails closed", () => {
 });
 
 // Q-09 slice 93: Control/Title is exposed single-line text;
-// controls fail closed, the ordinary aggregate title unchanged.
+// operational controls are an identity hold, training keeps the
+// non-operational rejection, ordinary title unchanged.
 test("control title carrying controls fails closed", () => {
   const url = "https://example.invalid/bulletin.xml";
   const ok = parseWarningBulletin(BULLETIN_XML, url);
@@ -2219,12 +2220,19 @@ test("control title carrying controls fails closed", () => {
     BULLETIN_XML.replace("気象警報・注意報（Ｒ０６）（集約通報）",
       "気象警報・注意報（Ｒ０６）\n（集約通報）"), url);
   assert.equal(res.ok, false);
-  assert.equal(res.error.kind, "parse");
+  assert.equal(res.error.code, "warnings-identity-unverified");
+  const training = parseWarningBulletin(
+    BULLETIN_XML.replace("<Status>通常</Status>", "<Status>訓練</Status>")
+      .replace("気象警報・注意報（Ｒ０６）（集約通報）",
+        "気象警報・注意報（Ｒ０６）\n（集約通報）"), url);
+  assert.equal(training.ok, false);
+  assert.equal(training.error.code, undefined);
+  assert.match(training.error.message, /not operational/);
 });
 
 // Q-09 slice 94: area/kind codes are single-line identity text;
-// controls make the block malformed (forecast: parse error,
-// municipality: degraded), ordinary codes unchanged.
+// controls are unreadable identity like names (forecast: identity
+// hold, municipality: degraded + flagged), ordinary unchanged.
 test("area/kind codes carrying controls fail closed", () => {
   const url = "https://example.invalid/bulletin.xml";
   assert.equal(parseWarningBulletin(BULLETIN_XML, url).ok, true);
@@ -2234,7 +2242,7 @@ test("area/kind codes carrying controls fail closed", () => {
   ]) {
     const res = parseWarningBulletin(xml, url);
     assert.equal(res.ok, false);
-    assert.equal(res.error.kind, "parse");
+    assert.equal(res.error.code, "warnings-identity-unverified");
   }
   const degraded = parseWarningBulletin(
     BULLETIN_XML.replace("</Body>",
@@ -2246,4 +2254,5 @@ test("area/kind codes carrying controls fail closed", () => {
   assert.equal(degraded.data.warnings.length, 1);
   assert.equal(degraded.data.municipalityWarnings, undefined);
   assert.ok(degraded.data.municipalityUnavailableReason);
+  assert.equal(degraded.data.municipalityIdentityUnverified, true);
 });

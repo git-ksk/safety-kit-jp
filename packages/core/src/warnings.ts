@@ -693,9 +693,10 @@ function parseWarningBlock(
     if (!areaName || kinds.length === 0) return null;
     const areaCode = text(item?.Area?.Code);
     // Codes are single-line identity/display text too; a code
-    // carrying controls makes the block malformed, as with names.
+    // carrying controls is unreadable identity, as with names
+    // (forecast: identity hold; municipality: degraded + flagged).
     if (areaCode !== undefined &&
-        /[\u0000-\u001f\u007f]/.test(areaCode)) return null;
+        /[\u0000-\u001f\u007f]/.test(areaCode)) return invalidWarningDisplayName;
     if (areaCode !== undefined) {
       const knownName = nameByCode.get(areaCode);
       if (knownName !== undefined && knownName !== areaName) return null;
@@ -720,7 +721,7 @@ function parseWarningBlock(
           /[\u0000-\u001f\u007f]/.test(kindName)) return invalidWarningDisplayName;
       const kindCode = text(kind?.Code);
       if (kindCode !== undefined &&
-          /[\u0000-\u001f\u007f]/.test(kindCode)) return null;
+          /[\u0000-\u001f\u007f]/.test(kindCode)) return invalidWarningDisplayName;
       const status = text(kind?.Status);
       const announcedAt = text(kind?.DateTime);
       if (
@@ -873,11 +874,8 @@ export function parseWarningBulletin(
       "header namespaces are unverified", source, "warnings-identity-unverified");
   }
   const title = scalarText(report?.Control?.Title);
-  // The title is exposed as single-line display/identity text;
-  // XML still permits tab/newline inside it.
   if (
     title === undefined ||
-    /[\u0000-\u001f\u007f]/.test(title) ||
     !title.includes("気象警報・注意報") ||
     !title.includes("集約通報")
   ) {
@@ -888,6 +886,15 @@ export function parseWarningBulletin(
         "nationwide aggregate",
       source,
     );
+  }
+  // The title is exposed as single-line display/identity text;
+  // XML still permits tab/newline inside it. An operational title
+  // carrying controls is unreadable identity (the watcher must not
+  // let an earlier bulletin release a warning); training/test
+  // keeps the non-operational rejection below, as before.
+  if (controlStatus === "通常" && /[\u0000-\u001f\u007f]/.test(title)) {
+    return err("parse", "JMA warning bulletin Control/Title carries display controls",
+      source, "warnings-identity-unverified");
   }
   if (controlStatus !== "通常") {
     return err(

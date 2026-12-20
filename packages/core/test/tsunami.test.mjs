@@ -1159,7 +1159,8 @@ test("publishing office carrying controls fails closed; training unchanged", () 
 });
 
 // Q-09 slice 95: area/kind/last-kind/city codes are single-line
-// identity text; controls fail closed, ordinary codes unchanged.
+// identity text; operational controls are an identity hold,
+// training unchanged, ordinary codes unchanged.
 test("area/kind/city codes carrying controls fail closed", () => {
   const xml = bulletinXml({ items: ACTIVE_ITEMS });
   assert.equal(parseTsunamiBulletin(xml, BULLETIN_URL).ok, true);
@@ -1173,13 +1174,18 @@ test("area/kind/city codes carrying controls fail closed", () => {
   ]) {
     const res = parseTsunamiBulletin(bad, BULLETIN_URL);
     assert.equal(res.ok, false);
-    assert.equal(res.error.kind, "parse");
+    assert.equal(res.error.code, "tsunami-identity-unverified");
   }
+  assert.equal(parseTsunamiBulletin(
+    bulletinXml({ items: ACTIVE_ITEMS, status: "訓練" })
+      .replace("<Code>220</Code>", "<Code>22\n0</Code>"),
+    BULLETIN_URL).ok, true);
 });
 
 // Q-09 slice 96: height condition/description/revise wording is
-// single-line display text; controls fail closed, ordinary
-// qualitative wording （巨大/ただちに津波来襲と予測） unchanged.
+// single-line display text; operational controls are an identity
+// hold, training unchanged, ordinary qualitative wording
+// （巨大/ただちに津波来襲と予測） unchanged.
 test("height wording carrying controls fails closed", () => {
   const xml = bulletinXml({ items: ACTIVE_ITEMS });
   const ok = parseTsunamiBulletin(xml, BULLETIN_URL);
@@ -1195,6 +1201,11 @@ test("height wording carrying controls fails closed", () => {
   ]) {
     const res = parseTsunamiBulletin(bad, BULLETIN_URL);
     assert.equal(res.ok, false);
-    assert.equal(res.error.kind, "parse");
+    assert.equal(res.error.code, "tsunami-identity-unverified");
   }
+  assert.equal(parseTsunamiBulletin(
+    bulletinXml({ items: ACTIVE_ITEMS, status: "訓練" })
+      .replace("<Condition>ただちに津波来襲と予測</Condition>",
+        "<Condition>ただちに\n津波来襲と予測</Condition>"),
+    BULLETIN_URL).ok, true);
 });

@@ -816,7 +816,8 @@ test("publishing office carrying controls fails closed; training unchanged", () 
 });
 
 // Q-09 slice 97: point class/location wording is single-line
-// display text; controls fail closed, ordinary wording unchanged.
+// display text; operational controls keep the identity hold,
+// training unchanged, ordinary wording unchanged.
 test("point wording carrying controls fails closed", () => {
   const ok = parseTyphoonBulletin(bulletinXml(), url60);
   assert.equal(ok.ok, true);
@@ -829,6 +830,10 @@ test("point wording carrying controls fails closed", () => {
   ]) {
     const res = parseTyphoonBulletin(bad, url60);
     assert.equal(res.ok, false);
-    assert.equal(res.error.kind, "parse");
+    assert.equal(res.error.code, "typhoon-identity-unverified");
   }
+  assert.equal(parseTyphoonBulletin(
+    bulletinXml({ status: "訓練" }).replace(
+      "<Location>与論島の西北西約80km</Location>",
+      "<Location>与論島の\n西北西約80km</Location>"), url60).ok, true);
 });
