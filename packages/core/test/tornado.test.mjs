@@ -360,3 +360,19 @@ test("title/issuance-area names carrying controls fail closed", ()=>{
  }
  assert.equal(readTornadoBulletin(sample(),source(),now).ok,true);
 });
+
+// Q-09 slice 91: office names are single-line identity text;
+// controls fail closed, ordinary names unchanged.
+test("office names carrying controls fail closed", ()=>{
+ for (const xml of [
+  sample().replace("<EditorialOffice>気象庁本庁</EditorialOffice>",
+    "<EditorialOffice>気象庁\n本庁</EditorialOffice>"),
+  sample().replace("<PublishingOffice>気象庁</PublishingOffice>",
+    "<PublishingOffice>気象庁&#x9;本庁</PublishingOffice>"),
+ ]){
+  const res=readTornadoBulletin(xml,source(),now);
+  assert.equal(res.ok,false);
+  assert.equal(res.error.kind,"parse");
+ }
+ assert.equal(readTornadoBulletin(sample(),source(),now).ok,true);
+});

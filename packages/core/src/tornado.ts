@@ -110,9 +110,13 @@ export function readTornadoBulletin(
     const sent = control.DateTime;
     // Row 19 prescribes both offices; a missing, empty, duplicated,
     // non-scalar, or wrong-namespace one leaves the issuing
-    // identity unproven. Names are kept verbatim, not allowlisted.
+    // identity unproven. Names are kept verbatim, not allowlisted;
+    // as single-line identity text they must not carry controls
+    // (joint offices separated by a plain space stay as before).
     if (!iso(sent) || !sent.endsWith("Z") || Date.parse(sent) > nowMs ||
         !offices.headerQualified || !offices.editorial || !offices.publishing ||
+        /[\u0000-\u001f\u007f]/.test(offices.editorial) ||
+        /[\u0000-\u001f\u007f]/.test(offices.publishing) ||
         !iso(head.TargetDateTime) ||
         Date.parse(head.TargetDateTime) !== Date.parse(head.ReportDateTime)) {
       return bad("missing or inconsistent JMA tornado transmission/target clock or editorial/publishing office");
