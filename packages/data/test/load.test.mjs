@@ -366,12 +366,15 @@ test("dataUpdateCheck binds a success to the bundle without narrowing legacy ret
     checkedAt: "2026-12-20T03:18:00.000Z", changed: true,
   };
   assert.deepEqual(dataUpdateCheck({
-    retrievedAt: "2026-12-20T03:17:30Z", updateCheck: changed,
+    retrievedAt: "2026-12-20T03:17:30.000Z", updateCheck: changed,
   }, now), changed);
   const unchanged = { ...changed, changed: false };
+  for (const retrievedAt of ["2026-12-19T03:00:00Z", "2026-12-19T12:00:00+09:00"]) {
+    assert.deepEqual(dataUpdateCheck({ retrievedAt, updateCheck: unchanged }, now), unchanged);
+  }
   assert.deepEqual(dataUpdateCheck({
-    retrievedAt: "2026-12-19T03:00:00Z", updateCheck: unchanged,
-  }, now), unchanged);
+    retrievedAt: "2026-12-20T03:17:30Z", updateCheck: changed,
+  }, now), { status: "unknown" });
   assert.deepEqual(dataUpdateCheck({
     retrievedAt: "invalid", updateCheck: changed,
   }, now), { status: "unknown" });
@@ -406,6 +409,26 @@ test("loadManifest omits malformed optional checks but preserves valid shelter d
     assert.deepEqual(result.data, manifest);
     assert.equal(result.source.retrievedAt, manifest.retrievedAt);
     assert.deepEqual(dataUpdateCheck(result.data), { status: "unknown" });
+  }
+});
+
+test("calendar rollover cannot attest a bundle but does not stop reading it", (t) => {
+  const check = {
+    status: "succeeded", attemptedAt: "2026-12-01T03:17:00.000Z",
+    checkedAt: "2026-12-01T03:18:00.000Z",
+  };
+  const dir = dataDirWith({});
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const changed of [true, false]) {
+    const retrievedAt = changed ? "2026-11-31T03:17:30.000Z" : "2026-11-31T03:17:30Z";
+    writeFileSync(join(dir, "manifest.json"), JSON.stringify({
+      ...manifest, retrievedAt, updateCheck: { ...check, changed },
+    }));
+    const result = loadManifest(dir);
+    assert.equal(result.ok, true);
+    assert.equal(result.data.retrievedAt, retrievedAt);
+    assert.deepEqual(dataUpdateCheck(result.data), { status: "unknown" });
+    assert.equal(Object.hasOwn(result.data, "updateCheck"), false);
   }
 });
 

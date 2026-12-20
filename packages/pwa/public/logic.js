@@ -2207,6 +2207,21 @@ function updateCheckTimestamp(v, nowMs) {
   return ms;
 }
 
+// New changed generations are written in canonical UTC. Existing
+// unchanged generations can carry older zoned ISO timestamps (e.g.
+// no milliseconds). Validate the original calendar day before parsing;
+// Date.parse alone can silently roll a nonexistent day into next month.
+function updateCheckRetrievalTime(v, changed, nowMs) {
+  if (changed) return updateCheckTimestamp(v, nowMs);
+  if (typeof v !== "string") return null;
+  const match = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,3})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/u.exec(v);
+  if (!match || match[0] !== v) return null;
+  const day = Date.parse(match[1] + "T00:00:00.000Z");
+  if (!Number.isFinite(day) || new Date(day).toISOString().slice(0, 10) !== match[1]) return null;
+  const ms = Date.parse(v);
+  return Number.isFinite(ms) && ms <= nowMs ? ms : null;
+}
+
 function hasExactKeys(v, keys) {
   const actual = Object.keys(v).sort();
   const expected = [...keys].sort();
@@ -2230,16 +2245,13 @@ export function dataUpdateCheck(manifest, now = new Date()) {
     const attemptedMs = updateCheckTimestamp(rec.attemptedAt, nowMs);
     const checkedMs = updateCheckTimestamp(rec.checkedAt, nowMs);
     // Keep record-only callers compatible. A full manifest binds
-    // success to its bundled generation. Legacy retrieval timestamps
-    // may omit milliseconds; strict UTC applies to the check itself.
+    // success to its bundled generation.
     const hasGeneration = manifest != null && Object.hasOwn(manifest, "retrievedAt");
-    const retrievedMs = typeof manifest?.retrievedAt === "string"
-      ? Date.parse(manifest.retrievedAt)
-      : Number.NaN;
+    const retrievedMs = updateCheckRetrievalTime(manifest?.retrievedAt, rec.changed, nowMs);
     if (
       attemptedMs !== null && checkedMs !== null && checkedMs >= attemptedMs &&
       (!hasGeneration ||
-        (Number.isFinite(retrievedMs) && retrievedMs <= checkedMs &&
+        (retrievedMs !== null && retrievedMs <= checkedMs &&
           (!rec.changed || attemptedMs <= retrievedMs)))
     ) {
       return {

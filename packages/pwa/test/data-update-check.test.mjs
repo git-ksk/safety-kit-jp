@@ -175,14 +175,37 @@ test("a success must describe the displayed generation", () => {
   const changed = { ...succeeded, changed: true };
   assert.deepEqual(dataUpdateCheck({ ...baseManifest, updateCheck: succeeded }, now), succeeded);
   assert.deepEqual(dataUpdateCheck({
-    retrievedAt: "2026-12-15T18:18:00Z", updateCheck: changed,
+    retrievedAt: "2026-12-15T18:18:00.000Z", updateCheck: changed,
   }, now), changed);
+  assert.deepEqual(dataUpdateCheck({
+    retrievedAt: "2026-12-15T09:00:00-09:00", updateCheck: succeeded,
+  }, now), succeeded);
   for (const bad of [
     { ...baseManifest, updateCheck: changed },
+    { retrievedAt: "2026-12-15T18:18:00Z", updateCheck: changed },
     { ...baseManifest, retrievedAt: "2026-12-16T00:00:00Z", updateCheck: succeeded },
     { ...baseManifest, retrievedAt: "invalid", updateCheck: succeeded },
     { ...baseManifest, retrievedAt: undefined, updateCheck: succeeded },
   ]) assert.deepEqual(dataUpdateCheck(bad, now), { status: "unknown" });
+});
+
+test("calendar rollover cannot show a successful bundle check", async () => {
+  const check = {
+    status: "succeeded", attemptedAt: "2026-12-01T03:17:00.000Z",
+    checkedAt: "2026-12-01T03:18:00.000Z",
+  };
+  for (const changed of [true, false]) {
+    const retrievedAt = changed ? "2026-11-31T03:17:30.000Z" : "2026-11-31T03:17:30Z";
+    const fixture = { ...baseManifest, retrievedAt, updateCheck: { ...check, changed } };
+    assert.deepEqual(dataUpdateCheck(fixture, now), { status: "unknown" });
+    const el = setup(fixture);
+    await import("../public/app.js?update-check-rollover=" + changed);
+    await el("load-data").emit("click");
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.match(el("manifest-date").textContent, /照合記録なし/);
+    assert.doesNotMatch(el("manifest-date").textContent, /照合成功/);
+    assert.match(el("prefecture-data-date").textContent, /30日より前のデータです/);
+  }
 });
 
 test("offline startup distinguishes a saved manifest from only saved prefecture data", async () => {
