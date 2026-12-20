@@ -3,6 +3,9 @@
 発表：気象庁。河川3件は秋田河川国道事務所・秋田地方気象台の共同発表（[防災情報XML FAQ](https://xml.kishou.go.jp/qanda.html)）。
 取得元：[気象庁防災情報XMLデータベース](https://agora.ex.nii.ac.jp/cps/weather/report/index.html.ja)
 （Asanobu KITAMOTO / 国立情報学研究所）。取得日：2026-12-17（記録雨・噴火の3件）、2026-12-18（津波・台風・河川の9件）。
+tsunami-vtse41-20261218-forecast.xml のみ例外で、2026-12-20に気象庁の実フィード
+（eqvol_l.xml）から直接取得した運用電文（発表：気象庁、CC BY 4.0）。
+取得元URL：https://www.data.jma.go.jp/developer/xml/data/20261218130055_0_VTSE41_010000.xml
 
 | 試験用ファイル | データベースの電文ID |
 | --- | --- |

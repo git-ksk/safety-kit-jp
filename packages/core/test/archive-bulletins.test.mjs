@@ -39,6 +39,24 @@ test("archive VTSE41: warning, partial clear and full clear parse", () => {
   assert.ok(cleared.data.items.every((i) => i.grade === "forecast"));
 });
 
+test("live-feed VTSE41: forecast-only bulletin parses (B3 real bulletin)", () => {
+  // Retrieved 2026-12-20 from the operational eqvol_l feed; see
+  // fixtures/ARCHIVE.md. A forecast-only (若干の海面変動) bulletin:
+  // five areas, no warning/advisory grade anywhere.
+  const r = parseTsunamiBulletin(
+    fixture("tsunami-vtse41-20261218-forecast.xml"),
+    JMA + "20261218130055_0_VTSE41_010000.xml");
+  assert.equal(r.ok, true);
+  assert.equal(r.data.infoType, "発表");
+  assert.equal(r.data.status, "通常");
+  assert.deepEqual(r.data.eventIds, ["20261218215508"]);
+  assert.equal(r.data.reportDateTime, "2026-12-18T22:00:00+09:00");
+  assert.equal(r.data.validDateTime, "2026-12-19T11:00:00+09:00");
+  assert.equal(r.data.items.length, 5);
+  assert.ok(r.data.items.every(
+    (i) => i.grade === "forecast" && i.kindCode === "71"));
+});
+
 test("archive VPTW60: active typhoon and dissipation parse", () => {
   for (const name of [
     "typhoon-vptw60-20261022-active.xml",
