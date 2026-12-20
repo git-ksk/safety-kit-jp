@@ -493,6 +493,15 @@ export function parseTsunamiBulletin(
       source, "tsunami-identity-unverified");
   }
   const reportDateTime = scalarText(report?.Head?.ReportDateTime);
+  // Clocks are exposed single-line text and Date.parse tolerates
+  // interior tab/newline; controls in an operational bulletin are
+  // an identity hold, training/test stays as before. Empty
+  // Valid/Target elements and the XSI-nil target stay as before.
+  if (operational && reportDateTime !== undefined &&
+      /[\u0000-\u001f\u007f]/.test(reportDateTime)) {
+    return err("parse", "JMA tsunami bulletin ReportDateTime carries display controls",
+      source, "tsunami-identity-unverified");
+  }
   if (!parseableDate(reportDateTime)) {
     return err(
       "parse",
@@ -506,6 +515,11 @@ export function parseTsunamiBulletin(
   const rawValidDateTime = report?.Head?.ValidDateTime;
   const validDateTime =
     rawValidDateTime === "" ? undefined : scalarText(rawValidDateTime);
+  if (operational && validDateTime !== undefined &&
+      /[\u0000-\u001f\u007f]/.test(validDateTime)) {
+    return err("parse", "JMA tsunami bulletin ValidDateTime carries display controls",
+      source, "tsunami-identity-unverified");
+  }
   if (rawValidDateTime !== undefined && rawValidDateTime !== "" &&
       !parseableDate(validDateTime)) {
     return err(
@@ -536,6 +550,11 @@ export function parseTsunamiBulletin(
   }
   const rawTargetDateTime = report?.Head?.TargetDateTime;
   const targetDateTime = scalarText(rawTargetDateTime);
+  if (operational && targetDateTime !== undefined &&
+      /[\u0000-\u001f\u007f]/.test(targetDateTime)) {
+    return err("parse", "JMA tsunami bulletin TargetDateTime carries display controls",
+      source, "tsunami-identity-unverified");
+  }
   if (rawTargetDateTime !== undefined && rawTargetDateTime !== "" &&
       !parseableDate(targetDateTime) && !isJmaNilTargetDateTime(xml, rawTargetDateTime)) {
     return err(
@@ -644,6 +663,11 @@ export function parseTsunamiBulletin(
     }
     const fh = item?.FirstHeight;
     const arrivalTime = fh ? text(fh?.ArrivalTime) : undefined;
+    if (operational && arrivalTime !== undefined &&
+        /[\u0000-\u001f\u007f]/.test(arrivalTime)) {
+      return err("parse", "JMA tsunami bulletin ArrivalTime carries display controls",
+        source, "tsunami-identity-unverified");
+    }
     if (arrivalTime !== undefined && !parseableDate(arrivalTime)) {
       return err(
         "parse",

@@ -1206,3 +1206,34 @@ test("height wording carrying controls fails closed", () => {
         "<Condition>ただちに\n津波来襲と予測</Condition>"),
     BULLETIN_URL).ok, true);
 });
+
+// Q-09 slice 99: bulletin clocks (Report/Valid/Target/Arrival) are
+// exposed single-line text and Date.parse tolerates interior
+// tab/newline; operational controls are an identity hold, training
+// unchanged, ordinary ISO clocks and empty Valid/Target unchanged.
+test("bulletin clocks carrying controls fail closed", () => {
+  const xml = bulletinXml({ items: ACTIVE_ITEMS,
+    validDateTime: "2026-12-10T09:00:00+09:00" });
+  const ok = parseTsunamiBulletin(xml, BULLETIN_URL);
+  assert.equal(ok.ok, true);
+  assert.equal(ok.data.reportDateTime, "2026-12-09T09:00:00+09:00");
+  for (const bad of [
+    xml.replace("<ReportDateTime>2026-12-09T09:00:00+09:00</ReportDateTime>",
+      "<ReportDateTime>2026-12-09\t09:00:00</ReportDateTime>"),
+    xml.replace("<ValidDateTime>2026-12-10T09:00:00+09:00</ValidDateTime>",
+      "<ValidDateTime>2026-12-10\n09:00:00</ValidDateTime>"),
+    xml.replace("<TargetDateTime>2026-12-09T09:00:00+09:00</TargetDateTime>",
+      "<TargetDateTime>2026-12-09\r09:00:00</TargetDateTime>"),
+    xml.replace("<ArrivalTime>2026-12-09T09:30:00+09:00</ArrivalTime>",
+      "<ArrivalTime>2026-12-09\t09:30:00</ArrivalTime>"),
+  ]) {
+    const res = parseTsunamiBulletin(bad, BULLETIN_URL);
+    assert.equal(res.ok, false);
+    assert.equal(res.error.code, "tsunami-identity-unverified");
+  }
+  assert.equal(parseTsunamiBulletin(
+    bulletinXml({ items: ACTIVE_ITEMS, status: "訓練" })
+      .replace("<ReportDateTime>2026-12-09T09:00:00+09:00</ReportDateTime>",
+        "<ReportDateTime>2026-12-09\t09:00:00</ReportDateTime>"),
+    BULLETIN_URL).ok, true);
+});
