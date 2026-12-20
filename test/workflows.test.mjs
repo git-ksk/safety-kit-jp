@@ -217,47 +217,64 @@ function runDiffStep(t, mode, inherited = process.env, invalid = {}) {
   };
 }
 
-test("failed weekly check records a failure summary without claiming success", (t) => {
+test("unsuccessful weekly run distinguishes retrieval, verifier, and later failures", (t) => {
   const step = dataUpdate
-    .split("      - name: Record failed update check\n")[1]
+    .split("      - name: Summarize unsuccessful update-check run\n")[1]
     ?.split("\n      - name: ")[0];
   assert.ok(step, "failure summary step must exist");
   assert.match(step, /if: failure\(\)/);
+  assert.match(step, /DOWNLOAD_OUTCOME: \$\{\{ steps\.download\.outcome \}\}/);
+  assert.match(step, /VERIFY_OUTCOME: \$\{\{ steps\.verify\.outcome \}\}/);
   const run = step.split("        run: |\n")[1];
-  assert.ok(run, "failure summary step must contain a shell script");
+  assert.ok(run);
   const dir = mkdtempSync(join(tmpdir(), "safety-data-failed-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  writeFileSync(join(dir, "update-data-attempted-at.txt"),
-    "2026-12-16T00:00:00.000Z\n");
-  writeFileSync(join(dir, "old-manifest.json"),
-    JSON.stringify({ retrievedAt: "2026-12-08T00:00:00Z" }) + "\n");
+  const start = join(dir, "update-data-attempted-at.txt");
   const summary = join(dir, "summary.md");
-  writeFileSync(summary, "");
+  const manifest = join(dir, "old-manifest.json");
+  const manifestBytes = JSON.stringify({ retrievedAt: "2026-12-08T00:00:00Z" }) + "\n";
+  writeFileSync(manifest, manifestBytes);
   const script = run.replace(/^ {10}/gm, "").replace(
     /\/tmp\/(update-data-attempted-at\.txt|old-manifest\.json)\b/g,
     (_, name) => '"' + join(dir, name) + '"',
   );
-  const env = { ...process.env, GITHUB_STEP_SUMMARY: summary };
-  const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script],
-    { cwd: dir, encoding: "utf8", env });
-  assert.equal(result.status, 0, result.stderr);
-  const text = readFileSync(summary, "utf8");
-  assert.match(text, /Update check FAILED/);
-  assert.match(text, /Attempt started at: 2026-12-16T00:00:00\.000Z/);
-  assert.match(text, /retrievedAt \(unchanged by this run\): 2026-12-08T00:00:00Z/);
-  assert.match(text, /does not show the data is current/);
-  assert.doesNotMatch(text, /succeeded/);
-  // Missing attempt record (failure before download) stays unknown,
-  // never a fabricated time or a success.
-  rmSync(join(dir, "update-data-attempted-at.txt"));
-  rmSync(join(dir, "old-manifest.json"));
-  writeFileSync(summary, "");
-  const early = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script],
-    { cwd: dir, encoding: "utf8", env });
-  assert.equal(early.status, 0, early.stderr);
-  const earlyText = readFileSync(summary, "utf8");
-  assert.match(earlyText, /Attempt start time: unknown/);
-  assert.doesNotMatch(earlyText, /succeeded/);
+  function runSummary(download, verify, attempt) {
+    if (attempt == null) rmSync(start, { force: true });
+    else writeFileSync(start, attempt);
+    writeFileSync(summary, "");
+    const env = {
+      ...process.env, GITHUB_STEP_SUMMARY: summary,
+      DOWNLOAD_OUTCOME: download, VERIFY_OUTCOME: verify,
+    };
+    const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+      { cwd: dir, encoding: "utf8", env });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(readFileSync(manifest, "utf8"), manifestBytes);
+    const text = readFileSync(summary, "utf8");
+    assert.match(text, /retrievedAt \(before this run\): 2026-12-08T00:00:00Z/);
+    assert.match(text, /does not show the published data is current/);
+    return text;
+  }
+  const attempt = "2026-12-16T00:00:00.000Z\n";
+  for (const [download, time] of [["skipped", null], ["skipped", attempt], ["failure", ""], ["failure", "untrusted"]]) {
+    const before = runSummary(download, "skipped", time);
+    assert.match(before, /was not attempted/);
+    assert.doesNotMatch(before, /Attempt started at|check FAILED|untrusted|succeeded/);
+  }
+  const convert = runSummary("failure", "skipped", attempt);
+  assert.match(convert, /Download or conversion FAILED; independent verification was not run/);
+  assert.match(convert, /Attempt started at: 2026-12-16T00:00:00\.000Z/);
+  assert.doesNotMatch(convert, /verification step FAILED|succeeded/);
+
+  const verify = runSummary("success", "failure", attempt);
+  assert.match(verify, /Independent verification step FAILED/);
+  assert.doesNotMatch(verify, /succeeded/);
+  const incomplete = runSummary("success", "skipped", attempt);
+  assert.match(incomplete, /independent verification did not complete/);
+  assert.doesNotMatch(incomplete, /was not attempted|succeeded/);
+  const recorder = runSummary("success", "success", attempt);
+  assert.match(recorder, /Independent verification succeeded; post-verification processing FAILED/);
+  assert.doesNotMatch(recorder, /verification step FAILED|no verification success/);
 });
 
 test("weekly diff step reports no change without claiming the PR path works", (t) => {
@@ -907,7 +924,11 @@ test("real verifier step preserves a failed comparison through tee and never rea
   assert.equal(shell, "bash");
   assert.doesNotMatch(step, /continue-on-error:/);
   const scriptBody = step.split("        run: |\n")[1];
+  const reportBody = dataUpdate.split("      - name: Summarize independent verification\n")[1]
+    ?.split("\n      - name: ")[0]?.split("        run: |\n")[1];
   assert.ok(scriptBody);
+  assert.ok(reportBody);
+  assert.doesNotMatch(scriptBody, /GITHUB_STEP_SUMMARY/);
   const dir = mkdtempSync(join(tmpdir(), "safety-data-verifier-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const log = join(dir, "verify-data.log");
@@ -917,7 +938,7 @@ test("real verifier step preserves a failed comparison through tee and never rea
     'printf "verify-data: fixture output\\nデータ取得日 (manifest retrievedAt): 2026-12-14T22:07:29.244Z\\n照合時刻: 2026-12-21T03:00:00.000Z\\n"\nexit "$VERIFIER_STATUS"\n',
     { mode: 0o700 },
   );
-  const script = scriptBody.replace(/^ {10}/gm, "")
+  const script = (scriptBody + "\n" + reportBody).replace(/^ {10}/gm, "")
     .replaceAll("/tmp/verify-data.log", '"$VERIFY_LOG"')
     .replaceAll("/tmp/verify-data-report.json", '"$VERIFY_JSON"')
     .replaceAll("/tmp/gsi-source-csv/", '"$FIXTURE_CSV_DIR/"') +

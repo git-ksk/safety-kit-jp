@@ -8,7 +8,7 @@ const source = readFileSync(new URL("../public/service-worker.js", import.meta.u
 const scope = "https://example.invalid/safety-kit-jp/pwa/";
 const absolute = (path) => new URL(path, scope).href;
 
-function boot(fetch, { storage = new Map(), worker = source, failPut = null, failDelete = null, failKeys = false } = {}) {
+function boot(fetch, { storage = new Map(), worker = source, failPut = null, failDelete = null, failKeys = false, failSkip = false } = {}) {
   const handlers = new Map(), writes = [];
   let skipped = 0, claimed = 0;
   const entries = (name) => {
@@ -22,10 +22,14 @@ function boot(fetch, { storage = new Map(), worker = source, failPut = null, fai
       location: { origin: new URL(scope).origin },
       registration: { scope },
       addEventListener: (type, callback) => handlers.set(type, callback),
-      skipWaiting: async () => { skipped++; },
+      skipWaiting: async () => {
+        if (failSkip) throw new Error("skipWaiting unavailable");
+        skipped++;
+      },
       clients: { claim: async () => { claimed++; } },
     },
     caches: {
+      has: async (name) => storage.has(name),
       keys: async () => {
         if (failKeys) throw new Error("cache storage unavailable");
         return [...storage.keys()];
@@ -36,11 +40,9 @@ function boot(fetch, { storage = new Map(), worker = source, failPut = null, fai
       },
       match: async (request, { cacheName }) => storage.get(cacheName)?.get(key(request))?.clone(),
       open: async (name) => ({
-        match: async (request) => storage.get(name)?.get(key(request))?.clone(),
-        delete: async (request) => storage.get(name)?.delete(key(request)) ?? false,
         put: async (request, response) => {
           const fail = typeof failPut === "function"
-            ? failPut(name, key(request))
+            ? await failPut(name, key(request))
             : key(request) === failPut;
           if (fail) throw new Error("cache write unavailable");
           if (response.headers.get("Vary")?.split(",").some((field) => field.trim() === "*")) {
@@ -82,16 +84,8 @@ test("valid installation saves a complete shell; corrupted HTTP 200 shell leaves
   const good = boot(async (url) => shellResponse(url, null));
   await good.event("install");
   assert.equal(good.skipped(), 1);
-  // Staged first, then promoted; no staging copy is left behind.
-  assert.deepEqual(
-    good.writes.filter(([name]) => name === SHELL_CACHE + "-staging")
-      .map(([, url]) => url),
-    SHELL_FILES.map(absolute));
-  assert.deepEqual(
-    good.writes.filter(([name]) => name === SHELL_CACHE)
-      .map(([, url]) => url),
-    SHELL_FILES.map(absolute));
-  assert.ok(!good.storage.has(SHELL_CACHE + "-staging"));
+  assert.deepEqual(good.writes,
+    SHELL_FILES.map((file) => [SHELL_CACHE, absolute(file)]));
 
   const bad = boot(async (url) => shellResponse(url, "app.js"));
   bad.entries("safety-kit-jp-shell-v11").set(absolute("app.js"), new Response("previous working JS"));
@@ -188,11 +182,8 @@ test("interrupted shell upgrade neither rewrites the installed shell nor removes
   });
   await assert.rejects(failed.event("install"), /cache write unavailable/);
   assert.equal(failed.skipped(), 0);
-  // The failure happens while staging, so the new shell cache is
-  // never written at all and no staging copy remains.
-  assert.ok(failed.writes.some(([name]) => name === SHELL_CACHE + "-staging"));
-  assert.ok(!failed.writes.some(([name]) => name === SHELL_CACHE));
-  assert.ok(!failed.storage.has(SHELL_CACHE + "-staging"));
+  assert.ok(failed.writes.some(([name]) => name === SHELL_CACHE));
+  assert.ok(!failed.storage.has(SHELL_CACHE));
   const get = (sw, url) => sw.event("fetch", { request: new Request(url) });
   assert.equal(await (await get(old, scope)).text(), offlinePage);
   assert.equal(await (await get(old, absolute("app.js"))).text(), "old app JS");
@@ -378,60 +369,87 @@ test("manifest rejection leaves v50 and saved data; a valid nested manifest can 
   assert.equal(await (await get(next, saved)).text(), '{"saved":true}');
 });
 
-test("same-name reinstall failure restores the working shell and keeps saved data", async () => {
-  const network = async (url) => shellResponse(url, null);
+test("same-name collision refuses before network or writes and serves the old shell offline", async () => {
   const saved = absolute("data/14.json");
-  const seedOldShell = (sw) => {
-    for (const file of SHELL_FILES) {
-      sw.entries(SHELL_CACHE).set(absolute(file), new Response("old " + file));
-    }
-    sw.entries(DATA_CACHE).set(saved, new Response('{"saved":true}'));
-  };
-  const assertOldShell = async (sw) => {
-    for (const file of SHELL_FILES) {
-      assert.equal(
-        await sw.entries(SHELL_CACHE).get(absolute(file)).clone().text(),
-        "old " + file);
-    }
-    assert.equal(await sw.entries(DATA_CACHE).get(saved).clone().text(), '{"saved":true}');
-    assert.ok(!sw.storage.has(SHELL_CACHE + "-staging"));
-  };
+  let fetches = 0;
+  const sw = boot(async () => { fetches++; throw new Error("offline"); });
+  for (const file of SHELL_FILES) {
+    sw.entries(SHELL_CACHE).set(absolute(file), new Response("old " + file));
+  }
+  sw.entries(DATA_CACHE).set(saved, new Response('{"saved":true}'));
+  await assert.rejects(sw.event("install"), /cache already exists/);
+  assert.equal(sw.skipped(), 0);
+  assert.equal(fetches, 0);
+  assert.deepEqual(sw.writes, []);
+  const get = (url) => sw.event("fetch", { request: new Request(url) });
+  assert.equal(await (await get(absolute("app.js"))).text(), "old app.js");
+  assert.equal(await (await get(absolute("logic.js"))).text(), "old logic.js");
+  assert.equal(await (await get(saved)).text(), '{"saved":true}');
+});
 
-  // Failure while staging: the working shell is never touched.
-  const stageFail = boot(network, {
-    failPut: (name, url) =>
-      name === SHELL_CACHE + "-staging" && url === absolute("logic.js"),
+test("a same-name cache appearing during fetch is not opened for writes", async () => {
+  const sw = boot(async (url) => {
+    if (url === scope) sw.entries(SHELL_CACHE).set(scope, new Response("retained"));
+    return shellResponse(url, null);
   });
-  seedOldShell(stageFail);
-  await assert.rejects(stageFail.event("install"), /cache write unavailable/);
-  assert.equal(stageFail.skipped(), 0);
-  await assertOldShell(stageFail);
+  await assert.rejects(sw.event("install"), /cache already exists/);
+  assert.deepEqual(sw.writes, []);
+  assert.equal(sw.skipped(), 0);
+  assert.equal(await sw.entries(SHELL_CACHE).get(scope).text(), "retained");
+});
 
-  // Failure partway through promotion (some entries already
-  // replaced): the previous shell is restored entry by entry, so
-  // the still-active worker never serves a mixed old/new shell.
-  const promoteFail = boot(network, {
-    failPut: (name, url) =>
-      name === SHELL_CACHE && url === absolute("logic.js"),
+test("persistent write and cleanup failure expose no mixed version to the active worker", async () => {
+  const prior = "safety-kit-jp-shell-v74";
+  let started, proceed;
+  const blocked = new Promise((resolve) => { started = resolve; });
+  const release = new Promise((resolve) => { proceed = resolve; });
+  const network = async (url) => shellResponse(url, null);
+  const next = boot(network, {
+    failPut: async (name, url) => {
+      if (name !== SHELL_CACHE || url === scope) return false;
+      started();
+      await release;
+      return true; // Both candidate write and cleanup stay unavailable.
+    },
+    failDelete: SHELL_CACHE,
   });
-  seedOldShell(promoteFail);
-  await assert.rejects(promoteFail.event("install"), /cache write unavailable/);
-  assert.equal(promoteFail.skipped(), 0);
-  await assertOldShell(promoteFail);
-  const get = (sw, url) => sw.event("fetch", { request: new Request(url) });
-  assert.equal(await (await get(promoteFail, absolute("app.js"))).text(), "old app.js");
-  assert.equal(await (await get(promoteFail, saved)).text(), '{"saved":true}');
+  const saved = absolute("data/14.json");
+  next.entries(prior).set(scope, new Response("old page"));
+  next.entries(prior).set(absolute("app.js"), new Response("old app JS"));
+  next.entries(DATA_CACHE).set(saved, new Response('{"saved":true}'));
+  const old = boot(async () => { throw new Error("offline"); }, {
+    storage: next.storage, worker: source.replace(SHELL_CACHE, prior),
+  });
+  const get = (url) => old.event("fetch", { request: new Request(url) });
+  const install = next.event("install");
+  const rejected = assert.rejects(install, /cache write unavailable/);
+  await blocked; // Distinct candidate is partly written, old still serves coherent bytes.
+  try {
+    assert.equal(next.entries(SHELL_CACHE).size, 1);
+    assert.equal(await (await get(scope)).text(), "old page");
+    assert.equal(await (await get(absolute("app.js"))).text(), "old app JS");
+  } finally {
+    proceed();
+  }
+  await rejected;
+  assert.equal(next.skipped(), 0);
+  assert.equal(await (await get(saved)).text(), '{"saved":true}');
+  assert.equal(await (await get(scope)).text(), "old page");
+  const retry = boot(network, { storage: next.storage });
+  await assert.rejects(retry.event("install"), /cache already exists/);
+  assert.deepEqual(retry.writes, []);
+  assert.equal(retry.entries(SHELL_CACHE).size, 1);
+});
 
-  // The same reinstall without the failure replaces the shell and
-  // still leaves saved data and no staging copy behind.
-  const good = boot(network, { storage: promoteFail.storage });
-  await good.event("install");
-  assert.equal(good.skipped(), 1);
-  assert.equal(
-    await good.entries(SHELL_CACHE).get(absolute("app.js")).text(),
-    "const good = true;");
-  assert.equal(await good.entries(DATA_CACHE).get(saved).text(), '{"saved":true}');
-  assert.ok(!good.storage.has(SHELL_CACHE + "-staging"));
+test("a failed skipWaiting removes only the newly installed candidate", async () => {
+  const prior = "safety-kit-jp-shell-v74";
+  const next = boot(async (url) => shellResponse(url, null), { failSkip: true });
+  next.entries(prior).set(scope, new Response("old shell"));
+  next.entries(DATA_CACHE).set(absolute("data/14.json"), new Response('{"saved":true}'));
+  await assert.rejects(next.event("install"), /skipWaiting unavailable/);
+  assert.ok(!next.storage.has(SHELL_CACHE));
+  assert.equal(await next.entries(prior).get(scope).text(), "old shell");
+  assert.equal(await next.entries(DATA_CACHE).get(absolute("data/14.json")).text(), '{"saved":true}');
 });
 
 test("activate cleanup failure neither blocks claim nor deletes shell or saved data", async () => {
