@@ -1,4 +1,5 @@
 import { XMLParser, XMLValidator } from "fast-xml-parser";
+import { normalizeJmaDateTimePadding } from "./jma-date-time.js";
 import { isJmaNilTargetDateTime } from "./jma-nil-target.js";
 import {
   err,
@@ -492,7 +493,17 @@ export function parseTsunamiBulletin(
     return err("parse", "JMA tsunami bulletin title carries display controls",
       source, "tsunami-identity-unverified");
   }
-  const reportDateTime = scalarText(report?.Head?.ReportDateTime);
+  const rawReportDateTime = scalarText(report?.Head?.ReportDateTime);
+  const reportDateTime = operational ? normalizeJmaDateTimePadding(rawReportDateTime) : rawReportDateTime;
+  // Display/identity clocks accept legal XML boundary whitespace.
+  // Remaining controls in an operational bulletin are
+  // an identity hold, training/test stays as before. Empty
+  // Valid/Target elements and the XSI-nil target stay as before.
+  if (operational && reportDateTime !== undefined &&
+      /[\u0000-\u001f\u007f]/.test(reportDateTime)) {
+    return err("parse", "JMA tsunami bulletin ReportDateTime carries display controls",
+      source, "tsunami-identity-unverified");
+  }
   if (!parseableDate(reportDateTime)) {
     return err(
       "parse",
@@ -504,8 +515,13 @@ export function parseTsunamiBulletin(
   // Optional clocks: an empty element stays absent, but a present
   // non-scalar or unparseable value is corrupt, not "no expiry".
   const rawValidDateTime = report?.Head?.ValidDateTime;
-  const validDateTime =
-    rawValidDateTime === "" ? undefined : scalarText(rawValidDateTime);
+  const validText = rawValidDateTime === "" ? undefined : scalarText(rawValidDateTime);
+  const validDateTime = operational ? normalizeJmaDateTimePadding(validText) : validText;
+  if (operational && validDateTime !== undefined &&
+      /[\u0000-\u001f\u007f]/.test(validDateTime)) {
+    return err("parse", "JMA tsunami bulletin ValidDateTime carries display controls",
+      source, "tsunami-identity-unverified");
+  }
   if (rawValidDateTime !== undefined && rawValidDateTime !== "" &&
       !parseableDate(validDateTime)) {
     return err(
@@ -535,7 +551,13 @@ export function parseTsunamiBulletin(
     }
   }
   const rawTargetDateTime = report?.Head?.TargetDateTime;
-  const targetDateTime = scalarText(rawTargetDateTime);
+  const targetText = scalarText(rawTargetDateTime);
+  const targetDateTime = operational ? normalizeJmaDateTimePadding(targetText) : targetText;
+  if (operational && targetDateTime !== undefined &&
+      /[\u0000-\u001f\u007f]/.test(targetDateTime)) {
+    return err("parse", "JMA tsunami bulletin TargetDateTime carries display controls",
+      source, "tsunami-identity-unverified");
+  }
   if (rawTargetDateTime !== undefined && rawTargetDateTime !== "" &&
       !parseableDate(targetDateTime) && !isJmaNilTargetDateTime(xml, rawTargetDateTime)) {
     return err(
@@ -643,7 +665,13 @@ export function parseTsunamiBulletin(
       cities.push({ name: cityName, ...(cityCode ? { code: cityCode } : {}) });
     }
     const fh = item?.FirstHeight;
-    const arrivalTime = fh ? text(fh?.ArrivalTime) : undefined;
+    const arrivalText = fh ? text(fh?.ArrivalTime) : undefined;
+    const arrivalTime = operational ? normalizeJmaDateTimePadding(arrivalText) : arrivalText;
+    if (operational && arrivalTime !== undefined &&
+        /[\u0000-\u001f\u007f]/.test(arrivalTime)) {
+      return err("parse", "JMA tsunami bulletin ArrivalTime carries display controls",
+        source, "tsunami-identity-unverified");
+    }
     if (arrivalTime !== undefined && !parseableDate(arrivalTime)) {
       return err(
         "parse",

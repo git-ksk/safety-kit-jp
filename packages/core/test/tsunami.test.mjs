@@ -1206,3 +1206,78 @@ test("height wording carrying controls fails closed", () => {
         "<Condition>ただちに\n津波来襲と予測</Condition>"),
     BULLETIN_URL).ok, true);
 });
+
+// Q-09 slice 99: bulletin clocks (Report/Valid/Target/Arrival) are
+// exposed single-line text and Date.parse tolerates interior
+// tab/newline; operational controls are an identity hold, training
+// unchanged, ordinary ISO clocks and empty Valid/Target unchanged.
+test("bulletin clocks carrying controls fail closed", () => {
+  const xml = bulletinXml({ items: ACTIVE_ITEMS,
+    validDateTime: "2026-12-10T09:00:00+09:00" });
+  const ok = parseTsunamiBulletin(xml, BULLETIN_URL);
+  assert.equal(ok.ok, true);
+  assert.equal(ok.data.reportDateTime, "2026-12-09T09:00:00+09:00");
+  for (const bad of [
+    xml.replace("<ReportDateTime>2026-12-09T09:00:00+09:00</ReportDateTime>",
+      "<ReportDateTime>2026-12-09\t09:00:00</ReportDateTime>"),
+    xml.replace("<ValidDateTime>2026-12-10T09:00:00+09:00</ValidDateTime>",
+      "<ValidDateTime>2026-12-10\n09:00:00</ValidDateTime>"),
+    xml.replace("<TargetDateTime>2026-12-09T09:00:00+09:00</TargetDateTime>",
+      "<TargetDateTime>2026-12-09\r09:00:00</TargetDateTime>"),
+    xml.replace("<ArrivalTime>2026-12-09T09:30:00+09:00</ArrivalTime>",
+      "<ArrivalTime>2026-12-09\t09:30:00</ArrivalTime>"),
+  ]) {
+    const res = parseTsunamiBulletin(bad, BULLETIN_URL);
+    assert.equal(res.ok, false);
+    assert.equal(res.error.code, "tsunami-identity-unverified");
+  }
+  assert.equal(parseTsunamiBulletin(
+    bulletinXml({ items: ACTIVE_ITEMS, status: "訓練" })
+      .replace("<ReportDateTime>2026-12-09T09:00:00+09:00</ReportDateTime>",
+        "<ReportDateTime>2026-12-09\t09:00:00</ReportDateTime>"),
+    BULLETIN_URL).ok, true);
+});
+
+test("tsunami clocks normalize only valid XML edge padding", () => {
+  const xml = bulletinXml({ items: ACTIVE_ITEMS,
+    validDateTime: "2026-12-10T09:00:00+09:00" });
+  const clean = parseTsunamiBulletin(xml, BULLETIN_URL);
+  assert.equal(clean.ok, true);
+  assert.ok(clean.data.items.some((item) => item.firstHeight?.arrivalTime));
+  for (const [before, after] of [[" \t", "\r\n "], ["&#9; ", "&#13;&#10;"]]) {
+    const padded = xml.replace(
+      /(<(ReportDateTime|ValidDateTime|TargetDateTime|ArrivalTime)>)([^<]+)(<\/\2>)/g,
+      (_match, open, _tag, clock, close) => open + before + clock + after + close);
+    assert.notEqual(padded, xml);
+    const result = parseTsunamiBulletin(padded, BULLETIN_URL);
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.data, clean.data);
+    assert.equal(result.source.publishedAt, clean.source.publishedAt);
+  }
+  for (const endOfDay of ["2026-12-10T24:00:00Z", "2026-12-10T24:00:00.000+09:00"]) {
+    const bare = parseTsunamiBulletin(xml.replace(
+      "2026-12-10T09:00:00+09:00</ValidDateTime>", endOfDay + "</ValidDateTime>"), BULLETIN_URL);
+    const padded = parseTsunamiBulletin(xml.replace("2026-12-10T09:00:00+09:00</ValidDateTime>",
+      "&#9;" + endOfDay + "&#13;</ValidDateTime>"), BULLETIN_URL);
+    assert.equal(bare.ok, true);
+    assert.equal(padded.ok, true);
+    assert.equal(padded.data.validDateTime, endOfDay);
+    assert.deepEqual(padded.data, bare.data);
+  }
+  for (const malformed of ["&#9;&#10;", "&#9;12/10/2026&#10;",
+    "&#9;2026-12-10T24:00:01Z&#10;", "&#9;2026-12-10T24:00:00.000001Z&#10;",
+    "&#9;2026-02-30T09:00:00+09:00&#10;",
+    "&#9;2026-12-10&#9;09:00:00&#10;"]) {
+    const bad = parseTsunamiBulletin(xml.replace(
+      "2026-12-10T09:00:00+09:00</ValidDateTime>", malformed + "</ValidDateTime>"), BULLETIN_URL);
+    assert.equal(bad.ok, false);
+    assert.equal(bad.error.code, "tsunami-identity-unverified");
+  }
+  const optional = xml.replace(
+    "<TargetDateTime>2026-12-09T09:00:00+09:00</TargetDateTime>",
+    '<TargetDateTime xmlns:s="http://www.w3.org/2001/XMLSchema-instance" s:nil="true"/>')
+    .replace("<ValidDateTime>2026-12-10T09:00:00+09:00</ValidDateTime>", "<ValidDateTime/>");
+  const absent = parseTsunamiBulletin(optional, BULLETIN_URL);
+  assert.equal(absent.ok, true);
+  assert.equal(absent.data.validDateTime, undefined);
+});

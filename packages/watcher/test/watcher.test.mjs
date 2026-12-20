@@ -9037,6 +9037,8 @@ test("Q-01/Q-09: unverified bulletin content cannot release a pending clearance 
       '<eb:Status xmlns:eb="http://xml.kishou.go.jp/jmaxml1/elementBasis1/">発表警報・注意報はなし</eb:Status>'),
     xml.replace("<Status>発表警報・注意報はなし</Status>", "<Status>&#0;</Status>"),
     xml.replace("<Name>上川地方</Name>", "<Name>上川&#9;地方</Name>"),
+    xml.replace('<DateTime type="発表時刻">2026-12-08T20:30:00+09:00</DateTime>',
+      '<DateTime type="発表時刻">2026-12-08&#9;20:30:00</DateTime>'),
     xml.replace(/<Name>風雪注意報<\/Name>(\s*<Code>13<\/Code>\s*<Status>継続<\/Status>)/,
       "<Name>風雪&#10;注意報</Name>$1"),
   ];

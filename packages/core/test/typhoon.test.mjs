@@ -836,3 +836,55 @@ test("point wording carrying controls fails closed", () => {
       "<Location>与論島の西北西約80km</Location>",
       "<Location>与論島の\n西北西約80km</Location>"), url60).ok, true);
 });
+
+// Q-09 slice 100: bulletin clocks (Report/Target/MeteorologicalInfo
+// DateTime) are exposed single-line text and Date.parse tolerates
+// interior tab/newline; operational controls keep the identity
+// hold, training unchanged, ordinary ISO clocks unchanged.
+test("bulletin clocks carrying controls fail closed", () => {
+  const ok = parseTyphoonBulletin(bulletinXml(), url60);
+  assert.equal(ok.ok, true);
+  assert.equal(ok.data.reportDateTime, "2026-08-04T03:50:00+09:00");
+  for (const bad of [
+    bulletinXml().replace(
+      "<ReportDateTime>2026-08-04T03:50:00+09:00</ReportDateTime>",
+      "<ReportDateTime>2026-08-04\t03:50:00</ReportDateTime>"),
+    bulletinXml().replace(
+      "<TargetDateTime>2026-08-04T03:00:00+09:00</TargetDateTime>",
+      "<TargetDateTime>2026-08-04\n03:00:00</TargetDateTime>"),
+    bulletinXml().replace(
+      '<DateTime type="実況">2026-08-04T03:00:00+09:00</DateTime>',
+      '<DateTime type="実況">2026-08-04\r03:00:00</DateTime>'),
+  ]) {
+    const res = parseTyphoonBulletin(bad, url60);
+    assert.equal(res.ok, false);
+    assert.equal(res.error.code, "typhoon-identity-unverified");
+  }
+  assert.equal(parseTyphoonBulletin(
+    bulletinXml({ status: "訓練" }).replace(
+      "<ReportDateTime>2026-08-04T03:50:00+09:00</ReportDateTime>",
+      "<ReportDateTime>2026-08-04\t03:50:00</ReportDateTime>"),
+    url60).ok, true);
+});
+
+test("typhoon clocks normalize only valid XML edge padding", () => {
+  const xml = bulletinXml();
+  const clean = parseTyphoonBulletin(xml, url60);
+  assert.equal(clean.ok, true);
+  for (const [before, after] of [[" \n", "\r\t "], ["&#10; ", "&#9;&#13;"]]) {
+    const padded = xml.replace(
+      /(<(ReportDateTime|TargetDateTime|DateTime type="[^"]+")>)([^<]+)(<\/(?:ReportDateTime|TargetDateTime|DateTime)>)/g,
+      (_match, open, _tag, clock, close) => open + before + clock + after + close);
+    assert.notEqual(padded, xml);
+    const result = parseTyphoonBulletin(padded, url60);
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.data, clean.data);
+    assert.equal(result.source.publishedAt, clean.source.publishedAt);
+  }
+  for (const malformed of ["&#13; ", "&#10;2026-08-04&#9;03:00:00&#13;"]) {
+    const bad = parseTyphoonBulletin(xml.replace(
+      "2026-08-04T03:00:00+09:00</TargetDateTime>", malformed + "</TargetDateTime>"), url60);
+    assert.equal(bad.ok, false);
+    assert.equal(bad.error.code, "typhoon-identity-unverified");
+  }
+});
