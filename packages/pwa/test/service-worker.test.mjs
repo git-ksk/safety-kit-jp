@@ -8,9 +8,9 @@ const source = readFileSync(new URL("../public/service-worker.js", import.meta.u
 const scope = "https://example.invalid/safety-kit-jp/pwa/";
 const absolute = (path) => new URL(path, scope).href;
 
-function boot(fetch, { storage = new Map(), worker = source, failPut = null } = {}) {
+function boot(fetch, { storage = new Map(), worker = source, failPut = null, failDelete = null, failKeys = false } = {}) {
   const handlers = new Map(), writes = [];
-  let skipped = 0;
+  let skipped = 0, claimed = 0;
   const entries = (name) => {
     if (!storage.has(name)) storage.set(name, new Map());
     return storage.get(name);
@@ -23,11 +23,17 @@ function boot(fetch, { storage = new Map(), worker = source, failPut = null } = 
       registration: { scope },
       addEventListener: (type, callback) => handlers.set(type, callback),
       skipWaiting: async () => { skipped++; },
-      clients: { claim: async () => {} },
+      clients: { claim: async () => { claimed++; } },
     },
     caches: {
-      keys: async () => [...storage.keys()],
-      delete: async (name) => storage.delete(name),
+      keys: async () => {
+        if (failKeys) throw new Error("cache storage unavailable");
+        return [...storage.keys()];
+      },
+      delete: async (name) => {
+        if (name === failDelete) throw new Error("cache delete unavailable");
+        return storage.delete(name);
+      },
       match: async (request, { cacheName }) => storage.get(cacheName)?.get(key(request))?.clone(),
       open: async (name) => ({
         match: async (request) => storage.get(name)?.get(key(request))?.clone(),
@@ -55,7 +61,7 @@ function boot(fetch, { storage = new Map(), worker = source, failPut = null } = 
     });
     return result;
   };
-  return { event, storage, writes, entries, skipped: () => skipped };
+  return { event, storage, writes, entries, skipped: () => skipped, claimed: () => claimed };
 }
 
 function shellResponse(url, corruption) {
@@ -426,4 +432,34 @@ test("same-name reinstall failure restores the working shell and keeps saved dat
     "const good = true;");
   assert.equal(await good.entries(DATA_CACHE).get(saved).text(), '{"saved":true}');
   assert.ok(!good.storage.has(SHELL_CACHE + "-staging"));
+});
+
+test("activate cleanup failure neither blocks claim nor deletes shell or saved data", async () => {
+  const network = async (url) => shellResponse(url, null);
+  const saved = absolute("data/14.json");
+  for (const options of [
+    { failDelete: "safety-kit-jp-shell-v49" },
+    { failKeys: true },
+  ]) {
+    const sw = boot(network, options);
+    sw.entries("safety-kit-jp-shell-v49").set(scope, new Response("old shell"));
+    sw.entries("other-app-cache").set(scope, new Response("not ours"));
+    sw.entries(DATA_CACHE).set(saved, new Response('{"saved":true}'));
+    await sw.event("install");
+    // Cleanup failure is deferred, not fatal: activation resolves
+    // and clients are claimed, while the current shell, saved
+    // prefecture data and other apps' caches stay untouched.
+    await sw.event("activate");
+    assert.equal(sw.claimed(), 1);
+    assert.equal(
+      await sw.entries(SHELL_CACHE).get(absolute("app.js")).clone().text(),
+      "const good = true;");
+    assert.equal(await sw.entries(DATA_CACHE).get(saved).clone().text(), '{"saved":true}');
+    assert.ok(sw.storage.has("other-app-cache"));
+    if (options.failDelete) {
+      // The stale cache that could not be deleted is left for the
+      // next activation, not reported as cleaned up.
+      assert.ok(sw.storage.has("safety-kit-jp-shell-v49"));
+    }
+  }
 });

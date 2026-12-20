@@ -7,7 +7,7 @@
 // Keep in sync with the cache constants in logic.js (a test asserts
 // this; a classic service worker cannot import the ES module).
 const CACHE_PREFIX = "safety-kit-jp-";
-const SHELL_CACHE = "safety-kit-jp-shell-v75";
+const SHELL_CACHE = "safety-kit-jp-shell-v76";
 // Install staging: a same-name reinstall must never overwrite the
 // working shell in place. New files land here first; only a
 // complete staging set is promoted, and a failed promotion
@@ -263,25 +263,28 @@ self.addEventListener("install", (event) => {
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(
-    caches
-      .keys()
-      .then((keys) =>
-        Promise.all(
-          keys
-            // Only this app's own stale caches. Never delete other
-            // apps' caches that share this origin.
-            .filter(
-              (key) =>
-                key.startsWith(CACHE_PREFIX) &&
-                key !== SHELL_CACHE &&
-                key !== DATA_CACHE,
-            )
-            .map((key) => caches.delete(key)),
-        ),
-      )
-      .then(() => self.clients.claim()),
-  );
+  event.waitUntil((async () => {
+    // Stale-cache cleanup is best effort: a storage failure here
+    // must not block activation or clients.claim(), and must never
+    // widen into deleting the current shell or saved data. Leftover
+    // stale caches are retried on the next activation.
+    try {
+      const keys = await caches.keys();
+      await Promise.all(
+        keys
+          // Only this app's own stale caches. Never delete other
+          // apps' caches that share this origin.
+          .filter(
+            (key) =>
+              key.startsWith(CACHE_PREFIX) &&
+              key !== SHELL_CACHE &&
+              key !== DATA_CACHE,
+          )
+          .map((key) => caches.delete(key).catch(() => undefined)),
+      );
+    } catch { /* cleanup deferred; activation continues */ }
+    await self.clients.claim();
+  })());
 });
 
 self.addEventListener("fetch", (event) => {
