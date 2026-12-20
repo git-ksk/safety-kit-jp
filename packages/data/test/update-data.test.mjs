@@ -18,6 +18,7 @@ import {
   saveSourceCsvs,
   isDataUnchanged,
   manifestsEqualIgnoringRetrievedAt,
+  withUpdateCheckRecord,
   parseCsv,
   validateSanity,
 } from "../scripts/update-data.mjs";
@@ -37,6 +38,74 @@ test("manifests differing only by retrievedAt are equal", () => {
     ),
     true,
   );
+});
+
+const checkRecord = (overrides = {}) => ({
+  status: "succeeded",
+  attemptedAt: "2026-12-15T03:00:00.000Z",
+  checkedAt: "2026-12-15T03:01:00.000Z",
+  changed: true,
+  ...overrides,
+});
+
+test("manifests differing only by updateCheck are equal (Q-04 slice 3)", () => {
+  // Once a written generation carries a check record, a later no-diff
+  // check must still read as unchanged, not as a data change.
+  assert.equal(
+    manifestsEqualIgnoringRetrievedAt(
+      manifest({ updateCheck: checkRecord() }),
+      manifest({
+        retrievedAt: "2026-12-22T00:00:00.000Z",
+        updateCheck: checkRecord({
+          attemptedAt: "2026-12-22T03:00:00.000Z",
+          checkedAt: "2026-12-22T03:01:00.000Z",
+          changed: false,
+        }),
+      }),
+    ),
+    true,
+  );
+  // Legacy manifest without a record vs one with: same data.
+  assert.equal(
+    manifestsEqualIgnoringRetrievedAt(manifest(), manifest({ updateCheck: checkRecord() })),
+    true,
+  );
+  // A real data difference still wins over the volatile fields.
+  assert.equal(
+    manifestsEqualIgnoringRetrievedAt(
+      manifest({ updateCheck: checkRecord() }),
+      manifest({ counts: { emergency: 11, shelter: 5 }, updateCheck: checkRecord() }),
+    ),
+    false,
+  );
+});
+
+test("withUpdateCheckRecord writes a reader-valid success record (Q-04 slice 3)", () => {
+  const before = manifest();
+  const after = withUpdateCheckRecord(before, {
+    attemptedAt: "2026-12-15T03:00:00.000Z",
+    checkedAt: "2026-12-15T03:01:00.000Z",
+    changed: true,
+  });
+  assert.deepEqual(after.updateCheck, checkRecord());
+  assert.equal(after.retrievedAt, before.retrievedAt);
+  assert.equal("updateCheck" in before, false);
+  // Records the reader would fail closed to unknown are refused here.
+  assert.throws(() => withUpdateCheckRecord(before, {
+    attemptedAt: "2026-12-15T03:01:00.000Z",
+    checkedAt: "2026-12-15T03:00:00.000Z",
+    changed: true,
+  }), /precedes/);
+  assert.throws(() => withUpdateCheckRecord(before, {
+    attemptedAt: "2026-12-15T03:00:00Z",
+    checkedAt: "2026-12-15T03:01:00.000Z",
+    changed: true,
+  }), /canonical/);
+  assert.throws(() => withUpdateCheckRecord(before, {
+    attemptedAt: "2026-12-15T03:00:00.000Z",
+    checkedAt: "2026-12-15T03:01:00.000Z",
+    changed: "yes",
+  }), /boolean/);
 });
 
 test("manifests with different counts are not equal", () => {
@@ -70,6 +139,21 @@ test("unchanged rows do not refresh the date of a consistent generation", () => 
   assert.equal(isDataUnchanged({ ...bundle, nextFiles: [file("01", nextDate, [1]), bundle.nextFiles[1]] }), false);
   assert.equal(isDataUnchanged({ ...bundle, existingFiles: bundle.existingFiles.slice(0, 1) }), false);
   assert.equal(isDataUnchanged({ ...bundle, existingManifest: null }), false);
+});
+
+test("a newer check record alone does not refresh an unchanged bundle (Q-04 slice 3)", () => {
+  assert.equal(isDataUnchanged({
+    ...bundle,
+    existingManifest: manifest({ updateCheck: checkRecord() }),
+    nextManifest: manifest({
+      retrievedAt: nextDate,
+      updateCheck: checkRecord({
+        attemptedAt: "2026-12-22T03:00:00.000Z",
+        checkedAt: "2026-12-22T03:01:00.000Z",
+        changed: false,
+      }),
+    }),
+  }), true);
 });
 
 test("same-row generation drift requires repair rather than a no-op", () => {

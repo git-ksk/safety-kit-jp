@@ -57,7 +57,11 @@ const parse = (text, name) => {
   require(value && typeof value === "object" && !Array.isArray(value), "Invalid JSON object " + name);
   return value;
 };
-const strip = ({ retrievedAt, ...rest }) => rest;
+// retrievedAt and updateCheck (Q-04 check record) are volatile
+// timestamps, not data: an existing data-update PR whose bundle
+// differs only in those still carries the same generation, so it
+// must not look stale and be replaced by a timestamp-only PR.
+const strip = ({ retrievedAt, updateCheck, ...rest }) => rest;
 try {
   require(/^[a-f0-9]{40}$/.test(oid ?? ""), "Invalid existing PR revision");
   const previousNames = git("ls-tree", "-rz", "--name-only", oid, "--", dir)

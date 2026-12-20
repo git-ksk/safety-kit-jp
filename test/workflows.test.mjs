@@ -454,6 +454,36 @@ test("identical existing PR (retrievedAt aside) skips creation", (t) => {
   assert.match(summary, /already proposed/);
 });
 
+test("identical existing PR (updateCheck aside) skips creation (Q-04 slice 3)", (t) => {
+  // A written generation now carries its check record; a later run
+  // generating the same data with a newer record must still recognize
+  // the existing PR as carrying this update, not fail it as stale.
+  const record = (day) => ({
+    status: "succeeded",
+    attemptedAt: "2026-12-" + day + "T03:00:00.000Z",
+    checkedAt: "2026-12-" + day + "T03:01:00.000Z",
+    changed: true,
+  });
+  const { result, summary } = runExistingPrCheck(t, {
+    prs: (oid) => [genuinePr(oid)],
+    generated: {
+      manifest: {
+        retrievedAt: "2026-12-15T00:00:00Z",
+        counts: { emergency: 2 },
+        updateCheck: record("15"),
+      },
+      rows: [["pr"]],
+    },
+    prBranchData: {
+      manifest: { ...prData.manifest, updateCheck: record("08") },
+      rows: prData.rows,
+    },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stdout, /proceed to create PR/);
+  assert.match(summary, /already proposed/);
+});
+
 test("stale existing PR fails instead of silently skipping the update", (t) => {
   const { result, summary } = runExistingPrCheck(t, {
     prs: (oid) => [genuinePr(oid)],

@@ -647,18 +647,57 @@ export function validateSanity({ emergency, shelter, prefectureCounts, existingM
   return { counts, deltas, lines };
 }
 
-/** Manifest copy without the retrieval timestamp, for change detection. */
+/**
+ * Manifest copy without the volatile timestamps, for change detection:
+ * retrievedAt (when this generation was fetched) and updateCheck (when
+ * the source was last compared, Q-04) describe the check, not the data.
+ * Ignoring updateCheck matters once a written generation carries one:
+ * otherwise every later no-diff check would look like a data change
+ * merely because its check record is newer.
+ */
 export function stripRetrievedAt(manifest) {
   if (!manifest) return null;
-  const { retrievedAt, ...rest } = manifest;
+  const { retrievedAt, updateCheck, ...rest } = manifest;
   return rest;
 }
 
 /**
- * True when two manifests describe the same data. retrievedAt is ignored
- * so re-running the updater against unchanged upstream data is a no-op
- * instead of producing a timestamp-only diff every time.
+ * True when two manifests describe the same data. retrievedAt and
+ * updateCheck are ignored so re-running the updater against unchanged
+ * upstream data is a no-op instead of producing a timestamp-only diff
+ * every time.
  */
+/**
+ * Manifest copy carrying the record of a successful update check
+ * (Q-04), separate from retrievedAt: attemptedAt is when this update
+ * run started, checkedAt when the comparison against the official
+ * source succeeded. The reader (@safety-kit-jp/data dataUpdateCheck)
+ * fails closed to "unknown" on any malformed record, so refuse to
+ * write one that could not be read back: canonical millisecond UTC
+ * timestamps, checkedAt not before attemptedAt, boolean changed.
+ * The input manifest is not mutated and its retrievedAt is preserved.
+ */
+export function withUpdateCheckRecord(manifest, { attemptedAt, checkedAt, changed }) {
+  const canonical = (v) =>
+    typeof v === "string" &&
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(v) &&
+    Number.isFinite(Date.parse(v)) &&
+    new Date(Date.parse(v)).toISOString() === v;
+  if (!canonical(attemptedAt) || !canonical(checkedAt)) {
+    throw new Error("update-check timestamps must be canonical UTC (YYYY-MM-DDTHH:mm:ss.sssZ)");
+  }
+  if (Date.parse(checkedAt) < Date.parse(attemptedAt)) {
+    throw new Error("update-check checkedAt precedes attemptedAt");
+  }
+  if (typeof changed !== "boolean") {
+    throw new Error("update-check changed must be a boolean");
+  }
+  return {
+    ...manifest,
+    updateCheck: { status: "succeeded", attemptedAt, checkedAt, changed },
+  };
+}
+
 export function manifestsEqualIgnoringRetrievedAt(a, b) {
   if (!a || !b) return false;
   return (
@@ -724,6 +763,9 @@ async function main() {
   // Parse before any download or write: a typo must not fetch data
   // or touch the bundled generation.
   const { csvOutDir } = parseUpdateDataArgs(process.argv.slice(2));
+  // When this update attempt started (Q-04): recorded separately from
+  // the bundled data's retrievedAt in the written manifest.
+  const attemptedAt = new Date().toISOString();
   const here = dirname(fileURLToPath(import.meta.url));
   const dataDir = join(here, "..", "data");
   await mkdir(dataDir, { recursive: true });
@@ -838,6 +880,15 @@ async function main() {
       `no changes: emergency=${counts.emergency} shelter=${counts.shelter} ` +
         `(bundled data already matches upstream; retrievedAt left as ${existingManifest.retrievedAt})`,
     );
+    // The check succeeded, but persisting that fact on a no-diff run
+    // would dirty the bundled manifest every week and force a
+    // timestamp-only data PR (D2 forbids those); where an unchanged
+    // or failed check is recorded is still open (Q-04). The weekly
+    // workflow summary carries this run's success meanwhile.
+    console.log(
+      `update check succeeded at ${retrievedAt} (attempted ${attemptedAt}, no diff; ` +
+        "success record not persisted in the bundled manifest on a no-diff run)",
+    );
     printFooter(existingManifest.retrievedAt);
     return;
   }
@@ -846,7 +897,17 @@ async function main() {
     const code = String(i + 1).padStart(2, "0");
     await writeFile(join(dataDir, `${code}.json`), nextFiles[i]);
   }
-  await writeFile(join(dataDir, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
+  // A changed generation is written anyway, so it can carry the
+  // successful-check record at no extra diff cost (Q-04 slice 3).
+  const writtenManifest = withUpdateCheckRecord(manifest, {
+    attemptedAt,
+    checkedAt: retrievedAt,
+    changed: true,
+  });
+  await writeFile(
+    join(dataDir, "manifest.json"),
+    JSON.stringify(writtenManifest, null, 2) + "\n",
+  );
 
   console.log(
     `done: emergency=${counts.emergency} shelter=${counts.shelter} ` +
