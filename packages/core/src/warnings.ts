@@ -682,7 +682,12 @@ function parseWarningBlock(
   for (const item of asArray(block.Item)) {
     const areaName = text(item?.Area?.Name);
     const kinds = asArray(item?.Kind);
-    if (!areaName || kinds.length === 0) return null;
+    // Area/kind names are single-line display/identity text; XML
+    // still permits tab/newline inside them, so a name carrying one
+    // makes the block malformed (forecast block: parse error;
+    // municipality block: degrades to unavailable, as before).
+    if (!areaName || kinds.length === 0 ||
+        /[\u0000-\u001f\u007f]/.test(areaName)) return null;
     const areaCode = text(item?.Area?.Code);
     if (areaCode !== undefined) {
       const knownName = nameByCode.get(areaCode);
@@ -704,6 +709,8 @@ function parseWarningBlock(
     }
     for (const kind of kinds) {
       const kindName = text(kind?.Name);
+      if (kindName !== undefined &&
+          /[\u0000-\u001f\u007f]/.test(kindName)) return null;
       const kindCode = text(kind?.Code);
       const status = text(kind?.Status);
       const announcedAt = text(kind?.DateTime);

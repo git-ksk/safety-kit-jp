@@ -2164,3 +2164,32 @@ test("Q-09 slice 40: warning bulletin character references decode once or fail c
     assert.equal(res.error.code, "warnings-identity-unverified", bad);
   }
 });
+
+// Q-09 slice 88: warning area/kind names are single-line; controls
+// make the block malformed. Forecast block: parse error (never an
+// all-clear). Municipality block: degrades to unavailable while
+// forecast-area warnings stay usable, as with other malformed
+// municipality blocks. Ordinary names parse as before.
+test("parseWarningBulletin: area/kind name controls fail closed", () => {
+  const url = "https://example.invalid/b.xml";
+  assert.equal(parseWarningBulletin(BULLETIN_XML, url).ok, true);
+  for (const xml of [
+    BULLETIN_XML.replace("<Name>神奈川県</Name>", "<Name>神奈\n川県</Name>"),
+    BULLETIN_XML.replace("<Name>大雨警報</Name>", "<Name>大雨\t警報</Name>"),
+    BULLETIN_XML.replace("<Name>上川地方</Name>", "<Name>上川\r地方</Name>"),
+  ]) {
+    const res = parseWarningBulletin(xml, url);
+    assert.equal(res.ok, false);
+    assert.equal(res.error.kind, "parse");
+  }
+  const degraded = parseWarningBulletin(
+    BULLETIN_XML.replace("</Body>",
+      `<Warning type="気象警報・注意報（市町村等）">` +
+      `<Item><Kind><Name>大雨警報</Name><Code>03</Code><Status>発表</Status></Kind>` +
+      `<Area><Name>横浜\n市</Name><Code>1410030</Code></Area></Item></Warning></Body>`),
+    url);
+  assert.equal(degraded.ok, true);
+  assert.equal(degraded.data.warnings.length, 1);
+  assert.equal(degraded.data.municipalityWarnings, undefined);
+  assert.ok(degraded.data.municipalityUnavailableReason);
+});
