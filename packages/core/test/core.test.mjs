@@ -2196,16 +2196,25 @@ test("parseWarningBulletin: area/kind name controls fail closed", () => {
   assert.equal(degraded.data.municipalityIdentityUnverified, true);
 });
 
-// Q-09 slice 92: PublishingOffice is single-line identity text;
-// controls keep the identity-unverified rejection, normal unchanged.
-test("publishing office carrying controls fails closed", () => {
+// JMA PublishingOffice is an XML list; separators are valid but the
+// field still has to be a qualified scalar with valid XML text.
+test("publishing office accepts XML list separators without exposing the field", () => {
   const url = "https://example.invalid/bulletin.xml";
-  assert.equal(parseWarningBulletin(BULLETIN_XML, url).ok, true);
-  const res = parseWarningBulletin(
-    BULLETIN_XML.replace("<PublishingOffice>気象庁</PublishingOffice>",
-      "<PublishingOffice>気象\n庁</PublishingOffice>"), url);
-  assert.equal(res.ok, false);
-  assert.equal(res.error.code, "warnings-identity-unverified");
+  const office = "<PublishingOffice>気象庁</PublishingOffice>";
+  for (const value of ["気象庁 東京管区気象台", "気象庁\t東京管区気象台",
+    "気象庁\n東京管区気象台", "気象庁&#13;東京管区気象台", "気象\n<![CDATA[庁]]>"]) {
+    const res = parseWarningBulletin(BULLETIN_XML.replace(office,
+      "<PublishingOffice>" + value + "</PublishingOffice>"), url);
+    assert.equal(res.ok, true, JSON.stringify(value));
+    assert.equal(res.data.publishingOffice, undefined);
+  }
+  for (const invalid of [
+    "<PublishingOffice>気象庁&#x7f;</PublishingOffice>",
+    '<x:PublishingOffice xmlns:x="urn:foreign">気象庁</x:PublishingOffice>',
+  ]) {
+    const res = parseWarningBulletin(BULLETIN_XML.replace(office, invalid), url);
+    assert.equal(res.error?.code, "warnings-identity-unverified");
+  }
 });
 
 // Q-09 slice 93: Control/Title is exposed single-line text;
@@ -2216,11 +2225,25 @@ test("control title carrying controls fails closed", () => {
   const ok = parseWarningBulletin(BULLETIN_XML, url);
   assert.equal(ok.ok, true);
   assert.equal(ok.data.title, "気象警報・注意報（Ｒ０６）（集約通報）");
-  const res = parseWarningBulletin(
-    BULLETIN_XML.replace("気象警報・注意報（Ｒ０６）（集約通報）",
-      "気象警報・注意報（Ｒ０６）\n（集約通報）"), url);
-  assert.equal(res.ok, false);
-  assert.equal(res.error.code, "warnings-identity-unverified");
+  for (const title of [
+    "気象警報・注意報（Ｒ０６）\n（集約通報）",
+    "気象警&#9;報・注意報（Ｒ０６）（集約通報）",
+    "気象警報・注意報（Ｒ０６）（集約\n通報）",
+  ]) {
+    const res = parseWarningBulletin(
+      BULLETIN_XML.replace("気象警報・注意報（Ｒ０６）（集約通報）", title), url);
+    assert.equal(res.error?.code, "warnings-identity-unverified", JSON.stringify(title));
+  }
+  for (const title of ["別の電文", "別の\n電文"]) {
+    const res = parseWarningBulletin(
+      BULLETIN_XML.replace("気象警報・注意報（Ｒ０６）（集約通報）", title), url);
+    assert.equal(res.ok, false);
+    assert.equal(res.error.code, undefined);
+    assert.match(res.error.message, /not identified/);
+  }
+  const narrative = parseWarningBulletin(BULLETIN_XML.replace(
+    "</InfoKindVersion>", "</InfoKindVersion><Headline><Text>一行目\n二行目</Text></Headline>"), url);
+  assert.equal(narrative.data?.headlineText, "一行目\n二行目");
   const training = parseWarningBulletin(
     BULLETIN_XML.replace("<Status>通常</Status>", "<Status>訓練</Status>")
       .replace("気象警報・注意報（Ｒ０６）（集約通報）",

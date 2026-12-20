@@ -1144,18 +1144,15 @@ test("parseTsunamiBulletin: title/name controls fail closed", () => {
   }
 });
 
-// Q-09 slice 92: PublishingOffice controls keep the same
-// identity-unverified rejection; training unchanged.
-test("publishing office carrying controls fails closed; training unchanged", () => {
+// XML list separators are accepted in qualified PublishingOffice text.
+test("publishing office allows XML list whitespace; training unchanged", () => {
   const office = "<PublishingOffice>気象庁</PublishingOffice>";
-  const bad = "<PublishingOffice>気象\t庁</PublishingOffice>";
-  const res = parseTsunamiBulletin(
-    bulletinXml({ items: ACTIVE_ITEMS }).replace(office, bad), BULLETIN_URL);
-  assert.equal(res.ok, false);
-  assert.equal(res.error.code, "tsunami-identity-unverified");
-  assert.equal(parseTsunamiBulletin(
-    bulletinXml({ items: ACTIVE_ITEMS, status: "訓練" }).replace(office, bad),
-    BULLETIN_URL).ok, true);
+  const joint = "<PublishingOffice>気象庁\n東京管区気象台&#9;大阪管区気象台</PublishingOffice>";
+  assert.equal(parseTsunamiBulletin(bulletinXml({ items: ACTIVE_ITEMS }).replace(office, joint), BULLETIN_URL).ok, true);
+  assert.equal(parseTsunamiBulletin(bulletinXml({ items: ACTIVE_ITEMS, status: "訓練" }).replace(office, joint), BULLETIN_URL).ok, true);
+  const invalid = parseTsunamiBulletin(bulletinXml({ items: ACTIVE_ITEMS }).replace(office,
+    "<PublishingOffice>気象庁&#x7f;</PublishingOffice>"), BULLETIN_URL);
+  assert.equal(invalid.error?.code, "tsunami-identity-unverified");
 });
 
 // Q-09 slice 95: area/kind/last-kind/city codes are single-line

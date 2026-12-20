@@ -9060,6 +9060,59 @@ test("Q-01/Q-09: unverified bulletin content cannot release a pending clearance 
   }
 });
 
+test("Q-09: warning title split by a control holds an older clearance across disk restart", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "skj-warning-title-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "state.json");
+  const { sink, delivered, kanagawa, state } = await b2QueuedClear();
+  const xml = await readFile(new URL("../../core/test/fixtures/warning-bulletin.xml", import.meta.url), "utf8");
+  const title = "気象警報・注意報（Ｒ０６）（集約通報）";
+  const malformed = xml.replace("<Title>" + title + "</Title>",
+    "<Title>気象警報・注意報（Ｒ０６）（集約&#9;通報）</Title>");
+  assert.notEqual(malformed, xml);
+  const feedUrl = "https://example.invalid/regular.xml";
+  const bulletinUrl = "https://example.invalid/20261208113052_0_VPWS50_010000.xml";
+  const fetched = await getWarnings({
+    feedUrl,
+    fetchFn: async (url) => {
+      if (url === feedUrl) return new Response(
+        '<feed xmlns="http://www.w3.org/2005/Atom"><entry>' +
+        '<title>' + title + '</title><updated>2026-12-08T11:30:52Z</updated>' +
+        '<link href="' + bulletinUrl + '"/></entry></feed>',
+      );
+      assert.equal(url, bulletinUrl);
+      return new Response(malformed);
+    },
+  });
+  assert.equal(fetched.error?.code, "warnings-identity-unverified");
+
+  const seen = "2026-12-14T03:00:00.000Z";
+  const rejected = await b2Cycle(state, sink, [], "12", {
+    ...kanagawa, now: at(seen), fetchWarnings: async () => fetched,
+    fetchQuakes: failFetch(), fetchTsunami: failFetch(), fetchTyphoons: failFetch(),
+    fetchShortHeavyRain: undefined, fetchVolcano: undefined,
+  });
+  assert.equal(rejected.nextState.warningsUnknownOrderObservedAt, seen);
+  assert.equal((await saveStateFile(path, rejected.nextState)).ok, true);
+  const restored = await loadStateFile(path);
+  assert.equal(restored.ok, true);
+
+  const old = await b2Cycle(restored.data, sink, [], "11", {
+    ...kanagawa, now: at("2026-12-14T03:01:00.000Z"),
+  });
+  assert.equal(old.warningsClearanceUnconfirmed, true);
+  assert.equal(old.nextState.pending[0].attempts, 1);
+  assert.deepEqual(delivered, []);
+  const recovered = await b2Cycle(old.nextState, sink, [heavyRain], "13", {
+    ...kanagawa, now: at("2026-12-14T04:05:00.000Z"),
+    fetchWarnings: stampedWarnings([heavyRain], "2026-12-14T13:00:00+09:00", "2026-12-14T03:59:00Z"),
+  });
+  assert.equal(recovered.nextState.warningsUnknownOrderObservedAt, undefined);
+  assert.equal(recovered.pendingNotifications, 0);
+  assert.deepEqual(recovered.events.map((e) => e.kind), ["warning-new"]);
+  assert.equal(delivered.length, 1);
+});
+
 test("Q-09: a municipality name failure keeps forecast warnings but fences old municipality clearance retries", async () => {
   const feedUrl = "https://example.invalid/regular.xml";
   const bulletinUrl = "https://example.invalid/20261214020000_0_VPWS50_010000.xml";

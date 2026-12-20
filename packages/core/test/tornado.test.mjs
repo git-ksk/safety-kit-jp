@@ -361,18 +361,23 @@ test("title/issuance-area names carrying controls fail closed", ()=>{
  assert.equal(readTornadoBulletin(sample(),source(),now).ok,true);
 });
 
-// Q-09 slice 91: office names are single-line identity text;
-// controls fail closed, ordinary names unchanged.
-test("office names carrying controls fail closed", ()=>{
- for (const xml of [
-  sample().replace("<EditorialOffice>気象庁本庁</EditorialOffice>",
-    "<EditorialOffice>気象庁\n本庁</EditorialOffice>"),
-  sample().replace("<PublishingOffice>気象庁</PublishingOffice>",
-    "<PublishingOffice>気象庁&#x9;本庁</PublishingOffice>"),
- ]){
-  const res=readTornadoBulletin(xml,source(),now);
-  assert.equal(res.ok,false);
-  assert.equal(res.error.kind,"parse");
- }
- assert.equal(readTornadoBulletin(sample(),source(),now).ok,true);
+// Q-09 slice 91: the editorial scalar is single-line, while the
+// PublishingOffice XML list still permits whitespace between issuers.
+test("editorial office display controls fail closed while XML list separators stay valid", () => {
+  const doc = sample();
+  const editorial = "<EditorialOffice>気象庁本庁</EditorialOffice>";
+  const publishing = "<PublishingOffice>気象庁</PublishingOffice>";
+  for (const value of ["気象庁\n本庁", "気象庁&#x9;本庁", "&#xA;気象庁本庁", "気象庁本庁&#x9;"]) {
+    const res = readTornadoBulletin(doc.replace(editorial,
+      "<EditorialOffice>" + value + "</EditorialOffice>"), source(), now);
+    assert.equal(res.ok, false, JSON.stringify(value));
+    assert.equal(res.error.kind, "parse");
+  }
+  for (const xml of [
+    doc,
+    doc.replace(editorial, "<EditorialOffice>気象庁\n<![CDATA[本庁]]></EditorialOffice>"),
+    doc.replace(publishing, "<PublishingOffice>気象庁\n東京管区気象台&#9;大阪管区気象台</PublishingOffice>"),
+  ]) assert.equal(readTornadoBulletin(xml, source(), now).ok, true);
+  const invalid = doc.replace(publishing, "<PublishingOffice>気象庁&#x7f;</PublishingOffice>");
+  assert.equal(readTornadoBulletin(invalid, source(), now).ok, false);
 });

@@ -874,11 +874,18 @@ export function parseWarningBulletin(
       "header namespaces are unverified", source, "warnings-identity-unverified");
   }
   const title = scalarText(report?.Control?.Title);
-  if (
-    title === undefined ||
-    !title.includes("気象警報・注意報") ||
-    !title.includes("集約通報")
-  ) {
+  const isAggregateTitle = (value: string) =>
+    value.includes("気象警報・注意報") && value.includes("集約通報");
+  // A control can split the identity words. Check the recovered words
+  // only to select the hold, never to accept a normalized title or to
+  // turn another bulletin or a drill into an operational observation.
+  if (controlStatus === "通常" && title !== undefined &&
+      /[\u0000-\u001f\u007f]/.test(title) &&
+      isAggregateTitle(title.replace(/[\u0000-\u001f\u007f]/g, ""))) {
+    return err("parse", "JMA warning bulletin Control/Title carries display controls",
+      source, "warnings-identity-unverified");
+  }
+  if (title === undefined || !isAggregateTitle(title)) {
     return err(
       "parse",
       "JMA bulletin is not identified as a 気象警報・注意報（集約通報） " +
@@ -886,15 +893,6 @@ export function parseWarningBulletin(
         "nationwide aggregate",
       source,
     );
-  }
-  // The title is exposed as single-line display/identity text;
-  // XML still permits tab/newline inside it. An operational title
-  // carrying controls is unreadable identity (the watcher must not
-  // let an earlier bulletin release a warning); training/test
-  // keeps the non-operational rejection below, as before.
-  if (controlStatus === "通常" && /[\u0000-\u001f\u007f]/.test(title)) {
-    return err("parse", "JMA warning bulletin Control/Title carries display controls",
-      source, "warnings-identity-unverified");
   }
   if (controlStatus !== "通常") {
     return err(
@@ -918,9 +916,9 @@ export function parseWarningBulletin(
   }
   // Row 15 and the real aggregate fixture carry PublishingOffice.
   // Require its qualified scalar structure; this is not publisher
-  // authentication. As single-line identity text it must not carry
-  // controls either (joint offices use a plain space).
-  if (!offices.publishing || /[\u0000-\u001f\u007f]/.test(offices.publishing)) {
+  // authentication. PublishingOffice is an XML list and accepts XML
+  // list whitespace without exposing the raw field in the result.
+  if (!offices.publishing) {
     return err(
       "parse",
       "JMA warning bulletin Control/PublishingOffice is not one " +

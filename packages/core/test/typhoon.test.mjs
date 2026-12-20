@@ -803,16 +803,15 @@ test("parseTyphoonBulletin: title/name controls fail closed", () => {
   }
 });
 
-// Q-09 slice 92: PublishingOffice controls keep the same
-// identity-unverified rejection; training unchanged.
-test("publishing office carrying controls fails closed; training unchanged", () => {
+// XML list separators are accepted in qualified PublishingOffice text.
+test("publishing office allows XML list whitespace; training unchanged", () => {
   const office = "<PublishingOffice>気象庁予報部</PublishingOffice>";
-  const bad = "<PublishingOffice>気象庁\n予報部</PublishingOffice>";
-  const res = parseTyphoonBulletin(bulletinXml().replace(office, bad), url60);
-  assert.equal(res.ok, false);
-  assert.equal(res.error.code, "typhoon-identity-unverified");
-  assert.equal(parseTyphoonBulletin(
-    bulletinXml({ status: "訓練" }).replace(office, bad), url60).ok, true);
+  const joint = "<PublishingOffice>気象庁予報部\n東京管区気象台&#9;大阪管区気象台</PublishingOffice>";
+  assert.equal(parseTyphoonBulletin(bulletinXml().replace(office, joint), url60).ok, true);
+  assert.equal(parseTyphoonBulletin(bulletinXml({ status: "訓練" }).replace(office, joint), url60).ok, true);
+  const invalid = parseTyphoonBulletin(bulletinXml().replace(office,
+    "<PublishingOffice>気象庁予報部&#x7f;</PublishingOffice>"), url60);
+  assert.equal(invalid.error?.code, "typhoon-identity-unverified");
 });
 
 // Q-09 slice 97: point class/location wording is single-line

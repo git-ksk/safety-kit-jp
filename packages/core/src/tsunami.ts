@@ -412,10 +412,9 @@ export function parseTsunamiBulletin(
     );
   }
   // Row 39 requires a PublishingOffice. Presence and structure do not
-  // authenticate the publisher or add an event-matching key; as
-  // single-line identity text it must not carry controls either.
-  if (operational && (!offices.publishing ||
-      /[\u0000-\u001f\u007f]/.test(offices.publishing))) {
+  // authenticate the publisher or add an event-matching key. JMA defines
+  // PublishingOffice as an XML list, so ordinary XML list whitespace is valid.
+  if (operational && !offices.publishing) {
     return err(
       "parse",
       "JMA tsunami bulletin Control/PublishingOffice is not one " +

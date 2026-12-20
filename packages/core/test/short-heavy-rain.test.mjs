@@ -692,13 +692,13 @@ test("VPBS50 office names carrying controls fail closed", () => {
   assert.equal(result(xml.replace(publishing, withControl(publishing))).ok, false);
 });
 
-// Q-09 slice 92: VPOA50 publishing office is single-line too;
-// controls fail closed via the metadata gate, normal unchanged.
-test("VPOA50 publishing office carrying controls fails closed", () => {
+// VPOA50 PublishingOffice retains the pre-existing qualified XML list contract.
+test("VPOA50 publishing office accepts XML list whitespace", () => {
   const src = { ...source, url: oldUrl };
-  assert.equal(readLegacyShortHeavyRainBulletin(legacy, src, now).ok, true);
   const publishing = legacy.match(/<PublishingOffice>[^<]+<\/PublishingOffice>/)[0];
-  const bad = publishing.replace(/>(.)/, ">$1\n");
-  assert.equal(readLegacyShortHeavyRainBulletin(
-    legacy.replace(publishing, bad), src, now).ok, false);
+  const read = (value) => readLegacyShortHeavyRainBulletin(legacy.replace(publishing, value), src, now);
+  for (const value of ["気象庁\n東京管区気象台", "気象庁&#9;東京管区気象台", "気象\n<![CDATA[庁]]>"]) {
+    assert.equal(read("<PublishingOffice>" + value + "</PublishingOffice>").ok, true, JSON.stringify(value));
+  }
+  assert.equal(read("<PublishingOffice>気象庁&#x7f;</PublishingOffice>").ok, false);
 });
