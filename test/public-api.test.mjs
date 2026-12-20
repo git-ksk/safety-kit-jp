@@ -159,6 +159,8 @@ const SURFACE = {
       "PREFECTURES",
       "SHELTER_DATA_SOURCE_NAME",
       "dataFreshness",
+      "dataUpdateCheck",
+      "dataUpdateCheckLabel",
       "getDataDir",
       "loadManifest",
       "loadPetStatus",
@@ -171,6 +173,8 @@ const SURFACE = {
     types: [
       "DataFreshness",
       "DataManifest",
+      "DataUpdateCheck",
+      "DataUpdateCheckRecord",
       "PetAccompaniment",
       "PetAccompanimentStatus",
       "PetStatusOverlay",

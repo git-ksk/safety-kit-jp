@@ -6,6 +6,8 @@ import { join } from "node:path";
 import {
   DATA_STALE_AFTER_DAYS,
   dataFreshness,
+  dataUpdateCheck,
+  dataUpdateCheckLabel,
   loadManifest,
   loadPetStatus,
   loadPrefectureRows,
@@ -263,6 +265,68 @@ test("dataFreshness fails closed (null) when freshness is undeterminable", () =>
     assert.equal(dataFreshness(m, now), null, JSON.stringify(m));
   }
   assert.equal(dataFreshness({ retrievedAt: "2026-12-01T00:00:00.000Z" }, new Date("bad")), null);
+});
+
+test("dataUpdateCheck distinguishes succeeded, failed, and never-run records", () => {
+  const now = new Date("2026-12-20T12:00:00.000Z");
+  const unchanged = {
+    status: "succeeded",
+    attemptedAt: "2026-12-20T03:17:00.000Z",
+    checkedAt: "2026-12-20T03:18:00.000Z",
+    changed: false,
+  };
+  assert.deepEqual(dataUpdateCheck({ updateCheck: unchanged }, now), unchanged);
+  assert.match(dataUpdateCheckLabel(unchanged), /最終照合成功: .*差分なし/);
+  const changed = { ...unchanged, changed: true };
+  assert.match(dataUpdateCheckLabel(dataUpdateCheck({ updateCheck: changed }, now)), /差分あり/);
+  const failed = {
+    status: "failed",
+    attemptedAt: "2026-12-20T03:17:00.000Z",
+    lastSucceededAt: "2026-12-13T03:18:00.000Z",
+  };
+  assert.deepEqual(dataUpdateCheck({ updateCheck: failed }, now), failed);
+  assert.match(dataUpdateCheckLabel(failed), /失敗.*最終照合成功: 2026-12-13/);
+  const failedNoPrior = { ...failed, lastSucceededAt: null };
+  assert.match(dataUpdateCheckLabel(dataUpdateCheck({ updateCheck: failedNoPrior }, now)), /記録なし/);
+  assert.deepEqual(
+    dataUpdateCheck({ updateCheck: { status: "never-run" } }, now),
+    { status: "never-run" },
+  );
+});
+
+test("dataUpdateCheck fails closed to unknown, legacy manifests included", () => {
+  const now = new Date("2026-12-20T12:00:00.000Z");
+  // Absent record (legacy bundle) is unknown, never "never-run" or fresh.
+  for (const m of [null, undefined, {}, { updateCheck: null }, { updateCheck: "ok" }]) {
+    assert.deepEqual(dataUpdateCheck(m, now), { status: "unknown" }, JSON.stringify(m));
+  }
+  assert.match(
+    dataUpdateCheckLabel({ status: "unknown" }),
+    /判定不能/,
+  );
+  const bad = [
+    { status: "succeeded", attemptedAt: "2026-12-20T03:18:00.000Z", checkedAt: "2026-12-20T03:17:00.000Z", changed: false },
+    { status: "succeeded", attemptedAt: "2026-12-20T03:17:00.000Z", checkedAt: "2027-01-01T00:00:00.000Z", changed: false },
+    { status: "succeeded", attemptedAt: "2026-12-20", checkedAt: "2026-12-20T03:18:00.000Z", changed: false },
+    { status: "succeeded", attemptedAt: "2026-12-20T03:17:00.000Z", checkedAt: "2026-12-20T03:18:00.000Z", changed: "no" },
+    { status: "succeeded", attemptedAt: "2026-12-20T03:17:00.000Z", checkedAt: "2026-12-20T03:18:00.000Z", changed: false, extra: 1 },
+    { status: "failed", attemptedAt: "2026-12-20T03:17:00.000Z", lastSucceededAt: "2026-12-20T04:00:00.000Z" },
+    { status: "failed", attemptedAt: "2026-12-20T03:17:00.000Z" },
+    { status: "never-run", attemptedAt: "2026-12-20T03:17:00.000Z" },
+    { status: "ok", checkedAt: "2026-12-20T03:18:00.000Z" },
+  ];
+  for (const rec of bad) {
+    assert.deepEqual(
+      dataUpdateCheck({ updateCheck: rec }, now),
+      { status: "unknown" },
+      JSON.stringify(rec),
+    );
+  }
+  // A legacy manifest without the field still loads exactly as before.
+  const dir = dataDirWith({ "manifest.json": manifest });
+  const res = loadManifest(dir);
+  assert.equal(res.ok, true);
+  assert.deepEqual(dataUpdateCheck(res.data, now), { status: "unknown" });
 });
 
 test("data loaders reject an invalid dataDir as invalid-input", () => {
