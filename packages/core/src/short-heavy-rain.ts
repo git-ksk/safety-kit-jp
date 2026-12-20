@@ -209,7 +209,8 @@ export function readShortHeavyRainBulletin(xml: string, source: SourceInfo, nowM
     if (!offices.classificationQualified) return bad("unverified VPBS50 subtype header");
     const head = report.Head;
     if (head.InfoKind !== "気象解説情報" || head.InfoKindVersion !== "1.5_0" ||
-        typeof head.Title !== "string" || !head.Title.trim()) return bad("unsupported VPBS50 header");
+        typeof head.Title !== "string" || !head.Title.trim() ||
+        /[\u0000-\u001f\u007f]/.test(head.Title)) return bad("unsupported VPBS50 header");
     const infoType = exactRainInfoType(head, offices.infoType);
     if (infoType !== "発表" && infoType !== "訂正" && infoType !== "取消") {
       return bad("unverified VPBS50 publication type");
@@ -278,7 +279,8 @@ export function readShortHeavyRainBulletin(xml: string, source: SourceInfo, nowM
       const rows = array(item.Areas.Area);
       if (!rows.length) return bad("missing VPBS50 rain tag area");
       for (const a of rows as any[]) {
-        if (typeof a?.Name !== "string" || !a.Name.trim() || typeof a?.Code !== "string" ||
+        if (typeof a?.Name !== "string" || !a.Name.trim() ||
+            /[\u0000-\u001f\u007f]/.test(a.Name.trim()) || typeof a?.Code !== "string" ||
             !/^\d{6}$/u.test(a.Code) || (areas.has(a.Code) && areas.get(a.Code)?.name !== a.Name.trim())) {
           return bad("invalid VPBS50 rain tag area");
         }

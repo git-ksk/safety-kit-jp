@@ -650,3 +650,17 @@ test("invalid options are rejected before fetching; valid sample unchanged", asy
   }
   assert.equal(calls, 2);
 });
+
+test('VPBS50 title/tag area names carrying controls fail closed', () => {
+  for (const bad of [
+    xml.replace('網走・北見・紋別地方気象防災速報', '網走\n地方気象防災速報'),
+    xml.replace('網走・北見・紋別地方気象防災速報', '網走\t地方気象防災速報'),
+    xml.replace('<Name>網走地方</Name>', '<Name>網走\n地方</Name>'),
+    xml.replace('<Name>網走地方</Name>', '<Name>網走&#x9;地方</Name>'),
+  ]) {
+    const r = result(bad);
+    assert.equal(r.ok, false);
+    assert.equal(r.error.kind, 'parse');
+  }
+  assert.equal(result().ok, true);
+});
