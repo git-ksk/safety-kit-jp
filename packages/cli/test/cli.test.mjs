@@ -366,7 +366,7 @@ test("shelters qualifies a persisted check as belonging to the bundled version",
   const path = join(here, "../../data/data/manifest.json");
   const preload = join(dir, "manifest.mjs");
   const updateCheck = {
-    status: "succeeded", attemptedAt: "2026-12-15T01:00:00.000Z",
+    status: "succeeded", attemptedAt: "2026-12-14T22:00:00.000Z",
     checkedAt: "2026-12-15T01:00:02.000Z", changed: true,
   };
   const fixture = join(dir, "manifest.json");

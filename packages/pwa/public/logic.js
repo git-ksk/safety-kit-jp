@@ -2229,7 +2229,19 @@ export function dataUpdateCheck(manifest, now = new Date()) {
   ) {
     const attemptedMs = updateCheckTimestamp(rec.attemptedAt, nowMs);
     const checkedMs = updateCheckTimestamp(rec.checkedAt, nowMs);
-    if (attemptedMs !== null && checkedMs !== null && checkedMs >= attemptedMs) {
+    // Keep record-only callers compatible. A full manifest binds
+    // success to its bundled generation. Legacy retrieval timestamps
+    // may omit milliseconds; strict UTC applies to the check itself.
+    const hasGeneration = manifest != null && Object.hasOwn(manifest, "retrievedAt");
+    const retrievedMs = typeof manifest?.retrievedAt === "string"
+      ? Date.parse(manifest.retrievedAt)
+      : Number.NaN;
+    if (
+      attemptedMs !== null && checkedMs !== null && checkedMs >= attemptedMs &&
+      (!hasGeneration ||
+        (Number.isFinite(retrievedMs) && retrievedMs <= checkedMs &&
+          (!rec.changed || attemptedMs <= retrievedMs)))
+    ) {
       return {
         status: "succeeded",
         attemptedAt: rec.attemptedAt,

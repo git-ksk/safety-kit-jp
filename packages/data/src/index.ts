@@ -375,11 +375,13 @@ function hasExactKeys(v: Record<string, unknown>, keys: string[]): boolean {
  * Read the manifest's update-check record, failing closed to
  * `unknown` on absence, malformed shapes, inconsistent timestamps
  * (a success before its attempt, a last success after a failure),
- * or timestamps in the future. A legacy manifest without the field
+ * timestamps in the future, or a success inconsistent with the
+ * bundled retrieval time when present. A legacy manifest without the field
  * stays readable exactly as before, as `unknown`.
  */
 export function dataUpdateCheck(
-  manifest: Pick<DataManifest, "updateCheck"> | null | undefined,
+  manifest: (Pick<DataManifest, "updateCheck"> &
+    Partial<Pick<DataManifest, "retrievedAt">>) | null | undefined,
   now: Date = new Date(),
 ): DataUpdateCheck {
   const nowMs = now instanceof Date ? now.getTime() : Number.NaN;
@@ -398,7 +400,19 @@ export function dataUpdateCheck(
   ) {
     const attemptedMs = updateCheckTimestamp(r.attemptedAt, nowMs);
     const checkedMs = updateCheckTimestamp(r.checkedAt, nowMs);
-    if (attemptedMs !== null && checkedMs !== null && checkedMs >= attemptedMs) {
+    // Keep record-only callers compatible. A full manifest binds
+    // success to its bundled generation. Legacy retrieval timestamps
+    // may omit milliseconds; strict UTC applies to the check itself.
+    const hasGeneration = manifest != null && Object.hasOwn(manifest, "retrievedAt");
+    const retrievedMs = typeof manifest?.retrievedAt === "string"
+      ? Date.parse(manifest.retrievedAt)
+      : Number.NaN;
+    if (
+      attemptedMs !== null && checkedMs !== null && checkedMs >= attemptedMs &&
+      (!hasGeneration ||
+        (Number.isFinite(retrievedMs) && retrievedMs <= checkedMs &&
+          (!r.changed || attemptedMs <= retrievedMs)))
+    ) {
       return {
         status: "succeeded",
         attemptedAt: r.attemptedAt as string,
