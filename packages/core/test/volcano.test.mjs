@@ -251,3 +251,21 @@ test("VFVO50 title/kind/area names carrying controls fail closed", () => {
     assert.throws(() => parseVolcanoBulletin(invalid), /VFVO50/);
   }
 });
+
+// Q-09 slice 89: editorial/publishing office names are single-line;
+// controls make the office unreadable and the bulletin fails closed.
+// A joint office separated by a plain space still parses.
+test("VFVO50 office names carrying controls fail closed", () => {
+  assert.equal(parseVolcanoBulletin(source.replace(
+    "<PublishingOffice>気象庁</PublishingOffice>",
+    "<PublishingOffice>気象庁 本庁</PublishingOffice>")).status, "issued");
+  for (const invalid of [
+    source.replace("<EditorialOffice>気象庁本庁</EditorialOffice>",
+      "<EditorialOffice>気象庁\n本庁</EditorialOffice>"),
+    source.replace("<PublishingOffice>気象庁</PublishingOffice>",
+      "<PublishingOffice>気象\t庁</PublishingOffice>"),
+  ]) {
+    assert.notEqual(invalid, source);
+    assert.throws(() => parseVolcanoBulletin(invalid), /VFVO50/);
+  }
+});
