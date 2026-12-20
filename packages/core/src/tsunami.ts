@@ -482,7 +482,11 @@ export function parseTsunamiBulletin(
     );
   }
   const title = scalarText(report?.Head?.Title);
-  if (!title) {
+  // Title and area/kind/city names are single-line display/identity
+  // text; XML still permits tab/newline inside them. A cancellation
+  // title carrying one is a parse error, never a presented
+  // cancellation. Headline free text is not covered here.
+  if (!title || /[\u0000-\u001f\u007f]/.test(title)) {
     return err("parse", "JMA tsunami bulletin had no Head/Title", source);
   }
   const reportDateTime = scalarText(report?.Head?.ReportDateTime);
@@ -567,7 +571,9 @@ export function parseTsunamiBulletin(
   for (const item of rawItems) {
     const areaName = text(item?.Area?.Name);
     const kindName = text(item?.Category?.Kind?.Name);
-    if (!areaName || !kindName) {
+    if (!areaName || !kindName ||
+        /[\u0000-\u001f\u007f]/.test(areaName) ||
+        /[\u0000-\u001f\u007f]/.test(kindName)) {
       return err(
         "parse",
         "JMA tsunami bulletin had an item without an area or kind name; " +
@@ -587,10 +593,19 @@ export function parseTsunamiBulletin(
     }
     seenAreas.add(areaKey);
     const kindCode = text(item?.Category?.Kind?.Code);
+    const lastKindName = text(item?.Category?.LastKind?.Name);
+    if (lastKindName !== undefined &&
+        /[\u0000-\u001f\u007f]/.test(lastKindName)) {
+      return err(
+        "parse",
+        "JMA tsunami bulletin had a last-kind name carrying display controls",
+        source,
+      );
+    }
     const cities: { name: string; code?: string }[] = [];
     for (const c of asArray(item?.Area?.City)) {
       const cityName = text(c?.Name);
-      if (!cityName) {
+      if (!cityName || /[\u0000-\u001f\u007f]/.test(cityName)) {
         return err(
           "parse",
           `JMA tsunami bulletin area ${areaName} had a City without a name; ` +
@@ -646,7 +661,7 @@ export function parseTsunamiBulletin(
       kindName,
       kindCode,
       grade: gradeFor(kindCode, kindName),
-      lastKindName: text(item?.Category?.LastKind?.Name),
+      lastKindName,
       lastKindCode: text(item?.Category?.LastKind?.Code),
       ...(fh
         ? {
