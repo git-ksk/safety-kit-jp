@@ -363,6 +363,21 @@ function updateCheckTimestamp(v: unknown, nowMs: number): number | null {
   return ms;
 }
 
+// New changed generations are written in canonical UTC. Existing
+// unchanged generations can carry older zoned ISO timestamps (e.g.
+// no milliseconds). Validate the original calendar day before parsing;
+// Date.parse alone can silently roll a nonexistent day into next month.
+function updateCheckRetrievalTime(v: unknown, changed: boolean, nowMs: number): number | null {
+  if (changed) return updateCheckTimestamp(v, nowMs);
+  if (typeof v !== "string") return null;
+  const match = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,3})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/u.exec(v);
+  if (!match || match[0] !== v) return null;
+  const day = Date.parse(match[1] + "T00:00:00.000Z");
+  if (!Number.isFinite(day) || new Date(day).toISOString().slice(0, 10) !== match[1]) return null;
+  const ms = Date.parse(v);
+  return Number.isFinite(ms) && ms <= nowMs ? ms : null;
+}
+
 function hasExactKeys(v: Record<string, unknown>, keys: string[]): boolean {
   const actual = Object.keys(v).sort();
   return (
@@ -375,11 +390,13 @@ function hasExactKeys(v: Record<string, unknown>, keys: string[]): boolean {
  * Read the manifest's update-check record, failing closed to
  * `unknown` on absence, malformed shapes, inconsistent timestamps
  * (a success before its attempt, a last success after a failure),
- * or timestamps in the future. A legacy manifest without the field
+ * timestamps in the future, or a success inconsistent with the
+ * bundled retrieval time when present. A legacy manifest without the field
  * stays readable exactly as before, as `unknown`.
  */
 export function dataUpdateCheck(
-  manifest: Pick<DataManifest, "updateCheck"> | null | undefined,
+  manifest: (Pick<DataManifest, "updateCheck"> &
+    Partial<Pick<DataManifest, "retrievedAt">>) | null | undefined,
   now: Date = new Date(),
 ): DataUpdateCheck {
   const nowMs = now instanceof Date ? now.getTime() : Number.NaN;
@@ -398,7 +415,16 @@ export function dataUpdateCheck(
   ) {
     const attemptedMs = updateCheckTimestamp(r.attemptedAt, nowMs);
     const checkedMs = updateCheckTimestamp(r.checkedAt, nowMs);
-    if (attemptedMs !== null && checkedMs !== null && checkedMs >= attemptedMs) {
+    // Keep record-only callers compatible. A full manifest binds
+    // success to its bundled generation.
+    const hasGeneration = manifest != null && Object.hasOwn(manifest, "retrievedAt");
+    const retrievedMs = updateCheckRetrievalTime(manifest?.retrievedAt, r.changed, nowMs);
+    if (
+      attemptedMs !== null && checkedMs !== null && checkedMs >= attemptedMs &&
+      (!hasGeneration ||
+        (retrievedMs !== null && retrievedMs <= checkedMs &&
+          (!r.changed || attemptedMs <= retrievedMs)))
+    ) {
       return {
         status: "succeeded",
         attemptedAt: r.attemptedAt as string,

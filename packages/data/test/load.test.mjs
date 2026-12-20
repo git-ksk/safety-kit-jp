@@ -359,11 +359,32 @@ test("dataUpdateCheck requires canonical UTC calendar timestamps", () => {
   }
 });
 
+test("dataUpdateCheck binds a success to the bundle without narrowing legacy retrieval formats", () => {
+  const now = new Date("2026-12-20T12:00:00.000Z");
+  const changed = {
+    status: "succeeded", attemptedAt: "2026-12-20T03:17:00.000Z",
+    checkedAt: "2026-12-20T03:18:00.000Z", changed: true,
+  };
+  assert.deepEqual(dataUpdateCheck({
+    retrievedAt: "2026-12-20T03:17:30.000Z", updateCheck: changed,
+  }, now), changed);
+  const unchanged = { ...changed, changed: false };
+  for (const retrievedAt of ["2026-12-19T03:00:00Z", "2026-12-19T12:00:00+09:00"]) {
+    assert.deepEqual(dataUpdateCheck({ retrievedAt, updateCheck: unchanged }, now), unchanged);
+  }
+  assert.deepEqual(dataUpdateCheck({
+    retrievedAt: "2026-12-20T03:17:30Z", updateCheck: changed,
+  }, now), { status: "unknown" });
+  assert.deepEqual(dataUpdateCheck({
+    retrievedAt: "invalid", updateCheck: changed,
+  }, now), { status: "unknown" });
+});
+
 test("loadManifest omits malformed optional checks but preserves valid shelter data", (t) => {
   const record = {
     status: "succeeded",
-    attemptedAt: "2024-02-29T03:17:00.000Z",
-    checkedAt: "2024-02-29T03:18:00.000Z",
+    attemptedAt: "2026-12-01T03:17:00.000Z",
+    checkedAt: "2026-12-01T03:18:00.000Z",
     changed: false,
   };
   const dir = dataDirWith({ "manifest.json": { ...manifest, updateCheck: record } });
@@ -372,10 +393,14 @@ test("loadManifest omits malformed optional checks but preserves valid shelter d
   assert.equal(valid.ok, true);
   assert.deepEqual(valid.data, { ...manifest, updateCheck: record });
   for (const bad of [
-    { ...record, checkedAt: "2024-02-30T03:18:00.000Z" },
-    { ...record, checkedAt: "2024-02-29T03:18:00.000" },
-    { ...record, checkedAt: "2024-02-29T03:18:00.000Z\n" },
+    { ...record, checkedAt: "2026-11-31T03:18:00.000Z" },
+    { ...record, checkedAt: "2026-12-01T03:18:00.000" },
+    { ...record, checkedAt: "2026-12-01T03:18:00.000Z\n" },
     { ...record, extra: 1 },
+    // A successful comparison of an earlier generation cannot attest this one.
+    { ...record, attemptedAt: "2026-11-30T03:17:00.000Z", checkedAt: "2026-11-30T03:18:00.000Z" },
+    // This bundle already existed before the claimed changing attempt.
+    { ...record, changed: true },
     null,
   ]) {
     writeFileSync(join(dir, "manifest.json"), JSON.stringify({ ...manifest, updateCheck: bad }));
@@ -384,6 +409,26 @@ test("loadManifest omits malformed optional checks but preserves valid shelter d
     assert.deepEqual(result.data, manifest);
     assert.equal(result.source.retrievedAt, manifest.retrievedAt);
     assert.deepEqual(dataUpdateCheck(result.data), { status: "unknown" });
+  }
+});
+
+test("calendar rollover cannot attest a bundle but does not stop reading it", (t) => {
+  const check = {
+    status: "succeeded", attemptedAt: "2026-12-01T03:17:00.000Z",
+    checkedAt: "2026-12-01T03:18:00.000Z",
+  };
+  const dir = dataDirWith({});
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const changed of [true, false]) {
+    const retrievedAt = changed ? "2026-11-31T03:17:30.000Z" : "2026-11-31T03:17:30Z";
+    writeFileSync(join(dir, "manifest.json"), JSON.stringify({
+      ...manifest, retrievedAt, updateCheck: { ...check, changed },
+    }));
+    const result = loadManifest(dir);
+    assert.equal(result.ok, true);
+    assert.equal(result.data.retrievedAt, retrievedAt);
+    assert.deepEqual(dataUpdateCheck(result.data), { status: "unknown" });
+    assert.equal(Object.hasOwn(result.data, "updateCheck"), false);
   }
 });
 

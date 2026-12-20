@@ -40,6 +40,8 @@ import {
   browseRecords,
   cacheBustingUrl,
   dataFreshness,
+  dataUpdateCheck,
+  dataUpdateCheckLabel,
   designationConditionsLabel,
   formatDistance,
   formatSchematicMapText,
@@ -205,6 +207,8 @@ async function updateOfflineReadiness() {
  * pending note instead of being overwritten by it.
  */
 let forceRefreshGeneration = 0;
+// Only a validated, applied refresh supersedes the startup display.
+let manifestDisplayRevision = 0;
 function appendShellNoteToRefreshStatus(generation, baseText) {
   const selectedCode = els.prefecture.value;
   const pendingText = `${baseText}${SHELL_CHECKING_NOTE}`;
@@ -359,9 +363,9 @@ function applyManifest(manifest, savedCopy = false) {
   const retrievedAt = manifest?.retrievedAt;
   const counts = manifest?.counts;
   const dateText =
-    typeof retrievedAt === "string" && retrievedAt !== ""
+    typeof retrievedAt === "string" && Number.isFinite(Date.parse(retrievedAt))
       ? retrievedAt.slice(0, 10)
-      : "不明（manifestに取得日がありません）";
+      : "不明（manifestに有効な取得日がありません）";
   const countsText =
     counts && Number.isInteger(counts.emergency) && Number.isInteger(counts.shelter)
       ? `（指定緊急避難場所 ${counts.emergency.toLocaleString("ja-JP")}件 / 指定避難所 ${counts.shelter.toLocaleString("ja-JP")}件）`
@@ -371,9 +375,19 @@ function applyManifest(manifest, savedCopy = false) {
   // the data actually searched. Freshness is shown from the loaded
   // prefecture file's own retrievedAt (showLoadedFreshness); until
   // data is loaded it is unknown.
+  // Q-04: the update-check record is this manifest's own record,
+  // shown apart from both the manifest retrieval date and the
+  // loaded prefecture's freshness. A missing/malformed record reads
+  // as unknown (never as success or never-run); checks after the
+  // recorded one are not knowable from this manifest.
+  const updateCheck = dataUpdateCheck({ updateCheck: manifest?.updateCheck, retrievedAt });
   els.manifestDate.textContent =
     `同梱データ manifest の取得日: ${dateText}${countsText}` +
     (savedCopy ? "（端末に保存済みの情報です。配信中の最新状態は未確認）" : "") +
+    `／避難所データの更新照合（このmanifestの記録）: ${dataUpdateCheckLabel(updateCheck)}` +
+    (updateCheck.status !== "unknown"
+      ? "（以降の照合結果はこの記録からは不明）"
+      : "") +
     "（検索に使う都道府県データの取得日は、データ読み込み後に表示します）";
 }
 
@@ -414,6 +428,7 @@ function showPrefectureFreshnessForSelection() {
 }
 
 async function loadManifest() {
+  const displayRevision = manifestDisplayRevision;
   try {
     // Prefer the v2 generation's manifest; legacy only when v2 is
     // not shipped (404) or unreachable offline with a legacy copy
@@ -426,12 +441,14 @@ async function loadManifest() {
           ? cacheBustingUrl(url, token + "-manifest") : url, { cache: "no-store" })
       : async (url) => await window.caches?.match(url, { cacheName: DATA_CACHE }) ??
           new Response(null, { status: 404 }));
-    applyManifest(manifest, !online);
+    if (displayRevision === manifestDisplayRevision) applyManifest(manifest, !online);
   } catch {
+    if (displayRevision !== manifestDisplayRevision) return;
     // Fail-closed: keep the static attribution in the HTML and say the
     // date is unknown instead of inventing one.
     els.manifestDate.textContent =
-      "同梱データ manifest の取得日: 不明（manifest.json を読み込めませんでした。オフラインで未保存の可能性があります）";
+      "同梱データ manifest の取得日: 不明（manifest.json を読み込めませんでした。オフラインで未保存の可能性があります）" +
+      "／避難所データの更新照合: 不明（manifestの照合記録を確認できません）";
   }
 }
 
@@ -788,6 +805,7 @@ async function onForceRefresh() {
       };
       showPetCoverage();
     }
+    ++manifestDisplayRevision;
     applyManifest(manifest);
     showLoadedFreshness(loaded);
     els.results.replaceChildren();
