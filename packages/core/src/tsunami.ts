@@ -681,6 +681,18 @@ export function parseTsunamiBulletin(
       const n = Number(heightValue);
       if (Number.isFinite(n) && n >= 0) numericHeight = n;
     }
+    const firstHeightCondition = text(fh?.Condition);
+    const firstHeightRevise = text(fh?.Revise);
+    const maxHeightRevise = text(mh?.Revise);
+    // Condition/description/revise wording is single-line display
+    // text; like the names/codes above, controls in an operational
+    // bulletin are an identity hold, training/test stays as before.
+    if (operational && [firstHeightCondition, firstHeightRevise, heightDescription,
+        heightCondition, maxHeightRevise].some((v) =>
+        v !== undefined && /[\u0000-\u001f\u007f]/.test(v))) {
+      return err("parse", "JMA tsunami bulletin height wording carries display controls",
+        source, "tsunami-identity-unverified");
+    }
     bulletin.items.push({
       areaName,
       areaCode,
@@ -694,8 +706,8 @@ export function parseTsunamiBulletin(
         ? {
             firstHeight: {
               arrivalTime,
-              condition: text(fh?.Condition),
-              revise: text(fh?.Revise),
+              condition: firstHeightCondition,
+              revise: firstHeightRevise,
             },
           }
         : {}),
@@ -707,7 +719,7 @@ export function parseTsunamiBulletin(
                 : {}),
               description: heightDescription,
               condition: heightCondition,
-              revise: text(mh?.Revise),
+              revise: maxHeightRevise,
             },
           }
         : {}),

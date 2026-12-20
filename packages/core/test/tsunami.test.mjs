@@ -1176,3 +1176,25 @@ test("area/kind/city codes carrying controls fail closed", () => {
     assert.equal(res.error.kind, "parse");
   }
 });
+
+// Q-09 slice 96: height condition/description/revise wording is
+// single-line display text; controls fail closed, ordinary
+// qualitative wording （巨大/ただちに津波来襲と予測） unchanged.
+test("height wording carrying controls fails closed", () => {
+  const xml = bulletinXml({ items: ACTIVE_ITEMS });
+  const ok = parseTsunamiBulletin(xml, BULLETIN_URL);
+  assert.equal(ok.ok, true);
+  assert.equal(ok.data.items[0].firstHeight.condition, "ただちに津波来襲と予測");
+  assert.equal(ok.data.items[0].maxHeight.description, "巨大");
+  for (const bad of [
+    xml.replace("<Condition>ただちに津波来襲と予測</Condition>",
+      "<Condition>ただちに\n津波来襲と予測</Condition>"),
+    xml.replace('description="巨大"', 'description="巨&#x9;大"'),
+    xml.replace("<FirstHeight><Condition>",
+      "<FirstHeight><Revise>上\t方修正</Revise><Condition>"),
+  ]) {
+    const res = parseTsunamiBulletin(bad, BULLETIN_URL);
+    assert.equal(res.ok, false);
+    assert.equal(res.error.kind, "parse");
+  }
+});
