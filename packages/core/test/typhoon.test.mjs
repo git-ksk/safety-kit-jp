@@ -372,15 +372,27 @@ test("getTyphoons: cancellation is its own state; training skipped", async () =>
   assert.equal(cancelled.data.orderExclusions[0].eventId, "TC2608");
   assert.equal(cancelled.data.typhoons.length, 0);
 
-  const training = await getTyphoons({
-    feedUrl: FEED_URL,
-    fetchFn: fetchFor(feedXml([{ updated: report, link: url60 }]), {
-      [url60]: bulletinXml({ reportDateTime: report, status: "訓練" }),
-    }),
-  });
-  assert.equal(training.ok, true);
-  assert.equal(training.data.state, "no-bulletin-in-feed");
-  assert.equal(training.data.skippedNonOperational, 1);
+  for (const status of ["訓練", "試験"]) {
+    const simulated = bulletinXml({
+      reportDateTime: report, status, infos: analysisInfo({ name: "MORA&#9;KOT" }),
+    }).replace("<Title>台風解析・予報情報</Title>", "<Title>台風解析\t・予報情報</Title>");
+    const training = await getTyphoons({
+      feedUrl: FEED_URL,
+      fetchFn: fetchFor(feedXml([{ updated: report, link: url60 }]), { [url60]: simulated }),
+    });
+    assert.equal(training.ok, true);
+    assert.equal(training.data.state, "no-bulletin-in-feed");
+    assert.equal(training.data.skippedNonOperational, 1);
+    const mixed = await getTyphoons({
+      feedUrl: FEED_URL,
+      fetchFn: fetchFor(feedXml([{ updated: report, link: url60 }, { updated: report, link: url61 }]), {
+        [url60]: simulated, [url61]: bulletinXml({ reportDateTime: report }),
+      }),
+    });
+    assert.equal(mixed.ok, true);
+    assert.equal(mixed.data.skippedNonOperational, 1);
+    assert.deepEqual(mixed.data.typhoons.map((item) => item.name), ["MORAKOT"]);
+  }
 });
 
 test("official full-width forecast labels parse without relaxing other types", () => {
@@ -787,5 +799,6 @@ test("parseTyphoonBulletin: title/name controls fail closed", () => {
     const res = parseTyphoonBulletin(xml, url60);
     assert.equal(res.ok, false);
     assert.equal(res.error.kind, "parse");
+    assert.equal(res.error.code, "typhoon-identity-unverified");
   }
 });

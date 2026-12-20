@@ -521,8 +521,9 @@ export function parseTyphoonBulletin(
   // text; XML still permits tab/newline inside them. A cancellation
   // carrying one fails with the same identity hold as a missing
   // title, never as a presented cancellation.
-  if (!title || /[\u0000-\u001f\u007f]/.test(title)) {
-    return fail("JMA typhoon bulletin needs one scalar Head/Title", identityHold);
+  if (!title) return fail("JMA typhoon bulletin needs one scalar Head/Title", identityHold);
+  if (operational && /[\u0000-\u001f\u007f]/.test(title)) {
+    return fail("JMA typhoon bulletin title carries display controls", identityHold);
   }
   const reportDateTime = scalarText(report?.Head?.ReportDateTime);
   if (!parseableDate(reportDateTime)) {
@@ -624,9 +625,9 @@ export function parseTyphoonBulletin(
       bulletin.name = text(namePart?.Name);
       bulletin.nameKana = text(namePart?.NameKana);
       bulletin.number = text(namePart?.Number);
-      if ([bulletin.name, bulletin.nameKana, bulletin.number].some(
+      if (operational && [bulletin.name, bulletin.nameKana, bulletin.number].some(
         (v) => v !== undefined && /[\u0000-\u001f\u007f]/.test(v))) {
-        return fail("JMA typhoon bulletin name part carries display controls");
+        return fail("JMA typhoon bulletin name part carries display controls", identityHold);
       }
       bulletin.remark = text(namePart?.Remark);
       bulletin.ended =

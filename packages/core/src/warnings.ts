@@ -639,6 +639,7 @@ const NO_WARNINGS_STATUS = "発表警報・注意報はなし";
 
 const ACTIVE_WARNING_STATUSES = new Set(["発表", "継続"]);
 const CLEARED_WARNING_STATUS = "解除";
+const invalidWarningDisplayName = Symbol("invalid warning display name");
 
 /**
  * Parse one complete block. Every item must describe a named area and
@@ -665,7 +666,7 @@ const CLEARED_WARNING_STATUS = "解除";
 function parseWarningBlock(
   block: any,
   granularity: WarningGranularity,
-): { warnings: WarningItem[]; areas: WarningArea[] } | null {
+): { warnings: WarningItem[]; areas: WarningArea[] } | typeof invalidWarningDisplayName | null {
   const warnings: WarningItem[] = [];
   const areas: WarningArea[] = [];
   const areaState = new Map<
@@ -686,8 +687,8 @@ function parseWarningBlock(
     // still permits tab/newline inside them, so a name carrying one
     // makes the block malformed (forecast block: parse error;
     // municipality block: degrades to unavailable, as before).
-    if (!areaName || kinds.length === 0 ||
-        /[\u0000-\u001f\u007f]/.test(areaName)) return null;
+    if (areaName && /[\u0000-\u001f\u007f]/.test(areaName)) return invalidWarningDisplayName;
+    if (!areaName || kinds.length === 0) return null;
     const areaCode = text(item?.Area?.Code);
     if (areaCode !== undefined) {
       const knownName = nameByCode.get(areaCode);
@@ -710,7 +711,7 @@ function parseWarningBlock(
     for (const kind of kinds) {
       const kindName = text(kind?.Name);
       if (kindName !== undefined &&
-          /[\u0000-\u001f\u007f]/.test(kindName)) return null;
+          /[\u0000-\u001f\u007f]/.test(kindName)) return invalidWarningDisplayName;
       const kindCode = text(kind?.Code);
       const status = text(kind?.Status);
       const announcedAt = text(kind?.DateTime);
@@ -1057,6 +1058,12 @@ export function parseWarningBulletin(
   }
 
   const forecast = parseWarningBlock(forecastBlocks[0], "forecast-area");
+  if (forecast === invalidWarningDisplayName) {
+    // This is a newly unreadable operational bulletin, not an outage.
+    // The watcher must not let an earlier bulletin release a warning.
+    return err("parse", "JMA forecast-area name or kind name carries display controls",
+      source, "warnings-identity-unverified");
+  }
   if (!forecast || forecast.areas.length === 0) {
     // A real aggregated bulletin always names every forecast area,
     // including all-clear ones. Zero areas means a corrupt/truncated
@@ -1089,7 +1096,7 @@ export function parseWarningBulletin(
       municipalityBlocks[0],
       "municipality",
     );
-    if (!municipality || municipality.areas.length === 0) {
+    if (!municipality || municipality === invalidWarningDisplayName || municipality.areas.length === 0) {
       // A present-but-empty municipality block is corrupt, not a
       // nationwide municipality-level all-clear; degrade the same
       // way instead of failing forecast-area consumers.

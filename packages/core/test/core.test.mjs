@@ -2181,6 +2181,7 @@ test("parseWarningBulletin: area/kind name controls fail closed", () => {
     const res = parseWarningBulletin(xml, url);
     assert.equal(res.ok, false);
     assert.equal(res.error.kind, "parse");
+    assert.equal(res.error.code, "warnings-identity-unverified");
   }
   const degraded = parseWarningBulletin(
     BULLETIN_XML.replace("</Body>",

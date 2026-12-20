@@ -690,8 +690,12 @@ test("B3: synthetic training/test metadata cannot mask an operational warning", 
   const items = mkItem("宮城県", "220", "津波警報", "51");
   const warning = bulletinXml({ items });
   for (const status of ["訓練", "試験"]) {
-    const simulated = bulletinXml({ status, infoType: "訂正", eventId: "simulation", items })
-      .replace("<Serial></Serial>", "<Serial>1</Serial>");
+    // New display checks must not prevent a recognized drill or test
+    // from being skipped, even when compared at the same epoch.
+    const simulated = bulletinXml({
+      status, infoType: "訂正", eventId: "simulation", title: "津波\t訓練",
+      items: items.replace("<Name>宮城県</Name>", "<Name>宮城&#10;県</Name>"),
+    }).replace("<Serial></Serial>", "<Serial>1</Serial>");
     const alone = await getTsunami({
       feedUrl: FEED_URL,
       fetchFn: fetchFor(sameTimeFeed([sameTimeUrl(0)]), { [sameTimeUrl(0)]: simulated }),
@@ -1136,5 +1140,6 @@ test("parseTsunamiBulletin: title/name controls fail closed", () => {
     const res = parseTsunamiBulletin(xml, BULLETIN_URL);
     assert.equal(res.ok, false);
     assert.equal(res.error.kind, "parse");
+    assert.equal(res.error.code, "tsunami-identity-unverified");
   }
 });

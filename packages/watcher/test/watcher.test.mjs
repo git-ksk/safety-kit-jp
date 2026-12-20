@@ -9036,6 +9036,8 @@ test("Q-01/Q-09: unverified bulletin content cannot release a pending clearance 
     xml.replace("<Status>発表警報・注意報はなし</Status>",
       '<eb:Status xmlns:eb="http://xml.kishou.go.jp/jmaxml1/elementBasis1/">発表警報・注意報はなし</eb:Status>'),
     xml.replace("<Status>発表警報・注意報はなし</Status>", "<Status>&#0;</Status>"),
+    xml.replace("<Name>上川地方</Name>", "<Name>上川&#9;地方</Name>"),
+    xml.replace(/<Kind>\s*<Name>風雪注意報<\/Name>/, "<Kind><Name>風雪&#10;注意報</Name>"),
   ];
   for (const malformed of cases) {
     const { sink, delivered, kanagawa, state } = await b2QueuedClear();
@@ -9768,6 +9770,43 @@ test("Q-09: malformed tsunami display text isolates the source and conservativel
   assert.match(accepted.events[0].title, /解除: 津波警報・注意報/);
   assert.match(accepted.events[0].body, /解除しました\r\n\t補足/);
   assert.equal((await saveStateFile(path, accepted.nextState)).ok, true);
+});
+
+test("Q-09: unreadable operational tsunami names fence a stale clearance across restart", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "skj-tsunami-names-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "state.json");
+  const { sink, delivered } = b2Sink();
+  const initial = await b2TsunamiCycle(null, sink, b2TsunamiActive("10"), "01");
+  const xml = await readFile(new URL(
+    "../../core/test/fixtures/tsunami-vtse41-20250730-warning.xml", import.meta.url,
+  ), "utf8");
+  const malformed = xml.replace("<Name>宮城県</Name>", "<Name>宮城&#9;県</Name>");
+  assert.notEqual(malformed, xml);
+  const feedUrl = "https://example.invalid/eqvol_l.xml";
+  const bulletinUrl = "https://example.invalid/20250730235400_0_VTSE41_010000.xml";
+  const fetched = await getTsunami({
+    feedUrl,
+    fetchFn: async (url) => {
+      if (url === feedUrl) return new Response(
+        '<feed><entry><title>津波警報・注意報・予報</title>' +
+        '<updated>2025-07-30T23:54:00Z</updated><link href="' + bulletinUrl + '"/></entry></feed>',
+      );
+      assert.equal(url, bulletinUrl);
+      return new Response(malformed);
+    },
+  });
+  assert.equal(fetched.error?.code, "tsunami-identity-unverified");
+  const rejected = await b2TsunamiCycle(initial.nextState, sink, async () => fetched, "03");
+  assert.deepEqual(rejected.failedSources, ["tsunami"]);
+  assert.equal(rejected.nextState.tsunamiUnknownOrderObservedAt, "2026-12-15T03:05:00.000Z");
+  assert.equal((await saveStateFile(path, rejected.nextState)).ok, true);
+  const restored = await loadStateFile(path);
+  assert.equal(restored.ok, true);
+  const olderClear = await b2TsunamiCycle(restored.data, sink, stampedTsunami(b2TsunamiCleared("11")), "04");
+  assert.equal(olderClear.tsunamiState, undefined);
+  assert.deepEqual(olderClear.events, []);
+  assert.deepEqual(delivered, []);
 });
 
 test("Q-09: previously well-shaped tsunami attribution can hold an older clear without being exposed", async (t) => {
@@ -10875,6 +10914,20 @@ test("typhoon: rejected operational identity fences an older end across restart"
     typhoonsData([b2EndedBulletin()]), b2TyphoonAt(2));
   assert.deepEqual(oldEndAfterStatus.events, []);
   assert.equal(oldEndAfterStatus.nextState.typhoons["tc:TC2610"].ended, false);
+  const activeXml = await readFile(new URL(
+    "../../core/test/fixtures/typhoon-vptw60-20261024-active.xml", import.meta.url,
+  ), "utf8");
+  served = activeXml.replace("<Name>CHAMPI</Name>", "<Name>CHAM&#9;PI</Name>");
+  assert.notEqual(served, activeXml);
+  const badName = await b2TyphoonCycle(baseline.nextState, sink, null, b2TyphoonAt(1), allFail);
+  assert.match(badName.errors.join("\n"), /name part carries display controls/);
+  const restoredName = parseState(serializeState(badName.nextState));
+  assert.equal(restoredName.ok, true);
+  assert.equal(restoredName.data.typhoonUnknownOrderObservedAt, b2TyphoonAt(1).toISOString());
+  const oldEndAfterName = await b2TyphoonCycle(restoredName.data, sink,
+    typhoonsData([b2EndedBulletin()]), b2TyphoonAt(2));
+  assert.deepEqual(oldEndAfterName.events, []);
+  assert.equal(oldEndAfterName.nextState.typhoons["tc:TC2610"].ended, false);
   const other = typhoonBulletin({ eventId: "TC2611", number: "2611",
     reportDateTime: "2026-12-11T04:03:00+09:00" });
   const replay = await b2TyphoonCycle(restarted.data, sink,
