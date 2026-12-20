@@ -47,6 +47,7 @@ test("reject incomplete, duplicates, unknown flags, HTML and invalid quoting", (
   assert.throws(()=>parse(fixture.replace("架空区域0","架空区域0\u180e"),...args),/Invalid archive text/);
   assert.throws(()=>parse(fixture.replace("架空区域0","架空区域0\u0600"),...args),/Invalid archive text/);
   assert.throws(()=>parse(fixture.replace("架空区域0","架空区域0\u2065"),...args),/Invalid archive text/);
+  assert.throws(()=>parse(fixture.replace("架空区域0","架空区域0\ufdd0"),...args),/Invalid archive text/);
   // Interior FEFF rejects; the leading-BOM case above still parses.
   assert.throws(()=>parse(fixture.replace("架空区域0","架空区域0\ufeff"),...args),/Invalid archive text/);
 });
