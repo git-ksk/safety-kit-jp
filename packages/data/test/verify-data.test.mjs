@@ -233,6 +233,51 @@ test("independent CSV parser handles quotes, CRLF and truncation", () => {
   assert.deepEqual(parseCsvForVerify('a,b\n1,"体育館\t別館"\n'), [["a", "b"], ["1", "体育館\t別館"]]);
 });
 
+test("the independent verifier's actual report records only a changed successful bundle", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "gsi-record-update-check-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { manifest, files } = makeGeneration();
+  const manifestPath = join(dir, "manifest.json");
+  const reportPath = join(dir, "report.json");
+  const before = JSON.stringify(manifest);
+  for (const [code, file] of files) writeFileSync(join(dir, `${code}.json`), JSON.stringify(file));
+  writeFileSync(manifestPath, before);
+  const emergency = join(dir, "emergency.csv");
+  const shelter = join(dir, "shelter.csv");
+  writeFileSync(emergency, emergencyCsv);
+  writeFileSync(shelter, shelterCsv);
+  const script = (name) => fileURLToPath(new URL("../scripts/" + name, import.meta.url));
+  const verify = () => spawnSync(process.execPath, [
+    script("verify-data.mjs"), "--emergency", emergency, "--shelter", shelter,
+    "--data-dir", dir, "--json-out", reportPath,
+  ], { encoding: "utf8" });
+  const attemptedAt = manifest.retrievedAt;
+  const record = (changed) => spawnSync(process.execPath, [
+    script("record-update-check.mjs"), manifestPath, reportPath, attemptedAt, String(changed),
+  ], { encoding: "utf8" });
+
+  const verified = verify();
+  assert.equal(verified.status, 0, verified.stderr);
+  const noDiff = record(false);
+  assert.equal(noDiff.status, 0, noDiff.stderr);
+  assert.equal(readFileSync(manifestPath, "utf8"), before);
+  const changed = record(true);
+  assert.equal(changed.status, 0, changed.stderr);
+  const stamped = readFileSync(manifestPath, "utf8");
+  const { verifiedAt } = JSON.parse(readFileSync(reportPath, "utf8"));
+  assert.deepEqual(JSON.parse(stamped), {
+    ...manifest, updateCheck: { status: "succeeded", attemptedAt, checkedAt: verifiedAt, changed: true },
+  });
+  // Independently verify the failure path with a corrupt prefecture.
+  writeFileSync(join(dir, "01.json"), "{}");
+  const mismatch = verify();
+  assert.equal(mismatch.status, 1, mismatch.stderr);
+  const rejected = record(true);
+  assert.equal(rejected.status, 1, rejected.stderr);
+  assert.match(rejected.stderr, /no successful independent verification/);
+  assert.equal(readFileSync(manifestPath, "utf8"), stamped);
+});
+
 test("verify-data CLI catches unexpected prefecture files and malformed source bytes", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "gsi-verify-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

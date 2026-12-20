@@ -647,17 +647,25 @@ export function validateSanity({ emergency, shelter, prefectureCounts, existingM
   return { counts, deltas, lines };
 }
 
-/** Manifest copy without the retrieval timestamp, for change detection. */
+/**
+ * Manifest copy without the volatile timestamps, for change detection:
+ * retrievedAt (when this generation was fetched) and updateCheck (when
+ * the source was last compared, Q-04) describe the check, not the data.
+ * Ignoring updateCheck matters once a written generation carries one:
+ * otherwise every later no-diff check would look like a data change
+ * merely because its check record is newer.
+ */
 export function stripRetrievedAt(manifest) {
   if (!manifest) return null;
-  const { retrievedAt, ...rest } = manifest;
+  const { retrievedAt, updateCheck, ...rest } = manifest;
   return rest;
 }
 
 /**
- * True when two manifests describe the same data. retrievedAt is ignored
- * so re-running the updater against unchanged upstream data is a no-op
- * instead of producing a timestamp-only diff every time.
+ * True when two manifests describe the same data. retrievedAt and
+ * updateCheck are ignored so re-running the updater against unchanged
+ * upstream data is a no-op instead of producing a timestamp-only diff
+ * every time.
  */
 export function manifestsEqualIgnoringRetrievedAt(a, b) {
   if (!a || !b) return false;

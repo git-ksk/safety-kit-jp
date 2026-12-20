@@ -1208,8 +1208,13 @@ export async function main(
         `データ取得日: ${manifest.retrievedAt}` +
           (freshness ? `（${freshness.ageDays}日前）` : "（経過日数不明）"),
       );
+      const updateCheck = dataUpdateCheck(manifest);
+      const updateLabel = dataUpdateCheckLabel(updateCheck);
       console.log(
-        `避難所データの更新照合: ${dataUpdateCheckLabel(dataUpdateCheck(manifest))}`,
+        `避難所データの更新照合: ${updateCheck.status === "succeeded"
+          ? `同梱版の照合成功: ${updateCheck.checkedAt}${updateCheck.changed ? "（差分あり）" : "（差分なし）"}` +
+            `／試行: ${updateCheck.attemptedAt}（以降の照合結果は同梱版からは不明）`
+          : updateLabel}`,
       );
       if (freshness?.stale) {
         console.log(

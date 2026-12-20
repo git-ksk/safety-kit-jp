@@ -122,7 +122,7 @@ export interface DataManifest {
    */
   rowFormatVersion?: number;
   /**
-   * Record of the last update check (Q-04), kept separate from
+   * Record of an update check saved with this bundle (Q-04), separate from
    * `retrievedAt`: a check that finds no diff must not rewrite the
    * bundled data's retrieval date, and a failed or never-run check
    * must not read as a successful one. Absent in legacy manifests;
@@ -325,8 +325,8 @@ export function dataFreshness(
 
 /**
  * Stored record of one update check against the official source.
- * `attemptedAt` is when the update was last tried, `checkedAt` when
- * a comparison last succeeded (with or without a diff), and
+ * `attemptedAt` is when that attempt began, `checkedAt` when
+ * that comparison succeeded (with or without a diff), and
  * `lastSucceededAt` preserves the previous success across a failure.
  * None of these is the bundled data's `retrievedAt`. Timestamps use
  * the four-digit-year UTC format from Date.toISOString(), including

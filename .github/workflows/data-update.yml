@@ -60,6 +60,7 @@ jobs:
         shell: bash
         run: |
           cp packages/data/data/manifest.json /tmp/old-manifest.json
+          node -p "new Date().toISOString()" > /tmp/update-data-attempted-at.txt
           # Save the exact CSV bytes of this retrieval: the verify
           # step below must reconcile against the same generation,
           # never a second download that could differ.
@@ -88,7 +89,17 @@ jobs:
         id: diff
         run: |
           data_status="$(git status --porcelain -- packages/data/data)" || exit 1
-          if [ -z "$data_status" ]; then
+          changed=false
+          if [ -n "$data_status" ]; then
+            changed=true
+          fi
+          # Use the verifier's result, not the conversion time. Validate
+          # before reporting success even for a no-diff check; its
+          # published manifest must stay byte-identical.
+          node packages/data/scripts/record-update-check.mjs \
+            packages/data/data/manifest.json /tmp/verify-data-report.json \
+            "$(cat /tmp/update-data-attempted-at.txt)" "$changed" || exit 1
+          if [ "$changed" = false ]; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
             echo "Verification against this retrieval succeeded; no bundled-data changes were produced. The bundled retrievedAt was not rewritten to the check time." >> "$GITHUB_STEP_SUMMARY"
             echo "Scope: GSI emergency/shelter CSVs for 47 prefectures; the pet overlay is not covered by this check." >> "$GITHUB_STEP_SUMMARY"

@@ -57,7 +57,27 @@ const parse = (text, name) => {
   require(value && typeof value === "object" && !Array.isArray(value), "Invalid JSON object " + name);
   return value;
 };
-const strip = ({ retrievedAt, ...rest }) => rest;
+// Only the manifest carries an update-check record. Legacy data-update
+// PRs may omit it. A present record must attest a successful check of a
+// changed bundle; differences in its timestamps alone do not stale it.
+const stripManifest = ({ retrievedAt, updateCheck, ...rest }) => rest;
+const stripPrefecture = ({ retrievedAt, ...rest }) => rest;
+const canonical = (value) =>
+  typeof value === "string" &&
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(value) &&
+  Number.isFinite(Date.parse(value)) &&
+  new Date(Date.parse(value)).toISOString() === value;
+const validUpdateCheck = (m) => {
+  if (!Object.hasOwn(m, "updateCheck")) return true;
+  const record = m.updateCheck;
+  return record !== null && typeof record === "object" &&
+    isDeepStrictEqual(Object.keys(record).sort(), ["attemptedAt", "changed", "checkedAt", "status"]) &&
+    record.status === "succeeded" && record.changed === true &&
+    canonical(record.attemptedAt) && canonical(record.checkedAt) &&
+    Date.parse(record.attemptedAt) <= Date.parse(m.retrievedAt) &&
+    Date.parse(m.retrievedAt) <= Date.parse(record.checkedAt) &&
+    Date.parse(record.checkedAt) <= Date.now();
+};
 try {
   require(/^[a-f0-9]{40}$/.test(oid ?? ""), "Invalid existing PR revision");
   const previousNames = git("ls-tree", "-rz", "--name-only", oid, "--", dir)
@@ -72,7 +92,9 @@ try {
   };
   const a = manifest(previous);
   const b = manifest(next);
-  let same = isDeepStrictEqual(previousNames, nextNames) && isDeepStrictEqual(strip(a), strip(b));
+  let same = validUpdateCheck(a) && validUpdateCheck(b) &&
+    isDeepStrictEqual(previousNames, nextNames) &&
+    isDeepStrictEqual(stripManifest(a), stripManifest(b));
   for (const name of expected.slice(1)) {
     const code = name.slice(0, 2);
     const compareFile = (read, m, legacyAllowed) => {
@@ -81,7 +103,7 @@ try {
       require((f.rowFormatVersion ?? 1) === (m.rowFormatVersion ?? 1), "Row format mismatch " + name);
       require((legacyAllowed && !Object.hasOwn(f, "retrievedAt") && (m.rowFormatVersion ?? 1) === 1)
         || (typeof f.retrievedAt === "string" && Date.parse(f.retrievedAt) === Date.parse(m.retrievedAt)), "Generation mismatch " + name);
-      return strip(f);
+      return stripPrefecture(f);
     };
     const old = compareFile(previous, a, true);
     const fresh = compareFile(next, b, false);

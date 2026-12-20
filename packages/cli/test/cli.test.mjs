@@ -83,7 +83,7 @@ function run(args, options = {}) {
     SAFETY_KIT_JP_SLACK_WEBHOOK_URL: "",
     ...options.env,
   };
-  const nodeArgs = [];
+  const nodeArgs = (options.preloads ?? []).flatMap((path) => ["--import", path]);
   if (options.scenario) {
     nodeArgs.push("--import", mockFetch);
     env.SKJ_CLI_TEST_SCENARIO = options.scenario;
@@ -358,6 +358,38 @@ test("shelters prints nearest hits in distance order with attribution", () => {
   assert.match(r.stdout, /避難所データの更新照合: /);
   assert.match(r.stdout, /不明・未表示は同行不可を意味しません/);
   assert.match(r.stdout, /各市町村にご確認ください/);
+});
+
+test("shelters qualifies a persisted check as belonging to the bundled version", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "skj-cli-check-snapshot-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(here, "../../data/data/manifest.json");
+  const preload = join(dir, "manifest.mjs");
+  const updateCheck = {
+    status: "succeeded", attemptedAt: "2026-12-15T01:00:00.000Z",
+    checkedAt: "2026-12-15T01:00:02.000Z", changed: true,
+  };
+  const fixture = join(dir, "manifest.json");
+  const originalManifest = JSON.parse(readFileSync(path, "utf8"));
+  writeFileSync(fixture, JSON.stringify({ ...originalManifest, updateCheck }));
+  writeFileSync(preload, [
+    'import fs from "node:fs";',
+    'import { syncBuiltinESMExports } from "node:module";',
+    'const open = fs.openSync;',
+    'fs.openSync = (path, ...args) => open(path === ' + JSON.stringify(path) +
+      ' ? ' + JSON.stringify(fixture) + ' : path, ...args);',
+    'syncBuiltinESMExports();',
+  ].join("\n"));
+  const opts = { preloads: [preload] };
+  const args = ["shelters", ...YOKOHAMA, "--limit", "1"];
+  const text = run(args, opts);
+  assert.equal(text.status, 0, text.stderr);
+  assert.match(text.stdout, /避難所データの更新照合: 同梱版の照合成功: 2026-12-15T01:00:02/);
+  assert.match(text.stdout, /以降の照合結果は同梱版からは不明/);
+  assert.doesNotMatch(text.stdout, /最終照合成功|最終更新試行/);
+  const json = run([...args, "--json"], opts);
+  assert.equal(json.status, 0, json.stderr);
+  assert.deepEqual(JSON.parse(json.stdout).data.manifest.updateCheck, updateCheck);
 });
 
 test("shelters --type filters to emergency sites for that disaster", () => {
