@@ -55,6 +55,7 @@ jobs:
         run: npm ci
 
       - name: Download and convert latest GSI data
+        id: download
         # An explicit bash shell enables pipefail: tee must not hide
         # a download or conversion failure from the following steps.
         shell: bash
@@ -67,6 +68,7 @@ jobs:
           npm run update-data -- --csv-out-dir /tmp/gsi-source-csv 2>&1 | tee /tmp/update-data.log
 
       - name: Verify generated data against source CSVs
+        id: verify
         # Independent second implementation (verify-data.mjs shares
         # no code with the converter): 47 prefectures x kind counts,
         # row multisets including duplicates, condition-column
@@ -80,6 +82,10 @@ jobs:
             --emergency /tmp/gsi-source-csv/mergeFromCity_2.csv \
             --shelter /tmp/gsi-source-csv/mergeFromCity_1.csv \
             --json-out /tmp/verify-data-report.json 2>&1 | tee /tmp/verify-data.log
+
+      - name: Summarize independent verification
+        shell: bash
+        run: |
           {
             echo "Independent verification against the same retrieval:"
             grep -E '^(verify-data:|condition non-blank|csv sha256|データ取得日|照合時刻)' /tmp/verify-data.log
@@ -111,6 +117,46 @@ jobs:
             echo "GSI data changed:" >> "$GITHUB_STEP_SUMMARY"
             git diff --stat -- packages/data/data >> "$GITHUB_STEP_SUMMARY" || true
           fi
+
+      - name: Summarize unsuccessful update-check run
+        # This run summary cannot change the verifier result or the
+        # published data. A checkout/setup failure is not a check.
+        if: failure()
+        shell: bash
+        env:
+          DOWNLOAD_OUTCOME: ${{ steps.download.outcome }}
+          VERIFY_OUTCOME: ${{ steps.verify.outcome }}
+        run: |
+          attempt="$(cat /tmp/update-data-attempted-at.txt 2>/dev/null || true)"
+          valid_attempt=false
+          if [ "$DOWNLOAD_OUTCOME" != skipped ] && [[ "$attempt" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$ ]]; then
+            valid_attempt=true
+          fi
+          {
+            if [ "$VERIFY_OUTCOME" = success ]; then
+              echo "Independent verification succeeded; post-verification processing FAILED. Recording the check did not complete."
+            elif [ "$VERIFY_OUTCOME" = failure ] && [ "$DOWNLOAD_OUTCOME" = success ]; then
+              echo "Independent verification step FAILED; no verification success was established."
+            elif [ "$DOWNLOAD_OUTCOME" = failure ] && [ "$valid_attempt" = true ]; then
+              echo "Download or conversion FAILED; independent verification was not run."
+            elif [ "$DOWNLOAD_OUTCOME" = success ]; then
+              echo "Download and conversion completed; independent verification did not complete."
+            else
+              echo "Update check was not attempted; no start time was recorded."
+            fi
+            if [ "$valid_attempt" = true ]; then
+              echo "Attempt started at: $attempt"
+            fi
+            if [ -f /tmp/old-manifest.json ]; then
+              retrieved_at="$(jq -r '.retrievedAt // "unknown"' /tmp/old-manifest.json 2>/dev/null || true)"
+              if [[ ! "$retrieved_at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{3})?Z$ ]]; then
+                retrieved_at=unknown
+              fi
+              echo "Bundled data retrievedAt (before this run): $retrieved_at"
+            fi
+            echo "No published data was updated. This run does not show the published data is current."
+            echo "Scope: GSI emergency/shelter CSVs for 47 prefectures; the pet overlay is not covered by this check."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build and test with updated data
         if: steps.diff.outputs.changed == 'true'

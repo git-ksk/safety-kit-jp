@@ -7,7 +7,9 @@
 // Keep in sync with the cache constants in logic.js (a test asserts
 // this; a classic service worker cannot import the ES module).
 const CACHE_PREFIX = "safety-kit-jp-";
-const SHELL_CACHE = "safety-kit-jp-shell-v74";
+// Every changed shell needs a new version. An older worker may still
+// be serving the cache for its own version during install.
+const SHELL_CACHE = "safety-kit-jp-shell-v77";
 const DATA_CACHE = "safety-kit-jp-data-v1";
 
 const SHELL_FILES = [
@@ -213,33 +215,54 @@ async function readShell(url) {
 
 self.addEventListener("install", (event) => {
   event.waitUntil((async () => {
+    // A same-name cache may belong to the active worker (or be left
+    // after a hard interruption). Ownership is unknown in both cases.
+    const refuseCollision = async () => {
+      if (await caches.has(SHELL_CACHE)) {
+        throw new Error("App shell cache already exists; use a new shell version");
+      }
+    };
+    await refuseCollision();
     const responses = await Promise.all(SHELL_URLS.map(readShell));
+    await refuseCollision();
     const cache = await caches.open(SHELL_CACHE);
-    await Promise.all(SHELL_URLS.map((url, i) => cache.put(url, responses[i])));
-    await self.skipWaiting();
+    try {
+      for (let i = 0; i < SHELL_URLS.length; i++) {
+        await cache.put(SHELL_URLS[i], responses[i]);
+      }
+      await self.skipWaiting();
+    } catch (error) {
+      // Delete only this install's candidate. Even if cleanup fails,
+      // the old worker never reads this distinct version's cache.
+      await caches.delete(SHELL_CACHE).catch(() => undefined);
+      throw error;
+    }
   })());
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(
-    caches
-      .keys()
-      .then((keys) =>
-        Promise.all(
-          keys
-            // Only this app's own stale caches. Never delete other
-            // apps' caches that share this origin.
-            .filter(
-              (key) =>
-                key.startsWith(CACHE_PREFIX) &&
-                key !== SHELL_CACHE &&
-                key !== DATA_CACHE,
-            )
-            .map((key) => caches.delete(key)),
-        ),
-      )
-      .then(() => self.clients.claim()),
-  );
+  event.waitUntil((async () => {
+    // Stale-cache cleanup is best effort: a storage failure here
+    // must not block activation or clients.claim(), and must never
+    // widen into deleting the current shell or saved data. Leftover
+    // stale caches are retried on the next activation.
+    try {
+      const keys = await caches.keys();
+      await Promise.all(
+        keys
+          // Only this app's own stale caches. Never delete other
+          // apps' caches that share this origin.
+          .filter(
+            (key) =>
+              key.startsWith(CACHE_PREFIX) &&
+              key !== SHELL_CACHE &&
+              key !== DATA_CACHE,
+          )
+          .map((key) => caches.delete(key).catch(() => undefined)),
+      );
+    } catch { /* cleanup deferred; activation continues */ }
+    await self.clients.claim();
+  })());
 });
 
 self.addEventListener("fetch", (event) => {
