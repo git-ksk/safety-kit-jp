@@ -1254,7 +1254,18 @@ test("tsunami clocks normalize only valid XML edge padding", () => {
     assert.deepEqual(result.data, clean.data);
     assert.equal(result.source.publishedAt, clean.source.publishedAt);
   }
+  for (const endOfDay of ["2026-12-10T24:00:00Z", "2026-12-10T24:00:00.000+09:00"]) {
+    const bare = parseTsunamiBulletin(xml.replace(
+      "2026-12-10T09:00:00+09:00</ValidDateTime>", endOfDay + "</ValidDateTime>"), BULLETIN_URL);
+    const padded = parseTsunamiBulletin(xml.replace("2026-12-10T09:00:00+09:00</ValidDateTime>",
+      "&#9;" + endOfDay + "&#13;</ValidDateTime>"), BULLETIN_URL);
+    assert.equal(bare.ok, true);
+    assert.equal(padded.ok, true);
+    assert.equal(padded.data.validDateTime, endOfDay);
+    assert.deepEqual(padded.data, bare.data);
+  }
   for (const malformed of ["&#9;&#10;", "&#9;12/10/2026&#10;",
+    "&#9;2026-12-10T24:00:01Z&#10;", "&#9;2026-12-10T24:00:00.000001Z&#10;",
     "&#9;2026-02-30T09:00:00+09:00&#10;",
     "&#9;2026-12-10&#9;09:00:00&#10;"]) {
     const bad = parseTsunamiBulletin(xml.replace(
