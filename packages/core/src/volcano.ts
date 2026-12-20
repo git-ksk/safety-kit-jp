@@ -42,7 +42,14 @@ function record(value: unknown): Record<string, unknown> {
 }
 
 function string(value: unknown, pattern?: RegExp): string {
-  if (typeof value !== "string" || !value.trim() || (pattern && !pattern.test(value))) throw new Error("Invalid VFVO50 text");
+  // Every adopted VFVO50 text (title, kind/area names, codes, times)
+  // is single-line. XML still permits tab/newline inside them, and a
+  // name carrying one would break display lines and identity keys
+  // downstream, so fail closed. Official spacing inside the title
+  // (e.g. double spaces) is untouched.
+  if (typeof value !== "string" || !value.trim() ||
+      /[\u0000-\u001f\u007f]/.test(value) ||
+      (pattern && !pattern.test(value))) throw new Error("Invalid VFVO50 text");
   return value;
 }
 
