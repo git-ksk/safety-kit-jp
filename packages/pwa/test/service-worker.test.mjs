@@ -522,3 +522,32 @@ test("cache read failure falls back to network online and never masks the networ
   await assert.rejects(getOffline(petUrl), /network offline/);
   assert.deepEqual(offline.writes, []);
 });
+
+test("unreadable saved shell body falls back to validated network copy, never serves the broken stream", async () => {
+  const shellUrl = absolute("app.js");
+  const brokenShell = () => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode("const partial ="));
+      controller.error(new Error("cache body unreadable"));
+    },
+  }), { headers: { "Content-Type": "text/javascript" } });
+
+  // Online: a hit whose body fails mid-read is a miss. The page
+  // gets the validated network copy, the worker writes nothing,
+  // and the saved entry is not deleted by the failed read.
+  const online = boot(async (url) => shellResponse(url, null));
+  online.entries(SHELL_CACHE).set(shellUrl, brokenShell());
+  const getOnline = (url) => online.event("fetch", { request: new Request(url) });
+  assert.equal(await (await getOnline(shellUrl)).text(), "const good = true;");
+  assert.deepEqual(online.writes, []);
+  assert.ok(online.entries(SHELL_CACHE).has(shellUrl));
+
+  // Offline: the network error reaches the caller. The broken
+  // saved body is not reported as a successful shell.
+  const offline = boot(async () => { throw new Error("network offline"); });
+  offline.entries(SHELL_CACHE).set(shellUrl, brokenShell());
+  const getOffline = (url) => offline.event("fetch", { request: new Request(url) });
+  await assert.rejects(getOffline(shellUrl), /network offline/);
+  assert.deepEqual(offline.writes, []);
+  assert.ok(offline.entries(SHELL_CACHE).has(shellUrl));
+});

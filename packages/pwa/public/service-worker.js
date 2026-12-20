@@ -9,7 +9,7 @@
 const CACHE_PREFIX = "safety-kit-jp-";
 // Every changed shell needs a new version. An older worker may still
 // be serving the cache for its own version during install.
-const SHELL_CACHE = "safety-kit-jp-shell-v78";
+const SHELL_CACHE = "safety-kit-jp-shell-v79";
 const DATA_CACHE = "safety-kit-jp-data-v1";
 
 const SHELL_FILES = [
@@ -281,6 +281,28 @@ async function matchSaved(request, cacheName) {
   }
 }
 
+/**
+ * A cache hit whose body cannot be read to the end (storage
+ * corruption or eviction mid-read) is a miss, not a shell: serving
+ * it would hand the page a stream that fails partway, with no
+ * chance to fall back. Read the saved bytes fully (bounded, like
+ * install) before responding; on any read failure, fetch and
+ * validate from the network instead. The saved entry is left in
+ * place and nothing is written, so a transient read failure does
+ * not destroy the offline shell, and offline the network error --
+ * not the corrupted body -- is what reaches the caller.
+ */
+async function serveShell(url) {
+  const cached = await matchSaved(url, SHELL_CACHE);
+  if (cached) {
+    try {
+      const bytes = await readBoundedShellBytes(cached, new URL(url).pathname);
+      return shellResponseFromBytes(cached, bytes);
+    } catch { /* unreadable saved shell: fall through to the network */ }
+  }
+  return readShell(url);
+}
+
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   if (request.method !== "GET") return;
@@ -312,7 +334,6 @@ self.addEventListener("fetch", (event) => {
 
   url.search = "";
   if (SHELL_URLS.includes(url.href)) {
-    event.respondWith((async () =>
-      (await matchSaved(url.href, SHELL_CACHE)) ?? readShell(url.href))());
+    event.respondWith(serveShell(url.href));
   }
 });
