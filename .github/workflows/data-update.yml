@@ -112,6 +112,30 @@ jobs:
             git diff --stat -- packages/data/data >> "$GITHUB_STEP_SUMMARY" || true
           fi
 
+      - name: Record failed update check
+        # A failed download/conversion/verification must stay
+        # distinguishable from "checked, no change" and from a run
+        # that never happened. This records the attempt in the run
+        # summary only: bundled data and its retrievedAt are left
+        # untouched, and no success is claimed. The last successful
+        # check is not known from this run, so it is not restated.
+        if: failure()
+        shell: bash
+        run: |
+          {
+            echo "Update check FAILED in this run; no verification success is recorded."
+            if [ -f /tmp/update-data-attempted-at.txt ]; then
+              echo "Attempt started at: $(cat /tmp/update-data-attempted-at.txt)"
+            else
+              echo "Attempt start time: unknown (failure before the download step recorded it)"
+            fi
+            if [ -f /tmp/old-manifest.json ]; then
+              echo "Bundled data retrievedAt (unchanged by this run): $(jq -r '.retrievedAt // "unknown"' /tmp/old-manifest.json 2>/dev/null || echo unknown)"
+            fi
+            echo "The bundled data was not updated by this run, and this failure does not show the data is current."
+            echo "Scope: GSI emergency/shelter CSVs for 47 prefectures; the pet overlay is not covered by this check."
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Build and test with updated data
         if: steps.diff.outputs.changed == 'true'
         run: |

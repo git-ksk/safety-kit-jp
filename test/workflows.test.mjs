@@ -217,6 +217,49 @@ function runDiffStep(t, mode, inherited = process.env, invalid = {}) {
   };
 }
 
+test("failed weekly check records a failure summary without claiming success", (t) => {
+  const step = dataUpdate
+    .split("      - name: Record failed update check\n")[1]
+    ?.split("\n      - name: ")[0];
+  assert.ok(step, "failure summary step must exist");
+  assert.match(step, /if: failure\(\)/);
+  const run = step.split("        run: |\n")[1];
+  assert.ok(run, "failure summary step must contain a shell script");
+  const dir = mkdtempSync(join(tmpdir(), "safety-data-failed-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "update-data-attempted-at.txt"),
+    "2026-12-16T00:00:00.000Z\n");
+  writeFileSync(join(dir, "old-manifest.json"),
+    JSON.stringify({ retrievedAt: "2026-12-08T00:00:00Z" }) + "\n");
+  const summary = join(dir, "summary.md");
+  writeFileSync(summary, "");
+  const script = run.replace(/^ {10}/gm, "").replace(
+    /\/tmp\/(update-data-attempted-at\.txt|old-manifest\.json)\b/g,
+    (_, name) => '"' + join(dir, name) + '"',
+  );
+  const env = { ...process.env, GITHUB_STEP_SUMMARY: summary };
+  const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+    { cwd: dir, encoding: "utf8", env });
+  assert.equal(result.status, 0, result.stderr);
+  const text = readFileSync(summary, "utf8");
+  assert.match(text, /Update check FAILED/);
+  assert.match(text, /Attempt started at: 2026-12-16T00:00:00\.000Z/);
+  assert.match(text, /retrievedAt \(unchanged by this run\): 2026-12-08T00:00:00Z/);
+  assert.match(text, /does not show the data is current/);
+  assert.doesNotMatch(text, /succeeded/);
+  // Missing attempt record (failure before download) stays unknown,
+  // never a fabricated time or a success.
+  rmSync(join(dir, "update-data-attempted-at.txt"));
+  rmSync(join(dir, "old-manifest.json"));
+  writeFileSync(summary, "");
+  const early = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+    { cwd: dir, encoding: "utf8", env });
+  assert.equal(early.status, 0, early.stderr);
+  const earlyText = readFileSync(summary, "utf8");
+  assert.match(earlyText, /Attempt start time: unknown/);
+  assert.doesNotMatch(earlyText, /succeeded/);
+});
+
 test("weekly diff step reports no change without claiming the PR path works", (t) => {
   const { result, output, summary, manifestBefore, manifestAfter } = runDiffStep(t, "clean");
   assert.equal(result.status, 0);
