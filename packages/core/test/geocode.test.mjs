@@ -504,7 +504,7 @@ test("CSIS ignores legal comment and PI metadata, not displayed text", () => {
   assert.equal(expected.ok, true);
   // A single leading BOM still parses exactly as before.
   assert.deepEqual(parse("\ufeff" + good).data, expected.data);
-  for (const control of ["\u0085", "\u00ad", "\u034f", "\u115f", "\u1160", "\u17b4", "\u17b5", "\u180b", "\u180e", "\u180f", "\u200e", "\u2800", "\u3164", "\u061c", "\u2060", "\u206a", "\uffa0", "\ufff9", "\u{1BCA0}", "\u{1D173}", "\u{E0041}", "\ufeff", "\u0600", "\u06dd", "\u070f", "\u0890", "\u08e2", "\u{110BD}", "\u{13430}", "\u2065", "\ufff0", "\u{E0000}", "\u{E0080}", "\u{E01F0}", "\ufdd0", "\u{1FFFE}", "\u{10FFFF}", "\u2028", "\u2029"]) {
+  for (const control of ["\u0085", "\u00ad", "\u034f", "\u115f", "\u1160", "\u17b4", "\u17b5", "\u180b", "\u180e", "\u180f", "\u200e", "\u2800", "\u3164", "\u061c", "\u2060", "\u206a", "\uffa0", "\ufff9", "\u{1BCA0}", "\u{1D173}", "\u{E0041}", "\ufeff", "\u0600", "\u06dd", "\u070f", "\u0890", "\u08e2", "\u{110BD}", "\u{13430}", "\u2065", "\ufff0", "\u{E0000}", "\u{E0080}", "\u{E01F0}", "\ufdd0", "\u{1FFFE}", "\u{10FFFF}", "\u2028", "\u2029", "\ufffc", "\ufffd"]) {
     const comment = "<!-- 注記" + control + " -->";
     const pi = "<?metadata note=\"注記" + control + "\"?>";
     for (const xml of [comment + good, pi + good, good.replace("<geodetic>", comment + pi + "<geodetic>")]) {
