@@ -63,6 +63,7 @@ const SURFACE = {
       "notCollectedShelterConditions",
       "ok",
       "parseJsonStrict",
+      "quakeForDisplay",
       "resolveForecastAreaQuery",
       "resolveMunicipalityQuery",
       "resolveShelterConditions",

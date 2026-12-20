@@ -5,6 +5,7 @@ import {
   QUAKE_FOREIGN_TSUNAMI_KINDS,
   QUAKE_ISSUE_TYPES,
   QUAKE_TSUNAMI_KINDS,
+  quakeForDisplay,
 } from "../dist/index.js";
 import { parseQuakes } from "../dist/quakes.js";
 
@@ -358,7 +359,7 @@ test("duplicate JSON keys fail closed, never last-wins on maxScale", () => {
   assert.deepEqual(okRes.data.map((q) => q.maxScale), [50, 40]);
 });
 
-test("parseQuakes drops a hypocenter name carrying display controls, keeps the report", () => {
+test("quake display projection hides unsafe names without changing parsed identity", () => {
   const withName = (name) =>
     JSON.stringify([
       {
@@ -382,10 +383,10 @@ test("parseQuakes drops a hypocenter name carrying display controls, keeps the r
     const res = parseQuakes(withName(name), url);
     assert.equal(res.ok, true, name);
     assert.equal(res.data[0].hypocenterName, kept, name);
+    assert.deepEqual(quakeForDisplay(res.data[0]), res.data[0]);
   }
-  // Raw upstream display controls must not reach MCP JSON output,
-  // logs or watcher identity keys; the name reads as unknown and
-  // the rest of the report is unaffected.
+  // The source name stays available to legacy watcher identity;
+  // presentation alone omits it without changing the other data.
   for (const bad of [
     "岩手県沖\n津波の心配はありません",
     "岩手\t県沖",
@@ -401,9 +402,11 @@ test("parseQuakes drops a hypocenter name carrying display controls, keeps the r
     const res = parseQuakes(withName(bad), url);
     assert.equal(res.ok, true, JSON.stringify(bad));
     assert.equal(res.data.length, 1, JSON.stringify(bad));
-    assert.equal(res.data[0].hypocenterName, undefined, JSON.stringify(bad));
-    assert.equal(res.data[0].maxScale, 50, JSON.stringify(bad));
-    assert.equal(res.data[0].magnitude, 5.1, JSON.stringify(bad));
-    assert.equal(res.data[0].tsunami, "None", JSON.stringify(bad));
+    const display = quakeForDisplay(res.data[0]);
+    assert.equal(res.data[0].hypocenterName, bad, JSON.stringify(bad));
+    assert.equal(Object.hasOwn(display, "hypocenterName"), false, JSON.stringify(bad));
+    assert.equal(display.maxScale, 50, JSON.stringify(bad));
+    assert.equal(display.magnitude, 5.1, JSON.stringify(bad));
+    assert.equal(display.tsunami, "None", JSON.stringify(bad));
   }
 });

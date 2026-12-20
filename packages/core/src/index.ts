@@ -17,7 +17,8 @@
  *   disasterTypesFromMask, DEFAULT_FETCH_TIMEOUT_MS, USER_AGENT,
  *   parseJsonStrict (duplicate-key rejection shared so state/data
  *   readers cannot drift from the upstream JSON parsers),
- *   resolveTimeoutMs, JSHIS_CASE_LABELS_JA, and the warning-area
+ *   resolveTimeoutMs, JSHIS_CASE_LABELS_JA, quakeForDisplay (CLI/MCP
+ *   quake display projection), and the warning-area
  *   query resolvers the watcher shares so ambiguity rules cannot
  *   drift between surfaces); the exports map blocks
  *   deep imports, so removing them would break those packages.
@@ -99,6 +100,7 @@ export {
   QUAKE_SCALES,
   QUAKE_TSUNAMI_KINDS,
   getQuakes,
+  quakeForDisplay,
 } from "./quakes.js";
 export type {
   GetQuakesOptions,

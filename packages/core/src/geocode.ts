@@ -468,7 +468,7 @@ function parseGeocodeResponseInner(
     // message that CLI/MCP callers may log or redistribute.
     return fail("not-found", "no geocoding candidate found for the queried address");
   }
-  const candidates: GeocodeCandidate[] = [];
+  const internalCandidates: GeocodeCandidate[] = [];
   const seen = new Map<string, number>();
   let coordinateUnknown = 0;
   for (const block of blocks) {
@@ -493,14 +493,8 @@ function parseGeocodeResponseInner(
         continue;
       }
     }
-    // A title carrying C0/DEL controls (tab/newline/CR are legal
-    // XML text, incl. via character references) would break the
-    // one-candidate-per-line CLI display and reach MCP JSON raw.
-    // Official CSIS addresses never contain them; drop such a
-    // candidate like a sentinel coordinate, keeping the rest.
     if (
       title.length === 0 ||
-      /[\u0000-\u001f\u007f]/.test(title) ||
       !Number.isFinite(lat) || !Number.isFinite(lon) ||
       !isJapanCoordinate(lat, lon)
     ) {
@@ -516,14 +510,18 @@ function parseGeocodeResponseInner(
       // known level, then an explicit unknown level, then omitted.
       const rank = (level: number | undefined): number =>
         level === undefined ? 0 : level === 0 ? 1 : 2;
-      if (rank(candidate.level) > rank(candidates[existing].level)) {
-        candidates[existing] = candidate;
+      if (rank(candidate.level) > rank(internalCandidates[existing].level)) {
+        internalCandidates[existing] = candidate;
       }
       continue;
     }
-    seen.set(key, candidates.length);
-    candidates.push(candidate);
+    seen.set(key, internalCandidates.length);
+    internalCandidates.push(candidate);
   }
+  // Apply the single-line display policy only after preserving every
+  // otherwise usable candidate for matching; dropping one must not
+  // turn an ambiguous address into an automatically adopted point.
+  const candidates = internalCandidates.filter((c) => !/[\u0000-\u001f\u007f]/.test(c.title));
   if (candidates.length === 0) {
     if (coordinateUnknown === blocks.length) {
       return fail(
@@ -533,7 +531,10 @@ function parseGeocodeResponseInner(
     }
     return fail("parse", "CSIS geocoding response contained no usable candidate");
   }
-  const levelCaution = candidates.some((c) => c.level === 0)
+  const matched = confidence === 5 ? selectGeocodeCandidate(query, internalCandidates) : undefined;
+  const selection: GeocodeSelection = matched && matched.kind !== "ambiguous" &&
+    candidates.includes(matched.candidate) ? matched : { kind: "ambiguous", candidates };
+  const levelCaution = internalCandidates.some((c) => c.level === 0)
     ? "候補の住所レベルが不明です（CSIS iLvl=0）。自動採用せず、候補を確認してください。"
     : coordinateUnknown > 0
       ? "座標不明の候補（CSIS iLvl=-1）は座標として表示していません。"
@@ -543,16 +544,14 @@ function parseGeocodeResponseInner(
       ? "住所の一部（下位の地名・番地など）が一致していない可能性があります（CSIS iConf=3）。候補を確認してください。"
       : confidence === 4
         ? "同名の候補があり曖昧です（CSIS iConf=4）。先頭候補を無条件に採用せず、候補を確認してください。"
-        : levelCaution;
+        : selection.kind === "ambiguous" && candidates.length !== internalCandidates.length
+          ? "表示できない住所の候補があるため、自動採用せず候補を確認してください。"
+          : levelCaution;
   return ok(
     {
       query,
       candidates,
-      // iConf 3/4: never auto-adopt, even a lone/exact-looking hit.
-      selection:
-        confidence === 5
-          ? selectGeocodeCandidate(query, candidates)
-          : { kind: "ambiguous" as const, candidates },
+      selection,
       confidence,
       ...(caution ? { caution } : {}),
     },

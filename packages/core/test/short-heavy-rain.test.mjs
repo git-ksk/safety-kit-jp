@@ -664,3 +664,19 @@ test('VPBS50 title/tag area names carrying controls fail closed', () => {
   }
   assert.equal(result().ok, true);
 });
+
+test('qualified unrelated VPBS50 formatting does not hide record rain in a mixed feed', async () => {
+  const otherUrl = source.url.replace('_0_', '_1_');
+  const other = xml
+    .replace('網走・北見・紋別地方気象防災速報（記録的短時間大雨）', '網走\n地方気象防災速報（線状降水帯発生）')
+    .replace('記録雨', '線状降水帯');
+  assert.equal(result(other).data.kind, 'not-record-short-heavy-rain');
+  assert.equal(result(other.replace('>線状降水帯<', '>記録雨<')).ok, false);
+  assert.equal(result(other.replace('（線状降水帯発生）', '（記録的短時間大雨）')).ok, false);
+  const at = source.retrievedAt;
+  const mixed = await readFeed([[otherUrl, at], [source.url, at]], { [otherUrl]: other });
+  assert.equal(mixed.result.ok, true);
+  assert.equal(mixed.result.data.fetched, 2);
+  assert.equal(mixed.result.data.bulletins.length, 1);
+  assert.match(mixed.result.data.bulletins[0].title, /記録的短時間大雨/);
+});
