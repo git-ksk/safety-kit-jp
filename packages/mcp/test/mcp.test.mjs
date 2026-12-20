@@ -1496,3 +1496,22 @@ test("MCP CLI accepts valid wide metadata below the stdio frame cap", () => {
     { jsonrpc: "2.0", id: "after", result: {} },
   ]);
 });
+
+test("get_quakes omits unsafe names from both MCP representations only", async () => {
+  const common = { time: "2026/12/09 00:01:00", maxScale: 30, maxScaleLabel: "震度3", tsunami: "Watch" };
+  const quakes = [
+    { ...common, hypocenterName: "相模湾\n沖" },
+    { ...common, hypocenterName: "𠮷野沖" },
+  ];
+  const res = await handleMessage(
+    req(99, "tools/call", { name: "get_quakes", arguments: {} }),
+    { ...deps, getQuakes: async () => ({ ok: true, data: quakes, source }) },
+  );
+  assert.equal(res.result.isError, false);
+  assert.equal(Object.hasOwn(res.result.structuredContent.data[0], "hypocenterName"), false);
+  assert.deepEqual(res.result.structuredContent.data, [common, quakes[1]]);
+  assert.deepEqual(JSON.parse(res.result.content[0].text), res.result.structuredContent);
+  assert.equal(res.result.structuredContent.disclaimer, DISCLAIMER);
+  assert.deepEqual(res.result.structuredContent.source, source);
+  assert.equal(quakes[0].hypocenterName, "相模湾\n沖");
+});

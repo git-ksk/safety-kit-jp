@@ -880,7 +880,8 @@ test("quakes always shows the tsunami assessment, unknown included", () => {
   const rows = JSON.parse(json.stdout).data;
   assert.equal(rows[0].tsunami, "Warning");
   assert.equal(rows[6].depthKm, 0);
-  assert.equal(rows[7].hypocenterName, "制御\n文字");
+  // A hypocenter name carrying display controls is omitted from CLI JSON.
+  assert.equal(Object.hasOwn(rows[7], "hypocenterName"), false);
   assert.equal(Object.hasOwn(rows[7], "tsunami"), false);
   assert.equal(rows[6].foreignTsunami, "WarningPacificWide");
   assert.equal(Object.hasOwn(rows[0], "foreignTsunami"), false);

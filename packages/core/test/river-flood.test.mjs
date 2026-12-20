@@ -727,3 +727,18 @@ test("Q-09 slice 41: invalid character references fail closed, valid ones decode
     );
   }
 });
+
+test("area/river names and title carrying controls fail closed", () => {
+  for (const change of [
+    { areaName: "例川\n上流部" },
+    { areaName: "例川\t上流部" },
+    { rivers: [["例\n川", "8900000001"]] },
+    { rivers: [["例川", "8900000001"], ["支例&#x9;川", "8900000120"]] },
+  ]) {
+    const res = readRiverFloodBulletin(sample(change), source(), now);
+    assert.equal(res.ok, false, JSON.stringify(change));
+    assert.equal(res.error.kind, "parse", JSON.stringify(change));
+  }
+  // Ordinary names as before.
+  assert.equal(readRiverFloodBulletin(sample(), source(), now).ok, true);
+});

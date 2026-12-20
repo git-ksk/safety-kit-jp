@@ -11415,3 +11415,38 @@ test("duplicate JSON keys in state fail closed, never last-wins or re-baseline",
   assert.equal(loaded.ok, true);
   assert.deepEqual(loaded.data, state);
 });
+
+test("pollOnce preserves persisted quake identity when parsed names are unsafe for display", async () => {
+  const time = "2026/12/09 00:01:00";
+  const knownName = "相模湾\t沖";
+  const newName = "相模湾\n沖";
+  const row = (name, maxScale = 30) => ({
+    earthquake: {
+      time, maxScale, domesticTsunami: "None",
+      hypocenter: { name, latitude: 35.4, longitude: 139.6 },
+    },
+  });
+  // Use the exact historical serialized key, not a key constructed
+  // from the revised parser; the legacy bare entry also stays seen.
+  const historicalKey = time + "|" + knownName + "|35.4|139.6";
+  const base = snapshotState([], []);
+  const restored = parseState(JSON.stringify({ ...base, quakes: [historicalKey + "#rev:30,0"] }));
+  const bare = parseState(JSON.stringify({ ...base, quakes: [historicalKey] }));
+  assert.equal(restored.ok, true);
+  assert.equal(bare.ok, true);
+  const poll = (state, rows) => pollOnce({
+    prev: state, fetchWarnings: okWarnings([]),
+    fetchQuakes: async () => parseQuakes(JSON.stringify(rows), quakeSource.url),
+    now: at("2026-12-09T01:00:00.000Z"),
+    sinks: [], log: () => {},
+  });
+  const same = await poll(restored.data, [row(knownName)]);
+  assert.deepEqual(same.events, []);
+  assert.deepEqual((await poll(bare.data, [row(knownName)])).events, []);
+  const changed = await poll(same.nextState, [row(knownName, 40), row(newName)]);
+  assert.equal(changed.events.length, 2);
+  assert.ok(changed.events.some((e) => e.key.startsWith(historicalKey) && /続報/.test(e.title)));
+  assert.ok(changed.events.some((e) => e.key.startsWith(time + "|" + newName) && !/続報/.test(e.title)));
+  assert.ok(changed.events.every((e) => !/相模湾/.test(e.title + e.body)));
+  assert.deepEqual((await poll(changed.nextState, [row(knownName, 40), row(newName)])).events, []);
+});

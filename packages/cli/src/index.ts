@@ -22,6 +22,7 @@ import {
   getElevation,
   getHazardAt,
   getQuakes,
+  quakeForDisplay,
   getSeismicHazard,
   getTsunami,
   getTyphoons,
@@ -1882,9 +1883,10 @@ export async function main(
       minScale: minScale.value,
       limit: limit.value ?? 10,
     });
-    if (json) return emitJsonResult(res);
-    if (!res.ok) return failResult(res, false, quiet);
-    console.log(`最近の地震情報: ${res.data.length}報`);
+    if (!res.ok) return failResult(res, json, quiet);
+    const displayQuakes = res.data.map(quakeForDisplay);
+    if (json) return emitJsonResult({ ...res, data: displayQuakes });
+    console.log(`最近の地震情報: ${displayQuakes.length}報`);
     const issueLabels: Record<string, string> = {
       ScalePrompt: "震度速報",
       Destination: "震源に関する情報",
@@ -1896,9 +1898,8 @@ export async function main(
     // The tsunami assessment is always shown, including unknown:
     // omitting it would let a tsunami warning hide behind a quiet
     // shaking report, and "no mention" must not read as "no tsunami".
-    for (const q of res.data) {
-      const displayName = q.hypocenterName && !/[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u0600-\u0605\u061c\u06dd\u070f\u0890\u0891\u08e2\u115f\u1160\u17b4\u17b5\u180e\u2800\u3164\u200e\u200f\u2028\u2029\u202a-\u202e\u2060-\u2064\u2065-\u206f\ud800-\udfff\uffa0\ufff0-\ufffd\ufdd0-\ufdef\ufeff\ufffe\uffff\u{E0000}-\u{E007F}\u{E0080}-\u{E00FF}\u{E01F0}-\u{E0FFF}\u{110BD}\u{110CD}\u{13430}-\u{1343F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{1FFFE}\u{1FFFF}\u{2FFFE}\u{2FFFF}\u{3FFFE}\u{3FFFF}\u{4FFFE}\u{4FFFF}\u{5FFFE}\u{5FFFF}\u{6FFFE}\u{6FFFF}\u{7FFFE}\u{7FFFF}\u{8FFFE}\u{8FFFF}\u{9FFFE}\u{9FFFF}\u{AFFFE}\u{AFFFF}\u{BFFFE}\u{BFFFF}\u{CFFFE}\u{CFFFF}\u{DFFFE}\u{DFFFF}\u{EFFFE}\u{EFFFF}\u{FFFFE}\u{FFFFF}\u{10FFFE}\u{10FFFF}]/u.test(q.hypocenterName)
-        ? q.hypocenterName : "";
+    for (const q of displayQuakes) {
+      const displayName = q.hypocenterName ?? "";
       const issueLabel = q.issueType ? issueLabels[q.issueType] : undefined;
       const tsunamiLabel =
         q.tsunami === "Warning" ? "津波予報あり（種類・対象沿岸不明）" :

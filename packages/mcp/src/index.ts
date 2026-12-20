@@ -9,6 +9,7 @@ import {
   getElevation,
   getHazardAt,
   getQuakes,
+  quakeForDisplay,
   getSeismicHazard,
   getTsunami,
   getTyphoons,
@@ -1012,9 +1013,8 @@ async function callTool(
     }
     const limit = numArg(args, "limit", { integer: true, min: 1, max: 100 });
     if ("error" in limit) return toolError("invalid-input", limit.error);
-    return resultToTool(
-      await deps.getQuakes({ minScale: minScale.value, limit: limit.value }),
-    );
+    const res = await deps.getQuakes({ minScale: minScale.value, limit: limit.value });
+    return resultToTool(res.ok ? { ...res, data: res.data.map(quakeForDisplay) } : res);
   }
 
   if (name === "get_tsunami") {

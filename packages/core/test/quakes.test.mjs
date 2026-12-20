@@ -5,6 +5,7 @@ import {
   QUAKE_FOREIGN_TSUNAMI_KINDS,
   QUAKE_ISSUE_TYPES,
   QUAKE_TSUNAMI_KINDS,
+  quakeForDisplay,
 } from "../dist/index.js";
 import { parseQuakes } from "../dist/quakes.js";
 
@@ -356,4 +357,56 @@ test("duplicate JSON keys fail closed, never last-wins on maxScale", () => {
   const okRes = parseQuakes(siblings, url);
   assert.equal(okRes.ok, true);
   assert.deepEqual(okRes.data.map((q) => q.maxScale), [50, 40]);
+});
+
+test("quake display projection hides unsafe names without changing parsed identity", () => {
+  const withName = (name) =>
+    JSON.stringify([
+      {
+        earthquake: {
+          time: "2026/12/18 12:00:00",
+          maxScale: 50,
+          domesticTsunami: "None",
+          hypocenter: { name, depth: 10, magnitude: 5.1 },
+        },
+      },
+    ]);
+  // Ordinary names as before: edge whitespace trims, astral-plane
+  // characters (a surrogate pair, not a lone surrogate) and the
+  // zero-width trio stay.
+  for (const [name, kept] of [
+    ["岩手県沖", "岩手県沖"],
+    [" 岩手県沖 ", "岩手県沖"],
+    ["\u{20bb7}野沖", "\u{20bb7}野沖"],
+    ["岩手\u200d県沖", "岩手\u200d県沖"],
+  ]) {
+    const res = parseQuakes(withName(name), url);
+    assert.equal(res.ok, true, name);
+    assert.equal(res.data[0].hypocenterName, kept, name);
+    assert.deepEqual(quakeForDisplay(res.data[0]), res.data[0]);
+  }
+  // The source name stays available to legacy watcher identity;
+  // presentation alone omits it without changing the other data.
+  for (const bad of [
+    "岩手県沖\n津波の心配はありません",
+    "岩手\t県沖",
+    "岩手\u202e県沖",
+    "岩手\u2028県沖",
+    "岩手\ud800県沖",
+    "岩手\udfff県沖",
+    "岩手\u0000県沖",
+    "岩手\ufffd県沖",
+    "岩手\ufeff県沖",
+    "岩手\u{e0001}県沖",
+  ]) {
+    const res = parseQuakes(withName(bad), url);
+    assert.equal(res.ok, true, JSON.stringify(bad));
+    assert.equal(res.data.length, 1, JSON.stringify(bad));
+    const display = quakeForDisplay(res.data[0]);
+    assert.equal(res.data[0].hypocenterName, bad, JSON.stringify(bad));
+    assert.equal(Object.hasOwn(display, "hypocenterName"), false, JSON.stringify(bad));
+    assert.equal(display.maxScale, 50, JSON.stringify(bad));
+    assert.equal(display.magnitude, 5.1, JSON.stringify(bad));
+    assert.equal(display.tsunami, "None", JSON.stringify(bad));
+  }
 });

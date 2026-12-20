@@ -741,3 +741,55 @@ test("Q-01 slice 81: iLvl 0 kept but never auto-selected; -1 is coordinate-unkno
     assert.equal(res.error.kind, "parse", bad);
   }
 });
+
+test("parseGeocodeResponse drops candidates whose title carries controls", () => {
+  const good = { address: "神奈川県/横浜市/西区/高島", lon: 139.6223, lat: 35.4657, iLvl: 5 };
+  for (const badAddress of [
+    "神奈川県/横浜市\n- 偽候補 (35.0, 139.0)",
+    "神奈川県/横浜\t市",
+    "神奈川県/横浜市&#x9;西区",
+    "神奈川県/横浜市&#xa;西区",
+  ]) {
+    const res = parseGeocodeResponse(
+      csisXml(5, [{ ...good, address: badAddress }, good]),
+      "神奈川県横浜市西区高島",
+      CSIS_GEOCODING_HOME_URL,
+    );
+    assert.equal(res.ok, true, JSON.stringify(badAddress));
+    assert.deepEqual(res.data.candidates.map((c) => c.title), ["神奈川県横浜市西区高島"]);
+  }
+  // Every candidate unusable stays a parse error, never a
+  // fabricated or control-carrying title.
+  const allBad = parseGeocodeResponse(
+    csisXml(5, [{ ...good, address: "横浜\n市" }]),
+    "横浜市",
+    CSIS_GEOCODING_HOME_URL,
+  );
+  assert.equal(allBad.ok, false);
+  assert.equal(allBad.error.kind, "parse");
+});
+
+test("display-omitted CSIS titles do not make an ambiguous address adoptable", () => {
+  const good = { address: "横浜市/西区", lon: 139.6223, lat: 35.4657, iLvl: 5 };
+  const query = "横浜市西区";
+  for (const iLvl of [0, 5]) {
+    const hidden = { ...good, lon: 139.7, address: "横浜市&#x9;西区", iLvl };
+    const res = parseGeocodeResponse(csisXml(5, [good, hidden]), query, CSIS_GEOCODING_HOME_URL);
+    assert.equal(res.ok, true);
+    assert.deepEqual(res.data.selection, { kind: "ambiguous", candidates: res.data.candidates });
+    assert.deepEqual(res.data.candidates.map((c) => c.title), [query]);
+    assert.match(res.data.caution, /自動採用せず/);
+    assert.doesNotMatch(JSON.stringify(res.data), /横浜市\\t西区/);
+  }
+
+  const unrelated = { ...good, address: "川崎市&#x9;中原区" };
+  const exact = parseGeocodeResponse(csisXml(5, [good, unrelated]), query, CSIS_GEOCODING_HOME_URL);
+  assert.equal(exact.ok, true);
+  assert.equal(exact.data.selection.kind, "exact");
+  assert.equal(exact.data.selection.candidate.lon, good.lon);
+  const filteredWinner = parseGeocodeResponse(csisXml(5, [
+    { ...good, address: "横浜市&#x9;西区" }, { ...good, address: "川崎市中原区" },
+  ]), query, CSIS_GEOCODING_HOME_URL);
+  assert.equal(filteredWinner.ok, true);
+  assert.equal(filteredWinner.data.selection.kind, "ambiguous");
+});

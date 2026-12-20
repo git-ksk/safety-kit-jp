@@ -216,6 +216,7 @@ export function readShortHeavyRainBulletin(xml: string, source: SourceInfo, nowM
     }
     const headline = headSlot(head, "Headline") as { Information?: unknown } | undefined;
     const titleMatches = head.Title.endsWith(titleSuffix);
+    const hasTitleControls = /[\u0000-\u001f\u007f]/.test(head.Title);
     const blocks = informationSlots(headline);
     const tagBlocks = blocks.flatMap(([, value]) => array(value))
       .filter((block: any) => block?.["@_type"] === "情報タグ");
@@ -229,8 +230,14 @@ export function readShortHeavyRainBulletin(xml: string, source: SourceInfo, nowM
       if (infoType === "取消" && !/気象防災速報（[^（）]+）$/u.test(head.Title)) {
         return bad("unclassified VPBS50 cancellation");
       }
+      // Another qualified subtype does not expose its heading in this
+      // result. Do not let its display prefix abort record-rain lookup.
+      if (hasTitleControls && !/気象防災速報（[^（）\u0000-\u001f\u007f]+）$/u.test(head.Title)) {
+        return bad("unsupported VPBS50 header");
+      }
       return ok({ kind: "not-record-short-heavy-rain" }, source);
     }
+    if (hasTitleControls) return bad("unsupported VPBS50 record-rain title");
     // A qualified alias can disprove another subtype, but don't broaden
     // the historical publication body/heading parser in this header check.
     if (infoType !== "取消" && (headline !== head.Headline ||
@@ -278,7 +285,8 @@ export function readShortHeavyRainBulletin(xml: string, source: SourceInfo, nowM
       const rows = array(item.Areas.Area);
       if (!rows.length) return bad("missing VPBS50 rain tag area");
       for (const a of rows as any[]) {
-        if (typeof a?.Name !== "string" || !a.Name.trim() || typeof a?.Code !== "string" ||
+        if (typeof a?.Name !== "string" || !a.Name.trim() ||
+            /[\u0000-\u001f\u007f]/.test(a.Name.trim()) || typeof a?.Code !== "string" ||
             !/^\d{6}$/u.test(a.Code) || (areas.has(a.Code) && areas.get(a.Code)?.name !== a.Name.trim())) {
           return bad("invalid VPBS50 rain tag area");
         }

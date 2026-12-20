@@ -233,6 +233,10 @@ function readAreas(
   for (const a of areas as any[]) {
     if (
       typeof a?.Name !== "string" || !a.Name.trim() ||
+      // Area/river names are single-line identity and display
+      // fields; C0/DEL controls (tab/newline/CR are legal XML
+      // text) never appear in official names.
+      /[\u0000-\u001f\u007f]/.test(a.Name.trim()) ||
       typeof a?.Code !== "string" || !codePattern.test(a.Code) ||
       out.some((e) => e.code === a.Code)
     ) return null;
@@ -269,7 +273,8 @@ export function readRiverFloodBulletin(
     const head = report?.Head;
     if (
       head?.InfoKind !== "指定河川洪水予報" ||
-      typeof head?.Title !== "string" || !head.Title.trim()
+      typeof head?.Title !== "string" || !head.Title.trim() ||
+      /[\u0000-\u001f\u007f]/.test(head.Title.trim())
     ) return bad("unexpected JMA river-flood header");
     if (head.InfoKindVersion !== "1.1_1") {
       return bad("unsupported JMA river-flood format version");

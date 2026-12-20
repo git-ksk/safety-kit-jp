@@ -346,3 +346,17 @@ test("Q-09 slice 41: invalid character references fail closed, valid ones decode
     );
   }
 });
+
+test("title/issuance-area names carrying controls fail closed", ()=>{
+ for (const xml of [
+  sample({title:"東京都\n気象防災速報（竜巻注意）"}),
+  sample({title:"東京都\t気象防災速報（竜巻目撃）"}),
+  sample().replace("伊豆諸島北部","伊豆諸島\n北部"),
+  sample().replace("伊豆諸島北部","伊豆諸島&#x9;北部"),
+ ]){
+  const res=readTornadoBulletin(xml,source(),now);
+  assert.equal(res.ok,false);
+  assert.equal(res.error.kind,"parse");
+ }
+ assert.equal(readTornadoBulletin(sample(),source(),now).ok,true);
+});
