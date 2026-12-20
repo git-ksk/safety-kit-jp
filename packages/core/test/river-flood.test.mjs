@@ -742,3 +742,14 @@ test("area/river names and title carrying controls fail closed", () => {
   // Ordinary names as before.
   assert.equal(readRiverFloodBulletin(sample(), source(), now).ok, true);
 });
+
+// Q-09 slice 90: office names are single-line; controls fail
+// closed, joint space-separated publishing office unchanged.
+test("office names carrying controls fail closed", () => {
+  assert.equal(readRiverFloodBulletin(sample(), source(), now).ok, true);
+  assert.equal(readRiverFloodBulletin(
+    sample({ office: "例地方\n気象台" }), source(), now).ok, false);
+  assert.equal(readRiverFloodBulletin(
+    sample().replace("例川河川事務所 例地方気象台", "例川河川事務所\t例地方気象台"),
+    source(), now).ok, false);
+});

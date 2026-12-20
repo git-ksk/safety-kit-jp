@@ -306,7 +306,11 @@ export function readRiverFloodBulletin(
     // verbatim; only the qualified single-text form is required.
     const editorialOffice = offices.editorial;
     const publishingOffice = offices.publishing;
-    if (!offices.headerQualified || !iso(control.DateTime) || !editorialOffice || !publishingOffice) {
+    // Office names are single-line display/identity text (joint
+    // offices separated by a plain space stay as before).
+    if (!offices.headerQualified || !iso(control.DateTime) || !editorialOffice || !publishingOffice ||
+        /[\u0000-\u001f\u007f]/.test(editorialOffice) ||
+        /[\u0000-\u001f\u007f]/.test(publishingOffice)) {
       return bad("missing/invalid transmission time or editorial/publishing office");
     }
     // Row 16 report time carries note 1 (a few minutes of error);
