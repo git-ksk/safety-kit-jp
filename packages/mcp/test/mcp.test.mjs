@@ -1447,3 +1447,34 @@ test("stdio duplicate JSON keys are a parse error, never dispatched last-wins (Q
   assert.deepEqual(siblings, { jsonrpc: "2.0", id: "sib", result: {} });
   assert.equal(dispatched, 2);
 });
+
+test("stdio lone surrogates are a parse error, never dispatched (Q-09 slice 79)", async () => {
+  let dispatched = 0;
+  const counting = async (request) => {
+    dispatched++;
+    return handleMessage(request, deps);
+  };
+  for (const line of [
+    '{"jsonrpc":"2.0","id":"\\ud800","method":"ping"}',
+    '{"jsonrpc":"2.0","id":1,"method":"ping\\udc00"}',
+    '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_warnings","arguments":{"area":"\\ud800"}}}',
+    '{"jsonrpc":"2.0","id":1,"method":"ping","params":{"\\ud800":1}}',
+  ]) {
+    const reply = JSON.parse(await encodeStdioReply(line, counting));
+    assert.deepEqual(reply, {
+      jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" },
+    }, line);
+  }
+  assert.equal(dispatched, 0);
+  // Caller after rejection: a valid astral character (paired
+  // surrogates, raw or escaped) and the next normal frame dispatch
+  // exactly as before.
+  for (const line of [
+    '{"jsonrpc":"2.0","id":"\\ud842\\udfb7","method":"ping"}',
+    JSON.stringify({ ...req("\u{20BB7}", "ping") }),
+  ]) {
+    const reply = JSON.parse(await encodeStdioReply(line, counting));
+    assert.deepEqual(reply, { jsonrpc: "2.0", id: "\u{20BB7}", result: {} }, line);
+  }
+  assert.equal(dispatched, 2);
+});
