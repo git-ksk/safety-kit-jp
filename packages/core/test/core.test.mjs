@@ -2207,3 +2207,17 @@ test("publishing office carrying controls fails closed", () => {
   assert.equal(res.ok, false);
   assert.equal(res.error.code, "warnings-identity-unverified");
 });
+
+// Q-09 slice 93: Control/Title is exposed single-line text;
+// controls fail closed, the ordinary aggregate title unchanged.
+test("control title carrying controls fails closed", () => {
+  const url = "https://example.invalid/bulletin.xml";
+  const ok = parseWarningBulletin(BULLETIN_XML, url);
+  assert.equal(ok.ok, true);
+  assert.equal(ok.data.title, "気象警報・注意報（Ｒ０６）（集約通報）");
+  const res = parseWarningBulletin(
+    BULLETIN_XML.replace("気象警報・注意報（Ｒ０６）（集約通報）",
+      "気象警報・注意報（Ｒ０６）\n（集約通報）"), url);
+  assert.equal(res.ok, false);
+  assert.equal(res.error.kind, "parse");
+});

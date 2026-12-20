@@ -867,8 +867,11 @@ export function parseWarningBulletin(
       "header namespaces are unverified", source, "warnings-identity-unverified");
   }
   const title = scalarText(report?.Control?.Title);
+  // The title is exposed as single-line display/identity text;
+  // XML still permits tab/newline inside it.
   if (
     title === undefined ||
+    /[\u0000-\u001f\u007f]/.test(title) ||
     !title.includes("気象警報・注意報") ||
     !title.includes("集約通報")
   ) {
