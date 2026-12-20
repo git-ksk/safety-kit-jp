@@ -40,6 +40,8 @@ import {
   browseRecords,
   cacheBustingUrl,
   dataFreshness,
+  dataUpdateCheck,
+  dataUpdateCheckLabel,
   designationConditionsLabel,
   formatDistance,
   formatSchematicMapText,
@@ -371,9 +373,19 @@ function applyManifest(manifest, savedCopy = false) {
   // the data actually searched. Freshness is shown from the loaded
   // prefecture file's own retrievedAt (showLoadedFreshness); until
   // data is loaded it is unknown.
+  // Q-04: the update-check record is this manifest's own record,
+  // shown apart from both the manifest retrieval date and the
+  // loaded prefecture's freshness. A missing/malformed record reads
+  // as unknown (never as success or never-run); checks after the
+  // recorded one are not knowable from this manifest.
+  const updateCheck = dataUpdateCheck(manifest);
   els.manifestDate.textContent =
     `同梱データ manifest の取得日: ${dateText}${countsText}` +
     (savedCopy ? "（端末に保存済みの情報です。配信中の最新状態は未確認）" : "") +
+    `／避難所データの更新照合（このmanifestの記録）: ${dataUpdateCheckLabel(updateCheck)}` +
+    (updateCheck.status !== "unknown"
+      ? "（以降の照合結果はこの記録からは不明）"
+      : "") +
     "（検索に使う都道府県データの取得日は、データ読み込み後に表示します）";
 }
 

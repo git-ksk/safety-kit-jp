@@ -1299,7 +1299,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v73";
+export const SHELL_CACHE = "safety-kit-jp-shell-v74";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create
@@ -2188,6 +2188,101 @@ export function dataFreshness(retrievedAt, now = new Date()) {
   if (retrievedMs > nowMs) return null;
   const ageDays = Math.floor((nowMs - retrievedMs) / 86_400_000);
   return { ageDays, stale: ageDays > DATA_STALE_AFTER_DAYS };
+}
+
+/**
+ * Update-check record saved with the bundled manifest (Q-04 slice 4),
+ * mirroring @safety-kit-jp/data `dataUpdateCheck`: absence (legacy
+ * manifest) and any malformed record fail closed to `unknown` —
+ * never shown as a successful or never-run check, and never allowed
+ * to break the manifest/prefecture freshness display around it.
+ * Timestamps must be canonical millisecond UTC, not in the future,
+ * and internally consistent; exact key sets only, so a crafted
+ * manifest cannot smuggle extra display text through this field.
+ */
+function updateCheckTimestamp(v, nowMs) {
+  if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(v)) return null;
+  const ms = Date.parse(v);
+  if (!Number.isFinite(ms) || ms > nowMs || new Date(ms).toISOString() !== v) return null;
+  return ms;
+}
+
+function hasExactKeys(v, keys) {
+  const actual = Object.keys(v).sort();
+  const expected = [...keys].sort();
+  return actual.length === expected.length && actual.every((k, i) => k === expected[i]);
+}
+
+export function dataUpdateCheck(manifest, now = new Date()) {
+  const nowMs = now instanceof Date ? now.getTime() : Number.NaN;
+  const rec = manifest?.updateCheck;
+  if (Number.isNaN(nowMs) || typeof rec !== "object" || rec === null) {
+    return { status: "unknown" };
+  }
+  if (rec.status === "never-run" && hasExactKeys(rec, ["status"])) {
+    return { status: "never-run" };
+  }
+  if (
+    rec.status === "succeeded" &&
+    hasExactKeys(rec, ["status", "attemptedAt", "checkedAt", "changed"]) &&
+    typeof rec.changed === "boolean"
+  ) {
+    const attemptedMs = updateCheckTimestamp(rec.attemptedAt, nowMs);
+    const checkedMs = updateCheckTimestamp(rec.checkedAt, nowMs);
+    if (attemptedMs !== null && checkedMs !== null && checkedMs >= attemptedMs) {
+      return {
+        status: "succeeded",
+        attemptedAt: rec.attemptedAt,
+        checkedAt: rec.checkedAt,
+        changed: rec.changed,
+      };
+    }
+    return { status: "unknown" };
+  }
+  if (
+    rec.status === "failed" &&
+    hasExactKeys(rec, ["status", "attemptedAt", "lastSucceededAt"])
+  ) {
+    const attemptedMs = updateCheckTimestamp(rec.attemptedAt, nowMs);
+    const lastMs =
+      rec.lastSucceededAt === null
+        ? null
+        : updateCheckTimestamp(rec.lastSucceededAt, nowMs);
+    if (
+      attemptedMs !== null &&
+      (rec.lastSucceededAt === null ||
+        (lastMs !== null && lastMs <= attemptedMs))
+    ) {
+      return {
+        status: "failed",
+        attemptedAt: rec.attemptedAt,
+        lastSucceededAt: rec.lastSucceededAt,
+      };
+    }
+    return { status: "unknown" };
+  }
+  return { status: "unknown" };
+}
+
+/** One-line Japanese label distinguishing the four check states. */
+export function dataUpdateCheckLabel(check) {
+  switch (check?.status) {
+    case "never-run":
+      return "未実行";
+    case "succeeded":
+      return (
+        `最終照合成功: ${check.checkedAt}` +
+        (check.changed ? "（差分あり）" : "（差分なし）") +
+        `／最終更新試行: ${check.attemptedAt}`
+      );
+    case "failed":
+      return (
+        `最終更新試行: ${check.attemptedAt} に失敗` +
+        `（最終照合成功: ${check.lastSucceededAt ?? "記録なし"}）`
+      );
+    default:
+      return "照合記録なし（未実行か旧記録か判定不能）";
+  }
 }
 
 /** Human-readable distance: metres under 1 km, else km with 1 decimal. */
