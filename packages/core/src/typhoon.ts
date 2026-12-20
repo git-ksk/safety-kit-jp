@@ -527,6 +527,14 @@ export function parseTyphoonBulletin(
     return fail("JMA typhoon bulletin title carries display controls", identityHold);
   }
   const reportDateTime = scalarText(report?.Head?.ReportDateTime);
+  // Clocks are exposed single-line text and Date.parse tolerates
+  // interior tab/newline; controls in an operational bulletin keep
+  // the identity hold, training/test stays as before. An empty
+  // Target element and the XSI-nil target stay as before.
+  if (operational && reportDateTime !== undefined &&
+      /[\u0000-\u001f\u007f]/.test(reportDateTime)) {
+    return fail("JMA typhoon bulletin ReportDateTime carries display controls", identityHold);
+  }
   if (!parseableDate(reportDateTime)) {
     return fail(
       "JMA typhoon bulletin ReportDateTime is missing or unparseable; " +
@@ -538,6 +546,10 @@ export function parseTyphoonBulletin(
   // non-scalar or unparseable value is corrupt, not "no target".
   const rawTargetDateTime = report?.Head?.TargetDateTime;
   const targetDateTime = scalarText(rawTargetDateTime);
+  if (operational && targetDateTime !== undefined &&
+      /[\u0000-\u001f\u007f]/.test(targetDateTime)) {
+    return fail("JMA typhoon bulletin TargetDateTime carries display controls", identityHold);
+  }
   if (rawTargetDateTime !== undefined && rawTargetDateTime !== "" &&
       !parseableDate(targetDateTime) && !isJmaNilTargetDateTime(xml, rawTargetDateTime)) {
     return fail("JMA typhoon bulletin TargetDateTime is unparseable", identityHold);
@@ -572,6 +584,10 @@ export function parseTyphoonBulletin(
     const dateTimeEl = info?.DateTime;
     const rawType = attr(dateTimeEl, "type");
     const validTime = text(dateTimeEl);
+    if (operational && validTime !== undefined &&
+        /[\u0000-\u001f\u007f]/.test(validTime)) {
+      return fail("JMA typhoon bulletin MeteorologicalInfo DateTime carries display controls", identityHold);
+    }
     if (!rawType || !parseableDate(validTime)) {
       return fail(
         "JMA typhoon bulletin MeteorologicalInfo lacked a typed, parseable DateTime; " +

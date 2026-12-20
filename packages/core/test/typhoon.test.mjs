@@ -836,3 +836,33 @@ test("point wording carrying controls fails closed", () => {
       "<Location>与論島の西北西約80km</Location>",
       "<Location>与論島の\n西北西約80km</Location>"), url60).ok, true);
 });
+
+// Q-09 slice 100: bulletin clocks (Report/Target/MeteorologicalInfo
+// DateTime) are exposed single-line text and Date.parse tolerates
+// interior tab/newline; operational controls keep the identity
+// hold, training unchanged, ordinary ISO clocks unchanged.
+test("bulletin clocks carrying controls fail closed", () => {
+  const ok = parseTyphoonBulletin(bulletinXml(), url60);
+  assert.equal(ok.ok, true);
+  assert.equal(ok.data.reportDateTime, "2026-08-04T03:50:00+09:00");
+  for (const bad of [
+    bulletinXml().replace(
+      "<ReportDateTime>2026-08-04T03:50:00+09:00</ReportDateTime>",
+      "<ReportDateTime>2026-08-04\t03:50:00</ReportDateTime>"),
+    bulletinXml().replace(
+      "<TargetDateTime>2026-08-04T03:00:00+09:00</TargetDateTime>",
+      "<TargetDateTime>2026-08-04\n03:00:00</TargetDateTime>"),
+    bulletinXml().replace(
+      '<DateTime type="実況">2026-08-04T03:00:00+09:00</DateTime>',
+      '<DateTime type="実況">2026-08-04\r03:00:00</DateTime>'),
+  ]) {
+    const res = parseTyphoonBulletin(bad, url60);
+    assert.equal(res.ok, false);
+    assert.equal(res.error.code, "typhoon-identity-unverified");
+  }
+  assert.equal(parseTyphoonBulletin(
+    bulletinXml({ status: "訓練" }).replace(
+      "<ReportDateTime>2026-08-04T03:50:00+09:00</ReportDateTime>",
+      "<ReportDateTime>2026-08-04\t03:50:00</ReportDateTime>"),
+    url60).ok, true);
+});
