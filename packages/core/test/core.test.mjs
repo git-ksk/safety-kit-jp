@@ -2279,3 +2279,39 @@ test("area/kind codes carrying controls fail closed", () => {
   assert.ok(degraded.data.municipalityUnavailableReason);
   assert.equal(degraded.data.municipalityIdentityUnverified, true);
 });
+
+// Q-09 slice 98: Kind/DateTime (announcedAt) is exposed single-line
+// text and Date.parse tolerates interior tab/newline; controls are
+// unreadable identity like names/codes (forecast: identity hold,
+// municipality: degraded + flagged). The official
+// <DateTime type="発表時刻"> ISO form stays unchanged.
+test("kind announcedAt carrying controls fails closed", () => {
+  const url = "https://example.invalid/bulletin.xml";
+  const dated = BULLETIN_XML.replace(
+    "<Status>発表</Status></Kind>",
+    '<Status>発表</Status><DateTime type="発表時刻">' +
+      "2026-12-09T08:00:00+09:00</DateTime></Kind>");
+  const ok = parseWarningBulletin(dated, url);
+  assert.equal(ok.ok, true);
+  assert.equal(ok.data.warnings[0].announcedAt, "2026-12-09T08:00:00+09:00");
+  for (const bad of [
+    dated.replace("2026-12-09T08:00:00+09:00", "2026-12-09\t08:00:00"),
+    dated.replace("2026-12-09T08:00:00+09:00", "2026-12-09\n08:00:00"),
+  ]) {
+    const res = parseWarningBulletin(bad, url);
+    assert.equal(res.ok, false);
+    assert.equal(res.error.code, "warnings-identity-unverified");
+  }
+  const degraded = parseWarningBulletin(
+    BULLETIN_XML.replace("</Body>",
+      `<Warning type="気象警報・注意報（市町村等）">` +
+      `<Item><Kind><Name>大雨警報</Name><Code>03</Code><Status>発表</Status>` +
+      `<DateTime type="発表時刻">2026-12-09\t08:00:00</DateTime></Kind>` +
+      `<Area><Name>横浜市</Name><Code>1410030</Code></Area></Item></Warning></Body>`),
+    url);
+  assert.equal(degraded.ok, true);
+  assert.equal(degraded.data.warnings.length, 1);
+  assert.equal(degraded.data.municipalityWarnings, undefined);
+  assert.ok(degraded.data.municipalityUnavailableReason);
+  assert.equal(degraded.data.municipalityIdentityUnverified, true);
+});

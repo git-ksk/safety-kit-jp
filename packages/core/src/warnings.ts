@@ -724,6 +724,17 @@ function parseWarningBlock(
           /[\u0000-\u001f\u007f]/.test(kindCode)) return invalidWarningDisplayName;
       const status = text(kind?.Status);
       const announcedAt = text(kind?.DateTime);
+      // Kind/DateTime is exposed single-line text (announcedAt) and
+      // Date.parse tolerates interior tab/newline, so a control-
+      // carrying value would leak raw into display/state. Treat it
+      // as unreadable identity like names/codes (forecast: identity
+      // hold; municipality: degraded + flagged). The official
+      // <DateTime type="発表時刻"> form and ordinary ISO values are
+      // unchanged.
+      if (announcedAt !== undefined &&
+          /[\u0000-\u001f\u007f]/.test(announcedAt)) {
+        return invalidWarningDisplayName;
+      }
       if (
         announcedAt !== undefined &&
         !Number.isFinite(Date.parse(announcedAt))
