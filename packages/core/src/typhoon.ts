@@ -681,6 +681,19 @@ export function parseTyphoonBulletin(
         : {}),
       ...(maxGust.value !== undefined ? { maxGustSpeedMs: maxGust.value } : {}),
     };
+    // Class/location/direction/condition wording is single-line
+    // display text; like the title/name part above, controls in an
+    // operational bulletin keep the identity hold, while
+    // training/test stays as before.
+    if (operational && [common.cycloneClass, common.intensityClass, common.location,
+        common.movementDirection, common.movementDirectionCondition,
+        speed.condition, maxWind.condition].some((v) =>
+        v !== undefined && /[\u0000-\u001f\u007f]/.test(v))) {
+      return fail(
+        `JMA typhoon bulletin ${rawType} point wording carries display controls`,
+        identityHold,
+      );
+    }
 
     if (forecastMatch) {
       const circle = centerPart?.ProbabilityCircle;
@@ -760,13 +773,20 @@ export function parseTyphoonBulletin(
         }
         windAreas.push(area);
       }
+      const sizeClass = text(classPart?.AreaClass);
+      const centerCondition = attr(coordinateEl, "condition");
+      if (operational && [sizeClass, centerCondition].some((v) =>
+          v !== undefined && /[\u0000-\u001f\u007f]/.test(v))) {
+        return fail(
+          `JMA typhoon bulletin ${rawType} point wording carries display controls`,
+          identityHold,
+        );
+      }
       const point: TyphoonAnalysisPoint = {
         ...common,
-        sizeClass: text(classPart?.AreaClass),
+        sizeClass,
         ...(center ? { center } : {}),
-        ...(attr(coordinateEl, "condition")
-          ? { centerCondition: attr(coordinateEl, "condition") }
-          : {}),
+        ...(centerCondition ? { centerCondition } : {}),
         windAreas,
       };
       if (type === "実況") bulletin.analysis = point;

@@ -814,3 +814,21 @@ test("publishing office carrying controls fails closed; training unchanged", () 
   assert.equal(parseTyphoonBulletin(
     bulletinXml({ status: "訓練" }).replace(office, bad), url60).ok, true);
 });
+
+// Q-09 slice 97: point class/location wording is single-line
+// display text; controls fail closed, ordinary wording unchanged.
+test("point wording carrying controls fails closed", () => {
+  const ok = parseTyphoonBulletin(bulletinXml(), url60);
+  assert.equal(ok.ok, true);
+  assert.equal(ok.data.analysis.location, "与論島の西北西約80km");
+  for (const bad of [
+    bulletinXml().replace("<Location>与論島の西北西約80km</Location>",
+      "<Location>与論島の\n西北西約80km</Location>"),
+    bulletinXml().replace(">台風(TY)</jmx_eb:TyphoonClass>",
+      ">台風\t(TY)</jmx_eb:TyphoonClass>"),
+  ]) {
+    const res = parseTyphoonBulletin(bad, url60);
+    assert.equal(res.ok, false);
+    assert.equal(res.error.kind, "parse");
+  }
+});
