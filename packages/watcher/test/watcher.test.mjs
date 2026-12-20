@@ -688,6 +688,56 @@ test("pollOnce: all sources failing skips cycle and keeps state", async () => {
   assert.equal(outcome.warningsBulletin, undefined);
 });
 
+
+test("typed municipality fetch failures keep single-line diagnostics and provenance", async () => {
+  const normal = "市町村一覧が利用できません (\u1820\u180b)";
+  const unsafe = "市町村一覧\u2029確認不能";
+  const opts = { municipality: "横浜市", sinks: [], fetchQuakes: okQuakes([]) };
+  const source = {
+    ...warnSource, publishedAt: "2026-12-09T08:30:00+09:00", retrievedAt: "2026-12-09T11:00:00+09:00",
+  };
+  const prev = snapshotState([heavyRain], [], new Date(source.retrievedAt), { municipality: "横浜市" });
+  for (const code of ["municipality-unavailable", "area-code-missing", "municipality-code-missing"]) {
+    const scope = code !== "municipality-unavailable";
+    for (const detail of [normal, unsafe]) {
+      const message = scope
+        ? code + ": " + detail
+        : "municipality-level warnings unavailable: " + detail + "。市町村単位の警報・注意報は不明であり、警報なしではありません";
+      const logs = [];
+      const result = await pollOnce({
+        ...opts,
+        prev,
+        log: (line) => logs.push(line),
+        fetchWarnings: async () => ({
+          ok: false, error: { kind: "not-found", code, message }, source, disclaimer: "test",
+        }),
+      });
+      assert.equal(result.status, "partial");
+      assert.ok(result.failedSources.includes("warnings"));
+      assert.deepEqual(result.nextState.warnings, prev.warnings);
+      assert.deepEqual(result.events.filter(({ kind }) => kind.startsWith("warning-")), []);
+      assert.equal(result.warningsBulletin.sourceName, source.name);
+      assert.equal(result.warningsBulletin.sourceUrl, source.url);
+      assert.equal(result.warningsBulletin.reportDateTime, source.publishedAt);
+      assert.equal(result.warningsBulletin.retrievedAt, source.retrievedAt);
+      assert.equal(result.warningsBulletin.scopeUnconfirmed, scope ? true : undefined);
+      const diagnostic = result.errors.find((line) => line.startsWith("warnings fetch failed"));
+      assert.ok(diagnostic?.includes(source.url));
+      if (detail === normal) {
+        assert.ok(diagnostic.includes(message));
+        assert.ok(logs.some((line) => line.includes(message)));
+      } else {
+        assert.ok(!diagnostic.includes("\u2029"), "typed diagnostics must be single-line");
+        assert.ok(diagnostic.includes(code));
+        assert.ok(logs.some((line) => line.includes(diagnostic)));
+        assert.ok(logs.every((line) => !line.includes("\u2029")));
+      }
+      assert.equal(result.warningsBulletin.municipalityUnknown, scope ? undefined :
+        detail === normal ? normal : "集約通報の市町村等ブロックが使えません");
+    }
+  }
+});
+
 test("B4: rejected but fetched warnings retain provenance through full and partial failures", async () => {
   const { nextState: prev } = await pollOnce({
     prev: null, sinks: [], municipality: "横浜市", log: () => {},

@@ -7279,9 +7279,18 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     !res.ok && res.source?.name
       ? ` [出典: ${res.source.name} ${res.source.url} / 取得試行時刻: ${res.source.retrievedAt}]`
       : "";
+  const warningRejection = !warningsRes.ok ? warningsRes.error.code : undefined;
+  const scopeUnconfirmed = warningRejection === "area-code-missing" ||
+    warningRejection === "municipality-code-missing";
+  const hasMunicipalityCoverageFailure = warningRejection === "municipality-unavailable" || scopeUnconfirmed;
   if (!warningsRes.ok) {
+    // Keep the Result and provenance untouched. Only the diagnostic
+    // projection of these typed scope failures must be single-line.
+    const message = hasMunicipalityCoverageFailure && SINGLE_LINE_DISPLAY_CONTROLS.test(warningsRes.error.message)
+      ? `${warningRejection}: 市町村単位の警報・注意報を確認できません`
+      : warningsRes.error.message;
     errors.push(
-      `warnings fetch failed (${warningsRes.error.kind}): ${warningsRes.error.message}${attempted(warningsRes)}`,
+      `warnings fetch failed (${warningsRes.error.kind}): ${message}${attempted(warningsRes)}`,
     );
   }
   if (!quakesRes.ok) {
@@ -7371,12 +7380,8 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   // For these reasons core successfully parsed the warning bulletin
   // but could not prove municipality coverage. Keep attribution even
   // when there is no other usable source to advance the cycle.
-  const warningRejection = !warningsRes.ok ? warningsRes.error.code : undefined;
-  const scopeUnconfirmed = warningRejection === "area-code-missing" ||
-    warningRejection === "municipality-code-missing";
   const rejectedWarningsBulletin: PollOutcome["warningsBulletin"] =
-    !warningsRes.ok && warningsRes.source &&
-      (warningRejection === "municipality-unavailable" || scopeUnconfirmed)
+    !warningsRes.ok && warningsRes.source && hasMunicipalityCoverageFailure
       ? (() => {
           const { name, url, retrievedAt, publishedAt } = warningsRes.source;
           const prefix = "municipality-level warnings unavailable: ";
@@ -7395,7 +7400,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
             sourceUrl: url,
             ...(scopeUnconfirmed
               ? { scopeUnconfirmed: true as const }
-              : { municipalityUnknown: isWarningMunicipalityReason(candidate)
+              : { municipalityUnknown: isSingleLineMunicipalityReason(candidate)
                   ? candidate : "集約通報の市町村等ブロックが使えません" }),
           };
         })()
@@ -7481,8 +7486,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   const rawMunicipalityReason = warningsRes.ok
     ? warningsRes.data.municipalityUnavailableReason
     : undefined;
-  const municipalityReason = isWarningMunicipalityReason(rawMunicipalityReason) &&
-    !SINGLE_LINE_DISPLAY_CONTROLS.test(rawMunicipalityReason)
+  const municipalityReason = isSingleLineMunicipalityReason(rawMunicipalityReason)
     ? rawMunicipalityReason
     : undefined;
   const municipalityScopeDetail = rawMunicipalityReason
@@ -9405,6 +9409,11 @@ function logSafeSourceName(name: string | undefined): string {
   return collapsed
     ? `"${[...collapsed].slice(0, 80).join("")}"`
     : "unknown";
+}
+
+/** Projection only: do not use to validate v1 stored event data. */
+function isSingleLineMunicipalityReason(value: unknown): value is string {
+  return isWarningMunicipalityReason(value) && !SINGLE_LINE_DISPLAY_CONTROLS.test(value);
 }
 
 /** Source URL for the cycle summary; anything else is unknown. */
