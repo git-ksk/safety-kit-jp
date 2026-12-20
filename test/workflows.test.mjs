@@ -78,7 +78,7 @@ function runDownloadStep(t, updaterStatus) {
   );
   // Run the real step body without writing to the machine's shared /tmp.
   const script = run.replace(/^ {10}/gm, "").replace(
-    /\/tmp\/(old-manifest\.json|update-data\.log)\b/g,
+    /\/tmp\/(old-manifest\.json|update-data-attempted-at\.txt|update-data\.log)\b/g,
     (_, name) => '"$WORKFLOW_TEST_TMP/' + name + '"',
   ) + '\nprintf "downstream reached\\n"\n';
   const args = shell === "bash" ? ["--noprofile", "--norc", "-eo", "pipefail"] : ["-e"];
@@ -95,6 +95,8 @@ function runDownloadStep(t, updaterStatus) {
   assert.ifError(result.error);
   assert.match(readFileSync(join(dir, "update-data.log"), "utf8"),
     /^updater output\nupdater diagnostic\n$/);
+  assert.match(readFileSync(join(dir, "update-data-attempted-at.txt"), "utf8"),
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\n$/);
   return result;
 }
 
@@ -126,7 +128,7 @@ const foreignGitEnvironment = {
 // Run the real diff step from the workflow in a fixture git repository,
 // so "no change", "changed", and "could not determine" stay distinct
 // behaviors (ROADMAP D2), not text-only claims.
-function runDiffStep(t, mode, inherited = process.env) {
+function runDiffStep(t, mode, inherited = process.env, invalid = {}) {
   const step = dataUpdate.split("      - name: Check for data changes\n")[1]
     ?.split("\n      - name: ")[0];
   assert.ok(step, "diff step must exist");
@@ -144,6 +146,16 @@ function runDiffStep(t, mode, inherited = process.env) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const dataDir = join(dir, "packages/data/data");
   mkdirSync(dataDir, { recursive: true });
+  const helper = join(dir, "packages/data/scripts");
+  mkdirSync(helper, { recursive: true });
+  for (const name of ["record-update-check.mjs", "verify-data.mjs"]) {
+    writeFileSync(join(helper, name), readFileSync(join(root, "packages/data/scripts", name)));
+  }
+  const attemptedAt = "2026-12-16T00:00:00.000Z";
+  const changedDate = "2026-12-16T00:01:00.000Z";
+  const oldDate = "2026-12-08T00:00:00Z";
+  const verifiedAt = "2026-12-16T00:02:00.000Z";
+  const manifestPath = join(dataDir, "manifest.json");
   // A caller such as a Git hook can export repository/index overrides.
   const env = fixtureGitEnvironment(inherited);
   const git = (args) =>
@@ -151,11 +163,13 @@ function runDiffStep(t, mode, inherited = process.env) {
   git("init -q -b main");
   git("config user.name fixture");
   git("config user.email fixture@example.invalid");
-  writeFileSync(join(dataDir, "manifest.json"), '{ "fixture": 1 }\n');
+  writeFileSync(manifestPath,
+    JSON.stringify({ retrievedAt: oldDate, rowFormatVersion: 2, fixture: 1 }) + "\n");
   git("add packages/data/data");
   git("commit -qm base");
   if (mode === "changed") {
-    writeFileSync(join(dataDir, "manifest.json"), '{ "fixture": 2 }\n');
+    writeFileSync(manifestPath,
+      JSON.stringify({ retrievedAt: changedDate, rowFormatVersion: 2, fixture: 2 }) + "\n");
   } else if (mode === "outside-only") {
     writeFileSync(join(dir, "unrelated.txt"), "not bundled data\n");
   }
@@ -175,7 +189,17 @@ function runDiffStep(t, mode, inherited = process.env) {
   writeFileSync(summary, "");
   env.GITHUB_OUTPUT = output;
   env.GITHUB_STEP_SUMMARY = summary;
-  const script = run.replace(/^ {10}/gm, "");
+  const manifestBefore = readFileSync(manifestPath, "utf8");
+  writeFileSync(join(dir, "verify-data-report.json"), JSON.stringify({
+    ok: true, problems: [], retrievedAt: JSON.parse(manifestBefore).retrievedAt,
+    rowFormatVersion: 2, verifiedAt, ...invalid.report,
+  }));
+  writeFileSync(join(dir, "update-data-attempted-at.txt"), (invalid.attemptedAt ?? attemptedAt) + "\n");
+  env.WORKFLOW_TEST_TMP = dir;
+  const script = run.replace(/^ {10}/gm, "").replace(
+    /\/tmp\/(verify-data-report\.json|update-data-attempted-at\.txt)\b/g,
+    (_, name) => '"$WORKFLOW_TEST_TMP/' + name + '"',
+  );
   const args = shell === "bash"
     ? ["--noprofile", "--norc", "-eo", "pipefail"]
     : ["-e"];
@@ -186,16 +210,18 @@ function runDiffStep(t, mode, inherited = process.env) {
   });
   assert.ifError(result.error);
   return {
-    result,
+    result, manifestBefore, manifestAfter: readFileSync(manifestPath, "utf8"),
+    attemptedAt, verifiedAt,
     output: readFileSync(output, "utf8"),
     summary: readFileSync(summary, "utf8"),
   };
 }
 
 test("weekly diff step reports no change without claiming the PR path works", (t) => {
-  const { result, output, summary } = runDiffStep(t, "clean");
+  const { result, output, summary, manifestBefore, manifestAfter } = runDiffStep(t, "clean");
   assert.equal(result.status, 0);
   assert.equal(output, "changed=false\n");
+  assert.equal(manifestAfter, manifestBefore);
   assert.match(summary, /Verification against this retrieval succeeded; no bundled-data changes were produced/);
   assert.match(summary, /retrievedAt was not rewritten/);
   assert.match(summary, /pet overlay is not covered/);
@@ -203,9 +229,15 @@ test("weekly diff step reports no change without claiming the PR path works", (t
 });
 
 test("weekly diff step reports a bundled-data change", (t) => {
-  const { result, output, summary } = runDiffStep(t, "changed");
+  const {
+    result, output, summary, manifestBefore, manifestAfter, attemptedAt, verifiedAt,
+  } = runDiffStep(t, "changed");
   assert.equal(result.status, 0);
   assert.equal(output, "changed=true\n");
+  assert.deepEqual(JSON.parse(manifestAfter), {
+    ...JSON.parse(manifestBefore),
+    updateCheck: { status: "succeeded", attemptedAt, checkedAt: verifiedAt, changed: true },
+  });
   assert.match(summary, /GSI data changed:/);
   assert.match(summary, /not yet an update/);
   assert.match(summary, /manifest\.json/);
@@ -222,6 +254,37 @@ test("weekly diff step fails instead of reporting no change when git fails", (t)
   assert.notEqual(result.status, 0);
   assert.doesNotMatch(output, /changed=/);
   assert.doesNotMatch(summary, /Verification .*succeeded/);
+});
+
+test("weekly diff claims no success on failed, mismatched, or backdated verification", (t) => {
+  for (const invalid of [
+    { report: { ok: false, problems: ["comparison failed"] } },
+    { report: { retrievedAt: "2026-12-07T00:00:00.000Z" } },
+    { report: { rowFormatVersion: 1 } },
+    { report: { verifiedAt: "2026-12-15T23:59:00.000Z" } },
+    { report: { verifiedAt: "2026-11-31T00:00:00.000Z" } },
+    { report: { verifiedAt: "9999-12-31T00:00:00.000Z" } },
+  ]) {
+    for (const mode of ["changed", "clean"]) {
+      const { result, output, summary, manifestBefore, manifestAfter } =
+        runDiffStep(t, mode, process.env, invalid);
+      assert.notEqual(result.status, 0, JSON.stringify(invalid));
+      assert.match(result.stderr, /record-update-check:/);
+      assert.equal(output, "");
+      assert.equal(summary, "");
+      assert.equal(manifestAfter, manifestBefore);
+    }
+  }
+});
+
+test("weekly diff refuses a changed generation retrieved before this attempt", (t) => {
+  const { result, output, manifestBefore, manifestAfter } = runDiffStep(t, "changed", process.env, {
+    attemptedAt: "2026-12-16T00:01:30.000Z",
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /chronology/);
+  assert.equal(output, "");
+  assert.equal(manifestAfter, manifestBefore);
 });
 
 test("weekly diff fixture ignores inherited Git repository overrides", (t) => {
@@ -338,7 +401,9 @@ function runExistingPrCheck(t, { prs, generated, prBranchData, ghStatus = 0, inh
   mkdirSync(helper, { recursive: true });
   writeFileSync(join(helper, "compare-update-pr.mjs"),
     readFileSync(join(root, "packages/data/scripts/compare-update-pr.mjs")));
-  const writeData = (manifest, rows, { prefectureDate, invalidTail, duplicateKey } = {}) => {
+  const writeData = (manifest, rows, {
+    prefectureDate, invalidTail, duplicateKey, prefectureExtra,
+  } = {}) => {
     const manifestText = JSON.stringify(manifest);
     writeFileSync(join(dataDir, "manifest.json"),
       (duplicateKey
@@ -351,6 +416,7 @@ function runExistingPrCheck(t, { prs, generated, prBranchData, ghStatus = 0, inh
         prefecture: "fixture " + code, code,
         retrievedAt: i === 1 && prefectureDate ? prefectureDate : manifest.retrievedAt,
         rowFormatVersion: 1, rows: i === 1 ? rows : [],
+        ...(i === 1 ? prefectureExtra : {}),
       }) + "\n");
     }
   };
@@ -460,28 +526,45 @@ test("identical existing PR (updateCheck aside) skips creation (Q-04 slice 3)", 
   // the existing PR as carrying this update, not fail it as stale.
   const record = (day) => ({
     status: "succeeded",
-    attemptedAt: "2026-12-" + day + "T03:00:00.000Z",
+    attemptedAt: "2026-12-" + day + "T00:00:00.000Z",
     checkedAt: "2026-12-" + day + "T03:01:00.000Z",
     changed: true,
   });
-  const { result, summary } = runExistingPrCheck(t, {
-    prs: (oid) => [genuinePr(oid)],
-    generated: {
-      manifest: {
-        retrievedAt: "2026-12-15T00:00:00Z",
-        counts: { emergency: 2 },
-        updateCheck: record("15"),
+  for (const oldManifest of [prData.manifest, { ...prData.manifest, updateCheck: record("08") }]) {
+    const { result, summary } = runExistingPrCheck(t, {
+      prs: (oid) => [genuinePr(oid)],
+      generated: {
+        manifest: {
+          retrievedAt: "2026-12-15T00:00:00Z",
+          counts: { emergency: 2 },
+          updateCheck: record("15"),
+        },
+        rows: [["pr"]],
       },
-      rows: [["pr"]],
-    },
-    prBranchData: {
-      manifest: { ...prData.manifest, updateCheck: record("08") },
-      rows: prData.rows,
-    },
-  });
-  assert.equal(result.status, 0, result.stderr);
-  assert.doesNotMatch(result.stdout, /proceed to create PR/);
-  assert.match(summary, /already proposed/);
+      prBranchData: { manifest: oldManifest, rows: prData.rows },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.doesNotMatch(result.stdout, /proceed to create PR/);
+    assert.match(summary, /already proposed/);
+  }
+});
+
+test("an existing PR cannot hide a prefecture field or a contradictory manifest check", (t) => {
+  for (const options of [
+    { prefectureExtra: { updateCheck: { status: "succeeded" } } },
+    { manifest: { ...prData.manifest, updateCheck: { status: "failed" } } },
+    { manifest: { ...prData.manifest, updateCheck: {
+      status: "succeeded", changed: false,
+      attemptedAt: "2026-12-08T00:00:00.000Z", checkedAt: "2026-12-08T00:00:01.000Z",
+    } } },
+  ]) {
+    const { result, summary } = runExistingPrCheck(t, {
+      prs: (oid) => [genuinePr(oid)], generated: prData, prBranchData: { ...prData, ...options },
+    });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(summary, /Stale data-update PR/);
+    assert.doesNotMatch(summary, /already proposed/);
+  }
 });
 
 test("stale existing PR fails instead of silently skipping the update", (t) => {

@@ -18,7 +18,6 @@ import {
   saveSourceCsvs,
   isDataUnchanged,
   manifestsEqualIgnoringRetrievedAt,
-  withUpdateCheckRecord,
   parseCsv,
   validateSanity,
 } from "../scripts/update-data.mjs";
@@ -78,34 +77,6 @@ test("manifests differing only by updateCheck are equal (Q-04 slice 3)", () => {
     ),
     false,
   );
-});
-
-test("withUpdateCheckRecord writes a reader-valid success record (Q-04 slice 3)", () => {
-  const before = manifest();
-  const after = withUpdateCheckRecord(before, {
-    attemptedAt: "2026-12-15T03:00:00.000Z",
-    checkedAt: "2026-12-15T03:01:00.000Z",
-    changed: true,
-  });
-  assert.deepEqual(after.updateCheck, checkRecord());
-  assert.equal(after.retrievedAt, before.retrievedAt);
-  assert.equal("updateCheck" in before, false);
-  // Records the reader would fail closed to unknown are refused here.
-  assert.throws(() => withUpdateCheckRecord(before, {
-    attemptedAt: "2026-12-15T03:01:00.000Z",
-    checkedAt: "2026-12-15T03:00:00.000Z",
-    changed: true,
-  }), /precedes/);
-  assert.throws(() => withUpdateCheckRecord(before, {
-    attemptedAt: "2026-12-15T03:00:00Z",
-    checkedAt: "2026-12-15T03:01:00.000Z",
-    changed: true,
-  }), /canonical/);
-  assert.throws(() => withUpdateCheckRecord(before, {
-    attemptedAt: "2026-12-15T03:00:00.000Z",
-    checkedAt: "2026-12-15T03:01:00.000Z",
-    changed: "yes",
-  }), /boolean/);
 });
 
 test("manifests with different counts are not equal", () => {
