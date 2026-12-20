@@ -42,7 +42,7 @@ function archiveAddress(expectedDate: string, expectedHour: ArchiveHour, now: Da
 export function parseHeatAlertArchive(raw: string, expectedDate: string, expectedHour: ArchiveHour, now: Date) {
   // A single leading BOM is a file signature; interior FEFF rejects.
   const text = raw.replace(/^\uFEFF/, "");
-  if (raw.length > 160_000 || /[\u0000-\u0009\u000b-\u000c\u000e-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u206a-\u206f\uffa0\ufff9-\ufffb\ufeff\u{E0001}\u{E0020}-\u{E007F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\ufffd]/u.test(text))
+  if (raw.length > 160_000 || /[\u0000-\u0009\u000b-\u000c\u000e-\u001f\u007f-\u009f\u00ad\u034f\u0600-\u0605\u061c\u06dd\u070f\u0890\u0891\u08e2\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u206a-\u206f\uffa0\ufff9-\ufffb\ufeff\u{E0001}\u{E0020}-\u{E007F}\u{110BD}\u{110CD}\u{13430}-\u{1343F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\ufffd]/u.test(text))
     throw new Error("Invalid archive text");
   const {iso, tomorrow, sourceUrl} = archiveAddress(expectedDate, expectedHour, now);
   const lines = text.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n");

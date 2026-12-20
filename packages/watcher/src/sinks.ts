@@ -182,7 +182,7 @@ export const SHORT_DISCLAIMER =
  */
 export function hasDisallowedTextControl(v: unknown): boolean {
   return typeof v === "string" &&
-    /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u206a-\u206f\uffa0\ufff9-\ufffb\ufeff\u{E0001}\u{E0020}-\u{E007F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}]/u.test(v);
+    /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u034f\u0600-\u0605\u061c\u06dd\u070f\u0890\u0891\u08e2\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u206a-\u206f\uffa0\ufff9-\ufffb\ufeff\u{E0001}\u{E0020}-\u{E007F}\u{110BD}\u{110CD}\u{13430}-\u{1343F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}]/u.test(v);
 }
 
 /** Previously accepted shape, used only to retain a hold for rejected observations. */
@@ -336,7 +336,7 @@ function warningBulletinAgeLine(
  */
 export function isWarningMunicipalityReason(value: unknown): value is string {
   return typeof value === "string" && value.trim() !== "" &&
-    value.length <= 200 && !/[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u206a-\u206f\uffa0\ufff9-\ufffb\ufeff\u{E0001}\u{E0020}-\u{E007F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}]/u.test(value);
+    value.length <= 200 && !/[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u0600-\u0605\u061c\u06dd\u070f\u0890\u0891\u08e2\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u206a-\u206f\uffa0\ufff9-\ufffb\ufeff\u{E0001}\u{E0020}-\u{E007F}\u{110BD}\u{110CD}\u{13430}-\u{1343F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}]/u.test(value);
 }
 
 function municipalityUnknownLine(
@@ -488,7 +488,7 @@ export type SinkResult =
 /** Upper bound for a sink destinationId (built-ins use 64-char sha256 hex). */
 export const MAX_SINK_DESTINATION_ID_LENGTH = 128;
 
-const DESTINATION_ID_CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u206a-\u206f\uffa0\ufff9-\ufffb\ufeff\u{E0001}\u{E0020}-\u{E007F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}]/u;
+const DESTINATION_ID_CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u0600-\u0605\u061c\u06dd\u070f\u0890\u0891\u08e2\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u206a-\u206f\uffa0\ufff9-\ufffb\ufeff\u{E0001}\u{E0020}-\u{E007F}\u{110BD}\u{110CD}\u{13430}-\u{1343F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}]/u;
 
 /**
  * A destinationId must be a non-empty, control-char-free string within
