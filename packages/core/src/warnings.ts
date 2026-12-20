@@ -692,6 +692,10 @@ function parseWarningBlock(
     if (areaName && /[\u0000-\u001f\u007f]/.test(areaName)) return invalidWarningDisplayName;
     if (!areaName || kinds.length === 0) return null;
     const areaCode = text(item?.Area?.Code);
+    // Codes are single-line identity/display text too; a code
+    // carrying controls makes the block malformed, as with names.
+    if (areaCode !== undefined &&
+        /[\u0000-\u001f\u007f]/.test(areaCode)) return null;
     if (areaCode !== undefined) {
       const knownName = nameByCode.get(areaCode);
       if (knownName !== undefined && knownName !== areaName) return null;
@@ -715,6 +719,8 @@ function parseWarningBlock(
       if (kindName !== undefined &&
           /[\u0000-\u001f\u007f]/.test(kindName)) return invalidWarningDisplayName;
       const kindCode = text(kind?.Code);
+      if (kindCode !== undefined &&
+          /[\u0000-\u001f\u007f]/.test(kindCode)) return null;
       const status = text(kind?.Status);
       const announcedAt = text(kind?.DateTime);
       if (

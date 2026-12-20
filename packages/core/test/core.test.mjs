@@ -2221,3 +2221,29 @@ test("control title carrying controls fails closed", () => {
   assert.equal(res.ok, false);
   assert.equal(res.error.kind, "parse");
 });
+
+// Q-09 slice 94: area/kind codes are single-line identity text;
+// controls make the block malformed (forecast: parse error,
+// municipality: degraded), ordinary codes unchanged.
+test("area/kind codes carrying controls fail closed", () => {
+  const url = "https://example.invalid/bulletin.xml";
+  assert.equal(parseWarningBulletin(BULLETIN_XML, url).ok, true);
+  for (const xml of [
+    BULLETIN_XML.replace("<Code>140000</Code>", "<Code>140\n000</Code>"),
+    BULLETIN_XML.replace("<Code>03</Code>", "<Code>0\t3</Code>"),
+  ]) {
+    const res = parseWarningBulletin(xml, url);
+    assert.equal(res.ok, false);
+    assert.equal(res.error.kind, "parse");
+  }
+  const degraded = parseWarningBulletin(
+    BULLETIN_XML.replace("</Body>",
+      `<Warning type="気象警報・注意報（市町村等）">` +
+      `<Item><Kind><Name>大雨警報</Name><Code>03</Code><Status>発表</Status></Kind>` +
+      `<Area><Name>横浜市</Name><Code>14100\n30</Code></Area></Item></Warning></Body>`),
+    url);
+  assert.equal(degraded.ok, true);
+  assert.equal(degraded.data.warnings.length, 1);
+  assert.equal(degraded.data.municipalityWarnings, undefined);
+  assert.ok(degraded.data.municipalityUnavailableReason);
+});
