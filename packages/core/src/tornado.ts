@@ -81,7 +81,8 @@ export function readTornadoBulletin(
     if (control?.Status !== "通常") return bad("unknown JMA tornado data status");
     const head = report?.Head;
     const title = head?.Title;
-    if (head?.InfoKind !== "竜巻注意情報" || typeof title !== "string") return bad("unexpected JMA tornado header");
+    if (head?.InfoKind !== "竜巻注意情報" || typeof title !== "string" ||
+        /[\u0000-\u001f\u007f]/.test(title)) return bad("unexpected JMA tornado header");
     const variant: Variant | null = /気象防災速報（竜巻注意）$/u.test(title) ? "advisory" :
       /気象防災速報（竜巻目撃）$/u.test(title) ? "sighting" : null;
     if (!variant) return bad("unknown JMA tornado title; refusing to infer a sighting");
@@ -132,7 +133,9 @@ export function readTornadoBulletin(
       const areas = array(row.Areas.Area);
       if (!areas.length) return bad("missing JMA tornado issuance area");
       for (const a of areas as any[]) {
-        if (typeof a?.Name !== "string" || !a.Name.trim() || typeof a?.Code !== "string" || !/^\d{6}$/u.test(a.Code)) {
+        if (typeof a?.Name !== "string" || !a.Name.trim() ||
+            /[\u0000-\u001f\u007f]/.test(a.Name.trim()) ||
+            typeof a?.Code !== "string" || !/^\d{6}$/u.test(a.Code)) {
           return bad("malformed JMA tornado issuance area");
         }
         if (issuanceAreas.some((e) => e.code === a.Code)) return bad("duplicate JMA tornado issuance area code");
