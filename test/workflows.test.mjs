@@ -26,8 +26,8 @@ const dataUpdate = readFileSync(
 );
 const ci = readFileSync(join(root, ".github/workflows/ci.yml"), "utf8");
 
-test("data-update runs weekly (Mon 03:00 JST) and manually", () => {
-  assert.match(dataUpdate, /cron: "0 18 \* \* 0"/);
+test("data-update runs weekly (Mon 03:17 JST) and manually", () => {
+  assert.match(dataUpdate, /cron: "17 18 \* \* 0"/);
   assert.match(dataUpdate, /workflow_dispatch:/);
   assert.match(dataUpdate, /concurrency:\s*\n\s*group: data-update/);
   assert.match(dataUpdate, /cancel-in-progress: false/);
