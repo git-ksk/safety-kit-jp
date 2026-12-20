@@ -1143,3 +1143,66 @@ test("parseTsunamiBulletin: title/name controls fail closed", () => {
     assert.equal(res.error.code, "tsunami-identity-unverified");
   }
 });
+
+// XML list separators are accepted in qualified PublishingOffice text.
+test("publishing office allows XML list whitespace; training unchanged", () => {
+  const office = "<PublishingOffice>気象庁</PublishingOffice>";
+  const joint = "<PublishingOffice>気象庁\n東京管区気象台&#9;大阪管区気象台</PublishingOffice>";
+  assert.equal(parseTsunamiBulletin(bulletinXml({ items: ACTIVE_ITEMS }).replace(office, joint), BULLETIN_URL).ok, true);
+  assert.equal(parseTsunamiBulletin(bulletinXml({ items: ACTIVE_ITEMS, status: "訓練" }).replace(office, joint), BULLETIN_URL).ok, true);
+  const invalid = parseTsunamiBulletin(bulletinXml({ items: ACTIVE_ITEMS }).replace(office,
+    "<PublishingOffice>気象庁&#x7f;</PublishingOffice>"), BULLETIN_URL);
+  assert.equal(invalid.error?.code, "tsunami-identity-unverified");
+});
+
+// Q-09 slice 95: area/kind/last-kind/city codes are single-line
+// identity text; operational controls are an identity hold,
+// training unchanged, ordinary codes unchanged.
+test("area/kind/city codes carrying controls fail closed", () => {
+  const xml = bulletinXml({ items: ACTIVE_ITEMS });
+  assert.equal(parseTsunamiBulletin(xml, BULLETIN_URL).ok, true);
+  for (const bad of [
+    xml.replace("<Code>220</Code>", "<Code>22\n0</Code>"),
+    xml.replace("<Code>53</Code>", "<Code>5\t3</Code>"),
+    xml.replace("<Code>62</Code>", "<Code>6\r2</Code>"),
+    xml.replace("<Area><Name>宮城県</Name><Code>220</Code></Area>",
+      "<Area><Name>宮城県</Name><Code>220</Code>" +
+      "<City><Name>仙台市</Name><Code>04100\n0</Code></City></Area>"),
+  ]) {
+    const res = parseTsunamiBulletin(bad, BULLETIN_URL);
+    assert.equal(res.ok, false);
+    assert.equal(res.error.code, "tsunami-identity-unverified");
+  }
+  assert.equal(parseTsunamiBulletin(
+    bulletinXml({ items: ACTIVE_ITEMS, status: "訓練" })
+      .replace("<Code>220</Code>", "<Code>22\n0</Code>"),
+    BULLETIN_URL).ok, true);
+});
+
+// Q-09 slice 96: height condition/description/revise wording is
+// single-line display text; operational controls are an identity
+// hold, training unchanged, ordinary qualitative wording
+// （巨大/ただちに津波来襲と予測） unchanged.
+test("height wording carrying controls fails closed", () => {
+  const xml = bulletinXml({ items: ACTIVE_ITEMS });
+  const ok = parseTsunamiBulletin(xml, BULLETIN_URL);
+  assert.equal(ok.ok, true);
+  assert.equal(ok.data.items[0].firstHeight.condition, "ただちに津波来襲と予測");
+  assert.equal(ok.data.items[0].maxHeight.description, "巨大");
+  for (const bad of [
+    xml.replace("<Condition>ただちに津波来襲と予測</Condition>",
+      "<Condition>ただちに\n津波来襲と予測</Condition>"),
+    xml.replace('description="巨大"', 'description="巨&#x9;大"'),
+    xml.replace("<FirstHeight><Condition>",
+      "<FirstHeight><Revise>上\t方修正</Revise><Condition>"),
+  ]) {
+    const res = parseTsunamiBulletin(bad, BULLETIN_URL);
+    assert.equal(res.ok, false);
+    assert.equal(res.error.code, "tsunami-identity-unverified");
+  }
+  assert.equal(parseTsunamiBulletin(
+    bulletinXml({ items: ACTIVE_ITEMS, status: "訓練" })
+      .replace("<Condition>ただちに津波来襲と予測</Condition>",
+        "<Condition>ただちに\n津波来襲と予測</Condition>"),
+    BULLETIN_URL).ok, true);
+});

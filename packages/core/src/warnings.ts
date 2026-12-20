@@ -692,6 +692,11 @@ function parseWarningBlock(
     if (areaName && /[\u0000-\u001f\u007f]/.test(areaName)) return invalidWarningDisplayName;
     if (!areaName || kinds.length === 0) return null;
     const areaCode = text(item?.Area?.Code);
+    // Codes are single-line identity/display text too; a code
+    // carrying controls is unreadable identity, as with names
+    // (forecast: identity hold; municipality: degraded + flagged).
+    if (areaCode !== undefined &&
+        /[\u0000-\u001f\u007f]/.test(areaCode)) return invalidWarningDisplayName;
     if (areaCode !== undefined) {
       const knownName = nameByCode.get(areaCode);
       if (knownName !== undefined && knownName !== areaName) return null;
@@ -715,6 +720,8 @@ function parseWarningBlock(
       if (kindName !== undefined &&
           /[\u0000-\u001f\u007f]/.test(kindName)) return invalidWarningDisplayName;
       const kindCode = text(kind?.Code);
+      if (kindCode !== undefined &&
+          /[\u0000-\u001f\u007f]/.test(kindCode)) return invalidWarningDisplayName;
       const status = text(kind?.Status);
       const announcedAt = text(kind?.DateTime);
       if (
@@ -867,11 +874,18 @@ export function parseWarningBulletin(
       "header namespaces are unverified", source, "warnings-identity-unverified");
   }
   const title = scalarText(report?.Control?.Title);
-  if (
-    title === undefined ||
-    !title.includes("気象警報・注意報") ||
-    !title.includes("集約通報")
-  ) {
+  const isAggregateTitle = (value: string) =>
+    value.includes("気象警報・注意報") && value.includes("集約通報");
+  // A control can split the identity words. Check the recovered words
+  // only to select the hold, never to accept a normalized title or to
+  // turn another bulletin or a drill into an operational observation.
+  if (controlStatus === "通常" && title !== undefined &&
+      /[\u0000-\u001f\u007f]/.test(title) &&
+      isAggregateTitle(title.replace(/[\u0000-\u001f\u007f]/g, ""))) {
+    return err("parse", "JMA warning bulletin Control/Title carries display controls",
+      source, "warnings-identity-unverified");
+  }
+  if (title === undefined || !isAggregateTitle(title)) {
     return err(
       "parse",
       "JMA bulletin is not identified as a 気象警報・注意報（集約通報） " +
@@ -901,7 +915,9 @@ export function parseWarningBulletin(
     );
   }
   // Row 15 and the real aggregate fixture carry PublishingOffice.
-  // Require its qualified scalar structure; this is not publisher authentication.
+  // Require its qualified scalar structure; this is not publisher
+  // authentication. PublishingOffice is an XML list and accepts XML
+  // list whitespace without exposing the raw field in the result.
   if (!offices.publishing) {
     return err(
       "parse",

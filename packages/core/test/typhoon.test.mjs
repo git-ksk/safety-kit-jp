@@ -802,3 +802,37 @@ test("parseTyphoonBulletin: title/name controls fail closed", () => {
     assert.equal(res.error.code, "typhoon-identity-unverified");
   }
 });
+
+// XML list separators are accepted in qualified PublishingOffice text.
+test("publishing office allows XML list whitespace; training unchanged", () => {
+  const office = "<PublishingOffice>気象庁予報部</PublishingOffice>";
+  const joint = "<PublishingOffice>気象庁予報部\n東京管区気象台&#9;大阪管区気象台</PublishingOffice>";
+  assert.equal(parseTyphoonBulletin(bulletinXml().replace(office, joint), url60).ok, true);
+  assert.equal(parseTyphoonBulletin(bulletinXml({ status: "訓練" }).replace(office, joint), url60).ok, true);
+  const invalid = parseTyphoonBulletin(bulletinXml().replace(office,
+    "<PublishingOffice>気象庁予報部&#x7f;</PublishingOffice>"), url60);
+  assert.equal(invalid.error?.code, "typhoon-identity-unverified");
+});
+
+// Q-09 slice 97: point class/location wording is single-line
+// display text; operational controls keep the identity hold,
+// training unchanged, ordinary wording unchanged.
+test("point wording carrying controls fails closed", () => {
+  const ok = parseTyphoonBulletin(bulletinXml(), url60);
+  assert.equal(ok.ok, true);
+  assert.equal(ok.data.analysis.location, "与論島の西北西約80km");
+  for (const bad of [
+    bulletinXml().replace("<Location>与論島の西北西約80km</Location>",
+      "<Location>与論島の\n西北西約80km</Location>"),
+    bulletinXml().replace(">台風(TY)</jmx_eb:TyphoonClass>",
+      ">台風\t(TY)</jmx_eb:TyphoonClass>"),
+  ]) {
+    const res = parseTyphoonBulletin(bad, url60);
+    assert.equal(res.ok, false);
+    assert.equal(res.error.code, "typhoon-identity-unverified");
+  }
+  assert.equal(parseTyphoonBulletin(
+    bulletinXml({ status: "訓練" }).replace(
+      "<Location>与論島の西北西約80km</Location>",
+      "<Location>与論島の\n西北西約80km</Location>"), url60).ok, true);
+});

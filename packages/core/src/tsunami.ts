@@ -412,7 +412,8 @@ export function parseTsunamiBulletin(
     );
   }
   // Row 39 requires a PublishingOffice. Presence and structure do not
-  // authenticate the publisher or add an event-matching key.
+  // authenticate the publisher or add an event-matching key. JMA defines
+  // PublishingOffice as an XML list, so ordinary XML list whitespace is valid.
   if (operational && !offices.publishing) {
     return err(
       "parse",
@@ -586,6 +587,14 @@ export function parseTsunamiBulletin(
         source, "tsunami-identity-unverified");
     }
     const areaCode = text(item?.Area?.Code);
+    // Codes are single-line identity/display text too; like the
+    // names above, an operational code carrying controls is an
+    // identity hold, while training/test stays as before.
+    if (operational && areaCode !== undefined &&
+        /[\u0000-\u001f\u007f]/.test(areaCode)) {
+      return err("parse", "JMA tsunami bulletin area code carries display controls",
+        source, "tsunami-identity-unverified");
+    }
     const areaKey = `${areaCode ?? ""}\0${areaName}`;
     if (seenAreas.has(areaKey)) {
       return err(
@@ -598,6 +607,14 @@ export function parseTsunamiBulletin(
     seenAreas.add(areaKey);
     const kindCode = text(item?.Category?.Kind?.Code);
     const lastKindName = text(item?.Category?.LastKind?.Name);
+    const lastKindCode = text(item?.Category?.LastKind?.Code);
+    if (operational && ((kindCode !== undefined &&
+        /[\u0000-\u001f\u007f]/.test(kindCode)) ||
+        (lastKindCode !== undefined &&
+        /[\u0000-\u001f\u007f]/.test(lastKindCode)))) {
+      return err("parse", "JMA tsunami bulletin kind code carries display controls",
+        source, "tsunami-identity-unverified");
+    }
     if (operational && lastKindName !== undefined && /[\u0000-\u001f\u007f]/.test(lastKindName)) {
       return err("parse", "JMA tsunami bulletin last-kind name carries display controls",
         source, "tsunami-identity-unverified");
@@ -618,6 +635,11 @@ export function parseTsunamiBulletin(
           source, "tsunami-identity-unverified");
       }
       const cityCode = text(c?.Code);
+      if (operational && cityCode !== undefined &&
+          /[\u0000-\u001f\u007f]/.test(cityCode)) {
+        return err("parse", "JMA tsunami bulletin city code carries display controls",
+          source, "tsunami-identity-unverified");
+      }
       cities.push({ name: cityName, ...(cityCode ? { code: cityCode } : {}) });
     }
     const fh = item?.FirstHeight;
@@ -658,6 +680,18 @@ export function parseTsunamiBulletin(
       const n = Number(heightValue);
       if (Number.isFinite(n) && n >= 0) numericHeight = n;
     }
+    const firstHeightCondition = text(fh?.Condition);
+    const firstHeightRevise = text(fh?.Revise);
+    const maxHeightRevise = text(mh?.Revise);
+    // Condition/description/revise wording is single-line display
+    // text; like the names/codes above, controls in an operational
+    // bulletin are an identity hold, training/test stays as before.
+    if (operational && [firstHeightCondition, firstHeightRevise, heightDescription,
+        heightCondition, maxHeightRevise].some((v) =>
+        v !== undefined && /[\u0000-\u001f\u007f]/.test(v))) {
+      return err("parse", "JMA tsunami bulletin height wording carries display controls",
+        source, "tsunami-identity-unverified");
+    }
     bulletin.items.push({
       areaName,
       areaCode,
@@ -666,13 +700,13 @@ export function parseTsunamiBulletin(
       kindCode,
       grade: gradeFor(kindCode, kindName),
       lastKindName,
-      lastKindCode: text(item?.Category?.LastKind?.Code),
+      lastKindCode,
       ...(fh
         ? {
             firstHeight: {
               arrivalTime,
-              condition: text(fh?.Condition),
-              revise: text(fh?.Revise),
+              condition: firstHeightCondition,
+              revise: firstHeightRevise,
             },
           }
         : {}),
@@ -684,7 +718,7 @@ export function parseTsunamiBulletin(
                 : {}),
               description: heightDescription,
               condition: heightCondition,
-              revise: text(mh?.Revise),
+              revise: maxHeightRevise,
             },
           }
         : {}),

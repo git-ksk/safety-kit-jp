@@ -2195,3 +2195,87 @@ test("parseWarningBulletin: area/kind name controls fail closed", () => {
   assert.ok(degraded.data.municipalityUnavailableReason);
   assert.equal(degraded.data.municipalityIdentityUnverified, true);
 });
+
+// JMA PublishingOffice is an XML list; separators are valid but the
+// field still has to be a qualified scalar with valid XML text.
+test("publishing office accepts XML list separators without exposing the field", () => {
+  const url = "https://example.invalid/bulletin.xml";
+  const office = "<PublishingOffice>気象庁</PublishingOffice>";
+  for (const value of ["気象庁 東京管区気象台", "気象庁\t東京管区気象台",
+    "気象庁\n東京管区気象台", "気象庁&#13;東京管区気象台", "気象\n<![CDATA[庁]]>"]) {
+    const res = parseWarningBulletin(BULLETIN_XML.replace(office,
+      "<PublishingOffice>" + value + "</PublishingOffice>"), url);
+    assert.equal(res.ok, true, JSON.stringify(value));
+    assert.equal(res.data.publishingOffice, undefined);
+  }
+  for (const invalid of [
+    "<PublishingOffice>気象庁&#x7f;</PublishingOffice>",
+    '<x:PublishingOffice xmlns:x="urn:foreign">気象庁</x:PublishingOffice>',
+  ]) {
+    const res = parseWarningBulletin(BULLETIN_XML.replace(office, invalid), url);
+    assert.equal(res.error?.code, "warnings-identity-unverified");
+  }
+});
+
+// Q-09 slice 93: Control/Title is exposed single-line text;
+// operational controls are an identity hold, training keeps the
+// non-operational rejection, ordinary title unchanged.
+test("control title carrying controls fails closed", () => {
+  const url = "https://example.invalid/bulletin.xml";
+  const ok = parseWarningBulletin(BULLETIN_XML, url);
+  assert.equal(ok.ok, true);
+  assert.equal(ok.data.title, "気象警報・注意報（Ｒ０６）（集約通報）");
+  for (const title of [
+    "気象警報・注意報（Ｒ０６）\n（集約通報）",
+    "気象警&#9;報・注意報（Ｒ０６）（集約通報）",
+    "気象警報・注意報（Ｒ０６）（集約\n通報）",
+  ]) {
+    const res = parseWarningBulletin(
+      BULLETIN_XML.replace("気象警報・注意報（Ｒ０６）（集約通報）", title), url);
+    assert.equal(res.error?.code, "warnings-identity-unverified", JSON.stringify(title));
+  }
+  for (const title of ["別の電文", "別の\n電文"]) {
+    const res = parseWarningBulletin(
+      BULLETIN_XML.replace("気象警報・注意報（Ｒ０６）（集約通報）", title), url);
+    assert.equal(res.ok, false);
+    assert.equal(res.error.code, undefined);
+    assert.match(res.error.message, /not identified/);
+  }
+  const narrative = parseWarningBulletin(BULLETIN_XML.replace(
+    "</InfoKindVersion>", "</InfoKindVersion><Headline><Text>一行目\n二行目</Text></Headline>"), url);
+  assert.equal(narrative.data?.headlineText, "一行目\n二行目");
+  const training = parseWarningBulletin(
+    BULLETIN_XML.replace("<Status>通常</Status>", "<Status>訓練</Status>")
+      .replace("気象警報・注意報（Ｒ０６）（集約通報）",
+        "気象警報・注意報（Ｒ０６）\n（集約通報）"), url);
+  assert.equal(training.ok, false);
+  assert.equal(training.error.code, undefined);
+  assert.match(training.error.message, /not operational/);
+});
+
+// Q-09 slice 94: area/kind codes are single-line identity text;
+// controls are unreadable identity like names (forecast: identity
+// hold, municipality: degraded + flagged), ordinary unchanged.
+test("area/kind codes carrying controls fail closed", () => {
+  const url = "https://example.invalid/bulletin.xml";
+  assert.equal(parseWarningBulletin(BULLETIN_XML, url).ok, true);
+  for (const xml of [
+    BULLETIN_XML.replace("<Code>140000</Code>", "<Code>140\n000</Code>"),
+    BULLETIN_XML.replace("<Code>03</Code>", "<Code>0\t3</Code>"),
+  ]) {
+    const res = parseWarningBulletin(xml, url);
+    assert.equal(res.ok, false);
+    assert.equal(res.error.code, "warnings-identity-unverified");
+  }
+  const degraded = parseWarningBulletin(
+    BULLETIN_XML.replace("</Body>",
+      `<Warning type="気象警報・注意報（市町村等）">` +
+      `<Item><Kind><Name>大雨警報</Name><Code>03</Code><Status>発表</Status></Kind>` +
+      `<Area><Name>横浜市</Name><Code>14100\n30</Code></Area></Item></Warning></Body>`),
+    url);
+  assert.equal(degraded.ok, true);
+  assert.equal(degraded.data.warnings.length, 1);
+  assert.equal(degraded.data.municipalityWarnings, undefined);
+  assert.ok(degraded.data.municipalityUnavailableReason);
+  assert.equal(degraded.data.municipalityIdentityUnverified, true);
+});

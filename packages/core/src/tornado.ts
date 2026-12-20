@@ -110,9 +110,17 @@ export function readTornadoBulletin(
     const sent = control.DateTime;
     // Row 19 prescribes both offices; a missing, empty, duplicated,
     // non-scalar, or wrong-namespace one leaves the issuing
-    // identity unproven. Names are kept verbatim, not allowlisted.
+    // identity unproven. Keep qualified presence for both. EditorialOffice
+    // is a single-line scalar; inspect the product parser's decoded text
+    // to retain lexical formatting behavior at CDATA boundaries and still
+    // reject controls introduced by references. PublishingOffice is an
+    // XML list, and its separators are not exposed as display text.
+    const editorial = control.EditorialOffice;
+    const editorialText = typeof editorial === "object" && editorial !== null
+      ? (editorial as Record<string, unknown>)["#text"] : editorial;
     if (!iso(sent) || !sent.endsWith("Z") || Date.parse(sent) > nowMs ||
         !offices.headerQualified || !offices.editorial || !offices.publishing ||
+        typeof editorialText !== "string" || /[\u0000-\u001f\u007f]/.test(editorialText) ||
         !iso(head.TargetDateTime) ||
         Date.parse(head.TargetDateTime) !== Date.parse(head.ReportDateTime)) {
       return bad("missing or inconsistent JMA tornado transmission/target clock or editorial/publishing office");
