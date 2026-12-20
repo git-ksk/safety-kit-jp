@@ -7,7 +7,12 @@
 // Keep in sync with the cache constants in logic.js (a test asserts
 // this; a classic service worker cannot import the ES module).
 const CACHE_PREFIX = "safety-kit-jp-";
-const SHELL_CACHE = "safety-kit-jp-shell-v74";
+const SHELL_CACHE = "safety-kit-jp-shell-v75";
+// Install staging: a same-name reinstall must never overwrite the
+// working shell in place. New files land here first; only a
+// complete staging set is promoted, and a failed promotion
+// restores the previous shell entries (see install handler).
+const SHELL_STAGING_CACHE = SHELL_CACHE + "-staging";
 const DATA_CACHE = "safety-kit-jp-data-v1";
 
 const SHELL_FILES = [
@@ -214,8 +219,45 @@ async function readShell(url) {
 self.addEventListener("install", (event) => {
   event.waitUntil((async () => {
     const responses = await Promise.all(SHELL_URLS.map(readShell));
+    // Stage the complete new shell before touching the working one.
+    // A write failure here (quota, storage loss) leaves the active
+    // shell and the saved prefecture data exactly as they were,
+    // even when this worker reuses the same shell cache name.
+    await caches.delete(SHELL_STAGING_CACHE);
+    try {
+      const staging = await caches.open(SHELL_STAGING_CACHE);
+      for (let i = 0; i < SHELL_URLS.length; i++) {
+        await staging.put(SHELL_URLS[i], responses[i].clone());
+      }
+    } catch (error) {
+      await caches.delete(SHELL_STAGING_CACHE).catch(() => undefined);
+      throw error;
+    }
+    // Promote. Snapshot the previous entries first so a partway
+    // failure restores the old shell instead of leaving a mixed
+    // old/new set that the still-active worker would serve.
     const cache = await caches.open(SHELL_CACHE);
-    await Promise.all(SHELL_URLS.map((url, i) => cache.put(url, responses[i])));
+    const previous = [];
+    for (const url of SHELL_URLS) {
+      previous.push((await cache.match(url)) ?? null);
+    }
+    try {
+      for (let i = 0; i < SHELL_URLS.length; i++) {
+        await cache.put(SHELL_URLS[i], responses[i]);
+      }
+    } catch (error) {
+      // Free the staging copy first: if the failure was quota, the
+      // restore below needs the room more than the staged copy does.
+      await caches.delete(SHELL_STAGING_CACHE).catch(() => undefined);
+      for (let i = 0; i < SHELL_URLS.length; i++) {
+        try {
+          if (previous[i]) await cache.put(SHELL_URLS[i], previous[i]);
+          else await cache.delete(SHELL_URLS[i]);
+        } catch { /* best effort; the original error still stands */ }
+      }
+      throw error;
+    }
+    await caches.delete(SHELL_STAGING_CACHE).catch(() => undefined);
     await self.skipWaiting();
   })());
 });
