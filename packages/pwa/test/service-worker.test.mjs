@@ -8,7 +8,10 @@ const source = readFileSync(new URL("../public/service-worker.js", import.meta.u
 const scope = "https://example.invalid/safety-kit-jp/pwa/";
 const absolute = (path) => new URL(path, scope).href;
 
-function boot(fetch, { storage = new Map(), worker = source, failPut = null, failDelete = null, failKeys = false, failSkip = false, failMatch = false } = {}) {
+function boot(fetch, {
+  storage = new Map(), worker = source, failPut = null, failDelete = null,
+  failKeys = false, failSkip = false, failMatch = false, matchResponse = (saved) => saved.clone(),
+} = {}) {
   const handlers = new Map(), writes = [];
   let skipped = 0, claimed = 0;
   const entries = (name) => {
@@ -42,7 +45,8 @@ function boot(fetch, { storage = new Map(), worker = source, failPut = null, fai
         if (failMatch === true || failMatch === cacheName) {
           throw new Error("cache read unavailable");
         }
-        return storage.get(cacheName)?.get(key(request))?.clone();
+        const saved = storage.get(cacheName)?.get(key(request));
+        return saved === undefined ? undefined : matchResponse(saved);
       },
       open: async (name) => ({
         put: async (request, response) => {
@@ -521,4 +525,76 @@ test("cache read failure falls back to network online and never masks the networ
   await assert.rejects(getOffline(dataUrl), /network offline/);
   await assert.rejects(getOffline(petUrl), /network offline/);
   assert.deepEqual(offline.writes, []);
+});
+
+test("saved shell stream fails after the worker reads a chunk; only the validated network copy may be served", async () => {
+  const shellUrl = absolute("app.js");
+  const chunk = new TextEncoder().encode("const partial =");
+  const cacheError = new Error("cache body unreadable");
+  const networkError = new Error("network offline");
+
+  function fixture(fetch) {
+    const observed = [];
+    const saved = new Response("stored shell entry");
+    const sw = boot(async (url) => {
+      observed.push(["network", url]);
+      return fetch(url);
+    }, {
+      matchResponse(entry) {
+        assert.equal(entry, saved);
+        let pulls = 0;
+        // Give CacheStorage.match a fresh response instead of using
+        // clone/tee. No pull happens before the worker asks for bytes.
+        const stream = new ReadableStream({
+          pull(controller) {
+            if (pulls++ === 0) controller.enqueue(chunk);
+            else controller.error(cacheError);
+          },
+        }, { highWaterMark: 0 });
+        const getReader = stream.getReader.bind(stream);
+        stream.getReader = () => {
+          const reader = getReader();
+          const read = reader.read.bind(reader);
+          reader.read = async () => {
+            try {
+              const result = await read();
+              observed.push(["read fulfilled", result]);
+              return result;
+            } catch (error) {
+              observed.push(["read rejected", error]);
+              throw error;
+            }
+          };
+          return reader;
+        };
+        return new Response(stream, { headers: { "Content-Type": "text/javascript" } });
+      },
+    });
+    sw.entries(SHELL_CACHE).set(shellUrl, saved);
+    return {
+      get: () => sw.event("fetch", { request: new Request(shellUrl) }),
+      check: async () => {
+        assert.deepEqual(observed, [
+          ["read fulfilled", { done: false, value: chunk }],
+          ["read rejected", cacheError],
+          ["network", shellUrl],
+        ]);
+        assert.deepEqual(sw.writes, []);
+        assert.equal(sw.entries(SHELL_CACHE).get(shellUrl), saved);
+        assert.equal(await saved.clone().text(), "stored shell entry");
+      },
+    };
+  }
+
+  const online = fixture((url) => shellResponse(url, null));
+  assert.equal(await (await online.get()).text(), "const good = true;");
+  await online.check();
+
+  const invalidNetwork = fixture((url) => shellResponse(url, "app.js"));
+  await assert.rejects(invalidNetwork.get(), /Invalid app shell response: .*app\.js/);
+  await invalidNetwork.check();
+
+  const offline = fixture(() => { throw networkError; });
+  await assert.rejects(offline.get(), (error) => error === networkError);
+  await offline.check();
 });
