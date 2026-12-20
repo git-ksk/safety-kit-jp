@@ -1,4 +1,5 @@
 import { XMLParser, XMLValidator } from "fast-xml-parser";
+import { normalizeJmaDateTimePadding } from "./jma-date-time.js";
 import { isJmaNilTargetDateTime } from "./jma-nil-target.js";
 import {
   err,
@@ -526,9 +527,10 @@ export function parseTyphoonBulletin(
   if (operational && /[\u0000-\u001f\u007f]/.test(title)) {
     return fail("JMA typhoon bulletin title carries display controls", identityHold);
   }
-  const reportDateTime = scalarText(report?.Head?.ReportDateTime);
-  // Clocks are exposed single-line text and Date.parse tolerates
-  // interior tab/newline; controls in an operational bulletin keep
+  const rawReportDateTime = scalarText(report?.Head?.ReportDateTime);
+  const reportDateTime = operational ? normalizeJmaDateTimePadding(rawReportDateTime) : rawReportDateTime;
+  // Display/identity clocks accept legal XML boundary whitespace.
+  // Remaining controls in an operational bulletin keep
   // the identity hold, training/test stays as before. An empty
   // Target element and the XSI-nil target stay as before.
   if (operational && reportDateTime !== undefined &&
@@ -545,7 +547,8 @@ export function parseTyphoonBulletin(
   // Optional clock: an empty element stays absent, but a present
   // non-scalar or unparseable value is corrupt, not "no target".
   const rawTargetDateTime = report?.Head?.TargetDateTime;
-  const targetDateTime = scalarText(rawTargetDateTime);
+  const targetText = scalarText(rawTargetDateTime);
+  const targetDateTime = operational ? normalizeJmaDateTimePadding(targetText) : targetText;
   if (operational && targetDateTime !== undefined &&
       /[\u0000-\u001f\u007f]/.test(targetDateTime)) {
     return fail("JMA typhoon bulletin TargetDateTime carries display controls", identityHold);
@@ -583,7 +586,8 @@ export function parseTyphoonBulletin(
   for (const info of asArray(infos[0]?.MeteorologicalInfo)) {
     const dateTimeEl = info?.DateTime;
     const rawType = attr(dateTimeEl, "type");
-    const validTime = text(dateTimeEl);
+    const validText = text(dateTimeEl);
+    const validTime = operational ? normalizeJmaDateTimePadding(validText) : validText;
     if (operational && validTime !== undefined &&
         /[\u0000-\u001f\u007f]/.test(validTime)) {
       return fail("JMA typhoon bulletin MeteorologicalInfo DateTime carries display controls", identityHold);

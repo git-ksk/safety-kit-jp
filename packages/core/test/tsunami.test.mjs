@@ -1237,3 +1237,36 @@ test("bulletin clocks carrying controls fail closed", () => {
         "<ReportDateTime>2026-12-09\t09:00:00</ReportDateTime>"),
     BULLETIN_URL).ok, true);
 });
+
+test("tsunami clocks normalize only valid XML edge padding", () => {
+  const xml = bulletinXml({ items: ACTIVE_ITEMS,
+    validDateTime: "2026-12-10T09:00:00+09:00" });
+  const clean = parseTsunamiBulletin(xml, BULLETIN_URL);
+  assert.equal(clean.ok, true);
+  assert.ok(clean.data.items.some((item) => item.firstHeight?.arrivalTime));
+  for (const [before, after] of [[" \t", "\r\n "], ["&#9; ", "&#13;&#10;"]]) {
+    const padded = xml.replace(
+      /(<(ReportDateTime|ValidDateTime|TargetDateTime|ArrivalTime)>)([^<]+)(<\/\2>)/g,
+      (_match, open, _tag, clock, close) => open + before + clock + after + close);
+    assert.notEqual(padded, xml);
+    const result = parseTsunamiBulletin(padded, BULLETIN_URL);
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.data, clean.data);
+    assert.equal(result.source.publishedAt, clean.source.publishedAt);
+  }
+  for (const malformed of ["&#9;&#10;", "&#9;12/10/2026&#10;",
+    "&#9;2026-02-30T09:00:00+09:00&#10;",
+    "&#9;2026-12-10&#9;09:00:00&#10;"]) {
+    const bad = parseTsunamiBulletin(xml.replace(
+      "2026-12-10T09:00:00+09:00</ValidDateTime>", malformed + "</ValidDateTime>"), BULLETIN_URL);
+    assert.equal(bad.ok, false);
+    assert.equal(bad.error.code, "tsunami-identity-unverified");
+  }
+  const optional = xml.replace(
+    "<TargetDateTime>2026-12-09T09:00:00+09:00</TargetDateTime>",
+    '<TargetDateTime xmlns:s="http://www.w3.org/2001/XMLSchema-instance" s:nil="true"/>')
+    .replace("<ValidDateTime>2026-12-10T09:00:00+09:00</ValidDateTime>", "<ValidDateTime/>");
+  const absent = parseTsunamiBulletin(optional, BULLETIN_URL);
+  assert.equal(absent.ok, true);
+  assert.equal(absent.data.validDateTime, undefined);
+});

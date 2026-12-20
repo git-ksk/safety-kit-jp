@@ -10,6 +10,7 @@ import {
   type SourceInfo,
 } from "./types.js";
 import { hasRepeatedXmlBom, InvalidXmlCharacterReferenceError, parseBulletinXml, unusedHeadFieldHasValue } from "./xml-text.js";
+import { isJmaZonedDateTime as isWarningTransmissionTime, normalizeJmaDateTimePadding } from "./jma-date-time.js";
 import { isJmaEditorialOffice, readJmaControlOffices } from "./jma-editorial-office.js";
 
 /**
@@ -476,22 +477,6 @@ function scalarText(v: unknown): string | undefined {
   return typeof v === "string" && v.length > 0 ? v : undefined;
 }
 
-/** JMA XML transmission clock: strict calendar time with explicit zone. */
-function isWarningTransmissionTime(value: string | undefined): value is string {
-  if (value === undefined) return false;
-  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-](\d{2}):(\d{2}))$/u.exec(value);
-  if (!m || m[0] !== value) return false;
-  const [year, month, day, hour, minute, second, zoneHour, zoneMinute] =
-    m.slice(1).map((part) => Number(part ?? 0));
-  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-  return year >= 1 && month >= 1 && month <= 12 &&
-    day >= 1 && day <= (days[month - 1] ?? 0) &&
-    hour <= 23 && minute <= 59 && second <= 59 &&
-    zoneHour <= 14 && zoneMinute <= 59 && (zoneHour !== 14 || zoneMinute === 0) &&
-    Number.isFinite(Date.parse(value));
-}
-
 const qualifiedFeedParser = new XMLParser({
   ignoreAttributes: false,
   attributeNamePrefix: "@_",
@@ -723,14 +708,14 @@ function parseWarningBlock(
       if (kindCode !== undefined &&
           /[\u0000-\u001f\u007f]/.test(kindCode)) return invalidWarningDisplayName;
       const status = text(kind?.Status);
-      const announcedAt = text(kind?.DateTime);
+      const announcedAt = normalizeJmaDateTimePadding(text(kind?.DateTime));
       // Kind/DateTime is exposed single-line text (announcedAt) and
       // Date.parse tolerates interior tab/newline, so a control-
       // carrying value would leak raw into display/state. Treat it
       // as unreadable identity like names/codes (forecast: identity
       // hold; municipality: degraded + flagged). The official
-      // <DateTime type="発表時刻"> form and ordinary ISO values are
-      // unchanged.
+      // <DateTime type="発表時刻"> form remains supported, including
+      // legal boundary whitespace around its XML clock.
       if (announcedAt !== undefined &&
           /[\u0000-\u001f\u007f]/.test(announcedAt)) {
         return invalidWarningDisplayName;

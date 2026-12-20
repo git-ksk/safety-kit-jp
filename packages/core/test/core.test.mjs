@@ -2294,7 +2294,15 @@ test("kind announcedAt carrying controls fails closed", () => {
   const ok = parseWarningBulletin(dated, url);
   assert.equal(ok.ok, true);
   assert.equal(ok.data.warnings[0].announcedAt, "2026-12-09T08:00:00+09:00");
+  for (const padded of [" \t2026-12-09T08:00:00+09:00\r\n ",
+    "&#9;2026-12-09T08:00:00+09:00&#10;&#13;"]) {
+    const result = parseWarningBulletin(dated.replace("2026-12-09T08:00:00+09:00", padded), url);
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.data.warnings, ok.data.warnings);
+  }
   for (const bad of [
+    dated.replace("2026-12-09T08:00:00+09:00", "&#9;&#10;"),
+    dated.replace("2026-12-09T08:00:00+09:00", "&#9;2026-12-09&#10;08:00:00&#13;"),
     dated.replace("2026-12-09T08:00:00+09:00", "2026-12-09\t08:00:00"),
     dated.replace("2026-12-09T08:00:00+09:00", "2026-12-09\n08:00:00"),
   ]) {
@@ -2302,13 +2310,17 @@ test("kind announcedAt carrying controls fails closed", () => {
     assert.equal(res.ok, false);
     assert.equal(res.error.code, "warnings-identity-unverified");
   }
-  const degraded = parseWarningBulletin(
-    BULLETIN_XML.replace("</Body>",
+  const municipality = BULLETIN_XML.replace("</Body>",
       `<Warning type="気象警報・注意報（市町村等）">` +
       `<Item><Kind><Name>大雨警報</Name><Code>03</Code><Status>発表</Status>` +
       `<DateTime type="発表時刻">2026-12-09\t08:00:00</DateTime></Kind>` +
-      `<Area><Name>横浜市</Name><Code>1410030</Code></Area></Item></Warning></Body>`),
-    url);
+      `<Area><Name>横浜市</Name><Code>1410030</Code></Area></Item></Warning></Body>`);
+  const goodMunicipality = parseWarningBulletin(
+    municipality.replace("2026-12-09\t08:00:00", "&#13;2026-12-09T08:00:00+09:00&#9;"), url);
+  assert.equal(goodMunicipality.ok, true);
+  assert.equal(goodMunicipality.data.municipalityWarnings?.[0]?.announcedAt,
+    "2026-12-09T08:00:00+09:00");
+  const degraded = parseWarningBulletin(municipality, url);
   assert.equal(degraded.ok, true);
   assert.equal(degraded.data.warnings.length, 1);
   assert.equal(degraded.data.municipalityWarnings, undefined);

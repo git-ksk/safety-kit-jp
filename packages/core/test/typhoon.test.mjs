@@ -866,3 +866,25 @@ test("bulletin clocks carrying controls fail closed", () => {
       "<ReportDateTime>2026-08-04\t03:50:00</ReportDateTime>"),
     url60).ok, true);
 });
+
+test("typhoon clocks normalize only valid XML edge padding", () => {
+  const xml = bulletinXml();
+  const clean = parseTyphoonBulletin(xml, url60);
+  assert.equal(clean.ok, true);
+  for (const [before, after] of [[" \n", "\r\t "], ["&#10; ", "&#9;&#13;"]]) {
+    const padded = xml.replace(
+      /(<(ReportDateTime|TargetDateTime|DateTime type="[^"]+")>)([^<]+)(<\/(?:ReportDateTime|TargetDateTime|DateTime)>)/g,
+      (_match, open, _tag, clock, close) => open + before + clock + after + close);
+    assert.notEqual(padded, xml);
+    const result = parseTyphoonBulletin(padded, url60);
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.data, clean.data);
+    assert.equal(result.source.publishedAt, clean.source.publishedAt);
+  }
+  for (const malformed of ["&#13; ", "&#10;2026-08-04&#9;03:00:00&#13;"]) {
+    const bad = parseTyphoonBulletin(xml.replace(
+      "2026-08-04T03:00:00+09:00</TargetDateTime>", malformed + "</TargetDateTime>"), url60);
+    assert.equal(bad.ok, false);
+    assert.equal(bad.error.code, "typhoon-identity-unverified");
+  }
+});
