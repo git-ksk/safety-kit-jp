@@ -47,6 +47,7 @@
 // input is rejected before any fetch, and that flags reach the
 // upstream URL. Only ever point this at a temp file in tests: sink
 // URLs are credentials in real use.
+import { completeSeismicJson, truncatedSeismicJson } from "../../../core/test/fixtures/downstream-lookup-contract.mjs";
 import { appendFileSync } from "node:fs";
 import { hazardTileMockResponse } from "../../../core/test/fixtures/hazard-tiles-synthetic.mjs";
 import { WARNING_FEED_XML, warningBulletinFixture } from "../../../core/test/fixtures/warnings-synthetic.mjs";
@@ -514,12 +515,9 @@ globalThis.fetch = async (input, init = {}) => {
         { status: 404 },
       );
     }
-    if (scenario === "lookup-truncated") {
-      return new Response(
-        '{"type":"FeatureCollection","status":"Success","features":[' +
-        '{"properties":{"T30_I45_PS":"0.900000"',
-        { status: 200, headers: { "content-type": "application/json" } },
-      );
+    if (scenario === "lookup-truncated" || scenario === "lookup-truncated-repaired") {
+      return new Response(scenario === "lookup-truncated" ? truncatedSeismicJson : completeSeismicJson,
+        { status: 200, headers: { "content-type": "application/json" } });
     }
     const parts = u.pathname.split("/").filter(Boolean);
     // .../pshm/<version>/<case>/<eqcode>/meshinfo.geojson

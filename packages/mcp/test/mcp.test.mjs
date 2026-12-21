@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { completeSeismicJson, downstreamOutagePoint, downstreamOutageUrls, truncatedSeismicJson } from "../../core/test/fixtures/downstream-lookup-contract.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -2433,17 +2434,17 @@ test("downstream lookup outage keeps http/network kinds distinct (Q-05 slice 44)
   // judgment, in both representations.
   const cases = [
     {
-      name: "get_elevation", key: "getElevation", requests: 1,
+      name: "get_elevation", key: "getElevation", urls: downstreamOutageUrls.elevation,
       source: /国土地理院（標高API・試験公開）/, httpKind: "http",
       reader: (point, _options, fetchFn) => getElevation(point, { fetchFn }),
     },
     {
-      name: "get_seismic_hazard", key: "getSeismicHazard", requests: 1,
+      name: "get_seismic_hazard", key: "getSeismicHazard", urls: downstreamOutageUrls.seismic,
       source: /防災科学技術研究所 J-SHIS/, httpKind: "http",
       reader: (point, options, fetchFn) => getSeismicHazard(point, { ...options, fetchFn }),
     },
     {
-      name: "get_hazard", key: "getHazardAt", requests: 3,
+      name: "get_hazard", key: "getHazardAt", urls: downstreamOutageUrls.hazard,
       source: /ハザードマップポータルサイト/, httpKind: "network",
       reader: (options, _ignored, fetchFn) =>
         getHazardAt({ ...options, tileCache: false, fetchFn }),
@@ -2458,22 +2459,27 @@ test("downstream lookup outage keeps http/network kinds distinct (Q-05 slice 44)
       const kind = outage === "http" ? c.httpKind : "network";
       const label = `${c.name} (${outage})`;
       const requests = [];
+      const points = [];
       const fetchFn = async (input, init) => {
-        requests.push({ method: init?.method ?? "GET", redirect: init?.redirect });
+        requests.push({ method: init?.method ?? "GET", url: String(input), redirect: init?.redirect });
         return respond();
       };
       const res = JSON.parse(await encodeStdioReply(
         JSON.stringify(req(id++, "tools/call", {
           name: c.name,
-          arguments: { lat: 35.4657, lon: 139.6223 },
+          arguments: downstreamOutagePoint,
         })),
         (msg) => handleMessage(msg, {
           ...deps,
-          [c.key]: (point, options) => c.reader(point, options, fetchFn),
+          [c.key]: (point, options) => {
+            points.push({ lat: point.lat, lon: point.lon });
+            return c.reader(point, options, fetchFn);
+          },
         }),
       ));
-      assert.equal(requests.length, c.requests, label);
-      assert.ok(requests.every((r) => r.method === "GET" && r.redirect === "error"), label);
+      // Assert outside the stub so a failed assertion cannot become a network error.
+      assert.deepEqual(points, [downstreamOutagePoint], label);
+      assert.deepEqual(requests, c.urls.map((url) => ({ method: "GET", url, redirect: "error" })), label);
       assert.equal(res.result.isError, true, label);
       const out = res.result.structuredContent;
       assert.deepEqual(JSON.parse(res.result.content[0].text), out, label);
@@ -2561,16 +2567,15 @@ test("truncated downstream body is a parse tool error (Q-05 slice 48)", async ()
       name: "get_seismic_hazard", key: "getSeismicHazard",
       source: /防災科学技術研究所 J-SHIS/,
       reader: (point, options, fetchFn) => getSeismicHazard(point, { ...options, fetchFn }),
-      body: '{"type":"FeatureCollection","status":"Success","features":[' +
-        '{"properties":{"T30_I45_PS":"0.900000"',
+      body: truncatedSeismicJson,
     },
   ];
   let id = 96;
-  for (const c of cases) {
+  const call = async (c, body) => {
     const requests = [];
     const fetchFn = async (input, init) => {
       requests.push({ method: init?.method ?? "GET", redirect: init?.redirect });
-      return new Response(c.body, {
+      return new Response(body, {
         status: 200, headers: { "content-type": "application/json" },
       });
     };
@@ -2585,15 +2590,26 @@ test("truncated downstream body is a parse tool error (Q-05 slice 48)", async ()
       }),
     ));
     assert.deepEqual(requests, [{ method: "GET", redirect: "error" }], c.name);
-    assert.equal(res.result.isError, true, c.name);
-    const out = res.result.structuredContent;
-    assert.deepEqual(JSON.parse(res.result.content[0].text), out, c.name);
+    return res.result;
+  };
+  for (const c of cases) {
+    const result = await call(c, c.body);
+    assert.equal(result.isError, true, c.name);
+    const out = result.structuredContent;
+    assert.deepEqual(JSON.parse(result.content[0].text), out, c.name);
     assert.equal(out.ok, false, c.name);
     assert.equal(Object.hasOwn(out, "data"), false, c.name);
     assert.equal(out.error.kind, "parse", c.name);
+    assert.equal(out.error.message, c.name === "get_seismic_hazard"
+      ? "failed to parse J-SHIS meshinfo JSON" : "failed to parse GSI elevation JSON", c.name);
     assert.match(out.source.name, c.source, c.name);
     assert.ok(out.disclaimer.includes("公式の緊急速報"), c.name);
   }
+  const repaired = await call(cases[1], completeSeismicJson);
+  assert.equal(repaired.isError, false);
+  assert.deepEqual(JSON.parse(repaired.content[0].text), repaired.structuredContent);
+  assert.equal(repaired.structuredContent.ok, true);
+  assert.deepEqual(repaired.structuredContent.data.probabilities.map(({ percent }) => percent), [90, 80, 50, 10]);
 });
 
 for (const sample of heatAlertArchiveCases) {
