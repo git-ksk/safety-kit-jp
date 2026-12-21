@@ -43,3 +43,33 @@ test("tornado CLI distinguishes expiry and issuance area from a sighting", async
   assert.match(r.text, /取得時刻/);
   assert.match(r.text, /出典: 気象庁防災情報XML（加工）/);
 });
+
+test("tornado CLI keeps expired-only and unchecked visible together (Q-05 slice 11)", async (t) => {
+  // Counterexample to "expired means all clear": 9 feed entries exceed the
+  // 8-fetch cap, so one bulletin stays unchecked while every fetched
+  // bulletin is past its stated validity. Neither representation may read
+  // as no tornado / safe.
+  const links = Array.from({ length: 9 }, (_, i) =>
+    url + "/data/20261207202700_" + i + "_VPHW51_130000.xml");
+  const network = new Map([[feed, atom(...links)],
+    ...links.slice(0, 8).map((link) => [link, tornadoXml])]);
+  const human = await run(t, ["tornado", "--quiet"], network);
+  assert.equal(human.code, 0, human.errors);
+  assert.equal(human.requests.length, 9); // feed + 8 capped fetches
+  assert.match(human.text, /竜巻関連の確認: 8\/9件、未取得 1件/);
+  assert.equal((human.text.match(/期限経過/g) ?? []).length, 8);
+  assert.doesNotMatch(human.text, /記載の期限内/);
+  assert.match(human.text, /未掲載・未取得・期限切れは危険がないことを意味しません/);
+  const json = await run(t, ["tornado", "--json"], network);
+  assert.equal(json.code, 0, json.errors);
+  const parsed = JSON.parse(json.text);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.data.state, "bulletins-in-feed");
+  assert.equal(parsed.data.matchingEntries, 9);
+  assert.equal(parsed.data.fetched, 8);
+  assert.equal(parsed.data.uncheckedEntries, 1);
+  assert.equal(parsed.data.bulletins.length, 8);
+  assert.ok(parsed.data.bulletins.every((b) => b.disposition === "expired"));
+  assert.match(parsed.data.interpretation, /危険がないことを意味しません/);
+  assert.ok(parsed.source && parsed.disclaimer);
+});
