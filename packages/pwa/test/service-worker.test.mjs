@@ -794,3 +794,54 @@ test("saved shell body emptied or replaced after install is not served; validate
     { request: new Request(absolute("app.js")) })).text(), "const good = true;");
   assert.equal(fetches, 0);
 });
+
+test("saved shell with broken status or provenance is not served (Q-03 slice 8)", async () => {
+  const url = absolute("app.js");
+  const networkError = new Error("network offline");
+  const broken = [
+    () => new Response("const saved = true;", { status: 500 }),
+    () => new Response("const saved = true;", { status: 404 }),
+    () => {
+      const res = new Response("const saved = true;");
+      Object.defineProperty(res, "redirected", { value: true });
+      return res;
+    },
+    () => {
+      const res = new Response("const saved = true;");
+      Object.defineProperty(res, "type", { value: "opaque" });
+      return res;
+    },
+  ];
+  // CacheStorage.match preserves status/redirected/type; the
+  // harness clone drops the latter two, so restore them.
+  const matchResponse = (saved) => {
+    const copy = saved.clone();
+    if (saved.redirected) {
+      Object.defineProperty(copy, "redirected", { value: true });
+    }
+    if (saved.type !== "default") {
+      Object.defineProperty(copy, "type", { value: saved.type });
+    }
+    return copy;
+  };
+  for (const make of broken) {
+    const online = boot(async (requestUrl) => shellResponse(requestUrl, null),
+      { matchResponse });
+    online.entries(SHELL_CACHE).set(url, make());
+    const served = await online.event("fetch", { request: new Request(url) });
+    assert.equal(served.status, 200);
+    assert.equal(await served.text(), "const good = true;");
+    assert.deepEqual(online.writes, []);
+    // The broken entry is left in place, not deleted or rewritten.
+    assert.equal(
+      await online.entries(SHELL_CACHE).get(url).clone().text(),
+      "const saved = true;");
+
+    const offline = boot(async () => { throw networkError; }, { matchResponse });
+    offline.entries(SHELL_CACHE).set(url, make());
+    await assert.rejects(
+      offline.event("fetch", { request: new Request(url) }),
+      (error) => error === networkError);
+    assert.deepEqual(offline.writes, []);
+  }
+});

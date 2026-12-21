@@ -9,7 +9,7 @@
 const CACHE_PREFIX = "safety-kit-jp-";
 // Every changed shell needs a new version. An older worker may still
 // be serving the cache for its own version during install.
-const SHELL_CACHE = "safety-kit-jp-shell-v82";
+const SHELL_CACHE = "safety-kit-jp-shell-v83";
 const DATA_CACHE = "safety-kit-jp-data-v1";
 
 const SHELL_FILES = [
@@ -323,6 +323,17 @@ async function serveShell(url) {
   const cached = await matchSaved(url, SHELL_CACHE);
   if (cached) {
     try {
+      // Install only ever stores a 200, non-redirected, same-origin
+      // response. A saved entry whose provenance no longer matches
+      // (e.g. a 500 with a plausible body) is a miss, not a shell:
+      // serving it would block online recovery, and synthesizing a
+      // response from its bytes would erase the redirect/status
+      // evidence. The entry is left in place.
+      if (cached.status !== 200 || cached.ok !== true || cached.redirected ||
+          !["basic", "default"].includes(cached.type)) {
+        cancelUnreadBody(cached);
+        throw new Error("Invalid saved app shell response");
+      }
       const pathname = new URL(url).pathname;
       const bytes = await readBoundedShellBytes(cached, pathname);
       validateShellBody(pathname, bytes);
