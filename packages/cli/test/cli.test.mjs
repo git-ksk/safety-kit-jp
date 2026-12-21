@@ -1,4 +1,5 @@
 // CLI tests: argument validation, output content, and exit codes
+import { downstreamOutagePoint, downstreamOutageUrls } from "../../core/test/fixtures/downstream-lookup-contract.mjs";
 // across every subcommand. Run against the built dist (npm test
 // builds first).
 //
@@ -2509,6 +2510,144 @@ test("geocode upstream outage stops every --address command (Q-05 slice 41)", ()
       assert.match(out.disclaimer, /公式の緊急速報/, label);
     }
   }
+});
+
+test("downstream outage after successful geocode stays a downstream error (Q-05 slice 43)", () => {
+  // Success means: when geocoding succeeds but the downstream
+  // lookup (elevation / seismic / hazard tiles) is down, the
+  // command fails as that downstream error -- never as a
+  // geocoding failure, never as empty/no-data, and the
+  // successful geocode Result stays attached separately in JSON.
+  const address = "神奈川県横浜市西区高島二丁目16番";
+  const geocodeUrl = `https://geocode.csis.u-tokyo.ac.jp/cgi-bin/simple_geocode.cgi?addr=${encodeURIComponent(address)}&charset=UTF8`;
+  const cases = [
+    { cmd: "elevation", source: /国土地理院（標高API・試験公開）/, httpKind: "http" },
+    { cmd: "seismic", source: /防災科学技術研究所 J-SHIS/, httpKind: "http" },
+    // Hazard aggregates per-layer failures into one network error.
+    { cmd: "hazard", source: /ハザードマップポータルサイト/, httpKind: "network" },
+  ];
+  for (const [scenario, outage] of [
+    ["lookup-outage-http", "http"],
+    ["lookup-outage-network", "network"],
+  ]) {
+    for (const c of cases) {
+      const kind = outage === "http" ? c.httpKind : "network";
+      const label = `${c.cmd} (${scenario})`;
+      const expectedRequests = [geocodeUrl, ...downstreamOutageUrls[c.cmd]]
+        .map((url) => ({ method: "GET", url }));
+      const human = run([c.cmd, "--address", address], { scenario });
+      assert.equal(human.status, 1, `${label}: ${human.stderr}`);
+      assert.deepEqual(human.requests, expectedRequests, label);
+      assert.match(human.stderr, new RegExp(`エラー \\(${kind}\\)`), label);
+      assert.match(human.stderr, c.source, label);
+      assert.doesNotMatch(human.stdout, /ハザード判定|標高:|地震ハザード|着色なし/, label);
+
+      const json = run([c.cmd, "--address", address, "--json"], { scenario });
+      assert.equal(json.status, 1, `${label}: ${json.stdout}`);
+      assert.deepEqual(json.requests, expectedRequests, label);
+      const out = parseJsonRun(json);
+      assert.equal(out.ok, false, label);
+      assert.equal(Object.hasOwn(out, "data"), false, label);
+      assert.equal(out.error.kind, kind, label);
+      assert.match(out.source.name, c.source, label);
+      assert.equal(out.geocode.ok, true, label);
+      assert.equal(out.geocode.data.selection.candidate.lat, downstreamOutagePoint.lat, label);
+      assert.equal(out.geocode.data.selection.candidate.lon, downstreamOutagePoint.lon, label);
+      assert.match(out.disclaimer, /公式の緊急速報/, label);
+    }
+  }
+});
+
+test("downstream no-data after successful geocode stays explicit unknown (Q-05 slice 45)", () => {
+  // Success means: official no-data downstream (elevation
+  // "-----", J-SHIS NOT_FOUND) after a successful geocode is an
+  // explicit not-found / unknown -- never 0m or 0%, never an
+  // outage or parse error -- with the geocode Result kept
+  // separately in JSON.
+  const cases = [
+    {
+      cmd: "elevation", source: /国土地理院（標高API・試験公開）/,
+      human: /標高は不明であり、0mではありません/, zero: /標高: 0/,
+    },
+    {
+      cmd: "seismic", source: /防災科学技術研究所 J-SHIS/,
+      human: /確率は不明であり、0%ではありません/, zero: /となる確率: 0%/,
+    },
+  ];
+  for (const c of cases) {
+    const human = run([c.cmd, "--address", "試験用住所"], {
+      scenario: "lookup-no-data",
+    });
+    assert.equal(human.status, 1, `${c.cmd}: ${human.stderr}`);
+    assert.equal(human.requests.length, 2, c.cmd);
+    assert.match(human.requests[0].url, /geocode\.csis\.u-tokyo\.ac\.jp/, c.cmd);
+    assert.doesNotMatch(human.stderr, /エラー \((?:http|network|parse)\)/, c.cmd);
+    assert.match(human.stderr, c.human, c.cmd);
+    assert.match(human.stderr, c.source, c.cmd);
+    assert.doesNotMatch(human.stdout + human.stderr, c.zero, c.cmd);
+    assert.doesNotMatch(human.stderr, /\(30, 145\)/, c.cmd);
+
+    const json = run([c.cmd, "--address", "試験用住所", "--json"], {
+      scenario: "lookup-no-data",
+    });
+    assert.equal(json.status, 1, `${c.cmd}: ${json.stdout}`);
+    assert.equal(json.requests.length, 2, c.cmd);
+    const out = parseJsonRun(json);
+    assert.equal(out.ok, false, c.cmd);
+    assert.equal(Object.hasOwn(out, "data"), false, c.cmd);
+    assert.equal(out.error.kind, "not-found", c.cmd);
+    assert.match(out.source.name, c.source, c.cmd);
+    assert.equal(out.geocode.ok, true, c.cmd);
+    assert.equal(out.geocode.data.selection.candidate.lat, 30, c.cmd);
+    assert.equal(out.geocode.data.selection.candidate.lon, 145, c.cmd);
+    assert.match(out.disclaimer, /公式の緊急速報/, c.cmd);
+  }
+});
+
+test("truncated downstream body after geocode is a parse error (Q-05 slice 47)", () => {
+  // Success means: a downstream body cut off after a
+  // complete-looking value is an explicit parse failure --
+  // the partial value is never adopted, and the successful
+  // geocode Result stays attached separately in JSON.
+  const address = "神奈川県横浜市西区高島二丁目16番";
+  const cases = [
+    { cmd: "elevation", source: /国土地理院（標高API・試験公開）/, partial: /3\.6\s*m/ },
+    { cmd: "seismic", source: /防災科学技術研究所 J-SHIS/, partial: /となる確率: 90%/ },
+  ];
+  for (const c of cases) {
+    const human = run([c.cmd, "--address", address], {
+      scenario: "lookup-truncated",
+    });
+    assert.equal(human.status, 1, `${c.cmd}: ${human.stderr}`);
+    assert.equal(human.requests.length, 2, c.cmd);
+    assert.match(human.requests[0].url, /geocode\.csis\.u-tokyo\.ac\.jp/, c.cmd);
+    const message = c.cmd === "seismic"
+      ? "failed to parse J-SHIS meshinfo JSON" : "failed to parse GSI elevation JSON";
+    assert.equal(human.stderr.split("\n")[0], `エラー (parse): ${message}`, c.cmd);
+    assert.match(human.stderr, c.source, c.cmd);
+    assert.doesNotMatch(human.stdout + human.stderr, c.partial, c.cmd);
+
+    const json = run([c.cmd, "--address", address, "--json"], {
+      scenario: "lookup-truncated",
+    });
+    assert.equal(json.status, 1, `${c.cmd}: ${json.stdout}`);
+    assert.equal(json.requests.length, 2, c.cmd);
+    const out = parseJsonRun(json);
+    assert.equal(out.ok, false, c.cmd);
+    assert.equal(Object.hasOwn(out, "data"), false, c.cmd);
+    assert.equal(out.error.kind, "parse", c.cmd);
+    assert.equal(out.error.message, message, c.cmd);
+    assert.match(out.source.name, c.source, c.cmd);
+    assert.equal(out.geocode.ok, true, c.cmd);
+    assert.equal(out.geocode.data.selection.candidate.lat, 35.4657, c.cmd);
+    assert.equal(out.geocode.data.selection.candidate.lon, 139.6223, c.cmd);
+    assert.match(out.disclaimer, /公式の緊急速報/, c.cmd);
+  }
+  const repaired = run(["seismic", "--address", address, "--json"], { scenario: "lookup-truncated-repaired" });
+  assert.equal(repaired.status, 0, repaired.stderr);
+  const repairedOut = parseJsonRun(repaired);
+  assert.equal(repairedOut.ok, true);
+  assert.deepEqual(repairedOut.data.probabilities.map(({ percent }) => percent), [90, 80, 50, 10]);
 });
 
 test("--json is rejected for watch and update-data", () => {

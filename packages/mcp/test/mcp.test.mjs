@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { completeSeismicJson, downstreamOutagePoint, downstreamOutageUrls, truncatedSeismicJson } from "../../core/test/fixtures/downstream-lookup-contract.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -2422,6 +2423,193 @@ test("geocode_address upstream outage keeps http/network kinds distinct (Q-05 sl
     assert.match(out.source.name, /CSISシンプルジオコーディング実験を利用/, kind);
     assert.ok(out.disclaimer.includes("公式の緊急速報"), kind);
   }
+});
+
+test("downstream lookup outage keeps http/network kinds distinct (Q-05 slice 44)", async () => {
+  // Success means: when a downstream upstream (elevation /
+  // seismic / hazard tiles) is down, the real core fetch path
+  // surfaces an explicit tool error -- http for an HTTP 503
+  // (hazard aggregates all-layer failure as network), network
+  // for a connection failure -- never empty data or a safe
+  // judgment, in both representations.
+  const cases = [
+    {
+      name: "get_elevation", key: "getElevation", urls: downstreamOutageUrls.elevation,
+      source: /国土地理院（標高API・試験公開）/, httpKind: "http",
+      reader: (point, _options, fetchFn) => getElevation(point, { fetchFn }),
+    },
+    {
+      name: "get_seismic_hazard", key: "getSeismicHazard", urls: downstreamOutageUrls.seismic,
+      source: /防災科学技術研究所 J-SHIS/, httpKind: "http",
+      reader: (point, options, fetchFn) => getSeismicHazard(point, { ...options, fetchFn }),
+    },
+    {
+      name: "get_hazard", key: "getHazardAt", urls: downstreamOutageUrls.hazard,
+      source: /ハザードマップポータルサイト/, httpKind: "network",
+      reader: (options, _ignored, fetchFn) =>
+        getHazardAt({ ...options, tileCache: false, fetchFn }),
+    },
+  ];
+  let id = 88;
+  for (const [outage, respond] of [
+    ["http", async () => new Response("upstream down", { status: 503 })],
+    ["network", async () => { throw new Error("connection refused in test"); }],
+  ]) {
+    for (const c of cases) {
+      const kind = outage === "http" ? c.httpKind : "network";
+      const label = `${c.name} (${outage})`;
+      const requests = [];
+      const points = [];
+      const fetchFn = async (input, init) => {
+        requests.push({ method: init?.method ?? "GET", url: String(input), redirect: init?.redirect });
+        return respond();
+      };
+      const res = JSON.parse(await encodeStdioReply(
+        JSON.stringify(req(id++, "tools/call", {
+          name: c.name,
+          arguments: downstreamOutagePoint,
+        })),
+        (msg) => handleMessage(msg, {
+          ...deps,
+          [c.key]: (point, options) => {
+            points.push({ lat: point.lat, lon: point.lon });
+            return c.reader(point, options, fetchFn);
+          },
+        }),
+      ));
+      // Assert outside the stub so a failed assertion cannot become a network error.
+      assert.deepEqual(points, [downstreamOutagePoint], label);
+      assert.deepEqual(requests, c.urls.map((url) => ({ method: "GET", url, redirect: "error" })), label);
+      assert.equal(res.result.isError, true, label);
+      const out = res.result.structuredContent;
+      assert.deepEqual(JSON.parse(res.result.content[0].text), out, label);
+      assert.equal(out.ok, false, label);
+      assert.equal(Object.hasOwn(out, "data"), false, label);
+      assert.equal(out.error.kind, kind, label);
+      assert.match(out.source.name, c.source, label);
+      assert.ok(out.disclaimer.includes("公式の緊急速報"), label);
+    }
+  }
+});
+
+test("downstream official no-data stays not-found unknown (Q-05 slice 46)", async () => {
+  // Success means: official no-data from the real core readers
+  // (elevation "-----", J-SHIS NOT_FOUND) is an explicit
+  // not-found tool error stating unknown -- never 0m or 0%,
+  // never an outage/parse error -- in both representations.
+  const cases = [
+    {
+      name: "get_elevation", key: "getElevation",
+      source: /国土地理院（標高API・試験公開）/,
+      message: /elevation is unknown, not 0m/,
+      reader: (point, _options, fetchFn) => getElevation(point, { fetchFn }),
+      respond: async () => Response.json({ elevation: "-----", hsrc: "-----" }),
+    },
+    {
+      name: "get_seismic_hazard", key: "getSeismicHazard",
+      source: /防災科学技術研究所 J-SHIS/,
+      message: /unknown, not 0%/,
+      reader: (point, options, fetchFn) => getSeismicHazard(point, { ...options, fetchFn }),
+      respond: async () => Response.json(
+        {
+          type: "FeatureCollection",
+          status: "Error",
+          error: { code: "NOT_FOUND", message: "No data is found for the query" },
+          features: [{ geometry: { coordinates: [[]] } }],
+        },
+        { status: 404 },
+      ),
+    },
+  ];
+  let id = 94;
+  for (const c of cases) {
+    const requests = [];
+    const fetchFn = async (input, init) => {
+      requests.push({ method: init?.method ?? "GET", redirect: init?.redirect });
+      return c.respond();
+    };
+    const res = JSON.parse(await encodeStdioReply(
+      JSON.stringify(req(id++, "tools/call", {
+        name: c.name,
+        arguments: { lat: 30, lon: 145 },
+      })),
+      (msg) => handleMessage(msg, {
+        ...deps,
+        [c.key]: (point, options) => c.reader(point, options, fetchFn),
+      }),
+    ));
+    assert.deepEqual(requests, [{ method: "GET", redirect: "error" }], c.name);
+    assert.equal(res.result.isError, true, c.name);
+    const out = res.result.structuredContent;
+    assert.deepEqual(JSON.parse(res.result.content[0].text), out, c.name);
+    assert.equal(out.ok, false, c.name);
+    assert.equal(Object.hasOwn(out, "data"), false, c.name);
+    assert.equal(out.error.kind, "not-found", c.name);
+    assert.match(out.error.message, c.message, c.name);
+    assert.match(out.source.name, c.source, c.name);
+    assert.ok(out.disclaimer.includes("公式の緊急速報"), c.name);
+  }
+});
+
+test("truncated downstream body is a parse tool error (Q-05 slice 48)", async () => {
+  // Success means: a downstream body cut off after a
+  // complete-looking value is an explicit parse tool error
+  // from the real core readers -- the partial value never
+  // appears as data in either representation.
+  const cases = [
+    {
+      name: "get_elevation", key: "getElevation",
+      source: /国土地理院（標高API・試験公開）/,
+      reader: (point, _options, fetchFn) => getElevation(point, { fetchFn }),
+      body: '{"elevation":3.6,"hsrc":"1m',
+    },
+    {
+      name: "get_seismic_hazard", key: "getSeismicHazard",
+      source: /防災科学技術研究所 J-SHIS/,
+      reader: (point, options, fetchFn) => getSeismicHazard(point, { ...options, fetchFn }),
+      body: truncatedSeismicJson,
+    },
+  ];
+  let id = 96;
+  const call = async (c, body) => {
+    const requests = [];
+    const fetchFn = async (input, init) => {
+      requests.push({ method: init?.method ?? "GET", redirect: init?.redirect });
+      return new Response(body, {
+        status: 200, headers: { "content-type": "application/json" },
+      });
+    };
+    const res = JSON.parse(await encodeStdioReply(
+      JSON.stringify(req(id++, "tools/call", {
+        name: c.name,
+        arguments: { lat: 35.4657, lon: 139.6223 },
+      })),
+      (msg) => handleMessage(msg, {
+        ...deps,
+        [c.key]: (point, options) => c.reader(point, options, fetchFn),
+      }),
+    ));
+    assert.deepEqual(requests, [{ method: "GET", redirect: "error" }], c.name);
+    return res.result;
+  };
+  for (const c of cases) {
+    const result = await call(c, c.body);
+    assert.equal(result.isError, true, c.name);
+    const out = result.structuredContent;
+    assert.deepEqual(JSON.parse(result.content[0].text), out, c.name);
+    assert.equal(out.ok, false, c.name);
+    assert.equal(Object.hasOwn(out, "data"), false, c.name);
+    assert.equal(out.error.kind, "parse", c.name);
+    assert.equal(out.error.message, c.name === "get_seismic_hazard"
+      ? "failed to parse J-SHIS meshinfo JSON" : "failed to parse GSI elevation JSON", c.name);
+    assert.match(out.source.name, c.source, c.name);
+    assert.ok(out.disclaimer.includes("公式の緊急速報"), c.name);
+  }
+  const repaired = await call(cases[1], completeSeismicJson);
+  assert.equal(repaired.isError, false);
+  assert.deepEqual(JSON.parse(repaired.content[0].text), repaired.structuredContent);
+  assert.equal(repaired.structuredContent.ok, true);
+  assert.deepEqual(repaired.structuredContent.data.probabilities.map(({ percent }) => percent), [90, 80, 50, 10]);
 });
 
 for (const sample of heatAlertArchiveCases) {

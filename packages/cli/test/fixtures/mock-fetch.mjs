@@ -47,6 +47,7 @@
 // input is rejected before any fetch, and that flags reach the
 // upstream URL. Only ever point this at a temp file in tests: sink
 // URLs are credentials in real use.
+import { completeSeismicJson, truncatedSeismicJson } from "../../../core/test/fixtures/downstream-lookup-contract.mjs";
 import { appendFileSync } from "node:fs";
 import { hazardTileMockResponse } from "../../../core/test/fixtures/hazard-tiles-synthetic.mjs";
 import { WARNING_FEED_XML, warningBulletinFixture } from "../../../core/test/fixtures/warnings-synthetic.mjs";
@@ -367,6 +368,16 @@ globalThis.fetch = async (input, init = {}) => {
   }
 
   const u = new URL(url);
+  // lookup-outage-*: geocoding succeeds, every downstream lookup is
+  // down (HTTP 503 or connection failure), to pin that a downstream
+  // outage is not reported as a geocoding failure or empty data.
+  if (scenario.startsWith("lookup-outage-") &&
+      u.hostname !== "geocode.csis.u-tokyo.ac.jp") {
+    if (scenario === "lookup-outage-network") {
+      throw new Error("offline downstream (CLI test stub)");
+    }
+    return new Response("service unavailable (CLI test stub)", { status: 503 });
+  }
   if (scenario === "warnings-partial-all-unusable" &&
       !(u.hostname === "www.data.jma.go.jp" &&
         (u.pathname.endsWith("/regular.xml") || u.pathname.endsWith("test_VPWS50.xml")))) {
@@ -480,6 +491,12 @@ globalThis.fetch = async (input, init = {}) => {
       // A value without its provenance (hsrc) is partial data.
       return Response.json({ elevation: 3.6 });
     }
+    if (scenario === "lookup-truncated") {
+      // Complete-looking value, body cut off before it ends.
+      return new Response('{"elevation":3.6,"hsrc":"1m', {
+        status: 200, headers: { "content-type": "application/json" },
+      });
+    }
     return Response.json({ elevation: 3.6, hsrc: "1m（レーザ）" });
   }
 
@@ -497,6 +514,10 @@ globalThis.fetch = async (input, init = {}) => {
         },
         { status: 404 },
       );
+    }
+    if (scenario === "lookup-truncated" || scenario === "lookup-truncated-repaired") {
+      return new Response(scenario === "lookup-truncated" ? truncatedSeismicJson : completeSeismicJson,
+        { status: 200, headers: { "content-type": "application/json" } });
     }
     const parts = u.pathname.split("/").filter(Boolean);
     // .../pshm/<version>/<case>/<eqcode>/meshinfo.geojson
