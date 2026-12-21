@@ -31,6 +31,7 @@
 //   lookup-no-data   exact geocode at the existing offshore no-data fixture point
 //   lookup-partial   elevation without hsrc; seismic missing the I60 band
 //   geocode-partial  exact geocode + same-title candidate with no coordinate
+//   geocode-unknown  sole candidate is official iLvl=-1 (coordinate unknown)
 //   network-error    every fetch throws
 //   sink-error       like ok, but notification POSTs return HTTP 500
 //
@@ -447,6 +448,9 @@ globalThis.fetch = async (input, init = {}) => {
         { address: q, lon: 139.6223, lat: 35.4657, iLvl: 7 },
         { address: q, lon: "", lat: "", iLvl: 7 },
       ]);
+    }
+    if (scenario === "geocode-unknown") {
+      return xml(5, [{ address: q, lon: -99999.9, lat: -99999.9, iLvl: -1 }]);
     }
     // Exact-title candidate at Yokohama station coordinates.
     return xml(5, [{ address: q, lon: 139.6223, lat: 35.4657, iLvl: 7 }]);
