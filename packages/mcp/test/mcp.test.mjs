@@ -2424,6 +2424,68 @@ test("geocode_address upstream outage keeps http/network kinds distinct (Q-05 sl
   }
 });
 
+test("downstream lookup outage keeps http/network kinds distinct (Q-05 slice 44)", async () => {
+  // Success means: when a downstream upstream (elevation /
+  // seismic / hazard tiles) is down, the real core fetch path
+  // surfaces an explicit tool error -- http for an HTTP 503
+  // (hazard aggregates all-layer failure as network), network
+  // for a connection failure -- never empty data or a safe
+  // judgment, in both representations.
+  const cases = [
+    {
+      name: "get_elevation", key: "getElevation", requests: 1,
+      source: /国土地理院（標高API・試験公開）/, httpKind: "http",
+      reader: (point, _options, fetchFn) => getElevation(point, { fetchFn }),
+    },
+    {
+      name: "get_seismic_hazard", key: "getSeismicHazard", requests: 1,
+      source: /防災科学技術研究所 J-SHIS/, httpKind: "http",
+      reader: (point, options, fetchFn) => getSeismicHazard(point, { ...options, fetchFn }),
+    },
+    {
+      name: "get_hazard", key: "getHazardAt", requests: 3,
+      source: /ハザードマップポータルサイト/, httpKind: "network",
+      reader: (options, _ignored, fetchFn) =>
+        getHazardAt({ ...options, tileCache: false, fetchFn }),
+    },
+  ];
+  let id = 88;
+  for (const [outage, respond] of [
+    ["http", async () => new Response("upstream down", { status: 503 })],
+    ["network", async () => { throw new Error("connection refused in test"); }],
+  ]) {
+    for (const c of cases) {
+      const kind = outage === "http" ? c.httpKind : "network";
+      const label = `${c.name} (${outage})`;
+      const requests = [];
+      const fetchFn = async (input, init) => {
+        requests.push({ method: init?.method ?? "GET", redirect: init?.redirect });
+        return respond();
+      };
+      const res = JSON.parse(await encodeStdioReply(
+        JSON.stringify(req(id++, "tools/call", {
+          name: c.name,
+          arguments: { lat: 35.4657, lon: 139.6223 },
+        })),
+        (msg) => handleMessage(msg, {
+          ...deps,
+          [c.key]: (point, options) => c.reader(point, options, fetchFn),
+        }),
+      ));
+      assert.equal(requests.length, c.requests, label);
+      assert.ok(requests.every((r) => r.method === "GET" && r.redirect === "error"), label);
+      assert.equal(res.result.isError, true, label);
+      const out = res.result.structuredContent;
+      assert.deepEqual(JSON.parse(res.result.content[0].text), out, label);
+      assert.equal(out.ok, false, label);
+      assert.equal(Object.hasOwn(out, "data"), false, label);
+      assert.equal(out.error.kind, kind, label);
+      assert.match(out.source.name, c.source, label);
+      assert.ok(out.disclaimer.includes("公式の緊急速報"), label);
+    }
+  }
+});
+
 for (const sample of heatAlertArchiveCases) {
   test("get_heat_alert_archive keeps historical flags and times in both representations for " + sample.hour + " JST (Q-05 slice 28)", async t => {
     t.mock.timers.enable({ apis: ["Date"], now: Date.parse(archiveRetrievedAt) });
