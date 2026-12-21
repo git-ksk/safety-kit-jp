@@ -76,9 +76,24 @@ final class PWAAcceptance: XCTestCase {
         XCTAssertTrue(text("避難場所検索（オフライン対応）", in: safari).waitForExistence(timeout: 45))
         let share = safariButton(["ShareButton", "Share", "共有"])
         if !share.exists || !share.isHittable {
-            // Safari 26's compact tab bar puts Share in the More menu.
-            let more = safariButton(["MoreButton", "More", "More Menu", "Page Menu", "その他", "その他のアクション"])
-            press(more)
+            // Dismiss a fresh Safari's compact-toolbar education popover
+            // by tapping the known page heading outside it, not its coordinates.
+            text("避難場所検索（オフライン対応）", in: safari).tap()
+        }
+        if !share.exists || !share.isHittable {
+            let menuNames = ["MoreButton", "MoreMenuButton", "TabBarMenuButton", "More", "More Menu",
+                             "More Actions", "Page Menu", "Tab Bar Menu", "その他", "その他のアクション",
+                             "その他の操作", "その他のメニュー", "ページメニュー", "…", "•••"]
+            let menu = safari.descendants(matching: .any).matching(
+                NSPredicate(format: "identifier IN %@ OR label IN %@", menuNames, menuNames)).firstMatch
+            if !menu.exists || !menu.isHittable {
+                let names = safari.buttons.allElementsBoundByIndex
+                    .map { "\($0.identifier):\($0.label)" }
+                    .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                XCTFail("Missing Safari Share or More accessibility control; button identifiers/labels: \(names)")
+                return
+            }
+            press(menu)
         }
         press(share)
 
