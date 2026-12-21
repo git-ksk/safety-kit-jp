@@ -2303,7 +2303,8 @@ test("geocode_address no candidate is a not-found tool error in both representat
   assert.equal(out.ok, false);
   assert.equal(Object.hasOwn(out, "data"), false);
   assert.equal(out.error.kind, "not-found");
-  assert.doesNotMatch(out.error.message, /存在しない住所/);
+  assert.equal(out.error.message, "no geocoding candidate found for the queried address");
+  assert.doesNotMatch(res.result.content[0].text, /iLvl=-1|存在しない住所/);
   assert.match(out.source.name, /CSISシンプルジオコーディング実験を利用/);
   assert.ok(out.disclaimer.includes("公式の緊急速報"));
 });
@@ -2338,7 +2339,7 @@ test("geocode_address iLvl=-1 candidate is a distinct not-found tool error (Q-05
   assert.equal(out.ok, false);
   assert.equal(Object.hasOwn(out, "data"), false);
   assert.equal(out.error.kind, "not-found");
-  assert.match(out.error.message, /iLvl=-1/);
+  assert.equal(out.error.message, "CSIS geocoding candidate exists but its coordinate is unknown (iLvl=-1)");
   assert.doesNotMatch(res.result.content[0].text, /-99999/);
   assert.match(out.source.name, /CSISシンプルジオコーディング実験を利用/);
   assert.ok(out.disclaimer.includes("公式の緊急速報"));
@@ -2386,22 +2387,32 @@ test("geocode_address upstream outage keeps http/network kinds distinct (Q-05 sl
   // HTTP 503 and a network tool error for a connection failure
   // -- distinct from not-found and parse failures, with no data
   // and no invented coordinate in either representation.
+  const address = "神奈川県横浜市西区高島二丁目16番";
+  const expectedUrl = `https://geocode.csis.u-tokyo.ac.jp/cgi-bin/simple_geocode.cgi?addr=${encodeURIComponent(address)}&charset=UTF8`;
   const cases = [
     ["http", async () => new Response("upstream down", { status: 503 })],
     ["network", async () => { throw new Error("connection refused in test"); }],
   ];
   let id = 86;
-  for (const [kind, fetchFn] of cases) {
+  for (const [kind, respond] of cases) {
+    const requests = [];
+    const fetchFn = async (input, init) => {
+      requests.push({ method: init?.method ?? "GET", url: String(input), redirect: init?.redirect });
+      return respond();
+    };
     const res = JSON.parse(await encodeStdioReply(
       JSON.stringify(req(id++, "tools/call", {
         name: "geocode_address",
-        arguments: { address: "神奈川県横浜市西区高島二丁目16番" },
+        arguments: { address },
       })),
       (msg) => handleMessage(msg, {
         ...deps,
         geocodeAddress: (address) => geocodeAddress(address, { fetchFn }),
       }),
     ));
+    // Assert outside the stub: a thrown assertion there could be
+    // caught and reported as the expected network error.
+    assert.deepEqual(requests, [{ method: "GET", url: expectedUrl, redirect: "error" }], kind);
     assert.equal(res.result.isError, true, kind);
     const out = res.result.structuredContent;
     assert.deepEqual(JSON.parse(res.result.content[0].text), out, kind);

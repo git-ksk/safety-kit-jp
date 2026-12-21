@@ -420,6 +420,28 @@ test("Q-05 slice 31: unusable same-title candidate blocks geocode auto-select", 
   assert.equal(unrelated.data.caution, undefined);
 });
 
+test("unusable containment-only geocode candidate blocks the exact survivor", () => {
+  const query = "神奈川県横浜市西区高島二丁目16番1号";
+  const good = { address: query, lon: 139.6223, lat: 35.4657, iLvl: 8 };
+  const broken = { address: "神奈川県横浜市西区高島二丁目", lon: "", lat: "", iLvl: 6 };
+  assert.notEqual(normalizeAddressForMatch(good.address), normalizeAddressForMatch(broken.address));
+
+  for (const candidates of [[good, broken], [broken, good]]) {
+    const res = parseGeocodeResponse(csisXml(5, candidates), query, CSIS_GEOCODING_HOME_URL);
+    assert.equal(res.ok, true);
+    assert.deepEqual(res.data.candidates.map((c) => c.title), [good.address]);
+    assert.equal(res.data.selection.kind, "ambiguous");
+    assert.equal(Object.hasOwn(res.data.selection, "candidate"), false);
+    assert.match(res.data.caution, /自動採用せず/);
+  }
+
+  const lone = parseGeocodeResponse(csisXml(5, [good]), query, CSIS_GEOCODING_HOME_URL);
+  assert.equal(lone.ok, true);
+  assert.equal(lone.data.selection.kind, "exact");
+  assert.equal(lone.data.selection.candidate.title, good.address);
+  assert.equal(lone.data.caution, undefined);
+});
+
 test("geocode errors never echo the queried address", async () => {
   const secret = "神奈川県横浜市西区高島2丁目16-1秘密住所";
   const net = await geocodeAddress(secret, {

@@ -2400,7 +2400,8 @@ test("no geocode candidate stops every --address command as not-found (Q-05 slic
     assert.equal(human.status, 1, `${cmd}: ${human.stderr}`);
     assert.equal(human.requests.length, 1, cmd);
     assert.match(human.requests[0].url, /geocode\.csis\.u-tokyo\.ac\.jp/, cmd);
-    assert.match(human.stderr, /エラー \(not-found\)/, cmd);
+    assert.match(human.stderr, /エラー \(not-found\): no geocoding candidate found for the queried address/m, cmd);
+    assert.doesNotMatch(human.stderr, /iLvl=-1|存在しない住所/, cmd);
     assert.match(human.stderr, /出典: CSISシンプルジオコーディング実験を利用/, cmd);
     assert.doesNotMatch(human.stdout, /近くの避難場所|ハザード判定|標高:|地震ハザード/, cmd);
 
@@ -2413,6 +2414,7 @@ test("no geocode candidate stops every --address command as not-found (Q-05 slic
     assert.equal(out.ok, false, cmd);
     assert.equal(Object.hasOwn(out, "data"), false, cmd);
     assert.equal(out.error.kind, "not-found", cmd);
+    assert.equal(out.error.message, "no geocoding candidate found for the queried address", cmd);
     assert.match(out.source.name, /CSISシンプルジオコーディング実験を利用/, cmd);
     assert.match(out.disclaimer, /公式の緊急速報/, cmd);
   }
@@ -2430,7 +2432,7 @@ test("official iLvl=-1 geocode candidate stops every --address command (Q-05 sli
     assert.equal(human.status, 1, `${cmd}: ${human.stderr}`);
     assert.equal(human.requests.length, 1, cmd);
     assert.match(human.stderr, /エラー \(not-found\)/, cmd);
-    assert.match(human.stderr, /iLvl=-1/, cmd);
+    assert.match(human.stderr, /CSIS geocoding candidate exists but its coordinate is unknown \(iLvl=-1\)/, cmd);
     assert.doesNotMatch(human.stdout + human.stderr, /-99999/, cmd);
     assert.doesNotMatch(human.stdout, /近くの避難場所|ハザード判定|標高:|地震ハザード/, cmd);
 
@@ -2443,7 +2445,7 @@ test("official iLvl=-1 geocode candidate stops every --address command (Q-05 sli
     assert.equal(out.ok, false, cmd);
     assert.equal(Object.hasOwn(out, "data"), false, cmd);
     assert.equal(out.error.kind, "not-found", cmd);
-    assert.match(out.error.message, /iLvl=-1/, cmd);
+    assert.equal(out.error.message, "CSIS geocoding candidate exists but its coordinate is unknown (iLvl=-1)", cmd);
     assert.match(out.source.name, /CSISシンプルジオコーディング実験を利用/, cmd);
     assert.match(out.disclaimer, /公式の緊急速報/, cmd);
   }
@@ -2485,18 +2487,20 @@ test("geocode upstream outage stops every --address command (Q-05 slice 41)", ()
   // parse failures, with no coordinate invented and no
   // downstream lookup attempted.
   const address = "神奈川県横浜市西区高島二丁目16番";
+  const expectedUrl = `https://geocode.csis.u-tokyo.ac.jp/cgi-bin/simple_geocode.cgi?addr=${encodeURIComponent(address)}&charset=UTF8`;
+  const expectedRequests = [{ method: "GET", url: expectedUrl }];
   for (const [scenario, kind] of [["http-error", "http"], ["network-error", "network"]]) {
     for (const cmd of ["shelters", "hazard", "elevation", "seismic"]) {
       const label = `${cmd} (${scenario})`;
       const human = run([cmd, "--address", address], { scenario });
       assert.equal(human.status, 1, `${label}: ${human.stderr}`);
-      assert.equal(human.requests.length, 1, label);
+      assert.deepEqual(human.requests, expectedRequests, label);
       assert.match(human.stderr, new RegExp(`エラー \\(${kind}\\)`), label);
       assert.doesNotMatch(human.stdout, /近くの避難場所|ハザード判定|標高:|地震ハザード/, label);
 
       const json = run([cmd, "--address", address, "--json"], { scenario });
       assert.equal(json.status, 1, `${label}: ${json.stdout}`);
-      assert.equal(json.requests.length, 1, label);
+      assert.deepEqual(json.requests, expectedRequests, label);
       const out = parseJsonRun(json);
       assert.equal(out.ok, false, label);
       assert.equal(Object.hasOwn(out, "data"), false, label);
