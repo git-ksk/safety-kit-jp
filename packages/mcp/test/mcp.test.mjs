@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { getRiverFloodForecasts, getShortHeavyRainBulletins, getTornadoBulletins, getTsunami, getVolcanoObservations } from "@safety-kit-jp/core";
+import { fetchWbgtObservationMonth, getRiverFloodForecasts, getShortHeavyRainBulletins, getTornadoBulletins, getTsunami, getVolcanoObservations } from "@safety-kit-jp/core";
 import { DISCLAIMER, TOOLS, handleMessage } from "../dist/index.js";
 import { encodeStdioReply, encodeStdioFrameReply, readStdioFrames, MAX_STDIO_FRAME_BYTES } from "../dist/stdio.js";
 
@@ -1858,6 +1858,47 @@ test("get_short_heavy_rain_bulletins keeps unchecked entries in both generations
     assert.equal(out.data.crossGenerationIdentity.state, "unresolved");
     assert.match(out.data.interpretation, /未掲載・取消は安全や降雨の終了を意味しません/);
     assert.equal(out.source.url, feedUrl);
+    assert.ok(out.disclaimer.includes("公式の緊急速報"));
+  }
+});
+
+test("get_wbgt_observations keeps empty due hour and stale reading together (Q-05 slice 18)", async (t) => {
+  // Same counterexample as CLI slice 17 through the real core reader:
+  // at 03:00 JST on 2026-07-01 the due hour is an empty slot and the
+  // newest reported value (2026-06-29 23:00 JST) is stale. Only
+  // transport and the clock are mocked.
+  const csv = "Date,Time,43056\n2026/6/29,23:00,0.0\n2026/6/30,24:00,\n";
+  const requests = [];
+  const fetchFn = async (url, options) => {
+    requests.push(String(url));
+    assert.equal(options.redirect, "error");
+    assert.equal(options.credentials, "omit");
+    return new Response(csv);
+  };
+  t.mock.method(Date, "now", () => Date.parse("2026-07-01T03:00:00+09:00"));
+  const res = await handleMessage(
+    req(69, "tools/call", {
+      name: "get_wbgt_observations",
+      arguments: { stationCode: "43056", yearMonth: "202606" },
+    }),
+    { ...deps, fetchWbgtObservationMonth: (opts) =>
+      fetchWbgtObservationMonth({ ...opts, fetchFn }) },
+  );
+  assert.deepEqual(requests,
+    ["https://www.wbgt.env.go.jp/est15WG/dl/wbgt_43056_202606.csv"]);
+  assert.equal(res.result.isError, false);
+  for (const out of [res.result.structuredContent, JSON.parse(res.result.content[0].text)]) {
+    assert.equal(out.ok, true);
+    assert.deepEqual(out.data.latestExpectedHour,
+      { status: "empty", observationTime: "2026-06-30T15:00:00.000Z" });
+    assert.deepEqual(out.data.latestReading,
+      { observationTime: "2026-06-29T14:00:00.000Z", wbgt: 0, freshness: "stale" });
+    assert.equal(out.data.totalRows, 2);
+    assert.equal(out.data.omittedRows, 0);
+    assert.match(out.data.caveat, /数値や欠測は他地点の状況やアラート発表を示しません/);
+    assert.match(out.data.caveat, /低い数値は熱中症リスクがないことを示しません/);
+    assert.equal(out.source.url,
+      "https://www.wbgt.env.go.jp/est15WG/dl/wbgt_43056_202606.csv");
     assert.ok(out.disclaimer.includes("公式の緊急速報"));
   }
 });
