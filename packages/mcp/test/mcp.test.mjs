@@ -1635,3 +1635,26 @@ test("get_river_flood_forecasts keeps stale and incomplete visible together (Q-0
     assert.ok(out.disclaimer.includes("公式の緊急速報"));
   }
 });
+
+test("get_tsunami keeps stale and expired flags in both representations (Q-05 slice 8)", async () => {
+  // A bulletin reported over 24 hours ago whose ValidDateTime has
+  // also passed: neither flag may be dropped on the way through the
+  // MCP envelope, and the state must not be rewritten as current.
+  const result = await deps.getTsunami({});
+  result.data.stale = true;
+  result.data.expired = true;
+  const res = await handleMessage(
+    req(64, "tools/call", { name: "get_tsunami", arguments: {} }),
+    { ...deps, getTsunami: async () => result },
+  );
+  assert.equal(res.result.isError, false);
+  for (const out of [res.result.structuredContent, JSON.parse(res.result.content[0].text)]) {
+    assert.equal(out.ok, true);
+    assert.equal(out.data.state, "active");
+    assert.equal(out.data.stale, true);
+    assert.equal(out.data.expired, true);
+    assert.equal(out.data.bulletin.reportDateTime, "2026-12-09T09:00:00+09:00");
+    assert.equal(out.source.name, source.name);
+    assert.equal(out.disclaimer, DISCLAIMER);
+  }
+});
