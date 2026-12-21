@@ -2554,6 +2554,52 @@ test("downstream outage after successful geocode stays a downstream error (Q-05 
   }
 });
 
+test("downstream no-data after successful geocode stays explicit unknown (Q-05 slice 45)", () => {
+  // Success means: official no-data downstream (elevation
+  // "-----", J-SHIS NOT_FOUND) after a successful geocode is an
+  // explicit not-found / unknown -- never 0m or 0%, never an
+  // outage or parse error -- with the geocode Result kept
+  // separately in JSON.
+  const cases = [
+    {
+      cmd: "elevation", source: /国土地理院（標高API・試験公開）/,
+      human: /標高は不明であり、0mではありません/, zero: /標高: 0/,
+    },
+    {
+      cmd: "seismic", source: /防災科学技術研究所 J-SHIS/,
+      human: /確率は不明であり、0%ではありません/, zero: /となる確率: 0%/,
+    },
+  ];
+  for (const c of cases) {
+    const human = run([c.cmd, "--address", "試験用住所"], {
+      scenario: "lookup-no-data",
+    });
+    assert.equal(human.status, 1, `${c.cmd}: ${human.stderr}`);
+    assert.equal(human.requests.length, 2, c.cmd);
+    assert.match(human.requests[0].url, /geocode\.csis\.u-tokyo\.ac\.jp/, c.cmd);
+    assert.doesNotMatch(human.stderr, /エラー \((?:http|network|parse)\)/, c.cmd);
+    assert.match(human.stderr, c.human, c.cmd);
+    assert.match(human.stderr, c.source, c.cmd);
+    assert.doesNotMatch(human.stdout + human.stderr, c.zero, c.cmd);
+    assert.doesNotMatch(human.stderr, /\(30, 145\)/, c.cmd);
+
+    const json = run([c.cmd, "--address", "試験用住所", "--json"], {
+      scenario: "lookup-no-data",
+    });
+    assert.equal(json.status, 1, `${c.cmd}: ${json.stdout}`);
+    assert.equal(json.requests.length, 2, c.cmd);
+    const out = parseJsonRun(json);
+    assert.equal(out.ok, false, c.cmd);
+    assert.equal(Object.hasOwn(out, "data"), false, c.cmd);
+    assert.equal(out.error.kind, "not-found", c.cmd);
+    assert.match(out.source.name, c.source, c.cmd);
+    assert.equal(out.geocode.ok, true, c.cmd);
+    assert.equal(out.geocode.data.selection.candidate.lat, 30, c.cmd);
+    assert.equal(out.geocode.data.selection.candidate.lon, 145, c.cmd);
+    assert.match(out.disclaimer, /公式の緊急速報/, c.cmd);
+  }
+});
+
 test("--json is rejected for watch and update-data", () => {
   for (const args of [["watch", "--json"], ["update-data", "--json"]]) {
     const r = run(args);
