@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { getRiverFloodForecasts, getTornadoBulletins, getTsunami } from "@safety-kit-jp/core";
+import { getRiverFloodForecasts, getTornadoBulletins, getTsunami, getVolcanoObservations } from "@safety-kit-jp/core";
 import { DISCLAIMER, TOOLS, handleMessage } from "../dist/index.js";
 import { encodeStdioReply, encodeStdioFrameReply, readStdioFrames, MAX_STDIO_FRAME_BYTES } from "../dist/stdio.js";
 
@@ -1762,6 +1762,46 @@ test("get_tornado_bulletins keeps expired-only and unchecked in both representat
     assert.ok(out.data.bulletins.every((b) => b.disposition === "expired"));
     assert.equal(out.data.bulletins[0].validUntil, "2026-12-08T06:40:00+09:00");
     assert.match(out.data.interpretation, /未掲載・未取得・期限切れは危険がないことを意味しません/);
+    assert.equal(out.source.url, feedUrl);
+    assert.ok(out.disclaimer.includes("公式の緊急速報"));
+  }
+});
+
+test("get_volcano_observations keeps truncated history in both representations (Q-05 slice 14)", async () => {
+  // Same counterexample as CLI slice 13 through the real core reader:
+  // 5 matching documents exceed the default 4-document sample.
+  const feedUrl = "https://www.data.jma.go.jp/developer/xml/feed/eqvol_l.xml";
+  const links = Array.from({ length: 5 }, (_, i) =>
+    `https://www.data.jma.go.jp/developer/xml/data/20200522040325_${i}_VFVO50_010000.xml`);
+  const entries = links.map((href) =>
+    `<entry><title>噴火警報・予報</title><updated>2020-05-22T04:03:25Z</updated><link href="${href}"/></entry>`,
+  ).join("");
+  const feed = `<feed xmlns="http://www.w3.org/2005/Atom">${entries}</feed>`;
+  const xml = readFileSync(new URL(
+    "../../core/test/fixtures/45_01_01_200522_VFVO50.xml", import.meta.url,
+  ), "utf8");
+  const requests = [];
+  const fetchFn = async (url) => {
+    requests.push(url);
+    if (url === feedUrl) return new Response(feed);
+    assert.ok(links.includes(url), url);
+    return new Response(xml);
+  };
+  const res = await handleMessage(
+    req(67, "tools/call", { name: "get_volcano_observations", arguments: {} }),
+    { ...deps, getVolcanoObservations: () => getVolcanoObservations({ fetchFn }) },
+  );
+  assert.deepEqual(requests, [feedUrl, ...links.slice(0, 4)]);
+  assert.equal(res.result.isError, false);
+  for (const out of [res.result.structuredContent, JSON.parse(res.result.content[0].text)]) {
+    assert.equal(out.ok, true);
+    assert.equal(out.data.state, "bulletins-observed");
+    assert.equal(out.data.matchingDocuments, 5);
+    assert.equal(out.data.documentsFetched, 4);
+    assert.equal(out.data.truncated, true);
+    assert.equal(out.data.bulletins.length, 4);
+    assert.equal(out.data.bulletins[0].bulletin.eventId, "306");
+    assert.match(out.data.interpretation, /電文未掲載・未取得・市町村の記載なしは現在の警報の有無や安全を示しません/);
     assert.equal(out.source.url, feedUrl);
     assert.ok(out.disclaimer.includes("公式の緊急速報"));
   }
