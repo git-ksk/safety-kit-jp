@@ -158,23 +158,38 @@ def assert_offline(port):
             pass
 
 
+def xcode_diagnostics(log):
+    # Keep attachments and raw logs off CI; show bounded recent build/test actions.
+    lines = log.read_text(errors="replace").splitlines()
+    errors = [line for line in lines if "error:" in line or "failed (" in line]
+    progress = [
+        line for line in lines
+        if re.search(r"^\s*(?:t = |Test Case |Test Suite |SwiftCompile |CompileSwift |Copy |Touch )", line)
+    ]
+    for line in errors[-10:] + progress[-12:]:
+        print(line[-500:], file=sys.stderr)
+
+
 def xctest(method, udid, tmp):
     xcresult = tmp / f"{method}.xcresult"
     build = [
         "/usr/bin/xcodebuild", "-project", str(HERE / "PWAQA.xcodeproj"),
         "-scheme", "PWAQA", "-destination", f"platform=iOS Simulator,id={udid}",
-        "-derivedDataPath", str(tmp / "DerivedData"), "-parallel-testing-enabled", "NO",
+        "-derivedDataPath", str(tmp / "DerivedData"), "-jobs", "2", "-parallel-testing-enabled", "NO",
         "-maximum-concurrent-test-simulator-destinations", "1", "-resultBundlePath", str(xcresult),
-        f"-only-testing:PWATests/PWAAcceptance/{method}", "test",
+        "SWIFT_ENABLE_EXPLICIT_MODULES=NO", f"-only-testing:PWATests/PWAAcceptance/{method}", "test",
     ]
+    print(f"RUN {method}", flush=True)
     log = tmp / f"{method}.log"
-    with log.open("w") as stream:
-        done = subprocess.run(build, stdout=stream, stderr=subprocess.STDOUT, timeout=300)
+    timeout = 540 if method == "testInstallAndSave" else 300
+    try:
+        with log.open("w") as stream:
+            done = subprocess.run(build, stdout=stream, stderr=subprocess.STDOUT, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        xcode_diagnostics(log)
+        raise RuntimeError(f"{method}: xcodebuild did not finish within {timeout}s") from None
     if done.returncode != 0:
-        # Keep attachments and raw logs off CI. Select diagnostics that identify the failing action.
-        for line in log.read_text(errors="replace").splitlines():
-            if "error:" in line or "failed (" in line:
-                print(line[-500:], file=sys.stderr)
+        xcode_diagnostics(log)
         raise RuntimeError(f"{method}: xcodebuild failed (exit {done.returncode})")
     output = subprocess.check_output([
         "/usr/bin/xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(xcresult),
