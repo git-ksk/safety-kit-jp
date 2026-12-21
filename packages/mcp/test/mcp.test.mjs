@@ -4,7 +4,8 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { fetchWbgtObservationMonth, getRiverFloodForecasts, getShortHeavyRainBulletins, getTornadoBulletins, getTsunami, getVolcanoObservations } from "@safety-kit-jp/core";
+import { fetchWbgtObservationMonth, getRiverFloodForecasts, getShortHeavyRainBulletins, getTornadoBulletins, getTsunami, getVolcanoObservations, getWarnings } from "@safety-kit-jp/core";
+import { WARNING_FEED_XML, warningBulletinFixture } from "../../core/test/fixtures/warnings-synthetic.mjs";
 import { DISCLAIMER, TOOLS, handleMessage } from "../dist/index.js";
 import { encodeStdioReply, encodeStdioFrameReply, readStdioFrames, MAX_STDIO_FRAME_BYTES } from "../dist/stdio.js";
 
@@ -1899,6 +1900,51 @@ test("get_wbgt_observations keeps empty due hour and stale reading together (Q-0
     assert.match(out.data.caveat, /低い数値は熱中症リスクがないことを示しません/);
     assert.equal(out.source.url,
       "https://www.wbgt.env.go.jp/est15WG/dl/wbgt_43056_202606.csv");
+    assert.ok(out.disclaimer.includes("公式の緊急速報"));
+  }
+});
+
+test("get_warnings keeps old bulletin and municipality-unavailable together (Q-05 slice 20)", async (t) => {
+  // Replay an old response intentionally: this is not a sample of the
+  // live high-frequency feed. Use the same synthetic XML as the CLI and
+  // let the real core reader produce the municipality-unavailable reason.
+  const now = Date.parse("2026-12-11T10:30:00+09:00");
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const feedUrl = "https://www.data.jma.go.jp/developer/xml/feed/regular.xml";
+  const bulletinUrl = "https://www.data.jma.go.jp/developer/xml/data/test_VPWS50.xml";
+  const requests = [];
+  const fetchFn = async (url, options) => {
+    requests.push(url);
+    assert.equal(options.redirect, "error");
+    if (url === feedUrl) return new Response(WARNING_FEED_XML);
+    assert.equal(url, bulletinUrl);
+    return new Response(warningBulletinFixture("warnings-no-municipality"));
+  };
+  const res = await handleMessage(
+    req(70, "tools/call", { name: "get_warnings", arguments: {} }),
+    { ...deps, getWarnings: (options) => getWarnings({ ...options, fetchFn }) },
+  );
+  assert.deepEqual(requests, [feedUrl, bulletinUrl]);
+  assert.equal(res.result.isError, false);
+  for (const out of [
+    res.result.structuredContent,
+    JSON.parse(res.result.content[0].text),
+  ]) {
+    assert.equal(out.ok, true);
+    assert.equal(out.data.reportDateTime, "2026-12-09T08:30:00+09:00");
+    assert.equal(out.source.retrievedAt, "2026-12-11T01:30:00.000Z");
+    assert.equal(out.source.publishedAt, "2026-12-09T08:30:00+09:00");
+    assert.equal(
+      out.data.municipalityUnavailableReason,
+      "集約通報に市町村等ブロックがありません",
+    );
+    assert.deepEqual(out.data.scope.municipalityWarnings, {
+      kind: "unavailable",
+    });
+    assert.equal(out.data.municipalityWarnings, undefined);
+    assert.equal(out.data.municipalityTotalCount, undefined);
+    assert.equal(out.data.warnings.length, 4);
+    assert.ok(out.data.warnings.every((warning) => warning.granularity === "forecast-area"));
     assert.ok(out.disclaimer.includes("公式の緊急速報"));
   }
 });

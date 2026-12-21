@@ -789,6 +789,48 @@ test("warnings shows bulletin age and municipality-unknown partial failure", () 
   assert.doesNotMatch(asked.stdout, /該当する警報・注意報はありません/);
 });
 
+test("warnings keeps old bulletin and municipality-unknown together (Q-05 slice 19)", () => {
+  // Intentionally replay an old synthetic response; not a live high-frequency feed sample.
+  // Counterexample to "structured output shows what human output
+  // shows": the bulletin is about 2d2h old at retrieval (expiry not
+  // determined) AND carries no municipality block. Human output
+  // named both facts; JSON used to drop the municipality-unknown
+  // reason, leaving consumers to infer unknown from a missing
+  // field. Neither representation may read as a municipality-level
+  // all-clear or as current data.
+  const opts = {
+    scenario: "warnings-no-municipality",
+    env: { SKJ_CLI_TEST_NOW: "2026-12-11T10:30:00+09:00" },
+  };
+  const human = run(["warnings"], opts);
+  assert.equal(human.status, 0, human.stderr);
+  assert.match(human.stdout, /電文の古さ: 発表から取得まで約2日2時間/);
+  assert.match(human.stdout, /有効期限は判定していません/);
+  assert.match(
+    human.stdout,
+    /市町村単位の警報・注意報は不明です（集約通報に市町村等ブロックがありません）/,
+  );
+  assert.match(human.stdout, /市町村単位で警報・注意報がないことを意味しません/);
+
+  const json = run(["warnings", "--json"], opts);
+  assert.equal(json.status, 0, json.stderr);
+  const parsed = JSON.parse(json.stdout);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.data.municipalityWarnings, undefined);
+  assert.equal(
+    parsed.data.municipalityUnavailableReason,
+    "集約通報に市町村等ブロックがありません",
+  );
+  assert.deepEqual(parsed.bulletinFreshness, {
+    reportDateTime: "2026-12-09T08:30:00+09:00",
+    retrievedAt: "2026-12-11T01:30:00.000Z",
+    expiryDetermined: false,
+    freshness: "known",
+    ageAtRetrievalMinutes: 3000,
+  });
+  assert.ok(parsed.source && parsed.disclaimer);
+});
+
 test("success paths carry the general disclaimer (shelters/warnings/quakes)", () => {
   const shelters = run(["shelters", ...YOKOHAMA, "--limit", "1"]);
   assert.equal(shelters.status, 0, shelters.stderr);
@@ -1230,7 +1272,7 @@ test("watch --once names municipality-unknown on a partial bulletin (B4 slice 7)
   assert.match(degraded.stdout, /電文の古さ: 発表から取得まで約6日10時間/);
   assert.match(
     degraded.stdout,
-    /市町村単位の警報・注意報は不明です（気象庁の集約通報に市町村等ブロックがありません）/,
+    /市町村単位の警報・注意報は不明です（集約通報に市町村等ブロックがありません）/,
   );
 });
 

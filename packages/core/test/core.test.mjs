@@ -791,6 +791,7 @@ test("getWarnings municipality filter: known, all-clear, typo, unavailable", asy
   });
   assert.equal(allClear.ok, true);
   assert.deepEqual(allClear.data.municipalityWarnings, []);
+  assert.equal(allClear.data.municipalityUnavailableReason, undefined);
   assert.deepEqual(allClear.data.municipalityFilter.matchedMunicipalities, [
     { name: "相模原市", code: "1415020" },
   ]);
