@@ -2449,6 +2449,35 @@ test("official iLvl=-1 geocode candidate stops every --address command (Q-05 sli
   }
 });
 
+test("truncated geocode XML stops every --address command as parse error (Q-05 slice 39)", () => {
+  // Success means: a geocode body cut off after a complete exact
+  // candidate is an explicit parse failure on every --address
+  // command -- the complete-looking first candidate is never
+  // adopted from a partial body, and no downstream lookup runs.
+  const address = "神奈川県横浜市西区高島二丁目16番";
+  for (const cmd of ["shelters", "hazard", "elevation", "seismic"]) {
+    const human = run([cmd, "--address", address], { scenario: "geocode-truncated" });
+    assert.equal(human.status, 1, `${cmd}: ${human.stderr}`);
+    assert.equal(human.requests.length, 1, cmd);
+    assert.match(human.stderr, /エラー \(parse\)/, cmd);
+    assert.doesNotMatch(human.stdout + human.stderr, /139\.6223|35\.4657/, cmd);
+    assert.doesNotMatch(human.stdout, /近くの避難場所|ハザード判定|標高:|地震ハザード/, cmd);
+
+    const json = run([cmd, "--address", address, "--json"], {
+      scenario: "geocode-truncated",
+    });
+    assert.equal(json.status, 1, `${cmd}: ${json.stdout}`);
+    assert.equal(json.requests.length, 1, cmd);
+    const out = parseJsonRun(json);
+    assert.equal(out.ok, false, cmd);
+    assert.equal(Object.hasOwn(out, "data"), false, cmd);
+    assert.equal(out.error.kind, "parse", cmd);
+    assert.doesNotMatch(json.stdout, /139\.6223|35\.4657/, cmd);
+    assert.match(out.source.name, /CSISシンプルジオコーディング実験を利用/, cmd);
+    assert.match(out.disclaimer, /公式の緊急速報/, cmd);
+  }
+});
+
 test("--json is rejected for watch and update-data", () => {
   for (const args of [["watch", "--json"], ["update-data", "--json"]]) {
     const r = run(args);
