@@ -9,7 +9,7 @@
 const CACHE_PREFIX = "safety-kit-jp-";
 // Every changed shell needs a new version. An older worker may still
 // be serving the cache for its own version during install.
-const SHELL_CACHE = "safety-kit-jp-shell-v79";
+const SHELL_CACHE = "safety-kit-jp-shell-v80";
 const DATA_CACHE = "safety-kit-jp-data-v1";
 
 const SHELL_FILES = [
@@ -75,6 +75,13 @@ const SHELL_URLS = SHELL_FILES.map((file) => new URL(file, scope).href);
 // cap fails the install; the previous shell stays untouched.
 const MAX_SHELL_FILE_BYTES = 4 * 1024 * 1024;
 
+// Mirror the page-side saved-data bounds in logic.js
+// (MAX_MANIFEST_BYTES / MAX_PET_STATUS_BYTES / MAX_PREFECTURE_BYTES):
+// a saved entry the page would refuse for size is a miss here too.
+const MAX_MANIFEST_BYTES = 1024 * 1024;
+const MAX_PET_STATUS_BYTES = 4 * 1024 * 1024;
+const MAX_DATA_FILE_BYTES = 16 * 1024 * 1024;
+
 // Fire-and-forget: cleanup that never settles must not keep the
 // refusal itself from reaching the caller.
 function cancelUnreadBody(response) {
@@ -91,17 +98,17 @@ function cancelUnreadBody(response) {
  * the streamed count is authoritative. Cache writers store the
  * validated bytes, not the original response.
  */
-async function readBoundedShellBytes(response, pathname) {
+async function readBoundedBytes(response, pathname, maxBytes, invalid, tooLarge) {
   let declared;
   try {
     declared = Number(response.headers?.get?.("content-length"));
   } catch {
     cancelUnreadBody(response);
-    throw new Error("Invalid app shell response: " + pathname);
+    throw new Error(invalid + pathname);
   }
-  if (Number.isFinite(declared) && declared > MAX_SHELL_FILE_BYTES) {
+  if (Number.isFinite(declared) && declared > maxBytes) {
     cancelUnreadBody(response);
-    throw new Error("App shell file too large: " + pathname);
+    throw new Error(tooLarge + pathname);
   }
   let reader;
   try {
@@ -109,7 +116,7 @@ async function readBoundedShellBytes(response, pathname) {
     reader = response.body.getReader();
   } catch {
     cancelUnreadBody(response);
-    throw new Error("Invalid app shell body: " + pathname);
+    throw new Error(invalid + pathname);
   }
   const chunks = [];
   let total = 0;
@@ -121,11 +128,11 @@ async function readBoundedShellBytes(response, pathname) {
       // Cross-realm safe Uint8Array check (a plain instanceof would
       // reject byte chunks from another realm).
       if (Object.prototype.toString.call(value) !== "[object Uint8Array]") {
-        throw new Error("Invalid app shell body: " + pathname);
+        throw new Error(invalid + pathname);
       }
       total += value.byteLength;
-      if (total > MAX_SHELL_FILE_BYTES) {
-        throw new Error("App shell file too large: " + pathname);
+      if (total > maxBytes) {
+        throw new Error(tooLarge + pathname);
       }
       chunks.push(value);
     }
@@ -146,7 +153,12 @@ async function readBoundedShellBytes(response, pathname) {
   return out;
 }
 
-function shellResponseFromBytes(response, bytes) {
+function readBoundedShellBytes(response, pathname) {
+  return readBoundedBytes(response, pathname, MAX_SHELL_FILE_BYTES,
+    "Invalid app shell body: ", "App shell file too large: ");
+}
+
+function responseFromBytes(response, bytes) {
   const headers = new Headers(response.headers);
   // Keep end-to-end policy (e.g. CSP and Referrer-Policy) and cache
   // selectors (Vary) for both stored and cache-miss shell responses.
@@ -210,7 +222,7 @@ async function readShell(url) {
       throw new Error("Invalid app manifest: " + pathname);
     }
   }
-  return shellResponseFromBytes(response, bytes);
+  return responseFromBytes(response, bytes);
 }
 
 self.addEventListener("install", (event) => {
@@ -297,10 +309,37 @@ async function serveShell(url) {
   if (cached) {
     try {
       const bytes = await readBoundedShellBytes(cached, new URL(url).pathname);
-      return shellResponseFromBytes(cached, bytes);
+      return responseFromBytes(cached, bytes);
     } catch { /* unreadable saved shell: fall through to the network */ }
   }
   return readShell(url);
+}
+
+/**
+ * Same rule as the shell, for saved data: a cache hit whose body
+ * cannot be read to the end (or exceeds the page-side bound) is a
+ * miss, not data. Cache-first serving of a broken entry would block
+ * online recovery too, since the network would never be tried.
+ * Read the saved bytes fully before responding; on any failure the
+ * caller falls back to the network, whose result the page still
+ * validates itself. The saved entry is left in place and nothing
+ * is written, so a transient read failure destroys nothing, and
+ * offline the network error -- not the corrupted body -- is what
+ * reaches the caller.
+ */
+async function readSavedData(request, pathname) {
+  const cached = await matchSaved(request, DATA_CACHE);
+  if (!cached) return undefined;
+  const maxBytes = pathname.endsWith("/manifest.json") ? MAX_MANIFEST_BYTES
+    : pathname.endsWith("/pet-status.json") ? MAX_PET_STATUS_BYTES
+    : MAX_DATA_FILE_BYTES;
+  try {
+    const bytes = await readBoundedBytes(cached, pathname, maxBytes,
+      "Invalid saved data body: ", "Saved data file too large: ");
+    return responseFromBytes(cached, bytes);
+  } catch {
+    return undefined;
+  }
 }
 
 self.addEventListener("fetch", (event) => {
@@ -319,15 +358,18 @@ self.addEventListener("fetch", (event) => {
       return;
     }
     if (/\/data\/pet-status\.json$/.test(url.pathname)) {
-      // Keep the existing overlay policy: network first, offline fallback.
+      // Keep the existing overlay policy: network first, offline
+      // fallback. An unreadable saved overlay is no fallback: the
+      // original network error reaches the caller instead of a
+      // stream that fails partway.
       event.respondWith(fetch(request).catch(async (error) => {
-        const cached = await matchSaved(request, DATA_CACHE);
-        if (cached) return cached;
+        const saved = await readSavedData(request, url.pathname);
+        if (saved) return saved;
         throw error;
       }));
     } else {
       event.respondWith((async () =>
-        (await matchSaved(request, DATA_CACHE)) ?? fetch(request))());
+        (await readSavedData(request, url.pathname)) ?? fetch(request))());
     }
     return;
   }

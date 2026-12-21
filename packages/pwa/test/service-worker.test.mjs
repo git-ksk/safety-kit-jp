@@ -598,3 +598,101 @@ test("saved shell stream fails after the worker reads a chunk; only the validate
   await assert.rejects(offline.get(), (error) => error === networkError);
   await offline.check();
 });
+
+test("saved data stream fails after the worker reads a chunk; network copy or its error is served, entry kept", async () => {
+  const chunk = new TextEncoder().encode('{"rows":');
+  const cacheError = new Error("cache body unreadable");
+  const networkError = new Error("network offline");
+
+  function fixture(fetch) {
+    const observed = [];
+    const saved = new Response('{"saved":true}');
+    const sw = boot(async (request) => {
+      observed.push(["network", request.url]);
+      return fetch(request);
+    }, {
+      matchResponse(entry) {
+        assert.equal(entry, saved);
+        let pulls = 0;
+        const stream = new ReadableStream({
+          pull(controller) {
+            if (pulls++ === 0) controller.enqueue(chunk);
+            else controller.error(cacheError);
+          },
+        }, { highWaterMark: 0 });
+        const getReader = stream.getReader.bind(stream);
+        stream.getReader = () => {
+          const reader = getReader();
+          const read = reader.read.bind(reader);
+          reader.read = async () => {
+            try {
+              const result = await read();
+              observed.push(["read fulfilled", result]);
+              return result;
+            } catch (error) {
+              observed.push(["read rejected", error]);
+              throw error;
+            }
+          };
+          return reader;
+        };
+        return new Response(stream, { headers: { "Content-Type": "application/json" } });
+      },
+    });
+    return { sw, saved, observed };
+  }
+
+  // Cache-first data: a broken saved body must not block online
+  // recovery, and the unvalidated network copy is not stored.
+  const dataUrl = absolute("data/v2/14.json");
+  const online = fixture(() => new Response('{"rows":[]}'));
+  online.sw.entries(DATA_CACHE).set(dataUrl, online.saved);
+  const getOnline = () => online.sw.event("fetch", { request: new Request(dataUrl) });
+  assert.equal(await (await getOnline()).text(), '{"rows":[]}');
+  assert.deepEqual(online.observed, [
+    ["read fulfilled", { done: false, value: chunk }],
+    ["read rejected", cacheError],
+    ["network", dataUrl],
+  ]);
+  assert.deepEqual(online.sw.writes, []);
+  assert.equal(online.sw.entries(DATA_CACHE).get(dataUrl), online.saved);
+  assert.equal(await online.saved.clone().text(), '{"saved":true}');
+
+  // Offline: the network error, not the corrupted body, reaches
+  // the caller; no saved or "all clear" result is fabricated.
+  const offline = fixture(() => { throw networkError; });
+  offline.sw.entries(DATA_CACHE).set(dataUrl, offline.saved);
+  await assert.rejects(
+    offline.sw.event("fetch", { request: new Request(dataUrl) }),
+    (error) => error === networkError);
+  assert.deepEqual(offline.sw.writes, []);
+  assert.equal(offline.sw.entries(DATA_CACHE).get(dataUrl), offline.saved);
+
+  // Pet overlay stays network-first; an unreadable saved overlay is
+  // no offline fallback, so the original network error stands.
+  const petUrl = absolute("data/pet-status.json");
+  const pet = fixture(() => { throw networkError; });
+  pet.sw.entries(DATA_CACHE).set(petUrl, pet.saved);
+  await assert.rejects(
+    pet.sw.event("fetch", { request: new Request(petUrl) }),
+    (error) => error === networkError);
+  assert.deepEqual(pet.observed, [
+    ["network", petUrl],
+    ["read fulfilled", { done: false, value: chunk }],
+    ["read rejected", cacheError],
+  ]);
+  assert.deepEqual(pet.sw.writes, []);
+  assert.equal(pet.sw.entries(DATA_CACHE).get(petUrl), pet.saved);
+
+  // A saved entry over the page-side bound is a miss, not data:
+  // the declared length alone refuses it before any body read.
+  const manifestUrl = absolute("data/v2/manifest.json");
+  const oversized = boot(async () => new Response('{"manifest":true}'));
+  oversized.entries(DATA_CACHE).set(manifestUrl, new Response('{"saved":true}', {
+    headers: { "Content-Length": String(1024 * 1024 + 1) },
+  }));
+  assert.equal(await (await oversized.event("fetch",
+    { request: new Request(manifestUrl) })).text(), '{"manifest":true}');
+  assert.deepEqual(oversized.writes, []);
+  assert.ok(oversized.entries(DATA_CACHE).has(manifestUrl));
+});
