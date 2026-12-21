@@ -2352,6 +2352,44 @@ test("unusable same-title geocode candidate stops --address before downstream fe
   assert.match(out.disclaimer, /公式の緊急速報/);
 });
 
+test("unusable same-title geocode candidate stops every other --address command (Q-05 slice 34)", () => {
+  // Success means: with an exact candidate plus a same-title
+  // unusable one, no --address command uses the survivor. Slice 33
+  // covered elevation; shelters/hazard/seismic share the resolver
+  // and must stop the same way: exit 2, caution kept, and no
+  // downstream lookup (shelters is offline, so no list either).
+  const address = "神奈川県横浜市西区高島";
+  for (const cmd of ["shelters", "hazard", "seismic"]) {
+    const human = run([cmd, "--address", address], { scenario: "geocode-partial" });
+    assert.equal(human.status, 2, `${cmd}: ${human.stderr}`);
+    assert.equal(human.requests.length, 1, cmd);
+    assert.match(human.requests[0].url, /geocode\.csis\.u-tokyo\.ac\.jp/, cmd);
+    assert.match(human.stderr, /自動採用せず/, cmd);
+    assert.doesNotMatch(human.stdout, /近くの避難場所|ハザード判定|地震ハザード/, cmd);
+
+    const json = run([cmd, "--address", address, "--json"], {
+      scenario: "geocode-partial",
+    });
+    assert.equal(json.status, 2, `${cmd}: ${json.stdout}`);
+    assert.equal(json.requests.length, 1, cmd);
+    const out = parseJsonRun(json);
+    assert.equal(out.ok, false, cmd);
+    assert.equal(out.error.code, "ambiguous-address", cmd);
+    assert.equal(out.geocode.data.candidates.length, 1, cmd);
+    assert.equal(out.geocode.data.selection.kind, "ambiguous", cmd);
+    assert.match(out.geocode.data.caution, /自動採用せず/, cmd);
+    assert.match(out.disclaimer, /公式の緊急速報/, cmd);
+  }
+
+  // Counterexample contrast: a lone exact candidate still proceeds
+  // to the downstream seismic lookup, so the assertions above
+  // would catch an auto-select regression.
+  const okRun = run(["seismic", "--address", address, "--json"], { scenario: "ok" });
+  assert.equal(okRun.status, 0, okRun.stderr);
+  assert.ok(okRun.requests.length >= 2);
+  assert.equal(parseJsonRun(okRun).ok, true);
+});
+
 test("--json is rejected for watch and update-data", () => {
   for (const args of [["watch", "--json"], ["update-data", "--json"]]) {
     const r = run(args);
