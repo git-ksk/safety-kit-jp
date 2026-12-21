@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { fetchHeatAlertArchive, fetchWbgtObservationMonth, getHazardAt, getQuakes, getRiverFloodForecasts, getElevation, getSeismicHazard, getShortHeavyRainBulletins, getTornadoBulletins, getTsunami, getVolcanoObservations, getWarnings } from "@safety-kit-jp/core";
+import { fetchHeatAlertArchive, fetchWbgtObservationMonth, getHazardAt, getQuakes, getRiverFloodForecasts, getElevation, getSeismicHazard, geocodeAddress, getShortHeavyRainBulletins, getTornadoBulletins, getTsunami, getVolcanoObservations, getWarnings } from "@safety-kit-jp/core";
 import { archiveRetrievedAt, assertHistoricalHeatAlertSnapshot, heatAlertArchiveCases, syntheticHeatAlertArchive } from "../../core/test/fixtures/heat-alert-archive-synthetic.mjs";
 import { hazardTileMockResponse } from "../../core/test/fixtures/hazard-tiles-synthetic.mjs";
 import { WARNING_FEED_XML, warningBulletinFixture } from "../../core/test/fixtures/warnings-synthetic.mjs";
@@ -2239,6 +2239,41 @@ test("get_elevation/get_seismic_hazard fail closed on partial data in both repre
     const schema = listed.result.tools.find((tool) => tool.name === c.name).outputSchema;
     assert.equal(matchesOutputSchema(schema, out), true, c.name);
   }
+});
+
+test("geocode_address keeps unusable same-title ambiguity in both representations (Q-05 slice 32)", async () => {
+  // Slice 31 through the real core parser: an exact candidate plus
+  // a same-title candidate with no usable coordinate must surface
+  // as ambiguous with the caution, never as a picked exact match.
+  const xml = "<results><query>q</query><geodetic>wgs1984</geodetic><iConf>5</iConf>" +
+    "<candidate><address>神奈川県/横浜市/西区/高島</address><longitude>139.6223</longitude>" +
+    "<latitude>35.4657</latitude><iLvl>5</iLvl></candidate>" +
+    "<candidate><address>神奈川県/横浜市/西区/高島</address><longitude></longitude>" +
+    "<latitude></latitude><iLvl>5</iLvl></candidate></results>";
+  const res = JSON.parse(await encodeStdioReply(
+    JSON.stringify(req(82, "tools/call", {
+      name: "geocode_address",
+      arguments: { address: "神奈川県横浜市西区高島" },
+    })),
+    (msg) => handleMessage(msg, {
+      ...deps,
+      geocodeAddress: (address) => geocodeAddress(address, {
+        fetchFn: async () => new Response(xml, {
+          status: 200, headers: { "content-type": "text/xml" },
+        }),
+      }),
+    }),
+  ));
+  assert.equal(res.result.isError, false);
+  const out = res.result.structuredContent;
+  assert.deepEqual(JSON.parse(res.result.content[0].text), out);
+  assert.equal(out.ok, true);
+  assert.equal(out.data.candidates.length, 1);
+  assert.equal(out.data.selection.kind, "ambiguous");
+  assert.equal(out.data.selection.candidate, undefined);
+  assert.match(out.data.caution, /自動採用せず/);
+  assert.match(out.source.name, /CSISシンプルジオコーディング実験を利用/);
+  assert.ok(out.disclaimer.includes("公式の緊急速報"));
 });
 
 for (const sample of heatAlertArchiveCases) {
