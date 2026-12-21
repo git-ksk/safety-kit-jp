@@ -2229,6 +2229,24 @@ test("--quiet is rejected with --json and for watch/update-data", () => {
   assert.equal(valued.requests.length, 0);
 });
 
+test("typhoon stale and partial disclosures appear together (Q-05 slice 9)", () => {
+  const r = run(["typhoon"], { scenario: "typhoon-stale-partial" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /一部未確認（取得上限または電文の順序不明）: VPTW61/);
+  assert.match(r.stdout, /最新状況は未確認（鮮度注意。発表から6時間超）/);
+  assert.match(r.stdout, /最新の電文でも発表から6時間以上過ぎています（鮮度注意）/);
+  assert.match(r.stdout, /現在の状態とは限らない/);
+
+  const j = parseJsonRun(run(["typhoon", "--json"], { scenario: "typhoon-stale-partial" }));
+  assert.equal(j.ok, true);
+  assert.deepEqual(j.data.feedCoverage.uncheckedSlots, ["VPTW61"]);
+  assert.equal(j.data.stale, true);
+  assert.equal(j.data.staleBulletins.length, 1);
+  assert.equal(j.data.staleBulletins[0].ended, false);
+  assert.ok(j.source.url);
+  assert.ok(j.disclaimer);
+});
+
 test("typhoon discloses partial results in text and JSON", () => {
   const r = run(["typhoon"], { scenario: "typhoon-partial" });
   assert.equal(r.status, 0, r.stderr);

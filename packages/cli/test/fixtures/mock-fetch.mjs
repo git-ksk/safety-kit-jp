@@ -25,6 +25,7 @@
 //   typhoon-none     extra long feed without any VPTW60-65 entry
 //   typhoon-ended    one ended (dissipated) + stale VPTW60 bulletin
 //   typhoon-cancelled newest VPTW60 bulletin is a cancellation
+//   typhoon-stale-partial stale VPTW60 bulletin + unchecked VPTW61 slot
 //   hazard-all-error every hazard tile returns HTTP 503
 //   http-error       every fetch returns HTTP 503
 //   lookup-no-data   exact geocode at the existing offshore no-data fixture point
@@ -334,15 +335,18 @@ const TYPHOON_URL61 =
   "https://www.data.jma.go.jp/developer/xml/data/20260803191000_0_VPTW61_010000.xml";
 
 function typhoonScenario() {
-  if (scenario === "typhoon-partial") {
+  if (scenario === "typhoon-partial" || scenario === "typhoon-stale-partial") {
     const training = Array.from({ length: 12 }, (_, i) => ({
       updated: hoursFromNow(-2 - i),
       link: "https://www.data.jma.go.jp/developer/xml/data/training_VPTW61_" + i + ".xml",
     }));
     const bulletin = typhoonBulletinXml().replace("<Status>通常</Status>", "<Status>訓練</Status>");
+    // Stale variant: the only operational bulletin is 8 hours old
+    // (>6h stale threshold) while the VPTW61 slot stays unchecked.
+    const reportHoursAgo = scenario === "typhoon-stale-partial" ? 8 : 1;
     return {
-      feed: typhoonFeedXml([{ updated: hoursFromNow(-1), link: TYPHOON_URL60 }, ...training]),
-      bulletins: { [TYPHOON_URL60]: typhoonBulletinXml(), ...Object.fromEntries(training.map((e) => [e.link, bulletin])) },
+      feed: typhoonFeedXml([{ updated: hoursFromNow(-reportHoursAgo), link: TYPHOON_URL60 }, ...training]),
+      bulletins: { [TYPHOON_URL60]: typhoonBulletinXml({ reportHoursAgo }), ...Object.fromEntries(training.map((e) => [e.link, bulletin])) },
     };
   }
   if (scenario === "typhoon-none") {
