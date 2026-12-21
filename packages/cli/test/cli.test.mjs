@@ -2478,6 +2478,35 @@ test("truncated geocode XML stops every --address command as parse error (Q-05 s
   }
 });
 
+test("geocode upstream outage stops every --address command (Q-05 slice 41)", () => {
+  // Success means: when the geocoding upstream itself is down,
+  // every --address command stops at that first request with an
+  // explicit http/network error -- distinct from not-found and
+  // parse failures, with no coordinate invented and no
+  // downstream lookup attempted.
+  const address = "神奈川県横浜市西区高島二丁目16番";
+  for (const [scenario, kind] of [["http-error", "http"], ["network-error", "network"]]) {
+    for (const cmd of ["shelters", "hazard", "elevation", "seismic"]) {
+      const label = `${cmd} (${scenario})`;
+      const human = run([cmd, "--address", address], { scenario });
+      assert.equal(human.status, 1, `${label}: ${human.stderr}`);
+      assert.equal(human.requests.length, 1, label);
+      assert.match(human.stderr, new RegExp(`エラー \\(${kind}\\)`), label);
+      assert.doesNotMatch(human.stdout, /近くの避難場所|ハザード判定|標高:|地震ハザード/, label);
+
+      const json = run([cmd, "--address", address, "--json"], { scenario });
+      assert.equal(json.status, 1, `${label}: ${json.stdout}`);
+      assert.equal(json.requests.length, 1, label);
+      const out = parseJsonRun(json);
+      assert.equal(out.ok, false, label);
+      assert.equal(Object.hasOwn(out, "data"), false, label);
+      assert.equal(out.error.kind, kind, label);
+      assert.match(out.source.name, /CSISシンプルジオコーディング実験を利用/, label);
+      assert.match(out.disclaimer, /公式の緊急速報/, label);
+    }
+  }
+});
+
 test("--json is rejected for watch and update-data", () => {
   for (const args of [["watch", "--json"], ["update-data", "--json"]]) {
     const r = run(args);
