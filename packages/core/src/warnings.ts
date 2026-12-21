@@ -146,12 +146,12 @@ export interface WarningsData {
     areaConstraint?: "prefecture-prefix-only";
   };
   /**
-   * Why municipality-level data is absent when the bulletin carried
-   * a municipality block that was malformed (duplicate blocks, or a
-   * block naming no municipalities): the forecast-area data is still
-   * usable, but municipality status is unknown — never an all-clear.
-   * Absent when municipality data is present, and also absent when
-   * the bulletin simply had no municipality block.
+   * Why municipality-level data is absent: the bulletin carried no
+   * municipality block, duplicate blocks, or a block naming no
+   * municipalities. The forecast-area data is still usable, but
+   * municipality status is unknown — never an all-clear. Absent
+   * only when municipality data is present, so structured
+   * consumers never have to infer "unknown" from a missing field.
    */
   municipalityUnavailableReason?: string;
   /** Municipality names were unreadable; forecast-area data remains usable. */
@@ -1124,6 +1124,14 @@ export function parseWarningBulletin(
       data.municipalityWarnings = municipality.warnings;
       data.municipalities = municipality.areas;
     }
+  } else {
+    // No municipality block at all. Name it explicitly, like the
+    // malformed cases above: human presenters already say
+    // municipality status is unknown, and structured consumers
+    // (CLI JSON / MCP) must not have to infer that from the mere
+    // absence of municipalityWarnings.
+    data.municipalityUnavailableReason =
+      "集約通報に市町村等ブロックがありません";
   }
 
   return ok(data, { ...source, publishedAt: reportDateTime });
