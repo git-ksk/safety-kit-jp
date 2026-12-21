@@ -367,6 +367,16 @@ globalThis.fetch = async (input, init = {}) => {
   }
 
   const u = new URL(url);
+  // lookup-outage-*: geocoding succeeds, every downstream lookup is
+  // down (HTTP 503 or connection failure), to pin that a downstream
+  // outage is not reported as a geocoding failure or empty data.
+  if (scenario.startsWith("lookup-outage-") &&
+      u.hostname !== "geocode.csis.u-tokyo.ac.jp") {
+    if (scenario === "lookup-outage-network") {
+      throw new Error("offline downstream (CLI test stub)");
+    }
+    return new Response("service unavailable (CLI test stub)", { status: 503 });
+  }
   if (scenario === "warnings-partial-all-unusable" &&
       !(u.hostname === "www.data.jma.go.jp" &&
         (u.pathname.endsWith("/regular.xml") || u.pathname.endsWith("test_VPWS50.xml")))) {

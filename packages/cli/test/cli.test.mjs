@@ -2511,6 +2511,49 @@ test("geocode upstream outage stops every --address command (Q-05 slice 41)", ()
   }
 });
 
+test("downstream outage after successful geocode stays a downstream error (Q-05 slice 43)", () => {
+  // Success means: when geocoding succeeds but the downstream
+  // lookup (elevation / seismic / hazard tiles) is down, the
+  // command fails as that downstream error -- never as a
+  // geocoding failure, never as empty/no-data, and the
+  // successful geocode Result stays attached separately in JSON.
+  const address = "神奈川県横浜市西区高島二丁目16番";
+  const cases = [
+    { cmd: "elevation", source: /国土地理院（標高API・試験公開）/, httpKind: "http" },
+    { cmd: "seismic", source: /防災科学技術研究所 J-SHIS/, httpKind: "http" },
+    // Hazard aggregates per-layer failures into one network error.
+    { cmd: "hazard", source: /ハザードマップポータルサイト/, httpKind: "network" },
+  ];
+  for (const [scenario, outage] of [
+    ["lookup-outage-http", "http"],
+    ["lookup-outage-network", "network"],
+  ]) {
+    for (const c of cases) {
+      const kind = outage === "http" ? c.httpKind : "network";
+      const label = `${c.cmd} (${scenario})`;
+      const human = run([c.cmd, "--address", address], { scenario });
+      assert.equal(human.status, 1, `${label}: ${human.stderr}`);
+      assert.match(human.requests[0].url, /geocode\.csis\.u-tokyo\.ac\.jp/, label);
+      assert.ok(human.requests.length >= 2, label);
+      assert.match(human.stderr, new RegExp(`エラー \\(${kind}\\)`), label);
+      assert.match(human.stderr, c.source, label);
+      assert.doesNotMatch(human.stdout, /ハザード判定|標高:|地震ハザード|着色なし/, label);
+
+      const json = run([c.cmd, "--address", address, "--json"], { scenario });
+      assert.equal(json.status, 1, `${label}: ${json.stdout}`);
+      const out = parseJsonRun(json);
+      assert.equal(out.ok, false, label);
+      assert.equal(Object.hasOwn(out, "data"), false, label);
+      assert.equal(out.error.kind, kind, label);
+      assert.match(out.source.name, c.source, label);
+      assert.equal(out.geocode.ok, true, label);
+      assert.equal(out.geocode.data.selection.candidate.lat, 35.4657, label);
+      assert.equal(out.geocode.data.selection.candidate.lon, 139.6223, label);
+      assert.match(out.disclaimer, /公式の緊急速報/, label);
+    }
+  }
+});
+
 test("--json is rejected for watch and update-data", () => {
   for (const args of [["watch", "--json"], ["update-data", "--json"]]) {
     const r = run(args);
