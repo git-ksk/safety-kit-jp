@@ -1094,6 +1094,36 @@ test("hazard with one unjudged layer reports all layers unknown", () => {
   assert.doesNotMatch(r.stdout, /一部レイヤーは判定できませんでした/);
 });
 
+test("hazard CLI keeps partial-unknown layers visible in human and JSON (Q-05 slice 25)", () => {
+  // Default scenario: flood colored, tsunami not-colored, and
+  // storm-surge has no tile (unknown) at the same time. The judged
+  // layers must not turn the unknown one into an all-clear.
+  const text = run(["hazard", ...YOKOHAMA], { scenario: "ok" });
+  assert.equal(text.status, 0, text.stderr);
+  assert.match(text.stdout, /一部レイヤーは判定できませんでした（不明であり、安全を意味しません）: 高潮浸水想定区域/);
+  assert.match(text.stdout, /洪水浸水想定区域（想定最大規模）: 着色あり/);
+  assert.match(text.stdout, /津波浸水想定: 着色なし（安全を意味しません）/);
+  const json = run(["hazard", ...YOKOHAMA, "--json"], { scenario: "ok" });
+  assert.equal(json.status, 0, json.stderr);
+  const report = JSON.parse(json.stdout);
+  assert.equal(report.data.summary.partialUnknown, true);
+  assert.deepEqual(report.data.summary.unknownLayers, ["storm-surge-l2"]);
+  assert.deepEqual(
+    [...report.data.summary.judgedLayers].sort(),
+    ["flood-l2", "tsunami"],
+  );
+  const byLayer = Object.fromEntries(
+    report.data.layers.map((l) => [l.layer, l.status]),
+  );
+  assert.deepEqual(byLayer, {
+    "flood-l2": "colored",
+    tsunami: "not-colored",
+    "storm-surge-l2": "no-tile",
+  });
+  assert.match(report.data.disclaimer, /安全を意味しません/);
+  assert.ok(report.source.retrievedAt);
+});
+
 test("hazard --layers/--zoom fetch only the requested tiles, deduplicated", () => {
   const r = run(
     ["hazard", ...YOKOHAMA, "--layers", "flood-l2, tsunami, flood-l2", "--zoom", "14"],
