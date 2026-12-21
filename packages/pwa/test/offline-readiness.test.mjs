@@ -8,7 +8,18 @@ import {
   readAppShellStorage,
 } from "../public/logic.js";
 
-function shellCache(present, { failAt = null, notOkAt = null } = {}) {
+const ENTRY_HTML =
+  '<!doctype html><button id="search"></button>' +
+  '<script type="module" src="app.js"></script>';
+
+function validShellBody(file) {
+  if (file.endsWith(".webmanifest")) return '{"start_url":"./"}';
+  if (file.endsWith(".js") || file.endsWith(".css")) return "/* shell */";
+  if (file.endsWith(".svg") || file.endsWith(".png")) return "icon";
+  return ENTRY_HTML;
+}
+
+function shellCache(present, { failAt = null, notOkAt = null, bodyAt = {} } = {}) {
   const calls = [];
   return {
     calls,
@@ -17,7 +28,8 @@ function shellCache(present, { failAt = null, notOkAt = null } = {}) {
       assert.deepEqual(options, { cacheName: SHELL_CACHE });
       if (url === failAt) throw new Error("storage blocked");
       if (url === notOkAt) return new Response("broken", { status: 500 });
-      return present.includes(url) ? new Response("ok") : undefined;
+      if (!present.includes(url)) return undefined;
+      return url in bodyAt ? bodyAt[url]() : new Response(validShellBody(url));
     },
   };
 }
@@ -144,8 +156,54 @@ test("contradictory shell entry metadata is unknown, not saved (Q-09 slice 36)",
       if (url === "app.js") {
         return { ok: true, status: 500, redirected: false, type: "basic" };
       }
-      return new Response("ok");
+      return new Response(validShellBody(url));
     },
   };
   assert.equal((await readAppShellStorage(cache)).state, "unknown");
+});
+
+test("emptied or replaced shell bodies are unknown, not saved (Q-03 slice 7)", async () => {
+  // The worker would refuse to serve each of these and fall back to
+  // the network, so the readiness check must not call them saved.
+  for (const [file, body] of [
+    ["app.js", ""],
+    ["app.js", "<!doctype html><title>hosting error</title>"],
+    ["style.css", ""],
+    ["index.html", "<!doctype html><title>hosting error</title>"],
+    ["./", ""],
+    ["manifest.webmanifest", '{"start_url":42}'],
+    ["manifest.webmanifest", "not json"],
+    ["icons/icon-192.png", ""],
+  ]) {
+    const cache = shellCache(SHELL_FILES, { bodyAt: { [file]: () => new Response(body) } });
+    const result = await readAppShellStorage(cache);
+    assert.equal(result.state, "unknown", `${file} body ${JSON.stringify(body)}`);
+    assert.equal(describeAppShellStorage(result).warn, true);
+  }
+  // A declared size over the worker's shell bound is unknown too.
+  const oversized = shellCache(SHELL_FILES, {
+    bodyAt: {
+      "logic.js": () => new Response("/* shell */", {
+        headers: { "content-length": String(4 * 1024 * 1024 + 1) },
+      }),
+    },
+  });
+  assert.equal((await readAppShellStorage(oversized)).state, "unknown");
+});
+
+test("a shell body that fails mid-read is unknown even if cleanup never settles (Q-03 slice 7)", async () => {
+  let pulls = 0;
+  const broken = () => new Response(new ReadableStream({
+    pull(controller) {
+      pulls += 1;
+      if (pulls === 1) controller.enqueue(new TextEncoder().encode("/* par"));
+      else controller.error(new Error("storage evicted mid-read"));
+    },
+    // Cleanup that never returns must not keep the verdict waiting.
+    cancel() { return new Promise(() => {}); },
+  }));
+  const cache = shellCache(SHELL_FILES, { bodyAt: { "app.js": broken } });
+  const result = await readAppShellStorage(cache);
+  assert.equal(result.state, "unknown");
+  assert.equal(describeAppShellStorage(result).state, "unknown");
 });

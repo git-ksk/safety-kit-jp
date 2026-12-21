@@ -1299,7 +1299,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v81";
+export const SHELL_CACHE = "safety-kit-jp-shell-v82";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create
@@ -1421,16 +1421,52 @@ export const SHELL_FILES = [
   "icons/icon-512.png",
 ];
 
+// Mirror MAX_SHELL_FILE_BYTES in service-worker.js: a saved entry
+// the worker would refuse to serve for size is not "saved" here.
+const MAX_SHELL_FILE_BYTES = 4 * 1024 * 1024;
+
+/**
+ * Structural body checks for a saved shell entry, mirroring
+ * validateShellBody in service-worker.js (keep the two in sync).
+ * They detect empty files and the format problems below; they do
+ * not verify arbitrary content changes or deployment identity,
+ * and icons are only checked for emptiness.
+ */
+function isValidSavedShellBody(file, bytes) {
+  if (bytes.byteLength === 0) return false;
+  if (file.endsWith(".js") || file.endsWith(".css")) {
+    const body = new TextDecoder().decode(bytes).trimStart();
+    return Boolean(body) && !body.startsWith("<");
+  }
+  if (file.endsWith(".webmanifest")) {
+    let manifest;
+    try {
+      manifest = parseJsonStrict(new TextDecoder().decode(bytes));
+    } catch {
+      return false;
+    }
+    return Boolean(manifest) && typeof manifest.start_url === "string";
+  }
+  if (file.endsWith(".svg") || file.endsWith(".png")) return true;
+  const html = new TextDecoder().decode(bytes);
+  return /<button\s[^>]*\bid=["']search["']/i.test(html) &&
+    /<script\s[^>]*\btype=["']module["'][^>]*\bsrc=["'](?:\.\/)?app\.js["']/i.test(html);
+}
+
 /**
  * Read-only check of the app-shell cache, kept separate from the
  * prefecture-data cache: saved data alone does not mean the app
  * itself can reopen offline, and vice versa. Never opens (creates)
  * a cache and never fetches. "saved" only means every shell file
- * was found in the current shell cache; it is not a guarantee
+ * was found in the current shell cache and its body could be read
+ * to the end (bounded) and passed the same structural checks the
+ * worker applies before serving it; it is not a guarantee
  * that the browser will reopen the app offline (service-worker
  * control and storage eviction are outside this check), so
- * callers must not present it as such. Any storage failure or a
- * non-OK entry is "unknown", never "saved" or "missing".
+ * callers must not present it as such. Any storage failure, a
+ * non-OK entry, or an unreadable/emptied/replaced body is
+ * "unknown", never "saved" or "missing". Nothing is deleted, so
+ * a transient read failure does not destroy the saved shell.
  */
 export async function readAppShellStorage(cacheStorage) {
   const total = SHELL_FILES.length;
@@ -1442,11 +1478,21 @@ export async function readAppShellStorage(cacheStorage) {
     let present = 0;
     for (const file of SHELL_FILES) {
       const cached = await cacheStorage.match(file, { cacheName: SHELL_CACHE });
-      if (!cached) missing.push(file);
-      else if (!isUsableCachedResponse(cached)) {
+      if (!cached) { missing.push(file); continue; }
+      if (!isUsableCachedResponse(cached)) {
+        cancelUnreadBody(cached);
         return { state: "unknown", present, total, missing: [] };
       }
-      else present += 1;
+      let bytes;
+      try {
+        bytes = await readBoundedResponseBytes(cached, MAX_SHELL_FILE_BYTES);
+      } catch {
+        return { state: "unknown", present, total, missing: [] };
+      }
+      if (!isValidSavedShellBody(file, bytes)) {
+        return { state: "unknown", present, total, missing: [] };
+      }
+      present += 1;
     }
     return {
       state: missing.length === 0 ? "saved" : "incomplete",
