@@ -110,8 +110,12 @@ test("river-flood CLI keeps stale and incomplete visible together (Q-05 slice 5)
   ).join("");
   const responses = new Map([[FEED, atom(entries)], ...links.map((href) => [href, sample])]);
 
+  t.mock.method(Date, "now", () => Date.parse("2026-12-08T08:00:00+09:00"));
+  const expectedRequests = [FEED, ...links.slice(0, 32)];
   const human = await run(t, ["--quiet"], responses);
   assert.equal(human.status, 0, human.errors);
+  assert.deepEqual(human.urls, expectedRequests);
+  assert.match(human.output, /例川上流部（予報区域コード 890000000100）: レベル３氾濫警報（レベル3）/);
   assert.match(human.output, /指定河川洪水予報の確認: 32\/33件、未取得 1件/);
   assert.match(human.output, /取得上限のため未確認の電文があります（確認は不完全です）/);
   assert.match(human.output, /24時間以上前の電文。現在の状態とは限りません/);
@@ -119,6 +123,7 @@ test("river-flood CLI keeps stale and incomplete visible together (Q-05 slice 5)
 
   const json = await run(t, ["--json"], responses);
   assert.equal(json.status, 0, json.errors);
+  assert.deepEqual(json.urls, expectedRequests);
   const parsed = JSON.parse(json.output);
   assert.equal(parsed.ok, true);
   assert.equal(parsed.data.matchingEntries, 33);
