@@ -4,7 +4,11 @@ import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PREFECTURES } from "@safety-kit-jp/data";
-import { haversineKm, searchShelters } from "../dist/index.js";
+import {
+  haversineKm,
+  searchShelters,
+  shelterDataFreshness,
+} from "../dist/index.js";
 
 const records = [
   {
@@ -583,4 +587,53 @@ test("malformed injected conditions are invalid-input, never 記載なし", () =
   });
   assert.equal(shelterRes.ok, false);
   assert.equal(shelterRes.error.kind, "invalid-input");
+});
+
+test("shelterDataFreshness keeps stale explicit and unknown never fresh (Q-05 slice 23)", () => {
+  const now = new Date("2026-12-21T00:00:00.000Z");
+  assert.deepEqual(
+    shelterDataFreshness({ retrievedAt: "2026-10-01T00:00:00.000Z" }, now),
+    {
+      freshness: "known",
+      retrievedAt: "2026-10-01T00:00:00.000Z",
+      ageDays: 81,
+      stale: true,
+      staleAfterDays: 30,
+    },
+  );
+  // Fresh contrast: same shape, no stale flag.
+  assert.deepEqual(
+    shelterDataFreshness({ retrievedAt: "2026-12-20T00:00:00.000Z" }, now),
+    {
+      freshness: "known",
+      retrievedAt: "2026-12-20T00:00:00.000Z",
+      ageDays: 1,
+      stale: false,
+      staleAfterDays: 30,
+    },
+  );
+  // Existing policy counts whole days: 30 days and 23 hours is not stale.
+  for (const [retrievedAt, ageDays, stale] of [
+    ["2026-11-20T10:00:00+09:00", 30, false],
+    ["2026-11-20T00:00:00.000Z", 31, true],
+  ]) {
+    assert.deepEqual(shelterDataFreshness({ retrievedAt }, now), {
+      freshness: "known", retrievedAt, ageDays, stale, staleAfterDays: 30,
+    });
+  }
+  // Injected records / corrupt dates: unknown with stale null,
+  // never age 0 or stale false.
+  for (const [manifest, reason, retrievedAt] of [
+    [null, "no-manifest", null],
+    [{ retrievedAt: "not-a-date" }, "invalid-retrieved-at", "not-a-date"],
+    [{ retrievedAt: "2026-02-30T00:00:00.000Z" }, "invalid-retrieved-at", "2026-02-30T00:00:00.000Z"],
+    [{ retrievedAt: "2027-01-01T00:00:00.000Z" }, "future-retrieved-at", "2027-01-01T00:00:00.000Z"],
+  ]) {
+    const f = shelterDataFreshness(manifest, now);
+    assert.equal(f.freshness, "unknown");
+    assert.equal(f.freshnessUnknownReason, reason);
+    assert.equal(f.retrievedAt, retrievedAt);
+    assert.equal(f.ageDays, null);
+    assert.equal(f.stale, null);
+  }
 });

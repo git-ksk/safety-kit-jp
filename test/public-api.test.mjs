@@ -166,6 +166,7 @@ const SURFACE = {
       "loadManifest",
       "loadPetStatus",
       "loadPrefectureRows",
+      "parseDataRetrievalTime",
       "parsePetStatusOverlay",
       "petStatusForShelter",
       "shelterConditionsFromRow",
@@ -190,6 +191,7 @@ const SURFACE = {
     runtime: [
       "haversineKm",
       "searchShelters",
+      "shelterDataFreshness",
     ],
     types: [
       "PetAccompaniment",
@@ -198,6 +200,7 @@ const SURFACE = {
       "SearchSheltersOptions",
       "ShelterConditionField",
       "ShelterConditions",
+      "ShelterDataFreshness",
       "ShelterHit",
       "ShelterSearchData",
       "SourceInfo",

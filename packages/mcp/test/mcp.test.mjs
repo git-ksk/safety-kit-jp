@@ -4,7 +4,8 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { fetchWbgtObservationMonth, getQuakes, getRiverFloodForecasts, getShortHeavyRainBulletins, getTornadoBulletins, getTsunami, getVolcanoObservations, getWarnings } from "@safety-kit-jp/core";
+import { fetchWbgtObservationMonth, getHazardAt, getQuakes, getRiverFloodForecasts, getShortHeavyRainBulletins, getTornadoBulletins, getTsunami, getVolcanoObservations, getWarnings } from "@safety-kit-jp/core";
+import { hazardTileMockResponse } from "../../core/test/fixtures/hazard-tiles-synthetic.mjs";
 import { WARNING_FEED_XML, warningBulletinFixture } from "../../core/test/fixtures/warnings-synthetic.mjs";
 import { DISCLAIMER, TOOLS, handleMessage } from "../dist/index.js";
 import { encodeStdioReply, encodeStdioFrameReply, readStdioFrames, MAX_STDIO_FRAME_BYTES } from "../dist/stdio.js";
@@ -1519,9 +1520,9 @@ test("get_quakes omits unsafe names from both MCP representations only", async (
   assert.equal(quakes[0].hypocenterName, "相模湾\n沖");
 });
 
-// The subset of JSON Schema keywords used in this tool's outputSchema.
+// The subset of JSON Schema keywords used in the tools' outputSchema.
 // Evaluate the schema returned via tools/list, not a test-side copy.
-function matchesQuakeSchema(schema, value) {
+function matchesOutputSchema(schema, value) {
   const has = (key) => Object.hasOwn(schema, key);
   const isObject = value !== null && typeof value === "object" && !Array.isArray(value);
   const types = {
@@ -1539,12 +1540,12 @@ function matchesQuakeSchema(schema, value) {
     if (schema.required?.some((key) => !Object.hasOwn(value, key))) return false;
     for (const [key, item] of Object.entries(value)) {
       if (schema.properties && Object.hasOwn(schema.properties, key)) {
-        if (!matchesQuakeSchema(schema.properties[key], item)) return false;
+        if (!matchesOutputSchema(schema.properties[key], item)) return false;
       } else if (schema.additionalProperties === false) return false;
     }
   }
-  if (schema.anyOf && !schema.anyOf.some((option) => matchesQuakeSchema(option, value))) return false;
-  return !schema.not || !matchesQuakeSchema(schema.not, value);
+  if (schema.anyOf && !schema.anyOf.some((option) => matchesOutputSchema(option, value))) return false;
+  return !schema.not || !matchesOutputSchema(schema.not, value);
 }
 
 test("get_quakes validates both MCP representations against the declared output schema (Q-05 slice 22)", async (t) => {
@@ -1587,8 +1588,8 @@ test("get_quakes validates both MCP representations against the declared output 
     const out = res.result.structuredContent;
     const text = JSON.parse(res.result.content[0].text);
     assert.deepEqual(text, out);
-    assert.equal(matchesQuakeSchema(schema, out), true);
-    assert.equal(matchesQuakeSchema(schema, text), true);
+    assert.equal(matchesOutputSchema(schema, out), true);
+    assert.equal(matchesOutputSchema(schema, text), true);
     assert.equal(res.result.isError, !out.ok);
     return out;
   }
@@ -1600,11 +1601,11 @@ test("get_quakes validates both MCP representations against the declared output 
   assert.equal(old.quakesFreshness.ageAtRetrievalMinutes, 49 * 60);
   assert.equal(old.quakesFreshness.stale, true);
   assert.equal(old.disclaimer, DISCLAIMER);
-  assert.equal(matchesQuakeSchema(schema, {
+  assert.equal(matchesOutputSchema(schema, {
     ...old, quakesFreshness: { ...old.quakesFreshness, stale: "true" },
   }), false);
   const { quakesFreshness, ...withoutFreshness } = old;
-  assert.equal(matchesQuakeSchema(schema, withoutFreshness), false);
+  assert.equal(matchesOutputSchema(schema, withoutFreshness), false);
 
   for (const [ageMs, stale] of [[day - 1000, false], [day, false], [day + 1000, true]]) {
     const result = await run(new Response(JSON.stringify([row(ageMs, "None")])));
@@ -1621,7 +1622,7 @@ test("get_quakes validates both MCP representations against the declared output 
   assert.equal(failure.ok, false);
   assert.equal(failure.error.kind, "http");
   assert.equal(Object.hasOwn(failure, "quakesFreshness"), false);
-  assert.equal(matchesQuakeSchema(schema, { ...failure, quakesFreshness }), false);
+  assert.equal(matchesOutputSchema(schema, { ...failure, quakesFreshness }), false);
 });
 
 // Q-05 slice 4: exercise the public tool handling of a failed dependency
@@ -2052,4 +2053,120 @@ test("get_warnings keeps old bulletin and municipality-unavailable together (Q-0
     assert.ok(out.data.warnings.every((warning) => warning.granularity === "forecast-area"));
     assert.ok(out.disclaimer.includes("公式の緊急速報"));
   }
+});
+
+test("search_shelters validates bundled-data freshness against the declared output schema (Q-05 slice 24)", async (t) => {
+  const now = Date.parse("2026-12-21T00:00:00.000Z");
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const wire = async (message, injected = deps) => JSON.parse(await encodeStdioReply(
+    JSON.stringify(message), (msg) => handleMessage(msg, injected),
+  ));
+  const listed = await wire(req(70, "tools/list"));
+  const tool = listed.result.tools.find((candidate) => candidate.name === "search_shelters");
+  const schema = tool.outputSchema;
+  const call = async (manifest, args = { lat: 35.4657, lon: 139.6223 }) => {
+    const res = await wire(req(71, "tools/call", { name: "search_shelters", arguments: args }), {
+      ...deps,
+      searchShelters: () => ({
+        ok: true,
+        data: {
+          hits: [{ name: "テスト避難場所" }],
+          manifest,
+          petCoverage: { records: 0, allowed: 0, notAllowed: 0 },
+          petSource: null,
+        },
+        source: { ...source, retrievedAt: manifest?.retrievedAt ?? source.retrievedAt },
+      }),
+    });
+    const out = res.result.structuredContent;
+    const text = JSON.parse(res.result.content[0].text);
+    assert.deepEqual(text, out);
+    assert.equal(matchesOutputSchema(schema, out), true);
+    assert.equal(matchesOutputSchema(schema, text), true);
+    assert.equal(res.result.isError, !out.ok);
+    return out;
+  };
+  const stale = await call({ retrievedAt: "2026-10-01T00:00:00.000Z" });
+  assert.deepEqual(stale.dataFreshness, {
+    freshness: "known", retrievedAt: "2026-10-01T00:00:00.000Z",
+    ageDays: 81, stale: true, staleAfterDays: 30,
+  });
+  assert.equal(stale.data.hits[0].name, "テスト避難場所");
+  assert.equal(stale.source.retrievedAt, "2026-10-01T00:00:00.000Z");
+  assert.ok(stale.disclaimer.includes("公式の緊急速報"));
+  const { dataFreshness, ...withoutFreshness } = stale;
+  assert.equal(matchesOutputSchema(schema, withoutFreshness), false);
+  assert.equal(matchesOutputSchema(schema, {
+    ...stale, dataFreshness: { ...dataFreshness, stale: "true" },
+  }), false);
+  for (const [retrievedAt, ageDays, stale] of [
+    ["2026-11-20T10:00:00+09:00", 30, false],
+    ["2026-11-20T00:00:00.000Z", 31, true],
+  ]) {
+    const out = await call({ retrievedAt });
+    assert.deepEqual(out.dataFreshness, {
+      freshness: "known", retrievedAt, ageDays, stale, staleAfterDays: 30,
+    });
+  }
+  for (const [manifest, reason] of [
+    [null, "no-manifest"],
+    [{ retrievedAt: "2026-11-31T00:00:00.000Z" }, "invalid-retrieved-at"],
+  ]) {
+    const out = await call(manifest);
+    assert.equal(out.dataFreshness.freshness, "unknown");
+    assert.equal(out.dataFreshness.freshnessUnknownReason, reason);
+    assert.equal(out.dataFreshness.stale, null);
+    assert.equal(out.dataFreshness.ageDays, null);
+  }
+  const rejected = await call(null, { lat: 35.4657 });
+  assert.equal(rejected.error.kind, "invalid-input");
+  assert.equal(Object.hasOwn(rejected, "dataFreshness"), false);
+  assert.equal(matchesOutputSchema(schema, { ...rejected, dataFreshness }), false);
+  assert.match(tool.description, /満31日以上/);
+  assert.match(tool.description, /新鮮とは読んではならない/);
+});
+
+test("get_hazard keeps partial-unknown layers in both representations (Q-05 slice 26)", async (t) => {
+  // The same synthetic PNGs and 404 used by the CLI. The real reader
+  // must classify each layer and build the summary before MCP serializes it.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(source.retrievedAt) });
+  const paths = [];
+  const res = JSON.parse(await encodeStdioReply(
+    JSON.stringify(req(72, "tools/call", {
+      name: "get_hazard",
+      arguments: { lat: 35.4657, lon: 139.6223 },
+    })),
+    (msg) => handleMessage(msg, {
+      ...deps,
+      getHazardAt: (options) => getHazardAt({
+        ...options,
+        tileCache: false,
+        fetchFn: async (url, init) => {
+          assert.equal(init.redirect, "error");
+          paths.push(new URL(url).pathname);
+          return hazardTileMockResponse(url);
+        },
+      }),
+    }),
+  ));
+  assert.equal(paths.length, 3);
+  assert.deepEqual(paths.map((path) => path.split("/")[2]).sort(), [
+    "01_flood_l2_shinsuishin_data",
+    "03_hightide_l2_shinsuishin_data",
+    "04_tsunami_newlegend_data",
+  ]);
+  for (const path of paths) assert.match(path, /\/17\/\d+\/\d+\.png$/);
+  assert.equal(res.result.isError, false);
+  const out = res.result.structuredContent;
+  assert.deepEqual(JSON.parse(res.result.content[0].text), out);
+  assert.equal(out.data.summary.partialUnknown, true);
+  assert.deepEqual(out.data.summary.unknownLayers, ["storm-surge-l2"]);
+  assert.deepEqual([...out.data.summary.judgedLayers].sort(), ["flood-l2", "tsunami"]);
+  assert.deepEqual(
+    Object.fromEntries(out.data.layers.map((l) => [l.layer, l.status])),
+    { "flood-l2": "colored", tsunami: "not-colored", "storm-surge-l2": "no-tile" },
+  );
+  assert.match(out.data.disclaimer, /安全を意味しません/);
+  assert.equal(out.source.retrievedAt, source.retrievedAt);
+  assert.ok(out.disclaimer.includes("公式の緊急速報"));
 });

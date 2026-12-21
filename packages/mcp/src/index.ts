@@ -49,6 +49,7 @@ import {
 } from "@safety-kit-jp/core";
 import {
   searchShelters,
+  shelterDataFreshness,
   type SearchSheltersOptions,
   type ShelterSearchData,
 } from "@safety-kit-jp/shelters";
@@ -251,6 +252,59 @@ const QUAKES_OUTPUT_SCHEMA = {
   ],
 } as const;
 
+const SHELTERS_OUTPUT_SCHEMA = {
+  ...RESULT_OUTPUT_SCHEMA,
+  properties: {
+    ...RESULT_OUTPUT_SCHEMA.properties,
+    dataFreshness: {
+      type: "object",
+      properties: {
+        freshness: { enum: ["known", "unknown"] },
+        freshnessUnknownReason: {
+          enum: [
+            "no-manifest",
+            "invalid-retrieved-at",
+            "future-retrieved-at",
+            "invalid-now",
+          ],
+        },
+        retrievedAt: { type: ["string", "null"] },
+        ageDays: { type: ["integer", "null"], minimum: 0 },
+        stale: { type: ["boolean", "null"] },
+        staleAfterDays: { type: "integer", minimum: 0 },
+      },
+      required: ["freshness", "retrievedAt", "ageDays", "stale", "staleAfterDays"],
+      additionalProperties: false,
+      anyOf: [
+        {
+          properties: {
+            freshness: { const: "known" },
+            retrievedAt: { type: "string" },
+            ageDays: { type: "integer" },
+            stale: { type: "boolean" },
+          },
+          not: { required: ["freshnessUnknownReason"] },
+        },
+        {
+          properties: {
+            freshness: { const: "unknown" },
+            ageDays: { type: "null" },
+            stale: { type: "null" },
+          },
+          required: ["freshnessUnknownReason"],
+        },
+      ],
+    },
+  },
+  anyOf: [
+    { ...RESULT_OUTPUT_SCHEMA.anyOf[0], required: ["data", "source", "dataFreshness"] },
+    {
+      ...RESULT_OUTPUT_SCHEMA.anyOf[1],
+      not: { anyOf: [{ required: ["data"] }, { required: ["dataFreshness"] }] },
+    },
+  ],
+} as const;
+
 export const TOOLS = [
   {
     name: "search_shelters",
@@ -271,6 +325,8 @@ export const TOOLS = [
       "not-applicable はその指定種別に項目自体がない、" +
       "not-collected はこのデータ版が条件欄を収録しておらず不明（記載なしと読んではならない）。" +
       "条件は施設ではなく指定単位であり、共通IDだけで別指定と結合しないこと。" +
+      "dataFreshness は同梱データ取得からの満日数（ageDays）と鮮度判定。staleAfterDays=30を超える満31日以上でstale=trueとなり、指定が変更されている可能性がある。" +
+      "freshness=unknown（stale=null）は判定不能であり、新鮮とは読んではならない。" +
       "出典：国土地理院 指定緊急避難場所・指定避難所データをもとに safety-kit-jp が加工して作成" +
       "（都道府県別JSONへの変換等の編集・加工を行っている。表示する際は出典と加工した旨を併記すること）。" +
       "ペット可否の出典は各自治体公式情報。",
@@ -305,7 +361,7 @@ export const TOOLS = [
       required: ["lat", "lon"],
       additionalProperties: false,
     },
-    outputSchema: RESULT_OUTPUT_SCHEMA,
+    outputSchema: SHELTERS_OUTPUT_SCHEMA,
     annotations: { readOnlyHint: true, openWorldHint: false },
   },
   {
@@ -865,16 +921,28 @@ async function callTool(
       }
       prefectures = (args.prefectures as string[]).map((p) => p.trim());
     }
-    return resultToTool(
-      deps.searchShelters({
-        lat: lat.value!,
-        lon: lon.value!,
-        disasterType,
-        petAccompanied,
-        limit: limit.value,
-        radiusKm: radiusKm.value,
-        prefectures,
-      }),
+    const res = deps.searchShelters({
+      lat: lat.value!,
+      lon: lon.value!,
+      disasterType,
+      petAccompanied,
+      limit: limit.value,
+      radiusKm: radiusKm.value,
+      prefectures,
+    });
+    if (!res.ok) return resultToTool(res);
+    // Same additive freshness judgment as CLI shelters --json
+    // (Q-05 slice 23): stale bundled data must not read as current,
+    // and unknown stays explicit instead of fresh.
+    return toolResult(
+      {
+        ok: true,
+        data: res.data,
+        source: res.source,
+        disclaimer: DISCLAIMER,
+        dataFreshness: shelterDataFreshness(res.data.manifest),
+      },
+      false,
     );
   }
 

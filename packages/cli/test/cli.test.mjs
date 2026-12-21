@@ -395,6 +395,79 @@ test("shelters qualifies a persisted check as belonging to the bundled version",
   assert.deepEqual(JSON.parse(json.stdout).data.manifest.updateCheck, updateCheck);
 });
 
+test("shelters JSON keeps bundled-data stale judgment explicit (Q-05 slice 23)", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "skj-cli-freshness-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(here, "../../data/data/manifest.json");
+  const originalManifest = JSON.parse(readFileSync(path, "utf8"));
+  const runWithRetrievedAt = (retrievedAt) => {
+    const preload = join(dir, "manifest.mjs");
+    // Prefecture files embed the manifest retrievedAt as their
+    // generation, so rewrite it everywhere under the data dir;
+    // the manifest also drops updateCheck (its timestamps would
+    // no longer relate to the fixture retrievedAt).
+    writeFileSync(preload, [
+      'import fs from "node:fs";',
+      'import { basename, dirname, join } from "node:path";',
+      'import { syncBuiltinESMExports } from "node:module";',
+      'const open = fs.openSync;',
+      'const dataDir = ' + JSON.stringify(join(here, "../../data/data")) + ';',
+      'const from = ' + JSON.stringify(originalManifest.retrievedAt) + ';',
+      'const to = ' + JSON.stringify(retrievedAt) + ';',
+      'const outDir = ' + JSON.stringify(dir) + ';',
+      'fs.openSync = (path, ...args) => {',
+      '  if (typeof path === "string" && dirname(path) === dataDir && path.endsWith(".json")) {',
+      '    let text = fs.readFileSync(path, "utf8").split(from).join(to);',
+      '    if (basename(path) === "manifest.json") {',
+      '      const manifest = JSON.parse(text);',
+      '      delete manifest.updateCheck;',
+      '      text = JSON.stringify(manifest);',
+      '    }',
+      '    const fixture = join(outDir, basename(path));',
+      '    fs.writeFileSync(fixture, text);',
+      '    return open(fixture, ...args);',
+      '  }',
+      '  return open(path, ...args);',
+      '};',
+      'syncBuiltinESMExports();',
+    ].join("\n"));
+    const args = ["shelters", ...YOKOHAMA, "--limit", "1"];
+    const opts = { scenario: "ok", preloads: [preload], env: { SKJ_CLI_TEST_NOW: "2026-12-21T00:00:00.000Z" } };
+    const json = run([...args, "--json"], opts);
+    assert.equal(json.status, 0, json.stderr);
+    const text = run(args, opts);
+    assert.equal(text.status, 0, text.stderr);
+    return { report: JSON.parse(json.stdout), text: text.stdout };
+  };
+  // Stale bundled data: JSON carries the same judgment the human
+  // warning shows; hits/source/disclaimer stay as before.
+  const stale = runWithRetrievedAt("2020-01-01T00:00:00.000Z");
+  assert.equal(stale.report.dataFreshness.freshness, "known");
+  assert.equal(stale.report.dataFreshness.retrievedAt, "2020-01-01T00:00:00.000Z");
+  assert.equal(stale.report.dataFreshness.stale, true);
+  assert.ok(stale.report.dataFreshness.ageDays > 30);
+  assert.equal(stale.report.dataFreshness.staleAfterDays, 30);
+  assert.equal(stale.report.data.hits.length, 1);
+  assert.equal(stale.report.source.retrievedAt, "2020-01-01T00:00:00.000Z");
+  assert.match(stale.text, /同梱データは満31日以上前のものです/);
+  // Before the existing whole-day threshold: stale=false and no human warning.
+  const fresh = runWithRetrievedAt("2026-11-20T10:00:00+09:00");
+  assert.equal(fresh.report.dataFreshness.freshness, "known");
+  assert.equal(fresh.report.dataFreshness.stale, false);
+  assert.equal(fresh.report.dataFreshness.ageDays, 30);
+  assert.doesNotMatch(fresh.text, /同梱データは満31日以上前のものです/);
+  const atBoundary = runWithRetrievedAt("2026-11-20T00:00:00.000Z");
+  assert.equal(atBoundary.report.dataFreshness.ageDays, 31);
+  assert.equal(atBoundary.report.dataFreshness.stale, true);
+  assert.match(atBoundary.text, /同梱データは満31日以上前のものです/);
+  const malformed = runWithRetrievedAt("2026-11-31T00:00:00.000Z");
+  assert.equal(malformed.report.dataFreshness.freshness, "unknown");
+  assert.equal(malformed.report.dataFreshness.freshnessUnknownReason, "invalid-retrieved-at");
+  assert.equal(malformed.report.dataFreshness.stale, null);
+  assert.match(malformed.text, /データ取得日: 不明（経過日数不明）/);
+  assert.doesNotMatch(malformed.text, /同梱データは満31日以上前のものです/);
+});
+
 test("shelters --type filters to emergency sites for that disaster", () => {
   const r = run(["shelters", ...YOKOHAMA, "--type", "tsunami", "--limit", "2"]);
   assert.equal(r.status, 0, r.stderr);
@@ -1030,6 +1103,36 @@ test("hazard with one unjudged layer reports all layers unknown", () => {
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /全レイヤーは判定できませんでした/);
   assert.doesNotMatch(r.stdout, /一部レイヤーは判定できませんでした/);
+});
+
+test("hazard CLI keeps partial-unknown layers visible in human and JSON (Q-05 slice 25)", () => {
+  // Default scenario: flood colored, tsunami not-colored, and
+  // storm-surge has no tile (unknown) at the same time. The judged
+  // layers must not turn the unknown one into an all-clear.
+  const text = run(["hazard", ...YOKOHAMA], { scenario: "ok" });
+  assert.equal(text.status, 0, text.stderr);
+  assert.match(text.stdout, /一部レイヤーは判定できませんでした（不明であり、安全を意味しません）: 高潮浸水想定区域/);
+  assert.match(text.stdout, /洪水浸水想定区域（想定最大規模）: 着色あり/);
+  assert.match(text.stdout, /津波浸水想定: 着色なし（安全を意味しません）/);
+  const json = run(["hazard", ...YOKOHAMA, "--json"], { scenario: "ok" });
+  assert.equal(json.status, 0, json.stderr);
+  const report = JSON.parse(json.stdout);
+  assert.equal(report.data.summary.partialUnknown, true);
+  assert.deepEqual(report.data.summary.unknownLayers, ["storm-surge-l2"]);
+  assert.deepEqual(
+    [...report.data.summary.judgedLayers].sort(),
+    ["flood-l2", "tsunami"],
+  );
+  const byLayer = Object.fromEntries(
+    report.data.layers.map((l) => [l.layer, l.status]),
+  );
+  assert.deepEqual(byLayer, {
+    "flood-l2": "colored",
+    tsunami: "not-colored",
+    "storm-surge-l2": "no-tile",
+  });
+  assert.match(report.data.disclaimer, /安全を意味しません/);
+  assert.ok(report.source.retrievedAt);
 });
 
 test("hazard --layers/--zoom fetch only the requested tiles, deduplicated", () => {
