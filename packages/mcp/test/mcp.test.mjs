@@ -2107,3 +2107,48 @@ test("search_shelters keeps bundled-data freshness in both representations (Q-05
   assert.match(tool.description, /新鮮とは読んではならない/);
   assert.ok(tool.outputSchema.properties.dataFreshness);
 });
+
+test("get_hazard keeps partial-unknown layers in both representations (Q-05 slice 26)", async () => {
+  const res = await handleMessage(
+    req(72, "tools/call", {
+      name: "get_hazard",
+      arguments: { lat: 35.4657, lon: 139.6223 },
+    }),
+    {
+      ...deps,
+      getHazardAt: async () => ({
+        ok: true,
+        data: {
+          layers: [
+            { layer: "flood-l2", status: "colored" },
+            { layer: "tsunami", status: "not-colored" },
+            { layer: "storm-surge-l2", status: "no-tile" },
+          ],
+          summary: {
+            judgedLayers: ["flood-l2", "tsunami"],
+            unknownLayers: ["storm-surge-l2"],
+            partialUnknown: true,
+          },
+          disclaimer: "着色なし・タイルなしは安全を意味しません。",
+        },
+        source,
+      }),
+    },
+  );
+  assert.equal(res.result.isError, false);
+  for (const out of [
+    res.result.structuredContent,
+    JSON.parse(res.result.content[0].text),
+  ]) {
+    assert.equal(out.data.summary.partialUnknown, true);
+    assert.deepEqual(out.data.summary.unknownLayers, ["storm-surge-l2"]);
+    assert.deepEqual(out.data.summary.judgedLayers, ["flood-l2", "tsunami"]);
+    assert.deepEqual(
+      Object.fromEntries(out.data.layers.map((l) => [l.layer, l.status])),
+      { "flood-l2": "colored", tsunami: "not-colored", "storm-surge-l2": "no-tile" },
+    );
+    assert.match(out.data.disclaimer, /安全を意味しません/);
+    assert.equal(out.source.retrievedAt, source.retrievedAt);
+    assert.ok(out.disclaimer.includes("公式の緊急速報"));
+  }
+});
