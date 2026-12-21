@@ -2344,6 +2344,42 @@ test("geocode_address iLvl=-1 candidate is a distinct not-found tool error (Q-05
   assert.ok(out.disclaimer.includes("公式の緊急速報"));
 });
 
+test("geocode_address truncated XML is a parse tool error in both representations (Q-05 slice 40)", async () => {
+  // Success means: a geocode body cut off after a complete exact
+  // candidate surfaces through the real core parser as a parse
+  // tool error -- the complete-looking first candidate is never
+  // adopted from a partial body, and its coordinate appears in
+  // neither representation.
+  const xml = "<results><query>q</query><geodetic>wgs1984</geodetic>" +
+    "<iConf>5</iConf><candidate><address>神奈川県/横浜市/西区/高島二丁目/16番</address>" +
+    "<longitude>139.6223</longitude><latitude>35.4657</latitude>" +
+    "<iLvl>7</iLvl></candidate>" +
+    "<candidate><address>神奈川県/横浜市/西区/高島二丁目/16番</address><longitude>139.6";
+  const res = JSON.parse(await encodeStdioReply(
+    JSON.stringify(req(85, "tools/call", {
+      name: "geocode_address",
+      arguments: { address: "神奈川県横浜市西区高島二丁目16番" },
+    })),
+    (msg) => handleMessage(msg, {
+      ...deps,
+      geocodeAddress: (address) => geocodeAddress(address, {
+        fetchFn: async () => new Response(xml, {
+          status: 200, headers: { "content-type": "text/xml" },
+        }),
+      }),
+    }),
+  ));
+  assert.equal(res.result.isError, true);
+  const out = res.result.structuredContent;
+  assert.deepEqual(JSON.parse(res.result.content[0].text), out);
+  assert.equal(out.ok, false);
+  assert.equal(Object.hasOwn(out, "data"), false);
+  assert.equal(out.error.kind, "parse");
+  assert.doesNotMatch(res.result.content[0].text, /139\.6223|35\.4657/);
+  assert.match(out.source.name, /CSISシンプルジオコーディング実験を利用/);
+  assert.ok(out.disclaimer.includes("公式の緊急速報"));
+});
+
 for (const sample of heatAlertArchiveCases) {
   test("get_heat_alert_archive keeps historical flags and times in both representations for " + sample.hour + " JST (Q-05 slice 28)", async t => {
     t.mock.timers.enable({ apis: ["Date"], now: Date.parse(archiveRetrievedAt) });
