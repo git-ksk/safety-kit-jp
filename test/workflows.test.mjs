@@ -1124,7 +1124,7 @@ test("uses pinning accepts the official spellings and rejects movable refs", () 
   }
 });
 
-// Q-09 slice 6: the per-workflow tests above pin the three known
+// Q-09 slice 6: the per-workflow tests above pin the known
 // files by name, so a newly added workflow would escape them.
 // Inventory the directory instead: adding a workflow must fail
 // here until its token permissions get a deliberate review, and
@@ -1140,7 +1140,7 @@ test("every workflow is inventoried with pinned token scope (Q-09 slice 6)", () 
     .sort();
   assert.deepEqual(
     files,
-    ["ci.yml", "data-update.yml", "pages.yml"],
+    ["ci.yml", "data-update.yml", "pages.yml", "pwa-ios-simulator.yml"],
     "new workflow: review its permissions/triggers, then extend this inventory",
   );
   for (const file of files) {
@@ -1172,4 +1172,14 @@ test("every workflow is inventoried with pinned token scope (Q-09 slice 6)", () 
       assert.doesNotMatch(text, /github\.token|secrets\./, file);
     }
   }
+});
+
+test("PWA iOS Simulator acceptance is manual, read-only and separate", () => {
+  const name = "pwa-ios-simulator.yml";
+  const text = readFileSync(join(root, ".github/workflows", name), "utf8");
+  assert.match(text, /^on:\n  workflow_dispatch:\n\npermissions:\n  contents: read\n\njobs:/m);
+  assert.doesNotMatch(text, /continue-on-error:|actions\/upload-|environment:|self-hosted/);
+  for (const value of extractUsesValues(text, name)) assertPinnedUses(value, name);
+  assert.match(text, /runs-on: macos-26\b/);
+  assert.match(text, /run: bash test\/pwa-ios-simulator\/build_and_run\.sh/);
 });
