@@ -9,7 +9,7 @@
 const CACHE_PREFIX = "safety-kit-jp-";
 // Every changed shell needs a new version. An older worker may still
 // be serving the cache for its own version during install.
-const SHELL_CACHE = "safety-kit-jp-shell-v79";
+const SHELL_CACHE = "safety-kit-jp-shell-v81";
 const DATA_CACHE = "safety-kit-jp-data-v1";
 
 const SHELL_FILES = [
@@ -75,6 +75,13 @@ const SHELL_URLS = SHELL_FILES.map((file) => new URL(file, scope).href);
 // cap fails the install; the previous shell stays untouched.
 const MAX_SHELL_FILE_BYTES = 4 * 1024 * 1024;
 
+// Mirror the page-side saved-data bounds in logic.js
+// (MAX_MANIFEST_BYTES / MAX_PET_STATUS_BYTES / MAX_PREFECTURE_BYTES):
+// a saved entry the page would refuse for size is a miss here too.
+const MAX_MANIFEST_BYTES = 1024 * 1024;
+const MAX_PET_STATUS_BYTES = 4 * 1024 * 1024;
+const MAX_DATA_FILE_BYTES = 16 * 1024 * 1024;
+
 // Fire-and-forget: cleanup that never settles must not keep the
 // refusal itself from reaching the caller.
 function cancelUnreadBody(response) {
@@ -91,17 +98,17 @@ function cancelUnreadBody(response) {
  * the streamed count is authoritative. Cache writers store the
  * validated bytes, not the original response.
  */
-async function readBoundedShellBytes(response, pathname) {
+async function readBoundedBytes(response, pathname, maxBytes, invalid, tooLarge) {
   let declared;
   try {
     declared = Number(response.headers?.get?.("content-length"));
   } catch {
     cancelUnreadBody(response);
-    throw new Error("Invalid app shell response: " + pathname);
+    throw new Error(invalid + pathname);
   }
-  if (Number.isFinite(declared) && declared > MAX_SHELL_FILE_BYTES) {
+  if (Number.isFinite(declared) && declared > maxBytes) {
     cancelUnreadBody(response);
-    throw new Error("App shell file too large: " + pathname);
+    throw new Error(tooLarge + pathname);
   }
   let reader;
   try {
@@ -109,7 +116,7 @@ async function readBoundedShellBytes(response, pathname) {
     reader = response.body.getReader();
   } catch {
     cancelUnreadBody(response);
-    throw new Error("Invalid app shell body: " + pathname);
+    throw new Error(invalid + pathname);
   }
   const chunks = [];
   let total = 0;
@@ -121,11 +128,11 @@ async function readBoundedShellBytes(response, pathname) {
       // Cross-realm safe Uint8Array check (a plain instanceof would
       // reject byte chunks from another realm).
       if (Object.prototype.toString.call(value) !== "[object Uint8Array]") {
-        throw new Error("Invalid app shell body: " + pathname);
+        throw new Error(invalid + pathname);
       }
       total += value.byteLength;
-      if (total > MAX_SHELL_FILE_BYTES) {
-        throw new Error("App shell file too large: " + pathname);
+      if (total > maxBytes) {
+        throw new Error(tooLarge + pathname);
       }
       chunks.push(value);
     }
@@ -146,7 +153,12 @@ async function readBoundedShellBytes(response, pathname) {
   return out;
 }
 
-function shellResponseFromBytes(response, bytes) {
+function readBoundedShellBytes(response, pathname) {
+  return readBoundedBytes(response, pathname, MAX_SHELL_FILE_BYTES,
+    "Invalid app shell body: ", "App shell file too large: ");
+}
+
+function responseFromBytes(response, bytes) {
   const headers = new Headers(response.headers);
   // Keep end-to-end policy (e.g. CSP and Referrer-Policy) and cache
   // selectors (Vary) for both stored and cache-miss shell responses.
@@ -170,6 +182,42 @@ function shellResponseFromBytes(response, bytes) {
   });
 }
 
+/**
+ * The structural body checks shared by install and saved-shell
+ * serving detect empty files and the format problems below. They
+ * do not verify arbitrary content changes or deployment identity.
+ * Only the worker writes these shell entries, from responses whose
+ * headers install already validated.
+ */
+function validateShellBody(pathname, bytes) {
+  if (bytes.byteLength === 0) {
+    throw new Error("Invalid app shell body: " + pathname);
+  }
+  if (pathname.endsWith(".js") || pathname.endsWith(".css")) {
+    const body = new TextDecoder().decode(bytes).trimStart();
+    if (!body || body.startsWith("<")) throw new Error("Invalid app shell body: " + pathname);
+  } else if (pathname.endsWith(".webmanifest")) {
+    let manifest;
+    try {
+      manifest = parseJsonStrict(new TextDecoder().decode(bytes));
+    } catch {
+      throw new Error("Invalid app manifest: " + pathname);
+    }
+    if (!manifest || typeof manifest.start_url !== "string") {
+      throw new Error("Invalid app manifest: " + pathname);
+    }
+  } else if (!pathname.endsWith(".svg") && !pathname.endsWith(".png")) {
+    const html = new TextDecoder().decode(bytes);
+    // Our own entry point has a search control and loads the app module.
+    // An HTTP-200 hosting error page must not activate a new shell,
+    // and a saved copy replaced by one must not be served either.
+    if (!/<button\s[^>]*\bid=["']search["']/i.test(html) ||
+        !/<script\s[^>]*\btype=["']module["'][^>]*\bsrc=["'](?:\.\/)?app\.js["']/i.test(html)) {
+      throw new Error("Invalid app entry page: " + pathname);
+    }
+  }
+}
+
 /** Check before storing any part of the new version. */
 async function readShell(url) {
   const response = await fetch(url, { cache: "no-store", redirect: "error" });
@@ -188,29 +236,8 @@ async function readShell(url) {
     throw new Error("Invalid app shell response: " + pathname);
   }
   const bytes = await readBoundedShellBytes(response, pathname);
-  if (pathname.endsWith(".js") || pathname.endsWith(".css")) {
-    const body = new TextDecoder().decode(bytes).trimStart();
-    if (!body || body.startsWith("<")) throw new Error("Invalid app shell body: " + pathname);
-  } else if (expected.test("text/html")) {
-    const html = new TextDecoder().decode(bytes);
-    // Our own entry point has a search control and loads the app module.
-    // An HTTP-200 hosting error page must not activate a new shell.
-    if (!/<button\s[^>]*\bid=["']search["']/i.test(html) ||
-        !/<script\s[^>]*\btype=["']module["'][^>]*\bsrc=["'](?:\.\/)?app\.js["']/i.test(html)) {
-      throw new Error("Invalid app entry page: " + pathname);
-    }
-  } else if (pathname.endsWith(".webmanifest")) {
-    let manifest;
-    try {
-      manifest = parseJsonStrict(new TextDecoder().decode(bytes));
-    } catch {
-      throw new Error("Invalid app manifest: " + pathname);
-    }
-    if (!manifest || typeof manifest.start_url !== "string") {
-      throw new Error("Invalid app manifest: " + pathname);
-    }
-  }
-  return shellResponseFromBytes(response, bytes);
+  validateShellBody(pathname, bytes);
+  return responseFromBytes(response, bytes);
 }
 
 self.addEventListener("install", (event) => {
@@ -296,11 +323,50 @@ async function serveShell(url) {
   const cached = await matchSaved(url, SHELL_CACHE);
   if (cached) {
     try {
-      const bytes = await readBoundedShellBytes(cached, new URL(url).pathname);
-      return shellResponseFromBytes(cached, bytes);
-    } catch { /* unreadable saved shell: fall through to the network */ }
+      const pathname = new URL(url).pathname;
+      const bytes = await readBoundedShellBytes(cached, pathname);
+      validateShellBody(pathname, bytes);
+      return responseFromBytes(cached, bytes);
+    } catch { /* unreadable or replaced saved shell: use the network */ }
   }
   return readShell(url);
+}
+
+/**
+ * Same rule as the shell, for saved data: a cache hit whose body
+ * cannot be read to the end (or exceeds the page-side bound) is a
+ * miss, not data. Cache-first serving of a broken entry would block
+ * online recovery too, since the network would never be tried.
+ * Read the saved bytes fully before responding; on any failure the
+ * caller falls back to the network, whose result the page still
+ * validates itself. The saved entry is left in place and nothing
+ * is written, so a transient read failure destroys nothing. If
+ * the network also fails, the worker's respondWith promise rejects
+ * with the network error; it never supplies the corrupt body.
+ */
+async function readSavedData(request, pathname) {
+  const cached = await matchSaved(request, DATA_CACHE);
+  if (!cached) return undefined;
+  const maxBytes = pathname.endsWith("/manifest.json") ? MAX_MANIFEST_BYTES
+    : pathname.endsWith("/pet-status.json") ? MAX_PET_STATUS_BYTES
+    : MAX_DATA_FILE_BYTES;
+  try {
+    // A synthetic Response drops redirect and response-type metadata.
+    // Do not turn an unverifiable cached response into ordinary data,
+    // or a redirected 404 into evidence that v2 is absent.
+    if (cached.redirected || !["basic", "cors", "default"].includes(cached.type)) {
+      cancelUnreadBody(cached);
+      return undefined;
+    }
+    // There is no stream to validate. Preserve a genuine bodyless
+    // response without synthesizing an illegal body for 204/205/304.
+    if (cached.body === null) return cached;
+    const bytes = await readBoundedBytes(cached, pathname, maxBytes,
+      "Invalid saved data body: ", "Saved data file too large: ");
+    return responseFromBytes(cached, bytes);
+  } catch {
+    return undefined;
+  }
 }
 
 self.addEventListener("fetch", (event) => {
@@ -319,15 +385,18 @@ self.addEventListener("fetch", (event) => {
       return;
     }
     if (/\/data\/pet-status\.json$/.test(url.pathname)) {
-      // Keep the existing overlay policy: network first, offline fallback.
+      // Keep the existing overlay policy: network first, offline
+      // fallback. An unreadable saved overlay is no fallback: the
+      // original network error reaches the caller instead of a
+      // stream that fails partway.
       event.respondWith(fetch(request).catch(async (error) => {
-        const cached = await matchSaved(request, DATA_CACHE);
-        if (cached) return cached;
+        const saved = await readSavedData(request, url.pathname);
+        if (saved) return saved;
         throw error;
       }));
     } else {
       event.respondWith((async () =>
-        (await matchSaved(request, DATA_CACHE)) ?? fetch(request))());
+        (await readSavedData(request, url.pathname)) ?? fetch(request))());
     }
     return;
   }
