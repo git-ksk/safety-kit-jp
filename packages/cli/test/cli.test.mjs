@@ -395,6 +395,68 @@ test("shelters qualifies a persisted check as belonging to the bundled version",
   assert.deepEqual(JSON.parse(json.stdout).data.manifest.updateCheck, updateCheck);
 });
 
+test("shelters JSON keeps bundled-data stale judgment explicit (Q-05 slice 23)", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "skj-cli-freshness-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(here, "../../data/data/manifest.json");
+  const originalManifest = JSON.parse(readFileSync(path, "utf8"));
+  const runWithRetrievedAt = (retrievedAt) => {
+    const preload = join(dir, "manifest.mjs");
+    // Prefecture files embed the manifest retrievedAt as their
+    // generation, so rewrite it everywhere under the data dir;
+    // the manifest also drops updateCheck (its timestamps would
+    // no longer relate to the fixture retrievedAt).
+    writeFileSync(preload, [
+      'import fs from "node:fs";',
+      'import { basename, dirname, join } from "node:path";',
+      'import { syncBuiltinESMExports } from "node:module";',
+      'const open = fs.openSync;',
+      'const dataDir = ' + JSON.stringify(join(here, "../../data/data")) + ';',
+      'const from = ' + JSON.stringify(originalManifest.retrievedAt) + ';',
+      'const to = ' + JSON.stringify(retrievedAt) + ';',
+      'const outDir = ' + JSON.stringify(dir) + ';',
+      'fs.openSync = (path, ...args) => {',
+      '  if (typeof path === "string" && dirname(path) === dataDir && path.endsWith(".json")) {',
+      '    let text = fs.readFileSync(path, "utf8").split(from).join(to);',
+      '    if (basename(path) === "manifest.json") {',
+      '      const manifest = JSON.parse(text);',
+      '      delete manifest.updateCheck;',
+      '      text = JSON.stringify(manifest);',
+      '    }',
+      '    const fixture = join(outDir, basename(path));',
+      '    fs.writeFileSync(fixture, text);',
+      '    return open(fixture, ...args);',
+      '  }',
+      '  return open(path, ...args);',
+      '};',
+      'syncBuiltinESMExports();',
+    ].join("\n"));
+    const args = ["shelters", ...YOKOHAMA, "--limit", "1"];
+    const json = run([...args, "--json"], { preloads: [preload] });
+    assert.equal(json.status, 0, json.stderr);
+    const text = run(args, { preloads: [preload] });
+    assert.equal(text.status, 0, text.stderr);
+    return { report: JSON.parse(json.stdout), text: text.stdout };
+  };
+  // Stale bundled data: JSON carries the same judgment the human
+  // warning shows; hits/source/disclaimer stay as before.
+  const stale = runWithRetrievedAt("2020-01-01T00:00:00.000Z");
+  assert.equal(stale.report.dataFreshness.freshness, "known");
+  assert.equal(stale.report.dataFreshness.retrievedAt, "2020-01-01T00:00:00.000Z");
+  assert.equal(stale.report.dataFreshness.stale, true);
+  assert.ok(stale.report.dataFreshness.ageDays > 30);
+  assert.equal(stale.report.dataFreshness.staleAfterDays, 30);
+  assert.equal(stale.report.data.hits.length, 1);
+  assert.equal(stale.report.source.retrievedAt, "2020-01-01T00:00:00.000Z");
+  assert.match(stale.text, /同梱データは30日以上前のものです/);
+  // Fresh contrast: no stale flag in JSON and no human warning.
+  const fresh = runWithRetrievedAt(new Date().toISOString());
+  assert.equal(fresh.report.dataFreshness.freshness, "known");
+  assert.equal(fresh.report.dataFreshness.stale, false);
+  assert.equal(fresh.report.dataFreshness.ageDays, 0);
+  assert.doesNotMatch(fresh.text, /同梱データは30日以上前のものです/);
+});
+
 test("shelters --type filters to emergency sites for that disaster", () => {
   const r = run(["shelters", ...YOKOHAMA, "--type", "tsunami", "--limit", "2"]);
   assert.equal(r.status, 0, r.stderr);

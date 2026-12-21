@@ -51,7 +51,10 @@ import {
   type WarningLimitSelection,
   type WarningLocale,
 } from "@safety-kit-jp/core";
-import { searchShelters } from "@safety-kit-jp/shelters";
+import {
+  searchShelters,
+  shelterDataFreshness,
+} from "@safety-kit-jp/shelters";
 import {
   dataFreshness,
   dataUpdateCheck,
@@ -1178,7 +1181,18 @@ export async function main(
       limit: limit.value,
       radiusKm: radius.value,
     });
-    if (json) return emitJsonResult(res, coords);
+    if (json) {
+      if (!res.ok) return emitJsonResult(res, coords);
+      // The human stale warning does not reach JSON consumers, so
+      // carry the same judgment as an additive field (unknown stays
+      // explicit, never fresh), like quakesFreshness.
+      printJson({
+        ...res,
+        ...(coords.geocode !== undefined ? { geocode: coords.geocode } : {}),
+        dataFreshness: shelterDataFreshness(res.data.manifest),
+      });
+      return 0;
+    }
     if (!res.ok) return failResult(res, false, quiet);
     const { hits, manifest, petCoverage } = res.data;
     console.log(

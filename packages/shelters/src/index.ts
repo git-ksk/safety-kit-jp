@@ -13,7 +13,9 @@ import {
   type SourceInfo,
 } from "@safety-kit-jp/core";
 import {
+  DATA_STALE_AFTER_DAYS,
   PREFECTURES,
+  dataFreshness,
   getDataDir,
   loadManifest,
   loadPetStatus,
@@ -86,6 +88,67 @@ export interface ShelterSearchData {
    * never borrow the bundled overlay's attribution for injected data.
    */
   petSource: SourceInfo | null;
+}
+
+/**
+ * Freshness projection of the bundled dataset for machine-readable
+ * surfaces (CLI JSON / MCP), where the human stale warning does not
+ * reach. Unknown is explicit (stale: null), never encoded as fresh:
+ * injected records have no bundled manifest, and a future or
+ * unparseable retrievedAt must not read as age 0.
+ */
+export type ShelterDataFreshness =
+  | {
+      freshness: "known";
+      retrievedAt: string;
+      ageDays: number;
+      stale: boolean;
+      staleAfterDays: number;
+    }
+  | {
+      freshness: "unknown";
+      freshnessUnknownReason:
+        | "no-manifest"
+        | "invalid-retrieved-at"
+        | "future-retrieved-at"
+        | "invalid-now";
+      retrievedAt: string | null;
+      ageDays: null;
+      stale: null;
+      staleAfterDays: number;
+    };
+
+export function shelterDataFreshness(
+  manifest: Pick<DataManifest, "retrievedAt"> | null | undefined,
+  now: Date = new Date(),
+): ShelterDataFreshness {
+  const retrievedAt =
+    typeof manifest?.retrievedAt === "string" && manifest.retrievedAt !== ""
+      ? manifest.retrievedAt
+      : null;
+  const unknown = (
+    freshnessUnknownReason: Extract<
+      ShelterDataFreshness,
+      { freshness: "unknown" }
+    >["freshnessUnknownReason"],
+  ): ShelterDataFreshness => ({
+    freshness: "unknown",
+    freshnessUnknownReason,
+    retrievedAt,
+    ageDays: null,
+    stale: null,
+    staleAfterDays: DATA_STALE_AFTER_DAYS,
+  });
+  if (!manifest) return unknown("no-manifest");
+  if (retrievedAt === null || Number.isNaN(Date.parse(retrievedAt))) {
+    return unknown("invalid-retrieved-at");
+  }
+  if (!(now instanceof Date) || Number.isNaN(now.getTime())) {
+    return unknown("invalid-now");
+  }
+  const fresh = dataFreshness(manifest, now);
+  if (!fresh) return unknown("future-retrieved-at");
+  return { freshness: "known", ...fresh };
 }
 
 export interface SearchSheltersOptions {
