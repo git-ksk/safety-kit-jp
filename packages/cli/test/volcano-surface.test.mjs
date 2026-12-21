@@ -60,7 +60,8 @@ test("volcano CLI empty is explicitly unconfirmed, unsupported VFVO50 cancellati
 test("volcano CLI keeps truncated history visible in human and JSON (Q-05 slice 13)", async (t) => {
   // Counterexample to "history shown is complete": 5 matching documents
   // exceed the default 4-document sample, so one stays unfetched and the
-  // result must not read as the current warning state.
+  // result must not read as the current warning state. The feed is synthetic
+  // and reuses the existing worked XML fixture.
   const links = Array.from({ length: 5 }, (_, i) =>
     URL_FIXED.replace("_0_VFVO50_", `_${i}_VFVO50_`));
   const entries = links.map((href) =>

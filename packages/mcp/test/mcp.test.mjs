@@ -1721,7 +1721,8 @@ test("get_typhoons distinguishes stale-only from mixed results under limit (Q-05
 test("get_tornado_bulletins keeps expired-only and unchecked in both representations (Q-05 slice 12)", async () => {
   // Same counterexample as CLI slice 11 through the real core reader:
   // 9 feed entries exceed the 8-fetch cap and every fetched bulletin is
-  // past its stated validity, so one stays unchecked.
+  // past its stated validity, so one stays unchecked. The feed is synthetic
+  // and reuses the same test XML. The fixed clock is 20 minutes after expiry.
   const feedUrl = "https://www.data.jma.go.jp/developer/xml/feed/extra_l.xml";
   const links = Array.from({ length: 9 }, (_, i) =>
     `https://www.data.jma.go.jp/developer/xml/data/20261207202700_${i}_VPHW51_130000.xml`);
@@ -1747,7 +1748,7 @@ test("get_tornado_bulletins keeps expired-only and unchecked in both representat
   const res = await handleMessage(
     req(66, "tools/call", { name: "get_tornado_bulletins", arguments: {} }),
     { ...deps, getTornadoBulletins: () => getTornadoBulletins({
-      fetchFn, nowMs: Date.parse("2026-12-21T14:00:00+09:00"),
+      fetchFn, nowMs: Date.parse("2026-12-08T07:00:00+09:00"),
     }) },
   );
   assert.deepEqual(requests, [feedUrl, ...links.slice(0, 8)]);
@@ -1769,7 +1770,8 @@ test("get_tornado_bulletins keeps expired-only and unchecked in both representat
 
 test("get_volcano_observations keeps truncated history in both representations (Q-05 slice 14)", async () => {
   // Same counterexample as CLI slice 13 through the real core reader:
-  // 5 matching documents exceed the default 4-document sample.
+  // 5 matching documents exceed the default 4-document sample. The feed is
+  // synthetic and reuses the existing worked XML fixture.
   const feedUrl = "https://www.data.jma.go.jp/developer/xml/feed/eqvol_l.xml";
   const links = Array.from({ length: 5 }, (_, i) =>
     `https://www.data.jma.go.jp/developer/xml/data/20200522040325_${i}_VFVO50_010000.xml`);
