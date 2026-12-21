@@ -2053,3 +2053,57 @@ test("get_warnings keeps old bulletin and municipality-unavailable together (Q-0
     assert.ok(out.disclaimer.includes("公式の緊急速報"));
   }
 });
+
+test("search_shelters keeps bundled-data freshness in both representations (Q-05 slice 24)", async (t) => {
+  const now = Date.parse("2026-12-21T00:00:00.000Z");
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const call = async (manifest) => {
+    const res = await handleMessage(
+      req(71, "tools/call", {
+        name: "search_shelters",
+        arguments: { lat: 35.4657, lon: 139.6223 },
+      }),
+      {
+        ...deps,
+        searchShelters: () => ({
+          ok: true,
+          data: { hits: [{ name: "テスト避難場所" }], manifest, petCoverage: { records: 0, allowed: 0, notAllowed: 0 }, petSource: null },
+          source: { ...source, retrievedAt: manifest?.retrievedAt ?? source.retrievedAt },
+        }),
+      },
+    );
+    assert.equal(res.result.isError, false);
+    return [res.result.structuredContent, JSON.parse(res.result.content[0].text)];
+  };
+  // Stale bundled data: both representations carry stale=true with
+  // hits/source/disclaimer unchanged.
+  for (const out of await call({ retrievedAt: "2026-10-01T00:00:00.000Z" })) {
+    assert.deepEqual(out.dataFreshness, {
+      freshness: "known",
+      retrievedAt: "2026-10-01T00:00:00.000Z",
+      ageDays: 81,
+      stale: true,
+      staleAfterDays: 30,
+    });
+    assert.equal(out.data.hits[0].name, "テスト避難場所");
+    assert.equal(out.source.retrievedAt, "2026-10-01T00:00:00.000Z");
+    assert.ok(out.disclaimer.includes("公式の緊急速報"));
+  }
+  // Fresh contrast: no stale flag.
+  for (const out of await call({ retrievedAt: "2026-12-20T00:00:00.000Z" })) {
+    assert.equal(out.dataFreshness.freshness, "known");
+    assert.equal(out.dataFreshness.stale, false);
+    assert.equal(out.dataFreshness.ageDays, 1);
+  }
+  // No manifest (injected records): unknown, never fresh.
+  for (const out of await call(null)) {
+    assert.equal(out.dataFreshness.freshness, "unknown");
+    assert.equal(out.dataFreshness.freshnessUnknownReason, "no-manifest");
+    assert.equal(out.dataFreshness.stale, null);
+    assert.equal(out.dataFreshness.ageDays, null);
+  }
+  const tool = TOOLS.find((candidate) => candidate.name === "search_shelters");
+  assert.match(tool.description, /dataFreshness/);
+  assert.match(tool.description, /新鮮とは読んではならない/);
+  assert.ok(tool.outputSchema.properties.dataFreshness);
+});
