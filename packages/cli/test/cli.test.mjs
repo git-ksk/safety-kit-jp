@@ -2380,3 +2380,61 @@ test("Q-05 slice 2: every query subcommand shares the --json usage-error envelop
     assert.equal(r.requests.length, 0, cmd);
   }
 });
+
+// ------------------------------------------------------------------
+// Q-05 slice 3: cross-subcommand upstream-failure contract. Success
+// means: when the upstream is down, no query subcommand reports an
+// empty success. Every network query subcommand (shelters is
+// offline bundled data, so it has no upstream to fail) must exit 1
+// with the JSON error envelope: ok:false, no data field, a
+// non-empty error kind/message, source, and the disclaimer. The
+// kind itself is intentionally not uniform: hazard reports tile
+// failures as "network" even for an HTTP error, the rest as "http";
+// a connection failure is "network" everywhere. Pinning the kind
+// per scenario (not per command) keeps that difference explicit.
+// ------------------------------------------------------------------
+
+const UPSTREAM_CASES = [
+  ["warnings"],
+  ["quakes"],
+  ["tsunami"],
+  ["typhoon"],
+  ["tornado"],
+  ["short-heavy-rain"],
+  ["volcano"],
+  ["river-flood"],
+  ["wbgt", "--station", "43056", "--month", "202604"],
+  ["heat-alert-archive", "--date", "2026/08/01", "--hour", "14"],
+  ["hazard", ...YOKOHAMA],
+  ["elevation", ...YOKOHAMA],
+  ["seismic", ...YOKOHAMA],
+];
+
+test("Q-05 slice 3: every network query subcommand fails closed on upstream outage", () => {
+  // The case list must stay in sync with the query subcommands:
+  // every QUERY_COMMANDS entry except offline shelters is covered.
+  assert.deepEqual(
+    UPSTREAM_CASES.map(([cmd]) => cmd),
+    QUERY_COMMANDS.filter((cmd) => cmd !== "shelters"),
+  );
+  for (const [scenario, kinds] of [
+    ["http-error", ["http", "network"]],
+    ["network-error", ["network"]],
+  ]) {
+    for (const args of UPSTREAM_CASES) {
+      const label = `${args[0]} (${scenario})`;
+      const r = run([...args, "--json"], { scenario });
+      assert.equal(r.status, 1, label);
+      const out = parseJsonRun(r);
+      assert.equal(out.ok, false, label);
+      assert.equal(Object.hasOwn(out, "data"), false, label);
+      assert.ok(kinds.includes(out.error.kind), `${label}: kind=${out.error.kind}`);
+      assert.equal(typeof out.error.message, "string", label);
+      assert.ok(out.error.message.length > 0, label);
+      assert.equal(typeof out.source.name, "string", label);
+      assert.ok(out.source.name.length > 0, label);
+      assert.match(out.disclaimer, /公式の緊急速報/, label);
+      assert.ok(r.requests.length > 0, `${label}: upstream was not contacted`);
+    }
+  }
+});
