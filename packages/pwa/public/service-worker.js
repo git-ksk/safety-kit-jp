@@ -183,13 +183,11 @@ function responseFromBytes(response, bytes) {
 }
 
 /**
- * Body checks shared by install and by serving the saved shell: a
- * saved entry that was emptied or replaced after install (readable
- * to the end, but no longer the shell) must fail here so the
- * caller falls back to the validated network copy instead of
- * handing the page a broken app. Headers are not rechecked for
- * saved entries; only the worker writes this cache, from
- * responses whose headers install already validated.
+ * The structural body checks shared by install and saved-shell
+ * serving detect empty files and the format problems below. They
+ * do not verify arbitrary content changes or deployment identity.
+ * Only the worker writes these shell entries, from responses whose
+ * headers install already validated.
  */
 function validateShellBody(pathname, bytes) {
   if (bytes.byteLength === 0) {
@@ -342,9 +340,9 @@ async function serveShell(url) {
  * Read the saved bytes fully before responding; on any failure the
  * caller falls back to the network, whose result the page still
  * validates itself. The saved entry is left in place and nothing
- * is written, so a transient read failure destroys nothing, and
- * offline the network error -- not the corrupted body -- is what
- * reaches the caller.
+ * is written, so a transient read failure destroys nothing. If
+ * the network also fails, the worker's respondWith promise rejects
+ * with the network error; it never supplies the corrupt body.
  */
 async function readSavedData(request, pathname) {
   const cached = await matchSaved(request, DATA_CACHE);
@@ -353,6 +351,16 @@ async function readSavedData(request, pathname) {
     : pathname.endsWith("/pet-status.json") ? MAX_PET_STATUS_BYTES
     : MAX_DATA_FILE_BYTES;
   try {
+    // A synthetic Response drops redirect and response-type metadata.
+    // Do not turn an unverifiable cached response into ordinary data,
+    // or a redirected 404 into evidence that v2 is absent.
+    if (cached.redirected || !["basic", "cors", "default"].includes(cached.type)) {
+      cancelUnreadBody(cached);
+      return undefined;
+    }
+    // There is no stream to validate. Preserve a genuine bodyless
+    // response without synthesizing an illegal body for 204/205/304.
+    if (cached.body === null) return cached;
     const bytes = await readBoundedBytes(cached, pathname, maxBytes,
       "Invalid saved data body: ", "Saved data file too large: ");
     return responseFromBytes(cached, bytes);

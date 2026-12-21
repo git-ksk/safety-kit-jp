@@ -697,6 +697,64 @@ test("saved data stream fails after the worker reads a chunk; network copy or it
   assert.ok(oversized.entries(DATA_CACHE).has(manifestUrl));
 });
 
+test("saved data preserves response provenance before reconstructing bytes", async () => {
+  const cases = [
+    ["data/14.json", 200],
+    ["data/v2/manifest.json", 404],
+  ];
+  for (const [path, status] of cases) {
+    const url = absolute(path);
+    const storedBody = '{"source":{"attribution":"summary"},"retrievedAt":"2026-12-01","rowFormatVersion":2}';
+    const saved = new Response(storedBody, { status });
+    const response = saved.clone();
+    // A followed redirect is a normal body-bearing response; constructing
+    // a Response from its bytes would erase native redirect metadata.
+    Object.defineProperty(response, "redirected", { value: true });
+    let requested = 0;
+    const canonical = new Response('{"canonical":true}');
+    const sw = boot(async (request) => {
+      assert.equal(request.url, url);
+      requested++;
+      return canonical;
+    }, { matchResponse: (entry) => {
+      assert.equal(entry, saved);
+      return response;
+    } });
+    sw.entries(DATA_CACHE).set(url, saved);
+    assert.equal(await sw.event("fetch", { request: new Request(url) }), canonical, path);
+    assert.equal(requested, 1);
+    assert.equal(sw.entries(DATA_CACHE).get(url), saved);
+    assert.equal(await saved.clone().text(), storedBody);
+    assert.deepEqual(sw.writes, []);
+  }
+
+  // An actual unredirected 404 is distinct from an unverifiable response
+  // and remains visible to the page's v2-to-legacy decision.
+  const url = absolute("data/v2/manifest.json");
+  const genuine = boot(async () => { assert.fail("unredirected cache hit must not fetch"); });
+  genuine.entries(DATA_CACHE).set(url, new Response("not found", { status: 404 }));
+  const found = await genuine.event("fetch", { request: new Request(url) });
+  assert.equal(found.status, 404);
+  assert.equal(found.redirected, false);
+  assert.equal(await found.text(), "not found");
+  assert.deepEqual(genuine.writes, []);
+
+  for (const status of [204, 205, 304, 404]) {
+    const noBody = boot(async () => { assert.fail("bodyless cache hit must not fetch"); });
+    noBody.entries(DATA_CACHE).set(url, new Response(null, { status }));
+    const served = await noBody.event("fetch", { request: new Request(url) });
+    assert.equal(served.status, status);
+    assert.equal(served.body, null);
+    assert.deepEqual(noBody.writes, []);
+  }
+
+  // A failed CacheStorage response is not a successful custom response.
+  const failed = boot(async () => new Response('{"fresh":true}'));
+  failed.entries(DATA_CACHE).set(url, Response.error());
+  assert.equal(await (await failed.event("fetch", { request: new Request(url) })).text(), '{"fresh":true}');
+  assert.deepEqual(failed.writes, []);
+});
+
 test("saved shell body emptied or replaced after install is not served; validated network copy or its error stands", async () => {
   const networkError = new Error("network offline");
   const cases = [
