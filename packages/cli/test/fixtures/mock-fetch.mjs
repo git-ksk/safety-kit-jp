@@ -490,6 +490,12 @@ globalThis.fetch = async (input, init = {}) => {
       // A value without its provenance (hsrc) is partial data.
       return Response.json({ elevation: 3.6 });
     }
+    if (scenario === "lookup-truncated") {
+      // Complete-looking value, body cut off before it ends.
+      return new Response('{"elevation":3.6,"hsrc":"1m', {
+        status: 200, headers: { "content-type": "application/json" },
+      });
+    }
     return Response.json({ elevation: 3.6, hsrc: "1m（レーザ）" });
   }
 
@@ -506,6 +512,13 @@ globalThis.fetch = async (input, init = {}) => {
           features: [{ geometry: { coordinates: [[]] } }],
         },
         { status: 404 },
+      );
+    }
+    if (scenario === "lookup-truncated") {
+      return new Response(
+        '{"type":"FeatureCollection","status":"Success","features":[' +
+        '{"properties":{"T30_I45_PS":"0.900000"',
+        { status: 200, headers: { "content-type": "application/json" } },
       );
     }
     const parts = u.pathname.split("/").filter(Boolean);

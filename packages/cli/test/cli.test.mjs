@@ -2600,6 +2600,44 @@ test("downstream no-data after successful geocode stays explicit unknown (Q-05 s
   }
 });
 
+test("truncated downstream body after geocode is a parse error (Q-05 slice 47)", () => {
+  // Success means: a downstream body cut off after a
+  // complete-looking value is an explicit parse failure --
+  // the partial value is never adopted, and the successful
+  // geocode Result stays attached separately in JSON.
+  const address = "神奈川県横浜市西区高島二丁目16番";
+  const cases = [
+    { cmd: "elevation", source: /国土地理院（標高API・試験公開）/, partial: /3\.6\s*m/ },
+    { cmd: "seismic", source: /防災科学技術研究所 J-SHIS/, partial: /となる確率: 90%/ },
+  ];
+  for (const c of cases) {
+    const human = run([c.cmd, "--address", address], {
+      scenario: "lookup-truncated",
+    });
+    assert.equal(human.status, 1, `${c.cmd}: ${human.stderr}`);
+    assert.equal(human.requests.length, 2, c.cmd);
+    assert.match(human.requests[0].url, /geocode\.csis\.u-tokyo\.ac\.jp/, c.cmd);
+    assert.match(human.stderr, /エラー \(parse\)/, c.cmd);
+    assert.match(human.stderr, c.source, c.cmd);
+    assert.doesNotMatch(human.stdout + human.stderr, c.partial, c.cmd);
+
+    const json = run([c.cmd, "--address", address, "--json"], {
+      scenario: "lookup-truncated",
+    });
+    assert.equal(json.status, 1, `${c.cmd}: ${json.stdout}`);
+    assert.equal(json.requests.length, 2, c.cmd);
+    const out = parseJsonRun(json);
+    assert.equal(out.ok, false, c.cmd);
+    assert.equal(Object.hasOwn(out, "data"), false, c.cmd);
+    assert.equal(out.error.kind, "parse", c.cmd);
+    assert.match(out.source.name, c.source, c.cmd);
+    assert.equal(out.geocode.ok, true, c.cmd);
+    assert.equal(out.geocode.data.selection.candidate.lat, 35.4657, c.cmd);
+    assert.equal(out.geocode.data.selection.candidate.lon, 139.6223, c.cmd);
+    assert.match(out.disclaimer, /公式の緊急速報/, c.cmd);
+  }
+});
+
 test("--json is rejected for watch and update-data", () => {
   for (const args of [["watch", "--json"], ["update-data", "--json"]]) {
     const r = run(args);
