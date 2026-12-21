@@ -1273,6 +1273,34 @@ test("seismic no-data exits 1 as unknown, never 0%, with source", () => {
   assert.doesNotMatch(r.stdout, /となる確率: 0%/);
 });
 
+test("partial elevation/seismic data fails closed in text and JSON (Q-05 slice 29)", () => {
+  // Counterexample to "the values that arrived are enough": elevation
+  // without hsrc provenance, and seismic missing the 震度6強 band.
+  // Neither may surface the partial values as a successful answer.
+  const cases = [
+    ["elevation", /エラー \(parse\): GSI elevation response had no hsrc/, /出典: 国土地理院（標高API・試験公開）/, /3\.6m/],
+    ["seismic", /エラー \(parse\): J-SHIS attribute T30_I60_PS was not a 0-1 fraction/, /出典: 防災科学技術研究所 J-SHIS/, /となる確率: (90|80|50)%/],
+  ];
+  for (const [command, errorRe, sourceRe, partialRe] of cases) {
+    const human = run([command, ...YOKOHAMA], { scenario: "lookup-partial" });
+    assert.equal(human.status, 1, human.stdout);
+    assert.match(human.stderr, errorRe);
+    assert.match(human.stderr, sourceRe);
+    assert.doesNotMatch(human.stdout, partialRe);
+    const json = run([command, ...YOKOHAMA, "--json"], {
+      scenario: "lookup-partial",
+    });
+    assert.equal(json.status, 1, json.stdout);
+    const result = parseJsonRun(json);
+    assert.equal(result.ok, false);
+    assert.equal(result.data, undefined);
+    assert.equal(result.error.kind, "parse");
+    assert.ok(result.source?.name, "error envelope keeps the source");
+    assert.ok(result.disclaimer, "error envelope keeps the disclaimer");
+    assert.doesNotMatch(json.stdout, partialRe);
+  }
+});
+
 test("elevation and seismic --address JSON retain successful geocode separately from no-data", () => {
   for (const command of ["elevation", "seismic"]) {
     const r = run([command, "--address", "試験用住所", "--json"], {
