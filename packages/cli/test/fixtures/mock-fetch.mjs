@@ -30,6 +30,7 @@
 //   http-error       every fetch returns HTTP 503
 //   lookup-no-data   exact geocode at the existing offshore no-data fixture point
 //   lookup-partial   elevation without hsrc; seismic missing the I60 band
+//   geocode-partial  exact geocode + same-title candidate with no coordinate
 //   network-error    every fetch throws
 //   sink-error       like ok, but notification POSTs return HTTP 500
 //
@@ -440,6 +441,12 @@ globalThis.fetch = async (input, init = {}) => {
     }
     if (scenario === "lookup-no-data") {
       return xml(5, [{ address: q, lon: 145, lat: 30, iLvl: 7 }]);
+    }
+    if (scenario === "geocode-partial") {
+      return xml(5, [
+        { address: q, lon: 139.6223, lat: 35.4657, iLvl: 7 },
+        { address: q, lon: "", lat: "", iLvl: 7 },
+      ]);
     }
     // Exact-title candidate at Yokohama station coordinates.
     return xml(5, [{ address: q, lon: 139.6223, lat: 35.4657, iLvl: 7 }]);

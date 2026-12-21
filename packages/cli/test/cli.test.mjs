@@ -2326,6 +2326,32 @@ test("--json --address attaches the geocode Result; ambiguous stays exit 2", () 
   assert.match(ambOut.disclaimer, /公式の緊急速報/);
 });
 
+test("unusable same-title geocode candidate stops --address before downstream fetch (Q-05 slice 33)", () => {
+  // Slice 31 downstream: the surviving exact candidate must not be
+  // used for the elevation lookup; only the geocode request is made.
+  const address = "神奈川県横浜市西区高島";
+  const human = run(["elevation", "--address", address], { scenario: "geocode-partial" });
+  assert.equal(human.status, 2, human.stderr);
+  assert.equal(human.requests.length, 1);
+  assert.match(human.requests[0].url, /geocode\.csis\.u-tokyo\.ac\.jp/);
+  assert.match(human.stderr, /候補が一意に決まりません/);
+  assert.match(human.stderr, /自動採用せず/);
+  assert.doesNotMatch(human.stdout + human.stderr, /3\.6\s*m/);
+
+  const json = run(["elevation", "--address", address, "--json"], {
+    scenario: "geocode-partial",
+  });
+  assert.equal(json.status, 2, json.stdout);
+  assert.equal(json.requests.length, 1);
+  const out = parseJsonRun(json);
+  assert.equal(out.ok, false);
+  assert.equal(out.error.code, "ambiguous-address");
+  assert.equal(out.geocode.data.candidates.length, 1);
+  assert.equal(out.geocode.data.selection.kind, "ambiguous");
+  assert.match(out.geocode.data.caution, /自動採用せず/);
+  assert.match(out.disclaimer, /公式の緊急速報/);
+});
+
 test("--json is rejected for watch and update-data", () => {
   for (const args of [["watch", "--json"], ["update-data", "--json"]]) {
     const r = run(args);
