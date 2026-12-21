@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { fetchWbgtObservationMonth, getHazardAt, getQuakes, getRiverFloodForecasts, getShortHeavyRainBulletins, getTornadoBulletins, getTsunami, getVolcanoObservations, getWarnings } from "@safety-kit-jp/core";
+import { fetchHeatAlertArchive, fetchWbgtObservationMonth, getHazardAt, getQuakes, getRiverFloodForecasts, getShortHeavyRainBulletins, getTornadoBulletins, getTsunami, getVolcanoObservations, getWarnings } from "@safety-kit-jp/core";
 import { hazardTileMockResponse } from "../../core/test/fixtures/hazard-tiles-synthetic.mjs";
 import { WARNING_FEED_XML, warningBulletinFixture } from "../../core/test/fixtures/warnings-synthetic.mjs";
 import { DISCLAIMER, TOOLS, handleMessage } from "../dist/index.js";
@@ -2168,5 +2168,69 @@ test("get_hazard keeps partial-unknown layers in both representations (Q-05 slic
   );
   assert.match(out.data.disclaimer, /安全を意味しません/);
   assert.equal(out.source.retrievedAt, source.retrievedAt);
+  assert.ok(out.disclaimer.includes("公式の緊急速報"));
+});
+
+test("get_heat_alert_archive keeps mixed past flags in both representations (Q-05 slice 28)", async () => {
+  // Same mixed archive as the CLI slice 27, through the real core
+  // reader: no flag category and no not-current disclaimer may be
+  // dropped when MCP serializes structuredContent and text.
+  const header = "府県予報区,都府県・振興局表示番号,都府県・振興局表示番号サブ,府県予報区等コード,都道府県名,都道府県コード,TargetDate1フラグ,TargetDate2フラグ,日最高WBGT（10:00）,日最高WBGT（17:00）,日最高WBGT（5:00）";
+  const meta = {
+    Title: "熱中症特別警戒情報・熱中症警戒情報", Encoding: "UTF-8", TimeZone: "+09:00",
+    CreateDate: "2026/08/29", CreateTime: "04:30:00", PublishingOffice: "環境省",
+    ReportDate: "2026/08/29", ReportTime: "05:00:00", TargetDate1: "2026/08/29",
+    TargetTime1: "05:00:00", DurationTime1: "19:00:00", TargetDate2: "2026/08/30",
+    TargetTime2: "00:00:00", DurationTime2: "24:00:00", BriefComment1: "",
+    BriefComment2: "", KeyMessage1: "", KeyMessage2: "", KeyMessage3: "",
+    FlagExplanation: "", Status: "通常", InternalFlag: "",
+  };
+  const dayOne = ["1", "3", "2", "0", "9"];
+  const dayTwo = ["9", "0", "2", "3", "1"];
+  const archive = [
+    ...Object.entries(meta).map(([key, value]) => [key, value, ...Array(9).fill("")].join(",")),
+    header,
+    ...Array.from({ length: 58 }, (_, i) =>
+      `架空区域${i},11,0,${420000 + i},架空県,${String(i % 47 + 1).padStart(2, "0")},${dayOne[i % 5]},${dayTwo[i % 5]},,,`),
+  ].join("\n");
+  const urls = [];
+  const res = await handleMessage(
+    req(73, "tools/call", {
+      name: "get_heat_alert_archive",
+      arguments: { date: "2026/08/29", hour: "05" },
+    }),
+    {
+      ...deps,
+      fetchHeatAlertArchive: (options) => fetchHeatAlertArchive({
+        ...options,
+        fetchFn: async (url, init) => {
+          assert.equal(init.redirect, "error");
+          urls.push(String(url));
+          return new Response(archive);
+        },
+      }),
+    },
+  );
+  assert.deepEqual(urls, ["https://www.wbgt.env.go.jp/alert/dl/2026/alert_20260829_05.csv"]);
+  assert.equal(res.result.isError, false);
+  const out = res.result.structuredContent;
+  assert.deepEqual(JSON.parse(res.result.content[0].text), out);
+  assert.equal(out.data.kind, "historical-snapshot");
+  assert.equal(out.data.reportAt, "2026-08-29T05:00:00+09:00");
+  assert.deepEqual(out.data.targetDates, ["2026-08-29", "2026-08-30"]);
+  assert.equal(out.data.rows.length, 58);
+  const count = (key, value) => out.data.rows.filter(row => row[key] === value).length;
+  for (const [key, expected] of [
+    ["dayOne", [12, 12, 12, 11, 11]],
+    ["dayTwo", [11, 11, 12, 12, 12]],
+  ]) {
+    assert.deepEqual(
+      ["heat-alert-announced", "special-alert-announced", "special-alert-assessment",
+       "no-announcement-in-snapshot", "outside-announcement-hours"].map(v => count(key, v)),
+      expected, key);
+  }
+  assert.match(out.data.disclaimer, /現在の発表状況や安全を示しません/);
+  assert.equal(out.source.publishedAt, out.data.reportAt);
+  assert.notEqual(out.source.retrievedAt, out.data.reportAt);
   assert.ok(out.disclaimer.includes("公式の緊急速報"));
 });
