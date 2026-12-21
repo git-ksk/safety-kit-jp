@@ -2,11 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { main } from "../dist/index.js";
 
-// Q-05 slice 21: an old quake list must not read as "recent". The
-// newest report being >24h old caveats in both CLI representations,
-// together with the unknown-tsunami disclosure; a fresh list (the
-// counterexample) shows no caveat. Times are relative to the real
-// retrieval instant because retrievedAt is stamped by core.
+// Q-05 slice 21: time is the occurrence, not report issue time. Keep
+// both CLI formats on the same fixed retrieval clock and HTTP mock.
+const NOW = Date.parse("2026-12-08T00:00:00Z");
+const DAY = 24 * 60 * 60_000;
 function jstTime(ms) {
   return new Date(ms + 9 * 3600_000).toISOString().slice(0, 19)
     .replace("T", " ").replaceAll("-", "/");
@@ -40,12 +39,13 @@ async function runQuakes(t, rows, args) {
 }
 
 test("quakes CLI keeps stale list and unknown tsunami together (Q-05 slice 21)", async (t) => {
-  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
+  const now = NOW;
   const newest = jstTime(now - 49 * 3600_000);
-  const rows = [quake(newest, "Unknown"), quake(jstTime(now - 50 * 3600_000), "None")];
+  const rows = [quake(jstTime(now - 50 * 3600_000), "None"), quake(newest, "Unknown")];
   const human = await runQuakes(t, rows, ["--quiet"]);
   assert.match(human, /最近の地震情報: 2報/);
-  assert.match(human, /最新の地震報告でも発生から24時間以上過ぎています（鮮度注意）/);
+  assert.match(human, /この一覧で最も新しい地震も発生から24時間を超えています（鮮度注意）/);
   assert.match(human, /最近地震がないことや現在の状況を示すものではありません/);
   assert.match(human, /報告時点の国内津波区分: 不明（津波なしではありません）/);
   const parsed = JSON.parse(await runQuakes(t, rows, ["--json"]));
@@ -54,15 +54,35 @@ test("quakes CLI keeps stale list and unknown tsunami together (Q-05 slice 21)",
   assert.equal(parsed.quakesFreshness.newestQuakeTime, newest);
   assert.equal(parsed.quakesFreshness.freshness, "known");
   assert.equal(parsed.quakesFreshness.stale, true);
-  assert.ok(parsed.quakesFreshness.ageAtRetrievalMinutes >= 49 * 60 - 2);
+  assert.equal(parsed.quakesFreshness.ageAtRetrievalMinutes, 49 * 60);
+  assert.equal(parsed.data.find((q) => q.time === newest).tsunami, "Unknown");
   assert.ok(parsed.source && parsed.disclaimer);
 });
 
-test("quakes CLI shows no freshness caveat for a fresh list (Q-05 slice 21)", async (t) => {
-  const rows = [quake(jstTime(Date.now() - 3600_000), "None")];
-  const human = await runQuakes(t, rows, ["--quiet"]);
-  assert.doesNotMatch(human, /鮮度注意|鮮度を判定できません/);
-  const parsed = JSON.parse(await runQuakes(t, rows, ["--json"]));
-  assert.equal(parsed.quakesFreshness.stale, false);
-  assert.equal(parsed.quakesFreshness.freshness, "known");
+test("quakes CLI applies the strict 24-hour occurrence threshold in both formats", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
+  for (const [ageMs, stale] of [[DAY - 1000, false], [DAY, false], [DAY + 1000, true]]) {
+    const rows = [quake(jstTime(NOW - ageMs), "None")];
+    const human = await runQuakes(t, rows, ["--quiet"]);
+    assert.equal(human.includes("鮮度注意"), stale);
+    assert.doesNotMatch(human, /鮮度を判定できません/);
+    const parsed = JSON.parse(await runQuakes(t, rows, ["--json"]));
+    assert.equal(parsed.quakesFreshness.stale, stale);
+    assert.equal(parsed.quakesFreshness.freshness, "known");
+    assert.equal(parsed.quakesFreshness.ageAtRetrievalMinutes, Math.floor(ageMs / 60_000));
+  }
+});
+
+test("quakes CLI does not turn an empty list or a future occurrence into fresh data", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
+  for (const [rows, reason, notice] of [
+    [[], "no-quakes", /取得・絞り込み範囲では0件です。最新状況は未確認です/],
+    [[quake(jstTime(NOW + 1000), "Unknown")], "future-quake-time", /鮮度を判定できません/],
+  ]) {
+    assert.match(await runQuakes(t, rows, ["--quiet"]), notice);
+    const parsed = JSON.parse(await runQuakes(t, rows, ["--json"]));
+    assert.equal(parsed.quakesFreshness.freshness, "unknown");
+    assert.equal(parsed.quakesFreshness.freshnessUnknownReason, reason);
+    assert.equal(parsed.quakesFreshness.stale, null);
+  }
 });

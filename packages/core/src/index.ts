@@ -101,6 +101,7 @@ export {
   QUAKE_TSUNAMI_KINDS,
   getQuakes,
   quakeForDisplay,
+  quakesFreshness,
 } from "./quakes.js";
 export type {
   GetQuakesOptions,

@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { fetchWbgtObservationMonth, getRiverFloodForecasts, getShortHeavyRainBulletins, getTornadoBulletins, getTsunami, getVolcanoObservations, getWarnings } from "@safety-kit-jp/core";
+import { fetchWbgtObservationMonth, getQuakes, getRiverFloodForecasts, getShortHeavyRainBulletins, getTornadoBulletins, getTsunami, getVolcanoObservations, getWarnings } from "@safety-kit-jp/core";
 import { WARNING_FEED_XML, warningBulletinFixture } from "../../core/test/fixtures/warnings-synthetic.mjs";
 import { DISCLAIMER, TOOLS, handleMessage } from "../dist/index.js";
 import { encodeStdioReply, encodeStdioFrameReply, readStdioFrames, MAX_STDIO_FRAME_BYTES } from "../dist/stdio.js";
@@ -1519,37 +1519,106 @@ test("get_quakes omits unsafe names from both MCP representations only", async (
   assert.equal(quakes[0].hypocenterName, "相模湾\n沖");
 });
 
-test("get_quakes keeps stale list and unknown tsunami in both MCP representations (Q-05 slice 22)", async () => {
-  // source.retrievedAt is 2026-12-08T00:00:00Z (09:00 JST); the newest
-  // report is 49 hours older. Neither representation may drop the
-  // freshness caveat or the unknown-tsunami disclosure, and a fresh
-  // list (counterexample) must not be flagged stale.
-  const old = [
-    { time: "2026/12/06 08:00:00", maxScale: 45, maxScaleLabel: "震度5弱" },
-    { time: "2026/12/06 07:00:00", maxScale: 30, maxScaleLabel: "震度3", tsunami: "None" },
-  ];
-  const res = await handleMessage(
-    req(100, "tools/call", { name: "get_quakes", arguments: {} }),
-    { ...deps, getQuakes: async () => ({ ok: true, data: old, source }) },
-  );
-  assert.equal(res.result.isError, false);
-  const structured = res.result.structuredContent;
-  assert.deepEqual(JSON.parse(res.result.content[0].text), structured);
-  assert.equal(structured.quakesFreshness.newestQuakeTime, "2026/12/06 08:00:00");
-  assert.equal(structured.quakesFreshness.freshness, "known");
-  assert.equal(structured.quakesFreshness.stale, true);
-  assert.equal(structured.quakesFreshness.ageAtRetrievalMinutes, 49 * 60);
-  assert.equal(Object.hasOwn(structured.data[0], "tsunami"), false);
-  assert.equal(structured.disclaimer, DISCLAIMER);
-  const fresh = await handleMessage(
-    req(101, "tools/call", { name: "get_quakes", arguments: {} }),
-    { ...deps, getQuakes: async () => ({
-      ok: true,
-      data: [{ time: "2026/12/08 08:00:00", maxScale: 30, maxScaleLabel: "震度3", tsunami: "None" }],
-      source,
-    }) },
-  );
-  assert.equal(fresh.result.structuredContent.quakesFreshness.stale, false);
+// The subset of JSON Schema keywords used in this tool's outputSchema.
+// Evaluate the schema returned via tools/list, not a test-side copy.
+function matchesQuakeSchema(schema, value) {
+  const has = (key) => Object.hasOwn(schema, key);
+  const isObject = value !== null && typeof value === "object" && !Array.isArray(value);
+  const types = {
+    object: isObject,
+    string: typeof value === "string",
+    boolean: typeof value === "boolean",
+    integer: Number.isInteger(value),
+    null: value === null,
+  };
+  if (has("type") && ![schema.type].flat().some((type) => types[type])) return false;
+  if (has("const") && value !== schema.const) return false;
+  if (has("enum") && !schema.enum.includes(value)) return false;
+  if (typeof value === "number" && has("minimum") && value < schema.minimum) return false;
+  if (isObject) {
+    if (schema.required?.some((key) => !Object.hasOwn(value, key))) return false;
+    for (const [key, item] of Object.entries(value)) {
+      if (schema.properties && Object.hasOwn(schema.properties, key)) {
+        if (!matchesQuakeSchema(schema.properties[key], item)) return false;
+      } else if (schema.additionalProperties === false) return false;
+    }
+  }
+  if (schema.anyOf && !schema.anyOf.some((option) => matchesQuakeSchema(option, value))) return false;
+  return !schema.not || !matchesQuakeSchema(schema.not, value);
+}
+
+test("get_quakes validates both MCP representations against the declared output schema (Q-05 slice 22)", async (t) => {
+  const now = Date.parse("2026-12-08T00:00:00Z");
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const listed = await handleMessage(req(100, "tools/list"), deps);
+  const schema = listed.result.tools.find((tool) => tool.name === "get_quakes").outputSchema;
+  const day = 24 * 60 * 60_000;
+  const row = (ageMs, domesticTsunami) => ({
+    code: 551,
+    earthquake: {
+      time: new Date(now - ageMs + 9 * 3600_000).toISOString().slice(0, 19)
+        .replace("T", " ").replaceAll("-", "/"),
+      maxScale: 45,
+      ...(domesticTsunami === undefined ? {} : { domesticTsunami }),
+    },
+    issue: { type: "DetailScale", time: "2026/12/08 09:00:00" },
+  });
+  let calls = 0;
+  async function run(response) {
+    let fetched = 0;
+    const res = await handleMessage(
+      req(101 + calls++, "tools/call", { name: "get_quakes", arguments: {} }),
+      {
+        ...deps,
+        getQuakes: (options) => getQuakes({
+          ...options,
+          fetchFn: async (url) => {
+            assert.match(String(url), /^https:\/\/api\.p2pquake\.net\/v2\/jma\/quake\?/);
+            fetched++;
+            return response;
+          },
+        }),
+      },
+    );
+    assert.equal(fetched, 1);
+    const out = res.result.structuredContent;
+    const text = JSON.parse(res.result.content[0].text);
+    assert.deepEqual(text, out);
+    assert.equal(matchesQuakeSchema(schema, out), true);
+    assert.equal(matchesQuakeSchema(schema, text), true);
+    assert.equal(res.result.isError, !out.ok);
+    return out;
+  }
+  const old = await run(new Response(JSON.stringify([row(50 * 3600_000), row(49 * 3600_000, "Unknown")])));
+  const q = old.data.find((quake) => quake.time === old.quakesFreshness.newestQuakeTime);
+  assert.equal(q.tsunami, "Unknown");
+  assert.equal(q.issuedAt, "2026/12/08 09:00:00");
+  assert.equal(Object.hasOwn(old.data.find((quake) => quake !== q), "tsunami"), false);
+  assert.equal(old.quakesFreshness.ageAtRetrievalMinutes, 49 * 60);
+  assert.equal(old.quakesFreshness.stale, true);
+  assert.equal(old.disclaimer, DISCLAIMER);
+  assert.equal(matchesQuakeSchema(schema, {
+    ...old, quakesFreshness: { ...old.quakesFreshness, stale: "true" },
+  }), false);
+  const { quakesFreshness, ...withoutFreshness } = old;
+  assert.equal(matchesQuakeSchema(schema, withoutFreshness), false);
+
+  for (const [ageMs, stale] of [[day - 1000, false], [day, false], [day + 1000, true]]) {
+    const result = await run(new Response(JSON.stringify([row(ageMs, "None")])));
+    assert.equal(result.quakesFreshness.stale, stale);
+    assert.equal(result.quakesFreshness.ageAtRetrievalMinutes, Math.floor(ageMs / 60_000));
+  }
+  for (const [rows, reason] of [[[], "no-quakes"], [[row(-1000)], "future-quake-time"]]) {
+    const out = await run(new Response(JSON.stringify(rows)));
+    assert.equal(out.quakesFreshness.freshness, "unknown");
+    assert.equal(out.quakesFreshness.freshnessUnknownReason, reason);
+    assert.equal(out.quakesFreshness.stale, null);
+  }
+  const failure = await run(new Response("", { status: 503 }));
+  assert.equal(failure.ok, false);
+  assert.equal(failure.error.kind, "http");
+  assert.equal(Object.hasOwn(failure, "quakesFreshness"), false);
+  assert.equal(matchesQuakeSchema(schema, { ...failure, quakesFreshness }), false);
 });
 
 // Q-05 slice 4: exercise the public tool handling of a failed dependency

@@ -23,6 +23,7 @@ import {
   getHazardAt,
   getQuakes,
   quakeForDisplay,
+  quakesFreshness,
   getSeismicHazard,
   getTsunami,
   getTyphoons,
@@ -932,64 +933,6 @@ function warningsBulletinFreshness(
     ...base,
     freshness: "known",
     ageAtRetrievalMinutes: Math.floor((retrievedMs - reportMs) / 60000),
-  };
-}
-
-/**
- * Freshness of the retrieved quake list for `quakes` (Q-05 slice 21).
- * Quake occurrence times are JST wall times ("YYYY/MM/DD HH:MM:SS",
- * already calendar-validated by core); retrievedAt is UTC ISO. The
- * newest report being old does not prove upstream is stalled -- a
- * quiet period or a --min-scale filter looks the same -- so stale
- * only caveats that the retrieved list holds no newer report, never
- * that no recent quake happened. An unparseable or future newest
- * time is freshness unknown, never fresh.
- */
-function quakesFreshness(
-  quakes: { time: string }[],
-  retrievedAt: string,
-): {
-  newestQuakeTime: string | null;
-  retrievedAt: string;
-  freshness: "known" | "unknown";
-  freshnessUnknownReason?:
-    | "no-quakes"
-    | "invalid-quake-time"
-    | "invalid-retrieved-at"
-    | "future-quake-time";
-  ageAtRetrievalMinutes: number | null;
-  stale: boolean | null;
-} {
-  const retrievedMs = Date.parse(retrievedAt);
-  const unknown = (
-    reason: "no-quakes" | "invalid-quake-time" | "invalid-retrieved-at" | "future-quake-time",
-    newestQuakeTime: string | null,
-  ) => ({
-    newestQuakeTime,
-    retrievedAt,
-    freshness: "unknown" as const,
-    freshnessUnknownReason: reason,
-    ageAtRetrievalMinutes: null,
-    stale: null,
-  });
-  if (!quakes.length) return unknown("no-quakes", null);
-  let newestMs = -Infinity;
-  let newestTime: string | null = null;
-  for (const q of quakes) {
-    const m = /^(\d{4})\/(\d{2})\/(\d{2}) (\d{2}):(\d{2}):(\d{2})$/.exec(q.time);
-    if (!m) return unknown("invalid-quake-time", null);
-    const ms = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4] - 9, +m[5], +m[6]);
-    if (ms > newestMs) { newestMs = ms; newestTime = q.time; }
-  }
-  if (!Number.isFinite(retrievedMs)) return unknown("invalid-retrieved-at", newestTime);
-  if (newestMs > retrievedMs) return unknown("future-quake-time", newestTime);
-  const ageMinutes = Math.floor((retrievedMs - newestMs) / 60000);
-  return {
-    newestQuakeTime: newestTime,
-    retrievedAt,
-    freshness: "known",
-    ageAtRetrievalMinutes: ageMinutes,
-    stale: ageMinutes > 24 * 60,
   };
 }
 
@@ -1963,11 +1906,12 @@ export async function main(
     console.log(`最近の地震情報: ${displayQuakes.length}報`);
     if (freshness.stale) {
       console.log(
-        "⚠ 最新の地震報告でも発生から24時間以上過ぎています（鮮度注意）。" +
-          "取得した一覧に新しい報告がないだけで、最近地震がないことや" +
-          "現在の状況を示すものではありません。",
+        "⚠ この一覧で最も新しい地震も発生から24時間を超えています（鮮度注意）。" +
+          "報告の発表・訂正時刻、最近地震がないことや現在の状況を示すものではありません。",
       );
-    } else if (freshness.freshness === "unknown" && displayQuakes.length) {
+    } else if (displayQuakes.length === 0) {
+      console.log("※取得・絞り込み範囲では0件です。最新状況は未確認です。");
+    } else if (freshness.freshness === "unknown") {
       console.log(
         "※地震報告の時刻から鮮度を判定できません。" +
           "最新状況は未確認として扱ってください。",

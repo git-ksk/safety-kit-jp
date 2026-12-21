@@ -156,17 +156,67 @@ export function scaleLabel(scale: number): string {
  * YYYY/MM/DD HH:MM:SS form (leap days included; 24:00:00 and
  * 2026/02/30 are not real).
  */
-function isValidQuakeTime(time: string): boolean {
+function parseQuakeTime(time: string): number | null {
   const m = /^(\d{4})\/(\d{2})\/(\d{2}) (\d{2}):(\d{2}):(\d{2})$/.exec(time);
-  if (!m) return false;
+  if (!m) return null;
   const [year, month, day, hour, minute, second] = m.slice(1).map(Number);
-  if (hour > 23 || minute > 59 || second > 59) return false;
-  const d = new Date(Date.UTC(year, month - 1, day));
-  return (
-    d.getUTCFullYear() === year &&
-    d.getUTCMonth() === month - 1 &&
-    d.getUTCDate() === day
-  );
+  if (hour > 23 || minute > 59 || second > 59) return null;
+  const d = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  if (d.getUTCFullYear() !== year || d.getUTCMonth() !== month - 1 || d.getUTCDate() !== day) {
+    return null;
+  }
+  return d.getTime() - 9 * 60 * 60_000;
+}
+
+type QuakeFreshnessUnknownReason =
+  | "no-quakes"
+  | "invalid-quake-time"
+  | "invalid-retrieved-at"
+  | "future-quake-time";
+
+/** Age of the newest occurrence within the returned list, not the age of its
+ * report, of upstream data generally, or an assessment of current safety. */
+export function quakesFreshness(
+  quakes: readonly Pick<Quake, "time">[],
+  retrievedAt: string,
+): {
+  newestQuakeTime: string | null;
+  retrievedAt: string;
+  freshness: "known" | "unknown";
+  freshnessUnknownReason?: QuakeFreshnessUnknownReason;
+  ageAtRetrievalMinutes: number | null;
+  stale: boolean | null;
+} {
+  const unknown = (reason: QuakeFreshnessUnknownReason, newestQuakeTime: string | null) => ({
+    newestQuakeTime,
+    retrievedAt,
+    freshness: "unknown" as const,
+    freshnessUnknownReason: reason,
+    ageAtRetrievalMinutes: null,
+    stale: null,
+  });
+  if (!quakes.length) return unknown("no-quakes", null);
+  let newestMs = -Infinity;
+  let newestTime: string | null = null;
+  for (const quake of quakes) {
+    const ms = parseQuakeTime(quake.time);
+    if (ms === null) return unknown("invalid-quake-time", null);
+    if (ms > newestMs) {
+      newestMs = ms;
+      newestTime = quake.time;
+    }
+  }
+  const retrievedMs = Date.parse(retrievedAt);
+  if (!Number.isFinite(retrievedMs)) return unknown("invalid-retrieved-at", newestTime);
+  if (newestMs > retrievedMs) return unknown("future-quake-time", newestTime);
+  const ageMs = retrievedMs - newestMs;
+  return {
+    newestQuakeTime: newestTime,
+    retrievedAt,
+    freshness: "known",
+    ageAtRetrievalMinutes: Math.floor(ageMs / 60_000),
+    stale: ageMs > 24 * 60 * 60_000,
+  };
 }
 
 // Core retains the trimmed upstream name for report identity. Apply
@@ -232,7 +282,7 @@ export function parseQuakes(jsonText: string, sourceUrl: string): Result<Quake[]
       );
     }
     const time = typeof eq.time === "string" ? eq.time.trim() : "";
-    if (!isValidQuakeTime(time)) {
+    if (parseQuakeTime(time) === null) {
       // Occurrence time is part of a quake's identity (watcher
       // de-duplication keys on it); an entry without a real
       // YYYY/MM/DD HH:MM:SS time is schema drift, not a quake at an
@@ -304,7 +354,7 @@ export function parseQuakes(jsonText: string, sourceUrl: string): Result<Quake[]
       ? (foreignRaw as QuakeForeignTsunamiKind)
       : undefined;
     const issuedAt =
-      typeof issue?.time === "string" && isValidQuakeTime(issue.time.trim())
+      typeof issue?.time === "string" && parseQuakeTime(issue.time.trim()) !== null
         ? issue.time.trim()
         : undefined;
     reports.push({
