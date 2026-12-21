@@ -1800,6 +1800,40 @@ test("tsunami prints grades, qualitative height verbatim, source, disclaimer", (
   assert.match(r.stdout, /公式の緊急速報.*代替ではありません/);
 });
 
+test("tsunami stale bulletin keeps its freshness caveat in text and JSON (Q-05 slice 7)", () => {
+  // The fixture bulletin was reported 2026-12-09T09:00+09:00. Two
+  // days later it is stale: the grades may still be shown, but never
+  // as the current state without the freshness caveat.
+  const stale = run(["tsunami"], {
+    scenario: "ok",
+    env: { SKJ_CLI_TEST_NOW: "2026-12-11T09:00:01+09:00" },
+  });
+  assert.equal(stale.status, 0, stale.stderr);
+  assert.match(stale.stdout, /宮城県: 大津波警報：発表/);
+  assert.match(stale.stdout, /この電文の発表時刻は24時間以上前です（鮮度注意）/);
+  assert.match(stale.stdout, /現在の状態とは限らない/);
+
+  const json = run(["tsunami", "--json"], {
+    scenario: "ok",
+    env: { SKJ_CLI_TEST_NOW: "2026-12-11T09:00:01+09:00" },
+  });
+  assert.equal(json.status, 0, json.stderr);
+  const parsed = JSON.parse(json.stdout);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.data.state, "active");
+  assert.equal(parsed.data.stale, true);
+  assert.ok(parsed.source.url);
+  assert.ok(parsed.disclaimer);
+
+  // Contrast: one hour after the report there is no stale caveat.
+  const fresh = run(["tsunami"], {
+    scenario: "ok",
+    env: { SKJ_CLI_TEST_NOW: "2026-12-09T10:00:00+09:00" },
+  });
+  assert.equal(fresh.status, 0, fresh.stderr);
+  assert.doesNotMatch(fresh.stdout, /鮮度注意/);
+});
+
 test("tsunami: 10m, over 10m and an unlabeled 10 must not share an upper bound", () => {
   const show = (scenario) => {
     const r = run(["tsunami", "--area", "宮城県"], { scenario });
@@ -2193,6 +2227,24 @@ test("--quiet is rejected with --json and for watch/update-data", () => {
   assert.equal(valued.status, 2);
   assert.match(valued.stderr, /--quiet は値を取りません/);
   assert.equal(valued.requests.length, 0);
+});
+
+test("typhoon stale and partial disclosures appear together (Q-05 slice 9)", () => {
+  const r = run(["typhoon"], { scenario: "typhoon-stale-partial" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /一部未確認（取得上限または電文の順序不明）: VPTW61/);
+  assert.match(r.stdout, /最新状況は未確認（鮮度注意。発表から6時間超）/);
+  assert.match(r.stdout, /最新の電文でも発表から6時間以上過ぎています（鮮度注意）/);
+  assert.match(r.stdout, /現在の状態とは限らない/);
+
+  const j = parseJsonRun(run(["typhoon", "--json"], { scenario: "typhoon-stale-partial" }));
+  assert.equal(j.ok, true);
+  assert.deepEqual(j.data.feedCoverage.uncheckedSlots, ["VPTW61"]);
+  assert.equal(j.data.stale, true);
+  assert.equal(j.data.staleBulletins.length, 1);
+  assert.equal(j.data.staleBulletins[0].ended, false);
+  assert.ok(j.source.url);
+  assert.ok(j.disclaimer);
 });
 
 test("typhoon discloses partial results in text and JSON", () => {

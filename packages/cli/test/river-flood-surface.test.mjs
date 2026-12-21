@@ -97,3 +97,42 @@ test("river-flood CLI human output shows stale caveat, empty is unconfirmed, bad
   assert.equal(fail.status, 1);
   assert.equal(JSON.parse(fail.output).ok, false);
 });
+
+test("river-flood CLI keeps stale and incomplete visible together (Q-05 slice 5)", async (t) => {
+  // 33 matching entries exceed the bounded fetch cap (32), and every
+  // fetched bulletin is the stale 2026-12-06 sample: the result is
+  // both stale-only and incomplete, and neither fact may hide the
+  // other or read as a current all-clear.
+  const links = Array.from({ length: 33 }, (_, i) =>
+    `https://www.data.jma.go.jp/developer/xml/data/20261206080000_${i}_VXKO54_400000.xml`);
+  const entries = links.map((href) =>
+    `<entry><title>指定河川洪水予報</title><updated>2026-12-06T08:00:00+09:00</updated><link href="${href}"/></entry>`,
+  ).join("");
+  const responses = new Map([[FEED, atom(entries)], ...links.map((href) => [href, sample])]);
+
+  t.mock.method(Date, "now", () => Date.parse("2026-12-08T08:00:00+09:00"));
+  const expectedRequests = [FEED, ...links.slice(0, 32)];
+  const human = await run(t, ["--quiet"], responses);
+  assert.equal(human.status, 0, human.errors);
+  assert.deepEqual(human.urls, expectedRequests);
+  assert.match(human.output, /例川上流部（予報区域コード 890000000100）: レベル３氾濫警報（レベル3）/);
+  assert.match(human.output, /指定河川洪水予報の確認: 32\/33件、未取得 1件/);
+  assert.match(human.output, /取得上限のため未確認の電文があります（確認は不完全です）/);
+  assert.match(human.output, /24時間以上前の電文。現在の状態とは限りません/);
+  assert.doesNotMatch(human.output, /氾濫警報なし・安全とは言えません。最新状況は未確認/);
+
+  const json = await run(t, ["--json"], responses);
+  assert.equal(json.status, 0, json.errors);
+  assert.deepEqual(json.urls, expectedRequests);
+  const parsed = JSON.parse(json.output);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.data.matchingEntries, 33);
+  assert.equal(parsed.data.fetched, 32);
+  assert.equal(parsed.data.uncheckedEntries, 1);
+  assert.equal(parsed.data.incomplete, true);
+  assert.equal(parsed.data.staleOnly, true);
+  assert.equal(parsed.data.currentStates[0].stale, true);
+  assert.match(parsed.data.interpretation, /安全.*意味しません/);
+  assert.ok(parsed.source.url);
+  assert.ok(parsed.disclaimer);
+});

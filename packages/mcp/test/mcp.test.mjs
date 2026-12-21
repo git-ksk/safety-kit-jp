@@ -1,8 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { getRiverFloodForecasts, getTsunami } from "@safety-kit-jp/core";
 import { DISCLAIMER, TOOLS, handleMessage } from "../dist/index.js";
 import { encodeStdioReply, encodeStdioFrameReply, readStdioFrames, MAX_STDIO_FRAME_BYTES } from "../dist/stdio.js";
 
@@ -1588,5 +1590,130 @@ test("Q-05 slice 4: every MCP tool propagates its own failed dependency Result",
     const out = res.result.structuredContent;
     assert.deepEqual(out, expected, name);
     assert.deepEqual(JSON.parse(res.result.content[0].text), expected, name);
+  }
+});
+
+test("get_river_flood_forecasts keeps stale and incomplete visible together (Q-05 slice 6)", async () => {
+  // Use the real core result so matching/fetched counts and bulletin
+  // details stay consistent. A mocked feed repeats the archived bulletin
+  // at distinct URLs, so 33 matches leave one outside the fetch cap.
+  const feedUrl = "https://www.data.jma.go.jp/developer/xml/feed/extra_l.xml";
+  const links = Array.from({ length: 33 }, (_, i) =>
+    `https://www.data.jma.go.jp/developer/xml/data/20261021091533_${i}_VXKO55_050000.xml`);
+  const entries = links.map((href) =>
+    `<entry><title>指定河川洪水予報</title><updated>2026-10-21T09:15:33Z</updated><link href="${href}"/></entry>`,
+  ).join("");
+  const feed = `<feed xmlns="http://www.w3.org/2005/Atom">${entries}</feed>`;
+  const xml = readFileSync(new URL(
+    "../../core/test/fixtures/river-vxko55-20261021-level4.xml", import.meta.url,
+  ), "utf8");
+  const requests = [];
+  const fetchFn = async (url) => {
+    requests.push(url);
+    if (url === feedUrl) return new Response(feed);
+    assert.ok(links.includes(url), url);
+    return new Response(xml);
+  };
+  const res = await handleMessage(
+    req(63, "tools/call", { name: "get_river_flood_forecasts", arguments: {} }),
+    { ...deps, getRiverFloodForecasts: (opts) => getRiverFloodForecasts({
+      ...opts, fetchFn, nowMs: Date.parse("2026-10-23T18:15:00+09:00"),
+    }) },
+  );
+  assert.deepEqual(requests, [feedUrl, ...links.slice(0, 32)]);
+  assert.notEqual(res.result.isError, true);
+  for (const out of [res.result.structuredContent, JSON.parse(res.result.content[0].text)]) {
+    assert.equal(out.ok, true);
+    assert.equal(out.data.incomplete, true);
+    assert.equal(out.data.uncheckedEntries, 1);
+    assert.equal(out.data.fetched, 32);
+    assert.equal(out.data.matchingEntries, 33);
+    assert.equal(out.data.staleOnly, true);
+    assert.equal(out.data.currentStates[0].stale, true);
+    assert.equal(out.data.currentStates[0].latest.issuedAt, "2026-10-21T18:15:00+09:00");
+    assert.equal(out.data.currentStates[0].latest.level, 4);
+    assert.match(out.data.interpretation, /古い電文しかないことは「氾濫警報なし」「安全」を意味しません/);
+    assert.equal(out.source.url, feedUrl);
+    assert.ok(out.disclaimer.includes("公式の緊急速報"));
+  }
+});
+
+test("get_tsunami keeps stale and expired forecasts in both representations (Q-05 slice 8)", async (t) => {
+  // Use the archived VTSE41 forecasting bulletin and the real core
+  // decoder/expiry calculation. Only transport and the clock are mocked.
+  const feedUrl = "https://www.data.jma.go.jp/developer/xml/feed/eqvol_l.xml";
+  const url = "https://www.data.jma.go.jp/developer/xml/data/20261218130055_0_VTSE41_010000.xml";
+  const xml = readFileSync(new URL(
+    "../../core/test/fixtures/tsunami-vtse41-20261218-forecast.xml", import.meta.url,
+  ), "utf8");
+  const feed = '<feed xmlns="http://www.w3.org/2005/Atom"><entry>' +
+    '<title>津波予報</title><updated>2026-12-18T13:00:55Z</updated>' +
+    '<link href="' + url + '"/></entry></feed>';
+  const requests = [];
+  const fetchFn = async (requestUrl) => {
+    requests.push(requestUrl);
+    if (requestUrl === feedUrl) return new Response(feed);
+    assert.equal(requestUrl, url);
+    return new Response(xml);
+  };
+  t.mock.method(Date, "now", () => Date.parse("2026-12-20T00:00:00+09:00"));
+  const res = await handleMessage(
+    req(64, "tools/call", { name: "get_tsunami", arguments: {} }),
+    { ...deps, getTsunami: (opts) => getTsunami({ ...opts, feedUrl, fetchFn }) },
+  );
+  assert.deepEqual(requests, [feedUrl, url]);
+  assert.equal(res.result.isError, false);
+  for (const out of [res.result.structuredContent, JSON.parse(res.result.content[0].text)]) {
+    assert.equal(out.ok, true);
+    assert.equal(out.data.state, "forecast-only");
+    assert.equal(out.data.stale, true);
+    assert.equal(out.data.expired, true);
+    assert.equal(out.data.bulletin.reportDateTime, "2026-12-18T22:00:00+09:00");
+    assert.equal(out.data.bulletin.validDateTime, "2026-12-19T11:00:00+09:00");
+    assert.equal(out.source.url, url);
+    assert.equal(out.disclaimer, DISCLAIMER);
+  }
+});
+
+test("get_typhoons distinguishes stale-only from mixed results under limit (Q-05 slice 10)", async () => {
+  // A core result is stale only when no newer bulletin is in typhoons.
+  // Model both possible results at 09:30 JST: the stale list and the
+  // unchecked slot must survive independently of the newer-list limit.
+  const base = await deps.getTyphoons({});
+  const sourceAtObservation = {
+    ...base.source, retrievedAt: "2026-12-10T00:30:00.000Z",
+  };
+  const newer = base.data.typhoons.slice(0, 2).map((item) => ({ ...item, stale: false }));
+  const cases = [
+    { typhoons: [], stale: true, activeCount: 0, endedCount: 0, kept: [], truncated: false },
+    { typhoons: newer, stale: false, activeCount: 1, endedCount: 1,
+      kept: ["TC2602"], truncated: true },
+  ];
+  for (const { typhoons, stale, activeCount, endedCount, kept, truncated } of cases) {
+    const result = {
+      ...base,
+      source: sourceAtObservation,
+      data: { ...base.data, typhoons, stale, activeCount, endedCount },
+    };
+    const res = await handleMessage(
+      req(65, "tools/call", { name: "get_typhoons", arguments: { limit: 1 } }),
+      { ...deps, getTyphoons: async () => result },
+    );
+    assert.equal(res.result.isError, false);
+    for (const out of [res.result.structuredContent, JSON.parse(res.result.content[0].text)]) {
+      assert.equal(out.ok, true);
+      assert.equal(out.data.state, "bulletins-in-feed");
+      assert.equal(out.data.stale, stale);
+      assert.deepEqual(out.data.typhoons.map(({ eventId }) => eventId), kept);
+      assert.deepEqual(out.data.staleBulletins, [
+        { eventId: "TC2604", reportDateTime: "2026-12-09T21:00:00+09:00", ended: false },
+      ]);
+      assert.deepEqual(out.data.feedCoverage.uncheckedSlots, ["VPTW62"]);
+      assert.equal(out.data.totalCount, typhoons.length);
+      assert.equal(out.data.truncated, truncated);
+      assert.equal(out.data.truncatedCount, truncated ? 1 : 0);
+      assert.deepEqual(out.source, sourceAtObservation);
+      assert.ok(out.disclaimer.includes("公式の緊急速報"));
+    }
   }
 });
