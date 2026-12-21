@@ -78,3 +78,60 @@ test("CLI distinguishes past nonannouncements from hours not evaluated", async t
   }
   assert.equal(fetch.mock.callCount(), 2);
 });
+
+test("heat-alert archive CLI keeps mixed past flags together in human and JSON (Q-05 slice 27)", async t => {
+  // Success: a historical snapshot never reads as current, and every
+  // flag category present on each target day survives both surfaces.
+  // Counterexample: dropping one category (e.g. outside-hours) or the
+  // not-current disclaimer breaks the counts / matches below.
+  const log = t.mock.method(console, "log", () => {});
+  const header = "府県予報区,都府県・振興局表示番号,都府県・振興局表示番号サブ,府県予報区等コード,都道府県名,都道府県コード,TargetDate1フラグ,TargetDate2フラグ,日最高WBGT（10:00）,日最高WBGT（17:00）,日最高WBGT（5:00）";
+  const meta = {
+    Title: "熱中症特別警戒情報・熱中症警戒情報", Encoding: "UTF-8", TimeZone: "+09:00",
+    CreateDate: "2026/08/29", CreateTime: "04:30:00", PublishingOffice: "環境省",
+    ReportDate: "2026/08/29", ReportTime: "05:00:00", TargetDate1: "2026/08/29",
+    TargetTime1: "05:00:00", DurationTime1: "19:00:00", TargetDate2: "2026/08/30",
+    TargetTime2: "00:00:00", DurationTime2: "24:00:00", BriefComment1: "",
+    BriefComment2: "", KeyMessage1: "", KeyMessage2: "", KeyMessage3: "",
+    FlagExplanation: "", Status: "通常", InternalFlag: "",
+  };
+  const dayOne = ["1", "3", "2", "0", "9"];
+  const dayTwo = ["9", "0", "2", "3", "1"];
+  const archive = [
+    ...Object.entries(meta).map(([key, value]) => [key, value, ...Array(9).fill("")].join(",")),
+    header,
+    ...Array.from({ length: 58 }, (_, i) =>
+      `架空区域${i},11,0,${420000 + i},架空県,${String(i % 47 + 1).padStart(2, "0")},${dayOne[i % 5]},${dayTwo[i % 5]},,,`),
+  ].join("\n");
+  const fetch = t.mock.method(globalThis, "fetch", async () => new Response(archive));
+  const args = ["heat-alert-archive", "--date", "2026/08/29", "--hour", "05"];
+  assert.equal(await main(args), 0);
+  const human = log.mock.calls.map(call => String(call.arguments[0])).join("\n");
+  assert.match(human, /熱中症アラートの過去配信: 2026-08-29T05:00:00\+09:00 \/ 対象日 2026-08-29・2026-08-30/);
+  assert.match(human, /2026-08-29: 発表 12行、特別警戒の発表 12行、特別警戒の評価中 12行、非発表 11行、発表時間外 11行（配信ファイル 58行）/);
+  assert.match(human, /2026-08-30: 発表 11行、特別警戒の発表 11行、特別警戒の評価中 12行、非発表 12行、発表時間外 12行（配信ファイル 58行）/);
+  assert.match(human, /現在の発表状況や安全を示しません/);
+  log.mock.resetCalls();
+  assert.equal(await main([...args, "--json"]), 0);
+  const report = JSON.parse(log.mock.calls[0].arguments[0]);
+  assert.equal(report.ok, true);
+  assert.equal(report.data.kind, "historical-snapshot");
+  assert.equal(report.data.reportAt, "2026-08-29T05:00:00+09:00");
+  assert.deepEqual(report.data.targetDates, ["2026-08-29", "2026-08-30"]);
+  assert.equal(report.data.rows.length, 58);
+  const count = (key, value) => report.data.rows.filter(row => row[key] === value).length;
+  for (const [key, expected] of [
+    ["dayOne", [12, 12, 12, 11, 11]],
+    ["dayTwo", [11, 11, 12, 12, 12]],
+  ]) {
+    assert.deepEqual(
+      ["heat-alert-announced", "special-alert-announced", "special-alert-assessment",
+       "no-announcement-in-snapshot", "outside-announcement-hours"].map(v => count(key, v)),
+      expected, key);
+  }
+  assert.match(report.data.disclaimer, /現在の発表状況や安全を示しません/);
+  assert.match(report.data.sourceUrl, /alert_20260829_05\.csv$/);
+  assert.equal(report.source.publishedAt, report.data.reportAt);
+  assert.notEqual(report.source.retrievedAt, report.data.reportAt);
+  assert.equal(fetch.mock.callCount(), 2);
+});
