@@ -64,6 +64,7 @@ const SURFACE = {
       "ok",
       "parseJsonStrict",
       "quakeForDisplay",
+      "quakesFreshness",
       "resolveForecastAreaQuery",
       "resolveMunicipalityQuery",
       "resolveShelterConditions",

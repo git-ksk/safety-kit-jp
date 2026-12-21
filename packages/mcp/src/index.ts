@@ -10,6 +10,7 @@ import {
   getHazardAt,
   getQuakes,
   quakeForDisplay,
+  quakesFreshness,
   getSeismicHazard,
   getTsunami,
   getTyphoons,
@@ -202,6 +203,54 @@ export const RESULT_OUTPUT_SCHEMA = {
   ],
 } as const;
 
+const QUAKES_OUTPUT_SCHEMA = {
+  ...RESULT_OUTPUT_SCHEMA,
+  properties: {
+    ...RESULT_OUTPUT_SCHEMA.properties,
+    quakesFreshness: {
+      type: "object",
+      properties: {
+        newestQuakeTime: { type: ["string", "null"] },
+        retrievedAt: { type: "string" },
+        freshness: { enum: ["known", "unknown"] },
+        freshnessUnknownReason: {
+          enum: ["no-quakes", "invalid-quake-time", "invalid-retrieved-at", "future-quake-time"],
+        },
+        ageAtRetrievalMinutes: { type: ["integer", "null"], minimum: 0 },
+        stale: { type: ["boolean", "null"] },
+      },
+      required: ["newestQuakeTime", "retrievedAt", "freshness", "ageAtRetrievalMinutes", "stale"],
+      additionalProperties: false,
+      anyOf: [
+        {
+          properties: {
+            freshness: { const: "known" },
+            newestQuakeTime: { type: "string" },
+            ageAtRetrievalMinutes: { type: "integer" },
+            stale: { type: "boolean" },
+          },
+          not: { required: ["freshnessUnknownReason"] },
+        },
+        {
+          properties: {
+            freshness: { const: "unknown" },
+            ageAtRetrievalMinutes: { type: "null" },
+            stale: { type: "null" },
+          },
+          required: ["freshnessUnknownReason"],
+        },
+      ],
+    },
+  },
+  anyOf: [
+    { ...RESULT_OUTPUT_SCHEMA.anyOf[0], required: ["data", "source", "quakesFreshness"] },
+    {
+      ...RESULT_OUTPUT_SCHEMA.anyOf[1],
+      not: { anyOf: [{ required: ["data"] }, { required: ["quakesFreshness"] }] },
+    },
+  ],
+} as const;
+
 export const TOOLS = [
   {
     name: "search_shelters",
@@ -329,6 +378,9 @@ export const TOOLS = [
       "tsunami は報告時点の国内への津波区分（None=心配なし/Unknown=不明/Checking=確認中/NonEffective=若干の海面変動/Watch=津波注意報/Warning=津波予報あり・種類不明）です。" +
       "Warning だけでは警報・注意報の種類や対象沿岸は分かりません。tsunami が無い場合は不明であり、津波なしではありません。" +
       "foreignTsunami は報告時点の海外での津波区分（None=心配なし/Unknown=不明/Checking=確認中/NonEffectiveNearby=震源近傍で小さな津波の可能性・被害の心配なし/WarningNearby=震源近傍で津波の可能性/WarningPacific=太平洋で津波の可能性/WarningPacificWide=太平洋の広域で津波の可能性/WarningIndian=インド洋で津波の可能性/WarningIndianWide=インド洋の広域で津波の可能性/Potential=この規模では一般に津波の可能性）で、国内区分とは独立です。" +
+      "quakesFreshness は取得・絞り込み後の一覧で最も新しい地震の発生時刻を基にし、stale=true は発生から24時間を超えたことを示します。" +
+      "報告の発表・訂正時刻、最近地震がないこと、現在の状況を示すものではありません。" +
+      "freshness=unknown の場合は最新状況を未確認として扱ってください。" +
       "foreignTsunami が無い場合も不明であり、海外で津波なしではありません。現在の状況は判定せず、現在の国内津波情報は get_tsunami を確認してください。depthKm=0 は「ごく浅い」を表します。lat/lon が両方そろわなければ震源位置は不明です。" +
       "出典：P2P地震情報。",
     inputSchema: {
@@ -339,7 +391,7 @@ export const TOOLS = [
       },
       additionalProperties: false,
     },
-    outputSchema: RESULT_OUTPUT_SCHEMA,
+    outputSchema: QUAKES_OUTPUT_SCHEMA,
     annotations: { readOnlyHint: true, openWorldHint: true },
   },
   {
@@ -1014,7 +1066,20 @@ async function callTool(
     const limit = numArg(args, "limit", { integer: true, min: 1, max: 100 });
     if ("error" in limit) return toolError("invalid-input", limit.error);
     const res = await deps.getQuakes({ minScale: minScale.value, limit: limit.value });
-    return resultToTool(res.ok ? { ...res, data: res.data.map(quakeForDisplay) } : res);
+    if (!res.ok) return resultToTool(res);
+    const displayQuakes = res.data.map(quakeForDisplay);
+    // resultToTool would strip the additive freshness field, so build
+    // the same envelope explicitly (ok/data/source/disclaimer unchanged).
+    return toolResult(
+      {
+        ok: true,
+        data: displayQuakes,
+        source: res.source,
+        disclaimer: DISCLAIMER,
+        quakesFreshness: quakesFreshness(displayQuakes, res.source.retrievedAt),
+      },
+      false,
+    );
   }
 
   if (name === "get_tsunami") {

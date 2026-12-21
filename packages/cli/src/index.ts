@@ -23,6 +23,7 @@ import {
   getHazardAt,
   getQuakes,
   quakeForDisplay,
+  quakesFreshness,
   getSeismicHazard,
   getTsunami,
   getTyphoons,
@@ -1897,8 +1898,25 @@ export async function main(
     });
     if (!res.ok) return failResult(res, json, quiet);
     const displayQuakes = res.data.map(quakeForDisplay);
-    if (json) return emitJsonResult({ ...res, data: displayQuakes });
+    const freshness = quakesFreshness(displayQuakes, res.source.retrievedAt);
+    if (json) {
+      printJson({ ...res, data: displayQuakes, quakesFreshness: freshness });
+      return 0;
+    }
     console.log(`最近の地震情報: ${displayQuakes.length}報`);
+    if (freshness.stale) {
+      console.log(
+        "⚠ この一覧で最も新しい地震も発生から24時間を超えています（鮮度注意）。" +
+          "報告の発表・訂正時刻、最近地震がないことや現在の状況を示すものではありません。",
+      );
+    } else if (displayQuakes.length === 0) {
+      console.log("※取得・絞り込み範囲では0件です。最新状況は未確認です。");
+    } else if (freshness.freshness === "unknown") {
+      console.log(
+        "※地震報告の時刻から鮮度を判定できません。" +
+          "最新状況は未確認として扱ってください。",
+      );
+    }
     const issueLabels: Record<string, string> = {
       ScalePrompt: "震度速報",
       Destination: "震源に関する情報",
