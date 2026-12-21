@@ -127,12 +127,12 @@ test("saved offline data and shell cannot be overwritten by ordinary HTTP 200 or
   const shellUrl = absolute("app.js");
   sw.entries(DATA_CACHE).set(dataUrl, new Response(good));
   sw.entries(SHELL_CACHE).set(shellUrl, new Response("previous working JS"));
-  sw.entries(SHELL_CACHE).set(scope, new Response("<html>working shell</html>"));
+  sw.entries(SHELL_CACHE).set(scope, new Response('<!doctype html><button id="search"></button><script type="module" src="app.js"></script>'));
   const get = (url, options = {}) => sw.event("fetch", { request: new Request(url, options) });
 
   assert.equal(await (await get(dataUrl)).text(), good);
   assert.equal(await (await get(shellUrl)).text(), "previous working JS");
-  assert.equal(await (await get(scope)).text(), "<html>working shell</html>");
+  assert.equal(await (await get(scope)).text(), '<!doctype html><button id="search"></button><script type="module" src="app.js"></script>');
   assert.deepEqual(requested, []);
 
   const freshUrl = dataUrl + "?safety-kit-refresh=test";
@@ -179,7 +179,7 @@ test("interrupted shell upgrade neither rewrites the installed shell nor removes
   assert.notEqual(SHELL_CACHE, previous);
   const network = async (url) => shellResponse(url, null);
   const failed = boot(network, { failPut: absolute("logic.js") });
-  const offlinePage = '<!doctype html><button id="search">old</button>';
+  const offlinePage = '<!doctype html><button id="search">old</button><script type="module" src="app.js"></script>';
   failed.entries(previous).set(scope, new Response(offlinePage));
   failed.entries(previous).set(absolute("app.js"), new Response("old app JS"));
   failed.entries(previous).set(absolute("logic.js"), new Response("old logic JS"));
@@ -356,7 +356,7 @@ test("manifest rejection leaves v50 and saved data; a valid nested manifest can 
   };
 
   const failed = boot(shell('{"start_url":".","start_url":"./"}'));
-  failed.entries(previous).set(scope, new Response("old offline page"));
+  failed.entries(previous).set(scope, new Response('<!doctype html><button id="search"></button><script type="module" src="app.js"></script>'));
   failed.entries(DATA_CACHE).set(saved, new Response('{"saved":true}'));
   const old = boot(async () => { throw new Error("offline"); }, {
     storage: failed.storage,
@@ -366,7 +366,7 @@ test("manifest rejection leaves v50 and saved data; a valid nested manifest can 
   await assert.rejects(failed.event("install"), /Invalid app manifest/);
   assert.equal(failed.skipped(), 0);
   assert.deepEqual(failed.writes, []);
-  assert.equal(await (await get(old, scope)).text(), "old offline page");
+  assert.equal(await (await get(old, scope)).text(), '<!doctype html><button id="search"></button><script type="module" src="app.js"></script>');
   assert.equal(await (await get(old, saved)).text(), '{"saved":true}');
 
   const next = boot(shell(good), { storage: failed.storage });
@@ -423,7 +423,7 @@ test("persistent write and cleanup failure expose no mixed version to the active
     failDelete: SHELL_CACHE,
   });
   const saved = absolute("data/14.json");
-  next.entries(prior).set(scope, new Response("old page"));
+  next.entries(prior).set(scope, new Response('<!doctype html><button id="search"></button><script type="module" src="app.js"></script>'));
   next.entries(prior).set(absolute("app.js"), new Response("old app JS"));
   next.entries(DATA_CACHE).set(saved, new Response('{"saved":true}'));
   const old = boot(async () => { throw new Error("offline"); }, {
@@ -435,7 +435,7 @@ test("persistent write and cleanup failure expose no mixed version to the active
   await blocked; // Distinct candidate is partly written, old still serves coherent bytes.
   try {
     assert.equal(next.entries(SHELL_CACHE).size, 1);
-    assert.equal(await (await get(scope)).text(), "old page");
+    assert.equal(await (await get(scope)).text(), '<!doctype html><button id="search"></button><script type="module" src="app.js"></script>');
     assert.equal(await (await get(absolute("app.js"))).text(), "old app JS");
   } finally {
     proceed();
@@ -443,7 +443,7 @@ test("persistent write and cleanup failure expose no mixed version to the active
   await rejected;
   assert.equal(next.skipped(), 0);
   assert.equal(await (await get(saved)).text(), '{"saved":true}');
-  assert.equal(await (await get(scope)).text(), "old page");
+  assert.equal(await (await get(scope)).text(), '<!doctype html><button id="search"></button><script type="module" src="app.js"></script>');
   const retry = boot(network, { storage: next.storage });
   await assert.rejects(retry.event("install"), /cache already exists/);
   assert.deepEqual(retry.writes, []);
@@ -695,4 +695,44 @@ test("saved data stream fails after the worker reads a chunk; network copy or it
     { request: new Request(manifestUrl) })).text(), '{"manifest":true}');
   assert.deepEqual(oversized.writes, []);
   assert.ok(oversized.entries(DATA_CACHE).has(manifestUrl));
+});
+
+test("saved shell body emptied or replaced after install is not served; validated network copy or its error stands", async () => {
+  const networkError = new Error("network offline");
+  const cases = [
+    ["app.js", ""],
+    ["app.js", "<html>hosting error</html>"],
+    ["style.css", "<html>hosting error</html>"],
+    ["index.html", "<html>hosting error</html>"],
+    ["manifest.webmanifest", "{}"],
+    ["icons/icon-192.png", ""],
+  ];
+  for (const [file, body] of cases) {
+    const url = absolute(file);
+    const online = boot(async (requestUrl) => shellResponse(requestUrl, null));
+    online.entries(SHELL_CACHE).set(url, new Response(body));
+    const served = await online.event("fetch", { request: new Request(url) });
+    assert.notEqual(await served.text(), body, file);
+    assert.deepEqual(online.writes, []);
+    // The replaced entry is left in place, not deleted or rewritten.
+    assert.equal(await online.entries(SHELL_CACHE).get(url).clone().text(), body);
+
+    const offline = boot(async () => { throw networkError; });
+    offline.entries(SHELL_CACHE).set(url, new Response(body));
+    await assert.rejects(
+      offline.event("fetch", { request: new Request(url) }),
+      (error) => error === networkError, file);
+    assert.deepEqual(offline.writes, []);
+    assert.equal(await offline.entries(SHELL_CACHE).get(url).clone().text(), body);
+  }
+
+  // A healthy saved shell is still served without touching the
+  // network, exactly as before.
+  let fetches = 0;
+  const healthy = boot(async () => { fetches++; throw networkError; });
+  healthy.entries(SHELL_CACHE).set(absolute("app.js"),
+    new Response("const good = true;"));
+  assert.equal(await (await healthy.event("fetch",
+    { request: new Request(absolute("app.js")) })).text(), "const good = true;");
+  assert.equal(fetches, 0);
 });

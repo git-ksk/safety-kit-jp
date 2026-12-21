@@ -9,7 +9,7 @@
 const CACHE_PREFIX = "safety-kit-jp-";
 // Every changed shell needs a new version. An older worker may still
 // be serving the cache for its own version during install.
-const SHELL_CACHE = "safety-kit-jp-shell-v80";
+const SHELL_CACHE = "safety-kit-jp-shell-v81";
 const DATA_CACHE = "safety-kit-jp-data-v1";
 
 const SHELL_FILES = [
@@ -182,6 +182,44 @@ function responseFromBytes(response, bytes) {
   });
 }
 
+/**
+ * Body checks shared by install and by serving the saved shell: a
+ * saved entry that was emptied or replaced after install (readable
+ * to the end, but no longer the shell) must fail here so the
+ * caller falls back to the validated network copy instead of
+ * handing the page a broken app. Headers are not rechecked for
+ * saved entries; only the worker writes this cache, from
+ * responses whose headers install already validated.
+ */
+function validateShellBody(pathname, bytes) {
+  if (bytes.byteLength === 0) {
+    throw new Error("Invalid app shell body: " + pathname);
+  }
+  if (pathname.endsWith(".js") || pathname.endsWith(".css")) {
+    const body = new TextDecoder().decode(bytes).trimStart();
+    if (!body || body.startsWith("<")) throw new Error("Invalid app shell body: " + pathname);
+  } else if (pathname.endsWith(".webmanifest")) {
+    let manifest;
+    try {
+      manifest = parseJsonStrict(new TextDecoder().decode(bytes));
+    } catch {
+      throw new Error("Invalid app manifest: " + pathname);
+    }
+    if (!manifest || typeof manifest.start_url !== "string") {
+      throw new Error("Invalid app manifest: " + pathname);
+    }
+  } else if (!pathname.endsWith(".svg") && !pathname.endsWith(".png")) {
+    const html = new TextDecoder().decode(bytes);
+    // Our own entry point has a search control and loads the app module.
+    // An HTTP-200 hosting error page must not activate a new shell,
+    // and a saved copy replaced by one must not be served either.
+    if (!/<button\s[^>]*\bid=["']search["']/i.test(html) ||
+        !/<script\s[^>]*\btype=["']module["'][^>]*\bsrc=["'](?:\.\/)?app\.js["']/i.test(html)) {
+      throw new Error("Invalid app entry page: " + pathname);
+    }
+  }
+}
+
 /** Check before storing any part of the new version. */
 async function readShell(url) {
   const response = await fetch(url, { cache: "no-store", redirect: "error" });
@@ -200,28 +238,7 @@ async function readShell(url) {
     throw new Error("Invalid app shell response: " + pathname);
   }
   const bytes = await readBoundedShellBytes(response, pathname);
-  if (pathname.endsWith(".js") || pathname.endsWith(".css")) {
-    const body = new TextDecoder().decode(bytes).trimStart();
-    if (!body || body.startsWith("<")) throw new Error("Invalid app shell body: " + pathname);
-  } else if (expected.test("text/html")) {
-    const html = new TextDecoder().decode(bytes);
-    // Our own entry point has a search control and loads the app module.
-    // An HTTP-200 hosting error page must not activate a new shell.
-    if (!/<button\s[^>]*\bid=["']search["']/i.test(html) ||
-        !/<script\s[^>]*\btype=["']module["'][^>]*\bsrc=["'](?:\.\/)?app\.js["']/i.test(html)) {
-      throw new Error("Invalid app entry page: " + pathname);
-    }
-  } else if (pathname.endsWith(".webmanifest")) {
-    let manifest;
-    try {
-      manifest = parseJsonStrict(new TextDecoder().decode(bytes));
-    } catch {
-      throw new Error("Invalid app manifest: " + pathname);
-    }
-    if (!manifest || typeof manifest.start_url !== "string") {
-      throw new Error("Invalid app manifest: " + pathname);
-    }
-  }
+  validateShellBody(pathname, bytes);
   return responseFromBytes(response, bytes);
 }
 
@@ -308,9 +325,11 @@ async function serveShell(url) {
   const cached = await matchSaved(url, SHELL_CACHE);
   if (cached) {
     try {
-      const bytes = await readBoundedShellBytes(cached, new URL(url).pathname);
+      const pathname = new URL(url).pathname;
+      const bytes = await readBoundedShellBytes(cached, pathname);
+      validateShellBody(pathname, bytes);
       return responseFromBytes(cached, bytes);
-    } catch { /* unreadable saved shell: fall through to the network */ }
+    } catch { /* unreadable or replaced saved shell: use the network */ }
   }
   return readShell(url);
 }
