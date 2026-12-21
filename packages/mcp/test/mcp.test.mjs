@@ -1519,6 +1519,39 @@ test("get_quakes omits unsafe names from both MCP representations only", async (
   assert.equal(quakes[0].hypocenterName, "相模湾\n沖");
 });
 
+test("get_quakes keeps stale list and unknown tsunami in both MCP representations (Q-05 slice 22)", async () => {
+  // source.retrievedAt is 2026-12-08T00:00:00Z (09:00 JST); the newest
+  // report is 49 hours older. Neither representation may drop the
+  // freshness caveat or the unknown-tsunami disclosure, and a fresh
+  // list (counterexample) must not be flagged stale.
+  const old = [
+    { time: "2026/12/06 08:00:00", maxScale: 45, maxScaleLabel: "震度5弱" },
+    { time: "2026/12/06 07:00:00", maxScale: 30, maxScaleLabel: "震度3", tsunami: "None" },
+  ];
+  const res = await handleMessage(
+    req(100, "tools/call", { name: "get_quakes", arguments: {} }),
+    { ...deps, getQuakes: async () => ({ ok: true, data: old, source }) },
+  );
+  assert.equal(res.result.isError, false);
+  const structured = res.result.structuredContent;
+  assert.deepEqual(JSON.parse(res.result.content[0].text), structured);
+  assert.equal(structured.quakesFreshness.newestQuakeTime, "2026/12/06 08:00:00");
+  assert.equal(structured.quakesFreshness.freshness, "known");
+  assert.equal(structured.quakesFreshness.stale, true);
+  assert.equal(structured.quakesFreshness.ageAtRetrievalMinutes, 49 * 60);
+  assert.equal(Object.hasOwn(structured.data[0], "tsunami"), false);
+  assert.equal(structured.disclaimer, DISCLAIMER);
+  const fresh = await handleMessage(
+    req(101, "tools/call", { name: "get_quakes", arguments: {} }),
+    { ...deps, getQuakes: async () => ({
+      ok: true,
+      data: [{ time: "2026/12/08 08:00:00", maxScale: 30, maxScaleLabel: "震度3", tsunami: "None" }],
+      source,
+    }) },
+  );
+  assert.equal(fresh.result.structuredContent.quakesFreshness.stale, false);
+});
+
 // Q-05 slice 4: exercise the public tool handling of a failed dependency
 // Result, not the underlying HTTP client. The coordinate-based shelter
 // tool uses local bundled data; only the other 14 tools have network

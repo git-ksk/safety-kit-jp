@@ -329,6 +329,9 @@ export const TOOLS = [
       "tsunami は報告時点の国内への津波区分（None=心配なし/Unknown=不明/Checking=確認中/NonEffective=若干の海面変動/Watch=津波注意報/Warning=津波予報あり・種類不明）です。" +
       "Warning だけでは警報・注意報の種類や対象沿岸は分かりません。tsunami が無い場合は不明であり、津波なしではありません。" +
       "foreignTsunami は報告時点の海外での津波区分（None=心配なし/Unknown=不明/Checking=確認中/NonEffectiveNearby=震源近傍で小さな津波の可能性・被害の心配なし/WarningNearby=震源近傍で津波の可能性/WarningPacific=太平洋で津波の可能性/WarningPacificWide=太平洋の広域で津波の可能性/WarningIndian=インド洋で津波の可能性/WarningIndianWide=インド洋の広域で津波の可能性/Potential=この規模では一般に津波の可能性）で、国内区分とは独立です。" +
+      "quakesFreshness は取得一覧の鮮度で、stale=true は最新報告でも発生から24時間超を意味します（鮮度注意）。" +
+      "取得一覧に新しい報告がないだけで、最近地震がないことや現在の状況を示すものではありません。" +
+      "freshness=unknown の場合は最新状況を未確認として扱ってください。" +
       "foreignTsunami が無い場合も不明であり、海外で津波なしではありません。現在の状況は判定せず、現在の国内津波情報は get_tsunami を確認してください。depthKm=0 は「ごく浅い」を表します。lat/lon が両方そろわなければ震源位置は不明です。" +
       "出典：P2P地震情報。",
     inputSchema: {
@@ -706,6 +709,65 @@ function toolError(
   );
 }
 
+/**
+ * Freshness of the retrieved quake list for `get_quakes` (Q-05 slice 22;
+ * same contract as the CLI `quakes` field from slice 21 -- keep in sync).
+ * Quake occurrence times are JST wall times ("YYYY/MM/DD HH:MM:SS",
+ * already calendar-validated by core); retrievedAt is UTC ISO. The
+ * newest report being old does not prove upstream is stalled -- a
+ * quiet period or a --min-scale filter looks the same -- so stale
+ * only caveats that the retrieved list holds no newer report, never
+ * that no recent quake happened. An unparseable or future newest
+ * time is freshness unknown, never fresh.
+ */
+function quakesFreshness(
+  quakes: { time: string }[],
+  retrievedAt: string,
+): {
+  newestQuakeTime: string | null;
+  retrievedAt: string;
+  freshness: "known" | "unknown";
+  freshnessUnknownReason?:
+    | "no-quakes"
+    | "invalid-quake-time"
+    | "invalid-retrieved-at"
+    | "future-quake-time";
+  ageAtRetrievalMinutes: number | null;
+  stale: boolean | null;
+} {
+  const retrievedMs = Date.parse(retrievedAt);
+  const unknown = (
+    reason: "no-quakes" | "invalid-quake-time" | "invalid-retrieved-at" | "future-quake-time",
+    newestQuakeTime: string | null,
+  ) => ({
+    newestQuakeTime,
+    retrievedAt,
+    freshness: "unknown" as const,
+    freshnessUnknownReason: reason,
+    ageAtRetrievalMinutes: null,
+    stale: null,
+  });
+  if (!quakes.length) return unknown("no-quakes", null);
+  let newestMs = -Infinity;
+  let newestTime: string | null = null;
+  for (const q of quakes) {
+    const m = /^(\d{4})\/(\d{2})\/(\d{2}) (\d{2}):(\d{2}):(\d{2})$/.exec(q.time);
+    if (!m) return unknown("invalid-quake-time", null);
+    const ms = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4] - 9, +m[5], +m[6]);
+    if (ms > newestMs) { newestMs = ms; newestTime = q.time; }
+  }
+  if (!Number.isFinite(retrievedMs)) return unknown("invalid-retrieved-at", newestTime);
+  if (newestMs > retrievedMs) return unknown("future-quake-time", newestTime);
+  const ageMinutes = Math.floor((retrievedMs - newestMs) / 60000);
+  return {
+    newestQuakeTime: newestTime,
+    retrievedAt,
+    freshness: "known",
+    ageAtRetrievalMinutes: ageMinutes,
+    stale: ageMinutes > 24 * 60,
+  };
+}
+
 function resultToTool<T>(res: Result<T>): ToolResult {
   if (!res.ok)
     return toolError(res.error.kind, res.error.message, res.source, res.error.code);
@@ -1014,7 +1076,20 @@ async function callTool(
     const limit = numArg(args, "limit", { integer: true, min: 1, max: 100 });
     if ("error" in limit) return toolError("invalid-input", limit.error);
     const res = await deps.getQuakes({ minScale: minScale.value, limit: limit.value });
-    return resultToTool(res.ok ? { ...res, data: res.data.map(quakeForDisplay) } : res);
+    if (!res.ok) return resultToTool(res);
+    const displayQuakes = res.data.map(quakeForDisplay);
+    // resultToTool would strip the additive freshness field, so build
+    // the same envelope explicitly (ok/data/source/disclaimer unchanged).
+    return toolResult(
+      {
+        ok: true,
+        data: displayQuakes,
+        source: res.source,
+        disclaimer: DISCLAIMER,
+        quakesFreshness: quakesFreshness(displayQuakes, res.source.retrievedAt),
+      },
+      false,
+    );
   }
 
   if (name === "get_tsunami") {
