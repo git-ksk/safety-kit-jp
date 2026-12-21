@@ -70,11 +70,12 @@ test("volcano CLI keeps truncated history visible in human and JSON (Q-05 slice 
     ...links.slice(0, 4).map((link) => [link, fixture])]);
   const human = await run(t, ["--quiet"], network);
   assert.equal(human.status, 0, human.errors);
-  assert.equal(human.urls.length, 5); // feed + 4 sampled documents
+  assert.deepEqual(human.urls, [FEED, ...links.slice(0, 4)]);
   assert.match(human.output, /噴火警報・予報の配信履歴: 4\/5件、未取得 1件/);
   assert.match(human.output, /電文未掲載・未取得・市町村の記載なしは現在の警報の有無や安全を示しません/);
   const json = await run(t, ["--json"], network);
   assert.equal(json.status, 0, json.errors);
+  assert.deepEqual(json.urls, [FEED, ...links.slice(0, 4)]);
   const parsed = JSON.parse(json.output);
   assert.equal(parsed.ok, true);
   assert.equal(parsed.data.state, "bulletins-observed");

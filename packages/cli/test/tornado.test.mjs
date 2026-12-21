@@ -6,6 +6,7 @@ import { main } from "../dist/index.js";
 const url = "https://www.data.jma.go.jp/developer/xml";
 const feed = url + "/feed/extra_l.xml";
 const tornado = url + "/data/20261207202700_0_VPHW51_130000.xml";
+const fixtureNowMs = Date.parse("2026-12-21T14:00:00+09:00");
 const tornadoXml = `<Report xmlns="http://xml.kishou.go.jp/jmaxml1/">
   <Control><Title>竜巻注意情報（目撃情報付き）</Title><DateTime>2026-12-07T20:26:00Z</DateTime><Status>通常</Status><EditorialOffice>気象庁本庁</EditorialOffice><PublishingOffice>気象庁</PublishingOffice></Control>
   <Head xmlns="http://xml.kishou.go.jp/jmaxml1/informationBasis1/"><Title>東京都気象防災速報（竜巻注意）</Title><InfoKind>竜巻注意情報</InfoKind>
@@ -27,10 +28,16 @@ async function run(t, args, network) {
     if (body === undefined) throw new Error("unexpected offline request");
     return typeof body === "number" ? new Response("", { status: body }) : new Response(body);
   });
+  const now = t.mock.method(Date, "now", () => fixtureNowMs);
   try {
     const code = await main(args);
     return { code, text: output.join("\n"), errors: errors.join("\n"), requests };
-  } finally { log.mock.restore(); error.mock.restore(); fetch.mock.restore(); }
+  } finally {
+    now.mock.restore();
+    log.mock.restore();
+    error.mock.restore();
+    fetch.mock.restore();
+  }
 }
 
 test("tornado CLI distinguishes expiry and issuance area from a sighting", async (t) => {
@@ -55,13 +62,14 @@ test("tornado CLI keeps expired-only and unchecked visible together (Q-05 slice 
     ...links.slice(0, 8).map((link) => [link, tornadoXml])]);
   const human = await run(t, ["tornado", "--quiet"], network);
   assert.equal(human.code, 0, human.errors);
-  assert.equal(human.requests.length, 9); // feed + 8 capped fetches
+  assert.deepEqual(human.requests, [feed, ...links.slice(0, 8)]);
   assert.match(human.text, /竜巻関連の確認: 8\/9件、未取得 1件/);
   assert.equal((human.text.match(/期限経過/g) ?? []).length, 8);
   assert.doesNotMatch(human.text, /記載の期限内/);
   assert.match(human.text, /未掲載・未取得・期限切れは危険がないことを意味しません/);
   const json = await run(t, ["tornado", "--json"], network);
   assert.equal(json.code, 0, json.errors);
+  assert.deepEqual(json.requests, [feed, ...links.slice(0, 8)]);
   const parsed = JSON.parse(json.text);
   assert.equal(parsed.ok, true);
   assert.equal(parsed.data.state, "bulletins-in-feed");
