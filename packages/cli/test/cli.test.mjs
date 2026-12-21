@@ -1800,6 +1800,40 @@ test("tsunami prints grades, qualitative height verbatim, source, disclaimer", (
   assert.match(r.stdout, /公式の緊急速報.*代替ではありません/);
 });
 
+test("tsunami stale bulletin keeps its freshness caveat in text and JSON (Q-05 slice 7)", () => {
+  // The fixture bulletin was reported 2026-12-09T09:00+09:00. Two
+  // days later it is stale: the grades may still be shown, but never
+  // as the current state without the freshness caveat.
+  const stale = run(["tsunami"], {
+    scenario: "ok",
+    env: { SKJ_CLI_TEST_NOW: "2026-12-11T09:00:01+09:00" },
+  });
+  assert.equal(stale.status, 0, stale.stderr);
+  assert.match(stale.stdout, /宮城県: 大津波警報：発表/);
+  assert.match(stale.stdout, /この電文の発表時刻は24時間以上前です（鮮度注意）/);
+  assert.match(stale.stdout, /現在の状態とは限らない/);
+
+  const json = run(["tsunami", "--json"], {
+    scenario: "ok",
+    env: { SKJ_CLI_TEST_NOW: "2026-12-11T09:00:01+09:00" },
+  });
+  assert.equal(json.status, 0, json.stderr);
+  const parsed = JSON.parse(json.stdout);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.data.state, "active");
+  assert.equal(parsed.data.stale, true);
+  assert.ok(parsed.source.url);
+  assert.ok(parsed.disclaimer);
+
+  // Contrast: one hour after the report there is no stale caveat.
+  const fresh = run(["tsunami"], {
+    scenario: "ok",
+    env: { SKJ_CLI_TEST_NOW: "2026-12-09T10:00:00+09:00" },
+  });
+  assert.equal(fresh.status, 0, fresh.stderr);
+  assert.doesNotMatch(fresh.stdout, /鮮度注意/);
+});
+
 test("tsunami: 10m, over 10m and an unlabeled 10 must not share an upper bound", () => {
   const show = (scenario) => {
     const r = run(["tsunami", "--area", "宮城県"], { scenario });
