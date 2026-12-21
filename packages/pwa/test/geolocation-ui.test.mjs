@@ -447,7 +447,16 @@ async function setupShellStatusTest(state, { saveSucceeds = false } = {}) {
         return pending.reply;
       }
       if (state === "unknown") throw new Error("shell read blocked");
-      if (state === "saved") return new Response("shell fixture");
+      if (state === "saved") {
+        // Bodies must pass the same structural checks as a real
+        // saved shell (Q-03 slice 7), not just be present.
+        const body = path.endsWith(".webmanifest") ? '{"start_url":"./"}'
+          : path.endsWith(".js") || path.endsWith(".css") ? "/* shell */"
+          : path.endsWith(".svg") || path.endsWith(".png") ? "icon"
+          : '<!doctype html><button id="search"></button>' +
+            '<script type="module" src="app.js"></script>';
+        return new Response(body);
+      }
       return undefined;
     },
   } });
