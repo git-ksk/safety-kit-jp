@@ -2380,6 +2380,39 @@ test("geocode_address truncated XML is a parse tool error in both representation
   assert.ok(out.disclaimer.includes("公式の緊急速報"));
 });
 
+test("geocode_address upstream outage keeps http/network kinds distinct (Q-05 slice 42)", async () => {
+  // Success means: when the geocoding upstream itself is down,
+  // the real core fetch path surfaces an http tool error for an
+  // HTTP 503 and a network tool error for a connection failure
+  // -- distinct from not-found and parse failures, with no data
+  // and no invented coordinate in either representation.
+  const cases = [
+    ["http", async () => new Response("upstream down", { status: 503 })],
+    ["network", async () => { throw new Error("connection refused in test"); }],
+  ];
+  let id = 86;
+  for (const [kind, fetchFn] of cases) {
+    const res = JSON.parse(await encodeStdioReply(
+      JSON.stringify(req(id++, "tools/call", {
+        name: "geocode_address",
+        arguments: { address: "神奈川県横浜市西区高島二丁目16番" },
+      })),
+      (msg) => handleMessage(msg, {
+        ...deps,
+        geocodeAddress: (address) => geocodeAddress(address, { fetchFn }),
+      }),
+    ));
+    assert.equal(res.result.isError, true, kind);
+    const out = res.result.structuredContent;
+    assert.deepEqual(JSON.parse(res.result.content[0].text), out, kind);
+    assert.equal(out.ok, false, kind);
+    assert.equal(Object.hasOwn(out, "data"), false, kind);
+    assert.equal(out.error.kind, kind, kind);
+    assert.match(out.source.name, /CSISシンプルジオコーディング実験を利用/, kind);
+    assert.ok(out.disclaimer.includes("公式の緊急速報"), kind);
+  }
+});
+
 for (const sample of heatAlertArchiveCases) {
   test("get_heat_alert_archive keeps historical flags and times in both representations for " + sample.hour + " JST (Q-05 slice 28)", async t => {
     t.mock.timers.enable({ apis: ["Date"], now: Date.parse(archiveRetrievedAt) });
