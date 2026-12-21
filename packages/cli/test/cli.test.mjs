@@ -1273,6 +1273,55 @@ test("seismic no-data exits 1 as unknown, never 0%, with source", () => {
   assert.doesNotMatch(r.stdout, /となる確率: 0%/);
 });
 
+test("partial elevation/seismic data fails closed in text and JSON (Q-05 slice 29)", () => {
+  // A numeric elevation without provenance and three bands without the
+  // fourth must not appear as complete answers.
+  const cases = [
+    {
+      command: "elevation",
+      message: "GSI elevation response had no hsrc",
+      source: "国土地理院（標高API・試験公開）",
+      url: "https://cyberjapandata2.gsi.go.jp/general/dem/scripts/getelevation.php",
+      query: "?lon=139.6223&lat=35.4657&outtype=JSON",
+      partial: /3\.6\s*m/,
+    },
+    {
+      command: "seismic",
+      message: "J-SHIS attribute T30_I60_PS was not a 0-1 fraction",
+      source: "防災科学技術研究所 J-SHIS（地震ハザードステーション）",
+      url: "https://www.j-shis.bosai.go.jp/map/api/pshm/Y2024/AVR/TTL_MTTL/meshinfo.geojson",
+      query: "?position=139.6223,35.4657&epsg=4326",
+      partial: /となる確率: (?:90|80|50)%/,
+    },
+  ];
+  for (const c of cases) {
+    const args = [c.command, ...YOKOHAMA];
+    const expectedRequests = [{ method: "GET", url: c.url + c.query }];
+    const human = run(args, { scenario: "lookup-partial" });
+    assert.deepEqual(human.requests, expectedRequests);
+    assert.equal(human.status, 1, human.stderr);
+    assert.equal(human.stdout, "");
+    const lines = human.stderr.trimEnd().split("\n");
+    assert.equal(lines[0], "エラー (parse): " + c.message);
+    assert.ok(lines.includes("出典: " + c.source + " " + c.url));
+    assert.match(human.stderr, /公式の緊急速報/);
+    assert.doesNotMatch(human.stdout + human.stderr, c.partial);
+
+    const json = run([...args, "--json"], { scenario: "lookup-partial" });
+    assert.deepEqual(json.requests, expectedRequests);
+    assert.equal(json.status, 1, json.stdout);
+    const out = parseJsonRun(json);
+    assert.deepEqual(Object.keys(out).sort(), ["disclaimer", "error", "ok", "source"]);
+    assert.equal(out.ok, false);
+    assert.deepEqual(out.error, { kind: "parse", message: c.message });
+    assert.deepEqual(out.source, {
+      name: c.source, url: c.url, retrievedAt: out.source.retrievedAt,
+    });
+    assert.match(out.source.retrievedAt, ISO_TIME);
+    assert.match(out.disclaimer, /公式の緊急速報/);
+  }
+});
+
 test("elevation and seismic --address JSON retain successful geocode separately from no-data", () => {
   for (const command of ["elevation", "seismic"]) {
     const r = run([command, "--address", "試験用住所", "--json"], {

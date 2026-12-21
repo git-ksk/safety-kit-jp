@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { fetchHeatAlertArchive, fetchWbgtObservationMonth, getHazardAt, getQuakes, getRiverFloodForecasts, getShortHeavyRainBulletins, getTornadoBulletins, getTsunami, getVolcanoObservations, getWarnings } from "@safety-kit-jp/core";
+import { fetchHeatAlertArchive, fetchWbgtObservationMonth, getHazardAt, getQuakes, getRiverFloodForecasts, getElevation, getSeismicHazard, getShortHeavyRainBulletins, getTornadoBulletins, getTsunami, getVolcanoObservations, getWarnings } from "@safety-kit-jp/core";
 import { archiveRetrievedAt, assertHistoricalHeatAlertSnapshot, heatAlertArchiveCases, syntheticHeatAlertArchive } from "../../core/test/fixtures/heat-alert-archive-synthetic.mjs";
 import { hazardTileMockResponse } from "../../core/test/fixtures/hazard-tiles-synthetic.mjs";
 import { WARNING_FEED_XML, warningBulletinFixture } from "../../core/test/fixtures/warnings-synthetic.mjs";
@@ -2170,6 +2170,75 @@ test("get_hazard keeps partial-unknown layers in both representations (Q-05 slic
   assert.match(out.data.disclaimer, /安全を意味しません/);
   assert.equal(out.source.retrievedAt, source.retrievedAt);
   assert.ok(out.disclaimer.includes("公式の緊急速報"));
+});
+
+test("get_elevation/get_seismic_hazard fail closed on partial data in both representations (Q-05 slice 30)", async (t) => {
+  // A valid timestamp containing "3.6" must not count as leaked elevation.
+  const retrievedAt = "2026-12-21T00:00:13.678Z";
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(retrievedAt) });
+  const wire = async (message, injected = deps) => JSON.parse(await encodeStdioReply(
+    JSON.stringify(message), (msg) => handleMessage(msg, injected),
+  ));
+  const listed = await wire(req(79, "tools/list"));
+  const cases = [
+    {
+      name: "get_elevation", key: "getElevation",
+      reader: (point, _options, fetchFn) => getElevation(point, { fetchFn }),
+      message: "GSI elevation response had no hsrc",
+      source: "国土地理院（標高API・試験公開）",
+      url: "https://cyberjapandata2.gsi.go.jp/general/dem/scripts/getelevation.php",
+      query: "?lon=139.6223&lat=35.4657&outtype=JSON",
+      // Omit only the DEM provenance.
+      body: { elevation: 3.6 },
+    },
+    {
+      name: "get_seismic_hazard", key: "getSeismicHazard",
+      reader: (point, options, fetchFn) => getSeismicHazard(point, { ...options, fetchFn }),
+      message: "J-SHIS attribute T30_I60_PS was not a 0-1 fraction",
+      source: "防災科学技術研究所 J-SHIS（地震ハザードステーション）",
+      url: "https://www.j-shis.bosai.go.jp/map/api/pshm/Y2024/AVR/TTL_MTTL/meshinfo.geojson",
+      query: "?position=139.6223,35.4657&epsg=4326",
+      // Match the request identity and omit only the strongest band.
+      body: {
+        type: "FeatureCollection",
+        status: "Success",
+        features: [{
+          type: "Feature",
+          geometry: { type: "Polygon", coordinates: [] },
+          properties: {
+            meshcode: "5339145944",
+            T30_I45_PS: "0.900000",
+            T30_I50_PS: "0.800000",
+            T30_I55_PS: "0.500000",
+          },
+        }],
+        metaData: { meshcode: "5339145944", version: "Y2024", case: "AVR", eqcode: "TTL_MTTL" },
+      },
+    },
+  ];
+  for (const [i, c] of cases.entries()) {
+    const requests = [];
+    const body = { name: c.name, arguments: { lat: 35.4657, lon: 139.6223 } };
+    const res = await wire(req(80 + i, "tools/call", body), {
+      ...deps,
+      [c.key]: (point, options) => c.reader(point, options, async (url, init) => {
+        requests.push([String(url), init.method ?? "GET", init.redirect]);
+        return Response.json(c.body);
+      }),
+    });
+    assert.deepEqual(requests, [[c.url + c.query, "GET", "error"]], c.name);
+    assert.equal(res.result.isError, true, c.name);
+    const out = res.result.structuredContent;
+    assert.deepEqual(JSON.parse(res.result.content[0].text), out, c.name);
+    assert.deepEqual(out, {
+      ok: false,
+      error: { kind: "parse", message: c.message },
+      source: { name: c.source, url: c.url, retrievedAt },
+      disclaimer: DISCLAIMER,
+    }, c.name);
+    const schema = listed.result.tools.find((tool) => tool.name === c.name).outputSchema;
+    assert.equal(matchesOutputSchema(schema, out), true, c.name);
+  }
 });
 
 for (const sample of heatAlertArchiveCases) {

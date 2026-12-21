@@ -29,6 +29,7 @@
 //   hazard-all-error every hazard tile returns HTTP 503
 //   http-error       every fetch returns HTTP 503
 //   lookup-no-data   exact geocode at the existing offshore no-data fixture point
+//   lookup-partial   elevation without hsrc; seismic missing the I60 band
 //   network-error    every fetch throws
 //   sink-error       like ok, but notification POSTs return HTTP 500
 //
@@ -451,6 +452,10 @@ globalThis.fetch = async (input, init = {}) => {
     if (lat === 30 && lon === 145) {
       return Response.json({ elevation: "-----", hsrc: "-----" });
     }
+    if (scenario === "lookup-partial") {
+      // A value without its provenance (hsrc) is partial data.
+      return Response.json({ elevation: 3.6 });
+    }
     return Response.json({ elevation: 3.6, hsrc: "1m（レーザ）" });
   }
 
@@ -484,7 +489,11 @@ globalThis.fetch = async (input, init = {}) => {
             T30_I45_PS: "0.900000",
             T30_I50_PS: "0.800000",
             T30_I55_PS: "0.500000",
-            T30_I60_PS: "0.100000",
+            // lookup-partial omits the strongest band: the remaining
+            // three must not be shown as a complete answer.
+            ...(scenario === "lookup-partial"
+              ? {}
+              : { T30_I60_PS: "0.100000" }),
           },
         },
       ],
