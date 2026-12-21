@@ -1516,70 +1516,77 @@ test("get_quakes omits unsafe names from both MCP representations only", async (
   assert.equal(quakes[0].hypocenterName, "相模湾\n沖");
 });
 
-// Q-05 slice 4: the MCP half of the upstream-outage contract
-// (slice 3 pinned the CLI). Success means: when a tool's upstream
-// fails, no tool reports an empty success. Every one of the 15
-// tools must answer isError with the common failure envelope:
-// ok:false, no data field, the upstream error kind/message, source,
-// and the disclaimer, mirrored in the text content.
-test("Q-05 slice 4: every MCP tool fails closed on upstream outage", async () => {
+// Q-05 slice 4: exercise the public tool handling of a failed dependency
+// Result, not the underlying HTTP client. The coordinate-based shelter
+// tool uses local bundled data; only the other 14 tools have network
+// dependencies.
+test("Q-05 slice 4: every MCP tool propagates its own failed dependency Result", async () => {
   const outage = {
     ok: false,
     error: { kind: "http", message: "upstream returned HTTP 503" },
     source,
     disclaimer: DISCLAIMER,
   };
-  const fail = async () => outage;
+  const missingBundle = {
+    ok: false,
+    error: { kind: "not-found", message: "bundled shelter data not found at /fixture/manifest.json" },
+    source: { ...source, name: "国土地理院 指定緊急避難場所・指定避難所データ", url: "/fixture/manifest.json" },
+    disclaimer: DISCLAIMER,
+  };
+  const calls = [];
+  const fail = (key) => async () => {
+    calls.push(key);
+    return outage;
+  };
   const outageDeps = {
-    searchShelters: () => outage,
-    getWarnings: fail,
-    getQuakes: fail,
-    getTsunami: fail,
-    getTornadoBulletins: fail,
-    getShortHeavyRainBulletins: fail,
-    getVolcanoObservations: fail,
-    getTyphoons: fail,
-    getRiverFloodForecasts: fail,
-    fetchWbgtObservationMonth: fail,
-    fetchHeatAlertArchive: fail,
-    getHazardAt: fail,
-    geocodeAddress: fail,
-    getElevation: fail,
-    getSeismicHazard: fail,
+    searchShelters: () => {
+      calls.push("searchShelters");
+      return missingBundle;
+    },
+    getWarnings: fail("getWarnings"),
+    getQuakes: fail("getQuakes"),
+    getTsunami: fail("getTsunami"),
+    getTornadoBulletins: fail("getTornadoBulletins"),
+    getShortHeavyRainBulletins: fail("getShortHeavyRainBulletins"),
+    getVolcanoObservations: fail("getVolcanoObservations"),
+    getTyphoons: fail("getTyphoons"),
+    getRiverFloodForecasts: fail("getRiverFloodForecasts"),
+    fetchWbgtObservationMonth: fail("fetchWbgtObservationMonth"),
+    fetchHeatAlertArchive: fail("fetchHeatAlertArchive"),
+    getHazardAt: fail("getHazardAt"),
+    geocodeAddress: fail("geocodeAddress"),
+    getElevation: fail("getElevation"),
+    getSeismicHazard: fail("getSeismicHazard"),
   };
   const point = { lat: 35.4657, lon: 139.6223 };
   const cases = [
-    ["search_shelters", point],
-    ["get_warnings", {}],
-    ["get_quakes", {}],
-    ["get_tsunami", {}],
-    ["get_tornado_bulletins", {}],
-    ["get_short_heavy_rain_bulletins", {}],
-    ["get_volcano_observations", {}],
-    ["get_typhoons", {}],
-    ["get_river_flood_forecasts", {}],
-    ["get_wbgt_observations", { stationCode: "43056", yearMonth: "202604" }],
-    ["get_heat_alert_archive", { date: "2026/08/01", hour: "14" }],
-    ["get_hazard", point],
-    ["geocode_address", { address: "横浜市港北区" }],
-    ["get_elevation", point],
-    ["get_seismic_hazard", point],
+    ["search_shelters", "searchShelters", point, missingBundle],
+    ["get_warnings", "getWarnings", {}],
+    ["get_quakes", "getQuakes", {}],
+    ["get_tsunami", "getTsunami", {}],
+    ["get_tornado_bulletins", "getTornadoBulletins", {}],
+    ["get_short_heavy_rain_bulletins", "getShortHeavyRainBulletins", {}],
+    ["get_volcano_observations", "getVolcanoObservations", {}],
+    ["get_typhoons", "getTyphoons", {}],
+    ["get_river_flood_forecasts", "getRiverFloodForecasts", {}],
+    ["get_wbgt_observations", "fetchWbgtObservationMonth", { stationCode: "43056", yearMonth: "202604" }],
+    ["get_heat_alert_archive", "fetchHeatAlertArchive", { date: "2026/08/01", hour: "14" }],
+    ["get_hazard", "getHazardAt", point],
+    ["geocode_address", "geocodeAddress", { address: "横浜市港北区" }],
+    ["get_elevation", "getElevation", point],
+    ["get_seismic_hazard", "getSeismicHazard", point],
   ];
-  // The case list must cover every declared tool, in order.
   assert.deepEqual(cases.map(([name]) => name), TOOLS.map((t) => t.name));
-  for (const [name, args] of cases) {
+  for (const [name, dependency, args, expected = outage] of cases) {
+    calls.length = 0;
     const res = await handleMessage(
       req(100, "tools/call", { name, arguments: args }),
       outageDeps,
     );
+    assert.deepEqual(calls, [dependency], name);
     assert.equal(res.result.isError, true, name);
     const out = res.result.structuredContent;
-    assert.equal(out.ok, false, name);
-    assert.equal(Object.hasOwn(out, "data"), false, name);
-    assert.equal(out.error.kind, "http", name);
-    assert.equal(out.error.message, "upstream returned HTTP 503", name);
-    assert.deepEqual(out.source, source, name);
-    assert.equal(out.disclaimer, DISCLAIMER, name);
-    assert.deepEqual(JSON.parse(res.result.content[0].text), out, name);
+    assert.deepEqual(out, expected, name);
+    assert.deepEqual(JSON.parse(res.result.content[0].text), expected, name);
   }
 });

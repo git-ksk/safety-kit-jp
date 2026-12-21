@@ -326,8 +326,11 @@ test("shelters prints nearest hits in distance order with attribution", () => {
   assert.equal(hits.length, 3);
   const distances = hits.map((l) => Number(l.match(/^- ([\d.]+)km /)[1]));
   assert.deepEqual(distances, [...distances].sort((a, b) => a - b));
-  const json = run(["shelters", ...YOKOHAMA, "--limit", "3", "--json"]);
+  const json = run(["shelters", ...YOKOHAMA, "--limit", "3", "--json"], {
+    scenario: "network-error",
+  });
   assert.equal(json.status, 0, json.stderr);
+  assert.deepEqual(json.requests, [], "coordinate shelter lookup is offline");
   const report = JSON.parse(json.stdout);
   const manifest = JSON.parse(readFileSync(
     join(here, "../../data/data/manifest.json"), "utf8",
@@ -2384,17 +2387,15 @@ test("Q-05 slice 2: every query subcommand shares the --json usage-error envelop
 // ------------------------------------------------------------------
 // Q-05 slice 3: cross-subcommand upstream-failure contract. Success
 // means: when the upstream is down, no query subcommand reports an
-// empty success. Every network query subcommand (shelters is
-// offline bundled data, so it has no upstream to fail) must exit 1
-// with the JSON error envelope: ok:false, no data field, a
-// non-empty error kind/message, source, and the disclaimer. The
-// kind itself is intentionally not uniform: hazard reports tile
-// failures as "network" even for an HTTP error, the rest as "http";
-// a connection failure is "network" everywhere. Pinning the kind
-// per scenario (not per command) keeps that difference explicit.
+// empty success. Exercise the network path of each query subcommand,
+// including address geocoding for shelters (coordinates stay offline).
+// Each exits 1 with ok:false, no data, and an attributed error. An
+// HTTP 503 is "network" for hazard tiles and "http" elsewhere;
+// a connection failure is "network" in every case.
 // ------------------------------------------------------------------
 
 const UPSTREAM_CASES = [
+  ["shelters", "--address", "神奈川県横浜市西区高島二丁目16番"],
   ["warnings"],
   ["quakes"],
   ["tsunami"],
@@ -2411,16 +2412,8 @@ const UPSTREAM_CASES = [
 ];
 
 test("Q-05 slice 3: every network query subcommand fails closed on upstream outage", () => {
-  // The case list must stay in sync with the query subcommands:
-  // every QUERY_COMMANDS entry except offline shelters is covered.
-  assert.deepEqual(
-    UPSTREAM_CASES.map(([cmd]) => cmd),
-    QUERY_COMMANDS.filter((cmd) => cmd !== "shelters"),
-  );
-  for (const [scenario, kinds] of [
-    ["http-error", ["http", "network"]],
-    ["network-error", ["network"]],
-  ]) {
+  assert.deepEqual(UPSTREAM_CASES.map(([cmd]) => cmd), QUERY_COMMANDS);
+  for (const scenario of ["http-error", "network-error"]) {
     for (const args of UPSTREAM_CASES) {
       const label = `${args[0]} (${scenario})`;
       const r = run([...args, "--json"], { scenario });
@@ -2428,7 +2421,9 @@ test("Q-05 slice 3: every network query subcommand fails closed on upstream outa
       const out = parseJsonRun(r);
       assert.equal(out.ok, false, label);
       assert.equal(Object.hasOwn(out, "data"), false, label);
-      assert.ok(kinds.includes(out.error.kind), `${label}: kind=${out.error.kind}`);
+      const expectedKind = scenario === "network-error" || args[0] === "hazard"
+        ? "network" : "http";
+      assert.equal(out.error.kind, expectedKind, label);
       assert.equal(typeof out.error.message, "string", label);
       assert.ok(out.error.message.length > 0, label);
       assert.equal(typeof out.source.name, "string", label);
