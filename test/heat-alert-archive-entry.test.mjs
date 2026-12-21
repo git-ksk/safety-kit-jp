@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { main } from "../packages/cli/dist/index.js";
 import { defaultDeps, handleMessage } from "../packages/mcp/dist/index.js";
+import { archiveRetrievedAt, assertHistoricalHeatAlertSnapshot, heatAlertArchiveCases, syntheticHeatAlertArchive } from "../packages/core/test/fixtures/heat-alert-archive-synthetic.mjs";
 
 test("CLI/MCP distinguish archive not found from an unannounced alert", async t => {
   const log=t.mock.method(console,"log",()=>{});
@@ -51,22 +52,9 @@ test("CLI rejects nonhistorical periods as usage errors without network access",
 
 test("CLI distinguishes past nonannouncements from hours not evaluated", async t => {
   const log = t.mock.method(console, "log", () => {});
-  const header = "府県予報区,都府県・振興局表示番号,都府県・振興局表示番号サブ,府県予報区等コード,都道府県名,都道府県コード,TargetDate1フラグ,TargetDate2フラグ,日最高WBGT（10:00）,日最高WBGT（17:00）,日最高WBGT（5:00）";
-  const meta = {
-    Title: "熱中症特別警戒情報・熱中症警戒情報", Encoding: "UTF-8", TimeZone: "+09:00",
-    CreateDate: "2026/08/29", CreateTime: "04:30:00", PublishingOffice: "環境省",
-    ReportDate: "2026/08/29", ReportTime: "05:00:00", TargetDate1: "2026/08/29",
-    TargetTime1: "05:00:00", DurationTime1: "19:00:00", TargetDate2: "2026/08/30",
-    TargetTime2: "00:00:00", DurationTime2: "24:00:00", BriefComment1: "", BriefComment2: "",
-    KeyMessage1: "", KeyMessage2: "", KeyMessage3: "", FlagExplanation: "", Status: "通常",
-    InternalFlag: "",
-  };
-  const archive = [
-    ...Object.entries(meta).map(([key, value]) => [key, value, ...Array(9).fill("")].join(",")),
-    header,
-    ...Array.from({ length: 58 }, (_, i) =>
-      `架空区域${i},11,0,${420000 + i},架空県,${String(i % 47 + 1).padStart(2, "0")},0,9,,,`),
-  ].join("\n");
+  const archive = syntheticHeatAlertArchive({
+    date: "2026/08/29", nextDate: "2026/08/30", hour: "05", groups: [[58, 0, 9]],
+  });
   const fetch = t.mock.method(globalThis, "fetch", async () => new Response(archive));
   const args = ["heat-alert-archive", "--date", "2026/08/29", "--hour", "05"];
   for (const extra of [[], ["--quiet"]]) {
@@ -78,3 +66,30 @@ test("CLI distinguishes past nonannouncements from hours not evaluated", async t
   }
   assert.equal(fetch.mock.callCount(), 2);
 });
+
+for (const sample of heatAlertArchiveCases) {
+  test("CLI keeps historical flags and times in human and JSON for " + sample.hour + " JST (Q-05 slice 27)", async t => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.parse(archiveRetrievedAt) });
+    const log = t.mock.method(console, "log", () => {});
+    const archive = syntheticHeatAlertArchive(sample);
+    const requests = [];
+    t.mock.method(globalThis, "fetch", async (url, init) => {
+      requests.push([String(url), init.method, init.redirect]);
+      return new Response(archive);
+    });
+    const args = ["heat-alert-archive", "--date", sample.date, "--hour", sample.hour];
+    assert.equal(await main(args), 0);
+    const lines = log.mock.calls.map(call => String(call.arguments[0]));
+    assert.equal(lines[0], "熱中症アラートの過去配信: " + sample.reportAt + " / 対象日 " + sample.targetDates.join("・"));
+    assert.deepEqual(lines.slice(1, 3), sample.summaryLines);
+    assert.match(lines.join("\n"), /現在の発表状況や安全を示しません/);
+    assert.ok(lines.includes("出典: 環境省熱中症予防情報サイト（加工） " + sample.url));
+    assert.ok(lines.includes("取得時刻: " + archiveRetrievedAt));
+
+    log.mock.resetCalls();
+    assert.equal(await main([...args, "--json"]), 0);
+    assert.equal(log.mock.callCount(), 1);
+    assertHistoricalHeatAlertSnapshot(JSON.parse(log.mock.calls[0].arguments[0]), sample);
+    assert.deepEqual(requests, [[sample.url, "GET", "error"], [sample.url, "GET", "error"]]);
+  });
+}

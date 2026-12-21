@@ -4,7 +4,8 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { fetchWbgtObservationMonth, getHazardAt, getQuakes, getRiverFloodForecasts, getShortHeavyRainBulletins, getTornadoBulletins, getTsunami, getVolcanoObservations, getWarnings } from "@safety-kit-jp/core";
+import { fetchHeatAlertArchive, fetchWbgtObservationMonth, getHazardAt, getQuakes, getRiverFloodForecasts, getShortHeavyRainBulletins, getTornadoBulletins, getTsunami, getVolcanoObservations, getWarnings } from "@safety-kit-jp/core";
+import { archiveRetrievedAt, assertHistoricalHeatAlertSnapshot, heatAlertArchiveCases, syntheticHeatAlertArchive } from "../../core/test/fixtures/heat-alert-archive-synthetic.mjs";
 import { hazardTileMockResponse } from "../../core/test/fixtures/hazard-tiles-synthetic.mjs";
 import { WARNING_FEED_XML, warningBulletinFixture } from "../../core/test/fixtures/warnings-synthetic.mjs";
 import { DISCLAIMER, TOOLS, handleMessage } from "../dist/index.js";
@@ -2170,3 +2171,36 @@ test("get_hazard keeps partial-unknown layers in both representations (Q-05 slic
   assert.equal(out.source.retrievedAt, source.retrievedAt);
   assert.ok(out.disclaimer.includes("公式の緊急速報"));
 });
+
+for (const sample of heatAlertArchiveCases) {
+  test("get_heat_alert_archive keeps historical flags and times in both representations for " + sample.hour + " JST (Q-05 slice 28)", async t => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.parse(archiveRetrievedAt) });
+    const requests = [];
+    const archive = syntheticHeatAlertArchive(sample);
+    const res = JSON.parse(await encodeStdioReply(
+      JSON.stringify(req(73, "tools/call", {
+        name: "get_heat_alert_archive",
+        arguments: { date: sample.date, hour: sample.hour },
+      })),
+      msg => handleMessage(msg, {
+        ...deps,
+        fetchHeatAlertArchive: options => fetchHeatAlertArchive({
+          ...options,
+          fetchFn: async (url, init) => {
+            requests.push([String(url), init.method, init.redirect]);
+            return new Response(archive);
+          },
+        }),
+      }),
+    ));
+    assert.deepEqual(requests, [[sample.url, "GET", "error"]]);
+    assert.equal(res.result.isError, false);
+    const out = res.result.structuredContent;
+    assert.deepEqual(JSON.parse(res.result.content[0].text), out);
+    assertHistoricalHeatAlertSnapshot(out, sample);
+    assert.ok(out.disclaimer.includes("公式の緊急速報"));
+    const listed = await handleMessage(req(74, "tools/list"), deps);
+    const schema = listed.result.tools.find(tool => tool.name === "get_heat_alert_archive").outputSchema;
+    assert.equal(matchesOutputSchema(schema, out), true);
+  });
+}
