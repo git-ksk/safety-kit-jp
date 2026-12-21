@@ -801,6 +801,12 @@ test("saved shell with broken status or provenance is not served (Q-03 slice 8)"
   const broken = [
     () => new Response("const saved = true;", { status: 500 }),
     () => new Response("const saved = true;", { status: 404 }),
+    () => new Response("const saved = true;", { status: 201 }),
+    () => {
+      const res = new Response("const saved = true;");
+      Object.defineProperty(res, "type", { value: "cors" });
+      return res;
+    },
     () => {
       const res = new Response("const saved = true;");
       Object.defineProperty(res, "redirected", { value: true });
@@ -843,5 +849,15 @@ test("saved shell with broken status or provenance is not served (Q-03 slice 8)"
       offline.event("fetch", { request: new Request(url) }),
       (error) => error === networkError);
     assert.deepEqual(offline.writes, []);
+  }
+
+  for (const type of ["basic", "default"]) {
+    const healthy = boot(async () => { throw networkError; }, { matchResponse });
+    const saved = new Response("const saved = true;");
+    Object.defineProperty(saved, "type", { value: type });
+    healthy.entries(SHELL_CACHE).set(url, saved);
+    const served = await healthy.event("fetch", { request: new Request(url) });
+    assert.equal(await served.text(), "const saved = true;", type);
+    assert.deepEqual(healthy.writes, []);
   }
 });

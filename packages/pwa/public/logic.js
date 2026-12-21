@@ -1425,6 +1425,13 @@ export const SHELL_FILES = [
 // the worker would refuse to serve for size is not "saved" here.
 const MAX_SHELL_FILE_BYTES = 4 * 1024 * 1024;
 
+// Mirror the metadata gate in serveShell (service-worker.js).
+// General data fetches have different status and type contracts.
+function isUsableSavedShellResponse(cached) {
+  return cached.status === 200 && cached.ok === true &&
+    cached.redirected === false && ["basic", "default"].includes(cached.type);
+}
+
 /**
  * Structural body checks for a saved shell entry, mirroring
  * validateShellBody in service-worker.js (keep the two in sync).
@@ -1458,13 +1465,13 @@ function isValidSavedShellBody(file, bytes) {
  * prefecture-data cache: saved data alone does not mean the app
  * itself can reopen offline, and vice versa. Never opens (creates)
  * a cache and never fetches. "saved" only means every shell file
- * was found in the current shell cache and its body could be read
- * to the end (bounded) and passed the same structural checks the
- * worker applies before serving it; it is not a guarantee
+ * was found in the current shell cache, with the status and
+ * provenance the worker requires and a body readable to the end
+ * (bounded) that passes the same structural checks; it is not a guarantee
  * that the browser will reopen the app offline (service-worker
  * control and storage eviction are outside this check), so
  * callers must not present it as such. Any storage failure, a
- * non-OK entry, or an unreadable/emptied/replaced body is
+ * wrong status or provenance, or a body that fails the checks is
  * "unknown", never "saved" or "missing". Nothing is deleted, so
  * a transient read failure does not destroy the saved shell.
  */
@@ -1479,7 +1486,7 @@ export async function readAppShellStorage(cacheStorage) {
     for (const file of SHELL_FILES) {
       const cached = await cacheStorage.match(file, { cacheName: SHELL_CACHE });
       if (!cached) { missing.push(file); continue; }
-      if (!isUsableCachedResponse(cached)) {
+      if (!isUsableSavedShellResponse(cached)) {
         cancelUnreadBody(cached);
         return { state: "unknown", present, total, missing: [] };
       }
@@ -1764,11 +1771,6 @@ export async function readBoundedResponseBytes(res, maxBytes) {
     offset += chunk.byteLength;
   }
   return out;
-}
-
-function isUsableCachedResponse(cached) {
-  const meta = readResponseMetadata(cached);
-  return Boolean(meta && !meta.redirected && meta.ok);
 }
 
 // Fire-and-forget: cleanup that never settles must not keep the

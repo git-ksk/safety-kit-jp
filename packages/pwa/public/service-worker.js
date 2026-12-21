@@ -329,8 +329,9 @@ async function serveShell(url) {
       // serving it would block online recovery, and synthesizing a
       // response from its bytes would erase the redirect/status
       // evidence. The entry is left in place.
-      if (cached.status !== 200 || cached.ok !== true || cached.redirected ||
-          !["basic", "default"].includes(cached.type)) {
+      // Mirror isUsableSavedShellResponse in logic.js.
+      if (cached.status !== 200 || cached.ok !== true ||
+          cached.redirected !== false || !["basic", "default"].includes(cached.type)) {
         cancelUnreadBody(cached);
         throw new Error("Invalid saved app shell response");
       }

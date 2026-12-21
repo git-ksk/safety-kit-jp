@@ -162,6 +162,31 @@ test("contradictory shell entry metadata is unknown, not saved (Q-09 slice 36)",
   assert.equal((await readAppShellStorage(cache)).state, "unknown");
 });
 
+test("shell readiness requires the same status and provenance as the worker", async () => {
+  const file = "app.js";
+  const cases = [
+    ["partial creation response", 201, "default", false, "unknown"],
+    ["CORS response", 200, "cors", false, "unknown"],
+    ["redirected response", 200, "basic", true, "unknown"],
+    ["same-origin response", 200, "basic", false, "saved"],
+    ["worker-created response", 200, "default", false, "saved"],
+  ];
+  for (const [label, status, type, redirected, state] of cases) {
+    const cache = shellCache(SHELL_FILES, {
+      bodyAt: {
+        [file]: () => {
+          const response = new Response(validShellBody(file), { status });
+          Object.defineProperties(response, { type: { value: type }, redirected: { value: redirected } });
+          return response;
+        },
+      },
+    });
+    const result = await readAppShellStorage(cache);
+    assert.equal(result.state, state, label);
+    assert.equal(describeAppShellStorage(result).warn, state === "unknown", label);
+  }
+});
+
 test("emptied or replaced shell bodies are unknown, not saved (Q-03 slice 7)", async () => {
   // The worker would refuse to serve each of these and fall back to
   // the network, so the readiness check must not call them saved.
@@ -191,19 +216,41 @@ test("emptied or replaced shell bodies are unknown, not saved (Q-03 slice 7)", a
   assert.equal((await readAppShellStorage(oversized)).state, "unknown");
 });
 
-test("a shell body that fails mid-read is unknown even if cleanup never settles (Q-03 slice 7)", async () => {
+test("a shell body that fails after one successful read is unknown (Q-03 slice 7)", async () => {
+  const chunk = new TextEncoder().encode("/* par");
+  const storageError = new Error("storage evicted mid-read");
+  const observed = [];
   let pulls = 0;
-  const broken = () => new Response(new ReadableStream({
+  const stream = new ReadableStream({
     pull(controller) {
-      pulls += 1;
-      if (pulls === 1) controller.enqueue(new TextEncoder().encode("/* par"));
-      else controller.error(new Error("storage evicted mid-read"));
+      if (pulls++ === 0) controller.enqueue(chunk);
+      else controller.error(storageError);
     },
-    // Cleanup that never returns must not keep the verdict waiting.
-    cancel() { return new Promise(() => {}); },
-  }));
-  const cache = shellCache(SHELL_FILES, { bodyAt: { "app.js": broken } });
+  }, { highWaterMark: 0 });
+  const getReader = stream.getReader.bind(stream);
+  stream.getReader = () => {
+    const reader = getReader();
+    const read = reader.read.bind(reader);
+    reader.read = async () => {
+      try {
+        const result = await read();
+        observed.push(["read fulfilled", result]);
+        return result;
+      } catch (error) {
+        observed.push(["read rejected", error]);
+        throw error;
+      }
+    };
+    return reader;
+  };
+  const cache = shellCache(SHELL_FILES, {
+    bodyAt: { "app.js": () => new Response(stream) },
+  });
   const result = await readAppShellStorage(cache);
+  assert.deepEqual(observed, [
+    ["read fulfilled", { done: false, value: chunk }],
+    ["read rejected", storageError],
+  ]);
   assert.equal(result.state, "unknown");
   assert.equal(describeAppShellStorage(result).state, "unknown");
 });
