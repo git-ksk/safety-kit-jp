@@ -1590,3 +1590,48 @@ test("Q-05 slice 4: every MCP tool propagates its own failed dependency Result",
     assert.deepEqual(JSON.parse(res.result.content[0].text), expected, name);
   }
 });
+
+test("get_river_flood_forecasts keeps stale and incomplete visible together (Q-05 slice 6)", async () => {
+  // Same combined condition as the CLI slice 5 case: every inspected
+  // bulletin is stale and the bounded read left entries unchecked.
+  // The MCP envelope must not drop either fact on the way through,
+  // in structuredContent or in the text copy.
+  const data = {
+    state: "bulletins-in-feed",
+    bulletins: [{ code: "VXKO54", level: 3, kindName: "レベル３氾濫警報" }],
+    currentStates: [{
+      forecastArea: { name: "テスト川上流", code: "123456789012" },
+      latest: { code: "VXKO54", level: 3 },
+      stale: true,
+    }],
+    cancelledAreas: [],
+    matchingEntries: 33,
+    fetched: 32,
+    uncheckedEntries: 1,
+    skippedNonOperational: 0,
+    incomplete: true,
+    staleOnly: true,
+    coverage: "指定河川のみ対象",
+    interpretation: "電文なしは安全を意味しません",
+  };
+  const mocks = { ...deps, getRiverFloodForecasts: async () => ({
+    ok: true, data, source, disclaimer: DISCLAIMER,
+  }) };
+  const res = await handleMessage(
+    req(63, "tools/call", { name: "get_river_flood_forecasts", arguments: {} }),
+    mocks,
+  );
+  assert.notEqual(res.result.isError, true);
+  for (const out of [res.result.structuredContent, JSON.parse(res.result.content[0].text)]) {
+    assert.equal(out.ok, true);
+    assert.equal(out.data.incomplete, true);
+    assert.equal(out.data.uncheckedEntries, 1);
+    assert.equal(out.data.fetched, 32);
+    assert.equal(out.data.matchingEntries, 33);
+    assert.equal(out.data.staleOnly, true);
+    assert.equal(out.data.currentStates[0].stale, true);
+    assert.match(out.data.interpretation, /安全.*意味しません/);
+    assert.equal(out.source.name, source.name);
+    assert.ok(out.disclaimer.includes("公式の緊急速報"));
+  }
+});
