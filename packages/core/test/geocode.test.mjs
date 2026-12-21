@@ -386,6 +386,40 @@ test("parseGeocodeResponse rejects empty/hex/out-of-Japan coordinates", () => {
   assert.equal(mixed.data.selection.kind, "exact");
 });
 
+test("Q-05 slice 31: unusable same-title candidate blocks geocode auto-select", () => {
+  // Success condition: an address is auto-adopted only when no
+  // other candidate that could match it was dropped as unusable.
+  // Counterexample breaking exactly that: one exact candidate plus
+  // a same-title candidate whose coordinate/level cannot be used;
+  // the survivor must not be reported as the unique exact match.
+  const good = { address: "神奈川県/横浜市/西区/高島", lon: 139.6223, lat: 35.4657, iLvl: 5 };
+  const query = "神奈川県横浜市西区高島";
+  for (const broken of [
+    { ...good, lon: "", lat: "" },
+    { ...good, lon: -99999.9, lat: -99999.9, iLvl: 1 },
+    { ...good, iLvl: 9 },
+    // Official iLvl=-1 （座標不明） is kept as an exception, but a
+    // same-title coordinate-unknown candidate still blocks adoption.
+    { ...good, lon: -99999.9, lat: -99999.9, iLvl: -1 },
+  ]) {
+    for (const candidates of [[broken, good], [good, broken]]) {
+      const res = parseGeocodeResponse(csisXml(5, candidates), query, CSIS_GEOCODING_HOME_URL);
+      assert.equal(res.ok, true, JSON.stringify(broken));
+      assert.equal(res.data.candidates.length, 1);
+      assert.equal(res.data.selection.kind, "ambiguous", JSON.stringify(broken));
+      assert.match(res.data.caution, /自動採用せず/);
+    }
+  }
+  // An unrelated broken candidate is still dropped as before, and
+  // the exact candidate auto-selects with no caution.
+  const unrelated = parseGeocodeResponse(
+    csisXml(5, [{ address: "壊れた候補", lon: -99999.9, lat: -99999.9, iLvl: 1 }, good]),
+    query, CSIS_GEOCODING_HOME_URL);
+  assert.equal(unrelated.ok, true);
+  assert.equal(unrelated.data.selection.kind, "exact");
+  assert.equal(unrelated.data.caution, undefined);
+});
+
 test("geocode errors never echo the queried address", async () => {
   const secret = "神奈川県横浜市西区高島2丁目16-1秘密住所";
   const net = await geocodeAddress(secret, {
