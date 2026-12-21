@@ -2390,6 +2390,34 @@ test("unusable same-title geocode candidate stops every other --address command 
   assert.equal(parseJsonRun(okRun).ok, true);
 });
 
+test("no geocode candidate stops every --address command as not-found (Q-05 slice 35)", () => {
+  // Success means: an address with no candidate is an explicit
+  // not-found failure on every --address command, never a
+  // fabricated coordinate or an empty success. Only the geocode
+  // request is made; shelters prints no list.
+  for (const cmd of ["shelters", "hazard", "elevation", "seismic"]) {
+    const human = run([cmd, "--address", "存在しない住所"], { scenario: "ok" });
+    assert.equal(human.status, 1, `${cmd}: ${human.stderr}`);
+    assert.equal(human.requests.length, 1, cmd);
+    assert.match(human.requests[0].url, /geocode\.csis\.u-tokyo\.ac\.jp/, cmd);
+    assert.match(human.stderr, /エラー \(not-found\)/, cmd);
+    assert.match(human.stderr, /出典: CSISシンプルジオコーディング実験を利用/, cmd);
+    assert.doesNotMatch(human.stdout, /近くの避難場所|ハザード判定|標高:|地震ハザード/, cmd);
+
+    const json = run([cmd, "--address", "存在しない住所", "--json"], {
+      scenario: "ok",
+    });
+    assert.equal(json.status, 1, `${cmd}: ${json.stdout}`);
+    assert.equal(json.requests.length, 1, cmd);
+    const out = parseJsonRun(json);
+    assert.equal(out.ok, false, cmd);
+    assert.equal(Object.hasOwn(out, "data"), false, cmd);
+    assert.equal(out.error.kind, "not-found", cmd);
+    assert.match(out.source.name, /CSISシンプルジオコーディング実験を利用/, cmd);
+    assert.match(out.disclaimer, /公式の緊急速報/, cmd);
+  }
+});
+
 test("--json is rejected for watch and update-data", () => {
   for (const args of [["watch", "--json"], ["update-data", "--json"]]) {
     const r = run(args);
