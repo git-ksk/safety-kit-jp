@@ -2326,6 +2326,191 @@ test("--json --address attaches the geocode Result; ambiguous stays exit 2", () 
   assert.match(ambOut.disclaimer, /公式の緊急速報/);
 });
 
+test("unusable same-title geocode candidate stops --address before downstream fetch (Q-05 slice 33)", () => {
+  // Slice 31 downstream: the surviving exact candidate must not be
+  // used for the elevation lookup; only the geocode request is made.
+  const address = "神奈川県横浜市西区高島";
+  const human = run(["elevation", "--address", address], { scenario: "geocode-partial" });
+  assert.equal(human.status, 2, human.stderr);
+  assert.equal(human.requests.length, 1);
+  assert.match(human.requests[0].url, /geocode\.csis\.u-tokyo\.ac\.jp/);
+  assert.match(human.stderr, /候補が一意に決まりません/);
+  assert.match(human.stderr, /自動採用せず/);
+  assert.doesNotMatch(human.stdout + human.stderr, /3\.6\s*m/);
+
+  const json = run(["elevation", "--address", address, "--json"], {
+    scenario: "geocode-partial",
+  });
+  assert.equal(json.status, 2, json.stdout);
+  assert.equal(json.requests.length, 1);
+  const out = parseJsonRun(json);
+  assert.equal(out.ok, false);
+  assert.equal(out.error.code, "ambiguous-address");
+  assert.equal(out.geocode.data.candidates.length, 1);
+  assert.equal(out.geocode.data.selection.kind, "ambiguous");
+  assert.match(out.geocode.data.caution, /自動採用せず/);
+  assert.match(out.disclaimer, /公式の緊急速報/);
+});
+
+test("unusable same-title geocode candidate stops every other --address command (Q-05 slice 34)", () => {
+  // Success means: with an exact candidate plus a same-title
+  // unusable one, no --address command uses the survivor. Slice 33
+  // covered elevation; shelters/hazard/seismic share the resolver
+  // and must stop the same way: exit 2, caution kept, and no
+  // downstream lookup (shelters is offline, so no list either).
+  const address = "神奈川県横浜市西区高島";
+  for (const cmd of ["shelters", "hazard", "seismic"]) {
+    const human = run([cmd, "--address", address], { scenario: "geocode-partial" });
+    assert.equal(human.status, 2, `${cmd}: ${human.stderr}`);
+    assert.equal(human.requests.length, 1, cmd);
+    assert.match(human.requests[0].url, /geocode\.csis\.u-tokyo\.ac\.jp/, cmd);
+    assert.match(human.stderr, /自動採用せず/, cmd);
+    assert.doesNotMatch(human.stdout, /近くの避難場所|ハザード判定|地震ハザード/, cmd);
+
+    const json = run([cmd, "--address", address, "--json"], {
+      scenario: "geocode-partial",
+    });
+    assert.equal(json.status, 2, `${cmd}: ${json.stdout}`);
+    assert.equal(json.requests.length, 1, cmd);
+    const out = parseJsonRun(json);
+    assert.equal(out.ok, false, cmd);
+    assert.equal(out.error.code, "ambiguous-address", cmd);
+    assert.equal(out.geocode.data.candidates.length, 1, cmd);
+    assert.equal(out.geocode.data.selection.kind, "ambiguous", cmd);
+    assert.match(out.geocode.data.caution, /自動採用せず/, cmd);
+    assert.match(out.disclaimer, /公式の緊急速報/, cmd);
+  }
+
+  // Counterexample contrast: a lone exact candidate still proceeds
+  // to the downstream seismic lookup, so the assertions above
+  // would catch an auto-select regression.
+  const okRun = run(["seismic", "--address", address, "--json"], { scenario: "ok" });
+  assert.equal(okRun.status, 0, okRun.stderr);
+  assert.ok(okRun.requests.length >= 2);
+  assert.equal(parseJsonRun(okRun).ok, true);
+});
+
+test("no geocode candidate stops every --address command as not-found (Q-05 slice 35)", () => {
+  // Success means: an address with no candidate is an explicit
+  // not-found failure on every --address command, never a
+  // fabricated coordinate or an empty success. Only the geocode
+  // request is made; shelters prints no list.
+  for (const cmd of ["shelters", "hazard", "elevation", "seismic"]) {
+    const human = run([cmd, "--address", "存在しない住所"], { scenario: "ok" });
+    assert.equal(human.status, 1, `${cmd}: ${human.stderr}`);
+    assert.equal(human.requests.length, 1, cmd);
+    assert.match(human.requests[0].url, /geocode\.csis\.u-tokyo\.ac\.jp/, cmd);
+    assert.match(human.stderr, /エラー \(not-found\): no geocoding candidate found for the queried address/m, cmd);
+    assert.doesNotMatch(human.stderr, /iLvl=-1|存在しない住所/, cmd);
+    assert.match(human.stderr, /出典: CSISシンプルジオコーディング実験を利用/, cmd);
+    assert.doesNotMatch(human.stdout, /近くの避難場所|ハザード判定|標高:|地震ハザード/, cmd);
+
+    const json = run([cmd, "--address", "存在しない住所", "--json"], {
+      scenario: "ok",
+    });
+    assert.equal(json.status, 1, `${cmd}: ${json.stdout}`);
+    assert.equal(json.requests.length, 1, cmd);
+    const out = parseJsonRun(json);
+    assert.equal(out.ok, false, cmd);
+    assert.equal(Object.hasOwn(out, "data"), false, cmd);
+    assert.equal(out.error.kind, "not-found", cmd);
+    assert.equal(out.error.message, "no geocoding candidate found for the queried address", cmd);
+    assert.match(out.source.name, /CSISシンプルジオコーディング実験を利用/, cmd);
+    assert.match(out.disclaimer, /公式の緊急速報/, cmd);
+  }
+});
+
+test("official iLvl=-1 geocode candidate stops every --address command (Q-05 slice 37)", () => {
+  // Success means: a candidate whose coordinate is officially
+  // unknown (iLvl=-1, sentinel coordinates) is an explicit
+  // not-found on every --address command -- distinct from the
+  // no-candidate case (slice 35), never a parse error, and the
+  // sentinel coordinate is never used downstream.
+  const address = "神奈川県横浜市西区高島";
+  for (const cmd of ["shelters", "hazard", "elevation", "seismic"]) {
+    const human = run([cmd, "--address", address], { scenario: "geocode-unknown" });
+    assert.equal(human.status, 1, `${cmd}: ${human.stderr}`);
+    assert.equal(human.requests.length, 1, cmd);
+    assert.match(human.stderr, /エラー \(not-found\)/, cmd);
+    assert.match(human.stderr, /CSIS geocoding candidate exists but its coordinate is unknown \(iLvl=-1\)/, cmd);
+    assert.doesNotMatch(human.stdout + human.stderr, /-99999/, cmd);
+    assert.doesNotMatch(human.stdout, /近くの避難場所|ハザード判定|標高:|地震ハザード/, cmd);
+
+    const json = run([cmd, "--address", address, "--json"], {
+      scenario: "geocode-unknown",
+    });
+    assert.equal(json.status, 1, `${cmd}: ${json.stdout}`);
+    assert.equal(json.requests.length, 1, cmd);
+    const out = parseJsonRun(json);
+    assert.equal(out.ok, false, cmd);
+    assert.equal(Object.hasOwn(out, "data"), false, cmd);
+    assert.equal(out.error.kind, "not-found", cmd);
+    assert.equal(out.error.message, "CSIS geocoding candidate exists but its coordinate is unknown (iLvl=-1)", cmd);
+    assert.match(out.source.name, /CSISシンプルジオコーディング実験を利用/, cmd);
+    assert.match(out.disclaimer, /公式の緊急速報/, cmd);
+  }
+});
+
+test("truncated geocode XML stops every --address command as parse error (Q-05 slice 39)", () => {
+  // Success means: a geocode body cut off after a complete exact
+  // candidate is an explicit parse failure on every --address
+  // command -- the complete-looking first candidate is never
+  // adopted from a partial body, and no downstream lookup runs.
+  const address = "神奈川県横浜市西区高島二丁目16番";
+  for (const cmd of ["shelters", "hazard", "elevation", "seismic"]) {
+    const human = run([cmd, "--address", address], { scenario: "geocode-truncated" });
+    assert.equal(human.status, 1, `${cmd}: ${human.stderr}`);
+    assert.equal(human.requests.length, 1, cmd);
+    assert.match(human.stderr, /エラー \(parse\)/, cmd);
+    assert.doesNotMatch(human.stdout + human.stderr, /139\.6223|35\.4657/, cmd);
+    assert.doesNotMatch(human.stdout, /近くの避難場所|ハザード判定|標高:|地震ハザード/, cmd);
+
+    const json = run([cmd, "--address", address, "--json"], {
+      scenario: "geocode-truncated",
+    });
+    assert.equal(json.status, 1, `${cmd}: ${json.stdout}`);
+    assert.equal(json.requests.length, 1, cmd);
+    const out = parseJsonRun(json);
+    assert.equal(out.ok, false, cmd);
+    assert.equal(Object.hasOwn(out, "data"), false, cmd);
+    assert.equal(out.error.kind, "parse", cmd);
+    assert.doesNotMatch(json.stdout, /139\.6223|35\.4657/, cmd);
+    assert.match(out.source.name, /CSISシンプルジオコーディング実験を利用/, cmd);
+    assert.match(out.disclaimer, /公式の緊急速報/, cmd);
+  }
+});
+
+test("geocode upstream outage stops every --address command (Q-05 slice 41)", () => {
+  // Success means: when the geocoding upstream itself is down,
+  // every --address command stops at that first request with an
+  // explicit http/network error -- distinct from not-found and
+  // parse failures, with no coordinate invented and no
+  // downstream lookup attempted.
+  const address = "神奈川県横浜市西区高島二丁目16番";
+  const expectedUrl = `https://geocode.csis.u-tokyo.ac.jp/cgi-bin/simple_geocode.cgi?addr=${encodeURIComponent(address)}&charset=UTF8`;
+  const expectedRequests = [{ method: "GET", url: expectedUrl }];
+  for (const [scenario, kind] of [["http-error", "http"], ["network-error", "network"]]) {
+    for (const cmd of ["shelters", "hazard", "elevation", "seismic"]) {
+      const label = `${cmd} (${scenario})`;
+      const human = run([cmd, "--address", address], { scenario });
+      assert.equal(human.status, 1, `${label}: ${human.stderr}`);
+      assert.deepEqual(human.requests, expectedRequests, label);
+      assert.match(human.stderr, new RegExp(`エラー \\(${kind}\\)`), label);
+      assert.doesNotMatch(human.stdout, /近くの避難場所|ハザード判定|標高:|地震ハザード/, label);
+
+      const json = run([cmd, "--address", address, "--json"], { scenario });
+      assert.equal(json.status, 1, `${label}: ${json.stdout}`);
+      assert.deepEqual(json.requests, expectedRequests, label);
+      const out = parseJsonRun(json);
+      assert.equal(out.ok, false, label);
+      assert.equal(Object.hasOwn(out, "data"), false, label);
+      assert.equal(out.error.kind, kind, label);
+      assert.match(out.source.name, /CSISシンプルジオコーディング実験を利用/, label);
+      assert.match(out.disclaimer, /公式の緊急速報/, label);
+    }
+  }
+});
+
 test("--json is rejected for watch and update-data", () => {
   for (const args of [["watch", "--json"], ["update-data", "--json"]]) {
     const r = run(args);

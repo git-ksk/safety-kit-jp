@@ -471,25 +471,35 @@ function parseGeocodeResponseInner(
   const internalCandidates: GeocodeCandidate[] = [];
   const seen = new Map<string, number>();
   let coordinateUnknown = 0;
+  // Titles of candidates dropped as unusable (broken coordinate or
+  // level, incl. official iLvl=-1). A dropped candidate that could
+  // have matched the query must not be erased from the ambiguity
+  // check: the surviving candidate may be a different place with
+  // the same address title.
+  const droppedTitles: string[] = [];
   for (const block of blocks) {
     const address = singletonText(block, "address");
     const lonText = singletonText(block, "longitude");
     const latText = singletonText(block, "latitude");
     const iLvlText = singletonText(block, "iLvl");
-    if (!address || lonText === undefined || latText === undefined) continue;
-    const title = address.split("/").map((part) => part.trim()).filter(Boolean).join("");
+    const title = (address ?? "").split("/").map((part) => part.trim()).filter(Boolean).join("");
+    if (!address || lonText === undefined || latText === undefined) {
+      if (title) droppedTitles.push(title);
+      continue;
+    }
     const lon = parseStrictDecimal(lonText);
     const lat = parseStrictDecimal(latText);
     let level: number | undefined;
     if (iLvlText !== undefined && iLvlText !== "") {
-      if (!/^-?\d+$/.test(iLvlText)) continue;
+      if (!/^-?\d+$/.test(iLvlText)) { droppedTitles.push(title); continue; }
       level = Number(iLvlText);
-      if (level < -1 || level > 8) continue;
+      if (level < -1 || level > 8) { droppedTitles.push(title); continue; }
       if (level === -1) {
         // Official 座標不明: the candidate exists but has no usable
         // coordinate. Never list it as one; count it so an all-(-1)
         // response is an explicit not-found, not a parse error.
         coordinateUnknown++;
+        droppedTitles.push(title);
         continue;
       }
     }
@@ -498,6 +508,7 @@ function parseGeocodeResponseInner(
       !Number.isFinite(lat) || !Number.isFinite(lon) ||
       !isJapanCoordinate(lat, lon)
     ) {
+      if (title) droppedTitles.push(title);
       continue;
     }
     const candidate: GeocodeCandidate = {
@@ -532,7 +543,16 @@ function parseGeocodeResponseInner(
     return fail("parse", "CSIS geocoding response contained no usable candidate");
   }
   const matched = confidence === 5 ? selectGeocodeCandidate(query, internalCandidates) : undefined;
+  const q = normalizeAddressForMatch(query);
+  const querySuffixes = explicitAddressSuffixes(query);
+  const hasPlausibleDropped = droppedTitles.some((title) => {
+    const t = normalizeAddressForMatch(title);
+    const suffixes = explicitAddressSuffixes(title);
+    return (t === q && suffixesCompatible(querySuffixes, suffixes)) ||
+      isSafeContainment(q, t, querySuffixes, suffixes);
+  });
   const selection: GeocodeSelection = matched && matched.kind !== "ambiguous" &&
+    !hasPlausibleDropped &&
     candidates.includes(matched.candidate) ? matched : { kind: "ambiguous", candidates };
   const levelCaution = internalCandidates.some((c) => c.level === 0)
     ? "候補の住所レベルが不明です（CSIS iLvl=0）。自動採用せず、候補を確認してください。"
@@ -546,7 +566,9 @@ function parseGeocodeResponseInner(
         ? "同名の候補があり曖昧です（CSIS iConf=4）。先頭候補を無条件に採用せず、候補を確認してください。"
         : selection.kind === "ambiguous" && candidates.length !== internalCandidates.length
           ? "表示できない住所の候補があるため、自動採用せず候補を確認してください。"
-          : levelCaution;
+          : hasPlausibleDropped
+            ? "住所が一致しうる候補の座標・レベルが使えないため、自動採用せず候補を確認してください。"
+            : levelCaution;
   return ok(
     {
       query,

@@ -30,6 +30,9 @@
 //   http-error       every fetch returns HTTP 503
 //   lookup-no-data   exact geocode at the existing offshore no-data fixture point
 //   lookup-partial   elevation without hsrc; seismic missing the I60 band
+//   geocode-partial  exact geocode + same-title candidate with no coordinate
+//   geocode-unknown  sole candidate is official iLvl=-1 (coordinate unknown)
+//   geocode-truncated complete exact candidate, then a truncated tail
 //   network-error    every fetch throws
 //   sink-error       like ok, but notification POSTs return HTTP 500
 //
@@ -440,6 +443,27 @@ globalThis.fetch = async (input, init = {}) => {
     }
     if (scenario === "lookup-no-data") {
       return xml(5, [{ address: q, lon: 145, lat: 30, iLvl: 7 }]);
+    }
+    if (scenario === "geocode-partial") {
+      return xml(5, [
+        { address: q, lon: 139.6223, lat: 35.4657, iLvl: 7 },
+        { address: q, lon: "", lat: "", iLvl: 7 },
+      ]);
+    }
+    if (scenario === "geocode-unknown") {
+      return xml(5, [{ address: q, lon: -99999.9, lat: -99999.9, iLvl: -1 }]);
+    }
+    if (scenario === "geocode-truncated") {
+      // A complete exact candidate followed by a cut-off second
+      // candidate: the partial body must not let the first
+      // candidate be adopted.
+      return new Response(
+        `<results><query>${q}</query><geodetic>wgs1984</geodetic><iConf>5</iConf>` +
+          `<candidate><address>${q}</address><longitude>139.6223</longitude>` +
+          `<latitude>35.4657</latitude><iLvl>7</iLvl></candidate>` +
+          `<candidate><address>${q}</address><longitude>139.6`,
+        { status: 200, headers: { "content-type": "text/xml" } },
+      );
     }
     // Exact-title candidate at Yokohama station coordinates.
     return xml(5, [{ address: q, lon: 139.6223, lat: 35.4657, iLvl: 7 }]);

@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { fetchHeatAlertArchive, fetchWbgtObservationMonth, getHazardAt, getQuakes, getRiverFloodForecasts, getElevation, getSeismicHazard, getShortHeavyRainBulletins, getTornadoBulletins, getTsunami, getVolcanoObservations, getWarnings } from "@safety-kit-jp/core";
+import { fetchHeatAlertArchive, fetchWbgtObservationMonth, getHazardAt, getQuakes, getRiverFloodForecasts, getElevation, getSeismicHazard, geocodeAddress, getShortHeavyRainBulletins, getTornadoBulletins, getTsunami, getVolcanoObservations, getWarnings } from "@safety-kit-jp/core";
 import { archiveRetrievedAt, assertHistoricalHeatAlertSnapshot, heatAlertArchiveCases, syntheticHeatAlertArchive } from "../../core/test/fixtures/heat-alert-archive-synthetic.mjs";
 import { hazardTileMockResponse } from "../../core/test/fixtures/hazard-tiles-synthetic.mjs";
 import { WARNING_FEED_XML, warningBulletinFixture } from "../../core/test/fixtures/warnings-synthetic.mjs";
@@ -2238,6 +2238,189 @@ test("get_elevation/get_seismic_hazard fail closed on partial data in both repre
     }, c.name);
     const schema = listed.result.tools.find((tool) => tool.name === c.name).outputSchema;
     assert.equal(matchesOutputSchema(schema, out), true, c.name);
+  }
+});
+
+test("geocode_address keeps unusable same-title ambiguity in both representations (Q-05 slice 32)", async () => {
+  // Slice 31 through the real core parser: an exact candidate plus
+  // a same-title candidate with no usable coordinate must surface
+  // as ambiguous with the caution, never as a picked exact match.
+  const xml = "<results><query>q</query><geodetic>wgs1984</geodetic><iConf>5</iConf>" +
+    "<candidate><address>神奈川県/横浜市/西区/高島</address><longitude>139.6223</longitude>" +
+    "<latitude>35.4657</latitude><iLvl>5</iLvl></candidate>" +
+    "<candidate><address>神奈川県/横浜市/西区/高島</address><longitude></longitude>" +
+    "<latitude></latitude><iLvl>5</iLvl></candidate></results>";
+  const res = JSON.parse(await encodeStdioReply(
+    JSON.stringify(req(82, "tools/call", {
+      name: "geocode_address",
+      arguments: { address: "神奈川県横浜市西区高島" },
+    })),
+    (msg) => handleMessage(msg, {
+      ...deps,
+      geocodeAddress: (address) => geocodeAddress(address, {
+        fetchFn: async () => new Response(xml, {
+          status: 200, headers: { "content-type": "text/xml" },
+        }),
+      }),
+    }),
+  ));
+  assert.equal(res.result.isError, false);
+  const out = res.result.structuredContent;
+  assert.deepEqual(JSON.parse(res.result.content[0].text), out);
+  assert.equal(out.ok, true);
+  assert.equal(out.data.candidates.length, 1);
+  assert.equal(out.data.selection.kind, "ambiguous");
+  assert.equal(out.data.selection.candidate, undefined);
+  assert.match(out.data.caution, /自動採用せず/);
+  assert.match(out.source.name, /CSISシンプルジオコーディング実験を利用/);
+  assert.ok(out.disclaimer.includes("公式の緊急速報"));
+});
+
+test("geocode_address no candidate is a not-found tool error in both representations (Q-05 slice 36)", async () => {
+  // Success means: an empty candidate list from the real core
+  // parser is an explicit not-found tool error, never an empty
+  // success a host could read as a resolved place, and the queried
+  // address is not echoed back in the error message.
+  const xml = "<results><query>q</query><geodetic>wgs1984</geodetic>" +
+    "<iConf>3</iConf></results>";
+  const res = JSON.parse(await encodeStdioReply(
+    JSON.stringify(req(83, "tools/call", {
+      name: "geocode_address",
+      arguments: { address: "存在しない住所" },
+    })),
+    (msg) => handleMessage(msg, {
+      ...deps,
+      geocodeAddress: (address) => geocodeAddress(address, {
+        fetchFn: async () => new Response(xml, {
+          status: 200, headers: { "content-type": "text/xml" },
+        }),
+      }),
+    }),
+  ));
+  assert.equal(res.result.isError, true);
+  const out = res.result.structuredContent;
+  assert.deepEqual(JSON.parse(res.result.content[0].text), out);
+  assert.equal(out.ok, false);
+  assert.equal(Object.hasOwn(out, "data"), false);
+  assert.equal(out.error.kind, "not-found");
+  assert.equal(out.error.message, "no geocoding candidate found for the queried address");
+  assert.doesNotMatch(res.result.content[0].text, /iLvl=-1|存在しない住所/);
+  assert.match(out.source.name, /CSISシンプルジオコーディング実験を利用/);
+  assert.ok(out.disclaimer.includes("公式の緊急速報"));
+});
+
+test("geocode_address iLvl=-1 candidate is a distinct not-found tool error (Q-05 slice 38)", async () => {
+  // Success means: the official coordinate-unknown candidate
+  // (iLvl=-1, sentinel coordinates) surfaces through the real core
+  // parser as a not-found tool error naming iLvl=-1 -- distinct
+  // from no candidate (slice 36), never a parse error, and the
+  // sentinel coordinate appears in neither representation.
+  const xml = "<results><query>q</query><geodetic>wgs1984</geodetic>" +
+    "<iConf>5</iConf><candidate><address>神奈川県/横浜市/西区/高島</address>" +
+    "<longitude>-99999.9</longitude><latitude>-99999.9</latitude>" +
+    "<iLvl>-1</iLvl></candidate></results>";
+  const res = JSON.parse(await encodeStdioReply(
+    JSON.stringify(req(84, "tools/call", {
+      name: "geocode_address",
+      arguments: { address: "神奈川県横浜市西区高島" },
+    })),
+    (msg) => handleMessage(msg, {
+      ...deps,
+      geocodeAddress: (address) => geocodeAddress(address, {
+        fetchFn: async () => new Response(xml, {
+          status: 200, headers: { "content-type": "text/xml" },
+        }),
+      }),
+    }),
+  ));
+  assert.equal(res.result.isError, true);
+  const out = res.result.structuredContent;
+  assert.deepEqual(JSON.parse(res.result.content[0].text), out);
+  assert.equal(out.ok, false);
+  assert.equal(Object.hasOwn(out, "data"), false);
+  assert.equal(out.error.kind, "not-found");
+  assert.equal(out.error.message, "CSIS geocoding candidate exists but its coordinate is unknown (iLvl=-1)");
+  assert.doesNotMatch(res.result.content[0].text, /-99999/);
+  assert.match(out.source.name, /CSISシンプルジオコーディング実験を利用/);
+  assert.ok(out.disclaimer.includes("公式の緊急速報"));
+});
+
+test("geocode_address truncated XML is a parse tool error in both representations (Q-05 slice 40)", async () => {
+  // Success means: a geocode body cut off after a complete exact
+  // candidate surfaces through the real core parser as a parse
+  // tool error -- the complete-looking first candidate is never
+  // adopted from a partial body, and its coordinate appears in
+  // neither representation.
+  const xml = "<results><query>q</query><geodetic>wgs1984</geodetic>" +
+    "<iConf>5</iConf><candidate><address>神奈川県/横浜市/西区/高島二丁目/16番</address>" +
+    "<longitude>139.6223</longitude><latitude>35.4657</latitude>" +
+    "<iLvl>7</iLvl></candidate>" +
+    "<candidate><address>神奈川県/横浜市/西区/高島二丁目/16番</address><longitude>139.6";
+  const res = JSON.parse(await encodeStdioReply(
+    JSON.stringify(req(85, "tools/call", {
+      name: "geocode_address",
+      arguments: { address: "神奈川県横浜市西区高島二丁目16番" },
+    })),
+    (msg) => handleMessage(msg, {
+      ...deps,
+      geocodeAddress: (address) => geocodeAddress(address, {
+        fetchFn: async () => new Response(xml, {
+          status: 200, headers: { "content-type": "text/xml" },
+        }),
+      }),
+    }),
+  ));
+  assert.equal(res.result.isError, true);
+  const out = res.result.structuredContent;
+  assert.deepEqual(JSON.parse(res.result.content[0].text), out);
+  assert.equal(out.ok, false);
+  assert.equal(Object.hasOwn(out, "data"), false);
+  assert.equal(out.error.kind, "parse");
+  assert.doesNotMatch(res.result.content[0].text, /139\.6223|35\.4657/);
+  assert.match(out.source.name, /CSISシンプルジオコーディング実験を利用/);
+  assert.ok(out.disclaimer.includes("公式の緊急速報"));
+});
+
+test("geocode_address upstream outage keeps http/network kinds distinct (Q-05 slice 42)", async () => {
+  // Success means: when the geocoding upstream itself is down,
+  // the real core fetch path surfaces an http tool error for an
+  // HTTP 503 and a network tool error for a connection failure
+  // -- distinct from not-found and parse failures, with no data
+  // and no invented coordinate in either representation.
+  const address = "神奈川県横浜市西区高島二丁目16番";
+  const expectedUrl = `https://geocode.csis.u-tokyo.ac.jp/cgi-bin/simple_geocode.cgi?addr=${encodeURIComponent(address)}&charset=UTF8`;
+  const cases = [
+    ["http", async () => new Response("upstream down", { status: 503 })],
+    ["network", async () => { throw new Error("connection refused in test"); }],
+  ];
+  let id = 86;
+  for (const [kind, respond] of cases) {
+    const requests = [];
+    const fetchFn = async (input, init) => {
+      requests.push({ method: init?.method ?? "GET", url: String(input), redirect: init?.redirect });
+      return respond();
+    };
+    const res = JSON.parse(await encodeStdioReply(
+      JSON.stringify(req(id++, "tools/call", {
+        name: "geocode_address",
+        arguments: { address },
+      })),
+      (msg) => handleMessage(msg, {
+        ...deps,
+        geocodeAddress: (address) => geocodeAddress(address, { fetchFn }),
+      }),
+    ));
+    // Assert outside the stub: a thrown assertion there could be
+    // caught and reported as the expected network error.
+    assert.deepEqual(requests, [{ method: "GET", url: expectedUrl, redirect: "error" }], kind);
+    assert.equal(res.result.isError, true, kind);
+    const out = res.result.structuredContent;
+    assert.deepEqual(JSON.parse(res.result.content[0].text), out, kind);
+    assert.equal(out.ok, false, kind);
+    assert.equal(Object.hasOwn(out, "data"), false, kind);
+    assert.equal(out.error.kind, kind, kind);
+    assert.match(out.source.name, /CSISシンプルジオコーディング実験を利用/, kind);
+    assert.ok(out.disclaimer.includes("公式の緊急速報"), kind);
   }
 });
 
