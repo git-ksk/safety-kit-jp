@@ -1658,3 +1658,27 @@ test("get_tsunami keeps stale and expired flags in both representations (Q-05 sl
     assert.equal(out.disclaimer, DISCLAIMER);
   }
 });
+
+test("get_typhoons keeps stale and unchecked disclosures under limit (Q-05 slice 10)", async () => {
+  // Same combined condition as the CLI slice 9 case, plus limit
+  // truncation: neither the stale flag, the stale-bulletin list, nor
+  // the unchecked slot may be dropped in either representation.
+  const result = await deps.getTyphoons({});
+  result.data.stale = true;
+  const res = await handleMessage(
+    req(65, "tools/call", { name: "get_typhoons", arguments: { limit: 1 } }),
+    { ...deps, getTyphoons: async () => result },
+  );
+  assert.equal(res.result.isError, false);
+  for (const out of [res.result.structuredContent, JSON.parse(res.result.content[0].text)]) {
+    assert.equal(out.ok, true);
+    assert.equal(out.data.stale, true);
+    assert.deepEqual(out.data.staleBulletins, [
+      { eventId: "TC2604", reportDateTime: "2026-12-09T21:00:00+09:00", ended: false },
+    ]);
+    assert.deepEqual(out.data.feedCoverage.uncheckedSlots, ["VPTW62"]);
+    assert.equal(out.data.truncated, true);
+    assert.equal(out.source.name, source.name);
+    assert.ok(out.disclaimer.includes("公式の緊急速報"));
+  }
+});
