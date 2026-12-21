@@ -38,10 +38,11 @@ test("wbgt quiet output shows the actual JST rollover and past-value caveat", as
 
 test("wbgt CLI keeps empty due hour and stale latest reading together (Q-05 slice 17)", async (t) => {
   // Counterexample to "the latest value is current": at 03:00 JST on
-  // 2026-07-01 the due hour (2026-07-01 00:00 JST) is an empty slot and
-  // the newest reported value is from 2026-06-29 23:00 JST, past the
-  // 2-hour freshness policy. Neither representation may present the old
-  // value as current or the empty slot as no heat risk.
+  // 2026-07-01 the due hour at the end of the requested June file
+  // (June 30 24:00 / July 1 00:00 JST) is empty. That file's newest value
+  // is from June 29 23:00 JST, past the 2-hour freshness policy. Neither
+  // representation may present the old value as current or the empty
+  // slot as no heat risk.
   const csv = "Date,Time,43056\n2026/6/29,23:00,0.0\n2026/6/30,24:00,\n";
   const requests = [];
   const fetch = t.mock.method(globalThis, "fetch", async (url, options) => {
@@ -59,6 +60,7 @@ test("wbgt CLI keeps empty due hour and stale latest reading together (Q-05 slic
     const human = logs.join("\n");
     assert.match(human, /2026-07-01T00:00:00\+09:00: 欠測（値なし）/);
     assert.match(human, /直近の値: 2026-06-29T23:00:00\+09:00 WBGT 0（過去の値）/);
+    assert.match(human, /数値や欠測は他地点の状況やアラート発表を示しません/);
     assert.match(human, /低い数値は熱中症リスクがないことを示しません/);
     logs.length = 0;
     assert.equal(await main([...args, "--json"]), 0, errors.join("\n"));
@@ -69,6 +71,7 @@ test("wbgt CLI keeps empty due hour and stale latest reading together (Q-05 slic
     assert.deepEqual(parsed.data.latestReading,
       { observationTime: "2026-06-29T14:00:00.000Z", wbgt: 0, freshness: "stale" });
     assert.match(parsed.data.caveat, /数値や欠測は他地点の状況やアラート発表を示しません/);
+    assert.match(parsed.data.caveat, /低い数値は熱中症リスクがないことを示しません/);
     assert.ok(parsed.source && parsed.disclaimer);
     assert.deepEqual(requests, [
       "https://www.wbgt.env.go.jp/est15WG/dl/wbgt_43056_202606.csv",
