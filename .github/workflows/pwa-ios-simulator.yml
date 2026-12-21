@@ -1,0 +1,36 @@
+name: PWA iOS Simulator acceptance
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  acceptance:
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - name: Check out the candidate revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Check Xcode and obtain the public predecessor
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun simctl list runtimes
+          git fetch --no-tags --depth=1 https://github.com/git-ksk/safety-kit-jp.git 15a0cb8fb1c8bda423bceb923f02fbfe5e7d331b
+
+      - name: Rebuild both app revisions and run iOS acceptance
+        shell: bash
+        run: bash test/pwa-ios-simulator/build_and_run.sh
