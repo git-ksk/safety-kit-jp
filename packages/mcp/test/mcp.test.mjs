@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { getRiverFloodForecasts, getTornadoBulletins, getTsunami, getVolcanoObservations } from "@safety-kit-jp/core";
+import { fetchWbgtObservationMonth, getRiverFloodForecasts, getShortHeavyRainBulletins, getTornadoBulletins, getTsunami, getVolcanoObservations } from "@safety-kit-jp/core";
 import { DISCLAIMER, TOOLS, handleMessage } from "../dist/index.js";
 import { encodeStdioReply, encodeStdioFrameReply, readStdioFrames, MAX_STDIO_FRAME_BYTES } from "../dist/stdio.js";
 
@@ -1805,6 +1805,100 @@ test("get_volcano_observations keeps truncated history in both representations (
     assert.equal(out.data.bulletins[0].bulletin.eventId, "306");
     assert.match(out.data.interpretation, /電文未掲載・未取得・市町村の記載なしは現在の警報の有無や安全を示しません/);
     assert.equal(out.source.url, feedUrl);
+    assert.ok(out.disclaimer.includes("公式の緊急速報"));
+  }
+});
+
+test("get_short_heavy_rain_bulletins keeps unchecked entries in both generations (Q-05 slice 16)", async () => {
+  // Same counterexample as CLI slice 15 through the real core reader:
+  // 5 modern and 5 legacy entries share one 8-document cap, so one entry
+  // of each generation stays unfetched. The feed is synthetic and reuses
+  // the real 2026-08-13 Chiba paired bulletins at distinct serial URLs;
+  // the fixed clock is two minutes after the feed timestamps.
+  const feedUrl = "https://www.data.jma.go.jp/developer/xml/feed/extra_l.xml";
+  const links = Array.from({ length: 10 }, (_, i) =>
+    `https://www.data.jma.go.jp/developer/xml/data/20260813092815_${i}_` +
+    `${i % 2 ? "VPOA50" : "VPBS50"}_120000.xml`);
+  const entries = links.map((href, i) =>
+    `<entry><title>気象情報</title><updated>2026-08-13T09:28:${String(15 + i).padStart(2, "0")}Z</updated><link href="${href}"/></entry>`,
+  ).join("");
+  const feed = `<feed>${entries}</feed>`;
+  const modernXml = readFileSync(new URL(
+    "../../core/test/fixtures/record-rain-vpbs50-20260813-chiba.xml", import.meta.url,
+  ), "utf8");
+  const legacyXml = readFileSync(new URL(
+    "../../core/test/fixtures/record-rain-vpoa50-20260813-chiba.xml", import.meta.url,
+  ), "utf8");
+  const requests = [];
+  const fetchFn = async (url) => {
+    requests.push(url);
+    if (url === feedUrl) return new Response(feed);
+    assert.ok(links.includes(url), url);
+    return new Response(url.includes("VPBS50") ? modernXml : legacyXml);
+  };
+  const res = await handleMessage(
+    req(68, "tools/call", { name: "get_short_heavy_rain_bulletins", arguments: {} }),
+    { ...deps, getShortHeavyRainBulletins: () => getShortHeavyRainBulletins({
+      fetchFn, nowMs: Date.parse("2026-08-13T09:30:00Z"),
+    }) },
+  );
+  assert.deepEqual(requests, [feedUrl, ...links.slice(2).reverse()]);
+  assert.equal(res.result.isError, false);
+  for (const out of [res.result.structuredContent, JSON.parse(res.result.content[0].text)]) {
+    assert.equal(out.ok, true);
+    assert.equal(out.data.state, "bulletins-in-feed");
+    assert.deepEqual(
+      [out.data.matchingEntries, out.data.fetched, out.data.uncheckedEntries,
+        out.data.legacyMatchingEntries, out.data.legacyFetched,
+        out.data.uncheckedLegacyEntries],
+      [5, 4, 1, 5, 4, 1],
+    );
+    assert.equal(out.data.bulletins.length, 4);
+    assert.equal(out.data.legacyBulletins.length, 4);
+    assert.equal(out.data.crossGenerationIdentity.state, "unresolved");
+    assert.match(out.data.interpretation, /未掲載・取消は安全や降雨の終了を意味しません/);
+    assert.equal(out.source.url, feedUrl);
+    assert.ok(out.disclaimer.includes("公式の緊急速報"));
+  }
+});
+
+test("get_wbgt_observations keeps empty due hour and stale reading together (Q-05 slice 18)", async (t) => {
+  // Same counterexample as CLI slice 17 through the real core reader:
+  // at 03:00 JST on 2026-07-01 the due hour is an empty slot and the
+  // newest reported value (2026-06-29 23:00 JST) is stale. Only
+  // transport and the clock are mocked.
+  const csv = "Date,Time,43056\n2026/6/29,23:00,0.0\n2026/6/30,24:00,\n";
+  const requests = [];
+  const fetchFn = async (url, options) => {
+    requests.push(String(url));
+    assert.equal(options.redirect, "error");
+    assert.equal(options.credentials, "omit");
+    return new Response(csv);
+  };
+  t.mock.method(Date, "now", () => Date.parse("2026-07-01T03:00:00+09:00"));
+  const res = await handleMessage(
+    req(69, "tools/call", {
+      name: "get_wbgt_observations",
+      arguments: { stationCode: "43056", yearMonth: "202606" },
+    }),
+    { ...deps, fetchWbgtObservationMonth: (opts) =>
+      fetchWbgtObservationMonth({ ...opts, fetchFn }) },
+  );
+  assert.deepEqual(requests,
+    ["https://www.wbgt.env.go.jp/est15WG/dl/wbgt_43056_202606.csv"]);
+  assert.equal(res.result.isError, false);
+  for (const out of [res.result.structuredContent, JSON.parse(res.result.content[0].text)]) {
+    assert.equal(out.ok, true);
+    assert.deepEqual(out.data.latestExpectedHour,
+      { status: "empty", observationTime: "2026-06-30T15:00:00.000Z" });
+    assert.deepEqual(out.data.latestReading,
+      { observationTime: "2026-06-29T14:00:00.000Z", wbgt: 0, freshness: "stale" });
+    assert.equal(out.data.totalRows, 2);
+    assert.equal(out.data.omittedRows, 0);
+    assert.match(out.data.caveat, /数値や欠測は他地点の状況やアラート発表を示しません/);
+    assert.match(out.data.caveat, /低い数値は熱中症リスクがないことを示しません/);
+    assert.equal(out.source.url,
+      "https://www.wbgt.env.go.jp/est15WG/dl/wbgt_43056_202606.csv");
     assert.ok(out.disclaimer.includes("公式の緊急速報"));
   }
 });
