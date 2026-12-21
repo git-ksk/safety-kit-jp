@@ -2545,6 +2545,57 @@ test("downstream official no-data stays not-found unknown (Q-05 slice 46)", asyn
   }
 });
 
+test("truncated downstream body is a parse tool error (Q-05 slice 48)", async () => {
+  // Success means: a downstream body cut off after a
+  // complete-looking value is an explicit parse tool error
+  // from the real core readers -- the partial value never
+  // appears as data in either representation.
+  const cases = [
+    {
+      name: "get_elevation", key: "getElevation",
+      source: /国土地理院（標高API・試験公開）/,
+      reader: (point, _options, fetchFn) => getElevation(point, { fetchFn }),
+      body: '{"elevation":3.6,"hsrc":"1m',
+    },
+    {
+      name: "get_seismic_hazard", key: "getSeismicHazard",
+      source: /防災科学技術研究所 J-SHIS/,
+      reader: (point, options, fetchFn) => getSeismicHazard(point, { ...options, fetchFn }),
+      body: '{"type":"FeatureCollection","status":"Success","features":[' +
+        '{"properties":{"T30_I45_PS":"0.900000"',
+    },
+  ];
+  let id = 96;
+  for (const c of cases) {
+    const requests = [];
+    const fetchFn = async (input, init) => {
+      requests.push({ method: init?.method ?? "GET", redirect: init?.redirect });
+      return new Response(c.body, {
+        status: 200, headers: { "content-type": "application/json" },
+      });
+    };
+    const res = JSON.parse(await encodeStdioReply(
+      JSON.stringify(req(id++, "tools/call", {
+        name: c.name,
+        arguments: { lat: 35.4657, lon: 139.6223 },
+      })),
+      (msg) => handleMessage(msg, {
+        ...deps,
+        [c.key]: (point, options) => c.reader(point, options, fetchFn),
+      }),
+    ));
+    assert.deepEqual(requests, [{ method: "GET", redirect: "error" }], c.name);
+    assert.equal(res.result.isError, true, c.name);
+    const out = res.result.structuredContent;
+    assert.deepEqual(JSON.parse(res.result.content[0].text), out, c.name);
+    assert.equal(out.ok, false, c.name);
+    assert.equal(Object.hasOwn(out, "data"), false, c.name);
+    assert.equal(out.error.kind, "parse", c.name);
+    assert.match(out.source.name, c.source, c.name);
+    assert.ok(out.disclaimer.includes("公式の緊急速報"), c.name);
+  }
+});
+
 for (const sample of heatAlertArchiveCases) {
   test("get_heat_alert_archive keeps historical flags and times in both representations for " + sample.hour + " JST (Q-05 slice 28)", async t => {
     t.mock.timers.enable({ apis: ["Date"], now: Date.parse(archiveRetrievedAt) });
