@@ -1566,20 +1566,23 @@ test("get_quakes validates both MCP representations against the declared output 
   let calls = 0;
   async function run(response) {
     let fetched = 0;
-    const res = await handleMessage(
-      req(101 + calls++, "tools/call", { name: "get_quakes", arguments: {} }),
-      {
-        ...deps,
-        getQuakes: (options) => getQuakes({
-          ...options,
-          fetchFn: async (url) => {
-            assert.match(String(url), /^https:\/\/api\.p2pquake\.net\/v2\/jma\/quake\?/);
-            fetched++;
-            return response;
-          },
-        }),
-      },
+    const injected = {
+      ...deps,
+      getQuakes: (options) => getQuakes({
+        ...options,
+        fetchFn: async (url) => {
+          assert.match(String(url), /^https:\/\/api\.p2pquake\.net\/v2\/jma\/quake\?/);
+          fetched++;
+          return response;
+        },
+      }),
+    };
+    const wire = await encodeStdioReply(
+      JSON.stringify(req(101 + calls++, "tools/call", { name: "get_quakes", arguments: {} })),
+      (msg) => handleMessage(msg, injected),
     );
+    assert.equal(typeof wire, "string");
+    const res = JSON.parse(wire);
     assert.equal(fetched, 1);
     const out = res.result.structuredContent;
     const text = JSON.parse(res.result.content[0].text);
