@@ -790,6 +790,7 @@ test("warnings shows bulletin age and municipality-unknown partial failure", () 
 });
 
 test("warnings keeps old bulletin and municipality-unknown together (Q-05 slice 19)", () => {
+  // Intentionally replay an old synthetic response; not a live high-frequency feed sample.
   // Counterexample to "structured output shows what human output
   // shows": the bulletin is about 2d2h old at retrieval (expiry not
   // determined) AND carries no municipality block. Human output

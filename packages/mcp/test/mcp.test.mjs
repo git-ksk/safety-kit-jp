@@ -4,7 +4,8 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { fetchWbgtObservationMonth, getRiverFloodForecasts, getShortHeavyRainBulletins, getTornadoBulletins, getTsunami, getVolcanoObservations } from "@safety-kit-jp/core";
+import { fetchWbgtObservationMonth, getRiverFloodForecasts, getShortHeavyRainBulletins, getTornadoBulletins, getTsunami, getVolcanoObservations, getWarnings } from "@safety-kit-jp/core";
+import { WARNING_FEED_XML, warningBulletinFixture } from "../../core/test/fixtures/warnings-synthetic.mjs";
 import { DISCLAIMER, TOOLS, handleMessage } from "../dist/index.js";
 import { encodeStdioReply, encodeStdioFrameReply, readStdioFrames, MAX_STDIO_FRAME_BYTES } from "../dist/stdio.js";
 
@@ -1903,47 +1904,27 @@ test("get_wbgt_observations keeps empty due hour and stale reading together (Q-0
   }
 });
 
-test("get_warnings keeps old bulletin and municipality-unavailable together (Q-05 slice 20)", async () => {
-  // Same counterexample as CLI slice 19 through MCP: the bulletin
-  // was reported about 2d2h before retrieval and carries no
-  // municipality block. Both representations must keep the
-  // municipality-unavailable reason and scope, the report and
-  // retrieval times that show the age, and must not present an
-  // empty municipality list that reads as an all-clear.
-  const oldSource = {
-    name: "気象庁",
-    url: "https://www.data.jma.go.jp/developer/xml/data/test_VPWS50.xml",
-    retrievedAt: "2026-12-11T01:30:00.000Z",
-    publishedAt: "2026-12-09T08:30:00+09:00",
+test("get_warnings keeps old bulletin and municipality-unavailable together (Q-05 slice 20)", async (t) => {
+  // Replay an old response intentionally: this is not a sample of the
+  // live high-frequency feed. Use the same synthetic XML as the CLI and
+  // let the real core reader produce the municipality-unavailable reason.
+  const now = Date.parse("2026-12-11T10:30:00+09:00");
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const feedUrl = "https://www.data.jma.go.jp/developer/xml/feed/regular.xml";
+  const bulletinUrl = "https://www.data.jma.go.jp/developer/xml/data/test_VPWS50.xml";
+  const requests = [];
+  const fetchFn = async (url, options) => {
+    requests.push(url);
+    assert.equal(options.redirect, "error");
+    if (url === feedUrl) return new Response(WARNING_FEED_XML);
+    assert.equal(url, bulletinUrl);
+    return new Response(warningBulletinFixture("warnings-no-municipality"));
   };
   const res = await handleMessage(
     req(70, "tools/call", { name: "get_warnings", arguments: {} }),
-    {
-      ...deps,
-      getWarnings: async () => ({
-        ok: true,
-        data: {
-          title: "気象警報・注意報（Ｒ０６）（集約通報）",
-          reportDateTime: "2026-12-09T08:30:00+09:00",
-          warnings: [
-            {
-              kindName: "大雨警報",
-              kindCode: "03",
-              status: "発表",
-              areaName: "神奈川県",
-              areaCode: "140000",
-              granularity: "forecast-area",
-            },
-          ],
-          areas: [{ name: "神奈川県", code: "140000" }],
-          municipalityUnavailableReason:
-            "集約通報に市町村等ブロックがありません",
-        },
-        source: oldSource,
-        disclaimer: DISCLAIMER,
-      }),
-    },
+    { ...deps, getWarnings: (options) => getWarnings({ ...options, fetchFn }) },
   );
+  assert.deepEqual(requests, [feedUrl, bulletinUrl]);
   assert.equal(res.result.isError, false);
   for (const out of [
     res.result.structuredContent,
@@ -1962,7 +1943,8 @@ test("get_warnings keeps old bulletin and municipality-unavailable together (Q-0
     });
     assert.equal(out.data.municipalityWarnings, undefined);
     assert.equal(out.data.municipalityTotalCount, undefined);
-    assert.equal(out.data.warnings.length, 1);
+    assert.equal(out.data.warnings.length, 4);
+    assert.ok(out.data.warnings.every((warning) => warning.granularity === "forecast-area"));
     assert.ok(out.disclaimer.includes("公式の緊急速報"));
   }
 });
