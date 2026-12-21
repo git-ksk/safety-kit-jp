@@ -326,8 +326,11 @@ test("shelters prints nearest hits in distance order with attribution", () => {
   assert.equal(hits.length, 3);
   const distances = hits.map((l) => Number(l.match(/^- ([\d.]+)km /)[1]));
   assert.deepEqual(distances, [...distances].sort((a, b) => a - b));
-  const json = run(["shelters", ...YOKOHAMA, "--limit", "3", "--json"]);
+  const json = run(["shelters", ...YOKOHAMA, "--limit", "3", "--json"], {
+    scenario: "network-error",
+  });
   assert.equal(json.status, 0, json.stderr);
+  assert.deepEqual(json.requests, [], "coordinate shelter lookup is offline");
   const report = JSON.parse(json.stdout);
   const manifest = JSON.parse(readFileSync(
     join(here, "../../data/data/manifest.json"), "utf8",
@@ -2378,5 +2381,55 @@ test("Q-05 slice 2: every query subcommand shares the --json usage-error envelop
     assert.match(out.error.message, new RegExp(`${cmd} では使えないフラグです: --bogus-flag`), cmd);
     assert.match(out.disclaimer, /公式の緊急速報/, cmd);
     assert.equal(r.requests.length, 0, cmd);
+  }
+});
+
+// ------------------------------------------------------------------
+// Q-05 slice 3: cross-subcommand upstream-failure contract. Success
+// means: when the upstream is down, no query subcommand reports an
+// empty success. Exercise the network path of each query subcommand,
+// including address geocoding for shelters (coordinates stay offline).
+// Each exits 1 with ok:false, no data, and an attributed error. An
+// HTTP 503 is "network" for hazard tiles and "http" elsewhere;
+// a connection failure is "network" in every case.
+// ------------------------------------------------------------------
+
+const UPSTREAM_CASES = [
+  ["shelters", "--address", "神奈川県横浜市西区高島二丁目16番"],
+  ["warnings"],
+  ["quakes"],
+  ["tsunami"],
+  ["typhoon"],
+  ["tornado"],
+  ["short-heavy-rain"],
+  ["volcano"],
+  ["river-flood"],
+  ["wbgt", "--station", "43056", "--month", "202604"],
+  ["heat-alert-archive", "--date", "2026/08/01", "--hour", "14"],
+  ["hazard", ...YOKOHAMA],
+  ["elevation", ...YOKOHAMA],
+  ["seismic", ...YOKOHAMA],
+];
+
+test("Q-05 slice 3: every network query subcommand fails closed on upstream outage", () => {
+  assert.deepEqual(UPSTREAM_CASES.map(([cmd]) => cmd), QUERY_COMMANDS);
+  for (const scenario of ["http-error", "network-error"]) {
+    for (const args of UPSTREAM_CASES) {
+      const label = `${args[0]} (${scenario})`;
+      const r = run([...args, "--json"], { scenario });
+      assert.equal(r.status, 1, label);
+      const out = parseJsonRun(r);
+      assert.equal(out.ok, false, label);
+      assert.equal(Object.hasOwn(out, "data"), false, label);
+      const expectedKind = scenario === "network-error" || args[0] === "hazard"
+        ? "network" : "http";
+      assert.equal(out.error.kind, expectedKind, label);
+      assert.equal(typeof out.error.message, "string", label);
+      assert.ok(out.error.message.length > 0, label);
+      assert.equal(typeof out.source.name, "string", label);
+      assert.ok(out.source.name.length > 0, label);
+      assert.match(out.disclaimer, /公式の緊急速報/, label);
+      assert.ok(r.requests.length > 0, `${label}: upstream was not contacted`);
+    }
   }
 });
