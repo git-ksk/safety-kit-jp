@@ -203,28 +203,41 @@ def owned_clip(udid, port):
     return matches[0]
 
 
+def saved_shell_state(clip):
+    storage = clip / "Storage"
+    blobs = [p.read_bytes() for p in storage.glob("**/CacheStorage/cacheslist") if p.is_file()]
+    cache_shells = {s for body in blobs for s in re.findall(SHELL_NAME, body)}
+    data_exists = any(DATA_NAME in body for body in blobs)
+    # WebKit nests V1 scripts in multiple hash-derived address components.
+    # These files are only observational evidence, never modified by QA.
+    scripts = (p for d in storage.glob("**/ServiceWorkers/Scripts/V1") for p in d.rglob("*"))
+    script_shells = {
+        s for p in scripts if p.is_file() and not p.is_symlink() for s in re.findall(SHELL_NAME, p.read_bytes())
+    }
+    return cache_shells, data_exists, script_shells
+
+
+def has_shell_evidence(state, shell):
+    cache_shells, data_exists, script_shells = state
+    # Old script bytes can be retained, but the cache inventory must
+    # have retired the old shell, not merely added the new candidate.
+    return cache_shells == {shell} and data_exists and shell in script_shells
+
+
 def cached_worker(clip, shell, timeout=75):
     deadline = time.monotonic() + timeout
-    expected = {shell}
-    cache_shells, script_shells = set(), set()
+    state = (set(), False, set())
     while time.monotonic() < deadline:
         try:
-            storage = clip / "Storage"
-            caches = list(storage.glob("**/CacheStorage/cacheslist"))
-            blobs = [p.read_bytes() for p in caches]
-            cache_shells = {s for body in blobs for s in re.findall(SHELL_NAME, body)}
-            data_exists = any(DATA_NAME in body for body in blobs)
-            scripts = list(storage.glob("**/ServiceWorkers/Scripts/V1/*"))
-            script_shells = {s for p in scripts if p.is_file() for s in re.findall(SHELL_NAME, p.read_bytes())}
-            # Old worker script bytes can remain in internal storage. The
-            # cache inventory must have retired the old shell, not just added the new one.
-            if cache_shells == expected and data_exists and shell in script_shells:
+            state = saved_shell_state(clip)
+            if has_shell_evidence(state, shell):
                 print(f"PASS dedicated Web Clip shell/cache evidence: {shell.decode()}", flush=True)
                 return
         except FileNotFoundError:
             # WebKit can replace the cache list atomically while we inspect it.
             pass
         time.sleep(1)
+    cache_shells, _, script_shells = state
     raise RuntimeError(f"Web Clip shell transition not observed: expected {shell.decode()}; "
                        f"cache={sorted(cache_shells)!r}; worker storage={sorted(script_shells)!r}")
 

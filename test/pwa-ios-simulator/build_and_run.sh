@@ -26,6 +26,7 @@ build() {
   printf '%s\n' "$revision" > "$output/deployment-revision.txt"
 }
 
+python3 -B "$here/test_harness.py"
 build "$before" "$tmp/src-old" "$tmp/old"
 build "$after" "$tmp/src-new" "$tmp/new"
 python3 -B "$here/accept.py" --before "$tmp/old" --after "$tmp/new" "$@"
