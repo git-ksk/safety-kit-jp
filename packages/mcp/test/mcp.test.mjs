@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { getRiverFloodForecasts, getTsunami } from "@safety-kit-jp/core";
+import { getRiverFloodForecasts, getTornadoBulletins, getTsunami, getVolcanoObservations } from "@safety-kit-jp/core";
 import { DISCLAIMER, TOOLS, handleMessage } from "../dist/index.js";
 import { encodeStdioReply, encodeStdioFrameReply, readStdioFrames, MAX_STDIO_FRAME_BYTES } from "../dist/stdio.js";
 
@@ -1715,5 +1715,96 @@ test("get_typhoons distinguishes stale-only from mixed results under limit (Q-05
       assert.deepEqual(out.source, sourceAtObservation);
       assert.ok(out.disclaimer.includes("公式の緊急速報"));
     }
+  }
+});
+
+test("get_tornado_bulletins keeps expired-only and unchecked in both representations (Q-05 slice 12)", async () => {
+  // Same counterexample as CLI slice 11 through the real core reader:
+  // 9 feed entries exceed the 8-fetch cap and every fetched bulletin is
+  // past its stated validity, so one stays unchecked. The feed is synthetic
+  // and reuses the same test XML. The fixed clock is 20 minutes after expiry.
+  const feedUrl = "https://www.data.jma.go.jp/developer/xml/feed/extra_l.xml";
+  const links = Array.from({ length: 9 }, (_, i) =>
+    `https://www.data.jma.go.jp/developer/xml/data/20261207202700_${i}_VPHW51_130000.xml`);
+  const entries = links.map((href) =>
+    `<entry><title>気象情報</title><updated>2026-12-08T05:26:00+09:00</updated><link href="${href}"/></entry>`,
+  ).join("");
+  const feed = `<feed xmlns="http://www.w3.org/2005/Atom">${entries}</feed>`;
+  const xml = `<Report xmlns="http://xml.kishou.go.jp/jmaxml1/">` +
+    `<Control><Title>竜巻注意情報（目撃情報付き）</Title><DateTime>2026-12-07T20:26:00Z</DateTime><Status>通常</Status><EditorialOffice>気象庁本庁</EditorialOffice><PublishingOffice>気象庁</PublishingOffice></Control>` +
+    `<Head xmlns="http://xml.kishou.go.jp/jmaxml1/informationBasis1/"><Title>東京都気象防災速報（竜巻注意）</Title><InfoKind>竜巻注意情報</InfoKind>` +
+    `<InfoKindVersion>1.1_0</InfoKindVersion><ReportDateTime>2026-12-08T05:26:00+09:00</ReportDateTime>` +
+    `<TargetDateTime>2026-12-08T05:26:00+09:00</TargetDateTime>` +
+    `<ValidDateTime>2026-12-08T06:40:00+09:00</ValidDateTime><InfoType>発表</InfoType><EventID /><Serial>1</Serial>` +
+    `<Headline><Information type="竜巻注意情報（発表細分）"><Item><Kind><Name>竜巻注意情報</Name><Code>1</Code><Condition>発表</Condition></Kind><Areas codeType="気象情報／府県予報区・細分区域等">` +
+    `<Area><Name>伊豆諸島北部</Name><Code>130020</Code></Area></Areas></Item></Information></Headline></Head></Report>`;
+  const requests = [];
+  const fetchFn = async (url) => {
+    requests.push(url);
+    if (url === feedUrl) return new Response(feed);
+    assert.ok(links.includes(url), url);
+    return new Response(xml);
+  };
+  const res = await handleMessage(
+    req(66, "tools/call", { name: "get_tornado_bulletins", arguments: {} }),
+    { ...deps, getTornadoBulletins: () => getTornadoBulletins({
+      fetchFn, nowMs: Date.parse("2026-12-08T07:00:00+09:00"),
+    }) },
+  );
+  assert.deepEqual(requests, [feedUrl, ...links.slice(0, 8)]);
+  assert.equal(res.result.isError, false);
+  for (const out of [res.result.structuredContent, JSON.parse(res.result.content[0].text)]) {
+    assert.equal(out.ok, true);
+    assert.equal(out.data.state, "bulletins-in-feed");
+    assert.equal(out.data.matchingEntries, 9);
+    assert.equal(out.data.fetched, 8);
+    assert.equal(out.data.uncheckedEntries, 1);
+    assert.equal(out.data.bulletins.length, 8);
+    assert.ok(out.data.bulletins.every((b) => b.disposition === "expired"));
+    assert.equal(out.data.bulletins[0].validUntil, "2026-12-08T06:40:00+09:00");
+    assert.match(out.data.interpretation, /未掲載・未取得・期限切れは危険がないことを意味しません/);
+    assert.equal(out.source.url, feedUrl);
+    assert.ok(out.disclaimer.includes("公式の緊急速報"));
+  }
+});
+
+test("get_volcano_observations keeps truncated history in both representations (Q-05 slice 14)", async () => {
+  // Same counterexample as CLI slice 13 through the real core reader:
+  // 5 matching documents exceed the default 4-document sample. The feed is
+  // synthetic and reuses the existing worked XML fixture.
+  const feedUrl = "https://www.data.jma.go.jp/developer/xml/feed/eqvol_l.xml";
+  const links = Array.from({ length: 5 }, (_, i) =>
+    `https://www.data.jma.go.jp/developer/xml/data/20200522040325_${i}_VFVO50_010000.xml`);
+  const entries = links.map((href) =>
+    `<entry><title>噴火警報・予報</title><updated>2020-05-22T04:03:25Z</updated><link href="${href}"/></entry>`,
+  ).join("");
+  const feed = `<feed xmlns="http://www.w3.org/2005/Atom">${entries}</feed>`;
+  const xml = readFileSync(new URL(
+    "../../core/test/fixtures/45_01_01_200522_VFVO50.xml", import.meta.url,
+  ), "utf8");
+  const requests = [];
+  const fetchFn = async (url) => {
+    requests.push(url);
+    if (url === feedUrl) return new Response(feed);
+    assert.ok(links.includes(url), url);
+    return new Response(xml);
+  };
+  const res = await handleMessage(
+    req(67, "tools/call", { name: "get_volcano_observations", arguments: {} }),
+    { ...deps, getVolcanoObservations: () => getVolcanoObservations({ fetchFn }) },
+  );
+  assert.deepEqual(requests, [feedUrl, ...links.slice(0, 4)]);
+  assert.equal(res.result.isError, false);
+  for (const out of [res.result.structuredContent, JSON.parse(res.result.content[0].text)]) {
+    assert.equal(out.ok, true);
+    assert.equal(out.data.state, "bulletins-observed");
+    assert.equal(out.data.matchingDocuments, 5);
+    assert.equal(out.data.documentsFetched, 4);
+    assert.equal(out.data.truncated, true);
+    assert.equal(out.data.bulletins.length, 4);
+    assert.equal(out.data.bulletins[0].bulletin.eventId, "306");
+    assert.match(out.data.interpretation, /電文未掲載・未取得・市町村の記載なしは現在の警報の有無や安全を示しません/);
+    assert.equal(out.source.url, feedUrl);
+    assert.ok(out.disclaimer.includes("公式の緊急速報"));
   }
 });

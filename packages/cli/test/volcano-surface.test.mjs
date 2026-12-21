@@ -56,3 +56,34 @@ test("volcano CLI empty is explicitly unconfirmed, unsupported VFVO50 cancellati
   assert.equal(bad.status, 2);
   assert.deepEqual(bad.urls, []);
 });
+
+test("volcano CLI keeps truncated history visible in human and JSON (Q-05 slice 13)", async (t) => {
+  // Counterexample to "history shown is complete": 5 matching documents
+  // exceed the default 4-document sample, so one stays unfetched and the
+  // result must not read as the current warning state. The feed is synthetic
+  // and reuses the existing worked XML fixture.
+  const links = Array.from({ length: 5 }, (_, i) =>
+    URL_FIXED.replace("_0_VFVO50_", `_${i}_VFVO50_`));
+  const entries = links.map((href) =>
+    `<entry><title>噴火警報・予報</title><updated>2020-05-22T04:03:25Z</updated><link href="${href}"/></entry>`,
+  ).join("");
+  const network = new Map([[FEED, atom(entries)],
+    ...links.slice(0, 4).map((link) => [link, fixture])]);
+  const human = await run(t, ["--quiet"], network);
+  assert.equal(human.status, 0, human.errors);
+  assert.deepEqual(human.urls, [FEED, ...links.slice(0, 4)]);
+  assert.match(human.output, /噴火警報・予報の配信履歴: 4\/5件、未取得 1件/);
+  assert.match(human.output, /電文未掲載・未取得・市町村の記載なしは現在の警報の有無や安全を示しません/);
+  const json = await run(t, ["--json"], network);
+  assert.equal(json.status, 0, json.errors);
+  assert.deepEqual(json.urls, [FEED, ...links.slice(0, 4)]);
+  const parsed = JSON.parse(json.output);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.data.state, "bulletins-observed");
+  assert.equal(parsed.data.matchingDocuments, 5);
+  assert.equal(parsed.data.documentsFetched, 4);
+  assert.equal(parsed.data.truncated, true);
+  assert.equal(parsed.data.bulletins.length, 4);
+  assert.match(parsed.data.interpretation, /現在の警報の有無や安全を示しません/);
+  assert.ok(parsed.source && parsed.disclaimer);
+});
