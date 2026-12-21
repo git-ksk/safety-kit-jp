@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { fetchHeatAlertArchive, fetchWbgtObservationMonth, getHazardAt, getQuakes, getRiverFloodForecasts, getShortHeavyRainBulletins, getTornadoBulletins, getTsunami, getVolcanoObservations, getWarnings } from "@safety-kit-jp/core";
+import { fetchHeatAlertArchive, fetchWbgtObservationMonth, getHazardAt, getQuakes, getRiverFloodForecasts, getElevation, getSeismicHazard, getShortHeavyRainBulletins, getTornadoBulletins, getTsunami, getVolcanoObservations, getWarnings } from "@safety-kit-jp/core";
 import { archiveRetrievedAt, assertHistoricalHeatAlertSnapshot, heatAlertArchiveCases, syntheticHeatAlertArchive } from "../../core/test/fixtures/heat-alert-archive-synthetic.mjs";
 import { hazardTileMockResponse } from "../../core/test/fixtures/hazard-tiles-synthetic.mjs";
 import { WARNING_FEED_XML, warningBulletinFixture } from "../../core/test/fixtures/warnings-synthetic.mjs";
@@ -2170,6 +2170,68 @@ test("get_hazard keeps partial-unknown layers in both representations (Q-05 slic
   assert.match(out.data.disclaimer, /安全を意味しません/);
   assert.equal(out.source.retrievedAt, source.retrievedAt);
   assert.ok(out.disclaimer.includes("公式の緊急速報"));
+});
+
+test("get_elevation/get_seismic_hazard fail closed on partial data in both representations (Q-05 slice 30)", async () => {
+  // Same partial payloads as the CLI slice 29, through the real core
+  // parsers: elevation without hsrc, seismic missing the I60 band.
+  // The values that did arrive must not appear as a successful answer.
+  const cases = [
+    {
+      name: "get_elevation",
+      dep: (point) => getElevation(point, {
+        fetchFn: async () => Response.json({ elevation: 3.6 }),
+      }),
+      message: /GSI elevation response had no hsrc/,
+      partial: /3\.6/,
+    },
+    {
+      name: "get_seismic_hazard",
+      dep: (point, options) => getSeismicHazard(point, {
+        ...options,
+        fetchFn: async (url) => {
+          const [version, probabilityCase, eqcode] =
+            new URL(url).pathname.split("/").filter(Boolean).slice(-4, -1);
+          return Response.json({
+            type: "FeatureCollection",
+            status: "Success",
+            features: [{
+              type: "Feature",
+              geometry: { type: "Polygon", coordinates: [] },
+              properties: {
+                meshcode: "5339145944",
+                T30_I45_PS: "0.900000",
+                T30_I50_PS: "0.800000",
+                T30_I55_PS: "0.500000",
+              },
+            }],
+            metaData: { meshcode: "5339145944", version, case: probabilityCase, eqcode },
+          });
+        },
+      }),
+      message: /J-SHIS attribute T30_I60_PS was not a 0-1 fraction/,
+      partial: /"percent": ?(90|80|50)/,
+    },
+  ];
+  for (const [i, c] of cases.entries()) {
+    const res = JSON.parse(await encodeStdioReply(
+      JSON.stringify(req(80 + i, "tools/call", {
+        name: c.name,
+        arguments: { lat: 35.4657, lon: 139.6223 },
+      })),
+      (msg) => handleMessage(msg, { ...deps, [c.name === "get_elevation" ? "getElevation" : "getSeismicHazard"]: c.dep }),
+    ));
+    assert.equal(res.result.isError, true, c.name);
+    const out = res.result.structuredContent;
+    assert.deepEqual(JSON.parse(res.result.content[0].text), out, c.name);
+    assert.equal(out.ok, false, c.name);
+    assert.equal(out.data, undefined, c.name);
+    assert.equal(out.error.kind, "parse", c.name);
+    assert.match(out.error.message, c.message, c.name);
+    assert.ok(out.source?.name, c.name + " keeps the source");
+    assert.ok(out.disclaimer.includes("公式の緊急速報"), c.name);
+    assert.doesNotMatch(res.result.content[0].text, c.partial, c.name);
+  }
 });
 
 for (const sample of heatAlertArchiveCases) {
