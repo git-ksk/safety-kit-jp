@@ -2276,6 +2276,38 @@ test("geocode_address keeps unusable same-title ambiguity in both representation
   assert.ok(out.disclaimer.includes("公式の緊急速報"));
 });
 
+test("geocode_address no candidate is a not-found tool error in both representations (Q-05 slice 36)", async () => {
+  // Success means: an empty candidate list from the real core
+  // parser is an explicit not-found tool error, never an empty
+  // success a host could read as a resolved place, and the queried
+  // address is not echoed back in the error message.
+  const xml = "<results><query>q</query><geodetic>wgs1984</geodetic>" +
+    "<iConf>3</iConf></results>";
+  const res = JSON.parse(await encodeStdioReply(
+    JSON.stringify(req(83, "tools/call", {
+      name: "geocode_address",
+      arguments: { address: "存在しない住所" },
+    })),
+    (msg) => handleMessage(msg, {
+      ...deps,
+      geocodeAddress: (address) => geocodeAddress(address, {
+        fetchFn: async () => new Response(xml, {
+          status: 200, headers: { "content-type": "text/xml" },
+        }),
+      }),
+    }),
+  ));
+  assert.equal(res.result.isError, true);
+  const out = res.result.structuredContent;
+  assert.deepEqual(JSON.parse(res.result.content[0].text), out);
+  assert.equal(out.ok, false);
+  assert.equal(Object.hasOwn(out, "data"), false);
+  assert.equal(out.error.kind, "not-found");
+  assert.doesNotMatch(out.error.message, /存在しない住所/);
+  assert.match(out.source.name, /CSISシンプルジオコーディング実験を利用/);
+  assert.ok(out.disclaimer.includes("公式の緊急速報"));
+});
+
 for (const sample of heatAlertArchiveCases) {
   test("get_heat_alert_archive keeps historical flags and times in both representations for " + sample.hour + " JST (Q-05 slice 28)", async t => {
     t.mock.timers.enable({ apis: ["Date"], now: Date.parse(archiveRetrievedAt) });
