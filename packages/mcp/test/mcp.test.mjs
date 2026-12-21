@@ -1902,3 +1902,67 @@ test("get_wbgt_observations keeps empty due hour and stale reading together (Q-0
     assert.ok(out.disclaimer.includes("公式の緊急速報"));
   }
 });
+
+test("get_warnings keeps old bulletin and municipality-unavailable together (Q-05 slice 20)", async () => {
+  // Same counterexample as CLI slice 19 through MCP: the bulletin
+  // was reported about 2d2h before retrieval and carries no
+  // municipality block. Both representations must keep the
+  // municipality-unavailable reason and scope, the report and
+  // retrieval times that show the age, and must not present an
+  // empty municipality list that reads as an all-clear.
+  const oldSource = {
+    name: "気象庁",
+    url: "https://www.data.jma.go.jp/developer/xml/data/test_VPWS50.xml",
+    retrievedAt: "2026-12-11T01:30:00.000Z",
+    publishedAt: "2026-12-09T08:30:00+09:00",
+  };
+  const res = await handleMessage(
+    req(70, "tools/call", { name: "get_warnings", arguments: {} }),
+    {
+      ...deps,
+      getWarnings: async () => ({
+        ok: true,
+        data: {
+          title: "気象警報・注意報（Ｒ０６）（集約通報）",
+          reportDateTime: "2026-12-09T08:30:00+09:00",
+          warnings: [
+            {
+              kindName: "大雨警報",
+              kindCode: "03",
+              status: "発表",
+              areaName: "神奈川県",
+              areaCode: "140000",
+              granularity: "forecast-area",
+            },
+          ],
+          areas: [{ name: "神奈川県", code: "140000" }],
+          municipalityUnavailableReason:
+            "集約通報に市町村等ブロックがありません",
+        },
+        source: oldSource,
+        disclaimer: DISCLAIMER,
+      }),
+    },
+  );
+  assert.equal(res.result.isError, false);
+  for (const out of [
+    res.result.structuredContent,
+    JSON.parse(res.result.content[0].text),
+  ]) {
+    assert.equal(out.ok, true);
+    assert.equal(out.data.reportDateTime, "2026-12-09T08:30:00+09:00");
+    assert.equal(out.source.retrievedAt, "2026-12-11T01:30:00.000Z");
+    assert.equal(out.source.publishedAt, "2026-12-09T08:30:00+09:00");
+    assert.equal(
+      out.data.municipalityUnavailableReason,
+      "集約通報に市町村等ブロックがありません",
+    );
+    assert.deepEqual(out.data.scope.municipalityWarnings, {
+      kind: "unavailable",
+    });
+    assert.equal(out.data.municipalityWarnings, undefined);
+    assert.equal(out.data.municipalityTotalCount, undefined);
+    assert.equal(out.data.warnings.length, 1);
+    assert.ok(out.disclaimer.includes("公式の緊急速報"));
+  }
+});
