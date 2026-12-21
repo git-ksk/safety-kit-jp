@@ -44,7 +44,7 @@
 // upstream URL. Only ever point this at a temp file in tests: sink
 // URLs are credentials in real use.
 import { appendFileSync } from "node:fs";
-import { deflateSync } from "node:zlib";
+import { hazardTileMockResponse } from "../../../core/test/fixtures/hazard-tiles-synthetic.mjs";
 import { WARNING_FEED_XML, warningBulletinFixture } from "../../../core/test/fixtures/warnings-synthetic.mjs";
 
 const scenario = process.env.SKJ_CLI_TEST_SCENARIO ?? "ok";
@@ -348,52 +348,6 @@ const QUAKES_V2 = [
   ...QUAKES,
 ];
 
-// --- Hazard tiles ---------------------------------------------------
-
-// Uniform-color 256x256 RGBA PNG (filter 0) with valid chunk CRCs,
-// like the tiles the portal serves (the decoder verifies them; same
-// approach as packages/core/test/hazard.test.mjs).
-function pngCrc32(buf) {
-  let crc = 0xffffffff;
-  for (const byte of buf) {
-    crc ^= byte;
-    for (let k = 0; k < 8; k++) {
-      crc = crc & 1 ? 0xedb88320 ^ (crc >>> 1) : crc >>> 1;
-    }
-  }
-  return (crc ^ 0xffffffff) >>> 0;
-}
-function makeTilePng(rgba) {
-  const width = 256;
-  const height = 256;
-  const stride = width * 4;
-  const raw = Buffer.alloc(height * (stride + 1));
-  for (let y = 0; y < height; y++) {
-    const rowStart = y * (stride + 1);
-    raw[rowStart] = 0;
-    for (let x = 0; x < width; x++) raw.set(rgba, rowStart + 1 + x * 4);
-  }
-  const chunk = (type, data) => {
-    const len = Buffer.alloc(4);
-    len.writeUInt32BE(data.length);
-    const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
-    const crc = Buffer.alloc(4);
-    crc.writeUInt32BE(pngCrc32(body));
-    return Buffer.concat([len, body, crc]);
-  };
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(width, 0);
-  ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 6; // RGBA
-  return Buffer.concat([
-    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    chunk("IHDR", ihdr),
-    chunk("IDAT", deflateSync(raw)),
-    chunk("IEND", Buffer.alloc(0)),
-  ]);
-}
-
 // --- Fetch stub -----------------------------------------------------
 
 globalThis.fetch = async (input, init = {}) => {
@@ -544,16 +498,7 @@ globalThis.fetch = async (input, init = {}) => {
     if (scenario === "hazard-all-error") {
       return new Response("tile error (CLI test stub)", { status: 503 });
     }
-    if (u.pathname.includes("01_flood")) {
-      return new Response(makeTilePng([255, 0, 0, 200]), { status: 200 });
-    }
-    if (u.pathname.includes("02_naisui")) {
-      return new Response(makeTilePng([247, 245, 169, 255]), { status: 200 });
-    }
-    if (u.pathname.includes("04_tsunami")) {
-      return new Response(makeTilePng([0, 0, 0, 0]), { status: 200 });
-    }
-    return new Response("not found", { status: 404 });
+    return hazardTileMockResponse(u);
   }
 
   throw new Error(`unexpected fetch in CLI test (offline stub): ${method} ${url}`);

@@ -56,7 +56,6 @@ import {
   shelterDataFreshness,
 } from "@safety-kit-jp/shelters";
 import {
-  dataFreshness,
   dataUpdateCheck,
   dataUpdateCheckLabel,
 } from "@safety-kit-jp/data";
@@ -1195,6 +1194,7 @@ export async function main(
     }
     if (!res.ok) return failResult(res, false, quiet);
     const { hits, manifest, petCoverage } = res.data;
+    const freshness = shelterDataFreshness(manifest);
     console.log(
       `近くの避難場所・避難所 (${lat}, ${lon})${type ? ` / ${DISASTER_LABELS[type]}対応` : ""}${petOnly ? " / ペット同行可（出典あり）" : ""}: ${hits.length}件`,
     );
@@ -1218,10 +1218,10 @@ export async function main(
     }
     if (manifest) {
       console.log(`出典: ${manifest.source.attribution}`);
-      const freshness = dataFreshness(manifest);
       console.log(
-        `データ取得日: ${manifest.retrievedAt}` +
-          (freshness ? `（${freshness.ageDays}日前）` : "（経過日数不明）"),
+        freshness.freshness === "known"
+          ? `データ取得日: ${manifest.retrievedAt}（${freshness.ageDays}日前）`
+          : "データ取得日: 不明（経過日数不明）",
       );
       const updateCheck = dataUpdateCheck(manifest);
       const updateLabel = dataUpdateCheckLabel(updateCheck);
@@ -1231,9 +1231,9 @@ export async function main(
             `／試行: ${updateCheck.attemptedAt}（以降の照合結果は同梱版からは不明）`
           : updateLabel}`,
       );
-      if (freshness?.stale) {
+      if (freshness.stale === true) {
         console.log(
-          `⚠ 同梱データは${freshness.staleAfterDays}日以上前のものです。` +
+          `⚠ 同梱データは満${freshness.staleAfterDays + 1}日以上前のものです。` +
             "指定が変更されている可能性があります。update-data で更新するか、" +
             "各市町村の最新情報をご確認ください。",
         );

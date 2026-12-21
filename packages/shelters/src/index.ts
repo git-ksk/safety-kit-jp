@@ -20,6 +20,7 @@ import {
   loadManifest,
   loadPetStatus,
   loadPrefectureRows,
+  parseDataRetrievalTime,
   petStatusForShelter,
   shelterConditionsFromRow,
   type DataManifest,
@@ -140,14 +141,14 @@ export function shelterDataFreshness(
     staleAfterDays: DATA_STALE_AFTER_DAYS,
   });
   if (!manifest) return unknown("no-manifest");
-  if (retrievedAt === null || Number.isNaN(Date.parse(retrievedAt))) {
-    return unknown("invalid-retrieved-at");
-  }
+  const retrievedMs = parseDataRetrievalTime(retrievedAt);
+  if (retrievedMs === null) return unknown("invalid-retrieved-at");
   if (!(now instanceof Date) || Number.isNaN(now.getTime())) {
     return unknown("invalid-now");
   }
+  if (retrievedMs > now.getTime()) return unknown("future-retrieved-at");
   const fresh = dataFreshness(manifest, now);
-  if (!fresh) return unknown("future-retrieved-at");
+  if (!fresh) return unknown("invalid-retrieved-at");
   return { freshness: "known", ...fresh };
 }
 

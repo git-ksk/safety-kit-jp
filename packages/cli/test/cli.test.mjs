@@ -432,9 +432,10 @@ test("shelters JSON keeps bundled-data stale judgment explicit (Q-05 slice 23)",
       'syncBuiltinESMExports();',
     ].join("\n"));
     const args = ["shelters", ...YOKOHAMA, "--limit", "1"];
-    const json = run([...args, "--json"], { preloads: [preload] });
+    const opts = { scenario: "ok", preloads: [preload], env: { SKJ_CLI_TEST_NOW: "2026-12-21T00:00:00.000Z" } };
+    const json = run([...args, "--json"], opts);
     assert.equal(json.status, 0, json.stderr);
-    const text = run(args, { preloads: [preload] });
+    const text = run(args, opts);
     assert.equal(text.status, 0, text.stderr);
     return { report: JSON.parse(json.stdout), text: text.stdout };
   };
@@ -448,13 +449,23 @@ test("shelters JSON keeps bundled-data stale judgment explicit (Q-05 slice 23)",
   assert.equal(stale.report.dataFreshness.staleAfterDays, 30);
   assert.equal(stale.report.data.hits.length, 1);
   assert.equal(stale.report.source.retrievedAt, "2020-01-01T00:00:00.000Z");
-  assert.match(stale.text, /同梱データは30日以上前のものです/);
-  // Fresh contrast: no stale flag in JSON and no human warning.
-  const fresh = runWithRetrievedAt(new Date().toISOString());
+  assert.match(stale.text, /同梱データは満31日以上前のものです/);
+  // Before the existing whole-day threshold: stale=false and no human warning.
+  const fresh = runWithRetrievedAt("2026-11-20T10:00:00+09:00");
   assert.equal(fresh.report.dataFreshness.freshness, "known");
   assert.equal(fresh.report.dataFreshness.stale, false);
-  assert.equal(fresh.report.dataFreshness.ageDays, 0);
-  assert.doesNotMatch(fresh.text, /同梱データは30日以上前のものです/);
+  assert.equal(fresh.report.dataFreshness.ageDays, 30);
+  assert.doesNotMatch(fresh.text, /同梱データは満31日以上前のものです/);
+  const atBoundary = runWithRetrievedAt("2026-11-20T00:00:00.000Z");
+  assert.equal(atBoundary.report.dataFreshness.ageDays, 31);
+  assert.equal(atBoundary.report.dataFreshness.stale, true);
+  assert.match(atBoundary.text, /同梱データは満31日以上前のものです/);
+  const malformed = runWithRetrievedAt("2026-11-31T00:00:00.000Z");
+  assert.equal(malformed.report.dataFreshness.freshness, "unknown");
+  assert.equal(malformed.report.dataFreshness.freshnessUnknownReason, "invalid-retrieved-at");
+  assert.equal(malformed.report.dataFreshness.stale, null);
+  assert.match(malformed.text, /データ取得日: 不明（経過日数不明）/);
+  assert.doesNotMatch(malformed.text, /同梱データは満31日以上前のものです/);
 });
 
 test("shelters --type filters to emergency sites for that disaster", () => {

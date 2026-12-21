@@ -166,6 +166,7 @@ const SURFACE = {
       "loadManifest",
       "loadPetStatus",
       "loadPrefectureRows",
+      "parseDataRetrievalTime",
       "parsePetStatusOverlay",
       "petStatusForShelter",
       "shelterConditionsFromRow",

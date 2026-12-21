@@ -612,11 +612,21 @@ test("shelterDataFreshness keeps stale explicit and unknown never fresh (Q-05 sl
       staleAfterDays: 30,
     },
   );
+  // Existing policy counts whole days: 30 days and 23 hours is not stale.
+  for (const [retrievedAt, ageDays, stale] of [
+    ["2026-11-20T10:00:00+09:00", 30, false],
+    ["2026-11-20T00:00:00.000Z", 31, true],
+  ]) {
+    assert.deepEqual(shelterDataFreshness({ retrievedAt }, now), {
+      freshness: "known", retrievedAt, ageDays, stale, staleAfterDays: 30,
+    });
+  }
   // Injected records / corrupt dates: unknown with stale null,
   // never age 0 or stale false.
   for (const [manifest, reason, retrievedAt] of [
     [null, "no-manifest", null],
     [{ retrievedAt: "not-a-date" }, "invalid-retrieved-at", "not-a-date"],
+    [{ retrievedAt: "2026-02-30T00:00:00.000Z" }, "invalid-retrieved-at", "2026-02-30T00:00:00.000Z"],
     [{ retrievedAt: "2027-01-01T00:00:00.000Z" }, "future-retrieved-at", "2027-01-01T00:00:00.000Z"],
   ]) {
     const f = shelterDataFreshness(manifest, now);
