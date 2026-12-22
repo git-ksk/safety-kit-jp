@@ -1,5 +1,5 @@
 import { test } from "node:test";
-import { hazardTileMockResponse } from "./fixtures/hazard-tiles-synthetic.mjs";
+import { assertPrivateChunkStructure, hazardTileMockResponse } from "./fixtures/hazard-tiles-synthetic.mjs";
 import assert from "node:assert/strict";
 import {
   clearDefaultHazardTileCache,
@@ -904,6 +904,84 @@ test("PNG chunk order that would change the pixel read fails closed", () => {
   assert.equal(pngPixelAt(fatIend, 0, 0).ok, false);
   const trailing = Buffer.concat([valid, Buffer.from([0])]);
   assert.equal(pngPixelAt(trailing, 0, 0).ok, false);
+});
+
+test("unknown PNG critical chunk fails closed, unknown ancillary is ignored (Q-05 slice 82)", async () => {
+  // Success condition: a tile carrying a chunk this decoder does not
+  // understand must read as a pixel only when PNG marks that chunk
+  // ancillary (lowercase first letter); an unknown critical chunk
+  // (uppercase first letter) is a parse error, never a pixel, and
+  // downstream it is a per-layer error that is not cached.
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(pngCrc32(body));
+    return Buffer.concat([len, body, crc]);
+  };
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const ihdrData = Buffer.alloc(13);
+  ihdrData.writeUInt32BE(1, 0);
+  ihdrData.writeUInt32BE(1, 4);
+  ihdrData[8] = 8;
+  ihdrData[9] = 6;
+  const ihdr = chunk("IHDR", ihdrData);
+  const idat = chunk("IDAT", deflateSync(Buffer.from([0, 255, 0, 0, 255])));
+  const iend = chunk("IEND", Buffer.alloc(0));
+  // W3C PNG Third Edition §§5.4/13.1/14.2: valid private names
+  // VpAB/vpAB differ only in the ancillary bit; fix the payload,
+  // image chunks, placement and valid CRCs on both sides.
+  const ancillary = chunk("vpAB", Buffer.from([1, 2]));
+  const critical = chunk("VpAB", Buffer.from([1, 2]));
+  for (const afterIdat of [false, true]) {
+    const assemble = (extra) => Buffer.concat(afterIdat
+      ? [sig, ihdr, idat, extra, iend] : [sig, ihdr, extra, idat, iend]);
+    const normal = pngPixelAt(Buffer.concat([sig, ihdr, idat, iend]), 0, 0);
+    assert.deepEqual(normal.data, { r: 255, g: 0, b: 0, a: 255 });
+    const ancillaryPng = assemble(ancillary);
+    const criticalPng = assemble(critical);
+    assertPrivateChunkStructure(ancillaryPng, "vpAB", "core ancillary", afterIdat);
+    assertPrivateChunkStructure(criticalPng, "VpAB", "core critical", afterIdat);
+    assert.deepEqual(pngPixelAt(ancillaryPng, 0, 0).data, normal.data);
+    assert.deepEqual(pngPixelAt(assemble(chunk("tEXt", Buffer.from("k\0v"))), 0, 0).data, normal.data);
+    const result = pngPixelAt(criticalPng, 0, 0);
+    assert.equal(result.ok, false);
+    assert.equal(result.error?.kind, "parse");
+    assert.match(result.error?.message ?? "", /unknown PNG critical chunk: VpAB/);
+  }
+  // Downstream: a flood tile with an unknown critical chunk is a
+  // per-layer error (not not-colored), is not cached, and the intact
+  // tsunami layer still reports normally.
+  const clear = makeTilePng([0, 0, 0, 0]);
+  const idatAt = clear.indexOf("IDAT") - 4;
+  const badTile = Buffer.concat([
+    clear.subarray(0, idatAt), critical, clear.subarray(idatAt),
+  ]);
+  const cache = new HazardTileCache();
+  let floodCalls = 0;
+  const fetchFn = async (url) => {
+    if (url.includes("01_flood")) {
+      floodCalls++;
+      return new Response(badTile, { status: 200 });
+    }
+    return new Response(clear, { status: 200 });
+  };
+  const opts = {
+    lat: 35.4657,
+    lon: 139.6223,
+    layers: ["flood-l2", "tsunami"],
+    fetchFn,
+    tileCache: cache,
+  };
+  const first = await getHazardAt(opts);
+  assert.equal(first.ok, true);
+  assert.equal(first.data.layers[0].status, "error");
+  assert.match(first.data.layers[0].error, /unknown PNG critical chunk/);
+  assert.equal(first.data.layers[1].status, "not-colored");
+  const second = await getHazardAt(opts);
+  assert.equal(second.ok, true);
+  assert.equal(floodCalls, 2); // error tile was not cached
 });
 
 test("getHazardAt fails closed per layer on wrong-dimension tiles and does not cache them", async () => {

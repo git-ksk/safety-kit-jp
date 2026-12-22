@@ -597,6 +597,14 @@ export function pngPixelAt(
       }
       seenIend = true;
       break;
+    } else if (type[0] >= "A" && type[0] <= "Z") {
+      // The ancillary bit is the case of the first chunk-type letter:
+      // uppercase means critical. IHDR/PLTE/tRNS/IDAT/IEND are handled
+      // above, so any other critical chunk is unknown to this decoder
+      // and could change how the pixel must be read; PNG requires
+      // rejecting it rather than ignoring it. Unknown ancillary
+      // chunks (lowercase first letter) are ignored as before.
+      return fail(`unknown PNG critical chunk: ${type}`);
     } else if (seenIdat) {
       // Any chunk between IDATs ends the IDAT run; a later IDAT is
       // then rejected above instead of being concatenated across it.

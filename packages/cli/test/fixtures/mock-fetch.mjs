@@ -37,6 +37,9 @@
 //   hazard-tiles-oversize flood and tsunami tiles are 512x512 PNGs
 //   hazard-tile-interlaced flood tile is a 256x256 interlaced (Adam7) PNG
 //   hazard-tiles-interlaced flood and tsunami tiles are interlaced PNGs
+//   hazard-tile-unknown-critical flood tile carries an unknown critical PNG chunk
+//   hazard-tiles-unknown-critical flood and tsunami tiles carry unknown critical chunks
+//   hazard-tile(s)-unknown-ancillary same bytes except the ancillary bit and CRC
 //   hazard-tile-palette flood tile is a 256x256 palette PNG, same pixel
 //   hazard-tiles-palette flood and tsunami tiles are palette PNGs
 //   hazard-trns-*    same truecolor IHDR/IDAT with different tRNS keys
@@ -88,7 +91,7 @@ if (fixedNow !== undefined) {
 
 function logRequest(method, url, redirect) {
   if (requestLog) {
-    appendFileSync(requestLog, `${JSON.stringify({ method, url, ...(scenario.startsWith("hazard-trns-") || ["hazard-tile-truncated", "hazard-tiles-truncated", "hazard-tiles-complete", "hazard-tile-corrupt", "hazard-tiles-corrupt", "hazard-tile-html", "hazard-tiles-html", "hazard-tile-empty", "hazard-tiles-empty", "hazard-tile-oversize", "hazard-tiles-oversize", "hazard-tile-interlaced", "hazard-tiles-interlaced", "hazard-tile-palette", "hazard-tiles-palette"].includes(scenario) ? { redirect } : {}) })}\n`);
+    appendFileSync(requestLog, `${JSON.stringify({ method, url, ...(scenario.startsWith("hazard-trns-") || ["hazard-tile-truncated", "hazard-tiles-truncated", "hazard-tiles-complete", "hazard-tile-corrupt", "hazard-tiles-corrupt", "hazard-tile-html", "hazard-tiles-html", "hazard-tile-empty", "hazard-tiles-empty", "hazard-tile-oversize", "hazard-tiles-oversize", "hazard-tile-interlaced", "hazard-tiles-interlaced", "hazard-tile-palette", "hazard-tiles-palette", "hazard-tile-unknown-critical", "hazard-tiles-unknown-critical", "hazard-tile-unknown-ancillary", "hazard-tiles-unknown-ancillary"].includes(scenario) ? { redirect } : {}) })}\n`);
   }
 }
 
@@ -595,6 +598,11 @@ globalThis.fetch = async (input, init = {}) => {
         scenario === "hazard-tile-palette" ||
         scenario === "hazard-tiles-palette",
       paletteTsunami: scenario === "hazard-tiles-palette",
+      privateChunkFlood: ["hazard-tile-unknown-critical", "hazard-tiles-unknown-critical"].includes(scenario)
+        ? "critical" : ["hazard-tile-unknown-ancillary", "hazard-tiles-unknown-ancillary"].includes(scenario)
+          ? "ancillary" : undefined,
+      privateChunkTsunami: scenario === "hazard-tiles-unknown-critical"
+        ? "critical" : scenario === "hazard-tiles-unknown-ancillary" ? "ancillary" : undefined,
       trnsMode: scenario.startsWith("hazard-trns-") ? scenario.slice("hazard-trns-".length) : undefined,
     });
     if (tileResponseLog) {

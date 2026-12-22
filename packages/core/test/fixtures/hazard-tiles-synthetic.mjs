@@ -135,6 +135,22 @@ function corruptTile(png) {
   return corrupted;
 }
 
+// The unknown private chunk differs only in the ancillary bit:
+// VpAB is critical, vpAB is ancillary. Both have an uppercase reserved
+// third letter and an uppercase fourth letter (not safe to copy).
+function unknownPrivateTile(png, kind) {
+  const data = Buffer.from([1, 2]);
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length);
+  const body = Buffer.concat([Buffer.from(kind === "critical" ? "VpAB" : "vpAB", "ascii"), data]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(pngCrc32(body));
+  const at = png.indexOf("IDAT") - 4;
+  return Buffer.concat([
+    png.subarray(0, at), len, body, crc, png.subarray(at),
+  ]);
+}
+
 // Shared offline response for CLI and MCP tests. Its inputs are tiles,
 // not classified results: each surface exercises the real hazard reader.
 export function hazardTileMockResponse(input, options = {}) {
@@ -148,6 +164,7 @@ export function hazardTileMockResponse(input, options = {}) {
     if (options.oversizeFlood) return new Response(makeTilePng([255, 0, 0, 200], 512));
     if (options.interlacedFlood) return new Response(makeTilePng([255, 0, 0, 200], 256, true));
     if (options.paletteFlood) return new Response(makePaletteTilePng([255, 0, 0, 200]));
+    if (options.privateChunkFlood) return new Response(unknownPrivateTile(makeTilePng([255, 0, 0, 200]), options.privateChunkFlood));
     if (options.trnsMode) return new Response(makeTrnsTilePng(
       options.trnsMode === "flood-high-match" ? "high-match" : options.trnsMode,
     ));
@@ -170,6 +187,7 @@ export function hazardTileMockResponse(input, options = {}) {
     if (options.oversizeTsunami) return new Response(makeTilePng([0, 0, 0, 0], 512));
     if (options.interlacedTsunami) return new Response(makeTilePng([0, 0, 0, 0], 256, true));
     if (options.paletteTsunami) return new Response(makePaletteTilePng([0, 0, 0, 0]));
+    if (options.privateChunkTsunami) return new Response(unknownPrivateTile(makeTilePng([0, 0, 0, 0]), options.privateChunkTsunami));
     if (options.trnsMode) return new Response(makeTrnsTilePng(
       options.trnsMode === "flood-high-match" ? "low-match" : options.trnsMode,
     ));
@@ -234,6 +252,16 @@ function readSyntheticTileChunks(bytes, types, url) {
   return chunks;
 }
 
+export function assertPrivateChunkStructure(bytes, type, label, afterIdat = false) {
+  const types = afterIdat ? ["IHDR", "IDAT", type, "IEND"] : ["IHDR", type, "IDAT", "IEND"];
+  const parts = readSyntheticTileChunks(bytes, types, label);
+  assert.deepEqual([...parts[afterIdat ? 2 : 1]], [1, 2], label + ": exact private-chunk payload");
+  // Fixed PNG CRC-32 values cross-checked independently with zlib.
+  const chunkStart = 33 + (afterIdat ? 12 + parts[1].length : 0);
+  const expectedCrc = { VpAB: 0x35649c1d, vpAB: 0x32c8992b }[type];
+  assert.equal(bytes.readUInt32BE(chunkStart + 10), expectedCrc, label + ": private chunk CRC");
+}
+
 function assertTrnsTile(bytes, kind, url) {
   const [header, key, compressed] = readSyntheticTileChunks(bytes, ["IHDR", "tRNS", "IDAT", "IEND"], url);
   assert.equal(header.length, 13, url + ": IHDR length");
@@ -294,6 +322,41 @@ export function assertTrnsTileControls(baseline, actual) {
   }
 }
 
+// Call after validating every receipt's exact chunk structure and CRC.
+// Compare the bytes outside the added 14-byte chunk with the actual
+// normal response, including all IHDR/IDAT/IEND bytes and their CRCs.
+export function assertPrivateChunkControls(plain, ...variants) {
+  for (const control of plain) {
+    const expected = Buffer.from(control.body, "base64");
+    for (const variant of variants) {
+      const bytes = Buffer.from(variant.find(({ url }) => url === control.url).body, "base64");
+      if (bytes.length === expected.length) {
+        assert.ok(bytes.equals(expected), control.url + ": identical untouched response");
+      } else {
+        assert.equal(bytes.length, expected.length + 14, control.url + ": one private chunk");
+        assert.ok(bytes.subarray(0, 33).equals(expected.subarray(0, 33)), control.url + ": identical IHDR");
+        assert.ok(bytes.subarray(47).equals(expected.subarray(33)), control.url + ": identical IDAT/IEND");
+      }
+    }
+  }
+}
+
+export function assertPrivateChunkSuccess(out, scoped) {
+  assert.equal(out.ok, true);
+  assert.equal(out.data.summary.partialUnknown, !scoped);
+  assert.deepEqual(out.data.summary.unknownLayers, scoped ? [] : ["storm-surge-l2"]);
+  assert.deepEqual(out.data.summary.judgedLayers, ["flood-l2", "tsunami"]);
+  const byLayer = Object.fromEntries(out.data.layers.map((layer) => [layer.layer, layer]));
+  assert.equal(byLayer["flood-l2"].status, "colored");
+  assert.deepEqual(byLayer["flood-l2"].rgba, { r: 255, g: 0, b: 0, a: 200 });
+  assert.equal(byLayer.tsunami.status, "not-colored");
+  assert.deepEqual(byLayer.tsunami.rgba, { r: 0, g: 0, b: 0, a: 0 });
+  if (!scoped) {
+    assert.equal(byLayer["storm-surge-l2"].status, "no-tile");
+    assert.equal(Object.hasOwn(byLayer["storm-surge-l2"], "rgba"), false);
+  }
+}
+
 export function assertHazardTileReceipts(receipts, expected) {
   assert.deepEqual(receipts.map(({ url }) => url).sort(), [...receiptUrls].sort());
   for (const [i, kind] of expected.entries()) {
@@ -317,6 +380,10 @@ export function assertHazardTileReceipts(receipts, expected) {
         i === 0 ? { r: 255, g: 0, b: 0, a: 200 } : { r: 0, g: 0, b: 0, a: 0 }, url);
     } else if (typeof kind === "string" && kind.startsWith("trns-")) {
       assertTrnsTile(bytes, kind, url);
+    } else if (kind === "unknown-critical" || kind === "unknown-ancillary") {
+      assertRgbaTileHeader(bytes, 256, 0, url);
+      const type = kind === "unknown-critical" ? "VpAB" : "vpAB";
+      assertPrivateChunkStructure(bytes, type, url);
     } else if (kind === "interlaced") {
       assertAdam7Tile(bytes, i === 0 ? [255, 0, 0, 200] : [0, 0, 0, 0], url);
       const pixel = pngPixelAt(bytes, 0, 0);
