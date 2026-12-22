@@ -3467,6 +3467,75 @@ test("every requested hazard tile interlaced is a tool error (Q-05 slice 72)", a
     { "flood-l2": "colored", tsunami: "not-colored" });
 });
 
+test("every requested hazard tile unknown-critical-chunk is a tool error (Q-05 slice 86)", async (t) => {
+  // Success means: when every requested layer's tile carries an
+  // unknown critical PNG chunk, get_hazard is an explicit tool
+  // error from the real core reader in both representations -- not
+  // partial-unknown success and never an all-clear.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(source.retrievedAt) });
+  let id = 210;
+  const call = async (unknownCritical) => {
+    const requests = [];
+    const tileResponses = [];
+    const res = JSON.parse(await encodeStdioReply(
+      JSON.stringify(req(id++, "tools/call", {
+        name: "get_hazard",
+        arguments: {
+          lat: 35.4657, lon: 139.6223, layers: ["flood-l2", "tsunami"],
+        },
+      })),
+      (msg) => handleMessage(msg, {
+        ...deps,
+        getHazardAt: (options) => getHazardAt({
+          ...options,
+          tileCache: false,
+          fetchFn: async (url, init) => {
+            requests.push({ url: String(url), method: init?.method ?? "GET", redirect: init?.redirect });
+            const response = hazardTileMockResponse(url, {
+              unknownCriticalFlood: unknownCritical,
+              unknownCriticalTsunami: unknownCritical,
+            });
+            const receipt = await hazardTileReceipt(url, response);
+            if (receipt) tileResponses.push(receipt);
+            return response;
+          },
+        }),
+      }),
+    ));
+    assert.deepEqual(requests, downstreamOutageUrls.hazard.slice(0, 2)
+      .map((url) => ({ url, method: "GET", redirect: "error" })));
+    assertHazardTileReceipts(tileResponses,
+      [unknownCritical ? "unknown-critical" : 256, unknownCritical ? "unknown-critical" : 256]);
+    return res.result;
+  };
+
+  const result = await call(true);
+  assert.equal(result.isError, true);
+  const out = result.structuredContent;
+  assert.deepEqual(JSON.parse(result.content[0].text), out);
+  assert.equal(out.ok, false);
+  assert.equal(Object.hasOwn(out, "data"), false);
+  assert.equal(out.error.kind, "network");
+  assert.equal(out.error.message,
+    "all hazard layers failed: flood-l2: unknown PNG critical chunk: VPAb; tsunami: unknown PNG critical chunk: VPAb");
+  assert.match(out.source.name, /ハザードマップポータルサイト/);
+  assert.ok(out.disclaimer.includes("公式の緊急速報"));
+
+  // Counterexample control: intact PNG tiles judge both layers
+  // again -- only the unknown critical chunk broke the success
+  // condition above.
+  const repaired = await call(false);
+  assert.equal(repaired.isError, false);
+  assert.deepEqual(JSON.parse(repaired.content[0].text), repaired.structuredContent);
+  assert.deepEqual(repaired.structuredContent.data.summary.unknownLayers, []);
+  assert.deepEqual(
+    [...repaired.structuredContent.data.summary.judgedLayers].sort(),
+    ["flood-l2", "tsunami"],
+  );
+  assert.deepEqual(Object.fromEntries(repaired.structuredContent.data.layers.map((l) => [l.layer, l.status])),
+    { "flood-l2": "colored", tsunami: "not-colored" });
+});
+
 test("palette hazard tile still judges colored in both representations (Q-05 slice 74)", async (t) => {
   // Success means: a flood tile re-encoded as a palette PNG (color
   // type 3, PLTE + tRNS) carrying the same pixel judges exactly as
