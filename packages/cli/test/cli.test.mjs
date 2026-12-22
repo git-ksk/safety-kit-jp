@@ -3384,6 +3384,60 @@ test("palette hazard tile after geocode still judges colored (Q-05 slice 73)", (
   assert.deepEqual(rgbaFlood.rgba, byLayer["flood-l2"].rgba);
 });
 
+test("every requested hazard tile palette still judges both after geocode (Q-05 slice 75)", () => {
+  // Success means: when every requested layer's tile is a palette
+  // PNG carrying the same pixel as the RGBA tile (flood colored,
+  // tsunami fully transparent via tRNS alpha 0), both layers judge
+  // exactly as with RGBA tiles -- no unknown layers, no failure --
+  // and the successful geocode Result stays attached in JSON.
+  const address = "神奈川県横浜市西区高島二丁目16番";
+  const geocodeUrl = `https://geocode.csis.u-tokyo.ac.jp/cgi-bin/simple_geocode.cgi?addr=${encodeURIComponent(address)}&charset=UTF8`;
+  const args = ["hazard", "--address", address, "--layers", "flood-l2,tsunami"];
+  const expectedRequests = [geocodeUrl, ...downstreamOutageUrls.hazard.slice(0, 2)]
+    .map((url) => ({ method: "GET", url, redirect: "error" }));
+  const human = run(args, { scenario: "hazard-tiles-palette", inspectTiles: true });
+  assert.equal(human.status, 0, human.stderr);
+  assert.deepEqual(human.requests, expectedRequests);
+  assertHazardTileReceipts(human.tileResponses, ["palette", "palette"]);
+  assert.match(human.stdout, /洪水浸水想定区域（想定最大規模）: 着色あり/);
+  assert.match(human.stdout, /津波浸水想定: 着色なし（安全を意味しません）/);
+  assert.doesNotMatch(human.stdout, /一部レイヤーは判定できませんでした/);
+  assert.match(human.stdout, /出典: ハザードマップポータルサイト/);
+
+  const json = run([...args, "--json"], { scenario: "hazard-tiles-palette", inspectTiles: true });
+  assert.equal(json.status, 0, json.stderr);
+  assert.deepEqual(json.requests, expectedRequests);
+  assertHazardTileReceipts(json.tileResponses, ["palette", "palette"]);
+  const out = parseJsonRun(json);
+  assert.equal(out.ok, true);
+  assert.equal(out.data.summary.partialUnknown, false);
+  assert.deepEqual(out.data.summary.unknownLayers, []);
+  assert.deepEqual([...out.data.summary.judgedLayers].sort(), ["flood-l2", "tsunami"]);
+  const byLayer = Object.fromEntries(out.data.layers.map((l) => [l.layer, l]));
+  assert.equal(byLayer["flood-l2"].status, "colored");
+  assert.deepEqual(byLayer["flood-l2"].rgba, { r: 255, g: 0, b: 0, a: 200 });
+  assert.equal(byLayer.tsunami.status, "not-colored");
+  assert.deepEqual(byLayer.tsunami.rgba, { r: 0, g: 0, b: 0, a: 0 });
+  assert.match(out.data.disclaimer, /安全を意味しません/);
+  assert.match(out.source.name, /ハザードマップポータルサイト/);
+  assert.equal(out.geocode.ok, true);
+  assert.equal(out.geocode.data.selection.candidate.lat, 35.4657);
+  assert.match(out.disclaimer, /公式の緊急速報/);
+
+  // Equivalence control: RGBA tiles with the same pixels judge
+  // identically -- only the encoding differed above.
+  const rgba = run([...args, "--json"], { scenario: "hazard-tiles-complete", inspectTiles: true });
+  assert.equal(rgba.status, 0, rgba.stderr);
+  assert.deepEqual(rgba.requests, expectedRequests);
+  assertHazardTileReceipts(rgba.tileResponses, [256, 256]);
+  const rgbaOut = parseJsonRun(rgba);
+  assert.deepEqual(rgbaOut.data.summary.unknownLayers, []);
+  assert.deepEqual(
+    Object.fromEntries(rgbaOut.data.layers.map((l) => [l.layer, [l.status, l.rgba]])),
+    Object.fromEntries(out.data.layers.map((l) => [l.layer, [l.status, l.rgba]])),
+  );
+});
+
 test("--json is rejected for watch and update-data", () => {
   for (const args of [["watch", "--json"], ["update-data", "--json"]]) {
     const r = run(args);
