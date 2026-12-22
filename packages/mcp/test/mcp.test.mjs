@@ -3605,6 +3605,78 @@ test("bad-filter hazard tile stays partial-unknown in both representations (Q-05
   assertBadFilterControls(repaired.tileResponses, bad.tileResponses);
 });
 
+test("every requested hazard tile bad-filter is a tool error (Q-05 slice 96)", async (t) => {
+  // Success means: when every requested layer's tile carries an
+  // undefined final scanline filter byte (5), get_hazard is an
+  // explicit tool error from the real core reader in both
+  // representations -- not partial-unknown success and never an
+  // all-clear.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(source.retrievedAt) });
+  let id = 270;
+  const call = async (badFilter) => {
+    const requests = [];
+    const tileResponses = [];
+    const res = JSON.parse(await encodeStdioReply(
+      JSON.stringify(req(id++, "tools/call", {
+        name: "get_hazard",
+        arguments: {
+          lat: 35.4657, lon: 139.6223, layers: ["flood-l2", "tsunami"],
+        },
+      })),
+      (msg) => handleMessage(msg, {
+        ...deps,
+        getHazardAt: (options) => getHazardAt({
+          ...options,
+          tileCache: false,
+          fetchFn: async (url, init) => {
+            requests.push({ url: String(url), method: init?.method ?? "GET", redirect: init?.redirect });
+            const response = hazardTileMockResponse(url, {
+              badFilterFlood: badFilter,
+              badFilterTsunami: badFilter,
+            });
+            const receipt = await hazardTileReceipt(url, response);
+            if (receipt) tileResponses.push(receipt);
+            return response;
+          },
+        }),
+      }),
+    ));
+    assert.deepEqual(requests, downstreamOutageUrls.hazard.slice(0, 2)
+      .map((url) => ({ url, method: "GET", redirect: "error" })));
+    assertHazardTileReceipts(tileResponses,
+      [badFilter ? "bad-filter" : 256, badFilter ? "bad-filter" : 256]);
+    return { result: res.result, tileResponses };
+  };
+
+  const bad = await call(true);
+  const { result } = bad;
+  assert.equal(result.isError, true);
+  const out = result.structuredContent;
+  assert.deepEqual(JSON.parse(result.content[0].text), out);
+  assert.equal(out.ok, false);
+  assert.equal(Object.hasOwn(out, "data"), false);
+  assert.equal(out.error.kind, "network");
+  assert.equal(out.error.message,
+    "all hazard layers failed: flood-l2: unsupported PNG scanline filter: 5; tsunami: unsupported PNG scanline filter: 5");
+  assert.match(out.source.name, /ハザードマップポータルサイト/);
+  assert.ok(out.disclaimer.includes("公式の緊急速報"));
+
+  // Counterexample control: intact PNG tiles judge both layers again
+  // -- only the undefined final filter bytes broke the success
+  // condition above, and the inflated bytes differ only there.
+  const repaired = await call(false);
+  assert.equal(repaired.result.isError, false);
+  assert.deepEqual(JSON.parse(repaired.result.content[0].text), repaired.result.structuredContent);
+  assert.deepEqual(repaired.result.structuredContent.data.summary.unknownLayers, []);
+  assert.deepEqual(
+    [...repaired.result.structuredContent.data.summary.judgedLayers].sort(),
+    ["flood-l2", "tsunami"],
+  );
+  assert.deepEqual(Object.fromEntries(repaired.result.structuredContent.data.layers.map((l) => [l.layer, l.status])),
+    { "flood-l2": "colored", tsunami: "not-colored" });
+  assertBadFilterControls(repaired.tileResponses, bad.tileResponses);
+});
+
 test("every requested hazard tile interlaced is a tool error (Q-05 slice 72)", async (t) => {
   // Success means: when every requested layer's tile is a valid
   // 256x256 but interlaced (Adam7) PNG, get_hazard is an explicit
