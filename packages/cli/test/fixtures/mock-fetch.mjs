@@ -27,6 +27,8 @@
 //   typhoon-cancelled newest VPTW60 bulletin is a cancellation
 //   typhoon-stale-partial stale VPTW60 bulletin + unchecked VPTW61 slot
 //   hazard-all-error every hazard tile returns HTTP 503
+//   hazard-tile-truncated flood tile body is a truncated PNG; rest as ok
+//   hazard-tiles-truncated flood and tsunami tiles are truncated PNGs
 //   http-error       every fetch returns HTTP 503
 //   lookup-no-data   exact geocode at the existing offshore no-data fixture point
 //   lookup-partial   elevation without hsrc; seismic missing the I60 band
@@ -72,9 +74,9 @@ if (fixedNow !== undefined) {
 }
 
 
-function logRequest(method, url) {
+function logRequest(method, url, redirect) {
   if (requestLog) {
-    appendFileSync(requestLog, `${JSON.stringify({ method, url })}\n`);
+    appendFileSync(requestLog, `${JSON.stringify({ method, url, ...(["hazard-tile-truncated", "hazard-tiles-truncated", "hazard-tiles-complete"].includes(scenario) ? { redirect } : {}) })}\n`);
   }
 }
 
@@ -358,7 +360,7 @@ const QUAKES_V2 = [
 globalThis.fetch = async (input, init = {}) => {
   const url = String(input);
   const method = init.method ?? "GET";
-  logRequest(method, url);
+  logRequest(method, url, init.redirect);
 
   if (scenario === "network-error") {
     throw new Error("offline (CLI test stub)");
@@ -552,7 +554,12 @@ globalThis.fetch = async (input, init = {}) => {
     if (scenario === "hazard-all-error") {
       return new Response("tile error (CLI test stub)", { status: 503 });
     }
-    return hazardTileMockResponse(u);
+    return hazardTileMockResponse(u, {
+      truncateFlood:
+        scenario === "hazard-tile-truncated" ||
+        scenario === "hazard-tiles-truncated",
+      truncateTsunami: scenario === "hazard-tiles-truncated",
+    });
   }
 
   throw new Error(`unexpected fetch in CLI test (offline stub): ${method} ${url}`);
