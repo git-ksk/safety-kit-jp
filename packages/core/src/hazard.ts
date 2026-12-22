@@ -574,6 +574,18 @@ export function pngPixelAt(
       if (palette !== undefined) return fail("PNG has multiple PLTE chunks");
       if (seenIdat) return fail("PNG PLTE chunk after IDAT");
       if (trns !== undefined) return fail("PNG PLTE chunk after tRNS");
+      // PNG PLTE holds 1-256 RGB entries (a multiple of 3 bytes, at
+      // most 768) and must not appear in grayscale images (color
+      // types 0/4); for truecolor/RGBA it is only a suggested palette
+      // and does not change the pixel. A malformed or forbidden PLTE
+      // means the tile is not the well-formed PNG it claims to be, so
+      // fail closed instead of reading the pixel anyway.
+      if (colorType === 0 || colorType === 4) {
+        return fail(`PNG PLTE chunk not allowed for color type ${colorType}`);
+      }
+      if (length === 0 || length % 3 !== 0 || length > 768) {
+        return fail(`invalid PNG PLTE length: ${length}`);
+      }
       palette = data;
     } else if (type === "tRNS") {
       if (trns !== undefined) return fail("PNG has multiple tRNS chunks");

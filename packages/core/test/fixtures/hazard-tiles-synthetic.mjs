@@ -151,6 +151,22 @@ function unknownPrivateTile(png, kind) {
   ]);
 }
 
+// The same RGBA tile with one malformed PLTE chunk inserted before
+// IDAT: 4 data bytes is not a multiple of 3, so it cannot be a palette
+// of RGB entries. Everything else (IHDR/IDAT/IEND) is byte-identical.
+function badPlteTile(png) {
+  const data = Buffer.from([255, 0, 0, 0]);
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length);
+  const body = Buffer.concat([Buffer.from("PLTE", "ascii"), data]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(pngCrc32(body));
+  const at = png.indexOf("IDAT") - 4;
+  return Buffer.concat([
+    png.subarray(0, at), len, body, crc, png.subarray(at),
+  ]);
+}
+
 // Shared offline response for CLI and MCP tests. Its inputs are tiles,
 // not classified results: each surface exercises the real hazard reader.
 export function hazardTileMockResponse(input, options = {}) {
@@ -165,6 +181,7 @@ export function hazardTileMockResponse(input, options = {}) {
     if (options.interlacedFlood) return new Response(makeTilePng([255, 0, 0, 200], 256, true));
     if (options.paletteFlood) return new Response(makePaletteTilePng([255, 0, 0, 200]));
     if (options.privateChunkFlood) return new Response(unknownPrivateTile(makeTilePng([255, 0, 0, 200]), options.privateChunkFlood));
+    if (options.badPlteFlood) return new Response(badPlteTile(makeTilePng([255, 0, 0, 200])));
     if (options.trnsMode) return new Response(makeTrnsTilePng(
       options.trnsMode === "flood-high-match" ? "high-match" : options.trnsMode,
     ));
@@ -188,6 +205,7 @@ export function hazardTileMockResponse(input, options = {}) {
     if (options.interlacedTsunami) return new Response(makeTilePng([0, 0, 0, 0], 256, true));
     if (options.paletteTsunami) return new Response(makePaletteTilePng([0, 0, 0, 0]));
     if (options.privateChunkTsunami) return new Response(unknownPrivateTile(makeTilePng([0, 0, 0, 0]), options.privateChunkTsunami));
+    if (options.badPlteTsunami) return new Response(badPlteTile(makeTilePng([0, 0, 0, 0])));
     if (options.trnsMode) return new Response(makeTrnsTilePng(
       options.trnsMode === "flood-high-match" ? "low-match" : options.trnsMode,
     ));
@@ -341,6 +359,27 @@ export function assertPrivateChunkControls(plain, ...variants) {
   }
 }
 
+// Call after validating both sets of receipts. The bad-PLTE variant
+// differs from the intact tile only by the inserted 16-byte PLTE chunk
+// (4 length + 4 type + 4 data + 4 CRC) after the 33-byte signature+IHDR.
+export function assertBadPlteControls(plain, ...variants) {
+  for (const control of plain) {
+    const expected = Buffer.from(control.body, "base64");
+    for (const variant of variants) {
+      const bytes = Buffer.from(variant.find(({ url }) => url === control.url).body, "base64");
+      if (bytes.length === expected.length) {
+        assert.ok(bytes.equals(expected), control.url + ": identical untouched response");
+      } else {
+        assert.equal(bytes.length, expected.length + 16, control.url + ": one PLTE chunk");
+        assert.ok(bytes.subarray(0, 33).equals(expected.subarray(0, 33)), control.url + ": identical IHDR");
+        assert.equal(bytes.readUInt32BE(33), 4, control.url + ": PLTE length");
+        assert.equal(bytes.toString("ascii", 37, 41), "PLTE", control.url);
+        assert.ok(bytes.subarray(49).equals(expected.subarray(33)), control.url + ": identical IDAT/IEND");
+      }
+    }
+  }
+}
+
 export function assertPrivateChunkSuccess(out, scoped) {
   assert.equal(out.ok, true);
   assert.equal(out.data.summary.partialUnknown, !scoped);
@@ -384,6 +423,16 @@ export function assertHazardTileReceipts(receipts, expected) {
       assertRgbaTileHeader(bytes, 256, 0, url);
       const type = kind === "unknown-critical" ? "VpAB" : "vpAB";
       assertPrivateChunkStructure(bytes, type, url);
+    } else if (kind === "bad-plte") {
+      assertRgbaTileHeader(bytes, 256, 0, url);
+      const [, plte] = readSyntheticTileChunks(bytes, ["IHDR", "PLTE", "IDAT", "IEND"], url);
+      assert.deepEqual([...plte], [255, 0, 0, 0], url + ": exact four-byte PLTE payload");
+      // Fixed CRC-32 for PLTE ff000000, independently checked with zlib.
+      assert.equal(bytes.readUInt32BE(45), 0x6aa6a88b, url + ": PLTE CRC");
+      const pixel = pngPixelAt(bytes, 0, 0);
+      assert.equal(pixel.ok, false, url);
+      assert.equal(pixel.error?.kind, "parse", url);
+      assert.equal(pixel.error?.message, "invalid PNG PLTE length: 4", url);
     } else if (kind === "interlaced") {
       assertAdam7Tile(bytes, i === 0 ? [255, 0, 0, 200] : [0, 0, 0, 0], url);
       const pixel = pngPixelAt(bytes, 0, 0);
