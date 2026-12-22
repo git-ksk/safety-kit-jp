@@ -95,6 +95,36 @@ function makePaletteTilePng(rgba) {
   ]);
 }
 
+// Uniform red 256x256 truecolor PNG (color type 2) whose tRNS key
+// is (0x01ff, 0, 0): out of range at bit depth 8, with low bytes
+// matching the red pixel. A decoder comparing only low bytes would
+// read it transparent ("not-colored"); it must fail closed instead.
+function makeOutOfRangeTrnsTilePng() {
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(pngCrc32(body));
+    return Buffer.concat([len, body, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(256, 0);
+  ihdr.writeUInt32BE(256, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // truecolor
+  const row = Buffer.alloc(1 + 256 * 3);
+  for (let x = 0; x < 256; x++) row.set([255, 0, 0], 1 + x * 3);
+  const raw = Buffer.concat(Array.from({ length: 256 }, () => row));
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", ihdr),
+    chunk("tRNS", Buffer.from([1, 255, 0, 0, 0, 0])),
+    chunk("IDAT", deflateSync(raw)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
 // Same length and IEND as the intact tile, but one IDAT data byte
 // flipped, so only the chunk CRC-32 check can catch it.
 function corruptTile(png) {
@@ -116,6 +146,7 @@ export function hazardTileMockResponse(input, options = {}) {
     if (options.oversizeFlood) return new Response(makeTilePng([255, 0, 0, 200], 512));
     if (options.interlacedFlood) return new Response(makeTilePng([255, 0, 0, 200], 256, true));
     if (options.paletteFlood) return new Response(makePaletteTilePng([255, 0, 0, 200]));
+    if (options.trnsKeyFlood) return new Response(makeOutOfRangeTrnsTilePng());
     if (options.emptyFlood) return new Response(new Uint8Array(0));
     if (options.htmlFlood) {
       return new Response("<!doctype html><title>error</title>", {
@@ -239,6 +270,19 @@ export function assertHazardTileReceipts(receipts, expected) {
       assert.equal(pixel.ok, true, url + ": " + (pixel.error?.message ?? ""));
       assert.deepEqual(pixel.data,
         i === 0 ? { r: 255, g: 0, b: 0, a: 200 } : { r: 0, g: 0, b: 0, a: 0 }, url);
+    } else if (kind === "trns-out-of-range") {
+      assert.ok(bytes.length >= 26, url);
+      assert.equal(bytes.readUInt32BE(16), 256, url);
+      assert.equal(bytes.readUInt32BE(20), 256, url);
+      assert.equal(bytes[24], 8, url); // IHDR bit depth
+      assert.equal(bytes[25], 2, url); // IHDR color type (truecolor)
+      const trnsAt = bytes.indexOf("tRNS");
+      assert.ok(trnsAt > 0, url + ": tRNS chunk present");
+      assert.deepEqual([...bytes.subarray(trnsAt + 4, trnsAt + 10)],
+        [1, 255, 0, 0, 0, 0], url + ": out-of-range tRNS key");
+      const pixel = pngPixelAt(bytes, 0, 0);
+      assert.equal(pixel.ok, false, url);
+      assert.match(pixel.error.message, /invalid PNG tRNS/, url);
     } else if (kind === "interlaced") {
       assertAdam7Tile(bytes, i === 0 ? [255, 0, 0, 200] : [0, 0, 0, 0], url);
       const pixel = pngPixelAt(bytes, 0, 0);
