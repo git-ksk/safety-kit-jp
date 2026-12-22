@@ -1,4 +1,4 @@
-import { deflateSync } from "node:zlib";
+import { deflateSync, inflateSync } from "node:zlib";
 import assert from "node:assert/strict";
 import { pngPixelAt } from "../../dist/hazard.js";
 import { downstreamOutageUrls } from "./downstream-lookup-contract.mjs";
@@ -164,6 +164,60 @@ export async function hazardTileReceipt(url, response) {
   };
 }
 
+function assertRgbaTileHeader(bytes, size, interlace, url) {
+  assert.ok(bytes.length >= 33, url + ": complete IHDR");
+  assert.equal(bytes.toString("hex", 0, 8), "89504e470d0a1a0a", url + ": PNG signature");
+  assert.equal(bytes.readUInt32BE(8), 13, url + ": IHDR data length");
+  assert.equal(bytes.toString("ascii", 12, 16), "IHDR", url);
+  assert.equal(bytes.readUInt32BE(16), size, url + ": width");
+  assert.equal(bytes.readUInt32BE(20), size, url + ": height");
+  assert.equal(bytes[24], 8, url + ": 8-bit RGBA required");
+  assert.equal(bytes[25], 6, url + ": RGBA color type required");
+  assert.deepEqual([...bytes.subarray(26, 29)], [0, 0, interlace], url + ": PNG encoding");
+}
+
+// Independent oracle for our uniform-color, filter-0, 256px synthetic
+// Adam7 tile. The product refuses interlace at IHDR; that refusal by
+// itself says nothing about the integrity or layout of its IDAT.
+function assertAdam7Tile(bytes, rgba, url) {
+  assertRgbaTileHeader(bytes, 256, 1, url);
+  let offset = 8;
+  function readChunk(type) {
+    assert.ok(offset + 12 <= bytes.length, url + ": missing " + type);
+    const length = bytes.readUInt32BE(offset);
+    const end = offset + 8 + length;
+    assert.ok(end + 4 <= bytes.length, url + ": truncated " + type);
+    assert.equal(bytes.toString("ascii", offset + 4, offset + 8), type, url + ": chunk order");
+    assert.equal(pngCrc32(bytes.subarray(offset + 4, end)), bytes.readUInt32BE(end), url + ": " + type + " CRC");
+    const data = bytes.subarray(offset + 8, end);
+    offset = end + 4;
+    return data;
+  }
+  readChunk("IHDR");
+  const compressed = readChunk("IDAT");
+  assert.ok(compressed.length > 0, url + ": empty IDAT");
+  assert.equal(readChunk("IEND").length, 0, url + ": IEND must be empty");
+  assert.equal(offset, bytes.length, url + ": trailing bytes after IEND");
+
+  // Pass dimensions from the fixed 256x256 Adam7 layout, not the
+  // generator's start/stride calculations or the product decoder.
+  const passes = [[32, 32], [32, 32], [64, 32], [64, 64], [128, 64], [128, 128], [256, 128]];
+  const expectedLength = 256 * 256 * 4 + 480; // RGBA samples + 480 filter bytes across the passes
+  const { buffer: rows, engine } = inflateSync(compressed, { maxOutputLength: expectedLength, info: true });
+  assert.equal(engine.bytesWritten, compressed.length, url + ": unused IDAT bytes");
+  assert.equal(rows.length, expectedLength, url + ": Adam7 scanline layout");
+  let rowOffset = 0;
+  for (const [pass, [columns, height]] of passes.entries()) {
+    const expectedRow = Buffer.concat([Buffer.of(0), Buffer.alloc(columns * 4, Buffer.from(rgba))]);
+    for (let row = 0; row < height; row++) {
+      const end = rowOffset + expectedRow.length;
+      assert.ok(rows.subarray(rowOffset, end).equals(expectedRow), url + ": Adam7 pass " + (pass + 1) + " row " + row);
+      rowOffset = end;
+    }
+  }
+  assert.equal(rowOffset, rows.length, url + ": Adam7 rows consumed");
+}
+
 export function assertHazardTileReceipts(receipts, expected) {
   assert.deepEqual(receipts.map(({ url }) => url).sort(), [...receiptUrls].sort());
   for (const [i, kind] of expected.entries()) {
@@ -186,17 +240,12 @@ export function assertHazardTileReceipts(receipts, expected) {
       assert.deepEqual(pixel.data,
         i === 0 ? { r: 255, g: 0, b: 0, a: 200 } : { r: 0, g: 0, b: 0, a: 0 }, url);
     } else if (kind === "interlaced") {
-      assert.ok(bytes.length >= 29, url);
-      assert.equal(bytes.readUInt32BE(16), 256, url);
-      assert.equal(bytes.readUInt32BE(20), 256, url);
-      assert.equal(bytes[28], 1, url); // IHDR interlace method (Adam7)
+      assertAdam7Tile(bytes, i === 0 ? [255, 0, 0, 200] : [0, 0, 0, 0], url);
       const pixel = pngPixelAt(bytes, 0, 0);
       assert.equal(pixel.ok, false, url);
       assert.match(pixel.error.message, /unsupported PNG encoding: .*interlace=1/, url);
     } else {
-      assert.ok(bytes.length >= 24, url);
-      assert.equal(bytes.readUInt32BE(16), kind, url);
-      assert.equal(bytes.readUInt32BE(20), kind, url);
+      assertRgbaTileHeader(bytes, kind, 0, url);
       const pixel = pngPixelAt(bytes, kind - 1, kind - 1);
       assert.equal(pixel.ok, true, url + ": " + (pixel.error?.message ?? ""));
       assert.deepEqual(pixel.data,
