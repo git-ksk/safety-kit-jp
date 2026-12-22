@@ -34,7 +34,7 @@ import { downstreamOutagePoint, downstreamOutageUrls } from "../../core/test/fix
 //     osascript; sink behavior itself is covered in watcher tests.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { assertHazardTileReceipts, assertPrivateChunkControls, assertPrivateChunkSuccess, assertTrnsTileControls } from "../../core/test/fixtures/hazard-tiles-synthetic.mjs";
+import { assertBadPlteControls, assertHazardTileReceipts, assertPrivateChunkControls, assertPrivateChunkSuccess, assertTrnsTileControls } from "../../core/test/fixtures/hazard-tiles-synthetic.mjs";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -3338,6 +3338,66 @@ test("unknown-critical-chunk hazard tile after geocode stays partial-unknown (Q-
   assert.deepEqual(ancillaryOut.geocode.data.selection.candidate, out.geocode.data.selection.candidate);
   assertPrivateChunkControls(repaired.tileResponses,
     human.tileResponses, json.tileResponses, ancillary.tileResponses);
+});
+
+test("bad-plte hazard tile after geocode stays partial-unknown (Q-05 slice 88)", () => {
+  // Success means: a flood tile carrying a malformed PLTE chunk is
+  // that layer's explicit unknown (error), never read as its
+  // unchanged pixel bytes, while judged layers stay judged and the
+  // successful geocode Result stays attached in JSON.
+  const address = "神奈川県横浜市西区高島二丁目16番";
+  const geocodeUrl = `https://geocode.csis.u-tokyo.ac.jp/cgi-bin/simple_geocode.cgi?addr=${encodeURIComponent(address)}&charset=UTF8`;
+  const expectedRequests = [geocodeUrl, ...downstreamOutageUrls.hazard]
+    .map((url) => ({ method: "GET", url, redirect: "error" }));
+  const human = run(["hazard", "--address", address], {
+    scenario: "hazard-tile-bad-plte", inspectTiles: true,
+  });
+  assert.equal(human.status, 0, human.stderr);
+  assert.deepEqual(human.requests, expectedRequests);
+  assertHazardTileReceipts(human.tileResponses, ["bad-plte", 256]);
+  assert.match(
+    human.stdout,
+    /一部レイヤーは判定できませんでした（不明であり、安全を意味しません）: 洪水浸水想定区域（想定最大規模）、高潮浸水想定区域/,
+  );
+  assert.match(human.stdout, /洪水浸水想定区域（想定最大規模）: 取得エラー（不明・安全を意味しません）/);
+  assert.doesNotMatch(human.stdout, /洪水浸水想定区域（想定最大規模）: 着色/);
+  assert.match(human.stdout, /津波浸水想定: 着色なし（安全を意味しません）/);
+  assert.match(human.stdout, /出典: ハザードマップポータルサイト/);
+
+  const json = run(["hazard", "--address", address, "--json"], {
+    scenario: "hazard-tile-bad-plte", inspectTiles: true,
+  });
+  assert.equal(json.status, 0, json.stderr);
+  assert.deepEqual(json.requests, expectedRequests);
+  assertHazardTileReceipts(json.tileResponses, ["bad-plte", 256]);
+  const out = parseJsonRun(json);
+  assert.equal(out.ok, true);
+  assert.equal(out.data.summary.partialUnknown, true);
+  assert.deepEqual(out.data.summary.unknownLayers, ["flood-l2", "storm-surge-l2"]);
+  assert.deepEqual(out.data.summary.judgedLayers, ["tsunami"]);
+  const byLayer = Object.fromEntries(out.data.layers.map((l) => [l.layer, l]));
+  assert.equal(byLayer["flood-l2"].status, "error");
+  assert.equal(byLayer["flood-l2"].error, "invalid PNG PLTE length: 4");
+  assert.equal(Object.hasOwn(byLayer["flood-l2"], "rgba"), false);
+  assert.equal(byLayer.tsunami.status, "not-colored");
+  assert.equal(byLayer["storm-surge-l2"].status, "no-tile");
+  assert.match(out.data.disclaimer, /安全を意味しません/);
+  assert.match(out.source.name, /ハザードマップポータルサイト/);
+  assert.equal(out.geocode.ok, true);
+  assert.equal(out.geocode.data.selection.candidate.lat, 35.4657);
+  assert.equal(out.geocode.data.selection.candidate.lon, 139.6223);
+  assert.match(out.disclaimer, /公式の緊急速報/);
+
+  // Counterexample control: the same address with the intact PNG
+  // tile judges flood colored again -- only the malformed PLTE
+  // chunk broke it, and the received bytes differ only by that chunk.
+  const repaired = run(["hazard", "--address", address, "--json"], { scenario: "hazard-tiles-complete", inspectTiles: true });
+  assert.equal(repaired.status, 0, repaired.stderr);
+  assert.deepEqual(repaired.requests, expectedRequests);
+  assertHazardTileReceipts(repaired.tileResponses, [256, 256]);
+  assertPrivateChunkSuccess(parseJsonRun(repaired), false);
+  assertBadPlteControls(repaired.tileResponses,
+    human.tileResponses, json.tileResponses);
 });
 
 test("every requested hazard tile interlaced fails closed after geocode (Q-05 slice 71)", () => {
