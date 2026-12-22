@@ -53,6 +53,13 @@ export function hazardTileMockResponse(input, options = {}) {
   }
   if (u.pathname.includes("01_flood")) {
     const png = makeTilePng([255, 0, 0, 200]);
+    if (options.corruptFlood) {
+      // Same length and IEND as the intact tile, but one IDAT data
+      // byte flipped, so only the chunk CRC-32 check can catch it.
+      const corrupted = Buffer.from(png);
+      corrupted[png.indexOf("IDAT") + 8] ^= 0xff;
+      return new Response(corrupted);
+    }
     // An HTTP 200 body with only the final empty IEND chunk removed.
     // The IDAT data stays intact; this does not simulate a transport error.
     return new Response(options.truncateFlood ? png.subarray(0, png.length - 12) : png);

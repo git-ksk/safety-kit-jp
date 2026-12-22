@@ -76,7 +76,7 @@ if (fixedNow !== undefined) {
 
 function logRequest(method, url, redirect) {
   if (requestLog) {
-    appendFileSync(requestLog, `${JSON.stringify({ method, url, ...(["hazard-tile-truncated", "hazard-tiles-truncated", "hazard-tiles-complete"].includes(scenario) ? { redirect } : {}) })}\n`);
+    appendFileSync(requestLog, `${JSON.stringify({ method, url, ...(["hazard-tile-truncated", "hazard-tiles-truncated", "hazard-tiles-complete", "hazard-tile-corrupt"].includes(scenario) ? { redirect } : {}) })}\n`);
   }
 }
 
@@ -559,6 +559,7 @@ globalThis.fetch = async (input, init = {}) => {
         scenario === "hazard-tile-truncated" ||
         scenario === "hazard-tiles-truncated",
       truncateTsunami: scenario === "hazard-tiles-truncated",
+      corruptFlood: scenario === "hazard-tile-corrupt",
     });
   }
 
