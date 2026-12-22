@@ -692,6 +692,8 @@ export function pngPixelAt(
     case 2:
       rgba = {
         r: row[i], g: row[i + 1], b: row[i + 2],
+        // W3C PNG Third Edition §11.3.1.1: for 8-bit grayscale and
+        // truecolor, ignore the high byte of each 16-bit tRNS key.
         a: trns && row[i] === trns[1] && row[i + 1] === trns[3] && row[i + 2] === trns[5]
           ? 0 : 255,
       };

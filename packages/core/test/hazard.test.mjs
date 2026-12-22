@@ -843,6 +843,35 @@ test("PNG chunk order that would change the pixel read fails closed", () => {
       assert.equal(result.ok, true);
       assert.equal(result.data.a, alpha);
     }
+    // PNG §11.3.1.1: encoders should zero the high byte, but decoders
+    // must mask it. Vary that byte independently for every channel.
+    for (const highByte of type === 0 ? [0] : [0, 2, 4]) {
+      const highKey = [...key];
+      highKey[highByte] = 1;
+      for (let index = 1; index < match.length; index++) {
+        const differentPixel = [...match];
+        differentPixel[index]++;
+        for (const [pixel, alpha] of [[match, 0], [differentPixel, 255]]) {
+          const png = Buffer.concat([
+            sig, ihdr(type), chunk("tRNS", Buffer.from(highKey)),
+            chunk("IDAT", deflateSync(Buffer.from(pixel))), iend,
+          ]);
+          const result = pngPixelAt(png, 0, 0);
+          assert.equal(result.ok, true);
+          const [r, g = r, b = r] = pixel.slice(1);
+          assert.deepEqual(result.data, { r, g, b, a: alpha });
+        }
+      }
+    }
+    // A truly invalid chunk length, unlike nonzero ignored bits,
+    // must still be rejected with a correctly formed PNG envelope.
+    for (const invalidKey of [key.slice(0, -1), [...key, 0]]) {
+      const png = Buffer.concat([
+        sig, ihdr(type), chunk("tRNS", Buffer.from(invalidKey)),
+        chunk("IDAT", deflateSync(Buffer.from(match))), iend,
+      ]);
+      assert.match(pngPixelAt(png, 0, 0).error?.message ?? "", /invalid PNG tRNS/);
+    }
   }
   // Inflated IDAT must be exactly the declared scanlines: extra or
   // missing rows, and non-zero compression/filter methods (PNG only

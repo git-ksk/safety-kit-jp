@@ -95,6 +95,38 @@ function makePaletteTilePng(rgba) {
   ]);
 }
 
+// Same 256x256 truecolor (8-bit, non-interlaced) IHDR and IDAT in
+// every scenario. Only the tRNS samples and their CRC differ.
+function makeTrnsTilePng(mode) {
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(pngCrc32(body));
+    return Buffer.concat([len, body, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(256, 0);
+  ihdr.writeUInt32BE(256, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // truecolor
+  const row = Buffer.alloc(1 + 256 * 3);
+  for (let x = 0; x < 256; x++) row.set([120, 90, 60], 1 + x * 3);
+  const raw = Buffer.concat(Array.from({ length: 256 }, () => row));
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", ihdr),
+    chunk("tRNS", Buffer.from([
+      mode === "low-match" ? 0 : 1, 120,
+      mode === "low-match" ? 0 : 2, mode === "high-mismatch" ? 91 : 90,
+      mode === "low-match" ? 0 : 3, 60,
+    ])),
+    chunk("IDAT", deflateSync(raw)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
 // Same length and IEND as the intact tile, but one IDAT data byte
 // flipped, so only the chunk CRC-32 check can catch it.
 function corruptTile(png) {
@@ -116,6 +148,9 @@ export function hazardTileMockResponse(input, options = {}) {
     if (options.oversizeFlood) return new Response(makeTilePng([255, 0, 0, 200], 512));
     if (options.interlacedFlood) return new Response(makeTilePng([255, 0, 0, 200], 256, true));
     if (options.paletteFlood) return new Response(makePaletteTilePng([255, 0, 0, 200]));
+    if (options.trnsMode) return new Response(makeTrnsTilePng(
+      options.trnsMode === "flood-high-match" ? "high-match" : options.trnsMode,
+    ));
     if (options.emptyFlood) return new Response(new Uint8Array(0));
     if (options.htmlFlood) {
       return new Response("<!doctype html><title>error</title>", {
@@ -135,6 +170,9 @@ export function hazardTileMockResponse(input, options = {}) {
     if (options.oversizeTsunami) return new Response(makeTilePng([0, 0, 0, 0], 512));
     if (options.interlacedTsunami) return new Response(makeTilePng([0, 0, 0, 0], 256, true));
     if (options.paletteTsunami) return new Response(makePaletteTilePng([0, 0, 0, 0]));
+    if (options.trnsMode) return new Response(makeTrnsTilePng(
+      options.trnsMode === "flood-high-match" ? "low-match" : options.trnsMode,
+    ));
     if (options.emptyTsunami) return new Response(new Uint8Array(0));
     if (options.htmlTsunami) {
       return new Response("<!doctype html><title>error</title>", {
@@ -176,11 +214,8 @@ function assertRgbaTileHeader(bytes, size, interlace, url) {
   assert.deepEqual([...bytes.subarray(26, 29)], [0, 0, interlace], url + ": PNG encoding");
 }
 
-// Independent oracle for our uniform-color, filter-0, 256px synthetic
-// Adam7 tile. The product refuses interlace at IHDR; that refusal by
-// itself says nothing about the integrity or layout of its IDAT.
-function assertAdam7Tile(bytes, rgba, url) {
-  assertRgbaTileHeader(bytes, 256, 1, url);
+function readSyntheticTileChunks(bytes, types, url) {
+  assert.equal(bytes.toString("hex", 0, 8), "89504e470d0a1a0a", url + ": PNG signature");
   let offset = 8;
   function readChunk(type) {
     assert.ok(offset + 12 <= bytes.length, url + ": missing " + type);
@@ -193,11 +228,40 @@ function assertAdam7Tile(bytes, rgba, url) {
     offset = end + 4;
     return data;
   }
-  readChunk("IHDR");
-  const compressed = readChunk("IDAT");
-  assert.ok(compressed.length > 0, url + ": empty IDAT");
-  assert.equal(readChunk("IEND").length, 0, url + ": IEND must be empty");
+  const chunks = types.map(readChunk);
+  assert.equal(chunks.at(-1).length, 0, url + ": IEND must be empty");
   assert.equal(offset, bytes.length, url + ": trailing bytes after IEND");
+  return chunks;
+}
+
+function assertTrnsTile(bytes, kind, url) {
+  const [header, key, compressed] = readSyntheticTileChunks(bytes, ["IHDR", "tRNS", "IDAT", "IEND"], url);
+  assert.equal(header.length, 13, url + ": IHDR length");
+  assert.equal(header.readUInt32BE(0), 256, url + ": width");
+  assert.equal(header.readUInt32BE(4), 256, url + ": height");
+  assert.deepEqual([...header.subarray(8)], [8, 2, 0, 0, 0], url + ": 8-bit truecolor encoding");
+  assert.deepEqual([...key], {
+    "trns-low-match": [0, 120, 0, 90, 0, 60],
+    "trns-high-match": [1, 120, 2, 90, 3, 60],
+    "trns-high-mismatch": [1, 120, 2, 91, 3, 60],
+  }[kind], url + ": exact tRNS key");
+  const rowSize = 1 + 256 * 3;
+  const expectedLength = 256 * rowSize;
+  const { buffer: rows, engine } = inflateSync(compressed, { maxOutputLength: expectedLength, info: true });
+  assert.equal(engine.bytesWritten, compressed.length, url + ": unused IDAT bytes");
+  assert.equal(rows.length, expectedLength, url + ": truecolor scanline layout");
+  const row = Buffer.concat([Buffer.of(0), Buffer.alloc(256 * 3, Buffer.from([120, 90, 60]))]);
+  for (let offset = 0; offset < rows.length; offset += rowSize) {
+    assert.ok(rows.subarray(offset, offset + rowSize).equals(row), url + ": truecolor scanline bytes");
+  }
+}
+
+// Independent oracle for our uniform-color, filter-0, 256px synthetic
+// Adam7 tile. The product refuses interlace at IHDR; that refusal by
+// itself says nothing about the integrity or layout of its IDAT.
+function assertAdam7Tile(bytes, rgba, url) {
+  assertRgbaTileHeader(bytes, 256, 1, url);
+  const [, compressed] = readSyntheticTileChunks(bytes, ["IHDR", "IDAT", "IEND"], url);
 
   // Pass dimensions from the fixed 256x256 Adam7 layout, not the
   // generator's start/stride calculations or the product decoder.
@@ -216,6 +280,18 @@ function assertAdam7Tile(bytes, rgba, url) {
     }
   }
   assert.equal(rowOffset, rows.length, url + ": Adam7 rows consumed");
+}
+
+// Call after validating both sets of receipts. Only the fixed-size
+// tRNS chunk (18 bytes including CRC) may differ between the actual
+// same-format PNG bodies; the signature and IHDR occupy 33 bytes.
+export function assertTrnsTileControls(baseline, actual) {
+  for (const expected of baseline) {
+    const reference = Buffer.from(expected.body, "base64");
+    const compared = Buffer.from(actual.find(({ url }) => url === expected.url).body, "base64");
+    assert.ok(reference.subarray(0, 33).equals(compared.subarray(0, 33)), expected.url + ": identical IHDR");
+    assert.ok(reference.subarray(51).equals(compared.subarray(51)), expected.url + ": identical IDAT/IEND");
+  }
 }
 
 export function assertHazardTileReceipts(receipts, expected) {
@@ -239,6 +315,8 @@ export function assertHazardTileReceipts(receipts, expected) {
       assert.equal(pixel.ok, true, url + ": " + (pixel.error?.message ?? ""));
       assert.deepEqual(pixel.data,
         i === 0 ? { r: 255, g: 0, b: 0, a: 200 } : { r: 0, g: 0, b: 0, a: 0 }, url);
+    } else if (typeof kind === "string" && kind.startsWith("trns-")) {
+      assertTrnsTile(bytes, kind, url);
     } else if (kind === "interlaced") {
       assertAdam7Tile(bytes, i === 0 ? [255, 0, 0, 200] : [0, 0, 0, 0], url);
       const pixel = pngPixelAt(bytes, 0, 0);

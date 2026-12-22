@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { fetchHeatAlertArchive, fetchWbgtObservationMonth, getHazardAt, getQuakes, getRiverFloodForecasts, getElevation, getSeismicHazard, geocodeAddress, getShortHeavyRainBulletins, getTornadoBulletins, getTsunami, getVolcanoObservations, getWarnings } from "@safety-kit-jp/core";
 import { archiveRetrievedAt, assertHistoricalHeatAlertSnapshot, heatAlertArchiveCases, syntheticHeatAlertArchive } from "../../core/test/fixtures/heat-alert-archive-synthetic.mjs";
-import { assertHazardTileReceipts, hazardTileMockResponse, hazardTileReceipt } from "../../core/test/fixtures/hazard-tiles-synthetic.mjs";
+import { assertHazardTileReceipts, assertTrnsTileControls, hazardTileMockResponse, hazardTileReceipt } from "../../core/test/fixtures/hazard-tiles-synthetic.mjs";
 import { WARNING_FEED_XML, warningBulletinFixture } from "../../core/test/fixtures/warnings-synthetic.mjs";
 import { DISCLAIMER, TOOLS, handleMessage } from "../dist/index.js";
 import { encodeStdioReply, encodeStdioFrameReply, readStdioFrames, MAX_STDIO_FRAME_BYTES } from "../dist/stdio.js";
@@ -3538,6 +3538,69 @@ test("every requested hazard tile palette still judges both (Q-05 slice 76)", as
     Object.fromEntries(out.data.layers.map((l) => [l.layer, [l.status, l.rgba]])),
   );
 });
+
+for (const { scoped, modes, slice } of [
+  { scoped: false, modes: ["low-match", "flood-high-match"], slice: 79 },
+  { scoped: true, modes: ["low-match", "high-match", "high-mismatch"], slice: 81 },
+]) {
+  test(`synthetic tRNS keys distinguish judged and unknown in both representations (Q-05 slice ${slice})`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.parse(source.retrievedAt) });
+    let id = 240;
+    let baseline;
+    for (const mode of modes) {
+      const requests = [];
+      const tileResponses = [];
+      const receiptTypes = mode === "flood-high-match"
+        ? ["trns-high-match", "trns-low-match"] : ["trns-" + mode, "trns-" + mode];
+      const opaque = mode === "high-mismatch";
+      const res = JSON.parse(await encodeStdioReply(
+        JSON.stringify(req(id++, "tools/call", {
+          name: "get_hazard",
+          arguments: { lat: 35.4657, lon: 139.6223, ...(scoped ? { layers: ["flood-l2", "tsunami"] } : {}) },
+        })),
+        (msg) => handleMessage(msg, {
+          ...deps,
+          getHazardAt: (options) => getHazardAt({
+            ...options,
+            tileCache: false,
+            fetchFn: async (url, init) => {
+              requests.push({ url: String(url), method: init?.method ?? "GET", redirect: init?.redirect });
+              const response = hazardTileMockResponse(url, { trnsMode: mode });
+              const receipt = await hazardTileReceipt(url, response);
+              if (receipt) tileResponses.push(receipt);
+              return response;
+            },
+          }),
+        }),
+      ));
+      assert.deepEqual(requests, downstreamOutageUrls.hazard.slice(0, scoped ? 2 : 3)
+        .map((url) => ({ url, method: "GET", redirect: "error" })));
+      assertHazardTileReceipts(tileResponses, receiptTypes);
+      baseline ??= tileResponses;
+      assertTrnsTileControls(baseline, tileResponses);
+      assert.equal(res.result.isError, false);
+      const out = res.result.structuredContent;
+      assert.deepEqual(JSON.parse(res.result.content[0].text), out);
+      assert.equal(out.ok, true);
+      assert.equal(out.data.summary.partialUnknown, !scoped);
+      assert.deepEqual(out.data.summary.unknownLayers, scoped ? [] : ["storm-surge-l2"]);
+      assert.deepEqual(out.data.summary.judgedLayers, ["flood-l2", "tsunami"]);
+      const byLayer = Object.fromEntries(out.data.layers.map((l) => [l.layer, l]));
+      for (const layer of ["flood-l2", "tsunami"]) {
+        assert.equal(byLayer[layer].status, opaque ? "colored" : "not-colored");
+        assert.deepEqual(byLayer[layer].rgba, { r: 120, g: 90, b: 60, a: opaque ? 255 : 0 });
+      }
+      if (!scoped) {
+        assert.equal(byLayer["storm-surge-l2"].status, "no-tile");
+        assert.equal(Object.hasOwn(byLayer["storm-surge-l2"], "rgba"), false);
+      }
+      assert.match(out.data.disclaimer, /安全を意味しません/);
+      assert.match(out.source.name, /ハザードマップポータルサイト/);
+      assert.equal(out.source.retrievedAt, source.retrievedAt);
+      assert.match(out.disclaimer, /公式の緊急速報/);
+    }
+  });
+}
 
 for (const sample of heatAlertArchiveCases) {
   test("get_heat_alert_archive keeps historical flags and times in both representations for " + sample.hour + " JST (Q-05 slice 28)", async t => {
