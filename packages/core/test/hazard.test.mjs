@@ -984,6 +984,102 @@ test("unknown PNG critical chunk fails closed, unknown ancillary is ignored (Q-0
   assert.equal(floodCalls, 2); // error tile was not cached
 });
 
+test("malformed or forbidden PNG PLTE fails closed, suggested palette still reads (Q-05 slice 87)", async () => {
+  // Success condition: a pixel is read only when any PLTE chunk is a
+  // well-formed palette (1-256 RGB entries) that PNG allows for the
+  // color type; a malformed or forbidden PLTE is a parse error, never
+  // a pixel, and downstream it is a per-layer error that is not cached.
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(pngCrc32(body));
+    return Buffer.concat([len, body, crc]);
+  };
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const rawByType = {
+    0: [0, 128],
+    2: [0, 255, 0, 0],
+    3: [0, 0],
+    4: [0, 128, 255],
+    6: [0, 255, 0, 0, 255],
+  };
+  const png = (colorType, plte) => {
+    const ihdrData = Buffer.alloc(13);
+    ihdrData.writeUInt32BE(1, 0);
+    ihdrData.writeUInt32BE(1, 4);
+    ihdrData[8] = 8;
+    ihdrData[9] = colorType;
+    return Buffer.concat([
+      sig,
+      chunk("IHDR", ihdrData),
+      ...(plte === undefined ? [] : [chunk("PLTE", plte)]),
+      chunk("IDAT", deflateSync(Buffer.from(rawByType[colorType]))),
+      chunk("IEND", Buffer.alloc(0)),
+    ]);
+  };
+  const red = Buffer.from([255, 0, 0]);
+  // Official forms still pass: a 1-entry and a full 256-entry palette
+  // for palette images, and a suggested palette (which must not
+  // override the pixel) for truecolor and RGBA.
+  const full = Buffer.alloc(768);
+  full.set(red, 0);
+  for (const okPng of [png(3, red), png(3, full), png(2, red), png(6, red)]) {
+    assert.deepEqual(pngPixelAt(okPng, 0, 0).data, { r: 255, g: 0, b: 0, a: 255 });
+  }
+  // Counterexamples breaking exactly one PLTE condition: empty,
+  // non-multiple-of-3, and 257-entry palettes, and a well-formed
+  // palette where PNG forbids it (grayscale, with/without alpha).
+  for (const bad of [
+    png(3, Buffer.alloc(0)),
+    png(3, Buffer.from([255])),
+    png(3, Buffer.from([255, 0])),
+    png(3, Buffer.from([255, 0, 0, 0])),
+    png(3, Buffer.alloc(771)),
+    png(0, red),
+    png(4, red),
+  ]) {
+    const result = pngPixelAt(bad, 0, 0);
+    assert.equal(result.ok, false);
+    assert.match(result.error?.message ?? "", /PLTE/);
+  }
+  // Downstream: an RGBA flood tile carrying a 4-byte PLTE is a
+  // per-layer error (not not-colored), is not cached, and the intact
+  // tsunami layer still reports normally.
+  const clear = makeTilePng([0, 0, 0, 0]);
+  const idatAt = clear.indexOf("IDAT") - 4;
+  const badTile = Buffer.concat([
+    clear.subarray(0, idatAt),
+    chunk("PLTE", Buffer.from([255, 0, 0, 0])),
+    clear.subarray(idatAt),
+  ]);
+  const cache = new HazardTileCache();
+  let floodCalls = 0;
+  const fetchFn = async (url) => {
+    if (url.includes("01_flood")) {
+      floodCalls++;
+      return new Response(badTile, { status: 200 });
+    }
+    return new Response(clear, { status: 200 });
+  };
+  const opts = {
+    lat: 35.4657,
+    lon: 139.6223,
+    layers: ["flood-l2", "tsunami"],
+    fetchFn,
+    tileCache: cache,
+  };
+  const first = await getHazardAt(opts);
+  assert.equal(first.ok, true);
+  assert.equal(first.data.layers[0].status, "error");
+  assert.match(first.data.layers[0].error, /invalid PNG PLTE length: 4/);
+  assert.equal(first.data.layers[1].status, "not-colored");
+  const second = await getHazardAt(opts);
+  assert.equal(second.ok, true);
+  assert.equal(floodCalls, 2); // error tile was not cached
+});
+
 test("getHazardAt fails closed per layer on wrong-dimension tiles and does not cache them", async () => {
   const cache = new HazardTileCache();
   const clear = makeTilePng([0, 0, 0, 0]);
