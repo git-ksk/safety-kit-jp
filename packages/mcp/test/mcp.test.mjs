@@ -3467,6 +3467,77 @@ test("bad-plte hazard tile stays partial-unknown in both representations (Q-05 s
   assertBadPlteControls(repaired.tileResponses, bad.tileResponses);
 });
 
+test("every requested hazard tile bad-plte is a tool error (Q-05 slice 91)", async (t) => {
+  // Success means: when every requested layer's tile carries a
+  // malformed PLTE chunk, get_hazard is an explicit tool error from
+  // the real core reader in both representations -- not
+  // partial-unknown success and never an all-clear.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(source.retrievedAt) });
+  let id = 250;
+  const call = async (badPlte) => {
+    const requests = [];
+    const tileResponses = [];
+    const res = JSON.parse(await encodeStdioReply(
+      JSON.stringify(req(id++, "tools/call", {
+        name: "get_hazard",
+        arguments: {
+          lat: 35.4657, lon: 139.6223, layers: ["flood-l2", "tsunami"],
+        },
+      })),
+      (msg) => handleMessage(msg, {
+        ...deps,
+        getHazardAt: (options) => getHazardAt({
+          ...options,
+          tileCache: false,
+          fetchFn: async (url, init) => {
+            requests.push({ url: String(url), method: init?.method ?? "GET", redirect: init?.redirect });
+            const response = hazardTileMockResponse(url, {
+              badPlteFlood: badPlte,
+              badPlteTsunami: badPlte,
+            });
+            const receipt = await hazardTileReceipt(url, response);
+            if (receipt) tileResponses.push(receipt);
+            return response;
+          },
+        }),
+      }),
+    ));
+    assert.deepEqual(requests, downstreamOutageUrls.hazard.slice(0, 2)
+      .map((url) => ({ url, method: "GET", redirect: "error" })));
+    assertHazardTileReceipts(tileResponses,
+      [badPlte ? "bad-plte" : 256, badPlte ? "bad-plte" : 256]);
+    return { result: res.result, tileResponses };
+  };
+
+  const bad = await call(true);
+  const { result } = bad;
+  assert.equal(result.isError, true);
+  const out = result.structuredContent;
+  assert.deepEqual(JSON.parse(result.content[0].text), out);
+  assert.equal(out.ok, false);
+  assert.equal(Object.hasOwn(out, "data"), false);
+  assert.equal(out.error.kind, "network");
+  assert.equal(out.error.message,
+    "all hazard layers failed: flood-l2: invalid PNG PLTE length: 4; tsunami: invalid PNG PLTE length: 4");
+  assert.match(out.source.name, /ハザードマップポータルサイト/);
+  assert.ok(out.disclaimer.includes("公式の緊急速報"));
+
+  // Counterexample control: intact PNG tiles judge both layers again
+  // -- only the malformed PLTE chunks broke the success condition
+  // above, and the received bytes differ only by those chunks.
+  const repaired = await call(false);
+  assert.equal(repaired.result.isError, false);
+  assert.deepEqual(JSON.parse(repaired.result.content[0].text), repaired.result.structuredContent);
+  assert.deepEqual(repaired.result.structuredContent.data.summary.unknownLayers, []);
+  assert.deepEqual(
+    [...repaired.result.structuredContent.data.summary.judgedLayers].sort(),
+    ["flood-l2", "tsunami"],
+  );
+  assert.deepEqual(Object.fromEntries(repaired.result.structuredContent.data.layers.map((l) => [l.layer, l.status])),
+    { "flood-l2": "colored", tsunami: "not-colored" });
+  assertBadPlteControls(repaired.tileResponses, bad.tileResponses);
+});
+
 test("every requested hazard tile interlaced is a tool error (Q-05 slice 72)", async (t) => {
   // Success means: when every requested layer's tile is a valid
   // 256x256 but interlaced (Adam7) PNG, get_hazard is an explicit
