@@ -166,6 +166,7 @@ export function hazardTileMockResponse(input, options = {}) {
     if (options.oversizeTsunami) return new Response(makeTilePng([0, 0, 0, 0], 512));
     if (options.interlacedTsunami) return new Response(makeTilePng([0, 0, 0, 0], 256, true));
     if (options.paletteTsunami) return new Response(makePaletteTilePng([0, 0, 0, 0]));
+    if (options.trnsKeyTsunami) return new Response(makeOutOfRangeTrnsTilePng());
     if (options.emptyTsunami) return new Response(new Uint8Array(0));
     if (options.htmlTsunami) {
       return new Response("<!doctype html><title>error</title>", {
