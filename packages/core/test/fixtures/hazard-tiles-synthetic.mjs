@@ -61,7 +61,8 @@ export function hazardTileMockResponse(input, options = {}) {
     return new Response(makeTilePng([247, 245, 169, 255]));
   }
   if (u.pathname.includes("04_tsunami")) {
-    return new Response(makeTilePng([0, 0, 0, 0]));
+    const png = makeTilePng([0, 0, 0, 0]);
+    return new Response(options.truncateTsunami ? png.subarray(0, png.length - 12) : png);
   }
   return new Response("not found", { status: 404 });
 }

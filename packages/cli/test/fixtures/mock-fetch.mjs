@@ -28,6 +28,7 @@
 //   typhoon-stale-partial stale VPTW60 bulletin + unchecked VPTW61 slot
 //   hazard-all-error every hazard tile returns HTTP 503
 //   hazard-tile-truncated flood tile body is a truncated PNG; rest as ok
+//   hazard-tiles-truncated flood and tsunami tiles are truncated PNGs
 //   http-error       every fetch returns HTTP 503
 //   lookup-no-data   exact geocode at the existing offshore no-data fixture point
 //   lookup-partial   elevation without hsrc; seismic missing the I60 band
@@ -554,7 +555,10 @@ globalThis.fetch = async (input, init = {}) => {
       return new Response("tile error (CLI test stub)", { status: 503 });
     }
     return hazardTileMockResponse(u, {
-      truncateFlood: scenario === "hazard-tile-truncated",
+      truncateFlood:
+        scenario === "hazard-tile-truncated" ||
+        scenario === "hazard-tiles-truncated",
+      truncateTsunami: scenario === "hazard-tiles-truncated",
     });
   }
 

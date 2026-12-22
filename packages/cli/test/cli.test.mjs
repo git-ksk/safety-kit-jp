@@ -2707,6 +2707,48 @@ test("truncated hazard tile after geocode stays partial-unknown (Q-05 slice 49)"
   );
 });
 
+test("every requested hazard tile truncated fails closed after geocode (Q-05 slice 51)", () => {
+  // Success means: when every requested layer's tile is truncated,
+  // the command is an explicit failure -- not a partial-unknown
+  // success and never an all-clear -- while the successful geocode
+  // Result stays attached separately in JSON.
+  const address = "神奈川県横浜市西区高島二丁目16番";
+  const args = ["hazard", "--address", address, "--layers", "flood-l2,tsunami"];
+  const human = run(args, { scenario: "hazard-tiles-truncated" });
+  assert.equal(human.status, 1, human.stdout);
+  assert.equal(human.requests.length, 3);
+  assert.match(human.requests[0].url, /geocode\.csis\.u-tokyo\.ac\.jp/);
+  assert.match(human.stderr, /エラー \(network\): all hazard layers failed/);
+  assert.match(human.stderr, /flood-l2:/);
+  assert.match(human.stderr, /tsunami:/);
+  assert.doesNotMatch(human.stdout, /着色あり|着色なし/);
+  assert.match(human.stderr, /出典: ハザードマップポータルサイト/);
+
+  const json = run([...args, "--json"], { scenario: "hazard-tiles-truncated" });
+  assert.equal(json.status, 1, json.stdout);
+  assert.equal(json.requests.length, 3);
+  const out = parseJsonRun(json);
+  assert.equal(out.ok, false);
+  assert.equal(Object.hasOwn(out, "data"), false);
+  assert.equal(out.error.kind, "network");
+  assert.match(out.error.message, /^all hazard layers failed: flood-l2: .*; tsunami: /);
+  assert.match(out.source.name, /ハザードマップポータルサイト/);
+  assert.equal(out.geocode.ok, true);
+  assert.equal(out.geocode.data.selection.candidate.lat, 35.4657);
+  assert.match(out.disclaimer, /公式の緊急速報/);
+
+  // Counterexample control: the same requested layers with complete
+  // tiles succeed and judge both -- only the truncation failed it.
+  const repaired = run([...args, "--json"], { scenario: "ok" });
+  assert.equal(repaired.status, 0, repaired.stderr);
+  const repairedOut = parseJsonRun(repaired);
+  assert.deepEqual(repairedOut.data.summary.unknownLayers, []);
+  assert.deepEqual(
+    [...repairedOut.data.summary.judgedLayers].sort(),
+    ["flood-l2", "tsunami"],
+  );
+});
+
 test("--json is rejected for watch and update-data", () => {
   for (const args of [["watch", "--json"], ["update-data", "--json"]]) {
     const r = run(args);
