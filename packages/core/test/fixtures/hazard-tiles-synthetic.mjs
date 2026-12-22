@@ -16,16 +16,35 @@ function pngCrc32(buf) {
   }
   return (crc ^ 0xffffffff) >>> 0;
 }
-function makeTilePng(rgba, size = 256) {
+function makeTilePng(rgba, size = 256, interlaced = false) {
   const width = size;
   const height = size;
-  const stride = width * 4;
-  const raw = Buffer.alloc(height * (stride + 1));
-  for (let y = 0; y < height; y++) {
-    const rowStart = y * (stride + 1);
-    raw[rowStart] = 0;
-    for (let x = 0; x < width; x++) raw.set(rgba, rowStart + 1 + x * 4);
+  const rows = [];
+  if (interlaced) {
+    // Genuine Adam7 pass layout (filter 0, uniform color): a valid
+    // interlaced PNG the decoder must refuse outright, never misread
+    // as non-interlaced scanlines sampling the wrong pixel.
+    const passes = [
+      [0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4],
+      [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2],
+    ];
+    for (const [xStart, yStart, xStep, yStep] of passes) {
+      const cols = Math.ceil((width - xStart) / xStep);
+      const passRows = Math.ceil((height - yStart) / yStep);
+      for (let y = 0; y < passRows; y++) {
+        const row = Buffer.alloc(1 + cols * 4);
+        for (let x = 0; x < cols; x++) row.set(rgba, 1 + x * 4);
+        rows.push(row);
+      }
+    }
+  } else {
+    for (let y = 0; y < height; y++) {
+      const row = Buffer.alloc(1 + width * 4);
+      for (let x = 0; x < width; x++) row.set(rgba, 1 + x * 4);
+      rows.push(row);
+    }
   }
+  const raw = Buffer.concat(rows);
   const chunk = (type, data) => {
     const len = Buffer.alloc(4);
     len.writeUInt32BE(data.length);
@@ -39,6 +58,7 @@ function makeTilePng(rgba, size = 256) {
   ihdr.writeUInt32BE(height, 4);
   ihdr[8] = 8; // bit depth
   ihdr[9] = 6; // RGBA
+  ihdr[12] = interlaced ? 1 : 0; // Adam7 interlace method
   return Buffer.concat([
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     chunk("IHDR", ihdr),
@@ -66,6 +86,7 @@ export function hazardTileMockResponse(input, options = {}) {
     // An HTTP 200 HTML error page instead of a PNG tile (upstream
     // misconfiguration); the reader must not read it as a pixel.
     if (options.oversizeFlood) return new Response(makeTilePng([255, 0, 0, 200], 512));
+    if (options.interlacedFlood) return new Response(makeTilePng([255, 0, 0, 200], 256, true));
     if (options.emptyFlood) return new Response(new Uint8Array(0));
     if (options.htmlFlood) {
       return new Response("<!doctype html><title>error</title>", {
@@ -83,6 +104,7 @@ export function hazardTileMockResponse(input, options = {}) {
   }
   if (u.pathname.includes("04_tsunami")) {
     if (options.oversizeTsunami) return new Response(makeTilePng([0, 0, 0, 0], 512));
+    if (options.interlacedTsunami) return new Response(makeTilePng([0, 0, 0, 0], 256, true));
     if (options.emptyTsunami) return new Response(new Uint8Array(0));
     if (options.htmlTsunami) {
       return new Response("<!doctype html><title>error</title>", {
@@ -124,6 +146,14 @@ export function assertHazardTileReceipts(receipts, expected) {
       assert.match(bytes.toString("utf8"), /^<!doctype html>\s*<title>error<\/title>/i, url);
     } else if (kind === "empty") {
       assert.equal(bytes.byteLength, 0, url);
+    } else if (kind === "interlaced") {
+      assert.ok(bytes.length >= 29, url);
+      assert.equal(bytes.readUInt32BE(16), 256, url);
+      assert.equal(bytes.readUInt32BE(20), 256, url);
+      assert.equal(bytes[28], 1, url); // IHDR interlace method (Adam7)
+      const pixel = pngPixelAt(bytes, 0, 0);
+      assert.equal(pixel.ok, false, url);
+      assert.match(pixel.error.message, /unsupported PNG encoding: .*interlace=1/, url);
     } else {
       assert.ok(bytes.length >= 24, url);
       assert.equal(bytes.readUInt32BE(16), kind, url);
