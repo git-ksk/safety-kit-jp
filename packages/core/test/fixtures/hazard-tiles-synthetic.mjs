@@ -46,13 +46,16 @@ function makeTilePng(rgba) {
 
 // Shared offline response for CLI and MCP tests. Its inputs are tiles,
 // not classified results: each surface exercises the real hazard reader.
-export function hazardTileMockResponse(input) {
+export function hazardTileMockResponse(input, options = {}) {
   const u = new URL(input);
   if (u.origin !== "https://disaportaldata.gsi.go.jp") {
     throw new Error("unexpected hazard tile origin in offline test");
   }
   if (u.pathname.includes("01_flood")) {
-    return new Response(makeTilePng([255, 0, 0, 200]));
+    const png = makeTilePng([255, 0, 0, 200]);
+    // Truncated after a complete-looking IHDR/IDAT start: the colored
+    // pixel must never be adopted from the partial body.
+    return new Response(options.truncateFlood ? png.subarray(0, png.length - 12) : png);
   }
   if (u.pathname.includes("02_naisui")) {
     return new Response(makeTilePng([247, 245, 169, 255]));
