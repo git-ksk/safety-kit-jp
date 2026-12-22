@@ -906,6 +906,81 @@ test("PNG chunk order that would change the pixel read fails closed", () => {
   assert.equal(pngPixelAt(trailing, 0, 0).ok, false);
 });
 
+test("unknown PNG critical chunk fails closed, unknown ancillary is ignored (Q-05 slice 82)", async () => {
+  // Success condition: a tile carrying a chunk this decoder does not
+  // understand must read as a pixel only when PNG marks that chunk
+  // ancillary (lowercase first letter); an unknown critical chunk
+  // (uppercase first letter) is a parse error, never a pixel, and
+  // downstream it is a per-layer error that is not cached.
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(pngCrc32(body));
+    return Buffer.concat([len, body, crc]);
+  };
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const ihdrData = Buffer.alloc(13);
+  ihdrData.writeUInt32BE(1, 0);
+  ihdrData.writeUInt32BE(1, 4);
+  ihdrData[8] = 8;
+  ihdrData[9] = 6;
+  const ihdr = chunk("IHDR", ihdrData);
+  const idat = chunk("IDAT", deflateSync(Buffer.from([0, 255, 0, 0, 255])));
+  const iend = chunk("IEND", Buffer.alloc(0));
+  // Official exception still passes: unknown ancillary and known
+  // ancillary chunks before IDAT do not change the pixel.
+  for (const extra of [chunk("vPAb", Buffer.from([1, 2])), chunk("tEXt", Buffer.from("k\0v"))]) {
+    const png = Buffer.concat([sig, ihdr, extra, idat, iend]);
+    assert.deepEqual(pngPixelAt(png, 0, 0).data, { r: 255, g: 0, b: 0, a: 255 });
+  }
+  // Counterexample breaking exactly the ancillary condition: the
+  // same unknown chunk with an uppercase first letter, before or
+  // after IDAT, must not report the pixel as read.
+  const critical = chunk("VPAb", Buffer.from([1, 2]));
+  for (const png of [
+    Buffer.concat([sig, ihdr, critical, idat, iend]),
+    Buffer.concat([sig, ihdr, idat, critical, iend]),
+  ]) {
+    const result = pngPixelAt(png, 0, 0);
+    assert.equal(result.ok, false);
+    assert.match(result.error?.message ?? "", /unknown PNG critical chunk: VPAb/);
+  }
+  // Downstream: a flood tile with an unknown critical chunk is a
+  // per-layer error (not not-colored), is not cached, and the intact
+  // tsunami layer still reports normally.
+  const clear = makeTilePng([0, 0, 0, 0]);
+  const idatAt = clear.indexOf("IDAT") - 4;
+  const badTile = Buffer.concat([
+    clear.subarray(0, idatAt), critical, clear.subarray(idatAt),
+  ]);
+  const cache = new HazardTileCache();
+  let floodCalls = 0;
+  const fetchFn = async (url) => {
+    if (url.includes("01_flood")) {
+      floodCalls++;
+      return new Response(badTile, { status: 200 });
+    }
+    return new Response(clear, { status: 200 });
+  };
+  const opts = {
+    lat: 35.4657,
+    lon: 139.6223,
+    layers: ["flood-l2", "tsunami"],
+    fetchFn,
+    tileCache: cache,
+  };
+  const first = await getHazardAt(opts);
+  assert.equal(first.ok, true);
+  assert.equal(first.data.layers[0].status, "error");
+  assert.match(first.data.layers[0].error, /unknown PNG critical chunk/);
+  assert.equal(first.data.layers[1].status, "not-colored");
+  const second = await getHazardAt(opts);
+  assert.equal(second.ok, true);
+  assert.equal(floodCalls, 2); // error tile was not cached
+});
+
 test("getHazardAt fails closed per layer on wrong-dimension tiles and does not cache them", async () => {
   const cache = new HazardTileCache();
   const clear = makeTilePng([0, 0, 0, 0]);
