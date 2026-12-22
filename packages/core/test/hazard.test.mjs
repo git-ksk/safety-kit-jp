@@ -1,5 +1,5 @@
 import { test } from "node:test";
-import { hazardTileMockResponse } from "./fixtures/hazard-tiles-synthetic.mjs";
+import { assertPrivateChunkStructure, hazardTileMockResponse } from "./fixtures/hazard-tiles-synthetic.mjs";
 import assert from "node:assert/strict";
 import {
   clearDefaultHazardTileCache,
@@ -929,23 +929,25 @@ test("unknown PNG critical chunk fails closed, unknown ancillary is ignored (Q-0
   const ihdr = chunk("IHDR", ihdrData);
   const idat = chunk("IDAT", deflateSync(Buffer.from([0, 255, 0, 0, 255])));
   const iend = chunk("IEND", Buffer.alloc(0));
-  // Official exception still passes: unknown ancillary and known
-  // ancillary chunks before IDAT do not change the pixel.
-  for (const extra of [chunk("vPAb", Buffer.from([1, 2])), chunk("tEXt", Buffer.from("k\0v"))]) {
-    const png = Buffer.concat([sig, ihdr, extra, idat, iend]);
-    assert.deepEqual(pngPixelAt(png, 0, 0).data, { r: 255, g: 0, b: 0, a: 255 });
-  }
-  // Counterexample breaking exactly the ancillary condition: the
-  // same unknown chunk with an uppercase first letter, before or
-  // after IDAT, must not report the pixel as read.
-  const critical = chunk("VPAb", Buffer.from([1, 2]));
-  for (const png of [
-    Buffer.concat([sig, ihdr, critical, idat, iend]),
-    Buffer.concat([sig, ihdr, idat, critical, iend]),
-  ]) {
-    const result = pngPixelAt(png, 0, 0);
+  // W3C PNG Third Edition §§5.4/13.1/14.2: valid private names
+  // VpAB/vpAB differ only in the ancillary bit; fix the payload,
+  // image chunks, placement and valid CRCs on both sides.
+  const ancillary = chunk("vpAB", Buffer.from([1, 2]));
+  const critical = chunk("VpAB", Buffer.from([1, 2]));
+  for (const afterIdat of [false, true]) {
+    const assemble = (extra) => Buffer.concat(afterIdat
+      ? [sig, ihdr, idat, extra, iend] : [sig, ihdr, extra, idat, iend]);
+    const normal = pngPixelAt(Buffer.concat([sig, ihdr, idat, iend]), 0, 0);
+    assert.deepEqual(normal.data, { r: 255, g: 0, b: 0, a: 255 });
+    const ancillaryPng = assemble(ancillary);
+    const criticalPng = assemble(critical);
+    assertPrivateChunkStructure(ancillaryPng, "vpAB", "core ancillary", afterIdat);
+    assertPrivateChunkStructure(criticalPng, "VpAB", "core critical", afterIdat);
+    assert.deepEqual(pngPixelAt(ancillaryPng, 0, 0).data, normal.data);
+    assert.deepEqual(pngPixelAt(assemble(chunk("tEXt", Buffer.from("k\0v"))), 0, 0).data, normal.data);
+    const result = pngPixelAt(criticalPng, 0, 0);
     assert.equal(result.ok, false);
-    assert.match(result.error?.message ?? "", /unknown PNG critical chunk: VPAb/);
+    assert.match(result.error?.message ?? "", /unknown PNG critical chunk: VpAB/);
   }
   // Downstream: a flood tile with an unknown critical chunk is a
   // per-layer error (not not-colored), is not cached, and the intact

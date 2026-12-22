@@ -34,7 +34,7 @@ import { downstreamOutagePoint, downstreamOutageUrls } from "../../core/test/fix
 //     osascript; sink behavior itself is covered in watcher tests.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { assertHazardTileReceipts, assertTrnsTileControls } from "../../core/test/fixtures/hazard-tiles-synthetic.mjs";
+import { assertHazardTileReceipts, assertPrivateChunkControls, assertPrivateChunkSuccess, assertTrnsTileControls } from "../../core/test/fixtures/hazard-tiles-synthetic.mjs";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -3307,7 +3307,7 @@ test("unknown-critical-chunk hazard tile after geocode stays partial-unknown (Q-
   assert.deepEqual(out.data.summary.judgedLayers, ["tsunami"]);
   const byLayer = Object.fromEntries(out.data.layers.map((l) => [l.layer, l]));
   assert.equal(byLayer["flood-l2"].status, "error");
-  assert.equal(byLayer["flood-l2"].error, "unknown PNG critical chunk: VPAb");
+  assert.equal(byLayer["flood-l2"].error, "unknown PNG critical chunk: VpAB");
   assert.equal(Object.hasOwn(byLayer["flood-l2"], "rgba"), false);
   assert.equal(byLayer.tsunami.status, "not-colored");
   assert.equal(byLayer["storm-surge-l2"].status, "no-tile");
@@ -3325,12 +3325,19 @@ test("unknown-critical-chunk hazard tile after geocode stays partial-unknown (Q-
   assert.equal(repaired.status, 0, repaired.stderr);
   assert.deepEqual(repaired.requests, expectedRequests);
   assertHazardTileReceipts(repaired.tileResponses, [256, 256]);
-  const repairedOut = parseJsonRun(repaired);
-  assert.deepEqual(repairedOut.data.summary.unknownLayers, ["storm-surge-l2"]);
-  assert.equal(
-    repairedOut.data.layers.find((l) => l.layer === "flood-l2").status,
-    "colored",
-  );
+  assertPrivateChunkSuccess(parseJsonRun(repaired), false);
+  const ancillary = run(["hazard", "--address", address, "--json"], {
+    scenario: "hazard-tile-unknown-ancillary", inspectTiles: true,
+  });
+  assert.equal(ancillary.status, 0, ancillary.stderr);
+  assert.deepEqual(ancillary.requests, expectedRequests);
+  assertHazardTileReceipts(ancillary.tileResponses, ["unknown-ancillary", 256]);
+  const ancillaryOut = parseJsonRun(ancillary);
+  assertPrivateChunkSuccess(ancillaryOut, false);
+  assert.equal(ancillaryOut.geocode.ok, true);
+  assert.deepEqual(ancillaryOut.geocode.data.selection.candidate, out.geocode.data.selection.candidate);
+  assertPrivateChunkControls(repaired.tileResponses,
+    human.tileResponses, json.tileResponses, ancillary.tileResponses);
 });
 
 test("every requested hazard tile interlaced fails closed after geocode (Q-05 slice 71)", () => {
@@ -3402,8 +3409,8 @@ test("every requested hazard tile unknown-critical-chunk fails closed after geoc
   assert.deepEqual(human.requests, expectedRequests);
   assertHazardTileReceipts(human.tileResponses, ["unknown-critical", "unknown-critical"]);
   assert.match(human.stderr, /エラー \(network\): all hazard layers failed/);
-  assert.match(human.stderr, /flood-l2: unknown PNG critical chunk: VPAb/);
-  assert.match(human.stderr, /tsunami: unknown PNG critical chunk: VPAb/);
+  assert.match(human.stderr, /flood-l2: unknown PNG critical chunk: VpAB/);
+  assert.match(human.stderr, /tsunami: unknown PNG critical chunk: VpAB/);
   assert.doesNotMatch(human.stdout, /着色あり|着色なし/);
   assert.match(human.stderr, /出典: ハザードマップポータルサイト/);
 
@@ -3416,7 +3423,7 @@ test("every requested hazard tile unknown-critical-chunk fails closed after geoc
   assert.equal(Object.hasOwn(out, "data"), false);
   assert.equal(out.error.kind, "network");
   assert.equal(out.error.message,
-    "all hazard layers failed: flood-l2: unknown PNG critical chunk: VPAb; tsunami: unknown PNG critical chunk: VPAb");
+    "all hazard layers failed: flood-l2: unknown PNG critical chunk: VpAB; tsunami: unknown PNG critical chunk: VpAB");
   assert.match(out.source.name, /ハザードマップポータルサイト/);
   assert.equal(out.geocode.ok, true);
   assert.equal(out.geocode.data.selection.candidate.lat, 35.4657);
@@ -3429,14 +3436,19 @@ test("every requested hazard tile unknown-critical-chunk fails closed after geoc
   assert.equal(repaired.status, 0, repaired.stderr);
   assert.deepEqual(repaired.requests, expectedRequests);
   assertHazardTileReceipts(repaired.tileResponses, [256, 256]);
-  const repairedOut = parseJsonRun(repaired);
-  assert.deepEqual(repairedOut.data.summary.unknownLayers, []);
-  assert.deepEqual(
-    [...repairedOut.data.summary.judgedLayers].sort(),
-    ["flood-l2", "tsunami"],
-  );
-  assert.deepEqual(Object.fromEntries(repairedOut.data.layers.map((l) => [l.layer, l.status])),
-    { "flood-l2": "colored", tsunami: "not-colored" });
+  assertPrivateChunkSuccess(parseJsonRun(repaired), true);
+  const ancillary = run([...args, "--json"], {
+    scenario: "hazard-tiles-unknown-ancillary", inspectTiles: true,
+  });
+  assert.equal(ancillary.status, 0, ancillary.stderr);
+  assert.deepEqual(ancillary.requests, expectedRequests);
+  assertHazardTileReceipts(ancillary.tileResponses, ["unknown-ancillary", "unknown-ancillary"]);
+  const ancillaryOut = parseJsonRun(ancillary);
+  assertPrivateChunkSuccess(ancillaryOut, true);
+  assert.equal(ancillaryOut.geocode.ok, true);
+  assert.deepEqual(ancillaryOut.geocode.data.selection.candidate, out.geocode.data.selection.candidate);
+  assertPrivateChunkControls(repaired.tileResponses,
+    human.tileResponses, json.tileResponses, ancillary.tileResponses);
 });
 
 test("palette hazard tile after geocode still judges colored (Q-05 slice 73)", () => {
