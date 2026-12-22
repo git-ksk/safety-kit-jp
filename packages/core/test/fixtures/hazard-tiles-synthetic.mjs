@@ -60,6 +60,13 @@ export function hazardTileMockResponse(input, options = {}) {
     throw new Error("unexpected hazard tile origin in offline test");
   }
   if (u.pathname.includes("01_flood")) {
+    // An HTTP 200 HTML error page instead of a PNG tile (upstream
+    // misconfiguration); the reader must not read it as a pixel.
+    if (options.htmlFlood) {
+      return new Response("<!doctype html><title>error</title>", {
+        headers: { "content-type": "text/html" },
+      });
+    }
     const png = makeTilePng([255, 0, 0, 200]);
     if (options.corruptFlood) return new Response(corruptTile(png));
     // An HTTP 200 body with only the final empty IEND chunk removed.
