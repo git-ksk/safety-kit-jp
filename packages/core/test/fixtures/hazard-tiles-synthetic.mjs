@@ -67,6 +67,34 @@ function makeTilePng(rgba, size = 256, interlaced = false) {
   ]);
 }
 
+// Uniform-color 256x256 palette PNG (color type 3, PLTE + tRNS,
+// filter 0): the same pixel the RGBA tile carries, encoded the way a
+// portal-side re-encode/optimization could legitimately serve it.
+function makePaletteTilePng(rgba) {
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(pngCrc32(body));
+    return Buffer.concat([len, body, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(256, 0);
+  ihdr.writeUInt32BE(256, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 3; // palette
+  const raw = Buffer.alloc(256 * (1 + 256)); // filter 0 + index 0
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", ihdr),
+    chunk("PLTE", Buffer.from(rgba.slice(0, 3))),
+    chunk("tRNS", Buffer.from([rgba[3]])),
+    chunk("IDAT", deflateSync(raw)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
 // Same length and IEND as the intact tile, but one IDAT data byte
 // flipped, so only the chunk CRC-32 check can catch it.
 function corruptTile(png) {
@@ -87,6 +115,7 @@ export function hazardTileMockResponse(input, options = {}) {
     // misconfiguration); the reader must not read it as a pixel.
     if (options.oversizeFlood) return new Response(makeTilePng([255, 0, 0, 200], 512));
     if (options.interlacedFlood) return new Response(makeTilePng([255, 0, 0, 200], 256, true));
+    if (options.paletteFlood) return new Response(makePaletteTilePng([255, 0, 0, 200]));
     if (options.emptyFlood) return new Response(new Uint8Array(0));
     if (options.htmlFlood) {
       return new Response("<!doctype html><title>error</title>", {
@@ -105,6 +134,7 @@ export function hazardTileMockResponse(input, options = {}) {
   if (u.pathname.includes("04_tsunami")) {
     if (options.oversizeTsunami) return new Response(makeTilePng([0, 0, 0, 0], 512));
     if (options.interlacedTsunami) return new Response(makeTilePng([0, 0, 0, 0], 256, true));
+    if (options.paletteTsunami) return new Response(makePaletteTilePng([0, 0, 0, 0]));
     if (options.emptyTsunami) return new Response(new Uint8Array(0));
     if (options.htmlTsunami) {
       return new Response("<!doctype html><title>error</title>", {
@@ -146,6 +176,15 @@ export function assertHazardTileReceipts(receipts, expected) {
       assert.match(bytes.toString("utf8"), /^<!doctype html>\s*<title>error<\/title>/i, url);
     } else if (kind === "empty") {
       assert.equal(bytes.byteLength, 0, url);
+    } else if (kind === "palette") {
+      assert.ok(bytes.length >= 26, url);
+      assert.equal(bytes.readUInt32BE(16), 256, url);
+      assert.equal(bytes.readUInt32BE(20), 256, url);
+      assert.equal(bytes[25], 3, url); // IHDR color type (palette)
+      const pixel = pngPixelAt(bytes, 255, 255);
+      assert.equal(pixel.ok, true, url + ": " + (pixel.error?.message ?? ""));
+      assert.deepEqual(pixel.data,
+        i === 0 ? { r: 255, g: 0, b: 0, a: 200 } : { r: 0, g: 0, b: 0, a: 0 }, url);
     } else if (kind === "interlaced") {
       assert.ok(bytes.length >= 29, url);
       assert.equal(bytes.readUInt32BE(16), 256, url);
