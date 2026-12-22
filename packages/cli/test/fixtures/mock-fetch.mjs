@@ -30,6 +30,7 @@
 //   hazard-tile-truncated flood tile body is a truncated PNG; rest as ok
 //   hazard-tiles-truncated flood and tsunami tiles are truncated PNGs
 //   hazard-tile-html flood tile is an HTTP 200 HTML error page
+//   hazard-tiles-html flood and tsunami tiles are HTML error pages
 //   http-error       every fetch returns HTTP 503
 //   lookup-no-data   exact geocode at the existing offshore no-data fixture point
 //   lookup-partial   elevation without hsrc; seismic missing the I60 band
@@ -77,7 +78,7 @@ if (fixedNow !== undefined) {
 
 function logRequest(method, url, redirect) {
   if (requestLog) {
-    appendFileSync(requestLog, `${JSON.stringify({ method, url, ...(["hazard-tile-truncated", "hazard-tiles-truncated", "hazard-tiles-complete", "hazard-tile-corrupt", "hazard-tiles-corrupt", "hazard-tile-html"].includes(scenario) ? { redirect } : {}) })}\n`);
+    appendFileSync(requestLog, `${JSON.stringify({ method, url, ...(["hazard-tile-truncated", "hazard-tiles-truncated", "hazard-tiles-complete", "hazard-tile-corrupt", "hazard-tiles-corrupt", "hazard-tile-html", "hazard-tiles-html"].includes(scenario) ? { redirect } : {}) })}\n`);
   }
 }
 
@@ -564,7 +565,10 @@ globalThis.fetch = async (input, init = {}) => {
         scenario === "hazard-tile-corrupt" ||
         scenario === "hazard-tiles-corrupt",
       corruptTsunami: scenario === "hazard-tiles-corrupt",
-      htmlFlood: scenario === "hazard-tile-html",
+      htmlFlood:
+        scenario === "hazard-tile-html" ||
+        scenario === "hazard-tiles-html",
+      htmlTsunami: scenario === "hazard-tiles-html",
     });
   }
 
