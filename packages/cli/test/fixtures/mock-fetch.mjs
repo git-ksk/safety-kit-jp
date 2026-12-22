@@ -33,6 +33,7 @@
 //   hazard-tiles-html flood and tsunami tiles are HTML error pages
 //   hazard-tile-empty flood tile is an HTTP 200 empty body
 //   hazard-tiles-empty flood and tsunami tiles are empty bodies
+//   hazard-tile-oversize flood tile is a 512x512 PNG
 //   http-error       every fetch returns HTTP 503
 //   lookup-no-data   exact geocode at the existing offshore no-data fixture point
 //   lookup-partial   elevation without hsrc; seismic missing the I60 band
@@ -80,7 +81,7 @@ if (fixedNow !== undefined) {
 
 function logRequest(method, url, redirect) {
   if (requestLog) {
-    appendFileSync(requestLog, `${JSON.stringify({ method, url, ...(["hazard-tile-truncated", "hazard-tiles-truncated", "hazard-tiles-complete", "hazard-tile-corrupt", "hazard-tiles-corrupt", "hazard-tile-html", "hazard-tiles-html", "hazard-tile-empty", "hazard-tiles-empty"].includes(scenario) ? { redirect } : {}) })}\n`);
+    appendFileSync(requestLog, `${JSON.stringify({ method, url, ...(["hazard-tile-truncated", "hazard-tiles-truncated", "hazard-tiles-complete", "hazard-tile-corrupt", "hazard-tiles-corrupt", "hazard-tile-html", "hazard-tiles-html", "hazard-tile-empty", "hazard-tiles-empty", "hazard-tile-oversize"].includes(scenario) ? { redirect } : {}) })}\n`);
   }
 }
 
@@ -575,6 +576,7 @@ globalThis.fetch = async (input, init = {}) => {
         scenario === "hazard-tile-empty" ||
         scenario === "hazard-tiles-empty",
       emptyTsunami: scenario === "hazard-tiles-empty",
+      oversizeFlood: scenario === "hazard-tile-oversize",
     });
   }
 
