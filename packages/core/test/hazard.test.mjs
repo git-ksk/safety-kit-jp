@@ -947,6 +947,7 @@ test("unknown PNG critical chunk fails closed, unknown ancillary is ignored (Q-0
     assert.deepEqual(pngPixelAt(assemble(chunk("tEXt", Buffer.from("k\0v"))), 0, 0).data, normal.data);
     const result = pngPixelAt(criticalPng, 0, 0);
     assert.equal(result.ok, false);
+    assert.equal(result.error?.kind, "parse");
     assert.match(result.error?.message ?? "", /unknown PNG critical chunk: VpAB/);
   }
   // Downstream: a flood tile with an unknown critical chunk is a
