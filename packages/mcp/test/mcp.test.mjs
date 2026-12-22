@@ -3539,6 +3539,76 @@ test("every requested hazard tile palette still judges both (Q-05 slice 76)", as
   );
 });
 
+test("out-of-range tRNS key hazard tile stays partial-unknown in both representations (Q-05 slice 79)", async (t) => {
+  // Success means: a flood tile served as a truecolor PNG whose
+  // tRNS key (0x01ff,0,0) is out of range at bit depth 8 stays that
+  // layer's explicit unknown (error) from the real core reader --
+  // never transparent / not-colored via a low-byte-only key match
+  // -- while judged layers stay judged, in both MCP
+  // representations.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(source.retrievedAt) });
+  let id = 240;
+  const call = async (trnsKeyFlood) => {
+    const requests = [];
+    const tileResponses = [];
+    const res = JSON.parse(await encodeStdioReply(
+      JSON.stringify(req(id++, "tools/call", {
+        name: "get_hazard",
+        arguments: { lat: 35.4657, lon: 139.6223 },
+      })),
+      (msg) => handleMessage(msg, {
+        ...deps,
+        getHazardAt: (options) => getHazardAt({
+          ...options,
+          tileCache: false,
+          fetchFn: async (url, init) => {
+            requests.push({ url: String(url), method: init?.method ?? "GET", redirect: init?.redirect });
+            const response = hazardTileMockResponse(url, { trnsKeyFlood });
+            const receipt = await hazardTileReceipt(url, response);
+            if (receipt) tileResponses.push(receipt);
+            return response;
+          },
+        }),
+      }),
+    ));
+    assert.deepEqual(requests, downstreamOutageUrls.hazard
+      .map((url) => ({ url, method: "GET", redirect: "error" })));
+    assertHazardTileReceipts(tileResponses,
+      [trnsKeyFlood ? "trns-out-of-range" : 256, 256]);
+    return res.result;
+  };
+
+  const result = await call(true);
+  assert.equal(result.isError, false);
+  const out = result.structuredContent;
+  assert.deepEqual(JSON.parse(result.content[0].text), out);
+  assert.equal(out.ok, true);
+  assert.equal(out.data.summary.partialUnknown, true);
+  assert.deepEqual(out.data.summary.unknownLayers, ["flood-l2", "storm-surge-l2"]);
+  assert.deepEqual(out.data.summary.judgedLayers, ["tsunami"]);
+  const byLayer = Object.fromEntries(out.data.layers.map((l) => [l.layer, l]));
+  assert.equal(byLayer["flood-l2"].status, "error");
+  assert.equal(byLayer["flood-l2"].error, "invalid PNG tRNS for color type");
+  assert.equal(Object.hasOwn(byLayer["flood-l2"], "rgba"), false);
+  assert.equal(byLayer.tsunami.status, "not-colored");
+  assert.equal(byLayer["storm-surge-l2"].status, "no-tile");
+  assert.match(out.data.disclaimer, /安全を意味しません/);
+  assert.match(out.source.name, /ハザードマップポータルサイト/);
+  assert.equal(out.source.retrievedAt, source.retrievedAt);
+  assert.ok(out.disclaimer.includes("公式の緊急速報"));
+
+  // Counterexample control: the real RGBA flood tile judges
+  // colored again -- only the out-of-range tRNS key broke it.
+  const repaired = await call(false);
+  assert.equal(repaired.isError, false);
+  assert.deepEqual(JSON.parse(repaired.content[0].text), repaired.structuredContent);
+  assert.deepEqual(repaired.structuredContent.data.summary.unknownLayers, ["storm-surge-l2"]);
+  assert.equal(
+    repaired.structuredContent.data.layers.find((l) => l.layer === "flood-l2").status,
+    "colored",
+  );
+});
+
 for (const sample of heatAlertArchiveCases) {
   test("get_heat_alert_archive keeps historical flags and times in both representations for " + sample.hour + " JST (Q-05 slice 28)", async t => {
     t.mock.timers.enable({ apis: ["Date"], now: Date.parse(archiveRetrievedAt) });
