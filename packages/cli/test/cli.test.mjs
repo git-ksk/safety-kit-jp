@@ -3134,6 +3134,54 @@ test("oversize hazard tile after geocode stays partial-unknown (Q-05 slice 65)",
   );
 });
 
+test("every requested hazard tile oversize fails closed after geocode (Q-05 slice 67)", () => {
+  // Success means: when every requested layer's tile is a valid
+  // but 512x512 PNG (the portal contract is 256x256), the command is an explicit failure -- not a
+  // partial-unknown success and never an all-clear -- while the
+  // successful geocode Result stays attached separately in JSON.
+  const address = "神奈川県横浜市西区高島二丁目16番";
+  const geocodeUrl = `https://geocode.csis.u-tokyo.ac.jp/cgi-bin/simple_geocode.cgi?addr=${encodeURIComponent(address)}&charset=UTF8`;
+  const args = ["hazard", "--address", address, "--layers", "flood-l2,tsunami"];
+  const expectedRequests = [geocodeUrl, ...downstreamOutageUrls.hazard.slice(0, 2)]
+    .map((url) => ({ method: "GET", url, redirect: "error" }));
+  const human = run(args, { scenario: "hazard-tiles-oversize" });
+  assert.equal(human.status, 1, human.stdout);
+  assert.deepEqual(human.requests, expectedRequests);
+  assert.match(human.stderr, /エラー \(network\): all hazard layers failed/);
+  assert.match(human.stderr, /flood-l2: unexpected hazard tile dimensions 512x512/);
+  assert.match(human.stderr, /tsunami: unexpected hazard tile dimensions 512x512/);
+  assert.doesNotMatch(human.stdout, /着色あり|着色なし/);
+  assert.match(human.stderr, /出典: ハザードマップポータルサイト/);
+
+  const json = run([...args, "--json"], { scenario: "hazard-tiles-oversize" });
+  assert.equal(json.status, 1, json.stdout);
+  assert.deepEqual(json.requests, expectedRequests);
+  const out = parseJsonRun(json);
+  assert.equal(out.ok, false);
+  assert.equal(Object.hasOwn(out, "data"), false);
+  assert.equal(out.error.kind, "network");
+  assert.equal(out.error.message,
+    "all hazard layers failed: flood-l2: unexpected hazard tile dimensions 512x512 (expected 256x256); refusing to read a pixel at 256-based coordinates; tsunami: unexpected hazard tile dimensions 512x512 (expected 256x256); refusing to read a pixel at 256-based coordinates");
+  assert.match(out.source.name, /ハザードマップポータルサイト/);
+  assert.equal(out.geocode.ok, true);
+  assert.equal(out.geocode.data.selection.candidate.lat, 35.4657);
+  assert.match(out.disclaimer, /公式の緊急速報/);
+
+  // Counterexample control: the same requested layers with real PNG
+  // tiles succeed and judge both -- only the oversize dimensions failed it.
+  const repaired = run([...args, "--json"], { scenario: "hazard-tiles-complete" });
+  assert.equal(repaired.status, 0, repaired.stderr);
+  assert.deepEqual(repaired.requests, expectedRequests);
+  const repairedOut = parseJsonRun(repaired);
+  assert.deepEqual(repairedOut.data.summary.unknownLayers, []);
+  assert.deepEqual(
+    [...repairedOut.data.summary.judgedLayers].sort(),
+    ["flood-l2", "tsunami"],
+  );
+  assert.deepEqual(Object.fromEntries(repairedOut.data.layers.map((l) => [l.layer, l.status])),
+    { "flood-l2": "colored", tsunami: "not-colored" });
+});
+
 test("--json is rejected for watch and update-data", () => {
   for (const args of [["watch", "--json"], ["update-data", "--json"]]) {
     const r = run(args);

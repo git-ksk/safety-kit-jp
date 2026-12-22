@@ -79,6 +79,7 @@ export function hazardTileMockResponse(input, options = {}) {
     return new Response(makeTilePng([247, 245, 169, 255]));
   }
   if (u.pathname.includes("04_tsunami")) {
+    if (options.oversizeTsunami) return new Response(makeTilePng([0, 0, 0, 0], 512));
     if (options.emptyTsunami) return new Response(new Uint8Array(0));
     if (options.htmlTsunami) {
       return new Response("<!doctype html><title>error</title>", {
