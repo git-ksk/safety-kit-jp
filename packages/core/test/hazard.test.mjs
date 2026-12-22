@@ -985,10 +985,10 @@ test("unknown PNG critical chunk fails closed, unknown ancillary is ignored (Q-0
 });
 
 test("malformed or forbidden PNG PLTE fails closed, suggested palette still reads (Q-05 slice 87)", async () => {
-  // Success condition: a pixel is read only when any PLTE chunk is a
-  // well-formed palette (1-256 RGB entries) that PNG allows for the
-  // color type; a malformed or forbidden PLTE is a parse error, never
-  // a pixel, and downstream it is a per-layer error that is not cached.
+  // For hazard tiles, malformed or forbidden PLTE is a parse error,
+  // never a pixel, and a per-layer error is not cached. Our reader
+  // applies this fail-closed policy even to the optional suggested
+  // palette of truecolor images.
   const chunk = (type, data) => {
     const len = Buffer.alloc(4);
     len.writeUInt32BE(data.length);
@@ -1002,10 +1002,10 @@ test("malformed or forbidden PNG PLTE fails closed, suggested palette still read
     0: [0, 128],
     2: [0, 255, 0, 0],
     3: [0, 0],
-    4: [0, 128, 255],
-    6: [0, 255, 0, 0, 255],
+    4: [0, 128, 77],
+    6: [0, 255, 0, 0, 73],
   };
-  const png = (colorType, plte) => {
+  const png = (colorType, plte, samples = rawByType[colorType]) => {
     const ihdrData = Buffer.alloc(13);
     ihdrData.writeUInt32BE(1, 0);
     ihdrData.writeUInt32BE(1, 4);
@@ -1015,34 +1015,46 @@ test("malformed or forbidden PNG PLTE fails closed, suggested palette still read
       sig,
       chunk("IHDR", ihdrData),
       ...(plte === undefined ? [] : [chunk("PLTE", plte)]),
-      chunk("IDAT", deflateSync(Buffer.from(rawByType[colorType]))),
+      chunk("IDAT", deflateSync(Buffer.from(samples))),
       chunk("IEND", Buffer.alloc(0)),
     ]);
   };
   const red = Buffer.from([255, 0, 0]);
-  // Official forms still pass: a 1-entry and a full 256-entry palette
-  // for palette images, and a suggested palette (which must not
-  // override the pixel) for truecolor and RGBA.
+  // Indexed PLTE is authoritative. Test both bounds, including actual
+  // lookup at the highest legal index.
   const full = Buffer.alloc(768);
   full.set(red, 0);
-  for (const okPng of [png(3, red), png(3, full), png(2, red), png(6, red)]) {
-    assert.deepEqual(pngPixelAt(okPng, 0, 0).data, { r: 255, g: 0, b: 0, a: 255 });
+  full.set([0, 110, 205], 765);
+  assert.deepEqual(pngPixelAt(png(3, red), 0, 0).data, { r: 255, g: 0, b: 0, a: 255 });
+  assert.deepEqual(pngPixelAt(png(3, full, [0, 255]), 0, 0).data, { r: 0, g: 110, b: 205, a: 255 });
+
+  // Truecolor and RGBA retain the original RGB (and alpha), not the
+  // intentionally different green suggested color in PLTE. The only
+  // difference from the valid positive control is the added PLTE.
+  const green = Buffer.from([0, 255, 0]);
+  for (const [type, alpha] of [[2, 255], [6, 73]]) {
+    const plain = pngPixelAt(png(type), 0, 0);
+    const suggested = pngPixelAt(png(type, green), 0, 0);
+    assert.equal(plain.ok, true);
+    assert.equal(suggested.ok, true);
+    const expected = { r: 255, g: 0, b: 0, a: alpha };
+    assert.deepEqual(plain.data, expected);
+    assert.deepEqual(suggested.data, expected);
+    assert.deepEqual(suggested.data, plain.data);
   }
-  // Counterexamples breaking exactly one PLTE condition: empty,
-  // non-multiple-of-3, and 257-entry palettes, and a well-formed
-  // palette where PNG forbids it (grayscale, with/without alpha).
-  for (const bad of [
-    png(3, Buffer.alloc(0)),
-    png(3, Buffer.from([255])),
-    png(3, Buffer.from([255, 0])),
-    png(3, Buffer.from([255, 0, 0, 0])),
-    png(3, Buffer.alloc(771)),
-    png(0, red),
-    png(4, red),
-  ]) {
-    const result = pngPixelAt(bad, 0, 0);
+  for (const [colorType, alpha] of [[0, 255], [4, 77]]) {
+    assert.deepEqual(pngPixelAt(png(colorType), 0, 0).data, { r: 128, g: 128, b: 128, a: alpha });
+    const result = pngPixelAt(png(colorType, green), 0, 0);
     assert.equal(result.ok, false);
-    assert.match(result.error?.message ?? "", /PLTE/);
+    assert.equal(result.error?.kind, "parse");
+    assert.equal(result.error?.message, `PNG PLTE chunk not allowed for color type ${colorType}`);
+  }
+  // Empty, incomplete RGB entries, and one entry over the limit.
+  for (const [colorType, length] of [[3, 0], [3, 1], [3, 2], [3, 4], [3, 771], [2, 4], [6, 4]]) {
+    const result = pngPixelAt(png(colorType, Buffer.alloc(length)), 0, 0);
+    assert.equal(result.ok, false);
+    assert.equal(result.error?.kind, "parse");
+    assert.equal(result.error?.message, `invalid PNG PLTE length: ${length}`);
   }
   // Downstream: an RGBA flood tile carrying a 4-byte PLTE is a
   // per-layer error (not not-colored), is not cached, and the intact

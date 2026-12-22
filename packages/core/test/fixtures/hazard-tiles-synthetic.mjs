@@ -425,11 +425,14 @@ export function assertHazardTileReceipts(receipts, expected) {
       assertPrivateChunkStructure(bytes, type, url);
     } else if (kind === "bad-plte") {
       assertRgbaTileHeader(bytes, 256, 0, url);
-      assert.equal(bytes.readUInt32BE(33), 4, url + ": PLTE length");
-      assert.equal(bytes.toString("ascii", 37, 41), "PLTE", url);
+      const [, plte] = readSyntheticTileChunks(bytes, ["IHDR", "PLTE", "IDAT", "IEND"], url);
+      assert.deepEqual([...plte], [255, 0, 0, 0], url + ": exact four-byte PLTE payload");
+      // Fixed CRC-32 for PLTE ff000000, independently checked with zlib.
+      assert.equal(bytes.readUInt32BE(45), 0x6aa6a88b, url + ": PLTE CRC");
       const pixel = pngPixelAt(bytes, 0, 0);
       assert.equal(pixel.ok, false, url);
-      assert.match(pixel.error.message, /invalid PNG PLTE length: 4/, url);
+      assert.equal(pixel.error?.kind, "parse", url);
+      assert.equal(pixel.error?.message, "invalid PNG PLTE length: 4", url);
     } else if (kind === "interlaced") {
       assertAdam7Tile(bytes, i === 0 ? [255, 0, 0, 200] : [0, 0, 0, 0], url);
       const pixel = pngPixelAt(bytes, 0, 0);
