@@ -44,6 +44,14 @@ function makeTilePng(rgba) {
   ]);
 }
 
+// Same length and IEND as the intact tile, but one IDAT data byte
+// flipped, so only the chunk CRC-32 check can catch it.
+function corruptTile(png) {
+  const corrupted = Buffer.from(png);
+  corrupted[png.indexOf("IDAT") + 8] ^= 0xff;
+  return corrupted;
+}
+
 // Shared offline response for CLI and MCP tests. Its inputs are tiles,
 // not classified results: each surface exercises the real hazard reader.
 export function hazardTileMockResponse(input, options = {}) {
@@ -53,13 +61,7 @@ export function hazardTileMockResponse(input, options = {}) {
   }
   if (u.pathname.includes("01_flood")) {
     const png = makeTilePng([255, 0, 0, 200]);
-    if (options.corruptFlood) {
-      // Same length and IEND as the intact tile, but one IDAT data
-      // byte flipped, so only the chunk CRC-32 check can catch it.
-      const corrupted = Buffer.from(png);
-      corrupted[png.indexOf("IDAT") + 8] ^= 0xff;
-      return new Response(corrupted);
-    }
+    if (options.corruptFlood) return new Response(corruptTile(png));
     // An HTTP 200 body with only the final empty IEND chunk removed.
     // The IDAT data stays intact; this does not simulate a transport error.
     return new Response(options.truncateFlood ? png.subarray(0, png.length - 12) : png);
@@ -69,6 +71,7 @@ export function hazardTileMockResponse(input, options = {}) {
   }
   if (u.pathname.includes("04_tsunami")) {
     const png = makeTilePng([0, 0, 0, 0]);
+    if (options.corruptTsunami) return new Response(corruptTile(png));
     return new Response(options.truncateTsunami ? png.subarray(0, png.length - 12) : png);
   }
   return new Response("not found", { status: 404 });
