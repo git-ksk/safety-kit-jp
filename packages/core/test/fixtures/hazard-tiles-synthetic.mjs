@@ -62,6 +62,7 @@ export function hazardTileMockResponse(input, options = {}) {
   if (u.pathname.includes("01_flood")) {
     // An HTTP 200 HTML error page instead of a PNG tile (upstream
     // misconfiguration); the reader must not read it as a pixel.
+    if (options.emptyFlood) return new Response(new Uint8Array(0));
     if (options.htmlFlood) {
       return new Response("<!doctype html><title>error</title>", {
         headers: { "content-type": "text/html" },
