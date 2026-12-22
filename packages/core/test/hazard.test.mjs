@@ -843,6 +843,19 @@ test("PNG chunk order that would change the pixel read fails closed", () => {
       assert.equal(result.ok, true);
       assert.equal(result.data.a, alpha);
     }
+    // Counterexample breaking exactly one condition: the same key
+    // with a nonzero high byte is out of range at bit depth 8
+    // (e.g. gray 0x0178 = 376), so it must fail closed instead of
+    // matching the low byte and reading the pixel as transparent.
+    for (const highByte of type === 0 ? [0] : [0, 2, 4]) {
+      const badKey = [...key];
+      badKey[highByte] = 1;
+      const png = Buffer.concat([
+        sig, ihdr(type), chunk("tRNS", Buffer.from(badKey)),
+        chunk("IDAT", deflateSync(Buffer.from(match))), iend,
+      ]);
+      assert.equal(pngPixelAt(png, 0, 0).ok, false);
+    }
   }
   // Inflated IDAT must be exactly the declared scanlines: extra or
   // missing rows, and non-zero compression/filter methods (PNG only

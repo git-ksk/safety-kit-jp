@@ -579,9 +579,16 @@ export function pngPixelAt(
       if (trns !== undefined) return fail("PNG has multiple tRNS chunks");
       if (seenIdat) return fail("PNG tRNS chunk after IDAT");
       if (colorType === 3 && palette === undefined) return fail("PNG tRNS before PLTE");
+      // Grayscale/truecolor tRNS keys are 16-bit sample values; at
+      // bit depth 8 a nonzero high byte is out of range (>255) and
+      // can never match a pixel. Comparing only the low byte would
+      // falsely make such a pixel transparent ("not-colored", the
+      // unsafe direction), so reject the chunk instead.
       if (
-        (colorType === 0 && length !== 2) ||
-        (colorType === 2 && length !== 6) ||
+        (colorType === 0 && (length !== 2 || (bitDepth === 8 && data[0] !== 0))) ||
+        (colorType === 2 &&
+          (length !== 6 ||
+            (bitDepth === 8 && (data[0] !== 0 || data[2] !== 0 || data[4] !== 0)))) ||
         (colorType === 3 && (length === 0 || length > (palette?.length ?? 0) / 3)) ||
         colorType === 4 || colorType === 6
       ) return fail("invalid PNG tRNS for color type");
