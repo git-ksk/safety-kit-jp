@@ -74,9 +74,9 @@ if (fixedNow !== undefined) {
 }
 
 
-function logRequest(method, url) {
+function logRequest(method, url, redirect) {
   if (requestLog) {
-    appendFileSync(requestLog, `${JSON.stringify({ method, url })}\n`);
+    appendFileSync(requestLog, `${JSON.stringify({ method, url, ...(["hazard-tile-truncated", "hazard-tiles-truncated", "hazard-tiles-complete"].includes(scenario) ? { redirect } : {}) })}\n`);
   }
 }
 
@@ -360,7 +360,7 @@ const QUAKES_V2 = [
 globalThis.fetch = async (input, init = {}) => {
   const url = String(input);
   const method = init.method ?? "GET";
-  logRequest(method, url);
+  logRequest(method, url, init.redirect);
 
   if (scenario === "network-error") {
     throw new Error("offline (CLI test stub)");

@@ -2620,7 +2620,7 @@ test("truncated hazard tile stays partial-unknown in both representations (Q-05 
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse(source.retrievedAt) });
   let id = 100;
   const call = async (truncateFlood) => {
-    const paths = [];
+    const requests = [];
     const res = JSON.parse(await encodeStdioReply(
       JSON.stringify(req(id++, "tools/call", {
         name: "get_hazard",
@@ -2632,14 +2632,14 @@ test("truncated hazard tile stays partial-unknown in both representations (Q-05 
           ...options,
           tileCache: false,
           fetchFn: async (url, init) => {
-            assert.equal(init.redirect, "error");
-            paths.push(new URL(url).pathname);
+            requests.push({ url: String(url), method: init?.method ?? "GET", redirect: init?.redirect });
             return hazardTileMockResponse(url, { truncateFlood });
           },
         }),
       }),
     ));
-    assert.equal(paths.length, 3);
+    assert.deepEqual(requests, downstreamOutageUrls.hazard
+      .map((url) => ({ url, method: "GET", redirect: "error" })));
     return res.result;
   };
 
@@ -2653,7 +2653,7 @@ test("truncated hazard tile stays partial-unknown in both representations (Q-05 
   assert.deepEqual(out.data.summary.judgedLayers, ["tsunami"]);
   const byLayer = Object.fromEntries(out.data.layers.map((l) => [l.layer, l]));
   assert.equal(byLayer["flood-l2"].status, "error");
-  assert.match(byLayer["flood-l2"].error, /PNG|truncated/i);
+  assert.equal(byLayer["flood-l2"].error, "PNG has no IEND chunk (truncated?)");
   assert.equal(Object.hasOwn(byLayer["flood-l2"], "rgba"), false);
   assert.equal(byLayer.tsunami.status, "not-colored");
   assert.equal(byLayer["storm-surge-l2"].status, "no-tile");
@@ -2682,7 +2682,7 @@ test("every requested hazard tile truncated is a tool error (Q-05 slice 52)", as
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse(source.retrievedAt) });
   let id = 110;
   const call = async (truncate) => {
-    const paths = [];
+    const requests = [];
     const res = JSON.parse(await encodeStdioReply(
       JSON.stringify(req(id++, "tools/call", {
         name: "get_hazard",
@@ -2696,8 +2696,7 @@ test("every requested hazard tile truncated is a tool error (Q-05 slice 52)", as
           ...options,
           tileCache: false,
           fetchFn: async (url, init) => {
-            assert.equal(init.redirect, "error");
-            paths.push(new URL(url).pathname);
+            requests.push({ url: String(url), method: init?.method ?? "GET", redirect: init?.redirect });
             return hazardTileMockResponse(url, {
               truncateFlood: truncate,
               truncateTsunami: truncate,
@@ -2706,7 +2705,8 @@ test("every requested hazard tile truncated is a tool error (Q-05 slice 52)", as
         }),
       }),
     ));
-    assert.equal(paths.length, 2);
+    assert.deepEqual(requests, downstreamOutageUrls.hazard.slice(0, 2)
+      .map((url) => ({ url, method: "GET", redirect: "error" })));
     return res.result;
   };
 
@@ -2717,7 +2717,8 @@ test("every requested hazard tile truncated is a tool error (Q-05 slice 52)", as
   assert.equal(out.ok, false);
   assert.equal(Object.hasOwn(out, "data"), false);
   assert.equal(out.error.kind, "network");
-  assert.match(out.error.message, /^all hazard layers failed: flood-l2: .*; tsunami: /);
+  assert.equal(out.error.message,
+    "all hazard layers failed: flood-l2: PNG has no IEND chunk (truncated?); tsunami: PNG has no IEND chunk (truncated?)");
   assert.match(out.source.name, /ハザードマップポータルサイト/);
   assert.ok(out.disclaimer.includes("公式の緊急速報"));
 
@@ -2731,6 +2732,8 @@ test("every requested hazard tile truncated is a tool error (Q-05 slice 52)", as
     [...repaired.structuredContent.data.summary.judgedLayers].sort(),
     ["flood-l2", "tsunami"],
   );
+  assert.deepEqual(Object.fromEntries(repaired.structuredContent.data.layers.map((l) => [l.layer, l.status])),
+    { "flood-l2": "colored", tsunami: "not-colored" });
 });
 
 for (const sample of heatAlertArchiveCases) {

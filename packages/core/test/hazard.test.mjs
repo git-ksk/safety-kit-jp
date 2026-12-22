@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { hazardTileMockResponse } from "./fixtures/hazard-tiles-synthetic.mjs";
 import assert from "node:assert/strict";
 import {
   clearDefaultHazardTileCache,
@@ -1171,4 +1172,20 @@ test("Q-01 slice 83: summary names partial-unknown layers explicitly", async () 
   assert.equal(allUnknown.data.summary.partialUnknown, false);
   assert.deepEqual(allUnknown.data.summary.judgedLayers, []);
   assert.equal(allUnknown.data.summary.unknownLayers.length, 3);
+});
+
+
+test("synthetic hazard truncation removes only the final IEND chunk from a 200 body", async () => {
+  for (const [layer, option] of [["01_flood_l2_shinsuishin_data", "truncateFlood"], ["04_tsunami_newlegend_data", "truncateTsunami"]]) {
+    const url = `https://disaportaldata.gsi.go.jp/raster/${layer}/17/116370/51709.png`;
+    const complete = hazardTileMockResponse(url);
+    const truncated = hazardTileMockResponse(url, { [option]: true });
+    assert.equal(complete.status, 200);
+    assert.equal(truncated.status, 200);
+    const valid = Buffer.from(await complete.arrayBuffer());
+    const partial = Buffer.from(await truncated.arrayBuffer());
+    assert.equal(valid.readUInt32BE(valid.length - 12), 0);
+    assert.equal(valid.subarray(valid.length - 8, valid.length - 4).toString("ascii"), "IEND");
+    assert.deepEqual(partial, valid.subarray(0, -12));
+  }
 });

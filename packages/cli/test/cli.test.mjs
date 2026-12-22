@@ -2656,12 +2656,14 @@ test("truncated hazard tile after geocode stays partial-unknown (Q-05 slice 49)"
   // or not-colored, while judged layers stay judged and the
   // successful geocode Result stays attached separately in JSON.
   const address = "神奈川県横浜市西区高島二丁目16番";
+  const geocodeUrl = `https://geocode.csis.u-tokyo.ac.jp/cgi-bin/simple_geocode.cgi?addr=${encodeURIComponent(address)}&charset=UTF8`;
+  const expectedRequests = [geocodeUrl, ...downstreamOutageUrls.hazard]
+    .map((url) => ({ method: "GET", url, redirect: "error" }));
   const human = run(["hazard", "--address", address], {
     scenario: "hazard-tile-truncated",
   });
   assert.equal(human.status, 0, human.stderr);
-  assert.equal(human.requests.length, 4);
-  assert.match(human.requests[0].url, /geocode\.csis\.u-tokyo\.ac\.jp/);
+  assert.deepEqual(human.requests, expectedRequests);
   assert.match(
     human.stdout,
     /一部レイヤーは判定できませんでした（不明であり、安全を意味しません）: 洪水浸水想定区域（想定最大規模）、高潮浸水想定区域/,
@@ -2675,7 +2677,7 @@ test("truncated hazard tile after geocode stays partial-unknown (Q-05 slice 49)"
     scenario: "hazard-tile-truncated",
   });
   assert.equal(json.status, 0, json.stderr);
-  assert.equal(json.requests.length, 4);
+  assert.deepEqual(json.requests, expectedRequests);
   const out = parseJsonRun(json);
   assert.equal(out.ok, true);
   assert.equal(out.data.summary.partialUnknown, true);
@@ -2683,7 +2685,7 @@ test("truncated hazard tile after geocode stays partial-unknown (Q-05 slice 49)"
   assert.deepEqual(out.data.summary.judgedLayers, ["tsunami"]);
   const byLayer = Object.fromEntries(out.data.layers.map((l) => [l.layer, l]));
   assert.equal(byLayer["flood-l2"].status, "error");
-  assert.match(byLayer["flood-l2"].error, /PNG|truncated/i);
+  assert.equal(byLayer["flood-l2"].error, "PNG has no IEND chunk (truncated?)");
   assert.equal(Object.hasOwn(byLayer["flood-l2"], "rgba"), false);
   assert.equal(byLayer.tsunami.status, "not-colored");
   assert.equal(byLayer["storm-surge-l2"].status, "no-tile");
@@ -2697,8 +2699,9 @@ test("truncated hazard tile after geocode stays partial-unknown (Q-05 slice 49)"
   // Counterexample control: the same address with the tile repaired
   // (complete PNG) judges flood colored again -- only the truncation
   // broke the success condition above.
-  const repaired = run(["hazard", "--address", address, "--json"], { scenario: "ok" });
+  const repaired = run(["hazard", "--address", address, "--json"], { scenario: "hazard-tiles-complete" });
   assert.equal(repaired.status, 0, repaired.stderr);
+  assert.deepEqual(repaired.requests, expectedRequests);
   const repairedOut = parseJsonRun(repaired);
   assert.deepEqual(repairedOut.data.summary.unknownLayers, ["storm-surge-l2"]);
   assert.equal(
@@ -2713,25 +2716,27 @@ test("every requested hazard tile truncated fails closed after geocode (Q-05 sli
   // success and never an all-clear -- while the successful geocode
   // Result stays attached separately in JSON.
   const address = "神奈川県横浜市西区高島二丁目16番";
+  const geocodeUrl = `https://geocode.csis.u-tokyo.ac.jp/cgi-bin/simple_geocode.cgi?addr=${encodeURIComponent(address)}&charset=UTF8`;
   const args = ["hazard", "--address", address, "--layers", "flood-l2,tsunami"];
+  const expectedRequests = [geocodeUrl, ...downstreamOutageUrls.hazard.slice(0, 2)]
+    .map((url) => ({ method: "GET", url, redirect: "error" }));
   const human = run(args, { scenario: "hazard-tiles-truncated" });
   assert.equal(human.status, 1, human.stdout);
-  assert.equal(human.requests.length, 3);
-  assert.match(human.requests[0].url, /geocode\.csis\.u-tokyo\.ac\.jp/);
+  assert.deepEqual(human.requests, expectedRequests);
   assert.match(human.stderr, /エラー \(network\): all hazard layers failed/);
-  assert.match(human.stderr, /flood-l2:/);
-  assert.match(human.stderr, /tsunami:/);
+  assert.match(human.stderr, /flood-l2: PNG has no IEND chunk \(truncated\?\); tsunami: PNG has no IEND chunk \(truncated\?\)/);
   assert.doesNotMatch(human.stdout, /着色あり|着色なし/);
   assert.match(human.stderr, /出典: ハザードマップポータルサイト/);
 
   const json = run([...args, "--json"], { scenario: "hazard-tiles-truncated" });
   assert.equal(json.status, 1, json.stdout);
-  assert.equal(json.requests.length, 3);
+  assert.deepEqual(json.requests, expectedRequests);
   const out = parseJsonRun(json);
   assert.equal(out.ok, false);
   assert.equal(Object.hasOwn(out, "data"), false);
   assert.equal(out.error.kind, "network");
-  assert.match(out.error.message, /^all hazard layers failed: flood-l2: .*; tsunami: /);
+  assert.equal(out.error.message,
+    "all hazard layers failed: flood-l2: PNG has no IEND chunk (truncated?); tsunami: PNG has no IEND chunk (truncated?)");
   assert.match(out.source.name, /ハザードマップポータルサイト/);
   assert.equal(out.geocode.ok, true);
   assert.equal(out.geocode.data.selection.candidate.lat, 35.4657);
@@ -2739,14 +2744,17 @@ test("every requested hazard tile truncated fails closed after geocode (Q-05 sli
 
   // Counterexample control: the same requested layers with complete
   // tiles succeed and judge both -- only the truncation failed it.
-  const repaired = run([...args, "--json"], { scenario: "ok" });
+  const repaired = run([...args, "--json"], { scenario: "hazard-tiles-complete" });
   assert.equal(repaired.status, 0, repaired.stderr);
+  assert.deepEqual(repaired.requests, expectedRequests);
   const repairedOut = parseJsonRun(repaired);
   assert.deepEqual(repairedOut.data.summary.unknownLayers, []);
   assert.deepEqual(
     [...repairedOut.data.summary.judgedLayers].sort(),
     ["flood-l2", "tsunami"],
   );
+  assert.deepEqual(Object.fromEntries(repairedOut.data.layers.map((l) => [l.layer, l.status])),
+    { "flood-l2": "colored", tsunami: "not-colored" });
 });
 
 test("--json is rejected for watch and update-data", () => {

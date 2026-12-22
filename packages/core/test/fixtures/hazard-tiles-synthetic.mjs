@@ -53,8 +53,8 @@ export function hazardTileMockResponse(input, options = {}) {
   }
   if (u.pathname.includes("01_flood")) {
     const png = makeTilePng([255, 0, 0, 200]);
-    // Truncated after a complete-looking IHDR/IDAT start: the colored
-    // pixel must never be adopted from the partial body.
+    // An HTTP 200 body with only the final empty IEND chunk removed.
+    // The IDAT data stays intact; this does not simulate a transport error.
     return new Response(options.truncateFlood ? png.subarray(0, png.length - 12) : png);
   }
   if (u.pathname.includes("02_naisui")) {
