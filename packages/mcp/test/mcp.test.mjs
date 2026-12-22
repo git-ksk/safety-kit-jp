@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { fetchHeatAlertArchive, fetchWbgtObservationMonth, getHazardAt, getQuakes, getRiverFloodForecasts, getElevation, getSeismicHazard, geocodeAddress, getShortHeavyRainBulletins, getTornadoBulletins, getTsunami, getVolcanoObservations, getWarnings } from "@safety-kit-jp/core";
 import { archiveRetrievedAt, assertHistoricalHeatAlertSnapshot, heatAlertArchiveCases, syntheticHeatAlertArchive } from "../../core/test/fixtures/heat-alert-archive-synthetic.mjs";
-import { hazardTileMockResponse } from "../../core/test/fixtures/hazard-tiles-synthetic.mjs";
+import { assertHazardTileReceipts, hazardTileMockResponse, hazardTileReceipt } from "../../core/test/fixtures/hazard-tiles-synthetic.mjs";
 import { WARNING_FEED_XML, warningBulletinFixture } from "../../core/test/fixtures/warnings-synthetic.mjs";
 import { DISCLAIMER, TOOLS, handleMessage } from "../dist/index.js";
 import { encodeStdioReply, encodeStdioFrameReply, readStdioFrames, MAX_STDIO_FRAME_BYTES } from "../dist/stdio.js";
@@ -2848,6 +2848,408 @@ test("every requested hazard tile CRC-corrupted is a tool error (Q-05 slice 56)"
 
   // Counterexample control: intact tiles judge both layers again
   // -- only the corruption broke the success condition above.
+  const repaired = await call(false);
+  assert.equal(repaired.isError, false);
+  assert.deepEqual(JSON.parse(repaired.content[0].text), repaired.structuredContent);
+  assert.deepEqual(repaired.structuredContent.data.summary.unknownLayers, []);
+  assert.deepEqual(
+    [...repaired.structuredContent.data.summary.judgedLayers].sort(),
+    ["flood-l2", "tsunami"],
+  );
+  assert.deepEqual(Object.fromEntries(repaired.structuredContent.data.layers.map((l) => [l.layer, l.status])),
+    { "flood-l2": "colored", tsunami: "not-colored" });
+});
+
+test("HTML error page hazard tile stays partial-unknown in both representations (Q-05 slice 58)", async (t) => {
+  // Success means: a flood tile served as HTTP 200 with an HTML
+  // error-page body is that layer's explicit unknown (error) from
+  // the real core reader -- never colored/not-colored in either MCP
+  // representation -- while judged layers stay judged.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(source.retrievedAt) });
+  let id = 140;
+  const call = async (htmlFlood) => {
+    const requests = [];
+    const tileResponses = [];
+    const res = JSON.parse(await encodeStdioReply(
+      JSON.stringify(req(id++, "tools/call", {
+        name: "get_hazard",
+        arguments: { lat: 35.4657, lon: 139.6223 },
+      })),
+      (msg) => handleMessage(msg, {
+        ...deps,
+        getHazardAt: (options) => getHazardAt({
+          ...options,
+          tileCache: false,
+          fetchFn: async (url, init) => {
+            requests.push({ url: String(url), method: init?.method ?? "GET", redirect: init?.redirect });
+            const response = hazardTileMockResponse(url, { htmlFlood });
+            const receipt = await hazardTileReceipt(url, response);
+            if (receipt) tileResponses.push(receipt);
+            return response;
+          },
+        }),
+      }),
+    ));
+    assert.deepEqual(requests, downstreamOutageUrls.hazard
+      .map((url) => ({ url, method: "GET", redirect: "error" })));
+    assertHazardTileReceipts(tileResponses, [htmlFlood ? "html" : 256, 256]);
+    return res.result;
+  };
+
+  const result = await call(true);
+  assert.equal(result.isError, false);
+  const out = result.structuredContent;
+  assert.deepEqual(JSON.parse(result.content[0].text), out);
+  assert.equal(out.ok, true);
+  assert.equal(out.data.summary.partialUnknown, true);
+  assert.deepEqual(out.data.summary.unknownLayers, ["flood-l2", "storm-surge-l2"]);
+  assert.deepEqual(out.data.summary.judgedLayers, ["tsunami"]);
+  const byLayer = Object.fromEntries(out.data.layers.map((l) => [l.layer, l]));
+  assert.equal(byLayer["flood-l2"].status, "error");
+  assert.equal(byLayer["flood-l2"].error, "not a PNG (bad signature)");
+  assert.equal(Object.hasOwn(byLayer["flood-l2"], "rgba"), false);
+  assert.equal(byLayer.tsunami.status, "not-colored");
+  assert.equal(byLayer["storm-surge-l2"].status, "no-tile");
+  assert.match(out.data.disclaimer, /安全を意味しません/);
+  assert.match(out.source.name, /ハザードマップポータルサイト/);
+  assert.equal(out.source.retrievedAt, source.retrievedAt);
+  assert.ok(out.disclaimer.includes("公式の緊急速報"));
+
+  // Counterexample control: the real PNG tile judges flood colored
+  // again -- only the HTML body broke the success condition.
+  const repaired = await call(false);
+  assert.equal(repaired.isError, false);
+  assert.deepEqual(JSON.parse(repaired.content[0].text), repaired.structuredContent);
+  assert.deepEqual(repaired.structuredContent.data.summary.unknownLayers, ["storm-surge-l2"]);
+  assert.equal(
+    repaired.structuredContent.data.layers.find((l) => l.layer === "flood-l2").status,
+    "colored",
+  );
+});
+
+test("every requested hazard tile an HTML error page is a tool error (Q-05 slice 60)", async (t) => {
+  // Success means: when every requested layer's tile is an HTTP 200
+  // HTML error page, get_hazard is an explicit tool error from the
+  // real core reader in both representations -- not partial-unknown
+  // success and never an all-clear.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(source.retrievedAt) });
+  let id = 150;
+  const call = async (html) => {
+    const requests = [];
+    const tileResponses = [];
+    const res = JSON.parse(await encodeStdioReply(
+      JSON.stringify(req(id++, "tools/call", {
+        name: "get_hazard",
+        arguments: {
+          lat: 35.4657, lon: 139.6223, layers: ["flood-l2", "tsunami"],
+        },
+      })),
+      (msg) => handleMessage(msg, {
+        ...deps,
+        getHazardAt: (options) => getHazardAt({
+          ...options,
+          tileCache: false,
+          fetchFn: async (url, init) => {
+            requests.push({ url: String(url), method: init?.method ?? "GET", redirect: init?.redirect });
+            const response = hazardTileMockResponse(url, {
+              htmlFlood: html,
+              htmlTsunami: html,
+            });
+            const receipt = await hazardTileReceipt(url, response);
+            if (receipt) tileResponses.push(receipt);
+            return response;
+          },
+        }),
+      }),
+    ));
+    assert.deepEqual(requests, downstreamOutageUrls.hazard.slice(0, 2)
+      .map((url) => ({ url, method: "GET", redirect: "error" })));
+    assertHazardTileReceipts(tileResponses, [html ? "html" : 256, html ? "html" : 256]);
+    return res.result;
+  };
+
+  const result = await call(true);
+  assert.equal(result.isError, true);
+  const out = result.structuredContent;
+  assert.deepEqual(JSON.parse(result.content[0].text), out);
+  assert.equal(out.ok, false);
+  assert.equal(Object.hasOwn(out, "data"), false);
+  assert.equal(out.error.kind, "network");
+  assert.equal(out.error.message,
+    "all hazard layers failed: flood-l2: not a PNG (bad signature); tsunami: not a PNG (bad signature)");
+  assert.match(out.source.name, /ハザードマップポータルサイト/);
+  assert.ok(out.disclaimer.includes("公式の緊急速報"));
+
+  // Counterexample control: real PNG tiles judge both layers again
+  // -- only the HTML bodies broke the success condition above.
+  const repaired = await call(false);
+  assert.equal(repaired.isError, false);
+  assert.deepEqual(JSON.parse(repaired.content[0].text), repaired.structuredContent);
+  assert.deepEqual(repaired.structuredContent.data.summary.unknownLayers, []);
+  assert.deepEqual(
+    [...repaired.structuredContent.data.summary.judgedLayers].sort(),
+    ["flood-l2", "tsunami"],
+  );
+  assert.deepEqual(Object.fromEntries(repaired.structuredContent.data.layers.map((l) => [l.layer, l.status])),
+    { "flood-l2": "colored", tsunami: "not-colored" });
+});
+
+test("empty-body hazard tile stays partial-unknown in both representations (Q-05 slice 62)", async (t) => {
+  // Success means: a flood tile served as HTTP 200 with an empty
+  // (zero-byte) body is that layer's explicit unknown (error) from
+  // the real core reader -- never colored/not-colored in either MCP
+  // representation -- while judged layers stay judged.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(source.retrievedAt) });
+  let id = 160;
+  const call = async (emptyFlood) => {
+    const requests = [];
+    const tileResponses = [];
+    const res = JSON.parse(await encodeStdioReply(
+      JSON.stringify(req(id++, "tools/call", {
+        name: "get_hazard",
+        arguments: { lat: 35.4657, lon: 139.6223 },
+      })),
+      (msg) => handleMessage(msg, {
+        ...deps,
+        getHazardAt: (options) => getHazardAt({
+          ...options,
+          tileCache: false,
+          fetchFn: async (url, init) => {
+            requests.push({ url: String(url), method: init?.method ?? "GET", redirect: init?.redirect });
+            const response = hazardTileMockResponse(url, { emptyFlood });
+            const receipt = await hazardTileReceipt(url, response);
+            if (receipt) tileResponses.push(receipt);
+            return response;
+          },
+        }),
+      }),
+    ));
+    assert.deepEqual(requests, downstreamOutageUrls.hazard
+      .map((url) => ({ url, method: "GET", redirect: "error" })));
+    assertHazardTileReceipts(tileResponses, [emptyFlood ? "empty" : 256, 256]);
+    return res.result;
+  };
+
+  const result = await call(true);
+  assert.equal(result.isError, false);
+  const out = result.structuredContent;
+  assert.deepEqual(JSON.parse(result.content[0].text), out);
+  assert.equal(out.ok, true);
+  assert.equal(out.data.summary.partialUnknown, true);
+  assert.deepEqual(out.data.summary.unknownLayers, ["flood-l2", "storm-surge-l2"]);
+  assert.deepEqual(out.data.summary.judgedLayers, ["tsunami"]);
+  const byLayer = Object.fromEntries(out.data.layers.map((l) => [l.layer, l]));
+  assert.equal(byLayer["flood-l2"].status, "error");
+  assert.equal(byLayer["flood-l2"].error, "not a PNG (bad signature)");
+  assert.equal(Object.hasOwn(byLayer["flood-l2"], "rgba"), false);
+  assert.equal(byLayer.tsunami.status, "not-colored");
+  assert.equal(byLayer["storm-surge-l2"].status, "no-tile");
+  assert.match(out.data.disclaimer, /安全を意味しません/);
+  assert.match(out.source.name, /ハザードマップポータルサイト/);
+  assert.equal(out.source.retrievedAt, source.retrievedAt);
+  assert.ok(out.disclaimer.includes("公式の緊急速報"));
+
+  // Counterexample control: the real PNG tile judges flood colored
+  // again -- only the empty body broke the success condition.
+  const repaired = await call(false);
+  assert.equal(repaired.isError, false);
+  assert.deepEqual(JSON.parse(repaired.content[0].text), repaired.structuredContent);
+  assert.deepEqual(repaired.structuredContent.data.summary.unknownLayers, ["storm-surge-l2"]);
+  assert.equal(
+    repaired.structuredContent.data.layers.find((l) => l.layer === "flood-l2").status,
+    "colored",
+  );
+});
+
+test("every requested hazard tile an empty body is a tool error (Q-05 slice 64)", async (t) => {
+  // Success means: when every requested layer's tile is an HTTP 200
+  // empty (zero-byte) body, get_hazard is an explicit tool error from the
+  // real core reader in both representations -- not partial-unknown
+  // success and never an all-clear.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(source.retrievedAt) });
+  let id = 170;
+  const call = async (empty) => {
+    const requests = [];
+    const tileResponses = [];
+    const res = JSON.parse(await encodeStdioReply(
+      JSON.stringify(req(id++, "tools/call", {
+        name: "get_hazard",
+        arguments: {
+          lat: 35.4657, lon: 139.6223, layers: ["flood-l2", "tsunami"],
+        },
+      })),
+      (msg) => handleMessage(msg, {
+        ...deps,
+        getHazardAt: (options) => getHazardAt({
+          ...options,
+          tileCache: false,
+          fetchFn: async (url, init) => {
+            requests.push({ url: String(url), method: init?.method ?? "GET", redirect: init?.redirect });
+            const response = hazardTileMockResponse(url, {
+              emptyFlood: empty,
+              emptyTsunami: empty,
+            });
+            const receipt = await hazardTileReceipt(url, response);
+            if (receipt) tileResponses.push(receipt);
+            return response;
+          },
+        }),
+      }),
+    ));
+    assert.deepEqual(requests, downstreamOutageUrls.hazard.slice(0, 2)
+      .map((url) => ({ url, method: "GET", redirect: "error" })));
+    assertHazardTileReceipts(tileResponses, [empty ? "empty" : 256, empty ? "empty" : 256]);
+    return res.result;
+  };
+
+  const result = await call(true);
+  assert.equal(result.isError, true);
+  const out = result.structuredContent;
+  assert.deepEqual(JSON.parse(result.content[0].text), out);
+  assert.equal(out.ok, false);
+  assert.equal(Object.hasOwn(out, "data"), false);
+  assert.equal(out.error.kind, "network");
+  assert.equal(out.error.message,
+    "all hazard layers failed: flood-l2: not a PNG (bad signature); tsunami: not a PNG (bad signature)");
+  assert.match(out.source.name, /ハザードマップポータルサイト/);
+  assert.ok(out.disclaimer.includes("公式の緊急速報"));
+
+  // Counterexample control: real PNG tiles judge both layers again
+  // -- only the empty bodies broke the success condition above.
+  const repaired = await call(false);
+  assert.equal(repaired.isError, false);
+  assert.deepEqual(JSON.parse(repaired.content[0].text), repaired.structuredContent);
+  assert.deepEqual(repaired.structuredContent.data.summary.unknownLayers, []);
+  assert.deepEqual(
+    [...repaired.structuredContent.data.summary.judgedLayers].sort(),
+    ["flood-l2", "tsunami"],
+  );
+  assert.deepEqual(Object.fromEntries(repaired.structuredContent.data.layers.map((l) => [l.layer, l.status])),
+    { "flood-l2": "colored", tsunami: "not-colored" });
+});
+
+test("oversize hazard tile stays partial-unknown in both representations (Q-05 slice 66)", async (t) => {
+  // Success means: a flood tile served as a valid but 512x512 PNG
+  // (the portal contract is 256x256) is that layer's explicit unknown (error) from
+  // the real core reader -- never colored/not-colored in either MCP
+  // representation -- while judged layers stay judged.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(source.retrievedAt) });
+  let id = 180;
+  const call = async (oversizeFlood) => {
+    const requests = [];
+    const tileResponses = [];
+    const res = JSON.parse(await encodeStdioReply(
+      JSON.stringify(req(id++, "tools/call", {
+        name: "get_hazard",
+        arguments: { lat: 35.4657, lon: 139.6223 },
+      })),
+      (msg) => handleMessage(msg, {
+        ...deps,
+        getHazardAt: (options) => getHazardAt({
+          ...options,
+          tileCache: false,
+          fetchFn: async (url, init) => {
+            requests.push({ url: String(url), method: init?.method ?? "GET", redirect: init?.redirect });
+            const response = hazardTileMockResponse(url, { oversizeFlood });
+            const receipt = await hazardTileReceipt(url, response);
+            if (receipt) tileResponses.push(receipt);
+            return response;
+          },
+        }),
+      }),
+    ));
+    assert.deepEqual(requests, downstreamOutageUrls.hazard
+      .map((url) => ({ url, method: "GET", redirect: "error" })));
+    assertHazardTileReceipts(tileResponses, [oversizeFlood ? 512 : 256, 256]);
+    return res.result;
+  };
+
+  const result = await call(true);
+  assert.equal(result.isError, false);
+  const out = result.structuredContent;
+  assert.deepEqual(JSON.parse(result.content[0].text), out);
+  assert.equal(out.ok, true);
+  assert.equal(out.data.summary.partialUnknown, true);
+  assert.deepEqual(out.data.summary.unknownLayers, ["flood-l2", "storm-surge-l2"]);
+  assert.deepEqual(out.data.summary.judgedLayers, ["tsunami"]);
+  const byLayer = Object.fromEntries(out.data.layers.map((l) => [l.layer, l]));
+  assert.equal(byLayer["flood-l2"].status, "error");
+  assert.equal(byLayer["flood-l2"].error, "unexpected hazard tile dimensions 512x512 (expected 256x256); refusing to read a pixel at 256-based coordinates");
+  assert.equal(Object.hasOwn(byLayer["flood-l2"], "rgba"), false);
+  assert.equal(byLayer.tsunami.status, "not-colored");
+  assert.equal(byLayer["storm-surge-l2"].status, "no-tile");
+  assert.match(out.data.disclaimer, /安全を意味しません/);
+  assert.match(out.source.name, /ハザードマップポータルサイト/);
+  assert.equal(out.source.retrievedAt, source.retrievedAt);
+  assert.ok(out.disclaimer.includes("公式の緊急速報"));
+
+  // Counterexample control: the real PNG tile judges flood colored
+  // again -- only the oversize dimensions broke the success condition.
+  const repaired = await call(false);
+  assert.equal(repaired.isError, false);
+  assert.deepEqual(JSON.parse(repaired.content[0].text), repaired.structuredContent);
+  assert.deepEqual(repaired.structuredContent.data.summary.unknownLayers, ["storm-surge-l2"]);
+  assert.equal(
+    repaired.structuredContent.data.layers.find((l) => l.layer === "flood-l2").status,
+    "colored",
+  );
+});
+
+test("every requested hazard tile oversize is a tool error (Q-05 slice 68)", async (t) => {
+  // Success means: when every requested layer's tile is a valid
+  // but 512x512 PNG (the portal contract is 256x256), get_hazard is an explicit tool error from the
+  // real core reader in both representations -- not partial-unknown
+  // success and never an all-clear.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(source.retrievedAt) });
+  let id = 190;
+  const call = async (oversize) => {
+    const requests = [];
+    const tileResponses = [];
+    const res = JSON.parse(await encodeStdioReply(
+      JSON.stringify(req(id++, "tools/call", {
+        name: "get_hazard",
+        arguments: {
+          lat: 35.4657, lon: 139.6223, layers: ["flood-l2", "tsunami"],
+        },
+      })),
+      (msg) => handleMessage(msg, {
+        ...deps,
+        getHazardAt: (options) => getHazardAt({
+          ...options,
+          tileCache: false,
+          fetchFn: async (url, init) => {
+            requests.push({ url: String(url), method: init?.method ?? "GET", redirect: init?.redirect });
+            const response = hazardTileMockResponse(url, {
+              oversizeFlood: oversize,
+              oversizeTsunami: oversize,
+            });
+            const receipt = await hazardTileReceipt(url, response);
+            if (receipt) tileResponses.push(receipt);
+            return response;
+          },
+        }),
+      }),
+    ));
+    assert.deepEqual(requests, downstreamOutageUrls.hazard.slice(0, 2)
+      .map((url) => ({ url, method: "GET", redirect: "error" })));
+    assertHazardTileReceipts(tileResponses, [oversize ? 512 : 256, oversize ? 512 : 256]);
+    return res.result;
+  };
+
+  const result = await call(true);
+  assert.equal(result.isError, true);
+  const out = result.structuredContent;
+  assert.deepEqual(JSON.parse(result.content[0].text), out);
+  assert.equal(out.ok, false);
+  assert.equal(Object.hasOwn(out, "data"), false);
+  assert.equal(out.error.kind, "network");
+  assert.equal(out.error.message,
+    "all hazard layers failed: flood-l2: unexpected hazard tile dimensions 512x512 (expected 256x256); refusing to read a pixel at 256-based coordinates; tsunami: unexpected hazard tile dimensions 512x512 (expected 256x256); refusing to read a pixel at 256-based coordinates");
+  assert.match(out.source.name, /ハザードマップポータルサイト/);
+  assert.ok(out.disclaimer.includes("公式の緊急速報"));
+
+  // Counterexample control: real PNG tiles judge both layers again
+  // -- only the oversize dimensions broke the success condition above.
   const repaired = await call(false);
   assert.equal(repaired.isError, false);
   assert.deepEqual(JSON.parse(repaired.content[0].text), repaired.structuredContent);

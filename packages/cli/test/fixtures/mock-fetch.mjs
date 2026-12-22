@@ -29,6 +29,12 @@
 //   hazard-all-error every hazard tile returns HTTP 503
 //   hazard-tile-truncated flood tile body is a truncated PNG; rest as ok
 //   hazard-tiles-truncated flood and tsunami tiles are truncated PNGs
+//   hazard-tile-html flood tile is an HTTP 200 HTML error page
+//   hazard-tiles-html flood and tsunami tiles are HTML error pages
+//   hazard-tile-empty flood tile is an HTTP 200 empty body
+//   hazard-tiles-empty flood and tsunami tiles are empty bodies
+//   hazard-tile-oversize flood tile is a 512x512 PNG
+//   hazard-tiles-oversize flood and tsunami tiles are 512x512 PNGs
 //   http-error       every fetch returns HTTP 503
 //   lookup-no-data   exact geocode at the existing offshore no-data fixture point
 //   lookup-partial   elevation without hsrc; seismic missing the I60 band
@@ -51,11 +57,12 @@
 // URLs are credentials in real use.
 import { completeSeismicJson, truncatedSeismicJson } from "../../../core/test/fixtures/downstream-lookup-contract.mjs";
 import { appendFileSync } from "node:fs";
-import { hazardTileMockResponse } from "../../../core/test/fixtures/hazard-tiles-synthetic.mjs";
+import { hazardTileMockResponse, hazardTileReceipt } from "../../../core/test/fixtures/hazard-tiles-synthetic.mjs";
 import { WARNING_FEED_XML, warningBulletinFixture } from "../../../core/test/fixtures/warnings-synthetic.mjs";
 
 const scenario = process.env.SKJ_CLI_TEST_SCENARIO ?? "ok";
 const requestLog = process.env.SKJ_CLI_TEST_REQUEST_LOG;
+const tileResponseLog = process.env.SKJ_CLI_TEST_TILE_RESPONSE_LOG;
 // Opt-in child-process clock for bulletin-age assertions; leave
 // all other scenarios and explicit timestamps unchanged.
 const fixedNow = process.env.SKJ_CLI_TEST_NOW;
@@ -76,7 +83,7 @@ if (fixedNow !== undefined) {
 
 function logRequest(method, url, redirect) {
   if (requestLog) {
-    appendFileSync(requestLog, `${JSON.stringify({ method, url, ...(["hazard-tile-truncated", "hazard-tiles-truncated", "hazard-tiles-complete", "hazard-tile-corrupt", "hazard-tiles-corrupt"].includes(scenario) ? { redirect } : {}) })}\n`);
+    appendFileSync(requestLog, `${JSON.stringify({ method, url, ...(["hazard-tile-truncated", "hazard-tiles-truncated", "hazard-tiles-complete", "hazard-tile-corrupt", "hazard-tiles-corrupt", "hazard-tile-html", "hazard-tiles-html", "hazard-tile-empty", "hazard-tiles-empty", "hazard-tile-oversize", "hazard-tiles-oversize"].includes(scenario) ? { redirect } : {}) })}\n`);
   }
 }
 
@@ -554,7 +561,7 @@ globalThis.fetch = async (input, init = {}) => {
     if (scenario === "hazard-all-error") {
       return new Response("tile error (CLI test stub)", { status: 503 });
     }
-    return hazardTileMockResponse(u, {
+    const response = hazardTileMockResponse(u, {
       truncateFlood:
         scenario === "hazard-tile-truncated" ||
         scenario === "hazard-tiles-truncated",
@@ -563,7 +570,24 @@ globalThis.fetch = async (input, init = {}) => {
         scenario === "hazard-tile-corrupt" ||
         scenario === "hazard-tiles-corrupt",
       corruptTsunami: scenario === "hazard-tiles-corrupt",
+      htmlFlood:
+        scenario === "hazard-tile-html" ||
+        scenario === "hazard-tiles-html",
+      htmlTsunami: scenario === "hazard-tiles-html",
+      emptyFlood:
+        scenario === "hazard-tile-empty" ||
+        scenario === "hazard-tiles-empty",
+      emptyTsunami: scenario === "hazard-tiles-empty",
+      oversizeFlood:
+        scenario === "hazard-tile-oversize" ||
+        scenario === "hazard-tiles-oversize",
+      oversizeTsunami: scenario === "hazard-tiles-oversize",
     });
+    if (tileResponseLog) {
+      const receipt = await hazardTileReceipt(url, response);
+      if (receipt) appendFileSync(tileResponseLog, JSON.stringify(receipt) + "\n");
+    }
+    return response;
   }
 
   throw new Error(`unexpected fetch in CLI test (offline stub): ${method} ${url}`);
