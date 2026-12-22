@@ -2736,6 +2736,68 @@ test("every requested hazard tile truncated is a tool error (Q-05 slice 52)", as
     { "flood-l2": "colored", tsunami: "not-colored" });
 });
 
+test("CRC-corrupted hazard tile stays partial-unknown in both representations (Q-05 slice 54)", async (t) => {
+  // Success means: a flood tile with intact length and IEND but a
+  // flipped IDAT byte is that layer's explicit unknown (error) from
+  // the real core reader -- never colored/not-colored in either MCP
+  // representation -- while judged layers stay judged.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(source.retrievedAt) });
+  let id = 120;
+  const call = async (corruptFlood) => {
+    const requests = [];
+    const res = JSON.parse(await encodeStdioReply(
+      JSON.stringify(req(id++, "tools/call", {
+        name: "get_hazard",
+        arguments: { lat: 35.4657, lon: 139.6223 },
+      })),
+      (msg) => handleMessage(msg, {
+        ...deps,
+        getHazardAt: (options) => getHazardAt({
+          ...options,
+          tileCache: false,
+          fetchFn: async (url, init) => {
+            requests.push({ url: String(url), method: init?.method ?? "GET", redirect: init?.redirect });
+            return hazardTileMockResponse(url, { corruptFlood });
+          },
+        }),
+      }),
+    ));
+    assert.deepEqual(requests, downstreamOutageUrls.hazard
+      .map((url) => ({ url, method: "GET", redirect: "error" })));
+    return res.result;
+  };
+
+  const result = await call(true);
+  assert.equal(result.isError, false);
+  const out = result.structuredContent;
+  assert.deepEqual(JSON.parse(result.content[0].text), out);
+  assert.equal(out.ok, true);
+  assert.equal(out.data.summary.partialUnknown, true);
+  assert.deepEqual(out.data.summary.unknownLayers, ["flood-l2", "storm-surge-l2"]);
+  assert.deepEqual(out.data.summary.judgedLayers, ["tsunami"]);
+  const byLayer = Object.fromEntries(out.data.layers.map((l) => [l.layer, l]));
+  assert.equal(byLayer["flood-l2"].status, "error");
+  assert.equal(byLayer["flood-l2"].error, "PNG chunk IDAT CRC mismatch");
+  assert.equal(Object.hasOwn(byLayer["flood-l2"], "rgba"), false);
+  assert.equal(byLayer.tsunami.status, "not-colored");
+  assert.equal(byLayer["storm-surge-l2"].status, "no-tile");
+  assert.match(out.data.disclaimer, /安全を意味しません/);
+  assert.match(out.source.name, /ハザードマップポータルサイト/);
+  assert.equal(out.source.retrievedAt, source.retrievedAt);
+  assert.ok(out.disclaimer.includes("公式の緊急速報"));
+
+  // Counterexample control: the intact tile judges flood colored
+  // again -- only the flipped byte broke the success condition.
+  const repaired = await call(false);
+  assert.equal(repaired.isError, false);
+  assert.deepEqual(JSON.parse(repaired.content[0].text), repaired.structuredContent);
+  assert.deepEqual(repaired.structuredContent.data.summary.unknownLayers, ["storm-surge-l2"]);
+  assert.equal(
+    repaired.structuredContent.data.layers.find((l) => l.layer === "flood-l2").status,
+    "colored",
+  );
+});
+
 for (const sample of heatAlertArchiveCases) {
   test("get_heat_alert_archive keeps historical flags and times in both representations for " + sample.hour + " JST (Q-05 slice 28)", async t => {
     t.mock.timers.enable({ apis: ["Date"], now: Date.parse(archiveRetrievedAt) });
