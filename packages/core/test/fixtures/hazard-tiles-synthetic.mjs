@@ -135,6 +135,23 @@ function corruptTile(png) {
   return corrupted;
 }
 
+// Same tile with an unknown critical chunk (VPAb: uppercase first
+// letter = critical, private) inserted before IDAT. PNG requires a
+// decoder that does not understand a critical chunk to reject the
+// image; the pixel bytes themselves are unchanged.
+function unknownCriticalTile(png) {
+  const data = Buffer.from([1, 2]);
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length);
+  const body = Buffer.concat([Buffer.from("VPAb", "ascii"), data]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(pngCrc32(body));
+  const at = png.indexOf("IDAT") - 4;
+  return Buffer.concat([
+    png.subarray(0, at), len, body, crc, png.subarray(at),
+  ]);
+}
+
 // Shared offline response for CLI and MCP tests. Its inputs are tiles,
 // not classified results: each surface exercises the real hazard reader.
 export function hazardTileMockResponse(input, options = {}) {
@@ -148,6 +165,7 @@ export function hazardTileMockResponse(input, options = {}) {
     if (options.oversizeFlood) return new Response(makeTilePng([255, 0, 0, 200], 512));
     if (options.interlacedFlood) return new Response(makeTilePng([255, 0, 0, 200], 256, true));
     if (options.paletteFlood) return new Response(makePaletteTilePng([255, 0, 0, 200]));
+    if (options.unknownCriticalFlood) return new Response(unknownCriticalTile(makeTilePng([255, 0, 0, 200])));
     if (options.trnsMode) return new Response(makeTrnsTilePng(
       options.trnsMode === "flood-high-match" ? "high-match" : options.trnsMode,
     ));
@@ -170,6 +188,7 @@ export function hazardTileMockResponse(input, options = {}) {
     if (options.oversizeTsunami) return new Response(makeTilePng([0, 0, 0, 0], 512));
     if (options.interlacedTsunami) return new Response(makeTilePng([0, 0, 0, 0], 256, true));
     if (options.paletteTsunami) return new Response(makePaletteTilePng([0, 0, 0, 0]));
+    if (options.unknownCriticalTsunami) return new Response(unknownCriticalTile(makeTilePng([0, 0, 0, 0])));
     if (options.trnsMode) return new Response(makeTrnsTilePng(
       options.trnsMode === "flood-high-match" ? "low-match" : options.trnsMode,
     ));
@@ -317,6 +336,15 @@ export function assertHazardTileReceipts(receipts, expected) {
         i === 0 ? { r: 255, g: 0, b: 0, a: 200 } : { r: 0, g: 0, b: 0, a: 0 }, url);
     } else if (typeof kind === "string" && kind.startsWith("trns-")) {
       assertTrnsTile(bytes, kind, url);
+    } else if (kind === "unknown-critical") {
+      assertRgbaTileHeader(bytes, 256, 0, url);
+      // The chunk right after IHDR (33 bytes) is the unknown critical
+      // VPAb, and the real reader refuses the tile instead of reading
+      // the unchanged pixel bytes.
+      assert.equal(bytes.toString("ascii", 37, 41), "VPAb", url);
+      const pixel = pngPixelAt(bytes, 0, 0);
+      assert.equal(pixel.ok, false, url);
+      assert.match(pixel.error.message, /unknown PNG critical chunk: VPAb/, url);
     } else if (kind === "interlaced") {
       assertAdam7Tile(bytes, i === 0 ? [255, 0, 0, 200] : [0, 0, 0, 0], url);
       const pixel = pngPixelAt(bytes, 0, 0);
