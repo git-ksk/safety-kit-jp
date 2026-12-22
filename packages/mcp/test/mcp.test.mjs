@@ -3262,6 +3262,283 @@ test("every requested hazard tile oversize is a tool error (Q-05 slice 68)", asy
     { "flood-l2": "colored", tsunami: "not-colored" });
 });
 
+test("interlaced hazard tile stays partial-unknown in both representations (Q-05 slice 70)", async (t) => {
+  // Success means: a flood tile served as a valid 256x256 but
+  // interlaced (Adam7) PNG is that layer's explicit unknown (error)
+  // from the real core reader -- never misread as non-interlaced
+  // scanlines and never colored/not-colored in either MCP
+  // representation -- while judged layers stay judged.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(source.retrievedAt) });
+  let id = 200;
+  const call = async (interlacedFlood) => {
+    const requests = [];
+    const tileResponses = [];
+    const res = JSON.parse(await encodeStdioReply(
+      JSON.stringify(req(id++, "tools/call", {
+        name: "get_hazard",
+        arguments: { lat: 35.4657, lon: 139.6223 },
+      })),
+      (msg) => handleMessage(msg, {
+        ...deps,
+        getHazardAt: (options) => getHazardAt({
+          ...options,
+          tileCache: false,
+          fetchFn: async (url, init) => {
+            requests.push({ url: String(url), method: init?.method ?? "GET", redirect: init?.redirect });
+            const response = hazardTileMockResponse(url, { interlacedFlood });
+            const receipt = await hazardTileReceipt(url, response);
+            if (receipt) tileResponses.push(receipt);
+            return response;
+          },
+        }),
+      }),
+    ));
+    assert.deepEqual(requests, downstreamOutageUrls.hazard
+      .map((url) => ({ url, method: "GET", redirect: "error" })));
+    assertHazardTileReceipts(tileResponses, [interlacedFlood ? "interlaced" : 256, 256]);
+    return res.result;
+  };
+
+  const result = await call(true);
+  assert.equal(result.isError, false);
+  const out = result.structuredContent;
+  assert.deepEqual(JSON.parse(result.content[0].text), out);
+  assert.equal(out.ok, true);
+  assert.equal(out.data.summary.partialUnknown, true);
+  assert.deepEqual(out.data.summary.unknownLayers, ["flood-l2", "storm-surge-l2"]);
+  assert.deepEqual(out.data.summary.judgedLayers, ["tsunami"]);
+  const byLayer = Object.fromEntries(out.data.layers.map((l) => [l.layer, l]));
+  assert.equal(byLayer["flood-l2"].status, "error");
+  assert.equal(byLayer["flood-l2"].error, "unsupported PNG encoding: bitDepth=8 interlace=1 compression=0 filter=0");
+  assert.equal(Object.hasOwn(byLayer["flood-l2"], "rgba"), false);
+  assert.equal(byLayer.tsunami.status, "not-colored");
+  assert.equal(byLayer["storm-surge-l2"].status, "no-tile");
+  assert.match(out.data.disclaimer, /安全を意味しません/);
+  assert.match(out.source.name, /ハザードマップポータルサイト/);
+  assert.equal(out.source.retrievedAt, source.retrievedAt);
+  assert.ok(out.disclaimer.includes("公式の緊急速報"));
+
+  // Counterexample control: the real non-interlaced PNG tile judges
+  // flood colored again -- only the interlace method broke it.
+  const repaired = await call(false);
+  assert.equal(repaired.isError, false);
+  assert.deepEqual(JSON.parse(repaired.content[0].text), repaired.structuredContent);
+  assert.deepEqual(repaired.structuredContent.data.summary.unknownLayers, ["storm-surge-l2"]);
+  assert.equal(
+    repaired.structuredContent.data.layers.find((l) => l.layer === "flood-l2").status,
+    "colored",
+  );
+});
+
+test("every requested hazard tile interlaced is a tool error (Q-05 slice 72)", async (t) => {
+  // Success means: when every requested layer's tile is a valid
+  // 256x256 but interlaced (Adam7) PNG, get_hazard is an explicit
+  // tool error from the real core reader in both representations --
+  // not partial-unknown success and never an all-clear.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(source.retrievedAt) });
+  let id = 210;
+  const call = async (interlaced) => {
+    const requests = [];
+    const tileResponses = [];
+    const res = JSON.parse(await encodeStdioReply(
+      JSON.stringify(req(id++, "tools/call", {
+        name: "get_hazard",
+        arguments: {
+          lat: 35.4657, lon: 139.6223, layers: ["flood-l2", "tsunami"],
+        },
+      })),
+      (msg) => handleMessage(msg, {
+        ...deps,
+        getHazardAt: (options) => getHazardAt({
+          ...options,
+          tileCache: false,
+          fetchFn: async (url, init) => {
+            requests.push({ url: String(url), method: init?.method ?? "GET", redirect: init?.redirect });
+            const response = hazardTileMockResponse(url, {
+              interlacedFlood: interlaced,
+              interlacedTsunami: interlaced,
+            });
+            const receipt = await hazardTileReceipt(url, response);
+            if (receipt) tileResponses.push(receipt);
+            return response;
+          },
+        }),
+      }),
+    ));
+    assert.deepEqual(requests, downstreamOutageUrls.hazard.slice(0, 2)
+      .map((url) => ({ url, method: "GET", redirect: "error" })));
+    assertHazardTileReceipts(tileResponses,
+      [interlaced ? "interlaced" : 256, interlaced ? "interlaced" : 256]);
+    return res.result;
+  };
+
+  const result = await call(true);
+  assert.equal(result.isError, true);
+  const out = result.structuredContent;
+  assert.deepEqual(JSON.parse(result.content[0].text), out);
+  assert.equal(out.ok, false);
+  assert.equal(Object.hasOwn(out, "data"), false);
+  assert.equal(out.error.kind, "network");
+  assert.equal(out.error.message,
+    "all hazard layers failed: flood-l2: unsupported PNG encoding: bitDepth=8 interlace=1 compression=0 filter=0; tsunami: unsupported PNG encoding: bitDepth=8 interlace=1 compression=0 filter=0");
+  assert.match(out.source.name, /ハザードマップポータルサイト/);
+  assert.ok(out.disclaimer.includes("公式の緊急速報"));
+
+  // Counterexample control: real non-interlaced PNG tiles judge both
+  // layers again -- only the interlace method broke the success
+  // condition above.
+  const repaired = await call(false);
+  assert.equal(repaired.isError, false);
+  assert.deepEqual(JSON.parse(repaired.content[0].text), repaired.structuredContent);
+  assert.deepEqual(repaired.structuredContent.data.summary.unknownLayers, []);
+  assert.deepEqual(
+    [...repaired.structuredContent.data.summary.judgedLayers].sort(),
+    ["flood-l2", "tsunami"],
+  );
+  assert.deepEqual(Object.fromEntries(repaired.structuredContent.data.layers.map((l) => [l.layer, l.status])),
+    { "flood-l2": "colored", tsunami: "not-colored" });
+});
+
+test("palette hazard tile still judges colored in both representations (Q-05 slice 74)", async (t) => {
+  // Success means: a flood tile re-encoded as a palette PNG (color
+  // type 3, PLTE + tRNS) carrying the same pixel judges exactly as
+  // the RGBA tile does from the real core reader -- colored, with
+  // the same rgba, in both MCP representations -- while the no-tile
+  // layer stays the only unknown.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(source.retrievedAt) });
+  let id = 220;
+  const call = async (paletteFlood) => {
+    const requests = [];
+    const tileResponses = [];
+    const res = JSON.parse(await encodeStdioReply(
+      JSON.stringify(req(id++, "tools/call", {
+        name: "get_hazard",
+        arguments: { lat: 35.4657, lon: 139.6223 },
+      })),
+      (msg) => handleMessage(msg, {
+        ...deps,
+        getHazardAt: (options) => getHazardAt({
+          ...options,
+          tileCache: false,
+          fetchFn: async (url, init) => {
+            requests.push({ url: String(url), method: init?.method ?? "GET", redirect: init?.redirect });
+            const response = hazardTileMockResponse(url, { paletteFlood });
+            const receipt = await hazardTileReceipt(url, response);
+            if (receipt) tileResponses.push(receipt);
+            return response;
+          },
+        }),
+      }),
+    ));
+    assert.deepEqual(requests, downstreamOutageUrls.hazard
+      .map((url) => ({ url, method: "GET", redirect: "error" })));
+    assertHazardTileReceipts(tileResponses, [paletteFlood ? "palette" : 256, 256]);
+    return res.result;
+  };
+
+  const result = await call(true);
+  assert.equal(result.isError, false);
+  const out = result.structuredContent;
+  assert.deepEqual(JSON.parse(result.content[0].text), out);
+  assert.equal(out.ok, true);
+  assert.equal(out.data.summary.partialUnknown, true);
+  assert.deepEqual(out.data.summary.unknownLayers, ["storm-surge-l2"]);
+  assert.deepEqual([...out.data.summary.judgedLayers].sort(), ["flood-l2", "tsunami"]);
+  const byLayer = Object.fromEntries(out.data.layers.map((l) => [l.layer, l]));
+  assert.equal(byLayer["flood-l2"].status, "colored");
+  assert.deepEqual(byLayer["flood-l2"].rgba, { r: 255, g: 0, b: 0, a: 200 });
+  assert.equal(byLayer.tsunami.status, "not-colored");
+  assert.equal(byLayer["storm-surge-l2"].status, "no-tile");
+  assert.match(out.data.disclaimer, /安全を意味しません/);
+  assert.match(out.source.name, /ハザードマップポータルサイト/);
+  assert.equal(out.source.retrievedAt, source.retrievedAt);
+  assert.ok(out.disclaimer.includes("公式の緊急速報"));
+
+  // Equivalence control: the RGBA tile with the same pixel judges
+  // identically -- only the encoding differed above.
+  const rgba = await call(false);
+  assert.equal(rgba.isError, false);
+  assert.deepEqual(JSON.parse(rgba.content[0].text), rgba.structuredContent);
+  assert.deepEqual(rgba.structuredContent.data.summary.unknownLayers, ["storm-surge-l2"]);
+  const rgbaFlood = rgba.structuredContent.data.layers.find((l) => l.layer === "flood-l2");
+  assert.equal(rgbaFlood.status, "colored");
+  assert.deepEqual(rgbaFlood.rgba, byLayer["flood-l2"].rgba);
+});
+
+test("every requested hazard tile palette still judges both (Q-05 slice 76)", async (t) => {
+  // Success means: when every requested layer's tile is a palette
+  // PNG carrying the same pixel as the RGBA tile (flood colored,
+  // tsunami fully transparent via tRNS alpha 0), get_hazard judges
+  // both layers exactly as with RGBA tiles from the real core
+  // reader -- no unknown layers, no tool error -- in both MCP
+  // representations.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(source.retrievedAt) });
+  let id = 230;
+  const call = async (palette) => {
+    const requests = [];
+    const tileResponses = [];
+    const res = JSON.parse(await encodeStdioReply(
+      JSON.stringify(req(id++, "tools/call", {
+        name: "get_hazard",
+        arguments: {
+          lat: 35.4657, lon: 139.6223, layers: ["flood-l2", "tsunami"],
+        },
+      })),
+      (msg) => handleMessage(msg, {
+        ...deps,
+        getHazardAt: (options) => getHazardAt({
+          ...options,
+          tileCache: false,
+          fetchFn: async (url, init) => {
+            requests.push({ url: String(url), method: init?.method ?? "GET", redirect: init?.redirect });
+            const response = hazardTileMockResponse(url, {
+              paletteFlood: palette,
+              paletteTsunami: palette,
+            });
+            const receipt = await hazardTileReceipt(url, response);
+            if (receipt) tileResponses.push(receipt);
+            return response;
+          },
+        }),
+      }),
+    ));
+    assert.deepEqual(requests, downstreamOutageUrls.hazard.slice(0, 2)
+      .map((url) => ({ url, method: "GET", redirect: "error" })));
+    assertHazardTileReceipts(tileResponses,
+      [palette ? "palette" : 256, palette ? "palette" : 256]);
+    return res.result;
+  };
+
+  const result = await call(true);
+  assert.equal(result.isError, false);
+  const out = result.structuredContent;
+  assert.deepEqual(JSON.parse(result.content[0].text), out);
+  assert.equal(out.ok, true);
+  assert.equal(out.data.summary.partialUnknown, false);
+  assert.deepEqual(out.data.summary.unknownLayers, []);
+  assert.deepEqual([...out.data.summary.judgedLayers].sort(), ["flood-l2", "tsunami"]);
+  const byLayer = Object.fromEntries(out.data.layers.map((l) => [l.layer, l]));
+  assert.equal(byLayer["flood-l2"].status, "colored");
+  assert.deepEqual(byLayer["flood-l2"].rgba, { r: 255, g: 0, b: 0, a: 200 });
+  assert.equal(byLayer.tsunami.status, "not-colored");
+  assert.deepEqual(byLayer.tsunami.rgba, { r: 0, g: 0, b: 0, a: 0 });
+  assert.match(out.data.disclaimer, /安全を意味しません/);
+  assert.match(out.source.name, /ハザードマップポータルサイト/);
+  assert.equal(out.source.retrievedAt, source.retrievedAt);
+  assert.ok(out.disclaimer.includes("公式の緊急速報"));
+
+  // Equivalence control: RGBA tiles with the same pixels judge
+  // identically -- only the encoding differed above.
+  const rgba = await call(false);
+  assert.equal(rgba.isError, false);
+  assert.deepEqual(JSON.parse(rgba.content[0].text), rgba.structuredContent);
+  assert.deepEqual(rgba.structuredContent.data.summary.unknownLayers, []);
+  assert.deepEqual(
+    Object.fromEntries(rgba.structuredContent.data.layers.map((l) => [l.layer, [l.status, l.rgba]])),
+    Object.fromEntries(out.data.layers.map((l) => [l.layer, [l.status, l.rgba]])),
+  );
+});
+
 for (const sample of heatAlertArchiveCases) {
   test("get_heat_alert_archive keeps historical flags and times in both representations for " + sample.hour + " JST (Q-05 slice 28)", async t => {
     t.mock.timers.enable({ apis: ["Date"], now: Date.parse(archiveRetrievedAt) });
