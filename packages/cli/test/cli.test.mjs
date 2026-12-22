@@ -34,7 +34,7 @@ import { downstreamOutagePoint, downstreamOutageUrls } from "../../core/test/fix
 //     osascript; sink behavior itself is covered in watcher tests.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { assertBadPlteControls, assertHazardTileReceipts, assertPrivateChunkControls, assertPrivateChunkSuccess, assertTrnsTileControls } from "../../core/test/fixtures/hazard-tiles-synthetic.mjs";
+import { assertBadFilterControls, assertBadPlteControls, assertHazardTileReceipts, assertPrivateChunkControls, assertPrivateChunkSuccess, assertTrnsTileControls } from "../../core/test/fixtures/hazard-tiles-synthetic.mjs";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -3400,6 +3400,67 @@ test("bad-plte hazard tile after geocode stays partial-unknown (Q-05 slice 88)",
     human.tileResponses, json.tileResponses);
 });
 
+test("bad-filter hazard tile after geocode stays partial-unknown (Q-05 slice 93)", () => {
+  // Success means: a flood tile whose final scanline carries an
+  // undefined filter byte (5) is that layer's explicit unknown
+  // (error), never judged from its intact earlier rows, while judged
+  // layers stay judged and the successful geocode Result stays
+  // attached in JSON.
+  const address = "神奈川県横浜市西区高島二丁目16番";
+  const geocodeUrl = `https://geocode.csis.u-tokyo.ac.jp/cgi-bin/simple_geocode.cgi?addr=${encodeURIComponent(address)}&charset=UTF8`;
+  const expectedRequests = [geocodeUrl, ...downstreamOutageUrls.hazard]
+    .map((url) => ({ method: "GET", url, redirect: "error" }));
+  const human = run(["hazard", "--address", address], {
+    scenario: "hazard-tile-bad-filter", inspectTiles: true,
+  });
+  assert.equal(human.status, 0, human.stderr);
+  assert.deepEqual(human.requests, expectedRequests);
+  assertHazardTileReceipts(human.tileResponses, ["bad-filter", 256]);
+  assert.match(
+    human.stdout,
+    /一部レイヤーは判定できませんでした（不明であり、安全を意味しません）: 洪水浸水想定区域（想定最大規模）、高潮浸水想定区域/,
+  );
+  assert.match(human.stdout, /洪水浸水想定区域（想定最大規模）: 取得エラー（不明・安全を意味しません）/);
+  assert.doesNotMatch(human.stdout, /洪水浸水想定区域（想定最大規模）: 着色/);
+  assert.match(human.stdout, /津波浸水想定: 着色なし（安全を意味しません）/);
+  assert.match(human.stdout, /出典: ハザードマップポータルサイト/);
+
+  const json = run(["hazard", "--address", address, "--json"], {
+    scenario: "hazard-tile-bad-filter", inspectTiles: true,
+  });
+  assert.equal(json.status, 0, json.stderr);
+  assert.deepEqual(json.requests, expectedRequests);
+  assertHazardTileReceipts(json.tileResponses, ["bad-filter", 256]);
+  const out = parseJsonRun(json);
+  assert.equal(out.ok, true);
+  assert.equal(out.data.summary.partialUnknown, true);
+  assert.deepEqual(out.data.summary.unknownLayers, ["flood-l2", "storm-surge-l2"]);
+  assert.deepEqual(out.data.summary.judgedLayers, ["tsunami"]);
+  const byLayer = Object.fromEntries(out.data.layers.map((l) => [l.layer, l]));
+  assert.equal(byLayer["flood-l2"].status, "error");
+  assert.equal(byLayer["flood-l2"].error, "unsupported PNG scanline filter: 5");
+  assert.equal(Object.hasOwn(byLayer["flood-l2"], "rgba"), false);
+  assert.equal(byLayer.tsunami.status, "not-colored");
+  assert.equal(byLayer["storm-surge-l2"].status, "no-tile");
+  assert.match(out.data.disclaimer, /安全を意味しません/);
+  assert.match(out.source.name, /ハザードマップポータルサイト/);
+  assert.equal(out.geocode.ok, true);
+  assert.equal(out.geocode.data.selection.candidate.lat, 35.4657);
+  assert.equal(out.geocode.data.selection.candidate.lon, 139.6223);
+  assert.match(out.disclaimer, /公式の緊急速報/);
+
+  // Counterexample control: the same address with the intact PNG
+  // tile judges flood colored again -- only the undefined final
+  // filter byte broke it, and the inflated bytes differ only there.
+  const repaired = run(["hazard", "--address", address, "--json"], { scenario: "hazard-tiles-complete", inspectTiles: true });
+  assert.equal(repaired.status, 0, repaired.stderr);
+  assert.deepEqual(repaired.requests, expectedRequests);
+  assertHazardTileReceipts(repaired.tileResponses, [256, 256]);
+  assertPrivateChunkSuccess(parseJsonRun(repaired), false);
+  assertBadFilterControls(repaired.tileResponses,
+    human.tileResponses, json.tileResponses);
+});
+
 test("every requested hazard tile bad-plte fails closed after geocode (Q-05 slice 90)", () => {
   // Success means: when every requested layer's tile carries a
   // malformed PLTE chunk, the command is an explicit failure -- not
@@ -3451,6 +3512,61 @@ test("every requested hazard tile bad-plte fails closed after geocode (Q-05 slic
   assert.deepEqual(Object.fromEntries(repairedOut.data.layers.map((l) => [l.layer, l.status])),
     { "flood-l2": "colored", tsunami: "not-colored" });
   assertBadPlteControls(repaired.tileResponses,
+    human.tileResponses, json.tileResponses);
+});
+
+test("every requested hazard tile bad-filter fails closed after geocode (Q-05 slice 95)", () => {
+  // Success means: when every requested layer's tile carries an
+  // undefined final scanline filter byte (5), the command is an
+  // explicit failure -- not a partial-unknown success and never an
+  // all-clear -- while the successful geocode Result stays attached
+  // separately in JSON.
+  const address = "神奈川県横浜市西区高島二丁目16番";
+  const geocodeUrl = `https://geocode.csis.u-tokyo.ac.jp/cgi-bin/simple_geocode.cgi?addr=${encodeURIComponent(address)}&charset=UTF8`;
+  const args = ["hazard", "--address", address, "--layers", "flood-l2,tsunami"];
+  const expectedRequests = [geocodeUrl, ...downstreamOutageUrls.hazard.slice(0, 2)]
+    .map((url) => ({ method: "GET", url, redirect: "error" }));
+  const human = run(args, { scenario: "hazard-tiles-bad-filter", inspectTiles: true });
+  assert.equal(human.status, 1, human.stdout);
+  assert.deepEqual(human.requests, expectedRequests);
+  assertHazardTileReceipts(human.tileResponses, ["bad-filter", "bad-filter"]);
+  assert.match(human.stderr, /エラー \(network\): all hazard layers failed/);
+  assert.match(human.stderr, /flood-l2: unsupported PNG scanline filter: 5/);
+  assert.match(human.stderr, /tsunami: unsupported PNG scanline filter: 5/);
+  assert.doesNotMatch(human.stdout, /着色あり|着色なし/);
+  assert.match(human.stderr, /出典: ハザードマップポータルサイト/);
+
+  const json = run([...args, "--json"], { scenario: "hazard-tiles-bad-filter", inspectTiles: true });
+  assert.equal(json.status, 1, json.stdout);
+  assert.deepEqual(json.requests, expectedRequests);
+  assertHazardTileReceipts(json.tileResponses, ["bad-filter", "bad-filter"]);
+  const out = parseJsonRun(json);
+  assert.equal(out.ok, false);
+  assert.equal(Object.hasOwn(out, "data"), false);
+  assert.equal(out.error.kind, "network");
+  assert.equal(out.error.message,
+    "all hazard layers failed: flood-l2: unsupported PNG scanline filter: 5; tsunami: unsupported PNG scanline filter: 5");
+  assert.match(out.source.name, /ハザードマップポータルサイト/);
+  assert.equal(out.geocode.ok, true);
+  assert.equal(out.geocode.data.selection.candidate.lat, 35.4657);
+  assert.match(out.disclaimer, /公式の緊急速報/);
+
+  // Counterexample control: the same requested layers with intact
+  // PNG tiles succeed and judge both -- only the undefined final
+  // filter bytes failed it, and the inflated bytes differ only there.
+  const repaired = run([...args, "--json"], { scenario: "hazard-tiles-complete", inspectTiles: true });
+  assert.equal(repaired.status, 0, repaired.stderr);
+  assert.deepEqual(repaired.requests, expectedRequests);
+  assertHazardTileReceipts(repaired.tileResponses, [256, 256]);
+  const repairedOut = parseJsonRun(repaired);
+  assert.deepEqual(repairedOut.data.summary.unknownLayers, []);
+  assert.deepEqual(
+    [...repairedOut.data.summary.judgedLayers].sort(),
+    ["flood-l2", "tsunami"],
+  );
+  assert.deepEqual(Object.fromEntries(repairedOut.data.layers.map((l) => [l.layer, l.status])),
+    { "flood-l2": "colored", tsunami: "not-colored" });
+  assertBadFilterControls(repaired.tileResponses,
     human.tileResponses, json.tileResponses);
 });
 

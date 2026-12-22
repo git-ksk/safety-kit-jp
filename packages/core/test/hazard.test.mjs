@@ -1404,3 +1404,99 @@ test("synthetic hazard truncation removes only the final IEND chunk from a 200 b
     assert.deepEqual(partial, valid.subarray(0, -12));
   }
 });
+
+test("undefined PNG scanline filter anywhere fails closed, defined filters still read (Q-05 slice 92)", async () => {
+  // PNG defines scanline filter types 0-4 only. A tile whose
+  // requested pixel row is intact but a later row carries an
+  // undefined filter is malformed as a whole: it must become a
+  // parse error (unknown), never a colored/not-colored judgment
+  // read from the rows before the corruption.
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(pngCrc32(body));
+    return Buffer.concat([len, body, crc]);
+  };
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const png = (width, height, raw) => {
+    const ihdrData = Buffer.alloc(13);
+    ihdrData.writeUInt32BE(width, 0);
+    ihdrData.writeUInt32BE(height, 4);
+    ihdrData[8] = 8;
+    ihdrData[9] = 6; // RGBA
+    return Buffer.concat([
+      sig,
+      chunk("IHDR", ihdrData),
+      chunk("IDAT", deflateSync(raw)),
+      chunk("IEND", Buffer.alloc(0)),
+    ]);
+  };
+  // 1x3 RGBA: red row, then a row whose filter byte varies, then a
+  // transparent row. The only difference between cases is that one
+  // filter byte.
+  for (const filter of [0, 1, 2, 3, 4]) {
+    const raw = Buffer.from([
+      0, 255, 0, 0, 255,
+      filter, 0, 0, 0, 0,
+      0, 0, 0, 0, 0,
+    ]);
+    const tile = png(1, 3, raw);
+    assert.deepEqual(pngPixelAt(tile, 0, 0).data, { r: 255, g: 0, b: 0, a: 255 });
+    assert.deepEqual(pngPixelAt(tile, 0, 2).data, { r: 0, g: 0, b: 0, a: 0 });
+  }
+  for (const filter of [5, 255]) {
+    const raw = Buffer.from([
+      0, 255, 0, 0, 255,
+      filter, 0, 0, 0, 0,
+      0, 0, 0, 0, 0,
+    ]);
+    const tile = png(1, 3, raw);
+    for (const pixelY of [0, 2]) {
+      const result = pngPixelAt(tile, 0, pixelY);
+      assert.equal(result.ok, false);
+      assert.equal(result.error?.kind, "parse");
+      assert.equal(
+        result.error?.message,
+        `unsupported PNG scanline filter: ${filter}`,
+      );
+    }
+  }
+  // Downstream: a 256x256 flood tile whose last row (below the
+  // requested pixel) has filter 5 is a per-layer error, is not
+  // cached, and the intact tsunami layer still reports normally.
+  // The same tile with filter 0 on that row is the positive control.
+  const tileWithLastRowFilter = (filter) => {
+    const stride = 256 * 4;
+    const raw = Buffer.alloc(256 * (stride + 1));
+    raw[255 * (stride + 1)] = filter;
+    return png(256, 256, raw);
+  };
+  const clear = tileWithLastRowFilter(0);
+  const badTile = tileWithLastRowFilter(5);
+  const cache = new HazardTileCache();
+  let floodCalls = 0;
+  const fetchFn = async (url) => {
+    if (url.includes("01_flood")) {
+      floodCalls++;
+      return new Response(badTile, { status: 200 });
+    }
+    return new Response(clear, { status: 200 });
+  };
+  const opts = {
+    lat: 35.4657,
+    lon: 139.6223,
+    layers: ["flood-l2", "tsunami"],
+    fetchFn,
+    tileCache: cache,
+  };
+  const first = await getHazardAt(opts);
+  assert.equal(first.ok, true);
+  assert.equal(first.data.layers[0].status, "error");
+  assert.match(first.data.layers[0].error, /unsupported PNG scanline filter: 5/);
+  assert.equal(first.data.layers[1].status, "not-colored");
+  const second = await getHazardAt(opts);
+  assert.equal(second.ok, true);
+  assert.equal(floodCalls, 2); // error tile was not cached
+});

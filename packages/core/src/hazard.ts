@@ -663,6 +663,16 @@ export function pngPixelAt(
   if (raw.length !== expectedRawLength) {
     return fail("PNG pixel data does not match IHDR dimensions");
   }
+  // Every scanline's filter byte must be a defined PNG filter
+  // (0-4), including rows after the requested pixel: a tile with an
+  // undefined filter anywhere is malformed, so fail closed instead
+  // of reporting the rows before it as a trustworthy judgment.
+  for (let y = 0; y < height; y++) {
+    const filter = raw[y * (stride + 1)];
+    if (filter > 4) {
+      return fail(`unsupported PNG scanline filter: ${filter}`);
+    }
+  }
   // Undo per-scanline filters, keeping only the previous row.
   let prev = new Uint8Array(stride);
   let row = new Uint8Array(stride);

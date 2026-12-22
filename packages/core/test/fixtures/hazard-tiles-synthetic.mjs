@@ -167,6 +167,24 @@ function badPlteTile(png) {
   ]);
 }
 
+// The same RGBA tile with only the final scanline's filter byte
+// changed to the undefined value 5 (IDAT re-deflated, CRC rebuilt):
+// every pixel row is intact, so only whole-tile filter validation
+// can refuse it instead of judging the rows before the bad one.
+function badFilterTile(png) {
+  const idatLength = png.readUInt32BE(33);
+  const raw = Buffer.from(inflateSync(png.subarray(41, 41 + idatLength)));
+  const rowSize = 1 + 256 * 4;
+  raw[255 * rowSize] = 5;
+  const data = deflateSync(raw);
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length);
+  const body = Buffer.concat([Buffer.from("IDAT", "ascii"), data]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(pngCrc32(body));
+  return Buffer.concat([png.subarray(0, 33), len, body, crc, png.subarray(41 + idatLength + 4)]);
+}
+
 // Shared offline response for CLI and MCP tests. Its inputs are tiles,
 // not classified results: each surface exercises the real hazard reader.
 export function hazardTileMockResponse(input, options = {}) {
@@ -182,6 +200,7 @@ export function hazardTileMockResponse(input, options = {}) {
     if (options.paletteFlood) return new Response(makePaletteTilePng([255, 0, 0, 200]));
     if (options.privateChunkFlood) return new Response(unknownPrivateTile(makeTilePng([255, 0, 0, 200]), options.privateChunkFlood));
     if (options.badPlteFlood) return new Response(badPlteTile(makeTilePng([255, 0, 0, 200])));
+    if (options.badFilterFlood) return new Response(badFilterTile(makeTilePng([255, 0, 0, 200])));
     if (options.trnsMode) return new Response(makeTrnsTilePng(
       options.trnsMode === "flood-high-match" ? "high-match" : options.trnsMode,
     ));
@@ -206,6 +225,7 @@ export function hazardTileMockResponse(input, options = {}) {
     if (options.paletteTsunami) return new Response(makePaletteTilePng([0, 0, 0, 0]));
     if (options.privateChunkTsunami) return new Response(unknownPrivateTile(makeTilePng([0, 0, 0, 0]), options.privateChunkTsunami));
     if (options.badPlteTsunami) return new Response(badPlteTile(makeTilePng([0, 0, 0, 0])));
+    if (options.badFilterTsunami) return new Response(badFilterTile(makeTilePng([0, 0, 0, 0])));
     if (options.trnsMode) return new Response(makeTrnsTilePng(
       options.trnsMode === "flood-high-match" ? "low-match" : options.trnsMode,
     ));
@@ -380,6 +400,32 @@ export function assertBadPlteControls(plain, ...variants) {
   }
 }
 
+// Call after validating both sets of receipts. The bad-filter variant
+// shares the intact tile's IHDR/IEND; its inflated IDAT differs only
+// in the final scanline's filter byte (0 -> 5).
+export function assertBadFilterControls(plain, ...variants) {
+  const inflated = (bytes) => {
+    const [, compressed] = readSyntheticTileChunks(bytes, ["IHDR", "IDAT", "IEND"], "bad-filter control");
+    return inflateSync(compressed);
+  };
+  for (const control of plain) {
+    const expected = Buffer.from(control.body, "base64");
+    for (const variant of variants) {
+      const bytes = Buffer.from(variant.find(({ url }) => url === control.url).body, "base64");
+      if (bytes.equals(expected)) continue;
+      assert.ok(bytes.subarray(0, 33).equals(expected.subarray(0, 33)), control.url + ": identical IHDR");
+      assert.ok(bytes.subarray(bytes.length - 12).equals(expected.subarray(expected.length - 12)), control.url + ": identical IEND");
+      const actualRaw = inflated(bytes);
+      const expectedRaw = inflated(expected);
+      assert.equal(actualRaw.length, expectedRaw.length, control.url + ": same scanline bytes length");
+      const diffs = [];
+      for (let i = 0; i < actualRaw.length; i++) if (actualRaw[i] !== expectedRaw[i]) diffs.push(i);
+      assert.deepEqual(diffs, [255 * (1 + 256 * 4)], control.url + ": only final filter byte differs");
+      assert.equal(actualRaw[diffs[0]], 5, control.url + ": undefined filter value");
+    }
+  }
+}
+
 export function assertPrivateChunkSuccess(out, scoped) {
   assert.equal(out.ok, true);
   assert.equal(out.data.summary.partialUnknown, !scoped);
@@ -433,6 +479,18 @@ export function assertHazardTileReceipts(receipts, expected) {
       assert.equal(pixel.ok, false, url);
       assert.equal(pixel.error?.kind, "parse", url);
       assert.equal(pixel.error?.message, "invalid PNG PLTE length: 4", url);
+    } else if (kind === "bad-filter") {
+      assertRgbaTileHeader(bytes, 256, 0, url);
+      const [, compressed] = readSyntheticTileChunks(bytes, ["IHDR", "IDAT", "IEND"], url);
+      const rowSize = 1 + 256 * 4;
+      const raw = inflateSync(compressed, { maxOutputLength: 256 * rowSize });
+      assert.equal(raw.length, 256 * rowSize, url + ": scanline layout");
+      for (let y = 0; y < 255; y++) assert.equal(raw[y * rowSize], 0, url + ": row " + y + " filter");
+      assert.equal(raw[255 * rowSize], 5, url + ": final row undefined filter");
+      const pixel = pngPixelAt(bytes, 0, 0);
+      assert.equal(pixel.ok, false, url);
+      assert.equal(pixel.error?.kind, "parse", url);
+      assert.equal(pixel.error?.message, "unsupported PNG scanline filter: 5", url);
     } else if (kind === "interlaced") {
       assertAdam7Tile(bytes, i === 0 ? [255, 0, 0, 200] : [0, 0, 0, 0], url);
       const pixel = pngPixelAt(bytes, 0, 0);
