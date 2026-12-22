@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { fetchHeatAlertArchive, fetchWbgtObservationMonth, getHazardAt, getQuakes, getRiverFloodForecasts, getElevation, getSeismicHazard, geocodeAddress, getShortHeavyRainBulletins, getTornadoBulletins, getTsunami, getVolcanoObservations, getWarnings } from "@safety-kit-jp/core";
 import { archiveRetrievedAt, assertHistoricalHeatAlertSnapshot, heatAlertArchiveCases, syntheticHeatAlertArchive } from "../../core/test/fixtures/heat-alert-archive-synthetic.mjs";
-import { hazardTileMockResponse } from "../../core/test/fixtures/hazard-tiles-synthetic.mjs";
+import { assertHazardTileReceipts, hazardTileMockResponse, hazardTileReceipt } from "../../core/test/fixtures/hazard-tiles-synthetic.mjs";
 import { WARNING_FEED_XML, warningBulletinFixture } from "../../core/test/fixtures/warnings-synthetic.mjs";
 import { DISCLAIMER, TOOLS, handleMessage } from "../dist/index.js";
 import { encodeStdioReply, encodeStdioFrameReply, readStdioFrames, MAX_STDIO_FRAME_BYTES } from "../dist/stdio.js";
@@ -2869,6 +2869,7 @@ test("HTML error page hazard tile stays partial-unknown in both representations 
   let id = 140;
   const call = async (htmlFlood) => {
     const requests = [];
+    const tileResponses = [];
     const res = JSON.parse(await encodeStdioReply(
       JSON.stringify(req(id++, "tools/call", {
         name: "get_hazard",
@@ -2881,13 +2882,17 @@ test("HTML error page hazard tile stays partial-unknown in both representations 
           tileCache: false,
           fetchFn: async (url, init) => {
             requests.push({ url: String(url), method: init?.method ?? "GET", redirect: init?.redirect });
-            return hazardTileMockResponse(url, { htmlFlood });
+            const response = hazardTileMockResponse(url, { htmlFlood });
+            const receipt = await hazardTileReceipt(url, response);
+            if (receipt) tileResponses.push(receipt);
+            return response;
           },
         }),
       }),
     ));
     assert.deepEqual(requests, downstreamOutageUrls.hazard
       .map((url) => ({ url, method: "GET", redirect: "error" })));
+    assertHazardTileReceipts(tileResponses, [htmlFlood ? "html" : 256, 256]);
     return res.result;
   };
 
@@ -2931,6 +2936,7 @@ test("every requested hazard tile an HTML error page is a tool error (Q-05 slice
   let id = 150;
   const call = async (html) => {
     const requests = [];
+    const tileResponses = [];
     const res = JSON.parse(await encodeStdioReply(
       JSON.stringify(req(id++, "tools/call", {
         name: "get_hazard",
@@ -2945,16 +2951,20 @@ test("every requested hazard tile an HTML error page is a tool error (Q-05 slice
           tileCache: false,
           fetchFn: async (url, init) => {
             requests.push({ url: String(url), method: init?.method ?? "GET", redirect: init?.redirect });
-            return hazardTileMockResponse(url, {
+            const response = hazardTileMockResponse(url, {
               htmlFlood: html,
               htmlTsunami: html,
             });
+            const receipt = await hazardTileReceipt(url, response);
+            if (receipt) tileResponses.push(receipt);
+            return response;
           },
         }),
       }),
     ));
     assert.deepEqual(requests, downstreamOutageUrls.hazard.slice(0, 2)
       .map((url) => ({ url, method: "GET", redirect: "error" })));
+    assertHazardTileReceipts(tileResponses, [html ? "html" : 256, html ? "html" : 256]);
     return res.result;
   };
 
@@ -2993,6 +3003,7 @@ test("empty-body hazard tile stays partial-unknown in both representations (Q-05
   let id = 160;
   const call = async (emptyFlood) => {
     const requests = [];
+    const tileResponses = [];
     const res = JSON.parse(await encodeStdioReply(
       JSON.stringify(req(id++, "tools/call", {
         name: "get_hazard",
@@ -3005,13 +3016,17 @@ test("empty-body hazard tile stays partial-unknown in both representations (Q-05
           tileCache: false,
           fetchFn: async (url, init) => {
             requests.push({ url: String(url), method: init?.method ?? "GET", redirect: init?.redirect });
-            return hazardTileMockResponse(url, { emptyFlood });
+            const response = hazardTileMockResponse(url, { emptyFlood });
+            const receipt = await hazardTileReceipt(url, response);
+            if (receipt) tileResponses.push(receipt);
+            return response;
           },
         }),
       }),
     ));
     assert.deepEqual(requests, downstreamOutageUrls.hazard
       .map((url) => ({ url, method: "GET", redirect: "error" })));
+    assertHazardTileReceipts(tileResponses, [emptyFlood ? "empty" : 256, 256]);
     return res.result;
   };
 
@@ -3055,6 +3070,7 @@ test("every requested hazard tile an empty body is a tool error (Q-05 slice 64)"
   let id = 170;
   const call = async (empty) => {
     const requests = [];
+    const tileResponses = [];
     const res = JSON.parse(await encodeStdioReply(
       JSON.stringify(req(id++, "tools/call", {
         name: "get_hazard",
@@ -3069,16 +3085,20 @@ test("every requested hazard tile an empty body is a tool error (Q-05 slice 64)"
           tileCache: false,
           fetchFn: async (url, init) => {
             requests.push({ url: String(url), method: init?.method ?? "GET", redirect: init?.redirect });
-            return hazardTileMockResponse(url, {
+            const response = hazardTileMockResponse(url, {
               emptyFlood: empty,
               emptyTsunami: empty,
             });
+            const receipt = await hazardTileReceipt(url, response);
+            if (receipt) tileResponses.push(receipt);
+            return response;
           },
         }),
       }),
     ));
     assert.deepEqual(requests, downstreamOutageUrls.hazard.slice(0, 2)
       .map((url) => ({ url, method: "GET", redirect: "error" })));
+    assertHazardTileReceipts(tileResponses, [empty ? "empty" : 256, empty ? "empty" : 256]);
     return res.result;
   };
 
@@ -3117,6 +3137,7 @@ test("oversize hazard tile stays partial-unknown in both representations (Q-05 s
   let id = 180;
   const call = async (oversizeFlood) => {
     const requests = [];
+    const tileResponses = [];
     const res = JSON.parse(await encodeStdioReply(
       JSON.stringify(req(id++, "tools/call", {
         name: "get_hazard",
@@ -3129,13 +3150,17 @@ test("oversize hazard tile stays partial-unknown in both representations (Q-05 s
           tileCache: false,
           fetchFn: async (url, init) => {
             requests.push({ url: String(url), method: init?.method ?? "GET", redirect: init?.redirect });
-            return hazardTileMockResponse(url, { oversizeFlood });
+            const response = hazardTileMockResponse(url, { oversizeFlood });
+            const receipt = await hazardTileReceipt(url, response);
+            if (receipt) tileResponses.push(receipt);
+            return response;
           },
         }),
       }),
     ));
     assert.deepEqual(requests, downstreamOutageUrls.hazard
       .map((url) => ({ url, method: "GET", redirect: "error" })));
+    assertHazardTileReceipts(tileResponses, [oversizeFlood ? 512 : 256, 256]);
     return res.result;
   };
 
@@ -3179,6 +3204,7 @@ test("every requested hazard tile oversize is a tool error (Q-05 slice 68)", asy
   let id = 190;
   const call = async (oversize) => {
     const requests = [];
+    const tileResponses = [];
     const res = JSON.parse(await encodeStdioReply(
       JSON.stringify(req(id++, "tools/call", {
         name: "get_hazard",
@@ -3193,16 +3219,20 @@ test("every requested hazard tile oversize is a tool error (Q-05 slice 68)", asy
           tileCache: false,
           fetchFn: async (url, init) => {
             requests.push({ url: String(url), method: init?.method ?? "GET", redirect: init?.redirect });
-            return hazardTileMockResponse(url, {
+            const response = hazardTileMockResponse(url, {
               oversizeFlood: oversize,
               oversizeTsunami: oversize,
             });
+            const receipt = await hazardTileReceipt(url, response);
+            if (receipt) tileResponses.push(receipt);
+            return response;
           },
         }),
       }),
     ));
     assert.deepEqual(requests, downstreamOutageUrls.hazard.slice(0, 2)
       .map((url) => ({ url, method: "GET", redirect: "error" })));
+    assertHazardTileReceipts(tileResponses, [oversize ? 512 : 256, oversize ? 512 : 256]);
     return res.result;
   };
 

@@ -57,11 +57,12 @@
 // URLs are credentials in real use.
 import { completeSeismicJson, truncatedSeismicJson } from "../../../core/test/fixtures/downstream-lookup-contract.mjs";
 import { appendFileSync } from "node:fs";
-import { hazardTileMockResponse } from "../../../core/test/fixtures/hazard-tiles-synthetic.mjs";
+import { hazardTileMockResponse, hazardTileReceipt } from "../../../core/test/fixtures/hazard-tiles-synthetic.mjs";
 import { WARNING_FEED_XML, warningBulletinFixture } from "../../../core/test/fixtures/warnings-synthetic.mjs";
 
 const scenario = process.env.SKJ_CLI_TEST_SCENARIO ?? "ok";
 const requestLog = process.env.SKJ_CLI_TEST_REQUEST_LOG;
+const tileResponseLog = process.env.SKJ_CLI_TEST_TILE_RESPONSE_LOG;
 // Opt-in child-process clock for bulletin-age assertions; leave
 // all other scenarios and explicit timestamps unchanged.
 const fixedNow = process.env.SKJ_CLI_TEST_NOW;
@@ -560,7 +561,7 @@ globalThis.fetch = async (input, init = {}) => {
     if (scenario === "hazard-all-error") {
       return new Response("tile error (CLI test stub)", { status: 503 });
     }
-    return hazardTileMockResponse(u, {
+    const response = hazardTileMockResponse(u, {
       truncateFlood:
         scenario === "hazard-tile-truncated" ||
         scenario === "hazard-tiles-truncated",
@@ -582,6 +583,11 @@ globalThis.fetch = async (input, init = {}) => {
         scenario === "hazard-tiles-oversize",
       oversizeTsunami: scenario === "hazard-tiles-oversize",
     });
+    if (tileResponseLog) {
+      const receipt = await hazardTileReceipt(url, response);
+      if (receipt) appendFileSync(tileResponseLog, JSON.stringify(receipt) + "\n");
+    }
+    return response;
   }
 
   throw new Error(`unexpected fetch in CLI test (offline stub): ${method} ${url}`);

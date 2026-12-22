@@ -1,4 +1,7 @@
 import { deflateSync } from "node:zlib";
+import assert from "node:assert/strict";
+import { pngPixelAt } from "../../dist/hazard.js";
+import { downstreamOutageUrls } from "./downstream-lookup-contract.mjs";
 
 // Uniform-color 256x256 RGBA PNG (filter 0) with valid chunk CRCs,
 // like the tiles the portal serves (the decoder verifies them; same
@@ -91,4 +94,44 @@ export function hazardTileMockResponse(input, options = {}) {
     return new Response(options.truncateTsunami ? png.subarray(0, png.length - 12) : png);
   }
   return new Response("not found", { status: 404 });
+}
+
+// Inspect the Response being returned at the fetch seam, not its fixture
+// options. A clone leaves the original body available to the real reader.
+const receiptUrls = downstreamOutageUrls.hazard.slice(0, 2);
+
+export async function hazardTileReceipt(url, response) {
+  url = String(url);
+  if (!receiptUrls.includes(url)) return undefined;
+  const copy = response.clone();
+  return {
+    url,
+    status: copy.status,
+    contentType: copy.headers.get("content-type"),
+    body: Buffer.from(await copy.arrayBuffer()).toString("base64"),
+  };
+}
+
+export function assertHazardTileReceipts(receipts, expected) {
+  assert.deepEqual(receipts.map(({ url }) => url).sort(), [...receiptUrls].sort());
+  for (const [i, kind] of expected.entries()) {
+    const { url, status, contentType, body } = receipts.find((r) => r.url === receiptUrls[i]);
+    const bytes = Buffer.from(body, "base64");
+    assert.equal(status, 200, url);
+    if (kind === "html") {
+      assert.match(contentType ?? "", /^text\/html(?:\s*;|$)/i, url);
+      assert.ok(bytes.byteLength > 0, url);
+      assert.match(bytes.toString("utf8"), /^<!doctype html>\s*<title>error<\/title>/i, url);
+    } else if (kind === "empty") {
+      assert.equal(bytes.byteLength, 0, url);
+    } else {
+      assert.ok(bytes.length >= 24, url);
+      assert.equal(bytes.readUInt32BE(16), kind, url);
+      assert.equal(bytes.readUInt32BE(20), kind, url);
+      const pixel = pngPixelAt(bytes, kind - 1, kind - 1);
+      assert.equal(pixel.ok, true, url + ": " + (pixel.error?.message ?? ""));
+      assert.deepEqual(pixel.data,
+        i === 0 ? { r: 255, g: 0, b: 0, a: 200 } : { r: 0, g: 0, b: 0, a: 0 }, url);
+    }
+  }
 }
