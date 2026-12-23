@@ -50,6 +50,7 @@ import {
 import {
   searchShelters,
   shelterDataFreshness,
+  shelterDataUpdateCheck,
   type SearchSheltersOptions,
   type ShelterSearchData,
 } from "@safety-kit-jp/shelters";
@@ -295,12 +296,58 @@ const SHELTERS_OUTPUT_SCHEMA = {
         },
       ],
     },
+    dataUpdateCheck: {
+      anyOf: [
+        {
+          type: "object",
+          properties: { status: { const: "unknown" } },
+          required: ["status"],
+          additionalProperties: false,
+        },
+        {
+          type: "object",
+          properties: { status: { const: "never-run" } },
+          required: ["status"],
+          additionalProperties: false,
+        },
+        {
+          type: "object",
+          properties: {
+            status: { const: "succeeded" },
+            attemptedAt: { type: "string" },
+            checkedAt: { type: "string" },
+            changed: { type: "boolean" },
+          },
+          required: ["status", "attemptedAt", "checkedAt", "changed"],
+          additionalProperties: false,
+        },
+        {
+          type: "object",
+          properties: {
+            status: { const: "failed" },
+            attemptedAt: { type: "string" },
+            lastSucceededAt: { type: ["string", "null"] },
+          },
+          required: ["status", "attemptedAt", "lastSucceededAt"],
+          additionalProperties: false,
+        },
+      ],
+    },
   },
   anyOf: [
-    { ...RESULT_OUTPUT_SCHEMA.anyOf[0], required: ["data", "source", "dataFreshness"] },
+    {
+      ...RESULT_OUTPUT_SCHEMA.anyOf[0],
+      required: ["data", "source", "dataFreshness", "dataUpdateCheck"],
+    },
     {
       ...RESULT_OUTPUT_SCHEMA.anyOf[1],
-      not: { anyOf: [{ required: ["data"] }, { required: ["dataFreshness"] }] },
+      not: {
+        anyOf: [
+          { required: ["data"] },
+          { required: ["dataFreshness"] },
+          { required: ["dataUpdateCheck"] },
+        ],
+      },
     },
   ],
 } as const;
@@ -327,6 +374,9 @@ export const TOOLS = [
       "条件は施設ではなく指定単位であり、共通IDだけで別指定と結合しないこと。" +
       "dataFreshness は同梱データ取得からの満日数（ageDays）と鮮度判定。staleAfterDays=30を超える満31日以上でstale=trueとなり、指定が変更されている可能性がある。" +
       "freshness=unknown（stale=null）は判定不能であり、新鮮とは読んではならない。" +
+      "dataUpdateCheck は同梱版に保存された更新照合の記録で、dataFreshness（取得日からの鮮度）とは別。" +
+      "status=unknown は記録なし・不正で未実行か旧記録か判定不能であり、照合成功・最新とは読んではならない。" +
+      "succeeded も同梱版時点の記録にすぎず、以降の照合結果は不明。" +
       "出典：国土地理院 指定緊急避難場所・指定避難所データをもとに safety-kit-jp が加工して作成" +
       "（都道府県別JSONへの変換等の編集・加工を行っている。表示する際は出典と加工した旨を併記すること）。" +
       "ペット可否の出典は各自治体公式情報。",
@@ -933,14 +983,29 @@ async function callTool(
     if (!res.ok) return resultToTool(res);
     // Same additive freshness judgment as CLI shelters --json
     // (Q-05 slice 23): stale bundled data must not read as current,
-    // and unknown stays explicit instead of fresh.
+    // and unknown stays explicit instead of fresh. The update-check
+    // record saved with the bundle is likewise explicit (Q-04
+    // slice 6): unknown for missing/malformed, never success, and a
+    // malformed record is dropped from the manifest copy so it
+    // cannot leak as apparent success.
+    const updateCheck = shelterDataUpdateCheck(res.data.manifest);
+    const manifest = res.data.manifest
+      ? updateCheck.status === "unknown"
+        ? (() => {
+            const copy = { ...res.data.manifest };
+            delete copy.updateCheck;
+            return copy;
+          })()
+        : { ...res.data.manifest, updateCheck }
+      : res.data.manifest;
     return toolResult(
       {
         ok: true,
-        data: res.data,
+        data: { ...res.data, manifest },
         source: res.source,
         disclaimer: DISCLAIMER,
         dataFreshness: shelterDataFreshness(res.data.manifest),
+        dataUpdateCheck: updateCheck,
       },
       false,
     );

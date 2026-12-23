@@ -8,6 +8,7 @@ import {
   haversineKm,
   searchShelters,
   shelterDataFreshness,
+  shelterDataUpdateCheck,
 } from "../dist/index.js";
 
 const records = [
@@ -587,6 +588,36 @@ test("malformed injected conditions are invalid-input, never 記載なし", () =
   });
   assert.equal(shelterRes.ok, false);
   assert.equal(shelterRes.error.kind, "invalid-input");
+});
+
+test("shelterDataUpdateCheck keeps unknown explicit, apart from freshness (Q-04 slice 6)", () => {
+  const now = new Date("2026-12-21T00:00:00.000Z");
+  const succeeded = {
+    status: "succeeded", attemptedAt: "2026-12-14T22:00:00.000Z",
+    checkedAt: "2026-12-15T01:00:02.000Z", changed: true,
+  };
+  assert.deepEqual(
+    shelterDataUpdateCheck(
+      { retrievedAt: "2026-12-15T00:30:00.000Z", updateCheck: succeeded }, now,
+    ),
+    succeeded,
+  );
+  // Missing/malformed records and injected data (no manifest) are
+  // unknown, never succeeded or never-run.
+  for (const manifest of [
+    null, undefined,
+    { retrievedAt: "2026-12-15T00:30:00.000Z" },
+    { retrievedAt: "2026-12-15T00:30:00.000Z", updateCheck: { ...succeeded, checkedAt: "2026-12-14T21:00:00.000Z" } },
+    { retrievedAt: "2026-12-15T00:30:00.000Z", updateCheck: { status: "unknown" } },
+  ]) {
+    assert.deepEqual(shelterDataUpdateCheck(manifest, now), { status: "unknown" });
+  }
+  assert.deepEqual(
+    shelterDataUpdateCheck(
+      { retrievedAt: "2026-12-15T00:30:00.000Z", updateCheck: { status: "never-run" } }, now,
+    ),
+    { status: "never-run" },
+  );
 });
 
 test("shelterDataFreshness keeps stale explicit and unknown never fresh (Q-05 slice 23)", () => {

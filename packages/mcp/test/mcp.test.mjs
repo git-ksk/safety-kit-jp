@@ -2093,6 +2093,9 @@ test("search_shelters validates bundled-data freshness against the declared outp
     freshness: "known", retrievedAt: "2026-10-01T00:00:00.000Z",
     ageDays: 81, stale: true, staleAfterDays: 30,
   });
+  // No update-check record on the manifest: explicit unknown,
+  // never succeeded or never-run (Q-04 slice 6).
+  assert.deepEqual(stale.dataUpdateCheck, { status: "unknown" });
   assert.equal(stale.data.hits[0].name, "テスト避難場所");
   assert.equal(stale.source.retrievedAt, "2026-10-01T00:00:00.000Z");
   assert.ok(stale.disclaimer.includes("公式の緊急速報"));
@@ -2120,12 +2123,57 @@ test("search_shelters validates bundled-data freshness against the declared outp
     assert.equal(out.dataFreshness.stale, null);
     assert.equal(out.dataFreshness.ageDays, null);
   }
+  const succeeded = {
+    status: "succeeded", attemptedAt: "2026-12-14T22:00:00.000Z",
+    checkedAt: "2026-12-15T01:00:02.000Z", changed: true,
+  };
+  const checked = await call({
+    retrievedAt: "2026-12-15T00:30:00.000Z", updateCheck: succeeded,
+  });
+  assert.deepEqual(checked.dataUpdateCheck, succeeded);
+  assert.deepEqual(checked.data.manifest.updateCheck, succeeded);
+  for (const record of [
+    { status: "never-run" },
+    {
+      status: "failed", attemptedAt: "2026-12-20T03:17:00.000Z",
+      lastSucceededAt: "2026-12-15T01:00:02.000Z",
+    },
+    {
+      status: "failed", attemptedAt: "2026-12-20T03:17:00.000Z",
+      lastSucceededAt: null,
+    },
+  ]) {
+    const out = await call({
+      retrievedAt: "2026-12-15T00:30:00.000Z", updateCheck: record,
+    });
+    assert.deepEqual(out.dataUpdateCheck, record);
+  }
+  // A malformed record (success before its attempt) is unknown and
+  // must not leak through data.manifest as apparent success.
+  const malformed = await call({
+    retrievedAt: "2026-12-15T00:30:00.000Z",
+    updateCheck: { ...succeeded, checkedAt: "2026-12-14T21:00:00.000Z" },
+  });
+  assert.deepEqual(malformed.dataUpdateCheck, { status: "unknown" });
+  assert.equal(Object.hasOwn(malformed.data.manifest, "updateCheck"), false);
+  const { dataUpdateCheck, ...withoutUpdateCheck } = checked;
+  assert.equal(matchesOutputSchema(schema, withoutUpdateCheck), false);
+  assert.equal(matchesOutputSchema(schema, {
+    ...checked, dataUpdateCheck: { status: "succeeded" },
+  }), false);
+  assert.equal(matchesOutputSchema(schema, {
+    ...checked, dataUpdateCheck: { status: "unknown", checkedAt: succeeded.checkedAt },
+  }), false);
   const rejected = await call(null, { lat: 35.4657 });
   assert.equal(rejected.error.kind, "invalid-input");
   assert.equal(Object.hasOwn(rejected, "dataFreshness"), false);
+  assert.equal(Object.hasOwn(rejected, "dataUpdateCheck"), false);
   assert.equal(matchesOutputSchema(schema, { ...rejected, dataFreshness }), false);
+  assert.equal(matchesOutputSchema(schema, { ...rejected, dataUpdateCheck }), false);
   assert.match(tool.description, /満31日以上/);
   assert.match(tool.description, /新鮮とは読んではならない/);
+  assert.match(tool.description, /dataUpdateCheck/);
+  assert.match(tool.description, /照合成功・最新とは読んではならない/);
 });
 
 test("get_hazard keeps partial-unknown layers in both representations (Q-05 slice 26)", async (t) => {

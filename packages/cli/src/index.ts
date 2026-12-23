@@ -1185,10 +1185,27 @@ export async function main(
       // The human stale warning does not reach JSON consumers, so
       // carry the same judgment as an additive field (unknown stays
       // explicit, never fresh), like quakesFreshness.
+      // Same for the update-check record saved with the bundle
+      // (Q-04 slice 6): explicit unknown for a missing/malformed
+      // record, distinct from dataFreshness above. A malformed
+      // record must not leak through data.manifest as apparent
+      // success, so the manifest copy drops it when unknown.
+      const updateCheck = dataUpdateCheck(res.data.manifest);
+      const manifest = res.data.manifest
+        ? updateCheck.status === "unknown"
+          ? (() => {
+              const copy = { ...res.data.manifest };
+              delete copy.updateCheck;
+              return copy;
+            })()
+          : { ...res.data.manifest, updateCheck }
+        : res.data.manifest;
       printJson({
         ...res,
+        data: { ...res.data, manifest },
         ...(coords.geocode !== undefined ? { geocode: coords.geocode } : {}),
         dataFreshness: shelterDataFreshness(res.data.manifest),
+        dataUpdateCheck: updateCheck,
       });
       return 0;
     }

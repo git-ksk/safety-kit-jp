@@ -16,6 +16,7 @@ import {
   DATA_STALE_AFTER_DAYS,
   PREFECTURES,
   dataFreshness,
+  dataUpdateCheck,
   getDataDir,
   loadManifest,
   loadPetStatus,
@@ -24,6 +25,7 @@ import {
   petStatusForShelter,
   shelterConditionsFromRow,
   type DataManifest,
+  type DataUpdateCheck,
   type PetAccompaniment,
   type PetStatusRecord,
 } from "@safety-kit-jp/data";
@@ -150,6 +152,24 @@ export function shelterDataFreshness(
   const fresh = dataFreshness(manifest, now);
   if (!fresh) return unknown("invalid-retrieved-at");
   return { freshness: "known", ...fresh };
+}
+
+/**
+ * Update-check projection of the bundled dataset for machine-readable
+ * surfaces (CLI JSON / MCP), separate from `shelterDataFreshness`:
+ * freshness judges the bundled generation's retrieval date, while
+ * this reports the check record saved with that generation. A
+ * missing or malformed record (legacy bundle, injected records) is
+ * explicit `unknown` — never a successful or never-run check — and
+ * even a succeeded record says nothing about checks after it.
+ */
+export type ShelterDataUpdateCheck = DataUpdateCheck;
+
+export function shelterDataUpdateCheck(
+  manifest: Pick<DataManifest, "retrievedAt" | "updateCheck"> | null | undefined,
+  now: Date = new Date(),
+): ShelterDataUpdateCheck {
+  return dataUpdateCheck(manifest, now);
 }
 
 export interface SearchSheltersOptions {
