@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { fetchHeatAlertArchive, fetchWbgtObservationMonth, getHazardAt, getQuakes, getRiverFloodForecasts, getElevation, getSeismicHazard, geocodeAddress, getShortHeavyRainBulletins, getTornadoBulletins, getTsunami, getVolcanoObservations, getWarnings } from "@safety-kit-jp/core";
 import { archiveRetrievedAt, assertHistoricalHeatAlertSnapshot, heatAlertArchiveCases, syntheticHeatAlertArchive } from "../../core/test/fixtures/heat-alert-archive-synthetic.mjs";
-import { assertBadFilterControls, assertBadPaletteIndexControls, assertBadPlteControls, assertHazardTileReceipts, assertPrivateChunkControls, assertPrivateChunkSuccess, assertTrnsTileControls, hazardTileMockResponse, hazardTileReceipt } from "../../core/test/fixtures/hazard-tiles-synthetic.mjs";
+import { assertBadFilterControls, assertBadPaletteIndexControls, assertBadPlteControls, assertHazardTileReceipts, assertIdatTrailingControls, assertPrivateChunkControls, assertPrivateChunkSuccess, assertTrnsTileControls, hazardTileMockResponse, hazardTileReceipt } from "../../core/test/fixtures/hazard-tiles-synthetic.mjs";
 import { WARNING_FEED_XML, warningBulletinFixture } from "../../core/test/fixtures/warnings-synthetic.mjs";
 import { DISCLAIMER, TOOLS, handleMessage } from "../dist/index.js";
 import { encodeStdioReply, encodeStdioFrameReply, readStdioFrames, MAX_STDIO_FRAME_BYTES } from "../dist/stdio.js";
@@ -4192,3 +4192,107 @@ for (const sample of heatAlertArchiveCases) {
     assert.equal(matchesOutputSchema(schema, out), true);
   });
 }
+
+test("final IDAT padding preserves MCP classification in both representations (Q-05 slice 104)", async (t) => {
+  // Exercise the actual core reader through stdio. Only the independent
+  // storm-surge 404 remains unknown in both serializations.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(source.retrievedAt) });
+  let id = 290;
+  const call = async (idatTrailing) => {
+    const requests = [];
+    const tileResponses = [];
+    const res = JSON.parse(await encodeStdioReply(
+      JSON.stringify(req(id++, "tools/call", {
+        name: "get_hazard",
+        arguments: { lat: 35.4657, lon: 139.6223 },
+      })),
+      (msg) => handleMessage(msg, {
+        ...deps,
+        getHazardAt: (options) => getHazardAt({
+          ...options,
+          tileCache: false,
+          fetchFn: async (url, init) => {
+            requests.push({ url: String(url), method: init?.method ?? "GET", redirect: init?.redirect });
+            const response = hazardTileMockResponse(url, idatTrailing
+              ? { idatTrailingFlood: true }
+              : {});
+            const receipt = await hazardTileReceipt(url, response);
+            if (receipt) tileResponses.push(receipt);
+            return response;
+          },
+        }),
+      }),
+    ));
+    assert.deepEqual(requests, downstreamOutageUrls.hazard
+      .map((url) => ({ url, method: "GET", redirect: "error" })));
+    assertHazardTileReceipts(tileResponses, [idatTrailing ? "idat-trailing" : 256, 256]);
+    return { result: res.result, tileResponses };
+  };
+
+  const padded = await call(true);
+  const { result } = padded;
+  assert.equal(result.isError, false);
+  const out = result.structuredContent;
+  assert.deepEqual(JSON.parse(result.content[0].text), out);
+  assertPrivateChunkSuccess(out, false);
+  assert.match(out.data.disclaimer, /安全を意味しません/);
+  assert.match(out.source.name, /ハザードマップポータルサイト/);
+  assert.equal(out.source.retrievedAt, source.retrievedAt);
+  assert.ok(out.disclaimer.includes("公式の緊急速報"));
+
+  const control = await call(false);
+  assert.deepEqual(result, control.result);
+  assertIdatTrailingControls(control.tileResponses, padded.tileResponses);
+});
+
+test("final IDAT padding on every requested tile preserves MCP success (Q-05 slice 106)", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(source.retrievedAt) });
+  let id = 300;
+  const call = async (idatTrailing) => {
+    const requests = [];
+    const tileResponses = [];
+    const res = JSON.parse(await encodeStdioReply(
+      JSON.stringify(req(id++, "tools/call", {
+        name: "get_hazard",
+        arguments: {
+          lat: 35.4657, lon: 139.6223, layers: ["flood-l2", "tsunami"],
+        },
+      })),
+      (msg) => handleMessage(msg, {
+        ...deps,
+        getHazardAt: (options) => getHazardAt({
+          ...options,
+          tileCache: false,
+          fetchFn: async (url, init) => {
+            requests.push({ url: String(url), method: init?.method ?? "GET", redirect: init?.redirect });
+            const response = hazardTileMockResponse(url, idatTrailing
+              ? { idatTrailingFlood: true, idatTrailingTsunami: true }
+              : {});
+            const receipt = await hazardTileReceipt(url, response);
+            if (receipt) tileResponses.push(receipt);
+            return response;
+          },
+        }),
+      }),
+    ));
+    assert.deepEqual(requests, downstreamOutageUrls.hazard.slice(0, 2)
+      .map((url) => ({ url, method: "GET", redirect: "error" })));
+    assertHazardTileReceipts(tileResponses,
+      [idatTrailing ? "idat-trailing" : 256,
+       idatTrailing ? "idat-trailing" : 256]);
+    return { result: res.result, tileResponses };
+  };
+
+  const padded = await call(true);
+  const { result } = padded;
+  assert.equal(result.isError, false);
+  const out = result.structuredContent;
+  assert.deepEqual(JSON.parse(result.content[0].text), out);
+  assertPrivateChunkSuccess(out, true);
+  assert.match(out.source.name, /ハザードマップポータルサイト/);
+  assert.ok(out.disclaimer.includes("公式の緊急速報"));
+
+  const control = await call(false);
+  assert.deepEqual(result, control.result);
+  assertIdatTrailingControls(control.tileResponses, padded.tileResponses);
+});

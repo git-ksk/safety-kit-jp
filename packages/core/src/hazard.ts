@@ -657,6 +657,8 @@ export function pngPixelAt(
   }
   let raw: Buffer;
   try {
+    // PNG Third Edition §11.2.3: use the first complete zlib stream
+    // and ignore bytes left unused at the end of IDAT.
     raw = inflateSync(Buffer.concat(idat.map((c) => Buffer.from(c))), {
       maxOutputLength: expectedRawLength,
     });

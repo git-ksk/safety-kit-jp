@@ -1598,3 +1598,65 @@ test("out-of-range PNG palette index anywhere fails closed, valid indices still 
   assert.equal(repaired.data.layers[0].status, "colored");
   assert.deepEqual(repaired.data.layers[0].rgba, { r: 255, g: 0, b: 0, a: 200 });
 });
+
+test("PNG IDAT ignores unused bytes after one complete zlib stream (Q-05 slice 102)", () => {
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(pngCrc32(body));
+    return Buffer.concat([len, body, crc]);
+  };
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const rgbaPng = (width, height, idatChunks) => {
+    const ihdrData = Buffer.alloc(13);
+    ihdrData.writeUInt32BE(width, 0);
+    ihdrData.writeUInt32BE(height, 4);
+    ihdrData[8] = 8;
+    ihdrData[9] = 6; // RGBA
+    return Buffer.concat([
+      sig,
+      chunk("IHDR", ihdrData),
+      ...idatChunks.map((data) => chunk("IDAT", data)),
+      chunk("IEND", Buffer.alloc(0)),
+    ]);
+  };
+  // 1x1 red a=200, filter 0. A differently colored second stream
+  // must not contribute any scanline to the decoded tile.
+  const red = { r: 255, g: 0, b: 0, a: 200 };
+  const stream = deflateSync(Buffer.from([0, 255, 0, 0, 200]));
+  const other = deflateSync(Buffer.from([0, 0, 255, 0, 255]));
+  for (const [name, idatChunks] of [
+    ["exact", [stream]],
+    ["zero padding", [Buffer.concat([stream, Buffer.from([0])])]],
+    ["nonzero padding", [Buffer.concat([stream, Buffer.from([0xa5])])]],
+    ["unused second stream", [Buffer.concat([stream, other])]],
+    ["split across zlib header", [stream.subarray(0, 1), stream.subarray(1)]],
+    ["split with final padding", [stream.subarray(0, -2), Buffer.concat([stream.subarray(-2), Buffer.from([0xa5])])]],
+    ["empty chunks surrounding stream", [Buffer.alloc(0), stream, Buffer.alloc(0)]],
+  ]) {
+    const result = pngPixelAt(rgbaPng(1, 1, idatChunks), 0, 0);
+    assert.equal(result.ok, true, name + ": " + (result.error?.message ?? ""));
+    assert.deepEqual(result.data, red, name);
+  }
+
+  // Ignoring unused bytes does not waive integrity of the actual
+  // stream or the containing PNG chunk. Recomputed chunk CRCs in
+  // the first two variants isolate the zlib failures.
+  const badChecksum = Buffer.from(stream);
+  badChecksum[badChecksum.length - 1] ^= 1;
+  const padded = (data) => Buffer.concat([data, Buffer.from([0xa5])]);
+  const badCrc = rgbaPng(1, 1, [padded(stream)]);
+  badCrc[41 + stream.length + 1] ^= 1; // first CRC byte of IDAT
+  for (const [name, bytes, message] of [
+    ["truncated zlib", rgbaPng(1, 1, [stream.subarray(0, -1)]), /failed to inflate/],
+    ["bad zlib checksum with padding", rgbaPng(1, 1, [padded(badChecksum)]), /failed to inflate/],
+    ["bad IDAT CRC with padding", badCrc, /CRC mismatch/],
+  ]) {
+    const result = pngPixelAt(bytes, 0, 0);
+    assert.equal(result.ok, false, name);
+    assert.equal(result.error?.kind, "parse", name);
+    assert.match(result.error?.message, message, name);
+  }
+});

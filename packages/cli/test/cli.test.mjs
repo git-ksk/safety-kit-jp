@@ -34,7 +34,7 @@ import { downstreamOutagePoint, downstreamOutageUrls } from "../../core/test/fix
 //     osascript; sink behavior itself is covered in watcher tests.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { assertBadFilterControls, assertBadPaletteIndexControls, assertBadPlteControls, assertHazardTileReceipts, assertPrivateChunkControls, assertPrivateChunkSuccess, assertTrnsTileControls } from "../../core/test/fixtures/hazard-tiles-synthetic.mjs";
+import { assertBadFilterControls, assertBadPaletteIndexControls, assertBadPlteControls, assertHazardTileReceipts, assertIdatTrailingControls, assertPrivateChunkControls, assertPrivateChunkSuccess, assertTrnsTileControls } from "../../core/test/fixtures/hazard-tiles-synthetic.mjs";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -4330,4 +4330,89 @@ test("every requested hazard tile bad-palette-index fails closed after geocode (
     { "flood-l2": "colored", tsunami: "not-colored" });
   assertBadPaletteIndexControls(repaired.tileResponses,
     human.tileResponses, json.tileResponses);
+});
+
+test("final IDAT padding preserves CLI classification after geocode (Q-05 slice 103)", () => {
+  // Only the independent storm-surge 404 remains unknown. Both judged
+  // layers and the geocode Result must match the unpadded control.
+  const env = { SKJ_CLI_TEST_NOW: "2026-12-11T01:30:00.000Z" };
+  const address = "神奈川県横浜市西区高島二丁目16番";
+  const geocodeUrl = `https://geocode.csis.u-tokyo.ac.jp/cgi-bin/simple_geocode.cgi?addr=${encodeURIComponent(address)}&charset=UTF8`;
+  const expectedRequests = [geocodeUrl, ...downstreamOutageUrls.hazard]
+    .map((url) => ({ method: "GET", url, redirect: "error" }));
+  const human = run(["hazard", "--address", address], {
+    scenario: "hazard-tile-idat-trailing", inspectTiles: true, env,
+  });
+  assert.equal(human.status, 0, human.stderr);
+  assert.deepEqual(human.requests, expectedRequests);
+  assertHazardTileReceipts(human.tileResponses, ["idat-trailing", 256]);
+  assert.match(
+    human.stdout,
+    /一部レイヤーは判定できませんでした（不明であり、安全を意味しません）: 高潮浸水想定区域/,
+  );
+  assert.match(human.stdout, /洪水浸水想定区域（想定最大規模）: 着色あり/);
+  assert.match(human.stdout, /津波浸水想定: 着色なし（安全を意味しません）/);
+  assert.match(human.stdout, /出典: ハザードマップポータルサイト/);
+
+  const json = run(["hazard", "--address", address, "--json"], {
+    scenario: "hazard-tile-idat-trailing", inspectTiles: true, env,
+  });
+  assert.equal(json.status, 0, json.stderr);
+  assert.deepEqual(json.requests, expectedRequests);
+  assertHazardTileReceipts(json.tileResponses, ["idat-trailing", 256]);
+  const out = parseJsonRun(json);
+  assertPrivateChunkSuccess(out, false);
+  assert.match(out.data.disclaimer, /安全を意味しません/);
+  assert.match(out.source.name, /ハザードマップポータルサイト/);
+  assert.equal(out.geocode.ok, true);
+  assert.equal(out.geocode.data.selection.candidate.lat, 35.4657);
+  assert.equal(out.geocode.data.selection.candidate.lon, 139.6223);
+  assert.match(out.disclaimer, /公式の緊急速報/);
+
+  const control = run(["hazard", "--address", address, "--json"], { scenario: "hazard-tiles-complete", inspectTiles: true, env });
+  assert.equal(control.status, 0, control.stderr);
+  assert.deepEqual(control.requests, expectedRequests);
+  assertHazardTileReceipts(control.tileResponses, [256, 256]);
+  assert.equal(out.source.retrievedAt, env.SKJ_CLI_TEST_NOW);
+  assert.deepEqual(out, parseJsonRun(control));
+  assertIdatTrailingControls(control.tileResponses,
+    human.tileResponses, json.tileResponses);
+});
+
+test("final IDAT padding on every requested tile preserves CLI success (Q-05 slice 105)", () => {
+  // Both layers can be judged: zero or nonzero padding after the
+  // stream does not cause an unknown layer or a command failure.
+  const env = { SKJ_CLI_TEST_NOW: "2026-12-11T01:30:00.000Z" };
+  const address = "神奈川県横浜市西区高島二丁目16番";
+  const geocodeUrl = `https://geocode.csis.u-tokyo.ac.jp/cgi-bin/simple_geocode.cgi?addr=${encodeURIComponent(address)}&charset=UTF8`;
+  const args = ["hazard", "--address", address, "--layers", "flood-l2,tsunami"];
+  const expectedRequests = [geocodeUrl, ...downstreamOutageUrls.hazard.slice(0, 2)]
+    .map((url) => ({ method: "GET", url, redirect: "error" }));
+  const human = run(args, { scenario: "hazard-tiles-idat-trailing", inspectTiles: true, env });
+  assert.equal(human.status, 0, human.stderr);
+  assert.deepEqual(human.requests, expectedRequests);
+  assertHazardTileReceipts(human.tileResponses, ["idat-trailing", "idat-trailing"]);
+  assert.match(human.stdout, /洪水浸水想定区域（想定最大規模）: 着色あり/);
+  assert.match(human.stdout, /津波浸水想定: 着色なし（安全を意味しません）/);
+  assert.doesNotMatch(human.stdout, /一部レイヤーは判定できませんでした/);
+  assert.match(human.stdout, /出典: ハザードマップポータルサイト/);
+
+  const json = run([...args, "--json"], { scenario: "hazard-tiles-idat-trailing", inspectTiles: true, env });
+  assert.equal(json.status, 0, json.stderr);
+  assert.deepEqual(json.requests, expectedRequests);
+  assertHazardTileReceipts(json.tileResponses, ["idat-trailing", "idat-trailing"]);
+  const out = parseJsonRun(json);
+  assertPrivateChunkSuccess(out, true);
+  assert.match(out.source.name, /ハザードマップポータルサイト/);
+  assert.equal(out.geocode.ok, true);
+  assert.equal(out.geocode.data.selection.candidate.lat, 35.4657);
+  assert.match(out.disclaimer, /公式の緊急速報/);
+
+  const control = run([...args, "--json"], { scenario: "hazard-tiles-complete", inspectTiles: true, env });
+  assert.equal(control.status, 0, control.stderr);
+  assert.deepEqual(control.requests, expectedRequests);
+  assertHazardTileReceipts(control.tileResponses, [256, 256]);
+  assert.equal(out.source.retrievedAt, env.SKJ_CLI_TEST_NOW);
+  assert.deepEqual(out, parseJsonRun(control));
+  assertIdatTrailingControls(control.tileResponses, human.tileResponses, json.tileResponses);
 });
