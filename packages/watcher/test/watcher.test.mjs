@@ -20,6 +20,7 @@ import {
   formatEventMessage,
   loadStateFile,
   MAX_PENDING_ATTEMPTS,
+  MAX_PENDING_ERROR_CHARS,
   MAX_PENDING_NOTIFICATIONS,
   normalizeWatchConfig,
   parseRegisteredPlace,
@@ -11633,4 +11634,163 @@ test("pollOnce preserves persisted quake identity when parsed names are unsafe f
   assert.ok(changed.events.some((e) => e.key.startsWith(time + "|" + newName) && !/続報/.test(e.title)));
   assert.ok(changed.events.every((e) => !/相模湾/.test(e.title + e.body)));
   assert.deepEqual((await poll(changed.nextState, [row(knownName, 40), row(newName)])).events, []);
+});
+
+test("Q-06: sink failure diagnostics are bounded, legacy long lastError still loads", async () => {
+  const huge = "x".repeat(100000);
+  const entry = {
+    sink: "stdout",
+    sinkDestinationId: createStdoutSink(() => {}).destinationId,
+    attempts: 1,
+    firstFailedAt: "2026-12-09T00:00:00.000Z",
+    lastError: huge,
+    event: {
+      kind: "warning-new",
+      key: "140000|03",
+      title: "警報・注意報: 神奈川県: 大雨警報",
+      body: "body",
+      source: warnSource,
+    },
+  };
+  const prev = snapshotState([heavyRain], [quake1]);
+  prev.pending = [entry];
+  // A legacy queue written before the bound still parses verbatim.
+  const restored = parseState(serializeState(prev));
+  assert.equal(restored.ok, true);
+  assert.equal(restored.data.pending[0].lastError, huge);
+
+  const bound = MAX_PENDING_ERROR_CHARS + "…[truncated]".length;
+  const run = (state, sink, logs) => pollOnce({
+    prev: state,
+    sinks: sink ? [sink] : [],
+    fetchWarnings: okWarnings([heavyRain]),
+    fetchQuakes: okQuakes([quake1]),
+    now: () => new Date("2026-12-09T01:00:00.000Z"),
+    log: (line) => logs.push(line),
+  });
+  const stdoutSink = (send) => ({
+    name: "stdout",
+    destinationId: entry.sinkDestinationId,
+    send,
+  });
+
+  // Unconfigured this run: the entry is kept, only its diagnostic
+  // shrinks, so the next save cannot fail on its size alone.
+  let logs = [];
+  let outcome = await run(restored.data, null, logs);
+  assert.equal(outcome.pendingNotifications, 1);
+  assert.ok(outcome.nextState.pending[0].lastError.length <= bound);
+  assert.match(outcome.nextState.pending[0].lastError, /…\[truncated\]$/);
+  assert.equal(outcome.nextState.pending[0].attempts, 1);
+
+  // A custom sink returning an unbounded error: stored, reported,
+  // and logged forms are all bounded; the retry still counts.
+  logs = [];
+  outcome = await run(
+    outcome.nextState,
+    stdoutSink(async () => ({ ok: false, error: huge })),
+    logs,
+  );
+  assert.equal(outcome.nextState.pending[0].attempts, 2);
+  assert.ok(outcome.nextState.pending[0].lastError.length <= bound);
+  assert.ok(outcome.sinkFailures[0].error.length <= bound);
+  assert.ok(logs.every((line) => line.length < 2000));
+
+  // A throwing sink is bounded the same way.
+  logs = [];
+  outcome = await run(
+    outcome.nextState,
+    stdoutSink(async () => { throw new Error(huge); }),
+    logs,
+  );
+  assert.equal(outcome.nextState.pending[0].attempts, 3);
+  assert.ok(outcome.nextState.pending[0].lastError.length <= bound);
+  assert.match(outcome.nextState.pending[0].lastError, /^sink threw: x+…\[truncated\]$/);
+  assert.ok(logs.every((line) => line.length < 2000));
+
+  // An ordinary short error is kept exactly as before.
+  outcome = await run(
+    outcome.nextState,
+    stdoutSink(async () => ({ ok: false, error: "boom" })),
+    [],
+  );
+  assert.equal(outcome.nextState.pending[0].lastError, "boom");
+  assert.equal(outcome.sinkFailures[0].error, "boom");
+});
+
+test("Q-06: a total outage bounds legacy pending diagnostics only when saving observations", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "skj-pending-observation-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const statePath = join(dir, "watch.json");
+  const observed = "2026-12-09T01:00:00.000Z";
+  const sink = createStdoutSink(() => {});
+  const entry = pendingEntry({
+    sink: sink.name,
+    sinkDestinationId: sink.destinationId,
+    attempts: 2,
+    lastError: "x".repeat(10_000),
+  });
+  const prev = { ...snapshotState([heavyRain], [quake1], new Date(entry.firstFailedAt)), pending: [entry] };
+  let sent = 0;
+  const unavailable = {
+    sinks: [{ ...sink, send: async () => { sent++; return { ok: true }; } }],
+    now: at(observed), fetchWarnings: unusedOperationalHead("warnings"),
+    fetchQuakes: failFetch(), fetchTsunami: failFetch(), fetchTyphoons: failFetch(),
+    fetchShortHeavyRain: failFetch(), fetchVolcano: failFetch(), log: () => {},
+  };
+  assert.equal((await saveStateFile(statePath, prev)).ok, true);
+  const original = serializeState(prev);
+  const { ino } = await stat(statePath);
+  const options = { ...unavailable, statePath, maxCycles: 1 };
+  // These cycles must not even replace the state file with identical bytes.
+  for (const unchanged of [
+    { fetchWarnings: failFetch() },
+    { dryRun: true },
+    { now: at("invalid") },
+    { quakeLimit: Number.NaN },
+  ]) {
+    const run = await watchLoop({ ...options, ...unchanged });
+    if (Number.isNaN(unchanged.quakeLimit)) assert.equal(run.error?.kind, "invalid-input");
+    else assert.equal(run.data?.lastOutcome?.status, "fetch-failed");
+    assert.equal((await stat(statePath)).ino, ino);
+    assert.equal((await readFile(statePath, "utf8")) === original, true);
+  }
+
+  const held = await pollOnce({ ...unavailable, prev });
+  assert.equal(serializeState(prev) === original, true);
+  assert.equal(held.status, "fetch-failed");
+  assert.equal(held.failedSources.length, 6);
+  assert.equal(held.nextState.warningsUnknownOrderObservedAt, observed);
+  const expected = {
+    ...prev,
+    warningsUnknownOrderObservedAt: observed,
+    pending: [{ ...entry, lastError: "x".repeat(MAX_PENDING_ERROR_CHARS) + "…[truncated]" }],
+  };
+  assert.equal(held.nextState.pending[0].lastError.length, expected.pending[0].lastError.length);
+  assert.deepEqual(held.nextState, expected);
+  const run = await watchLoop(options);
+  assert.equal(run.ok, true, run.error?.message);
+  assert.deepEqual((await loadStateFile(statePath)).data, expected);
+  assert.equal(sent, 0);
+});
+
+test("Q-06: a pending diagnostic cut before a surrogate pair is stable when carried", async () => {
+  const prefix = "x".repeat(MAX_PENDING_ERROR_CHARS - 1);
+  const expected = prefix + "…[truncated]";
+  const sink = createStdoutSink(() => {});
+  const prev = {
+    ...snapshotState([heavyRain], [quake1], new Date("2026-12-09T00:00:00Z")),
+    pending: [pendingEntry({ sink: sink.name, sinkDestinationId: sink.destinationId })],
+  };
+  const options = {
+    fetchWarnings: okWarnings([heavyRain]), fetchQuakes: okQuakes([quake1]),
+    now: at("2026-12-09T01:00:00.000Z"), log: () => {},
+  };
+  const retry = await pollOnce({
+    ...options, prev, sinks: [{ ...sink, send: async () => ({ ok: false, error: prefix + "😀tail" }) }],
+  });
+  assert.equal(retry.nextState.pending[0].lastError, expected);
+  assert.equal(retry.nextState.pending[0].attempts, 2);
+  const carried = await pollOnce({ ...options, prev: retry.nextState, sinks: [] });
+  assert.deepEqual(carried.nextState.pending, retry.nextState.pending);
 });
