@@ -19,6 +19,23 @@ function validShellBody(file) {
   return ENTRY_HTML;
 }
 
+// A real saved entry carries the Content-Type install validated.
+function shellContentType(file) {
+  return file.endsWith(".js") ? "text/javascript"
+    : file.endsWith(".css") ? "text/css"
+    : file.endsWith(".webmanifest") ? "application/manifest+json"
+    : file.endsWith(".svg") ? "image/svg+xml"
+    : file.endsWith(".png") ? "image/png"
+    : "text/html";
+}
+
+function validShellResponse(file, body = validShellBody(file), init = {}) {
+  return new Response(body, {
+    ...init,
+    headers: { "content-type": shellContentType(file), ...init.headers },
+  });
+}
+
 function shellCache(present, { failAt = null, notOkAt = null, bodyAt = {} } = {}) {
   const calls = [];
   return {
@@ -29,7 +46,7 @@ function shellCache(present, { failAt = null, notOkAt = null, bodyAt = {} } = {}
       if (url === failAt) throw new Error("storage blocked");
       if (url === notOkAt) return new Response("broken", { status: 500 });
       if (!present.includes(url)) return undefined;
-      return url in bodyAt ? bodyAt[url]() : new Response(validShellBody(url));
+      return url in bodyAt ? bodyAt[url]() : validShellResponse(url);
     },
   };
 }
@@ -156,7 +173,7 @@ test("contradictory shell entry metadata is unknown, not saved (Q-09 slice 36)",
       if (url === "app.js") {
         return { ok: true, status: 500, redirected: false, type: "basic" };
       }
-      return new Response(validShellBody(url));
+      return validShellResponse(url);
     },
   };
   assert.equal((await readAppShellStorage(cache)).state, "unknown");
@@ -175,7 +192,7 @@ test("shell readiness requires the same status and provenance as the worker", as
     const cache = shellCache(SHELL_FILES, {
       bodyAt: {
         [file]: () => {
-          const response = new Response(validShellBody(file), { status });
+          const response = validShellResponse(file, validShellBody(file), { status });
           Object.defineProperties(response, { type: { value: type }, redirected: { value: redirected } });
           return response;
         },
@@ -200,7 +217,7 @@ test("emptied or replaced shell bodies are unknown, not saved (Q-03 slice 7)", a
     ["manifest.webmanifest", "not json"],
     ["icons/icon-192.png", ""],
   ]) {
-    const cache = shellCache(SHELL_FILES, { bodyAt: { [file]: () => new Response(body) } });
+    const cache = shellCache(SHELL_FILES, { bodyAt: { [file]: () => validShellResponse(file, body) } });
     const result = await readAppShellStorage(cache);
     assert.equal(result.state, "unknown", `${file} body ${JSON.stringify(body)}`);
     assert.equal(describeAppShellStorage(result).warn, true);
@@ -208,7 +225,7 @@ test("emptied or replaced shell bodies are unknown, not saved (Q-03 slice 7)", a
   // A declared size over the worker's shell bound is unknown too.
   const oversized = shellCache(SHELL_FILES, {
     bodyAt: {
-      "logic.js": () => new Response("/* shell */", {
+      "logic.js": () => validShellResponse("logic.js", "/* shell */", {
         headers: { "content-length": String(4 * 1024 * 1024 + 1) },
       }),
     },
@@ -244,7 +261,7 @@ test("a shell body that fails after one successful read is unknown (Q-03 slice 7
     return reader;
   };
   const cache = shellCache(SHELL_FILES, {
-    bodyAt: { "app.js": () => new Response(stream) },
+    bodyAt: { "app.js": () => new Response(stream, { headers: { "content-type": "text/javascript" } }) },
   });
   const result = await readAppShellStorage(cache);
   assert.deepEqual(observed, [
@@ -253,4 +270,49 @@ test("a shell body that fails after one successful read is unknown (Q-03 slice 7
   ]);
   assert.equal(result.state, "unknown");
   assert.equal(describeAppShellStorage(result).state, "unknown");
+});
+
+test("saved shell under a wrong or missing Content-Type is unknown (Q-03 slice 9)", async () => {
+  // Install only stores a shell file under its expected type, so a
+  // plausible body under another type was not stored by install and
+  // must not be confirmed as saved; the worker would not serve it.
+  const wrongType = [
+    ["app.js", "text/html"],
+    ["style.css", "text/javascript"],
+    ["index.html", "text/plain"],
+    ["manifest.webmanifest", "text/plain"],
+    ["icons/icon-192.png", "image/svg+xml"],
+    ["icons/icon.svg", "image/png"],
+  ];
+  for (const [file, type] of wrongType) {
+    const cache = shellCache(SHELL_FILES, {
+      bodyAt: {
+        [file]: () => new Response(validShellBody(file), {
+          headers: { "content-type": type },
+        }),
+      },
+    });
+    const result = await readAppShellStorage(cache);
+    assert.equal(result.state, "unknown", `${file} as ${type}`);
+    assert.equal(describeAppShellStorage(result).warn, true);
+  }
+  // No Content-Type at all is unknown too.
+  const missing = shellCache(SHELL_FILES, {
+    bodyAt: {
+      "app.js": () => new Response(new TextEncoder().encode("/* shell */")),
+    },
+  });
+  assert.equal((await readAppShellStorage(missing)).state, "unknown");
+  // Parameters and case do not change the type install accepted.
+  const parameterised = shellCache(SHELL_FILES, {
+    bodyAt: {
+      "app.js": () => new Response(validShellBody("app.js"), {
+        headers: { "content-type": "Text/JavaScript; charset=UTF-8" },
+      }),
+      "manifest.webmanifest": () => new Response(validShellBody("manifest.webmanifest"), {
+        headers: { "content-type": "application/json" },
+      }),
+    },
+  });
+  assert.equal((await readAppShellStorage(parameterised)).state, "saved");
 });

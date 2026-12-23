@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
-import { DATA_CACHE, SHELL_CACHE, SHELL_FILES } from "../public/logic.js";
+import {
+  DATA_CACHE, SHELL_CACHE, SHELL_FILES, describeAppShellStorage, readAppShellStorage,
+} from "../public/logic.js";
 
 const source = readFileSync(new URL("../public/service-worker.js", import.meta.url), "utf8");
 const scope = "https://example.invalid/safety-kit-jp/pwa/";
@@ -126,8 +128,8 @@ test("saved offline data and shell cannot be overwritten by ordinary HTTP 200 or
   const dataUrl = absolute("data/14.json");
   const shellUrl = absolute("app.js");
   sw.entries(DATA_CACHE).set(dataUrl, new Response(good));
-  sw.entries(SHELL_CACHE).set(shellUrl, new Response("previous working JS"));
-  sw.entries(SHELL_CACHE).set(scope, new Response('<!doctype html><button id="search"></button><script type="module" src="app.js"></script>'));
+  sw.entries(SHELL_CACHE).set(shellUrl, new Response("previous working JS", { headers: { "Content-Type": "text/javascript" } }));
+  sw.entries(SHELL_CACHE).set(scope, new Response('<!doctype html><button id="search"></button><script type="module" src="app.js"></script>', { headers: { "Content-Type": "text/html" } }));
   const get = (url, options = {}) => sw.event("fetch", { request: new Request(url, options) });
 
   assert.equal(await (await get(dataUrl)).text(), good);
@@ -180,9 +182,9 @@ test("interrupted shell upgrade neither rewrites the installed shell nor removes
   const network = async (url) => shellResponse(url, null);
   const failed = boot(network, { failPut: absolute("logic.js") });
   const offlinePage = '<!doctype html><button id="search">old</button><script type="module" src="app.js"></script>';
-  failed.entries(previous).set(scope, new Response(offlinePage));
-  failed.entries(previous).set(absolute("app.js"), new Response("old app JS"));
-  failed.entries(previous).set(absolute("logic.js"), new Response("old logic JS"));
+  failed.entries(previous).set(scope, new Response(offlinePage, { headers: { "Content-Type": "text/html" } }));
+  failed.entries(previous).set(absolute("app.js"), new Response("old app JS", { headers: { "Content-Type": "text/javascript" } }));
+  failed.entries(previous).set(absolute("logic.js"), new Response("old logic JS", { headers: { "Content-Type": "text/javascript" } }));
   const saved = absolute("data/14.json");
   failed.entries(DATA_CACHE).set(saved, new Response('{"saved":true}'));
   const old = boot(async () => { throw new Error("offline"); }, {
@@ -356,7 +358,7 @@ test("manifest rejection leaves v50 and saved data; a valid nested manifest can 
   };
 
   const failed = boot(shell('{"start_url":".","start_url":"./"}'));
-  failed.entries(previous).set(scope, new Response('<!doctype html><button id="search"></button><script type="module" src="app.js"></script>'));
+  failed.entries(previous).set(scope, new Response('<!doctype html><button id="search"></button><script type="module" src="app.js"></script>', { headers: { "Content-Type": "text/html" } }));
   failed.entries(DATA_CACHE).set(saved, new Response('{"saved":true}'));
   const old = boot(async () => { throw new Error("offline"); }, {
     storage: failed.storage,
@@ -383,7 +385,8 @@ test("same-name collision refuses before network or writes and serves the old sh
   let fetches = 0;
   const sw = boot(async () => { fetches++; throw new Error("offline"); });
   for (const file of SHELL_FILES) {
-    sw.entries(SHELL_CACHE).set(absolute(file), new Response("old " + file));
+    sw.entries(SHELL_CACHE).set(absolute(file),
+      new Response("old " + file, { headers: shellResponse(absolute(file), null).headers }));
   }
   sw.entries(DATA_CACHE).set(saved, new Response('{"saved":true}'));
   await assert.rejects(sw.event("install"), /cache already exists/);
@@ -423,8 +426,8 @@ test("persistent write and cleanup failure expose no mixed version to the active
     failDelete: SHELL_CACHE,
   });
   const saved = absolute("data/14.json");
-  next.entries(prior).set(scope, new Response('<!doctype html><button id="search"></button><script type="module" src="app.js"></script>'));
-  next.entries(prior).set(absolute("app.js"), new Response("old app JS"));
+  next.entries(prior).set(scope, new Response('<!doctype html><button id="search"></button><script type="module" src="app.js"></script>', { headers: { "Content-Type": "text/html" } }));
+  next.entries(prior).set(absolute("app.js"), new Response("old app JS", { headers: { "Content-Type": "text/javascript" } }));
   next.entries(DATA_CACHE).set(saved, new Response('{"saved":true}'));
   const old = boot(async () => { throw new Error("offline"); }, {
     storage: next.storage, worker: source.replace(SHELL_CACHE, prior),
@@ -767,8 +770,14 @@ test("saved shell body emptied or replaced after install is not served; validate
   ];
   for (const [file, body] of cases) {
     const url = absolute(file);
+    // Keep the Content-Type install would have stored, so the body
+    // alone is the defect under test.
+    const saved = () => {
+      const res = shellResponse(url, null);
+      return new Response(body, { headers: res.headers });
+    };
     const online = boot(async (requestUrl) => shellResponse(requestUrl, null));
-    online.entries(SHELL_CACHE).set(url, new Response(body));
+    online.entries(SHELL_CACHE).set(url, saved());
     const served = await online.event("fetch", { request: new Request(url) });
     assert.notEqual(await served.text(), body, file);
     assert.deepEqual(online.writes, []);
@@ -776,7 +785,7 @@ test("saved shell body emptied or replaced after install is not served; validate
     assert.equal(await online.entries(SHELL_CACHE).get(url).clone().text(), body);
 
     const offline = boot(async () => { throw networkError; });
-    offline.entries(SHELL_CACHE).set(url, new Response(body));
+    offline.entries(SHELL_CACHE).set(url, saved());
     await assert.rejects(
       offline.event("fetch", { request: new Request(url) }),
       (error) => error === networkError, file);
@@ -789,7 +798,7 @@ test("saved shell body emptied or replaced after install is not served; validate
   let fetches = 0;
   const healthy = boot(async () => { fetches++; throw networkError; });
   healthy.entries(SHELL_CACHE).set(absolute("app.js"),
-    new Response("const good = true;"));
+    new Response("const good = true;", { headers: { "Content-Type": "text/javascript" } }));
   assert.equal(await (await healthy.event("fetch",
     { request: new Request(absolute("app.js")) })).text(), "const good = true;");
   assert.equal(fetches, 0);
@@ -798,22 +807,23 @@ test("saved shell body emptied or replaced after install is not served; validate
 test("saved shell with broken status or provenance is not served (Q-03 slice 8)", async () => {
   const url = absolute("app.js");
   const networkError = new Error("network offline");
+  const js = { headers: { "Content-Type": "text/javascript" } };
   const broken = [
-    () => new Response("const saved = true;", { status: 500 }),
-    () => new Response("const saved = true;", { status: 404 }),
-    () => new Response("const saved = true;", { status: 201 }),
+    () => new Response("const saved = true;", { status: 500, ...js }),
+    () => new Response("const saved = true;", { status: 404, ...js }),
+    () => new Response("const saved = true;", { status: 201, ...js }),
     () => {
-      const res = new Response("const saved = true;");
+      const res = new Response("const saved = true;", js);
       Object.defineProperty(res, "type", { value: "cors" });
       return res;
     },
     () => {
-      const res = new Response("const saved = true;");
+      const res = new Response("const saved = true;", js);
       Object.defineProperty(res, "redirected", { value: true });
       return res;
     },
     () => {
-      const res = new Response("const saved = true;");
+      const res = new Response("const saved = true;", js);
       Object.defineProperty(res, "type", { value: "opaque" });
       return res;
     },
@@ -853,11 +863,125 @@ test("saved shell with broken status or provenance is not served (Q-03 slice 8)"
 
   for (const type of ["basic", "default"]) {
     const healthy = boot(async () => { throw networkError; }, { matchResponse });
-    const saved = new Response("const saved = true;");
+    const saved = new Response("const saved = true;", js);
     Object.defineProperty(saved, "type", { value: type });
     healthy.entries(SHELL_CACHE).set(url, saved);
     const served = await healthy.event("fetch", { request: new Request(url) });
     assert.equal(await served.text(), "const saved = true;", type);
     assert.deepEqual(healthy.writes, []);
   }
+});
+
+test("saved shell under a wrong or missing Content-Type is not served (Q-03 slice 9)", async () => {
+  const networkError = new Error("network offline");
+  // A plausible body under a type install would never have stored:
+  // the validated network copy stands online, its error offline,
+  // and the entry is left in place either way.
+  const cases = [
+    ["app.js", "const saved = true;", "text/html"],
+    ["style.css", "body{color:red}", "text/javascript"],
+    ["index.html",
+      '<!doctype html><!-- saved --><button id="search"></button><script type="module" src="app.js"></script>',
+      "text/plain"],
+    ["manifest.webmanifest", '{"start_url":"./saved"}', "text/plain"],
+    ["icons/icon-192.png", "saved-png", "image/svg+xml"],
+  ];
+  for (const [file, body, type] of cases) {
+    const url = absolute(file);
+    const saved = () => new Response(body, { headers: { "Content-Type": type } });
+    const online = boot(async (requestUrl) => shellResponse(requestUrl, null));
+    online.entries(SHELL_CACHE).set(url, saved());
+    const served = await online.event("fetch", { request: new Request(url) });
+    assert.notEqual(await served.text(), body, file);
+    assert.deepEqual(online.writes, []);
+    assert.equal(await online.entries(SHELL_CACHE).get(url).clone().text(), body);
+
+    const offline = boot(async () => { throw networkError; });
+    offline.entries(SHELL_CACHE).set(url, saved());
+    await assert.rejects(
+      offline.event("fetch", { request: new Request(url) }),
+      (error) => error === networkError, file);
+    assert.deepEqual(offline.writes, []);
+    assert.equal(await offline.entries(SHELL_CACHE).get(url).clone().text(), body);
+  }
+
+  // No Content-Type at all is a miss too.
+  const url = absolute("app.js");
+  const untyped = boot(async () => { throw networkError; });
+  untyped.entries(SHELL_CACHE).set(url,
+    new Response(new TextEncoder().encode("const saved = true;")));
+  await assert.rejects(
+    untyped.event("fetch", { request: new Request(url) }),
+    (error) => error === networkError);
+  assert.deepEqual(untyped.writes, []);
+
+  // Parameters and case do not change the type install accepted:
+  // the healthy saved shell is still served without the network.
+  let fetches = 0;
+  const healthy = boot(async () => { fetches++; throw networkError; });
+  healthy.entries(SHELL_CACHE).set(url, new Response("const saved = true;", {
+    headers: { "Content-Type": "Text/JavaScript; charset=UTF-8" },
+  }));
+  const served = await healthy.event("fetch", { request: new Request(url) });
+  assert.equal(await served.text(), "const saved = true;");
+  assert.equal(fetches, 0);
+});
+
+test("shell cache disappearance is incomplete, and reinstall restores offline serving (Q-03 slice 10)", async () => {
+  // Storage eviction can drop the whole shell cache while saved
+  // prefecture data survives. The readiness check must say
+  // incomplete (never saved), offline loading must fail honestly
+  // instead of fabricating a shell, and a fresh install of the
+  // same shell version must restore offline serving without
+  // touching the saved data. Mock storage only: real-browser
+  // eviction and iPhone reopening stay separate acceptance.
+  const networkError = new Error("network offline");
+  const dataUrl = absolute("data/14.json");
+  const appUrl = absolute("app.js");
+  const get = (sw, url) => sw.event("fetch", { request: new Request(url) });
+  const pageStorage = (storage) => ({
+    match: async (file, { cacheName }) =>
+      storage.get(cacheName)?.get(absolute(file))?.clone(),
+  });
+
+  const installed = boot(async (url) => shellResponse(url, null));
+  await installed.event("install");
+  installed.entries(DATA_CACHE).set(dataUrl, new Response('{"saved":true}'));
+  const storage = installed.storage;
+
+  let fetches = 0;
+  const offline = () => boot(async () => { fetches++; throw networkError; }, { storage });
+  assert.equal(await (await get(offline(), appUrl)).text(), "const good = true;");
+  assert.equal(fetches, 0);
+  assert.equal((await readAppShellStorage(pageStorage(storage))).state, "saved");
+
+  // The shell cache vanishes; saved data remains.
+  storage.delete(SHELL_CACHE);
+  const readiness = await readAppShellStorage(pageStorage(storage));
+  assert.deepEqual(readiness, {
+    state: "incomplete", present: 0, total: SHELL_FILES.length, missing: SHELL_FILES,
+  });
+  assert.equal(describeAppShellStorage(readiness).warn, true);
+  await assert.rejects(get(offline(), appUrl), (error) => error === networkError);
+  assert.equal(await (await get(offline(), dataUrl)).text(), '{"saved":true}');
+
+  // Online, the validated network copy loads, but an ordinary
+  // fetch does not rewrite the shell cache by itself.
+  const online = boot(async (url) => shellResponse(url, null), { storage });
+  assert.equal(await (await get(online, appUrl)).text(), "const good = true;");
+  assert.deepEqual(online.writes, []);
+  assert.ok(!storage.has(SHELL_CACHE));
+
+  // Re-preparation: installing again (no same-name collision now)
+  // restores the complete shell and keeps the saved data.
+  const reinstalled = boot(async (url) => shellResponse(url, null), { storage });
+  await reinstalled.event("install");
+  await reinstalled.event("activate");
+  assert.deepEqual(reinstalled.writes,
+    SHELL_FILES.map((file) => [SHELL_CACHE, absolute(file)]));
+  assert.equal((await readAppShellStorage(pageStorage(storage))).state, "saved");
+  fetches = 0;
+  assert.equal(await (await get(offline(), appUrl)).text(), "const good = true;");
+  assert.equal(fetches, 0);
+  assert.equal(await (await get(offline(), dataUrl)).text(), '{"saved":true}');
 });

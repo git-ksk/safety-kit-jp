@@ -455,7 +455,13 @@ async function setupShellStatusTest(state, { saveSucceeds = false } = {}) {
           : path.endsWith(".svg") || path.endsWith(".png") ? "icon"
           : '<!doctype html><button id="search"></button>' +
             '<script type="module" src="app.js"></script>';
-        return new Response(body);
+        const type = path.endsWith(".js") ? "text/javascript"
+          : path.endsWith(".css") ? "text/css"
+          : path.endsWith(".webmanifest") ? "application/manifest+json"
+          : path.endsWith(".svg") ? "image/svg+xml"
+          : path.endsWith(".png") ? "image/png"
+          : "text/html";
+        return new Response(body, { headers: { "content-type": type } });
       }
       return undefined;
     },
