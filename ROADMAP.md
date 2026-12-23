@@ -44,6 +44,37 @@
 2. **Q-03 PWAの更新耐性**：同じキャッシュ名のシェルと保存済み県データを、通信断・書込失敗・部分破損で失わないことを隔離ブラウザーの故障注入で検証し、必要な修正だけを行う。iPhoneでの旧版からの更新・オフライン再起動は別の受入として残す。
 3. **Q-06 Watcherの復旧**：旧状態・未達キューとの互換性と診断の扱いを決め、模擬時計と模擬送信先で失敗・再起動・再送・重複・上限を確認する。古い解除が再起動後に誤って届かないことを試験し、実通知は従来どおり別途承認とする。
 
+### Q-05 公開契約の棚卸しと終了条件
+
+基準は [#289](https://github.com/git-ksk/safety-kit-jp/pull/289) 反映後の `5966dca`。[CLI照会14コマンド](docs/cli.html) と [MCP全15ツール](docs/mcp.html) が使う、この版の共通機能を対象とする。住所検索はCLIの各照会から呼ぶ分岐で、MCPでは独立ツール。下のQ-05行のスライス1〜106は当時の履歴として残し、現在の判定と残件はこの表に記録する。
+
+「確認済み」は示した既存試験の範囲のみ。合成入力・障害注入と実電文・実配信での受入は区別する。共通条件は、正常・空・無効入力・上流障害・古い／部分データを混同せず、出典・加工の明記・免責を維持すること。CLIの人向け／JSONとMCPの構造化結果／テキストを比較し、意図した違いは維持する。
+
+| 対象 | 確認した挙動と既存根拠 | 判定 | 残り・再開条件 |
+| --- | --- | --- | --- |
+| 全照会の引数・封筒・説明 | CLIは照会成功と取得等の失敗（終了1）、使い方の誤り（終了2）を区別。無効な指定は送信前に拒否し、`--quiet` は出典・時刻を残し、JSONの免責は短縮しない。MCPは全15ツールの引数・共通Result、依存の失敗時の `isError`・データなし・出典／免責を両表現で確認。[CLI横断](packages/cli/test/cli.test.mjs)、[MCP横断](packages/mcp/test/mcp.test.mjs)、[公開ドキュメントとヘルプ・ツール一覧の照合](docs/test/docs.test.mjs)、スライス1〜4。 | 確認済み | 公開契約の変更や回帰があれば、該当する差を再確認する。 |
+| 警報 `warnings` / `get_warnings` | 確認範囲の空、市町村ブロック不明、上流障害を区別。古い電文と市町村不明を同時に保ち、発表・取得の時刻を混同しない。[core](packages/core/test/core.test.mjs)、[CLI](packages/cli/test/cli.test.mjs)・[MCP](packages/mcp/test/mcp.test.mjs) スライス19〜20。 | 確認済み | watcherの解除・通知は別の受入。 |
+| 地震 `quakes` / `get_quakes` | 発生時刻による鮮度、空一覧、時刻判定不能、取得失敗を区別。津波区分の不明は「津波なし」にしない。[core](packages/core/test/quakes.test.mjs)、[CLI](packages/cli/test/quakes-surface.test.mjs)・[MCP](packages/mcp/test/mcp.test.mjs) スライス21〜22。 | 確認済み | 新しい入力差・鮮度表示の回帰時に再開。 |
+| 津波 `tsunami` / `get_tsunami` | 電文なし・取消・区分不明・期限切れを「警報なし」と扱わない。鮮度注意、フィード確認範囲、絞り込みを区別。[core](packages/core/test/tsunami.test.mjs)、[CLI](packages/cli/test/cli.test.mjs)・[MCP](packages/mcp/test/mcp.test.mjs) スライス7〜8。 | 確認済み | watcherの通知受入は別。 |
+| 台風 `typhoon` / `get_typhoons` | 古い電文のみと新旧混在、上限による未確認、取得失敗を区別。古い情報や不在を「台風なし」と読ませない。[core](packages/core/test/typhoon.test.mjs)、[CLI](packages/cli/test/cli.test.mjs)・[MCP](packages/mcp/test/mcp.test.mjs) スライス9〜10。 | 確認済み | 新しい入力差・表示回帰時に再開。 |
+| 竜巻 `tornado` / `get_tornado_bulletins` | 期限経過・電文なし・取得範囲の未確認を安全と扱わない。[core](packages/core/test/tornado.test.mjs)、[CLI](packages/cli/test/tornado.test.mjs)・[MCP](packages/mcp/test/mcp.test.mjs) スライス11〜12。 | 確認済み | 通知は照会の契約外。 |
+| 記録的短時間大雨 `short-heavy-rain` / `get_short_heavy_rain_bulletins` | 新旧形式を取得範囲内で照会し、共通上限で残った両形式の未取得件数を隠さない。[core](packages/core/test/short-heavy-rain.test.mjs)、[CLI](packages/cli/test/short-heavy-rain-surface.test.mjs)・[MCP](packages/mcp/test/mcp.test.mjs) スライス15〜16。 | 確認済み | 通知は照会の契約外。 |
+| 噴火 `volcano` / `get_volcano_observations` | 配信履歴のみ。空・未取得を現況や安全判定にせず、未対応の取消と取得失敗を区別。[core](packages/core/test/volcano-history.test.mjs)、[CLI](packages/cli/test/volcano-surface.test.mjs)・[MCP](packages/mcp/test/mcp.test.mjs) スライス13〜14。 | 確認済み | 現況判定・通知は照会の契約外。 |
+| 指定河川洪水 `river-flood` / `get_river_flood_forecasts` | 古い電文のみ・取得上限の未確認を同時に保持し、電文なし・一致なし・取消を安全と扱わない。[core](packages/core/test/river-flood.test.mjs)、[CLI](packages/cli/test/river-flood-surface.test.mjs)・[MCP](packages/mcp/test/mcp.test.mjs) スライス5〜6。 | 確認済み | 水位周知河川の水位到達情報は照会の契約外。 |
+| 暑さ指数 `wbgt` / `get_wbgt_observations` | 過去月の観測のみ。欠測・未掲載・古い直近値・取得障害を区別し、値を現在値にしない。[core](packages/core/test/wbgt-observation.test.mjs)、[CLI](packages/cli/test/wbgt-surface.test.mjs)・[MCP](packages/mcp/test/mcp.test.mjs) スライス17〜18。 | 確認済み | 予測・現在値は照会の契約外。 |
+| 熱中症アラート `heat-alert-archive` / `get_heat_alert_archive` | 過去配信のみ。公式の配信時刻とCSV形式に沿った合成入力で発表・非発表・発表時間外・評価中を区別し、未取得を非発表と推測しない。[core](packages/core/test/wbgt-heat-alert-archive.test.mjs)、[CLI](packages/cli/test/cli.test.mjs)・[MCP](packages/mcp/test/mcp.test.mjs) スライス27〜28。 | 確認済み（合成） | 実配信での受入は下の保留行。 |
+| 避難場所・避難所 `shelters` / `search_shelters` | 座標指定は同梱データのみ。災害種別／距離の絞り込み、該当なし、古い同梱版と鮮度判定不能を区別。[検索試験](packages/shelters/test/shelters.test.mjs)、[CLI](packages/cli/test/cli.test.mjs)・[MCP](packages/mcp/test/mcp.test.mjs) スライス23〜24。 | 確認済み | 住所は次行。週次照合と取得日の記録はQ-04。 |
+| 住所 `--address`（避難所／ハザード／標高／地震ハザード） / `geocode_address` | 確定・曖昧・候補なし・座標不明・途切れた応答・障害を区別。曖昧な座標を下流で使わず、CLIは成功した住所検索と下流失敗を別Resultで保持。MCPは座標照会と独立したツール。[core](packages/core/test/geocode.test.mjs)、[CLI](packages/cli/test/cli.test.mjs)・[MCP](packages/mcp/test/mcp.test.mjs) スライス31〜48。 | 確認済み | 新しい応答差・誤採用の根拠があれば再開。 |
+| 標高 `elevation` / `get_elevation`、地震ハザード `seismic` / `get_seismic_hazard` | 正常値・公式データなし・必須部分値の欠落・応答途切れ・障害を区別。公式データなしは不明で、0m／0%を補わない。[標高](packages/core/test/elevation.test.mjs)・[地震ハザード](packages/core/test/seismic.test.mjs)、[CLI](packages/cli/test/cli.test.mjs)・[MCP](packages/mcp/test/mcp.test.mjs) スライス29〜30、43〜48。 | 確認済み（試験範囲） | 実サービスの部分欠落は下の保留行。 |
+| ハザード `hazard` / `get_hazard`：既存レイヤーとPNG | 着色あり・着色なし・タイルなし・部分不明と集約失敗を区別し、「着色なし」は安全と扱わない。代表的な正常・破損対照と、最終IDATの未使用バイト／正常なzlibストリームの区別を確認。[core](packages/core/test/hazard.test.mjs)、[CLI](packages/cli/test/cli.test.mjs)・[MCP](packages/mcp/test/mcp.test.mjs) スライス25〜26、43〜44、49〜106、[#289](https://github.com/git-ksk/safety-kit-jp/pull/289)。 | 確認済み（合成） | PNG形式の追加列挙はここで終了。鮮度は次行。 |
+| ハザード `hazard` / `get_hazard`：タイル鮮度の公開結果 | [core](packages/core/test/hazard.test.mjs) はキャッシュヒットで初回取得時刻を保つこと、未来日付の拒否、TTL到達時の再取得を確認。CLI/MCPの既存表面試験では、取得時刻・キャッシュ有無と期限切れ後の失敗時の表示を固定していない。 | 残件 R1（外部待ちなし） | CLIの一回の照会で人向け表示に実取得時刻、JSONに実取得時刻と未キャッシュの印が出ることを確認する。MCPの同一プロセスで、初回取得→キャッシュヒット→TTL到達で再取得失敗を模擬し、両表現でヒット時は元の取得時刻を保持、失敗時は古い判定を新しい成功として返さないことを確認する。CLIの別プロセス間のキャッシュ共有は契約外。 |
+| 実配信・実サービスでの外部証跡 | 過去アラートの実配信CSV、標高・J-SHISの実サービスで必須部分が欠ける応答、タイルの実通信切断と形式差の実例は上記合成試験で代用しない。スライス27〜30、49、77〜106。 | 保留 | 日時・配信版を確認できる過去アラートの原CSV、部分欠落や切断の元応答と再現条件、または実配信タイルの入力が得られた場合に、該当経路だけを確認する。 |
+| PWA、watcher、データ更新、非対応の資料・形式 | PWAの更新・端末保存、watcherの通知・再送、`update-data` と週次照合はCLI/MCPに共通する読み取り照会ではない。非対応資料やPNG形式の全面対応も現行公開契約ではない。 | 対象外 | PWAはQ-03、通知・実通知はQ-06と既存受入、同梱版と照合の鮮度はQ-04と既存受入で管理。公開範囲は変えない。 |
+
+**終了**：今回の棚卸しと、具体的な根拠のないPNGチャンク・形式の追加列挙は終了。これはQ-05全体の受入完了ではない。表の有限残件は、列挙した入出力を独立に確認し、必要な場合だけ修正と回帰試験を追加して閉じる。外部証跡が必要な行は保留のまま残し、合格扱いにしない。
+
+**再開**：PNGの追加調査は、再現する不具合、既存仕様との具体的な不一致や回帰、影響を確かめられる実配信例など、新しい根拠がある場合に限る。対象・失敗条件・正常対照を先に決め、形式候補だけの追加はしない。Q-04はQ-05の全受入・外部証跡を待たず着手できる。着手できる改善の順序は上記の **Q-04 → Q-03 → Q-06** を維持する。
+
 ### Q-09 今回の監査範囲と終了条件
 
 対象は #228／#229 反映後の `893d02a` にある既存機能・既存入出力。両PRのマージは今回の監査全体の完了を意味しない。下表の5区分を今回の点検範囲とし、フィールドやUnicode区分の追加列挙を目的にしない。スライス1〜100の履歴は下のQ-09行に残す。
