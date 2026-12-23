@@ -1142,6 +1142,41 @@ test("hazard CLI keeps partial-unknown layers visible in human and JSON (Q-05 sl
   assert.ok(report.source.retrievedAt);
 });
 
+test("hazard CLI shows actual tile fetch time and uncached mark (Q-05 R1)", () => {
+  const fixture = join(here, "fixtures", "hazard-timed-fetch.mjs");
+  // Input schedule is fixed by URL by the mock, not inferred from the
+  // resulting rows, wall clock or JSON's claimed source time.
+  const expected = [
+    { layer: "flood-l2", label: "洪水浸水想定区域（想定最大規模）", stamp: "2026-12-11T01:30:00.123Z" },
+    { layer: "tsunami", label: "津波浸水想定", stamp: "2026-12-11T01:30:01.456Z" },
+    { layer: "storm-surge-l2", label: "高潮浸水想定区域", stamp: "2026-12-11T01:30:02.789Z" },
+  ];
+  const text = run(["hazard", ...YOKOHAMA], { preloads: [fixture] });
+  assert.equal(text.status, 0, text.stderr);
+  const rows = text.stdout.split("\n").filter((line) => line.includes("[タイル取得: "));
+  assert.equal(rows.length, 3);
+  for (const { label, stamp } of expected) {
+    const row = rows.find((line) => line.startsWith("- " + label + ": "));
+    assert.ok(row, label);
+    assert.ok(row.endsWith(" [タイル取得: " + stamp + "]"), label + " fetch stamp: " + row);
+  }
+  assert.ok(!text.stdout.includes("（キャッシュ）"));
+  assert.ok(!text.stdout.includes("2026-12-11T01:30:03.999Z"), "display clock is not fetch time");
+
+  const json = run(["hazard", ...YOKOHAMA, "--json"], { preloads: [fixture] });
+  assert.equal(json.status, 0, json.stderr);
+  const report = JSON.parse(json.stdout);
+  assert.equal(report.ok, true);
+  assert.equal(report.data.layers.length, 3);
+  for (const { layer, stamp } of expected) {
+    const actual = report.data.layers.find((item) => item.layer === layer);
+    assert.ok(actual, layer);
+    assert.equal(actual.tileFetchedAt, stamp, layer + " fetch stamp");
+    assert.equal(actual.tileFromCache, false, layer);
+  }
+  assert.equal(report.source.retrievedAt, "2026-12-11T01:30:00.123Z");
+});
+
 test("hazard --layers/--zoom fetch only the requested tiles, deduplicated", () => {
   const r = run(
     ["hazard", ...YOKOHAMA, "--layers", "flood-l2, tsunami, flood-l2", "--zoom", "14"],

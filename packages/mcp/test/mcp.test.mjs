@@ -4296,3 +4296,11 @@ test("final IDAT padding on every requested tile preserves MCP success (Q-05 sli
   assert.deepEqual(result, control.result);
   assertIdatTrailingControls(control.tileResponses, padded.tileResponses);
 });
+
+test("get_hazard default wiring preserves cache time and rejects expired results (Q-05 R1)", () => {
+  const fixture = fileURLToPath(new URL("./fixtures/hazard-freshness-subprocess.mjs", import.meta.url));
+  const child = spawnSync(process.execPath, [fixture], { encoding: "utf8", timeout: 30_000 });
+  assert.ifError(child.error);
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal(child.stdout, "default MCP hazard freshness verified\n");
+});
