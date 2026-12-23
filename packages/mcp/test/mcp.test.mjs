@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { fetchHeatAlertArchive, fetchWbgtObservationMonth, getHazardAt, getQuakes, getRiverFloodForecasts, getElevation, getSeismicHazard, geocodeAddress, getShortHeavyRainBulletins, getTornadoBulletins, getTsunami, getVolcanoObservations, getWarnings } from "@safety-kit-jp/core";
 import { archiveRetrievedAt, assertHistoricalHeatAlertSnapshot, heatAlertArchiveCases, syntheticHeatAlertArchive } from "../../core/test/fixtures/heat-alert-archive-synthetic.mjs";
-import { assertBadFilterControls, assertBadPaletteIndexControls, assertBadPlteControls, assertHazardTileReceipts, assertPrivateChunkControls, assertPrivateChunkSuccess, assertTrnsTileControls, hazardTileMockResponse, hazardTileReceipt } from "../../core/test/fixtures/hazard-tiles-synthetic.mjs";
+import { assertBadFilterControls, assertBadPaletteIndexControls, assertBadPlteControls, assertHazardTileReceipts, assertIdatTrailingControls, assertPrivateChunkControls, assertPrivateChunkSuccess, assertTrnsTileControls, hazardTileMockResponse, hazardTileReceipt } from "../../core/test/fixtures/hazard-tiles-synthetic.mjs";
 import { WARNING_FEED_XML, warningBulletinFixture } from "../../core/test/fixtures/warnings-synthetic.mjs";
 import { DISCLAIMER, TOOLS, handleMessage } from "../dist/index.js";
 import { encodeStdioReply, encodeStdioFrameReply, readStdioFrames, MAX_STDIO_FRAME_BYTES } from "../dist/stdio.js";
@@ -4192,3 +4192,73 @@ for (const sample of heatAlertArchiveCases) {
     assert.equal(matchesOutputSchema(schema, out), true);
   });
 }
+
+test("idat-trailing hazard tile stays partial-unknown in both representations (Q-05 slice 104)", async (t) => {
+  // Success means: a flood tile whose IDAT carries one byte after
+  // the zlib stream's end is that layer's explicit unknown
+  // (error) from the real core reader -- never judged from its
+  // intact scanlines and never colored/not-colored in either MCP
+  // representation -- while judged layers stay judged.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(source.retrievedAt) });
+  let id = 290;
+  const call = async (idatTrailing) => {
+    const requests = [];
+    const tileResponses = [];
+    const res = JSON.parse(await encodeStdioReply(
+      JSON.stringify(req(id++, "tools/call", {
+        name: "get_hazard",
+        arguments: { lat: 35.4657, lon: 139.6223 },
+      })),
+      (msg) => handleMessage(msg, {
+        ...deps,
+        getHazardAt: (options) => getHazardAt({
+          ...options,
+          tileCache: false,
+          fetchFn: async (url, init) => {
+            requests.push({ url: String(url), method: init?.method ?? "GET", redirect: init?.redirect });
+            const response = hazardTileMockResponse(url, idatTrailing
+              ? { idatTrailingFlood: true }
+              : {});
+            const receipt = await hazardTileReceipt(url, response);
+            if (receipt) tileResponses.push(receipt);
+            return response;
+          },
+        }),
+      }),
+    ));
+    assert.deepEqual(requests, downstreamOutageUrls.hazard
+      .map((url) => ({ url, method: "GET", redirect: "error" })));
+    assertHazardTileReceipts(tileResponses, [idatTrailing ? "idat-trailing" : 256, 256]);
+    return { result: res.result, tileResponses };
+  };
+
+  const bad = await call(true);
+  const { result } = bad;
+  assert.equal(result.isError, false);
+  const out = result.structuredContent;
+  assert.deepEqual(JSON.parse(result.content[0].text), out);
+  assert.equal(out.ok, true);
+  assert.equal(out.data.summary.partialUnknown, true);
+  assert.deepEqual(out.data.summary.unknownLayers, ["flood-l2", "storm-surge-l2"]);
+  assert.deepEqual(out.data.summary.judgedLayers, ["tsunami"]);
+  const byLayer = Object.fromEntries(out.data.layers.map((l) => [l.layer, l]));
+  assert.equal(byLayer["flood-l2"].status, "error");
+  assert.equal(byLayer["flood-l2"].error,
+    "PNG IDAT has 1 trailing byte(s) after zlib stream");
+  assert.equal(Object.hasOwn(byLayer["flood-l2"], "rgba"), false);
+  assert.equal(byLayer.tsunami.status, "not-colored");
+  assert.equal(byLayer["storm-surge-l2"].status, "no-tile");
+  assert.match(out.data.disclaimer, /安全を意味しません/);
+  assert.match(out.source.name, /ハザードマップポータルサイト/);
+  assert.equal(out.source.retrievedAt, source.retrievedAt);
+  assert.ok(out.disclaimer.includes("公式の緊急速報"));
+
+  // Counterexample control: the intact tile judges flood colored
+  // again -- only the trailing IDAT byte broke it, and the
+  // received IDAT differs only by that byte.
+  const repaired = await call(false);
+  assert.equal(repaired.result.isError, false);
+  assert.deepEqual(JSON.parse(repaired.result.content[0].text), repaired.result.structuredContent);
+  assertPrivateChunkSuccess(repaired.result.structuredContent, false);
+  assertIdatTrailingControls(repaired.tileResponses, bad.tileResponses);
+});
