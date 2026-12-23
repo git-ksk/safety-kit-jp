@@ -4275,3 +4275,59 @@ test("bad-palette-index hazard tile after geocode stays partial-unknown (Q-05 sl
   assertBadPaletteIndexControls(repaired.tileResponses,
     human.tileResponses, json.tileResponses);
 });
+
+test("every requested hazard tile bad-palette-index fails closed after geocode (Q-05 slice 100)", () => {
+  // Success means: when every requested layer's one-entry palette
+  // tile carries a final-pixel index with no PLTE entry, the command
+  // is an explicit failure -- not a partial-unknown success and
+  // never an all-clear -- while the successful geocode Result stays
+  // attached separately in JSON.
+  const address = "神奈川県横浜市西区高島二丁目16番";
+  const geocodeUrl = `https://geocode.csis.u-tokyo.ac.jp/cgi-bin/simple_geocode.cgi?addr=${encodeURIComponent(address)}&charset=UTF8`;
+  const args = ["hazard", "--address", address, "--layers", "flood-l2,tsunami"];
+  const expectedRequests = [geocodeUrl, ...downstreamOutageUrls.hazard.slice(0, 2)]
+    .map((url) => ({ method: "GET", url, redirect: "error" }));
+  const human = run(args, { scenario: "hazard-tiles-bad-palette-index", inspectTiles: true });
+  assert.equal(human.status, 1, human.stdout);
+  assert.deepEqual(human.requests, expectedRequests);
+  assertHazardTileReceipts(human.tileResponses, ["bad-palette-index", "bad-palette-index"]);
+  assert.match(human.stderr, /エラー \(network\): all hazard layers failed/);
+  assert.match(human.stderr, /flood-l2: palette index 1 out of range/);
+  assert.match(human.stderr, /tsunami: palette index 1 out of range/);
+  assert.doesNotMatch(human.stdout, /着色あり|着色なし/);
+  assert.match(human.stderr, /出典: ハザードマップポータルサイト/);
+
+  const json = run([...args, "--json"], { scenario: "hazard-tiles-bad-palette-index", inspectTiles: true });
+  assert.equal(json.status, 1, json.stdout);
+  assert.deepEqual(json.requests, expectedRequests);
+  assertHazardTileReceipts(json.tileResponses, ["bad-palette-index", "bad-palette-index"]);
+  const out = parseJsonRun(json);
+  assert.equal(out.ok, false);
+  assert.equal(Object.hasOwn(out, "data"), false);
+  assert.equal(out.error.kind, "network");
+  assert.equal(out.error.message,
+    "all hazard layers failed: flood-l2: palette index 1 out of range; tsunami: palette index 1 out of range");
+  assert.match(out.source.name, /ハザードマップポータルサイト/);
+  assert.equal(out.geocode.ok, true);
+  assert.equal(out.geocode.data.selection.candidate.lat, 35.4657);
+  assert.match(out.disclaimer, /公式の緊急速報/);
+
+  // Counterexample control: the same requested layers with intact
+  // one-entry palette tiles succeed and judge both -- only the
+  // final-pixel indices failed it, and the inflated bytes differ
+  // only there.
+  const repaired = run([...args, "--json"], { scenario: "hazard-tiles-palette", inspectTiles: true });
+  assert.equal(repaired.status, 0, repaired.stderr);
+  assert.deepEqual(repaired.requests, expectedRequests);
+  assertHazardTileReceipts(repaired.tileResponses, ["palette", "palette"]);
+  const repairedOut = parseJsonRun(repaired);
+  assert.deepEqual(repairedOut.data.summary.unknownLayers, []);
+  assert.deepEqual(
+    [...repairedOut.data.summary.judgedLayers].sort(),
+    ["flood-l2", "tsunami"],
+  );
+  assert.deepEqual(Object.fromEntries(repairedOut.data.layers.map((l) => [l.layer, l.status])),
+    { "flood-l2": "colored", tsunami: "not-colored" });
+  assertBadPaletteIndexControls(repaired.tileResponses,
+    human.tileResponses, json.tileResponses);
+});
