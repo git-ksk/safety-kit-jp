@@ -502,6 +502,10 @@ test("activate cleanup failure neither blocks claim nor deletes shell or saved d
   ]) {
     const sw = boot(network, options);
     sw.entries("safety-kit-jp-shell-v49").set(scope, new Response("old shell"));
+    // Caches from a newer version (deployment rolled back to this
+    // one) must survive cleanup: they may hold the only saved data.
+    sw.entries("safety-kit-jp-shell-v9999").set(scope, new Response("newer shell"));
+    sw.entries("safety-kit-jp-data-v9999").set(saved, new Response('{"newer":true}'));
     sw.entries("other-app-cache").set(scope, new Response("not ours"));
     sw.entries(DATA_CACHE).set(saved, new Response('{"saved":true}'));
     await sw.event("install");
@@ -515,12 +519,28 @@ test("activate cleanup failure neither blocks claim nor deletes shell or saved d
       "const good = true;");
     assert.equal(await sw.entries(DATA_CACHE).get(saved).clone().text(), '{"saved":true}');
     assert.ok(sw.storage.has("other-app-cache"));
+    assert.ok(sw.storage.has("safety-kit-jp-shell-v9999"));
+    assert.equal(
+      await sw.entries("safety-kit-jp-data-v9999").get(saved).clone().text(),
+      '{"newer":true}');
     if (options.failDelete) {
       // The stale cache that could not be deleted is left for the
       // next activation, not reported as cleaned up.
       assert.ok(sw.storage.has("safety-kit-jp-shell-v49"));
     }
   }
+  // Success path unchanged: an older stale shell is still cleaned
+  // up, while the newer version's caches are kept (Q-03 slice 13).
+  const sw = boot(network);
+  sw.entries("safety-kit-jp-shell-v49").set(scope, new Response("old shell"));
+  sw.entries("safety-kit-jp-shell-v9999").set(scope, new Response("newer shell"));
+  sw.entries(DATA_CACHE).set(saved, new Response('{"saved":true}'));
+  await sw.event("install");
+  await sw.event("activate");
+  assert.equal(sw.claimed(), 1);
+  assert.ok(!sw.storage.has("safety-kit-jp-shell-v49"));
+  assert.ok(sw.storage.has("safety-kit-jp-shell-v9999"));
+  assert.equal(await sw.entries(DATA_CACHE).get(saved).clone().text(), '{"saved":true}');
 });
 
 test("cache read failure falls back to network online and never masks the network error offline", async () => {

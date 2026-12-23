@@ -1299,7 +1299,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v84";
+export const SHELL_CACHE = "safety-kit-jp-shell-v85";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create
@@ -1590,13 +1590,33 @@ export function isOwnCacheName(name) {
 }
 
 /**
+ * A shell/data cache belonging to a NEWER version of this app than
+ * the running one (e.g. left behind when a deployment is rolled
+ * back to this version). Cleanup must never delete it: it may hold
+ * the only saved prefecture data or the shell a re-upgrade needs.
+ * Mirror isNewerOwnCacheName in service-worker.js.
+ */
+export function isNewerOwnCacheName(name) {
+  if (typeof name !== "string") return false;
+  const match = /^safety-kit-jp-(shell|data)-v(\d+)$/.exec(name);
+  if (!match) return false;
+  const current = match[1] === "shell" ? SHELL_CACHE : DATA_CACHE;
+  const currentVersion = Number(/-v(\d+)$/.exec(current)[1]);
+  return Number(match[2]) > currentVersion;
+}
+
+/**
  * Cache names that activation cleanup may delete: this app's own
- * (prefix-matched) caches other than the current shell/data caches.
- * Other apps' caches on the same origin are never returned.
+ * (prefix-matched) caches other than the current shell/data caches
+ * and any newer version's caches. Other apps' caches on the same
+ * origin are never returned.
  */
 export function staleOwnCacheNames(names, keep = [SHELL_CACHE, DATA_CACHE]) {
   if (!Array.isArray(names)) return [];
-  return names.filter((name) => isOwnCacheName(name) && !keep.includes(name));
+  return names.filter(
+    (name) =>
+      isOwnCacheName(name) && !keep.includes(name) && !isNewerOwnCacheName(name),
+  );
 }
 
 /**

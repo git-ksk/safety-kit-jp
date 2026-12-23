@@ -629,6 +629,8 @@ test("cache cleanup is scoped to this app's prefix, never other apps", () => {
     DATA_CACHE,
     "safety-kit-jp-shell-v1", // own stale shell: deletable
     "safety-kit-jp-data-v0", // own stale data: deletable
+    "safety-kit-jp-shell-v9999", // newer version (rollback): keep
+    "safety-kit-jp-data-v9999", // newer version (rollback): keep
     "other-app-shell-v3", // another app on the same origin: keep
     "workbox-precache-v2-https://example.com/", // keep
     "safety-kit-jp", // no trailing dash: not ours by the prefix rule
@@ -650,6 +652,7 @@ test("cache cleanup is scoped to this app's prefix, never other apps", () => {
   assert.ok(activate.includes("key.startsWith(CACHE_PREFIX)"));
   assert.ok(activate.includes("key !== SHELL_CACHE"));
   assert.ok(activate.includes("key !== DATA_CACHE"));
+  assert.ok(activate.includes("!isNewerOwnCacheName(key)"));
 });
 
 test("refreshPlan contains only data, never the app shell", () => {
