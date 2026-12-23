@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { fetchHeatAlertArchive, fetchWbgtObservationMonth, getHazardAt, getQuakes, getRiverFloodForecasts, getElevation, getSeismicHazard, geocodeAddress, getShortHeavyRainBulletins, getTornadoBulletins, getTsunami, getVolcanoObservations, getWarnings } from "@safety-kit-jp/core";
+import { HazardTileCache, fetchHeatAlertArchive, fetchWbgtObservationMonth, getHazardAt, getQuakes, getRiverFloodForecasts, getElevation, getSeismicHazard, geocodeAddress, getShortHeavyRainBulletins, getTornadoBulletins, getTsunami, getVolcanoObservations, getWarnings } from "@safety-kit-jp/core";
 import { archiveRetrievedAt, assertHistoricalHeatAlertSnapshot, heatAlertArchiveCases, syntheticHeatAlertArchive } from "../../core/test/fixtures/heat-alert-archive-synthetic.mjs";
 import { assertBadFilterControls, assertBadPaletteIndexControls, assertBadPlteControls, assertHazardTileReceipts, assertIdatTrailingControls, assertPrivateChunkControls, assertPrivateChunkSuccess, assertTrnsTileControls, hazardTileMockResponse, hazardTileReceipt } from "../../core/test/fixtures/hazard-tiles-synthetic.mjs";
 import { WARNING_FEED_XML, warningBulletinFixture } from "../../core/test/fixtures/warnings-synthetic.mjs";
@@ -4295,4 +4295,88 @@ test("final IDAT padding on every requested tile preserves MCP success (Q-05 sli
   const control = await call(false);
   assert.deepEqual(result, control.result);
   assertIdatTrailingControls(control.tileResponses, padded.tileResponses);
+});
+
+test("get_hazard tile freshness: cache hit keeps fetch time, TTL refetch failure is not stale success (Q-05 R1)", async (t) => {
+  // Success means: in one MCP process sharing one tile cache, the
+  // first call fetches (tileFromCache: false, tileFetchedAt = fetch
+  // instant), a hit before TTL does not refetch and keeps the
+  // original tileFetchedAt / source.retrievedAt in both
+  // representations, and at TTL expiry a failing refetch is an
+  // explicit tool error -- the stale judgment is never returned as
+  // a fresh success. Counterexample: a hit restamped to call time,
+  // or the expired entry replayed after the outage, breaks exactly
+  // that condition.
+  const t0 = Date.parse(source.retrievedAt);
+  let now = t0;
+  t.mock.timers.enable({ apis: ["Date"], now: t0 });
+  const cache = new HazardTileCache({ ttlMs: 60_000, now: () => now });
+  let fetches = 0;
+  let outage = false;
+  let id = 200;
+  const call = async () => {
+    const res = JSON.parse(await encodeStdioReply(
+      JSON.stringify(req(id++, "tools/call", {
+        name: "get_hazard",
+        arguments: {
+          lat: 35.4657, lon: 139.6223, layers: ["flood-l2", "tsunami"],
+        },
+      })),
+      (msg) => handleMessage(msg, {
+        ...deps,
+        getHazardAt: (options) => getHazardAt({
+          ...options,
+          tileCache: cache,
+          fetchFn: async (url, init) => {
+            assert.equal(init.redirect, "error");
+            fetches++;
+            if (outage) return new Response("err", { status: 503 });
+            return hazardTileMockResponse(url);
+          },
+        }),
+      }),
+    ));
+    assert.deepEqual(
+      JSON.parse(res.result.content[0].text),
+      res.result.structuredContent,
+    );
+    return res.result;
+  };
+
+  const first = await call();
+  assert.equal(first.isError, false);
+  assert.equal(fetches, 2);
+  for (const layer of first.structuredContent.data.layers) {
+    assert.equal(layer.tileFromCache, false, layer.layer);
+    assert.equal(layer.tileFetchedAt, source.retrievedAt, layer.layer);
+  }
+  assert.equal(first.structuredContent.source.retrievedAt, source.retrievedAt);
+
+  now = t0 + 30_000;
+  t.mock.timers.setTime(now);
+  const hit = await call();
+  assert.equal(hit.isError, false);
+  assert.equal(fetches, 2);
+  for (const layer of hit.structuredContent.data.layers) {
+    assert.equal(layer.tileFromCache, true, layer.layer);
+    assert.equal(layer.tileFetchedAt, source.retrievedAt, layer.layer);
+  }
+  assert.equal(hit.structuredContent.source.retrievedAt, source.retrievedAt);
+  assert.deepEqual(
+    Object.fromEntries(hit.structuredContent.data.layers.map((l) => [l.layer, l.status])),
+    { "flood-l2": "colored", tsunami: "not-colored" },
+  );
+
+  now = t0 + 60_000;
+  t.mock.timers.setTime(now);
+  outage = true;
+  const expired = await call();
+  assert.equal(fetches, 4);
+  assert.equal(expired.isError, true);
+  const out = expired.structuredContent;
+  assert.equal(out.ok, false);
+  assert.equal(Object.hasOwn(out, "data"), false);
+  assert.equal(out.error.kind, "network");
+  assert.match(out.error.message, /^all hazard layers failed: /);
+  assert.ok(!expired.content[0].text.includes("colored"));
 });
