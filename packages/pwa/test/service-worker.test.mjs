@@ -1056,3 +1056,53 @@ test("data cache disappearance keeps the shell, fails data honestly, and stores 
   assert.ok(!storage.has(DATA_CACHE));
   assert.ok(storage.has(SHELL_CACHE));
 });
+
+test("partial data entry loss keeps other prefectures and never rewrites the missing one (Q-03 slice 12)", async () => {
+  // Partial eviction: one saved prefecture entry disappears while
+  // the manifest, another prefecture and the shell survive. The
+  // survivors must keep serving offline, the missing prefecture
+  // must fail honestly offline, and an ordinary online fetch must
+  // not silently re-save it -- re-preparation is the page's
+  // explicit step, so a half-evicted cache is never reported or
+  // treated as fully saved again by the worker alone.
+  const networkError = new Error("network offline");
+  const keptUrl = absolute("data/14.json");
+  const lostUrl = absolute("data/v2/13.json");
+  const manifestUrl = absolute("data/manifest.json");
+  const get = (sw, url) => sw.event("fetch", { request: new Request(url) });
+
+  const installed = boot(async (url) => shellResponse(url, null));
+  await installed.event("install");
+  installed.entries(DATA_CACHE).set(keptUrl, new Response('{"prefecture":14}'));
+  installed.entries(DATA_CACHE).set(lostUrl, new Response('{"prefecture":13}'));
+  installed.entries(DATA_CACHE).set(manifestUrl, new Response('{"manifest":true}'));
+  const storage = installed.storage;
+
+  storage.get(DATA_CACHE).delete(lostUrl);
+
+  let fetches = 0;
+  const offline = () => boot(async () => { fetches++; throw networkError; }, { storage });
+  assert.equal(await (await get(offline(), absolute("app.js"))).text(), "const good = true;");
+  assert.equal(await (await get(offline(), keptUrl)).text(), '{"prefecture":14}');
+  assert.equal(await (await get(offline(), manifestUrl)).text(), '{"manifest":true}');
+  assert.equal(fetches, 0);
+  await assert.rejects(get(offline(), lostUrl), (error) => error === networkError);
+  assert.ok(!storage.get(DATA_CACHE).has(lostUrl));
+
+  const online = boot(
+    async () => new Response('{"prefecture":13,"fresh":true}', {
+      headers: { "Content-Type": "application/json" },
+    }),
+    { storage },
+  );
+  assert.equal(
+    await (await get(online, lostUrl)).text(),
+    '{"prefecture":13,"fresh":true}',
+  );
+  assert.deepEqual(online.writes, []);
+  assert.ok(!storage.get(DATA_CACHE).has(lostUrl));
+  assert.equal(
+    await storage.get(DATA_CACHE).get(keptUrl).clone().text(),
+    '{"prefecture":14}',
+  );
+});
