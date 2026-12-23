@@ -1299,7 +1299,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v83";
+export const SHELL_CACHE = "safety-kit-jp-shell-v84";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create
@@ -1425,11 +1425,30 @@ export const SHELL_FILES = [
 // the worker would refuse to serve for size is not "saved" here.
 const MAX_SHELL_FILE_BYTES = 4 * 1024 * 1024;
 
-// Mirror the metadata gate in serveShell (service-worker.js).
+// Mirror the metadata gate in serveShell (service-worker.js),
+// including the Content-Type install accepts for each shell file:
+// a plausible body under a wrong or missing type is not "saved".
 // General data fetches have different status and type contracts.
-function isUsableSavedShellResponse(cached) {
-  return cached.status === 200 && cached.ok === true &&
-    cached.redirected === false && ["basic", "default"].includes(cached.type);
+function isUsableSavedShellResponse(cached, file) {
+  if (cached.status !== 200 || cached.ok !== true ||
+      cached.redirected !== false || !["basic", "default"].includes(cached.type)) {
+    return false;
+  }
+  let contentType;
+  try {
+    contentType = cached.headers?.get?.("content-type");
+  } catch {
+    return false;
+  }
+  const mime = typeof contentType === "string"
+    ? contentType.split(";")[0].trim().toLowerCase() : "";
+  const expected = file.endsWith(".js") ? /^(?:text|application)\/(?:java|ecma)script$/
+    : file.endsWith(".css") ? /^text\/css$/
+    : file.endsWith(".webmanifest") ? /^application\/(?:manifest\+json|json)$/
+    : file.endsWith(".svg") ? /^image\/svg\+xml$/
+    : file.endsWith(".png") ? /^image\/png$/
+    : /^text\/html$/;
+  return expected.test(mime);
 }
 
 /**
@@ -1465,8 +1484,8 @@ function isValidSavedShellBody(file, bytes) {
  * prefecture-data cache: saved data alone does not mean the app
  * itself can reopen offline, and vice versa. Never opens (creates)
  * a cache and never fetches. "saved" only means every shell file
- * was found in the current shell cache, with the status and
- * provenance the worker requires and a body readable to the end
+ * was found in the current shell cache, with the status,
+ * provenance and Content-Type the worker requires and a body readable to the end
  * (bounded) that passes the same structural checks; it is not a guarantee
  * that the browser will reopen the app offline (service-worker
  * control and storage eviction are outside this check), so
@@ -1486,7 +1505,7 @@ export async function readAppShellStorage(cacheStorage) {
     for (const file of SHELL_FILES) {
       const cached = await cacheStorage.match(file, { cacheName: SHELL_CACHE });
       if (!cached) { missing.push(file); continue; }
-      if (!isUsableSavedShellResponse(cached)) {
+      if (!isUsableSavedShellResponse(cached, file)) {
         cancelUnreadBody(cached);
         return { state: "unknown", present, total, missing: [] };
       }

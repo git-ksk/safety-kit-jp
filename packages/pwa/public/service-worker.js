@@ -9,7 +9,7 @@
 const CACHE_PREFIX = "safety-kit-jp-";
 // Every changed shell needs a new version. An older worker may still
 // be serving the cache for its own version during install.
-const SHELL_CACHE = "safety-kit-jp-shell-v83";
+const SHELL_CACHE = "safety-kit-jp-shell-v84";
 const DATA_CACHE = "safety-kit-jp-data-v1";
 
 const SHELL_FILES = [
@@ -218,20 +218,38 @@ function validateShellBody(pathname, bytes) {
   }
 }
 
-/** Check before storing any part of the new version. */
-async function readShell(url) {
-  const response = await fetch(url, { cache: "no-store", redirect: "error" });
-  const pathname = new URL(url).pathname;
-  const contentType = response.headers.get("content-type");
-  const mime = contentType?.split(";")[0].trim().toLowerCase();
-  const expected = pathname.endsWith(".js") ? /^(?:text|application)\/(?:java|ecma)script$/
+// The Content-Type install accepts for each shell file. A saved
+// entry can only exist if install stored it, so serving requires
+// the same type: a plausible body under a wrong or missing type
+// (e.g. a hosting error page's text/html on app.js) is a miss.
+// Mirror expectedShellMime in logic.js.
+function expectedShellMime(pathname) {
+  return pathname.endsWith(".js") ? /^(?:text|application)\/(?:java|ecma)script$/
     : pathname.endsWith(".css") ? /^text\/css$/
     : pathname.endsWith(".webmanifest") ? /^application\/(?:manifest\+json|json)$/
     : pathname.endsWith(".svg") ? /^image\/svg\+xml$/
     : pathname.endsWith(".png") ? /^image\/png$/
     : /^text\/html$/;
+}
+
+function hasExpectedShellMime(response, pathname) {
+  let contentType;
+  try {
+    contentType = response.headers?.get?.("content-type");
+  } catch {
+    return false;
+  }
+  const mime = typeof contentType === "string"
+    ? contentType.split(";")[0].trim().toLowerCase() : "";
+  return expectedShellMime(pathname).test(mime);
+}
+
+/** Check before storing any part of the new version. */
+async function readShell(url) {
+  const response = await fetch(url, { cache: "no-store", redirect: "error" });
+  const pathname = new URL(url).pathname;
   if (response.status !== 200 || response.ok !== true || response.redirected ||
-      response.type !== "basic" || !expected.test(mime ?? "")) {
+      response.type !== "basic" || !hasExpectedShellMime(response, pathname)) {
     cancelUnreadBody(response);
     throw new Error("Invalid app shell response: " + pathname);
   }
@@ -330,12 +348,13 @@ async function serveShell(url) {
       // response from its bytes would erase the redirect/status
       // evidence. The entry is left in place.
       // Mirror isUsableSavedShellResponse in logic.js.
+      const pathname = new URL(url).pathname;
       if (cached.status !== 200 || cached.ok !== true ||
-          cached.redirected !== false || !["basic", "default"].includes(cached.type)) {
+          cached.redirected !== false || !["basic", "default"].includes(cached.type) ||
+          !hasExpectedShellMime(cached, pathname)) {
         cancelUnreadBody(cached);
         throw new Error("Invalid saved app shell response");
       }
-      const pathname = new URL(url).pathname;
       const bytes = await readBoundedShellBytes(cached, pathname);
       validateShellBody(pathname, bytes);
       return responseFromBytes(cached, bytes);
