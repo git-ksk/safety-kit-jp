@@ -4332,49 +4332,36 @@ test("every requested hazard tile bad-palette-index fails closed after geocode (
     human.tileResponses, json.tileResponses);
 });
 
-test("idat-trailing hazard tile after geocode stays partial-unknown (Q-05 slice 103)", () => {
-  // Success means: a flood tile whose IDAT carries one byte after
-  // the zlib stream's end is that layer's explicit unknown
-  // (error), never judged from its intact scanlines, while judged
-  // layers stay judged and the successful geocode Result stays
-  // attached in JSON.
+test("final IDAT padding preserves CLI classification after geocode (Q-05 slice 103)", () => {
+  // Only the independent storm-surge 404 remains unknown. Both judged
+  // layers and the geocode Result must match the unpadded control.
+  const env = { SKJ_CLI_TEST_NOW: "2026-12-11T01:30:00.000Z" };
   const address = "神奈川県横浜市西区高島二丁目16番";
   const geocodeUrl = `https://geocode.csis.u-tokyo.ac.jp/cgi-bin/simple_geocode.cgi?addr=${encodeURIComponent(address)}&charset=UTF8`;
   const expectedRequests = [geocodeUrl, ...downstreamOutageUrls.hazard]
     .map((url) => ({ method: "GET", url, redirect: "error" }));
   const human = run(["hazard", "--address", address], {
-    scenario: "hazard-tile-idat-trailing", inspectTiles: true,
+    scenario: "hazard-tile-idat-trailing", inspectTiles: true, env,
   });
   assert.equal(human.status, 0, human.stderr);
   assert.deepEqual(human.requests, expectedRequests);
   assertHazardTileReceipts(human.tileResponses, ["idat-trailing", 256]);
   assert.match(
     human.stdout,
-    /一部レイヤーは判定できませんでした（不明であり、安全を意味しません）: 洪水浸水想定区域（想定最大規模）、高潮浸水想定区域/,
+    /一部レイヤーは判定できませんでした（不明であり、安全を意味しません）: 高潮浸水想定区域/,
   );
-  assert.match(human.stdout, /洪水浸水想定区域（想定最大規模）: 取得エラー（不明・安全を意味しません）/);
-  assert.doesNotMatch(human.stdout, /洪水浸水想定区域（想定最大規模）: 着色/);
+  assert.match(human.stdout, /洪水浸水想定区域（想定最大規模）: 着色あり/);
   assert.match(human.stdout, /津波浸水想定: 着色なし（安全を意味しません）/);
   assert.match(human.stdout, /出典: ハザードマップポータルサイト/);
 
   const json = run(["hazard", "--address", address, "--json"], {
-    scenario: "hazard-tile-idat-trailing", inspectTiles: true,
+    scenario: "hazard-tile-idat-trailing", inspectTiles: true, env,
   });
   assert.equal(json.status, 0, json.stderr);
   assert.deepEqual(json.requests, expectedRequests);
   assertHazardTileReceipts(json.tileResponses, ["idat-trailing", 256]);
   const out = parseJsonRun(json);
-  assert.equal(out.ok, true);
-  assert.equal(out.data.summary.partialUnknown, true);
-  assert.deepEqual(out.data.summary.unknownLayers, ["flood-l2", "storm-surge-l2"]);
-  assert.deepEqual(out.data.summary.judgedLayers, ["tsunami"]);
-  const byLayer = Object.fromEntries(out.data.layers.map((l) => [l.layer, l]));
-  assert.equal(byLayer["flood-l2"].status, "error");
-  assert.equal(byLayer["flood-l2"].error,
-    "PNG IDAT has 1 trailing byte(s) after zlib stream");
-  assert.equal(Object.hasOwn(byLayer["flood-l2"], "rgba"), false);
-  assert.equal(byLayer.tsunami.status, "not-colored");
-  assert.equal(byLayer["storm-surge-l2"].status, "no-tile");
+  assertPrivateChunkSuccess(out, false);
   assert.match(out.data.disclaimer, /安全を意味しません/);
   assert.match(out.source.name, /ハザードマップポータルサイト/);
   assert.equal(out.geocode.ok, true);
@@ -4382,71 +4369,48 @@ test("idat-trailing hazard tile after geocode stays partial-unknown (Q-05 slice 
   assert.equal(out.geocode.data.selection.candidate.lon, 139.6223);
   assert.match(out.disclaimer, /公式の緊急速報/);
 
-  // Counterexample control: the same address with the intact tile
-  // judges flood colored again -- only the trailing IDAT byte
-  // broke it, and the received IDAT differs only by that byte.
-  const repaired = run(["hazard", "--address", address, "--json"], { scenario: "hazard-tiles-complete", inspectTiles: true });
-  assert.equal(repaired.status, 0, repaired.stderr);
-  assert.deepEqual(repaired.requests, expectedRequests);
-  assertHazardTileReceipts(repaired.tileResponses, [256, 256]);
-  assertPrivateChunkSuccess(parseJsonRun(repaired), false);
-  assertIdatTrailingControls(repaired.tileResponses,
+  const control = run(["hazard", "--address", address, "--json"], { scenario: "hazard-tiles-complete", inspectTiles: true, env });
+  assert.equal(control.status, 0, control.stderr);
+  assert.deepEqual(control.requests, expectedRequests);
+  assertHazardTileReceipts(control.tileResponses, [256, 256]);
+  assert.deepEqual(out, parseJsonRun(control));
+  assertIdatTrailingControls(control.tileResponses,
     human.tileResponses, json.tileResponses);
 });
 
-test("every requested hazard tile idat-trailing fails closed after geocode (Q-05 slice 105)", () => {
-  // Success means: when every requested layer's tile carries a
-  // byte after its IDAT zlib stream's end, the command is an
-  // explicit failure -- not a partial-unknown success and never
-  // an all-clear -- while the successful geocode Result stays
-  // attached separately in JSON.
+test("final IDAT padding on every requested tile preserves CLI success (Q-05 slice 105)", () => {
+  // Both layers can be judged: zero or nonzero padding after the
+  // stream does not cause an unknown layer or a command failure.
+  const env = { SKJ_CLI_TEST_NOW: "2026-12-11T01:30:00.000Z" };
   const address = "神奈川県横浜市西区高島二丁目16番";
   const geocodeUrl = `https://geocode.csis.u-tokyo.ac.jp/cgi-bin/simple_geocode.cgi?addr=${encodeURIComponent(address)}&charset=UTF8`;
   const args = ["hazard", "--address", address, "--layers", "flood-l2,tsunami"];
   const expectedRequests = [geocodeUrl, ...downstreamOutageUrls.hazard.slice(0, 2)]
     .map((url) => ({ method: "GET", url, redirect: "error" }));
-  const human = run(args, { scenario: "hazard-tiles-idat-trailing", inspectTiles: true });
-  assert.equal(human.status, 1, human.stdout);
+  const human = run(args, { scenario: "hazard-tiles-idat-trailing", inspectTiles: true, env });
+  assert.equal(human.status, 0, human.stderr);
   assert.deepEqual(human.requests, expectedRequests);
   assertHazardTileReceipts(human.tileResponses, ["idat-trailing", "idat-trailing"]);
-  assert.match(human.stderr, /エラー \(network\): all hazard layers failed/);
-  assert.match(human.stderr,
-    /flood-l2: PNG IDAT has 1 trailing byte\(s\) after zlib stream/);
-  assert.match(human.stderr,
-    /tsunami: PNG IDAT has 1 trailing byte\(s\) after zlib stream/);
-  assert.doesNotMatch(human.stdout, /着色あり|着色なし/);
-  assert.match(human.stderr, /出典: ハザードマップポータルサイト/);
+  assert.match(human.stdout, /洪水浸水想定区域（想定最大規模）: 着色あり/);
+  assert.match(human.stdout, /津波浸水想定: 着色なし（安全を意味しません）/);
+  assert.doesNotMatch(human.stdout, /一部レイヤーは判定できませんでした/);
+  assert.match(human.stdout, /出典: ハザードマップポータルサイト/);
 
-  const json = run([...args, "--json"], { scenario: "hazard-tiles-idat-trailing", inspectTiles: true });
-  assert.equal(json.status, 1, json.stdout);
+  const json = run([...args, "--json"], { scenario: "hazard-tiles-idat-trailing", inspectTiles: true, env });
+  assert.equal(json.status, 0, json.stderr);
   assert.deepEqual(json.requests, expectedRequests);
   assertHazardTileReceipts(json.tileResponses, ["idat-trailing", "idat-trailing"]);
   const out = parseJsonRun(json);
-  assert.equal(out.ok, false);
-  assert.equal(Object.hasOwn(out, "data"), false);
-  assert.equal(out.error.kind, "network");
-  assert.equal(out.error.message,
-    "all hazard layers failed: flood-l2: PNG IDAT has 1 trailing byte(s) after zlib stream; tsunami: PNG IDAT has 1 trailing byte(s) after zlib stream");
+  assertPrivateChunkSuccess(out, true);
   assert.match(out.source.name, /ハザードマップポータルサイト/);
   assert.equal(out.geocode.ok, true);
   assert.equal(out.geocode.data.selection.candidate.lat, 35.4657);
   assert.match(out.disclaimer, /公式の緊急速報/);
 
-  // Counterexample control: the same requested layers with intact
-  // tiles succeed and judge both -- only the trailing IDAT bytes
-  // failed it, and the received IDATs differ only by those bytes.
-  const repaired = run([...args, "--json"], { scenario: "hazard-tiles-complete", inspectTiles: true });
-  assert.equal(repaired.status, 0, repaired.stderr);
-  assert.deepEqual(repaired.requests, expectedRequests);
-  assertHazardTileReceipts(repaired.tileResponses, [256, 256]);
-  const repairedOut = parseJsonRun(repaired);
-  assert.deepEqual(repairedOut.data.summary.unknownLayers, []);
-  assert.deepEqual(
-    [...repairedOut.data.summary.judgedLayers].sort(),
-    ["flood-l2", "tsunami"],
-  );
-  assert.deepEqual(Object.fromEntries(repairedOut.data.layers.map((l) => [l.layer, l.status])),
-    { "flood-l2": "colored", tsunami: "not-colored" });
-  assertIdatTrailingControls(repaired.tileResponses,
-    human.tileResponses, json.tileResponses);
+  const control = run([...args, "--json"], { scenario: "hazard-tiles-complete", inspectTiles: true, env });
+  assert.equal(control.status, 0, control.stderr);
+  assert.deepEqual(control.requests, expectedRequests);
+  assertHazardTileReceipts(control.tileResponses, [256, 256]);
+  assert.deepEqual(out, parseJsonRun(control));
+  assertIdatTrailingControls(control.tileResponses, human.tileResponses, json.tileResponses);
 });

@@ -499,10 +499,7 @@ function pngCrc32(bytes: Uint8Array, start: number, end: number): number {
  * or silently ignored). In a palette image every pixel's index must
  * reference a PLTE entry, including pixels after the requested one:
  * an out-of-range index anywhere means the tile is malformed as a
- * whole, not a trustworthy judgment from the intact part. The IDAT
- * chunks together hold exactly one zlib stream: bytes after the
- * stream's end are not silently ignored (Node's inflate would
- * otherwise skip them and read the pixel anyway).
+ * whole, not a trustworthy judgment from the intact part.
  */
 export function pngPixelAt(
   bytes: Uint8Array,
@@ -658,26 +655,15 @@ export function pngPixelAt(
   if (!Number.isSafeInteger(expectedRawLength) || expectedRawLength > 64 * 1024 * 1024) {
     return fail(`PNG dimensions too large: ${width}x${height}`);
   }
-  const idatBytes = Buffer.concat(idat.map((c) => Buffer.from(c)));
   let raw: Buffer;
-  let consumed: number;
   try {
-    // info: true also returns the zlib engine, whose bytesWritten
-    // says how much of idatBytes the stream actually consumed;
-    // @types/node does not declare that overload, hence the cast.
-    const inflated = inflateSync(idatBytes, {
+    // PNG Third Edition §11.2.3: use the first complete zlib stream
+    // and ignore bytes left unused at the end of IDAT.
+    raw = inflateSync(Buffer.concat(idat.map((c) => Buffer.from(c))), {
       maxOutputLength: expectedRawLength,
-      info: true,
-    }) as unknown as { buffer: Buffer; engine: { bytesWritten: number } };
-    raw = inflated.buffer;
-    consumed = inflated.engine.bytesWritten;
+    });
   } catch (e) {
     return fail(`failed to inflate PNG data: ${(e as Error).message}`);
-  }
-  if (consumed !== idatBytes.length) {
-    return fail(
-      `PNG IDAT has ${idatBytes.length - consumed} trailing byte(s) after zlib stream`,
-    );
   }
   if (raw.length !== expectedRawLength) {
     return fail("PNG pixel data does not match IHDR dimensions");

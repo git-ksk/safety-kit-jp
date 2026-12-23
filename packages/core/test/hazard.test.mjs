@@ -1599,13 +1599,7 @@ test("out-of-range PNG palette index anywhere fails closed, valid indices still 
   assert.deepEqual(repaired.data.layers[0].rgba, { r: 255, g: 0, b: 0, a: 200 });
 });
 
-test("trailing bytes after the PNG IDAT zlib stream fail closed, split IDAT still reads (Q-05 slice 102)", async () => {
-  // Success means: the IDAT chunks hold exactly one zlib stream.
-  // Bytes after the stream's end (which Node's inflate silently
-  // skips) make the tile malformed as a whole: a parse error
-  // (unknown), never a judgment read from the intact stream.
-  // Splitting that same stream across IDAT chunks -- the form PNG
-  // expressly permits -- and empty IDAT chunks read as before.
+test("PNG IDAT ignores unused bytes after one complete zlib stream (Q-05 slice 102)", () => {
   const chunk = (type, data) => {
     const len = Buffer.alloc(4);
     len.writeUInt32BE(data.length);
@@ -1628,78 +1622,41 @@ test("trailing bytes after the PNG IDAT zlib stream fail closed, split IDAT stil
       chunk("IEND", Buffer.alloc(0)),
     ]);
   };
-  // 1x1 red a=200, filter 0.
+  // 1x1 red a=200, filter 0. A differently colored second stream
+  // must not contribute any scanline to the decoded tile.
+  const red = { r: 255, g: 0, b: 0, a: 200 };
   const stream = deflateSync(Buffer.from([0, 255, 0, 0, 200]));
-  const exact = rgbaPng(1, 1, [stream]);
-  assert.deepEqual(pngPixelAt(exact, 0, 0).data, { r: 255, g: 0, b: 0, a: 200 });
-  // Only the trailing bytes break the one condition: a single zero
-  // byte, then a whole second zlib stream appended after the first.
-  for (const trailing of [Buffer.from([0]), stream]) {
-    const bad = rgbaPng(1, 1, [Buffer.concat([stream, trailing])]);
-    const result = pngPixelAt(bad, 0, 0);
-    assert.equal(result.ok, false);
-    assert.equal(result.error?.kind, "parse");
-    assert.equal(result.error?.message,
-      `PNG IDAT has ${trailing.length} trailing byte(s) after zlib stream`);
+  const other = deflateSync(Buffer.from([0, 0, 255, 0, 255]));
+  for (const [name, idatChunks] of [
+    ["exact", [stream]],
+    ["zero padding", [Buffer.concat([stream, Buffer.from([0])])]],
+    ["nonzero padding", [Buffer.concat([stream, Buffer.from([0xa5])])]],
+    ["unused second stream", [Buffer.concat([stream, other])]],
+    ["split across zlib header", [stream.subarray(0, 1), stream.subarray(1)]],
+    ["split with final padding", [stream.subarray(0, -2), Buffer.concat([stream.subarray(-2), Buffer.from([0xa5])])]],
+    ["empty chunks surrounding stream", [Buffer.alloc(0), stream, Buffer.alloc(0)]],
+  ]) {
+    const result = pngPixelAt(rgbaPng(1, 1, idatChunks), 0, 0);
+    assert.equal(result.ok, true, name + ": " + (result.error?.message ?? ""));
+    assert.deepEqual(result.data, red, name);
   }
-  // Trailing bytes in a later IDAT chunk are still trailing: the
-  // stream ended in the first chunk.
-  const lateTrailing = rgbaPng(1, 1, [stream, Buffer.from([0])]);
-  assert.equal(pngPixelAt(lateTrailing, 0, 0).error?.message,
-    "PNG IDAT has 1 trailing byte(s) after zlib stream");
-  // Officially permitted forms still read the same pixel: the
-  // stream split across two IDAT chunks, and empty IDAT chunks
-  // around it.
-  const split = rgbaPng(1, 1, [stream.subarray(0, 3), stream.subarray(3)]);
-  assert.deepEqual(pngPixelAt(split, 0, 0).data, { r: 255, g: 0, b: 0, a: 200 });
-  const emptyAround = rgbaPng(1, 1, [Buffer.alloc(0), stream, Buffer.alloc(0)]);
-  assert.deepEqual(pngPixelAt(emptyAround, 0, 0).data, { r: 255, g: 0, b: 0, a: 200 });
-  // Downstream: a 256x256 flood tile with one trailing IDAT byte
-  // is a per-layer error, is not cached, and the intact tsunami
-  // layer still reports normally. Removing the byte is the
-  // positive control (colored, a=200).
-  const tileWithTrailing = (trailing) => {
-    const png = makeTilePng([255, 0, 0, 200]);
-    if (!trailing) return png;
-    const idatLength = png.readUInt32BE(33);
-    const data = Buffer.concat([
-      png.subarray(41, 41 + idatLength), Buffer.from([0]),
-    ]);
-    return Buffer.concat([
-      png.subarray(0, 33), chunk("IDAT", data),
-      png.subarray(41 + idatLength + 4),
-    ]);
-  };
-  const clear = makeTilePng([0, 0, 0, 0]);
-  const cache = new HazardTileCache();
-  let floodCalls = 0;
-  let badTile = true;
-  const fetchFn = async (url) => {
-    if (url.includes("01_flood")) {
-      floodCalls++;
-      return new Response(tileWithTrailing(badTile), { status: 200 });
-    }
-    return new Response(clear, { status: 200 });
-  };
-  const opts = {
-    lat: 35.4657,
-    lon: 139.6223,
-    layers: ["flood-l2", "tsunami"],
-    fetchFn,
-    tileCache: cache,
-  };
-  const first = await getHazardAt(opts);
-  assert.equal(first.ok, true);
-  assert.equal(first.data.layers[0].status, "error");
-  assert.match(first.data.layers[0].error,
-    /PNG IDAT has 1 trailing byte\(s\) after zlib stream/);
-  assert.equal(first.data.layers[1].status, "not-colored");
-  const second = await getHazardAt(opts);
-  assert.equal(second.ok, true);
-  assert.equal(floodCalls, 2); // error tile was not cached
-  badTile = false;
-  const repaired = await getHazardAt(opts);
-  assert.equal(repaired.ok, true);
-  assert.equal(repaired.data.layers[0].status, "colored");
-  assert.deepEqual(repaired.data.layers[0].rgba, { r: 255, g: 0, b: 0, a: 200 });
+
+  // Ignoring unused bytes does not waive integrity of the actual
+  // stream or the containing PNG chunk. Recomputed chunk CRCs in
+  // the first two variants isolate the zlib failures.
+  const badChecksum = Buffer.from(stream);
+  badChecksum[badChecksum.length - 1] ^= 1;
+  const padded = (data) => Buffer.concat([data, Buffer.from([0xa5])]);
+  const badCrc = rgbaPng(1, 1, [padded(stream)]);
+  badCrc[41 + stream.length + 1] ^= 1; // first CRC byte of IDAT
+  for (const [name, bytes, message] of [
+    ["truncated zlib", rgbaPng(1, 1, [stream.subarray(0, -1)]), /failed to inflate/],
+    ["bad zlib checksum with padding", rgbaPng(1, 1, [padded(badChecksum)]), /failed to inflate/],
+    ["bad IDAT CRC with padding", badCrc, /CRC mismatch/],
+  ]) {
+    const result = pngPixelAt(bytes, 0, 0);
+    assert.equal(result.ok, false, name);
+    assert.equal(result.error?.kind, "parse", name);
+    assert.match(result.error?.message, message, name);
+  }
 });

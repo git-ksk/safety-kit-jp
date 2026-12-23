@@ -211,14 +211,12 @@ function badPaletteIndexTile(rgba) {
   ]);
 }
 
-// The same RGBA tile with one zero byte appended after the IDAT
-// zlib stream's end (chunk length and CRC rebuilt): every scanline
-// is intact, so only exact-consumption validation can refuse it
-// instead of judging the pixel from the intact stream.
-function idatTrailingTile(png) {
+// Preserve the complete RGBA stream and rebuild only the enclosing
+// IDAT length and CRC when adding a byte after the zlib stream.
+function idatTrailingTile(png, padding) {
   const idatLength = png.readUInt32BE(33);
   const data = Buffer.concat([
-    png.subarray(41, 41 + idatLength), Buffer.from([0]),
+    png.subarray(41, 41 + idatLength), Buffer.from([padding]),
   ]);
   const len = Buffer.alloc(4);
   len.writeUInt32BE(data.length);
@@ -248,7 +246,7 @@ export function hazardTileMockResponse(input, options = {}) {
     if (options.badPlteFlood) return new Response(badPlteTile(makeTilePng([255, 0, 0, 200])));
     if (options.badFilterFlood) return new Response(badFilterTile(makeTilePng([255, 0, 0, 200])));
     if (options.badPaletteIndexFlood) return new Response(badPaletteIndexTile([255, 0, 0, 200]));
-    if (options.idatTrailingFlood) return new Response(idatTrailingTile(makeTilePng([255, 0, 0, 200])));
+    if (options.idatTrailingFlood) return new Response(idatTrailingTile(makeTilePng([255, 0, 0, 200]), 0));
     if (options.trnsMode) return new Response(makeTrnsTilePng(
       options.trnsMode === "flood-high-match" ? "high-match" : options.trnsMode,
     ));
@@ -275,7 +273,7 @@ export function hazardTileMockResponse(input, options = {}) {
     if (options.badPlteTsunami) return new Response(badPlteTile(makeTilePng([0, 0, 0, 0])));
     if (options.badFilterTsunami) return new Response(badFilterTile(makeTilePng([0, 0, 0, 0])));
     if (options.badPaletteIndexTsunami) return new Response(badPaletteIndexTile([0, 0, 0, 0]));
-    if (options.idatTrailingTsunami) return new Response(idatTrailingTile(makeTilePng([0, 0, 0, 0])));
+    if (options.idatTrailingTsunami) return new Response(idatTrailingTile(makeTilePng([0, 0, 0, 0]), 0xa5));
     if (options.trnsMode) return new Response(makeTrnsTilePng(
       options.trnsMode === "flood-high-match" ? "low-match" : options.trnsMode,
     ));
@@ -506,19 +504,20 @@ export function assertBadPaletteIndexControls(plain, ...variants) {
 
 // Call after validating both sets of receipts. The idat-trailing
 // variant shares the intact tile's IHDR/IEND; its IDAT data is the
-// intact tile's IDAT data plus exactly one trailing zero byte.
+// intact tile's IDAT data plus exactly one trailing byte.
 // Untouched layers are byte-identical.
 export function assertIdatTrailingControls(plain, ...variants) {
   const idat = (bytes) =>
     readSyntheticTileChunks(bytes, ["IHDR", "IDAT", "IEND"], "idat-trailing control")[1];
   for (const control of plain) {
     const expected = Buffer.from(control.body, "base64");
+    const padding = control.url === receiptUrls[0] ? 0 : 0xa5;
     for (const variant of variants) {
       const bytes = Buffer.from(variant.find(({ url }) => url === control.url).body, "base64");
       if (bytes.equals(expected)) continue;
       assert.ok(bytes.subarray(0, 33).equals(expected.subarray(0, 33)), control.url + ": identical IHDR");
       assert.ok(bytes.subarray(bytes.length - 12).equals(expected.subarray(expected.length - 12)), control.url + ": identical IEND");
-      assert.ok(idat(bytes).equals(Buffer.concat([idat(expected), Buffer.from([0])])),
+      assert.ok(idat(bytes).equals(Buffer.concat([idat(expected), Buffer.from([padding])])),
         control.url + ": IDAT is the intact stream plus one trailing byte");
     }
   }
@@ -615,7 +614,7 @@ export function assertHazardTileReceipts(receipts, expected) {
         maxOutputLength: 256 * rowSize, info: true,
       });
       assert.equal(engine.bytesWritten, compressed.length - 1, url + ": one unused IDAT byte");
-      assert.equal(compressed[compressed.length - 1], 0, url + ": trailing byte value");
+      assert.equal(compressed[compressed.length - 1], i === 0 ? 0 : 0xa5, url + ": trailing byte value");
       assert.equal(raw.length, 256 * rowSize, url + ": scanline layout");
       const rgba = i === 0 ? [255, 0, 0, 200] : [0, 0, 0, 0];
       for (let y = 0; y < 256; y++) {
@@ -626,10 +625,8 @@ export function assertHazardTileReceipts(receipts, expected) {
         }
       }
       const pixel = pngPixelAt(bytes, 0, 0);
-      assert.equal(pixel.ok, false, url);
-      assert.equal(pixel.error?.kind, "parse", url);
-      assert.equal(pixel.error?.message,
-        "PNG IDAT has 1 trailing byte(s) after zlib stream", url);
+      assert.equal(pixel.ok, true, url + ": " + (pixel.error?.message ?? ""));
+      assert.deepEqual(pixel.data, { r: rgba[0], g: rgba[1], b: rgba[2], a: rgba[3] }, url);
     } else if (kind === "interlaced") {
       assertAdam7Tile(bytes, i === 0 ? [255, 0, 0, 200] : [0, 0, 0, 0], url);
       const pixel = pngPixelAt(bytes, 0, 0);

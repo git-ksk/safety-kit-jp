@@ -4193,12 +4193,9 @@ for (const sample of heatAlertArchiveCases) {
   });
 }
 
-test("idat-trailing hazard tile stays partial-unknown in both representations (Q-05 slice 104)", async (t) => {
-  // Success means: a flood tile whose IDAT carries one byte after
-  // the zlib stream's end is that layer's explicit unknown
-  // (error) from the real core reader -- never judged from its
-  // intact scanlines and never colored/not-colored in either MCP
-  // representation -- while judged layers stay judged.
+test("final IDAT padding preserves MCP classification in both representations (Q-05 slice 104)", async (t) => {
+  // Exercise the actual core reader through stdio. Only the independent
+  // storm-surge 404 remains unknown in both serializations.
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse(source.retrievedAt) });
   let id = 290;
   const call = async (idatTrailing) => {
@@ -4232,43 +4229,23 @@ test("idat-trailing hazard tile stays partial-unknown in both representations (Q
     return { result: res.result, tileResponses };
   };
 
-  const bad = await call(true);
-  const { result } = bad;
+  const padded = await call(true);
+  const { result } = padded;
   assert.equal(result.isError, false);
   const out = result.structuredContent;
   assert.deepEqual(JSON.parse(result.content[0].text), out);
-  assert.equal(out.ok, true);
-  assert.equal(out.data.summary.partialUnknown, true);
-  assert.deepEqual(out.data.summary.unknownLayers, ["flood-l2", "storm-surge-l2"]);
-  assert.deepEqual(out.data.summary.judgedLayers, ["tsunami"]);
-  const byLayer = Object.fromEntries(out.data.layers.map((l) => [l.layer, l]));
-  assert.equal(byLayer["flood-l2"].status, "error");
-  assert.equal(byLayer["flood-l2"].error,
-    "PNG IDAT has 1 trailing byte(s) after zlib stream");
-  assert.equal(Object.hasOwn(byLayer["flood-l2"], "rgba"), false);
-  assert.equal(byLayer.tsunami.status, "not-colored");
-  assert.equal(byLayer["storm-surge-l2"].status, "no-tile");
+  assertPrivateChunkSuccess(out, false);
   assert.match(out.data.disclaimer, /安全を意味しません/);
   assert.match(out.source.name, /ハザードマップポータルサイト/);
   assert.equal(out.source.retrievedAt, source.retrievedAt);
   assert.ok(out.disclaimer.includes("公式の緊急速報"));
 
-  // Counterexample control: the intact tile judges flood colored
-  // again -- only the trailing IDAT byte broke it, and the
-  // received IDAT differs only by that byte.
-  const repaired = await call(false);
-  assert.equal(repaired.result.isError, false);
-  assert.deepEqual(JSON.parse(repaired.result.content[0].text), repaired.result.structuredContent);
-  assertPrivateChunkSuccess(repaired.result.structuredContent, false);
-  assertIdatTrailingControls(repaired.tileResponses, bad.tileResponses);
+  const control = await call(false);
+  assert.deepEqual(result, control.result);
+  assertIdatTrailingControls(control.tileResponses, padded.tileResponses);
 });
 
-test("every requested hazard tile idat-trailing is a tool error (Q-05 slice 106)", async (t) => {
-  // Success means: when every requested layer's tile carries a
-  // byte after its IDAT zlib stream's end, get_hazard is an
-  // explicit tool error from the real core reader in both
-  // representations -- not partial-unknown success and never an
-  // all-clear.
+test("final IDAT padding on every requested tile preserves MCP success (Q-05 slice 106)", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse(source.retrievedAt) });
   let id = 300;
   const call = async (idatTrailing) => {
@@ -4306,31 +4283,16 @@ test("every requested hazard tile idat-trailing is a tool error (Q-05 slice 106)
     return { result: res.result, tileResponses };
   };
 
-  const bad = await call(true);
-  const { result } = bad;
-  assert.equal(result.isError, true);
+  const padded = await call(true);
+  const { result } = padded;
+  assert.equal(result.isError, false);
   const out = result.structuredContent;
   assert.deepEqual(JSON.parse(result.content[0].text), out);
-  assert.equal(out.ok, false);
-  assert.equal(Object.hasOwn(out, "data"), false);
-  assert.equal(out.error.kind, "network");
-  assert.equal(out.error.message,
-    "all hazard layers failed: flood-l2: PNG IDAT has 1 trailing byte(s) after zlib stream; tsunami: PNG IDAT has 1 trailing byte(s) after zlib stream");
+  assertPrivateChunkSuccess(out, true);
   assert.match(out.source.name, /ハザードマップポータルサイト/);
   assert.ok(out.disclaimer.includes("公式の緊急速報"));
 
-  // Counterexample control: intact tiles judge both layers again
-  // -- only the trailing IDAT bytes broke the success condition
-  // above, and the received IDATs differ only by those bytes.
-  const repaired = await call(false);
-  assert.equal(repaired.result.isError, false);
-  assert.deepEqual(JSON.parse(repaired.result.content[0].text), repaired.result.structuredContent);
-  assert.deepEqual(repaired.result.structuredContent.data.summary.unknownLayers, []);
-  assert.deepEqual(
-    [...repaired.result.structuredContent.data.summary.judgedLayers].sort(),
-    ["flood-l2", "tsunami"],
-  );
-  assert.deepEqual(Object.fromEntries(repaired.result.structuredContent.data.layers.map((l) => [l.layer, l.status])),
-    { "flood-l2": "colored", tsunami: "not-colored" });
-  assertIdatTrailingControls(repaired.tileResponses, bad.tileResponses);
+  const control = await call(false);
+  assert.deepEqual(result, control.result);
+  assertIdatTrailingControls(control.tileResponses, padded.tileResponses);
 });
