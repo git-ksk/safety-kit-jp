@@ -366,6 +366,24 @@ export const MAX_PENDING_ATTEMPTS = 12;
  */
 export const MAX_PENDING_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 /**
+ * Characters of a sink failure diagnostic retained per pending
+ * entry (lastError), plus a truncation marker when cut. The text is
+ * diagnostic only: never identity, display, or delivery input. A
+ * custom sink returning or throwing an unbounded message must not
+ * grow the state file until saving the whole queue fails. Legacy
+ * entries with a longer lastError still parse and retry as before;
+ * they are shortened when carried into the next state.
+ */
+export const MAX_PENDING_ERROR_CHARS = 512;
+
+function boundPendingError(error: string): string {
+  if (error.length <= MAX_PENDING_ERROR_CHARS) return error;
+  let cut = error.slice(0, MAX_PENDING_ERROR_CHARS);
+  const last = cut.charCodeAt(cut.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut = cut.slice(0, -1);
+  return `${cut}…[truncated]`;
+}
+/**
  * Recent quakes fetched per cycle by default. The P2P API serves up
  * to 100 in the same single request (its 10 req/min limit is per
  * request, not per item), so the widest window costs no extra
@@ -9011,11 +9029,15 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         return result.skipped === "below-min-urgency" ? "skipped" : null;
       }
       if (result?.ok === false && result.deferred === true) return deferred;
-      return typeof result?.error === "string"
-        ? result.error
-        : "sink returned no result";
+      return boundPendingError(
+        typeof result?.error === "string"
+          ? result.error
+          : "sink returned no result",
+      );
     } catch (e) {
-      return `sink threw: ${(e as Error)?.message ?? String(e)}`;
+      return boundPendingError(
+        `sink threw: ${(e as Error)?.message ?? String(e)}`,
+      );
     }
   };
 
@@ -9033,6 +9055,11 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
     log(`[watch] ${options.dryRun ? "(dry-run) would discard" : "discarding"} pending notification for disabled source: ${entry.event.kind}`);
     return false;
   }).map((entry) => {
+    // Shorten a legacy over-long diagnostic when carrying the entry
+    // forward; identity, attempts, age, and delivery are unchanged.
+    if (entry.lastError.length > MAX_PENDING_ERROR_CHARS) {
+      entry = { ...entry, lastError: boundPendingError(entry.lastError) };
+    }
     if (!warningsBaseline || entry.event.kind !== "warning-cleared" ||
         entry.transition === undefined) return entry;
     // A new baseline breaks the chain of observations for earlier
