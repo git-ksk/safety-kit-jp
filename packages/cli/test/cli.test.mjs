@@ -399,7 +399,11 @@ test("shelters qualifies a persisted check as belonging to the bundled version",
   assert.doesNotMatch(text.stdout, /最終照合成功|最終更新試行/);
   const json = run([...args, "--json"], opts);
   assert.equal(json.status, 0, json.stderr);
-  assert.deepEqual(JSON.parse(json.stdout).data.manifest.updateCheck, updateCheck);
+  const report = JSON.parse(json.stdout);
+  assert.deepEqual(report.data.manifest.updateCheck, updateCheck);
+  // Q-04 slice 6: the same record is explicit at top level, apart
+  // from dataFreshness (bundled retrieval date judgement).
+  assert.deepEqual(report.dataUpdateCheck, updateCheck);
 });
 
 test("shelters JSON keeps bundled-data stale judgment explicit (Q-05 slice 23)", (t) => {
@@ -471,6 +475,10 @@ test("shelters JSON keeps bundled-data stale judgment explicit (Q-05 slice 23)",
   assert.equal(malformed.report.dataFreshness.freshness, "unknown");
   assert.equal(malformed.report.dataFreshness.freshnessUnknownReason, "invalid-retrieved-at");
   assert.equal(malformed.report.dataFreshness.stale, null);
+  // The fixture manifest carries no update-check record: explicit
+  // unknown, never succeeded or never-run (Q-04 slice 6).
+  assert.deepEqual(malformed.report.dataUpdateCheck, { status: "unknown" });
+  assert.equal(Object.hasOwn(malformed.report.data.manifest, "updateCheck"), false);
   assert.match(malformed.text, /データ取得日: 不明（経過日数不明）/);
   assert.doesNotMatch(malformed.text, /同梱データは満31日以上前のものです/);
 });

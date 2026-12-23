@@ -192,6 +192,7 @@ const SURFACE = {
       "haversineKm",
       "searchShelters",
       "shelterDataFreshness",
+      "shelterDataUpdateCheck",
     ],
     types: [
       "PetAccompaniment",
@@ -201,6 +202,7 @@ const SURFACE = {
       "ShelterConditionField",
       "ShelterConditions",
       "ShelterDataFreshness",
+      "ShelterDataUpdateCheck",
       "ShelterHit",
       "ShelterSearchData",
       "SourceInfo",
