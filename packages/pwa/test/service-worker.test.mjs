@@ -12,7 +12,8 @@ const absolute = (path) => new URL(path, scope).href;
 
 function boot(fetch, {
   storage = new Map(), worker = source, failPut = null, failDelete = null,
-  failKeys = false, failSkip = false, failMatch = false, matchResponse = (saved) => saved.clone(),
+  failKeys = false, failSkip = false, failMatch = false, failOpen = false,
+  failHas = false, matchResponse = (saved) => saved.clone(),
 } = {}) {
   const handlers = new Map(), writes = [];
   let skipped = 0, claimed = 0;
@@ -34,7 +35,10 @@ function boot(fetch, {
       clients: { claim: async () => { claimed++; } },
     },
     caches: {
-      has: async (name) => storage.has(name),
+      has: async (name) => {
+        if (failHas) throw new Error("cache storage unavailable");
+        return storage.has(name);
+      },
       keys: async () => {
         if (failKeys) throw new Error("cache storage unavailable");
         return [...storage.keys()];
@@ -51,6 +55,7 @@ function boot(fetch, {
         return saved === undefined ? undefined : matchResponse(saved);
       },
       open: async (name) => {
+        if (failOpen) throw new Error("cache storage unavailable");
         // CacheStorage.open creates a named empty cache before any put.
         const cache = entries(name);
         return {
@@ -1160,4 +1165,23 @@ test("partial data entry loss keeps other prefectures and never rewrites the mis
     await storage.get(DATA_CACHE).get(keptUrl).clone().text(),
     '{"prefecture":14}',
   );
+});
+
+test("install storage-open failure keeps old shell and saved data, leaves no candidate (Q-03 slice 14)", async () => {
+  // Capacity exhaustion can surface at caches.has/open, before any
+  // put: the install must fail honestly, write nothing, and leave
+  // the previous shell and saved prefecture data untouched.
+  const prior = "safety-kit-jp-shell-v74";
+  const saved = absolute("data/14.json");
+  for (const options of [{ failOpen: true }, { failHas: true }]) {
+    const sw = boot(async (url) => shellResponse(url, null), options);
+    sw.entries(prior).set(scope, new Response("old shell"));
+    sw.entries(DATA_CACHE).set(saved, new Response('{"saved":true}'));
+    await assert.rejects(sw.event("install"), /cache storage unavailable/);
+    assert.equal(sw.skipped(), 0);
+    assert.deepEqual(sw.writes, []);
+    assert.ok(!sw.storage.has(SHELL_CACHE));
+    assert.equal(await sw.entries(prior).get(scope).text(), "old shell");
+    assert.equal(await sw.entries(DATA_CACHE).get(saved).clone().text(), '{"saved":true}');
+  }
 });
