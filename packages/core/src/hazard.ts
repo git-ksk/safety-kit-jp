@@ -496,7 +496,10 @@ function pngCrc32(bytes: Uint8Array, start: number, end: number): number {
  * read: PLTE/tRNS appear at most once and before IDAT (a second or
  * late palette must not override the colors), IDAT chunks are
  * consecutive, and IEND is empty and final (nothing after it is read
- * or silently ignored).
+ * or silently ignored). In a palette image every pixel's index must
+ * reference a PLTE entry, including pixels after the requested one:
+ * an out-of-range index anywhere means the tile is malformed as a
+ * whole, not a trustworthy judgment from the intact part.
  */
 export function pngPixelAt(
   bytes: Uint8Array,
@@ -673,10 +676,17 @@ export function pngPixelAt(
       return fail(`unsupported PNG scanline filter: ${filter}`);
     }
   }
-  // Undo per-scanline filters, keeping only the previous row.
+  // Undo per-scanline filters, keeping only the previous row and
+  // the requested row. A palette image is unfiltered to the last
+  // row so every index can be checked against the PLTE entries
+  // (after unfiltering: the stored bytes are filter differences,
+  // not indices); other color types stop at the requested row.
+  const lastRow = colorType === 3 ? height - 1 : pixelY;
+  const paletteEntries = palette === undefined ? 0 : palette.length / 3;
   let prev = new Uint8Array(stride);
   let row = new Uint8Array(stride);
-  for (let y = 0; y <= pixelY; y++) {
+  let requestedRow = row;
+  for (let y = 0; y <= lastRow; y++) {
     const filter = raw[y * (stride + 1)];
     const line = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1));
     row = new Uint8Array(stride);
@@ -711,8 +721,19 @@ export function pngPixelAt(
       }
       row[i] = (line[i] + predictor) & 0xff;
     }
+    if (colorType === 3) {
+      for (let x = 0; x < width; x++) {
+        if (row[x] >= paletteEntries) {
+          return fail(`palette index ${row[x]} out of range`);
+        }
+      }
+    }
+    // Keep the requested row; later rows (palette validation)
+    // must not replace the pixel being read.
+    if (y === pixelY) requestedRow = row;
     prev = row;
   }
+  row = requestedRow;
   const i = pixelX * channels;
   let rgba: Rgba;
   switch (colorType) {
