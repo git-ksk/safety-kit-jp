@@ -1590,32 +1590,30 @@ export function isOwnCacheName(name) {
 }
 
 /**
- * A shell/data cache belonging to a NEWER version of this app than
- * the running one (e.g. left behind when a deployment is rolled
- * back to this version). Cleanup must never delete it: it may hold
- * the only saved prefecture data or the shell a re-upgrade needs.
- * Mirror isNewerOwnCacheName in service-worker.js.
+ * A saved-data cache of a newer version (e.g. left by rollback).
+ * Do not delete it or try to read it as this version's saved data.
+ * Other versions' shells can be rebuilt, and keeping them would
+ * block reinstall with the same shell cache name.
+ * Mirror isNewerOwnDataCacheName in service-worker.js.
  */
-export function isNewerOwnCacheName(name) {
+export function isNewerOwnDataCacheName(name) {
   if (typeof name !== "string") return false;
-  const match = /^safety-kit-jp-(shell|data)-v(\d+)$/.exec(name);
+  const match = /^safety-kit-jp-data-v(\d+)$/.exec(name);
   if (!match) return false;
-  const current = match[1] === "shell" ? SHELL_CACHE : DATA_CACHE;
-  const currentVersion = Number(/-v(\d+)$/.exec(current)[1]);
-  return Number(match[2]) > currentVersion;
+  return Number(match[1]) > Number(/-v(\d+)$/.exec(DATA_CACHE)[1]);
 }
 
 /**
  * Cache names that activation cleanup may delete: this app's own
  * (prefix-matched) caches other than the current shell/data caches
- * and any newer version's caches. Other apps' caches on the same
- * origin are never returned.
+ * and newer saved-data caches. Noncurrent shells remain deletable.
+ * Other apps' caches on the same origin are never returned.
  */
 export function staleOwnCacheNames(names, keep = [SHELL_CACHE, DATA_CACHE]) {
   if (!Array.isArray(names)) return [];
   return names.filter(
     (name) =>
-      isOwnCacheName(name) && !keep.includes(name) && !isNewerOwnCacheName(name),
+      isOwnCacheName(name) && !keep.includes(name) && !isNewerOwnDataCacheName(name),
   );
 }
 

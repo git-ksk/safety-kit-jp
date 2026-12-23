@@ -285,16 +285,14 @@ self.addEventListener("install", (event) => {
   })());
 });
 
-// A shell/data cache from a NEWER version of this app (e.g. left
-// behind by a deployment rollback to this version) is never
-// deleted by cleanup: it may hold the only saved prefecture data
-// or the shell a re-upgrade needs. Mirror isNewerOwnCacheName in
-// logic.js.
-function isNewerOwnCacheName(name) {
-  const match = /^safety-kit-jp-(shell|data)-v(\d+)$/.exec(name);
+// Preserve newer saved data left by a rollback, but clean up
+// noncurrent shells as before. A retained shell with the same
+// name would block reinstall on re-upgrade. Mirror
+// isNewerOwnDataCacheName in logic.js.
+function isNewerOwnDataCacheName(name) {
+  const match = /^safety-kit-jp-data-v(\d+)$/.exec(name);
   if (!match) return false;
-  const current = match[1] === "shell" ? SHELL_CACHE : DATA_CACHE;
-  return Number(match[2]) > Number(/-v(\d+)$/.exec(current)[1]);
+  return Number(match[1]) > Number(/-v(\d+)$/.exec(DATA_CACHE)[1]);
 }
 
 self.addEventListener("activate", (event) => {
@@ -309,13 +307,13 @@ self.addEventListener("activate", (event) => {
         keys
           // Only this app's own stale caches. Never delete other
           // apps' caches that share this origin, nor a newer
-          // version's shell/data cache left by a rollback.
+          // version's saved-data cache left by a rollback.
           .filter(
             (key) =>
               key.startsWith(CACHE_PREFIX) &&
               key !== SHELL_CACHE &&
               key !== DATA_CACHE &&
-              !isNewerOwnCacheName(key),
+              !isNewerOwnDataCacheName(key),
           )
           .map((key) => caches.delete(key).catch(() => undefined)),
       );

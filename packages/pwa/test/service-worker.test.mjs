@@ -507,8 +507,7 @@ test("activate cleanup failure neither blocks claim nor deletes shell or saved d
   ]) {
     const sw = boot(network, options);
     sw.entries("safety-kit-jp-shell-v49").set(scope, new Response("old shell"));
-    // Caches from a newer version (deployment rolled back to this
-    // one) must survive cleanup: they may hold the only saved data.
+    // A newer saved-data cache can hold the only saved prefecture data.
     sw.entries("safety-kit-jp-shell-v9999").set(scope, new Response("newer shell"));
     sw.entries("safety-kit-jp-data-v9999").set(saved, new Response('{"newer":true}'));
     sw.entries("other-app-cache").set(scope, new Response("not ours"));
@@ -524,7 +523,8 @@ test("activate cleanup failure neither blocks claim nor deletes shell or saved d
       "const good = true;");
     assert.equal(await sw.entries(DATA_CACHE).get(saved).clone().text(), '{"saved":true}');
     assert.ok(sw.storage.has("other-app-cache"));
-    assert.ok(sw.storage.has("safety-kit-jp-shell-v9999"));
+    // Only failure to enumerate the caches defers all stale-shell cleanup.
+    assert.equal(sw.storage.has("safety-kit-jp-shell-v9999"), !!options.failKeys);
     assert.equal(
       await sw.entries("safety-kit-jp-data-v9999").get(saved).clone().text(),
       '{"newer":true}');
@@ -534,18 +534,74 @@ test("activate cleanup failure neither blocks claim nor deletes shell or saved d
       assert.ok(sw.storage.has("safety-kit-jp-shell-v49"));
     }
   }
-  // Success path unchanged: an older stale shell is still cleaned
-  // up, while the newer version's caches are kept (Q-03 slice 13).
-  const sw = boot(network);
-  sw.entries("safety-kit-jp-shell-v49").set(scope, new Response("old shell"));
-  sw.entries("safety-kit-jp-shell-v9999").set(scope, new Response("newer shell"));
-  sw.entries(DATA_CACHE).set(saved, new Response('{"saved":true}'));
-  await sw.event("install");
-  await sw.event("activate");
-  assert.equal(sw.claimed(), 1);
-  assert.ok(!sw.storage.has("safety-kit-jp-shell-v49"));
-  assert.ok(sw.storage.has("safety-kit-jp-shell-v9999"));
-  assert.equal(await sw.entries(DATA_CACHE).get(saved).clone().text(), '{"saved":true}');
+});
+
+test("rollback preserves newer saved data and allows reinstalling the same newer shell (Q-03 slice 13)", async () => {
+  // Simulate the current v85/data-v1 and a future v86/data-v2 in
+  // the same CacheStorage. Each active worker serves its own
+  // shell; installing or failing the rollback does not touch
+  // the running worker's cache before successful activation.
+  const version = (name) => Number(/-v(\d+)$/.exec(name)[1]);
+  const newerShell = "safety-kit-jp-shell-v" + (version(SHELL_CACHE) + 1);
+  const newerData = "safety-kit-jp-data-v" + (version(DATA_CACHE) + 1);
+  const newerWorker = source.replace(SHELL_CACHE, newerShell).replace(DATA_CACHE, newerData);
+  const dataUrl = absolute("data/14.json");
+  const appUrl = absolute("app.js");
+  const foreign = "other-app-cache";
+  const dataBody = '{"savedBy":"newer worker"}';
+  const oldBody = "const release = 'rollback';";
+  const newBody = "const release = 'newer';";
+  const network = (body) => async (url) => {
+    if (url !== appUrl) return shellResponse(url, null);
+    const response = new Response(body, { headers: { "Content-Type": "text/javascript" } });
+    Object.defineProperty(response, "type", { value: "basic" });
+    return response;
+  };
+  const networkError = new Error("network offline");
+  const offline = async () => { throw networkError; };
+  const fetchBody = async (worker, url) =>
+    (await worker.event("fetch", { request: new Request(url) })).text();
+
+  const first = boot(network(newBody), { worker: newerWorker });
+  await first.event("install");
+  first.entries(newerData).set(dataUrl, new Response(dataBody));
+  first.entries(foreign).set(scope, new Response("foreign body"));
+  await first.event("activate");
+  const storage = first.storage;
+  const before = boot(offline, { storage, worker: newerWorker });
+  assert.equal(await fetchBody(before, appUrl), newBody);
+  assert.equal(await fetchBody(before, dataUrl), dataBody);
+
+  const failed = boot(network(oldBody), { storage, failPut: appUrl });
+  await assert.rejects(failed.event("install"), /cache write unavailable/);
+  assert.equal(failed.skipped(), 0);
+  assert.ok(!storage.has(SHELL_CACHE));
+  assert.equal(await fetchBody(before, appUrl), newBody);
+  assert.equal(await fetchBody(before, dataUrl), dataBody);
+
+  const rollback = boot(network(oldBody), { storage });
+  await rollback.event("install");
+  assert.equal(await fetchBody(before, appUrl), newBody);
+  await rollback.event("activate");
+  assert.equal(rollback.claimed(), 1);
+  const rolledBack = boot(offline, { storage });
+  assert.equal(await fetchBody(rolledBack, appUrl), oldBody);
+  await assert.rejects(fetchBody(rolledBack, dataUrl), (error) => error === networkError);
+  assert.equal(await storage.get(newerData).get(dataUrl).clone().text(), dataBody);
+  const shellRetainedAtRollback = storage.has(newerShell);
+
+  const reupgrade = boot(network(newBody), { storage, worker: newerWorker });
+  await reupgrade.event("install");
+  assert.equal(shellRetainedAtRollback, false);
+  assert.equal(reupgrade.skipped(), 1);
+  assert.equal(await fetchBody(rolledBack, appUrl), oldBody);
+  await reupgrade.event("activate");
+  assert.equal(reupgrade.claimed(), 1);
+  assert.ok(!storage.has(SHELL_CACHE));
+  const restored = boot(offline, { storage, worker: newerWorker });
+  assert.equal(await fetchBody(restored, appUrl), newBody);
+  assert.equal(await fetchBody(restored, dataUrl), dataBody);
+  assert.equal(await storage.get(foreign).get(scope).clone().text(), "foreign body");
 });
 
 test("cache read failure falls back to network online and never masks the network error offline", async () => {
