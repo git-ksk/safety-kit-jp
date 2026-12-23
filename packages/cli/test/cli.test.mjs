@@ -1143,44 +1143,38 @@ test("hazard CLI keeps partial-unknown layers visible in human and JSON (Q-05 sl
 });
 
 test("hazard CLI shows actual tile fetch time and uncached mark (Q-05 R1)", () => {
-  // Success means: in one fresh CLI process, every layer's human
-  // "[タイル取得: ...]" stamp is the actual fetch instant of this
-  // run (inside the run window, never a stale/fabricated time) with
-  // no cache mark, and the JSON run carries the same contract as
-  // tileFetchedAt + tileFromCache: false per layer, with
-  // source.retrievedAt bounded by the oldest tile actually used.
-  // Counterexample: a stale or future stamp, a （キャッシュ） mark,
-  // or tileFromCache: true would break exactly that condition.
-  const stamp = /\[タイル取得: ([^\]]+)\]/g;
-  const humanBefore = Date.now();
-  const text = run(["hazard", ...YOKOHAMA], { scenario: "ok" });
-  const humanAfter = Date.now();
+  const fixture = join(here, "fixtures", "hazard-timed-fetch.mjs");
+  // Input schedule is fixed by URL by the mock, not inferred from the
+  // resulting rows, wall clock or JSON's claimed source time.
+  const expected = [
+    { layer: "flood-l2", label: "洪水浸水想定区域（想定最大規模）", stamp: "2026-12-11T01:30:00.123Z" },
+    { layer: "tsunami", label: "津波浸水想定", stamp: "2026-12-11T01:30:01.456Z" },
+    { layer: "storm-surge-l2", label: "高潮浸水想定区域", stamp: "2026-12-11T01:30:02.789Z" },
+  ];
+  const text = run(["hazard", ...YOKOHAMA], { preloads: [fixture] });
   assert.equal(text.status, 0, text.stderr);
-  const stamps = [...text.stdout.matchAll(stamp)].map((m) => m[1]);
-  assert.equal(stamps.length, 3);
-  for (const value of stamps) {
-    const ms = Date.parse(value);
-    assert.ok(Number.isFinite(ms), value);
-    assert.ok(ms >= humanBefore && ms <= humanAfter, value);
+  const rows = text.stdout.split("\n").filter((line) => line.includes("[タイル取得: "));
+  assert.equal(rows.length, 3);
+  for (const { label, stamp } of expected) {
+    const row = rows.find((line) => line.startsWith("- " + label + ": "));
+    assert.ok(row, label);
+    assert.ok(row.endsWith(" [タイル取得: " + stamp + "]"), label + " fetch stamp: " + row);
   }
   assert.ok(!text.stdout.includes("（キャッシュ）"));
+  assert.ok(!text.stdout.includes("2026-12-11T01:30:03.999Z"), "display clock is not fetch time");
 
-  const jsonBefore = Date.now();
-  const json = run(["hazard", ...YOKOHAMA, "--json"], { scenario: "ok" });
-  const jsonAfter = Date.now();
+  const json = run(["hazard", ...YOKOHAMA, "--json"], { preloads: [fixture] });
   assert.equal(json.status, 0, json.stderr);
   const report = JSON.parse(json.stdout);
+  assert.equal(report.ok, true);
   assert.equal(report.data.layers.length, 3);
-  for (const layer of report.data.layers) {
-    assert.equal(layer.tileFromCache, false, layer.layer);
-    const ms = Date.parse(layer.tileFetchedAt);
-    assert.ok(Number.isFinite(ms), layer.tileFetchedAt);
-    assert.ok(ms >= jsonBefore && ms <= jsonAfter, layer.tileFetchedAt);
+  for (const { layer, stamp } of expected) {
+    const actual = report.data.layers.find((item) => item.layer === layer);
+    assert.ok(actual, layer);
+    assert.equal(actual.tileFetchedAt, stamp, layer + " fetch stamp");
+    assert.equal(actual.tileFromCache, false, layer);
   }
-  const oldest = report.data.layers
-    .map((l) => l.tileFetchedAt)
-    .sort()[0];
-  assert.equal(report.source.retrievedAt, oldest);
+  assert.equal(report.source.retrievedAt, "2026-12-11T01:30:00.123Z");
 });
 
 test("hazard --layers/--zoom fetch only the requested tiles, deduplicated", () => {
