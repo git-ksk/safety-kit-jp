@@ -1142,6 +1142,47 @@ test("hazard CLI keeps partial-unknown layers visible in human and JSON (Q-05 sl
   assert.ok(report.source.retrievedAt);
 });
 
+test("hazard CLI shows actual tile fetch time and uncached mark (Q-05 R1)", () => {
+  // Success means: in one fresh CLI process, every layer's human
+  // "[タイル取得: ...]" stamp is the actual fetch instant of this
+  // run (inside the run window, never a stale/fabricated time) with
+  // no cache mark, and the JSON run carries the same contract as
+  // tileFetchedAt + tileFromCache: false per layer, with
+  // source.retrievedAt bounded by the oldest tile actually used.
+  // Counterexample: a stale or future stamp, a （キャッシュ） mark,
+  // or tileFromCache: true would break exactly that condition.
+  const stamp = /\[タイル取得: ([^\]]+)\]/g;
+  const humanBefore = Date.now();
+  const text = run(["hazard", ...YOKOHAMA], { scenario: "ok" });
+  const humanAfter = Date.now();
+  assert.equal(text.status, 0, text.stderr);
+  const stamps = [...text.stdout.matchAll(stamp)].map((m) => m[1]);
+  assert.equal(stamps.length, 3);
+  for (const value of stamps) {
+    const ms = Date.parse(value);
+    assert.ok(Number.isFinite(ms), value);
+    assert.ok(ms >= humanBefore && ms <= humanAfter, value);
+  }
+  assert.ok(!text.stdout.includes("（キャッシュ）"));
+
+  const jsonBefore = Date.now();
+  const json = run(["hazard", ...YOKOHAMA, "--json"], { scenario: "ok" });
+  const jsonAfter = Date.now();
+  assert.equal(json.status, 0, json.stderr);
+  const report = JSON.parse(json.stdout);
+  assert.equal(report.data.layers.length, 3);
+  for (const layer of report.data.layers) {
+    assert.equal(layer.tileFromCache, false, layer.layer);
+    const ms = Date.parse(layer.tileFetchedAt);
+    assert.ok(Number.isFinite(ms), layer.tileFetchedAt);
+    assert.ok(ms >= jsonBefore && ms <= jsonAfter, layer.tileFetchedAt);
+  }
+  const oldest = report.data.layers
+    .map((l) => l.tileFetchedAt)
+    .sort()[0];
+  assert.equal(report.source.retrievedAt, oldest);
+});
+
 test("hazard --layers/--zoom fetch only the requested tiles, deduplicated", () => {
   const r = run(
     ["hazard", ...YOKOHAMA, "--layers", "flood-l2, tsunami, flood-l2", "--zoom", "14"],
