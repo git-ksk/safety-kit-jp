@@ -9,7 +9,7 @@
 const CACHE_PREFIX = "safety-kit-jp-";
 // Every changed shell needs a new version. An older worker may still
 // be serving the cache for its own version during install.
-const SHELL_CACHE = "safety-kit-jp-shell-v84";
+const SHELL_CACHE = "safety-kit-jp-shell-v85";
 const DATA_CACHE = "safety-kit-jp-data-v1";
 
 const SHELL_FILES = [
@@ -285,6 +285,16 @@ self.addEventListener("install", (event) => {
   })());
 });
 
+// Preserve newer saved data left by a rollback, but clean up
+// noncurrent shells as before. A retained shell with the same
+// name would block reinstall on re-upgrade. Mirror
+// isNewerOwnDataCacheName in logic.js.
+function isNewerOwnDataCacheName(name) {
+  const match = /^safety-kit-jp-data-v(\d+)$/.exec(name);
+  if (!match) return false;
+  return Number(match[1]) > Number(/-v(\d+)$/.exec(DATA_CACHE)[1]);
+}
+
 self.addEventListener("activate", (event) => {
   event.waitUntil((async () => {
     // Stale-cache cleanup is best effort: a storage failure here
@@ -296,12 +306,14 @@ self.addEventListener("activate", (event) => {
       await Promise.all(
         keys
           // Only this app's own stale caches. Never delete other
-          // apps' caches that share this origin.
+          // apps' caches that share this origin, nor a newer
+          // version's saved-data cache left by a rollback.
           .filter(
             (key) =>
               key.startsWith(CACHE_PREFIX) &&
               key !== SHELL_CACHE &&
-              key !== DATA_CACHE,
+              key !== DATA_CACHE &&
+              !isNewerOwnDataCacheName(key),
           )
           .map((key) => caches.delete(key).catch(() => undefined)),
       );
