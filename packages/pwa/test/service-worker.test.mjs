@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
-import { DATA_CACHE, SHELL_CACHE, SHELL_FILES } from "../public/logic.js";
+import {
+  DATA_CACHE, SHELL_CACHE, SHELL_FILES, describeAppShellStorage, readAppShellStorage,
+} from "../public/logic.js";
 
 const source = readFileSync(new URL("../public/service-worker.js", import.meta.url), "utf8");
 const scope = "https://example.invalid/safety-kit-jp/pwa/";
@@ -923,4 +925,63 @@ test("saved shell under a wrong or missing Content-Type is not served (Q-03 slic
   const served = await healthy.event("fetch", { request: new Request(url) });
   assert.equal(await served.text(), "const saved = true;");
   assert.equal(fetches, 0);
+});
+
+test("shell cache disappearance is incomplete, and reinstall restores offline serving (Q-03 slice 10)", async () => {
+  // Storage eviction can drop the whole shell cache while saved
+  // prefecture data survives. The readiness check must say
+  // incomplete (never saved), offline loading must fail honestly
+  // instead of fabricating a shell, and a fresh install of the
+  // same shell version must restore offline serving without
+  // touching the saved data. Mock storage only: real-browser
+  // eviction and iPhone reopening stay separate acceptance.
+  const networkError = new Error("network offline");
+  const dataUrl = absolute("data/14.json");
+  const appUrl = absolute("app.js");
+  const get = (sw, url) => sw.event("fetch", { request: new Request(url) });
+  const pageStorage = (storage) => ({
+    match: async (file, { cacheName }) =>
+      storage.get(cacheName)?.get(absolute(file))?.clone(),
+  });
+
+  const installed = boot(async (url) => shellResponse(url, null));
+  await installed.event("install");
+  installed.entries(DATA_CACHE).set(dataUrl, new Response('{"saved":true}'));
+  const storage = installed.storage;
+
+  let fetches = 0;
+  const offline = () => boot(async () => { fetches++; throw networkError; }, { storage });
+  assert.equal(await (await get(offline(), appUrl)).text(), "const good = true;");
+  assert.equal(fetches, 0);
+  assert.equal((await readAppShellStorage(pageStorage(storage))).state, "saved");
+
+  // The shell cache vanishes; saved data remains.
+  storage.delete(SHELL_CACHE);
+  const readiness = await readAppShellStorage(pageStorage(storage));
+  assert.deepEqual(readiness, {
+    state: "incomplete", present: 0, total: SHELL_FILES.length, missing: SHELL_FILES,
+  });
+  assert.equal(describeAppShellStorage(readiness).warn, true);
+  await assert.rejects(get(offline(), appUrl), (error) => error === networkError);
+  assert.equal(await (await get(offline(), dataUrl)).text(), '{"saved":true}');
+
+  // Online, the validated network copy loads, but an ordinary
+  // fetch does not rewrite the shell cache by itself.
+  const online = boot(async (url) => shellResponse(url, null), { storage });
+  assert.equal(await (await get(online, appUrl)).text(), "const good = true;");
+  assert.deepEqual(online.writes, []);
+  assert.ok(!storage.has(SHELL_CACHE));
+
+  // Re-preparation: installing again (no same-name collision now)
+  // restores the complete shell and keeps the saved data.
+  const reinstalled = boot(async (url) => shellResponse(url, null), { storage });
+  await reinstalled.event("install");
+  await reinstalled.event("activate");
+  assert.deepEqual(reinstalled.writes,
+    SHELL_FILES.map((file) => [SHELL_CACHE, absolute(file)]));
+  assert.equal((await readAppShellStorage(pageStorage(storage))).state, "saved");
+  fetches = 0;
+  assert.equal(await (await get(offline(), appUrl)).text(), "const good = true;");
+  assert.equal(fetches, 0);
+  assert.equal(await (await get(offline(), dataUrl)).text(), '{"saved":true}');
 });
