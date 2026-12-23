@@ -985,3 +985,74 @@ test("shell cache disappearance is incomplete, and reinstall restores offline se
   assert.equal(fetches, 0);
   assert.equal(await (await get(offline(), dataUrl)).text(), '{"saved":true}');
 });
+
+test("data cache disappearance keeps the shell, fails data honestly, and stores nothing (Q-03 slice 11)", async () => {
+  // Mirror of slice 10: storage eviction can drop the whole data
+  // cache while the shell survives. The shell must keep serving
+  // offline, saved-data reads (legacy, v2, manifest, pet overlay)
+  // must fail with the network error instead of fabricating data
+  // or claiming a saved copy, and the worker must neither store
+  // the unvalidated network copy nor recreate the data cache by
+  // itself. Re-saving stays the page's explicit preparation step.
+  // Mock storage only: real-browser eviction stays separate.
+  const networkError = new Error("network offline");
+  const appUrl = absolute("app.js");
+  const dataUrls = [
+    absolute("data/14.json"),
+    absolute("data/v2/14.json"),
+    absolute("data/manifest.json"),
+    absolute("data/pet-status.json"),
+  ];
+  const get = (sw, url) => sw.event("fetch", { request: new Request(url) });
+  const pageStorage = (storage) => ({
+    match: async (file, { cacheName }) =>
+      storage.get(cacheName)?.get(absolute(file))?.clone(),
+  });
+
+  const installed = boot(async (url) => shellResponse(url, null));
+  await installed.event("install");
+  for (const url of dataUrls) {
+    installed.entries(DATA_CACHE).set(url, new Response('{"saved":true}'));
+  }
+  const storage = installed.storage;
+
+  let fetches = 0;
+  const offline = () => boot(async () => { fetches++; throw networkError; }, { storage });
+  assert.equal(await (await get(offline(), dataUrls[0])).text(), '{"saved":true}');
+  assert.equal(fetches, 0);
+
+  // The data cache vanishes; the shell remains.
+  storage.delete(DATA_CACHE);
+  assert.equal((await readAppShellStorage(pageStorage(storage))).state, "saved");
+  fetches = 0;
+  assert.equal(await (await get(offline(), appUrl)).text(), "const good = true;");
+  assert.equal(fetches, 0);
+  for (const url of dataUrls) {
+    await assert.rejects(get(offline(), url), (error) => error === networkError);
+  }
+  assert.ok(!storage.has(DATA_CACHE));
+
+  // Online, the network copy is served for the page to validate,
+  // but the worker writes nothing and does not recreate the cache:
+  // an ordinary fetch must not silently re-save prefecture data.
+  const online = boot(
+    async () => new Response('{"fresh":true}', {
+      headers: { "Content-Type": "application/json" },
+    }),
+    { storage },
+  );
+  for (const url of dataUrls) {
+    assert.equal(await (await get(online, url)).text(), '{"fresh":true}');
+  }
+  assert.deepEqual(online.writes, []);
+  assert.ok(!storage.has(DATA_CACHE));
+  assert.equal((await readAppShellStorage(pageStorage(storage))).state, "saved");
+
+  // Activation after the disappearance claims clients without
+  // recreating the data cache or touching the shell.
+  const activated = boot(async () => { throw networkError; }, { storage });
+  await activated.event("activate");
+  assert.equal(activated.claimed(), 1);
+  assert.ok(!storage.has(DATA_CACHE));
+  assert.ok(storage.has(SHELL_CACHE));
+});
