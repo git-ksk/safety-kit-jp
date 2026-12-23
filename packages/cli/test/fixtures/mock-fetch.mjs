@@ -44,6 +44,8 @@
 //   hazard-tiles-bad-plte flood and tsunami tiles carry malformed PLTE chunks
 //   hazard-tile-bad-filter flood tile final scanline filter byte is undefined (5)
 //   hazard-tiles-bad-filter flood and tsunami final scanline filter bytes are undefined (5)
+//   hazard-tile-bad-palette-index flood palette tile final index has no PLTE entry
+//   hazard-tiles-bad-palette-index flood and tsunami palette tiles final indices have no PLTE entry
 //   hazard-tile-palette flood tile is a 256x256 palette PNG, same pixel
 //   hazard-tiles-palette flood and tsunami tiles are palette PNGs
 //   hazard-trns-*    same truecolor IHDR/IDAT with different tRNS keys
@@ -95,7 +97,7 @@ if (fixedNow !== undefined) {
 
 function logRequest(method, url, redirect) {
   if (requestLog) {
-    appendFileSync(requestLog, `${JSON.stringify({ method, url, ...(scenario.startsWith("hazard-trns-") || ["hazard-tile-truncated", "hazard-tiles-truncated", "hazard-tiles-complete", "hazard-tile-corrupt", "hazard-tiles-corrupt", "hazard-tile-html", "hazard-tiles-html", "hazard-tile-empty", "hazard-tiles-empty", "hazard-tile-oversize", "hazard-tiles-oversize", "hazard-tile-interlaced", "hazard-tiles-interlaced", "hazard-tile-palette", "hazard-tiles-palette", "hazard-tile-unknown-critical", "hazard-tiles-unknown-critical", "hazard-tile-unknown-ancillary", "hazard-tiles-unknown-ancillary", "hazard-tile-bad-plte", "hazard-tiles-bad-plte", "hazard-tile-bad-filter", "hazard-tiles-bad-filter"].includes(scenario) ? { redirect } : {}) })}\n`);
+    appendFileSync(requestLog, `${JSON.stringify({ method, url, ...(scenario.startsWith("hazard-trns-") || ["hazard-tile-truncated", "hazard-tiles-truncated", "hazard-tiles-complete", "hazard-tile-corrupt", "hazard-tiles-corrupt", "hazard-tile-html", "hazard-tiles-html", "hazard-tile-empty", "hazard-tiles-empty", "hazard-tile-oversize", "hazard-tiles-oversize", "hazard-tile-interlaced", "hazard-tiles-interlaced", "hazard-tile-palette", "hazard-tiles-palette", "hazard-tile-unknown-critical", "hazard-tiles-unknown-critical", "hazard-tile-unknown-ancillary", "hazard-tiles-unknown-ancillary", "hazard-tile-bad-plte", "hazard-tiles-bad-plte", "hazard-tile-bad-filter", "hazard-tiles-bad-filter", "hazard-tile-bad-palette-index", "hazard-tiles-bad-palette-index"].includes(scenario) ? { redirect } : {}) })}\n`);
   }
 }
 
@@ -615,6 +617,10 @@ globalThis.fetch = async (input, init = {}) => {
         scenario === "hazard-tile-bad-filter" ||
         scenario === "hazard-tiles-bad-filter",
       badFilterTsunami: scenario === "hazard-tiles-bad-filter",
+      badPaletteIndexFlood:
+        scenario === "hazard-tile-bad-palette-index" ||
+        scenario === "hazard-tiles-bad-palette-index",
+      badPaletteIndexTsunami: scenario === "hazard-tiles-bad-palette-index",
       trnsMode: scenario.startsWith("hazard-trns-") ? scenario.slice("hazard-trns-".length) : undefined,
     });
     if (tileResponseLog) {
