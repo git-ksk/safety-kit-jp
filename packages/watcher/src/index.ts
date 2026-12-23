@@ -366,7 +366,7 @@ export const MAX_PENDING_ATTEMPTS = 12;
  */
 export const MAX_PENDING_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 /**
- * Characters of a sink failure diagnostic retained per pending
+ * UTF-16 code units of a sink failure diagnostic retained per pending
  * entry (lastError), plus a truncation marker when cut. The text is
  * diagnostic only: never identity, display, or delivery input. A
  * custom sink returning or throwing an unbounded message must not
@@ -375,13 +375,21 @@ export const MAX_PENDING_AGE_MS = 7 * 24 * 60 * 60 * 1000;
  * they are shortened when carried into the next state.
  */
 export const MAX_PENDING_ERROR_CHARS = 512;
+const PENDING_ERROR_TRUNCATION_MARKER = "…[truncated]";
 
 function boundPendingError(error: string): string {
-  if (error.length <= MAX_PENDING_ERROR_CHARS) return error;
+  if (error.length <= MAX_PENDING_ERROR_CHARS ||
+      (error.length <= MAX_PENDING_ERROR_CHARS + PENDING_ERROR_TRUNCATION_MARKER.length &&
+        error.endsWith(PENDING_ERROR_TRUNCATION_MARKER))) return error;
   let cut = error.slice(0, MAX_PENDING_ERROR_CHARS);
   const last = cut.charCodeAt(cut.length - 1);
   if (last >= 0xd800 && last <= 0xdbff) cut = cut.slice(0, -1);
-  return `${cut}…[truncated]`;
+  return cut + PENDING_ERROR_TRUNCATION_MARKER;
+}
+
+function boundPendingDiagnostic(entry: PendingNotification): PendingNotification {
+  const lastError = boundPendingError(entry.lastError);
+  return lastError === entry.lastError ? entry : { ...entry, lastError };
 }
 /**
  * Recent quakes fetched per cycle by default. The P2P API serves up
@@ -7438,7 +7446,8 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
         })()
       : undefined;
   // Unscheduled sources never affect the all-failed decision.
-  // Preserve snapshots and the outbox if every attempted source failed.
+  // Preserve snapshots and retry state if every attempted source failed.
+  // Bound carried diagnostics only if observations require a new state.
   const gapBefore = typhoonPublishedAt(options.prev?.typhoonUnknownOrderObservedAt);
   const observedHold = new Date(Math.max(gapBefore ?? -Infinity, orderMs)).toISOString();
   const attemptedSources = 3 + Number(typhoonsRes !== null) +
@@ -7456,7 +7465,8 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
             baselined: { warnings: false, quakes: false, tsunami: false, typhoons: false,
               tornado: false, shortHeavyRain: false, volcano: false },
           }),
-          ...(pendingClockChanged ? { pending: observedPending } : {}),
+          ...(observedPending !== undefined
+            ? { pending: observedPending.map(boundPendingDiagnostic) } : {}),
           ...(typhoonIdentityUnknown ? { typhoonUnknownOrderObservedAt: observedHold } : {}),
           ...(warningHold !== undefined ? { warningsUnknownOrderObservedAt: warningHold } : {}),
           ...(tsunamiHold !== undefined ? { tsunamiUnknownOrderObservedAt: tsunamiHold } : {}),
@@ -9057,9 +9067,7 @@ export async function pollOnce(options: PollOptions): Promise<PollOutcome> {
   }).map((entry) => {
     // Shorten a legacy over-long diagnostic when carrying the entry
     // forward; identity, attempts, age, and delivery are unchanged.
-    if (entry.lastError.length > MAX_PENDING_ERROR_CHARS) {
-      entry = { ...entry, lastError: boundPendingError(entry.lastError) };
-    }
+    entry = boundPendingDiagnostic(entry);
     if (!warningsBaseline || entry.event.kind !== "warning-cleared" ||
         entry.transition === undefined) return entry;
     // A new baseline breaks the chain of observations for earlier
