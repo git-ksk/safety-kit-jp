@@ -1500,3 +1500,101 @@ test("undefined PNG scanline filter anywhere fails closed, defined filters still
   assert.equal(second.ok, true);
   assert.equal(floodCalls, 2); // error tile was not cached
 });
+
+test("out-of-range PNG palette index anywhere fails closed, valid indices still read (Q-05 slice 97)", async () => {
+  // Success means: every pixel index in a palette tile references a
+  // PLTE entry. A tile whose requested pixel is intact but a later
+  // pixel carries an index with no palette entry is malformed as a
+  // whole: a parse error (unknown), never a colored/not-colored
+  // judgment read from the intact part. Valid indices, including
+  // the last PLTE entry and its tRNS alpha, read exactly as before.
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(pngCrc32(body));
+    return Buffer.concat([len, body, crc]);
+  };
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const palettePng = (width, height, raw, plte, trns) => {
+    const ihdrData = Buffer.alloc(13);
+    ihdrData.writeUInt32BE(width, 0);
+    ihdrData.writeUInt32BE(height, 4);
+    ihdrData[8] = 8;
+    ihdrData[9] = 3; // palette
+    return Buffer.concat([
+      sig,
+      chunk("IHDR", ihdrData),
+      chunk("PLTE", Buffer.from(plte)),
+      ...(trns ? [chunk("tRNS", Buffer.from(trns))] : []),
+      chunk("IDAT", deflateSync(raw)),
+      chunk("IEND", Buffer.alloc(0)),
+    ]);
+  };
+  // 2x2, two entries: index 0 = red a=200, index 1 (last) = green a=128.
+  const plte = [255, 0, 0, 0, 255, 0];
+  const trns = [200, 128];
+  const valid = palettePng(2, 2, Buffer.from([0, 0, 1, 0, 1, 0]), plte, trns);
+  assert.deepEqual(pngPixelAt(valid, 0, 0).data, { r: 255, g: 0, b: 0, a: 200 });
+  assert.deepEqual(pngPixelAt(valid, 1, 0).data, { r: 0, g: 255, b: 0, a: 128 });
+  assert.deepEqual(pngPixelAt(valid, 0, 1).data, { r: 0, g: 255, b: 0, a: 128 });
+  // Only the final pixel's index breaks the one condition: 2 is the
+  // first index past the last entry, 255 the largest possible.
+  for (const badIndex of [2, 255]) {
+    const bad = palettePng(2, 2, Buffer.from([0, 0, 1, 0, 1, badIndex]), plte, trns);
+    for (const [x, y] of [[0, 0], [1, 1]]) {
+      const result = pngPixelAt(bad, x, y);
+      assert.equal(result.ok, false);
+      assert.equal(result.error?.kind, "parse");
+      assert.equal(result.error?.message, `palette index ${badIndex} out of range`);
+    }
+  }
+  // Indices are checked after unfiltering, not on stored bytes:
+  // a Sub row storing [1, 1] is indices [1, 2] (bad), while [1, 0]
+  // is indices [1, 1] (valid, last entry twice).
+  const subBad = palettePng(2, 1, Buffer.from([1, 1, 1]), plte, trns);
+  assert.equal(pngPixelAt(subBad, 0, 0).error?.message, "palette index 2 out of range");
+  const subValid = palettePng(2, 1, Buffer.from([1, 1, 0]), plte, trns);
+  assert.deepEqual(pngPixelAt(subValid, 0, 0).data, { r: 0, g: 255, b: 0, a: 128 });
+  // Downstream: a 256x256 one-entry palette flood tile whose very
+  // last pixel is index 1 is a per-layer error, is not cached, and
+  // the intact tsunami layer still reports normally. The same tile
+  // with index 0 there is the positive control (colored, a=200).
+  const tileWithLastIndex = (index) => {
+    const raw = Buffer.alloc(256 * (1 + 256));
+    raw[raw.length - 1] = index;
+    return palettePng(256, 256, raw, [255, 0, 0], [200]);
+  };
+  const clear = makeTilePng([0, 0, 0, 0]);
+  const cache = new HazardTileCache();
+  let floodCalls = 0;
+  let badTile = true;
+  const fetchFn = async (url) => {
+    if (url.includes("01_flood")) {
+      floodCalls++;
+      return new Response(tileWithLastIndex(badTile ? 1 : 0), { status: 200 });
+    }
+    return new Response(clear, { status: 200 });
+  };
+  const opts = {
+    lat: 35.4657,
+    lon: 139.6223,
+    layers: ["flood-l2", "tsunami"],
+    fetchFn,
+    tileCache: cache,
+  };
+  const first = await getHazardAt(opts);
+  assert.equal(first.ok, true);
+  assert.equal(first.data.layers[0].status, "error");
+  assert.match(first.data.layers[0].error, /palette index 1 out of range/);
+  assert.equal(first.data.layers[1].status, "not-colored");
+  const second = await getHazardAt(opts);
+  assert.equal(second.ok, true);
+  assert.equal(floodCalls, 2); // error tile was not cached
+  badTile = false;
+  const repaired = await getHazardAt(opts);
+  assert.equal(repaired.ok, true);
+  assert.equal(repaired.data.layers[0].status, "colored");
+  assert.deepEqual(repaired.data.layers[0].rgba, { r: 255, g: 0, b: 0, a: 200 });
+});

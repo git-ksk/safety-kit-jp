@@ -185,6 +185,32 @@ function badFilterTile(png) {
   return Buffer.concat([png.subarray(0, 33), len, body, crc, png.subarray(41 + idatLength + 4)]);
 }
 
+// The same one-entry palette tile with only the very last pixel's
+// index changed to 1, which has no PLTE entry (IDAT re-deflated,
+// CRC rebuilt): every earlier pixel is intact, so only whole-tile
+// palette-index validation can refuse it instead of judging the
+// requested pixel from the intact part.
+function badPaletteIndexTile(rgba) {
+  const png = makePaletteTilePng(rgba);
+  let offset = 8;
+  while (png.toString("ascii", offset + 4, offset + 8) !== "IDAT") {
+    offset += 12 + png.readUInt32BE(offset);
+  }
+  const idatLength = png.readUInt32BE(offset);
+  const raw = Buffer.from(inflateSync(png.subarray(offset + 8, offset + 8 + idatLength)));
+  raw[raw.length - 1] = 1;
+  const data = deflateSync(raw);
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length);
+  const body = Buffer.concat([Buffer.from("IDAT", "ascii"), data]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(pngCrc32(body));
+  return Buffer.concat([
+    png.subarray(0, offset), len, body, crc,
+    png.subarray(offset + 8 + idatLength + 4),
+  ]);
+}
+
 // Shared offline response for CLI and MCP tests. Its inputs are tiles,
 // not classified results: each surface exercises the real hazard reader.
 export function hazardTileMockResponse(input, options = {}) {
@@ -201,6 +227,7 @@ export function hazardTileMockResponse(input, options = {}) {
     if (options.privateChunkFlood) return new Response(unknownPrivateTile(makeTilePng([255, 0, 0, 200]), options.privateChunkFlood));
     if (options.badPlteFlood) return new Response(badPlteTile(makeTilePng([255, 0, 0, 200])));
     if (options.badFilterFlood) return new Response(badFilterTile(makeTilePng([255, 0, 0, 200])));
+    if (options.badPaletteIndexFlood) return new Response(badPaletteIndexTile([255, 0, 0, 200]));
     if (options.trnsMode) return new Response(makeTrnsTilePng(
       options.trnsMode === "flood-high-match" ? "high-match" : options.trnsMode,
     ));
@@ -226,6 +253,7 @@ export function hazardTileMockResponse(input, options = {}) {
     if (options.privateChunkTsunami) return new Response(unknownPrivateTile(makeTilePng([0, 0, 0, 0]), options.privateChunkTsunami));
     if (options.badPlteTsunami) return new Response(badPlteTile(makeTilePng([0, 0, 0, 0])));
     if (options.badFilterTsunami) return new Response(badFilterTile(makeTilePng([0, 0, 0, 0])));
+    if (options.badPaletteIndexTsunami) return new Response(badPaletteIndexTile([0, 0, 0, 0]));
     if (options.trnsMode) return new Response(makeTrnsTilePng(
       options.trnsMode === "flood-high-match" ? "low-match" : options.trnsMode,
     ));
@@ -426,6 +454,34 @@ export function assertBadFilterControls(plain, ...variants) {
   }
 }
 
+// Call after validating both sets of receipts. The bad-palette-index
+// variant shares the intact palette tile's IHDR/PLTE/tRNS/IEND; its
+// inflated IDAT differs only in the final pixel's index (0 -> 1,
+// past the single PLTE entry). Untouched layers are byte-identical.
+export function assertBadPaletteIndexControls(plain, ...variants) {
+  const parts = (bytes) =>
+    readSyntheticTileChunks(bytes, ["IHDR", "PLTE", "tRNS", "IDAT", "IEND"], "bad-palette-index control");
+  for (const control of plain) {
+    const expected = Buffer.from(control.body, "base64");
+    for (const variant of variants) {
+      const bytes = Buffer.from(variant.find(({ url }) => url === control.url).body, "base64");
+      if (bytes.equals(expected)) continue;
+      const [eIhdr, ePlte, eTrns, eIdat] = parts(expected);
+      const [aIhdr, aPlte, aTrns, aIdat] = parts(bytes);
+      assert.ok(aIhdr.equals(eIhdr), control.url + ": identical IHDR");
+      assert.ok(aPlte.equals(ePlte), control.url + ": identical PLTE");
+      assert.ok(aTrns.equals(eTrns), control.url + ": identical tRNS");
+      const actualRaw = inflateSync(aIdat);
+      const expectedRaw = inflateSync(eIdat);
+      assert.equal(actualRaw.length, expectedRaw.length, control.url + ": same scanline bytes length");
+      const diffs = [];
+      for (let i = 0; i < actualRaw.length; i++) if (actualRaw[i] !== expectedRaw[i]) diffs.push(i);
+      assert.deepEqual(diffs, [actualRaw.length - 1], control.url + ": only final index differs");
+      assert.equal(actualRaw[diffs[0]], 1, control.url + ": out-of-range index value");
+    }
+  }
+}
+
 export function assertPrivateChunkSuccess(out, scoped) {
   assert.equal(out.ok, true);
   assert.equal(out.data.summary.partialUnknown, !scoped);
@@ -491,6 +547,24 @@ export function assertHazardTileReceipts(receipts, expected) {
       assert.equal(pixel.ok, false, url);
       assert.equal(pixel.error?.kind, "parse", url);
       assert.equal(pixel.error?.message, "unsupported PNG scanline filter: 5", url);
+    } else if (kind === "bad-palette-index") {
+      const [header, plte, trns, compressed] =
+        readSyntheticTileChunks(bytes, ["IHDR", "PLTE", "tRNS", "IDAT", "IEND"], url);
+      assert.equal(header.readUInt32BE(0), 256, url + ": width");
+      assert.equal(header.readUInt32BE(4), 256, url + ": height");
+      assert.deepEqual([...header.subarray(8)], [8, 3, 0, 0, 0], url + ": 8-bit palette encoding");
+      assert.deepEqual([...plte], i === 0 ? [255, 0, 0] : [0, 0, 0], url + ": one PLTE entry");
+      assert.deepEqual([...trns], [i === 0 ? 200 : 0], url + ": tRNS alpha");
+      const rowSize = 1 + 256;
+      const raw = inflateSync(compressed, { maxOutputLength: 256 * rowSize });
+      assert.equal(raw.length, 256 * rowSize, url + ": scanline layout");
+      for (let y = 0; y < 256; y++) assert.equal(raw[y * rowSize], 0, url + ": row " + y + " filter");
+      assert.ok(raw.subarray(0, raw.length - 1).every((b) => b === 0), url + ": indices before the last pixel");
+      assert.equal(raw[raw.length - 1], 1, url + ": final index past the PLTE entry");
+      const pixel = pngPixelAt(bytes, 0, 0);
+      assert.equal(pixel.ok, false, url);
+      assert.equal(pixel.error?.kind, "parse", url);
+      assert.equal(pixel.error?.message, "palette index 1 out of range", url);
     } else if (kind === "interlaced") {
       assertAdam7Tile(bytes, i === 0 ? [255, 0, 0, 200] : [0, 0, 0, 0], url);
       const pixel = pngPixelAt(bytes, 0, 0);
