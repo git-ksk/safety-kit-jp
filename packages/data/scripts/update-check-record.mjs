@@ -6,15 +6,16 @@
 // maintains the separate record file the next run reads back, so the
 // last successful check survives across no-diff and failed runs.
 // Storage transport (how the file reaches the next run) is the
-// workflow's concern; this script owns only the record transition.
+// workflow's concern; this script owns only the record transition and
+// expects the workflow to serialize writers.
 //
 // Record file shape (version 1):
 //   { version: 1, bundledRetrievedAt, record }
 // where `record` is the same DataUpdateCheckRecord the manifest
 // carries (never-run / succeeded / failed) and bundledRetrievedAt
 // binds the record to the bundled generation it was checked against.
-// A missing or malformed previous file is "unknown": a failure then
-// records lastSucceededAt: null rather than inventing a past success.
+// A failure carries a validated prior success only for the same bound
+// generation. A missing or malformed previous file contributes no success.
 import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { parseJsonStrict } from "./verify-data.mjs";
@@ -31,7 +32,7 @@ const canonicalMs = (value) => {
 const retrievalMs = (value) => {
   if (typeof value !== "string") return null;
   const match = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,3})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/u.exec(value);
-  if (!match) return null;
+  if (!match || match[0] !== value) return null;
   const day = Date.parse(match[1] + "T00:00:00.000Z");
   if (!Number.isFinite(day) || new Date(day).toISOString().slice(0, 10) !== match[1]) return null;
   const ms = Date.parse(value);
@@ -40,46 +41,52 @@ const retrievalMs = (value) => {
 
 const exactKeys = (value, keys) =>
   typeof value === "object" && value !== null && !Array.isArray(value) &&
-  Object.keys(value).sort().join(",") === [...keys].sort().join(",");
+  Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 
-// Validate a stored record with the same rules the manifest reader
-// applies; anything else is unknown and contributes no past success.
-function validRecord(record) {
-  if (exactKeys(record, ["status"]) && record.status === "never-run") return record;
+// Apply the manifest reader's timestamp rules and check the envelope's
+// generation binding before a stored result can inform a transition.
+function validRecord(record, retrievedAt, now) {
+  const retrieved = retrievalMs(retrievedAt);
+  if (retrieved === null || retrieved > now) return false;
+  if (exactKeys(record, ["status"]) && record.status === "never-run") return true;
   if (exactKeys(record, ["status", "attemptedAt", "checkedAt", "changed"]) &&
       record.status === "succeeded" && typeof record.changed === "boolean") {
     const attempted = canonicalMs(record.attemptedAt);
     const checked = canonicalMs(record.checkedAt);
-    if (attempted !== null && checked !== null && checked >= attempted) return record;
-    return null;
+    return attempted !== null && checked !== null && checked >= attempted &&
+      checked >= retrieved && checked <= now &&
+      (!record.changed || (canonicalMs(retrievedAt) !== null && attempted <= retrieved));
   }
   if (exactKeys(record, ["status", "attemptedAt", "lastSucceededAt"]) &&
       record.status === "failed") {
     const attempted = canonicalMs(record.attemptedAt);
-    const last = record.lastSucceededAt === null
-      ? null : canonicalMs(record.lastSucceededAt);
-    if (attempted !== null &&
-        (record.lastSucceededAt === null || (last !== null && last <= attempted))) {
-      return record;
-    }
-    return null;
+    const last = canonicalMs(record.lastSucceededAt);
+    return attempted !== null && retrieved <= attempted && attempted <= now &&
+      (record.lastSucceededAt === null || (last !== null && retrieved <= last && last <= attempted));
   }
-  return null;
+  return false;
 }
 
-async function readPrevious(path) {
-  let parsed;
+async function readPrevious(path, now) {
+  let contents;
   try {
-    parsed = parseJsonStrict(await readFile(path, "utf8"));
+    contents = await readFile(path, "utf8");
   } catch (error) {
     if (error?.code === "ENOENT") return null;
-    return null; // unreadable/malformed previous record: unknown
+    throw error; // Never overwrite a record we could not read.
+  }
+  let parsed;
+  try {
+    parsed = parseJsonStrict(contents);
+  } catch (error) {
+    if (error instanceof SyntaxError) return null;
+    throw error;
   }
   if (!exactKeys(parsed, ["version", "bundledRetrievedAt", "record"]) ||
-      parsed.version !== 1 || retrievalMs(parsed.bundledRetrievedAt) === null) {
+      parsed.version !== 1 || !validRecord(parsed.record, parsed.bundledRetrievedAt, now)) {
     return null;
   }
-  return validRecord(parsed.record);
+  return parsed;
 }
 
 function lastSucceededAt(previous) {
@@ -95,40 +102,39 @@ async function main(args) {
     "failed <attemptedAt> <bundledRetrievedAt>";
   if (!recordPath || canonicalMs(attemptedAt) === null) throw new Error(usage);
   const attemptedMs = canonicalMs(attemptedAt);
-  if (attemptedMs > Date.now()) throw new Error("attemptedAt is in the future");
+  const now = Date.now();
+  if (attemptedMs > now) throw new Error("attemptedAt is in the future");
 
   let record;
   let bundledRetrievedAt;
   if (outcome === "succeeded" && rest.length === 3) {
     const [checkedAt, changed, retrievedAt] = rest;
     bundledRetrievedAt = retrievedAt;
-    const checkedMs = canonicalMs(checkedAt);
-    const retrievedMs = retrievalMs(retrievedAt);
-    if (checkedMs === null || retrievedMs === null ||
-        (changed !== "true" && changed !== "false")) throw new Error(usage);
-    if (checkedMs < attemptedMs || checkedMs < retrievedMs ||
-        checkedMs > Date.now() ||
-        (changed === "true" && retrievedMs < attemptedMs)) {
-      throw new Error("invalid update-check chronology");
-    }
+    if (changed !== "true" && changed !== "false") throw new Error(usage);
     record = { status: "succeeded", attemptedAt, checkedAt, changed: changed === "true" };
   } else if (outcome === "failed" && rest.length === 1) {
     [bundledRetrievedAt] = rest;
-    if (retrievalMs(bundledRetrievedAt) === null) throw new Error(usage);
-    record = null; // filled from the previous record below
+    record = { status: "failed", attemptedAt, lastSucceededAt: null };
   } else {
     throw new Error(usage);
   }
 
-  const previous = await readPrevious(recordPath);
-  // A newer record must not be overwritten by an older or repeated
-  // attempt (e.g. a retried job replaying an earlier outcome).
-  if (previous && previous.status !== "never-run" &&
-      attemptedMs <= canonicalMs(previous.attemptedAt)) {
-    throw new Error("attemptedAt is not after the previous recorded attempt");
+  if (!validRecord(record, bundledRetrievedAt, now)) {
+    throw new Error("invalid update-check chronology or timestamp format");
   }
-  if (record === null) {
-    record = { status: "failed", attemptedAt, lastSucceededAt: lastSucceededAt(previous) };
+
+  const previous = await readPrevious(recordPath, now);
+  const prior = previous?.record;
+  // Older, repeated, or overlapping attempts must not overwrite a
+  // validated newer result (e.g. a retried job replaying an outcome).
+  const lastSuccess = lastSucceededAt(prior);
+  if (prior && prior.status !== "never-run" &&
+      (attemptedMs <= canonicalMs(prior.attemptedAt) ||
+        (lastSuccess !== null && attemptedMs < canonicalMs(lastSuccess)))) {
+    throw new Error("attemptedAt is not after the previous recorded attempt or overlaps its success");
+  }
+  if (record.status === "failed" && previous?.bundledRetrievedAt === bundledRetrievedAt) {
+    record.lastSucceededAt = lastSuccess;
   }
 
   const dir = await mkdtemp(join(dirname(recordPath), ".update-check-record-"));
