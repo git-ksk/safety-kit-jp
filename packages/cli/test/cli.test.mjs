@@ -4373,6 +4373,7 @@ test("final IDAT padding preserves CLI classification after geocode (Q-05 slice 
   assert.equal(control.status, 0, control.stderr);
   assert.deepEqual(control.requests, expectedRequests);
   assertHazardTileReceipts(control.tileResponses, [256, 256]);
+  assert.equal(out.source.retrievedAt, env.SKJ_CLI_TEST_NOW);
   assert.deepEqual(out, parseJsonRun(control));
   assertIdatTrailingControls(control.tileResponses,
     human.tileResponses, json.tileResponses);
@@ -4411,6 +4412,7 @@ test("final IDAT padding on every requested tile preserves CLI success (Q-05 sli
   assert.equal(control.status, 0, control.stderr);
   assert.deepEqual(control.requests, expectedRequests);
   assertHazardTileReceipts(control.tileResponses, [256, 256]);
+  assert.equal(out.source.retrievedAt, env.SKJ_CLI_TEST_NOW);
   assert.deepEqual(out, parseJsonRun(control));
   assertIdatTrailingControls(control.tileResponses, human.tileResponses, json.tileResponses);
 });

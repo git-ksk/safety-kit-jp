@@ -71,6 +71,7 @@
 // input is rejected before any fetch, and that flags reach the
 // upstream URL. Only ever point this at a temp file in tests: sink
 // URLs are credentials in real use.
+import "./fixed-clock.mjs";
 import { completeSeismicJson, truncatedSeismicJson } from "../../../core/test/fixtures/downstream-lookup-contract.mjs";
 import { appendFileSync } from "node:fs";
 import { hazardTileMockResponse, hazardTileReceipt } from "../../../core/test/fixtures/hazard-tiles-synthetic.mjs";
@@ -79,23 +80,6 @@ import { WARNING_FEED_XML, warningBulletinFixture } from "../../../core/test/fix
 const scenario = process.env.SKJ_CLI_TEST_SCENARIO ?? "ok";
 const requestLog = process.env.SKJ_CLI_TEST_REQUEST_LOG;
 const tileResponseLog = process.env.SKJ_CLI_TEST_TILE_RESPONSE_LOG;
-// Opt-in child-process clock for bulletin-age assertions; leave
-// all other scenarios and explicit timestamps unchanged.
-const fixedNow = process.env.SKJ_CLI_TEST_NOW;
-if (fixedNow !== undefined) {
-  const now = Date.parse(fixedNow);
-  if (!Number.isFinite(now)) throw new Error("invalid SKJ_CLI_TEST_NOW");
-  globalThis.Date = new Proxy(Date, {
-    construct(target, args, newTarget) {
-      return Reflect.construct(target, args.length ? args : [now], newTarget);
-    },
-    apply(target) { return new target(now).toString(); },
-    get(target, key, receiver) {
-      return key === "now" ? () => now : Reflect.get(target, key, receiver);
-    },
-  });
-}
-
 
 function logRequest(method, url, redirect) {
   if (requestLog) {
