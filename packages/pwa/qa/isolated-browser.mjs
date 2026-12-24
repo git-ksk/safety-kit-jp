@@ -45,8 +45,8 @@ const MIME = {
 };
 const requestedPaths = [];
 let serverOnline = true;
-const sourceShellName = /safety-kit-jp-shell-v[0-9]+/u.exec(
-  readFileSync(join(distDir, "service-worker.js"), "utf8"))?.[0];
+const sourceShellName = /const SHELL_CACHE = "(safety-kit-(?:jp|shelters)-shell-v[0-9]+)";/u.exec(
+  readFileSync(join(distDir, "service-worker.js"), "utf8"))?.[1];
 assert.ok(sourceShellName, "built shell identity missing");
 const nextShellName = sourceShellName + "-qa-update";
 let serveNextShell = false;
