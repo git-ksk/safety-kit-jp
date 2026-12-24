@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -223,6 +224,93 @@ test("PWA build folds a bound update-check record file into the distributed mani
     execFileSync(process.execPath, args, { stdio: "pipe" });
     const afterBroken = JSON.parse(readFileSync(join(out, "data", "manifest.json"), "utf8"));
     assert.equal(Object.hasOwn(afterBroken, "updateCheck"), false);
+
+    // Exactly 64 KiB is accepted, but the same valid JSON plus one byte
+    // must be ignored without stopping the build.
+    const sidecarPath = join(dataDir, "update-check.json");
+    const payload = JSON.stringify({ version: 1, bundledRetrievedAt: retrievedAt, record });
+    const padded = payload.padEnd(64 * 1024, " ");
+    const rebuild = () => execFileSync(process.execPath, args, { stdio: "pipe", timeout: 10000 });
+    const readManifest = (relative = "data/manifest.json") =>
+      JSON.parse(readFileSync(join(out, relative), "utf8"));
+    writeFileSync(sidecarPath, padded);
+    rebuild();
+    assert.deepEqual(readManifest().updateCheck, record);
+    writeFileSync(sidecarPath, padded + " ");
+    rebuild();
+    assert.equal(Object.hasOwn(readManifest(), "updateCheck"), false);
+
+    // Non-regular and externally linked sidecars cannot stall the
+    // optional read or inject a result.
+    rmSync(sidecarPath);
+    mkdirSync(sidecarPath);
+    rebuild();
+    assert.equal(Object.hasOwn(readManifest(), "updateCheck"), false);
+    rmSync(sidecarPath, { recursive: true });
+    if (process.platform !== "win32") {
+      const outside = join(root, "separate-valid-record.json");
+      writeFileSync(outside, payload);
+      symlinkSync(outside, sidecarPath);
+      rebuild();
+      assert.equal(Object.hasOwn(readManifest(), "updateCheck"), false);
+      rmSync(sidecarPath);
+      execFileSync("mkfifo", [sidecarPath]);
+      rebuild();
+      assert.equal(Object.hasOwn(readManifest(), "updateCheck"), false);
+      rmSync(sidecarPath);
+    }
+
+    // Repeat on the actual v2 distribution path: only the manifest
+    // check record changes; all 47 full rows/hashes, legacy projected
+    // rows, source manifest, retrieval date and counts are unaffected.
+    for (const pref of PREFECTURES) {
+      save(`${pref.code}.json`, {
+        ...prefecture, prefecture: pref.name, code: pref.code, retrievedAt,
+        rowFormatVersion: 2, rows: [[...prefecture.rows[0], "備考", null, null]],
+      });
+    }
+    const sourcePath = join(dataDir, "manifest.json");
+    save("manifest.json", { ...JSON.parse(readFileSync(sourcePath, "utf8")),
+      rowFormatVersion: 2, updateCheck: record });
+    const sourceBytes = readFileSync(sourcePath, "utf8");
+    rebuild();
+    const legacyBefore = readManifest();
+    const v2Before = readManifest("data/v2/manifest.json");
+    const filesBefore = PREFECTURES.map(({ code }) => ({
+      code,
+      full: readFileSync(join(out, "data", "v2", `${code}.json`), "utf8"),
+      legacy: readFileSync(join(out, "data", `${code}.json`), "utf8"),
+    }));
+    const nextSuccess = { ...record, attemptedAt: "2026-12-20T18:17:00.000Z",
+      checkedAt: "2026-12-20T18:20:00.000Z" };
+    save("update-check.json", { version: 1, bundledRetrievedAt: retrievedAt, record: nextSuccess });
+    rebuild();
+    assert.deepEqual(readManifest(), { ...legacyBefore, updateCheck: nextSuccess });
+    assert.deepEqual(readManifest("data/v2/manifest.json"), { ...v2Before, updateCheck: nextSuccess });
+    const later = { status: "failed", attemptedAt: "2026-12-22T18:17:00.000Z",
+      lastSucceededAt: nextSuccess.checkedAt };
+    save("update-check.json", { version: 1, bundledRetrievedAt: retrievedAt, record: later });
+    rebuild();
+    const expected = later;
+    assert.deepEqual(readManifest(), { ...legacyBefore, updateCheck: expected });
+    assert.deepEqual(readManifest("data/v2/manifest.json"), { ...v2Before, updateCheck: expected });
+    assert.equal(v2Before.retrievedAt, retrievedAt);
+    assert.equal(legacyBefore.retrievedAt, retrievedAt);
+    assert.equal(readFileSync(sourcePath, "utf8"), sourceBytes);
+    for (const { code, full, legacy } of filesBefore) {
+      assert.equal(readFileSync(join(out, "data", "v2", `${code}.json`), "utf8"), full);
+      assert.equal(readFileSync(join(out, "data", `${code}.json`), "utf8"), legacy);
+      assert.equal(v2Before.prefectureSha256[code], createHash("sha256").update(full).digest("hex"));
+      assert.deepEqual(JSON.parse(legacy).rows, JSON.parse(full).rows.map(row => row.slice(0, 8)));
+      assert.equal(JSON.parse(full).retrievedAt, retrievedAt);
+      assert.equal(JSON.parse(legacy).retrievedAt, retrievedAt);
+    }
+    writeFileSync(sidecarPath, "{not json");
+    rebuild();
+    assert.deepEqual(readManifest(), legacyBefore);
+    assert.deepEqual(readManifest("data/v2/manifest.json"), v2Before);
+    assert.equal(readFileSync(sourcePath, "utf8"), sourceBytes);
+
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
