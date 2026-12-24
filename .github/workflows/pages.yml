@@ -23,6 +23,14 @@ on:
       - "packages/pwa/**"
       - "packages/data/**"
       - ".github/workflows/pages.yml"
+  # Q-04: after each weekly data check, republish so the record it
+  # persisted to the bot branch (no-diff success or failure bound to
+  # the published generation) reaches the PWA manifest. A failed
+  # check still records its failure, so completion, not success.
+  workflow_run:
+    workflows: ["Data update"]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -68,6 +76,31 @@ jobs:
 
       - name: Test
         run: npm test
+
+      - name: Restore update-check record for the PWA build
+        # Q-04: place the weekly record next to the bundled manifest
+        # so the PWA build folds it into the distributed manifests.
+        # The build adopts it only when bound to this exact
+        # generation and valid; absent, foreign-generation, or broken
+        # records leave the manifest (and its retrievedAt) unchanged
+        # and never block publishing. Restore uncertainty therefore
+        # only loses the display update, never invents a success.
+        shell: bash
+        run: |
+          if [ -e packages/data/data/update-check.json ]; then
+            echo "::notice::Bundled update-check record already present; keeping it."
+            exit 0
+          fi
+          status=0
+          git ls-remote --exit-code --heads origin auto/update-check-record > /tmp/update-check-branch.txt || status=$?
+          if [ "$status" -eq 0 ] && git fetch --no-tags origin auto/update-check-record && git show "FETCH_HEAD:update-check.json" > packages/data/data/update-check.json; then
+            echo "Restored the update-check record from auto/update-check-record for the PWA build." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$status" -eq 2 ]; then
+            echo "::notice::No update-check record branch yet; publishing without a record."
+          else
+            rm -f packages/data/data/update-check.json
+            echo "::notice::Could not restore the update-check record (ls-remote status $status); publishing without it."
+          fi
 
       - name: Build shelters-only PWA
         run: npm run build:pwa -- --shelters-only

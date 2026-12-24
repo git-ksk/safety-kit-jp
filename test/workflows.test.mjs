@@ -777,10 +777,33 @@ test("pages deploy auto-publishes on merge to main (owner decision 2026-12-12)",
   assert.match(onBlock[1], /"packages\/pwa\/\*\*"/);
   assert.match(onBlock[1], /"packages\/data\/\*\*"/);
   assert.match(onBlock[1], / {2}workflow_dispatch:\n$/);
+  // Q-04: republish after the weekly data check completes (success
+  // or recorded failure) so its record reaches the PWA manifest.
+  assert.match(
+    onBlock[1],
+    / {2}workflow_run:\n {4}workflows: \["Data update"\]\n {4}types: \[completed\]\n {4}branches: \[main\]\n/,
+  );
   assert.doesNotMatch(pages, /^\s+(schedule|pull_request):/m);
   assert.match(pages, /if: github\.ref != 'refs\/heads\/main'/);
   assert.match(pages, /concurrency:\s*\n\s*group: pages/);
   assert.match(pages, /cancel-in-progress: false/);
+});
+
+test("pages folds the weekly update-check record into the PWA build only", () => {
+  const restoreIdx = pages.indexOf("Restore update-check record for the PWA build");
+  const testIdx = pages.indexOf("npm test");
+  const pwaIdx = pages.indexOf("npm run build:pwa -- --shelters-only");
+  assert.ok(restoreIdx !== -1 && testIdx < restoreIdx && restoreIdx < pwaIdx);
+  assert.match(pages, /git ls-remote --exit-code --heads origin auto\/update-check-record/);
+  assert.match(
+    pages,
+    /git show "FETCH_HEAD:update-check\.json" > packages\/data\/data\/update-check\.json/,
+  );
+  // Absent or unrestorable records publish without one (the build
+  // then shows unknown); they never block or invent a success.
+  assert.match(pages, /publishing without a record/);
+  assert.match(pages, /publishing without it/);
+  assert.doesNotMatch(pages, /update-check[\s\S]{0,200}exit 1/);
 });
 
 test("pages token permissions are exactly contents read + pages/id-token write", () => {
@@ -1217,8 +1240,23 @@ test("every workflow is inventoried with pinned token scope (Q-09 slice 6)", () 
     );
     assert.doesNotMatch(text, /^[ \t]+permissions:/m, `${file}: no job-level permissions`);
     assert.doesNotMatch(text, /permissions:\s*(?:write-all|read-all)/, file);
+    // Sole exception (Q-04 slice 11): pages.yml may republish after
+    // the trusted, main-only Data update workflow completes. The
+    // exact block is stripped before the check, so any other
+    // workflow_run (or a widened one) still fails; checkout stays
+    // on the default branch, never the triggering run's head SHA.
+    const triggerText = file === "pages.yml"
+      ? text.replace(
+          /^ {2}workflow_run:\n {4}workflows: \["Data update"\]\n {4}types: \[completed\]\n {4}branches: \[main\]\n/m,
+          "",
+        )
+      : text;
+    if (file === "pages.yml") {
+      assert.notEqual(triggerText, text, "pages: pinned workflow_run block");
+      assert.doesNotMatch(text, /workflow_run\.head_(?:sha|branch)/);
+    }
     assert.doesNotMatch(
-      text,
+      triggerText,
       /^[ \t]*(?:pull_request_target|pull_request_review|workflow_run):/m,
       `${file}: no write-token trigger for untrusted code`,
     );
