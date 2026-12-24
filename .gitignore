@@ -7,3 +7,4 @@ dist-shelters-only/
 .env
 .env.*
 !.env.example
+packages/pwa/qa/.isolated-browser-*/

@@ -32,3 +32,20 @@ vm_stat | head -5
 - 証跡の削除・保持期限は本ランナーで自動化しない。必要な試験証跡の保存とPINを優先し、不要分だけを運用者が整理する。リソース運用基盤はMac側に置き、プロジェクト本体・CIの必須依存にしない。
 
 オフラインのライフサイクル回帰: `python3 packages/pwa/qa/test_simulator.py -v`。実Simulatorでの検証では成功・終了コード非ゼロ・シグナル中断・競合を確認し、各回の端末状態と空き容量を記録する。
+
+## 隔離ブラウザー代表経路（Q-03）
+
+Simulatorとは別に、実Chromeの使い捨てプロファイルで、シェル／県データの
+消失、書込み失敗時の旧データ保持、再準備後のオフライン再表示を確認する。
+通常の `npm test` には含めず、依存も追加しない。書込み失敗は
+`Cache.prototype.put` への故障注入で、実容量不足そのものではない。
+実iPhone受入の代替にもしない。
+
+```bash
+node packages/pwa/scripts/build.mjs --shelters-only
+node packages/pwa/qa/isolated-browser.mjs
+```
+
+Chromeの場所が異なる場合は `--chrome <path>`、ビルド成果物が異なる場合は
+`--dist <dir>` を明示する。プロファイルは `packages/pwa/qa/` 配下に
+一時作成し、終了時に削除する。

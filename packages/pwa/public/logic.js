@@ -1299,7 +1299,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v85";
+export const SHELL_CACHE = "safety-kit-jp-shell-v86";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create
@@ -1583,6 +1583,93 @@ export function describeAppShellStorage(shell) {
       "オフラインで開けるかどうかは不明です（利用できるとは断定しません）。",
     savedDataNote: `アプリ本体の保存状態を確認できませんでした。${caveat}`,
   };
+}
+
+/**
+ * Recover a shell cache that disappeared while its service-worker
+ * registration survived (Q-03). Re-registering the same script does
+ * not rerun install, so the only safe re-preparation is to unregister
+ * and register again -- and only when the current shell is provably
+ * absent (0 files), never when it is partial or unknown. A same-name
+ * cache with any entry is left untouched: its ownership is unknown
+ * and install deliberately refuses to overwrite it. Saved prefecture
+ * data is never read or deleted here. Offline, installing, or waiting
+ * workers defer recovery instead of forcing it.
+ */
+export async function recoverMissingAppShell({
+  cacheStorage,
+  serviceWorker,
+  locks,
+  online = true,
+  scriptUrl = "service-worker.js",
+  timeoutMs = 15000,
+  reload,
+} = {}) {
+  if (!online) return { state: "deferred", reason: "offline" };
+  if (!cacheStorage || !serviceWorker?.register || !serviceWorker?.getRegistration) {
+    return { state: "deferred", reason: "unavailable" };
+  }
+  const recover = async () => {
+    const shell = await readAppShellStorage(cacheStorage);
+    if (shell.state === "saved") return { state: "not-needed", reason: "saved" };
+    if (shell.state !== "incomplete" || shell.present !== 0) {
+      return { state: "deferred", reason: shell.state };
+    }
+    const registration = await serviceWorker.getRegistration();
+    if (!registration) return { state: "deferred", reason: "no-registration" };
+    if (registration.installing || registration.waiting) {
+      return { state: "deferred", reason: "worker-pending" };
+    }
+    if (!registration.active) {
+      // A first install may still be starting; unregistering here can
+      // cancel it. Normal registration on the next load retries a
+      // failed first install.
+      return { state: "deferred", reason: "no-active-worker" };
+    }
+    if (typeof cacheStorage.has === "function" &&
+        await cacheStorage.has(SHELL_CACHE)) {
+      const cache = await cacheStorage.open(SHELL_CACHE);
+      const keys = await cache.keys();
+      if (keys.length > 0) return { state: "deferred", reason: "shell-cache-not-empty" };
+      await cacheStorage.delete(SHELL_CACHE);
+    }
+    if (!await registration.unregister()) {
+      return { state: "failed", reason: "unregister-failed" };
+    }
+    if (typeof reload === "function" && await reload() !== false) {
+      // A controlled page can keep the old worker alive after
+      // unregister, and registering the same script in that page may
+      // not rerun install. Reloading once lets normal registration
+      // install the missing shell from a clean page.
+      return { state: "reloading", reason: "reinstall-after-reload" };
+    }
+    const next = await serviceWorker.register(scriptUrl);
+    const worker = next.installing || next.waiting || next.active;
+    if (worker && worker.state !== "activated" && worker.state !== "redundant" &&
+        typeof worker.addEventListener === "function") {
+      await new Promise((resolveWait) => {
+        const timer = setTimeout(resolveWait, timeoutMs);
+        worker.addEventListener("statechange", () => {
+          if (worker.state === "activated" || worker.state === "redundant") {
+            clearTimeout(timer);
+            resolveWait();
+          }
+        });
+      });
+    }
+    const after = await readAppShellStorage(cacheStorage);
+    return after.state === "saved"
+      ? { state: "recovered", reason: "reinstalled" }
+      : { state: "failed", reason: after.state };
+  };
+  try {
+    if (locks?.request) {
+      return await locks.request("safety-kit-jp-shell-recovery", recover);
+    }
+    return await recover();
+  } catch {
+    return { state: "failed", reason: "exception" };
+  }
 }
 
 export function isOwnCacheName(name) {

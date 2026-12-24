@@ -6,6 +6,7 @@ import {
   SHELL_FILES,
   describeAppShellStorage,
   readAppShellStorage,
+  recoverMissingAppShell,
 } from "../public/logic.js";
 
 const ENTRY_HTML =
@@ -315,4 +316,190 @@ test("saved shell under a wrong or missing Content-Type is unknown (Q-03 slice 9
     },
   });
   assert.equal((await readAppShellStorage(parameterised)).state, "saved");
+});
+
+test("missing shell cache is reinstalled without touching saved data (Q-03 slice 15)", async () => {
+  const present = [];
+  const deleted = [];
+  const storage = {
+    async match(url, options) {
+      assert.deepEqual(options, { cacheName: SHELL_CACHE });
+      return present.includes(url) ? validShellResponse(url) : undefined;
+    },
+    async has(name) { return name === "safety-kit-jp-data-v1"; },
+    async open() { throw new Error("absent shell cache must not be opened"); },
+    async delete(name) { deleted.push(name); return true; },
+  };
+  let unregistered = 0;
+  let registered = 0;
+  const registration = {
+    active: { state: "activated", scriptURL: "https://example.test/service-worker.js" },
+    installing: null,
+    waiting: null,
+    async unregister() { unregistered += 1; return true; },
+  };
+  const serviceWorker = {
+    async getRegistration() { return registration; },
+    async register(scriptUrl) {
+      assert.equal(scriptUrl, "service-worker.js");
+      registered += 1;
+      present.push(...SHELL_FILES);
+      return { active: { state: "activated" }, installing: null, waiting: null };
+    },
+  };
+  assert.deepEqual(
+    await recoverMissingAppShell({ cacheStorage: storage, serviceWorker, online: true }),
+    { state: "recovered", reason: "reinstalled" },
+  );
+  assert.equal(unregistered, 1);
+  assert.equal(registered, 1);
+  assert.deepEqual(deleted, [], "saved data and other caches must not be deleted");
+});
+
+test("shell recovery defers partial, unknown, offline and nonempty states", async () => {
+  const makeServiceWorker = () => {
+    const calls = { unregister: 0, register: 0 };
+    return {
+      calls,
+      async getRegistration() {
+        return {
+          active: { state: "activated" },
+          installing: null,
+          waiting: null,
+          async unregister() { calls.unregister += 1; return true; },
+        };
+      },
+      async register() { calls.register += 1; return { active: { state: "activated" } }; },
+    };
+  };
+
+  const partialWorker = makeServiceWorker();
+  assert.deepEqual(
+    await recoverMissingAppShell({
+      cacheStorage: shellCache(SHELL_FILES.slice(1)),
+      serviceWorker: partialWorker,
+      online: true,
+    }),
+    { state: "deferred", reason: "incomplete" },
+  );
+  assert.deepEqual(partialWorker.calls, { unregister: 0, register: 0 });
+
+  const unknownWorker = makeServiceWorker();
+  assert.deepEqual(
+    await recoverMissingAppShell({
+      cacheStorage: shellCache(SHELL_FILES, { failAt: "logic.js" }),
+      serviceWorker: unknownWorker,
+      online: true,
+    }),
+    { state: "deferred", reason: "unknown" },
+  );
+  assert.deepEqual(unknownWorker.calls, { unregister: 0, register: 0 });
+
+  const offlineWorker = makeServiceWorker();
+  assert.deepEqual(
+    await recoverMissingAppShell({
+      cacheStorage: shellCache([]),
+      serviceWorker: offlineWorker,
+      online: false,
+    }),
+    { state: "deferred", reason: "offline" },
+  );
+  assert.deepEqual(offlineWorker.calls, { unregister: 0, register: 0 });
+
+  const nonemptyWorker = makeServiceWorker();
+  const nonemptyStorage = {
+    ...shellCache([]),
+    async has(name) { return name === SHELL_CACHE; },
+    async open() { return { async keys() { return [new Request("https://example.test/other")]; } }; },
+    async delete() { throw new Error("nonempty shell cache must not be deleted"); },
+  };
+  assert.deepEqual(
+    await recoverMissingAppShell({
+      cacheStorage: nonemptyStorage,
+      serviceWorker: nonemptyWorker,
+      online: true,
+    }),
+    { state: "deferred", reason: "shell-cache-not-empty" },
+  );
+  assert.deepEqual(nonemptyWorker.calls, { unregister: 0, register: 0 });
+});
+
+test("empty same-name shell cache is removed before reinstall", async () => {
+  const present = [];
+  const deleted = [];
+  const storage = {
+    async match(url) {
+      return present.includes(url) ? validShellResponse(url) : undefined;
+    },
+    async has(name) { return name === SHELL_CACHE; },
+    async open() { return { async keys() { return []; } }; },
+    async delete(name) { deleted.push(name); return true; },
+  };
+  const serviceWorker = {
+    async getRegistration() {
+      return {
+        active: { state: "activated" },
+        installing: null,
+        waiting: null,
+        async unregister() { return true; },
+      };
+    },
+    async register() {
+      present.push(...SHELL_FILES);
+      return { active: { state: "activated" }, installing: null, waiting: null };
+    },
+  };
+  assert.equal(
+    (await recoverMissingAppShell({ cacheStorage: storage, serviceWorker, online: true })).state,
+    "recovered",
+  );
+  assert.deepEqual(deleted, [SHELL_CACHE]);
+});
+
+test("shell recovery does not interrupt a first install and reloads once to reinstall", async () => {
+  const noActiveWorker = {
+    calls: { unregister: 0, register: 0 },
+    async getRegistration() {
+      return {
+        active: null,
+        installing: null,
+        waiting: null,
+        async unregister() { this.calls.unregister += 1; return true; },
+      };
+    },
+    async register() { this.calls.register += 1; return { active: { state: "activated" } }; },
+  };
+  assert.deepEqual(
+    await recoverMissingAppShell({
+      cacheStorage: shellCache([]),
+      serviceWorker: noActiveWorker,
+      online: true,
+    }),
+    { state: "deferred", reason: "no-active-worker" },
+  );
+
+  let reloads = 0;
+  let registers = 0;
+  const activeWorker = {
+    async getRegistration() {
+      return {
+        active: { state: "activated" },
+        installing: null,
+        waiting: null,
+        async unregister() { return true; },
+      };
+    },
+    async register() { registers += 1; return { active: { state: "activated" } }; },
+  };
+  assert.deepEqual(
+    await recoverMissingAppShell({
+      cacheStorage: shellCache([]),
+      serviceWorker: activeWorker,
+      online: true,
+      reload: () => { reloads += 1; return true; },
+    }),
+    { state: "reloading", reason: "reinstall-after-reload" },
+  );
+  assert.equal(reloads, 1);
+  assert.equal(registers, 0, "reinstall happens through normal registration after reload");
 });
