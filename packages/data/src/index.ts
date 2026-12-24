@@ -130,7 +130,12 @@ export interface DataManifest {
    * indistinguishable), never "never-run". Read it through
    * `dataUpdateCheck`, which fails closed to unknown on any
    * malformed record. The loader omits malformed records rather
-   * than returning them to JSON/structured output consumers.
+   * than returning them to JSON/structured output consumers. A
+   * separate `update-check.json` record file bound to this
+   * manifest's `retrievedAt` (Q-04 slice 8) is merged here by the
+   * loader when it is valid and no older than the manifest record,
+   * so a no-diff or failed weekly check can be shown without
+   * rewriting the bundled manifest or its retrieval date.
    */
   updateCheck?: DataUpdateCheckRecord;
   rowFormat: string;
@@ -161,6 +166,7 @@ function bundledSource(url: string): SourceInfo {
  * between the size check and the read is still refused.
  */
 const MAX_MANIFEST_BYTES = 1024 * 1024;
+const MAX_UPDATE_CHECK_BYTES = 64 * 1024;
 const MAX_PREFECTURE_BYTES = 16 * 1024 * 1024;
 const MAX_PET_STATUS_BYTES = 4 * 1024 * 1024;
 
@@ -266,6 +272,8 @@ export function loadManifest(dataDir: string = getDataDir()): Result<DataManifes
       if (check.status === "unknown") delete manifest.updateCheck;
       else manifest.updateCheck = check;
     }
+    const separate = loadSeparateUpdateCheck(dataDir, manifest);
+    if (separate !== null) manifest.updateCheck = separate;
     return ok(manifest, {
       name: manifest.source.name,
       url: manifest.source.publicPageUrl,
@@ -278,6 +286,76 @@ export function loadManifest(dataDir: string = getDataDir()): Result<DataManifes
       bundledSource(path),
     );
   }
+}
+
+/**
+ * Read the separate update-check record file (`update-check.json`,
+ * version 1 envelope written by scripts/update-check-record.mjs)
+ * sitting next to the manifest. It is adopted only when it is bound
+ * to this manifest's exact `retrievedAt`, passes the same
+ * fail-closed validation as a manifest record, and is no older than
+ * the record already in the manifest. Absence, malformed content, a
+ * generation mismatch, or an older attempt leaves the manifest
+ * exactly as before: a broken separate record must neither invent a
+ * success nor erase a valid bundled one, and it never changes
+ * `retrievedAt` or the freshness judgement derived from it.
+ */
+function loadSeparateUpdateCheck(
+  dataDir: string,
+  manifest: DataManifest,
+): DataUpdateCheckRecord | null {
+  const path = join(dataDir, "update-check.json");
+  let envelope: unknown;
+  try {
+    if (!existsSync(path)) return null;
+    envelope = parseJsonStrict(
+      readTextFileCapped(path, MAX_UPDATE_CHECK_BYTES),
+    );
+  } catch {
+    return null;
+  }
+  if (
+    typeof envelope !== "object" || envelope === null ||
+    Array.isArray(envelope)
+  ) {
+    return null;
+  }
+  const e = envelope as Record<string, unknown>;
+  if (
+    !hasExactKeys(e, ["version", "bundledRetrievedAt", "record"]) ||
+    e.version !== 1 ||
+    e.bundledRetrievedAt !== manifest.retrievedAt
+  ) {
+    return null;
+  }
+  const check = dataUpdateCheck({
+    retrievedAt: manifest.retrievedAt,
+    updateCheck: e.record as DataUpdateCheckRecord,
+  });
+  if (check.status === "unknown") return null;
+  if (check.status === "failed") {
+    // The writer binds a failure to its generation: neither the
+    // attempt nor the preserved success may predate the bundle.
+    const retrievedMs = parseDataRetrievalTime(manifest.retrievedAt);
+    if (
+      retrievedMs === null ||
+      Date.parse(check.attemptedAt) < retrievedMs ||
+      (check.lastSucceededAt !== null &&
+        Date.parse(check.lastSucceededAt) < retrievedMs)
+    ) {
+      return null;
+    }
+  }
+  const current = manifest.updateCheck;
+  if (current === undefined) return check;
+  if (check.status === "never-run" || current.status === "never-run") {
+    return current.status === "never-run" && check.status !== "never-run"
+      ? check
+      : null;
+  }
+  return Date.parse(check.attemptedAt) >= Date.parse(current.attemptedAt)
+    ? check
+    : null;
 }
 
 /**

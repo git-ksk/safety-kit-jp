@@ -412,6 +412,92 @@ test("loadManifest omits malformed optional checks but preserves valid shelter d
   }
 });
 
+test("loadManifest reads back a separate update-check record bound to the bundle (Q-04 slice 8)", (t) => {
+  // Success condition: a saved no-diff success (and a later failure
+  // preserving it) is shown after re-read, while retrievedAt and the
+  // stale judgement stay exactly as the bundled generation left them.
+  const dir = dataDirWith({ "manifest.json": manifest });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const writeRecord = (record, bundledRetrievedAt = manifest.retrievedAt) =>
+    writeFileSync(join(dir, "update-check.json"),
+      JSON.stringify({ version: 1, bundledRetrievedAt, record }));
+  const succeeded = {
+    status: "succeeded",
+    attemptedAt: "2026-12-08T03:17:00.000Z",
+    checkedAt: "2026-12-08T03:19:00.000Z",
+    changed: false,
+  };
+  writeRecord(succeeded);
+  const okRes = loadManifest(dir);
+  assert.equal(okRes.ok, true);
+  assert.deepEqual(okRes.data, { ...manifest, updateCheck: succeeded });
+  assert.equal(okRes.source.retrievedAt, manifest.retrievedAt);
+  // A recent check never makes old bundled data fresh.
+  assert.equal(
+    dataFreshness(okRes.data, new Date("2027-01-15T00:00:00.000Z")).stale,
+    true);
+  const failed = {
+    status: "failed",
+    attemptedAt: "2026-12-15T03:17:00.000Z",
+    lastSucceededAt: succeeded.checkedAt,
+  };
+  writeRecord(failed);
+  assert.deepEqual(loadManifest(dir).data,
+    { ...manifest, updateCheck: failed });
+  assert.match(dataUpdateCheckLabel(dataUpdateCheck(loadManifest(dir).data)),
+    /最終照合成功: 2026-12-08T03:19:00\.000Z/);
+});
+
+test("separate update-check record never overrides with mismatched, malformed, or older state", (t) => {
+  const bundled = {
+    status: "succeeded",
+    attemptedAt: "2026-12-08T03:17:00.000Z",
+    checkedAt: "2026-12-08T03:19:00.000Z",
+    changed: false,
+  };
+  const dir = dataDirWith({
+    "manifest.json": { ...manifest, updateCheck: bundled },
+  });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "update-check.json");
+  const newer = {
+    status: "succeeded",
+    attemptedAt: "2026-12-15T03:17:00.000Z",
+    checkedAt: "2026-12-15T03:19:00.000Z",
+    changed: false,
+  };
+  // Counterexample: a success bound to another generation must not
+  // be displayed as this bundle's check.
+  for (const content of [
+    JSON.stringify({ version: 1, bundledRetrievedAt: "2026-11-24T00:00:00.000Z", record: newer }),
+    JSON.stringify({ version: 2, bundledRetrievedAt: manifest.retrievedAt, record: newer }),
+    JSON.stringify({ version: 1, bundledRetrievedAt: manifest.retrievedAt, record: newer, extra: 1 }),
+    JSON.stringify({ version: 1, bundledRetrievedAt: manifest.retrievedAt,
+      record: { status: "failed", attemptedAt: newer.attemptedAt,
+        lastSucceededAt: "2026-11-30T03:19:00.000Z" } }),
+    JSON.stringify({ version: 1, bundledRetrievedAt: manifest.retrievedAt,
+      record: { status: "never-run" } }),
+    // An older attempt replayed after a newer bundled record.
+    JSON.stringify({ version: 1, bundledRetrievedAt: manifest.retrievedAt,
+      record: { status: "failed", attemptedAt: "2026-12-02T03:17:00.000Z",
+        lastSucceededAt: null } }),
+    "{not json",
+  ]) {
+    writeFileSync(path, content);
+    const res = loadManifest(dir);
+    assert.equal(res.ok, true);
+    assert.deepEqual(res.data, { ...manifest, updateCheck: bundled }, content);
+  }
+  // Without a bundled record the same broken file stays unknown,
+  // never a fabricated success or never-run.
+  writeFileSync(join(dir, "manifest.json"), JSON.stringify(manifest));
+  writeFileSync(path, "{not json");
+  const res = loadManifest(dir);
+  assert.equal(res.ok, true);
+  assert.deepEqual(res.data, manifest);
+  assert.deepEqual(dataUpdateCheck(res.data), { status: "unknown" });
+});
+
 test("calendar rollover cannot attest a bundle but does not stop reading it", (t) => {
   const check = {
     status: "succeeded", attemptedAt: "2026-12-01T03:17:00.000Z",
