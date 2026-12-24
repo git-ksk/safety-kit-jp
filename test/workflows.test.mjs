@@ -429,8 +429,9 @@ test("data-update never merges and identifies its own PR strictly", () => {
   assert.match(dataUpdate, /startswith\("auto\/data-update-"\)/);
   assert.match(dataUpdate, /app\/github-actions/);
   assert.match(dataUpdate, /git config user\.name "github-actions\[bot\]"/);
-  // Only the bundled data directory is committed by the workflow.
-  assert.match(dataUpdate, /git add packages\/data\/data\n/);
+  // Only the bundled data directory is committed by the workflow;
+  // update-check.json, even if accidentally placed there, is not.
+  assert.match(dataUpdate, /git add -- packages\/data\/data ':\(exclude\)packages\/data\/data\/update-check\.json'\n/);
   assert.doesNotMatch(dataUpdate, /git add (-A|\.)/);
   // "No diff" must not read as proof that the PR path works.
   assert.match(dataUpdate, /PR creation path was not exercised/);
@@ -714,7 +715,6 @@ test("data-update stores its record outside the proposed payload (Q-04)", () => 
   assert.ok(prIdx !== -1 && prIdx < persistIdx);
   assert.match(dataUpdate, /auto\/update-check-record/);
   assert.match(dataUpdate, /if: github\.ref == 'refs\/heads\/main'/);
-  assert.match(dataUpdate, /git add -- packages\/data\/data ':\(exclude\)packages\/data\/data\/update-check\.json'/);
   assert.match(dataUpdate, /"\$RUNNER_TEMP\/safety-kit-update-check\.json" (succeeded|failed)/);
   assert.match(dataUpdate, /\[ "\$VERIFY_OUTCOME" != success \]/);
   assert.match(
@@ -735,13 +735,17 @@ test("weekly record preserves published A while B is held, and follows B only af
   const a = JSON.parse(aBytes);
   assert.equal(a.record.status, "succeeded");
   assert.equal(a.record.changed, false);
-  const changed = runDiffStep(t, "changed", process.env, { previousRecord: aBytes });
+  const changed = runDiffStep(t, "changed", process.env, {
+    previousRecord: aBytes,
+    report: { verifiedAt: "2026-12-16T00:03:00.000Z" },
+  });
   assert.equal(changed.result.status, 0, changed.result.stderr);
   assert.equal(changed.output, "changed=true\n", "held or failed adoption must not mark a bot record written");
   assert.equal(readFileSync(changed.recordPath, "utf8"), aBytes);
   assert.deepEqual(changed.candidateFiles, ["manifest.json"]);
   const b = JSON.parse(changed.manifestAfter);
   assert.equal(b.updateCheck.changed, true);
+  assert.notEqual(b.updateCheck.checkedAt, a.record.checkedAt);
 
   const failure = (manifest, retrievedAt, attemptedAt) => {
     const result = spawnSync(process.execPath, [
