@@ -62,15 +62,15 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ github.repository }}
-          ref: refs/heads/main
+          ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: Pin the actual trusted main build
+      - name: Pin the trusted event build
         shell: bash
         run: |
           set -euo pipefail
           head="$(git rev-parse HEAD)"
-          [[ "$head" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$head" =~ ^[0-9a-f]{40}$ && "$head" = "$GITHUB_SHA" ]]
           echo "PAGES_BUILD_SHA=$head" >> "$GITHUB_ENV"
 
       - name: Set up Node.js
@@ -78,6 +78,14 @@ jobs:
         with:
           node-version: 22
           cache: npm
+
+      - name: Check current main inputs before building
+        # The pinned deploy-pages action and OIDC build identity belong
+        # to this Pages event's SHA, never the triggering run's head.
+        # Refuse an old event with changed site inputs; a new current
+        # main event/dispatch is needed, not a historical rerun.
+        shell: bash
+        run: node scripts/pages-inputs.mjs check-main
 
       - name: Install dependencies
         run: npm ci
@@ -163,8 +171,8 @@ jobs:
           path: _site
 
       - name: Recheck current Pages inputs before deploy
-        # A queued run uses latest trusted main, not an old event SHA.
-        # Refuse changed inputs or a changed/unobservable record ref.
+        # Event/build/OIDC SHA must agree. Refuse changed inputs or
+        # a changed/unobservable record ref.
         # Root roadmap-only commits do not change the site inputs.
         shell: bash
         run: node scripts/pages-inputs.mjs verify "$RUNNER_TEMP/pages-inputs.json"
@@ -259,6 +267,13 @@ jobs:
           }
           for attempt in 1 2 3 4 5 6; do
             if verify_published; then
+              record="$(jq -er .record "$RUNNER_TEMP/pages-inputs.json")"
+              [[ "$record" = absent || "$record" =~ ^[0-9a-f]{40}$ ]]
+              {
+                echo "Verified Pages event/build SHA: $PAGES_BUILD_SHA"
+                echo "Record ref: $record"
+                echo "Published manifest SHA256: $(sha256_of _site/app/data/manifest.json)"
+              } >> "$GITHUB_STEP_SUMMARY"
               echo "Published site matches the build artifact (revision $PAGES_BUILD_SHA)"
               exit 0
             fi

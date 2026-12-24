@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 const RECORD_REF = "refs/heads/auto/update-check-record";
 const MAIN_REF = "refs/heads/main";
 const LIMIT = 64 * 1024;
+class InvalidRecord extends Error {}
 const oid = (s) => typeof s === "string" && /^[0-9a-f]{40}$/u.test(s);
 const status = (message) => console.log(message);
 const git = (args, bytes = false) => {
@@ -41,9 +42,10 @@ function readRecord(commit, destination) {
   fetchCommit(commit);
   const entry = git(["ls-tree", commit, "--", "update-check.json"]);
   const match = /^100644 blob ([0-9a-f]{40})\tupdate-check\.json$/u.exec(entry);
-  if (!match) throw new Error("record is not one ordinary blob");
+  if (!match) throw new InvalidRecord("record is not one ordinary blob");
   const size = git(["cat-file", "-s", match[1]]);
-  if (!/^\d+$/u.test(size) || Number(size) > LIMIT) throw new Error("record too large");
+  if (!/^\d+$/u.test(size)) throw new Error("unknown record size");
+  if (Number(size) > LIMIT) throw new InvalidRecord("record too large");
   const payload = git(["cat-file", "blob", match[1]], true);
   if (payload.length !== Number(size) || payload.length > LIMIT) throw new Error("record length differs");
   const temp = mkdtempSync(join(destination, ".pages-record-"));
@@ -73,34 +75,10 @@ function effectiveInputTree(commit) {
 }
 
 const build = process.env.PAGES_BUILD_SHA;
-if (!oid(build) || git(["rev-parse", "HEAD"]) !== build) throw new Error("not the pinned build checkout");
-const [command, snapshot] = process.argv.slice(2);
-if (!snapshot || process.argv.length !== 4) throw new Error("usage: pages-inputs.mjs restore|verify <snapshot>");
-if (command === "restore") {
-  const dir = resolve("packages/data/data");
-  if (realpathSync(dir) !== dir) throw new Error("unexpected data directory");
-  let record = "unavailable";
-  try {
-    record = remoteRef(RECORD_REF);
-    if (record === "absent") status("No record branch; keeping the bundled record.");
-    else {
-      let present = false;
-      try { lstatSync(join(dir, "update-check.json")); present = true; }
-      catch (error) { if (error.code !== "ENOENT") throw error; }
-      if (!present) {
-        readRecord(record, dir);
-        status("Restored ordinary bounded record blob; the build validates schema and generation.");
-      } else status("Bundled sidecar present; keeping it.");
-    }
-  } catch {
-    status("Record unavailable or invalid; using the baked record or unknown.");
-  }
-  writeFileSync(snapshot, JSON.stringify({ build, record }) + "\n", { flag: "wx", mode: 0o600 });
-} else if (command === "verify") {
-  const saved = JSON.parse(readFileSync(snapshot, "utf8"));
-  if (saved.build !== build || !(saved.record === "absent" || oid(saved.record))) {
-    throw new Error("record snapshot could not be observed; refusing deploy");
-  }
+if (!oid(build) || build !== process.env.GITHUB_SHA || git(["rev-parse", "HEAD"]) !== build) {
+  throw new Error("not the pinned event build checkout");
+}
+function checkMain() {
   const main = remoteRef(MAIN_REF);
   if (!oid(main)) throw new Error("main unavailable");
   if (main !== build) {
@@ -109,7 +87,43 @@ if (command === "restore") {
       throw new Error("Pages inputs changed on main; refusing stale deploy");
     }
   }
-  if (remoteRef(MAIN_REF) !== main) throw new Error("main moved while verifying; retry latest main");
+  if (remoteRef(MAIN_REF) !== main) throw new Error("main moved while verifying; start a current run");
+}
+
+const [command, snapshot] = process.argv.slice(2);
+if (command === "check-main" && process.argv.length === 3) {
+  checkMain();
+  status("Current main effective inputs match the event build.");
+} else if (snapshot && process.argv.length === 4 && command === "restore") {
+  const dir = resolve("packages/data/data");
+  if (realpathSync(dir) !== dir) throw new Error("unexpected data directory");
+  try {
+    lstatSync(join(dir, "update-check.json"));
+    throw new Error("unexpected existing record; refusing to publish stale evidence");
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  const record = remoteRef(RECORD_REF);
+  if (record === "absent") status("No record branch; keeping the bundled record.");
+  else {
+    try {
+      readRecord(record, dir);
+      status("Restored ordinary bounded record blob; the build validates schema and generation.");
+    } catch (error) {
+      // A proven invalid object cannot contribute a success. But
+      // an unobserved or unreadable known ref may be newer evidence
+      // already published: never regress it due to an I/O failure.
+      if (!(error instanceof InvalidRecord)) throw error;
+      status("Invalid record object; using the baked record or unknown.");
+    }
+  }
+  writeFileSync(snapshot, JSON.stringify({ build, record }) + "\n", { flag: "wx", mode: 0o600 });
+} else if (snapshot && process.argv.length === 4 && command === "verify") {
+  const saved = JSON.parse(readFileSync(snapshot, "utf8"));
+  if (saved.build !== build || !(saved.record === "absent" || oid(saved.record))) {
+    throw new Error("record snapshot could not be observed; refusing deploy");
+  }
+  checkMain();
   if (remoteRef(RECORD_REF) !== saved.record) throw new Error("record ref changed; refusing stale deploy");
   status("Checked current main input tree and record ref before deploy.");
-} else throw new Error("unknown command");
+} else throw new Error("usage: pages-inputs.mjs check-main | restore|verify <snapshot>");

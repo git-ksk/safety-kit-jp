@@ -796,12 +796,14 @@ test("pages builds trusted current main and guards the record snapshot before de
   const recheckIdx = pages.indexOf("Recheck current Pages inputs before deploy");
   assert.ok(testIdx < restoreIdx && restoreIdx < pwaIdx && pwaIdx < recheckIdx);
   assert.ok(recheckIdx < pages.indexOf("actions/deploy-pages@"));
-  assert.match(pages, /repository: \$\{\{ github\.repository \}\}\n\s+ref: refs\/heads\/main\n\s+persist-credentials: false/);
+  assert.match(pages, /repository: \$\{\{ github\.repository \}\}\n\s+ref: \$\{\{ github\.sha \}\}\n\s+persist-credentials: false/);
   assert.match(pages, /head="\$\(git rev-parse HEAD\)"/);
   assert.match(pages, /PAGES_BUILD_SHA=\$head/);
   assert.match(pages, /node scripts\/pages-inputs\.mjs restore/);
   assert.match(pages, /node scripts\/pages-inputs\.mjs verify/);
-  assert.doesNotMatch(pages, /GITHUB_SHA|workflow_run\.head_(?:sha|branch)/);
+  assert.match(pages, /"\$head" = "\$GITHUB_SHA"/);
+  assert.match(pages, /node scripts\/pages-inputs\.mjs check-main/);
+  assert.doesNotMatch(pages, /workflow_run\.head_(?:sha|branch)/);
 });
 
 test("pages token permissions are exactly contents read + pages/id-token write", () => {
@@ -908,15 +910,19 @@ test("pages smoke-check hash-verifies every published file against the artifact"
     writeFileSync(join(bin, "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
     writeFileSync(join(bin, "find"), '#!/bin/sh\n[ "$FAKE_MODE" = find-failed ] && exit 1\n[ "$FAKE_MODE" = empty-file-list ] && exit 0\nexec /usr/bin/find "$@"\n', { mode: 0o700 });
     writeFileSync(join(bin, "sha256sum"), '#!/bin/sh\n[ "$FAKE_MODE" = hash-failed ] && exit 1\nexec shasum -a 256 "$@"\n', { mode: 0o700 });
+    writeFileSync(join(dir, "pages-inputs.json"), JSON.stringify({ build: sha, record: "absent" }));
+    const summary = join(dir, "summary.md");
     const run = (mode) => spawnSync("bash", ["-c", script], {
       cwd: dir, encoding: "utf8",
       env: {
         ...process.env, PATH: bin + ":" + process.env.PATH,
         PAGE_URL: "https://example.test/", PAGES_BUILD_SHA: sha,
+        RUNNER_TEMP: dir, GITHUB_STEP_SUMMARY: summary,
         FAKE_SITE: join(dir, "fake-site"), FAKE_MODE: mode,
       },
     });
     assert.equal(run("ok").status, 0);
+    assert.match(readFileSync(summary, "utf8"), /Verified Pages event\/build SHA: [a-f0-9]{40}\nRecord ref: absent\nPublished manifest SHA256: [a-f0-9]{64}/);
     assert.equal(run("html-fallback").status, 1);
     assert.equal(run("stale").status, 1);
     assert.equal(run("missing").status, 1);

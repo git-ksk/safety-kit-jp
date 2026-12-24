@@ -58,8 +58,8 @@ function setup(t, record = "valid") {
   }
   git(root, "clone", "-q", "--depth=1", "--branch", "main", pathToFileURL(remote).href, clone);
   const sidecar = join(clone, "packages/data/data/update-check.json");
-  const run = (command, extraEnv = {}) => spawnSync(process.execPath, [script, command, snapshot], {
-    cwd: clone, env: { ...env, PAGES_BUILD_SHA: build, ...extraEnv }, encoding: "utf8",
+  const run = (command, extraEnv = {}) => spawnSync(process.execPath, [script, command, ...(command === "check-main" ? [] : [snapshot])], {
+    cwd: clone, env: { ...env, PAGES_BUILD_SHA: build, GITHUB_SHA: build, ...extraEnv }, encoding: "utf8",
   });
   const advanceMain = (file, text) => {
     writeFileSync(join(remote, file), text);
@@ -94,15 +94,17 @@ test("Pages absent, malformed, foreign/older generation, wrong mode and oversize
   }
 });
 
-test("Pages fetch failure after ref observation keeps baked evidence, but ref changes block deploy", t => {
+test("Pages fetch failure after ref observation refuses publish; ref changes also block deploy", t => {
   const f = setup(t);
   const bin = join(f.root, "bin");
   mkdirSync(bin);
   writeFileSync(join(bin, "git"), '#!/bin/sh\n[ "$1" != fetch ] || exit 1\nexec ' +
     JSON.stringify(realGit) + ' "$@"\n', { mode: 0o700 });
-  ok(f.run("restore", { PATH: bin + ":" + f.env.PATH }));
+  assert.notEqual(f.run("restore", { PATH: bin + ":" + f.env.PATH }).status, 0);
   assert.equal(existsSync(f.sidecar), false);
   assert.deepEqual(f.visible(), baked.updateCheck);
+  assert.notEqual(f.run("verify").status, 0);
+  ok(f.run("restore"));
   ok(f.run("verify"));
   f.writeRecord("foreign");
   const rejected = f.run("verify");
@@ -116,7 +118,7 @@ test("Pages unknown ref lookup cannot authorize a stale publish", t => {
   mkdirSync(bin);
   writeFileSync(join(bin, "git"), '#!/bin/sh\n[ "$1" != ls-remote ] || exit 1\nexec ' +
     JSON.stringify(realGit) + ' "$@"\n', { mode: 0o700 });
-  ok(f.run("restore", { PATH: bin + ":" + f.env.PATH }));
+  assert.notEqual(f.run("restore", { PATH: bin + ":" + f.env.PATH }).status, 0);
   assert.deepEqual(f.visible(), baked.updateCheck);
   assert.notEqual(f.run("verify").status, 0);
 });
@@ -124,10 +126,14 @@ test("Pages unknown ref lookup cannot authorize a stale publish", t => {
 test("Pages old event SHA cannot choose checkout; later root note is allowed but changed site inputs refuse deploy", t => {
   const f = setup(t);
   assert.notEqual(f.run("restore", { PAGES_BUILD_SHA: "0".repeat(40) }).status, 0);
-  ok(f.run("restore", { GITHUB_SHA: "0".repeat(40) }));
+  assert.notEqual(f.run("restore", { GITHUB_SHA: "0".repeat(40) }).status, 0);
+  ok(f.run("check-main"));
+  ok(f.run("restore"));
   f.advanceMain("ROADMAP.md", "unrelated note");
+  ok(f.run("check-main"));
   ok(f.run("verify"));
   f.advanceMain("docs/index.html", "new site");
+  assert.notEqual(f.run("check-main").status, 0);
   const refused = f.run("verify");
   assert.notEqual(refused.status, 0);
   assert.match(refused.stderr, /Pages inputs changed/u);
