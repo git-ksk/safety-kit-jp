@@ -11794,3 +11794,51 @@ test("Q-06: a pending diagnostic cut before a surrogate pair is stable when carr
   const carried = await pollOnce({ ...options, prev: retry.nextState, sinks: [] });
   assert.deepEqual(carried.nextState.pending, retry.nextState.pending);
 });
+
+test("Q-06 slice 2: transient state-save failure is retried on a no-change cycle", async (t) => {
+  // Success: a save that fails once is retried on the next cycle even
+  // when nothing changed, so a later restart keeps warning continuity
+  // (the clear is notified once, not swallowed by a fresh baseline).
+  const dir = await mkdtemp(join(tmpdir(), "skj-watcher-save-retry-"));
+  t.after(async () => { await rm(dir, { recursive: true, force: true }); });
+  const statePath = join(dir, "state.json");
+  const printed = [];
+  const logs = [];
+  let blockSave = true;
+  const run = await watchLoop({
+    statePath,
+    intervalSec: 60,
+    maxCycles: 2,
+    sinks: [createStdoutSink((line) => printed.push(line))],
+    fetchWarnings: async () => {
+      // A directory at the state path makes the cycle-1 save fail.
+      if (blockSave) { blockSave = false; await mkdir(statePath); }
+      return okWarnings([heavyRain])();
+    },
+    fetchQuakes: okQuakes([]),
+    sleep: async () => { await rm(statePath, { recursive: true, force: true }); },
+    log: (line) => logs.push(line),
+  });
+  assert.equal(run.ok, true, run.error?.message);
+  assert.match(logs.join("\n"), /failed to save state/);
+  assert.equal(printed.length, 0); // baseline stays silent
+  const saved = await loadStateFile(statePath);
+  assert.equal(saved.ok, true, saved.error?.message);
+  assert.ok(saved.data, "state must be persisted by the no-change retry");
+  assert.equal(Object.keys(saved.data.warnings).length, 1);
+
+  // Restart after recovery: the clear is a real diff, delivered once.
+  const restarted = await watchLoop({
+    statePath,
+    intervalSec: 60,
+    maxCycles: 1,
+    sinks: [createStdoutSink((line) => printed.push(line))],
+    fetchWarnings: okWarnings([]),
+    fetchQuakes: okQuakes([]),
+    sleep: async () => {},
+    log: () => {},
+  });
+  assert.equal(restarted.ok, true, restarted.error?.message);
+  assert.equal(printed.length, 1);
+  assert.match(printed[0], /解除/);
+});
