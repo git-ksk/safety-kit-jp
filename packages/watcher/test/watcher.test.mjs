@@ -11870,3 +11870,48 @@ test("Q-06 slice 3: corrupt state at restart fails closed and is left untouched"
   assert.equal(sends, 0);
   assert.equal(await readFile(statePath, "utf8"), corrupt);
 });
+
+test("Q-06 slice 4: fetch outage across continuous cycles never fabricates a clear", async (t) => {
+  // Success: across continuous cycles, a warnings-only outage and then
+  // a total outage produce no notification and keep the warning state,
+  // so the real clear after recovery is delivered exactly once and a
+  // further no-change cycle does not repeat it. Counterexample: if an
+  // outage cycle were treated as "no warnings", a false clear would
+  // appear in the per-cycle counts below before recovery.
+  const dir = await mkdtemp(join(tmpdir(), "skj-watcher-outage-"));
+  t.after(async () => { await rm(dir, { recursive: true, force: true }); });
+  const statePath = join(dir, "state.json");
+  const printed = [];
+  const perCycle = [];
+  let phase = 1;
+  const outage = failFetch("outage");
+  const run = await watchLoop({
+    statePath,
+    intervalSec: 60,
+    maxCycles: 5,
+    sinks: [createStdoutSink((line) => printed.push(line))],
+    fetchWarnings: async () =>
+      phase === 1 ? okWarnings([heavyRain])()
+      : phase <= 3 ? outage()
+      : okWarnings([])(),
+    fetchQuakes: async () => (phase === 3 ? outage() : okQuakes([])()),
+    fetchTsunami: async () => (phase === 3 ? outage() : okTsunami()()),
+    fetchTyphoons: async () => (phase === 3 ? outage() : okTyphoons()()),
+    fetchShortHeavyRain: async () =>
+      phase === 3 ? outage() : okShortHeavyRain()(),
+    fetchVolcano: async () => (phase === 3 ? outage() : okVolcano()()),
+    sleep: async () => { perCycle.push(printed.length); phase++; },
+    log: () => {},
+  });
+  assert.equal(run.ok, true, run.error?.message);
+  // Cycles 1-4 snapshots at each sleep: baseline, partial outage and
+  // total outage stay silent; recovery delivers the clear once.
+  assert.deepEqual(perCycle, [0, 0, 0, 1]);
+  // Cycle 5 (no change) must not duplicate the clear.
+  assert.equal(printed.length, 1);
+  assert.match(printed[0], /解除/);
+  assert.match(printed[0], /大雨警報/);
+  const saved = await loadStateFile(statePath);
+  assert.equal(saved.ok, true, saved.error?.message);
+  assert.deepEqual(saved.data.warnings, {});
+});
