@@ -23,6 +23,15 @@ on:
       - "packages/pwa/**"
       - "packages/data/**"
       - ".github/workflows/pages.yml"
+      - "scripts/pages-inputs.mjs"
+  # Q-04: after each weekly data check, republish so the record it
+  # persisted to the bot branch (no-diff success or failure bound to
+  # the published generation) reaches the PWA manifest. A failed
+  # check still records its failure, so completion, not success.
+  workflow_run:
+    workflows: ["Data update"]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -52,13 +61,31 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.sha }}
           persist-credentials: false
+
+      - name: Pin the trusted event build
+        shell: bash
+        run: |
+          set -euo pipefail
+          head="$(git rev-parse HEAD)"
+          [[ "$head" =~ ^[0-9a-f]{40}$ && "$head" = "$GITHUB_SHA" ]]
+          echo "PAGES_BUILD_SHA=$head" >> "$GITHUB_ENV"
 
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
+
+      - name: Check current main inputs before building
+        # The pinned deploy-pages action and OIDC build identity belong
+        # to this Pages event's SHA, never the triggering run's head.
+        # Refuse an old event with changed site inputs; a new current
+        # main event/dispatch is needed, not a historical rerun.
+        shell: bash
+        run: node scripts/pages-inputs.mjs check-main
 
       - name: Install dependencies
         run: npm ci
@@ -68,6 +95,12 @@ jobs:
 
       - name: Test
         run: npm test
+
+      - name: Restore update-check record for the PWA build
+        # Read only one bounded ordinary blob from the record
+        # branch: no checkout, code execution, or untrusted paths.
+        shell: bash
+        run: node scripts/pages-inputs.mjs restore "$RUNNER_TEMP/pages-inputs.json"
 
       - name: Build shelters-only PWA
         run: npm run build:pwa -- --shelters-only
@@ -129,13 +162,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
-          printf '%s\n' "$GITHUB_SHA" > _site/deployment-revision.txt
+          [[ "$PAGES_BUILD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          printf '%s\n' "$PAGES_BUILD_SHA" > _site/deployment-revision.txt
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: _site
+
+      - name: Recheck current Pages inputs before deploy
+        # Event/build/OIDC SHA must agree. Refuse changed inputs or
+        # a changed/unobservable record ref.
+        # Root roadmap-only commits do not change the site inputs.
+        shell: bash
+        run: node scripts/pages-inputs.mjs verify "$RUNNER_TEMP/pages-inputs.json"
 
       - name: Deploy to GitHub Pages
         id: deployment
@@ -188,8 +228,8 @@ jobs:
             [[ "$expected" =~ ^[0-9a-f]{64}$ && "$expected" = "$actual" ]]
           }
           verify_published() {
-            fetch_200 "${PAGE_URL}deployment-revision.txt?rev=${GITHUB_SHA}" "$verify_dir/revision" || return 1
-            grep -Fxq "$GITHUB_SHA" "$verify_dir/revision" || return 1
+            fetch_200 "${PAGE_URL}deployment-revision.txt?rev=${PAGES_BUILD_SHA}" "$verify_dir/revision" || return 1
+            grep -Fxq "$PAGES_BUILD_SHA" "$verify_dir/revision" || return 1
             local file rel
             while IFS= read -r -d '' file; do
               rel="${file#_site/}"
@@ -227,11 +267,18 @@ jobs:
           }
           for attempt in 1 2 3 4 5 6; do
             if verify_published; then
-              echo "Published site matches the build artifact (revision $GITHUB_SHA)"
+              record="$(jq -er .record "$RUNNER_TEMP/pages-inputs.json")"
+              [[ "$record" = absent || "$record" =~ ^[0-9a-f]{40}$ ]]
+              {
+                echo "Verified Pages event/build SHA: $PAGES_BUILD_SHA"
+                echo "Record ref: $record"
+                echo "Published manifest SHA256: $(sha256_of _site/app/data/manifest.json)"
+              } >> "$GITHUB_STEP_SUMMARY"
+              echo "Published site matches the build artifact (revision $PAGES_BUILD_SHA)"
               exit 0
             fi
             if [ "$attempt" -eq 6 ] || [ "$((deadline - SECONDS))" -le 10 ]; then
-              echo "::error::Published site did not match revision $GITHUB_SHA at $PAGE_URL"
+              echo "::error::Published site did not match revision $PAGES_BUILD_SHA at $PAGE_URL"
               exit 1
             fi
             sleep 10

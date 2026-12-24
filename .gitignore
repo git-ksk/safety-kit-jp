@@ -8,3 +8,5 @@ dist-shelters-only/
 .env.*
 !.env.example
 packages/pwa/qa/.isolated-browser-*/
+# Restored locally/in CI from the bot record branch; never committed.
+packages/data/data/update-check.json

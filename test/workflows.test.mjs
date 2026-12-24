@@ -777,10 +777,33 @@ test("pages deploy auto-publishes on merge to main (owner decision 2026-12-12)",
   assert.match(onBlock[1], /"packages\/pwa\/\*\*"/);
   assert.match(onBlock[1], /"packages\/data\/\*\*"/);
   assert.match(onBlock[1], / {2}workflow_dispatch:\n$/);
+  // Q-04: republish after the weekly data check completes (success
+  // or recorded failure) so its record reaches the PWA manifest.
+  assert.match(
+    onBlock[1],
+    / {2}workflow_run:\n {4}workflows: \["Data update"\]\n {4}types: \[completed\]\n {4}branches: \[main\]\n/,
+  );
   assert.doesNotMatch(pages, /^\s+(schedule|pull_request):/m);
   assert.match(pages, /if: github\.ref != 'refs\/heads\/main'/);
   assert.match(pages, /concurrency:\s*\n\s*group: pages/);
   assert.match(pages, /cancel-in-progress: false/);
+});
+
+test("pages builds trusted current main and guards the record snapshot before deploy", () => {
+  const restoreIdx = pages.indexOf("Restore update-check record for the PWA build");
+  const testIdx = pages.indexOf("npm test");
+  const pwaIdx = pages.indexOf("npm run build:pwa -- --shelters-only");
+  const recheckIdx = pages.indexOf("Recheck current Pages inputs before deploy");
+  assert.ok(testIdx < restoreIdx && restoreIdx < pwaIdx && pwaIdx < recheckIdx);
+  assert.ok(recheckIdx < pages.indexOf("actions/deploy-pages@"));
+  assert.match(pages, /repository: \$\{\{ github\.repository \}\}\n\s+ref: \$\{\{ github\.sha \}\}\n\s+persist-credentials: false/);
+  assert.match(pages, /head="\$\(git rev-parse HEAD\)"/);
+  assert.match(pages, /PAGES_BUILD_SHA=\$head/);
+  assert.match(pages, /node scripts\/pages-inputs\.mjs restore/);
+  assert.match(pages, /node scripts\/pages-inputs\.mjs verify/);
+  assert.match(pages, /"\$head" = "\$GITHUB_SHA"/);
+  assert.match(pages, /node scripts\/pages-inputs\.mjs check-main/);
+  assert.doesNotMatch(pages, /workflow_run\.head_(?:sha|branch)/);
 });
 
 test("pages token permissions are exactly contents read + pages/id-token write", () => {
@@ -831,8 +854,8 @@ test("pages smoke-checks the published root and app after deploy", () => {
   assert.match(pages, /does not match the build artifact/);
   assert.match(pages, /missing or unfetchable/);
   assert.ok(pages.indexOf("Stamp the published artifact") < pages.indexOf("Upload Pages artifact"));
-  assert.ok(pages.includes('deployment-revision.txt?rev=${GITHUB_SHA}'));
-  assert.ok(pages.includes('grep -Fxq "$GITHUB_SHA" "$verify_dir/revision"'));
+  assert.ok(pages.includes('deployment-revision.txt?rev=${PAGES_BUILD_SHA}'));
+  assert.ok(pages.includes('grep -Fxq "$PAGES_BUILD_SHA" "$verify_dir/revision"'));
 });
 
 test("pages smoke-check hash-verifies every published file against the artifact", () => {
@@ -887,15 +910,19 @@ test("pages smoke-check hash-verifies every published file against the artifact"
     writeFileSync(join(bin, "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
     writeFileSync(join(bin, "find"), '#!/bin/sh\n[ "$FAKE_MODE" = find-failed ] && exit 1\n[ "$FAKE_MODE" = empty-file-list ] && exit 0\nexec /usr/bin/find "$@"\n', { mode: 0o700 });
     writeFileSync(join(bin, "sha256sum"), '#!/bin/sh\n[ "$FAKE_MODE" = hash-failed ] && exit 1\nexec shasum -a 256 "$@"\n', { mode: 0o700 });
+    writeFileSync(join(dir, "pages-inputs.json"), JSON.stringify({ build: sha, record: "absent" }));
+    const summary = join(dir, "summary.md");
     const run = (mode) => spawnSync("bash", ["-c", script], {
       cwd: dir, encoding: "utf8",
       env: {
         ...process.env, PATH: bin + ":" + process.env.PATH,
-        PAGE_URL: "https://example.test/", GITHUB_SHA: sha,
+        PAGE_URL: "https://example.test/", PAGES_BUILD_SHA: sha,
+        RUNNER_TEMP: dir, GITHUB_STEP_SUMMARY: summary,
         FAKE_SITE: join(dir, "fake-site"), FAKE_MODE: mode,
       },
     });
     assert.equal(run("ok").status, 0);
+    assert.match(readFileSync(summary, "utf8"), /Verified Pages event\/build SHA: [a-f0-9]{40}\nRecord ref: absent\nPublished manifest SHA256: [a-f0-9]{64}/);
     assert.equal(run("html-fallback").status, 1);
     assert.equal(run("stale").status, 1);
     assert.equal(run("missing").status, 1);
@@ -1217,8 +1244,23 @@ test("every workflow is inventoried with pinned token scope (Q-09 slice 6)", () 
     );
     assert.doesNotMatch(text, /^[ \t]+permissions:/m, `${file}: no job-level permissions`);
     assert.doesNotMatch(text, /permissions:\s*(?:write-all|read-all)/, file);
+    // Sole exception (Q-04 slice 11): pages.yml may republish after
+    // the trusted, main-only Data update workflow completes. The
+    // exact block is stripped before the check, so any other
+    // workflow_run (or a widened one) still fails; checkout stays
+    // on the default branch, never the triggering run's head SHA.
+    const triggerText = file === "pages.yml"
+      ? text.replace(
+          /^ {2}workflow_run:\n {4}workflows: \["Data update"\]\n {4}types: \[completed\]\n {4}branches: \[main\]\n/m,
+          "",
+        )
+      : text;
+    if (file === "pages.yml") {
+      assert.notEqual(triggerText, text, "pages: pinned workflow_run block");
+      assert.doesNotMatch(text, /workflow_run\.head_(?:sha|branch)/);
+    }
     assert.doesNotMatch(
-      text,
+      triggerText,
       /^[ \t]*(?:pull_request_target|pull_request_review|workflow_run):/m,
       `${file}: no write-token trigger for untrusted code`,
     );
