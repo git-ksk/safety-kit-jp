@@ -272,3 +272,80 @@ test("only a successful manual refresh supersedes either late startup outcome", 
     }
   }
 });
+
+// Q-04 slice 9: folding the separate update-check record file into
+// the distributed PWA manifest, mirroring the data loader. A valid
+// sidecar bound to this generation is adopted; a foreign-generation,
+// malformed, tied, or older one must not invent a success or erase
+// the bundled record, and retrievedAt is never rewritten.
+import { mergeSeparateUpdateCheck } from "../scripts/update-check-merge.mjs";
+
+test("separate record file folds into the PWA manifest like the data loader", () => {
+  const retrievedAt = "2026-12-08T00:00:00.000Z";
+  const envelope = (record, bound = retrievedAt) =>
+    ({ version: 1, bundledRetrievedAt: bound, record });
+  // No-diff success with no bundled record: adopted, label shows it,
+  // and the manifest object itself is not mutated by the merge.
+  const bare = { retrievedAt };
+  assert.deepEqual(mergeSeparateUpdateCheck(bare, envelope(succeeded), now), succeeded);
+  assert.deepEqual(bare, { retrievedAt });
+  assert.match(
+    dataUpdateCheckLabel(mergeSeparateUpdateCheck(bare, envelope(succeeded), now)),
+    /最終照合成功: 2026-12-15T18:20:00\.000Z（差分なし）/,
+  );
+  // Counterexample: a success bound to another generation, a
+  // malformed envelope, and a malformed record are never adopted.
+  assert.equal(
+    mergeSeparateUpdateCheck(bare, envelope(succeeded, "2026-12-01T00:00:00.000Z"), now),
+    null,
+  );
+  assert.equal(mergeSeparateUpdateCheck(bare, { version: 2, bundledRetrievedAt: retrievedAt, record: succeeded }, now), null);
+  assert.equal(mergeSeparateUpdateCheck(bare, envelope({ ...succeeded, extra: 1 }), now), null);
+  assert.equal(mergeSeparateUpdateCheck(bare, null, now), null);
+  // A newer failure keeps the bundled success of this generation.
+  const laterFailure = {
+    status: "failed",
+    attemptedAt: "2026-12-18T18:17:00.000Z",
+    lastSucceededAt: null,
+  };
+  assert.deepEqual(
+    mergeSeparateUpdateCheck({ retrievedAt, updateCheck: succeeded }, envelope(laterFailure), now),
+    { ...laterFailure, lastSucceededAt: succeeded.checkedAt },
+  );
+  // Tied or older attempts never replace the bundled record.
+  assert.equal(
+    mergeSeparateUpdateCheck({ retrievedAt, updateCheck: succeeded }, envelope(succeeded), now),
+    null,
+  );
+  assert.equal(
+    mergeSeparateUpdateCheck(
+      { retrievedAt, updateCheck: laterFailure },
+      envelope(succeeded),
+      now,
+    ),
+    null,
+  );
+  // A failure predating the bundle is not bound to this generation.
+  assert.equal(
+    mergeSeparateUpdateCheck(bare, envelope({
+      status: "failed",
+      attemptedAt: "2026-12-07T18:17:00.000Z",
+      lastSucceededAt: null,
+    }), now),
+    null,
+  );
+  // never-run yields to a real result, never the reverse; a malformed
+  // bundled record does not block a valid sidecar.
+  assert.deepEqual(
+    mergeSeparateUpdateCheck({ retrievedAt, updateCheck: { status: "never-run" } }, envelope(succeeded), now),
+    succeeded,
+  );
+  assert.equal(
+    mergeSeparateUpdateCheck({ retrievedAt, updateCheck: succeeded }, envelope({ status: "never-run" }), now),
+    null,
+  );
+  assert.deepEqual(
+    mergeSeparateUpdateCheck({ retrievedAt, updateCheck: { status: "ok" } }, envelope(succeeded), now),
+    succeeded,
+  );
+});
