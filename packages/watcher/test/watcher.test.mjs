@@ -11971,3 +11971,39 @@ test("Q-06 slice 6: delivery outage across restart retries once, never duplicate
   assert.equal(third.ok, true, third.error?.message);
   assert.deepEqual(delivered, ["解除: 神奈川県: 大雨警報"]);
 });
+
+test("Q-06 slice 7: enqueueing at the queue cap drops only the oldest entry", async () => {
+  // Success: when the outbox is already at MAX_PENDING_NOTIFICATIONS
+  // and a new event also fails to deliver, the new entry is kept,
+  // exactly the oldest queued entry is dropped and counted as
+  // queue-full, and the queue never grows past the cap. This covers
+  // the enqueue path; an over-full queue loaded from disk is covered
+  // by the earlier cap test. Counterexample: silently discarding the
+  // new event, or letting the queue exceed the cap, would break the
+  // counts and boundary titles below.
+  const pending = Array.from({ length: MAX_PENDING_NOTIFICATIONS }, (_, i) => {
+    const entry = pendingEntry();
+    return { ...entry, event: { ...entry.event, title: `queued-${i}` } };
+  });
+  const outcome = await pollOnce({
+    prev: { ...snapshotState([heavyRain], []), pending },
+    sinks: [{
+      name: "new-sink",
+      send: async () => ({ ok: false, error: "HTTP 500" }),
+    }],
+    fetchWarnings: okWarnings([heavyRain, strongWind]),
+    fetchQuakes: okQuakes([]),
+    now: at("2026-12-09T01:00:00.000Z"),
+    log: () => {},
+  });
+  assert.deepEqual(outcome.events.map((e) => e.kind), ["warning-new"]);
+  assert.equal(outcome.pendingNotifications, MAX_PENDING_NOTIFICATIONS);
+  assert.equal(outcome.droppedNotifications, 1);
+  assert.equal(outcome.droppedNotificationsByReason["queue-full"], 1);
+  assert.equal(droppedReasonSum(outcome), outcome.droppedNotifications);
+  assert.equal(outcome.nextState.pending[0].event.title, "queued-1");
+  const last = outcome.nextState.pending.at(-1);
+  assert.equal(last.sink, "new-sink");
+  assert.match(last.event.title, /強風注意報/);
+  assert.equal(last.attempts, 1);
+});
