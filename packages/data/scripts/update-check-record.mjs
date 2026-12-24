@@ -15,7 +15,7 @@
 // carries (never-run / succeeded / failed) and bundledRetrievedAt
 // binds the record to the bundled generation it was checked against.
 // A failure carries a validated prior success only for the same bound
-// generation. A missing or malformed previous file contributes no success.
+// generation (from the sidecar and/or the adopted bundled manifest). A missing or malformed previous file contributes no success.
 import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { parseJsonStrict } from "./verify-data.mjs";
@@ -96,10 +96,14 @@ function lastSucceededAt(previous) {
 }
 
 async function main(args) {
-  const [recordPath, outcome, attemptedAt, ...rest] = args;
+  const position = args.indexOf("--bundled-manifest");
+  const bundledManifest = position >= 0 && position === args.length - 2 ? args[position + 1] : null;
+  const [recordPath, outcome, attemptedAt, ...rest] =
+    bundledManifest ? args.slice(0, position) : args;
   const usage = "usage: update-check-record.mjs <record-file> " +
     "succeeded <attemptedAt> <checkedAt> <true|false> <bundledRetrievedAt> | " +
-    "failed <attemptedAt> <bundledRetrievedAt>";
+    "failed <attemptedAt> <bundledRetrievedAt>; " +
+    "optional: --bundled-manifest <published-manifest>";
   if (!recordPath || canonicalMs(attemptedAt) === null) throw new Error(usage);
   const attemptedMs = canonicalMs(attemptedAt);
   const now = Date.now();
@@ -125,16 +129,32 @@ async function main(args) {
 
   const previous = await readPrevious(recordPath, now);
   const prior = previous?.record;
+  let publishedRecord = null;
+  if (bundledManifest) {
+    const manifest = parseJsonStrict(await readFile(bundledManifest, "utf8"));
+    if (manifest?.retrievedAt !== bundledRetrievedAt) {
+      throw new Error("bundled manifest generation mismatch");
+    }
+    if (validRecord(manifest.updateCheck, bundledRetrievedAt, now)) {
+      publishedRecord = manifest.updateCheck;
+    }
+  }
   // Older, repeated, or overlapping attempts must not overwrite a
   // validated newer result (e.g. a retried job replaying an outcome).
-  const lastSuccess = lastSucceededAt(prior);
-  if (prior && prior.status !== "never-run" &&
-      (attemptedMs <= canonicalMs(prior.attemptedAt) ||
-        (lastSuccess !== null && attemptedMs < canonicalMs(lastSuccess)))) {
-    throw new Error("attemptedAt is not after the previous recorded attempt or overlaps its success");
+  for (const earlier of [prior, publishedRecord]) {
+    const success = lastSucceededAt(earlier);
+    if (earlier && earlier.status !== "never-run" &&
+        (attemptedMs <= canonicalMs(earlier.attemptedAt) ||
+          (success !== null && attemptedMs < canonicalMs(success)))) {
+      throw new Error("attemptedAt is not after the previous recorded attempt or overlaps its success");
+    }
   }
-  if (record.status === "failed" && previous?.bundledRetrievedAt === bundledRetrievedAt) {
-    record.lastSucceededAt = lastSuccess;
+  if (record.status === "failed") {
+    const successes = [lastSucceededAt(publishedRecord)];
+    if (previous?.bundledRetrievedAt === bundledRetrievedAt) {
+      successes.push(lastSucceededAt(prior));
+    }
+    record.lastSucceededAt = successes.filter(Boolean).sort().at(-1) ?? null;
   }
 
   const dir = await mkdtemp(join(dirname(recordPath), ".update-check-record-"));

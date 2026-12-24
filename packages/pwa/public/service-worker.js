@@ -9,7 +9,7 @@
 const CACHE_PREFIX = "safety-kit-jp-";
 // Every changed shell needs a new version. An older worker may still
 // be serving the cache for its own version during install.
-const SHELL_CACHE = "safety-kit-jp-shell-v86";
+const SHELL_CACHE = "safety-kit-jp-shell-v87";
 const DATA_CACHE = "safety-kit-jp-data-v1";
 
 const SHELL_FILES = [

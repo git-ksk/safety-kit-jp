@@ -44,14 +44,27 @@ const MIME = {
   ".webmanifest": "application/manifest+json; charset=utf-8",
 };
 const requestedPaths = [];
+let serverOnline = true;
+const sourceShellName = /safety-kit-jp-shell-v[0-9]+/u.exec(
+  readFileSync(join(distDir, "service-worker.js"), "utf8"))?.[0];
+assert.ok(sourceShellName, "built shell identity missing");
+const nextShellName = sourceShellName + "-qa-update";
+let serveNextShell = false;
 const server = createServer((req, res) => {
+  if (!serverOnline) {
+    req.socket.destroy(); // The origin must not be able to serve a fallback.
+    return;
+  }
   try {
     const url = new URL(req.url, "http://127.0.0.1");
     requestedPaths.push(url.pathname);
     const relative = decodeURIComponent(url.pathname).replace(/^\/+/, "") || "index.html";
     const file = resolve(distDir, relative);
     if (file !== distDir && !file.startsWith(distDir + sep)) throw new Error("outside dist");
-    const body = readFileSync(file);
+    let body = readFileSync(file);
+    if (serveNextShell && (relative === "service-worker.js" || relative === "logic.js")) {
+      body = Buffer.from(body.toString("utf8").replaceAll(sourceShellName, nextShellName));
+    }
     res.writeHead(200, {
       "Cache-Control": "no-store",
       "Content-Length": body.length,
@@ -68,10 +81,28 @@ const origin = `http://127.0.0.1:${server.address().port}`;
 const profileDir = mkdtempSync(join(qaDir, ".isolated-browser-"));
 let chrome;
 let ws;
+let interrupted = false;
+const signalHandlers = new Map();
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+  const stop = () => {
+    interrupted = true;
+    try { ws?.close(); } catch { /* already closed */ }
+    if (chrome?.pid && chrome.exitCode === null && chrome.signalCode === null) {
+      try { process.kill(-chrome.pid, "SIGTERM"); } catch { /* already stopped */ }
+    }
+  };
+  signalHandlers.set(signal, stop);
+  process.once(signal, stop);
+}
+const checkInterrupted = () => {
+  if (interrupted) throw new Error("isolated browser QA interrupted");
+};
 try {
   chrome = spawn(chromePath, [
     "--headless=new",
     "--disable-gpu",
+    "--disable-background-networking",
+    "--no-proxy-server",
     "--no-first-run",
     "--no-default-browser-check",
     "--remote-debugging-port=0",
@@ -89,6 +120,10 @@ try {
         resolveUrl(match[1]);
       }
     });
+    chrome.once("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
     chrome.once("exit", (code) => {
       clearTimeout(timer);
       reject(new Error(`Chrome exited before DevTools was ready (${code}): ${stderr}`));
@@ -97,23 +132,52 @@ try {
 
   ws = new WebSocket(browserWsUrl);
   await new Promise((resolveOpen, reject) => {
-    ws.addEventListener("open", resolveOpen, { once: true });
-    ws.addEventListener("error", reject, { once: true });
+    const finish = (error) => {
+      clearTimeout(timer);
+      if (error) reject(error);
+      else resolveOpen();
+    };
+    const timer = setTimeout(() => finish(new Error("DevTools open timeout")), 10000);
+    ws.addEventListener("open", () => finish(), { once: true });
+    ws.addEventListener("error", () => finish(new Error("DevTools open failed")), { once: true });
+    ws.addEventListener("close", () => finish(new Error("DevTools closed")), { once: true });
   });
   let nextId = 1;
   const pending = new Map();
+  const rejectPending = () => {
+    for (const { timer, reject } of pending.values()) {
+      clearTimeout(timer);
+      reject(new Error("DevTools disconnected"));
+    }
+    pending.clear();
+  };
+  ws.addEventListener("close", rejectPending);
+  ws.addEventListener("error", rejectPending);
   ws.addEventListener("message", (event) => {
     const message = JSON.parse(event.data);
     if (!message.id || !pending.has(message.id)) return;
-    const { resolve: done, reject } = pending.get(message.id);
+    const { resolve: done, reject, timer } = pending.get(message.id);
     pending.delete(message.id);
+    clearTimeout(timer);
     if (message.error) reject(new Error(`${message.error.message} (${message.error.code})`));
     else done(message.result);
   });
   const send = (method, params = {}, sessionId) => new Promise((done, reject) => {
+    checkInterrupted();
+    if (ws.readyState !== WebSocket.OPEN) throw new Error("DevTools is not open");
     const id = nextId++;
-    pending.set(id, { resolve: done, reject });
-    ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
+    const timer = setTimeout(() => {
+      pending.delete(id);
+      reject(new Error(`DevTools command timed out: ${method}`));
+    }, 12000);
+    pending.set(id, { resolve: done, reject, timer });
+    try {
+      ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
+    } catch (error) {
+      pending.delete(id);
+      clearTimeout(timer);
+      reject(error);
+    }
   });
   const { targetId } = await send("Target.createTarget", { url: "about:blank" });
   const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
@@ -139,6 +203,7 @@ try {
     const deadline = Date.now() + timeoutMs;
     let last;
     while (Date.now() < deadline) {
+      checkInterrupted();
       try {
         last = await evaluate(expression);
         if (last) return last;
@@ -167,9 +232,11 @@ try {
     return { shellCache: logic.SHELL_CACHE, dataCache: logic.DATA_CACHE, names: names.sort(), entries };
   })()`);
   const navigate = async () => {
-    await page("Page.navigate", { url: `${origin}/` });
-    await waitFor("app document", `document.readyState === "complete" &&
-      !!document.getElementById("offline-shell-status")`);
+    await evaluate("window.__qaPreviousDocument = true");
+    const { errorText, loaderId } = await page("Page.navigate", { url: `${origin}/` });
+    assert.ok(!errorText && loaderId, errorText || "navigation must load a new document");
+    await waitFor("new app document", `!window.__qaPreviousDocument &&
+      document.readyState === "complete" && !!document.getElementById("offline-shell-status")`);
   };
   const selectKanagawaAndLoad = async () => {
     await evaluate(`(() => {
@@ -233,37 +300,45 @@ try {
     if (!await caches.delete(logic.SHELL_CACHE)) throw new Error("shell cache delete failed");
   })()`);
   await navigate();
-  try {
-    await waitFor("shell recovered after eviction", `document.getElementById("offline-shell-status")
-      ?.textContent.includes("保存を確認しました（9/9ファイル）")`, 8000);
-  } catch (error) {
-    const diagnostic = await evaluate(`(async () => {
-      const logic = await import("./logic.js");
-      const registration = await navigator.serviceWorker.getRegistration();
-      const worker = (item) => item ? { state: item.state, scriptURL: item.scriptURL } : null;
-      return {
-        status: document.getElementById("offline-shell-status")?.textContent,
-        caches: await caches.keys(),
-        controller: worker(navigator.serviceWorker.controller),
-        registration: registration ? {
-          scope: registration.scope,
-          active: worker(registration.active),
-          installing: worker(registration.installing),
-          waiting: worker(registration.waiting),
-        } : null,
-        shell: await logic.readAppShellStorage(window.caches),
-      };
-    })()`);
-    console.error("shell recovery diagnostic", JSON.stringify(diagnostic));
-    throw error;
-  }
+  await waitFor("missing shell disclosed without unregister", `(async () =>
+    !!(await navigator.serviceWorker.getRegistration())?.active &&
+    document.getElementById("offline-shell-status")?.textContent.includes("不完全です（0/9ファイル）")
+  )()`);
   status = await statusText();
   assert.match(status.data, /選択中の神奈川県は保存済み/);
+  console.log("4. shell-cache loss: incomplete shown, active registration and saved data retained");
+
+  // Same-script registration cannot refill an evicted shell. Push a
+  // distinct shell generation only in this isolated fixture and let
+  // the browser's normal update/install mechanism prepare it.
+  serveNextShell = true;
+  await evaluate(`(async () => {
+    window.__qaOldWorker = navigator.serviceWorker.controller;
+    const registration = await navigator.serviceWorker.getRegistration();
+    await registration.update();
+    return true;
+  })()`);
+  await waitFor("updated Worker controls the old document without being unregistered", `(async () => {
+    const registration = await navigator.serviceWorker.getRegistration();
+    const newName = ${JSON.stringify(nextShellName)};
+    if (!window.__qaOldWorker || !registration?.active ||
+        registration.active !== navigator.serviceWorker.controller ||
+        window.__qaOldWorker === navigator.serviceWorker.controller ||
+        await caches.has(${JSON.stringify(sourceShellName)}) || !await caches.has(newName)) return false;
+    return (await (await caches.open(newName)).keys()).length === 9;
+  })()`);
+  await navigate();
+  await waitFor("new shell ready", `document.getElementById("offline-shell-status")
+    ?.textContent.includes("保存を確認しました（9/9ファイル）")`);
   snapshot = await cacheSnapshot();
+  assert.equal(snapshot.shellCache, nextShellName);
   assert.equal(snapshot.entries[snapshot.shellCache]?.length, 9);
   assert.ok(snapshot.entries[snapshot.dataCache]?.some((path) => path.includes("14")));
-  console.log("4. shell-cache loss: online re-preparation restored shell, data preserved");
+  console.log("5. distinct shell update: new Worker and 9/9 files, saved data preserved");
 
+  const lastDoc = await evaluate("window.__qaPreviousDocument = true; performance.timeOrigin");
+  serverOnline = false;
+  server.closeAllConnections?.();
   await page("Network.emulateNetworkConditions", {
     offline: true,
     latency: 0,
@@ -271,7 +346,10 @@ try {
     uploadThroughput: 0,
   });
   await page("Page.reload", { ignoreCache: false });
-  await waitFor("offline shell document", `document.readyState === "complete" &&
+  await waitFor("fresh offline shell reload", `!window.__qaPreviousDocument &&
+    performance.timeOrigin !== ${JSON.stringify(lastDoc)} && navigator.onLine === false &&
+    performance.getEntriesByType("navigation")[0]?.type === "reload" &&
+    document.readyState === "complete" &&
     document.getElementById("offline-shell-status")?.textContent.includes("9/9ファイル") &&
     document.getElementById("offline-data-status")?.textContent.includes("選択中の神奈川県は保存済み")`);
   await page("Network.emulateNetworkConditions", {
@@ -282,21 +360,28 @@ try {
   });
   assert.ok(requestedPaths.every((path) => path.startsWith("/")),
     "QA server should only receive loopback paths");
-  console.log("5. offline reload: recovered shell and saved prefecture remain available");
+  console.log("6. fresh offline reload: shell and saved prefecture remain available with the origin blocked");
   console.log("Q-03 isolated-browser representative path passed.");
 } finally {
   try { ws?.close(); } catch { /* already closed */ }
-  if (chrome && chrome.exitCode === null) {
+  const chromeRunning = () => chrome?.pid && chrome.exitCode === null && chrome.signalCode === null;
+  const waitForChromeExit = () => new Promise((done) => {
+    const complete = () => { clearTimeout(timer); chrome.off("exit", complete); done(); };
+    const timer = setTimeout(complete, 5000);
+    chrome.once("exit", complete);
+    if (!chromeRunning()) complete();
+  });
+  if (chromeRunning()) {
     try { process.kill(-chrome.pid, "SIGTERM"); } catch { chrome.kill("SIGTERM"); }
-    await Promise.race([
-      new Promise((done) => chrome.once("exit", done)),
-      new Promise((done) => setTimeout(done, 5000)),
-    ]);
-    if (chrome.exitCode === null) {
-      try { process.kill(-chrome.pid, "SIGKILL"); } catch { chrome.kill("SIGKILL"); }
-    }
+    await waitForChromeExit();
+  }
+  if (chromeRunning()) {
+    try { process.kill(-chrome.pid, "SIGKILL"); } catch { chrome.kill("SIGKILL"); }
+    await waitForChromeExit();
   }
   server.closeAllConnections?.();
   await new Promise((done) => server.close(done));
+  for (const [signal, stop] of signalHandlers) process.off(signal, stop);
+  if (chromeRunning()) throw new Error("Chrome did not stop; preserving its owned profile for inspection");
   rmSync(profileDir, { recursive: true, force: true });
 }

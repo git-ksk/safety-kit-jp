@@ -537,7 +537,7 @@ test("activate cleanup failure neither blocks claim nor deletes shell or saved d
 });
 
 test("rollback preserves newer saved data and allows reinstalling the same newer shell (Q-03 slice 13)", async () => {
-  // Simulate the current v86/data-v1 and a future v87/data-v2 in
+  // Simulate the current v87/data-v1 and a future v88/data-v2 in
   // the same CacheStorage. Each active worker serves its own
   // shell; installing or failing the rollback does not touch
   // the running worker's cache before successful activation.

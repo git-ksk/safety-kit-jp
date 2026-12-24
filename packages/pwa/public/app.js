@@ -26,7 +26,6 @@
  */
 import {
   DATA_CACHE,
-  SHELL_CACHE,
   DISASTER_TYPES,
   CSIS_GEOCODING_SOURCE_NAME,
   CSIS_GEOCODING_URL,
@@ -68,7 +67,6 @@ import {
   withPrefectureCacheWrite,
   readAppShellStorage,
   describeAppShellStorage,
-  recoverMissingAppShell,
   readPrefectureStorage,
   selectSavedPrefecture,
   saveRefreshedPrefecture,
@@ -1957,56 +1955,19 @@ function init() {
 
   void updateOfflineReadiness();
   if ("serviceWorker" in navigator) {
-    void (async () => {
-      try {
-        await navigator.serviceWorker.register("service-worker.js");
-        // If only the shell cache was evicted, re-registering the same
-        // script does not rerun install. Recover that provably-empty
-        // state online; partial/unknown shells and saved data are
-        // left untouched (Q-03 slice 15).
-        let storage;
-        try { storage = window.caches; } catch { /* blocked or unavailable */ }
-        const recoveryMark = history.state?.safetyKitShellRecovery;
-        const recoveryAttempted = recoveryMark?.cache === SHELL_CACHE &&
-          Number.isFinite(recoveryMark.at) && Date.now() - recoveryMark.at < 5 * 60 * 1000;
-        const recovery = await recoverMissingAppShell({
-          cacheStorage: storage,
-          serviceWorker: navigator.serviceWorker,
-          locks: navigator.locks,
-          online: navigator.onLine,
-          reload: recoveryAttempted ? undefined : () => {
-            try {
-              history.replaceState(
-                { ...(history.state || {}),
-                  safetyKitShellRecovery: { cache: SHELL_CACHE, at: Date.now() } },
-                "",
-              );
-            } catch { return false; }
-            location.reload();
-            return true;
-          },
-        });
-        if (recovery.state === "reloading") return;
-        if (recovery.state === "not-needed" || recovery.state === "recovered") {
-          try {
-            const state = { ...(history.state || {}) };
-            delete state.safetyKitShellRecovery;
-            history.replaceState(state, "");
-          } catch { /* ignore */ }
-        }
-        await Promise.race([
-          navigator.serviceWorker.ready.catch(() => {}),
-          new Promise((resolveWait) => setTimeout(resolveWait, 15000)),
-        ]);
-      } catch {
-        setStatus(
-          els.netStatus,
-          "オフライン用Service Workerを登録できませんでした（HTTPSまたはlocalhostで開いてください）。オンライン検索は使えます。",
-          true,
-        );
-      }
+    navigator.serviceWorker.register("service-worker.js").catch(() => {
+      setStatus(
+        els.netStatus,
+        "オフライン用Service Workerを登録できませんでした（HTTPSまたはlocalhostで開いてください）。オンライン検索は使えます。",
+        true,
+      );
       void updateOfflineReadiness();
-    })();
+    });
+    // The shell cache is filled by the installing worker; re-check
+    // once it is active so a first visit does not stay "incomplete".
+    navigator.serviceWorker.ready
+      .then(() => updateOfflineReadiness())
+      .catch(() => {});
   }
 }
 

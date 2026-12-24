@@ -167,6 +167,9 @@ function runDiffStep(t, mode, inherited = process.env, invalid = {}) {
     JSON.stringify({ retrievedAt: oldDate, rowFormatVersion: 2, fixture: 1 }) + "\n");
   git("add packages/data/data");
   git("commit -qm base");
+  writeFileSync(join(dir, "old-manifest.json"), readFileSync(manifestPath));
+  const recordPath = join(dir, "safety-kit-update-check.json");
+  if (invalid.previousRecord) writeFileSync(recordPath, invalid.previousRecord);
   if (mode === "changed") {
     writeFileSync(manifestPath,
       JSON.stringify({ retrievedAt: changedDate, rowFormatVersion: 2, fixture: 2 }) + "\n");
@@ -196,8 +199,9 @@ function runDiffStep(t, mode, inherited = process.env, invalid = {}) {
   }));
   writeFileSync(join(dir, "update-data-attempted-at.txt"), (invalid.attemptedAt ?? attemptedAt) + "\n");
   env.WORKFLOW_TEST_TMP = dir;
+  env.RUNNER_TEMP = dir;
   const script = run.replace(/^ {10}/gm, "").replace(
-    /\/tmp\/(verify-data-report\.json|update-data-attempted-at\.txt)\b/g,
+    /\/tmp\/(verify-data-report\.json|update-data-attempted-at\.txt|old-manifest\.json)\b/g,
     (_, name) => '"$WORKFLOW_TEST_TMP/' + name + '"',
   );
   const args = shell === "bash"
@@ -211,7 +215,9 @@ function runDiffStep(t, mode, inherited = process.env, invalid = {}) {
   assert.ifError(result.error);
   return {
     result, manifestBefore, manifestAfter: readFileSync(manifestPath, "utf8"),
-    attemptedAt, verifiedAt,
+    attemptedAt, verifiedAt, recordPath,
+    publishedManifest: join(dir, "old-manifest.json"), candidateManifest: manifestPath,
+    candidateFiles: readdirSync(dataDir),
     output: readFileSync(output, "utf8"),
     summary: readFileSync(summary, "utf8"),
   };
@@ -243,7 +249,7 @@ test("unsuccessful weekly run distinguishes retrieval, verifier, and later failu
     else writeFileSync(start, attempt);
     writeFileSync(summary, "");
     const env = {
-      ...process.env, GITHUB_STEP_SUMMARY: summary,
+      ...process.env, GITHUB_STEP_SUMMARY: summary, RUNNER_TEMP: dir,
       DOWNLOAD_OUTCOME: download, VERIFY_OUTCOME: verify,
     };
     const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script],
@@ -293,7 +299,7 @@ test("weekly diff step reports a bundled-data change", (t) => {
     result, output, summary, manifestBefore, manifestAfter, attemptedAt, verifiedAt,
   } = runDiffStep(t, "changed");
   assert.equal(result.status, 0);
-  assert.equal(output, "written=true\nchanged=true\n");
+  assert.equal(output, "changed=true\n");
   assert.deepEqual(JSON.parse(manifestAfter), {
     ...JSON.parse(manifestBefore),
     updateCheck: { status: "succeeded", attemptedAt, checkedAt: verifiedAt, changed: true },
@@ -699,10 +705,7 @@ test("data-update write token is absent until the final push/PR/persist steps", 
   assert.match(dataUpdate, /grep '\^sanity:' \/tmp\/update-data\.log/);
 });
 
-test("data-update carries the update-check record between runs (Q-04)", () => {
-  // Restore (no token) before the download; success and failure both
-  // write the separate record file; the final persist step carries
-  // it to the bot-owned record branch even if a later step failed.
+test("data-update stores its record outside the proposed payload (Q-04)", () => {
   const restoreIdx = dataUpdate.indexOf("- name: Restore update-check record from previous run");
   const downloadIdx = dataUpdate.indexOf("- name: Download and convert latest GSI data");
   const persistIdx = dataUpdate.indexOf("- name: Persist update-check record for next run");
@@ -710,22 +713,51 @@ test("data-update carries the update-check record between runs (Q-04)", () => {
   assert.ok(restoreIdx !== -1 && restoreIdx < downloadIdx);
   assert.ok(prIdx !== -1 && prIdx < persistIdx);
   assert.match(dataUpdate, /auto\/update-check-record/);
-  // The sidecar alone must never count as a data diff (no weekly PR
-  // for a no-diff check), and retrievedAt is never rewritten.
-  assert.match(dataUpdate, /:\(exclude\)packages\/data\/data\/update-check\.json/);
-  assert.match(dataUpdate, /update-check-record\.mjs \\\n\s+packages\/data\/data\/update-check\.json succeeded/);
-  assert.match(dataUpdate, /update-check-record\.mjs \\\n\s+packages\/data\/data\/update-check\.json failed/);
-  // A post-verification failure must not overwrite the success
-  // record with a failure for the same attempt.
+  assert.match(dataUpdate, /if: github\.ref == 'refs\/heads\/main'/);
+  assert.match(dataUpdate, /git add -- packages\/data\/data ':\(exclude\)packages\/data\/data\/update-check\.json'/);
+  assert.match(dataUpdate, /"\$RUNNER_TEMP\/safety-kit-update-check\.json" (succeeded|failed)/);
   assert.match(dataUpdate, /\[ "\$VERIFY_OUTCOME" != success \]/);
   assert.match(
     dataUpdate,
     /if: always\(\) && \(steps\.diff\.outputs\.written == 'true' \|\| steps\.failure-record\.outputs\.written == 'true'\)/,
   );
-  // Persist runs no repository code: git plumbing with hooks off.
   const persistStep = dataUpdate.slice(persistIdx);
   assert.match(persistStep, /core\.hooksPath=\/dev\/null push/);
   assert.doesNotMatch(persistStep, /npm |node /);
+  assert.match(persistStep, /RESTORED_UPDATE_CHECK_OID/);
+  assert.match(persistStep, /git show FETCH_HEAD:packages\/data\/data\/manifest\.json \| cmp -s/);
+});
+
+test("weekly record preserves published A while B is held, and follows B only after adoption", (t) => {
+  const clean = runDiffStep(t, "clean");
+  assert.equal(clean.result.status, 0, clean.result.stderr);
+  const aBytes = readFileSync(clean.recordPath, "utf8");
+  const a = JSON.parse(aBytes);
+  assert.equal(a.record.status, "succeeded");
+  assert.equal(a.record.changed, false);
+  const changed = runDiffStep(t, "changed", process.env, { previousRecord: aBytes });
+  assert.equal(changed.result.status, 0, changed.result.stderr);
+  assert.equal(changed.output, "changed=true\n", "held or failed adoption must not mark a bot record written");
+  assert.equal(readFileSync(changed.recordPath, "utf8"), aBytes);
+  assert.deepEqual(changed.candidateFiles, ["manifest.json"]);
+  const b = JSON.parse(changed.manifestAfter);
+  assert.equal(b.updateCheck.changed, true);
+
+  const failure = (manifest, retrievedAt, attemptedAt) => {
+    const result = spawnSync(process.execPath, [
+      join(root, "packages/data/scripts/update-check-record.mjs"), changed.recordPath,
+      "failed", attemptedAt, retrievedAt, "--bundled-manifest", manifest,
+    ], { encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(readFileSync(changed.recordPath, "utf8"));
+  };
+  const aFailure = failure(changed.publishedManifest, a.bundledRetrievedAt, "2026-12-17T00:00:00.000Z");
+  assert.equal(aFailure.bundledRetrievedAt, a.bundledRetrievedAt);
+  assert.equal(aFailure.record.lastSucceededAt, a.record.checkedAt);
+
+  const bFailure = failure(changed.candidateManifest, b.retrievedAt, "2026-12-18T00:00:00.000Z");
+  assert.equal(bFailure.bundledRetrievedAt, b.retrievedAt);
+  assert.equal(bFailure.record.lastSucceededAt, b.updateCheck.checkedAt);
 });
 
 const pages = readFileSync(
