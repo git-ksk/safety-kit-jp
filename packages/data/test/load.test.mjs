@@ -412,6 +412,195 @@ test("loadManifest omits malformed optional checks but preserves valid shelter d
   }
 });
 
+test("loadManifest reads back a separate update-check record bound to the bundle (Q-04 slice 8)", (t) => {
+  // Success condition: a saved no-diff success (and a later failure
+  // preserving it) is shown after re-read, while retrievedAt and the
+  // stale judgement stay exactly as the bundled generation left them.
+  const dir = dataDirWith({ "manifest.json": manifest });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const writeRecord = (record, bundledRetrievedAt = manifest.retrievedAt) =>
+    writeFileSync(join(dir, "update-check.json"),
+      JSON.stringify({ version: 1, bundledRetrievedAt, record }));
+  const succeeded = {
+    status: "succeeded",
+    attemptedAt: "2026-12-08T03:17:00.000Z",
+    checkedAt: "2026-12-08T03:19:00.000Z",
+    changed: false,
+  };
+  writeRecord(succeeded);
+  const okRes = loadManifest(dir);
+  assert.equal(okRes.ok, true);
+  assert.deepEqual(okRes.data, { ...manifest, updateCheck: succeeded });
+  assert.equal(okRes.source.retrievedAt, manifest.retrievedAt);
+  // A recent check never makes old bundled data fresh.
+  assert.equal(
+    dataFreshness(okRes.data, new Date("2027-01-15T00:00:00.000Z")).stale,
+    true);
+  const failed = {
+    status: "failed",
+    attemptedAt: "2026-12-15T03:17:00.000Z",
+    lastSucceededAt: succeeded.checkedAt,
+  };
+  writeRecord(failed);
+  assert.deepEqual(loadManifest(dir).data,
+    { ...manifest, updateCheck: failed });
+  assert.match(dataUpdateCheckLabel(dataUpdateCheck(loadManifest(dir).data)),
+    /最終照合成功: 2026-12-08T03:19:00\.000Z/);
+});
+
+test("separate update-check record never overrides with mismatched, malformed, or older state", (t) => {
+  const bundled = {
+    status: "succeeded",
+    attemptedAt: "2026-12-08T03:17:00.000Z",
+    checkedAt: "2026-12-08T03:19:00.000Z",
+    changed: false,
+  };
+  const dir = dataDirWith({
+    "manifest.json": { ...manifest, updateCheck: bundled },
+  });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "update-check.json");
+  const newer = {
+    status: "succeeded",
+    attemptedAt: "2026-12-15T03:17:00.000Z",
+    checkedAt: "2026-12-15T03:19:00.000Z",
+    changed: false,
+  };
+  // Counterexample: a success bound to another generation must not
+  // be displayed as this bundle's check.
+  for (const content of [
+    JSON.stringify({ version: 1, bundledRetrievedAt: "2026-11-24T00:00:00.000Z", record: newer }),
+    JSON.stringify({ version: 2, bundledRetrievedAt: manifest.retrievedAt, record: newer }),
+    JSON.stringify({ version: 1, bundledRetrievedAt: manifest.retrievedAt, record: newer, extra: 1 }),
+    JSON.stringify({ version: 1, bundledRetrievedAt: manifest.retrievedAt,
+      record: { status: "failed", attemptedAt: newer.attemptedAt,
+        lastSucceededAt: "2026-11-30T03:19:00.000Z" } }),
+    JSON.stringify({ version: 1, bundledRetrievedAt: manifest.retrievedAt,
+      record: { status: "never-run" } }),
+    // An older attempt replayed after a newer bundled record.
+    JSON.stringify({ version: 1, bundledRetrievedAt: manifest.retrievedAt,
+      record: { status: "failed", attemptedAt: "2026-12-02T03:17:00.000Z",
+        lastSucceededAt: null } }),
+    "{not json",
+  ]) {
+    writeFileSync(path, content);
+    const res = loadManifest(dir);
+    assert.equal(res.ok, true);
+    assert.deepEqual(res.data, { ...manifest, updateCheck: bundled }, content);
+  }
+  // Without a bundled record the same broken file stays unknown,
+  // never a fabricated success or never-run.
+  writeFileSync(join(dir, "manifest.json"), JSON.stringify(manifest));
+  writeFileSync(path, "{not json");
+  const res = loadManifest(dir);
+  assert.equal(res.ok, true);
+  assert.deepEqual(res.data, manifest);
+  assert.deepEqual(dataUpdateCheck(res.data), { status: "unknown" });
+});
+
+test("a newer sidecar failure retains the newest same-generation success", (t) => {
+  const bundled = {
+    status: "succeeded",
+    attemptedAt: "2026-12-08T03:17:00.000Z",
+    checkedAt: "2026-12-08T03:19:00.000Z",
+    changed: false,
+  };
+  const failed = {
+    status: "failed",
+    attemptedAt: "2026-12-15T03:17:00.000Z",
+    lastSucceededAt: null,
+  };
+  const dir = dataDirWith({});
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const writeManifest = (record) =>
+    writeFileSync(join(dir, "manifest.json"), JSON.stringify({ ...manifest, updateCheck: record }));
+  const writeRecord = (record) =>
+    writeFileSync(join(dir, "update-check.json"),
+      JSON.stringify({ version: 1, bundledRetrievedAt: manifest.retrievedAt, record }));
+  for (const current of [
+    bundled,
+    { ...failed, attemptedAt: "2026-12-09T03:17:00.000Z", lastSucceededAt: bundled.checkedAt },
+  ]) {
+    writeManifest(current);
+    for (const [lastSucceededAt, expected] of [
+      [null, bundled.checkedAt],
+      ["2026-12-06T03:19:00.000Z", bundled.checkedAt],
+      [bundled.checkedAt, bundled.checkedAt],
+      ["2026-12-12T03:19:00.000Z", "2026-12-12T03:19:00.000Z"],
+    ]) {
+      writeRecord({ ...failed, lastSucceededAt });
+      const result = loadManifest(dir);
+      assert.equal(result.ok, true);
+      assert.deepEqual(result.data, { ...manifest, updateCheck: { ...failed, lastSucceededAt: expected } });
+      assert.deepEqual(dataUpdateCheck(result.data), { ...failed, lastSucceededAt: expected });
+      assert.equal(result.source.retrievedAt, manifest.retrievedAt);
+    }
+  }
+  // Legacy failed manifest records remain readable, but a success from before
+  // the bound generation cannot attest this bundle and must never be copied.
+  writeManifest({ ...failed, attemptedAt: "2026-12-09T03:17:00.000Z",
+    lastSucceededAt: "2026-11-30T03:19:00.000Z" });
+  writeRecord(failed);
+  assert.deepEqual(loadManifest(dir).data.updateCheck, failed);
+});
+
+test("tied or overlapping sidecar attempts cannot replace the manifest result", (t) => {
+  const bundled = {
+    status: "succeeded",
+    attemptedAt: "2026-12-08T03:17:00.000Z",
+    checkedAt: "2026-12-08T03:19:00.000Z",
+    changed: false,
+  };
+  const dir = dataDirWith({
+    "manifest.json": { ...manifest, updateCheck: bundled },
+  });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const writeRecord = (record) =>
+    writeFileSync(join(dir, "update-check.json"),
+      JSON.stringify({ version: 1, bundledRetrievedAt: manifest.retrievedAt, record }));
+  for (const record of [
+    bundled,
+    { ...bundled, checkedAt: "2026-12-08T03:20:00.000Z" },
+    { status: "failed", attemptedAt: bundled.attemptedAt, lastSucceededAt: null },
+    { status: "failed", attemptedAt: "2026-12-08T03:18:00.000Z", lastSucceededAt: null },
+    { ...bundled, attemptedAt: "2026-12-08T03:18:00.000Z",
+      checkedAt: "2026-12-08T03:20:00.000Z" },
+  ]) {
+    writeRecord(record);
+    assert.deepEqual(loadManifest(dir).data, { ...manifest, updateCheck: bundled });
+  }
+  // Match the writer: a distinct attempt may begin exactly when the previous
+  // success finished (equal completion is not a tied attempt).
+  const next = { status: "failed", attemptedAt: bundled.checkedAt, lastSucceededAt: null };
+  writeRecord(next);
+  assert.deepEqual(loadManifest(dir).data.updateCheck, { ...next, lastSucceededAt: bundled.checkedAt });
+});
+
+test("a sidecar never-run requires an actual non-future generation", (t) => {
+  const dir = dataDirWith({});
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const never = { status: "never-run" };
+  for (const retrievedAt of ["2999-12-01T00:00:00.000Z", "2026-11-31T00:00:00.000Z"]) {
+    const legacy = { ...manifest, retrievedAt };
+    writeFileSync(join(dir, "manifest.json"), JSON.stringify(legacy));
+    writeFileSync(join(dir, "update-check.json"), JSON.stringify({
+      version: 1, bundledRetrievedAt: retrievedAt, record: never,
+    }));
+    const result = loadManifest(dir);
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.data, legacy);
+    assert.deepEqual(dataUpdateCheck(result.data), { status: "unknown" });
+    // Do not change the established reader for an embedded legacy record.
+    writeFileSync(join(dir, "manifest.json"), JSON.stringify({ ...legacy, updateCheck: never }));
+    assert.deepEqual(loadManifest(dir).data.updateCheck, never);
+  }
+  writeFileSync(join(dir, "manifest.json"), JSON.stringify(manifest));
+  writeFileSync(join(dir, "update-check.json"), JSON.stringify({
+    version: 1, bundledRetrievedAt: manifest.retrievedAt, record: never,
+  }));
+  assert.deepEqual(loadManifest(dir).data.updateCheck, never);
+});
+
 test("calendar rollover cannot attest a bundle but does not stop reading it", (t) => {
   const check = {
     status: "succeeded", attemptedAt: "2026-12-01T03:17:00.000Z",
