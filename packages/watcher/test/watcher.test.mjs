@@ -11915,3 +11915,59 @@ test("Q-06 slice 4: fetch outage across continuous cycles never fabricates a cle
   assert.equal(saved.ok, true, saved.error?.message);
   assert.deepEqual(saved.data.warnings, {});
 });
+
+test("Q-06 slice 6: delivery outage across restart retries once, never duplicates", async (t) => {
+  // Success: a clear whose delivery fails is persisted in the state
+  // file, survives a process restart (a fresh watchLoop reading that
+  // file) while the sink is still down, and is delivered exactly
+  // once when the sink recovers; a further restart does not repeat
+  // it. Counterexample: if the pending entry were lost on restart or
+  // replayed after success, the delivered list below would be empty
+  // or hold the clear twice.
+  const dir = await mkdtemp(join(tmpdir(), "skj-watcher-delivery-"));
+  t.after(async () => { await rm(dir, { recursive: true, force: true }); });
+  const statePath = join(dir, "state.json");
+  const { sink, delivered } = b2Sink();
+  sink.down = true;
+  let hour = 10;
+  let warnings = [heavyRain];
+  const loop = (maxCycles, advance) => watchLoop({
+    statePath,
+    intervalSec: 60,
+    maxCycles,
+    sinks: [sink],
+    fetchWarnings: async () => bulletinWarnings(
+      warnings, `2026-12-14T${hour}:00:00+09:00`, [kanagawaArea],
+    )(),
+    fetchQuakes: okQuakes([quake1]),
+    now: () => new Date(`2026-12-14T${hour}:05:00.000Z`),
+    sleep: async () => { advance(); },
+    log: () => {},
+  });
+
+  // Baseline, then the clear fails to deliver and is queued on disk.
+  const first = await loop(2, () => { hour = 11; warnings = []; });
+  assert.equal(first.ok, true, first.error?.message);
+  assert.deepEqual(delivered, []);
+  const queued = await loadStateFile(statePath);
+  assert.equal(queued.ok, true, queued.error?.message);
+  assert.equal(queued.data.pending.length, 1);
+  assert.equal(queued.data.pending[0].attempts, 1);
+
+  // Restart with the sink still down: the retry fails in place
+  // (attempts grow, nothing delivered); once it recovers mid-loop,
+  // the queued clear is delivered exactly once and leaves the file.
+  hour = 12;
+  const second = await loop(2, () => { hour = 13; sink.down = false; });
+  assert.equal(second.ok, true, second.error?.message);
+  assert.deepEqual(delivered, ["解除: 神奈川県: 大雨警報"]);
+  const drained = await loadStateFile(statePath);
+  assert.equal(drained.ok, true, drained.error?.message);
+  assert.equal(drained.data.pending, undefined);
+
+  // A further restart on a newer covering bulletin repeats nothing.
+  hour = 14;
+  const third = await loop(1, () => {});
+  assert.equal(third.ok, true, third.error?.message);
+  assert.deepEqual(delivered, ["解除: 神奈川県: 大雨警報"]);
+});
