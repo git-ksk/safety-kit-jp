@@ -11842,3 +11842,31 @@ test("Q-06 slice 2: transient state-save failure is retried on a no-change cycle
   assert.equal(printed.length, 1);
   assert.match(printed[0], /解除/);
 });
+
+test("Q-06 slice 3: corrupt state at restart fails closed and is left untouched", async (t) => {
+  // Success: a corrupt state file stops the loop before any fetch or
+  // notification, and the file is preserved byte-for-byte for the
+  // operator instead of being silently reset to a fresh baseline
+  // (which would swallow clears and replay nothing).
+  const dir = await mkdtemp(join(tmpdir(), "skj-watcher-corrupt-"));
+  t.after(async () => { await rm(dir, { recursive: true, force: true }); });
+  const statePath = join(dir, "state.json");
+  const corrupt = '{"version":1,"warnings":{broken';
+  await writeFile(statePath, corrupt, "utf8");
+  let fetches = 0;
+  let sends = 0;
+  const res = await watchLoop({
+    statePath,
+    intervalSec: 60,
+    maxCycles: 1,
+    sinks: [{ name: "counting", send: async () => { sends++; return { ok: true }; } }],
+    fetchWarnings: async () => { fetches++; return okWarnings([])(); },
+    fetchQuakes: async () => { fetches++; return okQuakes([])(); },
+    sleep: async () => {},
+    log: () => {},
+  });
+  assert.equal(res.ok, false);
+  assert.equal(fetches, 0);
+  assert.equal(sends, 0);
+  assert.equal(await readFile(statePath, "utf8"), corrupt);
+});
