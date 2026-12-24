@@ -833,6 +833,7 @@ test("build refuses duplicate JSON keys in bundled data (Q-09 slice 49)", () => 
     mkdirSync(join(root, "pwa", "public"), { recursive: true });
     mkdirSync(join(root, "data", "data"), { recursive: true });
     copyFileSync(join(packageDir, "scripts", "build.mjs"), join(root, "pwa", "scripts", "build.mjs"));
+    copyFileSync(join(packageDir, "scripts", "update-check-merge.mjs"), join(root, "pwa", "scripts", "update-check-merge.mjs"));
     copyFileSync(join(packageDir, "public", "logic.js"), join(root, "pwa", "public", "logic.js"));
     writeFileSync(join(root, "pwa", "package.json"), '{"type":"module"}');
     const manifestPath = join(root, "data", "data", "manifest.json");
