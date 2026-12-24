@@ -33,6 +33,7 @@ concurrency:
 jobs:
   update-data:
     name: check GSI shelter data and open PR on change
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -53,6 +54,29 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Restore update-check record from previous run
+        # Q-04: this record is workflow state for the bundled main
+        # generation, not a file in the candidate or distribution.
+        # Restore from the public record branch without a write token.
+        # Missing is fine; uncertainty is not permission to overwrite.
+        shell: bash
+        run: |
+          status=0
+          git ls-remote --exit-code --heads origin auto/update-check-record > /tmp/update-check-branch.txt || status=$?
+          if [ "$status" -eq 0 ]; then
+            git fetch --no-tags origin auto/update-check-record
+            restored_oid="$(git rev-parse FETCH_HEAD)" || exit 1
+            git show "$restored_oid:update-check.json" > "$RUNNER_TEMP/safety-kit-update-check.json"
+            echo "RESTORED_UPDATE_CHECK_OID=$restored_oid" >> "$GITHUB_ENV"
+            echo "Restored the previous update-check record from auto/update-check-record." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$status" -eq 2 ]; then
+            echo "RESTORED_UPDATE_CHECK_OID=absent" >> "$GITHUB_ENV"
+            echo "No previous update-check record branch yet; this run starts the record." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::error::Could not check for the previous update-check record (ls-remote status $status); refusing to overwrite it blindly."
+            exit 1
+          fi
 
       - name: Download and convert latest GSI data
         id: download
@@ -106,6 +130,16 @@ jobs:
             packages/data/data/manifest.json /tmp/verify-data-report.json \
             "$(cat /tmp/update-data-attempted-at.txt)" "$changed" || exit 1
           if [ "$changed" = false ]; then
+            # The no-diff verification is of the already bundled
+            # generation. A changed candidate's evidence stays only
+            # in its own manifest, even if adoption is held or fails.
+            node packages/data/scripts/update-check-record.mjs \
+              "$RUNNER_TEMP/safety-kit-update-check.json" succeeded \
+              "$(cat /tmp/update-data-attempted-at.txt)" \
+              "$(jq -er .verifiedAt /tmp/verify-data-report.json)" \
+              false "$(jq -er .retrievedAt /tmp/old-manifest.json)" \
+              --bundled-manifest /tmp/old-manifest.json || exit 1
+            echo "written=true" >> "$GITHUB_OUTPUT"
             echo "changed=false" >> "$GITHUB_OUTPUT"
             echo "Verification against this retrieval succeeded; no bundled-data changes were produced. The bundled retrievedAt was not rewritten to the check time." >> "$GITHUB_STEP_SUMMARY"
             echo "Scope: GSI emergency/shelter CSVs for 47 prefectures; the pet overlay is not covered by this check." >> "$GITHUB_STEP_SUMMARY"
@@ -119,6 +153,7 @@ jobs:
           fi
 
       - name: Summarize unsuccessful update-check run
+        id: failure-record
         # This run summary cannot change the verifier result or the
         # published data. A checkout/setup failure is not a check.
         if: failure()
@@ -157,6 +192,24 @@ jobs:
             echo "No published data was updated. This run does not show the published data is current."
             echo "Scope: GSI emergency/shelter CSVs for 47 prefectures; the pet overlay is not covered by this check."
           } >> "$GITHUB_STEP_SUMMARY"
+          # Q-04: persist a failed attempt (preserving the last
+          # success for the same bundled generation) so the next run
+          # and readers distinguish failure from never-run. Only an
+          # actually attempted check that did not verify counts; a
+          # post-verification failure keeps the published record
+          # intact for changed candidates; never attributes B to A.
+          # Recording must never mask the original failure.
+          if [ "$VERIFY_OUTCOME" != success ] && [ "$valid_attempt" = true ] && [ -f /tmp/old-manifest.json ]; then
+            retrieved_at="$(jq -r '.retrievedAt // empty' /tmp/old-manifest.json 2>/dev/null || true)"
+            if [ -n "$retrieved_at" ] && node packages/data/scripts/update-check-record.mjs \
+                "$RUNNER_TEMP/safety-kit-update-check.json" failed \
+                "$attempt" "$retrieved_at" \
+                --bundled-manifest /tmp/old-manifest.json; then
+              echo "written=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "The failed attempt could not be recorded; the previous record stands." >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
 
       - name: Build and test with updated data
         if: steps.diff.outputs.changed == 'true'
@@ -243,7 +296,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -b "$branch"
-          git add packages/data/data
+          git add -- packages/data/data ':(exclude)packages/data/data/update-check.json'
           git commit -m "data: update GSI shelter data ($today)"
           git push origin "$branch"
           emergency="$(jq -r .counts.emergency packages/data/data/manifest.json)"
@@ -297,3 +350,55 @@ jobs:
           gh pr create --base main --head "$branch" \
             --title "data-update: GSI shelter data $today" \
             --body-file /tmp/pr-body.md
+
+      - name: Persist update-check record for next run
+        # Q-04: carry the record file written above to the bot-owned
+        # auto/update-check-record branch (only that file, history
+        # kept) so the next weekly run restores it. Runs even when a
+        # later step failed, as long as this run wrote a record. This
+        # step runs no repository code, only git plumbing with hooks
+        # disabled; the write token exists only here and in the PR
+        # step above, never during download/build/test.
+        if: always() && (steps.diff.outputs.written == 'true' || steps.failure-record.outputs.written == 'true')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          gh auth setup-git
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          parent_args=()
+          status=0
+          git ls-remote --exit-code --heads origin auto/update-check-record > /tmp/update-check-branch.txt || status=$?
+          if [ "$status" -eq 0 ]; then
+            git fetch --no-tags origin auto/update-check-record
+            parent="$(git rev-parse FETCH_HEAD)" || exit 1
+            if [ "$parent" != "$RESTORED_UPDATE_CHECK_OID" ]; then
+              echo "::error::The update-check record changed during this run; refusing to overwrite it."
+              exit 1
+            fi
+            parent_args=(-p "$parent")
+          elif [ "$status" -ne 2 ]; then
+            echo "::error::Could not check the update-check record branch (ls-remote status $status); the record was not persisted."
+            exit 1
+          elif [ "$RESTORED_UPDATE_CHECK_OID" != absent ]; then
+            echo "::error::The update-check record branch disappeared during this run."
+            exit 1
+          fi
+          # Do not replace the record if the bundled main manifest has
+          # changed while this run was checking the previous generation.
+          git fetch --no-tags origin refs/heads/main
+          if ! git show FETCH_HEAD:packages/data/data/manifest.json | cmp -s /tmp/old-manifest.json -; then
+            echo "::notice::Bundled main manifest changed; this check is not persisted."
+            exit 0
+          fi
+          blob="$(git hash-object -w "$RUNNER_TEMP/safety-kit-update-check.json")"
+          index="$(mktemp)"
+          rm -f "$index"
+          GIT_INDEX_FILE="$index" git read-tree --empty
+          GIT_INDEX_FILE="$index" git update-index --add --cacheinfo "100644,$blob,update-check.json"
+          tree="$(GIT_INDEX_FILE="$index" git write-tree)"
+          rm -f "$index"
+          commit="$(git commit-tree "$tree" "${parent_args[@]}" -m "data: record weekly update check")"
+          git -c core.hooksPath=/dev/null push origin "$commit:refs/heads/auto/update-check-record"
+          echo "Persisted the update-check record to auto/update-check-record for the next run." >> "$GITHUB_STEP_SUMMARY"

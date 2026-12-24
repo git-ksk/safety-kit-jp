@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
@@ -315,4 +316,15 @@ test("saved shell under a wrong or missing Content-Type is unknown (Q-03 slice 9
     },
   });
   assert.equal((await readAppShellStorage(parameterised)).state, "saved");
+});
+
+
+// A page may reference a previous shell even when a newer Worker is
+// installed. Never use this page's cache readiness as authority to
+// unregister a worker, delete a shell, or trigger a recovery reload.
+test("PWA startup does not force a worker reinstall from a stale page (Q-03)", () => {
+  const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const logic = readFileSync(new URL("../public/logic.js", import.meta.url), "utf8");
+  assert.match(app, /navigator\.serviceWorker\.register\("service-worker\.js"\)/);
+  assert.doesNotMatch(app + logic, /\.unregister\(|safetyKitShellRecovery|recoverMissingAppShell/);
 });

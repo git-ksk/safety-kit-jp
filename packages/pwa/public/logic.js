@@ -1299,7 +1299,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v85";
+export const SHELL_CACHE = "safety-kit-jp-shell-v87";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create
@@ -1570,7 +1570,7 @@ export function describeAppShellStorage(shell) {
       warn: true,
       panelText:
         `アプリ本体：保存が不完全です（${present}/${total}ファイル）。` +
-        "通信できるうちに開き直して確認してください。オフラインで開けるとは限りません。",
+        "通信できるうちに開き直し、保存状態を確認してください。保存が戻らない間は、オフラインで開けるとは限りません。",
       savedDataNote:
         `アプリ本体の保存が不完全です（${present}/${total}ファイル）。${caveat}`,
     };

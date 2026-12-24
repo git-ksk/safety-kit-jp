@@ -148,7 +148,7 @@ function runDiffStep(t, mode, inherited = process.env, invalid = {}) {
   mkdirSync(dataDir, { recursive: true });
   const helper = join(dir, "packages/data/scripts");
   mkdirSync(helper, { recursive: true });
-  for (const name of ["record-update-check.mjs", "verify-data.mjs"]) {
+  for (const name of ["record-update-check.mjs", "update-check-record.mjs", "verify-data.mjs"]) {
     writeFileSync(join(helper, name), readFileSync(join(root, "packages/data/scripts", name)));
   }
   const attemptedAt = "2026-12-16T00:00:00.000Z";
@@ -167,6 +167,9 @@ function runDiffStep(t, mode, inherited = process.env, invalid = {}) {
     JSON.stringify({ retrievedAt: oldDate, rowFormatVersion: 2, fixture: 1 }) + "\n");
   git("add packages/data/data");
   git("commit -qm base");
+  writeFileSync(join(dir, "old-manifest.json"), readFileSync(manifestPath));
+  const recordPath = join(dir, "safety-kit-update-check.json");
+  if (invalid.previousRecord) writeFileSync(recordPath, invalid.previousRecord);
   if (mode === "changed") {
     writeFileSync(manifestPath,
       JSON.stringify({ retrievedAt: changedDate, rowFormatVersion: 2, fixture: 2 }) + "\n");
@@ -196,8 +199,9 @@ function runDiffStep(t, mode, inherited = process.env, invalid = {}) {
   }));
   writeFileSync(join(dir, "update-data-attempted-at.txt"), (invalid.attemptedAt ?? attemptedAt) + "\n");
   env.WORKFLOW_TEST_TMP = dir;
+  env.RUNNER_TEMP = dir;
   const script = run.replace(/^ {10}/gm, "").replace(
-    /\/tmp\/(verify-data-report\.json|update-data-attempted-at\.txt)\b/g,
+    /\/tmp\/(verify-data-report\.json|update-data-attempted-at\.txt|old-manifest\.json)\b/g,
     (_, name) => '"$WORKFLOW_TEST_TMP/' + name + '"',
   );
   const args = shell === "bash"
@@ -211,7 +215,9 @@ function runDiffStep(t, mode, inherited = process.env, invalid = {}) {
   assert.ifError(result.error);
   return {
     result, manifestBefore, manifestAfter: readFileSync(manifestPath, "utf8"),
-    attemptedAt, verifiedAt,
+    attemptedAt, verifiedAt, recordPath,
+    publishedManifest: join(dir, "old-manifest.json"), candidateManifest: manifestPath,
+    candidateFiles: readdirSync(dataDir),
     output: readFileSync(output, "utf8"),
     summary: readFileSync(summary, "utf8"),
   };
@@ -243,7 +249,7 @@ test("unsuccessful weekly run distinguishes retrieval, verifier, and later failu
     else writeFileSync(start, attempt);
     writeFileSync(summary, "");
     const env = {
-      ...process.env, GITHUB_STEP_SUMMARY: summary,
+      ...process.env, GITHUB_STEP_SUMMARY: summary, RUNNER_TEMP: dir,
       DOWNLOAD_OUTCOME: download, VERIFY_OUTCOME: verify,
     };
     const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script],
@@ -280,7 +286,7 @@ test("unsuccessful weekly run distinguishes retrieval, verifier, and later failu
 test("weekly diff step reports no change without claiming the PR path works", (t) => {
   const { result, output, summary, manifestBefore, manifestAfter } = runDiffStep(t, "clean");
   assert.equal(result.status, 0);
-  assert.equal(output, "changed=false\n");
+  assert.equal(output, "written=true\nchanged=false\n");
   assert.equal(manifestAfter, manifestBefore);
   assert.match(summary, /Verification against this retrieval succeeded; no bundled-data changes were produced/);
   assert.match(summary, /retrievedAt was not rewritten/);
@@ -306,7 +312,7 @@ test("weekly diff step reports a bundled-data change", (t) => {
 test("weekly diff step ignores changes outside the bundled data", (t) => {
   const { result, output } = runDiffStep(t, "outside-only");
   assert.equal(result.status, 0);
-  assert.equal(output, "changed=false\n");
+  assert.equal(output, "written=true\nchanged=false\n");
 });
 
 test("weekly diff step fails instead of reporting no change when git fails", (t) => {
@@ -350,7 +356,7 @@ test("weekly diff refuses a changed generation retrieved before this attempt", (
 test("weekly diff fixture ignores inherited Git repository overrides", (t) => {
   const { result, output } = runDiffStep(t, "clean", foreignGitEnvironment);
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(output, "changed=false\n");
+  assert.equal(output, "written=true\nchanged=false\n");
 });
 
 test("data-update only opens a PR after a real diff and passing build+tests", () => {
@@ -423,8 +429,9 @@ test("data-update never merges and identifies its own PR strictly", () => {
   assert.match(dataUpdate, /startswith\("auto\/data-update-"\)/);
   assert.match(dataUpdate, /app\/github-actions/);
   assert.match(dataUpdate, /git config user\.name "github-actions\[bot\]"/);
-  // Only the bundled data directory is committed by the workflow.
-  assert.match(dataUpdate, /git add packages\/data\/data\n/);
+  // Only the bundled data directory is committed by the workflow;
+  // update-check.json, even if accidentally placed there, is not.
+  assert.match(dataUpdate, /git add -- packages\/data\/data ':\(exclude\)packages\/data\/data\/update-check\.json'\n/);
   assert.doesNotMatch(dataUpdate, /git add (-A|\.)/);
   // "No diff" must not read as proof that the PR path works.
   assert.match(dataUpdate, /PR creation path was not exercised/);
@@ -684,11 +691,11 @@ test("data-update documents the repo setting required for PR creation", () => {
   assert.match(dataUpdate, /Allow GitHub Actions to create and approve pull requests/);
 });
 
-test("data-update write token is absent until the final push/PR step", () => {
+test("data-update write token is absent until the final push/PR/persist steps", () => {
   assert.match(dataUpdate, /persist-credentials: false/);
   assert.doesNotMatch(dataUpdate, /persist-credentials: true/);
   const tokenUses = [...dataUpdate.matchAll(/GH_TOKEN/g)];
-  assert.equal(tokenUses.length, 2); // env assignment + comment
+  assert.equal(tokenUses.length, 3); // PR env + persist env + comment
   const prStepIdx = dataUpdate.indexOf("- name: Open data update PR");
   assert.ok(prStepIdx !== -1);
   assert.ok(dataUpdate.indexOf("GH_TOKEN:") > prStepIdx);
@@ -697,6 +704,64 @@ test("data-update write token is absent until the final push/PR step", () => {
   assert.match(dataUpdate, /skippedEmergency/);
   assert.match(dataUpdate, /Per-prefecture count deltas/);
   assert.match(dataUpdate, /grep '\^sanity:' \/tmp\/update-data\.log/);
+});
+
+test("data-update stores its record outside the proposed payload (Q-04)", () => {
+  const restoreIdx = dataUpdate.indexOf("- name: Restore update-check record from previous run");
+  const downloadIdx = dataUpdate.indexOf("- name: Download and convert latest GSI data");
+  const persistIdx = dataUpdate.indexOf("- name: Persist update-check record for next run");
+  const prIdx = dataUpdate.indexOf("- name: Open data update PR");
+  assert.ok(restoreIdx !== -1 && restoreIdx < downloadIdx);
+  assert.ok(prIdx !== -1 && prIdx < persistIdx);
+  assert.match(dataUpdate, /auto\/update-check-record/);
+  assert.match(dataUpdate, /if: github\.ref == 'refs\/heads\/main'/);
+  assert.match(dataUpdate, /"\$RUNNER_TEMP\/safety-kit-update-check\.json" (succeeded|failed)/);
+  assert.match(dataUpdate, /\[ "\$VERIFY_OUTCOME" != success \]/);
+  assert.match(
+    dataUpdate,
+    /if: always\(\) && \(steps\.diff\.outputs\.written == 'true' \|\| steps\.failure-record\.outputs\.written == 'true'\)/,
+  );
+  const persistStep = dataUpdate.slice(persistIdx);
+  assert.match(persistStep, /core\.hooksPath=\/dev\/null push/);
+  assert.doesNotMatch(persistStep, /npm |node /);
+  assert.match(persistStep, /RESTORED_UPDATE_CHECK_OID/);
+  assert.match(persistStep, /git show FETCH_HEAD:packages\/data\/data\/manifest\.json \| cmp -s/);
+});
+
+test("weekly record preserves published A while B is held, and follows B only after adoption", (t) => {
+  const clean = runDiffStep(t, "clean");
+  assert.equal(clean.result.status, 0, clean.result.stderr);
+  const aBytes = readFileSync(clean.recordPath, "utf8");
+  const a = JSON.parse(aBytes);
+  assert.equal(a.record.status, "succeeded");
+  assert.equal(a.record.changed, false);
+  const changed = runDiffStep(t, "changed", process.env, {
+    previousRecord: aBytes,
+    report: { verifiedAt: "2026-12-16T00:03:00.000Z" },
+  });
+  assert.equal(changed.result.status, 0, changed.result.stderr);
+  assert.equal(changed.output, "changed=true\n", "held or failed adoption must not mark a bot record written");
+  assert.equal(readFileSync(changed.recordPath, "utf8"), aBytes);
+  assert.deepEqual(changed.candidateFiles, ["manifest.json"]);
+  const b = JSON.parse(changed.manifestAfter);
+  assert.equal(b.updateCheck.changed, true);
+  assert.notEqual(b.updateCheck.checkedAt, a.record.checkedAt);
+
+  const failure = (manifest, retrievedAt, attemptedAt) => {
+    const result = spawnSync(process.execPath, [
+      join(root, "packages/data/scripts/update-check-record.mjs"), changed.recordPath,
+      "failed", attemptedAt, retrievedAt, "--bundled-manifest", manifest,
+    ], { encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(readFileSync(changed.recordPath, "utf8"));
+  };
+  const aFailure = failure(changed.publishedManifest, a.bundledRetrievedAt, "2026-12-17T00:00:00.000Z");
+  assert.equal(aFailure.bundledRetrievedAt, a.bundledRetrievedAt);
+  assert.equal(aFailure.record.lastSucceededAt, a.record.checkedAt);
+
+  const bFailure = failure(changed.candidateManifest, b.retrievedAt, "2026-12-18T00:00:00.000Z");
+  assert.equal(bFailure.bundledRetrievedAt, b.retrievedAt);
+  assert.equal(bFailure.record.lastSucceededAt, b.updateCheck.checkedAt);
 });
 
 const pages = readFileSync(
@@ -1131,8 +1196,8 @@ test("uses pinning accepts the official spellings and rejects movable refs", () 
 // every workflow keeps exactly one top-level permissions block
 // (no job-level override, no *-all), no trigger that runs
 // untrusted code with a write token, checkout without persisted
-// credentials, and no secret references outside the one pinned
-// github.token use in data-update.
+// credentials, and no secret references outside the two pinned
+// github.token uses in data-update (final PR and record-persist steps).
 test("every workflow is inventoried with pinned token scope (Q-09 slice 6)", () => {
   const dir = join(root, ".github/workflows");
   const files = readdirSync(dir)
@@ -1166,7 +1231,7 @@ test("every workflow is inventoried with pinned token scope (Q-09 slice 6)", () 
     );
     assert.doesNotMatch(text, /persist-credentials:\s*true/, file);
     if (file === "data-update.yml") {
-      assert.equal(text.match(/github\.token/g)?.length, 1, file);
+      assert.equal(text.match(/github\.token/g)?.length, 2, file);
       assert.doesNotMatch(text, /secrets\./, file);
     } else {
       assert.doesNotMatch(text, /github\.token|secrets\./, file);

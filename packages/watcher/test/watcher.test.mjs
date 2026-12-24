@@ -11794,3 +11794,216 @@ test("Q-06: a pending diagnostic cut before a surrogate pair is stable when carr
   const carried = await pollOnce({ ...options, prev: retry.nextState, sinks: [] });
   assert.deepEqual(carried.nextState.pending, retry.nextState.pending);
 });
+
+test("Q-06 slice 2: transient state-save failure is retried on a no-change cycle", async (t) => {
+  // Success: a save that fails once is retried on the next cycle even
+  // when nothing changed, so a later restart keeps warning continuity
+  // (the clear is notified once, not swallowed by a fresh baseline).
+  const dir = await mkdtemp(join(tmpdir(), "skj-watcher-save-retry-"));
+  t.after(async () => { await rm(dir, { recursive: true, force: true }); });
+  const statePath = join(dir, "state.json");
+  const printed = [];
+  const logs = [];
+  let blockSave = true;
+  const run = await watchLoop({
+    statePath,
+    intervalSec: 60,
+    maxCycles: 2,
+    sinks: [createStdoutSink((line) => printed.push(line))],
+    fetchWarnings: async () => {
+      // A directory at the state path makes the cycle-1 save fail.
+      if (blockSave) { blockSave = false; await mkdir(statePath); }
+      return okWarnings([heavyRain])();
+    },
+    fetchQuakes: okQuakes([]),
+    sleep: async () => { await rm(statePath, { recursive: true, force: true }); },
+    log: (line) => logs.push(line),
+  });
+  assert.equal(run.ok, true, run.error?.message);
+  assert.match(logs.join("\n"), /failed to save state/);
+  assert.equal(printed.length, 0); // baseline stays silent
+  const saved = await loadStateFile(statePath);
+  assert.equal(saved.ok, true, saved.error?.message);
+  assert.ok(saved.data, "state must be persisted by the no-change retry");
+  assert.equal(Object.keys(saved.data.warnings).length, 1);
+
+  // Restart after recovery: the clear is a real diff, delivered once.
+  const restarted = await watchLoop({
+    statePath,
+    intervalSec: 60,
+    maxCycles: 1,
+    sinks: [createStdoutSink((line) => printed.push(line))],
+    fetchWarnings: okWarnings([]),
+    fetchQuakes: okQuakes([]),
+    sleep: async () => {},
+    log: () => {},
+  });
+  assert.equal(restarted.ok, true, restarted.error?.message);
+  assert.equal(printed.length, 1);
+  assert.match(printed[0], /解除/);
+});
+
+test("Q-06 slice 3: corrupt state at restart fails closed and is left untouched", async (t) => {
+  // Success: a corrupt state file stops the loop before any fetch or
+  // notification, and the file is preserved byte-for-byte for the
+  // operator instead of being silently reset to a fresh baseline
+  // (which would swallow clears and replay nothing).
+  const dir = await mkdtemp(join(tmpdir(), "skj-watcher-corrupt-"));
+  t.after(async () => { await rm(dir, { recursive: true, force: true }); });
+  const statePath = join(dir, "state.json");
+  const corrupt = '{"version":1,"warnings":{broken';
+  await writeFile(statePath, corrupt, "utf8");
+  let fetches = 0;
+  let sends = 0;
+  const res = await watchLoop({
+    statePath,
+    intervalSec: 60,
+    maxCycles: 1,
+    sinks: [{ name: "counting", send: async () => { sends++; return { ok: true }; } }],
+    fetchWarnings: async () => { fetches++; return okWarnings([])(); },
+    fetchQuakes: async () => { fetches++; return okQuakes([])(); },
+    sleep: async () => {},
+    log: () => {},
+  });
+  assert.equal(res.ok, false);
+  assert.equal(fetches, 0);
+  assert.equal(sends, 0);
+  assert.equal(await readFile(statePath, "utf8"), corrupt);
+});
+
+test("Q-06 slice 4: fetch outage across continuous cycles never fabricates a clear", async (t) => {
+  // Success: across continuous cycles, a warnings-only outage and then
+  // a total outage produce no notification and keep the warning state,
+  // so the real clear after recovery is delivered exactly once and a
+  // further no-change cycle does not repeat it. Counterexample: if an
+  // outage cycle were treated as "no warnings", a false clear would
+  // appear in the per-cycle counts below before recovery.
+  const dir = await mkdtemp(join(tmpdir(), "skj-watcher-outage-"));
+  t.after(async () => { await rm(dir, { recursive: true, force: true }); });
+  const statePath = join(dir, "state.json");
+  const printed = [];
+  const perCycle = [];
+  let phase = 1;
+  const outage = failFetch("outage");
+  const run = await watchLoop({
+    statePath,
+    intervalSec: 60,
+    maxCycles: 5,
+    sinks: [createStdoutSink((line) => printed.push(line))],
+    fetchWarnings: async () =>
+      phase === 1 ? okWarnings([heavyRain])()
+      : phase <= 3 ? outage()
+      : okWarnings([])(),
+    fetchQuakes: async () => (phase === 3 ? outage() : okQuakes([])()),
+    fetchTsunami: async () => (phase === 3 ? outage() : okTsunami()()),
+    fetchTyphoons: async () => (phase === 3 ? outage() : okTyphoons()()),
+    fetchShortHeavyRain: async () =>
+      phase === 3 ? outage() : okShortHeavyRain()(),
+    fetchVolcano: async () => (phase === 3 ? outage() : okVolcano()()),
+    sleep: async () => { perCycle.push(printed.length); phase++; },
+    log: () => {},
+  });
+  assert.equal(run.ok, true, run.error?.message);
+  // Cycles 1-4 snapshots at each sleep: baseline, partial outage and
+  // total outage stay silent; recovery delivers the clear once.
+  assert.deepEqual(perCycle, [0, 0, 0, 1]);
+  // Cycle 5 (no change) must not duplicate the clear.
+  assert.equal(printed.length, 1);
+  assert.match(printed[0], /解除/);
+  assert.match(printed[0], /大雨警報/);
+  const saved = await loadStateFile(statePath);
+  assert.equal(saved.ok, true, saved.error?.message);
+  assert.deepEqual(saved.data.warnings, {});
+});
+
+test("Q-06 slice 6: delivery outage across restart retries once, never duplicates", async (t) => {
+  // Success: a clear whose delivery fails is persisted in the state
+  // file, survives a process restart (a fresh watchLoop reading that
+  // file) while the sink is still down, and is delivered exactly
+  // once when the sink recovers; a further restart does not repeat
+  // it. Counterexample: if the pending entry were lost on restart or
+  // replayed after success, the delivered list below would be empty
+  // or hold the clear twice.
+  const dir = await mkdtemp(join(tmpdir(), "skj-watcher-delivery-"));
+  t.after(async () => { await rm(dir, { recursive: true, force: true }); });
+  const statePath = join(dir, "state.json");
+  const { sink, delivered } = b2Sink();
+  sink.down = true;
+  let hour = 10;
+  let warnings = [heavyRain];
+  const loop = (maxCycles, advance) => watchLoop({
+    statePath,
+    intervalSec: 60,
+    maxCycles,
+    sinks: [sink],
+    fetchWarnings: async () => bulletinWarnings(
+      warnings, `2026-12-14T${hour}:00:00+09:00`, [kanagawaArea],
+    )(),
+    fetchQuakes: okQuakes([quake1]),
+    now: () => new Date(`2026-12-14T${hour}:05:00.000Z`),
+    sleep: async () => { advance(); },
+    log: () => {},
+  });
+
+  // Baseline, then the clear fails to deliver and is queued on disk.
+  const first = await loop(2, () => { hour = 11; warnings = []; });
+  assert.equal(first.ok, true, first.error?.message);
+  assert.deepEqual(delivered, []);
+  const queued = await loadStateFile(statePath);
+  assert.equal(queued.ok, true, queued.error?.message);
+  assert.equal(queued.data.pending.length, 1);
+  assert.equal(queued.data.pending[0].attempts, 1);
+
+  // Restart with the sink still down: the retry fails in place
+  // (attempts grow, nothing delivered); once it recovers mid-loop,
+  // the queued clear is delivered exactly once and leaves the file.
+  hour = 12;
+  const second = await loop(2, () => { hour = 13; sink.down = false; });
+  assert.equal(second.ok, true, second.error?.message);
+  assert.deepEqual(delivered, ["解除: 神奈川県: 大雨警報"]);
+  const drained = await loadStateFile(statePath);
+  assert.equal(drained.ok, true, drained.error?.message);
+  assert.equal(drained.data.pending, undefined);
+
+  // A further restart on a newer covering bulletin repeats nothing.
+  hour = 14;
+  const third = await loop(1, () => {});
+  assert.equal(third.ok, true, third.error?.message);
+  assert.deepEqual(delivered, ["解除: 神奈川県: 大雨警報"]);
+});
+
+test("Q-06 slice 7: enqueueing at the queue cap drops only the oldest entry", async () => {
+  // Success: when the outbox is already at MAX_PENDING_NOTIFICATIONS
+  // and a new event also fails to deliver, the new entry is kept,
+  // exactly the oldest queued entry is dropped and counted as
+  // queue-full, and the queue never grows past the cap. This covers
+  // the enqueue path; an over-full queue loaded from disk is covered
+  // by the earlier cap test. Counterexample: silently discarding the
+  // new event, or letting the queue exceed the cap, would break the
+  // counts and boundary titles below.
+  const pending = Array.from({ length: MAX_PENDING_NOTIFICATIONS }, (_, i) => {
+    const entry = pendingEntry();
+    return { ...entry, event: { ...entry.event, title: `queued-${i}` } };
+  });
+  const outcome = await pollOnce({
+    prev: { ...snapshotState([heavyRain], []), pending },
+    sinks: [{
+      name: "new-sink",
+      send: async () => ({ ok: false, error: "HTTP 500" }),
+    }],
+    fetchWarnings: okWarnings([heavyRain, strongWind]),
+    fetchQuakes: okQuakes([]),
+    now: at("2026-12-09T01:00:00.000Z"),
+    log: () => {},
+  });
+  assert.deepEqual(outcome.events.map((e) => e.kind), ["warning-new"]);
+  assert.equal(outcome.pendingNotifications, MAX_PENDING_NOTIFICATIONS);
+  assert.equal(outcome.droppedNotifications, 1);
+  assert.equal(outcome.droppedNotificationsByReason["queue-full"], 1);
+  assert.equal(droppedReasonSum(outcome), outcome.droppedNotifications);
+  assert.equal(outcome.nextState.pending[0].event.title, "queued-1");
+  const last = outcome.nextState.pending.at(-1);
+  assert.equal(last.sink, "new-sink");
+  assert.match(last.event.title, /強風注意報/);
+  assert.equal(last.attempts, 1);
+});
