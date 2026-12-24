@@ -168,3 +168,62 @@ test("PWA build agrees with the updater on which dates belong to one generation"
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("PWA build folds a bound update-check record file into the distributed manifest", () => {
+  // Q-04 slice 9 representative path: weekly check writes
+  // update-check.json next to the bundled manifest; the build carries
+  // it into the distributed manifest the app already displays, with
+  // retrievedAt unchanged. A record bound to another generation is
+  // not adopted and does not block the build.
+  const root = mkdtempSync(join(tmpdir(), "skj-update-check-build-"));
+  try {
+    const pwa = join(root, "pwa");
+    const dataDir = join(root, "data", "data");
+    const out = join(root, "output");
+    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(pwa);
+    writeFileSync(join(root, "package.json"), '{"type":"module"}');
+    for (const dir of ["public", "scripts"]) {
+      cpSync(fileURLToPath(new URL(`../packages/pwa/${dir}/`, import.meta.url)), join(pwa, dir), { recursive: true });
+    }
+    const retrievedAt = "2026-12-08T00:00:00.000Z";
+    const save = (name, value) => writeFileSync(join(dataDir, name), JSON.stringify(value));
+    const prefecture = { prefecture: PREFECTURES[0].name, code: PREFECTURES[0].code, rows: [[0, "架空施設", "架空住所", 35, 139, 1, "", ""]] };
+    save("manifest.json", {
+      source: { attribution: "テスト" },
+      retrievedAt,
+      counts: { emergency: 47, shelter: 0 },
+      prefectureCounts: Object.fromEntries(PREFECTURES.map(p => [p.name, 1])),
+      disasterMaskOrder: DISASTER_TYPES.map(t => t.id),
+    });
+    for (const pref of PREFECTURES) {
+      save(`${pref.code}.json`, { ...prefecture, prefecture: pref.name, code: pref.code, retrievedAt });
+    }
+    const record = {
+      status: "succeeded",
+      attemptedAt: "2026-12-15T18:17:00.000Z",
+      checkedAt: "2026-12-15T18:20:00.000Z",
+      changed: false,
+    };
+    const args = [join(pwa, "scripts", "build.mjs"), "--shelters-only", "--out", out];
+    save("update-check.json", { version: 1, bundledRetrievedAt: retrievedAt, record });
+    execFileSync(process.execPath, args, { stdio: "pipe" });
+    const built = JSON.parse(readFileSync(join(out, "data", "manifest.json"), "utf8"));
+    assert.deepEqual(built.updateCheck, record);
+    assert.equal(built.retrievedAt, retrievedAt);
+    // Counterexample: the same success bound to another generation
+    // must not be shown as this bundle's check.
+    save("update-check.json", { version: 1, bundledRetrievedAt: "2026-12-01T00:00:00.000Z", record });
+    execFileSync(process.execPath, args, { stdio: "pipe" });
+    const rebuilt = JSON.parse(readFileSync(join(out, "data", "manifest.json"), "utf8"));
+    assert.equal(Object.hasOwn(rebuilt, "updateCheck"), false);
+    assert.equal(rebuilt.retrievedAt, retrievedAt);
+    // A malformed sidecar neither blocks the build nor invents one.
+    writeFileSync(join(dataDir, "update-check.json"), "{not json");
+    execFileSync(process.execPath, args, { stdio: "pipe" });
+    const afterBroken = JSON.parse(readFileSync(join(out, "data", "manifest.json"), "utf8"));
+    assert.equal(Object.hasOwn(afterBroken, "updateCheck"), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

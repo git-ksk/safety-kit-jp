@@ -9,6 +9,10 @@
  *                               (only for a v2 generation; full rows)
  *   dist/data/pet-status.json   (pet-accompaniment overlay)
  *                               (copied from @safety-kit-jp/data)
+ * A separate update-check.json record file next to the bundled
+ * manifest (Q-04) is folded into both distributed manifests when it
+ * is valid and bound to this generation, so the PWA displays the
+ * weekly check result like CLI/MCP; see update-check-merge.mjs.
  *
  * Dependency-free. Fail-closed: the build refuses to produce a dist/
  * when the bundled data is missing or inconsistent (manifest attribution
@@ -35,6 +39,7 @@ import {
   parsePetStatusOverlay,
   parseRow,
 } from "../public/logic.js";
+import { mergeSeparateUpdateCheck } from "./update-check-merge.mjs";
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const publicDir = join(packageDir, "public");
@@ -239,6 +244,25 @@ function validateData(dataDir, sheltersOnly) {
       `disasterMaskOrder mismatch: manifest=${JSON.stringify(manifest.disasterMaskOrder)} ` +
         `pwa=${JSON.stringify(expectedOrder)} — refusing to build with wrong filter semantics`,
     );
+  }
+  // Q-04 slice 9: adopt the separate update-check record file when
+  // it is valid for this generation (same rules as the data loader),
+  // so a no-diff success or later failure reaches the PWA display
+  // without rewriting the bundled manifest or its retrievedAt. A
+  // missing, oversized, or malformed sidecar leaves the manifest
+  // exactly as before; it never blocks the build or erases a valid
+  // bundled record.
+  const sidecarPath = join(dataDir, "update-check.json");
+  if (existsSync(sidecarPath)) {
+    try {
+      const text = readFileSync(sidecarPath, "utf8");
+      if (Buffer.byteLength(text) <= 64 * 1024) {
+        const merged = mergeSeparateUpdateCheck(manifest, parseJsonStrict(text));
+        if (merged !== null) manifest.updateCheck = merged;
+      }
+    } catch {
+      // Broken sidecar: keep the bundled record, mirror the loader.
+    }
   }
   let emergency = 0;
   let shelter = 0;
