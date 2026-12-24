@@ -133,7 +133,7 @@ export interface DataManifest {
    * than returning them to JSON/structured output consumers. A
    * separate `update-check.json` record file bound to this
    * manifest's `retrievedAt` (Q-04 slice 8) is merged here by the
-   * loader when it is valid and no older than the manifest record,
+   * loader when it is valid and newer than the manifest record,
    * so a no-diff or failed weekly check can be shown without
    * rewriting the bundled manifest or its retrieval date.
    */
@@ -293,9 +293,10 @@ export function loadManifest(dataDir: string = getDataDir()): Result<DataManifes
  * version 1 envelope written by scripts/update-check-record.mjs)
  * sitting next to the manifest. It is adopted only when it is bound
  * to this manifest's exact `retrievedAt`, passes the same
- * fail-closed validation as a manifest record, and is no older than
- * the record already in the manifest. Absence, malformed content, a
- * generation mismatch, or an older attempt leaves the manifest
+ * fail-closed validation as a manifest record, and does not replace
+ * a tied or newer attempt or overlap a known success. On a newer
+ * failure, retain the newest known success of this exact generation.
+ * Absence, malformed content, a generation mismatch, or an older attempt leaves the manifest
  * exactly as before: a broken separate record must neither invent a
  * success nor erase a valid bundled one, and it never changes
  * `retrievedAt` or the freshness judgement derived from it.
@@ -328,17 +329,21 @@ function loadSeparateUpdateCheck(
   ) {
     return null;
   }
+  const now = new Date();
+  const retrievedMs = parseDataRetrievalTime(manifest.retrievedAt);
+  // The writer requires an actual, non-future generation for every
+  // sidecar status, including never-run. Legacy manifest-only reading
+  // remains unchanged.
+  if (retrievedMs === null || retrievedMs > now.getTime()) return null;
   const check = dataUpdateCheck({
     retrievedAt: manifest.retrievedAt,
     updateCheck: e.record as DataUpdateCheckRecord,
-  });
+  }, now);
   if (check.status === "unknown") return null;
   if (check.status === "failed") {
     // The writer binds a failure to its generation: neither the
     // attempt nor the preserved success may predate the bundle.
-    const retrievedMs = parseDataRetrievalTime(manifest.retrievedAt);
     if (
-      retrievedMs === null ||
       Date.parse(check.attemptedAt) < retrievedMs ||
       (check.lastSucceededAt !== null &&
         Date.parse(check.lastSucceededAt) < retrievedMs)
@@ -353,9 +358,26 @@ function loadSeparateUpdateCheck(
       ? check
       : null;
   }
-  return Date.parse(check.attemptedAt) >= Date.parse(current.attemptedAt)
-    ? check
-    : null;
+  // The sidecar writer rejects older, repeated, and overlapping
+  // attempts. Apply that rule across the manifest and sidecar too.
+  // On a tie retain the manifest (even an identical record needs no replacement).
+  const attemptedMs = Date.parse(check.attemptedAt);
+  if (attemptedMs <= Date.parse(current.attemptedAt)) return null;
+  const currentSuccess = current.status === "succeeded"
+    ? current.checkedAt : current.lastSucceededAt;
+  if (currentSuccess !== null && attemptedMs < Date.parse(currentSuccess)) return null;
+
+  if (check.status === "failed" && currentSuccess !== null) {
+    // A missing prior sidecar can legitimately produce a null lastSucceededAt.
+    // The bundled record may still establish a successful check of this exact
+    // generation. Retain the newest valid success, without changing the failure.
+    if (Date.parse(currentSuccess) >= retrievedMs &&
+        (check.lastSucceededAt === null ||
+          Date.parse(currentSuccess) > Date.parse(check.lastSucceededAt))) {
+      return { ...check, lastSucceededAt: currentSuccess };
+    }
+  }
+  return check;
 }
 
 /**
