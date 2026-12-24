@@ -789,21 +789,19 @@ test("pages deploy auto-publishes on merge to main (owner decision 2026-12-12)",
   assert.match(pages, /cancel-in-progress: false/);
 });
 
-test("pages folds the weekly update-check record into the PWA build only", () => {
+test("pages builds trusted current main and guards the record snapshot before deploy", () => {
   const restoreIdx = pages.indexOf("Restore update-check record for the PWA build");
   const testIdx = pages.indexOf("npm test");
   const pwaIdx = pages.indexOf("npm run build:pwa -- --shelters-only");
-  assert.ok(restoreIdx !== -1 && testIdx < restoreIdx && restoreIdx < pwaIdx);
-  assert.match(pages, /git ls-remote --exit-code --heads origin auto\/update-check-record/);
-  assert.match(
-    pages,
-    /git show "FETCH_HEAD:update-check\.json" > packages\/data\/data\/update-check\.json/,
-  );
-  // Absent or unrestorable records publish without one (the build
-  // then shows unknown); they never block or invent a success.
-  assert.match(pages, /publishing without a record/);
-  assert.match(pages, /publishing without it/);
-  assert.doesNotMatch(pages, /update-check[\s\S]{0,200}exit 1/);
+  const recheckIdx = pages.indexOf("Recheck current Pages inputs before deploy");
+  assert.ok(testIdx < restoreIdx && restoreIdx < pwaIdx && pwaIdx < recheckIdx);
+  assert.ok(recheckIdx < pages.indexOf("actions/deploy-pages@"));
+  assert.match(pages, /repository: \$\{\{ github\.repository \}\}\n\s+ref: refs\/heads\/main\n\s+persist-credentials: false/);
+  assert.match(pages, /head="\$\(git rev-parse HEAD\)"/);
+  assert.match(pages, /PAGES_BUILD_SHA=\$head/);
+  assert.match(pages, /node scripts\/pages-inputs\.mjs restore/);
+  assert.match(pages, /node scripts\/pages-inputs\.mjs verify/);
+  assert.doesNotMatch(pages, /GITHUB_SHA|workflow_run\.head_(?:sha|branch)/);
 });
 
 test("pages token permissions are exactly contents read + pages/id-token write", () => {
@@ -854,8 +852,8 @@ test("pages smoke-checks the published root and app after deploy", () => {
   assert.match(pages, /does not match the build artifact/);
   assert.match(pages, /missing or unfetchable/);
   assert.ok(pages.indexOf("Stamp the published artifact") < pages.indexOf("Upload Pages artifact"));
-  assert.ok(pages.includes('deployment-revision.txt?rev=${GITHUB_SHA}'));
-  assert.ok(pages.includes('grep -Fxq "$GITHUB_SHA" "$verify_dir/revision"'));
+  assert.ok(pages.includes('deployment-revision.txt?rev=${PAGES_BUILD_SHA}'));
+  assert.ok(pages.includes('grep -Fxq "$PAGES_BUILD_SHA" "$verify_dir/revision"'));
 });
 
 test("pages smoke-check hash-verifies every published file against the artifact", () => {
@@ -914,7 +912,7 @@ test("pages smoke-check hash-verifies every published file against the artifact"
       cwd: dir, encoding: "utf8",
       env: {
         ...process.env, PATH: bin + ":" + process.env.PATH,
-        PAGE_URL: "https://example.test/", GITHUB_SHA: sha,
+        PAGE_URL: "https://example.test/", PAGES_BUILD_SHA: sha,
         FAKE_SITE: join(dir, "fake-site"), FAKE_MODE: mode,
       },
     });
