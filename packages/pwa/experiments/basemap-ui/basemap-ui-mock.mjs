@@ -39,7 +39,7 @@ const server = createServer(async (req, res) => {
 });
 await new Promise((ready) => server.listen(0, "127.0.0.1", ready));
 const origin = "http://127.0.0.1:" + server.address().port;
-const { planBasemapTiles, planBasemapPins, projectBasemapPins } = await import("../../public/basemap.js");
+const { basemapTileUrl, planBasemapTiles, planBasemapPins, projectBasemapPins } = await import("../../public/basemap.js");
 const planned = planBasemapTiles({ lat: 35.6895, lon: 139.6917, zoom: 15, widthPx: 512, heightPx: 384 }).length;
 const TILE = /^https:\/\/cyberjapandata\.gsi\.go\.jp\/xyz\/pale\/15\/\d+\/\d+\.png$/;
 const GEOCODE = /^https:\/\/geocode\.csis\.u-tokyo\.ac\.jp\//;
@@ -472,8 +472,15 @@ try {
   };
 
   await scenario("real search and synthetic edge pins use list numbers, square tiles, and local text only", async (t) => {
-    let attempts = 0;
-    t.setTileAction((route) => ++attempts === 1 ? send(route, "missing", 404, "text/plain") : send(route));
+    let failedFirstCell = false;
+    const firstCellUrl = basemapTileUrl(pinTiles[0]);
+    t.setTileAction((route) => {
+      if (!failedFirstCell && route.request().url() === firstCellUrl) {
+        failedFirstCell = true;
+        return send(route, "missing", 404, "text/plain");
+      }
+      return send(route);
+    });
     await t.choose();
     await t.page.locator("#prefecture").selectOption("13");
     await t.show.click();
@@ -542,6 +549,11 @@ try {
   await scenario("all failed tiles, empty results, late retry, GPS and browse keep pins isolated", async (t) => {
     await t.page.clock.install();
     await t.choose();
+    // A real search starts after the coordinate input has committed
+    // its change event. Simulated search results must follow that
+    // same ordering, rather than being invalidated by the next blur.
+    await t.page.locator("#lon").blur();
+    await t.page.waitForFunction(() => document.getElementById("basemap-show")?.disabled === false);
     const groups = [{ name: "施設", members: [{ name: "施設", ...coordAt(0.02, 0.02) }] }];
     await groupsEvent(t.page, groups);
     t.setTileAction((route) => send(route, "missing", 404, "text/plain"));
