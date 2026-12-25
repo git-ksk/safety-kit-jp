@@ -305,7 +305,7 @@ function clearSchematicMap() {
 }
 
 function invalidateSearchResults() {
-  window.dispatchEvent?.(new CustomEvent("basemap-results-changed", { detail: { groups: [] } })); // full-pwa only
+  window.dispatchEvent?.(new CustomEvent("basemap-results-changed", { detail: { groups: null } })); // full-pwa only
   searchGeneration++;
   clearBrowseContinuation();
   setStatus(els.searchStatus, "");

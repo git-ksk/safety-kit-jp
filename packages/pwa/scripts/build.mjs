@@ -371,7 +371,7 @@ function prepareSheltersOnlyShell(outDir) {
   }
   const appPath = join(outDir, "app.js");
   const app = readFileSync(appPath, "utf8");
-  const fullLocationHooks = /^[ \t]*window\.dispatchEvent\?\.\(new (?:Event|CustomEvent)\("basemap-(?:coordinates-changed|browse-started|results-changed)"(?:, \{ detail: \{ groups(?:: \[\])? \} \})?\)\); \/\/ full-pwa only\n/gm;
+  const fullLocationHooks = /^[ \t]*window\.dispatchEvent\?\.\(new (?:Event|CustomEvent)\("basemap-(?:coordinates-changed|browse-started|results-changed)"(?:, \{ detail: \{ groups(?:: null)? \} \})?\)\); \/\/ full-pwa only\n/gm;
   if ((app.match(fullLocationHooks) || []).length !== 6) {
     throw new Error("Unexpected full-only location hooks");
   }

@@ -590,3 +590,26 @@ test("basemap slice 7: pin overlay is on-device text only and follows displayed 
   assert.match(html, /ピンは端末内だけで重ねて描き、検索結果自体は送信しません/);
   assert.doesNotMatch(html, /避難場所のピンなし/);
 });
+
+test("pin rectangle includes zero, excludes right/bottom edges and never clamps", () => {
+  const n = 2 ** 15;
+  const lonRight = 360 / n;
+  const latBottom = Math.atan(Math.sinh(-2 * Math.PI / n)) * 180 / Math.PI;
+  const tiles = [{ x: n / 2, y: n / 2, z: 15 }];
+  const pin = (index, lat, lon) => ({ index, name: "pin" + index, lat, lon });
+  const result = projectBasemapPins([
+    pin(0, 0, 0),
+    pin(1, latBottom + 1e-9, lonRight - 1e-9),
+    pin(2, 0, lonRight),
+    pin(3, latBottom - 1e-9, 0),
+    pin(4, 1e-9, 0),
+    pin(5, 0, -1e-9),
+  ], tiles);
+  assert.deepEqual(result.positioned.map((item) => item.index), [0, 1]);
+  assert.equal(result.positioned[0].left, 0);
+  assert.equal(result.positioned[0].top, 0);
+  assert.ok(result.positioned[1].left > 0.999 && result.positioned[1].left < 1);
+  assert.ok(result.positioned[1].top > 0.999 && result.positioned[1].top < 1);
+  assert.equal(result.outside, 4);
+  assert.throws(() => projectBasemapPins([pin(0, 0, 0)], [tiles[0], tiles[0]]), RangeError);
+});
