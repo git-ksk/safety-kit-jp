@@ -370,7 +370,7 @@ test("prefecture save reports shell readiness without claiming offline reopening
     const status = el("data-status").textContent;
     assert.match(status, /北海道: 1件を読み込み、端末に保存しました/);
     assert.doesNotMatch(status, /オフラインでも検索できます/);
-    if (state === "incomplete") assert.match(status, /保存が不完全です（0\/9ファイル）/);
+    if (state === "incomplete") assert.match(status, /保存が不完全です（0\/12ファイル）/);
     else if (state === "unknown") assert.match(status, /保存状態を確認できませんでした/);
     else assert.match(status, /アプリ本体の保存も確認しました.*保証ではありません/);
   }
@@ -510,16 +510,16 @@ test("forced refresh save reports shell readiness like the normal load (C2)", as
     assert.match(status, /最新データに更新し、端末の保存も置き換えました/);
     assert.doesNotMatch(status, /オフラインでも検索できます/);
     if (state === "incomplete") {
-      // Shell 0/9 + prefecture saved must not read as usable offline,
+      // Full-source shell 0/12 + prefecture saved must not read as usable offline,
       // in the refresh message or in the readiness panel.
-      assert.match(status, /アプリ本体の保存が不完全です（0\/9ファイル）/);
+      assert.match(status, /アプリ本体の保存が不完全です（0\/12ファイル）/);
       assert.match(
         status,
         /県データだけでは、通信なしで開き直して検索できるとは限りません/,
       );
       assert.match(
         el("offline-shell-status").textContent,
-        /保存が不完全です（0\/9ファイル）/,
+        /保存が不完全です（0\/12ファイル）/,
       );
       assert.match(
         el("offline-data-status").textContent,

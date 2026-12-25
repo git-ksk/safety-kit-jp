@@ -1,0 +1,492 @@
+#!/usr/bin/env node
+// Optional real-Chromium mock acceptance; no production dependency.
+// Usage: PLAYWRIGHT_PACKAGE=playwright node .../basemap-ui-mock.mjs FULL LIMITED [V87_FULL]
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { extname, resolve, sep } from "node:path";
+import { deflateSync } from "node:zlib";
+
+const roots = process.argv.slice(2).map((path) => resolve(path));
+assert.ok(roots.length === 2 || roots.length === 3,
+  "Specify separately built full/shelters-only directories and optionally v87 full");
+let upgradeRoot = roots[2];
+const require = createRequire(import.meta.url);
+const { chromium } = require(process.env.PLAYWRIGHT_PACKAGE || "playwright");
+const contentTypes = {
+  ".html": "text/html; charset=UTF-8", ".js": "text/javascript; charset=UTF-8",
+  ".css": "text/css; charset=UTF-8", ".png": "image/png", ".json": "application/json",
+  ".svg": "image/svg+xml", ".webmanifest": "application/manifest+json",
+};
+const server = createServer(async (req, res) => {
+  try {
+    const reqUrl = new URL(req.url, "http://127.0.0.1");
+    const match = reqUrl.pathname.match(/^\/(full|limited|upgrade)\/(.*)$/);
+    assert.equal(req.method, "GET");
+    const root = match[1] === "upgrade" ? upgradeRoot : roots[match[1] === "full" ? 0 : 1];
+    const file = resolve(root, decodeURIComponent(match[2]) || "index.html");
+    assert.ok(file.startsWith(root + sep));
+    const bytes = await readFile(file);
+    res.writeHead(200, {
+      "content-type": contentTypes[extname(file)] || "application/octet-stream",
+      "cache-control": "no-store",
+    });
+    res.end(bytes);
+  } catch {
+    res.writeHead(404).end();
+  }
+});
+await new Promise((ready) => server.listen(0, "127.0.0.1", ready));
+const origin = "http://127.0.0.1:" + server.address().port;
+const { planBasemapTiles } = await import("../../public/basemap.js");
+const planned = planBasemapTiles({ lat: 35.6895, lon: 139.6917, zoom: 15, widthPx: 512, heightPx: 384 }).length;
+const TILE = /^https:\/\/cyberjapandata\.gsi\.go\.jp\/xyz\/pale\/15\/\d+\/\d+\.png$/;
+const GEOCODE = /^https:\/\/geocode\.csis\.u-tokyo\.ac\.jp\//;
+const CORS = { "access-control-allow-origin": "*" };
+
+function png(width, height) {
+  function chunk(type, data) {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    let crc = 0xffffffff;
+    for (const byte of body) {
+      crc ^= byte;
+      for (let i = 0; i < 8; i++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
+    }
+    const start = Buffer.alloc(4);
+    start.writeUInt32BE(data.length);
+    const end = Buffer.alloc(4);
+    end.writeUInt32BE((crc ^ 0xffffffff) >>> 0);
+    return Buffer.concat([start, body, end]);
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; ihdr[9] = 2;
+  const raw = Buffer.alloc(height * (1 + 3 * width), 127);
+  for (let y = 0; y < height; y++) raw[y * (1 + 3 * width)] = 0;
+  return Buffer.concat([
+    Buffer.from("89504e470d0a1a0a", "hex"), chunk("IHDR", ihdr),
+    chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+const good = png(256, 256);
+const wrongSize = png(128, 256);
+const geocodeReply = "<results><geodetic>wgs1984</geodetic><iConf>5</iConf>" +
+  "<candidate><address>神奈川県横浜市西区高島</address><longitude>139.622300</longitude>" +
+  "<latitude>35.465700</latitude><iLvl>5</iLvl></candidate></results>";
+
+let browser;
+try {
+  browser = await chromium.launch({ args: [
+    // Defense in depth: the route handler never forwards an external request.
+    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+  ] });
+  async function scenario(name, execute, { profile = "full", serviceWorkers = "block" } = {}) {
+    const context = await browser.newContext({
+      serviceWorkers,
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+    });
+    const external = [];
+    const pageErrors = [];
+    let tileAction = async (route) => route.fulfill({
+      status: 200, headers: CORS, contentType: "image/png", body: good,
+    });
+    const pending = new Set();
+    try {
+      await context.route("**/*", async (route) => {
+        const url = route.request().url();
+        if (url.startsWith(origin + "/")) return route.continue();
+        external.push(url);
+        if (TILE.test(url)) {
+          const action = tileAction(route);
+          pending.add(action);
+          try { return await action; } finally { pending.delete(action); }
+        }
+        if (GEOCODE.test(url)) {
+          return route.fulfill({ headers: CORS, contentType: "text/xml; charset=utf-8", body: geocodeReply });
+        }
+        return route.abort();
+      });
+      await context.addInitScript(() => {
+        const fetchImpl = window.fetch.bind(window);
+        const create = URL.createObjectURL.bind(URL), revoke = URL.revokeObjectURL.bind(URL);
+        const tracked = new Set(), calls = [];
+        const diag = window.basemapMock = {
+          tracked, calls, creates: 0, revoked: 0, aborted: 0, mode: "normal",
+          ignoresAbort: false, cancelledStreams: 0, decoded: 0,
+        };
+        const decode = window.createImageBitmap.bind(window);
+        window.createImageBitmap = async (...args) => {
+          const decoded = await decode(...args);
+          diag.decoded++;
+          return decoded;
+        };
+        URL.createObjectURL = (obj) => {
+          const url = create(obj);
+          if (obj?.type === "image/png") { tracked.add(url); diag.creates++; }
+          return url;
+        };
+        URL.revokeObjectURL = (url) => {
+          if (tracked.delete(url)) diag.revoked++;
+          revoke(url);
+        };
+        Object.defineProperty(navigator.geolocation, "getCurrentPosition", {
+          value: (success, error) => { diag.geo = { success, error }; },
+        });
+        window.fetch = (input, options) => {
+          if (!String(input).startsWith("https://cyberjapandata.gsi.go.jp/")) {
+            return fetchImpl(input, options);
+          }
+          calls.push({
+            url: String(input), credentials: options.credentials, mode: options.mode,
+            redirect: options.redirect, cache: options.cache, referrerPolicy: options.referrerPolicy,
+          });
+          options.signal.addEventListener("abort", () => diag.aborted++, { once: true });
+          if (diag.mode === "oversize-stream") {
+            const body = new ReadableStream({
+              pull(controller) { controller.enqueue(new Uint8Array(600_000)); },
+              cancel() { diag.cancelledStreams++; },
+            });
+            return Promise.resolve(new Response(body, { headers: { "content-type": "image/png" } }));
+          }
+          return fetchImpl(input, diag.ignoresAbort ? { ...options, signal: undefined } : options);
+        };
+      });
+      const page = await context.newPage();
+      page.on("pageerror", (error) => pageErrors.push(error.message));
+      await page.goto(origin + "/" + profile + "/");
+      const grid = page.locator("#basemap-view");
+      const show = page.locator("#basemap-show");
+      const close = page.locator("#basemap-close");
+      const retry = page.locator("#basemap-retry button");
+      const counter = () => page.evaluate(() => {
+        const { calls, creates, revoked, tracked, aborted } = window.basemapMock;
+        return { count: calls.length, creates, revoked, live: tracked.size, aborted };
+      });
+      const choose = async (lat = "35.6895", lon = "139.6917") => {
+        await page.locator(".search-details").evaluate((el) => { el.open = true; });
+        await page.locator("#lat").fill(lat);
+        await page.locator("#lon").fill(lon);
+      };
+      const readStatus = () => page.locator("#basemap-status").textContent();
+      const waitStatus = (text) => page.waitForFunction(
+        (part) => document.getElementById("basemap-status")?.textContent.includes(part), text,
+      );
+      await execute({ page, context, grid, show, close, retry, counter, choose, readStatus, waitStatus,
+        external, setTileAction: (fn) => { tileAction = fn; }, drain: () => Promise.all([...pending]),
+      });
+      assert.deepEqual(pageErrors, [], name + " page errors");
+      assert.ok(external.every((url) => TILE.test(url) || GEOCODE.test(url)), name + " unexpected external URL");
+      console.log("PASS " + name);
+    } finally {
+      await context.close();
+    }
+  }
+  const send = (route, body = good, status = 200, contentType = "image/png", headers = CORS) =>
+    route.fulfill({ status, headers, contentType, body });
+  const deferred = () => {
+    let resolve;
+    const promise = new Promise((done) => { resolve = done; });
+    return { promise, resolve };
+  };
+  const waitCount = (page, min) => page.waitForFunction(
+    (count) => window.basemapMock.calls.length >= count, min,
+  );
+  const advance = (page) => page.clock.fastForward(2001);
+
+  await scenario("explicit only; blank and whitespace; offline click and reconnect", async (t) => {
+    assert.equal((await t.counter()).count, 0);
+    assert.equal(await t.grid.isVisible(), false);
+    assert.equal(await t.close.isVisible(), false);
+    await t.choose(" ", "139.6917");
+    await t.show.click();
+    await t.waitStatus("取得していません");
+    await t.choose("35.6895", "");
+    await t.show.click();
+    await t.waitStatus("取得していません");
+    await t.choose();
+    await t.context.setOffline(true);
+    await t.show.click();
+    await t.waitStatus("オフライン");
+    await t.context.setOffline(false);
+    assert.equal((await t.counter()).count, 0);
+    assert.equal(t.external.length, 0);
+  });
+
+  await scenario("cancel is available on initial fetch; even late ignored-abort results never get URLs", async (t) => {
+    const gate = deferred();
+    t.setTileAction(async (route) => { await gate.promise; return send(route); });
+    await t.page.evaluate(() => { window.basemapMock.ignoresAbort = true; });
+    await t.choose();
+    await t.show.click();
+    await waitCount(t.page, 2);
+    assert.equal(await t.close.isVisible(), true);
+    assert.equal(await t.grid.isVisible(), false);
+    await t.close.click();
+    assert.equal(await t.page.evaluate(() => document.activeElement.id), "basemap-show");
+    gate.resolve();
+    await t.drain();
+    await t.page.waitForFunction(() => window.basemapMock.aborted === 2);
+    assert.deepEqual(await t.counter(), { count: 2, creates: 0, revoked: 0, live: 0, aborted: 2 });
+    assert.match(await t.readStatus(), /閉じました/);
+    assert.equal(await t.grid.isVisible(), false);
+  });
+
+  await scenario("valid PNG; exact fetch options; too-soon removes old map and URLs", async (t) => {
+    await t.page.clock.install();
+    await t.choose();
+    await t.show.click();
+    await t.waitStatus("背景地図を表示しています");
+    const before = await t.counter();
+    assert.ok(before.count >= 4 && before.count <= 12);
+    assert.equal(before.live, before.count);
+    const calls = await t.page.evaluate(() => window.basemapMock.calls);
+    for (const call of calls) {
+      assert.match(call.url, TILE);
+      assert.deepEqual({ ...call, url: undefined }, {
+        url: undefined, credentials: "omit", mode: "cors", redirect: "error",
+        cache: "no-store", referrerPolicy: "no-referrer",
+      });
+    }
+    assert.ok(await t.grid.locator("img").first().evaluate((img) => img.decode().then(() => img.naturalWidth === 256)));
+    for (const width of [390, 1280]) {
+      await t.page.setViewportSize({ width, height: 900 });
+      assert.ok(await t.grid.evaluate((grid) => {
+        const box = grid.getBoundingClientRect();
+        return box.width <= 768.1 && box.height <= 480.1 &&
+          [...grid.children].every((tile) => {
+            const tileBox = tile.getBoundingClientRect();
+            return tileBox.bottom <= box.bottom + 0.1 && tileBox.right <= box.right + 0.1;
+          });
+      }), "all tiles remain within the visible grid at viewport width " + width);
+    }
+    await t.show.click();
+    await t.waitStatus("切替間隔");
+    assert.equal(await t.grid.isVisible(), false);
+    assert.equal(await t.retry.count(), 0);
+    assert.equal(await t.close.isVisible(), false);
+    const after = await t.counter();
+    assert.equal(after.count, before.count);
+    assert.equal(after.live, 0);
+    assert.equal(after.revoked, before.creates);
+    await advance(t.page);
+    await t.show.click();
+    await t.waitStatus("背景地図を表示しています");
+    await t.close.click();
+    assert.equal((await t.counter()).live, 0);
+  });
+
+  await scenario("manual, GPS clear, late GPS result and chosen address invalidate without network re-open", async (t) => {
+    await t.page.clock.install();
+    await t.choose();
+    await t.show.click();
+    await t.waitStatus("背景地図を表示しています");
+    await t.choose("35.7000");
+    await t.waitStatus("座標が変わった");
+    assert.equal((await t.counter()).live, 0);
+    await advance(t.page);
+    await t.show.click();
+    await t.waitStatus("背景地図を表示しています");
+    await t.page.locator("#geolocate").click();
+    await t.waitStatus("座標が変わった");
+    assert.equal(await t.page.locator("#lat").inputValue(), "");
+    assert.equal((await t.counter()).live, 0);
+    await t.page.evaluate(() => {
+      // Simulate values filled without input/change (as on an async app path).
+      document.getElementById("lat").value = "35.7000";
+      document.getElementById("lon").value = "139.6917";
+    });
+    await advance(t.page);
+    await t.show.click();
+    await t.waitStatus("背景地図を表示しています");
+    const gpsCount = (await t.counter()).count;
+    await t.page.evaluate(() => window.basemapMock.geo.success({
+      coords: { latitude: 35.6895, longitude: 139.6917, accuracy: 20 },
+    }));
+    await t.waitStatus("座標が変わった");
+    assert.equal((await t.counter()).count, gpsCount);
+    assert.equal((await t.counter()).live, 0);
+    await advance(t.page);
+    await t.show.click();
+    await t.waitStatus("背景地図を表示しています");
+    const addrCount = (await t.counter()).count;
+    await t.page.locator("#address").fill("神奈川県横浜市西区高島");
+    await t.page.locator("#geocode").click();
+    await t.waitStatus("座標が変わった");
+    assert.equal(await t.page.locator("#lat").inputValue(), "35.465700");
+    assert.equal((await t.counter()).count, addrCount);
+    assert.equal((await t.counter()).live, 0);
+    await advance(t.page);
+    await t.show.click();
+    await t.waitStatus("背景地図を表示しています");
+    const browseCount = (await t.counter()).count;
+    await t.page.locator("#browse-query").fill("横浜市");
+    await t.page.locator("#browse").click();
+    await t.waitStatus("座標を使わない一覧に切り替えた");
+    assert.equal((await t.counter()).count, browseCount);
+    assert.equal((await t.counter()).live, 0);
+  });
+
+  await scenario("partial map remains partial after one retry and late retry cannot repopulate a closed view", async (t) => {
+    let failureCount = 0;
+    t.setTileAction((route) => ++failureCount <= 2 ? send(route, "missing", 404, "text/plain") : send(route));
+    await t.choose();
+    await t.show.click();
+    await t.waitStatus("一部を取得できませんでした");
+    assert.equal(await t.retry.count(), 2);
+    await t.retry.first().click();
+    await t.page.waitForFunction(() => document.querySelectorAll("#basemap-retry button").length === 1);
+    assert.match(await t.readStatus(), /一部を取得できませんでした/);
+    assert.equal(await t.grid.locator(".basemap-missing").count(), 1);
+    const gate = deferred();
+    t.setTileAction(async (route) => { await gate.promise; return send(route); });
+    await t.page.evaluate(() => { window.basemapMock.ignoresAbort = true; });
+    const before = await t.counter();
+    await t.retry.first().click();
+    await waitCount(t.page, before.count + 1);
+    await t.close.click();
+    gate.resolve();
+    await t.drain();
+    const after = await t.counter();
+    assert.equal(after.creates, before.creates);
+    assert.equal(after.live, 0);
+    assert.equal(after.revoked, before.creates);
+    assert.equal(await t.retry.count(), 0);
+    assert.match(await t.readStatus(), /閉じました/);
+  });
+
+  await scenario("bad MIME, corrupt/truncated PNG, wrong dimensions, oversize and redirect fail closed", async (t) => {
+    let request = 0;
+    t.setTileAction((route) => {
+      request++;
+      if (request === 1) return send(route, good, 200, "image/svg+xml");
+      if (request === 2) return send(route, good.subarray(0, 40));
+      if (request === 3) return send(route, wrongSize);
+      if (request === 4) return send(route, Buffer.alloc(1024 * 1024 + 1));
+      // A malicious redirect must fail, not make a second request.
+      return send(route, "", 302, "text/plain", { ...CORS, location: "https://blocked.invalid/redirected" });
+    });
+    await t.choose();
+    await t.show.click();
+    await t.waitStatus("背景地図を取得できませんでした");
+    assert.ok(request >= 4);
+    assert.equal((await t.counter()).creates, 0);
+    assert.equal(t.external.some((url) => url.includes("blocked.invalid")), false);
+    assert.ok(await t.retry.count() >= 4);
+  });
+
+  await scenario("stream limit without a declared size", async (t) => {
+    await t.page.evaluate(() => { window.basemapMock.mode = "oversize-stream"; });
+    await t.choose();
+    await t.show.click();
+    await t.waitStatus("背景地図を取得できませんでした");
+    assert.equal((await t.counter()).creates, 0);
+    assert.ok(await t.page.evaluate(() => window.basemapMock.cancelledStreams > 0));
+    assert.equal(t.external.length, 0);
+  });
+
+  await scenario("network timeout is retryable, real offline abort is not and reconnect does not fetch", async (t) => {
+    const gate = deferred();
+    let request = 0;
+    t.setTileAction(async (route) => {
+      if (++request === 1) {
+        await gate.promise;
+        try { return await send(route); } catch { /* expected timed-out route */ }
+      }
+      return send(route);
+    });
+    await t.page.clock.install();
+    await t.choose();
+    await t.show.click();
+    await t.page.waitForFunction((total) => window.basemapMock.decoded === total - 1, planned);
+    await t.page.clock.fastForward(10001);
+    await t.waitStatus("一部を取得できませんでした");
+    assert.equal(await t.retry.count(), 1);
+    gate.resolve();
+    await t.drain();
+    await t.retry.click();
+    await t.waitStatus("背景地図を表示しています");
+    const count = (await t.counter()).count;
+    await t.context.setOffline(true);
+    await t.waitStatus("オフライン");
+    assert.equal((await t.counter()).live, 0);
+    await t.context.setOffline(false);
+    assert.equal((await t.counter()).count, count);
+  });
+
+  await scenario("shelters-only has no map code/style/assets or external requests", async (t) => {
+    assert.equal(await t.show.count(), 0);
+    assert.equal(await t.page.locator('link[href="basemap.css"]').count(), 0);
+    const csp = await t.page.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute("content");
+    assert.match(csp, /connect-src 'self'; img-src 'self' data:;/);
+    assert.doesNotMatch(csp, /blob:|cyberjapandata/);
+    const statuses = await t.page.evaluate(() => Promise.all(
+      ["basemap.js", "basemap-ui.js", "basemap.css", "vendor/leaflet-1.9.4/leaflet.js"]
+        .map((file) => fetch(file).then((response) => response.status)),
+    ));
+    assert.deepEqual(statuses, [404, 404, 404, 404]);
+    assert.deepEqual(t.external, []);
+  }, { profile: "limited" });
+
+  if (upgradeRoot) {
+    // Await the CacheStorage checks explicitly. A Promise returned by the
+    // injected waitForFunction predicate is truthy even while install is pending.
+    const readActivatedShell = (page, version, previous) => page.evaluate(async ({
+      version, previous,
+    }) => {
+      const current = "safety-kit-jp-shell-v" + version;
+      const old = previous && "safety-kit-jp-shell-v" + previous;
+      const deadline = performance.now() + 12000;
+      while (performance.now() < deadline) {
+        const controller = navigator.serviceWorker.controller;
+        const names = await caches.keys();
+        if (controller?.state === "activated" && names.includes(current) &&
+            (!old || (window.upgradedWorker && !names.includes(old)))) {
+          const scope = (await navigator.serviceWorker.getRegistration()).scope;
+          const requests = await (await caches.open(current)).keys();
+          return requests.map((request) => {
+            if (!request.url.startsWith(scope)) throw new Error("Unexpected shell scope");
+            return request.url.slice(scope.length);
+          }).sort();
+        }
+        await new Promise((ready) => setTimeout(ready, 25));
+      }
+      throw new Error("Activated shell version was not observed: " + version);
+    }, { version, previous });
+
+    await scenario("full v87 to v88 worker migration and offline local shell reload", async (t) => {
+      const original = ["", "app.js", "icons/icon-192.png", "icons/icon-512.png", "icons/icon.svg",
+        "index.html", "logic.js", "manifest.webmanifest", "style.css"];
+      assert.deepEqual(await readActivatedShell(t.page, 87), original);
+      assert.equal(await t.show.count(), 0);
+      upgradeRoot = roots[0];
+      await t.page.evaluate(async () => {
+        window.upgradedWorker = false;
+        navigator.serviceWorker.addEventListener("controllerchange", () => {
+          window.upgradedWorker = true;
+        }, { once: true });
+        const registration = await navigator.serviceWorker.getRegistration();
+        await registration.update();
+      });
+      const expected = [...original, "basemap-ui.js", "basemap.css", "basemap.js"].sort();
+      assert.deepEqual(await readActivatedShell(t.page, 88, 87), expected);
+      await t.context.setOffline(true);
+      const reloaded = await t.page.reload();
+      assert.equal(reloaded?.fromServiceWorker(), true);
+      await t.page.waitForFunction(() => document.getElementById("basemap-show")?.disabled === false);
+      assert.equal(await t.show.isEnabled(), true);
+      assert.equal(await t.grid.isVisible(), false);
+      await t.choose();
+      await t.show.click();
+      await t.waitStatus("オフライン");
+      assert.equal((await t.counter()).count, 0);
+      assert.deepEqual(t.external, []);
+    }, { profile: "upgrade", serviceWorkers: "allow" });
+  }
+} finally {
+  await browser?.close();
+  server.closeAllConnections();
+  await new Promise((done) => server.close(done));
+}

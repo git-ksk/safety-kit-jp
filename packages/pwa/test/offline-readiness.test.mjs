@@ -90,15 +90,15 @@ test("storage failure, a broken entry and no Cache Storage are unknown", async (
 });
 
 test("shell wording is shared and never claims offline reopening (C2)", async () => {
-  // Initial shell 0/9 with prefecture data saved: the note attached
+  // Initial full shell 0/12 with prefecture data saved: the note attached
   // to a data-save success must say the data alone is not enough.
   const empty = describeAppShellStorage(
     await readAppShellStorage(shellCache([])),
   );
   assert.equal(empty.state, "incomplete");
   assert.equal(empty.warn, true);
-  assert.match(empty.panelText, /保存が不完全です（0\/9ファイル）/);
-  assert.match(empty.savedDataNote, /保存が不完全です（0\/9ファイル）/);
+  assert.match(empty.panelText, /保存が不完全です（0\/12ファイル）/);
+  assert.match(empty.savedDataNote, /保存が不完全です（0\/12ファイル）/);
   assert.match(
     empty.savedDataNote,
     /県データだけでは、通信なしで開き直して検索できるとは限りません/,

@@ -1299,7 +1299,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v87";
+export const SHELL_CACHE = "safety-kit-jp-shell-v88";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create
@@ -1415,6 +1415,9 @@ export const SHELL_FILES = [
   "app.js",
   "logic.js",
   "style.css",
+  "basemap.js", // full-pwa only
+  "basemap-ui.js", // full-pwa only
+  "basemap.css", // full-pwa only
   "manifest.webmanifest",
   "icons/icon.svg",
   "icons/icon-192.png",

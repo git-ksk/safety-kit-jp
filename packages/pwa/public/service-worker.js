@@ -9,7 +9,7 @@
 const CACHE_PREFIX = "safety-kit-jp-";
 // Every changed shell needs a new version. An older worker may still
 // be serving the cache for its own version during install.
-const SHELL_CACHE = "safety-kit-jp-shell-v87";
+const SHELL_CACHE = "safety-kit-jp-shell-v88";
 const DATA_CACHE = "safety-kit-jp-data-v1";
 
 const SHELL_FILES = [
@@ -18,6 +18,9 @@ const SHELL_FILES = [
   "app.js",
   "logic.js",
   "style.css",
+  "basemap.js", // full-pwa only
+  "basemap-ui.js", // full-pwa only
+  "basemap.css", // full-pwa only
   "manifest.webmanifest",
   "icons/icon.svg",
   "icons/icon-192.png",
