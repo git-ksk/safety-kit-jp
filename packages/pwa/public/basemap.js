@@ -30,6 +30,8 @@ export const BASEMAP_LIMITS = Object.freeze({
   tileSizePx: 256,
   maxViewportWidthPx: 768,
   maxViewportHeightPx: 480,
+  panStepXPx: 256,
+  panStepYPx: 192,
 });
 
 const TILE_ORIGIN = "https://cyberjapandata.gsi.go.jp/xyz/pale";
@@ -202,6 +204,39 @@ export function projectBasemapPins(pins, tiles) {
   return Object.freeze({ positioned: Object.freeze(positioned), outside });
 }
 
+/**
+ * Centre after an explicit pan by dxPx/dyPx screen pixels at one zoom
+ * (east/south positive). Fail-closed like planBasemapTiles: invalid
+ * input or a result outside the Web Mercator world throws instead of
+ * wrapping or clamping, so the caller keeps the current view and
+ * starts no fetch. Pure geometry; fetching stays with the session.
+ */
+export function shiftBasemapCenter({ lat, lon, zoom, dxPx, dyPx } = {}) {
+  if (!Number.isFinite(lat) || lat < -85.05112878 || lat > 85.05112878) {
+    throw new RangeError("lat out of Web Mercator range");
+  }
+  if (!Number.isFinite(lon) || lon < -180 || lon > 180) {
+    throw new RangeError("lon out of range");
+  }
+  checkTile({ z: zoom, x: 0, y: 0 });
+  if (!Number.isFinite(dxPx) || Math.abs(dxPx) > BASEMAP_LIMITS.maxViewportWidthPx ||
+      !Number.isFinite(dyPx) || Math.abs(dyPx) > BASEMAP_LIMITS.maxViewportHeightPx ||
+      (dxPx === 0 && dyPx === 0)) {
+    throw new RangeError("pan step out of range");
+  }
+  const scale = BASEMAP_LIMITS.tileSizePx * 2 ** zoom;
+  const sin = Math.sin((lat * Math.PI) / 180);
+  const cx = ((lon + 180) / 360) * scale + dxPx;
+  const cy = (0.5 - Math.log((1 + sin) / (1 - sin)) / (4 * Math.PI)) * scale + dyPx;
+  const nextLon = (cx / scale) * 360 - 180;
+  const nextLat = Math.atan(Math.sinh(Math.PI * (1 - (2 * cy) / scale))) * 180 / Math.PI;
+  if (!(nextLat >= -85.05112878 && nextLat <= 85.05112878) ||
+      !(nextLon >= -180 && nextLon <= 180)) {
+    throw new RangeError("pan would leave the Web Mercator world");
+  }
+  return Object.freeze({ lat: nextLat, lon: nextLon });
+}
+
 const tileKey = ({ z, x, y }) => `${z}/${x}/${y}`;
 
 export function createBasemapSession({ fetchTile, now = () => performance.now() } = {}) {
@@ -298,37 +333,69 @@ export function createBasemapSession({ fetchTile, now = () => performance.now() 
     return { results, skipped };
   }
 
+  function checkedView(tiles) {
+    if (!Array.isArray(tiles) || tiles.length === 0) {
+      throw new TypeError("tiles must be a non-empty array");
+    }
+    const checked = [...new Map(tiles.map((t) => {
+      const tile = checkTile(t);
+      return [tileKey(tile), tile];
+    })).values()];
+    if (checked.length > BASEMAP_LIMITS.maxTilesPerView) {
+      throw new RangeError("view exceeds the per-view tile cap");
+    }
+    return checked;
+  }
+
+  function viewDelay(at) {
+    return lastViewStartAt === null ? 0
+      : Math.max(0, BASEMAP_LIMITS.minViewIntervalMs - (at - lastViewStartAt));
+  }
+
+  async function beginView(checked, at) {
+    const gen = supersede();
+    if (gen !== generation) return { state: "superseded", results: [], skipped: [] };
+    currentKeys = new Set(checked.map(tileKey));
+    lastViewStartAt = at;
+    // The shared queue records the first actual network start as well.
+    const settled = await runTiles(checked, gen);
+    if (settled === null || gen !== generation) return { state: "superseded", results: [], skipped: [] };
+    const { results, skipped } = settled;
+    const state = skipped.length > 0 ? "limit-reached"
+      : results.some((r) => !r.ok) ? "partial" : "ok";
+    return { state, results, skipped };
+  }
+
   return {
     get starts() { return starts; },
     get remaining() { return BASEMAP_LIMITS.maxSessionStarts - starts; },
+    get viewRetryAfterMs() { return viewDelay(now()); },
 
-    /** Explicit user action only; never call on load or on a timer. */
+    /** Explicit display action: a too-soon request still invalidates prior work. */
     async showView(tiles) {
-      if (!Array.isArray(tiles) || tiles.length === 0) {
-        throw new TypeError("tiles must be a non-empty array");
-      }
-      const checked = [...new Map(tiles.map((t) => {
-        const tile = checkTile(t);
-        return [tileKey(tile), tile];
-      })).values()];
-      if (checked.length > BASEMAP_LIMITS.maxTilesPerView) {
-        throw new RangeError("view exceeds the per-view tile cap");
-      }
+      const checked = checkedView(tiles);
       const at = now();
-      const gen = supersede();
-      if (gen !== generation) return { state: "superseded", results: [], skipped: [] };
-      if (lastViewStartAt !== null && at - lastViewStartAt < BASEMAP_LIMITS.minViewIntervalMs) {
-        return { state: "too-soon", retryAfterMs: BASEMAP_LIMITS.minViewIntervalMs - (at - lastViewStartAt), results: [], skipped: checked };
+      const retryAfterMs = viewDelay(at);
+      if (retryAfterMs > 0) {
+        const gen = supersede();
+        if (gen !== generation) return { state: "superseded", results: [], skipped: [] };
+        return { state: "too-soon", retryAfterMs, results: [], skipped: checked };
       }
-      currentKeys = new Set(checked.map(tileKey));
-      lastViewStartAt = at;
-      // The shared queue records the first actual network start as well.
-      const settled = await runTiles(checked, gen);
-      if (settled === null || gen !== generation) return { state: "superseded", results: [], skipped: [] };
-      const { results, skipped } = settled;
-      const state = skipped.length > 0 ? "limit-reached"
-        : results.some((r) => !r.ok) ? "partial" : "ok";
-      return { state, results, skipped };
+      return beginView(checked, at);
+    },
+
+    /**
+     * Explicit browsing action. Admit synchronously using the same
+     * clock as the actual first network start; refusal cannot clear
+     * generation, retry state, or the already-displayed viewport.
+     */
+    tryMoveView(tiles) {
+      const checked = checkedView(tiles);
+      const at = now();
+      if (starts >= BASEMAP_LIMITS.maxSessionStarts) return { state: "limit-reached" };
+      const retryAfterMs = viewDelay(at);
+      if (retryAfterMs > 0) return { state: "too-soon", retryAfterMs };
+      return { state: "started", result: beginView(checked, at) };
     },
 
     /** One explicit retry per failed tile of the current view. */

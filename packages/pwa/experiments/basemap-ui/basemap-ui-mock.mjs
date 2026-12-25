@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Optional real-Chromium mock acceptance; no production dependency.
-// Usage: PLAYWRIGHT_PACKAGE=playwright node .../basemap-ui-mock.mjs FULL LIMITED [V89_FULL]
+// Usage: PLAYWRIGHT_PACKAGE=playwright node .../basemap-ui-mock.mjs FULL LIMITED [V90_FULL]
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
@@ -10,7 +10,7 @@ import { deflateSync } from "node:zlib";
 
 const roots = process.argv.slice(2).map((path) => resolve(path));
 assert.ok(roots.length === 2 || roots.length === 3,
-  "Specify separately built full/shelters-only directories and optionally v89 full");
+  "Specify separately built full/shelters-only directories and optionally v90 full");
 let upgradeRoot = roots[2];
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_PACKAGE || "playwright");
@@ -39,9 +39,9 @@ const server = createServer(async (req, res) => {
 });
 await new Promise((ready) => server.listen(0, "127.0.0.1", ready));
 const origin = "http://127.0.0.1:" + server.address().port;
-const { basemapTileUrl, planBasemapTiles, planBasemapPins, projectBasemapPins } = await import("../../public/basemap.js");
+const { basemapTileUrl, planBasemapTiles, planBasemapPins, projectBasemapPins, shiftBasemapCenter } = await import("../../public/basemap.js");
 const planned = planBasemapTiles({ lat: 35.6895, lon: 139.6917, zoom: 15, widthPx: 512, heightPx: 384 }).length;
-const TILE = /^https:\/\/cyberjapandata\.gsi\.go\.jp\/xyz\/pale\/15\/\d+\/\d+\.png$/;
+const TILE = /^https:\/\/cyberjapandata\.gsi\.go\.jp\/xyz\/pale\/(?:1[2-8])\/\d+\/\d+\.png$/;
 const GEOCODE = /^https:\/\/geocode\.csis\.u-tokyo\.ac\.jp\//;
 const CORS = { "access-control-allow-origin": "*" };
 
@@ -115,7 +115,7 @@ try {
         const tracked = new Set(), calls = [];
         const diag = window.basemapMock = {
           tracked, calls, creates: 0, revoked: 0, aborted: 0, mode: "normal",
-          ignoresAbort: false, cancelledStreams: 0, decoded: 0,
+          ignoresAbort: false, cancelledStreams: 0, decoded: 0, networkPending: 0, networkPeak: 0,
         };
         const decode = window.createImageBitmap.bind(window);
         window.createImageBitmap = async (...args) => {
@@ -151,7 +151,10 @@ try {
             });
             return Promise.resolve(new Response(body, { headers: { "content-type": "image/png" } }));
           }
-          return fetchImpl(input, diag.ignoresAbort ? { ...options, signal: undefined } : options);
+          diag.networkPending += 1;
+          diag.networkPeak = Math.max(diag.networkPeak, diag.networkPending);
+          return fetchImpl(input, diag.ignoresAbort ? { ...options, signal: undefined } : options)
+            .finally(() => { diag.networkPending -= 1; });
         };
       });
       const page = await context.newPage();
@@ -432,7 +435,9 @@ try {
   const groupsEvent = (page, groups) => page.evaluate((groups) =>
     window.dispatchEvent(new CustomEvent("basemap-results-changed", { detail: { groups } })), groups);
   const rowAt = (pin) => Math.floor(pin.top * tileRows) * tileCols + Math.floor(pin.left * tileCols);
-  const assertGeometry = async (t, expectedPins) => {
+  const assertGeometry = async (t, expectedPins, tiles = pinTiles) => {
+    const localCols = new Set(tiles.map((tile) => tile.x)).size;
+    const localRows = new Set(tiles.map((tile) => tile.y)).size;
     const geometry = await t.grid.evaluate((grid) => {
       const box = grid.getBoundingClientRect();
       const bounds = (node) => {
@@ -450,16 +455,16 @@ try {
     });
     assert.ok(geometry.width > 0 && geometry.height > 0 && geometry.height <= 480.1);
     assert.equal(geometry.overflow, "hidden");
-    assert.equal(geometry.cells.length, pinTiles.length);
+    assert.equal(geometry.cells.length, tiles.length);
     const e = 0.8;
-    const tileWidth = geometry.width / tileCols;
-    const tileHeight = geometry.height / tileRows;
+    const tileWidth = geometry.width / localCols;
+    const tileHeight = geometry.height / localRows;
     assert.ok(Math.abs(tileWidth - tileHeight) < e, "rectangular tiles must remain square");
     geometry.cells.forEach((cell, i) => {
       assert.ok(Math.abs(cell.width - tileWidth) < e && Math.abs(cell.height - tileHeight) < e,
         "every tile including missing cells must have fixed equal dimensions");
-      assert.ok(Math.abs(cell.x - (i % tileCols) * tileWidth) < e);
-      assert.ok(Math.abs(cell.y - Math.floor(i / tileCols) * tileHeight) < e);
+      assert.ok(Math.abs(cell.x - (i % localCols) * tileWidth) < e);
+      assert.ok(Math.abs(cell.y - Math.floor(i / localCols) * tileHeight) < e);
     });
     assert.deepEqual(geometry.pins.map(({ label, text, childCount }) => [label, text, childCount]),
       expectedPins.map(({ index, name }) => [(index + 1) + ". " + name, String(index + 1), 0]));
@@ -606,6 +611,281 @@ try {
     assert.equal((await t.counter()).count, beforeBrowse);
   });
 
+
+  await scenario("explicit pan/zoom/reset stay in the bounded session; too-soon keeps the map", async (t) => {
+    await t.page.clock.install();
+    await t.choose();
+    await t.show.click();
+    await t.waitStatus("背景地図を表示しています");
+    const controls = t.page.locator("#basemap-controls");
+    assert.equal(await controls.isVisible(), true);
+    assert.equal(await t.page.locator('[data-basemap-action="reset"]').isEnabled(), false);
+    const home = (await t.counter()).count;
+    // Counterexample: an immediate move must not fetch or remove the map.
+    await t.page.locator('[data-basemap-action="pan-east"]').click();
+    await t.waitStatus("切替間隔（2秒）");
+    assert.equal((await t.counter()).count, home);
+    assert.equal(await t.grid.isVisible(), true);
+    const zoom16 = planBasemapTiles({ lat: 35.6895, lon: 139.6917, zoom: 16, widthPx: 512, heightPx: 384 }).length;
+    await advance(t.page);
+    await t.page.locator('[data-basemap-action="zoom-in"]').click();
+    await waitCount(t.page, home + zoom16);
+    await t.waitStatus("背景地図を表示しています");
+    let calls = await t.page.evaluate(() => window.basemapMock.calls.map((c) => c.url));
+    assert.ok(calls.slice(home).every((url) => url.includes("/pale/16/")));
+    const eastCenter = shiftBasemapCenter({ lat: 35.6895, lon: 139.6917, zoom: 16, dxPx: 256, dyPx: 0 });
+    const eastCount = planBasemapTiles({ ...eastCenter, zoom: 16, widthPx: 512, heightPx: 384 }).length;
+    const beforeEast = (await t.counter()).count;
+    await advance(t.page);
+    await t.page.locator('[data-basemap-action="pan-east"]').click();
+    await waitCount(t.page, beforeEast + eastCount);
+    await t.waitStatus("背景地図を表示しています");
+    calls = await t.page.evaluate(() => window.basemapMock.calls.map((c) => c.url));
+    const xs = (urls) => urls.map((url) => Number(url.split("/").at(-2)));
+    assert.ok(Math.min(...xs(calls.slice(beforeEast))) > Math.min(...xs(calls.slice(home, beforeEast))));
+    const beforeReset = (await t.counter()).count;
+    await advance(t.page);
+    await t.page.locator('[data-basemap-action="reset"]').click();
+    await waitCount(t.page, beforeReset + home);
+    await t.waitStatus("背景地図を表示しています");
+    calls = await t.page.evaluate(() => window.basemapMock.calls.map((c) => c.url));
+    assert.ok(calls.slice(beforeReset).every((url) => url.includes("/pale/15/")));
+    assert.equal(await t.page.locator('[data-basemap-action="reset"]').isEnabled(), false);
+  });
+
+  await scenario("late first retry interval refuses move without destroying the old display", async (t) => {
+    await t.page.clock.install();
+    await t.choose();
+    t.setTileAction((route) => send(route, "missing", 404, "text/plain"));
+    await t.show.click();
+    await t.waitStatus("背景地図を取得できませんでした");
+    const count = (await t.counter()).count;
+    await advance(t.page);
+    await t.show.click();
+    await t.waitStatus("背景地図を取得できませんでした");
+    assert.equal((await t.counter()).count, count, "prior failures are not retried by reopening");
+    const groups = [{ name: "施設", members: [{ name: "施設", ...coordAt(0.02, 0.02) }] }];
+    await groupsEvent(t.page, groups);
+    await advance(t.page); // UI click age is now >2s, but retry starts next
+    const gate = deferred();
+    t.setTileAction(async (route) => { await gate.promise; return send(route); });
+    await t.retry.first().click();
+    await waitCount(t.page, count + 1);
+    const controls = t.page.locator("#basemap-controls button");
+    const disabled = await controls.evaluateAll((buttons) => buttons.map((b) => b.disabled));
+    const retries = await t.retry.count();
+    const pinNote = await t.page.locator("#basemap-pins-status").textContent();
+    try {
+      await t.page.locator('[data-basemap-action="pan-east"]').click();
+      await t.waitStatus("切替間隔（2秒）");
+      assert.equal(await t.grid.isVisible(), true, "interval refusal must preserve the prior displayed rectangle");
+      assert.equal(await t.close.isVisible(), true);
+      assert.equal(await t.retry.count(), retries);
+      assert.equal(await t.retry.first().isEnabled(), false);
+      assert.deepEqual(await controls.evaluateAll((buttons) => buttons.map((b) => b.disabled)), disabled);
+      assert.equal(await t.page.locator("#basemap-pins-status").textContent(), pinNote);
+      assert.match(await t.readStatus(), /前の地図には未取得の区画/);
+      assert.equal((await t.counter()).count, count + 1);
+      assert.equal((await t.counter()).aborted, 0);
+    } finally {
+      gate.resolve();
+    }
+    await t.waitStatus("一部を取得できませんでした");
+    assert.equal(await t.grid.locator(".basemap-pin").count(), 1, "the existing explicit retry can still finish");
+    assert.equal((await t.counter()).count, count + 1);
+  });
+
+  await scenario("move reprojects existing pin numbers and releases every old tile URL", async (t) => {
+    await t.page.clock.install();
+    await t.choose();
+    await t.show.click();
+    await t.waitStatus("背景地図を表示しています");
+    const groups = [
+      { name: "西端", members: [{ name: "西端", ...coordAt(0.02, 0.5) }] },
+      { name: "東端", members: [{ name: "東端", ...coordAt(0.98, 0.5) }] },
+    ];
+    const plan = planBasemapPins(groups);
+    await groupsEvent(t.page, groups);
+    await assertGeometry(t, projectBasemapPins(plan.pins, pinTiles).positioned);
+    const oldUrls = await t.page.evaluate(() => [...window.basemapMock.tracked]);
+    const east = shiftBasemapCenter({ ...center, zoom: 15, dxPx: 256, dyPx: 0 });
+    const eastTiles = planBasemapTiles({ ...east, zoom: 15, widthPx: 512, heightPx: 384 });
+    const eastProjection = projectBasemapPins(plan.pins, eastTiles);
+    assert.deepEqual(eastProjection.positioned.map((pin) => pin.index), [1]);
+    const before = await t.counter();
+    await t.page.locator('[data-basemap-action="pan-east"]').click();
+    await t.waitStatus("切替間隔（2秒）");
+    await assertGeometry(t, projectBasemapPins(plan.pins, pinTiles).positioned);
+    assert.deepEqual(await t.counter(), before, "too-soon move preserves pins and all live URLs");
+    await advance(t.page);
+    await t.page.locator('[data-basemap-action="pan-east"]').click();
+    await waitCount(t.page, before.count + eastTiles.length);
+    await t.waitStatus("背景地図を表示しています");
+    await assertGeometry(t, eastProjection.positioned, eastTiles);
+    assert.match(await t.page.locator("#basemap-pins-status").textContent(), /外にある1件/);
+    assert.deepEqual(await t.page.evaluate(() => [document.getElementById("lat").value,
+      document.getElementById("lon").value]), ["35.6895", "139.6917"]);
+    const after = await t.counter();
+    assert.equal(after.count, before.count + eastTiles.length);
+    assert.equal(after.revoked - before.revoked, oldUrls.length);
+    assert.equal(after.live, eastTiles.length);
+    const newUrls = await t.page.evaluate(() => [...window.basemapMock.tracked]);
+    assert.ok(newUrls.every((url) => !oldUrls.includes(url)));
+    assert.ok(t.external.every((url) => TILE.test(url)));
+  });
+
+  await scenario("accepted move ignores late prior retry without leaving stale pins or URLs", async (t) => {
+    await t.page.clock.install();
+    await t.choose();
+    let firstFailure = true;
+    t.setTileAction((route) => {
+      if (firstFailure && route.request().url() === basemapTileUrl(pinTiles[0])) {
+        firstFailure = false;
+        return send(route, "missing", 404, "text/plain");
+      }
+      return send(route);
+    });
+    await t.show.click();
+    await t.waitStatus("一部を取得できませんでした");
+    const groups = [{ name: "施設", members: [{ name: "施設", ...center }] }];
+    const plan = planBasemapPins(groups);
+    await groupsEvent(t.page, groups);
+    const before = await t.counter();
+    const gate = deferred();
+    await t.page.evaluate(() => { window.basemapMock.ignoresAbort = true; });
+    t.setTileAction(async (route) => { await gate.promise; return send(route); });
+    await t.retry.first().click();
+    await waitCount(t.page, before.count + 1);
+    t.setTileAction((route) => send(route));
+    const next = planBasemapTiles({ ...center, zoom: 16, widthPx: 512, heightPx: 384 });
+    let rendered;
+    try {
+      await advance(t.page);
+      await t.page.locator('[data-basemap-action="zoom-in"]').click();
+      await waitCount(t.page, before.count + 1 + next.length);
+      await t.waitStatus("背景地図を表示しています");
+      await assertGeometry(t, projectBasemapPins(plan.pins, next).positioned, next);
+      rendered = await t.counter();
+      assert.equal(rendered.live, next.length);
+      assert.equal(rendered.creates - before.creates, next.length);
+      assert.equal(rendered.revoked - before.revoked, before.live);
+    } finally {
+      gate.resolve();
+    }
+    await t.page.waitForFunction(() => window.basemapMock.networkPending === 0);
+    const after = await t.counter();
+    assert.deepEqual(after, rendered);
+    assert.ok(await t.page.evaluate(() => window.basemapMock.networkPeak <= 2));
+    await assertGeometry(t, projectBasemapPins(plan.pins, next).positioned, next);
+  });
+
+  for (const action of ["close", "coordinates"]) {
+    await scenario("move in-flight " + action + " discards late results and URLs", async (t) => {
+      await t.page.clock.install();
+      await t.choose();
+      await t.show.click();
+      await t.waitStatus("背景地図を表示しています");
+      await groupsEvent(t.page, [{ name: "施設", members: [{ name: "施設", ...center }] }]);
+      const before = await t.counter();
+      const gate = deferred();
+      await t.page.evaluate(() => { window.basemapMock.ignoresAbort = true; });
+      t.setTileAction(async (route) => { await gate.promise; return send(route); });
+      await advance(t.page);
+      await t.page.locator('[data-basemap-action="zoom-in"]').click();
+      await waitCount(t.page, before.count + 2);
+      try {
+        assert.match(await t.readStatus(), /前の取得結果を表示中/);
+        assert.equal(await t.grid.isVisible(), true);
+        assert.equal(await t.close.isVisible(), true);
+        if (action === "close") await t.close.click();
+        else await t.choose("35.7000");
+        assert.equal(await t.grid.isVisible(), false);
+        assert.equal(await t.grid.locator(".basemap-pin").count(), 0);
+        assert.equal((await t.counter()).live, 0);
+      } finally {
+        gate.resolve();
+      }
+      await t.page.waitForFunction(() => window.basemapMock.networkPending === 0);
+      const after = await t.counter();
+      assert.equal(after.count, before.count + 2);
+      assert.equal(after.creates, before.creates);
+      assert.equal(after.revoked - before.revoked, before.live);
+      assert.equal(after.live, 0);
+      assert.equal(await t.grid.isVisible(), false);
+      assert.equal(await t.grid.locator(".basemap-pin").count(), 0);
+      assert.ok(await t.page.evaluate(() => window.basemapMock.networkPeak <= 2));
+    });
+  }
+
+  for (const bound of [12, 18]) {
+    await scenario("zoom bound " + bound + " disables further movement without sending", async (t) => {
+      await t.page.clock.install();
+      await t.choose();
+      await t.show.click();
+      await t.waitStatus("背景地図を表示しています");
+      const action = bound === 12 ? "zoom-out" : "zoom-in";
+      const button = t.page.locator('[data-basemap-action="' + action + '"]');
+      for (let zoom = 15; zoom !== bound;) {
+        zoom += bound === 12 ? -1 : 1;
+        const expected = planBasemapTiles({ ...center, zoom, widthPx: 512, heightPx: 384 });
+        const before = (await t.counter()).count;
+        await advance(t.page);
+        await button.click();
+        await waitCount(t.page, before + expected.length);
+        await t.waitStatus("背景地図を表示しています");
+        assert.equal((await t.counter()).count, before + expected.length);
+        const calls = await t.page.evaluate(() => window.basemapMock.calls.map((c) => c.url));
+        assert.deepEqual(calls.slice(before).sort(), expected.map(basemapTileUrl).sort());
+      }
+      assert.equal(await button.isEnabled(), false);
+      const count = (await t.counter()).count;
+      await advance(t.page);
+      await button.evaluate((el) => el.click());
+      assert.equal((await t.counter()).count, count);
+      assert.equal(await t.grid.isVisible(), true);
+      assert.ok((await t.page.locator("#basemap-controls button").evaluateAll((els) =>
+        els.every((el) => el.getAttribute("aria-describedby") === "basemap-disclosure"))));
+    });
+  }
+
+  await scenario("world edge refuses east move without changing displayed grid", async (t) => {
+    await t.page.clock.install();
+    await t.choose("0", "179.9999");
+    await t.show.click();
+    await t.waitStatus("背景地図を表示しています");
+    const before = await t.counter();
+    await advance(t.page);
+    await t.page.locator('[data-basemap-action="pan-east"]').click();
+    await t.waitStatus("その方向へは地図を移動できません");
+    assert.equal(await t.grid.isVisible(), true);
+    assert.deepEqual(await t.counter(), before);
+  });
+
+  await scenario("explicit moves share 64-start page cap and at most two in-flight requests", async (t) => {
+    await t.page.clock.install();
+    await t.choose();
+    await t.show.click();
+    await t.waitStatus("背景地図を表示しています");
+    const east = t.page.locator('[data-basemap-action="pan-east"]');
+    for (let i = 0; i < 16 && (await t.counter()).count < 64; i += 1) {
+      const before = (await t.counter()).count;
+      await advance(t.page);
+      await east.click();
+      await t.page.waitForFunction(() => !document.getElementById("basemap-status").textContent.includes("取得しています…"));
+      const count = (await t.counter()).count;
+      assert.ok(count > before && count <= 64 && count - before <= 12);
+    }
+    const before = await t.counter();
+    assert.equal(before.count, 64);
+    await advance(t.page);
+    await east.click();
+    await t.waitStatus("取得上限に達したため");
+    assert.deepEqual(await t.counter(), before);
+    assert.equal(await t.grid.isVisible(), true);
+    assert.ok(await t.page.evaluate(() => window.basemapMock.networkPeak <= 2));
+    assert.ok(t.external.every((url) => TILE.test(url)));
+  });
+
   await scenario("shelters-only has no map code/style/assets or external requests", async (t) => {
     assert.equal(await t.show.count(), 0);
     assert.equal(await t.page.locator('link[href="basemap.css"]').count(), 0);
@@ -646,14 +926,14 @@ try {
       throw new Error("Activated shell version was not observed: " + version);
     }, { version, previous });
 
-    await scenario("full v89 to v90 worker migration and offline local shell reload", async (t) => {
+    await scenario("full v90 to v91 worker migration and offline local shell reload", async (t) => {
       const original = ["", "app.js", "icons/icon-192.png", "icons/icon-512.png", "icons/icon.svg",
         "index.html", "logic.js", "manifest.webmanifest", "style.css"];
       const expected = [...original, "basemap-ui.js", "basemap.css", "basemap.js"].sort();
-      assert.deepEqual(await readActivatedShell(t.page, 89), expected);
+      assert.deepEqual(await readActivatedShell(t.page, 90), expected);
       assert.equal(await t.show.count(), 1);
       assert.equal(await t.page.evaluate(async () =>
-        typeof (await import("./basemap.js")).projectBasemapPins), "undefined");
+        typeof (await import("./basemap.js")).shiftBasemapCenter), "undefined");
       upgradeRoot = roots[0];
       await t.page.evaluate(async () => {
         window.upgradedWorker = false;
@@ -663,14 +943,14 @@ try {
         const registration = await navigator.serviceWorker.getRegistration();
         await registration.update();
       });
-      assert.deepEqual(await readActivatedShell(t.page, 90, 89), expected);
+      assert.deepEqual(await readActivatedShell(t.page, 91, 90), expected);
       await t.context.setOffline(true);
       const reloaded = await t.page.reload();
       assert.equal(reloaded?.fromServiceWorker(), true);
       await t.page.waitForFunction(() => document.getElementById("basemap-show")?.disabled === false);
       assert.equal(await t.show.isEnabled(), true);
       assert.equal(await t.grid.isVisible(), false);
-      assert.equal(await t.page.evaluate(async () => typeof (await import("./basemap.js")).projectBasemapPins), "function");
+      assert.equal(await t.page.evaluate(async () => typeof (await import("./basemap.js")).shiftBasemapCenter), "function");
       const pins = await t.page.evaluate(async () =>
         (await import("./basemap.js")).planBasemapPins([{
           name: "施設", members: [{ name: "最寄り", lat: 35, lon: 139 }],

@@ -1,9 +1,12 @@
 /**
  * Development-only basemap wiring. The shelters-only build strips
  * this module, styling, controls and coordinate-change notifications.
- * Only the explicit display/retry buttons can start a tile request.
+ * Only the explicit display/retry/pan/zoom buttons can start a tile
+ * request, always through the bounded session (per-view, concurrency,
+ * session and view-interval caps). Leaflet's own tile layer is never
+ * used: it would fetch outside those caps and the PNG validation.
  * Search-result pins are overlaid on-device from the latest displayed
- * results; pan/zoom and Leaflet rendering are not part of this slice.
+ * results and re-projected onto each new view rectangle.
  */
 import {
   BASEMAP_LIMITS,
@@ -12,6 +15,7 @@ import {
   planBasemapPins,
   planBasemapTiles,
   projectBasemapPins,
+  shiftBasemapCenter,
 } from "./basemap.js";
 import {
   cancelUnreadBody,
@@ -90,11 +94,14 @@ const closeButton = document.getElementById("basemap-close");
 const status = document.getElementById("basemap-status");
 const view = document.getElementById("basemap-view");
 const retryBox = document.getElementById("basemap-retry");
+const controls = document.getElementById("basemap-controls");
+const controlButtons = controls ? [...controls.querySelectorAll("button")] : [];
 const pinsStatus = document.getElementById("basemap-pins-status");
 const latInput = document.getElementById("lat");
 const lonInput = document.getElementById("lon");
 
-if (showButton && closeButton && status && view && retryBox && pinsStatus && latInput && lonInput) {
+if (showButton && closeButton && status && view && retryBox && controls &&
+    controlButtons.length === 7 && pinsStatus && latInput && lonInput) {
   const session = createBasemapSession({
     fetchTile(tile, signal) {
       if (!isCurrent(activeView)) throw cancelled();
@@ -117,6 +124,7 @@ if (showButton && closeButton && status && view && retryBox && pinsStatus && lat
     for (const url of objectUrls) URL.revokeObjectURL(url);
     objectUrls.clear();
     closeButton.hidden = true;
+    controls.hidden = true;
     pinsStatus.textContent = "";
     status.textContent = message;
   }
@@ -152,6 +160,16 @@ if (showButton && closeButton && status && view && retryBox && pinsStatus && lat
       const limit = request.limitReached ? "このページでの取得上限に達しました。" : "";
       status.textContent = outcome + limit + "欠けた部分は安全を意味しません。一覧と模式図はそのまま使えます。";
     }
+  }
+
+  function keepViewStatus(request, message) {
+    const shown = view.querySelectorAll("img").length;
+    const previous = "前の取得結果を表示中です。";
+    const missing = shown < request.total
+      ? "前の地図には未取得の区画があります（安全を意味しません）。" : "";
+    const limit = request.limitReached ? "このページでの取得上限に達しました。" : "";
+    status.textContent = message + previous + missing + limit +
+      "地図の見え方は安全性を示しません。移動しても避難場所の一覧・模式図は再検索しません。";
   }
 
   function renderPins(request) {
@@ -224,6 +242,11 @@ if (showButton && closeButton && status && view && retryBox && pinsStatus && lat
   }
 
   function render(request, tiles, result) {
+    request.moving = false;
+    const epoch = ++request.renderEpoch;
+    const staleUrls = [...objectUrls];
+    view.replaceChildren();
+    retryBox.replaceChildren();
     request.tiles = tiles;
     const byKey = new Map(result.results.map((item) => [tileKey(item.tile), item]));
     const cols = new Set(tiles.map((tile) => tile.x)).size;
@@ -257,10 +280,11 @@ if (showButton && closeButton && status && view && retryBox && pinsStatus && lat
       retry.type = "button";
       retry.textContent = "取得できなかった地図の一部を再取得する（1回だけ）";
       retry.addEventListener("click", async () => {
-        if (!isCurrent(request) || retry.disabled) return;
+        if (!isCurrent(request) || request.moving || request.renderEpoch !== epoch || retry.disabled) return;
         retry.disabled = true;
         const retried = await session.retry(tile);
-        if (!isCurrent(request) || retried.state === "superseded") return;
+        if (!isCurrent(request) || request.moving || request.renderEpoch !== epoch ||
+            retried.state === "superseded") return;
         if (retried.state === "ok") {
           missing.replaceWith(createTileImage(retried.results[0].value));
           request.available.add(tileKey(tile));
@@ -275,8 +299,92 @@ if (showButton && closeButton && status && view && retryBox && pinsStatus && lat
       retryBox.append(retry);
     }
     view.hidden = false;
+    controls.hidden = false;
+    syncControls(request);
+    for (const url of staleUrls) {
+      URL.revokeObjectURL(url);
+      objectUrls.delete(url);
+    }
     renderPins(request);
     updateTileStatus(request);
+  }
+
+  function syncControls(request) {
+    for (const button of controlButtons) {
+      const action = button.dataset.basemapAction;
+      button.disabled =
+        (action === "zoom-in" && request.zoom >= BASEMAP_LIMITS.maxZoom) ||
+        (action === "zoom-out" && request.zoom <= BASEMAP_LIMITS.minZoom) ||
+        (action === "reset" && request.zoom === BASEMAP_LIMITS.initialZoom &&
+          request.centerLat === request.homeLat && request.centerLon === request.homeLon);
+    }
+  }
+
+  // One explicit pan/zoom/reset click = at most one new bounded view.
+  // Interval/limit/edge refusals start no fetch and keep the old view.
+  async function moveView(action) {
+    const request = activeView;
+    if (!request || !isCurrent(request) || request.moving || controls.hidden || view.hidden) return;
+    const tooSoonMessage = "表示の切替間隔（2秒）を空けてから、もう一度押してください。地図は取得していません。";
+    const limitMessage = "このページでの取得上限に達したため、地図を移動できません。";
+    if (session.remaining <= 0) {
+      keepViewStatus(request, limitMessage);
+      return;
+    }
+    if (session.viewRetryAfterMs > 0) {
+      keepViewStatus(request, tooSoonMessage);
+      return;
+    }
+    let center = { lat: request.centerLat, lon: request.centerLon };
+    let zoom = request.zoom;
+    let tiles;
+    try {
+      if (action === "zoom-in") zoom += 1;
+      else if (action === "zoom-out") zoom -= 1;
+      else if (action === "reset") {
+        center = { lat: request.homeLat, lon: request.homeLon };
+        zoom = BASEMAP_LIMITS.initialZoom;
+      } else {
+        const step = {
+          "pan-north": [0, -BASEMAP_LIMITS.panStepYPx],
+          "pan-south": [0, BASEMAP_LIMITS.panStepYPx],
+          "pan-east": [BASEMAP_LIMITS.panStepXPx, 0],
+          "pan-west": [-BASEMAP_LIMITS.panStepXPx, 0],
+        }[action];
+        if (!step) return;
+        center = shiftBasemapCenter({
+          lat: center.lat, lon: center.lon, zoom, dxPx: step[0], dyPx: step[1],
+        });
+      }
+      tiles = planBasemapTiles({ ...center, zoom, widthPx: 512, heightPx: 384 });
+      if (tiles.length === 0) throw new Error("empty viewport");
+    } catch {
+      keepViewStatus(request, "その方向へは地図を移動できません。地図は取得していません。");
+      return;
+    }
+    // Atomic admission is non-destructive on refusal, even if an
+    // explicit retry or delayed network start changed the interval
+    // after our pure precheck. Do not mutate controls or old results
+    // until admission succeeds.
+    const move = session.tryMoveView(tiles);
+    if (move.state !== "started") {
+      keepViewStatus(request, move.state === "too-soon" ? tooSoonMessage : limitMessage);
+      return;
+    }
+    request.moving = true;
+    request.renderEpoch += 1;
+    for (const button of controlButtons) button.disabled = true;
+    retryBox.replaceChildren();
+    keepViewStatus(request, "背景地図を取得しています…");
+    const result = await move.result;
+    if (!isCurrent(request) || result.state === "superseded") return;
+    request.centerLat = center.lat;
+    request.centerLon = center.lon;
+    request.zoom = zoom;
+    render(request, tiles, result);
+  }
+  for (const button of controlButtons) {
+    button.addEventListener("click", () => moveView(button.dataset.basemapAction));
   }
 
   showButton.addEventListener("click", async () => {
@@ -286,11 +394,17 @@ if (showButton && closeButton && status && view && retryBox && pinsStatus && lat
       status.textContent = offlineMessage;
       return;
     }
-    const request = { lat: latInput.value, lon: lonInput.value };
+    const request = {
+      lat: latInput.value, lon: lonInput.value,
+      centerLat: null, centerLon: null, homeLat: null, homeLon: null,
+      zoom: BASEMAP_LIMITS.initialZoom, moving: false, renderEpoch: 0,
+    };
     const coords = parseCoordinateInput(request.lat, request.lon);
     let tiles;
     try {
       if (!coords) throw new Error("invalid coordinates");
+      request.centerLat = request.homeLat = coords.lat;
+      request.centerLon = request.homeLon = coords.lon;
       tiles = planBasemapTiles({
         ...coords,
         zoom: BASEMAP_LIMITS.initialZoom,
