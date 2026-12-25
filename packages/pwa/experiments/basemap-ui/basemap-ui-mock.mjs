@@ -431,9 +431,35 @@ try {
   }, { profile: "limited" });
 
   if (upgradeRoot) {
+    // Await the CacheStorage checks explicitly. A Promise returned by the
+    // injected waitForFunction predicate is truthy even while install is pending.
+    const readActivatedShell = (page, version, previous) => page.evaluate(async ({
+      version, previous,
+    }) => {
+      const current = "safety-kit-jp-shell-v" + version;
+      const old = previous && "safety-kit-jp-shell-v" + previous;
+      const deadline = performance.now() + 12000;
+      while (performance.now() < deadline) {
+        const controller = navigator.serviceWorker.controller;
+        const names = await caches.keys();
+        if (controller?.state === "activated" && names.includes(current) &&
+            (!old || (window.upgradedWorker && !names.includes(old)))) {
+          const scope = (await navigator.serviceWorker.getRegistration()).scope;
+          const requests = await (await caches.open(current)).keys();
+          return requests.map((request) => {
+            if (!request.url.startsWith(scope)) throw new Error("Unexpected shell scope");
+            return request.url.slice(scope.length);
+          }).sort();
+        }
+        await new Promise((ready) => setTimeout(ready, 25));
+      }
+      throw new Error("Activated shell version was not observed: " + version);
+    }, { version, previous });
+
     await scenario("full v87 to v88 worker migration and offline local shell reload", async (t) => {
-      await t.page.waitForFunction(async () => navigator.serviceWorker.controller &&
-        await caches.has("safety-kit-jp-shell-v87"));
+      const original = ["", "app.js", "icons/icon-192.png", "icons/icon-512.png", "icons/icon.svg",
+        "index.html", "logic.js", "manifest.webmanifest", "style.css"];
+      assert.deepEqual(await readActivatedShell(t.page, 87), original);
       assert.equal(await t.show.count(), 0);
       upgradeRoot = roots[0];
       await t.page.evaluate(async () => {
@@ -444,16 +470,12 @@ try {
         const registration = await navigator.serviceWorker.getRegistration();
         await registration.update();
       });
-      await t.page.waitForFunction(async () => window.upgradedWorker &&
-        await caches.has("safety-kit-jp-shell-v88") && !await caches.has("safety-kit-jp-shell-v87"));
-      const locallySaved = await t.page.evaluate(async () => {
-        const cache = await caches.open("safety-kit-jp-shell-v88");
-        const names = (await cache.keys()).map((req) => new URL(req.url).pathname.split("/").pop());
-        return names.filter((file) => file.startsWith("basemap")).sort();
-      });
-      assert.deepEqual(locallySaved, ["basemap-ui.js", "basemap.css", "basemap.js"]);
+      const expected = [...original, "basemap-ui.js", "basemap.css", "basemap.js"].sort();
+      assert.deepEqual(await readActivatedShell(t.page, 88, 87), expected);
       await t.context.setOffline(true);
-      await t.page.reload();
+      const reloaded = await t.page.reload();
+      assert.equal(reloaded?.fromServiceWorker(), true);
+      await t.page.waitForFunction(() => document.getElementById("basemap-show")?.disabled === false);
       assert.equal(await t.show.isEnabled(), true);
       assert.equal(await t.grid.isVisible(), false);
       await t.choose();
