@@ -243,12 +243,14 @@
           位置が推定でき、送信先には通信元IPアドレス等も伝わります。住所文字列・生の
           GPS座標・検索結果は送りません。取得は1表示12枚以下・同時2枚・このページで
           合計64回開始までで、閉じると新たな取得を止めます（送信済みは取り消せません）。
-          表示は入力座標付近の背景地図のみで、避難場所の一覧・模式図とはまだ連動しません
-          （避難場所のピンなし）。地図の欠落や見え方は安全性を示さず、避難経路の案内でもありません。</p>
+          表示中の検索結果のピンは端末内だけで重ねて描き、検索結果自体は送信しません
+          （表示範囲外・上限超過・名称や座標が使えない施設・背景地図が取得できなかった区画の施設はピンを表示せず、件数を示します）。
+          地図の欠落や見え方は安全性を示さず、避難経路の案内でもありません。</p>
         <button id="basemap-show" type="button" aria-describedby="basemap-disclosure" disabled>地図を表示（開発版）</button>
         <button id="basemap-close" type="button" hidden>地図を閉じる</button>
         <p id="basemap-status" class="status" role="status"></p>
         <div id="basemap-view" class="basemap-view" hidden></div>
+        <p id="basemap-pins-status" class="note" role="status"></p>
         <div id="basemap-retry"></div>
         <p class="note">出典：<a href="https://maps.gsi.go.jp/development/ichiran.html">国土地理院（地理院タイル）</a></p>
       </div>

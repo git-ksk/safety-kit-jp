@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Optional real-Chromium mock acceptance; no production dependency.
-// Usage: PLAYWRIGHT_PACKAGE=playwright node .../basemap-ui-mock.mjs FULL LIMITED [V88_FULL]
+// Usage: PLAYWRIGHT_PACKAGE=playwright node .../basemap-ui-mock.mjs FULL LIMITED [V89_FULL]
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
@@ -10,7 +10,7 @@ import { deflateSync } from "node:zlib";
 
 const roots = process.argv.slice(2).map((path) => resolve(path));
 assert.ok(roots.length === 2 || roots.length === 3,
-  "Specify separately built full/shelters-only directories and optionally v88 full");
+  "Specify separately built full/shelters-only directories and optionally v89 full");
 let upgradeRoot = roots[2];
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_PACKAGE || "playwright");
@@ -39,7 +39,7 @@ const server = createServer(async (req, res) => {
 });
 await new Promise((ready) => server.listen(0, "127.0.0.1", ready));
 const origin = "http://127.0.0.1:" + server.address().port;
-const { planBasemapTiles } = await import("../../public/basemap.js");
+const { basemapTileUrl, planBasemapTiles, planBasemapPins, projectBasemapPins } = await import("../../public/basemap.js");
 const planned = planBasemapTiles({ lat: 35.6895, lon: 139.6917, zoom: 15, widthPx: 512, heightPx: 384 }).length;
 const TILE = /^https:\/\/cyberjapandata\.gsi\.go\.jp\/xyz\/pale\/15\/\d+\/\d+\.png$/;
 const GEOCODE = /^https:\/\/geocode\.csis\.u-tokyo\.ac\.jp\//;
@@ -416,6 +416,196 @@ try {
     assert.equal((await t.counter()).count, count);
   });
 
+  // Compare the real geometry rather than merely CSS strings. At a
+  // narrow viewport or large text size, missing-cell text must not
+  // widen/stretch any tile row and shift the coordinate system.
+  const center = { lat: 35.6895, lon: 139.6917 };
+  const pinTiles = planBasemapTiles({ ...center, zoom: 15, widthPx: 512, heightPx: 384 });
+  const tileCols = new Set(pinTiles.map((tile) => tile.x)).size;
+  const tileRows = new Set(pinTiles.map((tile) => tile.y)).size;
+  const coordAt = (left, top) => {
+    const n = 2 ** pinTiles[0].z;
+    const x = pinTiles[0].x + left * tileCols;
+    const y = pinTiles[0].y + top * tileRows;
+    return { lon: x / n * 360 - 180, lat: Math.atan(Math.sinh(Math.PI * (1 - 2 * y / n))) * 180 / Math.PI };
+  };
+  const groupsEvent = (page, groups) => page.evaluate((groups) =>
+    window.dispatchEvent(new CustomEvent("basemap-results-changed", { detail: { groups } })), groups);
+  const rowAt = (pin) => Math.floor(pin.top * tileRows) * tileCols + Math.floor(pin.left * tileCols);
+  const assertGeometry = async (t, expectedPins) => {
+    const geometry = await t.grid.evaluate((grid) => {
+      const box = grid.getBoundingClientRect();
+      const bounds = (node) => {
+        const r = node.getBoundingClientRect();
+        return { x: r.x - box.x, y: r.y - box.y, width: r.width, height: r.height };
+      };
+      return {
+        width: box.width, height: box.height, overflow: getComputedStyle(grid).overflow,
+        cells: [...grid.querySelectorAll(":scope > img, :scope > .basemap-missing")].map(bounds),
+        pins: [...grid.querySelectorAll(".basemap-pin")].map((pin) => ({
+          ...bounds(pin), label: pin.getAttribute("aria-label"), text: pin.textContent,
+          childCount: pin.childElementCount,
+        })),
+      };
+    });
+    assert.ok(geometry.width > 0 && geometry.height > 0 && geometry.height <= 480.1);
+    assert.equal(geometry.overflow, "hidden");
+    assert.equal(geometry.cells.length, pinTiles.length);
+    const e = 0.8;
+    const tileWidth = geometry.width / tileCols;
+    const tileHeight = geometry.height / tileRows;
+    assert.ok(Math.abs(tileWidth - tileHeight) < e, "rectangular tiles must remain square");
+    geometry.cells.forEach((cell, i) => {
+      assert.ok(Math.abs(cell.width - tileWidth) < e && Math.abs(cell.height - tileHeight) < e,
+        "every tile including missing cells must have fixed equal dimensions");
+      assert.ok(Math.abs(cell.x - (i % tileCols) * tileWidth) < e);
+      assert.ok(Math.abs(cell.y - Math.floor(i / tileCols) * tileHeight) < e);
+    });
+    assert.deepEqual(geometry.pins.map(({ label, text, childCount }) => [label, text, childCount]),
+      expectedPins.map(({ index, name }) => [(index + 1) + ". " + name, String(index + 1), 0]));
+    geometry.pins.forEach((pin, i) => {
+      assert.ok(Math.abs(pin.x + pin.width / 2 - expectedPins[i].left * geometry.width) < e,
+        "pin centre must be at its longitude");
+      assert.ok(Math.abs(pin.y + pin.height / 2 - expectedPins[i].top * geometry.height) < e,
+        "pin centre must be at its latitude");
+    });
+  };
+
+  await scenario("real search and synthetic edge pins use list numbers, square tiles, and local text only", async (t) => {
+    let failedFirstCell = false;
+    const firstCellUrl = basemapTileUrl(pinTiles[0]);
+    t.setTileAction((route) => {
+      if (!failedFirstCell && route.request().url() === firstCellUrl) {
+        failedFirstCell = true;
+        return send(route, "missing", 404, "text/plain");
+      }
+      return send(route);
+    });
+    await t.choose();
+    await t.page.locator("#prefecture").selectOption("13");
+    await t.show.click();
+    await t.waitStatus("一部を取得できませんでした");
+    const initialCount = (await t.counter()).count;
+    await t.page.evaluate(() => {
+      window.addEventListener("basemap-results-changed", (event) => { window.resultGroups = event.detail?.groups; });
+    });
+    await t.page.locator("#search").click();
+    await t.page.waitForFunction(() => Array.isArray(window.resultGroups) &&
+      window.resultGroups.length > 0 && document.querySelectorAll("#results > li").length === window.resultGroups.length);
+    const actualGroups = await t.page.evaluate(() => window.resultGroups);
+    const actualPlan = planBasemapPins(actualGroups);
+    const actualProjected = projectBasemapPins(actualPlan.pins, pinTiles);
+    const visibleActual = actualProjected.positioned.filter((pin) => rowAt(pin) !== 0);
+    assert.ok(visibleActual.length > 0, "real selected fixture has visible nearby pins");
+    const schematicText = await t.page.locator("#schematic-map-text > li").allTextContents();
+    for (const pin of visibleActual) assert.ok(schematicText[pin.index].includes(pin.name), pin.name);
+    await assertGeometry(t, visibleActual);
+    assert.equal((await t.counter()).count, initialCount, "search updates pins, not tile requests");
+
+    // Synthetic event data specifically tests an unsafe-looking name,
+    // same location, an omitted pin, the clipped edge and out-of-view
+    // points. No synthetic result is mistaken for an actual search.
+    const edge = [
+      { name: "group", members: [{ name: "<img src=x onerror=alert(1)>", ...coordAt(0.02, 0.02) }] },
+      { name: "同位置", members: [{ name: "同位置", ...coordAt(0.02, 0.02) }] },
+      { name: "南東", members: [{ name: "南東", ...coordAt(0.98, 0.98) }] },
+      { name: "外", members: [{ name: "外", ...coordAt(1.01, 0.5) }] },
+    ];
+    const synthetic = projectBasemapPins(planBasemapPins(edge).pins, pinTiles);
+    assert.equal(synthetic.outside, 1);
+    await groupsEvent(t.page, edge);
+    const visibleSynthetic = synthetic.positioned.filter((pin) => rowAt(pin) !== 0);
+    assert.deepEqual(visibleSynthetic.map((pin) => pin.index), [2]);
+    for (const width of [320, 390, 1280]) {
+      await t.page.setViewportSize({ width, height: 900 });
+      await t.page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+      await assertGeometry(t, visibleSynthetic);
+    }
+    const pinNote = t.page.locator("#basemap-pins-status");
+    assert.match(await pinNote.textContent(), /区画の2件はピンなし/);
+    assert.match(await pinNote.textContent(), /外にある1件は端に寄せず/);
+    assert.equal((await t.counter()).count, initialCount);
+    await t.retry.click();
+    await t.waitStatus("背景地図を表示しています");
+    await assertGeometry(t, synthetic.positioned);
+    assert.equal((await t.counter()).count, initialCount + 1);
+    assert.match(await pinNote.textContent(), /3件表示/);
+    assert.doesNotMatch(await pinNote.textContent(), /区画の2件/);
+    // A results-filter change clears the actual list and overlays,
+    // but still must not request another tile.
+    await t.page.locator("#limit").selectOption("10");
+    assert.equal(await t.grid.locator(".basemap-pin").count(), 0);
+    assert.equal(await t.page.locator("#results > li").count(), 0);
+    assert.match(await pinNote.textContent(), /検索結果がまだない/);
+    assert.equal((await t.counter()).count, initialCount + 1);
+    // Missing change events cannot make newer groups appear on an old map.
+    await t.page.evaluate(() => { document.getElementById("lat").value = "35.7000"; });
+    await groupsEvent(t.page, edge);
+    assert.equal(await t.grid.isVisible(), false);
+    assert.equal(await t.grid.locator(".basemap-pin").count(), 0);
+    assert.equal((await t.counter()).count, initialCount + 1);
+  });
+
+  await scenario("all failed tiles, empty results, late retry, GPS and browse keep pins isolated", async (t) => {
+    await t.page.clock.install();
+    await t.choose();
+    // A real search starts after the coordinate input has committed
+    // its change event. Simulated search results must follow that
+    // same ordering, rather than being invalidated by the next blur.
+    await t.page.locator("#lon").blur();
+    await t.page.waitForFunction(() => document.getElementById("basemap-show")?.disabled === false);
+    const groups = [{ name: "施設", members: [{ name: "施設", ...coordAt(0.02, 0.02) }] }];
+    await groupsEvent(t.page, groups);
+    t.setTileAction((route) => send(route, "missing", 404, "text/plain"));
+    await t.show.click();
+    await t.waitStatus("背景地図を取得できませんでした");
+    assert.equal(await t.grid.locator(".basemap-pin").count(), 0);
+    const pinNote = t.page.locator("#basemap-pins-status");
+    assert.match(await pinNote.textContent(), /背景地図を取得できなかったため、ピンは表示していません/);
+    await assertGeometry(t, []);
+    const before = await t.counter();
+    await groupsEvent(t.page, []);
+    assert.match(await pinNote.textContent(), /検索条件に合う避難場所は一覧にありません/);
+    await groupsEvent(t.page, groups);
+    const gate = deferred();
+    t.setTileAction(async (route) => { await gate.promise; return send(route); });
+    await t.retry.first().click();
+    await waitCount(t.page, before.count + 1);
+    await groupsEvent(t.page, null);
+    assert.match(await pinNote.textContent(), /検索結果がまだない/);
+    gate.resolve();
+    await t.drain();
+    await t.waitStatus("一部を取得できませんでした");
+    assert.equal(await t.grid.locator(".basemap-pin").count(), 0, "late retry must not resurrect cleared pins");
+    await groupsEvent(t.page, groups);
+    assert.equal(await t.grid.locator(".basemap-pin").count(), 1);
+    const currentCount = (await t.counter()).count;
+    await t.page.locator("#geolocate").click();
+    await t.waitStatus("座標が変わった");
+    assert.equal(await t.grid.locator(".basemap-pin").count(), 0);
+    await t.page.evaluate(() => window.basemapMock.geo.success({
+      coords: { latitude: 35.6895, longitude: 139.6917, accuracy: 20 },
+    }));
+    assert.equal((await t.counter()).count, currentCount);
+    await t.page.clock.fastForward(2001);
+    await t.show.click();
+    // Reopening the same viewport does not license implicit retries
+    // of the other previously failed cells. Only the one successful
+    // explicit retry is now eligible for an ordinary fetch.
+    await t.waitStatus("一部を取得できませんでした");
+    assert.equal((await t.counter()).count, currentCount + 1);
+    assert.equal(await t.grid.locator(":scope > img").count(), 1);
+    assert.equal(await t.grid.locator(".basemap-pin").count(), 0, "late GPS does not reuse old pins");
+    await groupsEvent(t.page, groups);
+    assert.equal(await t.grid.locator(".basemap-pin").count(), 1);
+    const beforeBrowse = (await t.counter()).count;
+    await t.page.locator("#browse-query").fill("市");
+    await t.page.locator("#browse").click();
+    await t.waitStatus("座標を使わない一覧に切り替えた");
+    assert.equal(await t.grid.locator(".basemap-pin").count(), 0);
+    assert.equal((await t.counter()).count, beforeBrowse);
+  });
+
   await scenario("shelters-only has no map code/style/assets or external requests", async (t) => {
     assert.equal(await t.show.count(), 0);
     assert.equal(await t.page.locator('link[href="basemap.css"]').count(), 0);
@@ -456,14 +646,14 @@ try {
       throw new Error("Activated shell version was not observed: " + version);
     }, { version, previous });
 
-    await scenario("full v88 to v89 worker migration and offline local shell reload", async (t) => {
+    await scenario("full v89 to v90 worker migration and offline local shell reload", async (t) => {
       const original = ["", "app.js", "icons/icon-192.png", "icons/icon-512.png", "icons/icon.svg",
         "index.html", "logic.js", "manifest.webmanifest", "style.css"];
       const expected = [...original, "basemap-ui.js", "basemap.css", "basemap.js"].sort();
-      assert.deepEqual(await readActivatedShell(t.page, 88), expected);
+      assert.deepEqual(await readActivatedShell(t.page, 89), expected);
       assert.equal(await t.show.count(), 1);
       assert.equal(await t.page.evaluate(async () =>
-        typeof (await import("./basemap.js")).planBasemapPins), "undefined");
+        typeof (await import("./basemap.js")).projectBasemapPins), "undefined");
       upgradeRoot = roots[0];
       await t.page.evaluate(async () => {
         window.upgradedWorker = false;
@@ -473,13 +663,14 @@ try {
         const registration = await navigator.serviceWorker.getRegistration();
         await registration.update();
       });
-      assert.deepEqual(await readActivatedShell(t.page, 89, 88), expected);
+      assert.deepEqual(await readActivatedShell(t.page, 90, 89), expected);
       await t.context.setOffline(true);
       const reloaded = await t.page.reload();
       assert.equal(reloaded?.fromServiceWorker(), true);
       await t.page.waitForFunction(() => document.getElementById("basemap-show")?.disabled === false);
       assert.equal(await t.show.isEnabled(), true);
       assert.equal(await t.grid.isVisible(), false);
+      assert.equal(await t.page.evaluate(async () => typeof (await import("./basemap.js")).projectBasemapPins), "function");
       const pins = await t.page.evaluate(async () =>
         (await import("./basemap.js")).planBasemapPins([{
           name: "施設", members: [{ name: "最寄り", lat: 35, lon: 139 }],

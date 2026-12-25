@@ -356,7 +356,7 @@ function prepareSheltersOnlyShell(outDir) {
   for (const name of ["logic.js", "service-worker.js"]) {
     const file = join(outDir, name);
     const contents = readFileSync(file, "utf8");
-    if (!contents.includes("safety-kit-jp-shell-v89") ||
+    if (!contents.includes("safety-kit-jp-shell-v90") ||
       !contents.includes("safety-kit-jp-data-")) {
       throw new Error(`Unexpected cache naming in ${name}`);
     }
@@ -364,15 +364,15 @@ function prepareSheltersOnlyShell(outDir) {
     if ((contents.match(fullShellFiles) || []).length !== 3) {
       throw new Error(`Unexpected full-only shell assets in ${name}`);
     }
-    // v89 migrates only the changed full shell, not the published worker.
+    // v90 migrates only the changed full shell, not the published worker.
     writeFileSync(file, contents.replace(fullShellFiles, "")
-      .replace("safety-kit-jp-shell-v89", "safety-kit-jp-shell-v87")
+      .replace("safety-kit-jp-shell-v90", "safety-kit-jp-shell-v87")
       .replaceAll("safety-kit-jp-", "safety-kit-shelters-"));
   }
   const appPath = join(outDir, "app.js");
   const app = readFileSync(appPath, "utf8");
-  const fullLocationHooks = /^[ \t]*window\.dispatchEvent\?\.\(new Event\("basemap-(?:coordinates-changed|browse-started)"\)\); \/\/ full-pwa only\n/gm;
-  if ((app.match(fullLocationHooks) || []).length !== 4) {
+  const fullLocationHooks = /^[ \t]*window\.dispatchEvent\?\.\(new (?:Event|CustomEvent)\("basemap-(?:coordinates-changed|browse-started|results-changed)"(?:, \{ detail: \{ groups(?:: null)? \} \})?\)\); \/\/ full-pwa only\n/gm;
+  if ((app.match(fullLocationHooks) || []).length !== 6) {
     throw new Error("Unexpected full-only location hooks");
   }
   writeFileSync(appPath, app.replace(fullLocationHooks, ""));
