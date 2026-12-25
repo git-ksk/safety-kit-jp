@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Optional real-Chromium mock acceptance; no production dependency.
-// Usage: PLAYWRIGHT_PACKAGE=playwright node .../basemap-ui-mock.mjs FULL LIMITED [V87_FULL]
+// Usage: PLAYWRIGHT_PACKAGE=playwright node .../basemap-ui-mock.mjs FULL LIMITED [V88_FULL]
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
@@ -10,7 +10,7 @@ import { deflateSync } from "node:zlib";
 
 const roots = process.argv.slice(2).map((path) => resolve(path));
 assert.ok(roots.length === 2 || roots.length === 3,
-  "Specify separately built full/shelters-only directories and optionally v87 full");
+  "Specify separately built full/shelters-only directories and optionally v88 full");
 let upgradeRoot = roots[2];
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_PACKAGE || "playwright");
@@ -456,11 +456,14 @@ try {
       throw new Error("Activated shell version was not observed: " + version);
     }, { version, previous });
 
-    await scenario("full v87 to v88 worker migration and offline local shell reload", async (t) => {
+    await scenario("full v88 to v89 worker migration and offline local shell reload", async (t) => {
       const original = ["", "app.js", "icons/icon-192.png", "icons/icon-512.png", "icons/icon.svg",
         "index.html", "logic.js", "manifest.webmanifest", "style.css"];
-      assert.deepEqual(await readActivatedShell(t.page, 87), original);
-      assert.equal(await t.show.count(), 0);
+      const expected = [...original, "basemap-ui.js", "basemap.css", "basemap.js"].sort();
+      assert.deepEqual(await readActivatedShell(t.page, 88), expected);
+      assert.equal(await t.show.count(), 1);
+      assert.equal(await t.page.evaluate(async () =>
+        typeof (await import("./basemap.js")).planBasemapPins), "undefined");
       upgradeRoot = roots[0];
       await t.page.evaluate(async () => {
         window.upgradedWorker = false;
@@ -470,14 +473,19 @@ try {
         const registration = await navigator.serviceWorker.getRegistration();
         await registration.update();
       });
-      const expected = [...original, "basemap-ui.js", "basemap.css", "basemap.js"].sort();
-      assert.deepEqual(await readActivatedShell(t.page, 88, 87), expected);
+      assert.deepEqual(await readActivatedShell(t.page, 89, 88), expected);
       await t.context.setOffline(true);
       const reloaded = await t.page.reload();
       assert.equal(reloaded?.fromServiceWorker(), true);
       await t.page.waitForFunction(() => document.getElementById("basemap-show")?.disabled === false);
       assert.equal(await t.show.isEnabled(), true);
       assert.equal(await t.grid.isVisible(), false);
+      const pins = await t.page.evaluate(async () =>
+        (await import("./basemap.js")).planBasemapPins([{
+          name: "施設", members: [{ name: "最寄り", lat: 35, lon: 139 }],
+        }]));
+      assert.deepEqual(pins, { pins: [{ index: 0, name: "最寄り", lat: 35, lon: 139 }],
+        total: 1, overflow: 0, invalid: 0 });
       await t.choose();
       await t.show.click();
       await t.waitStatus("オフライン");

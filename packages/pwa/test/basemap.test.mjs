@@ -7,8 +7,11 @@ import {
   BASEMAP_LIMITS,
   basemapTileUrl,
   createBasemapSession,
+  planBasemapPins,
   planBasemapTiles,
 } from "../public/basemap.js";
+
+import { parseRow, searchRecords, projectSchematicMap } from "../public/logic.js";
 
 const tile = (x, y = 0, z = 15) => ({ z, x, y });
 const deferred = () => {
@@ -427,4 +430,109 @@ test("basemap slice 4: UI wiring is explicit-action only and dev-only", () => {
   // Dev CSP allows exactly the tile host plus blob: tile images.
   assert.match(html, /connect-src[^"]*https:\/\/cyberjapandata\.gsi\.go\.jp/);
   assert.match(html, /img-src 'self' data: blob:/);
+});
+
+test("basemap slice 6: pin plan caps at 20 and counts overflow/invalid", () => {
+  const facility = (i, extra = {}) => ({
+    name: "施設" + i, lat: 35.46 + i / 1000, lon: 139.62, ...extra,
+  });
+  const many = Array.from({ length: 25 }, (_, i) => facility(i));
+  const snapshot = JSON.stringify(many);
+  const plan = planBasemapPins(many);
+  assert.equal(plan.pins.length, BASEMAP_LIMITS.maxPins);
+  assert.equal(plan.total, 25);
+  assert.equal(plan.overflow, 5);
+  assert.equal(plan.invalid, 0);
+  // Displayed order and list positions are preserved; input untouched.
+  assert.deepEqual(plan.pins.map((pin) => pin.index),
+    Array.from({ length: 20 }, (_, i) => i));
+  assert.equal(JSON.stringify(many), snapshot);
+
+  // Invalid name/coordinate entries are excluded and counted, never
+  // pinned at a guessed position; later valid entries still pin.
+  const mixed = planBasemapPins([
+    facility(0),
+    facility(1, { lat: Number.NaN }),
+    facility(2, { lon: 181 }),
+    facility(3, { name: "  " }),
+    null,
+    facility(4, { lat: 35.46, lon: 139.62 }),
+    facility(5, { lat: 35.46, lon: 139.62 }),
+  ]);
+  assert.deepEqual(mixed.pins.map((pin) => pin.index), [0, 5, 6]);
+  assert.equal(mixed.invalid, 4);
+  assert.equal(mixed.overflow, 0);
+  // Same-coordinate facilities both stay; grouping is a rendering choice.
+  assert.equal(mixed.pins[1].lat, mixed.pins[2].lat);
+
+  assert.deepEqual(planBasemapPins([]),
+    { pins: [], total: 0, overflow: 0, invalid: 0 });
+  assert.throws(() => planBasemapPins(null), TypeError);
+  assert.throws(() => planBasemapPins({}), TypeError);
+});
+
+
+test("pin plan uses actual grouped search results and the same list/schematic representative", () => {
+  const row = (kind, name, lat, mask, id) =>
+    parseRow([kind, name, "試験住所", lat, 139.62, mask, "試験市", id], "神奈川県");
+  const records = [
+    row(1, "新田中学校", 35.5412, 0, "A"),
+    row(0, "新田中学校 校舎６（３階以上）", 35.5413, 1, "B"),
+    row(0, "新田中学校 校舎６", 35.5411, 5, "C"),
+    row(1, "別の中学校", 35.54, 0, "D"),
+  ];
+  const center = { lat: 35.5415, lon: 139.62 };
+  const groups = searchRecords(records, { ...center, groupFacilities: true, limit: 10 });
+  assert.equal(groups.length, 2);
+  assert.equal(groups[0].members.length, 3);
+  assert.equal(groups[0].members[0].commonId, "B");
+  assert.equal(groups[0].lat, undefined);
+  const snapshot = JSON.stringify(groups);
+  const plan = planBasemapPins(groups);
+  const names = ["新田中学校（最寄りの指定：新田中学校 校舎６（３階以上））", "別の中学校"];
+  assert.deepEqual(plan.pins.map((pin) => [pin.index, pin.name, pin.lat, pin.lon]), [
+    [0, names[0], 35.5413, 139.62],
+    [1, names[1], 35.54, 139.62],
+  ]);
+  assert.deepEqual([plan.total, plan.invalid, plan.overflow], [2, 0, 0]);
+  assert.equal(JSON.stringify(groups), snapshot);
+  const schematic = projectSchematicMap(center, groups.map(({ name, members }) => {
+    const nearest = members[0];
+    return { ...nearest, name: members.length === 1 || name === nearest.name ? nearest.name
+      : `${name}（最寄りの指定：${nearest.name}）` };
+  }));
+  assert.deepEqual(schematic.entries.map(({ index, name }) => [index, name]),
+    plan.pins.map(({ index, name }) => [index + 1, name]));
+
+  const raw = searchRecords(records, { ...center, limit: 10 });
+  const legacy = planBasemapPins(raw);
+  assert.deepEqual(legacy.pins.map(({ index, name, lat, lon }) => [index, name, lat, lon]),
+    raw.map(({ name, lat, lon }, index) => [index, name, lat, lon]));
+  assert.deepEqual(planBasemapPins(raw.map((hit) => ({ name: hit.name, members: [hit] }))), legacy);
+});
+
+test("pin accounting includes sparse rows, invalid first members and invalid overflow rows", () => {
+  const hit = (name, extra = {}) => ({ name, lat: 35, lon: 139, ...extra });
+  const groups = [
+    { name: "not a fallback", members: [hit("invalid", { lat: NaN }), hit("valid later")] },
+    , // a missing array slot is invalid, not lost from total
+    { name: "empty", members: [] },
+    { name: "  ", members: [hit("nearest"), hit("later")] },
+    { name: "canonical", members: [hit("  "), hit("later")] },
+    ...Array.from({ length: 21 }, (_, i) => ({ name: "施設" + i, members: [hit("施設" + i)] })),
+    { name: "invalid after cap", members: [hit("invalid", { lon: 181 })] },
+    hit("<b>施設</b>"),
+    { name: "nearest", members: [hit("nearest"), hit("other")] },
+  ];
+  const plan = planBasemapPins(groups);
+  assert.deepEqual(plan.pins.map((pin) => pin.index), Array.from({ length: 20 }, (_, i) => i + 5));
+  assert.equal(plan.invalid, 6);
+  assert.equal(plan.overflow, 3);
+  assert.equal(plan.total, plan.pins.length + plan.invalid + plan.overflow);
+  assert.equal(Object.isFrozen(plan), true);
+  assert.equal(Object.isFrozen(plan.pins), true);
+  assert.equal(plan.pins.every(Object.isFrozen), true);
+  assert.equal(planBasemapPins([hit("<b>施設</b>")]).pins[0].name, "<b>施設</b>");
+  assert.equal(planBasemapPins([{ name: "nearest", members: [hit("nearest"), hit("other")] }])
+    .pins[0].name, "nearest");
 });
