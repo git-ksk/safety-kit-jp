@@ -589,7 +589,12 @@ try {
     assert.equal((await t.counter()).count, currentCount);
     await t.page.clock.fastForward(2001);
     await t.show.click();
-    await t.waitStatus("背景地図を表示しています");
+    // Reopening the same viewport does not license implicit retries
+    // of the other previously failed cells. Only the one successful
+    // explicit retry is now eligible for an ordinary fetch.
+    await t.waitStatus("一部を取得できませんでした");
+    assert.equal((await t.counter()).count, currentCount + 1);
+    assert.equal(await t.grid.locator(":scope > img").count(), 1);
     assert.equal(await t.grid.locator(".basemap-pin").count(), 0, "late GPS does not reuse old pins");
     await groupsEvent(t.page, groups);
     assert.equal(await t.grid.locator(".basemap-pin").count(), 1);
