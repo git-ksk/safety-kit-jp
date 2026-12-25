@@ -32,6 +32,9 @@ const allowedHttpsHosts = new Map([
   ["www.wbgt.env.go.jp", "MOE WBGT / heat-alert files"],
   ["github.com", "project repository links"],
   ["ntfy.sh", "watcher notification example (operator-configured)"],
+  ["leafletjs.com", "vendored Leaflet attribution link (dev-only, not fetched)"],
+  ["bugs.chromium.org", "vendored Leaflet source comment (dev-only, not fetched)"],
+  ["bugzilla.mozilla.org", "vendored Leaflet source comment (dev-only, not fetched)"],
 ]);
 
 // Plain http may appear only as XML namespace identifiers, which are

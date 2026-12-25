@@ -136,3 +136,14 @@ test("basemap slice 1: shelters-only build excludes the basemap module", () => {
   const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
   assert.doesNotMatch(app, /basemap\.js|cyberjapandata/);
 });
+
+test("basemap slice 3: vendored Leaflet is pinned with license, dev-only", () => {
+  const dir = new URL("../public/vendor/leaflet-1.9.4/", import.meta.url);
+  const js = readFileSync(new URL("leaflet.js", dir), "utf8");
+  assert.match(js, /1\.9\.4/);
+  assert.match(readFileSync(new URL("LICENSE", dir), "utf8"), /BSD 2-Clause License/);
+  assert.match(readFileSync(new URL("VENDOR.md", dir), "utf8"), /23fae724e282fa25745aff82ca4d394748db7d8d/);
+  assert.match(readFileSync(new URL("leaflet.css", dir), "utf8"), /\.leaflet-pane/);
+  const build = readFileSync(new URL("../scripts/build.mjs", import.meta.url), "utf8");
+  assert.match(build, /rmSync\(join\(outDir, "vendor"\)/);
+});

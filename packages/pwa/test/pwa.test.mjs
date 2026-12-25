@@ -910,6 +910,7 @@ test("shelters-only build omits excluded controls and overlay and isolates netwo
     // Development-only basemap (2026-12-25): no module, UI, or tile
     // endpoint in the published build, and img-src stays self-only.
     assert.ok(!existsSync(join(out, "basemap.js")));
+    assert.ok(!existsSync(join(out, "vendor")));
     assert.match(html, /img-src 'self' data:/);
     assert.doesNotMatch(html, /basemap|背景地図を表示/);
     for (const pref of PREFECTURES) assert.ok(existsSync(join(out, "data", pref.code + ".json")));

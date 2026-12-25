@@ -323,6 +323,7 @@ function prepareSheltersOnlyShell(outDir) {
   // Development-only basemap code must never ship in the published
   // shelters-only build (no UI, assets, or external requests).
   rmSync(join(outDir, "basemap.js"), { force: true });
+  rmSync(join(outDir, "vendor"), { recursive: true, force: true });
   const indexPath = join(outDir, "index.html");
   const html = readFileSync(indexPath, "utf8");
   const fullOnly = /<!-- full-pwa:start -->.*?<!-- full-pwa:end -->/gs;
