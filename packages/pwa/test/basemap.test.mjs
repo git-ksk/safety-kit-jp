@@ -7,6 +7,7 @@ import {
   BASEMAP_LIMITS,
   basemapTileUrl,
   createBasemapSession,
+  planBasemapPins,
   planBasemapTiles,
 } from "../public/basemap.js";
 
@@ -427,4 +428,43 @@ test("basemap slice 4: UI wiring is explicit-action only and dev-only", () => {
   // Dev CSP allows exactly the tile host plus blob: tile images.
   assert.match(html, /connect-src[^"]*https:\/\/cyberjapandata\.gsi\.go\.jp/);
   assert.match(html, /img-src 'self' data: blob:/);
+});
+
+test("basemap slice 6: pin plan caps at 20 and counts overflow/invalid", () => {
+  const facility = (i, extra = {}) => ({
+    name: "施設" + i, lat: 35.46 + i / 1000, lon: 139.62, ...extra,
+  });
+  const many = Array.from({ length: 25 }, (_, i) => facility(i));
+  const snapshot = JSON.stringify(many);
+  const plan = planBasemapPins(many);
+  assert.equal(plan.pins.length, BASEMAP_LIMITS.maxPins);
+  assert.equal(plan.total, 25);
+  assert.equal(plan.overflow, 5);
+  assert.equal(plan.invalid, 0);
+  // Displayed order and list positions are preserved; input untouched.
+  assert.deepEqual(plan.pins.map((pin) => pin.index),
+    Array.from({ length: 20 }, (_, i) => i));
+  assert.equal(JSON.stringify(many), snapshot);
+
+  // Invalid name/coordinate entries are excluded and counted, never
+  // pinned at a guessed position; later valid entries still pin.
+  const mixed = planBasemapPins([
+    facility(0),
+    facility(1, { lat: Number.NaN }),
+    facility(2, { lon: 181 }),
+    facility(3, { name: "  " }),
+    null,
+    facility(4, { lat: 35.46, lon: 139.62 }),
+    facility(5, { lat: 35.46, lon: 139.62 }),
+  ]);
+  assert.deepEqual(mixed.pins.map((pin) => pin.index), [0, 5, 6]);
+  assert.equal(mixed.invalid, 4);
+  assert.equal(mixed.overflow, 0);
+  // Same-coordinate facilities both stay; grouping is a rendering choice.
+  assert.equal(mixed.pins[1].lat, mixed.pins[2].lat);
+
+  assert.deepEqual(planBasemapPins([]),
+    { pins: [], total: 0, overflow: 0, invalid: 0 });
+  assert.throws(() => planBasemapPins(null), TypeError);
+  assert.throws(() => planBasemapPins({}), TypeError);
 });

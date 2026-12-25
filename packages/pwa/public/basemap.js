@@ -93,6 +93,43 @@ export function planBasemapTiles({ lat, lon, zoom, widthPx, heightPx } = {}) {
   return tiles;
 }
 
+/**
+ * Pin candidates from the currently displayed search results, in
+ * displayed order. At most BASEMAP_LIMITS.maxPins facilities become
+ * pins; valid facilities beyond the cap are counted as overflow and
+ * facilities without a usable name/coordinate are counted as invalid,
+ * so the UI can state both instead of silently dropping them. The
+ * input list is never mutated or reordered, and nothing here sends
+ * facility data anywhere: pins are drawn on-device only.
+ */
+export function planBasemapPins(facilities) {
+  if (!Array.isArray(facilities)) throw new TypeError("facilities must be an array");
+  const pins = [];
+  let overflow = 0;
+  let invalid = 0;
+  facilities.forEach((facility, index) => {
+    const name = facility && typeof facility.name === "string" ? facility.name.trim() : "";
+    const lat = facility?.lat;
+    const lon = facility?.lon;
+    if (!name || !Number.isFinite(lat) || lat < -85.05112878 || lat > 85.05112878 ||
+        !Number.isFinite(lon) || lon < -180 || lon > 180) {
+      invalid += 1;
+      return;
+    }
+    if (pins.length >= BASEMAP_LIMITS.maxPins) {
+      overflow += 1;
+      return;
+    }
+    pins.push(Object.freeze({ index, name, lat, lon }));
+  });
+  return Object.freeze({
+    pins: Object.freeze(pins),
+    total: facilities.length,
+    overflow,
+    invalid,
+  });
+}
+
 const tileKey = ({ z, x, y }) => `${z}/${x}/${y}`;
 
 export function createBasemapSession({ fetchTile, now = () => performance.now() } = {}) {
