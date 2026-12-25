@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="referrer" content="no-referrer">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https://geocode.csis.u-tokyo.ac.jp https://disaportaldata.gsi.go.jp; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https://geocode.csis.u-tokyo.ac.jp https://disaportaldata.gsi.go.jp https://cyberjapandata.gsi.go.jp; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="同梱の指定緊急避難場所・指定避難所データを端末に保存し、通信が落ちても近くの避難場所を検索できるオフラインPWA（safety-kit-jp）">
   <meta name="theme-color" content="#0b6e4f">
@@ -231,6 +231,24 @@
           <ol id="schematic-map-text"></ol>
         </details>
       </figure>
+<!-- full-pwa:start -->
+      <div id="basemap-panel">
+        <h3>背景地図（開発版・オンライン時のみ）</h3>
+        <p class="note">「地図を表示」を押したときだけ、国土地理院の淡色地図タイルを
+          ブラウザから直接取得します。送信するタイル座標（ズーム15）から表示範囲付近の
+          位置が推定でき、送信先には通信元IPアドレス等も伝わります。住所文字列・生の
+          GPS座標・検索結果は送りません。取得は1表示12枚以下・同時2枚・このページで
+          合計64回開始までで、閉じると新たな取得を止めます（送信済みは取り消せません）。
+          地図の欠落や見え方は安全性を示さず、避難経路の案内でもありません。</p>
+        <button id="basemap-show" type="button">地図を表示（開発版）</button>
+        <button id="basemap-close" type="button" hidden>地図を閉じる</button>
+        <p id="basemap-status" class="status" role="status"></p>
+        <div id="basemap-view" class="basemap-view" hidden></div>
+        <div id="basemap-retry"></div>
+        <p class="note">出典：<a href="https://maps.gsi.go.jp/development/ichiran.html">国土地理院（地理院タイル）</a></p>
+      </div>
+      <script type="module" src="basemap-ui.js"></script>
+<!-- full-pwa:end -->
     </section>
 
     <section aria-labelledby="offline-heading">

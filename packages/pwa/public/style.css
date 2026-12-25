@@ -164,3 +164,19 @@ label.checkbox input {
 @media (forced-colors: active) {
   :focus-visible { outline-color: Highlight; }
 }
+
+/* Development-only basemap (slice 4); stripped UI in shelters-only. */
+.basemap-view {
+  display: grid;
+  max-width: 768px;
+}
+.basemap-view img { display: block; width: 100%; height: auto; }
+.basemap-missing {
+  align-items: center;
+  border: 1px dashed currentColor;
+  display: flex;
+  justify-content: center;
+  min-height: 6rem;
+  padding: 0.5rem;
+  text-align: center;
+}

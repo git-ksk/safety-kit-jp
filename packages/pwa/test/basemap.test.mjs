@@ -133,7 +133,15 @@ test("basemap slice 1: shelters-only build excludes the basemap module", () => {
   const build = readFileSync(new URL("../scripts/build.mjs", import.meta.url), "utf8");
   assert.match(build, /rmSync\(join\(outDir, "basemap\.js"\), \{ force: true \}\)/);
   const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
-  assert.doesNotMatch(html, /basemap|cyberjapandata/);
+  // Dev source carries the marked basemap UI section; the build
+  // strips marked sections and deletes both basemap modules, and
+  // the real shelters-only artifact is checked in pwa.test.mjs.
+  assert.match(build, /rmSync\(join\(outDir, "basemap-ui\.js"\), \{ force: true \}\)/);
+  const marked = html.match(/<!-- full-pwa:start -->[\s\S]*?<!-- full-pwa:end -->/g) || [];
+  assert.equal(marked.length, 5);
+  assert.ok(marked.some((s) => s.includes('id="basemap-show"')));
+  assert.doesNotMatch(html.replace(/<!-- full-pwa:start -->[\s\S]*?<!-- full-pwa:end -->/g, "")
+    .replace(/https:\/\/cyberjapandata\.gsi\.go\.jp/, ""), /basemap/);
   const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
   assert.doesNotMatch(app, /basemap\.js|cyberjapandata/);
 });
@@ -388,4 +396,25 @@ test("close between inner queue completion and public result discards view and r
     queueMicrotask(() => queueMicrotask(() => queueMicrotask(() => session.close())));
     assert.equal((await outcome).state, "superseded");
   }
+});
+
+test("basemap slice 4: UI wiring is explicit-action only and dev-only", () => {
+  const ui = readFileSync(new URL("../public/basemap-ui.js", import.meta.url), "utf8");
+  const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+  // Fetching starts only from the show button through the bounded
+  // session; close aborts via the session. No timers or load hooks.
+  assert.match(ui, /showButton\.addEventListener\("click"/);
+  assert.match(ui, /session\.showView\(tiles\)/);
+  assert.match(ui, /session\.close\(\)/);
+  assert.match(ui, /session\.retry\(tile\)/);
+  assert.doesNotMatch(ui, /setInterval|setTimeout|addEventListener\("load"|requestIdleCallback/);
+  assert.match(ui, /credentials: "omit"/);
+  assert.match(ui, /cache: "no-store"/);
+  // Pre-action explanation and attribution are in the marked UI.
+  assert.match(html, /位置が推定でき、送信先には通信元IPアドレス等も伝わります/);
+  assert.match(html, /国土地理院（地理院タイル）/);
+  assert.match(html, /安全性を示さず/);
+  // Dev CSP allows exactly the tile host plus blob: tile images.
+  assert.match(html, /connect-src[^"]*https:\/\/cyberjapandata\.gsi\.go\.jp/);
+  assert.match(html, /img-src 'self' data: blob:/);
 });

@@ -323,11 +323,12 @@ function prepareSheltersOnlyShell(outDir) {
   // Development-only basemap code must never ship in the published
   // shelters-only build (no UI, assets, or external requests).
   rmSync(join(outDir, "basemap.js"), { force: true });
+  rmSync(join(outDir, "basemap-ui.js"), { force: true });
   rmSync(join(outDir, "vendor"), { recursive: true, force: true });
   const indexPath = join(outDir, "index.html");
   const html = readFileSync(indexPath, "utf8");
   const fullOnly = /<!-- full-pwa:start -->.*?<!-- full-pwa:end -->/gs;
-  if ((html.match(fullOnly) || []).length !== 4) {
+  if ((html.match(fullOnly) || []).length !== 5) {
     throw new Error("Unexpected number of optional feature UI sections");
   }
   const limited = html.replace(fullOnly, "")
@@ -339,8 +340,8 @@ function prepareSheltersOnlyShell(outDir) {
     .replace('<p id="manifest-date">', '<p>都道府県のデータを取得すると、配信元にファイルのリクエストとIPアドレスが伝わります。検索の緯度・経度は送信しません。</p>\n    <p id="manifest-date">');
   if (!limited.includes('data-profile="shelters-only"') ||
     !limited.includes("Content-Security-Policy") ||
-    /id="(?:pet-only|geocode|hazard|include-landslide|include-inland-flood)"/.test(limited) ||
-    /geocode[.]csis|disaportaldata/.test(limited)) {
+    /id="(?:pet-only|geocode|hazard|include-landslide|include-inland-flood|basemap-show|basemap-view)"/.test(limited) ||
+    /geocode[.]csis|disaportaldata|cyberjapandata|basemap/.test(limited)) {
     throw new Error("Shelters-only shell contains an excluded feature or lacks its isolation policy");
   }
   writeFileSync(indexPath, limited);
