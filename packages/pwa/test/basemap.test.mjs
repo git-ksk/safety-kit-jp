@@ -10,6 +10,7 @@ import {
   planBasemapPins,
   planBasemapTiles,
   projectBasemapPins,
+  shiftBasemapCenter,
 } from "../public/basemap.js";
 
 import { parseRow, searchRecords, projectSchematicMap } from "../public/logic.js";
@@ -612,4 +613,54 @@ test("pin rectangle includes zero, excludes right/bottom edges and never clamps"
   assert.ok(result.positioned[1].top > 0.999 && result.positioned[1].top < 1);
   assert.equal(result.outside, 4);
   assert.throws(() => projectBasemapPins([pin(0, 0, 0)], [tiles[0], tiles[0]]), RangeError);
+});
+
+test("basemap slice 9: explicit pan shifts the centre, edges fail closed", () => {
+  const center = { lat: 35.6895, lon: 139.6917 };
+  const east = shiftBasemapCenter({ ...center, zoom: 15, dxPx: 256, dyPx: 0 });
+  assert.ok(east.lon > center.lon);
+  assert.ok(Math.abs(east.lat - center.lat) < 1e-9);
+  const north = shiftBasemapCenter({ ...center, zoom: 15, dxPx: 0, dyPx: -192 });
+  assert.ok(north.lat > center.lat);
+  assert.ok(Math.abs(north.lon - center.lon) < 1e-9);
+  // Round trip returns to the input centre; no drift accumulates.
+  const back = shiftBasemapCenter({ ...east, zoom: 15, dxPx: -256, dyPx: 0 });
+  assert.ok(Math.abs(back.lat - center.lat) < 1e-9);
+  assert.ok(Math.abs(back.lon - center.lon) < 1e-9);
+  // One pan step east moves the planned tile rectangle exactly one
+  // tile east at the same zoom, still inside the per-view cap.
+  const before = planBasemapTiles({ ...center, zoom: 15, widthPx: 512, heightPx: 384 });
+  const after = planBasemapTiles({ ...east, zoom: 15, widthPx: 512, heightPx: 384 });
+  assert.equal(after.length, before.length);
+  assert.deepEqual(after.map((t) => t.x), before.map((t) => t.x + 1));
+  assert.deepEqual(after.map((t) => t.y), before.map((t) => t.y));
+  // Counterexamples: no-op, oversized step, out-of-range zoom and
+  // leaving the world throw instead of wrapping/clamping/fetching.
+  assert.throws(() => shiftBasemapCenter({ ...center, zoom: 15, dxPx: 0, dyPx: 0 }), RangeError);
+  assert.throws(() => shiftBasemapCenter({ ...center, zoom: 15, dxPx: 769, dyPx: 0 }), RangeError);
+  assert.throws(() => shiftBasemapCenter({ ...center, zoom: 19, dxPx: 1, dyPx: 0 }), RangeError);
+  assert.throws(() => shiftBasemapCenter({ lat: 0, lon: 179.99, zoom: 12, dxPx: 768, dyPx: 0 }), RangeError);
+  assert.throws(() => shiftBasemapCenter({ lat: 85.05112878, lon: 0, zoom: 18, dxPx: 0, dyPx: -192 }), RangeError);
+  assert.throws(() => shiftBasemapCenter({ ...center, zoom: 15, dxPx: Number.NaN, dyPx: 0 }), RangeError);
+});
+
+test("basemap slice 9: pan/zoom controls are explicit, bounded and dev-only", () => {
+  const ui = readFileSync(new URL("../public/basemap-ui.js", import.meta.url), "utf8");
+  const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+  for (const action of ["pan-north", "pan-south", "pan-east", "pan-west",
+    "zoom-in", "zoom-out", "reset"]) {
+    assert.ok(html.includes(`data-basemap-action="${action}"`), action);
+  }
+  assert.match(html, /id="basemap-controls" hidden/);
+  assert.match(html, /ズーム12〜18/);
+  // Moves go through the same bounded session; interval and session
+  // cap refusals happen before any new view starts.
+  assert.match(ui, /shiftBasemapCenter\(/);
+  assert.match(ui, /session\.remaining <= 0/);
+  assert.match(ui, /performance\.now\(\) - lastViewClickAt < BASEMAP_LIMITS\.minViewIntervalMs/);
+  assert.match(ui, /request\.zoom >= BASEMAP_LIMITS\.maxZoom/);
+  assert.match(ui, /request\.zoom <= BASEMAP_LIMITS\.minZoom/);
+  // Leaflet's own tile layer would bypass the caps/PNG validation.
+  assert.doesNotMatch(ui, /tileLayer|L\.map\(/);
+  assert.doesNotMatch(ui, /addEventListener\("(?:wheel|touchmove|pointermove|drag)"/);
 });

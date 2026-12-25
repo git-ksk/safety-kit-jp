@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Optional real-Chromium mock acceptance; no production dependency.
-// Usage: PLAYWRIGHT_PACKAGE=playwright node .../basemap-ui-mock.mjs FULL LIMITED [V89_FULL]
+// Usage: PLAYWRIGHT_PACKAGE=playwright node .../basemap-ui-mock.mjs FULL LIMITED [V90_FULL]
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
@@ -10,7 +10,7 @@ import { deflateSync } from "node:zlib";
 
 const roots = process.argv.slice(2).map((path) => resolve(path));
 assert.ok(roots.length === 2 || roots.length === 3,
-  "Specify separately built full/shelters-only directories and optionally v89 full");
+  "Specify separately built full/shelters-only directories and optionally v90 full");
 let upgradeRoot = roots[2];
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_PACKAGE || "playwright");
@@ -39,9 +39,9 @@ const server = createServer(async (req, res) => {
 });
 await new Promise((ready) => server.listen(0, "127.0.0.1", ready));
 const origin = "http://127.0.0.1:" + server.address().port;
-const { basemapTileUrl, planBasemapTiles, planBasemapPins, projectBasemapPins } = await import("../../public/basemap.js");
+const { basemapTileUrl, planBasemapTiles, planBasemapPins, projectBasemapPins, shiftBasemapCenter } = await import("../../public/basemap.js");
 const planned = planBasemapTiles({ lat: 35.6895, lon: 139.6917, zoom: 15, widthPx: 512, heightPx: 384 }).length;
-const TILE = /^https:\/\/cyberjapandata\.gsi\.go\.jp\/xyz\/pale\/15\/\d+\/\d+\.png$/;
+const TILE = /^https:\/\/cyberjapandata\.gsi\.go\.jp\/xyz\/pale\/(?:1[2-8])\/\d+\/\d+\.png$/;
 const GEOCODE = /^https:\/\/geocode\.csis\.u-tokyo\.ac\.jp\//;
 const CORS = { "access-control-allow-origin": "*" };
 
@@ -606,6 +606,48 @@ try {
     assert.equal((await t.counter()).count, beforeBrowse);
   });
 
+
+  await scenario("explicit pan/zoom/reset stay in the bounded session; too-soon keeps the map", async (t) => {
+    await t.page.clock.install();
+    await t.choose();
+    await t.show.click();
+    await t.waitStatus("背景地図を表示しています");
+    const controls = t.page.locator("#basemap-controls");
+    assert.equal(await controls.isVisible(), true);
+    assert.equal(await t.page.locator('[data-basemap-action="reset"]').isEnabled(), false);
+    const home = (await t.counter()).count;
+    // Counterexample: an immediate move must not fetch or remove the map.
+    await t.page.locator('[data-basemap-action="pan-east"]').click();
+    await t.waitStatus("切替間隔（2秒）");
+    assert.equal((await t.counter()).count, home);
+    assert.equal(await t.grid.isVisible(), true);
+    const zoom16 = planBasemapTiles({ lat: 35.6895, lon: 139.6917, zoom: 16, widthPx: 512, heightPx: 384 }).length;
+    await advance(t.page);
+    await t.page.locator('[data-basemap-action="zoom-in"]').click();
+    await waitCount(t.page, home + zoom16);
+    await t.waitStatus("背景地図を表示しています");
+    let calls = await t.page.evaluate(() => window.basemapMock.calls.map((c) => c.url));
+    assert.ok(calls.slice(home).every((url) => url.includes("/pale/16/")));
+    const eastCenter = shiftBasemapCenter({ lat: 35.6895, lon: 139.6917, zoom: 16, dxPx: 256, dyPx: 0 });
+    const eastCount = planBasemapTiles({ ...eastCenter, zoom: 16, widthPx: 512, heightPx: 384 }).length;
+    const beforeEast = (await t.counter()).count;
+    await advance(t.page);
+    await t.page.locator('[data-basemap-action="pan-east"]').click();
+    await waitCount(t.page, beforeEast + eastCount);
+    await t.waitStatus("背景地図を表示しています");
+    calls = await t.page.evaluate(() => window.basemapMock.calls.map((c) => c.url));
+    const xs = (urls) => urls.map((url) => Number(url.split("/").at(-2)));
+    assert.ok(Math.min(...xs(calls.slice(beforeEast))) > Math.min(...xs(calls.slice(home, beforeEast))));
+    const beforeReset = (await t.counter()).count;
+    await advance(t.page);
+    await t.page.locator('[data-basemap-action="reset"]').click();
+    await waitCount(t.page, beforeReset + home);
+    await t.waitStatus("背景地図を表示しています");
+    calls = await t.page.evaluate(() => window.basemapMock.calls.map((c) => c.url));
+    assert.ok(calls.slice(beforeReset).every((url) => url.includes("/pale/15/")));
+    assert.equal(await t.page.locator('[data-basemap-action="reset"]').isEnabled(), false);
+  });
+
   await scenario("shelters-only has no map code/style/assets or external requests", async (t) => {
     assert.equal(await t.show.count(), 0);
     assert.equal(await t.page.locator('link[href="basemap.css"]').count(), 0);
@@ -646,14 +688,14 @@ try {
       throw new Error("Activated shell version was not observed: " + version);
     }, { version, previous });
 
-    await scenario("full v89 to v90 worker migration and offline local shell reload", async (t) => {
+    await scenario("full v90 to v91 worker migration and offline local shell reload", async (t) => {
       const original = ["", "app.js", "icons/icon-192.png", "icons/icon-512.png", "icons/icon.svg",
         "index.html", "logic.js", "manifest.webmanifest", "style.css"];
       const expected = [...original, "basemap-ui.js", "basemap.css", "basemap.js"].sort();
-      assert.deepEqual(await readActivatedShell(t.page, 89), expected);
+      assert.deepEqual(await readActivatedShell(t.page, 90), expected);
       assert.equal(await t.show.count(), 1);
       assert.equal(await t.page.evaluate(async () =>
-        typeof (await import("./basemap.js")).projectBasemapPins), "undefined");
+        typeof (await import("./basemap.js")).shiftBasemapCenter), "undefined");
       upgradeRoot = roots[0];
       await t.page.evaluate(async () => {
         window.upgradedWorker = false;
@@ -663,14 +705,14 @@ try {
         const registration = await navigator.serviceWorker.getRegistration();
         await registration.update();
       });
-      assert.deepEqual(await readActivatedShell(t.page, 90, 89), expected);
+      assert.deepEqual(await readActivatedShell(t.page, 91, 90), expected);
       await t.context.setOffline(true);
       const reloaded = await t.page.reload();
       assert.equal(reloaded?.fromServiceWorker(), true);
       await t.page.waitForFunction(() => document.getElementById("basemap-show")?.disabled === false);
       assert.equal(await t.show.isEnabled(), true);
       assert.equal(await t.grid.isVisible(), false);
-      assert.equal(await t.page.evaluate(async () => typeof (await import("./basemap.js")).projectBasemapPins), "function");
+      assert.equal(await t.page.evaluate(async () => typeof (await import("./basemap.js")).shiftBasemapCenter), "function");
       const pins = await t.page.evaluate(async () =>
         (await import("./basemap.js")).planBasemapPins([{
           name: "施設", members: [{ name: "最寄り", lat: 35, lon: 139 }],

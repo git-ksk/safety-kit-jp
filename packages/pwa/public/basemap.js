@@ -30,6 +30,8 @@ export const BASEMAP_LIMITS = Object.freeze({
   tileSizePx: 256,
   maxViewportWidthPx: 768,
   maxViewportHeightPx: 480,
+  panStepXPx: 256,
+  panStepYPx: 192,
 });
 
 const TILE_ORIGIN = "https://cyberjapandata.gsi.go.jp/xyz/pale";
@@ -200,6 +202,39 @@ export function projectBasemapPins(pins, tiles) {
     positioned.push(Object.freeze({ index, name, lat, lon, left, top }));
   }
   return Object.freeze({ positioned: Object.freeze(positioned), outside });
+}
+
+/**
+ * Centre after an explicit pan by dxPx/dyPx screen pixels at one zoom
+ * (east/south positive). Fail-closed like planBasemapTiles: invalid
+ * input or a result outside the Web Mercator world throws instead of
+ * wrapping or clamping, so the caller keeps the current view and
+ * starts no fetch. Pure geometry; fetching stays with the session.
+ */
+export function shiftBasemapCenter({ lat, lon, zoom, dxPx, dyPx } = {}) {
+  if (!Number.isFinite(lat) || lat < -85.05112878 || lat > 85.05112878) {
+    throw new RangeError("lat out of Web Mercator range");
+  }
+  if (!Number.isFinite(lon) || lon < -180 || lon > 180) {
+    throw new RangeError("lon out of range");
+  }
+  checkTile({ z: zoom, x: 0, y: 0 });
+  if (!Number.isFinite(dxPx) || Math.abs(dxPx) > BASEMAP_LIMITS.maxViewportWidthPx ||
+      !Number.isFinite(dyPx) || Math.abs(dyPx) > BASEMAP_LIMITS.maxViewportHeightPx ||
+      (dxPx === 0 && dyPx === 0)) {
+    throw new RangeError("pan step out of range");
+  }
+  const scale = BASEMAP_LIMITS.tileSizePx * 2 ** zoom;
+  const sin = Math.sin((lat * Math.PI) / 180);
+  const cx = ((lon + 180) / 360) * scale + dxPx;
+  const cy = (0.5 - Math.log((1 + sin) / (1 - sin)) / (4 * Math.PI)) * scale + dyPx;
+  const nextLon = (cx / scale) * 360 - 180;
+  const nextLat = Math.atan(Math.sinh(Math.PI * (1 - (2 * cy) / scale))) * 180 / Math.PI;
+  if (!(nextLat >= -85.05112878 && nextLat <= 85.05112878) ||
+      !(nextLon >= -180 && nextLon <= 180)) {
+    throw new RangeError("pan would leave the Web Mercator world");
+  }
+  return Object.freeze({ lat: nextLat, lon: nextLon });
 }
 
 const tileKey = ({ z, x, y }) => `${z}/${x}/${y}`;

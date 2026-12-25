@@ -39,9 +39,9 @@ Service Workerもキャッシュしません）。公開用の shelters-only
    fail-closed 意味論）。着色なし・タイルなし・取得失敗は不明であり、
    安全を意味しません。出典と取得時刻を併記します。
 
-3. 背景地図（開発版のみ、公開未承認）：「地図を表示（開発版）」を
-   押すか失敗したタイルの明示再取得を選んだときだけ、国土地理院の淡色地図タイル
-   （https://cyberjapandata.gsi.go.jp/xyz/pale/ 、ズーム15）を
+3. 背景地図（開発版のみ、公開未承認）：「地図を表示（開発版）」、表示後の移動・拡大縮小・入力座標へ戻る、
+   または失敗したタイルの明示再取得を選んだときだけ、国土地理院の淡色地図タイル
+   （https://cyberjapandata.gsi.go.jp/xyz/pale/ 、ズーム12〜18）を
    ブラウザから直接取得します。タイル座標から表示範囲付近の位置が
    推定でき、通信元IPアドレス等も伝わります。住所文字列・生のGPS
    座標・検索結果は送りません。取得は1表示12枚以下・同時2枚・
@@ -309,7 +309,7 @@ npm test                                     # ルートから（PWAテスト含
 
 開発版の背景地図UIをブラウザで検証する場合は、full と shelters-only を
 独立した出力先にビルドし、Playwright を利用できる検証環境で
-`node packages/pwa/experiments/basemap-ui/basemap-ui-mock.mjs <full> <shelters-only> [<v89-full>]`
-を実行できます。最後に旧v89開発版の別ビルドを渡すと、開発版アプリシェルの
+`node packages/pwa/experiments/basemap-ui/basemap-ui-mock.mjs <full> <shelters-only> [<v90-full>]`
+を実行できます。最後に旧v90開発版の別ビルドを渡すと、開発版アプリシェルの
 移行とオフライン再読込もローカルで検証します。テストはローカル通信とモックのみで、本物のタイル・住所検索先には
 接続しません。これは提供元のCORSや実機の受入試験ではありません。
