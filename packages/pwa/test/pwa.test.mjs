@@ -907,6 +907,11 @@ test("shelters-only build omits excluded controls and overlay and isolates netwo
     assert.doesNotMatch(html, /id="(?:pet-only|geocode|hazard|address|include-landslide|include-inland-flood)"/);
     assert.doesNotMatch(html, /CSIS|ペット同行|地図タイルを国土地理院へ送信/);
     assert.ok(!existsSync(join(out, "data", "pet-status.json")));
+    // Development-only basemap (2026-12-25): no module, UI, or tile
+    // endpoint in the published build, and img-src stays self-only.
+    assert.ok(!existsSync(join(out, "basemap.js")));
+    assert.match(html, /img-src 'self' data:/);
+    assert.doesNotMatch(html, /basemap|背景地図を表示/);
     for (const pref of PREFECTURES) assert.ok(existsSync(join(out, "data", pref.code + ".json")));
     for (const file of ["service-worker.js", "logic.js"]) {
       const js = readFileSync(join(out, file), "utf8");
@@ -918,7 +923,7 @@ test("shelters-only build omits excluded controls and overlay and isolates netwo
     // runtime-gated code paths copied from the full build.
     for (const file of ["index.html", "app.js", "logic.js", "service-worker.js", "style.css", "manifest.webmanifest"]) {
       const text = readFileSync(join(out, file), "utf8");
-      assert.doesNotMatch(text, /geocode[.]csis|disaportaldata/, file);
+      assert.doesNotMatch(text, /geocode[.]csis|disaportaldata|cyberjapandata/, file);
     }
   } finally {
     rmSync(out, { recursive: true, force: true });
