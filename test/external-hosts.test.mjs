@@ -32,6 +32,16 @@ const allowedHttpsHosts = new Map([
   ["www.wbgt.env.go.jp", "MOE WBGT / heat-alert files"],
   ["github.com", "project repository links"],
   ["ntfy.sh", "watcher notification example (operator-configured)"],
+
+]);
+
+// These literals are present only in these unmodified pinned files.
+// They are not an allowlist for project code or other vendored files.
+const leafletDir = join(root, "packages/pwa/public/vendor/leaflet-1.9.4");
+const vendorHttpsHosts = new Map([
+  ["leafletjs.com", join(leafletDir, "leaflet.js")],
+  ["bugs.chromium.org", join(leafletDir, "leaflet.css")],
+  ["bugzilla.mozilla.org", join(leafletDir, "leaflet.css")],
 ]);
 
 // Plain http may appear only as XML namespace identifiers, which are
@@ -78,7 +88,7 @@ test("literal external hosts in shipped code match the allowlist", () => {
     for (const match of text.matchAll(/https:\/\/([A-Za-z0-9.-]+)/g)) {
       seenHttps.add(match[1]);
       assert.ok(
-        allowedHttpsHosts.has(match[1]),
+        allowedHttpsHosts.has(match[1]) || vendorHttpsHosts.get(match[1]) === file,
         `${file.slice(root.length + 1)}: unlisted https host ${match[1]} ` +
           "(add it here and to PRIVACY.md, or remove it)",
       );
@@ -94,6 +104,9 @@ test("literal external hosts in shipped code match the allowlist", () => {
   }
   for (const host of allowedHttpsHosts.keys()) {
     assert.ok(seenHttps.has(host), `stale allowlist entry: ${host}`);
+  }
+  for (const host of vendorHttpsHosts.keys()) {
+    assert.ok(seenHttps.has(host), `stale vendor allowlist entry: ${host}`);
   }
   for (const host of allowedHttpHosts.keys()) {
     assert.ok(seenHttp.has(host), `stale http allowlist entry: ${host}`);

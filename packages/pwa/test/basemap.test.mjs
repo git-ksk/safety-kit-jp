@@ -1,0 +1,391 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+
+import {
+  BASEMAP_LIMITS,
+  basemapTileUrl,
+  createBasemapSession,
+  planBasemapTiles,
+} from "../public/basemap.js";
+
+const tile = (x, y = 0, z = 15) => ({ z, x, y });
+const deferred = () => {
+  let resolve, reject;
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+};
+
+test("basemap slice 1: tile URL and planning stay inside adopted bounds", () => {
+  assert.equal(basemapTileUrl(tile(29000, 12900)),
+    "https://cyberjapandata.gsi.go.jp/xyz/pale/15/29000/12900.png");
+  assert.throws(() => basemapTileUrl(tile(0, 0, 11)), RangeError);
+  assert.throws(() => basemapTileUrl(tile(0, 0, 19)), RangeError);
+  assert.throws(() => basemapTileUrl(tile(2 ** 15)), RangeError);
+  assert.throws(() => basemapTileUrl({ z: 15, x: 1.5, y: 0 }), RangeError);
+
+  const tiles = planBasemapTiles({ lat: 35.4657, lon: 139.6223, zoom: 15, widthPx: 768, heightPx: 480 });
+  assert.ok(tiles.length >= 1 && tiles.length <= BASEMAP_LIMITS.maxTilesPerView);
+  assert.ok(tiles.every((t) => t.z === 15));
+  // Yokohama station area is inside the planned view.
+  assert.ok(tiles.some((t) => t.x === 29093 && t.y === 12927), JSON.stringify(tiles));
+  assert.throws(() => planBasemapTiles({ lat: 91, lon: 139, zoom: 15, widthPx: 256, heightPx: 256 }), RangeError);
+  assert.throws(() => planBasemapTiles({ lat: 35, lon: 139, zoom: 15, widthPx: 769, heightPx: 256 }), RangeError);
+  assert.throws(() => planBasemapTiles({ lat: 35, lon: Number.NaN, zoom: 15, widthPx: 256, heightPx: 256 }), RangeError);
+});
+
+test("basemap slice 1: concurrency is capped at 2 and failures are partial", async () => {
+  let active = 0, peak = 0;
+  const gates = [];
+  const session = createBasemapSession({
+    now: () => 0,
+    fetchTile: async (t) => {
+      active += 1; peak = Math.max(peak, active);
+      const gate = deferred(); gates.push(gate);
+      try { return await gate.promise; } finally { active -= 1; }
+    },
+  });
+  const view = session.showView([tile(1), tile(2), tile(3), tile(4)]);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(peak, 2);
+  gates[0].resolve("a"); gates[1].reject(new Error("mock 404"));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(gates.length, 4);
+  gates[2].resolve("c"); gates[3].resolve("d");
+  const result = await view;
+  assert.equal(result.state, "partial");
+  assert.deepEqual(result.results.map((r) => r.ok), [true, false, true, true]);
+  assert.equal(session.starts, 4);
+});
+
+test("basemap slice 1: view interval, session cap and close do not reset", async () => {
+  let at = 1000;
+  const fetched = [];
+  const session = createBasemapSession({
+    now: () => at,
+    fetchTile: async (t) => { fetched.push(t); return "ok"; },
+  });
+  assert.equal((await session.showView([tile(1)])).state, "ok");
+  at += 1999;
+  const soon = await session.showView([tile(2)]);
+  assert.equal(soon.state, "too-soon");
+  assert.equal(soon.retryAfterMs, 1);
+  assert.equal(fetched.length, 1);
+  session.close();
+  at += 1;
+  assert.equal((await session.showView([tile(2)])).state, "ok");
+  // Fill the session cap: 62 more starts allowed, then hard stop.
+  for (let i = 0; i < 6; i += 1) {
+    at += 2000;
+    const tiles = Array.from({ length: 12 }, (_, k) => tile(100 + i * 12 + k));
+    await session.showView(tiles);
+  }
+  assert.equal(session.starts, BASEMAP_LIMITS.maxSessionStarts);
+  at += 2000;
+  const capped = await session.showView([tile(999)]);
+  assert.equal(capped.state, "limit-reached");
+  assert.equal(capped.skipped.length, 1);
+  assert.equal(session.starts, BASEMAP_LIMITS.maxSessionStarts);
+});
+
+test("basemap slice 1: superseded view aborts and discards late results", async () => {
+  let at = 0;
+  const gates = [];
+  const signals = [];
+  const session = createBasemapSession({
+    now: () => at,
+    fetchTile: (t, signal) => {
+      signals.push(signal);
+      const gate = deferred(); gates.push(gate);
+      return gate.promise; // ignores abort on purpose
+    },
+  });
+  const first = session.showView([tile(1)]);
+  await new Promise((r) => setImmediate(r));
+  at += 2000;
+  const second = session.showView([tile(2)]);
+  assert.equal(signals[0].aborted, true);
+  gates[0].resolve("stale");
+  assert.deepEqual(await first, { state: "superseded", results: [], skipped: [] });
+  await new Promise((r) => setImmediate(r));
+  gates[1].resolve("fresh");
+  const result = await second;
+  assert.equal(result.state, "ok");
+  assert.equal(result.results[0].value, "fresh");
+});
+
+test("basemap slice 1: failed tile retries once, explicitly, within cap", async () => {
+  let attempts = 0;
+  const session = createBasemapSession({
+    now: () => 0,
+    fetchTile: async () => { attempts += 1; throw new Error("mock offline"); },
+  });
+  assert.equal((await session.showView([tile(7)])).state, "partial");
+  assert.equal((await session.retry(tile(8))).state, "not-retryable");
+  assert.equal((await session.retry(tile(7))).state, "partial");
+  assert.equal(attempts, 2);
+  assert.equal((await session.retry(tile(7))).state, "not-retryable");
+  assert.equal(attempts, 2);
+});
+
+test("basemap slice 1: shelters-only build excludes the basemap module", () => {
+  const build = readFileSync(new URL("../scripts/build.mjs", import.meta.url), "utf8");
+  assert.match(build, /rmSync\(join\(outDir, "basemap\.js"\), \{ force: true \}\)/);
+  const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+  assert.doesNotMatch(html, /basemap|cyberjapandata/);
+  const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  assert.doesNotMatch(app, /basemap\.js|cyberjapandata/);
+});
+
+test("basemap slice 3: vendored Leaflet is pinned with license, dev-only", () => {
+  const dir = new URL("../public/vendor/leaflet-1.9.4/", import.meta.url);
+  const hashes = {
+    "LICENSE": "53e8dc25862014e4324741ca18fbe3611e11d42ef69f59f86ea8c5389647d4cb",
+    "images/layers-2x.png": "066daca850d8ffbef007af00b06eac0015728dee279c51f3cb6c716df7c42edf",
+    "images/layers.png": "1dbbe9d028e292f36fcba8f8b3a28d5e8932754fc2215b9ac69e4cdecf5107c6",
+    "images/marker-icon-2x.png": "00179c4c1ee830d3a108412ae0d294f55776cfeb085c60129a39aa6fc4ae2528",
+    "images/marker-icon.png": "574c3a5cca85f4114085b6841596d62f00d7c892c7b03f28cbfa301deb1dc437",
+    "images/marker-shadow.png": "264f5c640339f042dd729062cfc04c17f8ea0f29882b538e3848ed8f10edb4da",
+    "leaflet.css": "a7837102824184820dfa198d1ebcd109ff6d0ff9a2672a074b9a1b4d147d04c6",
+    "leaflet.js": "db49d009c841f5ca34a888c96511ae936fd9f5533e90d8b2c4d57596f4e5641a",
+  };
+  for (const [file, hash] of Object.entries(hashes)) {
+    assert.equal(createHash("sha256").update(readFileSync(new URL(file, dir))).digest("hex"), hash, file);
+  }
+  const js = readFileSync(new URL("leaflet.js", dir), "utf8");
+  assert.match(js, /1\.9\.4/);
+  assert.match(readFileSync(new URL("LICENSE", dir), "utf8"), /BSD 2-Clause License/);
+  assert.match(readFileSync(new URL("VENDOR.md", dir), "utf8"), /23fae724e282fa25745aff82ca4d394748db7d8d/);
+  assert.match(readFileSync(new URL("leaflet.css", dir), "utf8"), /\.leaflet-pane/);
+  const build = readFileSync(new URL("../scripts/build.mjs", import.meta.url), "utf8");
+  assert.match(build, /rmSync\(join\(outDir, "vendor"\)/);
+});
+
+
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+const viewport = (x, y, widthPx, heightPx, zoom = 15) => {
+  const size = 256 * 2 ** zoom;
+  const lon = x / size * 360 - 180;
+  const lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * y / size))) * 180 / Math.PI;
+  return { lat, lon, zoom, widthPx, heightPx };
+};
+
+test("fractional right/bottom edges cover the overlapping tile; exact edges do not", () => {
+  const center = 16384 * 256;
+  const covered = planBasemapTiles(viewport(center - 0.25, center - 0.25, 1, 1));
+  assert.deepEqual(covered.map(({ x, y }) => [x, y]), [
+    [16383, 16383], [16384, 16383], [16383, 16384], [16384, 16384],
+  ]);
+  const exact = planBasemapTiles(viewport(center - 128, center - 128, 256, 256));
+  assert.deepEqual(exact.map(({ x, y }) => [x, y]), [[16383, 16383]]);
+});
+
+test("supersede and close drop queued old tiles; ignored abort still holds both slots", async () => {
+  let at = 0;
+  const calls = [];
+  const session = createBasemapSession({ now: () => at, fetchTile(t, signal) {
+    const gate = deferred(); calls.push({ t, signal, gate }); return gate.promise;
+  } });
+  const old = session.showView([tile(1), tile(2), tile(3), tile(4)]);
+  assert.deepEqual(calls.map(c => c.t.x), [1, 2]);
+  at = 2000;
+  const fresh = session.showView([tile(5), tile(6), tile(7)]);
+  assert.ok(calls.every(c => c.signal.aborted));
+  assert.equal(calls.length, 2);
+  calls[0].gate.resolve("old"); await tick();
+  assert.deepEqual(calls.map(c => c.t.x), [1, 2, 5]);
+  session.close();
+  assert.ok(calls[2].signal.aborted);
+  calls[1].gate.reject(new Error("late")); calls[2].gate.resolve("late");
+  assert.equal((await old).state, "superseded");
+  assert.equal((await fresh).state, "superseded");
+  assert.equal(calls.length, 3);
+  at = 4000;
+  const reopened = session.showView([tile(8)]);
+  calls[3].gate.resolve("fresh");
+  assert.equal((await reopened).state, "ok");
+  assert.equal(session.starts, 4);
+});
+
+test("too-soon view change invalidates old work, including pending results", async () => {
+  let at = 0;
+  const calls = [];
+  const session = createBasemapSession({ now: () => at, fetchTile(t, signal) {
+    const gate = deferred(); calls.push({ t, signal, gate }); return gate.promise;
+  } });
+  const old = session.showView([tile(1), tile(2), tile(3)]);
+  at = 1999;
+  assert.equal((await session.showView([tile(4)])).state, "too-soon");
+  assert.ok(calls.every(c => c.signal.aborted));
+  calls.forEach(c => c.gate.resolve("stale"));
+  assert.equal((await old).state, "superseded");
+  assert.deepEqual(calls.map(c => c.t.x), [1, 2]);
+  at = 2000;
+  const next = session.showView([tile(5)]); calls[2].gate.resolve("new");
+  assert.equal((await next).state, "ok");
+});
+
+test("actual view start after delayed slots also enforces the 2s interval", async () => {
+  let at = 0;
+  const gates = [];
+  const session = createBasemapSession({ now: () => at, fetchTile() {
+    const gate = deferred(); gates.push(gate); return gate.promise;
+  } });
+  const old = session.showView([tile(1), tile(2)]);
+  at = 2000;
+  const next = session.showView([tile(3)]);
+  at = 10000;
+  gates[0].resolve("old"); await tick();
+  assert.equal(gates.length, 3);
+  at = 10001;
+  assert.equal((await session.showView([tile(4)])).state, "too-soon");
+  gates[1].resolve("old"); gates[2].resolve("new");
+  assert.equal((await old).state, "superseded");
+  assert.equal((await next).state, "superseded");
+  assert.equal(gates.length, 3);
+});
+
+test("parallel explicit retries share slots; revisits do not retry failures automatically", async () => {
+  let at = 0, initial = true;
+  const calls = [];
+  const session = createBasemapSession({ now: () => at, fetchTile(t, signal) {
+    if (initial) throw new Error("offline");
+    const gate = deferred(); calls.push({ t, signal, gate }); return gate.promise;
+  } });
+  assert.equal((await session.showView([tile(1), tile(2), tile(3)])).state, "partial");
+  initial = false;
+  session.close();
+  at = 2000;
+  assert.equal((await session.showView([tile(1), tile(2), tile(3)])).state, "partial");
+  assert.equal(calls.length, 0);
+  const a = session.retry(tile(1)), b = session.retry(tile(2)), c = session.retry(tile(3));
+  assert.equal((await session.retry(tile(3))).state, "not-retryable");
+  assert.equal(calls.length, 2);
+  session.close();
+  assert.ok(calls.every(x => x.signal.aborted));
+  assert.equal((await c).state, "superseded");
+  calls.forEach(x => x.gate.resolve("stale"));
+  assert.equal((await a).state, "superseded");
+  assert.equal((await b).state, "superseded");
+  at = 4000;
+  assert.equal((await session.showView([tile(1), tile(2), tile(3)])).state, "partial");
+  assert.equal((await session.retry(tile(1))).state, "not-retryable");
+  assert.equal((await session.retry(tile(2))).state, "not-retryable");
+  const retry = session.retry(tile(3)); calls[2].gate.resolve("ok");
+  assert.equal((await retry).state, "ok");
+  assert.equal(session.starts, 6);
+  assert.equal((await session.retry(tile(3))).state, "not-retryable");
+});
+
+test("63/64 boundary with abort-ignoring older view and competing queued work", async () => {
+  let at = 0, hold = false;
+  const calls = [];
+  const session = createBasemapSession({ now: () => at, fetchTile(t, signal) {
+    if (!hold) return "ok";
+    const gate = deferred(); calls.push({ t, signal, gate }); return gate.promise;
+  } });
+  for (let n = 0; n < 5; n += 1) {
+    await session.showView(Array.from({ length: 12 }, (_, k) => tile(n * 12 + k)));
+    at += 2000;
+  }
+  hold = true;
+  const old = session.showView([tile(100), tile(101), tile(102)]);
+  assert.equal(session.starts, 62);
+  at += 2000;
+  const fresh = session.showView([tile(200), tile(201), tile(202)]);
+  assert.equal(session.starts, 62);
+  calls[0].gate.resolve("old"); await tick();
+  assert.equal(session.starts, 63);
+  calls[1].gate.resolve("old"); await tick();
+  assert.equal(session.starts, 64);
+  calls[2].gate.resolve("fresh"); calls[3].gate.reject(new Error("failed"));
+  assert.equal((await old).state, "superseded");
+  const result = await fresh;
+  assert.equal(result.state, "limit-reached");
+  assert.deepEqual(result.skipped, [tile(202)]);
+  assert.deepEqual(calls.map(c => c.t.x), [100, 101, 200, 201]);
+  assert.equal((await session.retry(tile(201))).state, "limit-reached");
+  assert.equal(session.remaining, 0);
+});
+
+test("63/64 boundary with three parallel explicit retries consumes only one", async () => {
+  let at = 0, hold = false;
+  const calls = [];
+  const session = createBasemapSession({ now: () => at, fetchTile(t) {
+    if (!hold) {
+      if (t.x >= 100) throw new Error("mock missing");
+      return "ok";
+    }
+    const gate = deferred(); calls.push({ t, gate }); return gate.promise;
+  } });
+  for (let n = 0; n < 5; n += 1) {
+    await session.showView(Array.from({ length: 12 }, (_, k) => tile(n * 12 + k)));
+    at += 2000;
+  }
+  await session.showView([tile(100), tile(101), tile(102)]);
+  assert.equal(session.starts, 63);
+  hold = true;
+  const a = session.retry(tile(100)), b = session.retry(tile(101)), c = session.retry(tile(102));
+  assert.equal(calls.length, 1);
+  assert.equal((await b).state, "limit-reached");
+  assert.equal((await c).state, "limit-reached");
+  calls[0].gate.resolve("ok");
+  assert.equal((await a).state, "ok");
+  assert.equal(session.starts, 64);
+});
+
+test("abort is not a recorded network failure eligible for explicit retry", async () => {
+  let at = 0, abort = true;
+  const session = createBasemapSession({ now: () => at, fetchTile() {
+    if (abort) throw new DOMException("cancelled", "AbortError");
+    return "ok";
+  } });
+  const result = await session.showView([tile(1)]);
+  assert.equal(result.state, "partial");
+  assert.equal(result.results[0].cancelled, true);
+  assert.equal((await session.retry(tile(1))).state, "not-retryable");
+  at = 2000; abort = false;
+  assert.equal((await session.showView([tile(1)])).state, "ok");
+});
+
+
+test("first actual start of a failed-only revisit is its explicit retry", async () => {
+  let at = 0, initial = true;
+  const calls = [];
+  const session = createBasemapSession({ now: () => at, fetchTile(t, signal) {
+    if (initial) throw new Error("offline");
+    const gate = deferred(); calls.push({ t, signal, gate }); return gate.promise;
+  } });
+  await session.showView([tile(1)]);
+  initial = false; at = 2000;
+  assert.equal((await session.showView([tile(1)])).state, "partial");
+  assert.equal(calls.length, 0);
+  at = 10000;
+  const retry = session.retry(tile(1));
+  at = 10001;
+  assert.equal((await session.showView([tile(2)])).state, "too-soon");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].signal.aborted, true);
+  calls[0].gate.resolve("late");
+  assert.equal((await retry).state, "superseded");
+});
+
+test("close between inner queue completion and public result discards view and retry", async () => {
+  for (const retry of [false, true]) {
+    const gate = deferred();
+    let initial = retry;
+    const session = createBasemapSession({ now: () => 0, fetchTile() {
+      if (initial) throw new Error("offline");
+      return gate.promise;
+    } });
+    if (retry) {
+      await session.showView([tile(1)]);
+      initial = false;
+    }
+    const outcome = retry ? session.retry(tile(1)) : session.showView([tile(1)]);
+    gate.resolve("late");
+    queueMicrotask(() => queueMicrotask(() => queueMicrotask(() => session.close())));
+    assert.equal((await outcome).state, "superseded");
+  }
+});
