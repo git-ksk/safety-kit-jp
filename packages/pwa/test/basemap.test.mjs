@@ -348,3 +348,44 @@ test("abort is not a recorded network failure eligible for explicit retry", asyn
   at = 2000; abort = false;
   assert.equal((await session.showView([tile(1)])).state, "ok");
 });
+
+
+test("first actual start of a failed-only revisit is its explicit retry", async () => {
+  let at = 0, initial = true;
+  const calls = [];
+  const session = createBasemapSession({ now: () => at, fetchTile(t, signal) {
+    if (initial) throw new Error("offline");
+    const gate = deferred(); calls.push({ t, signal, gate }); return gate.promise;
+  } });
+  await session.showView([tile(1)]);
+  initial = false; at = 2000;
+  assert.equal((await session.showView([tile(1)])).state, "partial");
+  assert.equal(calls.length, 0);
+  at = 10000;
+  const retry = session.retry(tile(1));
+  at = 10001;
+  assert.equal((await session.showView([tile(2)])).state, "too-soon");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].signal.aborted, true);
+  calls[0].gate.resolve("late");
+  assert.equal((await retry).state, "superseded");
+});
+
+test("close between inner queue completion and public result discards view and retry", async () => {
+  for (const retry of [false, true]) {
+    const gate = deferred();
+    let initial = retry;
+    const session = createBasemapSession({ now: () => 0, fetchTile() {
+      if (initial) throw new Error("offline");
+      return gate.promise;
+    } });
+    if (retry) {
+      await session.showView([tile(1)]);
+      initial = false;
+    }
+    const outcome = retry ? session.retry(tile(1)) : session.showView([tile(1)]);
+    gate.resolve("late");
+    queueMicrotask(() => queueMicrotask(() => queueMicrotask(() => session.close())));
+    assert.equal((await outcome).state, "superseded");
+  }
+});

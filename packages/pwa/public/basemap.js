@@ -109,10 +109,12 @@ export function createBasemapSession({ fetchTile, now = () => performance.now() 
   const retried = new Set(); // consumed explicit retries, page session
   const retryPending = new Map();
   let currentKeys = new Set();
+  let viewStarted = false;
 
   function supersede() {
     const gen = ++generation;
     currentKeys = new Set();
+    viewStarted = false;
     retryPending.clear();
     for (const job of pending.splice(0)) job.resolve(null);
     for (const controller of [...controllers]) controller.abort();
@@ -145,7 +147,12 @@ export function createBasemapSession({ fetchTile, now = () => performance.now() 
         controllers.add(controller);
         starts += 1;
         if (job.retry) retried.add(key);
-        job.onStart?.();
+        // Includes a view whose first actual request is an explicit retry
+        // of an earlier failure (all ordinary requests were suppressed).
+        if (!viewStarted) {
+          viewStarted = true;
+          lastViewStartAt = now();
+        }
         // A slot is released only when the injected fetch settles, even
         // when it ignores abort. Never start an old generation's queued work.
         (async () => {
@@ -170,9 +177,9 @@ export function createBasemapSession({ fetchTile, now = () => performance.now() 
     }
   }
 
-  async function runTiles(tiles, gen, onStart, retry = false) {
+  async function runTiles(tiles, gen, retry = false) {
     const promises = tiles.map((tile) => new Promise((resolve) => {
-      pending.push({ tile, gen, resolve, onStart, retry });
+      pending.push({ tile, gen, resolve, retry });
     }));
     pump();
     const settled = await Promise.all(promises);
@@ -206,16 +213,9 @@ export function createBasemapSession({ fetchTile, now = () => performance.now() 
       }
       currentKeys = new Set(checked.map(tileKey));
       lastViewStartAt = at;
-      // Record actual start too: a new view can be delayed by an older
-      // request that ignores abort, so acceptance time alone is insufficient.
-      let started = false;
-      const settled = await runTiles(checked, gen, () => {
-        if (!started) {
-          started = true;
-          lastViewStartAt = now();
-        }
-      });
-      if (settled === null) return { state: "superseded", results: [], skipped: [] };
+      // The shared queue records the first actual network start as well.
+      const settled = await runTiles(checked, gen);
+      if (settled === null || gen !== generation) return { state: "superseded", results: [], skipped: [] };
       const { results, skipped } = settled;
       const state = skipped.length > 0 ? "limit-reached"
         : results.some((r) => !r.ok) ? "partial" : "ok";
@@ -234,11 +234,11 @@ export function createBasemapSession({ fetchTile, now = () => performance.now() 
       retryPending.set(key, gen);
       let settled;
       try {
-        settled = await runTiles([checked], gen, undefined, true);
+        settled = await runTiles([checked], gen, true);
       } finally {
         if (retryPending.get(key) === gen) retryPending.delete(key);
       }
-      if (settled === null) return { state: "superseded", results: [], skipped: [] };
+      if (settled === null || gen !== generation) return { state: "superseded", results: [], skipped: [] };
       const { results, skipped } = settled;
       if (skipped.length > 0) return { state: "limit-reached", results, skipped };
       return { state: results[0].ok ? "ok" : "partial", results, skipped };

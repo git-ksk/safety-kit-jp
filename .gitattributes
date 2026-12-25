@@ -1,0 +1,2 @@
+# Preserve the exact upstream Leaflet CSS bytes and allow its CRLF line endings.
+packages/pwa/public/vendor/leaflet-1.9.4/leaflet.css -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
