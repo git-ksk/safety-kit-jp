@@ -1,6 +1,5 @@
 /* Development-only basemap styles; not part of shelters-only. */
 .basemap-view {
-  display: grid;
   max-width: 768px;
   width: 100%;
   min-height: 0;
@@ -42,6 +41,28 @@
   display: flex;
   justify-content: center;
   padding: 0.5rem;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+
+/* Leaflet renderer (dev only): pins and missing-tile labels. */
+.basemap-view.leaflet-container { background: transparent; font: inherit; }
+.basemap-pin-leaflet {
+  align-items: center;
+  background: #b00020;
+  border: 2px solid #fff;
+  border-radius: 999px;
+  box-sizing: border-box;
+  color: #fff;
+  display: flex;
+  font-size: 0.75rem;
+  font-weight: 700;
+  justify-content: center;
+}
+.basemap-missing-label {
+  align-items: center;
+  display: flex;
+  justify-content: center;
   overflow-wrap: anywhere;
   text-align: center;
 }

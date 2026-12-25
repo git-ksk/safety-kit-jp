@@ -5,6 +5,7 @@
   <meta name="referrer" content="no-referrer">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https://geocode.csis.u-tokyo.ac.jp https://disaportaldata.gsi.go.jp https://cyberjapandata.gsi.go.jp; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
 <!-- full-pwa:start -->
+  <link rel="stylesheet" href="vendor/leaflet-1.9.4/leaflet.css">
   <link rel="stylesheet" href="basemap.css">
 <!-- full-pwa:end -->
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -264,6 +265,7 @@
         <div id="basemap-retry"></div>
         <p class="note">出典：<a href="https://maps.gsi.go.jp/development/ichiran.html">国土地理院（地理院タイル）</a></p>
       </div>
+      <script src="vendor/leaflet-1.9.4/leaflet.js"></script>
       <script type="module" src="basemap-ui.js"></script>
 <!-- full-pwa:end -->
     </section>

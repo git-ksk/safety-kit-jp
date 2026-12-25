@@ -3,13 +3,19 @@
  * this module, styling, controls and coordinate-change notifications.
  * Only the explicit display/retry/pan/zoom buttons can start a tile
  * request, always through the bounded session (per-view, concurrency,
- * session and view-interval caps). Leaflet's own tile layer is never
- * used: it would fetch outside those caps and the PNG validation.
- * Search-result pins are overlaid on-device from the latest displayed
- * results and re-projected onto each new view rectangle.
+ * session and view-interval caps). Leaflet only places tiles that
+ * were already fetched and PNG-validated, via imageOverlay on each
+ * tile's geographic bounds; Leaflet's own tile layer is never used
+ * (it would fetch outside those caps) and every Leaflet interaction
+ * (drag, wheel, pinch, keyboard) is disabled, so moving still
+ * requires the explicit buttons above. If Leaflet failed to load or
+ * throws, rendering falls back to the plain tile grid. Search-result
+ * pins are overlaid on-device from the latest displayed results and
+ * re-projected onto each new view rectangle.
  */
 import {
   BASEMAP_LIMITS,
+  basemapTileBounds,
   basemapTileUrl,
   createBasemapSession,
   planBasemapPins,
@@ -112,12 +118,23 @@ if (showButton && closeButton && status && view && retryBox && controls &&
   let pinPlan = null;
   let pinCoordinates = null;
   const objectUrls = new Set();
+  let map = null;
+  let pinLayers = [];
   const coordinateChangeMessage = "座標が変わったため背景地図を閉じました。表示するにはもう一度ボタンを押してください。";
   const offlineMessage = "オフラインのため背景地図を取得できません。一覧と模式図はそのまま使えます。";
+
+  function teardownMap() {
+    if (map) {
+      try { map.remove(); } catch { /* already gone; grid fallback clears the view */ }
+      map = null;
+    }
+    pinLayers = [];
+  }
 
   function stop(message = "") {
     activeView = null;
     session.close();
+    teardownMap();
     view.hidden = true;
     view.replaceChildren();
     retryBox.replaceChildren();
@@ -142,17 +159,26 @@ if (showButton && closeButton && status && view && retryBox && controls &&
     return [tile.z, tile.x, tile.y].join("/");
   }
 
-  function createTileImage(blob) {
-    const img = document.createElement("img");
+  function createTileUrl(blob) {
     const url = URL.createObjectURL(blob);
     objectUrls.add(url);
+    return url;
+  }
+
+  function createTileImage(blob) {
+    const img = document.createElement("img");
     img.alt = "";
-    img.src = url;
+    img.src = createTileUrl(blob);
     return img;
   }
 
+  function tileLatLngBounds(tile) {
+    const bounds = basemapTileBounds(tile);
+    return [[bounds.south, bounds.west], [bounds.north, bounds.east]];
+  }
+
   function updateTileStatus(request) {
-    const shown = view.querySelectorAll("img").length;
+    const shown = request.available?.size ?? 0;
     if (shown === request.total) {
       status.textContent = "背景地図を表示しています（開発版）。地図の見え方は安全性を示しません。避難経路や開設状況は自治体の公式情報を確認してください。";
     } else {
@@ -163,7 +189,7 @@ if (showButton && closeButton && status && view && retryBox && controls &&
   }
 
   function keepViewStatus(request, message) {
-    const shown = view.querySelectorAll("img").length;
+    const shown = request.available?.size ?? 0;
     const previous = "前の取得結果を表示中です。";
     const missing = shown < request.total
       ? "前の地図には未取得の区画があります（安全を意味しません）。" : "";
@@ -173,6 +199,8 @@ if (showButton && closeButton && status && view && retryBox && controls &&
   }
 
   function renderPins(request) {
+    for (const layer of pinLayers) layer.remove();
+    pinLayers = [];
     for (const pin of view.querySelectorAll(".basemap-pin")) pin.remove();
     if (!pinPlan || pinCoordinates?.lat !== request.lat || pinCoordinates?.lon !== request.lon) {
       pinsStatus.textContent =
@@ -205,17 +233,34 @@ if (showButton && closeButton && status && view && retryBox && controls &&
         missingBackground += 1;
         continue;
       }
-      const marker = document.createElement("span");
-      marker.className = "basemap-pin";
-      marker.style.left = (pin.left * 100) + "%";
-      marker.style.top = (pin.top * 100) + "%";
-      marker.setAttribute("role", "img");
-      // Facility names are untrusted text: textContent/aria-label only,
-      // never an HTML string.
-      marker.setAttribute("aria-label", (pin.index + 1) + ". " + pin.name);
-      marker.title = (pin.index + 1) + ". " + pin.name;
-      marker.textContent = String(pin.index + 1);
-      view.append(marker);
+      if (request.leaflet && map) {
+        const label = (pin.index + 1) + ". " + pin.name;
+        // divIcon html carries only the integer list number; the
+        // facility name goes to title/alt attributes, never HTML.
+        pinLayers.push(globalThis.L.marker([pin.lat, pin.lon], {
+          icon: globalThis.L.divIcon({
+            className: "basemap-pin-leaflet",
+            html: String(pin.index + 1),
+            iconSize: [24, 24],
+            iconAnchor: [12, 12],
+          }),
+          keyboard: false,
+          title: label,
+          alt: label,
+        }).addTo(map));
+      } else {
+        const marker = document.createElement("span");
+        marker.className = "basemap-pin";
+        marker.style.left = (pin.left * 100) + "%";
+        marker.style.top = (pin.top * 100) + "%";
+        marker.setAttribute("role", "img");
+        // Facility names are untrusted text: textContent/aria-label only,
+        // never an HTML string.
+        marker.setAttribute("aria-label", (pin.index + 1) + ". " + pin.name);
+        marker.title = (pin.index + 1) + ". " + pin.name;
+        marker.textContent = String(pin.index + 1);
+        view.append(marker);
+      }
       shown += 1;
     }
     const notes = [request.available.size === 0
@@ -241,28 +286,126 @@ if (showButton && closeButton && status && view && retryBox && controls &&
     pinsStatus.textContent = notes.join("");
   }
 
-  function render(request, tiles, result) {
-    request.moving = false;
-    const epoch = ++request.renderEpoch;
-    const staleUrls = [...objectUrls];
-    view.replaceChildren();
-    retryBox.replaceChildren();
-    request.tiles = tiles;
-    const byKey = new Map(result.results.map((item) => [tileKey(item.tile), item]));
-    const cols = new Set(tiles.map((tile) => tile.x)).size;
-    const rows = new Set(tiles.map((tile) => tile.y)).size;
-    // Scale the whole tile grid to fit both bounds; clipping a row
-    // could hide a tile we already requested and counted.
-    request.cols = cols;
-    request.rows = rows;
-    request.available = new Set();
-    view.style.gridTemplateColumns = "repeat(" + cols + ", minmax(0, 1fr))";
-    view.style.gridTemplateRows = "repeat(" + rows + ", minmax(0, 1fr))";
-    view.style.aspectRatio = cols + " / " + rows;
-    view.style.maxWidth = Math.min(BASEMAP_LIMITS.maxViewportWidthPx,
-      BASEMAP_LIMITS.maxViewportHeightPx * cols / rows) + "px";
-    request.total = tiles.length;
-    request.limitReached = result.state === "limit-reached";
+  // One explicit retry button per failed tile; onShown swaps the
+  // missing placeholder for the retried tile in whichever renderer
+  // is active. Even a successful retry must not hide other holes.
+  function addRetry(request, tile, epoch, onShown) {
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.textContent = "取得できなかった地図の一部を再取得する（1回だけ）";
+    retry.addEventListener("click", async () => {
+      if (!isCurrent(request) || request.moving || request.renderEpoch !== epoch || retry.disabled) return;
+      retry.disabled = true;
+      const retried = await session.retry(tile);
+      if (!isCurrent(request) || request.moving || request.renderEpoch !== epoch ||
+          retried.state === "superseded") return;
+      if (retried.state === "ok") {
+        request.available.add(tileKey(tile));
+        onShown(retried.results[0].value);
+      } else if (retried.state === "limit-reached") {
+        request.limitReached = true;
+      }
+      retry.remove();
+      renderPins(request);
+      updateTileStatus(request);
+    });
+    retryBox.append(retry);
+  }
+
+  // Leaflet placement of already-fetched tiles only. Returns false
+  // (leaving a clean view for the grid fallback) when Leaflet is
+  // absent or throws; a renderer failure never starts a fetch and
+  // never discards the fetched results.
+  function renderLeaflet(request, tiles, byKey, epoch) {
+    const L = globalThis.L;
+    if (!L?.map || !L.imageOverlay || !L.rectangle || !L.marker || !L.divIcon) {
+      return false;
+    }
+    const createdUrls = [];
+    try {
+      view.hidden = false;
+      view.style.display = "block";
+      map = L.map(view, {
+        // No Leaflet interaction may move the view: panning/zooming
+        // stays on the explicit buttons and the bounded session.
+        dragging: false,
+        scrollWheelZoom: false,
+        doubleClickZoom: false,
+        boxZoom: false,
+        keyboard: false,
+        touchZoom: false,
+        zoomControl: false,
+        attributionControl: false,
+        zoomSnap: 0,
+        fadeAnimation: false,
+        zoomAnimation: false,
+        markerZoomAnimation: false,
+        inertia: false,
+        worldCopyJump: false,
+      });
+      request.leaflet = true;
+      let south = 90, west = 180, north = -90, east = -180;
+      for (const tile of tiles) {
+        const bounds = tileLatLngBounds(tile);
+        south = Math.min(south, bounds[0][0]);
+        west = Math.min(west, bounds[0][1]);
+        north = Math.max(north, bounds[1][0]);
+        east = Math.max(east, bounds[1][1]);
+        const found = byKey.get(tileKey(tile));
+        if (found?.ok) {
+          request.available.add(tileKey(tile));
+          const url = createTileUrl(found.value);
+          createdUrls.push(url);
+          L.imageOverlay(url, bounds, { interactive: false, alt: "" }).addTo(map);
+          continue;
+        }
+        const missing = L.rectangle(bounds, {
+          color: "#b00020", weight: 1, dashArray: "4",
+          fillOpacity: 0.08, interactive: false,
+        }).addTo(map);
+        const label = L.marker(
+          [(bounds[0][0] + bounds[1][0]) / 2, (bounds[0][1] + bounds[1][1]) / 2],
+          {
+            icon: L.divIcon({
+              className: "basemap-missing-label",
+              html: "取得できませんでした",
+              iconSize: [160, 24],
+              iconAnchor: [80, 12],
+            }),
+            keyboard: false,
+            interactive: false,
+          },
+        ).addTo(map);
+        if (!found || found.cancelled || request.limitReached) continue;
+        addRetry(request, tile, epoch, (blob) => {
+          missing.remove();
+          label.remove();
+          L.imageOverlay(createTileUrl(blob), bounds,
+            { interactive: false, alt: "" }).addTo(map);
+        });
+      }
+      // Show exactly the fetched tile rectangle, nothing beyond it.
+      map.fitBounds([[south, west], [north, east]],
+        { padding: [0, 0], animate: false });
+      return true;
+    } catch {
+      teardownMap();
+      request.leaflet = false;
+      request.available = new Set();
+      for (const url of createdUrls) {
+        URL.revokeObjectURL(url);
+        objectUrls.delete(url);
+      }
+      view.replaceChildren();
+      retryBox.replaceChildren();
+      return false;
+    }
+  }
+
+  function renderGrid(request, tiles, byKey, epoch) {
+    view.style.display = "grid";
+    view.style.gridTemplateColumns = "repeat(" + request.cols + ", minmax(0, 1fr))";
+    view.style.gridTemplateRows = "repeat(" + request.rows + ", minmax(0, 1fr))";
     for (const tile of tiles) {
       const found = byKey.get(tileKey(tile));
       if (found?.ok) {
@@ -275,28 +418,36 @@ if (showButton && closeButton && status && view && retryBox && controls &&
       missing.textContent = "取得できませんでした";
       view.append(missing);
       if (!found || found.cancelled || request.limitReached) continue;
-
-      const retry = document.createElement("button");
-      retry.type = "button";
-      retry.textContent = "取得できなかった地図の一部を再取得する（1回だけ）";
-      retry.addEventListener("click", async () => {
-        if (!isCurrent(request) || request.moving || request.renderEpoch !== epoch || retry.disabled) return;
-        retry.disabled = true;
-        const retried = await session.retry(tile);
-        if (!isCurrent(request) || request.moving || request.renderEpoch !== epoch ||
-            retried.state === "superseded") return;
-        if (retried.state === "ok") {
-          missing.replaceWith(createTileImage(retried.results[0].value));
-          request.available.add(tileKey(tile));
-        } else if (retried.state === "limit-reached") {
-          request.limitReached = true;
-        }
-        // Even a successful retry must not hide other holes or limits.
-        retry.remove();
-        renderPins(request);
-        updateTileStatus(request);
+      addRetry(request, tile, epoch, (blob) => {
+        missing.replaceWith(createTileImage(blob));
       });
-      retryBox.append(retry);
+    }
+  }
+
+  function render(request, tiles, result) {
+    request.moving = false;
+    const epoch = ++request.renderEpoch;
+    const staleUrls = [...objectUrls];
+    teardownMap();
+    view.replaceChildren();
+    retryBox.replaceChildren();
+    request.tiles = tiles;
+    request.leaflet = false;
+    const byKey = new Map(result.results.map((item) => [tileKey(item.tile), item]));
+    const cols = new Set(tiles.map((tile) => tile.x)).size;
+    const rows = new Set(tiles.map((tile) => tile.y)).size;
+    // Scale the whole tile grid to fit both bounds; clipping a row
+    // could hide a tile we already requested and counted.
+    request.cols = cols;
+    request.rows = rows;
+    request.available = new Set();
+    view.style.aspectRatio = cols + " / " + rows;
+    view.style.maxWidth = Math.min(BASEMAP_LIMITS.maxViewportWidthPx,
+      BASEMAP_LIMITS.maxViewportHeightPx * cols / rows) + "px";
+    request.total = tiles.length;
+    request.limitReached = result.state === "limit-reached";
+    if (!renderLeaflet(request, tiles, byKey, epoch)) {
+      renderGrid(request, tiles, byKey, epoch);
     }
     view.hidden = false;
     controls.hidden = false;

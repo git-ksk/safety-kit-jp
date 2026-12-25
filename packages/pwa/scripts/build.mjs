@@ -347,7 +347,7 @@ function prepareSheltersOnlyShell(outDir) {
   if (!limited.includes('data-profile="shelters-only"') ||
     !limited.includes("Content-Security-Policy") ||
     /id="(?:pet-only|geocode|hazard|include-landslide|include-inland-flood|basemap-show|basemap-view)"/.test(limited) ||
-    /geocode[.]csis|disaportaldata|cyberjapandata|basemap/.test(limited)) {
+    /geocode[.]csis|disaportaldata|cyberjapandata|basemap|leaflet/.test(limited)) {
     throw new Error("Shelters-only shell contains an excluded feature or lacks its isolation policy");
   }
   writeFileSync(indexPath, limited);
@@ -356,17 +356,17 @@ function prepareSheltersOnlyShell(outDir) {
   for (const name of ["logic.js", "service-worker.js"]) {
     const file = join(outDir, name);
     const contents = readFileSync(file, "utf8");
-    if (!contents.includes("safety-kit-jp-shell-v92") ||
+    if (!contents.includes("safety-kit-jp-shell-v93") ||
       !contents.includes("safety-kit-jp-data-")) {
       throw new Error(`Unexpected cache naming in ${name}`);
     }
-    const fullShellFiles = /^  "basemap(?:\.js|-ui\.js|\.css)", \/\/ full-pwa only\n/gm;
-    if ((contents.match(fullShellFiles) || []).length !== 3) {
+    const fullShellFiles = /^  "(?:basemap(?:\.js|-ui\.js|\.css)|vendor\/leaflet-1\.9\.4\/leaflet\.(?:js|css))", \/\/ full-pwa only\n/gm;
+    if ((contents.match(fullShellFiles) || []).length !== 5) {
       throw new Error(`Unexpected full-only shell assets in ${name}`);
     }
-    // v92 migrates only the changed full shell, not the published worker.
+    // v93 migrates only the changed full shell, not the published worker.
     writeFileSync(file, contents.replace(fullShellFiles, "")
-      .replace("safety-kit-jp-shell-v92", "safety-kit-jp-shell-v87")
+      .replace("safety-kit-jp-shell-v93", "safety-kit-jp-shell-v87")
       .replaceAll("safety-kit-jp-", "safety-kit-shelters-"));
   }
   const appPath = join(outDir, "app.js");
