@@ -9,6 +9,7 @@ import {
   createBasemapSession,
   planBasemapPins,
   planBasemapTiles,
+  projectBasemapPins,
 } from "../public/basemap.js";
 
 import { parseRow, searchRecords, projectSchematicMap } from "../public/logic.js";
@@ -535,4 +536,57 @@ test("pin accounting includes sparse rows, invalid first members and invalid ove
   assert.equal(planBasemapPins([hit("<b>施設</b>")]).pins[0].name, "<b>施設</b>");
   assert.equal(planBasemapPins([{ name: "nearest", members: [hit("nearest"), hit("other")] }])
     .pins[0].name, "nearest");
+});
+
+test("basemap slice 7: pins project inside the tile rectangle, outside counted not clamped", () => {
+  const center = { lat: 35.5415, lon: 139.62 };
+  const tiles = planBasemapTiles({ ...center, zoom: 15, widthPx: 512, heightPx: 384 });
+  const plan = planBasemapPins([
+    { name: "中心", ...center },
+    { name: "東", lat: center.lat, lon: center.lon + 0.002 },
+    { name: "南", lat: center.lat - 0.002, lon: center.lon },
+    { name: "遠方", lat: 34.0, lon: 135.0 },
+  ]);
+  const projected = projectBasemapPins(plan.pins, tiles);
+  assert.deepEqual(projected.positioned.map((pin) => pin.index), [0, 1, 2]);
+  assert.equal(projected.outside, 1);
+  for (const pin of projected.positioned) {
+    assert.ok(pin.left >= 0 && pin.left < 1 && pin.top >= 0 && pin.top < 1);
+  }
+  // East is right of centre, south is below centre: no axis swap.
+  assert.ok(projected.positioned[1].left > projected.positioned[0].left);
+  assert.ok(projected.positioned[2].top > projected.positioned[0].top);
+  assert.equal(Object.isFrozen(projected), true);
+  // Counterexample: a pin just outside must not appear clamped to an edge.
+  const outsideOnly = projectBasemapPins(
+    [{ index: 0, name: "外", lat: center.lat, lon: center.lon + 0.05 }], tiles);
+  assert.deepEqual(outsideOnly.positioned, []);
+  assert.equal(outsideOnly.outside, 1);
+  // Fail closed on geometry/input the renderer cannot trust.
+  assert.throws(() => projectBasemapPins(plan.pins, tiles.slice(1)), RangeError);
+  assert.throws(() => projectBasemapPins(plan.pins,
+    [...tiles.slice(1), { ...tiles[0], z: 16 }]), RangeError);
+  assert.throws(() => projectBasemapPins(
+    [{ index: 0, name: "x", lat: Number.NaN, lon: 139 }], tiles), TypeError);
+  assert.throws(() => projectBasemapPins(null, tiles), TypeError);
+  assert.throws(() => projectBasemapPins(plan.pins, []), TypeError);
+});
+
+test("basemap slice 7: pin overlay is on-device text only and follows displayed results", () => {
+  const ui = readFileSync(new URL("../public/basemap-ui.js", import.meta.url), "utf8");
+  const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+  assert.match(ui, /addEventListener\("basemap-results-changed"/);
+  assert.match(ui, /planBasemapPins\(groups\)/);
+  assert.match(ui, /projectBasemapPins\(pinPlan\.pins, request\.tiles\)/);
+  assert.match(ui, /marker\.textContent = String\(pin\.index \+ 1\)/);
+  assert.match(ui, /setAttribute\("aria-label"/);
+  assert.doesNotMatch(ui, /innerHTML|insertAdjacentHTML/);
+  // Stale pins clear with results/coordinate/browse changes; the hooks
+  // are full-pwa only so the shelters-only build strips them (build.mjs
+  // counts exactly six and fails on any leftover "basemap" text).
+  assert.equal((app.match(/basemap-results-changed/g) || []).length, 2);
+  assert.match(html, /id="basemap-pins-status"/);
+  assert.match(html, /ピンは端末内だけで重ねて描き、検索結果自体は送信しません/);
+  assert.doesNotMatch(html, /避難場所のピンなし/);
 });

@@ -2,13 +2,16 @@
  * Development-only basemap wiring. The shelters-only build strips
  * this module, styling, controls and coordinate-change notifications.
  * Only the explicit display/retry buttons can start a tile request.
- * Pins, pan/zoom and Leaflet rendering are not part of this slice.
+ * Search-result pins are overlaid on-device from the latest displayed
+ * results; pan/zoom and Leaflet rendering are not part of this slice.
  */
 import {
   BASEMAP_LIMITS,
   basemapTileUrl,
   createBasemapSession,
+  planBasemapPins,
   planBasemapTiles,
+  projectBasemapPins,
 } from "./basemap.js";
 import {
   cancelUnreadBody,
@@ -87,10 +90,11 @@ const closeButton = document.getElementById("basemap-close");
 const status = document.getElementById("basemap-status");
 const view = document.getElementById("basemap-view");
 const retryBox = document.getElementById("basemap-retry");
+const pinsStatus = document.getElementById("basemap-pins-status");
 const latInput = document.getElementById("lat");
 const lonInput = document.getElementById("lon");
 
-if (showButton && closeButton && status && view && retryBox && latInput && lonInput) {
+if (showButton && closeButton && status && view && retryBox && pinsStatus && latInput && lonInput) {
   const session = createBasemapSession({
     fetchTile(tile, signal) {
       if (!isCurrent(activeView)) throw cancelled();
@@ -98,6 +102,7 @@ if (showButton && closeButton && status && view && retryBox && latInput && lonIn
     },
   });
   let activeView = null;
+  let pinPlan = null;
   const objectUrls = new Set();
   const coordinateChangeMessage = "座標が変わったため背景地図を閉じました。表示するにはもう一度ボタンを押してください。";
   const offlineMessage = "オフラインのため背景地図を取得できません。一覧と模式図はそのまま使えます。";
@@ -111,6 +116,7 @@ if (showButton && closeButton && status && view && retryBox && latInput && lonIn
     for (const url of objectUrls) URL.revokeObjectURL(url);
     objectUrls.clear();
     closeButton.hidden = true;
+    pinsStatus.textContent = "";
     status.textContent = message;
   }
 
@@ -147,7 +153,53 @@ if (showButton && closeButton && status && view && retryBox && latInput && lonIn
     }
   }
 
+  function renderPins(request) {
+    for (const pin of view.querySelectorAll(".basemap-pin")) pin.remove();
+    if (!pinPlan || pinPlan.total === 0) {
+      pinsStatus.textContent =
+        "検索結果がまだないため、避難場所のピンは表示していません。先に近くの避難場所を検索してください。";
+      return;
+    }
+    let projected;
+    try {
+      projected = projectBasemapPins(pinPlan.pins, request.tiles);
+    } catch {
+      pinsStatus.textContent =
+        "ピンの位置を確定できないため、ピンは表示していません。一覧と模式図で確認してください。";
+      return;
+    }
+    for (const pin of projected.positioned) {
+      const marker = document.createElement("span");
+      marker.className = "basemap-pin";
+      marker.style.left = (pin.left * 100) + "%";
+      marker.style.top = (pin.top * 100) + "%";
+      marker.setAttribute("role", "img");
+      // Facility names are untrusted text: textContent/aria-label only,
+      // never an HTML string.
+      marker.setAttribute("aria-label", (pin.index + 1) + ". " + pin.name);
+      marker.title = (pin.index + 1) + ". " + pin.name;
+      marker.textContent = String(pin.index + 1);
+      view.append(marker);
+    }
+    const notes = ["避難場所のピンを" + projected.positioned.length +
+      "件表示しています（番号は一覧と同じ。ピンは端末内だけで描き、検索結果は送信しません）。"];
+    if (projected.outside > 0) {
+      notes.push("表示範囲の外にある" + projected.outside +
+        "件は端に寄せず、ピンなしです。");
+    }
+    if (pinPlan.overflow > 0) {
+      notes.push("上限" + BASEMAP_LIMITS.maxPins + "件を超えた" +
+        pinPlan.overflow + "件はピンなしです。");
+    }
+    if (pinPlan.invalid > 0) {
+      notes.push("名称・座標が使えない" + pinPlan.invalid + "件はピンなしです。");
+    }
+    notes.push("ピンの有無や位置は開設状況・安全性・避難経路を示しません。");
+    pinsStatus.textContent = notes.join("");
+  }
+
   function render(request, tiles, result) {
+    request.tiles = tiles;
     const byKey = new Map(result.results.map((item) => [tileKey(item.tile), item]));
     const cols = new Set(tiles.map((tile) => tile.x)).size;
     const rows = new Set(tiles.map((tile) => tile.y)).size;
@@ -190,6 +242,7 @@ if (showButton && closeButton && status && view && retryBox && latInput && lonIn
       retryBox.append(retry);
     }
     view.hidden = false;
+    renderPins(request);
     updateTileStatus(request);
   }
 
@@ -233,14 +286,22 @@ if (showButton && closeButton && status && view && retryBox && latInput && lonIn
     showButton.focus();
   });
   const coordinateChanged = () => {
+    pinPlan = null;
     if (activeView) stop(coordinateChangeMessage);
   };
+  window.addEventListener("basemap-results-changed", (event) => {
+    const groups = event.detail?.groups;
+    pinPlan = Array.isArray(groups) ? planBasemapPins(groups) : null;
+    // Re-draw pins only; a results change never starts a tile fetch.
+    if (activeView && !view.hidden && activeView.tiles) renderPins(activeView);
+  });
   for (const input of [latInput, lonInput]) {
     input.addEventListener("input", coordinateChanged);
     input.addEventListener("change", coordinateChanged);
   }
   window.addEventListener("basemap-coordinates-changed", coordinateChanged);
   window.addEventListener("basemap-browse-started", () => {
+    pinPlan = null;
     if (activeView) stop("座標を使わない一覧に切り替えたため背景地図を閉じました。");
   });
   window.addEventListener("offline", () => {

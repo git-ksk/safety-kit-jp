@@ -2,6 +2,25 @@
 .basemap-view {
   display: grid;
   max-width: 768px;
+  position: relative;
+}
+.basemap-pin {
+  align-items: center;
+  background: #b00020;
+  border: 2px solid #fff;
+  border-radius: 999px;
+  box-sizing: border-box;
+  color: #fff;
+  display: flex;
+  font-size: 0.75rem;
+  font-weight: 700;
+  height: 1.5rem;
+  justify-content: center;
+  min-width: 1.5rem;
+  padding: 0 0.2rem;
+  pointer-events: none;
+  position: absolute;
+  transform: translate(-50%, -100%);
 }
 .basemap-view[hidden] { display: none; }
 .basemap-view img { display: block; width: 100%; height: auto; }

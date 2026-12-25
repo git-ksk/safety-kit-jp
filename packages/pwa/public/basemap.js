@@ -146,6 +146,62 @@ export function planBasemapPins(facilities) {
   });
 }
 
+/**
+ * Project planned pins onto the fetched tile rectangle as fractions
+ * (left/top in [0,1)) for on-device overlay rendering. Pins outside
+ * the rectangle are counted, never clamped to an edge (a clamped pin
+ * would assert a wrong position) and never trigger more fetching.
+ * The tile set must be one complete rectangle at one zoom; anything
+ * else throws instead of guessing the geometry.
+ */
+export function projectBasemapPins(pins, tiles) {
+  if (!Array.isArray(pins)) throw new TypeError("pins must be an array");
+  if (!Array.isArray(tiles) || tiles.length === 0) {
+    throw new TypeError("tiles must be a non-empty array");
+  }
+  const checked = tiles.map(checkTile);
+  const zoom = checked[0].z;
+  if (checked.some((tile) => tile.z !== zoom)) {
+    throw new RangeError("tiles must share one zoom");
+  }
+  const xs = checked.map((tile) => tile.x);
+  const ys = checked.map((tile) => tile.y);
+  const minX = Math.min(...xs), maxX = Math.max(...xs);
+  const minY = Math.min(...ys), maxY = Math.max(...ys);
+  const keys = new Set(checked.map((tile) => tile.x + "/" + tile.y));
+  if (keys.size !== checked.length ||
+      checked.length !== (maxX - minX + 1) * (maxY - minY + 1)) {
+    throw new RangeError("tiles must form a complete rectangle");
+  }
+  const scale = BASEMAP_LIMITS.tileSizePx * 2 ** zoom;
+  const leftPx = minX * BASEMAP_LIMITS.tileSizePx;
+  const topPx = minY * BASEMAP_LIMITS.tileSizePx;
+  const widthPx = (maxX - minX + 1) * BASEMAP_LIMITS.tileSizePx;
+  const heightPx = (maxY - minY + 1) * BASEMAP_LIMITS.tileSizePx;
+  const positioned = [];
+  let outside = 0;
+  for (const pin of pins) {
+    const { index, name, lat, lon } = pin ?? {};
+    if (!Number.isInteger(index) || index < 0 ||
+        typeof name !== "string" || name.trim() === "" ||
+        !Number.isFinite(lat) || lat < -85.05112878 || lat > 85.05112878 ||
+        !Number.isFinite(lon) || lon < -180 || lon > 180) {
+      throw new TypeError("pin must carry a valid index, name and coordinate");
+    }
+    const sin = Math.sin((lat * Math.PI) / 180);
+    const px = ((lon + 180) / 360) * scale;
+    const py = (0.5 - Math.log((1 + sin) / (1 - sin)) / (4 * Math.PI)) * scale;
+    const left = (px - leftPx) / widthPx;
+    const top = (py - topPx) / heightPx;
+    if (left < 0 || left >= 1 || top < 0 || top >= 1) {
+      outside += 1;
+      continue;
+    }
+    positioned.push(Object.freeze({ index, name, lat, lon, left, top }));
+  }
+  return Object.freeze({ positioned: Object.freeze(positioned), outside });
+}
+
 const tileKey = ({ z, x, y }) => `${z}/${x}/${y}`;
 
 export function createBasemapSession({ fetchTile, now = () => performance.now() } = {}) {
