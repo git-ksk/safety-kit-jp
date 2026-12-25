@@ -18,6 +18,9 @@ const SHELL_FILES = [
   "app.js",
   "logic.js",
   "style.css",
+  "basemap.js", // full-pwa only
+  "basemap-ui.js", // full-pwa only
+  "basemap.css", // full-pwa only
   "manifest.webmanifest",
   "icons/icon.svg",
   "icons/icon-192.png",

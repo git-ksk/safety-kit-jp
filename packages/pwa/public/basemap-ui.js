@@ -150,7 +150,12 @@ if (showButton && closeButton && status && view && retryBox && latInput && lonIn
   function render(request, tiles, result) {
     const byKey = new Map(result.results.map((item) => [tileKey(item.tile), item]));
     const cols = new Set(tiles.map((tile) => tile.x)).size;
-    view.style.gridTemplateColumns = "repeat(" + cols + ", 1fr)";
+    const rows = new Set(tiles.map((tile) => tile.y)).size;
+    // Scale the whole tile grid to fit both bounds; clipping a row
+    // could hide a tile we already requested and counted.
+    view.style.gridTemplateColumns = "repeat(" + cols + ", minmax(0, 1fr))";
+    view.style.maxWidth = Math.min(BASEMAP_LIMITS.maxViewportWidthPx,
+      BASEMAP_LIMITS.maxViewportHeightPx * cols / rows) + "px";
     request.total = tiles.length;
     request.limitReached = result.state === "limit-reached";
     for (const tile of tiles) {
@@ -235,10 +240,15 @@ if (showButton && closeButton && status && view && retryBox && latInput && lonIn
     input.addEventListener("change", coordinateChanged);
   }
   window.addEventListener("basemap-coordinates-changed", coordinateChanged);
+  window.addEventListener("basemap-browse-started", () => {
+    if (activeView) stop("座標を使わない一覧に切り替えたため背景地図を閉じました。");
+  });
   window.addEventListener("offline", () => {
     if (activeView) stop(offlineMessage);
   });
   window.addEventListener("pagehide", () => {
     if (activeView) stop();
   });
+  // Stay disabled if this local module failed to load.
+  showButton.disabled = false;
 }

@@ -243,8 +243,9 @@
           位置が推定でき、送信先には通信元IPアドレス等も伝わります。住所文字列・生の
           GPS座標・検索結果は送りません。取得は1表示12枚以下・同時2枚・このページで
           合計64回開始までで、閉じると新たな取得を止めます（送信済みは取り消せません）。
-          地図の欠落や見え方は安全性を示さず、避難経路の案内でもありません。</p>
-        <button id="basemap-show" type="button" aria-describedby="basemap-disclosure">地図を表示（開発版）</button>
+          表示は入力座標付近の背景地図のみで、避難場所の一覧・模式図とはまだ連動しません
+          （避難場所のピンなし）。地図の欠落や見え方は安全性を示さず、避難経路の案内でもありません。</p>
+        <button id="basemap-show" type="button" aria-describedby="basemap-disclosure" disabled>地図を表示（開発版）</button>
         <button id="basemap-close" type="button" hidden>地図を閉じる</button>
         <p id="basemap-status" class="status" role="status"></p>
         <div id="basemap-view" class="basemap-view" hidden></div>

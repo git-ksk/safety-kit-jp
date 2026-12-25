@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Optional real-Chromium mock acceptance; no production dependency.
-// Usage: PLAYWRIGHT_PACKAGE=playwright node .../basemap-ui-mock.mjs FULL LIMITED
+// Usage: PLAYWRIGHT_PACKAGE=playwright node .../basemap-ui-mock.mjs FULL LIMITED [V87_FULL]
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
@@ -9,7 +9,9 @@ import { extname, resolve, sep } from "node:path";
 import { deflateSync } from "node:zlib";
 
 const roots = process.argv.slice(2).map((path) => resolve(path));
-assert.equal(roots.length, 2, "Specify separately built full and shelters-only directories");
+assert.ok(roots.length === 2 || roots.length === 3,
+  "Specify separately built full/shelters-only directories and optionally v87 full");
+let upgradeRoot = roots[2];
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_PACKAGE || "playwright");
 const contentTypes = {
@@ -20,9 +22,9 @@ const contentTypes = {
 const server = createServer(async (req, res) => {
   try {
     const reqUrl = new URL(req.url, "http://127.0.0.1");
-    const match = reqUrl.pathname.match(/^\/(full|limited)\/(.*)$/);
+    const match = reqUrl.pathname.match(/^\/(full|limited|upgrade)\/(.*)$/);
     assert.equal(req.method, "GET");
-    const root = roots[match[1] === "full" ? 0 : 1];
+    const root = match[1] === "upgrade" ? upgradeRoot : roots[match[1] === "full" ? 0 : 1];
     const file = resolve(root, decodeURIComponent(match[2]) || "index.html");
     assert.ok(file.startsWith(root + sep));
     const bytes = await readFile(file);
@@ -249,6 +251,17 @@ try {
       });
     }
     assert.ok(await t.grid.locator("img").first().evaluate((img) => img.decode().then(() => img.naturalWidth === 256)));
+    for (const width of [390, 1280]) {
+      await t.page.setViewportSize({ width, height: 900 });
+      assert.ok(await t.grid.evaluate((grid) => {
+        const box = grid.getBoundingClientRect();
+        return box.width <= 768.1 && box.height <= 480.1 &&
+          [...grid.children].every((tile) => {
+            const tileBox = tile.getBoundingClientRect();
+            return tileBox.bottom <= box.bottom + 0.1 && tileBox.right <= box.right + 0.1;
+          });
+      }), "all tiles remain within the visible grid at viewport width " + width);
+    }
     await t.show.click();
     await t.waitStatus("切替間隔");
     assert.equal(await t.grid.isVisible(), false);
@@ -304,6 +317,15 @@ try {
     await t.waitStatus("座標が変わった");
     assert.equal(await t.page.locator("#lat").inputValue(), "35.465700");
     assert.equal((await t.counter()).count, addrCount);
+    assert.equal((await t.counter()).live, 0);
+    await advance(t.page);
+    await t.show.click();
+    await t.waitStatus("背景地図を表示しています");
+    const browseCount = (await t.counter()).count;
+    await t.page.locator("#browse-query").fill("横浜市");
+    await t.page.locator("#browse").click();
+    await t.waitStatus("座標を使わない一覧に切り替えた");
+    assert.equal((await t.counter()).count, browseCount);
     assert.equal((await t.counter()).live, 0);
   });
 
@@ -407,6 +429,40 @@ try {
     assert.deepEqual(statuses, [404, 404, 404, 404]);
     assert.deepEqual(t.external, []);
   }, { profile: "limited" });
+
+  if (upgradeRoot) {
+    await scenario("full v87 to v88 worker migration and offline local shell reload", async (t) => {
+      await t.page.waitForFunction(async () => navigator.serviceWorker.controller &&
+        await caches.has("safety-kit-jp-shell-v87"));
+      assert.equal(await t.show.count(), 0);
+      upgradeRoot = roots[0];
+      await t.page.evaluate(async () => {
+        window.upgradedWorker = false;
+        navigator.serviceWorker.addEventListener("controllerchange", () => {
+          window.upgradedWorker = true;
+        }, { once: true });
+        const registration = await navigator.serviceWorker.getRegistration();
+        await registration.update();
+      });
+      await t.page.waitForFunction(async () => window.upgradedWorker &&
+        await caches.has("safety-kit-jp-shell-v88") && !await caches.has("safety-kit-jp-shell-v87"));
+      const locallySaved = await t.page.evaluate(async () => {
+        const cache = await caches.open("safety-kit-jp-shell-v88");
+        const names = (await cache.keys()).map((req) => new URL(req.url).pathname.split("/").pop());
+        return names.filter((file) => file.startsWith("basemap")).sort();
+      });
+      assert.deepEqual(locallySaved, ["basemap-ui.js", "basemap.css", "basemap.js"]);
+      await t.context.setOffline(true);
+      await t.page.reload();
+      assert.equal(await t.show.isEnabled(), true);
+      assert.equal(await t.grid.isVisible(), false);
+      await t.choose();
+      await t.show.click();
+      await t.waitStatus("オフライン");
+      assert.equal((await t.counter()).count, 0);
+      assert.deepEqual(t.external, []);
+    }, { profile: "upgrade", serviceWorkers: "allow" });
+  }
 } finally {
   await browser?.close();
   server.closeAllConnections();

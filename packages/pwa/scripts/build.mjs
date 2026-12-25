@@ -360,17 +360,22 @@ function prepareSheltersOnlyShell(outDir) {
       !contents.includes("safety-kit-jp-data-")) {
       throw new Error(`Unexpected cache naming in ${name}`);
     }
+    const fullShellFiles = /^  "basemap(?:\.js|-ui\.js|\.css)", \/\/ full-pwa only\n/gm;
+    if ((contents.match(fullShellFiles) || []).length !== 3) {
+      throw new Error(`Unexpected full-only shell assets in ${name}`);
+    }
     // v88 migrates only the changed full shell, not the published worker.
-    writeFileSync(file, contents.replace("safety-kit-jp-shell-v88", "safety-kit-jp-shell-v87")
+    writeFileSync(file, contents.replace(fullShellFiles, "")
+      .replace("safety-kit-jp-shell-v88", "safety-kit-jp-shell-v87")
       .replaceAll("safety-kit-jp-", "safety-kit-shelters-"));
   }
   const appPath = join(outDir, "app.js");
   const app = readFileSync(appPath, "utf8");
-  const coordinatesChanged = /^[ \t]*window\.dispatchEvent\(new Event\("basemap-coordinates-changed"\)\); \/\/ full-pwa only\n/gm;
-  if ((app.match(coordinatesChanged) || []).length !== 3) {
-    throw new Error("Unexpected full-only coordinate-change hooks");
+  const fullLocationHooks = /^[ \t]*window\.dispatchEvent\?\.\(new Event\("basemap-(?:coordinates-changed|browse-started)"\)\); \/\/ full-pwa only\n/gm;
+  if ((app.match(fullLocationHooks) || []).length !== 4) {
+    throw new Error("Unexpected full-only location hooks");
   }
-  writeFileSync(appPath, app.replace(coordinatesChanged, ""));
+  writeFileSync(appPath, app.replace(fullLocationHooks, ""));
   // The full build's address-search and hazard-tile code is copied
   // verbatim and only gated at runtime, so its endpoint strings would
   // otherwise ship in the published artifact. Neutralize them in the
