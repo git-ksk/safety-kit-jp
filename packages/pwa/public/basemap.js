@@ -76,9 +76,9 @@ export function planBasemapTiles({ lat, lon, zoom, widthPx, heightPx } = {}) {
   const sin = Math.sin((lat * Math.PI) / 180);
   const cy = (0.5 - Math.log((1 + sin) / (1 - sin)) / (4 * Math.PI)) * scale;
   const x0 = Math.floor((cx - widthPx / 2) / BASEMAP_LIMITS.tileSizePx);
-  const x1 = Math.floor((cx + widthPx / 2 - 1) / BASEMAP_LIMITS.tileSizePx);
+  const x1 = Math.ceil((cx + widthPx / 2) / BASEMAP_LIMITS.tileSizePx) - 1;
   const y0 = Math.floor((cy - heightPx / 2) / BASEMAP_LIMITS.tileSizePx);
-  const y1 = Math.floor((cy + heightPx / 2 - 1) / BASEMAP_LIMITS.tileSizePx);
+  const y1 = Math.ceil((cy + heightPx / 2) / BASEMAP_LIMITS.tileSizePx) - 1;
   const max = 2 ** zoom;
   const tiles = [];
   for (let y = y0; y <= y1; y += 1) {
@@ -95,50 +95,91 @@ export function planBasemapTiles({ lat, lon, zoom, widthPx, heightPx } = {}) {
 
 const tileKey = ({ z, x, y }) => `${z}/${x}/${y}`;
 
-export function createBasemapSession({ fetchTile, now = Date.now } = {}) {
+export function createBasemapSession({ fetchTile, now = () => performance.now() } = {}) {
   if (typeof fetchTile !== "function") throw new TypeError("fetchTile must be a function");
   let generation = 0;
   let starts = 0;
   let lastViewStartAt = null;
-  let controllers = new Set();
-  const failed = new Map(); // tileKey -> tile, current view only
-  const retried = new Set();
+  // One queue and slot count for the entire page session, including requests
+  // from superseded views that have not settled after abort().
+  const controllers = new Set();
+  const pending = [];
+  let pumping = false;
+  const failed = new Map(); // tileKey -> last actual failure, page session
+  const retried = new Set(); // consumed explicit retries, page session
+  const retryPending = new Map();
+  let currentKeys = new Set();
 
   function supersede() {
-    generation += 1;
-    for (const controller of controllers) controller.abort();
-    controllers = new Set();
-    return generation;
+    const gen = ++generation;
+    currentKeys = new Set();
+    retryPending.clear();
+    for (const job of pending.splice(0)) job.resolve(null);
+    for (const controller of [...controllers]) controller.abort();
+    return gen;
   }
 
-  async function runTiles(tiles, gen) {
-    const results = new Array(tiles.length);
-    let next = 0;
-    async function worker() {
-      while (next < tiles.length) {
-        const index = next;
-        next += 1;
-        const tile = tiles[index];
+  function pump() {
+    if (pumping) return;
+    pumping = true;
+    try {
+      while (pending.length > 0) {
+        const job = pending[0];
+        if (job.gen !== generation) {
+          pending.shift().resolve(null);
+          continue;
+        }
+        const key = tileKey(job.tile);
+        // Returning to a viewport is not permission to retry a known failure.
+        if (!job.retry && failed.has(key)) {
+          pending.shift().resolve(failed.get(key));
+          continue;
+        }
+        if (starts >= BASEMAP_LIMITS.maxSessionStarts) {
+          pending.shift().resolve({ tile: job.tile, skipped: true });
+          continue;
+        }
+        if (controllers.size >= BASEMAP_LIMITS.maxConcurrent) break;
+        pending.shift();
         const controller = new AbortController();
         controllers.add(controller);
         starts += 1;
-        try {
-          const value = await fetchTile(tile, controller.signal);
-          results[index] = { tile, ok: true, value };
-        } catch (error) {
-          results[index] = { tile, ok: false, error };
-        } finally {
-          controllers.delete(controller);
-        }
+        if (job.retry) retried.add(key);
+        job.onStart?.();
+        // A slot is released only when the injected fetch settles, even
+        // when it ignores abort. Never start an old generation's queued work.
+        (async () => {
+          try {
+            const value = await fetchTile(job.tile, controller.signal);
+            if (job.gen === generation && !controller.signal.aborted) failed.delete(key);
+            job.resolve({ tile: job.tile, ok: true, value });
+          } catch (error) {
+            const cancelled = controller.signal.aborted || error?.name === "AbortError";
+            const result = { tile: job.tile, ok: false, error };
+            if (cancelled) result.cancelled = true;
+            else if (job.gen === generation) failed.set(key, result);
+            job.resolve(result);
+          } finally {
+            controllers.delete(controller);
+            pump();
+          }
+        })();
       }
+    } finally {
+      pumping = false;
     }
-    const workers = Math.min(BASEMAP_LIMITS.maxConcurrent, tiles.length);
-    await Promise.all(Array.from({ length: workers }, worker));
-    if (gen !== generation) return null; // superseded: discard everything
-    for (const result of results) {
-      if (!result.ok) failed.set(tileKey(result.tile), result.tile);
-    }
-    return results;
+  }
+
+  async function runTiles(tiles, gen, onStart, retry = false) {
+    const promises = tiles.map((tile) => new Promise((resolve) => {
+      pending.push({ tile, gen, resolve, onStart, retry });
+    }));
+    pump();
+    const settled = await Promise.all(promises);
+    if (gen !== generation) return null;
+    const results = settled.filter((r) => !r.skipped);
+    const skipped = settled.filter((r) => r.skipped).map((r) => r.tile);
+    return { results, skipped };
   }
 
   return {
@@ -158,17 +199,24 @@ export function createBasemapSession({ fetchTile, now = Date.now } = {}) {
         throw new RangeError("view exceeds the per-view tile cap");
       }
       const at = now();
+      const gen = supersede();
+      if (gen !== generation) return { state: "superseded", results: [], skipped: [] };
       if (lastViewStartAt !== null && at - lastViewStartAt < BASEMAP_LIMITS.minViewIntervalMs) {
         return { state: "too-soon", retryAfterMs: BASEMAP_LIMITS.minViewIntervalMs - (at - lastViewStartAt), results: [], skipped: checked };
       }
-      const gen = supersede();
-      failed.clear();
+      currentKeys = new Set(checked.map(tileKey));
       lastViewStartAt = at;
-      const allowed = checked.slice(0, Math.max(0, this.remaining));
-      const skipped = checked.slice(allowed.length);
-      if (allowed.length === 0) return { state: "limit-reached", results: [], skipped };
-      const results = await runTiles(allowed, gen);
-      if (results === null) return { state: "superseded", results: [], skipped: [] };
+      // Record actual start too: a new view can be delayed by an older
+      // request that ignores abort, so acceptance time alone is insufficient.
+      let started = false;
+      const settled = await runTiles(checked, gen, () => {
+        if (!started) {
+          started = true;
+          lastViewStartAt = now();
+        }
+      });
+      if (settled === null) return { state: "superseded", results: [], skipped: [] };
+      const { results, skipped } = settled;
       const state = skipped.length > 0 ? "limit-reached"
         : results.some((r) => !r.ok) ? "partial" : "ok";
       return { state, results, skipped };
@@ -178,22 +226,27 @@ export function createBasemapSession({ fetchTile, now = Date.now } = {}) {
     async retry(tile) {
       const checked = checkTile(tile);
       const key = tileKey(checked);
-      if (!failed.has(key) || retried.has(key)) {
+      if (!currentKeys.has(key) || !failed.has(key) || retried.has(key) || retryPending.has(key)) {
         return { state: "not-retryable", results: [], skipped: [checked] };
       }
-      if (this.remaining <= 0) return { state: "limit-reached", results: [], skipped: [checked] };
-      retried.add(key);
-      failed.delete(key);
+      if (starts >= BASEMAP_LIMITS.maxSessionStarts) return { state: "limit-reached", results: [], skipped: [checked] };
       const gen = generation;
-      const results = await runTiles([checked], gen);
-      if (results === null) return { state: "superseded", results: [], skipped: [] };
-      return { state: results[0].ok ? "ok" : "partial", results, skipped: [] };
+      retryPending.set(key, gen);
+      let settled;
+      try {
+        settled = await runTiles([checked], gen, undefined, true);
+      } finally {
+        if (retryPending.get(key) === gen) retryPending.delete(key);
+      }
+      if (settled === null) return { state: "superseded", results: [], skipped: [] };
+      const { results, skipped } = settled;
+      if (skipped.length > 0) return { state: "limit-reached", results, skipped };
+      return { state: results[0].ok ? "ok" : "partial", results, skipped };
     },
 
     /** Stop new fetches and abort in-flight ones; caps persist. */
     close() {
       supersede();
-      failed.clear();
     },
   };
 }
