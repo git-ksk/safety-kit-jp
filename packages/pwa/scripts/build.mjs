@@ -356,7 +356,7 @@ function prepareSheltersOnlyShell(outDir) {
   for (const name of ["logic.js", "service-worker.js"]) {
     const file = join(outDir, name);
     const contents = readFileSync(file, "utf8");
-    if (!contents.includes("safety-kit-jp-shell-v88") ||
+    if (!contents.includes("safety-kit-jp-shell-v89") ||
       !contents.includes("safety-kit-jp-data-")) {
       throw new Error(`Unexpected cache naming in ${name}`);
     }
@@ -364,9 +364,9 @@ function prepareSheltersOnlyShell(outDir) {
     if ((contents.match(fullShellFiles) || []).length !== 3) {
       throw new Error(`Unexpected full-only shell assets in ${name}`);
     }
-    // v88 migrates only the changed full shell, not the published worker.
+    // v89 migrates only the changed full shell, not the published worker.
     writeFileSync(file, contents.replace(fullShellFiles, "")
-      .replace("safety-kit-jp-shell-v88", "safety-kit-jp-shell-v87")
+      .replace("safety-kit-jp-shell-v89", "safety-kit-jp-shell-v87")
       .replaceAll("safety-kit-jp-", "safety-kit-shelters-"));
   }
   const appPath = join(outDir, "app.js");

@@ -616,6 +616,7 @@ test("service worker precaches only the shell, never prefecture data", () => {
   // script, no imports); they must agree exactly.
   assert.equal(sw.match(/CACHE_PREFIX = "([^"]+)"/)[1], CACHE_PREFIX);
   assert.equal(sw.match(/SHELL_CACHE = "([^"]+)"/)[1], SHELL_CACHE);
+  assert.equal(SHELL_CACHE, "safety-kit-jp-shell-v89");
   assert.equal(sw.match(/DATA_CACHE = "([^"]+)"/)[1], DATA_CACHE);
   const swShellFiles = [...shellBlock.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(swShellFiles, SHELL_FILES);

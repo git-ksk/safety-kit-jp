@@ -95,7 +95,8 @@ export function planBasemapTiles({ lat, lon, zoom, widthPx, heightPx } = {}) {
 
 /**
  * Pin candidates from the currently displayed search results, in
- * displayed order. At most BASEMAP_LIMITS.maxPins facilities become
+ * displayed order. The index is the zero-based position in the
+ * displayed list (list number = index + 1), never compacted. At most BASEMAP_LIMITS.maxPins facilities become
  * pins; valid facilities beyond the cap are counted as overflow and
  * facilities without a usable name/coordinate are counted as invalid,
  * so the UI can state both instead of silently dropping them. The
@@ -107,21 +108,36 @@ export function planBasemapPins(facilities) {
   const pins = [];
   let overflow = 0;
   let invalid = 0;
-  facilities.forEach((facility, index) => {
-    const name = facility && typeof facility.name === "string" ? facility.name.trim() : "";
-    const lat = facility?.lat;
-    const lon = facility?.lon;
-    if (!name || !Number.isFinite(lat) || lat < -85.05112878 || lat > 85.05112878 ||
+  const hasName = (name) => typeof name === "string" && name.trim() !== "";
+  for (let index = 0; index < facilities.length; index += 1) {
+    // Match app.js's displayed facility groups (and its old-flat-hit
+    // fallback). The first member is the same nearest designation as
+    // the list and schematic; an invalid first member never licenses
+    // guessing a replacement from a different designation.
+    const facility = Object.hasOwn(facilities, index) ? facilities[index] : undefined;
+    const grouped = Array.isArray(facility?.members);
+    const representative = grouped
+      ? Object.hasOwn(facility.members, 0) ? facility.members[0] : undefined
+      : facility;
+    const { name: representativeName, lat, lon } = representative ?? {};
+    const multiple = grouped && facility.members.length > 1;
+    if (!hasName(representativeName) || (multiple && !hasName(facility.name)) ||
+        !Number.isFinite(lat) || lat < -85.05112878 || lat > 85.05112878 ||
         !Number.isFinite(lon) || lon < -180 || lon > 180) {
       invalid += 1;
-      return;
+      continue;
     }
     if (pins.length >= BASEMAP_LIMITS.maxPins) {
       overflow += 1;
-      return;
+      continue;
     }
+    // Keep names as unescaped text, not markup. Any renderer must
+    // assign the label through textContent (never an HTML string).
+    const name = multiple && facility.name !== representativeName
+      ? `${facility.name}（最寄りの指定：${representativeName}）`
+      : representativeName;
     pins.push(Object.freeze({ index, name, lat, lon }));
-  });
+  }
   return Object.freeze({
     pins: Object.freeze(pins),
     total: facilities.length,

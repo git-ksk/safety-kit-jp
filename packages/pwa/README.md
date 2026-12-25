@@ -307,7 +307,7 @@ npm test                                     # ルートから（PWAテスト含
 
 開発版の背景地図UIをブラウザで検証する場合は、full と shelters-only を
 独立した出力先にビルドし、Playwright を利用できる検証環境で
-`node packages/pwa/experiments/basemap-ui/basemap-ui-mock.mjs <full> <shelters-only> [<v87-full>]`
-を実行できます。最後に旧v87開発版の別ビルドを渡すと、開発版アプリシェルの
+`node packages/pwa/experiments/basemap-ui/basemap-ui-mock.mjs <full> <shelters-only> [<v88-full>]`
+を実行できます。最後に旧v88開発版の別ビルドを渡すと、開発版アプリシェルの
 移行とオフライン再読込もローカルで検証します。テストはローカル通信とモックのみで、本物のタイル・住所検索先には
 接続しません。これは提供元のCORSや実機の受入試験ではありません。
