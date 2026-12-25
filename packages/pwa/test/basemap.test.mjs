@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 
 import {
   BASEMAP_LIMITS,
+  basemapTileBounds,
   basemapTileUrl,
   createBasemapSession,
   planBasemapPins,
@@ -691,4 +692,35 @@ test("move admission refuses until the first actual retry interval without inval
   assert.equal(move.state, "started");
   calls[1].gate.resolve("moved");
   assert.equal((await move.result).state, "ok");
+});
+
+test("basemap slice 10: tile bounds invert planning for Leaflet placement", () => {
+  // The tile planned for Yokohama station contains that point, and
+  // its centre plans back to the same single tile.
+  const bounds = basemapTileBounds(tile(29092, 12927));
+  assert.ok(bounds.south < 35.4657 && 35.4657 < bounds.north, JSON.stringify(bounds));
+  assert.ok(bounds.west < 139.6223 && 139.6223 < bounds.east, JSON.stringify(bounds));
+  const centre = {
+    lat: (bounds.north + bounds.south) / 2,
+    lon: (bounds.west + bounds.east) / 2,
+  };
+  assert.deepEqual(
+    planBasemapTiles({ ...centre, zoom: 15, widthPx: 128, heightPx: 128 }),
+    [tile(29092, 12927)]);
+  // Adjacent tiles share edges exactly: no gap, no overlap.
+  const east = basemapTileBounds(tile(29093, 12927));
+  const south = basemapTileBounds(tile(29092, 12928));
+  assert.equal(east.west, bounds.east);
+  assert.equal(south.north, bounds.south);
+  assert.equal(east.north, bounds.north);
+  // Adopted zoom corners still parse; outside them is rejected the
+  // same way the tile URL rejects, never clamped to a different area.
+  assert.ok(basemapTileBounds(tile(0, 0, 12)).north > 85);
+  assert.ok(basemapTileBounds(tile(2 ** 18 - 1, 2 ** 18 - 1, 18)).south < -85);
+  assert.throws(() => basemapTileBounds(tile(0, 0, 11)), RangeError);
+  assert.throws(() => basemapTileBounds(tile(0, 0, 19)), RangeError);
+  assert.throws(() => basemapTileBounds(tile(2 ** 15)), RangeError);
+  assert.throws(() => basemapTileBounds({ z: 15, x: 1, y: -1 }), RangeError);
+  assert.throws(() => basemapTileBounds(null), TypeError);
+  assert.ok(Object.isFrozen(bounds));
 });

@@ -54,6 +54,28 @@ export function basemapTileUrl(tile) {
 }
 
 /**
+ * Geographic bounds of one tile, the exact inverse of the Web
+ * Mercator planning above. This is what a renderer (Leaflet
+ * imageOverlay) needs to place an already-fetched, PNG-validated
+ * tile without Leaflet's own tile layer, which would fetch outside
+ * the session caps. Pure geometry: no fetch, and invalid tiles are
+ * rejected exactly as basemapTileUrl rejects them. Adjacent tiles
+ * share an edge, so a rectangle of tiles has no gaps or overlaps.
+ */
+export function basemapTileBounds(tile) {
+  const { z, x, y } = checkTile(tile);
+  const n = 2 ** z;
+  const latAt = (row) =>
+    Math.atan(Math.sinh(Math.PI * (1 - (2 * row) / n))) * 180 / Math.PI;
+  return Object.freeze({
+    north: latAt(y),
+    south: latAt(y + 1),
+    west: (x / n) * 360 - 180,
+    east: ((x + 1) / n) * 360 - 180,
+  });
+}
+
+/**
  * Tiles covering a viewport centred on lat/lon. Fail-closed: invalid
  * coordinates, zoom, or an oversized viewport throw instead of
  * silently fetching a different area. Tiles outside the world grid
