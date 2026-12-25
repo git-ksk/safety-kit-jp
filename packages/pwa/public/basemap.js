@@ -333,37 +333,69 @@ export function createBasemapSession({ fetchTile, now = () => performance.now() 
     return { results, skipped };
   }
 
+  function checkedView(tiles) {
+    if (!Array.isArray(tiles) || tiles.length === 0) {
+      throw new TypeError("tiles must be a non-empty array");
+    }
+    const checked = [...new Map(tiles.map((t) => {
+      const tile = checkTile(t);
+      return [tileKey(tile), tile];
+    })).values()];
+    if (checked.length > BASEMAP_LIMITS.maxTilesPerView) {
+      throw new RangeError("view exceeds the per-view tile cap");
+    }
+    return checked;
+  }
+
+  function viewDelay(at) {
+    return lastViewStartAt === null ? 0
+      : Math.max(0, BASEMAP_LIMITS.minViewIntervalMs - (at - lastViewStartAt));
+  }
+
+  async function beginView(checked, at) {
+    const gen = supersede();
+    if (gen !== generation) return { state: "superseded", results: [], skipped: [] };
+    currentKeys = new Set(checked.map(tileKey));
+    lastViewStartAt = at;
+    // The shared queue records the first actual network start as well.
+    const settled = await runTiles(checked, gen);
+    if (settled === null || gen !== generation) return { state: "superseded", results: [], skipped: [] };
+    const { results, skipped } = settled;
+    const state = skipped.length > 0 ? "limit-reached"
+      : results.some((r) => !r.ok) ? "partial" : "ok";
+    return { state, results, skipped };
+  }
+
   return {
     get starts() { return starts; },
     get remaining() { return BASEMAP_LIMITS.maxSessionStarts - starts; },
+    get viewRetryAfterMs() { return viewDelay(now()); },
 
-    /** Explicit user action only; never call on load or on a timer. */
+    /** Explicit display action: a too-soon request still invalidates prior work. */
     async showView(tiles) {
-      if (!Array.isArray(tiles) || tiles.length === 0) {
-        throw new TypeError("tiles must be a non-empty array");
-      }
-      const checked = [...new Map(tiles.map((t) => {
-        const tile = checkTile(t);
-        return [tileKey(tile), tile];
-      })).values()];
-      if (checked.length > BASEMAP_LIMITS.maxTilesPerView) {
-        throw new RangeError("view exceeds the per-view tile cap");
-      }
+      const checked = checkedView(tiles);
       const at = now();
-      const gen = supersede();
-      if (gen !== generation) return { state: "superseded", results: [], skipped: [] };
-      if (lastViewStartAt !== null && at - lastViewStartAt < BASEMAP_LIMITS.minViewIntervalMs) {
-        return { state: "too-soon", retryAfterMs: BASEMAP_LIMITS.minViewIntervalMs - (at - lastViewStartAt), results: [], skipped: checked };
+      const retryAfterMs = viewDelay(at);
+      if (retryAfterMs > 0) {
+        const gen = supersede();
+        if (gen !== generation) return { state: "superseded", results: [], skipped: [] };
+        return { state: "too-soon", retryAfterMs, results: [], skipped: checked };
       }
-      currentKeys = new Set(checked.map(tileKey));
-      lastViewStartAt = at;
-      // The shared queue records the first actual network start as well.
-      const settled = await runTiles(checked, gen);
-      if (settled === null || gen !== generation) return { state: "superseded", results: [], skipped: [] };
-      const { results, skipped } = settled;
-      const state = skipped.length > 0 ? "limit-reached"
-        : results.some((r) => !r.ok) ? "partial" : "ok";
-      return { state, results, skipped };
+      return beginView(checked, at);
+    },
+
+    /**
+     * Explicit browsing action. Admit synchronously using the same
+     * clock as the actual first network start; refusal cannot clear
+     * generation, retry state, or the already-displayed viewport.
+     */
+    tryMoveView(tiles) {
+      const checked = checkedView(tiles);
+      const at = now();
+      if (starts >= BASEMAP_LIMITS.maxSessionStarts) return { state: "limit-reached" };
+      const retryAfterMs = viewDelay(at);
+      if (retryAfterMs > 0) return { state: "too-soon", retryAfterMs };
+      return { state: "started", result: beginView(checked, at) };
     },
 
     /** One explicit retry per failed tile of the current view. */

@@ -657,10 +657,38 @@ test("basemap slice 9: pan/zoom controls are explicit, bounded and dev-only", ()
   // cap refusals happen before any new view starts.
   assert.match(ui, /shiftBasemapCenter\(/);
   assert.match(ui, /session\.remaining <= 0/);
-  assert.match(ui, /performance\.now\(\) - lastViewClickAt < BASEMAP_LIMITS\.minViewIntervalMs/);
+  assert.match(ui, /session\.viewRetryAfterMs > 0/);
+  assert.match(ui, /session\.tryMoveView\(tiles\)/);
   assert.match(ui, /request\.zoom >= BASEMAP_LIMITS\.maxZoom/);
   assert.match(ui, /request\.zoom <= BASEMAP_LIMITS\.minZoom/);
   // Leaflet's own tile layer would bypass the caps/PNG validation.
   assert.doesNotMatch(ui, /tileLayer|L\.map\(/);
   assert.doesNotMatch(ui, /addEventListener\("(?:wheel|touchmove|pointermove|drag)"/);
+});
+
+test("move admission refuses until the first actual retry interval without invalidating it", async () => {
+  let at = 0, initial = true;
+  const calls = [];
+  const session = createBasemapSession({ now: () => at, fetchTile(t, signal) {
+    if (initial) throw new Error("offline");
+    const gate = deferred(); calls.push({ t, signal, gate }); return gate.promise;
+  } });
+  await session.showView([tile(1)]);
+  initial = false; at = 2000;
+  assert.equal((await session.showView([tile(1)])).state, "partial");
+  assert.equal(calls.length, 0);
+  at = 10000;
+  const retry = session.retry(tile(1));
+  at = 10001;
+  assert.equal(session.viewRetryAfterMs, 1999);
+  assert.deepEqual(session.tryMoveView([tile(2)]), { state: "too-soon", retryAfterMs: 1999 });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].signal.aborted, false);
+  calls[0].gate.resolve("fresh");
+  assert.equal((await retry).state, "ok");
+  at = 12000;
+  const move = session.tryMoveView([tile(2)]);
+  assert.equal(move.state, "started");
+  calls[1].gate.resolve("moved");
+  assert.equal((await move.result).state, "ok");
 });

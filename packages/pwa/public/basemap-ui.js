@@ -109,7 +109,6 @@ if (showButton && closeButton && status && view && retryBox && controls &&
     },
   });
   let activeView = null;
-  let lastViewClickAt = null;
   let pinPlan = null;
   let pinCoordinates = null;
   const objectUrls = new Set();
@@ -161,6 +160,16 @@ if (showButton && closeButton && status && view && retryBox && controls &&
       const limit = request.limitReached ? "このページでの取得上限に達しました。" : "";
       status.textContent = outcome + limit + "欠けた部分は安全を意味しません。一覧と模式図はそのまま使えます。";
     }
+  }
+
+  function keepViewStatus(request, message) {
+    const shown = view.querySelectorAll("img").length;
+    const previous = "前の取得結果を表示中です。";
+    const missing = shown < request.total
+      ? "前の地図には未取得の区画があります（安全を意味しません）。" : "";
+    const limit = request.limitReached ? "このページでの取得上限に達しました。" : "";
+    status.textContent = message + previous + missing + limit +
+      "地図の見え方は安全性を示しません。移動しても避難場所の一覧・模式図は再検索しません。";
   }
 
   function renderPins(request) {
@@ -233,6 +242,8 @@ if (showButton && closeButton && status && view && retryBox && controls &&
   }
 
   function render(request, tiles, result) {
+    request.moving = false;
+    const epoch = ++request.renderEpoch;
     const staleUrls = [...objectUrls];
     view.replaceChildren();
     retryBox.replaceChildren();
@@ -269,10 +280,11 @@ if (showButton && closeButton && status && view && retryBox && controls &&
       retry.type = "button";
       retry.textContent = "取得できなかった地図の一部を再取得する（1回だけ）";
       retry.addEventListener("click", async () => {
-        if (!isCurrent(request) || retry.disabled) return;
+        if (!isCurrent(request) || request.moving || request.renderEpoch !== epoch || retry.disabled) return;
         retry.disabled = true;
         const retried = await session.retry(tile);
-        if (!isCurrent(request) || retried.state === "superseded") return;
+        if (!isCurrent(request) || request.moving || request.renderEpoch !== epoch ||
+            retried.state === "superseded") return;
         if (retried.state === "ok") {
           missing.replaceWith(createTileImage(retried.results[0].value));
           request.available.add(tileKey(tile));
@@ -312,22 +324,20 @@ if (showButton && closeButton && status && view && retryBox && controls &&
   // Interval/limit/edge refusals start no fetch and keep the old view.
   async function moveView(action) {
     const request = activeView;
-    if (!request || !isCurrent(request)) return;
-    if (!navigator.onLine) {
-      stop(offlineMessage);
-      return;
-    }
+    if (!request || !isCurrent(request) || request.moving || controls.hidden || view.hidden) return;
+    const tooSoonMessage = "表示の切替間隔（2秒）を空けてから、もう一度押してください。地図は取得していません。";
+    const limitMessage = "このページでの取得上限に達したため、地図を移動できません。";
     if (session.remaining <= 0) {
-      status.textContent = "このページでの取得上限に達したため、地図を移動できません。一覧と模式図はそのまま使えます。";
+      keepViewStatus(request, limitMessage);
       return;
     }
-    if (lastViewClickAt !== null &&
-        performance.now() - lastViewClickAt < BASEMAP_LIMITS.minViewIntervalMs) {
-      status.textContent = "表示の切替間隔（2秒）を空けてから、もう一度押してください。地図は取得していません。";
+    if (session.viewRetryAfterMs > 0) {
+      keepViewStatus(request, tooSoonMessage);
       return;
     }
     let center = { lat: request.centerLat, lon: request.centerLon };
     let zoom = request.zoom;
+    let tiles;
     try {
       if (action === "zoom-in") zoom += 1;
       else if (action === "zoom-out") zoom -= 1;
@@ -346,22 +356,28 @@ if (showButton && closeButton && status && view && retryBox && controls &&
           lat: center.lat, lon: center.lon, zoom, dxPx: step[0], dyPx: step[1],
         });
       }
-      var tiles = planBasemapTiles({ ...center, zoom, widthPx: 512, heightPx: 384 });
+      tiles = planBasemapTiles({ ...center, zoom, widthPx: 512, heightPx: 384 });
       if (tiles.length === 0) throw new Error("empty viewport");
     } catch {
-      status.textContent = "その方向へは地図を移動できません。地図は取得していません。一覧と模式図はそのまま使えます。";
+      keepViewStatus(request, "その方向へは地図を移動できません。地図は取得していません。");
       return;
     }
+    // Atomic admission is non-destructive on refusal, even if an
+    // explicit retry or delayed network start changed the interval
+    // after our pure precheck. Do not mutate controls or old results
+    // until admission succeeds.
+    const move = session.tryMoveView(tiles);
+    if (move.state !== "started") {
+      keepViewStatus(request, move.state === "too-soon" ? tooSoonMessage : limitMessage);
+      return;
+    }
+    request.moving = true;
+    request.renderEpoch += 1;
     for (const button of controlButtons) button.disabled = true;
     retryBox.replaceChildren();
-    status.textContent = "背景地図を取得しています…";
-    lastViewClickAt = performance.now();
-    const result = await session.showView(tiles);
+    keepViewStatus(request, "背景地図を取得しています…");
+    const result = await move.result;
     if (!isCurrent(request) || result.state === "superseded") return;
-    if (result.state === "too-soon") {
-      stop("表示の切替間隔（2秒）を空けてから、もう一度押してください。");
-      return;
-    }
     request.centerLat = center.lat;
     request.centerLon = center.lon;
     request.zoom = zoom;
@@ -381,7 +397,7 @@ if (showButton && closeButton && status && view && retryBox && controls &&
     const request = {
       lat: latInput.value, lon: lonInput.value,
       centerLat: null, centerLon: null, homeLat: null, homeLon: null,
-      zoom: BASEMAP_LIMITS.initialZoom,
+      zoom: BASEMAP_LIMITS.initialZoom, moving: false, renderEpoch: 0,
     };
     const coords = parseCoordinateInput(request.lat, request.lon);
     let tiles;
@@ -403,7 +419,6 @@ if (showButton && closeButton && status && view && retryBox && controls &&
     activeView = request;
     closeButton.hidden = false;
     status.textContent = "背景地図を取得しています…";
-    lastViewClickAt = performance.now();
     const result = await session.showView(tiles);
     if (!isCurrent(request) || result.state === "superseded") return;
     if (result.state === "too-soon") {

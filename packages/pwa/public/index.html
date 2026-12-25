@@ -246,18 +246,18 @@
           合計64回開始までで、閉じると新たな取得を止めます（送信済みは取り消せません）。
           表示中の検索結果のピンは端末内だけで重ねて描き、検索結果自体は送信しません
           （表示範囲外・上限超過・名称や座標が使えない施設・背景地図が取得できなかった区画の施設はピンを表示せず、件数を示します）。
-          地図の欠落や見え方は安全性を示さず、避難経路の案内でもありません。</p>
+          移動・拡大縮小は避難場所の再検索ではありません。地図の欠落や見え方は安全性を示さず、避難経路の案内でもありません。</p>
         <button id="basemap-show" type="button" aria-describedby="basemap-disclosure" disabled>地図を表示（開発版）</button>
         <button id="basemap-close" type="button" hidden>地図を閉じる</button>
         <p id="basemap-status" class="status" role="status"></p>
         <div id="basemap-controls" hidden>
-          <button type="button" data-basemap-action="pan-north">北へ移動</button>
-          <button type="button" data-basemap-action="pan-south">南へ移動</button>
-          <button type="button" data-basemap-action="pan-east">東へ移動</button>
-          <button type="button" data-basemap-action="pan-west">西へ移動</button>
-          <button type="button" data-basemap-action="zoom-in">拡大</button>
-          <button type="button" data-basemap-action="zoom-out">縮小</button>
-          <button type="button" data-basemap-action="reset">入力座標に戻る</button>
+          <button type="button" aria-describedby="basemap-disclosure" data-basemap-action="pan-north">北へ移動</button>
+          <button type="button" aria-describedby="basemap-disclosure" data-basemap-action="pan-south">南へ移動</button>
+          <button type="button" aria-describedby="basemap-disclosure" data-basemap-action="pan-east">東へ移動</button>
+          <button type="button" aria-describedby="basemap-disclosure" data-basemap-action="pan-west">西へ移動</button>
+          <button type="button" aria-describedby="basemap-disclosure" data-basemap-action="zoom-in">拡大</button>
+          <button type="button" aria-describedby="basemap-disclosure" data-basemap-action="zoom-out">縮小</button>
+          <button type="button" aria-describedby="basemap-disclosure" data-basemap-action="reset">入力座標に戻る</button>
         </div>
         <div id="basemap-view" class="basemap-view" hidden></div>
         <p id="basemap-pins-status" class="note" role="status"></p>
