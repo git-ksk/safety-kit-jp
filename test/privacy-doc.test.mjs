@@ -19,6 +19,7 @@ test("PRIVACY.md names every outbound route", () => {
     "地震取得",
     "住所ジオコーディング",
     "ハザード判定",
+    "背景地図（開発版PWAのみ",
     "標高取得",
     "地震ハザード確率",
     "watcher のポーリング",

@@ -1530,6 +1530,7 @@ function onGeolocate() {
   // browse fallback remains available either way.
   els.lat.value = "";
   els.lon.value = "";
+  window.dispatchEvent(new Event("basemap-coordinates-changed")); // full-pwa only
   invalidateSearchResults();
   invalidateHazardResults();
   // Empty results and pending requests can still leave old location
@@ -1550,6 +1551,7 @@ function onGeolocate() {
       geolocationPending = false;
       els.lat.value = position.coords.latitude.toFixed(6);
       els.lon.value = position.coords.longitude.toFixed(6);
+      window.dispatchEvent(new Event("basemap-coordinates-changed")); // full-pwa only
       // Coordinates alone do not identify a prefecture. Never apply an old
       // manual choice to a new GPS position without confirmation.
       els.prefecture.value = "";
@@ -1593,6 +1595,7 @@ function applyGeocodeCandidate(candidate, retrievedAt, generation) {
   if (generation !== geocodeGeneration) return;
   els.lat.value = candidate.lat.toFixed(6);
   els.lon.value = candidate.lon.toFixed(6);
+  window.dispatchEvent(new Event("basemap-coordinates-changed")); // full-pwa only
   invalidateSearchResults();
   invalidateHazardResults();
   els.geocodeCandidates.replaceChildren();

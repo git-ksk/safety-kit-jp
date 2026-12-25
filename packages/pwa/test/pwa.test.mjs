@@ -911,9 +911,15 @@ test("shelters-only build omits excluded controls and overlay and isolates netwo
     // endpoint in the published build, and img-src stays self-only.
     assert.ok(!existsSync(join(out, "basemap.js")));
     assert.ok(!existsSync(join(out, "basemap-ui.js")));
+    assert.ok(!existsSync(join(out, "basemap.css")));
     assert.ok(!existsSync(join(out, "vendor")));
     assert.match(html, /img-src 'self' data:/);
     assert.doesNotMatch(html, /basemap|背景地図を表示/);
+    const csp = html.match(/Content-Security-Policy" content="([^"]*)"/)?.[1];
+    assert.equal(csp,
+      "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'");
+    assert.equal(readFileSync(join(out, "service-worker.js"), "utf8")
+      .match(/const SHELL_CACHE = "([^"]+)"/)?.[1], "safety-kit-shelters-shell-v87");
     for (const pref of PREFECTURES) assert.ok(existsSync(join(out, "data", pref.code + ".json")));
     for (const file of ["service-worker.js", "logic.js"]) {
       const js = readFileSync(join(out, file), "utf8");
@@ -925,7 +931,7 @@ test("shelters-only build omits excluded controls and overlay and isolates netwo
     // runtime-gated code paths copied from the full build.
     for (const file of ["index.html", "app.js", "logic.js", "service-worker.js", "style.css", "manifest.webmanifest"]) {
       const text = readFileSync(join(out, file), "utf8");
-      assert.doesNotMatch(text, /geocode[.]csis|disaportaldata|cyberjapandata/, file);
+      assert.doesNotMatch(text, /geocode[.]csis|disaportaldata|cyberjapandata|basemap/, file);
     }
   } finally {
     rmSync(out, { recursive: true, force: true });

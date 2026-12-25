@@ -324,14 +324,20 @@ function prepareSheltersOnlyShell(outDir) {
   // shelters-only build (no UI, assets, or external requests).
   rmSync(join(outDir, "basemap.js"), { force: true });
   rmSync(join(outDir, "basemap-ui.js"), { force: true });
+  rmSync(join(outDir, "basemap.css"), { force: true });
   rmSync(join(outDir, "vendor"), { recursive: true, force: true });
   const indexPath = join(outDir, "index.html");
   const html = readFileSync(indexPath, "utf8");
-  const fullOnly = /<!-- full-pwa:start -->.*?<!-- full-pwa:end -->/gs;
-  if ((html.match(fullOnly) || []).length !== 5) {
+  const fullOnly = /<!-- full-pwa:start -->.*?<!-- full-pwa:end -->\n?/gs;
+  const sections = html.match(fullOnly) || [];
+  if (sections.length !== 6 ||
+      sections.filter((section) => /basemap/.test(section)).length !== 2) {
     throw new Error("Unexpected number of optional feature UI sections");
   }
-  const limited = html.replace(fullOnly, "")
+  // Strip the two dev basemap sections including their trailing newline,
+  // so existing shelters-only shell bytes do not change.
+  const limited = html.replace(fullOnly, (section) =>
+    !/basemap/.test(section) && section.endsWith("\n") ? "\n" : "")
     .replace('<html lang="ja">', '<html lang="ja" data-profile="shelters-only">')
     .replace(/<meta http-equiv="Content-Security-Policy" content="[^"]*">/,
       `<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">`)
@@ -350,12 +356,21 @@ function prepareSheltersOnlyShell(outDir) {
   for (const name of ["logic.js", "service-worker.js"]) {
     const file = join(outDir, name);
     const contents = readFileSync(file, "utf8");
-    if (!contents.includes("safety-kit-jp-shell-") ||
+    if (!contents.includes("safety-kit-jp-shell-v88") ||
       !contents.includes("safety-kit-jp-data-")) {
       throw new Error(`Unexpected cache naming in ${name}`);
     }
-    writeFileSync(file, contents.replaceAll("safety-kit-jp-", "safety-kit-shelters-"));
+    // v88 migrates only the changed full shell, not the published worker.
+    writeFileSync(file, contents.replace("safety-kit-jp-shell-v88", "safety-kit-jp-shell-v87")
+      .replaceAll("safety-kit-jp-", "safety-kit-shelters-"));
   }
+  const appPath = join(outDir, "app.js");
+  const app = readFileSync(appPath, "utf8");
+  const coordinatesChanged = /^[ \t]*window\.dispatchEvent\(new Event\("basemap-coordinates-changed"\)\); \/\/ full-pwa only\n/gm;
+  if ((app.match(coordinatesChanged) || []).length !== 3) {
+    throw new Error("Unexpected full-only coordinate-change hooks");
+  }
+  writeFileSync(appPath, app.replace(coordinatesChanged, ""));
   // The full build's address-search and hazard-tile code is copied
   // verbatim and only gated at runtime, so its endpoint strings would
   // otherwise ship in the published artifact. Neutralize them in the
@@ -369,7 +384,7 @@ function prepareSheltersOnlyShell(outDir) {
       .replaceAll("geocode.csis.u-tokyo.ac.jp", "geocoding-disabled.invalid")
       .replaceAll("https://disaportaldata.gsi.go.jp", "about:invalid#hazard-tiles-disabled")
       .replaceAll("disaportaldata.gsi.go.jp", "hazard-tiles-disabled.invalid");
-    if (/geocode[.]csis|disaportaldata/.test(neutralized)) {
+    if (/geocode[.]csis|disaportaldata|cyberjapandata|basemap/.test(neutralized)) {
       throw new Error(`Excluded service endpoint remains in shelters-only ${name}`);
     }
     writeFileSync(file, neutralized);

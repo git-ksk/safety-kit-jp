@@ -138,8 +138,9 @@ test("basemap slice 1: shelters-only build excludes the basemap module", () => {
   // the real shelters-only artifact is checked in pwa.test.mjs.
   assert.match(build, /rmSync\(join\(outDir, "basemap-ui\.js"\), \{ force: true \}\)/);
   const marked = html.match(/<!-- full-pwa:start -->[\s\S]*?<!-- full-pwa:end -->/g) || [];
-  assert.equal(marked.length, 5);
+  assert.equal(marked.length, 6);
   assert.ok(marked.some((s) => s.includes('id="basemap-show"')));
+  assert.ok(marked.some((s) => s.includes('href="basemap.css"')));
   assert.doesNotMatch(html.replace(/<!-- full-pwa:start -->[\s\S]*?<!-- full-pwa:end -->/g, "")
     .replace(/https:\/\/cyberjapandata\.gsi\.go\.jp/, ""), /basemap/);
   const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
@@ -407,9 +408,18 @@ test("basemap slice 4: UI wiring is explicit-action only and dev-only", () => {
   assert.match(ui, /session\.showView\(tiles\)/);
   assert.match(ui, /session\.close\(\)/);
   assert.match(ui, /session\.retry\(tile\)/);
-  assert.doesNotMatch(ui, /setInterval|setTimeout|addEventListener\("load"|requestIdleCallback/);
-  assert.match(ui, /credentials: "omit"/);
-  assert.match(ui, /cache: "no-store"/);
+  assert.match(ui, /createImageBitmap\(blob\)/);
+  assert.match(readFileSync(new URL("../public/basemap.css", import.meta.url), "utf8"),
+    /\.basemap-view\[hidden\] \{ display: none; \}/);
+  assert.doesNotMatch(ui, /setInterval|addEventListener\("load"|requestIdleCallback/);
+  assert.deepEqual([...ui.matchAll(/setTimeout\([^\n]+/g)].map((m) => m[0].split(";")[0]),
+    ["setTimeout(abort, TILE_TIMEOUT_MS)"]);
+  for (const option of [
+    'credentials: "omit"', 'cache: "no-store"', 'referrerPolicy: "no-referrer"',
+    'redirect: "error"', 'mode: "cors"',
+  ]) assert.ok(ui.includes(option), option);
+  assert.match(ui, /parseCoordinateInput\(request\.lat, request\.lon\)/);
+  assert.match(ui, /readBoundedResponseBytes\(response, MAX_BASEMAP_TILE_BYTES\)/);
   // Pre-action explanation and attribution are in the marked UI.
   assert.match(html, /位置が推定でき、送信先には通信元IPアドレス等も伝わります/);
   assert.match(html, /国土地理院（地理院タイル）/);
