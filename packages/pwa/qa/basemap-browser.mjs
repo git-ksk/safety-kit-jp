@@ -7,7 +7,10 @@
  * local 256x256 PNG mock, so no request ever leaves the machine. It
  * checks that nothing is fetched before the explicit button, Leaflet
  * really renders the fetched tiles and on-device pins, a failed tile
- * stays an explicit hole, and closing clears the map. Optional QA:
+ * stays an explicit hole, closing clears the map, the map can be
+ * opened and closed by keyboard alone, and an all-tiles failure is
+ * reported as a failure (never as a shown map) with the list/diagram
+ * fallback named. Optional QA:
  * not part of `npm test`, adds no dependency, and does not replace
  * iOS Simulator / iPhone acceptance or public-release approval.
  *
@@ -318,10 +321,96 @@ try {
   assert.equal(state.viewHidden, true);
   assert.equal(state.leaflet, false, "closing tears the Leaflet map down");
   assert.equal(state.pins.length, 0);
+  console.log("4. close clears the map");
+
+  // Keyboard alone: real Tab presses must reach the native show/close
+  // buttons (with the pre-send disclosure described), and Enter must
+  // open and close the map. The results list stays in the document as
+  // the text alternative throughout.
+  const pressKey = async (key, code, windowsVirtualKeyCode) => {
+    const text = key === "Enter" ? "\r" : undefined;
+    for (const type of ["keyDown", "keyUp"]) {
+      await page("Input.dispatchKeyEvent",
+        { type, key, code, windowsVirtualKeyCode, ...(text ? { text, unmodifiedText: text } : {}) });
+    }
+  };
+  const tabUntil = async (id) => {
+    for (let i = 0; i < 200; i += 1) {
+      const active = await evaluate(`document.activeElement?.id || ""`);
+      if (active === id) return;
+      await pressKey("Tab", "Tab", 9);
+    }
+    throw new Error(`Tab never reached #${id}`);
+  };
+  const described = await evaluate(`({
+    describedBy: document.getElementById("basemap-show").getAttribute("aria-describedby"),
+    statusRole: document.getElementById("basemap-status").getAttribute("role"),
+    listPresent: !!document.getElementById("results"),
+  })`);
+  assert.equal(described.describedBy, "basemap-disclosure");
+  assert.equal(described.statusRole, "status");
+  assert.equal(described.listPresent, true, "results list remains as text alternative");
+  // Closing focuses the show button; blur first so Tab really walks
+  // the page instead of finding it already focused.
+  await evaluate(`document.activeElement?.blur()`);
+  await tabUntil("basemap-show");
+  assert.equal(await evaluate(`document.activeElement?.id`), "basemap-show");
+  await new Promise((done) => setTimeout(done, 2100));
+  const startsBeforeKeyboard = (await snapshot()).starts;
+  await pressKey("Enter", "Enter", 13);
+  // The tile that failed during the pan keeps its failure history, so
+  // reopening may legitimately report a partial map instead of a full
+  // one; either status proves Enter opened it.
+  await waitFor("keyboard-opened Leaflet map", `(() => {
+    const view = document.getElementById("basemap-view");
+    const status = document.getElementById("basemap-status").textContent;
+    return !view.hidden && view.classList.contains("leaflet-container") &&
+      view.querySelectorAll("img.leaflet-image-layer").length > 0 &&
+      (status.includes("表示しています") ||
+        status.includes("一部を取得できませんでした"));
+  })()`);
+  state = await snapshot();
+  assert.ok(state.starts > startsBeforeKeyboard, "Enter on show fetched tiles");
+  await tabUntil("basemap-close");
+  await pressKey("Enter", "Enter", 13);
+  state = await snapshot();
+  assert.equal(state.viewHidden, true, "Enter on close hides the map");
+  assert.equal(state.leaflet, false);
+  console.log("5. keyboard-only Tab/Enter opens and closes; list alternative present");
+
+  // Every tile fails (communication cut): the status must report the
+  // failure and name the list/diagram fallback, never claim the map
+  // is shown, and no overlay may be fabricated for missing tiles.
+  await new Promise((done) => setTimeout(done, 2100));
+  const startsBeforeFailure = state.starts;
+  await evaluate(`(() => {
+    window.__qaTiles.failNext = 99;
+    document.getElementById("basemap-show").click();
+  })()`);
+  await waitFor("all-tiles failure status", `
+    document.getElementById("basemap-status").textContent
+      .includes("背景地図を取得できませんでした")`);
+  state = await snapshot();
+  assert.equal(state.overlays, 0, "no fabricated overlay when every tile fails");
+  // A tile with retained failure history is shown missing without a
+  // new start, so holes may exceed this view's starts by that count.
+  assert.ok(state.missing.length >= state.starts - startsBeforeFailure &&
+    state.missing.length > 0,
+    "every failed tile stays an explicit hole");
+  assert.ok(state.status.includes("一覧と模式図はそのまま使えます"),
+    "failure status names the list/diagram fallback");
+  assert.ok(!state.status.includes("表示しています"),
+    "failure is never reported as a shown map");
+  await evaluate(`(() => {
+    window.__qaTiles.failNext = 0;
+    document.getElementById("basemap-close").click();
+  })()`);
+  console.log("6. all-tiles failure: explicit holes, fallback named, no success claim");
+
   const external = networkUrls.filter((url) =>
     !url.startsWith(origin) && !url.startsWith("blob:") && !url.startsWith("data:"));
   assert.deepEqual(external, [], "no network request left loopback");
-  console.log("4. close clears the map; zero non-loopback network requests");
+  console.log("7. zero non-loopback network requests");
   console.log("Dev basemap isolated-browser representative path passed.");
 } finally {
   try { ws?.close(); } catch { /* already closed */ }
