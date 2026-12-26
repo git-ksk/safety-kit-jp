@@ -886,17 +886,17 @@ try {
     assert.ok(t.external.every((url) => TILE.test(url)));
   });
 
-  await scenario("shelters-only has no map code/style/assets or external requests", async (t) => {
-    assert.equal(await t.show.count(), 0);
-    assert.equal(await t.page.locator('link[href="basemap.css"]').count(), 0);
+  await scenario("shelters-only has basemap assets, minimal CSP, and no pre-action external requests", async (t) => {
+    assert.equal(await t.show.count(), 1);
+    assert.equal(await t.page.locator('link[href="basemap.css"]').count(), 1);
     const csp = await t.page.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute("content");
-    assert.match(csp, /connect-src 'self'; img-src 'self' data:;/);
-    assert.doesNotMatch(csp, /blob:|cyberjapandata/);
+    assert.match(csp, /connect-src 'self' https:\/\/cyberjapandata\.gsi\.go\.jp; img-src 'self' data: blob:;/);
+    assert.doesNotMatch(csp, /geocode\.csis|disaportaldata/);
     const statuses = await t.page.evaluate(() => Promise.all(
       ["basemap.js", "basemap-ui.js", "basemap.css", "vendor/leaflet-1.9.4/leaflet.js"]
         .map((file) => fetch(file).then((response) => response.status)),
     ));
-    assert.deepEqual(statuses, [404, 404, 404, 404]);
+    assert.deepEqual(statuses, [200, 200, 200, 200]);
     assert.deepEqual(t.external, []);
   }, { profile: "limited" });
 

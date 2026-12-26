@@ -14,8 +14,8 @@ test("Q-09 slice 1: full PWA CSP allows only self plus the three disclosed dev s
   const connect = csp.match(/connect-src ([^;]*)/)?.[1] ?? "";
   assert.deepEqual(connect.split(" ").sort(), [
     "'self'",
-    // Development-only basemap tiles (slice 4); the published
-    // shelters-only CSP stays connect-src 'self' (pwa.test.mjs).
+    // Basemap tiles; the published shelters-only CSP allows this
+    // host only, without address/hazard hosts (pwa.test.mjs).
     "https://cyberjapandata.gsi.go.jp",
     "https://disaportaldata.gsi.go.jp",
     "https://geocode.csis.u-tokyo.ac.jp",

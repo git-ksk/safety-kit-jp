@@ -46,7 +46,7 @@ def site(root):
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("Invalid deployment revision in QA tree")
     html = (root / "app/index.html").read_text()
-    if 'data-profile="shelters-only"' not in html or "connect-src 'self'" not in html:
+    if 'data-profile="shelters-only"' not in html or "connect-src 'self' https://cyberjapandata.gsi.go.jp; img-src 'self' data: blob:" not in html:
         raise ValueError("QA needs a same-origin shelters-only build")
     manifest = json.loads((root / "app/manifest.webmanifest").read_text())
     if manifest["display"] != "standalone" or manifest["short_name"] != "避難場所検索":

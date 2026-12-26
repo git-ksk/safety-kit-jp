@@ -1,6 +1,6 @@
 /**
- * Development-only basemap wiring. The shelters-only build strips
- * this module, styling, controls and coordinate-change notifications.
+ * Basemap wiring, shared by the full build and the published
+ * shelters-only build (address/hazard/pet UI stays excluded there).
  * Only the explicit display/retry/pan/zoom buttons can start a tile
  * request, always through the bounded session (per-view, concurrency,
  * session and view-interval caps). Leaflet only places tiles that

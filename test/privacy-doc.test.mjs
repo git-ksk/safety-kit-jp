@@ -19,7 +19,7 @@ test("PRIVACY.md names every outbound route", () => {
     "地震取得",
     "住所ジオコーディング",
     "ハザード判定",
-    "背景地図（開発版PWAのみ",
+    "背景地図（PWA、",
     "標高取得",
     "地震ハザード確率",
     "watcher のポーリング",
@@ -107,14 +107,14 @@ test("direct process.env references in package TS entry directories match the th
   }
 });
 
-test("development basemap's new explicit browsing controls are disclosed without broadening the public profile", () => {
-  const route = privacy.split("\n").find((line) => line.startsWith("| 背景地図（開発版PWAのみ"));
+test("public basemap explicit browsing controls and sole external route are disclosed", () => {
+  const route = privacy.split("\n").find((line) => line.startsWith("| 背景地図（PWA、"));
   assert.ok(route);
   assert.match(route, /表示・移動・拡大縮小・入力座標へ戻る・失敗タイルの再取得/);
   assert.match(route, /ズーム12〜18/);
   assert.match(route, /操作した表示範囲付近のおおよその位置/);
   assert.match(route, /通信元IPアドレス/);
   assert.match(route, /正確な緯度・経度、住所、検索結果/);
-  assert.match(route, /公開用の避難所検索限定PWAにはこの機能と通信経路はありません/);
+  assert.match(route, /公開用の避難所検索限定PWAでも明示操作時だけこの通信経路を使います/);
   assert.match(readme, /背景地図（明示表示・移動・拡大縮小・入力座標へ戻る・失敗時の明示再取得、ズーム12〜18）/);
 });

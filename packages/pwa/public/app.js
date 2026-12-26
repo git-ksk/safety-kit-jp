@@ -340,6 +340,9 @@ function invalidateGeocodeCandidates() {
 }
 
 function setStatus(el, text, isError = false) {
+  // Optional-feature status elements (e.g. hazard) are absent from
+  // the shelters-only shell; clearing them must not throw.
+  if (!el) return;
   el.textContent = text;
   el.classList.toggle("error", isError);
 }
