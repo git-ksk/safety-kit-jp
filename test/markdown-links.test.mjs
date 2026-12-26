@@ -50,16 +50,12 @@ function headingSlugs(text) {
   const seen = new Map();
   let fence = null;
   let paragraph = [];
-  let frontMatter = null; // null: undecided, true: inside, false: done
-  for (const line of text.split(/\r?\n/)) {
-    if (frontMatter === null) {
-      frontMatter = line.trim() === "---";
-      if (frontMatter) continue;
-    }
-    else if (frontMatter) {
-      if (/^(---|\.\.\.)[ \t]*$/.test(line)) frontMatter = false;
-      continue;
-    }
+  const lines = text.split(/\r?\n/);
+  // A leading delimiter is front matter only when it has a closing delimiter.
+  const frontMatterEnd = /^---[ \t]*$/.test(lines[0])
+    ? lines.findIndex((line, i) => i > 0 && /^(---|\.\.\.)[ \t]*$/.test(line))
+    : -1;
+  for (const line of lines.slice(frontMatterEnd + 1)) {
     const marker = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
     if (fence !== null) {
       if (marker && marker[1][0] === fence[0] &&
@@ -76,7 +72,12 @@ function headingSlugs(text) {
     const setext = line.match(/^ {0,3}(?:=+|-+)[ \t]*$/);
     const heading = line.match(/^ {0,3}#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$/);
     if (!heading && !(setext && paragraph.length > 0)) {
-      paragraph = line.trim() === "" || /^[ \t]*(?:[#>|]|[-*+] |\d+[.)] )/.test(line)
+      // A standalone thematic break or indented code is not paragraph text.
+      // Indentation may continue a paragraph, but cannot start one here.
+      const thematicBreak = /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(line);
+      const indentedCode = paragraph.length === 0 && /^(?: {4}| {0,3}\t)/.test(line);
+      paragraph = thematicBreak || indentedCode || line.trim() === "" ||
+          /^[ \t]*(?:[#>|]|[-*+] |\d+[.)] )/.test(line)
         ? []
         : [...paragraph, line.trim()];
       continue;
@@ -85,7 +86,9 @@ function headingSlugs(text) {
       .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
       .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
       .replace(/`+([^`]*)`+/g, "$1")
-      .replace(/<[^>]+>/g, "");
+      .replace(/<[^>]+>/g, "")
+      // Strip simple underscore emphasis while preserving literal underscores.
+      .replace(/(^|[^\p{L}\p{N}_])(_{1,2})([^_\n]+?)\2(?=$|[^\p{L}\p{N}_])/gu, "$1$3");
     const base = rendered.toLowerCase().trim()
       .replace(/[^\p{L}\p{M}\p{N}\p{Pc} -]/gu, "")
       .replace(/ /g, "-");
@@ -360,4 +363,16 @@ test("docs: Markdown anchors also resolve to Setext headings", () => {
   assert.deepEqual(findBrokenLinks(entries, () => true), [
     "README.md: broken anchor #title-example",
   ]);
+});
+
+test("docs: Setext anchors respect thematic breaks, code and unclosed front matter", () => {
+  assert.deepEqual([...headingSlugs("# Top\n\n---\n見出し\n===")], ["top", "見出し"]);
+  assert.deepEqual([...headingSlugs("# Top\n\n    not a heading\n---\n## Next")], ["top", "next"]);
+  assert.deepEqual([...headingSlugs("---\n# Top\n\nNext\n===")], ["top", "next"]);
+  assert.deepEqual([...headingSlugs("# Top\n\n* * *\nNext\n===")], ["top", "next"]);
+});
+
+test("docs: simple emphasis and duplicate suffix collisions in heading anchors", () => {
+  assert.deepEqual([...headingSlugs("## _注意事項_\n## __強調__\n## raw_name\n## A\n## A-1\n## A\n## A")],
+    ["注意事項", "強調", "raw_name", "a", "a-1", "a-2", "a-3"]);
 });
