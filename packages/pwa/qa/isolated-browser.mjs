@@ -45,9 +45,20 @@ const MIME = {
 };
 const requestedPaths = [];
 let serverOnline = true;
+const serviceWorkerSource = readFileSync(join(distDir, "service-worker.js"), "utf8");
 const sourceShellName = /const SHELL_CACHE = "(safety-kit-(?:jp|shelters)-shell-v[0-9]+)";/u.exec(
-  readFileSync(join(distDir, "service-worker.js"), "utf8"))?.[1];
+  serviceWorkerSource)?.[1];
 assert.ok(sourceShellName, "built shell identity missing");
+// Derive the expected shell size from the built worker itself: the
+// public shell gained the basemap assets, so a hard-coded count would
+// fail (or, worse, pass against a stale build) after every shell change.
+const shellFilesBlock = /const SHELL_FILES = \[([\s\S]*?)\];/u.exec(serviceWorkerSource)?.[1];
+const shellFileCount = shellFilesBlock
+  ? [...shellFilesBlock.matchAll(/"([^"]+)"/gu)].length
+  : 0;
+assert.ok(shellFileCount > 0, "built shell file list missing");
+const shellCompleteText = `保存を確認しました（${shellFileCount}/${shellFileCount}ファイル）`;
+const shellEmptyText = `不完全です（0/${shellFileCount}ファイル）`;
 const nextShellName = sourceShellName + "-qa-update";
 let serveNextShell = false;
 const server = createServer((req, res) => {
@@ -255,13 +266,14 @@ try {
   await navigate();
   await waitFor("service worker control", `navigator.serviceWorker.controller !== null`);
   await waitFor("complete shell", `document.getElementById("offline-shell-status")
-    ?.textContent.includes("保存を確認しました（9/9ファイル）")`);
+    ?.textContent.includes(${JSON.stringify(shellCompleteText)})`);
   await selectKanagawaAndLoad();
   let snapshot = await cacheSnapshot();
-  assert.equal(snapshot.entries[snapshot.shellCache]?.length, 9, "shell cache should hold 9 files");
+  assert.equal(snapshot.entries[snapshot.shellCache]?.length, shellFileCount,
+    `shell cache should hold ${shellFileCount} files`);
   assert.ok(snapshot.entries[snapshot.dataCache]?.some((path) => path.includes("14")),
     "Kanagawa data should be saved");
-  console.log("1. initial save: shell 9/9 and Kanagawa data saved");
+  console.log(`1. initial save: shell ${shellFileCount}/${shellFileCount} and Kanagawa data saved`);
 
   await evaluate(`(async () => {
     const logic = await import("./logic.js");
@@ -271,7 +283,7 @@ try {
   await waitFor("data missing after eviction", `document.getElementById("offline-data-status")
     ?.textContent.includes("選択中の神奈川県は未保存")`);
   let status = await statusText();
-  assert.match(status.shell, /保存を確認しました（9\/9ファイル）/);
+  assert.ok(status.shell.includes(shellCompleteText), status.shell);
   assert.match(status.data, /未保存・確認不能の県はオフラインで検索できるとは限りません/);
   await selectKanagawaAndLoad();
   console.log("2. data-cache loss: shell preserved, missing shown honestly, re-save recovered");
@@ -302,7 +314,7 @@ try {
   await navigate();
   await waitFor("missing shell disclosed without unregister", `(async () =>
     !!(await navigator.serviceWorker.getRegistration())?.active &&
-    document.getElementById("offline-shell-status")?.textContent.includes("不完全です（0/9ファイル）")
+    document.getElementById("offline-shell-status")?.textContent.includes(${JSON.stringify(shellEmptyText)})
   )()`);
   status = await statusText();
   assert.match(status.data, /選択中の神奈川県は保存済み/);
@@ -325,16 +337,16 @@ try {
         registration.active !== navigator.serviceWorker.controller ||
         window.__qaOldWorker === navigator.serviceWorker.controller ||
         await caches.has(${JSON.stringify(sourceShellName)}) || !await caches.has(newName)) return false;
-    return (await (await caches.open(newName)).keys()).length === 9;
+    return (await (await caches.open(newName)).keys()).length === ${shellFileCount};
   })()`);
   await navigate();
   await waitFor("new shell ready", `document.getElementById("offline-shell-status")
-    ?.textContent.includes("保存を確認しました（9/9ファイル）")`);
+    ?.textContent.includes(${JSON.stringify(shellCompleteText)})`);
   snapshot = await cacheSnapshot();
   assert.equal(snapshot.shellCache, nextShellName);
-  assert.equal(snapshot.entries[snapshot.shellCache]?.length, 9);
+  assert.equal(snapshot.entries[snapshot.shellCache]?.length, shellFileCount);
   assert.ok(snapshot.entries[snapshot.dataCache]?.some((path) => path.includes("14")));
-  console.log("5. distinct shell update: new Worker and 9/9 files, saved data preserved");
+  console.log(`5. distinct shell update: new Worker and ${shellFileCount}/${shellFileCount} files, saved data preserved`);
 
   const lastDoc = await evaluate("window.__qaPreviousDocument = true; performance.timeOrigin");
   serverOnline = false;
@@ -350,7 +362,7 @@ try {
     performance.timeOrigin !== ${JSON.stringify(lastDoc)} && navigator.onLine === false &&
     performance.getEntriesByType("navigation")[0]?.type === "reload" &&
     document.readyState === "complete" &&
-    document.getElementById("offline-shell-status")?.textContent.includes("9/9ファイル") &&
+    document.getElementById("offline-shell-status")?.textContent.includes("${shellFileCount}/${shellFileCount}ファイル") &&
     document.getElementById("offline-data-status")?.textContent.includes("選択中の神奈川県は保存済み")`);
   await page("Network.emulateNetworkConditions", {
     offline: false,
