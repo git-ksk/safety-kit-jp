@@ -311,3 +311,12 @@ test("docs: quickstart is the shortest offline path in README and docs (Q-11 sli
   assert.ok(!pre.includes("npm test\n"), "docs quickstart must not run the full test suite first");
   assert.ok(pre.includes("node --version"), "docs quickstart must check Node version");
 });
+
+test("docs: basemap Leaflet description matches the dev renderer", () => {
+  for (const rel of ["README.md", "packages/pwa/README.md"]) {
+    const text = readFileSync(join(docsDir, "..", rel), "utf8");
+    assert.ok(!text.includes("格子表示ではまだ使いません"), `${rel}: stale Leaflet claim`);
+    assert.ok(text.includes("取得・PNG検証済み"), `${rel}: missing verified-tile placement`);
+    assert.ok(text.includes("格子表示へ切り戻します"), `${rel}: missing grid fallback`);
+  }
+});
