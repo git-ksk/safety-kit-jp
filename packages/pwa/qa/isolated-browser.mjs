@@ -13,10 +13,11 @@
  *   node packages/pwa/qa/isolated-browser.mjs [--chrome <path>] [--dist <dir>]
  */
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, extname, join, resolve, sep } from "node:path";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 
 const qaDir = dirname(fileURLToPath(import.meta.url));
@@ -43,20 +44,39 @@ const MIME = {
   ".svg": "image/svg+xml",
   ".webmanifest": "application/manifest+json; charset=utf-8",
 };
-const requestedPaths = [];
 let serverOnline = true;
-const serviceWorkerSource = readFileSync(join(distDir, "service-worker.js"), "utf8");
-const sourceShellName = /const SHELL_CACHE = "(safety-kit-(?:jp|shelters)-shell-v[0-9]+)";/u.exec(
-  serviceWorkerSource)?.[1];
-assert.ok(sourceShellName, "built shell identity missing");
-// Derive the expected shell size from the built worker itself: the
-// public shell gained the basemap assets, so a hard-coded count would
-// fail (or, worse, pass against a stale build) after every shell change.
-const shellFilesBlock = /const SHELL_FILES = \[([\s\S]*?)\];/u.exec(serviceWorkerSource)?.[1];
-const shellFileCount = shellFilesBlock
-  ? [...shellFilesBlock.matchAll(/"([^"]+)"/gu)].length
-  : 0;
-assert.ok(shellFileCount > 0, "built shell file list missing");
+// Rebuild the current checkout's public profile independently of --dist.
+// A self-consistent but stale v87 artifact must not authorize current QA.
+const freshRoot = mkdtempSync(join(tmpdir(), "skj-q03-fresh-"));
+let sourceShellName;
+let shellFiles;
+let serviceWorkerSource;
+try {
+  const fresh = join(freshRoot, "dist");
+  execFileSync(process.execPath, [join(packageDir, "scripts/build.mjs"), "--shelters-only", "--out", fresh],
+    { stdio: "pipe" });
+  const expectedWorker = readFileSync(join(fresh, "service-worker.js"), "utf8");
+  serviceWorkerSource = readFileSync(join(distDir, "service-worker.js"), "utf8");
+  assert.ok(serviceWorkerSource === expectedWorker,
+    "supplied distribution differs from current shelters-only service worker");
+  sourceShellName = /const SHELL_CACHE = "(safety-kit-shelters-shell-v[0-9]+)";/u.exec(expectedWorker)?.[1];
+  assert.ok(sourceShellName, "current shelters-only shell identity missing");
+  assert.match(readFileSync(join(fresh, "index.html"), "utf8"), /data-profile="shelters-only"/u);
+  const shellFilesBlock = /const SHELL_FILES = \[([\s\S]*?)\];/u.exec(expectedWorker)?.[1];
+  shellFiles = shellFilesBlock ? [...shellFilesBlock.matchAll(/"([^"]+)"/gu)].map((m) => m[1]) : [];
+  assert.ok(shellFiles.length > 0, "current shell file list missing");
+  assert.equal(new Set(shellFiles).size, shellFiles.length, "duplicate shell file");
+  for (const file of shellFiles) {
+    assert.ok(file === "./" || (/^[A-Za-z0-9_.\/-]+$/u.test(file) &&
+      file.split("/").every((part) => part && part !== "." && part !== "..")), "invalid shell path");
+    const relative = file === "./" ? "index.html" : file;
+    assert.ok(readFileSync(join(distDir, relative)).equals(readFileSync(join(fresh, relative))),
+      "supplied shell asset differs from current shelters-only build: " + file);
+  }
+} finally {
+  rmSync(freshRoot, { recursive: true, force: true });
+}
+const shellFileCount = shellFiles.length;
 const shellCompleteText = `保存を確認しました（${shellFileCount}/${shellFileCount}ファイル）`;
 const shellEmptyText = `不完全です（0/${shellFileCount}ファイル）`;
 const nextShellName = sourceShellName + "-qa-update";
@@ -68,7 +88,6 @@ const server = createServer((req, res) => {
   }
   try {
     const url = new URL(req.url, "http://127.0.0.1");
-    requestedPaths.push(url.pathname);
     const relative = decodeURIComponent(url.pathname).replace(/^\/+/, "") || "index.html";
     const file = resolve(distDir, relative);
     if (file !== distDir && !file.startsWith(distDir + sep)) throw new Error("outside dist");
@@ -89,6 +108,8 @@ const server = createServer((req, res) => {
 });
 await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
 const origin = `http://127.0.0.1:${server.address().port}`;
+const expectedShellUrls = shellFiles.map((file) => new URL(file, origin + "/").href).sort();
+assert.equal(new Set(expectedShellUrls).size, shellFileCount, "duplicate shell URL");
 const profileDir = mkdtempSync(join(qaDir, ".isolated-browser-"));
 let chrome;
 let ws;
@@ -114,6 +135,7 @@ try {
     "--disable-gpu",
     "--disable-background-networking",
     "--no-proxy-server",
+    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
     "--no-first-run",
     "--no-default-browser-check",
     "--remote-debugging-port=0",
@@ -155,6 +177,9 @@ try {
   });
   let nextId = 1;
   const pending = new Map();
+  const networkRequests = [];
+  const workerSessions = new Set();
+  const workerSetupErrors = [];
   const rejectPending = () => {
     for (const { timer, reject } of pending.values()) {
       clearTimeout(timer);
@@ -166,6 +191,21 @@ try {
   ws.addEventListener("error", rejectPending);
   ws.addEventListener("message", (event) => {
     const message = JSON.parse(event.data);
+    if (message.method === "Network.requestWillBeSent" && /^https?:/u.test(message.params.request.url)) {
+      networkRequests.push({ url: message.params.request.url, sessionId: message.sessionId });
+    }
+    if (message.method === "Target.attachedToTarget" &&
+        message.params.targetInfo.type === "service_worker") {
+      const id = message.params.sessionId;
+      workerSessions.add(id);
+      // Attach before worker execution so install network requests are observable.
+      void (async () => {
+        try { await send("Network.enable", {}, id); }
+        catch (error) { workerSetupErrors.push(error.message); }
+        try { await send("Runtime.runIfWaitingForDebugger", {}, id); }
+        catch (error) { workerSetupErrors.push(error.message); }
+      })();
+    }
     if (!message.id || !pending.has(message.id)) return;
     const { resolve: done, reject, timer } = pending.get(message.id);
     pending.delete(message.id);
@@ -190,6 +230,8 @@ try {
       reject(error);
     }
   });
+  await send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true,
+    filter: [{ type: "service_worker" }, { exclude: true }] });
   const { targetId } = await send("Target.createTarget", { url: "about:blank" });
   const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
   const page = (method, params) => send(method, params, sessionId);
@@ -238,10 +280,16 @@ try {
     const entries = {};
     for (const name of names) {
       const cache = await caches.open(name);
-      entries[name] = (await cache.keys()).map((request) => new URL(request.url).pathname).sort();
+      entries[name] = (await cache.keys()).map((request) => request.url).sort();
     }
-    return { shellCache: logic.SHELL_CACHE, dataCache: logic.DATA_CACHE, names: names.sort(), entries };
+    return { shellCache: logic.SHELL_CACHE, dataCache: logic.DATA_CACHE, names: names.sort(), entries,
+      kanagawaUrl: new URL(logic.savedPrefectureBundlePath("14"), location.href).href };
+
   })()`);
+  const assertExactShell = (snapshot) => assert.deepEqual(snapshot.entries[snapshot.shellCache],
+    expectedShellUrls, "shell cache must contain the exact current shell URLs");
+  const assertKanagawaKey = (snapshot) => assert.ok(snapshot.entries[snapshot.dataCache]?.includes(snapshot.kanagawaUrl),
+    "validated Kanagawa bundle key should remain saved");
   const navigate = async () => {
     await evaluate("window.__qaPreviousDocument = true");
     const { errorText, loaderId } = await page("Page.navigate", { url: `${origin}/` });
@@ -269,10 +317,33 @@ try {
     ?.textContent.includes(${JSON.stringify(shellCompleteText)})`);
   await selectKanagawaAndLoad();
   let snapshot = await cacheSnapshot();
-  assert.equal(snapshot.entries[snapshot.shellCache]?.length, shellFileCount,
-    `shell cache should hold ${shellFileCount} files`);
-  assert.ok(snapshot.entries[snapshot.dataCache]?.some((path) => path.includes("14")),
-    "Kanagawa data should be saved");
+  assertExactShell(snapshot);
+  assertKanagawaKey(snapshot);
+  // Negative control: substitute a different URL without changing the count.
+  // Restore both entries before continuing the representative scenarios.
+  await evaluate(`(async () => {
+    const { SHELL_CACHE } = await import("./logic.js");
+    const cache = await caches.open(SHELL_CACHE);
+    const victim = ${JSON.stringify(expectedShellUrls[0])};
+    const wrong = ${JSON.stringify(origin + "/qa-wrong-shell-key")};
+    const response = await cache.match(victim);
+    if (!response) throw new Error("negative control victim missing");
+    window.__qaVictim = { victim, wrong, response: response.clone() };
+    await cache.put(wrong, response);
+    if (!await cache.delete(victim)) throw new Error("negative control cache delete failed");
+  })()`);
+  const wrongKeys = await cacheSnapshot();
+  assert.equal(wrongKeys.entries[wrongKeys.shellCache].length, shellFileCount);
+  assert.throws(() => assertExactShell(wrongKeys), /exact current shell URLs/u);
+  await evaluate(`(async () => {
+    const { SHELL_CACHE } = await import("./logic.js");
+    const cache = await caches.open(SHELL_CACHE);
+    await cache.put(window.__qaVictim.victim, window.__qaVictim.response);
+    if (!await cache.delete(window.__qaVictim.wrong)) throw new Error("negative control restoration failed");
+    delete window.__qaVictim;
+  })()`);
+  assertExactShell(await cacheSnapshot());
+  console.log("negative control: equal-size wrong shell key rejected, original key restored");
   console.log(`1. initial save: shell ${shellFileCount}/${shellFileCount} and Kanagawa data saved`);
 
   await evaluate(`(async () => {
@@ -284,6 +355,7 @@ try {
     ?.textContent.includes("選択中の神奈川県は未保存")`);
   let status = await statusText();
   assert.ok(status.shell.includes(shellCompleteText), status.shell);
+  assertExactShell(await cacheSnapshot());
   assert.match(status.data, /未保存・確認不能の県はオフラインで検索できるとは限りません/);
   await selectKanagawaAndLoad();
   console.log("2. data-cache loss: shell preserved, missing shown honestly, re-save recovered");
@@ -303,9 +375,9 @@ try {
   status = await statusText();
   assert.match(status.data, /選択中の神奈川県は保存済み/);
   snapshot = await cacheSnapshot();
-  assert.ok(snapshot.entries[snapshot.dataCache]?.some((path) => path.includes("14")),
-    "write failure must preserve previously saved Kanagawa data");
-  console.log("3. write failure: failure disclosed and previous saved data preserved");
+  assertKanagawaKey(snapshot);
+  assertExactShell(snapshot);
+  console.log("3. write failure: failure disclosed and saved prefecture key/status retained");
 
   await evaluate(`(async () => {
     const logic = await import("./logic.js");
@@ -318,7 +390,10 @@ try {
   )()`);
   status = await statusText();
   assert.match(status.data, /選択中の神奈川県は保存済み/);
-  console.log("4. shell-cache loss: incomplete shown, active registration and saved data retained");
+  snapshot = await cacheSnapshot();
+  assert.ok(!snapshot.names.includes(sourceShellName), "missing shell must not be silently recreated");
+  assertKanagawaKey(snapshot);
+  console.log("4. shell-cache loss: incomplete shown, active registration and saved prefecture key/status retained");
 
   // Same-script registration cannot refill an evicted shell. Push a
   // distinct shell generation only in this isolated fixture and let
@@ -337,16 +412,17 @@ try {
         registration.active !== navigator.serviceWorker.controller ||
         window.__qaOldWorker === navigator.serviceWorker.controller ||
         await caches.has(${JSON.stringify(sourceShellName)}) || !await caches.has(newName)) return false;
-    return (await (await caches.open(newName)).keys()).length === ${shellFileCount};
+    const urls = (await (await caches.open(newName)).keys()).map((request) => request.url).sort();
+    return JSON.stringify(urls) === JSON.stringify(${JSON.stringify(expectedShellUrls)});
   })()`);
   await navigate();
   await waitFor("new shell ready", `document.getElementById("offline-shell-status")
     ?.textContent.includes(${JSON.stringify(shellCompleteText)})`);
   snapshot = await cacheSnapshot();
   assert.equal(snapshot.shellCache, nextShellName);
-  assert.equal(snapshot.entries[snapshot.shellCache]?.length, shellFileCount);
-  assert.ok(snapshot.entries[snapshot.dataCache]?.some((path) => path.includes("14")));
-  console.log(`5. distinct shell update: new Worker and ${shellFileCount}/${shellFileCount} files, saved data preserved`);
+  assertExactShell(snapshot);
+  assertKanagawaKey(snapshot);
+  console.log(`5. distinct shell update: new Worker with exact ${shellFileCount} shell URLs, saved prefecture key/status retained`);
 
   const lastDoc = await evaluate("window.__qaPreviousDocument = true; performance.timeOrigin");
   serverOnline = false;
@@ -370,9 +446,18 @@ try {
     downloadThroughput: -1,
     uploadThroughput: -1,
   });
-  assert.ok(requestedPaths.every((path) => path.startsWith("/")),
-    "QA server should only receive loopback paths");
-  console.log("6. fresh offline reload: shell and saved prefecture remain available with the origin blocked");
+  snapshot = await cacheSnapshot();
+  assertExactShell(snapshot);
+  assertKanagawaKey(snapshot);
+  assert.deepEqual(workerSetupErrors, [], "service-worker network monitoring failed");
+  assert.ok(workerSessions.size >= 2, "old and new service workers must be attached for network monitoring");
+  assert.ok(networkRequests.some((request) => request.sessionId === sessionId), "no page request observed");
+  assert.ok(networkRequests.some((request) => workerSessions.has(request.sessionId)),
+    "no service-worker request observed");
+  assert.ok(networkRequests.every((request) => new URL(request.url).origin === origin),
+    "page or service worker attempted a non-loopback HTTP(S) request");
+  console.log("6. fresh offline redisplay: exact shell and saved prefecture key/status with origin blocked");
+  console.log("network observation: page and service workers made no non-loopback HTTP(S) attempts");
   console.log("Q-03 isolated-browser representative path passed.");
 } finally {
   try { ws?.close(); } catch { /* already closed */ }
