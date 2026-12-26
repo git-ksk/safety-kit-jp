@@ -5,23 +5,22 @@ PWAの手動・ブラウザー試験でSimulatorを使う場合の後処理用�
 ## 手順
 
 1. 空き容量・CPU負荷・メモリを確認。端末タイプとランタイムの選択は `xcrun simctl list runtimes` と `xcrun simctl list devicetypes` の利用可能な識別子から明示する。旧端末の名前で再利用しない。
-2. Macの運用ルールどおり、Resource Guardの投入前チェックを通し、同時1件のPueue `heavy` へ。ジョブ開始直前にもGuardを通す。空き不足時に直接実行へ切り替えない。
+2. Macの運用ルール（`~/.local/share/resource-policy/PARALLELISM.md` を開始時に読み直す）どおり、`resource-submit simulator` で投入する（全体排他）。永続キューのため一意の `--request-id` を付け、返ったジョブIDを `pueue wait` で完了まで待つ。延期（exit 75）時は手動で再投入せず自動再開を待つ。空き不足時に直接実行へ切り替えない。旧 `resource-guard` + `pueue add` は使わない。
 3. 試験コマンドはランナーが渡す `SAFETY_KIT_QA_UDID` を明示して操作する。他の端末や、既存Safariデータには触れない。長時間処理をデタッチせず、試験ログ・スクリーンショット・再現データは `SAFETY_KIT_QA_EVIDENCE` または承認済みの証跡置き場へ出してから終了する。秘密をキュー履歴・ログに渡さない。
 
 ```bash
 df -h .
 uptime
 vm_stat | head -5
-"$HOME/.local/bin/resource-guard" check &&
-  /opt/homebrew/bin/pueue add --group heavy --label safety-kit-pwa-qa -- \
-    "$HOME/.local/bin/resource-guard" run -- /usr/bin/python3 \
+"$HOME/.local/bin/resource-submit" simulator --label safety-kit-pwa-qa \
+    --request-id "skj-pwa-qa-$(date +%s)" -- /usr/bin/python3 \
     packages/pwa/qa/run_simulator.py \
     --device-type com.apple.CoreSimulator.SimDeviceType.iPhone-17e \
     --runtime com.apple.CoreSimulator.SimRuntime.iOS-26-5 -- \
     /bin/sh -c 'xcrun simctl openurl "$SAFETY_KIT_QA_UDID" http://127.0.0.1:8080/'
 ```
 
-上のURLは起動済みのローカルPWAサーバーの例。動作確認のログや追加のスクリーンショットが必要なら、Safariを開くだけで終了せず、実際の試験コマンドの中で保存する。結果は `pueue status --json` と `pueue log <job-id>` の実ジョブ結果で確認する。終了時は空き容量と対象UUIDの状態、残留プロセスを再確認する。
+上のURLは起動済みのローカルPWAサーバーの例。動作確認のログや追加のスクリーンショットが必要なら、Safariを開くだけで終了せず、実際の試験コマンドの中で保存する。結果は `pueue wait <job-id>` と `pueue log <job-id>` の実ジョブ結果で確認する（`resource-status` は読み取り専用の状態確認用で、実行許可ではない）。終了時は空き容量と対象UUIDの状態、残留プロセスを再確認する。
 
 ## 保持と復旧
 

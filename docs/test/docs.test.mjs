@@ -320,3 +320,10 @@ test("docs: basemap Leaflet description matches the dev renderer", () => {
     assert.ok(text.includes("格子表示へ切り戻します"), `${rel}: missing grid fallback`);
   }
 });
+
+test("docs: simulator QA uses resource-submit, not the retired guard path", () => {
+  const text = readFileSync(join(docsDir, "..", "packages/pwa/qa/README.md"), "utf8");
+  assert.ok(text.includes("resource-submit\" simulator"), "missing simulator submit");
+  assert.ok(!text.includes("resource-guard\" check"), "stale guard check");
+  assert.ok(!text.includes("pueue add --group heavy"), "stale direct pueue add");
+});
