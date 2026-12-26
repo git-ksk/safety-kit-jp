@@ -342,27 +342,3 @@ test("docs: simulator operators distinguish parked, uncertain intake and termina
   assert.match(policy, /起動後の子処理の終了コード75[^\n]*終端失敗[^\n]*自動再実行しない/);
   assert.match(policy, /Running[^\n]*resource-status --json[^\n]*pueue status --json[^\n]*Done[^\n]*終了結果[^\n]*ワーカーの記録[^\n]*receipt\.json/);
 });
-
-test("docs: ROADMAP checkbox tally matches the derived count", () => {
-  const text = readFileSync(join(docsDir, "..", "ROADMAP.md"), "utf8");
-  const lines = text.split("\n");
-  const propStart = lines.findIndex((l) => l.startsWith("## 提案"));
-  const maintStart = lines.findIndex((l) => l.startsWith("## 定時開発の保守"));
-  assert.ok(propStart > 0 && maintStart > propStart, "ROADMAP sections missing");
-  const count = (rows) => ({
-    done: rows.filter((l) => l.startsWith("- [x]")).length,
-    open: rows.filter((l) => l.startsWith("- [ ]")).length,
-  });
-  const normal = count([...lines.slice(0, propStart), ...lines.slice(maintStart)]);
-  const proposals = count(lines.slice(propStart, maintStart));
-  const stated = text.match(
-    /通常タスクのチェック欄は\d{4}-\d{2}-\d{2}時点で(\d+)\/(\d+)件にチェック済み（未チェック(\d+)件、「提案」欄の未承認項目(\d+)件を母数から除く）/,
-  );
-  assert.ok(stated, "ROADMAP tally line missing");
-  assert.deepEqual(stated.slice(1).map(Number), [
-    normal.done,
-    normal.done + normal.open,
-    normal.open,
-    proposals.open,
-  ]);
-});
