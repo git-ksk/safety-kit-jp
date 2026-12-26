@@ -925,6 +925,9 @@ test("shelters-only build includes only basemap and omits other excluded control
     assert.match(html, /外部送信は、明示ボタンで使う背景地図だけです/);
     assert.match(html, /出典：<a href="https:\/\/maps\.gsi\.go\.jp\/development\/ichiran\.html">国土地理院（地理院タイル）<\/a>/);
     assert.doesNotMatch(html, /地図を表示（開発版）|住所検索は入力した住所文字列|ハザード着色確認と背景地図/);
+    const publicBasemapUi = readFileSync(join(out, "basemap-ui.js"), "utf8");
+    assert.match(publicBasemapUi, /背景地図を表示しています。地図の見え方は安全性を示しません/);
+    assert.doesNotMatch(publicBasemapUi, /背景地図を表示しています（開発版）/);
     const csp = html.match(/Content-Security-Policy" content="([^"]*)"/)?.[1];
     assert.equal(csp,
       "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https://cyberjapandata.gsi.go.jp; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'none'");

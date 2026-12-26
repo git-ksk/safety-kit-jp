@@ -2,7 +2,7 @@
   "dependencies": {
     "@safety-kit-jp/data": "0.1.0"
   },
-  "description": "Offline-first PWA for safety-kit-jp: nearest designated evacuation sites/shelters from the bundled GSI dataset, searchable with no network after the chosen prefecture is cached on-device. Vanilla HTML/CSS/JS, no dependencies, no analytics. Exact coordinates never leave the device. The full development build has three explicit outbound functions: CSIS address search, GSI hazard tiles and GSI pale basemap tiles. The shelters-only build does not include those functions.",
+  "description": "Offline-first PWA for safety-kit-jp: nearest designated evacuation sites/shelters from the bundled GSI dataset, searchable with no network after the chosen prefecture is cached on-device. Vanilla HTML/CSS/JS with vendored Leaflet 1.9.4 for the basemap, no analytics. Exact coordinates and search results never leave the device; explicit basemap operation sends tile coordinates (approximate displayed area) to GSI. The full development build has three explicit outbound functions: CSIS address search, GSI hazard tiles and GSI pale basemap tiles. The shelters-only build includes only the basemap and excludes address search, hazard coloring and pet-accompaniment data.",
   "engines": {
     "node": ">=20"
   },

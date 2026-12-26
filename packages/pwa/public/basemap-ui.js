@@ -207,7 +207,7 @@ if (showButton && closeButton && status && view && retryBox && controls &&
   function updateTileStatus(request) {
     const shown = request.available?.size ?? 0;
     if (shown === request.total) {
-      status.textContent = "背景地図を表示しています（開発版）。地図の見え方は安全性を示しません。避難経路や開設状況は自治体の公式情報を確認してください。";
+      status.textContent = "背景地図を表示しています。地図の見え方は安全性を示しません。避難経路や開設状況は自治体の公式情報を確認してください。";
     } else {
       const outcome = shown === 0 ? "背景地図を取得できませんでした。" : "背景地図の一部を取得できませんでした。";
       const limit = request.limitReached ? "このページでの取得上限に達しました。" : "";
