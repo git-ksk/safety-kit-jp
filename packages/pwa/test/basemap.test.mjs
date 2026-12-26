@@ -760,3 +760,18 @@ test("basemap slice 11: Leaflet places fetched tiles only, interactions off", ()
   assert.match(ui, /renderGrid\(request, tiles, byKey, epoch\)/);
   assert.match(ui, /map\.remove\(\)/);
 });
+
+test("basemap slice 12: isolated-browser QA mocks tiles locally", () => {
+  const qa = readFileSync(new URL("../qa/basemap-browser.mjs", import.meta.url), "utf8");
+  const ui = readFileSync(new URL("../public/basemap-ui.js", import.meta.url), "utf8");
+  // Tile fetch is replaced in-page before any page script runs, and
+  // the QA asserts zero non-loopback network requests, so running it
+  // never contacts the tile provider.
+  assert.match(qa, /addScriptToEvaluateOnNewDocument/);
+  assert.match(qa, /cyberjapandata\.gsi\.go\.jp/);
+  assert.match(qa, /no network request left loopback/);
+  assert.match(qa, /no tile fetch before the explicit button/);
+  assert.match(qa, /leaflet-image-layer/);
+  // Closing removes Leaflet's leftover container classes too.
+  assert.match(ui, /name\.startsWith\("leaflet-"\)/);
+});

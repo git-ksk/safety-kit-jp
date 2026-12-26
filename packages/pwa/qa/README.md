@@ -51,3 +51,17 @@ node packages/pwa/qa/isolated-browser.mjs
 Chromeの場所が異なる場合は `--chrome <path>`、ビルド成果物が異なる場合は
 `--dist <dir>` を明示する。プロファイルは `packages/pwa/qa/` 配下に
 一時作成し、終了時に削除する。
+
+## 開発版背景地図の隔離ブラウザー代表経路
+
+実Chromeの使い捨てプロファイルで開発版（full）ビルドを開き、タイル取得を
+ページ内のローカルPNGモックへ差し替えて、明示ボタン前の取得0、Leafletによる
+タイル＋ピンの実描画、同時取得上限、失敗タイルの欠測表示、閉じた後の
+後片付け、loopback外への通信0を確認する。地理院タイルへは接続しない。
+通常の `npm test` には含めず、依存も追加しない。iOS Simulator・iPhone実機・
+公開承認の代替にはしない。
+
+```bash
+node packages/pwa/scripts/build.mjs
+node packages/pwa/qa/basemap-browser.mjs
+```

@@ -128,6 +128,12 @@ if (showButton && closeButton && status && view && retryBox && controls &&
       try { map.remove(); } catch { /* already gone; grid fallback clears the view */ }
       map = null;
     }
+    // Leaflet leaves its container classes behind on remove(); a
+    // leftover leaflet-container would restyle the grid fallback and
+    // misreport a closed map as still rendered.
+    for (const name of [...view.classList]) {
+      if (name.startsWith("leaflet-")) view.classList.remove(name);
+    }
     pinLayers = [];
   }
 
