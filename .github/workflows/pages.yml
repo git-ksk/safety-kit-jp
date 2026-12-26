@@ -12,9 +12,9 @@ name: GitHub Pages
 # the PWA. Switching the source back to
 # main /docs restores the old site (without /app/) as rollback.
 #
-# Only the shelters-only build is published: no address search, no
-# hazard tiles, no pet-accompaniment data, same-origin connections
-# only. The full PWA stays a local development build.
+# Only the shelters-only build is published: shelter search plus the
+# explicitly operated online basemap. No address search, hazard
+# tiles, or pet-accompaniment data. The full PWA stays local.
 on:
   push:
     branches: [main]
@@ -145,7 +145,12 @@ jobs:
           # The published app must be the isolated shelters-only shell,
           # with relative asset paths so it works under /app/.
           grep -q 'data-profile="shelters-only"' _site/app/index.html
-          grep -q "connect-src 'self'" _site/app/index.html
+          grep -q "connect-src 'self' https://cyberjapandata.gsi.go.jp; img-src 'self' data: blob:" _site/app/index.html
+          test -f _site/app/basemap.js
+          test -f _site/app/basemap-ui.js
+          test -f _site/app/basemap.css
+          test -f _site/app/vendor/leaflet-1.9.4/leaflet.js
+          test -f _site/app/vendor/leaflet-1.9.4/leaflet.css
           if grep -Eq "(href|src)=[\"']/" _site/app/index.html; then
             echo "::error::The app shell must use relative asset paths"
             exit 1
@@ -259,7 +264,7 @@ jobs:
             equal_bytes _site/app/data/manifest.json "$verify_dir/manifest.json" || return 1
             grep -q 'safety-kit-jp' "$verify_dir/root.html" || return 1
             grep -q 'data-profile="shelters-only"' "$verify_dir/app.html" || return 1
-            grep -q "connect-src 'self'" "$verify_dir/app.html" || return 1
+            grep -q "connect-src 'self' https://cyberjapandata.gsi.go.jp; img-src 'self' data: blob:" "$verify_dir/app.html" || return 1
             grep -q '出典' "$verify_dir/app.html" || return 1
             grep -q '取得日' "$verify_dir/app.html" || return 1
             grep -q '"retrievedAt"' "$verify_dir/manifest.json" || return 1

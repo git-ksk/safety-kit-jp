@@ -1,9 +1,8 @@
 /**
- * Development-only online basemap tile session (ROADMAP 2026-12-25).
+ * Online basemap tile session (ROADMAP 2026-12-25), shared by the
+ * full build and the published shelters-only build.
  *
- * This module is NOT part of the published shelters-only build: the
- * build deletes it there (see scripts/build.mjs) and no published UI
- * references it. It contains no DOM code and performs no fetch by
+ * It contains no DOM code and performs no fetch by
  * itself; the caller injects fetchTile(tile, signal) so tests use a
  * local mock and no tile is ever requested implicitly.
  *

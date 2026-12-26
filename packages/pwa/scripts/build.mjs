@@ -320,12 +320,9 @@ function assertBuildCounts(manifest, emergency, shelter) {
 }
 
 function prepareSheltersOnlyShell(outDir) {
-  // Development-only basemap code must never ship in the published
-  // shelters-only build (no UI, assets, or external requests).
-  rmSync(join(outDir, "basemap.js"), { force: true });
-  rmSync(join(outDir, "basemap-ui.js"), { force: true });
-  rmSync(join(outDir, "basemap.css"), { force: true });
-  rmSync(join(outDir, "vendor"), { recursive: true, force: true });
+  // The published profile is shelter search plus the explicitly
+  // operated online basemap only. Address search, hazard coloring,
+  // and pet-accompaniment data/UI remain excluded below.
   const indexPath = join(outDir, "index.html");
   const html = readFileSync(indexPath, "utf8");
   const fullOnly = /<!-- full-pwa:start -->.*?<!-- full-pwa:end -->\n?/gs;
@@ -334,21 +331,38 @@ function prepareSheltersOnlyShell(outDir) {
       sections.filter((section) => /basemap/.test(section)).length !== 2) {
     throw new Error("Unexpected number of optional feature UI sections");
   }
-  // Strip the two dev basemap sections including their trailing newline,
-  // so existing shelters-only shell bytes do not change.
-  const limited = html.replace(fullOnly, (section) =>
-    !/basemap/.test(section) && section.endsWith("\n") ? "\n" : "")
+  // Keep the two basemap sections (stylesheet links and panel/scripts)
+  // without their full-build markers. Strip every other marked section;
+  // the header disclosure is replaced with the public profile's sole
+  // external-send feature so address/hazard wording cannot leak in.
+  const limited = html.replace(fullOnly, (section) => {
+    if (/basemap/.test(section)) {
+      return section
+        .replace("<!-- full-pwa:start -->\n", "")
+        .replace("<!-- full-pwa:end -->\n", "");
+    }
+    if (section.includes("外部送信は明示ボタンで使う3機能")) {
+      return "      外部送信は、明示ボタンで使う背景地図だけです。背景地図は\n" +
+        "      おおよその位置が分かるタイル座標を国土地理院へ送信します\n" +
+        "      （下記の注意を参照）。\n";
+    }
+    return section.endsWith("\n") ? "\n" : "";
+  })
     .replace('<html lang="ja">', '<html lang="ja" data-profile="shelters-only">')
     .replace(/<meta http-equiv="Content-Security-Policy" content="[^"]*">/,
-      `<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">`)
+      `<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https://cyberjapandata.gsi.go.jp; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'none'">`)
     .replace("データ出典情報・ペット同行データ・選択中の都道府県データ",
       "データ出典情報と選択中の都道府県データ")
     .replace('<p id="manifest-date">', '<p>都道府県のデータを取得すると、配信元にファイルのリクエストとIPアドレスが伝わります。検索の緯度・経度は送信しません。</p>\n    <p id="manifest-date">');
   if (!limited.includes('data-profile="shelters-only"') ||
     !limited.includes("Content-Security-Policy") ||
-    /id="(?:pet-only|geocode|hazard|include-landslide|include-inland-flood|basemap-show|basemap-view)"/.test(limited) ||
-    /geocode[.]csis|disaportaldata|cyberjapandata|basemap|leaflet/.test(limited)) {
-    throw new Error("Shelters-only shell contains an excluded feature or lacks its isolation policy");
+    /id="(?:pet-only|geocode|hazard|include-landslide|include-inland-flood)"/.test(limited) ||
+    /geocode[.]csis|disaportaldata/.test(limited) ||
+    !limited.includes('id="basemap-show"') ||
+    !limited.includes('id="basemap-view"') ||
+    !limited.includes("vendor/leaflet-1.9.4/leaflet.js") ||
+    !limited.includes("https://cyberjapandata.gsi.go.jp")) {
+    throw new Error("Shelters-only shell lacks the basemap or contains an excluded feature");
   }
   writeFileSync(indexPath, limited);
   // Different names prevent either build from replacing the other
@@ -356,7 +370,7 @@ function prepareSheltersOnlyShell(outDir) {
   for (const name of ["logic.js", "service-worker.js"]) {
     const file = join(outDir, name);
     const contents = readFileSync(file, "utf8");
-    if (!contents.includes("safety-kit-jp-shell-v94") ||
+    if (!contents.includes("safety-kit-jp-shell-v95") ||
       !contents.includes("safety-kit-jp-data-")) {
       throw new Error(`Unexpected cache naming in ${name}`);
     }
@@ -364,18 +378,25 @@ function prepareSheltersOnlyShell(outDir) {
     if ((contents.match(fullShellFiles) || []).length !== 5) {
       throw new Error(`Unexpected full-only shell assets in ${name}`);
     }
-    // v94 migrates only the changed full shell, not the published worker.
-    writeFileSync(file, contents.replace(fullShellFiles, "")
-      .replace("safety-kit-jp-shell-v94", "safety-kit-jp-shell-v87")
+    // The public shell moves from v87 to v88 for the basemap assets;
+    // the changed full development shell moves from v94 to v95. Keep the five basemap /
+    // Leaflet assets in the public precache and drop only their
+    // full-build marker comments.
+    writeFileSync(file, contents.replace(fullShellFiles, (line) =>
+        line.replace(", // full-pwa only", ","))
+      .replace("safety-kit-jp-shell-v95", "safety-kit-jp-shell-v88")
       .replaceAll("safety-kit-jp-", "safety-kit-shelters-"));
   }
   const appPath = join(outDir, "app.js");
   const app = readFileSync(appPath, "utf8");
-  const fullLocationHooks = /^[ \t]*window\.dispatchEvent\?\.\(new (?:Event|CustomEvent)\("basemap-(?:coordinates-changed|browse-started|results-changed)"(?:, \{ detail: \{ groups(?:: null)? \} \})?\)\); \/\/ full-pwa only\n/gm;
-  if ((app.match(fullLocationHooks) || []).length !== 6) {
-    throw new Error("Unexpected full-only location hooks");
+  const basemapLocationHooks = /^[ \t]*window\.dispatchEvent\?\.\(new (?:Event|CustomEvent)\("basemap-(?:coordinates-changed|browse-started|results-changed)"(?:, \{ detail: \{ groups(?:: null)? \} \})?\)\); \/\/ full-pwa only\n/gm;
+  if ((app.match(basemapLocationHooks) || []).length !== 6) {
+    throw new Error("Unexpected basemap location hooks");
   }
-  writeFileSync(appPath, app.replace(fullLocationHooks, ""));
+  // The public basemap needs the same result/coordinate notifications
+  // as the full build; retain all six hooks without the marker.
+  writeFileSync(appPath, app.replace(basemapLocationHooks, (line) =>
+    line.replace(" // full-pwa only", "")));
   // The full build's address-search and hazard-tile code is copied
   // verbatim and only gated at runtime, so its endpoint strings would
   // otherwise ship in the published artifact. Neutralize them in the
@@ -389,7 +410,7 @@ function prepareSheltersOnlyShell(outDir) {
       .replaceAll("geocode.csis.u-tokyo.ac.jp", "geocoding-disabled.invalid")
       .replaceAll("https://disaportaldata.gsi.go.jp", "about:invalid#hazard-tiles-disabled")
       .replaceAll("disaportaldata.gsi.go.jp", "hazard-tiles-disabled.invalid");
-    if (/geocode[.]csis|disaportaldata|cyberjapandata|basemap/.test(neutralized)) {
+    if (/geocode[.]csis|disaportaldata/.test(neutralized)) {
       throw new Error(`Excluded service endpoint remains in shelters-only ${name}`);
     }
     writeFileSync(file, neutralized);

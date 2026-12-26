@@ -1,4 +1,4 @@
-# Vendored Leaflet (development-only basemap)
+# Vendored Leaflet (optional basemap)
 
 - Version: Leaflet 1.9.4, pinned. Do not load from a CDN.
 - Source: npm package `leaflet@1.9.4`
@@ -14,9 +14,10 @@
 - Contents: unmodified `dist/leaflet.js`, `dist/leaflet.css`, and
   `dist/images/` from the tarball. No local patches; if a patch ever
   becomes necessary, record it here instead of editing silently.
-- Scope: development build only. The shelters-only (published) build
-  deletes this directory (see `scripts/build.mjs`); the published
-  PWA ships no basemap UI, assets, or tile requests.
+- Scope: the full build and the shelters-only basemap build include these
+  local files. Neither downloads Leaflet from a CDN or uses its tile
+  layer; validated tiles from explicit, bounded user operations are
+  placed using its image overlays.
 - Update: download the new pinned tarball, verify its registry
   shasum, replace the files wholesale, update this note and the
   version assertions in `packages/pwa/test/basemap.test.mjs`.
