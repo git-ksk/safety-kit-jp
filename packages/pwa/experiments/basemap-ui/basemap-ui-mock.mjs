@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Optional real-Chromium mock acceptance; no production dependency.
-// Usage: PLAYWRIGHT_PACKAGE=playwright node .../basemap-ui-mock.mjs FULL LIMITED [V90_FULL]
+// Usage: PLAYWRIGHT_PACKAGE=playwright node .../basemap-ui-mock.mjs FULL LIMITED [V94_FULL V87_LIMITED V89_ROLLBACK]
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
@@ -9,9 +9,10 @@ import { extname, resolve, sep } from "node:path";
 import { deflateSync } from "node:zlib";
 
 const roots = process.argv.slice(2).map((path) => resolve(path));
-assert.ok(roots.length === 2 || roots.length === 3,
-  "Specify separately built full/shelters-only directories and optionally v90 full");
-let upgradeRoot = roots[2];
+assert.ok(roots.length === 2 || roots.length === 5,
+  "Specify separate full and shelters-only builds plus, optionally, v94 full, v87 shelters-only, and a private v89 shelters-only rollback fixture");
+let upgradeRoot;
+const localRequests = [];
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_PACKAGE || "playwright");
 const contentTypes = {
@@ -22,6 +23,7 @@ const contentTypes = {
 const server = createServer(async (req, res) => {
   try {
     const reqUrl = new URL(req.url, "http://127.0.0.1");
+    localRequests.push(reqUrl.pathname);
     const match = reqUrl.pathname.match(/^\/(full|limited|upgrade)\/(.*)$/);
     assert.equal(req.method, "GET");
     const root = match[1] === "upgrade" ? upgradeRoot : roots[match[1] === "full" ? 0 : 1];
@@ -40,6 +42,7 @@ const server = createServer(async (req, res) => {
 await new Promise((ready) => server.listen(0, "127.0.0.1", ready));
 const origin = "http://127.0.0.1:" + server.address().port;
 const { basemapTileUrl, planBasemapTiles, planBasemapPins, projectBasemapPins, shiftBasemapCenter } = await import("../../public/basemap.js");
+const { savedPrefectureBundlePath } = await import("../../public/logic.js");
 const planned = planBasemapTiles({ lat: 35.6895, lon: 139.6917, zoom: 15, widthPx: 512, heightPx: 384 }).length;
 const TILE = /^https:\/\/cyberjapandata\.gsi\.go\.jp\/xyz\/pale\/(?:1[2-8])\/\d+\/\d+\.png$/;
 const GEOCODE = /^https:\/\/geocode\.csis\.u-tokyo\.ac\.jp\//;
@@ -78,11 +81,15 @@ const geocodeReply = "<results><geodetic>wgs1984</geodetic><iConf>5</iConf>" +
 
 let browser;
 try {
-  browser = await chromium.launch({ args: [
-    // Defense in depth: the route handler never forwards an external request.
-    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
-  ] });
-  async function scenario(name, execute, { profile = "full", serviceWorkers = "block" } = {}) {
+  browser = await chromium.launch({
+    ...(process.env.CHROMIUM_EXECUTABLE ? { executablePath: process.env.CHROMIUM_EXECUTABLE } : {}),
+    args: [
+      // Defense in depth: the route handler never forwards an external request.
+      "--no-proxy-server",
+      "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+    ],
+  });
+  async function scenario(name, execute, { profile = "full", serviceWorkers = "block", leaflet = false } = {}) {
     const context = await browser.newContext({
       serviceWorkers,
       viewport: { width: 390, height: 844 },
@@ -109,7 +116,10 @@ try {
         }
         return route.abort();
       });
-      await context.addInitScript(() => {
+      await context.addInitScript((leaflet) => {
+        // Existing placement/race scenarios assert the deliberate local
+        // grid fallback. Separate tests exercise real Leaflet in both builds.
+        if (!leaflet) Object.defineProperty(window, "L", { get: () => undefined, set: () => {} });
         const fetchImpl = window.fetch.bind(window);
         const create = URL.createObjectURL.bind(URL), revoke = URL.revokeObjectURL.bind(URL);
         const tracked = new Set(), calls = [];
@@ -156,7 +166,7 @@ try {
           return fetchImpl(input, diag.ignoresAbort ? { ...options, signal: undefined } : options)
             .finally(() => { diag.networkPending -= 1; });
         };
-      });
+      }, leaflet);
       const page = await context.newPage();
       page.on("pageerror", (error) => pageErrors.push(error.message));
       await page.goto(origin + "/" + profile + "/");
@@ -861,53 +871,185 @@ try {
     assert.deepEqual(await t.counter(), before);
   });
 
-  await scenario("explicit moves share 64-start page cap and at most two in-flight requests", async (t) => {
-    await t.page.clock.install();
-    await t.choose();
-    await t.show.click();
-    await t.waitStatus("背景地図を表示しています");
-    const east = t.page.locator('[data-basemap-action="pan-east"]');
-    for (let i = 0; i < 16 && (await t.counter()).count < 64; i += 1) {
-      const before = (await t.counter()).count;
+  for (const profile of ["full", "limited"]) {
+    await scenario(profile + ": explicit moves share 64-start page cap and at most two in-flight requests", async (t) => {
+      await t.page.clock.install();
+      await t.choose();
+      await t.show.click();
+      await t.waitStatus("背景地図を表示しています");
+      const east = t.page.locator('[data-basemap-action="pan-east"]');
+      for (let i = 0; i < 16 && (await t.counter()).count < 64; i += 1) {
+        const before = (await t.counter()).count;
+        await advance(t.page);
+        await east.click();
+        await t.page.waitForFunction(() => !document.getElementById("basemap-status").textContent.includes("取得しています…"));
+        const count = (await t.counter()).count;
+        assert.ok(count > before && count <= 64 && count - before <= 12);
+      }
+      const before = await t.counter();
+      assert.equal(before.count, 64);
       await advance(t.page);
       await east.click();
-      await t.page.waitForFunction(() => !document.getElementById("basemap-status").textContent.includes("取得しています…"));
-      const count = (await t.counter()).count;
-      assert.ok(count > before && count <= 64 && count - before <= 12);
-    }
-    const before = await t.counter();
-    assert.equal(before.count, 64);
-    await advance(t.page);
-    await east.click();
-    await t.waitStatus("取得上限に達したため");
-    assert.deepEqual(await t.counter(), before);
-    assert.equal(await t.grid.isVisible(), true);
-    assert.ok(await t.page.evaluate(() => window.basemapMock.networkPeak <= 2));
-    assert.ok(t.external.every((url) => TILE.test(url)));
-  });
+      await t.waitStatus("取得上限に達したため");
+      assert.deepEqual(await t.counter(), before);
+      assert.equal(await t.grid.isVisible(), true);
+      assert.ok(await t.page.evaluate(() => window.basemapMock.networkPeak <= 2));
+      assert.ok(t.external.every((url) => TILE.test(url)));
+    }, { profile });
+  }
 
-  await scenario("shelters-only has no map code/style/assets or external requests", async (t) => {
-    assert.equal(await t.show.count(), 0);
-    assert.equal(await t.page.locator('link[href="basemap.css"]').count(), 0);
+  await scenario("shelters-only has basemap assets, minimal CSP, and no pre-action external requests", async (t) => {
+    assert.equal(await t.show.count(), 1);
+    assert.equal(await t.page.locator('link[href="basemap.css"]').count(), 1);
     const csp = await t.page.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute("content");
-    assert.match(csp, /connect-src 'self'; img-src 'self' data:;/);
-    assert.doesNotMatch(csp, /blob:|cyberjapandata/);
+    assert.match(csp, /connect-src 'self' https:\/\/cyberjapandata\.gsi\.go\.jp; img-src 'self' data: blob:;/);
+    assert.doesNotMatch(csp, /geocode\.csis|disaportaldata/);
     const statuses = await t.page.evaluate(() => Promise.all(
       ["basemap.js", "basemap-ui.js", "basemap.css", "vendor/leaflet-1.9.4/leaflet.js"]
         .map((file) => fetch(file).then((response) => response.status)),
     ));
-    assert.deepEqual(statuses, [404, 404, 404, 404]);
+    assert.deepEqual(statuses, [200, 200, 200, 200]);
     assert.deepEqual(t.external, []);
   }, { profile: "limited" });
 
-  if (upgradeRoot) {
-    // Await the CacheStorage checks explicitly. A Promise returned by the
-    // injected waitForFunction predicate is truthy even while install is pending.
-    const readActivatedShell = (page, version, previous) => page.evaluate(async ({
-      version, previous,
+  for (const profile of ["full", "limited"]) {
+    await scenario(profile + ": real Leaflet, decoded tile overlays, actual result pins, partial failure and close; offline never fetches", async (t) => {
+      assert.equal(await t.page.title(), "避難場所検索（オフライン） | safety-kit-jp");
+      if (profile === "limited") {
+        for (const selector of ["#address", "#geocode", "#hazard", "#hazard-status", "#pet-only"]) {
+          assert.equal(await t.page.locator(selector).count(), 0, selector);
+        }
+      }
+      await t.page.clock.install();
+      await t.page.evaluate(() => {
+        const createMap = window.L.map;
+        window.L.map = (...args) => (window.qaLeafletMap = createMap(...args));
+        window.addEventListener("basemap-results-changed", (event) => {
+          window.testGroups = event.detail?.groups;
+        });
+      });
+      assert.equal(await t.page.evaluate(() => window.L.version), "1.9.4");
+      await t.page.locator("#geolocate").click();
+      await t.page.evaluate(() => window.basemapMock.geo.success({
+        coords: { latitude: 35.6895, longitude: 139.6917, accuracy: 20 },
+      }));
+      await t.page.waitForFunction(() => document.getElementById("lat")?.value === "35.689500");
+      await t.page.locator("#prefecture").selectOption("13");
+      await t.page.locator("#search").click();
+      await t.page.waitForFunction(() => window.testGroups?.length > 0);
+      const actual = await t.page.locator("#results > li").allTextContents();
+      const actualPins = planBasemapPins(await t.page.evaluate(() => window.testGroups)).pins;
+      assert.ok(actual.length > 0 && actualPins.length > 0);
+      assert.deepEqual(t.external, []);
+      const all = new Set(pinTiles.map(basemapTileUrl));
+      const checkPlacement = async (available) => {
+        assert.equal(await t.grid.evaluate((node) => node.classList.contains("leaflet-container")), true);
+        assert.equal(await t.grid.locator(".basemap-pin, .basemap-missing").count(), 0);
+        const tiles = t.grid.locator("img.leaflet-image-layer");
+        assert.equal(await tiles.count(), available.size);
+        assert.ok(await tiles.evaluateAll(async (tiles) => {
+          await Promise.all(tiles.map((img) => img.decode()));
+          return tiles.every((img) => img.naturalWidth === 256 && img.naturalHeight === 256 &&
+            img.src.startsWith("blob:") && img.width > 0 && img.height > 0);
+        }));
+        const columns = new Set(pinTiles.map(({ x }) => x)).size;
+        const rows = new Set(pinTiles.map(({ y }) => y)).size;
+        const expected = projectBasemapPins(actualPins, pinTiles).positioned.filter((pin) => {
+          const tile = pinTiles[Math.floor(pin.top * rows) * columns + Math.floor(pin.left * columns)];
+          return tile && available.has(basemapTileUrl(tile));
+        });
+        assert.ok(expected.length > 0);
+        const observed = await t.grid.locator(".basemap-pin-leaflet").evaluateAll((markers, pins) => {
+          const root = document.getElementById("basemap-view").getBoundingClientRect();
+          const map = window.qaLeafletMap;
+          return markers.map((marker) => {
+            const pin = pins.find(({ index }) => String(index + 1) === marker.textContent);
+            if (!pin) return false;
+            const box = marker.getBoundingClientRect();
+            const { x, y } = map.latLngToContainerPoint([pin.lat, pin.lon]);
+            return [marker.textContent, marker.title,
+              Math.abs(box.x + box.width / 2 - root.x - x) <= 2 &&
+              Math.abs(box.y + box.height / 2 - root.y - y) <= 2];
+          });
+        }, expected);
+        assert.deepEqual(observed, expected.map(({ index, name }) => [String(index + 1), (index + 1) + ". " + name, true]));
+      };
+      await t.show.click();
+      await t.waitStatus("背景地図を表示しています。");
+      assert.doesNotMatch(await t.readStatus(), /開発版/);
+      await checkPlacement(all);
+      assert.ok(await t.page.evaluate(() => window.basemapMock.decoded > 0));
+      const full = await t.counter();
+      assert.ok(full.creates > 0 && full.creates === full.live && full.count <= 12);
+      const firstUrl = basemapTileUrl(pinTiles[0]);
+      t.setTileAction((route) => route.request().url() === firstUrl
+        ? send(route, "missing", 404, "text/plain") : send(route));
+      await advance(t.page);
+      await t.show.click();
+      await t.waitStatus("背景地図の一部を取得できませんでした。");
+      assert.equal(await t.grid.locator(".basemap-missing-label").count(), 1);
+      const subset = new Set(all);
+      subset.delete(firstUrl);
+      await checkPlacement(subset);
+      const partial = await t.counter();
+      assert.ok(partial.count - full.count <= 12);
+      await t.close.click();
+      assert.equal(await t.grid.isVisible(), false);
+      const closed = await t.counter();
+      assert.equal(closed.live, 0);
+      assert.equal(closed.revoked, closed.creates);
+      assert.equal(await t.page.evaluate(() => document.activeElement.id), "basemap-show");
+      assert.deepEqual(await t.page.locator("#results > li").allTextContents(), actual);
+      await advance(t.page);
+      await t.context.setOffline(true);
+      await t.show.click();
+      await t.waitStatus("オフライン");
+      await t.context.setOffline(false);
+      assert.equal((await t.counter()).count, closed.count);
+      assert.equal(await t.grid.isVisible(), false);
+      assert.ok(t.external.length > 0 && t.external.every((url) => TILE.test(url)));
+      const calls = await t.page.evaluate(() => window.basemapMock.calls);
+      for (const { url, ...options } of calls) {
+        assert.match(url, TILE);
+        assert.deepEqual(options, { credentials: "omit", mode: "cors", redirect: "error",
+          cache: "no-store", referrerPolicy: "no-referrer" });
+      }
+    }, { profile, leaflet: true });
+  }
+
+  await scenario("public: deliberate Leaflet outage falls back to grid with decoded tiles and real result pins", async (t) => {
+    assert.equal(await t.page.evaluate(() => typeof window.L), "undefined");
+    assert.deepEqual(t.external, []);
+    await t.choose();
+    await t.page.locator("#prefecture").selectOption("13");
+    await t.page.locator("#search").click();
+    await t.page.locator("#results > li").first().waitFor();
+    assert.deepEqual(t.external, []);
+    await t.show.click();
+    await t.waitStatus("背景地図を表示しています。");
+    assert.equal(await t.grid.evaluate((node) => node.classList.contains("leaflet-container")), false);
+    assert.equal(await t.grid.locator(".basemap-pin-leaflet").count(), 0);
+    await t.grid.locator(".basemap-pin").first().waitFor();
+    assert.ok(await t.grid.locator("img").first().evaluate(async (img) => {
+      await img.decode();
+      return img.naturalWidth === 256 && img.naturalHeight === 256 && img.src.startsWith("blob:");
+    }));
+    assert.ok(t.external.length > 0 && t.external.every((url) => TILE.test(url)));
+    await t.close.click();
+    assert.equal((await t.counter()).live, 0);
+  }, { profile: "limited" });
+
+  if (roots.length === 5) {
+    const mapFiles = ["basemap-ui.js", "basemap.css", "basemap.js",
+      "vendor/leaflet-1.9.4/leaflet.js", "vendor/leaflet-1.9.4/leaflet.css"];
+    const baseFiles = ["", "app.js", "icons/icon-192.png", "icons/icon-512.png", "icons/icon.svg",
+      "index.html", "logic.js", "manifest.webmanifest", "style.css"].sort();
+    const mapShellFiles = [...baseFiles, ...mapFiles].sort();
+    const readActivatedShell = (page, prefix, version, previous) => page.evaluate(async ({
+      prefix, version, previous,
     }) => {
-      const current = "safety-kit-jp-shell-v" + version;
-      const old = previous && "safety-kit-jp-shell-v" + previous;
+      const current = prefix + "-shell-v" + version;
+      const old = previous && prefix + "-shell-v" + previous;
       const deadline = performance.now() + 12000;
       while (performance.now() < deadline) {
         const controller = navigator.serviceWorker.controller;
@@ -924,18 +1066,11 @@ try {
         await new Promise((ready) => setTimeout(ready, 25));
       }
       throw new Error("Activated shell version was not observed: " + version);
-    }, { version, previous });
+    }, { prefix, version, previous });
 
-    await scenario("full v90 to v91 worker migration and offline local shell reload", async (t) => {
-      const original = ["", "app.js", "icons/icon-192.png", "icons/icon-512.png", "icons/icon.svg",
-        "index.html", "logic.js", "manifest.webmanifest", "style.css"];
-      const expected = [...original, "basemap-ui.js", "basemap.css", "basemap.js"].sort();
-      assert.deepEqual(await readActivatedShell(t.page, 90), expected);
-      assert.equal(await t.show.count(), 1);
-      assert.equal(await t.page.evaluate(async () =>
-        typeof (await import("./basemap.js")).shiftBasemapCenter), "undefined");
-      upgradeRoot = roots[0];
-      await t.page.evaluate(async () => {
+    const switchShell = async (page, newRoot) => {
+      upgradeRoot = newRoot;
+      await page.evaluate(async () => {
         window.upgradedWorker = false;
         navigator.serviceWorker.addEventListener("controllerchange", () => {
           window.upgradedWorker = true;
@@ -943,24 +1078,81 @@ try {
         const registration = await navigator.serviceWorker.getRegistration();
         await registration.update();
       });
-      assert.deepEqual(await readActivatedShell(t.page, 91, 90), expected);
+    };
+    const cachedPrefecture = (page, prefix) => page.evaluate(async ({ prefix, path }) => {
+      const response = await caches.match(path, { cacheName: prefix + "-data-v1" });
+      if (!response?.ok) return null;
+      const bytes = await response.arrayBuffer();
+      return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
+    }, { prefix, path: savedPrefectureBundlePath("13") });
+    const loadPrefecture = async (t, prefix) => {
+      await t.page.locator("#prefecture").selectOption("13");
+      await t.page.locator("#load-data").click();
+      await t.page.waitForFunction(() => document.getElementById("data-status").textContent.includes("端末に保存しました"));
+      const saved = await cachedPrefecture(t.page, prefix);
+      assert.equal(saved?.length, 32, "the app must have actually saved a validated prefecture bundle");
+      return saved;
+    };
+    const offlineSearch = async (t, prefix, expectedData, basemap) => {
+      const start = localRequests.length;
       await t.context.setOffline(true);
-      const reloaded = await t.page.reload();
-      assert.equal(reloaded?.fromServiceWorker(), true);
-      await t.page.waitForFunction(() => document.getElementById("basemap-show")?.disabled === false);
-      assert.equal(await t.show.isEnabled(), true);
-      assert.equal(await t.grid.isVisible(), false);
-      assert.equal(await t.page.evaluate(async () => typeof (await import("./basemap.js")).shiftBasemapCenter), "function");
-      const pins = await t.page.evaluate(async () =>
-        (await import("./basemap.js")).planBasemapPins([{
-          name: "施設", members: [{ name: "最寄り", lat: 35, lon: 139 }],
-        }]));
-      assert.deepEqual(pins, { pins: [{ index: 0, name: "最寄り", lat: 35, lon: 139 }],
-        total: 1, overflow: 0, invalid: 0 });
+      assert.equal((await t.page.reload())?.fromServiceWorker(), true);
       await t.choose();
-      await t.show.click();
-      await t.waitStatus("オフライン");
+      await t.page.locator("#prefecture").selectOption("13");
+      await t.page.locator("#search").click();
+      await t.page.locator("#results > li").first().waitFor();
+      assert.deepEqual(await cachedPrefecture(t.page, prefix), expectedData);
+      if (basemap) {
+        await t.show.click();
+        await t.waitStatus("オフライン");
+      } else {
+        assert.equal(await t.show.count(), 0);
+      }
       assert.equal((await t.counter()).count, 0);
+      assert.deepEqual(t.external, []);
+      assert.deepEqual(localRequests.slice(start), [], "offline reload/search requires no network");
+    };
+    const assertNoPrefectureRefetch = (start) => assert.ok(
+      localRequests.slice(start).every((url) => !/\/data\/(?:v2\/)?13\.json$/.test(url)),
+      "worker switch must not fetch saved prefecture data");
+
+    upgradeRoot = roots[2];
+    await scenario("full v94 to v95 actual worker migration, retained prefecture and offline search", async (t) => {
+      const prefix = "safety-kit-jp";
+      assert.deepEqual(await readActivatedShell(t.page, prefix, 94), mapShellFiles);
+      const saved = await loadPrefecture(t, prefix);
+      const start = localRequests.length;
+      await switchShell(t.page, roots[0]);
+      assert.deepEqual(await readActivatedShell(t.page, prefix, 95, 94), mapShellFiles);
+      assertNoPrefectureRefetch(start);
+      await offlineSearch(t, prefix, saved, true);
+    }, { profile: "upgrade", serviceWorkers: "allow" });
+
+    upgradeRoot = roots[3];
+    await scenario("public v87 to v88 and safe no-map v89 rollback keep saved data and offline search", async (t) => {
+      const prefix = "safety-kit-shelters";
+      assert.deepEqual(await readActivatedShell(t.page, prefix, 87), baseFiles);
+      assert.equal(await t.show.count(), 0);
+      const saved = await loadPrefecture(t, prefix);
+      let start = localRequests.length;
+      await switchShell(t.page, roots[1]);
+      assert.deepEqual(await readActivatedShell(t.page, prefix, 88, 87), mapShellFiles);
+      assertNoPrefectureRefetch(start);
+      await offlineSearch(t, prefix, saved, true);
+      await t.context.setOffline(false);
+      start = localRequests.length;
+      await switchShell(t.page, roots[4]);
+      assert.deepEqual(await readActivatedShell(t.page, prefix, 89, 88), baseFiles);
+      assertNoPrefectureRefetch(start);
+      await offlineSearch(t, prefix, saved, false);
+      const csp = await t.page.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute("content");
+      assert.match(csp, /connect-src 'self'; img-src 'self' data:;/);
+      assert.doesNotMatch(csp, /blob:|cyberjapandata/);
+      await t.page.locator("#geolocate").click();
+      await t.page.evaluate(() => window.basemapMock.geo.success({
+        coords: { latitude: 35.6895, longitude: 139.6917, accuracy: 20 },
+      }));
+      await t.page.waitForFunction(() => document.getElementById("lat")?.value === "35.689500");
       assert.deepEqual(t.external, []);
     }, { profile: "upgrade", serviceWorkers: "allow" });
   }

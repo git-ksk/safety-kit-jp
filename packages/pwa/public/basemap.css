@@ -1,4 +1,4 @@
-/* Development-only basemap styles; not part of shelters-only. */
+/* Basemap styles, shared by the full and shelters-only builds. */
 .basemap-view {
   max-width: 768px;
   width: 100%;

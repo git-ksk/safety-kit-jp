@@ -135,14 +135,16 @@ test("basemap slice 1: failed tile retries once, explicitly, within cap", async 
   assert.equal(attempts, 2);
 });
 
-test("basemap slice 1: shelters-only build excludes the basemap module", () => {
+test("basemap public profile: shelters-only build retains basemap and excludes other features", () => {
   const build = readFileSync(new URL("../scripts/build.mjs", import.meta.url), "utf8");
-  assert.match(build, /rmSync\(join\(outDir, "basemap\.js"\), \{ force: true \}\)/);
+  assert.doesNotMatch(build, /rmSync\(join\(outDir, "basemap(?:-ui)?\.js"\)/);
+  assert.doesNotMatch(build, /rmSync\(join\(outDir, "vendor"\)/);
   const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
-  // Dev source carries the marked basemap UI section; the build
-  // strips marked sections and deletes both basemap modules, and
-  // the real shelters-only artifact is checked in pwa.test.mjs.
-  assert.match(build, /rmSync\(join\(outDir, "basemap-ui\.js"\), \{ force: true \}\)/);
+  // Source carries marked optional sections; the public build keeps
+  // only the basemap sections and strips address/hazard/pet sections.
+  // The real shelters-only artifact is checked in pwa.test.mjs.
+  assert.match(build, /Keep the two basemap sections/);
+  assert.match(build, /connect-src 'self' https:\/\/cyberjapandata\.gsi\.go\.jp; img-src 'self' data: blob:/);
   const marked = html.match(/<!-- full-pwa:start -->[\s\S]*?<!-- full-pwa:end -->/g) || [];
   assert.equal(marked.length, 6);
   assert.ok(marked.some((s) => s.includes('id="basemap-show"')));
@@ -153,7 +155,7 @@ test("basemap slice 1: shelters-only build excludes the basemap module", () => {
   assert.doesNotMatch(app, /basemap\.js|cyberjapandata/);
 });
 
-test("basemap slice 3: vendored Leaflet is pinned with license, dev-only", () => {
+test("basemap slice 3: vendored Leaflet is pinned with license", () => {
   const dir = new URL("../public/vendor/leaflet-1.9.4/", import.meta.url);
   const hashes = {
     "LICENSE": "53e8dc25862014e4324741ca18fbe3611e11d42ef69f59f86ea8c5389647d4cb",
@@ -174,7 +176,7 @@ test("basemap slice 3: vendored Leaflet is pinned with license, dev-only", () =>
   assert.match(readFileSync(new URL("VENDOR.md", dir), "utf8"), /23fae724e282fa25745aff82ca4d394748db7d8d/);
   assert.match(readFileSync(new URL("leaflet.css", dir), "utf8"), /\.leaflet-pane/);
   const build = readFileSync(new URL("../scripts/build.mjs", import.meta.url), "utf8");
-  assert.match(build, /rmSync\(join\(outDir, "vendor"\)/);
+  assert.doesNotMatch(build, /rmSync\(join\(outDir, "vendor"\)/);
 });
 
 
@@ -405,7 +407,7 @@ test("close between inner queue completion and public result discards view and r
   }
 });
 
-test("basemap slice 4: UI wiring is explicit-action only and dev-only", () => {
+test("basemap slice 4: UI wiring is explicit-action only", () => {
   const ui = readFileSync(new URL("../public/basemap-ui.js", import.meta.url), "utf8");
   const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
   // Fetching starts only from the show button through the bounded
@@ -646,7 +648,7 @@ test("basemap slice 9: explicit pan shifts the centre, edges fail closed", () =>
   assert.throws(() => shiftBasemapCenter({ ...center, zoom: 15, dxPx: Number.NaN, dyPx: 0 }), RangeError);
 });
 
-test("basemap slice 9: pan/zoom controls are explicit, bounded and dev-only", () => {
+test("basemap slice 9: pan/zoom controls are explicit and bounded", () => {
   const ui = readFileSync(new URL("../public/basemap-ui.js", import.meta.url), "utf8");
   const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
   for (const action of ["pan-north", "pan-south", "pan-east", "pan-west",
@@ -729,7 +731,7 @@ test("basemap slice 10: tile bounds invert planning for Leaflet placement", () =
 test("basemap slice 11: Leaflet places fetched tiles only, interactions off", () => {
   const ui = readFileSync(new URL("../public/basemap-ui.js", import.meta.url), "utf8");
   const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
-  // Vendored Leaflet loads (dev sections only) before the UI module.
+  // Vendored Leaflet loads before the UI module in both profiles.
   const leafletAt = html.indexOf('src="vendor/leaflet-1.9.4/leaflet.js"');
   assert.ok(leafletAt > 0 && leafletAt < html.indexOf('src="basemap-ui.js"'));
   assert.match(html, /href="vendor\/leaflet-1\.9\.4\/leaflet\.css"/);

@@ -261,7 +261,7 @@ test("docs: public shelters-only PWA is linked and labelled as limited", () => {
   for (const page of ["index.html", "guides.html"]) {
     const html = read(page);
     assert.ok(html.includes(`href="${appUrl}"`), `${page}: missing public PWA link`);
-    assert.ok(html.includes("避難所検索のみの限定版"), `${page}: limited-edition label missing`);
+    assert.ok(html.includes("避難所検索と背景地図の限定版"), `${page}: limited-edition label missing`);
     assert.ok(
       html.includes("住所検索・ハザード確認・ペット同行表示は含みません"),
       `${page}: excluded features not stated`,

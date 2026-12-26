@@ -832,10 +832,13 @@ test("pages publishes only the shelters-only PWA under /app/ after build+tests",
   assert.match(pages, /cp docs\/\.nojekyll docs\/\*\.html docs\/\*\.css docs\/\*\.svg _site\//);
   assert.match(pages, /cp -R packages\/pwa\/dist-shelters-only\/\. _site\/app\//);
   assert.match(pages, /test ! -e _site\/test/);
-  // No pet overlay, and the shell must prove it is the isolated build.
+  // No pet overlay; the shell must prove it is the public profile
+  // with basemap as its only external connection.
   assert.match(pages, /test ! -e _site\/app\/data\/pet-status\.json/);
   assert.match(pages, /data-profile="shelters-only"/);
-  assert.match(pages, /connect-src 'self'/);
+  assert.match(pages, /connect-src 'self' https:\/\/cyberjapandata\.gsi\.go\.jp; img-src 'self' data: blob:/);
+  assert.match(pages, /test -f _site\/app\/basemap-ui\.js/);
+  assert.match(pages, /test -f _site\/app\/vendor\/leaflet-1\.9\.4\/leaflet\.js/);
   // Every action is pinned to a full commit SHA, like CI/data-update.
   for (const line of pages.match(/^\s+uses: .+$/gm)) {
     assert.match(line, /uses: [\w-]+\/[\w-]+@[0-9a-f]{40} # v/);
@@ -869,7 +872,7 @@ test("pages smoke-check hash-verifies every published file against the artifact"
       ".nojekyll": "",
       "index.html": "<html>safety-kit-jp</html>",
       "deployment-revision.txt": sha + "\n",
-      "app/index.html": "<html data-profile=\"shelters-only\"><meta content=\"connect-src 'self'\">出典・取得日</html>",
+      "app/index.html": "<html data-profile=\"shelters-only\"><meta content=\"connect-src 'self' https://cyberjapandata.gsi.go.jp; img-src 'self' data: blob:\">出典・取得日</html>",
       "app/app.js": "console.log(1);",
       "app/logic.js": "export {};",
       "app/service-worker.js": "// sw",
@@ -953,7 +956,10 @@ test("Pages assembly exits before upload when the app shell fails its isolation 
     }
     const app = join(dir, "packages", "pwa", "dist-shelters-only");
     mkdirSync(join(app, "data"), { recursive: true });
-    for (const name of ["service-worker.js", "manifest.webmanifest", "data/manifest.json"]) {
+    mkdirSync(join(app, "vendor", "leaflet-1.9.4"), { recursive: true });
+    for (const name of ["service-worker.js", "manifest.webmanifest", "data/manifest.json",
+      "basemap.js", "basemap-ui.js", "basemap.css",
+      "vendor/leaflet-1.9.4/leaflet.js", "vendor/leaflet-1.9.4/leaflet.css"]) {
       writeFileSync(join(app, name), "{}");
     }
     for (let i = 1; i <= 47; i++) {
@@ -961,7 +967,7 @@ test("Pages assembly exits before upload when the app shell fails its isolation 
     }
     const run = (extra) => {
       writeFileSync(join(app, "index.html"),
-        `<html data-profile="shelters-only"><meta content="connect-src 'self'">${extra}</html>`);
+        `<html data-profile="shelters-only"><meta content="connect-src 'self' https://cyberjapandata.gsi.go.jp; img-src 'self' data: blob:">${extra}</html>`);
       return spawnSync("bash", ["-c", script], { cwd: dir, encoding: "utf8" });
     };
     assert.equal(run('<script src="./app.js"></script>').status, 0);

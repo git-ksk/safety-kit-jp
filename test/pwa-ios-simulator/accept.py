@@ -31,6 +31,12 @@ DATA_NAME = b"safety-kit-shelters-data-v1"
 HOKKAIDO = re.compile(r"^/app/data/(?:v2/)?01\.json$")
 UUID = r"[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}"
 TLS_HOST = "127.0.0.1"
+CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; "
+       "connect-src {connect}; img-src {image}; "
+       "object-src 'none'; base-uri 'none'; form-action 'none'")
+SHELTER_CSP = CSP.format(connect="'self'", image="'self' data:")
+BASEMAP_CSP = CSP.format(connect="'self' https://cyberjapandata.gsi.go.jp",
+                         image="'self' data: blob:")
 
 
 @dataclass(frozen=True)
@@ -46,8 +52,17 @@ def site(root):
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("Invalid deployment revision in QA tree")
     html = (root / "app/index.html").read_text()
-    if 'data-profile="shelters-only"' not in html or "connect-src 'self'" not in html:
-        raise ValueError("QA needs a same-origin shelters-only build")
+    policies = re.findall(r'<meta http-equiv="Content-Security-Policy" content="([^"]*)">', html)
+    if ('data-profile="shelters-only"' not in html or len(policies) != 1
+            or policies[0] not in (SHELTER_CSP, BASEMAP_CSP)):
+        raise ValueError("QA needs the exact shelters-only CSP with or without the basemap")
+    basemap_controls = ('id="basemap-show"', 'id="basemap-view"')
+    basemap_assets = ("basemap.js", "basemap-ui.js", "basemap.css",
+                      "vendor/leaflet-1.9.4/leaflet.js", "vendor/leaflet-1.9.4/leaflet.css")
+    map_parts = ([marker in html for marker in basemap_controls]
+                 + [(root / "app" / asset).is_file() for asset in basemap_assets])
+    if map_parts != [policies[0] == BASEMAP_CSP] * len(map_parts):
+        raise ValueError("QA needs matching shelters-only CSP and basemap controls/assets")
     manifest = json.loads((root / "app/manifest.webmanifest").read_text())
     if manifest["display"] != "standalone" or manifest["short_name"] != "避難場所検索":
         raise ValueError("QA needs the shelters-only Home Screen manifest")

@@ -115,6 +115,8 @@ test("root and pwa stay private with repository metadata", () => {
   assert.equal(pwa.private, true);
   assert.equal(pwa.publishConfig, undefined);
   assert.equal(pwa.repository?.directory, "packages/pwa");
+  assert.match(pwa.description, /shelters-only build includes only the basemap/);
+  assert.doesNotMatch(pwa.description, /shelters-only build does not include those functions/);
 });
 
 test("package-lock workspace entries stay in sync with package.json", () => {

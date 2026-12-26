@@ -616,7 +616,7 @@ test("service worker precaches only the shell, never prefecture data", () => {
   // script, no imports); they must agree exactly.
   assert.equal(sw.match(/CACHE_PREFIX = "([^"]+)"/)[1], CACHE_PREFIX);
   assert.equal(sw.match(/SHELL_CACHE = "([^"]+)"/)[1], SHELL_CACHE);
-  assert.equal(SHELL_CACHE, "safety-kit-jp-shell-v94");
+  assert.equal(SHELL_CACHE, "safety-kit-jp-shell-v95");
   assert.equal(sw.match(/DATA_CACHE = "([^"]+)"/)[1], DATA_CACHE);
   const swShellFiles = [...shellBlock.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(swShellFiles, SHELL_FILES);
@@ -888,7 +888,7 @@ test("build refuses duplicate JSON keys in bundled data (Q-09 slice 49)", () => 
   }
 });
 
-test("shelters-only build omits excluded controls and overlay and isolates network and caches", () => {
+test("shelters-only build includes only basemap and omits other excluded controls and overlay", () => {
   const out = mkdtempSync(join(tmpdir(), "skj-pwa-shelters-release-"));
   try {
     execFileSync(process.execPath, [
@@ -912,23 +912,34 @@ test("shelters-only build omits excluded controls and overlay and isolates netwo
     assert.doesNotMatch(html, /id="(?:pet-only|geocode|hazard|address|include-landslide|include-inland-flood)"/);
     assert.doesNotMatch(html, /CSIS|ペット同行|地図タイルを国土地理院へ送信/);
     assert.ok(!existsSync(join(out, "data", "pet-status.json")));
-    // Development-only basemap (2026-12-25): no module, UI, or tile
-    // endpoint in the published build, and img-src stays self-only.
-    assert.ok(!existsSync(join(out, "basemap.js")));
-    assert.ok(!existsSync(join(out, "basemap-ui.js")));
-    assert.ok(!existsSync(join(out, "basemap.css")));
-    assert.ok(!existsSync(join(out, "vendor")));
-    assert.match(html, /img-src 'self' data:/);
-    assert.doesNotMatch(html, /basemap|背景地図を表示/);
+    // Public basemap: UI, modules, Leaflet assets, disclosure, and
+    // attribution ship; address/hazard/pet controls remain excluded.
+    for (const file of [
+      "basemap.js", "basemap-ui.js", "basemap.css",
+      "vendor/leaflet-1.9.4/leaflet.js",
+      "vendor/leaflet-1.9.4/leaflet.css",
+      "vendor/leaflet-1.9.4/LICENSE",
+    ]) assert.ok(existsSync(join(out, file)), file);
+    assert.match(html, /id="basemap-show"[^>]*>地図を表示<\/button>/);
+    assert.match(html, /id="basemap-view"/);
+    assert.match(html, /外部送信は、明示ボタンで使う背景地図だけです/);
+    assert.match(html, /出典：<a href="https:\/\/maps\.gsi\.go\.jp\/development\/ichiran\.html">国土地理院（地理院タイル）<\/a>/);
+    assert.doesNotMatch(html, /地図を表示（開発版）|住所検索は入力した住所文字列|ハザード着色確認と背景地図/);
+    const publicBasemapUi = readFileSync(join(out, "basemap-ui.js"), "utf8");
+    assert.match(publicBasemapUi, /背景地図を表示しています。地図の見え方は安全性を示しません/);
+    assert.doesNotMatch(publicBasemapUi, /背景地図を表示しています（開発版）/);
     const csp = html.match(/Content-Security-Policy" content="([^"]*)"/)?.[1];
     assert.equal(csp,
-      "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'");
+      "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https://cyberjapandata.gsi.go.jp; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'none'");
     const limitedWorker = readFileSync(join(out, "service-worker.js"), "utf8");
     assert.equal(limitedWorker.match(/const SHELL_CACHE = "([^"]+)"/)?.[1],
-      "safety-kit-shelters-shell-v87");
+      "safety-kit-shelters-shell-v88");
     const limitedShellFiles = limitedWorker.match(/SHELL_FILES = \[([\s\S]*?)\]/)?.[1];
     assert.deepEqual([...limitedShellFiles.matchAll(/"([^"]+)"/g)].map((m) => m[1]), [
-      "./", "index.html", "app.js", "logic.js", "style.css", "manifest.webmanifest",
+      "./", "index.html", "app.js", "logic.js", "style.css",
+      "basemap.js", "basemap-ui.js", "basemap.css",
+      "vendor/leaflet-1.9.4/leaflet.js", "vendor/leaflet-1.9.4/leaflet.css",
+      "manifest.webmanifest",
       "icons/icon.svg", "icons/icon-192.png", "icons/icon-512.png",
     ]);
     for (const pref of PREFECTURES) assert.ok(existsSync(join(out, "data", pref.code + ".json")));
@@ -938,11 +949,24 @@ test("shelters-only build omits excluded controls and overlay and isolates netwo
       assert.match(js, /safety-kit-shelters-data-v1/);
       assert.doesNotMatch(js, /safety-kit-jp-(?:shell|data)-/);
     }
+    // Basemap notification hooks survive into the public build and
+    // no full-build marker remains in the shipped shell.
+    const publicApp = readFileSync(join(out, "app.js"), "utf8");
+    assert.equal((publicApp.match(/basemap-(?:coordinates-changed|browse-started|results-changed)/g) ?? []).length, 6);
+    const publicLogic = readFileSync(join(out, "logic.js"), "utf8");
+    for (const asset of ["basemap.js", "basemap-ui.js", "basemap.css",
+      "vendor/leaflet-1.9.4/leaflet.js", "vendor/leaflet-1.9.4/leaflet.css"]) {
+      assert.ok(publicLogic.includes(`"${asset}"`), asset);
+    }
+    assert.doesNotMatch(publicApp + publicLogic + limitedWorker, /full-pwa only/);
+    // Absent optional-feature elements (hazard-status etc.) must not
+    // break geolocation in the public shell.
+    assert.match(publicApp, /function setStatus\(el, text, isError = false\) \{[\s\S]*?if \(!el\) return;/);
     // No excluded-service endpoint ships in any text asset, even in
     // runtime-gated code paths copied from the full build.
-    for (const file of ["index.html", "app.js", "logic.js", "service-worker.js", "style.css", "manifest.webmanifest"]) {
+    for (const file of ["index.html", "app.js", "logic.js", "service-worker.js", "style.css", "manifest.webmanifest", "basemap.js", "basemap-ui.js", "basemap.css"]) {
       const text = readFileSync(join(out, file), "utf8");
-      assert.doesNotMatch(text, /geocode[.]csis|disaportaldata|cyberjapandata|basemap/, file);
+      assert.doesNotMatch(text, /geocode[.]csis|disaportaldata/, file);
     }
   } finally {
     rmSync(out, { recursive: true, force: true });
