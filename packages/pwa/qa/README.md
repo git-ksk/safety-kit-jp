@@ -1,26 +1,65 @@
 # Mac専用 PWA Simulator QA
 
-PWAの手動・ブラウザー試験でSimulatorを使う場合の後処理用。製品、公開版、GitHub Actions、通常の `npm test` には依存しない。Node回帰、Pages確認、実iPhoneでのホーム画面追加・オフライン受入は従来どおり別に行う。
+PWAの手動・ブラウザー試験でSimulatorを使う場合の後処理用。Simulatorと以下の
+Mac用リソース管理ツールはいずれも追加の手動QAに限り、製品、公開版、GitHub Actions、
+通常の `npm test` の必須依存ではない。一般の開発・回帰確認はリポジトリルートの
+`npm ci` → `npm test` で行える。Pages確認、実iPhoneでのホーム画面追加・
+オフライン受入は従来どおり別に行う。
 
 ## 手順
 
 1. 空き容量・CPU負荷・メモリを確認。端末タイプとランタイムの選択は `xcrun simctl list runtimes` と `xcrun simctl list devicetypes` の利用可能な識別子から明示する。旧端末の名前で再利用しない。
-2. Macの運用ルール（`~/.local/share/resource-policy/PARALLELISM.md` を開始時に読み直す）どおり、`resource-submit simulator` で投入する（全体排他）。永続キューのため一意の `--request-id` を付け、返ったジョブIDを `pueue wait` で完了まで待つ。延期（exit 75）時は手動で再投入せず自動再開を待つ。空き不足時に直接実行へ切り替えない。旧 `resource-guard` + `pueue add` は使わない。
+2. 以下は [pueue-admissionの運用手順](https://github.com/git-ksk/pueue-admission/blob/c1d363ab29a143609400706a002d077c2457d012/docs/operator.md#L49-L79) に従う管理対象Macでの任意の例。新規ジョブごとに秘密を含まないUUIDを作り、投入前にID・作業ディレクトリ・コマンドと引数を端末内に記録する。Resource Guardを投入前と、キュー内の実ジョブ開始直前の両方で通し、`resource-submit simulator --request-id …`（全体排他）で管理する。Guardや基盤が使えないとき、またはGuardが拒否したときは、直接実行やPueueへの直接投入で迂回しない。
 3. 試験コマンドはランナーが渡す `SAFETY_KIT_QA_UDID` を明示して操作する。他の端末や、既存Safariデータには触れない。長時間処理をデタッチせず、試験ログ・スクリーンショット・再現データは `SAFETY_KIT_QA_EVIDENCE` または承認済みの証跡置き場へ出してから終了する。秘密をキュー履歴・ログに渡さない。
 
+以下のコードは**新規の試験を1件始めるときだけ**、リポジトリルートで実行する。
+
 ```bash
-df -h .
-uptime
-vm_stat | head -5
-"$HOME/.local/bin/resource-submit" simulator --label safety-kit-pwa-qa \
-    --request-id "skj-pwa-qa-$(date +%s)" -- /usr/bin/python3 \
-    packages/pwa/qa/run_simulator.py \
-    --device-type com.apple.CoreSimulator.SimDeviceType.iPhone-17e \
-    --runtime com.apple.CoreSimulator.SimRuntime.iOS-26-5 -- \
+(
+  set -euo pipefail
+  umask 077
+  df -h .
+  uptime
+  vm_stat | sed -n '1,5p'
+
+  bin="$HOME/.local/bin"
+  workdir="$(pwd -P)"
+  request_id="$(uuidgen | tr '[:upper:]' '[:lower:]')"
+  state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/safety-kit-pwa-qa/requests"
+  mkdir -p "$state_dir"
+  request_dir="$state_dir/$request_id"
+  mkdir "$request_dir"
+  receipt="$request_dir/submission.txt"
+  submit=(
+    "$bin/resource-submit" simulator --label safety-kit-pwa-qa
+    --request-id "$request_id" --
+    /bin/bash -c '"$1" check || exit "$?"; shift; exec "$@"'
+    safety-kit-pwa-qa "$bin/resource-guard"
+    /usr/bin/python3 packages/pwa/qa/run_simulator.py
+    --device-type com.apple.CoreSimulator.SimDeviceType.iPhone-17e
+    --runtime com.apple.CoreSimulator.SimRuntime.iOS-26-5 --
     /bin/sh -c 'xcrun simctl openurl "$SAFETY_KIT_QA_UDID" http://127.0.0.1:8080/'
+  )
+  {
+    printf 'request_id=%q\nworkdir=%q\ncommand=' "$request_id" "$workdir"
+    printf '%q ' "${submit[@]}"
+    printf '\n'
+  } > "$receipt"
+  printf '投入前の記録: %s\n' "$receipt"
+
+  "$bin/resource-guard" check
+  "${submit[@]}"
+)
 ```
 
-上のURLは起動済みのローカルPWAサーバーの例。動作確認のログや追加のスクリーンショットが必要なら、Safariを開くだけで終了せず、実際の試験コマンドの中で保存する。結果は `pueue wait <job-id>` と `pueue log <job-id>` の実ジョブ結果で確認する（`resource-status` は読み取り専用の状態確認用で、実行許可ではない）。終了時は空き容量と対象UUIDの状態、残留プロセスを再確認する。
+上のURLは起動済みのローカルPWAサーバーの例。動作確認のログや追加のスクリーンショットが必要なら、Safariを開くだけで終了せず、実際の試験コマンドの中で保存する。
+
+### 受付・延期・終了の確認
+
+- **受付済み・延期中**: 受付時に返ったジョブIDを記録する。登録済みの延期（parked）は自動再判定・再開を待つ。手動の再投入、別ID、IDなしへの切替、Pueueでの直接再起動は行わない。
+- **受付応答の消失・タイムアウト／投入側の終了コード75**: 終了コード75だけでは登録されたか分からない。記録済みのリクエストIDをもとに登録台帳（`python3 -B "$HOME/.local/bin/resource_park.py" status`）、実状態（`"$HOME/.local/bin/resource-status" --json`）と、必要に応じてPueue・ワーカーの実行証跡を突き合わせる。状態を照会し、受付応答消失時に再送が必要と判断できた場合に限り、投入前のGuardを再確認して同じID・作業ディレクトリ・コマンドと引数を使う。登録済みの延期や証跡に矛盾がある状態では再送しない。受付前の容量拒否ではタスクは作られない。
+- **起動後の子処理の終了コード75**: 終端失敗として扱い、自動再実行しない。
+- **実状態・完了**: Pueueの `Running` 表示で実行中と決めず、`resource-status --json` で照合する。`pueue wait` は待機だけに使い、終了判定では `pueue status --json` による当該実ジョブの `Done` と終了結果、`pueue log <job-id>` とワーカーの記録、試験の `receipt.json` を確認する。待機の終了コードやログだけを成功証跡にしない。終了時は空き容量、対象端末UUIDの状態、残留プロセスを再確認する。
 
 ## 保持と復旧
 

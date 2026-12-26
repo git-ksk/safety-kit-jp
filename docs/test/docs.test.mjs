@@ -317,13 +317,28 @@ test("docs: basemap Leaflet description matches the dev renderer", () => {
     const text = readFileSync(join(docsDir, "..", rel), "utf8");
     assert.ok(!text.includes("格子表示ではまだ使いません"), `${rel}: stale Leaflet claim`);
     assert.ok(text.includes("取得・PNG検証済み"), `${rel}: missing verified-tile placement`);
-    assert.ok(text.includes("格子表示へ切り戻します"), `${rel}: missing grid fallback`);
+    assert.match(text, /Leafletの読込・描画[\s\S]{0,60}格子表示へ切り戻します/, `${rel}: fallback must describe renderer failure`);
   }
 });
 
-test("docs: simulator QA uses resource-submit, not the retired guard path", () => {
+test("docs: optional Mac simulator example records the same UUID and runs both guards", () => {
   const text = readFileSync(join(docsDir, "..", "packages/pwa/qa/README.md"), "utf8");
-  assert.ok(text.includes("resource-submit\" simulator"), "missing simulator submit");
-  assert.ok(!text.includes("resource-guard\" check"), "stale guard check");
-  assert.ok(!text.includes("pueue add --group heavy"), "stale direct pueue add");
+  const [, workflow] = text.match(/^```bash\n([\s\S]*?)^```$/m) ?? [];
+  assert.ok(workflow, "missing simulator submission example");
+  assert.match(text, /通常の `npm test` の必須依存ではない/);
+  assert.match(workflow, /request_id="\$\(uuidgen \| tr '[^']+' '[^']+'\)"/);
+  assert.match(workflow, /workdir="\$\(pwd -P\)"/);
+  assert.match(workflow, /submit=\(\s*"\$bin\/resource-submit" simulator[\s\S]*?--request-id "\$request_id" --\s*\/bin\/bash -c '"\$1" check \|\| exit "\$\?"; shift; exec "\$@"'\s+safety-kit-pwa-qa "\$bin\/resource-guard"\s+\/usr\/bin\/python3/);
+  assert.match(workflow, /printf 'request_id=%q\\nworkdir=%q\\ncommand=' "\$request_id" "\$workdir"[\s\S]*?printf '%q ' "\$\{submit\[@\]\}"[\s\S]*?\} > "\$receipt"[\s\S]*?"\$bin\/resource-guard" check\s+"\$\{submit\[@\]\}"/);
+  assert.doesNotMatch(workflow, /\bpueue\s+add\b/);
+});
+
+test("docs: simulator operators distinguish parked, uncertain intake and terminal worker status", () => {
+  const text = readFileSync(join(docsDir, "..", "packages/pwa/qa/README.md"), "utf8");
+  const policy = text.split("### 受付・延期・終了の確認")[1]?.split("## 保持と復旧")[0];
+  assert.ok(policy, "missing simulator status and reconciliation guidance");
+  assert.match(policy, /受付済み・延期中[^\n]*parked[^\n]*自動再判定・再開[^\n]*手動の再投入[^\n]*行わない/);
+  assert.match(policy, /受付応答の消失・タイムアウト／投入側の終了コード75[^\n]*resource_park\.py" status[^\n]*resource-status" --json[^\n]*実行証跡[^\n]*同じID・作業ディレクトリ・コマンドと引数/);
+  assert.match(policy, /起動後の子処理の終了コード75[^\n]*終端失敗[^\n]*自動再実行しない/);
+  assert.match(policy, /Running[^\n]*resource-status --json[^\n]*pueue status --json[^\n]*Done[^\n]*終了結果[^\n]*ワーカーの記録[^\n]*receipt\.json/);
 });
