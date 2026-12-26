@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { dirname, join, posix } from "node:path";
+import { constants, closeSync, lstatSync, mkdtempSync, mkdirSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -12,13 +14,17 @@ function stripCode(text) {
   const kept = [];
   let fence = null;
   for (const line of text.split(/\r?\n/)) {
-    const marker = line.match(/^\s*(```+|~~~+)/)?.[1];
-    if (marker) {
-      if (fence === null) fence = marker[0];
-      else if (marker[0] === fence) fence = null;
+    const marker = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    if (fence !== null) {
+      if (marker && marker[1][0] === fence[0] &&
+          marker[1].length >= fence.length && /^\s*$/.test(marker[2])) fence = null;
       continue;
     }
-    if (fence === null) kept.push(line);
+    if (marker && (marker[1][0] !== "`" || !marker[2].includes("`"))) {
+      fence = marker[1];
+      continue;
+    }
+    kept.push(line);
   }
   return kept.join("\n").replace(/``[^`]*``|`[^`\n]*`/g, "");
 }
@@ -51,10 +57,10 @@ function findBrokenLinks(entries, exists) {
         broken.push(`${path}: malformed link ${target}`);
         continue;
       }
-      const resolved = decoded.startsWith("/")
+      const resolved = (decoded.startsWith("/")
         ? posix.normalize(decoded.slice(1))
-        : posix.normalize(posix.join(dirname(path), decoded));
-      if (resolved.startsWith("../") || !exists(resolved)) {
+        : posix.normalize(posix.join(posix.dirname(path), decoded))).replace(/\/$/, "");
+      if (resolved === ".." || resolved.startsWith("../") || !exists(resolved)) {
         broken.push(`${path}: broken link ${target}`);
       }
     }
@@ -62,21 +68,66 @@ function findBrokenLinks(entries, exists) {
   return broken;
 }
 
-function markdownEntries(dir = root, prefix = "") {
+// Use the Git index, not the surrounding workspace. An ignored or untracked
+// file cannot supply a link target; a symlink is never opened or followed.
+function trackedFiles(dir) {
+  const output = execFileSync("git", ["ls-files", "--stage", "-z"], { cwd: dir, encoding: "utf8" });
+  const files = new Set();
+  for (const row of output.split("\0").filter(Boolean)) {
+    const match = row.match(/^(100644|100755) [0-9a-f]+ 0\t(.+)$/s);
+    if (match) files.add(match[2]);
+  }
+  return files;
+}
+
+function ordinaryPath(dir, rel, kind) {
+  if (rel === ".") return kind === "directory";
+  if (!rel || rel.includes("\0") || posix.isAbsolute(rel) ||
+      rel.split("/").some((part) => !part || part === "." || part === "..")) return false;
+  let current = dir;
+  try {
+    const parts = rel.split("/");
+    for (let i = 0; i < parts.length; i++) {
+      current = join(current, parts[i]);
+      const stat = lstatSync(current);
+      if (stat.isSymbolicLink()) return false;
+      if (i < parts.length - 1 || kind === "directory") {
+        if (!stat.isDirectory()) return false;
+      } else if (!stat.isFile()) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function trackedTarget(dir, files, rel) {
+  if (files.has(rel)) return ordinaryPath(dir, rel, "file");
+  if (!ordinaryPath(dir, rel, "directory")) return false;
+  const prefix = rel === "." ? "" : `${rel}/`;
+  return [...files].some((file) => file.startsWith(prefix) && ordinaryPath(dir, file, "file"));
+}
+
+function markdownEntries(dir, files) {
   const entries = [];
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name === ".git" || entry.name === "node_modules" || entry.name === "dist") continue;
-    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
-    if (entry.isDirectory()) entries.push(...markdownEntries(join(dir, entry.name), rel));
-    else if (entry.name.endsWith(".md")) {
-      entries.push({ path: rel, text: readFileSync(join(dir, entry.name), "utf8") });
+  for (const rel of files) {
+    if (!rel.endsWith(".md")) continue;
+    // A tracked regular source replaced by a link or absent in this
+    // checkout is a failure, never silently skipped or opened.
+    assert.ok(ordinaryPath(dir, rel, "file"), `not an ordinary tracked Markdown file: ${rel}`);
+    const fd = openSync(join(dir, rel), constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      entries.push({ path: rel, text: readFileSync(fd, "utf8") });
+    } finally {
+      closeSync(fd);
     }
   }
   return entries;
 }
 
 test("docs: relative links in Markdown files resolve", () => {
-  const entries = markdownEntries();
+  const files = trackedFiles(root);
+  const entries = markdownEntries(root, files);
   assert.ok(entries.length > 0, "no Markdown files found");
   const relativeCount = entries.reduce(
     (sum, entry) =>
@@ -88,7 +139,7 @@ test("docs: relative links in Markdown files resolve", () => {
   );
   assert.ok(relativeCount > 0, "no relative Markdown links found");
   assert.deepEqual(
-    findBrokenLinks(entries, (rel) => existsSync(join(root, rel))),
+    findBrokenLinks(entries, (rel) => trackedTarget(root, files, rel)),
     [],
   );
 });
@@ -113,5 +164,58 @@ test("docs: Markdown link check reports a missing relative target", () => {
   const entries = [{ path: "README.md", text: "[gone](docs/missing.md)" }];
   assert.deepEqual(findBrokenLinks(entries, () => false), [
     "README.md: broken link docs/missing.md",
+  ]);
+});
+
+
+test("docs: Markdown link targets and sources must be tracked ordinary paths", () => {
+  const fixture = mkdtempSync(join(tmpdir(), "markdown-links-"));
+  try {
+    const dir = join(fixture, "repo");
+    mkdirSync(dir);
+    execFileSync("git", ["init", "-q"], { cwd: dir });
+    mkdirSync(join(dir, "docs"));
+    writeFileSync(join(dir, "README.md"), "[ok](docs/ok.md) [dir](docs/) [root](.)");
+    writeFileSync(join(dir, "docs/ok.md"), "# Ok");
+    writeFileSync(join(dir, ".gitignore"), "ignored.md\n");
+    execFileSync("git", ["add", "README.md", "docs/ok.md", ".gitignore"], { cwd: dir });
+    writeFileSync(join(dir, "untracked.md"), "[wrong](missing.md)");
+    writeFileSync(join(dir, "ignored.md"), "[wrong](missing.md)");
+    writeFileSync(join(fixture, "outside.md"), "[wrong](missing.md)");
+    symlinkSync(join(fixture, "outside.md"), join(dir, "external.md"));
+    execFileSync("git", ["add", "external.md"], { cwd: dir });
+    const files = trackedFiles(dir);
+    assert.deepEqual(markdownEntries(dir, files).map((entry) => entry.path).sort(), ["README.md", "docs/ok.md"]);
+    const exists = (rel) => trackedTarget(dir, files, rel);
+    assert.deepEqual(findBrokenLinks(markdownEntries(dir, files), exists), []);
+    assert.deepEqual(findBrokenLinks([{ path: "README.md", text:
+      "[untracked](untracked.md) [ignored](ignored.md) [outside](external.md) [parent](..) [encoded](%2e%2e)" }], exists), [
+      "README.md: broken link untracked.md",
+      "README.md: broken link ignored.md",
+      "README.md: broken link external.md",
+      "README.md: broken link ..",
+      "README.md: broken link %2e%2e",
+    ]);
+    rmSync(join(dir, "docs/ok.md"));
+    symlinkSync(join(fixture, "outside.md"), join(dir, "docs/ok.md"));
+    assert.equal(exists("docs/ok.md"), false);
+    assert.equal(exists("docs"), false);
+    assert.throws(() => markdownEntries(dir, files), /not an ordinary tracked Markdown file/);
+    rmSync(join(dir, "docs"), { recursive: true });
+    symlinkSync(fixture, join(dir, "docs"));
+    assert.equal(exists("docs/ok.md"), false);
+    assert.throws(() => markdownEntries(dir, files), /not an ordinary tracked Markdown file/);
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
+  }
+});
+
+test("docs: longer code fences are closed only by a matching valid fence", () => {
+  const text = [
+    "````md", "```", "[inside](hidden.md)", "```` not-a-close", "[inside](also-hidden.md)", "`````",
+    "~~~", "```", "[inside](hidden.md)", "~~~~", "[outside](missing.md)",
+  ].join("\n");
+  assert.deepEqual(findBrokenLinks([{ path: "README.md", text }], () => false), [
+    "README.md: broken link missing.md",
   ]);
 });
