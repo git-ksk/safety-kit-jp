@@ -49,7 +49,17 @@ function headingSlugs(text) {
   const slugs = new Set();
   const seen = new Map();
   let fence = null;
+  let paragraph = [];
+  let frontMatter = null; // null: undecided, true: inside, false: done
   for (const line of text.split(/\r?\n/)) {
+    if (frontMatter === null) {
+      frontMatter = line.trim() === "---";
+      if (frontMatter) continue;
+    }
+    else if (frontMatter) {
+      if (/^(---|\.\.\.)[ \t]*$/.test(line)) frontMatter = false;
+      continue;
+    }
     const marker = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
     if (fence !== null) {
       if (marker && marker[1][0] === fence[0] &&
@@ -58,11 +68,20 @@ function headingSlugs(text) {
     }
     if (marker && (marker[1][0] !== "`" || !marker[2].includes("`"))) {
       fence = marker[1];
+      paragraph = [];
       continue;
     }
+    // Setext headings ("Title" over "===" or "---") are official Markdown
+    // too; a "---" after a blank line is a thematic break, not a heading.
+    const setext = line.match(/^ {0,3}(?:=+|-+)[ \t]*$/);
     const heading = line.match(/^ {0,3}#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$/);
-    if (!heading) continue;
-    const rendered = heading[1]
+    if (!heading && !(setext && paragraph.length > 0)) {
+      paragraph = line.trim() === "" || /^[ \t]*(?:[#>|]|[-*+] |\d+[.)] )/.test(line)
+        ? []
+        : [...paragraph, line.trim()];
+      continue;
+    }
+    const rendered = (heading ? heading[1] : paragraph.join(" "))
       .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
       .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
       .replace(/`+([^`]*)`+/g, "$1")
@@ -78,6 +97,7 @@ function headingSlugs(text) {
     }
     seen.set(base, count);
     slugs.add(slug);
+    paragraph = [];
   }
   return slugs;
 }
@@ -323,5 +343,21 @@ test("docs: Markdown anchor check reports missing headings, not code examples", 
     "README.md: broken anchor #example-only",
     "README.md: broken anchor docs/guide.md#missing",
     "README.md: malformed link #%E3%81",
+  ]);
+});
+
+test("docs: Markdown anchors also resolve to Setext headings", () => {
+  const entries = [{
+    path: "README.md",
+    text: [
+      "---", "title: example", "---", "",
+      "使い方", "===", "",
+      "注意 事項", "---", "",
+      "---", "",
+      "[a](#使い方) [b](#注意-事項) [front](#title-example)",
+    ].join("\n"),
+  }];
+  assert.deepEqual(findBrokenLinks(entries, () => true), [
+    "README.md: broken anchor #title-example",
   ]);
 });
