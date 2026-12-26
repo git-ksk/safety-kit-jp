@@ -386,7 +386,8 @@ try {
   await navigate();
   await waitFor("missing shell disclosed without unregister", `(async () =>
     !!(await navigator.serviceWorker.getRegistration())?.active &&
-    document.getElementById("offline-shell-status")?.textContent.includes(${JSON.stringify(shellEmptyText)})
+    document.getElementById("offline-shell-status")?.textContent.includes(${JSON.stringify(shellEmptyText)}) &&
+    document.getElementById("offline-data-status")?.textContent.includes("選択中の神奈川県は保存済み")
   )()`);
   status = await statusText();
   assert.match(status.data, /選択中の神奈川県は保存済み/);
