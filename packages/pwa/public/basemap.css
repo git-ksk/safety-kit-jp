@@ -59,7 +59,8 @@
   font-weight: 700;
   justify-content: center;
 }
-.basemap-missing-label {
+.basemap-missing-label,
+.basemap-pending-label {
   align-items: center;
   display: flex;
   justify-content: center;

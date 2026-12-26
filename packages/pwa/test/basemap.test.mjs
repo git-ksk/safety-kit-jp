@@ -409,7 +409,8 @@ test("basemap slice 4: UI wiring is explicit-action only and dev-only", () => {
   const ui = readFileSync(new URL("../public/basemap-ui.js", import.meta.url), "utf8");
   const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
   // Fetching starts only from the show button through the bounded
-  // session; close aborts via the session. No timers or load hooks.
+  // session; close aborts via the session. The only timers cancel or
+  // fail image placement; asset load hooks cannot start a fetch.
   assert.match(ui, /showButton\.addEventListener\("click"/);
   assert.match(ui, /session\.showView\(tiles\)/);
   assert.match(ui, /session\.close\(\)/);
@@ -417,9 +418,9 @@ test("basemap slice 4: UI wiring is explicit-action only and dev-only", () => {
   assert.match(ui, /createImageBitmap\(blob\)/);
   assert.match(readFileSync(new URL("../public/basemap.css", import.meta.url), "utf8"),
     /\.basemap-view\[hidden\] \{ display: none; \}/);
-  assert.doesNotMatch(ui, /setInterval|addEventListener\("load"|requestIdleCallback/);
+  assert.doesNotMatch(ui, /setInterval|window\.addEventListener\("load"|requestIdleCallback/);
   assert.deepEqual([...ui.matchAll(/setTimeout\([^\n]+/g)].map((m) => m[0].split(";")[0]),
-    ["setTimeout(abort, TILE_TIMEOUT_MS)"]);
+    ["setTimeout(abort, TILE_TIMEOUT_MS)", "setTimeout(onError, PLACEMENT_TIMEOUT_MS)"]);
   for (const option of [
     'credentials: "omit"', 'cache: "no-store"', 'referrerPolicy: "no-referrer"',
     'redirect: "error"', 'mode: "cors"',
@@ -749,7 +750,9 @@ test("basemap slice 11: Leaflet places fetched tiles only, interactions off", ()
     "boxZoom: false", "keyboard: false", "touchZoom: false",
     "zoomControl: false", "attributionControl: false",
   ]) assert.ok(ui.includes(option), option);
-  assert.match(ui, /map\.fitBounds\(\[\[south, west\], \[north, east\]\]/);
+  assert.match(ui, /const bounds = \[\[south, west\], \[north, east\]\]/);
+  assert.match(ui, /map\.fitBounds\(bounds/);
+  assert.match(ui, /map\.invalidateSize\(\{ pan: false, animate: false \}\)/);
   // Missing tiles stay explicit holes; pins keep the missing-tile
   // accounting and facility names never enter an HTML string.
   assert.match(ui, /L\.rectangle\(bounds/);
@@ -757,7 +760,8 @@ test("basemap slice 11: Leaflet places fetched tiles only, interactions off", ()
   assert.doesNotMatch(ui, /innerHTML|insertAdjacentHTML/);
   // Renderer failure falls back to the grid instead of losing the
   // fetched view, and closing tears the map down.
-  assert.match(ui, /renderGrid\(request, tiles, byKey, epoch\)/);
+  assert.match(ui, /mountFrame\(current\.request, current\.frame, "grid"\)/);
+  assert.match(ui, /renderGrid\(current\)/);
   assert.match(ui, /map\.remove\(\)/);
 });
 
