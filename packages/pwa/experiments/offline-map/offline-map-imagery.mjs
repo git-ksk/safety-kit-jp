@@ -1,5 +1,5 @@
 /**
- * Offline map imagery gate (ROADMAP 2026-12-27, slice 7).
+ * Offline map imagery gate (ROADMAP 2026-12-27, slices 7-9).
  * Not shipped in the PWA build; no fetch or storage here.
  *
  * Slice 6 verifies only the inventory ledger: declared byte counts
@@ -8,11 +8,26 @@
  * the ledger exactly: every planned tile once, no extras or
  * duplicates, each byte length equal to the declared count, and
  * each SHA-256 recomputed from the supplied bytes equal to the
- * ledger digest. Only then is imageryVerified true.
+ * ledger digest, and (slice 8) each tile must be a structurally
+ * valid 256x256 PNG: signature, chunk walk with CRC-32, IHDR
+ * first with a permitted bit-depth/color-type pair, PLTE rules,
+ * consecutive IDAT, IEND exactly at end of input, no unknown
+ * critical chunk. A digest-matching HTML error page, truncated
+ * file or wrong-size image therefore never verifies. Slice 9
+ * additionally checks the concatenated IDAT zlib stream in
+ * the Node experiment: complete input consumption and exactly
+ * the raw scanline bytes the IHDR geometry implies (Adam7 passes
+ * included), each row starting with a filter byte 0-4. This
+ * stricter storage-candidate rule rejects unused trailing IDAT
+ * bytes even if a PNG decoder permits ignoring them. Only then
+ * is imageryVerified true; browser verification is not implemented. Resource ceilings are 1 MiB per input tile (matching
+ * the online basemap) and 100 MiB for the validated ledger.
+ * The platform decoder's internal allocation is not controlled
+ * by this module.
  *
  * Supplied in-memory bytes do not prove durable storage, so
  * inventoryVerified remains false, and nothing here claims the map
- * is saved or covered. PNG structure/decodability, provider terms,
+ * is saved or covered. Pixel semantics, provider terms,
  * real acquisition, persistence and offline display remain
  * unverified. Entries and bytes are copied synchronously before
  * the first await, so later caller mutation cannot change the
@@ -21,6 +36,8 @@
 import { OFFLINE_MAP_PLAN_LIMITS, readPlainRecord } from "./offline-map-plan.mjs";
 import { verifyOfflineMapInventory } from "./offline-map-inventory.mjs";
 
+// Same per-tile byte limit as the public online basemap.
+const MAX_TILE_BYTES = 1024 * 1024;
 const ENTRY_KEYS = ["z", "x", "y", "byteCount", "sha256"];
 const TILE_KEYS = ["z", "x", "y", "bytes"];
 const tileKey = tile => `${tile.z}/${tile.x}/${tile.y}`;
@@ -62,12 +79,160 @@ function result(fields) {
   return Object.freeze({ ledgerVerified: false, inventoryVerified: false,
     imageryVerified: false, reason: null, tileCount: null, blobCount: null,
     missingCount: null, extraCount: null, duplicateCount: null,
-    mismatchCount: null, totalBytes: null, ...fields });
+    mismatchCount: null, invalidPngCount: null, totalBytes: null, ...fields });
 }
 
 function hex(buffer) {
   return [...new Uint8Array(buffer)]
     .map(byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+const BIT_DEPTHS = { 0: [1, 2, 4, 8, 16], 2: [8, 16], 3: [1, 2, 4, 8],
+  4: [8, 16], 6: [8, 16] };
+
+function crc32(bytes, start, end) {
+  let c = 0xffffffff;
+  for (let i = start; i < end; i += 1) {
+    c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+const u32 = (bytes, at) => bytes[at] * 0x1000000 +
+  (bytes[at + 1] << 16) + (bytes[at + 2] << 8) + bytes[at + 3];
+
+/**
+ * Structural PNG check for one 256x256 tile (the basemap tile
+ * size). Returns the concatenated IDAT bytes and the expected
+ * raw scanline layout, or null. Pixel semantics (palette
+ * indices in range, color values) stay unverified.
+ */
+function isPngTile(bytes) {
+  if (bytes.byteLength < PNG_SIGNATURE.length + 12) return null;
+  for (let i = 0; i < PNG_SIGNATURE.length; i += 1) {
+    if (bytes[i] !== PNG_SIGNATURE[i]) return null;
+  }
+  let at = PNG_SIGNATURE.length;
+  let seenIhdr = false, seenPlte = false, seenIdat = false;
+  let idatEnded = false, idatBytes = 0, bitDepth = 0, colorType = -1;
+  let firstIdatAt = 0, lastIdatEnd = 0;
+  while (at < bytes.byteLength) {
+    if (bytes.byteLength - at < 12) return null;
+    const length = u32(bytes, at);
+    if (length > 0x7fffffff || length > bytes.byteLength - at - 12) return null;
+    const typeAt = at + 4, dataAt = at + 8, crcAt = dataAt + length;
+    let type = "";
+    for (let i = 0; i < 4; i += 1) {
+      const code = bytes[typeAt + i];
+      if (!((code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a))) {
+        return null;
+      }
+      type += String.fromCharCode(code);
+    }
+    // Reserved bit: third type letter must be uppercase in a
+    // conforming PNG; unknown critical chunks must not be ignored.
+    if (bytes[typeAt + 2] > 0x5a) return null;
+    if (crc32(bytes, typeAt, crcAt) !== u32(bytes, crcAt)) return null;
+    if (!seenIhdr) {
+      if (type !== "IHDR" || length !== 13) return null;
+      if (u32(bytes, dataAt) !== 256 || u32(bytes, dataAt + 4) !== 256) return null;
+      bitDepth = bytes[dataAt + 8];
+      colorType = bytes[dataAt + 9];
+      if (!BIT_DEPTHS[colorType]?.includes(bitDepth)) return null;
+      if (bytes[dataAt + 10] !== 0 || bytes[dataAt + 11] !== 0 ||
+          bytes[dataAt + 12] > 1) return null;
+      seenIhdr = true;
+    } else if (type === "IHDR") {
+      return null;
+    } else if (type === "PLTE") {
+      if (seenPlte || seenIdat || colorType === 0 || colorType === 4) return null;
+      if (length === 0 || length % 3 !== 0 || length > 768 ||
+          (colorType === 3 && length / 3 > 2 ** bitDepth)) return null;
+      seenPlte = true;
+    } else if (type === "IDAT") {
+      if (idatEnded || (colorType === 3 && !seenPlte)) return null;
+      if (!seenIdat) firstIdatAt = at;
+      seenIdat = true;
+      lastIdatEnd = crcAt + 4;
+      idatBytes += length;
+    } else if (type === "IEND") {
+      if (length !== 0 || !seenIdat || idatBytes === 0 ||
+          crcAt + 4 !== bytes.byteLength) return null;
+      // IDAT chunks are consecutive and validated above. Copy the
+      // exact payload in a second pass, without retaining a view per
+      // chunk (including zero-length or very small chunks).
+      const idat = new Uint8Array(idatBytes);
+      let offset = 0;
+      for (let chunkAt = firstIdatAt; chunkAt < lastIdatEnd;) {
+        const n = u32(bytes, chunkAt);
+        const dataAt = chunkAt + 8;
+        if (n > 0) idat.set(bytes.subarray(dataAt, dataAt + n), offset);
+        offset += n;
+        chunkAt += n + 12;
+      }
+      return { idat, rowLengths: rawRowLengths(bitDepth, colorType,
+        bytes[PNG_SIGNATURE.length + 8 + 12]) };
+    } else if (bytes[typeAt] <= 0x5a) {
+      return null; // unknown critical chunk
+    }
+    if (seenIdat && type !== "IDAT") idatEnded = true;
+    at = crcAt + 4;
+  }
+  return null; // no IEND
+}
+
+const CHANNELS = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
+const ADAM7 = [[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4],
+  [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]];
+
+/** Raw scanline byte lengths (filter byte included) for 256x256. */
+function rawRowLengths(bitDepth, colorType, interlace) {
+  const bitsPerPixel = CHANNELS[colorType] * bitDepth;
+  const rowLength = width => 1 + Math.ceil(width * bitsPerPixel / 8);
+  if (interlace === 0) return Array(256).fill(rowLength(256));
+  const rows = [];
+  for (const [x0, y0, dx, dy] of ADAM7) {
+    const width = Math.ceil((256 - x0) / dx);
+    const height = Math.ceil((256 - y0) / dy);
+    for (let i = 0; i < height; i += 1) rows.push(rowLength(width));
+  }
+  return rows;
+}
+
+/**
+ * Verify exact zlib input consumption as a strict storage-candidate
+ * policy, not a claim about every conforming PNG: PNG permits a
+ * decoder to ignore unused trailing bytes in the final IDAT.
+ * The non-shipped experiment uses Node's built-in zlib (as does
+ * the existing core parser). The accepted/retained raw output is
+ * bounded by expected; internal decoder allocation is not measured.
+ * Browser decode and consumption evidence are separate, unimplemented
+ * acceptance gates. Do not accept a partial browser check here.
+ */
+async function idatDecodes({ idat, rowLengths }) {
+  if (typeof process === "undefined" || !process.versions?.node) return false;
+  const expected = rowLengths.reduce((sum, n) => sum + n, 0);
+  try {
+    const { inflateSync } = await import("node:zlib");
+    const { buffer: raw, engine } = inflateSync(idat, {
+      maxOutputLength: expected, info: true,
+    });
+    if (engine.bytesWritten !== idat.byteLength || raw.byteLength !== expected) return false;
+    let at = 0;
+    for (const length of rowLengths) {
+      if (raw[at] > 4) return false;
+      at += length;
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -84,6 +249,10 @@ export async function verifyOfflineMapImagery(meta, entries, tiles, nowMs) {
     const ledger = verifyOfflineMapInventory(meta, snapshot, nowMs);
     if (!ledger.ledgerVerified) {
       return result({ reason: ledger.reason ?? "invalid-entries",
+        tileCount: ledger.tileCount, totalBytes: ledger.totalBytes });
+    }
+    if (snapshot.some(entry => entry.byteCount > MAX_TILE_BYTES)) {
+      return result({ ledgerVerified: true, reason: "tile-byte-cap-exceeded",
         tileCount: ledger.tileCount, totalBytes: ledger.totalBytes });
     }
     const expected = new Map(snapshot.map(entry => [tileKey(entry), entry]));
@@ -111,6 +280,10 @@ export async function verifyOfflineMapImagery(meta, entries, tiles, nowMs) {
         return result({ ledgerVerified: true, reason: "invalid-tile",
           tileCount: ledger.tileCount, blobCount,
           totalBytes: ledger.totalBytes });
+      }
+      if (byteLength > MAX_TILE_BYTES) {
+        return result({ ledgerVerified: true, reason: "tile-byte-cap-exceeded",
+          tileCount: ledger.tileCount, blobCount, totalBytes: ledger.totalBytes });
       }
       const key = tileKey(tile);
       const claim = expected.get(key);
@@ -153,8 +326,17 @@ export async function verifyOfflineMapImagery(meta, entries, tiles, nowMs) {
       return result({ ledgerVerified: true, reason: "digest-mismatch",
         mismatchCount, ...counts });
     }
+    let invalidPngCount = 0;
+    for (const copy of copies) {
+      const png = isPngTile(copy.bytes);
+      if (!png || !(await idatDecodes(png))) invalidPngCount += 1;
+    }
+    if (invalidPngCount > 0) {
+      return result({ ledgerVerified: true, reason: "invalid-png",
+        mismatchCount: 0, invalidPngCount, ...counts });
+    }
     return result({ ledgerVerified: true, imageryVerified: true,
-      mismatchCount: 0, ...counts });
+      mismatchCount: 0, invalidPngCount: 0, ...counts });
   } catch {
     return result({ reason: "invalid-tiles" });
   }
