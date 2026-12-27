@@ -752,10 +752,62 @@ try {
   assert.equal(await evaluate('document.getElementById("schematic-map").hidden'), false);
   console.log("16. OFF during delayed auto fetch cancels queue and prevents late display");
 
+  // GPS denial after a successful fix: old coordinates/results are
+  // cleared, guidance is shown, no tiles start, and the coordinate-free
+  // browse fallback still works (closure route for the map-first UI).
+  await freshSearchPage(false);
+  await realSearch();
+  await mapShown();
+  await waitFor("old GPS map and location rendered",
+    'document.querySelectorAll(".basemap-location-leaflet").length === 1 && document.getElementById("basemap-pins-status").textContent.includes("青点と円は現在地と精度") && window.__qaTiles.concurrent === 0');
+  const beforeDenial = await snapshot();
+  const oldFix = await evaluate(`(() => ({
+    lat: document.getElementById("lat").value,
+    lon: document.getElementById("lon").value,
+    results: document.getElementById("results").childElementCount,
+  }))()`);
+  assert.ok(oldFix.lat !== "" && oldFix.lon !== "" && oldFix.results > 0,
+    "old coordinates and actual search results exist before denial");
+  assert.ok(!beforeDenial.viewHidden && beforeDenial.overlayLoaded > 0 &&
+    beforeDenial.pins.length > 0 && beforeDenial.starts > 0 && beforeDenial.starts <= 12,
+    "old map, result pins and bounded tile fetches exist before denial");
+  await evaluate(`(() => {
+    navigator.geolocation.getCurrentPosition = (success, error) => error({ code: 1 });
+    document.getElementById("geolocate").click();
+  })()`);
+  await waitFor("GPS denial guidance",
+    'document.getElementById("geo-status").textContent.includes("位置情報の許可がありません")');
+  const denied = await evaluate(`(() => ({
+    lat: document.getElementById("lat").value,
+    lon: document.getElementById("lon").value,
+    results: document.getElementById("results").childElementCount,
+    guide: document.getElementById("geo-status").textContent.includes("古い現在地には戻していません"),
+  }))()`);
+  assert.deepEqual(denied, { lat: "", lon: "", results: 0, guide: true },
+    "denial clears old coordinates and results instead of falling back");
+  const assertOldMapCleared = async () => {
+    const cleared = await snapshot();
+    assertCollapsed(cleared);
+    assert.equal(cleared.leaflet, false, "old Leaflet map is torn down");
+    assert.equal(cleared.overlays + cleared.gridImages + cleared.pins.length + cleared.gridPins, 0,
+      "no old tiles or result pins remain");
+    assert.equal(await evaluate('document.querySelectorAll(".basemap-location-leaflet, .basemap-location, .basemap-location-accuracy").length'), 0,
+      "no old location marker remains");
+    assert.equal(cleared.starts, beforeDenial.starts, "no additional tile requests");
+  };
+  await assertOldMapCleared();
+  await evaluate(`(() => { document.getElementById("browse-query").value="千代田区"; document.getElementById("browse").click(); })()`);
+  await waitFor("browse after GPS denial",
+    'document.getElementById("results").childElementCount > 0 && document.getElementById("basemap-view").hidden');
+  await assertOldMapCleared();
+  assert.equal(await evaluate('document.getElementById("lat").value + document.getElementById("lon").value'), "",
+    "browse does not restore old coordinates");
+  console.log("17. GPS denial clears real search results, old map and location marker; guidance and browse fallback work, zero additional tiles");
+
   const external = networkUrls.filter((url) =>
     !url.startsWith(origin) && !url.startsWith("blob:") && !url.startsWith("data:"));
   assert.deepEqual(external, [], "no network request left loopback");
-  console.log("17. zero non-loopback network requests");
+  console.log("18. zero non-loopback network requests");
   console.log("Dev basemap isolated-browser representative path passed.");
 } finally {
   try { ws?.close(); } catch { /* already closed */ }
