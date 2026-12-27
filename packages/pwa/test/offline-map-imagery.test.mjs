@@ -351,3 +351,48 @@ test("offline map imagery: CRC-valid but undecodable IDAT never verifies", async
     interlace: 1, raw: new Uint8Array(interlacedRaw) }));
   assert.equal(interlaced.imageryVerified, true);
 });
+
+test("offline map imagery: enforce the 1 MiB per-tile input ceiling", async () => {
+  const withTile0 = async bytes => {
+    const entries = completeEntries();
+    const tiles = completeTiles();
+    const delta = bytes.byteLength - entries[0].byteCount;
+    entries[0] = { ...entries[0], byteCount: bytes.byteLength, sha256: sha256(bytes) };
+    tiles[0] = { ...tiles[0], bytes };
+    return verifyOfflineMapImagery(
+      { ...META, byteCount: META.byteCount + delta }, entries, tiles, NOW);
+  };
+  // Valid PNG with an ancillary payload, right at and just above the
+  // online tile byte budget (no decompression expansion fixture).
+  const cap = 1024 * 1024;
+  const empty = pngTile({ extraChunks: [chunk("abCD", new Uint8Array(0))] });
+  const atSize = size => pngTile({
+    extraChunks: [chunk("abCD", new Uint8Array(size - empty.byteLength))],
+  });
+  const within = await withTile0(atSize(cap));
+  assert.equal(within.imageryVerified, true);
+  const over = await withTile0(atSize(cap + 1));
+  assert.equal(over.ledgerVerified, true);
+  assert.equal(over.imageryVerified, false);
+  assert.equal(over.reason, "tile-byte-cap-exceeded");
+
+  const tiles = completeTiles();
+  tiles[0] = { ...tiles[0], bytes: atSize(cap + 1) };
+  const actualOver = await verifyOfflineMapImagery(META, completeEntries(), tiles, NOW);
+  assert.equal(actualOver.imageryVerified, false);
+  assert.equal(actualOver.reason, "tile-byte-cap-exceeded");
+});
+
+test("offline map imagery: consecutive empty IDAT chunks keep the valid payload", async () => {
+  const emptyIdat = chunk("IDAT", new Uint8Array(0));
+  const bytes = pngTile({ extraChunks: Array(1024).fill(emptyIdat), splitIdat: true });
+  const entries = completeEntries();
+  const tiles = completeTiles();
+  const delta = bytes.byteLength - entries[0].byteCount;
+  entries[0] = { ...entries[0], byteCount: bytes.byteLength, sha256: sha256(bytes) };
+  tiles[0] = { ...tiles[0], bytes };
+  const verified = await verifyOfflineMapImagery(
+    { ...META, byteCount: META.byteCount + delta }, entries, tiles, NOW);
+  assert.equal(verified.imageryVerified, true);
+  assert.equal(verified.inventoryVerified, false);
+});

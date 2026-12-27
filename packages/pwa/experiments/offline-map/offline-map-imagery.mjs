@@ -14,11 +14,14 @@
  * consecutive IDAT, IEND exactly at end of input, no unknown
  * critical chunk. A digest-matching HTML error page, truncated
  * file or wrong-size image therefore never verifies. Slice 9
- * additionally inflates the concatenated IDAT zlib stream with
- * a hard output cap and requires exactly the raw scanline bytes
+ * additionally inflates the concatenated IDAT zlib stream while
+ * accepting/retaining at most the expected raw scanline bytes
  * the IHDR geometry implies (Adam7 passes included), each row
  * starting with a filter byte 0-4. Only then is imageryVerified
- * true.
+ * true. Resource ceilings are 1 MiB per input tile (matching
+ * the online basemap) and 100 MiB for the validated ledger.
+ * The platform decoder's internal allocation is not controlled
+ * by this module.
  *
  * Supplied in-memory bytes do not prove durable storage, so
  * inventoryVerified remains false, and nothing here claims the map
@@ -31,6 +34,8 @@
 import { OFFLINE_MAP_PLAN_LIMITS, readPlainRecord } from "./offline-map-plan.mjs";
 import { verifyOfflineMapInventory } from "./offline-map-inventory.mjs";
 
+// Same per-tile byte limit as the public online basemap.
+const MAX_TILE_BYTES = 1024 * 1024;
 const ENTRY_KEYS = ["z", "x", "y", "byteCount", "sha256"];
 const TILE_KEYS = ["z", "x", "y", "bytes"];
 const tileKey = tile => `${tile.z}/${tile.x}/${tile.y}`;
@@ -114,7 +119,7 @@ function isPngTile(bytes) {
   let at = PNG_SIGNATURE.length;
   let seenIhdr = false, seenPlte = false, seenIdat = false;
   let idatEnded = false, idatBytes = 0, bitDepth = 0, colorType = -1;
-  const idatParts = [];
+  let firstIdatAt = 0, lastIdatEnd = 0;
   while (at < bytes.byteLength) {
     if (bytes.byteLength - at < 12) return null;
     const length = u32(bytes, at);
@@ -150,15 +155,25 @@ function isPngTile(bytes) {
       seenPlte = true;
     } else if (type === "IDAT") {
       if (idatEnded || (colorType === 3 && !seenPlte)) return null;
+      if (!seenIdat) firstIdatAt = at;
       seenIdat = true;
+      lastIdatEnd = crcAt + 4;
       idatBytes += length;
-      idatParts.push(bytes.subarray(dataAt, crcAt));
     } else if (type === "IEND") {
       if (length !== 0 || !seenIdat || idatBytes === 0 ||
           crcAt + 4 !== bytes.byteLength) return null;
+      // IDAT chunks are consecutive and validated above. Copy the
+      // exact payload in a second pass, without retaining a view per
+      // chunk (including zero-length or very small chunks).
       const idat = new Uint8Array(idatBytes);
-      let at2 = 0;
-      for (const part of idatParts) { idat.set(part, at2); at2 += part.byteLength; }
+      let offset = 0;
+      for (let chunkAt = firstIdatAt; chunkAt < lastIdatEnd;) {
+        const n = u32(bytes, chunkAt);
+        const dataAt = chunkAt + 8;
+        if (n > 0) idat.set(bytes.subarray(dataAt, dataAt + n), offset);
+        offset += n;
+        chunkAt += n + 12;
+      }
       return { idat, rowLengths: rawRowLengths(bitDepth, colorType,
         bytes[PNG_SIGNATURE.length + 8 + 12]) };
     } else if (bytes[typeAt] <= 0x5a) {
@@ -189,19 +204,31 @@ function rawRowLengths(bitDepth, colorType, interlace) {
 }
 
 /**
- * Inflate IDAT with a hard cap at the expected raw size: a stream
- * producing more (or less), trailing junk, or a row whose filter
- * byte is outside 0-4 is not a decodable tile. Returns false when
- * the platform has no DecompressionStream, so verification fails
- * closed instead of skipping the check.
+ * Accept/retain at most the expected raw bytes: excess or missing
+ * bytes, trailing junk or a filter byte outside 0-4 fail verification.
+ * Supply small compressed chunks on demand, but the decoder can
+ * allocate internally before read() delivers output. Neither the
+ * raw buffer nor the per-tile input cap is a decoder-wide heap cap.
+ * Fail closed if the platform has no DecompressionStream.
  */
 async function idatDecodes({ idat, rowLengths }) {
   if (typeof DecompressionStream !== "function") return false;
   const expected = rowLengths.reduce((sum, n) => sum + n, 0);
   let reader;
   try {
-    reader = new Blob([idat]).stream()
-      .pipeThrough(new DecompressionStream("deflate")).getReader();
+    let inputAt = 0;
+    const input = new ReadableStream({
+      pull(controller) {
+        if (inputAt >= idat.byteLength) {
+          controller.close();
+          return;
+        }
+        const end = Math.min(inputAt + 1024, idat.byteLength);
+        controller.enqueue(idat.subarray(inputAt, end));
+        inputAt = end;
+      },
+    });
+    reader = input.pipeThrough(new DecompressionStream("deflate")).getReader();
     const raw = new Uint8Array(expected);
     let filled = 0;
     for (;;) {
@@ -243,6 +270,10 @@ export async function verifyOfflineMapImagery(meta, entries, tiles, nowMs) {
       return result({ reason: ledger.reason ?? "invalid-entries",
         tileCount: ledger.tileCount, totalBytes: ledger.totalBytes });
     }
+    if (snapshot.some(entry => entry.byteCount > MAX_TILE_BYTES)) {
+      return result({ ledgerVerified: true, reason: "tile-byte-cap-exceeded",
+        tileCount: ledger.tileCount, totalBytes: ledger.totalBytes });
+    }
     const expected = new Map(snapshot.map(entry => [tileKey(entry), entry]));
     if (!Array.isArray(tiles)) {
       return result({ ledgerVerified: true, reason: "invalid-tiles",
@@ -268,6 +299,10 @@ export async function verifyOfflineMapImagery(meta, entries, tiles, nowMs) {
         return result({ ledgerVerified: true, reason: "invalid-tile",
           tileCount: ledger.tileCount, blobCount,
           totalBytes: ledger.totalBytes });
+      }
+      if (byteLength > MAX_TILE_BYTES) {
+        return result({ ledgerVerified: true, reason: "tile-byte-cap-exceeded",
+          tileCount: ledger.tileCount, blobCount, totalBytes: ledger.totalBytes });
       }
       const key = tileKey(tile);
       const claim = expected.get(key);
