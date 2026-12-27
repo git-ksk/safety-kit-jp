@@ -14,11 +14,13 @@
  * consecutive IDAT, IEND exactly at end of input, no unknown
  * critical chunk. A digest-matching HTML error page, truncated
  * file or wrong-size image therefore never verifies. Slice 9
- * additionally inflates the concatenated IDAT zlib stream while
- * accepting/retaining at most the expected raw scanline bytes
- * the IHDR geometry implies (Adam7 passes included), each row
- * starting with a filter byte 0-4. Only then is imageryVerified
- * true. Resource ceilings are 1 MiB per input tile (matching
+ * additionally checks the concatenated IDAT zlib stream in
+ * the Node experiment: complete input consumption and exactly
+ * the raw scanline bytes the IHDR geometry implies (Adam7 passes
+ * included), each row starting with a filter byte 0-4. This
+ * stricter storage-candidate rule rejects unused trailing IDAT
+ * bytes even if a PNG decoder permits ignoring them. Only then
+ * is imageryVerified true; browser verification is not implemented. Resource ceilings are 1 MiB per input tile (matching
  * the online basemap) and 100 MiB for the validated ledger.
  * The platform decoder's internal allocation is not controlled
  * by this module.
@@ -204,44 +206,24 @@ function rawRowLengths(bitDepth, colorType, interlace) {
 }
 
 /**
- * Accept/retain at most the expected raw bytes: excess or missing
- * bytes, trailing junk or a filter byte outside 0-4 fail verification.
- * Supply small compressed chunks on demand, but the decoder can
- * allocate internally before read() delivers output. Neither the
- * raw buffer nor the per-tile input cap is a decoder-wide heap cap.
- * Fail closed if the platform has no DecompressionStream.
+ * Verify exact zlib input consumption as a strict storage-candidate
+ * policy, not a claim about every conforming PNG: PNG permits a
+ * decoder to ignore unused trailing bytes in the final IDAT.
+ * The non-shipped experiment uses Node's built-in zlib (as does
+ * the existing core parser). The accepted/retained raw output is
+ * bounded by expected; internal decoder allocation is not measured.
+ * Browser decode and consumption evidence are separate, unimplemented
+ * acceptance gates. Do not accept a partial browser check here.
  */
 async function idatDecodes({ idat, rowLengths }) {
-  if (typeof DecompressionStream !== "function") return false;
+  if (typeof process === "undefined" || !process.versions?.node) return false;
   const expected = rowLengths.reduce((sum, n) => sum + n, 0);
-  let reader;
   try {
-    let inputAt = 0;
-    const input = new ReadableStream({
-      pull(controller) {
-        if (inputAt >= idat.byteLength) {
-          controller.close();
-          return;
-        }
-        const end = Math.min(inputAt + 1024, idat.byteLength);
-        controller.enqueue(idat.subarray(inputAt, end));
-        inputAt = end;
-      },
+    const { inflateSync } = await import("node:zlib");
+    const { buffer: raw, engine } = inflateSync(idat, {
+      maxOutputLength: expected, info: true,
     });
-    reader = input.pipeThrough(new DecompressionStream("deflate")).getReader();
-    const raw = new Uint8Array(expected);
-    let filled = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value.byteLength > expected - filled) {
-        await reader.cancel().catch(() => {});
-        return false;
-      }
-      raw.set(value, filled);
-      filled += value.byteLength;
-    }
-    if (filled !== expected) return false;
+    if (engine.bytesWritten !== idat.byteLength || raw.byteLength !== expected) return false;
     let at = 0;
     for (const length of rowLengths) {
       if (raw[at] > 4) return false;
@@ -249,7 +231,6 @@ async function idatDecodes({ idat, rowLengths }) {
     }
     return true;
   } catch {
-    try { await reader?.cancel().catch(() => {}); } catch { /* already closed */ }
     return false;
   }
 }

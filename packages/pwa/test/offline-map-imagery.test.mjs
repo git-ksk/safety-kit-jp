@@ -296,7 +296,7 @@ test("offline map imagery: digest-matching non-PNG bytes never verify", async ()
   assert.equal(ancillary.imageryVerified, true);
 });
 
-test("offline map imagery: CRC-valid but undecodable IDAT never verifies", async () => {
+test("offline map imagery: CRC-valid IDAT must meet strict storage-candidate rule", async () => {
   const withTile0 = async bytes => {
     const entries = completeEntries();
     const tiles = completeTiles();
@@ -325,6 +325,8 @@ test("offline map imagery: CRC-valid but undecodable IDAT never verifies", async
     pngTile({ raw: new Uint8Array(100) }),
     pngTile({ raw: new Uint8Array(257 * 257) }),
     pngTile({ raw: badFilter }),
+    // PNG decoders may ignore unused final-IDAT bytes; our storage
+    // candidate policy intentionally rejects incomplete consumption.
     pngTile({ idatData: Uint8Array.from(
       [...deflateSync(new Uint8Array(256 * 257)), 1, 2, 3]) }),
     separated,
