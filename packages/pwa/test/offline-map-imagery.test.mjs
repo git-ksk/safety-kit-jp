@@ -151,3 +151,53 @@ test("offline map imagery: caller mutation after start cannot change the outcome
   assert.equal(verified.imageryVerified, true);
   assert.equal(verified.mismatchCount, 0);
 });
+
+test("offline map imagery: expectations use the exact validated ledger snapshot", async () => {
+  const entries = completeEntries();
+  const tiles = completeTiles();
+  tiles[0].bytes[63] ^= 0xff;
+  let reads = 0;
+  const changingLedger = new Proxy(entries, {
+    getOwnPropertyDescriptor(target, key) {
+      const descriptor = Reflect.getOwnPropertyDescriptor(target, key);
+      if (key !== "0" || ++reads === 1) return descriptor;
+      return { ...descriptor, value: { ...descriptor.value, sha256: sha256(tiles[0].bytes) } };
+    },
+  });
+  const verified = await verifyOfflineMapImagery(META, changingLedger, tiles, NOW);
+  assert.equal(reads, 1);
+  assert.equal(verified.ledgerVerified, true);
+  assert.equal(verified.imageryVerified, false);
+  assert.equal(verified.reason, "digest-mismatch");
+});
+
+test("offline map imagery: verification uses native view lengths and bytes only", async () => {
+  const entries = completeEntries();
+  const tiles = completeTiles();
+  const original = tiles[0].bytes;
+  const short = original.slice(1);
+  let overrideAccesses = 0;
+  const fakeProperties = view => Object.defineProperties(view, {
+    byteLength: { get() { overrideAccesses += 1; return original.byteLength; } },
+    [Symbol.iterator]: { value() { overrideAccesses += 1; return original[Symbol.iterator](); } },
+  });
+  tiles[0].bytes = fakeProperties(short);
+  const shortResult = await verifyOfflineMapImagery(META, entries, tiles, NOW);
+  assert.equal(shortResult.imageryVerified, false);
+  assert.equal(shortResult.reason, "byte-mismatch");
+
+  const altered = original.slice();
+  altered[63] ^= 0xff;
+  tiles[0].bytes = fakeProperties(altered);
+  const alteredResult = await verifyOfflineMapImagery(META, entries, tiles, NOW);
+  assert.equal(alteredResult.imageryVerified, false);
+  assert.equal(alteredResult.reason, "digest-mismatch");
+  assert.equal(overrideAccesses, 0);
+
+  const shared = new Uint8Array(new SharedArrayBuffer(original.byteLength));
+  shared.set(original);
+  tiles[0].bytes = shared;
+  const sharedResult = await verifyOfflineMapImagery(META, entries, tiles, NOW);
+  assert.equal(sharedResult.imageryVerified, false);
+  assert.equal(sharedResult.reason, "invalid-tile");
+});

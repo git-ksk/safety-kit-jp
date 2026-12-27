@@ -21,8 +21,42 @@
 import { OFFLINE_MAP_PLAN_LIMITS, readPlainRecord } from "./offline-map-plan.mjs";
 import { verifyOfflineMapInventory } from "./offline-map-inventory.mjs";
 
+const ENTRY_KEYS = ["z", "x", "y", "byteCount", "sha256"];
 const TILE_KEYS = ["z", "x", "y", "bytes"];
 const tileKey = tile => `${tile.z}/${tile.x}/${tile.y}`;
+const typedArrayProto = Object.getPrototypeOf(Uint8Array.prototype);
+const typedArrayName = Object.getOwnPropertyDescriptor(typedArrayProto, Symbol.toStringTag).get;
+const typedArrayLength = Object.getOwnPropertyDescriptor(typedArrayProto, "byteLength").get;
+const typedArrayBuffer = Object.getOwnPropertyDescriptor(typedArrayProto, "buffer").get;
+const arrayBufferLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "byteLength").get;
+const typedArraySet = typedArrayProto.set;
+
+function snapshotLedgerEntries(entries) {
+  if (!Array.isArray(entries)) return null;
+  const count = Object.getOwnPropertyDescriptor(entries, "length")?.value;
+  if (!Number.isSafeInteger(count) || count < 0 ||
+      count > OFFLINE_MAP_PLAN_LIMITS.maxTiles ||
+      Reflect.ownKeys(entries).length !== count + 1) return null;
+  const snapshot = [];
+  for (let i = 0; i < count; i += 1) {
+    const d = Object.getOwnPropertyDescriptor(entries, String(i));
+    snapshot.push(d && d.enumerable && Object.hasOwn(d, "value")
+      ? readPlainRecord(d.value, ENTRY_KEYS) : null);
+  }
+  return snapshot;
+}
+
+function tileByteLength(bytes) {
+  if (typedArrayName.call(bytes) !== "Uint8Array") return null;
+  try {
+    // Require an ordinary ArrayBuffer, not shared memory that can mutate
+    // during a synchronous copy. These getters ignore instance properties.
+    arrayBufferLength.call(typedArrayBuffer.call(bytes));
+    return typedArrayLength.call(bytes);
+  } catch {
+    return null;
+  }
+}
 
 function result(fields) {
   return Object.freeze({ ledgerVerified: false, inventoryVerified: false,
@@ -45,23 +79,14 @@ function hex(buffer) {
  */
 export async function verifyOfflineMapImagery(meta, entries, tiles, nowMs) {
   try {
-    const ledger = verifyOfflineMapInventory(meta, entries, nowMs);
+    // Validate and derive expectations from the same bounded plain snapshot.
+    const snapshot = snapshotLedgerEntries(entries);
+    const ledger = verifyOfflineMapInventory(meta, snapshot, nowMs);
     if (!ledger.ledgerVerified) {
       return result({ reason: ledger.reason ?? "invalid-entries",
         tileCount: ledger.tileCount, totalBytes: ledger.totalBytes });
     }
-    // The ledger verified synchronously above; copy its claims now,
-    // before any await, so caller mutation cannot rewrite them.
-    const expected = new Map();
-    for (let i = 0; i < entries.length; i += 1) {
-      const entry = readPlainRecord(
-        Object.getOwnPropertyDescriptor(entries, String(i))?.value,
-        ["z", "x", "y", "byteCount", "sha256"]);
-      if (!entry) return result({ ledgerVerified: true, reason: "invalid-entries",
-        tileCount: ledger.tileCount, totalBytes: ledger.totalBytes });
-      expected.set(tileKey(entry),
-        { byteCount: entry.byteCount, sha256: entry.sha256 });
-    }
+    const expected = new Map(snapshot.map(entry => [tileKey(entry), entry]));
     if (!Array.isArray(tiles)) {
       return result({ ledgerVerified: true, reason: "invalid-tiles",
         tileCount: ledger.tileCount, totalBytes: ledger.totalBytes });
@@ -76,13 +101,13 @@ export async function verifyOfflineMapImagery(meta, entries, tiles, nowMs) {
     }
     const seen = new Set();
     const copies = [];
-    let extraCount = 0, duplicateCount = 0;
+    let extraCount = 0, duplicateCount = 0, copiedBytes = 0;
     for (let i = 0; i < blobCount; i += 1) {
       const d = Object.getOwnPropertyDescriptor(tiles, String(i));
       const tile = d && d.enumerable && Object.hasOwn(d, "value")
         ? readPlainRecord(d.value, TILE_KEYS) : null;
-      if (!tile || ![tile.z, tile.x, tile.y].every(Number.isInteger) ||
-          Object.getPrototypeOf(tile.bytes ?? null) !== Uint8Array.prototype) {
+      const byteLength = tile ? tileByteLength(tile.bytes) : null;
+      if (!tile || ![tile.z, tile.x, tile.y].every(Number.isInteger) || byteLength === null) {
         return result({ ledgerVerified: true, reason: "invalid-tile",
           tileCount: ledger.tileCount, blobCount,
           totalBytes: ledger.totalBytes });
@@ -92,13 +117,22 @@ export async function verifyOfflineMapImagery(meta, entries, tiles, nowMs) {
       if (!claim) { extraCount += 1; continue; }
       if (seen.has(key)) { duplicateCount += 1; continue; }
       seen.add(key);
-      if (tile.bytes.byteLength !== claim.byteCount) {
+      // The validated ledger total is already capped at 100 MiB.
+      if (byteLength !== claim.byteCount || byteLength > ledger.totalBytes - copiedBytes) {
         return result({ ledgerVerified: true, reason: "byte-mismatch",
           tileCount: ledger.tileCount, blobCount,
           totalBytes: ledger.totalBytes });
       }
-      // Copy before any await; the digest below is over this copy.
-      copies.push({ sha256: claim.sha256, bytes: Uint8Array.from(tile.bytes) });
+      // Native typed-array copy reads only the branded view, not a caller's iterator.
+      const bytes = new Uint8Array(byteLength);
+      typedArraySet.call(bytes, tile.bytes);
+      if (typedArrayLength.call(bytes) !== claim.byteCount) {
+        return result({ ledgerVerified: true, reason: "byte-mismatch",
+          tileCount: ledger.tileCount, blobCount,
+          totalBytes: ledger.totalBytes });
+      }
+      copiedBytes += byteLength;
+      copies.push({ sha256: claim.sha256, bytes });
     }
     const counts = { tileCount: ledger.tileCount, blobCount,
       missingCount: ledger.tileCount - seen.size, extraCount, duplicateCount,
