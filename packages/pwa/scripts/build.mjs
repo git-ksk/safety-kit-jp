@@ -370,7 +370,7 @@ function prepareSheltersOnlyShell(outDir) {
   for (const name of ["logic.js", "service-worker.js"]) {
     const file = join(outDir, name);
     const contents = readFileSync(file, "utf8");
-    if (!contents.includes("safety-kit-jp-shell-v97") ||
+    if (!contents.includes("safety-kit-jp-shell-v98") ||
       !contents.includes("safety-kit-jp-data-")) {
       throw new Error(`Unexpected cache naming in ${name}`);
     }
@@ -378,13 +378,13 @@ function prepareSheltersOnlyShell(outDir) {
     if ((contents.match(fullShellFiles) || []).length !== 5) {
       throw new Error(`Unexpected full-only shell assets in ${name}`);
     }
-    // The public shell moves from v89 to v90 for the current-location dot;
-    // the changed full development shell moves from v96 to v97. Keep the five basemap /
+    // The public shell moves from v90 to v91 for the schematic fallback;
+    // the changed full development shell moves from v97 to v98. Keep the five basemap /
     // Leaflet assets in the public precache and drop only their
     // full-build marker comments.
     writeFileSync(file, contents.replace(fullShellFiles, (line) =>
         line.replace(", // full-pwa only", ","))
-      .replace("safety-kit-jp-shell-v97", "safety-kit-jp-shell-v90")
+      .replace("safety-kit-jp-shell-v98", "safety-kit-jp-shell-v91")
       .replaceAll("safety-kit-jp-", "safety-kit-shelters-"));
   }
   const appPath = join(outDir, "app.js");

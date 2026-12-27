@@ -22,6 +22,7 @@
 import {
   BASEMAP_LIMITS,
   decideBasemapAutoShow,
+  decideSchematicVisible,
   planBasemapLocation,
   projectBasemapLocation,
   basemapTileBounds,
@@ -116,6 +117,8 @@ const pinsStatus = document.getElementById("basemap-pins-status");
 const latInput = document.getElementById("lat");
 const lonInput = document.getElementById("lon");
 const autoToggle = document.getElementById("basemap-auto");
+const schematicMap = document.getElementById("schematic-map");
+const schematicSvg = document.getElementById("schematic-map-svg");
 const autoNotice = document.getElementById("basemap-auto-notice");
 const AUTO_KEY = "safety-kit-jp:basemap-auto";
 const AUTO_NOTICE_KEY = "safety-kit-jp:basemap-auto-notice-seen";
@@ -199,6 +202,17 @@ if (showButton && closeButton && status && view && retryBox && controls &&
     for (const url of [...objectUrls]) revokeTileUrl(url);
   }
 
+  // Schematic is the fallback only: hide it while a usable basemap
+  // view (at least one fetched tile) is on screen, restore it when
+  // the map closes or cannot be fetched.
+  function syncSchematic(mapUsable) {
+    if (!schematicMap) return;
+    schematicMap.hidden = !decideSchematicVisible({
+      hasSchematic: (schematicSvg?.childElementCount ?? 0) > 0,
+      mapUsable,
+    });
+  }
+
   function stop(message = "") {
     activeView = null;
     session.close();
@@ -210,6 +224,7 @@ if (showButton && closeButton && status && view && retryBox && controls &&
     controls.hidden = true;
     pinsStatus.textContent = "";
     status.textContent = message;
+    syncSchematic(false);
   }
 
   function isCurrent(request) {
@@ -259,7 +274,7 @@ if (showButton && closeButton && status && view && retryBox && controls &&
       ? "前の地図には未取得の区画があります（安全を意味しません）。" : "";
     const limit = request.limitReached ? "このページでの取得上限に達しました。" : "";
     status.textContent = message + previous + missing + limit +
-      "地図の見え方は安全性を示しません。移動しても避難場所の一覧・模式図は再検索しません。";
+      "地図の見え方は安全性を示しません。移動しても避難場所の一覧は再検索しません。";
   }
 
   function clearRenderedPins() {
@@ -360,7 +375,7 @@ if (showButton && closeButton && status && view && retryBox && controls &&
       projected = projectBasemapPins(pinPlan.pins, request.tiles);
     } catch {
       pinsStatus.textContent =
-        "ピンの位置を確定できないため、ピンは表示していません。一覧と模式図で確認してください。";
+        "ピンの位置を確定できないため、ピンは表示していません。一覧で確認してください。";
       return;
     }
     let missingBackground = 0;
@@ -412,7 +427,7 @@ if (showButton && closeButton && status && view && retryBox && controls &&
         "件表示しています（番号は一覧と同じ。ピンは端末内だけで描き、検索結果は送信しません）。"];
     if (missingBackground > 0) {
       notes.push("背景地図を取得できなかった区画の" + missingBackground +
-        "件はピンなしです。一覧と模式図で確認してください。");
+        "件はピンなしです。一覧で確認してください。");
     }
     if (projected.outside > 0) {
       notes.push("表示範囲の外にある" + projected.outside +
@@ -425,7 +440,7 @@ if (showButton && closeButton && status && view && retryBox && controls &&
     if (pinPlan.invalid > 0) {
       notes.push("名称・座標が使えない" + pinPlan.invalid + "件はピンなしです。");
     }
-    notes.push("端にあるピンは一部が隠れる場合があります。一覧と模式図でも確認してください。ピンの有無や位置は開設状況・安全性・避難経路を示しません。");
+    notes.push("端にあるピンは一部が隠れる場合があります。一覧でも確認してください。ピンの有無や位置は開設状況・安全性・避難経路を示しません。");
     pinsStatus.textContent = notes.join("");
   }
 
@@ -448,6 +463,7 @@ if (showButton && closeButton && status && view && retryBox && controls &&
       renderPins(current.request);
       const locationNote = renderLocation(current.request);
       if (locationNote) pinsStatus.textContent += locationNote;
+      syncSchematic(current.request.available.size > 0);
       updateTileStatus(current.request);
     } catch {
       placementFailed(current);

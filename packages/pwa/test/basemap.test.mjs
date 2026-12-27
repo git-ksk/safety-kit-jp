@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import {
   BASEMAP_LIMITS,
   decideBasemapAutoShow,
+  decideSchematicVisible,
   planBasemapLocation,
   projectBasemapLocation,
   basemapTileBounds,
@@ -484,6 +485,21 @@ test("basemap current location: wiring clears on edit, draws on-device only", ()
   assert.match(ui, /currentLocation = null;/);
   assert.match(ui, /basemap-location-accuracy/);
   assert.match(html, /青点と精度円も端末内だけで重ねて描きます/);
+});
+
+test("basemap schematic: fallback only while no usable map is shown", () => {
+  assert.equal(decideSchematicVisible(
+    { hasSchematic: true, mapUsable: false }), true);
+  assert.equal(decideSchematicVisible(
+    { hasSchematic: true, mapUsable: true }), false);
+  assert.equal(decideSchematicVisible(
+    { hasSchematic: false, mapUsable: false }), false);
+  // Unknown map state keeps the only position cue visible.
+  assert.equal(decideSchematicVisible({ hasSchematic: true }), true);
+  assert.equal(decideSchematicVisible(), false);
+  const ui = readFileSync(new URL("../public/basemap-ui.js", import.meta.url), "utf8");
+  assert.match(ui, /syncSchematic\(current\.request\.available\.size > 0\)/);
+  assert.match(ui, /syncSchematic\(false\)/);
 });
 
 test("basemap slice 4: UI wiring starts fetches only via button or auto decision", () => {

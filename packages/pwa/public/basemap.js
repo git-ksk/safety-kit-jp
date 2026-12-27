@@ -330,6 +330,18 @@ export function projectBasemapLocation(location, tiles) {
   });
 }
 
+/**
+ * The schematic relative-position map is the fallback for when the
+ * basemap cannot be used (offline, fetch failure, closed, auto
+ * display off), not a second always-on map (2026-12-27 map-first
+ * adoption). It shows only when a schematic was actually drawn and
+ * no usable basemap view is on screen; anything unknown keeps the
+ * schematic visible rather than hiding the only position cue.
+ */
+export function decideSchematicVisible({ hasSchematic, mapUsable } = {}) {
+  return hasSchematic === true && mapUsable !== true;
+}
+
 const tileKey = ({ z, x, y }) => `${z}/${x}/${y}`;
 
 export function createBasemapSession({ fetchTile, now = () => performance.now() } = {}) {
