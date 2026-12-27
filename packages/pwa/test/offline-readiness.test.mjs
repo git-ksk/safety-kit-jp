@@ -12,12 +12,15 @@ import {
 const ENTRY_HTML =
   '<!doctype html><button id="search"></button>' +
   '<script type="module" src="app.js"></script>';
+const ABOUT_HTML =
+  '<!doctype html><h1 id="about-heading">詳しい説明</h1>' +
+  '<a href="index.html">避難場所検索へ戻る</a>';
 
 function validShellBody(file) {
   if (file.endsWith(".webmanifest")) return '{"start_url":"./"}';
   if (file.endsWith(".js") || file.endsWith(".css")) return "/* shell */";
   if (file.endsWith(".svg") || file.endsWith(".png")) return "icon";
-  return ENTRY_HTML;
+  return file === "about.html" ? ABOUT_HTML : ENTRY_HTML;
 }
 
 // A real saved entry carries the Content-Type install validated.
@@ -90,15 +93,15 @@ test("storage failure, a broken entry and no Cache Storage are unknown", async (
 });
 
 test("shell wording is shared and never claims offline reopening (C2)", async () => {
-  // Initial full shell 0/14 with prefecture data saved: the note attached
+  // Initial full shell 0/15 with prefecture data saved: the note attached
   // to a data-save success must say the data alone is not enough.
   const empty = describeAppShellStorage(
     await readAppShellStorage(shellCache([])),
   );
   assert.equal(empty.state, "incomplete");
   assert.equal(empty.warn, true);
-  assert.match(empty.panelText, /保存が不完全です（0\/14ファイル）/);
-  assert.match(empty.savedDataNote, /保存が不完全です（0\/14ファイル）/);
+  assert.match(empty.panelText, /保存が不完全です（0\/15ファイル）/);
+  assert.match(empty.savedDataNote, /保存が不完全です（0\/15ファイル）/);
   assert.match(
     empty.savedDataNote,
     /県データだけでは、通信なしで開き直して検索できるとは限りません/,
@@ -157,7 +160,12 @@ test("offline readiness shows shell and prefecture data separately", async () =>
     assert.ok(html.indexOf(`id="${id}"`) > group, `${id} is grouped under offline readiness`);
   }
   assert.ok(html.indexOf('id="refresh-data"') < html.indexOf('id="disaster-type"'));
-  assert.ok(html.includes("機内モードで開き直して"));
+  // The long offline steps moved to the details page; the first
+  // screen keeps the short pointer and a working link to it.
+  assert.ok(html.includes('<a href="about.html">詳しく見る</a>'));
+  const about = await readFile(new URL("../public/about.html", import.meta.url), "utf8");
+  assert.ok(about.includes("機内モードで開き直して"));
+  assert.ok(about.includes('<a href="index.html">避難場所検索へ戻る</a>'));
   // The check is read-only and re-run after load / refresh / selection.
   assert.ok(app.includes("readAppShellStorage"));
   assert.ok(app.includes("updateOfflineReadiness"));
@@ -327,4 +335,20 @@ test("PWA startup does not force a worker reinstall from a stale page (Q-03)", (
   const logic = readFileSync(new URL("../public/logic.js", import.meta.url), "utf8");
   assert.match(app, /navigator\.serviceWorker\.register\("service-worker\.js"\)/);
   assert.doesNotMatch(app + logic, /\.unregister\(|safetyKitShellRecovery|recoverMissingAppShell/);
+});
+
+test("details page and entry page are not interchangeable in the shell", async () => {
+  // A hosting-error page saved as about.html, the entry page saved as
+  // about.html, and the details page saved as index.html are all
+  // unknown, never a usable offline shell.
+  for (const [file, body] of [
+    ["about.html", "<html>hosting error</html>"],
+    ["about.html", ENTRY_HTML],
+    ["index.html", ABOUT_HTML],
+  ]) {
+    const cache = shellCache(SHELL_FILES, {
+      bodyAt: { [file]: () => validShellResponse(file, body) },
+    });
+    assert.equal((await readAppShellStorage(cache)).state, "unknown", file);
+  }
 });

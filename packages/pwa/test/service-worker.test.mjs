@@ -118,7 +118,9 @@ function shellResponse(url, corruption) {
     : name.endsWith(".webmanifest") ? ["application/manifest+json", '{"start_url":"."}']
     : name.endsWith(".svg") ? ["image/svg+xml", "<svg/>"]
     : name.endsWith(".png") ? ["image/png", "png"]
-    : ["text/html", '<!doctype html><button id="search"></button><script type="module" src="app.js"></script>'];
+    : name === "about.html"
+      ? ["text/html", '<!doctype html><h1 id="about-heading">詳しい説明</h1><a href="index.html">戻る</a>']
+      : ["text/html", '<!doctype html><button id="search"></button><script type="module" src="app.js"></script>'];
   const actual = name === corruption ? ["text/html", "<html>error</html>"] : [type, body];
   const value = new Response(actual[1], { headers: { "Content-Type": actual[0] } });
   Object.defineProperty(value, "type", { value: "basic" });
@@ -149,6 +151,13 @@ test("a correctly typed generic HTML response cannot activate a new app version"
     assert.deepEqual(sw.writes, []);
     assert.equal(await sw.entries("safety-kit-jp-shell-v11").get(scope).text(), "previous offline page");
   }
+});
+
+test("a generic HTML response cannot activate as the details page", async () => {
+  const sw = boot(async (url) => shellResponse(url, "about.html"));
+  await assert.rejects(sw.event("install"), /Invalid app details page/);
+  assert.equal(sw.skipped(), 0);
+  assert.deepEqual(sw.writes, []);
 });
 
 test("saved offline data and shell cannot be overwritten by ordinary HTTP 200 or force fetch", async () => {

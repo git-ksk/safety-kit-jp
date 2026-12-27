@@ -9,12 +9,13 @@
 const CACHE_PREFIX = "safety-kit-jp-";
 // Every changed shell needs a new version. An older worker may still
 // be serving the cache for its own version during install.
-const SHELL_CACHE = "safety-kit-jp-shell-v98";
+const SHELL_CACHE = "safety-kit-jp-shell-v99";
 const DATA_CACHE = "safety-kit-jp-data-v1";
 
 const SHELL_FILES = [
   "./",
   "index.html",
+  "about.html",
   "app.js",
   "logic.js",
   "style.css",
@@ -213,10 +214,16 @@ function validateShellBody(pathname, bytes) {
     }
   } else if (!pathname.endsWith(".svg") && !pathname.endsWith(".png")) {
     const html = new TextDecoder().decode(bytes);
-    // Our own entry point has a search control and loads the app module.
+    // Our own entry point has a search control and loads the app module;
+    // the details page has its own heading and a link back, and no script.
     // An HTTP-200 hosting error page must not activate a new shell,
     // and a saved copy replaced by one must not be served either.
-    if (!/<button\s[^>]*\bid=["']search["']/i.test(html) ||
+    if (pathname.endsWith("/about.html")) {
+      if (!/<h1\s[^>]*\bid=["']about-heading["']/i.test(html) ||
+          !/<a\s[^>]*\bhref=["'](?:\.\/)?index\.html["']/i.test(html)) {
+        throw new Error("Invalid app details page: " + pathname);
+      }
+    } else if (!/<button\s[^>]*\bid=["']search["']/i.test(html) ||
         !/<script\s[^>]*\btype=["']module["'][^>]*\bsrc=["'](?:\.\/)?app\.js["']/i.test(html)) {
       throw new Error("Invalid app entry page: " + pathname);
     }
