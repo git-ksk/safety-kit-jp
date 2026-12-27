@@ -55,3 +55,39 @@ test("offline map plan: out-of-bounds input is rejected, not clamped", () => {
   // The previously valid request still plans exactly as before.
   assert.equal(planOfflineMapTiles(base).tileCount, 247);
 });
+
+test("offline map plan: closed world edges use legal edge tiles at every zoom", () => {
+  const dLat = (1 / 6378137) * (180 / Math.PI);
+  const maxLat = Math.atan(Math.sinh(Math.PI)) * 180 / Math.PI;
+  const base = { radiusMeters: 1, minZoom: 12, maxZoom: 16 };
+  const candidates = [
+    { lat: 0, lon: 180 - dLat, edge: "east", bound: 180, axis: "x", upper: true },
+    { lat: 0, lon: -180 + dLat, edge: "west", bound: -180, axis: "x", upper: false },
+    { lat: maxLat - dLat, lon: 0, edge: "north", bound: maxLat, axis: "y", upper: false },
+    { lat: -maxLat + dLat, lon: 0, edge: "south", bound: -maxLat, axis: "y", upper: true },
+  ];
+  for (const { lat, lon, edge, bound, axis, upper } of candidates) {
+    const plan = planOfflineMapTiles({ ...base, lat, lon });
+    assert.equal(plan.bounds[edge], bound);
+    for (let z = 12; z <= 16; z++) {
+      const tiles = plan.tiles.filter(t => t.z === z);
+      assert.equal(tiles.length, plan.perZoom[z]);
+      assert.ok(tiles.some(t => t[axis] === (upper ? 2 ** z - 1 : 0)));
+      assert.ok(tiles.every(t => [t.x, t.y].every(n => Number.isInteger(n) && n >= 0 && n < 2 ** z)));
+    }
+  }
+  for (const {lat, lon} of [{lat: 0, lon: 180}, {lat: 0, lon: -180}, {lat: maxLat, lon: 0}, {lat: -maxLat, lon: 0}]) {
+    assert.throws(() => planOfflineMapTiles({ ...base, lat, lon }), RangeError);
+  }
+  assert.throws(() => planOfflineMapTiles({ ...base, ...YOKOHAMA, radiusMeters: 0.5 }), RangeError);
+});
+
+test("offline map plan: accepted regional and edge-adjacent plans always have legal unique indices", () => {
+  for (const lat of [-85, -60, -35, 0, 35, 60, 85]) {
+    for (const lon of [-179.8, -140, 0, 140, 179.8]) {
+      const plan = planOfflineMapTiles({ lat, lon, radiusMeters: 10, minZoom: 12, maxZoom: 16 });
+      assert.ok(plan.tiles.every(({z,x,y}) => Number.isInteger(x) && Number.isInteger(y) && x >= 0 && x < 2 ** z && y >= 0 && y < 2 ** z));
+      assert.equal(new Set(plan.tiles.map(t => `${t.z}/${t.x}/${t.y}`)).size, plan.tileCount);
+    }
+  }
+});
