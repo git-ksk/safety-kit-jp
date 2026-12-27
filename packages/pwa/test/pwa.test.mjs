@@ -616,7 +616,7 @@ test("service worker precaches only the shell, never prefecture data", () => {
   // script, no imports); they must agree exactly.
   assert.equal(sw.match(/CACHE_PREFIX = "([^"]+)"/)[1], CACHE_PREFIX);
   assert.equal(sw.match(/SHELL_CACHE = "([^"]+)"/)[1], SHELL_CACHE);
-  assert.equal(SHELL_CACHE, "safety-kit-jp-shell-v100");
+  assert.equal(SHELL_CACHE, "safety-kit-jp-shell-v101");
   assert.equal(sw.match(/DATA_CACHE = "([^"]+)"/)[1], DATA_CACHE);
   const swShellFiles = [...shellBlock.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(swShellFiles, SHELL_FILES);
@@ -943,7 +943,7 @@ test("shelters-only build includes only basemap and omits other excluded control
       "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https://cyberjapandata.gsi.go.jp; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'none'");
     const limitedWorker = readFileSync(join(out, "service-worker.js"), "utf8");
     assert.equal(limitedWorker.match(/const SHELL_CACHE = "([^"]+)"/)?.[1],
-      "safety-kit-shelters-shell-v93");
+      "safety-kit-shelters-shell-v94");
     const limitedShellFiles = limitedWorker.match(/SHELL_FILES = \[([\s\S]*?)\]/)?.[1];
     assert.deepEqual([...limitedShellFiles.matchAll(/"([^"]+)"/g)].map((m) => m[1]), [
       "./", "index.html", "about.html", "app.js", "logic.js", "style.css",

@@ -158,3 +158,10 @@ test("Q-07 slice 3: static checks reject missing and empty labels and viewport c
   assert.doesNotThrow(() => assertShellViewport(html.replace("</head>",
     "<!-- <meta name='viewport' content='user-scalable=0'> --></head>")));
 });
+
+// The manifest supplies plain attribution with a long URL. Wrap instead of
+// clipping so the complete source stays available at narrow viewport widths.
+test("manifest attribution wraps without hiding its original text", () => {
+  assert.match(html, /<p id="attribution">/);
+  assert.match(css, /#attribution\s*\{\s*overflow-wrap:\s*anywhere;\s*\}/);
+});

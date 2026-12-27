@@ -17,7 +17,7 @@
  *
  * Usage:
  *   node packages/pwa/scripts/build.mjs
- *   node packages/pwa/qa/basemap-browser.mjs [--chrome <path>] [--dist <dir>]
+ *   node packages/pwa/qa/basemap-browser.mjs [--chrome <path>] [--dist <dir>] [--layout-only]
  */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -32,9 +32,11 @@ const args = process.argv.slice(2);
 let chromePath = process.env.CHROME_BIN ||
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 let distDir = join(packageDir, "dist");
+let layoutOnly = false;
 for (let i = 0; i < args.length; i += 1) {
   if (args[i] === "--chrome" && args[i + 1]) chromePath = args[++i];
   else if (args[i] === "--dist" && args[i + 1]) distDir = resolve(args[++i]);
+  else if (args[i] === "--layout-only") layoutOnly = true;
   else throw new Error(`unknown or incomplete argument: ${args[i]}`);
 }
 assert.ok(existsSync(join(distDir, "basemap-ui.js")),
@@ -271,6 +273,34 @@ try {
     };
   })()`);
 
+  if (layoutOnly) {
+    // Inspect actual loaded manifest text, not just the initial short HTML.
+    const expected = JSON.parse(readFileSync(join(distDir, "data", "v2", "manifest.json"), "utf8")).source.attribution;
+    assert.ok(expected.includes("https://"), "expected real attribution URL");
+    await page("Page.navigate", { url: `${origin}/` });
+    await waitFor("complete manifest attribution",
+      `document.getElementById("attribution").textContent === ${JSON.stringify(expected)}`);
+    for (const width of [320, 375, 402, 1024]) {
+      await page("Emulation.setDeviceMetricsOverride",
+        { width, height: 800, deviceScaleFactor: 1, mobile: width < 600 });
+      await waitFor(`viewport ${width}`, `innerWidth === ${width}`);
+      const layout = await evaluate(`(() => {
+        const d=document.documentElement, b=document.body, a=document.getElementById("attribution");
+        return { width:innerWidth, root:d.scrollWidth, body:b.scrollWidth,
+          attributionClient:a.clientWidth, attributionScroll:a.scrollWidth,
+          text:a.textContent, wrap:getComputedStyle(a).overflowWrap,
+          starts:window.__qaTiles.starts };
+      })()`);
+      assert.equal(layout.text, expected, "no attribution truncation or mutation");
+      assert.equal(layout.wrap, "anywhere", "long source URL can wrap");
+      assert.ok(layout.root <= width+1 && layout.body <= width+1,
+        `page horizontally overflows at ${width}: ${layout.root}/${layout.body}`);
+      assert.ok(layout.attributionScroll <= layout.attributionClient+1,
+        `attribution overflows at ${width}: ${layout.attributionScroll}/${layout.attributionClient}`);
+      assert.equal(layout.starts, 0, "layout check starts no tiles");
+      console.log(`layout ${width}: root=${layout.root} body=${layout.body} attribution=${layout.attributionScroll}/${layout.attributionClient}, text exact, tile starts=0`);
+    }
+  } else {
   await page("Page.navigate", { url: `${origin}/` });
   await waitFor("basemap module ready",
     `document.readyState === "complete" && !document.getElementById("basemap-show").disabled`);
@@ -804,11 +834,13 @@ try {
     "browse does not restore old coordinates");
   console.log("17. GPS denial clears real search results, old map and location marker; guidance and browse fallback work, zero additional tiles");
 
+  }
+
   const external = networkUrls.filter((url) =>
     !url.startsWith(origin) && !url.startsWith("blob:") && !url.startsWith("data:"));
   assert.deepEqual(external, [], "no network request left loopback");
-  console.log("18. zero non-loopback network requests");
-  console.log("Dev basemap isolated-browser representative path passed.");
+  console.log(layoutOnly ? "layout: zero non-loopback network requests" : "18. zero non-loopback network requests");
+  console.log(layoutOnly ? "Manifest attribution browser layout passed." : "Dev basemap isolated-browser representative path passed.");
 } finally {
   try { ws?.close(); } catch { /* already closed */ }
   const chromeRunning = () => chrome?.pid && chrome.exitCode === null && chrome.signalCode === null;

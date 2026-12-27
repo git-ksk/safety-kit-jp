@@ -129,6 +129,8 @@ label.checkbox input {
 .badge.shelter { border-color: var(--border); color: inherit; }
 
 footer { border-top: 2px solid var(--border); margin-top: 2.5rem; }
+/* Manifest attribution includes a plain URL; keep the full text readable on narrow screens. */
+#attribution { overflow-wrap: anywhere; }
 
 @media (prefers-color-scheme: dark) {
   :root {
