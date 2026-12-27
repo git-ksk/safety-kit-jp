@@ -1,87 +1,89 @@
 /**
- * Saved offline map metadata checks (ROADMAP 2026-12-27).
- *
- * Not shipped in the PWA build; no fetch or storage here. A saved
- * map must never be presented as current or as covering a place it
- * does not cover, so every check is fail-closed: missing, malformed
- * or internally inconsistent metadata describes as "not saved",
- * never as a usable map. The layer is restricted to the two GSI
- * layers whose terms were checked (pale: basic survey result,
- * real-time loading only without approval; blank: attribution
- * only, zoom at most 14), and the attribution must name GSI.
+ * Offline map metadata candidate checks (ROADMAP 2026-12-27).
+ * Not shipped in the PWA build; no fetch or storage here.
+ * Metadata is untrusted, even when internally consistent. A plan
+ * and declared bytes/date cannot prove any tile exists or is usable.
+ * A future inventory/storage gate must verify tile identities,
+ * integrity, missing tiles and actual bytes before claiming saved
+ * or covered. These helpers intentionally make no such claim.
  */
-
-import { OFFLINE_MAP_PLAN_LIMITS } from "./offline-map-plan.mjs";
+import { planOfflineMapTiles } from "./offline-map-plan.mjs";
 
 const LAYERS = Object.freeze({
   pale: Object.freeze({ maxZoom: 18 }),
   blank: Object.freeze({ maxZoom: 14 }),
 });
-
+const META_KEYS = ["version", "layer", "savedAt", "center", "radiusMeters", "minZoom", "maxZoom", "tileCount", "byteCount", "bounds", "attribution"];
+const BOUNDS_KEYS = ["north", "south", "east", "west"];
+const DAY_MS = 86400000;
 export const OFFLINE_MAP_STALE_AFTER_DAYS = 30;
 
-function isFiniteNumber(value) {
-  return typeof value === "number" && Number.isFinite(value);
+// Only plain JSON-shaped data with exact own data keys; no arrays,
+// class instances, boxed strings, inherited values or accessors.
+function plainRecord(value, keys) {
+  if (!value || typeof value !== "object") return null;
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return null;
+  const descriptors = Object.getOwnPropertyDescriptors(value);
+  if (Reflect.ownKeys(descriptors).length !== keys.length) return null;
+  const copy = Object.create(null);
+  for (const key of keys) {
+    const d = descriptors[key];
+    if (!Object.hasOwn(descriptors, key) || !d.enumerable || !Object.hasOwn(d, "value")) return null;
+    copy[key] = d.value;
+  }
+  return copy;
 }
 
-/**
- * Validate saved-map metadata. Returns a frozen normalized copy,
- * or null when anything is missing or inconsistent. `nowMs` is
- * required so a future-dated save is rejected, not shown as fresh.
- */
+/** Return an internally consistent metadata candidate, not a saved map. */
 export function validateOfflineMapMeta(meta, nowMs) {
-  if (!meta || typeof meta !== "object" || !isFiniteNumber(nowMs)) return null;
-  const {
-    version, layer, savedAt, radiusMeters, minZoom, maxZoom,
-    tileCount, byteCount, bounds, attribution,
-  } = meta;
-  if (version !== 1) return null;
-  if (!Object.hasOwn(LAYERS, layer)) return null;
-  const savedAtMs = typeof savedAt === "string" ? Date.parse(savedAt) : Number.NaN;
-  if (!Number.isFinite(savedAtMs) || savedAtMs > nowMs) return null;
-  const limits = OFFLINE_MAP_PLAN_LIMITS;
-  if (!isFiniteNumber(radiusMeters) || radiusMeters <= 0 ||
-      radiusMeters > limits.maxRadiusMeters) return null;
-  if (!Number.isInteger(minZoom) || !Number.isInteger(maxZoom) ||
-      minZoom < limits.minZoom || maxZoom > limits.maxZoom ||
-      maxZoom > LAYERS[layer].maxZoom || minZoom > maxZoom) return null;
-  if (!Number.isInteger(tileCount) || tileCount < 1 || tileCount > limits.maxTiles) return null;
-  if (!Number.isInteger(byteCount) || byteCount < 1) return null;
-  if (!bounds || typeof bounds !== "object") return null;
-  const { north, south, east, west } = bounds;
-  if (![north, south, east, west].every(isFiniteNumber)) return null;
-  if (!(south < north) || !(west < east)) return null;
-  if (north > 90 || south < -90 || east > 180 || west < -180) return null;
-  if (typeof attribution !== "string" || !attribution.includes("国土地理院")) return null;
-  return Object.freeze({
-    version, layer, savedAt, savedAtMs, radiusMeters, minZoom, maxZoom,
-    tileCount, byteCount,
-    bounds: Object.freeze({ north, south, east, west }),
-    attribution,
-  });
+  try {
+    if (!Number.isSafeInteger(nowMs) || Math.abs(nowMs) > 8640000000000000) return null;
+    const record = plainRecord(meta, META_KEYS);
+    if (!record) return null;
+    const { version, layer, savedAt, radiusMeters, minZoom, maxZoom,
+      tileCount, byteCount, attribution } = record;
+    if (version !== 1 || typeof layer !== "string" || !Object.hasOwn(LAYERS, layer)) return null;
+    // Canonical ISO UTC (including milliseconds); round-trip rejects
+    // normalized non-existent dates, offset/local dates and leap rollovers.
+    if (typeof savedAt !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(savedAt)) return null;
+    const savedAtMs = Date.parse(savedAt);
+    if (!Number.isFinite(savedAtMs) || new Date(savedAtMs).toISOString() !== savedAt || savedAtMs > nowMs) return null;
+    if (!Number.isInteger(maxZoom) || maxZoom > LAYERS[layer].maxZoom) return null;
+    if (!Number.isSafeInteger(tileCount) || !Number.isSafeInteger(byteCount) || byteCount < 1) return null;
+    if (typeof attribution !== "string" || !attribution.includes("国土地理院")) return null;
+    const center = plainRecord(record.center, ["lat", "lon"]);
+    const bounds = plainRecord(record.bounds, BOUNDS_KEYS);
+    if (!center || !bounds) return null;
+    const plan = planOfflineMapTiles({ ...center, radiusMeters, minZoom, maxZoom });
+    if (tileCount !== plan.tileCount || !BOUNDS_KEYS.every(key => bounds[key] === plan.bounds[key])) return null;
+    return Object.freeze({ version, layer, savedAt, savedAtMs,
+      center: Object.freeze({ ...center }), radiusMeters, minZoom, maxZoom,
+      plannedTileCount: plan.tileCount, declaredByteCount: byteCount,
+      plannedBounds: plan.bounds, attribution, inventoryVerified: false,
+    });
+  } catch {
+    return null;
+  }
 }
 
-/**
- * Describe a saved map for display. Invalid metadata is
- * `{ saved: false }` with no label a caller could mistake for a
- * usable map. A valid map always carries its save date and age,
- * and is flagged stale after OFFLINE_MAP_STALE_AFTER_DAYS.
- */
+/** Candidate date/age only; the label must not represent verified storage. */
 export function describeOfflineMapMeta(meta, nowMs) {
   const valid = validateOfflineMapMeta(meta, nowMs);
-  if (!valid) return Object.freeze({ saved: false, stale: false, label: null });
-  const ageDays = Math.floor((nowMs - valid.savedAtMs) / 86400000);
-  const stale = ageDays > OFFLINE_MAP_STALE_AFTER_DAYS;
-  const date = new Date(valid.savedAtMs).toISOString().slice(0, 10);
-  const label = `保存日: ${date}（${ageDays}日前）` +
-    (stale ? "。古い保存地図のため、現在の状況と異なる場合があります" : "");
-  return Object.freeze({ saved: true, stale, ageDays, label, meta: valid });
+  if (!valid) return Object.freeze({ candidate: false, inventoryVerified: false, stale: false, label: null });
+  const elapsed = nowMs - valid.savedAtMs;
+  const ageDays = Math.floor(elapsed / DAY_MS);
+  const stale = elapsed > OFFLINE_MAP_STALE_AFTER_DAYS * DAY_MS;
+  const date = valid.savedAt.slice(0, 10);
+  const label = `保存日時の候補（未検証）: ${date}（${ageDays}日前）` +
+    (stale ? "。30日超経過" : "") + "。実タイルの保存・欠測は未確認";
+  return Object.freeze({ candidate: true, inventoryVerified: false, stale, ageDays, label, meta: valid });
 }
 
-/** Whether the saved bounds contain a point; invalid meta covers nothing. */
-export function offlineMapCovers(meta, lat, lon, nowMs) {
+/** Geometry of the recomputed plan only, not actual tile coverage. */
+export function offlineMapPlannedBoundsContain(meta, lat, lon, nowMs) {
   const valid = validateOfflineMapMeta(meta, nowMs);
-  if (!valid || !isFiniteNumber(lat) || !isFiniteNumber(lon)) return false;
-  const { north, south, east, west } = valid.bounds;
+  if (!valid || !Number.isFinite(lat) || !Number.isFinite(lon)) return false;
+  const { north, south, east, west } = valid.plannedBounds;
   return lat >= south && lat <= north && lon >= west && lon <= east;
 }

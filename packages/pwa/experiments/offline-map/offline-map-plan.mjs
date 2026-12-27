@@ -3,13 +3,11 @@
  *
  * This module is deliberately not shipped in the PWA build and
  * performs no fetch, storage, or URL generation. The tile layer is
- * still undecided: GSI pale tiles (zoom 12-18) are a basic survey
- * result whose no-application route covers real-time loading with
- * attribution, not prefetching copies onto a device, so a public
- * saving feature needs the Survey Act article 29 reproduction
- * approval question settled first. GSI blank tiles (zoom 5-14) are
- * outside the basic survey results and need attribution only, but
- * show administrative boundaries and place names without roads.
+ * still undecided: GSI pale tiles are a basic survey result in
+ * the intended zoom range. Real-time attribution-only use does
+ * not establish permission for offline pre-saving in a public
+ * client; clarify that before any actual tile acquisition. Blank
+ * tiles are only an alternative candidate, not an approved choice.
  * Either way, the plan below is the shared finite bound: an
  * explicit radius of at most 5 km, zooms 12-16, and at most 800
  * tiles. Zoom 17 is excluded because tile counts roughly quadruple
@@ -31,16 +29,26 @@ export const OFFLINE_MAP_PLAN_LIMITS = Object.freeze({
 });
 
 const EARTH_RADIUS_METERS = 6378137;
-const MAX_MERCATOR_LATITUDE = 85.05112878;
+// Exact Web Mercator projection limit (the rounded decimal can
+// exceed the grid by floating-point error at the north edge).
+const MAX_MERCATOR_LATITUDE = Math.atan(Math.sinh(Math.PI)) * 180 / Math.PI;
+
+// Only used after validating the geographic bounds. A closed
+// boundary at 180° or the Mercator poles belongs to the edge tile;
+// never emit x=n or y=-1 from inclusive endpoints/roundoff.
+function tileIndex(fraction, z) {
+  const n = 2 ** z;
+  return Math.max(0, Math.min(n - 1, Math.floor(fraction * n)));
+}
 
 function tileX(lon, z) {
-  return Math.floor(((lon + 180) / 360) * 2 ** z);
+  return tileIndex((lon + 180) / 360, z);
 }
 
 function tileY(lat, z) {
   const rad = (lat * Math.PI) / 180;
   const y = (1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2;
-  return Math.floor(y * 2 ** z);
+  return tileIndex(y, z);
 }
 
 /**
@@ -59,7 +67,7 @@ export function planOfflineMapTiles(input) {
   if (!Number.isFinite(lon) || lon < -180 || lon > 180) {
     throw new RangeError("lon must be finite and within -180..180");
   }
-  if (!Number.isFinite(radiusMeters) || radiusMeters <= 0 || radiusMeters > maxRadiusMeters) {
+  if (!Number.isFinite(radiusMeters) || radiusMeters < 1 || radiusMeters > maxRadiusMeters) {
     throw new RangeError(`radiusMeters must be within 1..${maxRadiusMeters}`);
   }
   if (!Number.isInteger(minZoom) || !Number.isInteger(maxZoom) ||
