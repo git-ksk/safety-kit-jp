@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { deflateSync } from "node:zlib";
 import { OFFLINE_MAP_PLAN_LIMITS, planOfflineMapTiles } from "../experiments/offline-map/offline-map-plan.mjs";
 import { verifyOfflineMapImagery } from "../experiments/offline-map/offline-map-imagery.mjs";
 
@@ -8,13 +9,49 @@ const NOW = Date.parse("2026-12-28T12:00:00.000Z");
 const center = { lat: 35.4437, lon: 139.638 };
 const args = { radiusMeters: 1000, minZoom: 12, maxZoom: 13 };
 const plan = planOfflineMapTiles({ ...center, ...args });
-// Distinct, same-length synthetic tile bytes per planned tile.
-const tileBytes = tile => {
-  const bytes = new Uint8Array(64);
-  bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-  bytes.set(new TextEncoder().encode(`${tile.z}/${tile.x}/${tile.y}`), 8);
+// Distinct, structurally valid 256x256 PNG tile bytes per planned
+// tile (grayscale, ancillary tEXt naming the tile, real IDAT).
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+const crc32 = bytes => {
+  let c = 0xffffffff;
+  for (const byte of bytes) c = CRC_TABLE[(c ^ byte) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+};
+const chunk = (type, data) => {
+  const out = new Uint8Array(12 + data.byteLength);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, data.byteLength);
+  out.set(new TextEncoder().encode(type), 4);
+  out.set(data, 8);
+  view.setUint32(8 + data.byteLength, crc32(out.subarray(4, 8 + data.byteLength)));
+  return out;
+};
+const pngTile = ({ width = 256, height = 256, bitDepth = 8, colorType = 0,
+    text = null, plte = null, extraChunks = [], omitIdat = false } = {}) => {
+  const ihdr = new Uint8Array(13);
+  const view = new DataView(ihdr.buffer);
+  view.setUint32(0, width);
+  view.setUint32(4, height);
+  ihdr.set([bitDepth, colorType, 0, 0, 0], 8);
+  const parts = [new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", ihdr)];
+  if (plte) parts.push(chunk("PLTE", plte));
+  if (text !== null) parts.push(chunk("tEXt", new TextEncoder().encode(`tile\0${text}`)));
+  parts.push(...extraChunks);
+  if (!omitIdat) {
+    parts.push(chunk("IDAT", deflateSync(new Uint8Array(height * (1 + width)))));
+  }
+  parts.push(chunk("IEND", new Uint8Array(0)));
+  const bytes = new Uint8Array(parts.reduce((sum, part) => sum + part.byteLength, 0));
+  let at = 0;
+  for (const part of parts) { bytes.set(part, at); at += part.byteLength; }
   return bytes;
 };
+const tileBytes = tile => pngTile({ text: `${tile.z}/${tile.x}/${tile.y}` });
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 const completeEntries = () => plan.tiles.map(tile => {
   const bytes = tileBytes(tile);
@@ -23,7 +60,8 @@ const completeEntries = () => plan.tiles.map(tile => {
 const completeTiles = () => plan.tiles.map(tile => ({ ...tile, bytes: tileBytes(tile) }));
 const META = { version: 1, layer: "blank", savedAt: "2026-12-20T12:00:00.000Z",
   center, ...args, tileCount: plan.tileCount,
-  byteCount: plan.tileCount * 64, bounds: plan.bounds,
+  byteCount: plan.tiles.reduce((sum, tile) => sum + tileBytes(tile).byteLength, 0),
+  bounds: plan.bounds,
   attribution: "国土地理院（地理院タイル）" };
 
 test("offline map imagery: exact bytes verify imagery, not durable inventory", async () => {
@@ -49,7 +87,7 @@ test("offline map imagery: exact bytes verify imagery, not durable inventory", a
 test("offline map imagery: same-length altered or swapped bytes never verify", async () => {
   const altered = completeTiles();
   altered[0] = { ...altered[0], bytes: Uint8Array.from(altered[0].bytes) };
-  altered[0].bytes[63] ^= 0xff;
+  altered[0].bytes[altered[0].bytes.byteLength - 1] ^= 0xff;
   const alteredResult = await verifyOfflineMapImagery(
     META, completeEntries(), altered, NOW);
   assert.equal(alteredResult.ledgerVerified, true);
@@ -77,7 +115,7 @@ test("offline map imagery: missing, extra, duplicate and short blobs fail closed
   assert.equal(missing.missingCount, 1);
 
   const extraTiles = completeTiles();
-  extraTiles[0] = { z: 12, x: 0, y: 0, bytes: new Uint8Array(64) };
+  extraTiles[0] = { z: 12, x: 0, y: 0, bytes: pngTile({ text: "extra" }) };
   const extra = await verifyOfflineMapImagery(
     META, completeEntries(), extraTiles, NOW);
   assert.equal(extra.imageryVerified, false);
@@ -145,7 +183,7 @@ test("offline map imagery: caller mutation after start cannot change the outcome
   const entries = completeEntries();
   const tiles = completeTiles();
   const pending = verifyOfflineMapImagery(META, entries, tiles, NOW);
-  tiles[0].bytes[63] ^= 0xff;
+  tiles[0].bytes[tiles[0].bytes.byteLength - 1] ^= 0xff;
   entries[0] = { ...entries[0], sha256: "0".repeat(64) };
   const verified = await pending;
   assert.equal(verified.imageryVerified, true);
@@ -155,7 +193,7 @@ test("offline map imagery: caller mutation after start cannot change the outcome
 test("offline map imagery: expectations use the exact validated ledger snapshot", async () => {
   const entries = completeEntries();
   const tiles = completeTiles();
-  tiles[0].bytes[63] ^= 0xff;
+  tiles[0].bytes[tiles[0].bytes.byteLength - 1] ^= 0xff;
   let reads = 0;
   const changingLedger = new Proxy(entries, {
     getOwnPropertyDescriptor(target, key) {
@@ -187,7 +225,7 @@ test("offline map imagery: verification uses native view lengths and bytes only"
   assert.equal(shortResult.reason, "byte-mismatch");
 
   const altered = original.slice();
-  altered[63] ^= 0xff;
+  altered[altered.byteLength - 1] ^= 0xff;
   tiles[0].bytes = fakeProperties(altered);
   const alteredResult = await verifyOfflineMapImagery(META, entries, tiles, NOW);
   assert.equal(alteredResult.imageryVerified, false);
@@ -200,4 +238,52 @@ test("offline map imagery: verification uses native view lengths and bytes only"
   const sharedResult = await verifyOfflineMapImagery(META, entries, tiles, NOW);
   assert.equal(sharedResult.imageryVerified, false);
   assert.equal(sharedResult.reason, "invalid-tile");
+});
+
+test("offline map imagery: digest-matching non-PNG bytes never verify", async () => {
+  // Ledger and digest agree with the supplied bytes in every case;
+  // only the PNG structure is wrong, so slice 7 alone would verify.
+  const withTile0 = async bytes => {
+    const entries = completeEntries();
+    const tiles = completeTiles();
+    const delta = bytes.byteLength - entries[0].byteCount;
+    entries[0] = { ...entries[0], byteCount: bytes.byteLength, sha256: sha256(bytes) };
+    tiles[0] = { ...tiles[0], bytes };
+    return verifyOfflineMapImagery(
+      { ...META, byteCount: META.byteCount + delta }, entries, tiles, NOW);
+  };
+  const good = tileBytes(plan.tiles[0]);
+  const badCrc = Uint8Array.from(good);
+  badCrc[badCrc.byteLength - 13] ^= 0xff; // last IDAT data byte
+  const cases = [
+    new TextEncoder().encode("<html>404 Not Found</html>"),
+    good.slice(0, good.byteLength - 12), // IEND removed
+    Uint8Array.from([...good, 0]), // trailing byte after IEND
+    badCrc,
+    pngTile({ width: 255 }),
+    pngTile({ height: 512 }),
+    pngTile({ bitDepth: 16, colorType: 3, plte: new Uint8Array([0, 0, 0]) }),
+    pngTile({ colorType: 3 }), // palette image without PLTE
+    pngTile({ omitIdat: true }),
+    pngTile({ extraChunks: [chunk("ABCD", new Uint8Array([1]))] }),
+    pngTile({ extraChunks: [chunk("IHDR", new Uint8Array(13))] }),
+  ];
+  for (const bytes of cases) {
+    const result = await withTile0(bytes);
+    assert.equal(result.ledgerVerified, true);
+    assert.equal(result.imageryVerified, false);
+    assert.equal(result.inventoryVerified, false);
+    assert.equal(result.reason, "invalid-png");
+    assert.equal(result.invalidPngCount, 1);
+    assert.equal(result.mismatchCount, 0);
+  }
+  // Official exceptions still pass: palette image with PLTE, and an
+  // unknown ancillary chunk (the fixture tEXt is one already).
+  const palette = await withTile0(pngTile({ colorType: 3, bitDepth: 8,
+    plte: new Uint8Array([0, 0, 0, 255, 255, 255]) }));
+  assert.equal(palette.imageryVerified, true);
+  assert.equal(palette.invalidPngCount, 0);
+  const ancillary = await withTile0(pngTile({
+    extraChunks: [chunk("abCD", new Uint8Array([1, 2, 3]))] }));
+  assert.equal(ancillary.imageryVerified, true);
 });
