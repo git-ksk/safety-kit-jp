@@ -31,19 +31,27 @@ const chunk = (type, data) => {
   return out;
 };
 const pngTile = ({ width = 256, height = 256, bitDepth = 8, colorType = 0,
-    text = null, plte = null, extraChunks = [], omitIdat = false } = {}) => {
+    text = null, plte = null, extraChunks = [], omitIdat = false,
+    raw = null, idatData = null, interlace = 0, splitIdat = false } = {}) => {
   const ihdr = new Uint8Array(13);
   const view = new DataView(ihdr.buffer);
   view.setUint32(0, width);
   view.setUint32(4, height);
-  ihdr.set([bitDepth, colorType, 0, 0, 0], 8);
+  ihdr.set([bitDepth, colorType, 0, 0, interlace], 8);
   const parts = [new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     chunk("IHDR", ihdr)];
   if (plte) parts.push(chunk("PLTE", plte));
   if (text !== null) parts.push(chunk("tEXt", new TextEncoder().encode(`tile\0${text}`)));
   parts.push(...extraChunks);
   if (!omitIdat) {
-    parts.push(chunk("IDAT", deflateSync(new Uint8Array(height * (1 + width)))));
+    const data = idatData ?? deflateSync(raw ?? new Uint8Array(height * (1 + width)));
+    if (splitIdat) {
+      const half = Math.floor(data.byteLength / 2);
+      parts.push(chunk("IDAT", data.subarray(0, half)));
+      parts.push(chunk("IDAT", data.subarray(half)));
+    } else {
+      parts.push(chunk("IDAT", data));
+    }
   }
   parts.push(chunk("IEND", new Uint8Array(0)));
   const bytes = new Uint8Array(parts.reduce((sum, part) => sum + part.byteLength, 0));
@@ -286,4 +294,60 @@ test("offline map imagery: digest-matching non-PNG bytes never verify", async ()
   const ancillary = await withTile0(pngTile({
     extraChunks: [chunk("abCD", new Uint8Array([1, 2, 3]))] }));
   assert.equal(ancillary.imageryVerified, true);
+});
+
+test("offline map imagery: CRC-valid but undecodable IDAT never verifies", async () => {
+  const withTile0 = async bytes => {
+    const entries = completeEntries();
+    const tiles = completeTiles();
+    const delta = bytes.byteLength - entries[0].byteCount;
+    entries[0] = { ...entries[0], byteCount: bytes.byteLength, sha256: sha256(bytes) };
+    tiles[0] = { ...tiles[0], bytes };
+    return verifyOfflineMapImagery(
+      { ...META, byteCount: META.byteCount + delta }, entries, tiles, NOW);
+  };
+  const good = tileBytes(plan.tiles[0]);
+  const badFilter = new Uint8Array(256 * 257);
+  badFilter[0] = 5;
+  const separatedParts = [good.subarray(0, good.byteLength - 12),
+    chunk("tEXt", new TextEncoder().encode("x\0y")),
+    chunk("IDAT", deflateSync(new Uint8Array(0))),
+    good.subarray(good.byteLength - 12)];
+  const separated = new Uint8Array(
+    separatedParts.reduce((sum, part) => sum + part.byteLength, 0));
+  let separatedAt = 0;
+  for (const part of separatedParts) {
+    separated.set(part, separatedAt);
+    separatedAt += part.byteLength;
+  }
+  const cases = [
+    pngTile({ idatData: new TextEncoder().encode("not a zlib stream at all") }),
+    pngTile({ raw: new Uint8Array(100) }),
+    pngTile({ raw: new Uint8Array(257 * 257) }),
+    pngTile({ raw: badFilter }),
+    pngTile({ idatData: Uint8Array.from(
+      [...deflateSync(new Uint8Array(256 * 257)), 1, 2, 3]) }),
+    separated,
+  ];
+  for (const bytes of cases) {
+    const result = await withTile0(bytes);
+    assert.equal(result.ledgerVerified, true);
+    assert.equal(result.imageryVerified, false);
+    assert.equal(result.reason, "invalid-png");
+    assert.equal(result.invalidPngCount, 1);
+  }
+  // Official exceptions still pass: split consecutive IDAT, and an
+  // interlaced (Adam7) tile with exactly the pass geometry implied.
+  const split = await withTile0(pngTile({ splitIdat: true }));
+  assert.equal(split.imageryVerified, true);
+  const passes = [[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4],
+    [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]];
+  let interlacedRaw = 0;
+  for (const [x0, y0, dx, dy] of passes) {
+    interlacedRaw += Math.ceil((256 - y0) / dy) *
+      (1 + Math.ceil((256 - x0) / dx));
+  }
+  const interlaced = await withTile0(pngTile({
+    interlace: 1, raw: new Uint8Array(interlacedRaw) }));
+  assert.equal(interlaced.imageryVerified, true);
 });

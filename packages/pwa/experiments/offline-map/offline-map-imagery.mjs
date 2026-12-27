@@ -1,5 +1,5 @@
 /**
- * Offline map imagery gate (ROADMAP 2026-12-27, slices 7-8).
+ * Offline map imagery gate (ROADMAP 2026-12-27, slices 7-9).
  * Not shipped in the PWA build; no fetch or storage here.
  *
  * Slice 6 verifies only the inventory ledger: declared byte counts
@@ -13,12 +13,16 @@
  * first with a permitted bit-depth/color-type pair, PLTE rules,
  * consecutive IDAT, IEND exactly at end of input, no unknown
  * critical chunk. A digest-matching HTML error page, truncated
- * file or wrong-size image therefore never verifies. Only then
- * is imageryVerified true.
+ * file or wrong-size image therefore never verifies. Slice 9
+ * additionally inflates the concatenated IDAT zlib stream with
+ * a hard output cap and requires exactly the raw scanline bytes
+ * the IHDR geometry implies (Adam7 passes included), each row
+ * starting with a filter byte 0-4. Only then is imageryVerified
+ * true.
  *
  * Supplied in-memory bytes do not prove durable storage, so
  * inventoryVerified remains false, and nothing here claims the map
- * is saved or covered. IDAT inflate/pixel decoding, provider terms,
+ * is saved or covered. Pixel semantics, provider terms,
  * real acquisition, persistence and offline display remain
  * unverified. Entries and bytes are copied synchronously before
  * the first await, so later caller mutation cannot change the
@@ -98,64 +102,129 @@ const u32 = (bytes, at) => bytes[at] * 0x1000000 +
 
 /**
  * Structural PNG check for one 256x256 tile (the basemap tile
- * size). This walks chunks and CRCs only; it does not inflate
- * IDAT or decode pixels, so decodability stays unverified.
+ * size). Returns the concatenated IDAT bytes and the expected
+ * raw scanline layout, or null. Pixel semantics (palette
+ * indices in range, color values) stay unverified.
  */
 function isPngTile(bytes) {
-  if (bytes.byteLength < PNG_SIGNATURE.length + 12) return false;
+  if (bytes.byteLength < PNG_SIGNATURE.length + 12) return null;
   for (let i = 0; i < PNG_SIGNATURE.length; i += 1) {
-    if (bytes[i] !== PNG_SIGNATURE[i]) return false;
+    if (bytes[i] !== PNG_SIGNATURE[i]) return null;
   }
   let at = PNG_SIGNATURE.length;
   let seenIhdr = false, seenPlte = false, seenIdat = false;
   let idatEnded = false, idatBytes = 0, bitDepth = 0, colorType = -1;
+  const idatParts = [];
   while (at < bytes.byteLength) {
-    if (bytes.byteLength - at < 12) return false;
+    if (bytes.byteLength - at < 12) return null;
     const length = u32(bytes, at);
-    if (length > 0x7fffffff || length > bytes.byteLength - at - 12) return false;
+    if (length > 0x7fffffff || length > bytes.byteLength - at - 12) return null;
     const typeAt = at + 4, dataAt = at + 8, crcAt = dataAt + length;
     let type = "";
     for (let i = 0; i < 4; i += 1) {
       const code = bytes[typeAt + i];
       if (!((code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a))) {
-        return false;
+        return null;
       }
       type += String.fromCharCode(code);
     }
     // Reserved bit: third type letter must be uppercase in a
     // conforming PNG; unknown critical chunks must not be ignored.
-    if (bytes[typeAt + 2] > 0x5a) return false;
-    if (crc32(bytes, typeAt, crcAt) !== u32(bytes, crcAt)) return false;
+    if (bytes[typeAt + 2] > 0x5a) return null;
+    if (crc32(bytes, typeAt, crcAt) !== u32(bytes, crcAt)) return null;
     if (!seenIhdr) {
-      if (type !== "IHDR" || length !== 13) return false;
-      if (u32(bytes, dataAt) !== 256 || u32(bytes, dataAt + 4) !== 256) return false;
+      if (type !== "IHDR" || length !== 13) return null;
+      if (u32(bytes, dataAt) !== 256 || u32(bytes, dataAt + 4) !== 256) return null;
       bitDepth = bytes[dataAt + 8];
       colorType = bytes[dataAt + 9];
-      if (!BIT_DEPTHS[colorType]?.includes(bitDepth)) return false;
+      if (!BIT_DEPTHS[colorType]?.includes(bitDepth)) return null;
       if (bytes[dataAt + 10] !== 0 || bytes[dataAt + 11] !== 0 ||
-          bytes[dataAt + 12] > 1) return false;
+          bytes[dataAt + 12] > 1) return null;
       seenIhdr = true;
     } else if (type === "IHDR") {
-      return false;
+      return null;
     } else if (type === "PLTE") {
-      if (seenPlte || seenIdat || colorType === 0 || colorType === 4) return false;
+      if (seenPlte || seenIdat || colorType === 0 || colorType === 4) return null;
       if (length === 0 || length % 3 !== 0 || length > 768 ||
-          (colorType === 3 && length / 3 > 2 ** bitDepth)) return false;
+          (colorType === 3 && length / 3 > 2 ** bitDepth)) return null;
       seenPlte = true;
     } else if (type === "IDAT") {
-      if (idatEnded || (colorType === 3 && !seenPlte)) return false;
+      if (idatEnded || (colorType === 3 && !seenPlte)) return null;
       seenIdat = true;
       idatBytes += length;
+      idatParts.push(bytes.subarray(dataAt, crcAt));
     } else if (type === "IEND") {
-      return length === 0 && seenIdat && idatBytes > 0 &&
-        crcAt + 4 === bytes.byteLength;
+      if (length !== 0 || !seenIdat || idatBytes === 0 ||
+          crcAt + 4 !== bytes.byteLength) return null;
+      const idat = new Uint8Array(idatBytes);
+      let at2 = 0;
+      for (const part of idatParts) { idat.set(part, at2); at2 += part.byteLength; }
+      return { idat, rowLengths: rawRowLengths(bitDepth, colorType,
+        bytes[PNG_SIGNATURE.length + 8 + 12]) };
     } else if (bytes[typeAt] <= 0x5a) {
-      return false; // unknown critical chunk
+      return null; // unknown critical chunk
     }
     if (seenIdat && type !== "IDAT") idatEnded = true;
     at = crcAt + 4;
   }
-  return false; // no IEND
+  return null; // no IEND
+}
+
+const CHANNELS = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
+const ADAM7 = [[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4],
+  [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]];
+
+/** Raw scanline byte lengths (filter byte included) for 256x256. */
+function rawRowLengths(bitDepth, colorType, interlace) {
+  const bitsPerPixel = CHANNELS[colorType] * bitDepth;
+  const rowLength = width => 1 + Math.ceil(width * bitsPerPixel / 8);
+  if (interlace === 0) return Array(256).fill(rowLength(256));
+  const rows = [];
+  for (const [x0, y0, dx, dy] of ADAM7) {
+    const width = Math.ceil((256 - x0) / dx);
+    const height = Math.ceil((256 - y0) / dy);
+    for (let i = 0; i < height; i += 1) rows.push(rowLength(width));
+  }
+  return rows;
+}
+
+/**
+ * Inflate IDAT with a hard cap at the expected raw size: a stream
+ * producing more (or less), trailing junk, or a row whose filter
+ * byte is outside 0-4 is not a decodable tile. Returns false when
+ * the platform has no DecompressionStream, so verification fails
+ * closed instead of skipping the check.
+ */
+async function idatDecodes({ idat, rowLengths }) {
+  if (typeof DecompressionStream !== "function") return false;
+  const expected = rowLengths.reduce((sum, n) => sum + n, 0);
+  let reader;
+  try {
+    reader = new Blob([idat]).stream()
+      .pipeThrough(new DecompressionStream("deflate")).getReader();
+    const raw = new Uint8Array(expected);
+    let filled = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value.byteLength > expected - filled) {
+        await reader.cancel().catch(() => {});
+        return false;
+      }
+      raw.set(value, filled);
+      filled += value.byteLength;
+    }
+    if (filled !== expected) return false;
+    let at = 0;
+    for (const length of rowLengths) {
+      if (raw[at] > 4) return false;
+      at += length;
+    }
+    return true;
+  } catch {
+    try { await reader?.cancel().catch(() => {}); } catch { /* already closed */ }
+    return false;
+  }
 }
 
 /**
@@ -243,7 +312,8 @@ export async function verifyOfflineMapImagery(meta, entries, tiles, nowMs) {
     }
     let invalidPngCount = 0;
     for (const copy of copies) {
-      if (!isPngTile(copy.bytes)) invalidPngCount += 1;
+      const png = isPngTile(copy.bytes);
+      if (!png || !(await idatDecodes(png))) invalidPngCount += 1;
     }
     if (invalidPngCount > 0) {
       return result({ ledgerVerified: true, reason: "invalid-png",
