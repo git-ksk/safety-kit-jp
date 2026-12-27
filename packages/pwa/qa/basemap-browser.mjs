@@ -5,7 +5,8 @@
  * Serves the full (development) PWA build on loopback, launches Chrome
  * with a throwaway profile, and replaces tile fetch in the page with a
  * local 256x256 PNG mock, so no request ever leaves the machine. It
- * checks that nothing is fetched before the explicit button, Leaflet
+ * checks that nothing is fetched before any search or button, that
+ * a finished search auto-displays the basemap, Leaflet
  * really renders the fetched tiles and on-device pins, a failed tile
  * stays an explicit hole, closing clears the map, the map can be
  * opened and closed by keyboard alone, and an all-tiles failure is
@@ -274,8 +275,8 @@ try {
   await waitFor("basemap module ready",
     `document.readyState === "complete" && !document.getElementById("basemap-show").disabled`);
   let state = await snapshot();
-  assert.equal(state.starts, 0, "no tile fetch before the explicit button");
-  console.log("1. no tile fetch before the explicit display button");
+  assert.equal(state.starts, 0, "no tile fetch before any search or button");
+  console.log("1. no tile fetch before any search or display button");
 
   // Public coordinates (Tokyo Station area) plus two on-device pins.
   await evaluate(`(() => {
@@ -285,7 +286,7 @@ try {
       { name: "QA施設A", members: [{ name: "QA施設A", lat: 35.6812, lon: 139.7671 }] },
       { name: "QA施設B", members: [{ name: "QA施設B", lat: 35.6822, lon: 139.7681 }] },
     ] } }));
-    document.getElementById("basemap-show").click();
+    // No button click: the finished search auto-displays the map.
   })()`);
   await waitFor("Leaflet tiles and pins rendered", `(() => {
     const view = document.getElementById("basemap-view");

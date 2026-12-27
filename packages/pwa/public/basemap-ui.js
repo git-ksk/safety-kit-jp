@@ -1,9 +1,15 @@
 /**
  * Basemap wiring, shared by the full build and the published
  * shelters-only build (address/hazard/pet UI stays excluded there).
- * Only the explicit display/retry/pan/zoom buttons can start a tile
- * request, always through the bounded session (per-view, concurrency,
- * session and view-interval caps). Leaflet only places tiles that
+ * A tile request starts only from the explicit display/retry/pan/
+ * zoom buttons or, under the 2026-12-27 map-first adoption, from
+ * decideBasemapAutoShow after a search when the auto-display toggle
+ * is on (default on, persisted on-device), the browser is online,
+ * and the user has not closed the map this page session. The first
+ * auto display shows a short notice that the displayed area and
+ * source IP reach GSI and how to turn auto display off. Every start
+ * goes through the bounded session (per-view, concurrency, session
+ * and view-interval caps). Leaflet only places tiles that
  * were already fetched and PNG-validated, via imageOverlay on each
  * tile's geographic bounds; Leaflet's own tile layer is never used
  * (it would fetch outside those caps) and every Leaflet interaction
@@ -15,6 +21,7 @@
  */
 import {
   BASEMAP_LIMITS,
+  decideBasemapAutoShow,
   basemapTileBounds,
   basemapTileUrl,
   createBasemapSession,
@@ -106,6 +113,16 @@ const controlButtons = controls ? [...controls.querySelectorAll("button")] : [];
 const pinsStatus = document.getElementById("basemap-pins-status");
 const latInput = document.getElementById("lat");
 const lonInput = document.getElementById("lon");
+const autoToggle = document.getElementById("basemap-auto");
+const autoNotice = document.getElementById("basemap-auto-notice");
+const AUTO_KEY = "safety-kit-jp:basemap-auto";
+const AUTO_NOTICE_KEY = "safety-kit-jp:basemap-auto-notice-seen";
+function storageGet(key) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+function storageSet(key, value) {
+  try { localStorage.setItem(key, value); } catch { /* setting stays session-only */ }
+}
 
 if (showButton && closeButton && status && view && retryBox && controls &&
     controlButtons.length === 7 && pinsStatus && latInput && lonInput) {
@@ -122,7 +139,20 @@ if (showButton && closeButton && status && view && retryBox && controls &&
   let map = null;
   let placement = null;
   let pinLayers = [];
-  const coordinateChangeMessage = "座標が変わったため背景地図を閉じました。表示するにはもう一度ボタンを押してください。";
+  const coordinateChangeMessage = "座標が変わったため背景地図を閉じました。検索し直すか「地図を表示」を押してください。";
+  // Closing the map suppresses auto display for this page session;
+  // the explicit button re-enables it. The persisted toggle is the
+  // durable opt-out across sessions.
+  let autoSuppressed = false;
+  if (autoToggle) {
+    autoToggle.checked = storageGet(AUTO_KEY) !== "off";
+    autoToggle.addEventListener("change", () => {
+      storageSet(AUTO_KEY, autoToggle.checked ? "on" : "off");
+      status.textContent = autoToggle.checked
+        ? "検索後に背景地図を自動で表示します（次回の検索から）。"
+        : "検索後の背景地図の自動表示を止めました。表示中の地図はそのままです。「地図を表示」では表示できます。";
+    });
+  }
   const offlineMessage = "オフラインのため背景地図を取得できません。一覧と模式図はそのまま使えます。";
 
   function teardownMap() {
@@ -684,7 +714,7 @@ if (showButton && closeButton && status && view && retryBox && controls &&
     button.addEventListener("click", () => moveView(button.dataset.basemapAction));
   }
 
-  showButton.addEventListener("click", async () => {
+  async function showBasemap() {
     // Stop the prior generation before parsing or checking the interval.
     stop();
     if (!navigator.onLine) {
@@ -723,10 +753,17 @@ if (showButton && closeButton && status && view && retryBox && controls &&
       return;
     }
     render(request, tiles, result);
+  }
+
+  showButton.addEventListener("click", () => {
+    autoSuppressed = false;
+    void showBasemap();
   });
 
   closeButton.addEventListener("click", () => {
-    stop("背景地図を閉じました。新たな取得は止めています（送信済みの通信は取り消せません）。");
+    autoSuppressed = true;
+    stop("背景地図を閉じました。新たな取得は止めています（送信済みの通信は取り消せません）。" +
+      "このページでは検索後の自動表示も止めています（「地図を表示」で再開できます）。");
     showButton.focus();
   });
   const coordinateChanged = () => {
@@ -742,9 +779,30 @@ if (showButton && closeButton && status && view && retryBox && controls &&
     const groups = event.detail?.groups;
     pinPlan = Array.isArray(groups) ? planBasemapPins(groups) : null;
     pinCoordinates = pinPlan ? { lat: latInput.value, lon: lonInput.value } : null;
-    // Re-draw pins only for the currently visible coordinate snapshot;
-    // a results change never starts a tile fetch.
+    // Re-draw pins for the currently visible coordinate snapshot.
     if (placement && !view.hidden) refreshPlacement(placement);
+    // Map-first auto display (2026-12-27 adoption): a finished
+    // search shows the basemap without the button, under the same
+    // caps, unless the toggle is off, the user closed the map this
+    // session, it is already visible, or the browser is offline
+    // (then the list and schematic stay as the fallback).
+    const decision = decideBasemapAutoShow({
+      autoEnabled: autoToggle ? autoToggle.checked : false,
+      online: navigator.onLine,
+      hasResults: Array.isArray(groups),
+      hasCoordinates: parseCoordinateInput(latInput.value, lonInput.value) !== null,
+      alreadyVisible: !view.hidden,
+      suppressedByClose: autoSuppressed,
+    });
+    if (decision.show) {
+      if (autoNotice && storageGet(AUTO_NOTICE_KEY) !== "seen") {
+        autoNotice.hidden = false;
+        storageSet(AUTO_NOTICE_KEY, "seen");
+      }
+      void showBasemap();
+    } else if (decision.reason === "offline") {
+      status.textContent = offlineMessage;
+    }
   });
   for (const input of [latInput, lonInput]) {
     input.addEventListener("input", coordinateChanged);

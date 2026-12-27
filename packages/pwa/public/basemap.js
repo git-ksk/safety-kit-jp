@@ -4,7 +4,10 @@
  *
  * It contains no DOM code and performs no fetch by
  * itself; the caller injects fetchTile(tile, signal) so tests use a
- * local mock and no tile is ever requested implicitly.
+ * local mock. A tile view starts only from the explicit display
+ * button or, under the 2026-12-27 map-first adoption, from the
+ * auto-show decision below after a search (opt-out setting, online
+ * only, same caps); never from page load or a timer.
  *
  * Bounds are the adopted design caps, not provider permissions:
  * zoom 12-18, at most 12 tiles per view, at most 2 concurrent
@@ -45,6 +48,29 @@ function checkTile(tile) {
   if (!Number.isInteger(x) || x < 0 || x >= max) throw new RangeError("tile x out of range");
   if (!Number.isInteger(y) || y < 0 || y >= max) throw new RangeError("tile y out of range");
   return Object.freeze({ z, x, y });
+}
+
+/**
+ * Whether a finished search may auto-show the basemap (2026-12-27
+ * map-first adoption). Fail-closed: every condition must be the
+ * boolean true, so a missing toggle, an unknown online state, or a
+ * results clear (groups null) can never start a tile fetch. The
+ * reason names the first blocker for status text and tests; it is
+ * not shown to users verbatim.
+ */
+export function decideBasemapAutoShow(input) {
+  const {
+    autoEnabled, online, hasResults, hasCoordinates, alreadyVisible,
+    suppressedByClose,
+  } = input ?? {};
+  const blocked = (reason) => Object.freeze({ show: false, reason });
+  if (hasResults !== true) return blocked("no-results");
+  if (autoEnabled !== true) return blocked("disabled");
+  if (suppressedByClose === true) return blocked("closed-by-user");
+  if (alreadyVisible === true) return blocked("already-visible");
+  if (online !== true) return blocked("offline");
+  if (hasCoordinates !== true) return blocked("no-coordinates");
+  return Object.freeze({ show: true, reason: "show" });
 }
 
 export function basemapTileUrl(tile) {

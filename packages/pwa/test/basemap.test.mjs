@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 
 import {
   BASEMAP_LIMITS,
+  decideBasemapAutoShow,
   basemapTileBounds,
   basemapTileUrl,
   createBasemapSession,
@@ -407,7 +408,48 @@ test("close between inner queue completion and public result discards view and r
   }
 });
 
-test("basemap slice 4: UI wiring is explicit-action only", () => {
+test("basemap auto display: decision is fail-closed per condition", () => {
+  const ok = {
+    autoEnabled: true, online: true, hasResults: true,
+    hasCoordinates: true, alreadyVisible: false, suppressedByClose: false,
+  };
+  assert.deepEqual(decideBasemapAutoShow(ok), { show: true, reason: "show" });
+  // Each single broken condition (the counterexample set) blocks the
+  // fetch, so auto display can never fire on page load, offline,
+  // after the user closed the map, or with the toggle off.
+  for (const [patch, reason] of [
+    [{ hasResults: false }, "no-results"],
+    [{ autoEnabled: false }, "disabled"],
+    [{ suppressedByClose: true }, "closed-by-user"],
+    [{ alreadyVisible: true }, "already-visible"],
+    [{ online: false }, "offline"],
+    [{ hasCoordinates: false }, "no-coordinates"],
+    [{ autoEnabled: "yes" }, "disabled"],
+    [{ online: undefined }, "offline"],
+  ]) {
+    assert.deepEqual(decideBasemapAutoShow({ ...ok, ...patch }),
+      { show: false, reason }, JSON.stringify(patch));
+  }
+  assert.deepEqual(decideBasemapAutoShow(), { show: false, reason: "no-results" });
+  assert.deepEqual(decideBasemapAutoShow(null), { show: false, reason: "no-results" });
+});
+
+test("basemap auto display: wiring keeps caps, toggle, notice, close suppression", () => {
+  const ui = readFileSync(new URL("../public/basemap-ui.js", import.meta.url), "utf8");
+  const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+  assert.match(ui, /decideBasemapAutoShow\(\{/);
+  assert.match(ui, /autoEnabled: autoToggle \? autoToggle\.checked : false/);
+  assert.match(ui, /suppressedByClose: autoSuppressed/);
+  assert.match(ui, /autoSuppressed = true;/);
+  assert.match(ui, /safety-kit-jp:basemap-auto/);
+  assert.match(html, /id="basemap-auto" type="checkbox" checked/);
+  assert.match(html, /検索後に背景地図を自動で表示する/);
+  assert.match(html, /id="basemap-auto-notice"/);
+  assert.match(html, /初めての自動表示です/);
+  assert.match(html, /検索後（下の自動表示がオンの場合）/);
+});
+
+test("basemap slice 4: UI wiring starts fetches only via button or auto decision", () => {
   const ui = readFileSync(new URL("../public/basemap-ui.js", import.meta.url), "utf8");
   const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
   // Fetching starts only from the show button through the bounded
@@ -776,7 +818,7 @@ test("basemap slice 12: isolated-browser QA mocks tiles locally", () => {
   assert.match(qa, /addScriptToEvaluateOnNewDocument/);
   assert.match(qa, /cyberjapandata\.gsi\.go\.jp/);
   assert.match(qa, /no network request left loopback/);
-  assert.match(qa, /no tile fetch before the explicit button/);
+  assert.match(qa, /no tile fetch before any search or button/);
   assert.match(qa, /leaflet-image-layer/);
   // Closing removes Leaflet's leftover container classes too.
   assert.match(ui, /name\.startsWith\("leaflet-"\)/);

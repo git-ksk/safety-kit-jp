@@ -45,8 +45,9 @@ Service Workerもキャッシュしません）。
    fail-closed 意味論）。着色なし・タイルなし・取得失敗は不明であり、
    安全を意味しません。出典と取得時刻を併記します。
 
-3. 背景地図（公開版・開発版）：「地図を表示」、表示後の移動・拡大縮小・入力座標へ戻る、
-   または失敗したタイルの明示再取得を選んだときだけ、国土地理院の淡色地図タイル
+3. 背景地図（公開版・開発版）：検索後の自動表示（設定でオフ可、初回に送信先を通知）、
+   「地図を表示」、表示後の移動・拡大縮小・入力座標へ戻る、
+   または失敗したタイルの明示再取得のときに、国土地理院の淡色地図タイル
    （https://cyberjapandata.gsi.go.jp/xyz/pale/ 、ズーム12〜18）を
    ブラウザから直接取得します。タイル座標から表示範囲付近の位置が
    推定でき、通信元IPアドレス等も伝わります。住所文字列・生のGPS
@@ -307,7 +308,7 @@ npm test                                     # ルートから（PWAテスト含
 | `public/index.html` | 日本語UI（出典・免責・県境の限界を常時表示） |
 | `public/logic.js` | 純粋ロジック（haversine・行パース・検索・模式図の投影/テキスト表示・ペット同行オーバーレイ検証/照合・住所検索の応答解析/候補選定・ハザードタイル計算/凡例解釈・キャッシュ名の範囲判定・強制更新計画）。ブラウザとnode:testで共用 |
 | `public/app.js` | UI配線（現在地取得・住所検索・ハザード着色確認・データ読み込み・表示）。公開版では住所検索・ハザードUIを除去し、背景地図への結果・座標通知を保持 |
-| `public/basemap.js` / `public/basemap-ui.js` / `public/basemap.css` / `public/vendor/leaflet-1.9.4/` | 背景地図（上限付きタイル取得セッションと明示ボタンUI、固定版Leaflet）。shelters-only ビルドにも含める |
+| `public/basemap.js` / `public/basemap-ui.js` / `public/basemap.css` / `public/vendor/leaflet-1.9.4/` | 背景地図（上限付きタイル取得セッションと自動表示／明示ボタンUI、固定版Leaflet）。shelters-only ビルドにも含める |
 | `public/service-worker.js` | シェルのプリキャッシュ＋データのランタイムキャッシュ |
 | `public/manifest.webmanifest` / `public/icons/` | PWAマニフェストとアイコン |
 | `scripts/build.mjs` | `dist/` 組み立て（データ検証付き） |
