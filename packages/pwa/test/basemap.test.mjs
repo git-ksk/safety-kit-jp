@@ -447,9 +447,10 @@ test("basemap auto display: wiring keeps caps, toggle, notice, close suppression
   assert.match(ui, /safety-kit-jp:basemap-auto/);
   assert.match(html, /id="basemap-auto" type="checkbox" checked/);
   assert.match(html, /検索後に背景地図を自動で表示する/);
-  assert.match(html, /id="basemap-auto-notice"/);
-  assert.match(html, /初めての自動表示です/);
-  assert.match(html, /検索後（下の自動表示がオンの場合）/);
+  assert.ok(html.indexOf('id="basemap-disclosure"') < html.indexOf('id="geolocate"'));
+  assert.ok(html.indexOf('id="basemap-auto"') < html.indexOf('id="geolocate"'));
+  assert.match(html, /検索後は標準でオンライン背景地図を表示/);
+  assert.match(ui, /!autoToggle.checked && activeView\?\.automatic/);
 });
 
 test("basemap current location: plan/project fail closed, never clamp", () => {

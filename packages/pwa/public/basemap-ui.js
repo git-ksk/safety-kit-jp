@@ -5,9 +5,7 @@
  * zoom buttons or, under the 2026-12-27 map-first adoption, from
  * decideBasemapAutoShow after a search when the auto-display toggle
  * is on (default on, persisted on-device), the browser is online,
- * and the user has not closed the map this page session. The first
- * auto display shows a short notice that the displayed area and
- * source IP reach GSI and how to turn auto display off. Every start
+ * and the user has not closed the map this page session. A permanent notice and opt-out precede the coordinate/search controls. Every start
  * goes through the bounded session (per-view, concurrency, session
  * and view-interval caps). Leaflet only places tiles that
  * were already fetched and PNG-validated, via imageOverlay on each
@@ -119,9 +117,7 @@ const lonInput = document.getElementById("lon");
 const autoToggle = document.getElementById("basemap-auto");
 const schematicMap = document.getElementById("schematic-map");
 const schematicSvg = document.getElementById("schematic-map-svg");
-const autoNotice = document.getElementById("basemap-auto-notice");
 const AUTO_KEY = "safety-kit-jp:basemap-auto";
-const AUTO_NOTICE_KEY = "safety-kit-jp:basemap-auto-notice-seen";
 function storageGet(key) {
   try { return localStorage.getItem(key); } catch { return null; }
 }
@@ -158,9 +154,13 @@ if (showButton && closeButton && status && view && retryBox && controls &&
     autoToggle.checked = storageGet(AUTO_KEY) !== "off";
     autoToggle.addEventListener("change", () => {
       storageSet(AUTO_KEY, autoToggle.checked ? "on" : "off");
-      status.textContent = autoToggle.checked
-        ? "検索後に背景地図を自動で表示します（次回の検索から）。"
-        : "検索後の背景地図の自動表示を止めました。表示中の地図はそのままです。「地図を表示」では表示できます。";
+      if (!autoToggle.checked && activeView?.automatic) {
+        stop("自動表示を止め、地図の取得を中止しました（送信済みは取り消せません）。「地図を表示」では表示できます。");
+      } else {
+        status.textContent = autoToggle.checked
+          ? "検索後に背景地図を自動で表示します（次回の検索から）。"
+          : "検索後の背景地図の自動表示を止めました。「地図を表示」では表示できます。";
+      }
     });
   }
   const offlineMessage = "オフラインのため背景地図を取得できません。一覧と模式図はそのまま使えます。";
@@ -811,7 +811,7 @@ if (showButton && closeButton && status && view && retryBox && controls &&
     button.addEventListener("click", () => moveView(button.dataset.basemapAction));
   }
 
-  async function showBasemap() {
+  async function showBasemap(automatic = false) {
     // Stop the prior generation before parsing or checking the interval.
     stop();
     if (!navigator.onLine) {
@@ -821,7 +821,7 @@ if (showButton && closeButton && status && view && retryBox && controls &&
     const request = {
       lat: latInput.value, lon: lonInput.value,
       centerLat: null, centerLon: null, homeLat: null, homeLon: null,
-      zoom: BASEMAP_LIMITS.initialZoom, moving: false, renderEpoch: 0,
+      zoom: BASEMAP_LIMITS.initialZoom, moving: false, renderEpoch: 0, automatic,
     };
     const coords = parseCoordinateInput(request.lat, request.lon);
     let tiles;
@@ -879,6 +879,7 @@ if (showButton && closeButton && status && view && retryBox && controls &&
     pinCoordinates = pinPlan ? { lat: latInput.value, lon: lonInput.value } : null;
     // Re-draw pins for the currently visible coordinate snapshot.
     if (placement && !view.hidden) refreshPlacement(placement);
+    else syncSchematic(false);
     // Map-first auto display (2026-12-27 adoption): a finished
     // search shows the basemap without the button, under the same
     // caps, unless the toggle is off, the user closed the map this
@@ -889,15 +890,11 @@ if (showButton && closeButton && status && view && retryBox && controls &&
       online: navigator.onLine,
       hasResults: Array.isArray(groups),
       hasCoordinates: parseCoordinateInput(latInput.value, lonInput.value) !== null,
-      alreadyVisible: !view.hidden,
+      alreadyVisible: activeView !== null,
       suppressedByClose: autoSuppressed,
     });
     if (decision.show) {
-      if (autoNotice && storageGet(AUTO_NOTICE_KEY) !== "seen") {
-        autoNotice.hidden = false;
-        storageSet(AUTO_NOTICE_KEY, "seen");
-      }
-      void showBasemap();
+      void showBasemap(true);
     } else if (decision.reason === "offline") {
       status.textContent = offlineMessage;
     }

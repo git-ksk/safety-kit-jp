@@ -341,8 +341,8 @@ function prepareSheltersOnlyShell(outDir) {
         .replace("<!-- full-pwa:start -->\n", "")
         .replace("<!-- full-pwa:end -->\n", "");
     }
-    if (section.includes("外部送信は明示ボタンで使う3機能")) {
-      return "      外部送信は、明示ボタンで使う背景地図だけです。背景地図は\n" +
+    if (section.includes("外部サービスを使う3機能")) {
+      return "      外部送信機能は、検索後の標準表示（設定で停止可）・明示操作の背景地図だけです。背景地図は\n" +
         "      おおよその位置が分かるタイル座標を国土地理院へ送信します\n" +
         "      （下記の注意を参照）。\n";
     }
@@ -370,7 +370,7 @@ function prepareSheltersOnlyShell(outDir) {
   for (const name of ["logic.js", "service-worker.js"]) {
     const file = join(outDir, name);
     const contents = readFileSync(file, "utf8");
-    if (!contents.includes("safety-kit-jp-shell-v99") ||
+    if (!contents.includes("safety-kit-jp-shell-v100") ||
       !contents.includes("safety-kit-jp-data-")) {
       throw new Error(`Unexpected cache naming in ${name}`);
     }
@@ -378,23 +378,23 @@ function prepareSheltersOnlyShell(outDir) {
     if ((contents.match(fullShellFiles) || []).length !== 5) {
       throw new Error(`Unexpected full-only shell assets in ${name}`);
     }
-    // The public shell moves from v91 to v92 for the details page;
-    // the changed full development shell moves from v98 to v99. Keep the five basemap /
+    // The public shell moves from v92 to v93 for pre-search disclosure;
+    // the changed full development shell moves from v99 to v100. Keep the five basemap /
     // Leaflet assets in the public precache and drop only their
     // full-build marker comments.
     writeFileSync(file, contents.replace(fullShellFiles, (line) =>
         line.replace(", // full-pwa only", ","))
-      .replace("safety-kit-jp-shell-v99", "safety-kit-jp-shell-v92")
+      .replace("safety-kit-jp-shell-v100", "safety-kit-jp-shell-v93")
       .replaceAll("safety-kit-jp-", "safety-kit-shelters-"));
   }
   const appPath = join(outDir, "app.js");
   const app = readFileSync(appPath, "utf8");
   const basemapLocationHooks = /^[ \t]*window\.dispatchEvent\?\.\(new (?:Event|CustomEvent)\("basemap-(?:coordinates-changed|browse-started|results-changed|location-changed)"(?:, \{ detail: \{ (?:groups|location)(?:: null)? \} \})?\)\); \/\/ full-pwa only\n/gm;
-  if ((app.match(basemapLocationHooks) || []).length !== 8) {
+  if ((app.match(basemapLocationHooks) || []).length !== 9) {
     throw new Error("Unexpected basemap location hooks");
   }
   // The public basemap needs the same result/coordinate notifications
-  // as the full build; retain all eight hooks without the marker.
+  // as the full build; retain all nine hooks without the marker.
   writeFileSync(appPath, app.replace(basemapLocationHooks, (line) =>
     line.replace(" // full-pwa only", "")));
   // The full build's address-search and hazard-tile code is copied

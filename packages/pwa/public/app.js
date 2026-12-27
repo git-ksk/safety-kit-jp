@@ -1068,7 +1068,6 @@ function renderDesignation(li, hit, number) {
 }
 
 function renderResults(groups, prefName, disasterTypeId, petOnly = false, center = null) {
-  window.dispatchEvent?.(new CustomEvent("basemap-results-changed", { detail: { groups } })); // full-pwa only
   clearBrowseContinuation();
   els.results.replaceChildren();
   clearSchematicMap();
@@ -1085,6 +1084,7 @@ function renderResults(groups, prefName, disasterTypeId, petOnly = false, center
         : `${scope}で条件に合う場所は見つかりませんでした。安全な場所が無いという意味ではありません。災害種別や都道府県を変えて検索し、自治体の公式情報も確認してください。`,
       true,
     );
+    window.dispatchEvent?.(new CustomEvent("basemap-results-changed", { detail: { groups } })); // full-pwa only
     return;
   }
   setStatus(
@@ -1136,6 +1136,7 @@ function renderResults(groups, prefName, disasterTypeId, petOnly = false, center
         : `${name}（最寄りの指定：${nearest.name}）`,
     };
   }), center);
+  window.dispatchEvent?.(new CustomEvent("basemap-results-changed", { detail: { groups } })); // full-pwa only
 }
 
 async function onSearch() {

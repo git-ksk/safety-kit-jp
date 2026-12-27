@@ -616,7 +616,7 @@ test("service worker precaches only the shell, never prefecture data", () => {
   // script, no imports); they must agree exactly.
   assert.equal(sw.match(/CACHE_PREFIX = "([^"]+)"/)[1], CACHE_PREFIX);
   assert.equal(sw.match(/SHELL_CACHE = "([^"]+)"/)[1], SHELL_CACHE);
-  assert.equal(SHELL_CACHE, "safety-kit-jp-shell-v99");
+  assert.equal(SHELL_CACHE, "safety-kit-jp-shell-v100");
   assert.equal(sw.match(/DATA_CACHE = "([^"]+)"/)[1], DATA_CACHE);
   const swShellFiles = [...shellBlock.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(swShellFiles, SHELL_FILES);
@@ -932,7 +932,7 @@ test("shelters-only build includes only basemap and omits other excluded control
     ]) assert.ok(existsSync(join(out, file)), file);
     assert.match(html, /id="basemap-show"[^>]*>地図を表示<\/button>/);
     assert.match(html, /id="basemap-view"/);
-    assert.match(html, /外部送信は、明示ボタンで使う背景地図だけです/);
+    assert.match(html, /外部送信機能は、検索後の標準表示（設定で停止可）・明示操作の背景地図だけです/);
     assert.match(html, /出典：<a href="https:\/\/maps\.gsi\.go\.jp\/development\/ichiran\.html">国土地理院（地理院タイル）<\/a>/);
     assert.doesNotMatch(html, /地図を表示（開発版）|住所検索は入力した住所文字列|ハザード着色確認と背景地図/);
     const publicBasemapUi = readFileSync(join(out, "basemap-ui.js"), "utf8");
@@ -943,7 +943,7 @@ test("shelters-only build includes only basemap and omits other excluded control
       "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https://cyberjapandata.gsi.go.jp; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'none'");
     const limitedWorker = readFileSync(join(out, "service-worker.js"), "utf8");
     assert.equal(limitedWorker.match(/const SHELL_CACHE = "([^"]+)"/)?.[1],
-      "safety-kit-shelters-shell-v92");
+      "safety-kit-shelters-shell-v93");
     const limitedShellFiles = limitedWorker.match(/SHELL_FILES = \[([\s\S]*?)\]/)?.[1];
     assert.deepEqual([...limitedShellFiles.matchAll(/"([^"]+)"/g)].map((m) => m[1]), [
       "./", "index.html", "about.html", "app.js", "logic.js", "style.css",
@@ -962,7 +962,7 @@ test("shelters-only build includes only basemap and omits other excluded control
     // Basemap notification hooks survive into the public build and
     // no full-build marker remains in the shipped shell.
     const publicApp = readFileSync(join(out, "app.js"), "utf8");
-    assert.equal((publicApp.match(/basemap-(?:coordinates-changed|browse-started|results-changed)/g) ?? []).length, 6);
+    assert.equal((publicApp.match(/basemap-(?:coordinates-changed|browse-started|results-changed)/g) ?? []).length, 7);
     const publicLogic = readFileSync(join(out, "logic.js"), "utf8");
     for (const asset of ["basemap.js", "basemap-ui.js", "basemap.css",
       "vendor/leaflet-1.9.4/leaflet.js", "vendor/leaflet-1.9.4/leaflet.css"]) {
