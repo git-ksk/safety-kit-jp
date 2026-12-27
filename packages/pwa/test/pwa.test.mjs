@@ -737,7 +737,7 @@ test("forced refresh bypasses caches, validates before replacing saved data", ()
   assert.ok(load.includes("selectSavedPrefecture(pref, (path) => cache.match(path))"));
 });
 
-test("UI shows attribution/disclaimer; external calls are explicit buttons only", () => {
+test("UI shows attribution/disclaimer; address/hazard use explicit buttons and basemap discloses before search", () => {
   const html = readPublic("index.html");
   assert.ok(html.includes("出典：国土地理院"));
   assert.ok(html.includes("公式の緊急速報"));
@@ -769,7 +769,7 @@ test("UI shows attribution/disclaimer; external calls are explicit buttons only"
   // the prefecture (the previous choice is never auto-applied), and
   // without coordinates the saved prefecture data stays browsable by
   // municipality / facility name as a distance-unknown list.
-  assert.ok(html.includes('id="geolocate" type="button">現在地を取得する</button>'));
+  assert.ok(html.includes('id="geolocate" type="button" aria-describedby="basemap-disclosure">現在地を取得する</button>'));
   assert.ok(!html.includes("現在地を取得して探す"));
   assert.ok(html.includes("都道府県を確認してから"));
   assert.ok(html.includes("前回選んだ都道府県は"));
@@ -904,7 +904,7 @@ test("shelters-only build includes only basemap and omits other excluded control
     assert.match(html, /id="refresh-data"/);
     // The coordinate-free browse fallback is part of shelter search,
     // so the shelters-only build keeps it (and the honest GPS label).
-    assert.match(html, /id="geolocate" type="button">現在地を取得する<\/button>/);
+    assert.match(html, /id="geolocate" type="button" aria-describedby="basemap-disclosure">現在地を取得する<\/button>/);
     assert.match(html, /id="browse-query"/);
     assert.match(html, /id="browse" type="button">市区町村・施設名で一覧を見る<\/button>/);
     assert.match(html, /最寄り検索ではなく/);

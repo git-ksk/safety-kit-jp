@@ -107,7 +107,7 @@ test("direct process.env references in package TS entry directories match the th
   }
 });
 
-test("public basemap explicit browsing controls and sole external route are disclosed", () => {
+test("public basemap standard display and explicit browsing controls and sole external route are disclosed", () => {
   const route = privacy.split("\n").find((line) => line.startsWith("| 背景地図（PWA、"));
   assert.ok(route);
   assert.match(route, /表示・移動・拡大縮小・入力座標へ戻る・失敗タイルの再取得/);
@@ -115,6 +115,8 @@ test("public basemap explicit browsing controls and sole external route are disc
   assert.match(route, /操作した表示範囲付近のおおよその位置/);
   assert.match(route, /通信元IPアドレス/);
   assert.match(route, /正確な緯度・経度、住所、検索結果/);
-  assert.match(route, /公開用の避難所検索と背景地図の限定版でも明示操作時だけこの通信経路を使います/);
-  assert.match(readme, /背景地図（明示表示・移動・拡大縮小・入力座標へ戻る・失敗時の明示再取得、ズーム12〜18）/);
+  assert.match(route, /公開用の避難所検索と背景地図の限定版でも検索後の標準表示・明示操作時にこの通信経路を使います/);
+  assert.match(route, /初期表示・現在地取得のみ・座標なし一覧ではタイルを取得しません/);
+  assert.match(route, /検索前に送信先と自動表示停止設定を明示/);
+  assert.match(readme, /背景地図（検索後の標準表示、明示表示・移動・拡大縮小・入力座標へ戻る・失敗時の明示再取得、ズーム12〜18）/);
 });

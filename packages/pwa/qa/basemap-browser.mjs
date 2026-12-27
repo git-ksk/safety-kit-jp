@@ -695,6 +695,8 @@ try {
   await freshSearchPage(false);
   await realSearch();
   await mapShown();
+  await waitFor("synthetic GPS blue dot and accuracy circle",
+    'document.querySelectorAll(".basemap-location-leaflet").length === 1 && document.getElementById("basemap-pins-status").textContent.includes("青点と円は現在地と精度")');
   const firstRealStarts = (await snapshot()).starts;
   assert.ok(firstRealStarts > 0 && firstRealStarts <= 12);
   // Wait for a second complete search, not the first result state.
@@ -709,11 +711,19 @@ try {
   await waitFor("real same-coordinate search completed", "window.__qaRealSearchCompleted");
   await mapShown();
   assert.equal((await snapshot()).starts, firstRealStarts, "same-coordinate re-search does not start another view");
-  // Coordinate-less browse must stop the active map without fetching.
+  assert.equal(await evaluate('document.querySelectorAll(".basemap-location-leaflet").length'), 1);
+  await evaluate(`(() => {
+    const lat=document.getElementById("lat");
+    lat.value="35.6813";
+    lat.dispatchEvent(new Event("input"));
+  })()`);
+  assert.equal(await evaluate('document.querySelectorAll(".basemap-location-leaflet, .basemap-location").length'),0);
+  assert.equal((await snapshot()).starts, firstRealStarts);
+  // Coordinate-less browse must not fetch tiles.
   await evaluate(`(() => { document.getElementById("browse-query").value="千代田区"; document.getElementById("browse").click(); })()`);
   await waitFor("browse results", 'document.getElementById("results").childElementCount > 0 && document.getElementById("basemap-view").hidden');
   assert.equal((await snapshot()).starts, firstRealStarts);
-  console.log("14. real search auto-display, GPS/initial/browse no tiles, same-coordinate schematic stays hidden");
+  console.log("14. real search auto-display, GPS/initial/browse no tiles, same-coordinate schematic stays hidden; manual coordinate edit clears GPS marker");
 
   await freshSearchPage(true);
   await realSearch();

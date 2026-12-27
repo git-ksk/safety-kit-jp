@@ -153,8 +153,11 @@ test("basemap public profile: shelters-only build retains basemap and excludes o
   assert.equal(marked.length, 6);
   assert.ok(marked.some((s) => s.includes('id="basemap-show"')));
   assert.ok(marked.some((s) => s.includes('href="basemap.css"')));
-  assert.doesNotMatch(html.replace(/<!-- full-pwa:start -->[\s\S]*?<!-- full-pwa:end -->/g, "")
-    .replace(/https:\/\/cyberjapandata\.gsi\.go\.jp/, ""), /basemap/);
+  const common = html.replace(/<!-- full-pwa:start -->[\s\S]*?<!-- full-pwa:end -->/g, "");
+  assert.match(common, /id="basemap-disclosure"/);
+  assert.match(common, /id="basemap-auto"/);
+  assert.doesNotMatch(common, /id="basemap-(?:show|view|panel|controls|close)"/);
+  assert.ok(common.indexOf('id="basemap-disclosure"') < common.indexOf('id="geolocate"'));
   const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
   assert.doesNotMatch(app, /basemap\.js|cyberjapandata/);
 });
@@ -526,7 +529,7 @@ test("basemap slice 4: UI wiring starts fetches only via button or auto decision
   assert.match(ui, /parseCoordinateInput\(request\.lat, request\.lon\)/);
   assert.match(ui, /readBoundedResponseBytes\(response, MAX_BASEMAP_TILE_BYTES\)/);
   // Pre-action explanation and attribution are in the marked UI.
-  assert.match(html, /位置が推定でき、送信先には通信元IPアドレス等も伝わります/);
+  assert.match(html, /タイル座標（ズーム12〜18）と通信元IP等が国土地理院へ伝わり、表示範囲付近の位置が推定できます/);
   assert.match(html, /国土地理院（地理院タイル）/);
   assert.match(html, /安全性を示さず/);
   // Dev CSP allows exactly the tile host plus blob: tile images.
@@ -685,8 +688,8 @@ test("basemap slice 7: pin overlay is on-device text only and follows displayed 
   assert.doesNotMatch(ui, /innerHTML|insertAdjacentHTML/);
   // Stale pins clear with results/coordinate/browse changes; the hooks
   // are full-pwa only so the shelters-only build strips them (build.mjs
-  // counts exactly eight and fails on any leftover "basemap" text).
-  assert.equal((app.match(/basemap-results-changed/g) || []).length, 2);
+  // retains the expected hooks in the public build).
+  assert.equal((app.match(/basemap-results-changed/g) || []).length, 3);
   assert.match(html, /id="basemap-pins-status"/);
   assert.match(html, /ピンは端末内だけで重ねて描き、検索結果自体は送信しません/);
   assert.doesNotMatch(html, /避難場所のピンなし/);

@@ -5,7 +5,8 @@
  * zoom buttons or, under the 2026-12-27 map-first adoption, from
  * decideBasemapAutoShow after a search when the auto-display toggle
  * is on (default on, persisted on-device), the browser is online,
- * and the user has not closed the map this page session. A permanent notice and opt-out precede the coordinate/search controls. Every start
+ * and the user has not closed the map this page session. A permanent notice
+ * and opt-out precede the coordinate/search controls. Every start
  * goes through the bounded session (per-view, concurrency, session
  * and view-interval caps). Leaflet only places tiles that
  * were already fetched and PNG-validated, via imageOverlay on each
