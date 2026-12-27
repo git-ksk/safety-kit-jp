@@ -431,6 +431,9 @@ try {
     await evaluate(`(() => {
       document.getElementById("lat").value = "35.6812";
       document.getElementById("lon").value = "139.7671";
+      // Opt out of auto display so the explicit-button flows below
+      // start from a closed map (auto display is covered in step 2).
+      document.getElementById("basemap-auto").checked = false;
       window.dispatchEvent(new CustomEvent("basemap-results-changed", { detail: { groups: [
         { name: "QA施設A", members: [{ name: "QA施設A", lat: 35.6812, lon: 139.7671 }] },
         { name: "QA施設B", members: [{ name: "QA施設B", lat: 35.6822, lon: 139.7681 }] },
