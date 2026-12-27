@@ -24,6 +24,33 @@
   position: absolute;
   transform: translate(-50%, -50%);
 }
+.basemap-location {
+  background: #1a73e8;
+  border: 2px solid #fff;
+  border-radius: 999px;
+  box-sizing: border-box;
+  height: 1rem;
+  pointer-events: none;
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: 1rem;
+}
+.basemap-location-accuracy {
+  aspect-ratio: 1;
+  background: rgb(26 115 232 / 15%);
+  border: 1px solid #1a73e8;
+  border-radius: 999px;
+  box-sizing: border-box;
+  pointer-events: none;
+  position: absolute;
+  transform: translate(-50%, -50%);
+}
+.basemap-location-leaflet {
+  background: #1a73e8;
+  border: 2px solid #fff;
+  border-radius: 999px;
+  box-sizing: border-box;
+}
 .basemap-view[hidden] { display: none; }
 .basemap-view > img, .basemap-missing {
   width: 100%;

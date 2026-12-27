@@ -1537,6 +1537,7 @@ function onGeolocate() {
   els.lat.value = "";
   els.lon.value = "";
   window.dispatchEvent?.(new Event("basemap-coordinates-changed")); // full-pwa only
+  window.dispatchEvent?.(new CustomEvent("basemap-location-changed", { detail: { location: null } })); // full-pwa only
   invalidateSearchResults();
   invalidateHazardResults();
   // Empty results and pending requests can still leave old location
@@ -1558,6 +1559,8 @@ function onGeolocate() {
       els.lat.value = position.coords.latitude.toFixed(6);
       els.lon.value = position.coords.longitude.toFixed(6);
       window.dispatchEvent?.(new Event("basemap-coordinates-changed")); // full-pwa only
+      const location = { lat: Number(els.lat.value), lon: Number(els.lon.value), accuracyMeters: position.coords.accuracy };
+      window.dispatchEvent?.(new CustomEvent("basemap-location-changed", { detail: { location } })); // full-pwa only
       // Coordinates alone do not identify a prefecture. Never apply an old
       // manual choice to a new GPS position without confirmation.
       els.prefecture.value = "";

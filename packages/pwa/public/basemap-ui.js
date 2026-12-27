@@ -22,6 +22,8 @@
 import {
   BASEMAP_LIMITS,
   decideBasemapAutoShow,
+  planBasemapLocation,
+  projectBasemapLocation,
   basemapTileBounds,
   basemapTileUrl,
   createBasemapSession,
@@ -139,6 +141,11 @@ if (showButton && closeButton && status && view && retryBox && controls &&
   let map = null;
   let placement = null;
   let pinLayers = [];
+  let locationLayers = [];
+  // Latest device GPS fix for the blue dot, with the exact input
+  // text it produced; any coordinate edit clears it so a manual or
+  // address coordinate is never labelled as the current location.
+  let currentLocation = null;
   const coordinateChangeMessage = "座標が変わったため背景地図を閉じました。検索し直すか「地図を表示」を押してください。";
   // Closing the map suppresses auto display for this page session;
   // the explicit button re-enables it. The persisted toggle is the
@@ -256,12 +263,84 @@ if (showButton && closeButton && status && view && retryBox && controls &&
   }
 
   function clearRenderedPins() {
-    for (const layer of pinLayers) {
-      try { layer.remove(); } catch { /* DOM cleanup still clears the old number */ }
+    for (const layer of [...pinLayers, ...locationLayers]) {
+      try { layer.remove(); } catch { /* DOM cleanup still clears the old marker */ }
     }
     pinLayers = [];
-    for (const pin of view.querySelectorAll(".basemap-pin, .basemap-pin-leaflet")) pin.remove();
+    locationLayers = [];
+    for (const pin of view.querySelectorAll(
+      ".basemap-pin, .basemap-pin-leaflet, .basemap-location, .basemap-location-accuracy")) pin.remove();
     pinsStatus.textContent = "";
+  }
+
+  // Blue dot + accuracy circle for the device GPS fix, drawn only
+  // on-device and only over a fetched background tile. Returns the
+  // status note; an outside-view fix is reported, never clamped.
+  function renderLocation(request) {
+    if (!currentLocation || currentLocation.latText !== request.lat ||
+        currentLocation.lonText !== request.lon) return "";
+    let projected;
+    try {
+      projected = projectBasemapLocation(currentLocation, request.tiles);
+    } catch {
+      return "現在地の位置を確定できないため、青点は表示していません。";
+    }
+    if (!projected) {
+      return "現在地は表示範囲の外にあるため、青点は表示していません（端に寄せていません）。";
+    }
+    const col = Math.floor(projected.left * request.cols);
+    const row = Math.floor(projected.top * request.rows);
+    const tile = request.tiles[row * request.cols + col];
+    if (!tile || !request.available.has(tileKey(tile))) {
+      return "背景地図を取得できなかった区画のため、現在地の青点は表示していません。";
+    }
+    const accuracy = currentLocation.accuracyMeters;
+    const drawCircle = projected.accuracyRadiusFraction !== null &&
+      projected.accuracyRadiusFraction <= 1;
+    if (request.leaflet && map) {
+      if (drawCircle && globalThis.L.circle) {
+        locationLayers.push(globalThis.L.circle(
+          [currentLocation.lat, currentLocation.lon],
+          { radius: accuracy, color: "#1a73e8", weight: 1,
+            fillColor: "#1a73e8", fillOpacity: 0.15, interactive: false },
+        ).addTo(map));
+      }
+      locationLayers.push(globalThis.L.marker(
+        [currentLocation.lat, currentLocation.lon], {
+          icon: globalThis.L.divIcon({
+            className: "basemap-location-leaflet", html: "",
+            iconSize: [16, 16], iconAnchor: [8, 8],
+          }),
+          keyboard: false, interactive: false,
+          title: "現在地", alt: "現在地",
+        }).addTo(map));
+    } else {
+      if (drawCircle) {
+        const circle = document.createElement("span");
+        circle.className = "basemap-location-accuracy";
+        circle.style.left = (projected.left * 100) + "%";
+        circle.style.top = (projected.top * 100) + "%";
+        circle.style.width = (projected.accuracyRadiusFraction * 200) + "%";
+        view.append(circle);
+      }
+      const dot = document.createElement("span");
+      dot.className = "basemap-location";
+      dot.style.left = (projected.left * 100) + "%";
+      dot.style.top = (projected.top * 100) + "%";
+      dot.setAttribute("role", "img");
+      dot.setAttribute("aria-label", "現在地");
+      dot.title = "現在地";
+      view.append(dot);
+    }
+    if (accuracy === null) {
+      return "青点は現在地です（精度不明のため精度円は表示していません。座標は端末内だけで描いています）。";
+    }
+    if (!drawCircle) {
+      return "青点は現在地です（精度 約" + Math.round(accuracy) +
+        "m の円は表示範囲より大きいため描いていません。座標は端末内だけで描いています）。";
+    }
+    return "青点と円は現在地と精度（約" + Math.round(accuracy) +
+      "m）です。座標は端末内だけで描いています。";
   }
 
   function renderPins(request) {
@@ -367,6 +446,8 @@ if (showButton && closeButton && status && view && retryBox && controls &&
     }
     try {
       renderPins(current.request);
+      const locationNote = renderLocation(current.request);
+      if (locationNote) pinsStatus.textContent += locationNote;
       updateTileStatus(current.request);
     } catch {
       placementFailed(current);
@@ -769,6 +850,7 @@ if (showButton && closeButton && status && view && retryBox && controls &&
   const coordinateChanged = () => {
     pinPlan = null;
     pinCoordinates = null;
+    currentLocation = null;
     if (activeView) stop(coordinateChangeMessage);
   };
   window.addEventListener("basemap-results-changed", (event) => {
@@ -809,6 +891,13 @@ if (showButton && closeButton && status && view && retryBox && controls &&
     input.addEventListener("change", coordinateChanged);
   }
   window.addEventListener("basemap-coordinates-changed", coordinateChanged);
+  window.addEventListener("basemap-location-changed", (event) => {
+    const planned = planBasemapLocation(event.detail?.location);
+    currentLocation = planned
+      ? { ...planned, latText: latInput.value, lonText: lonInput.value }
+      : null;
+    if (placement && !view.hidden) refreshPlacement(placement);
+  });
   window.addEventListener("basemap-browse-started", () => {
     pinPlan = null;
     pinCoordinates = null;

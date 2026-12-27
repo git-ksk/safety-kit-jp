@@ -6,6 +6,8 @@ import { createHash } from "node:crypto";
 import {
   BASEMAP_LIMITS,
   decideBasemapAutoShow,
+  planBasemapLocation,
+  projectBasemapLocation,
   basemapTileBounds,
   basemapTileUrl,
   createBasemapSession,
@@ -449,6 +451,41 @@ test("basemap auto display: wiring keeps caps, toggle, notice, close suppression
   assert.match(html, /検索後（下の自動表示がオンの場合）/);
 });
 
+test("basemap current location: plan/project fail closed, never clamp", () => {
+  assert.deepEqual(
+    planBasemapLocation({ lat: 35.6812, lon: 139.7671, accuracyMeters: 25 }),
+    { lat: 35.6812, lon: 139.7671, accuracyMeters: 25 });
+  // Unknown accuracy keeps the dot, drops the circle.
+  assert.equal(planBasemapLocation(
+    { lat: 35.6812, lon: 139.7671, accuracyMeters: Number.NaN }).accuracyMeters, null);
+  assert.equal(planBasemapLocation({ lat: 91, lon: 139 }), null);
+  assert.equal(planBasemapLocation(null), null);
+  const tiles = planBasemapTiles(
+    { lat: 35.6812, lon: 139.7671, zoom: 15, widthPx: 512, heightPx: 384 });
+  const inside = projectBasemapLocation(
+    { lat: 35.6812, lon: 139.7671, accuracyMeters: 25 }, tiles);
+  assert.ok(inside.left > 0 && inside.left < 1 && inside.top > 0 && inside.top < 1);
+  assert.ok(inside.accuracyRadiusFraction > 0 && inside.accuracyRadiusFraction < 1);
+  assert.equal(projectBasemapLocation(
+    { lat: 35.6812, lon: 139.7671, accuracyMeters: null }, tiles)
+    .accuracyRadiusFraction, null);
+  // Outside the view: no dot, never clamped to an edge.
+  assert.equal(projectBasemapLocation(
+    { lat: 34.0, lon: 135.0, accuracyMeters: 25 }, tiles), null);
+  assert.throws(() => projectBasemapLocation({ lat: "x" }, tiles), TypeError);
+});
+
+test("basemap current location: wiring clears on edit, draws on-device only", () => {
+  const ui = readFileSync(new URL("../public/basemap-ui.js", import.meta.url), "utf8");
+  const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+  assert.equal((app.match(/basemap-location-changed/g) || []).length, 2);
+  assert.match(ui, /addEventListener\("basemap-location-changed"/);
+  assert.match(ui, /currentLocation = null;/);
+  assert.match(ui, /basemap-location-accuracy/);
+  assert.match(html, /青点と精度円も端末内だけで重ねて描きます/);
+});
+
 test("basemap slice 4: UI wiring starts fetches only via button or auto decision", () => {
   const ui = readFileSync(new URL("../public/basemap-ui.js", import.meta.url), "utf8");
   const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
@@ -631,7 +668,7 @@ test("basemap slice 7: pin overlay is on-device text only and follows displayed 
   assert.doesNotMatch(ui, /innerHTML|insertAdjacentHTML/);
   // Stale pins clear with results/coordinate/browse changes; the hooks
   // are full-pwa only so the shelters-only build strips them (build.mjs
-  // counts exactly six and fails on any leftover "basemap" text).
+  // counts exactly eight and fails on any leftover "basemap" text).
   assert.equal((app.match(/basemap-results-changed/g) || []).length, 2);
   assert.match(html, /id="basemap-pins-status"/);
   assert.match(html, /ピンは端末内だけで重ねて描き、検索結果自体は送信しません/);
