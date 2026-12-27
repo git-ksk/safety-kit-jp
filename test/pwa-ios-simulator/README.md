@@ -1,6 +1,6 @@
 # PWA iOSシミュレータ受け入れ（任意実行）
 
-この受け入れはMacの専用Simulatorで任意実行する。通常のGitHub Actions、Pages公開、実iPhoneの受入条件は変更しない。
+この受け入れはMacの専用Simulatorで任意実行する。通常のGitHub ActionsやPages公開条件は変更しない。現行公開v94の端末受入は、本人承認により [A/Cの受入手順](../../packages/pwa/qa/real-device-acceptance.md) に定める公開資産照合・既存回帰・別試験の証跡と組み合わせた同等Simulator確認を正式採用した。このハーネス単独で全条件を受け入れたり、物理端末の実測を証明したりするものではない。
 
 ## 確認範囲
 
