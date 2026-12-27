@@ -288,7 +288,8 @@ const KIND_NAMES_BY_CODE: Record<string, { grade: TsunamiGrade; names: string[] 
   "00": { grade: "none", names: ["津波なし"] },
 };
 
-function gradeFor(kindCode: string | undefined, kindName: string): TsunamiGrade {
+// Shared only inside core; not part of the package exports.
+export function gradeFor(kindCode: string | undefined, kindName: string): TsunamiGrade {
   if (kindCode === undefined) return "unknown";
   const expected = KIND_NAMES_BY_CODE[kindCode];
   if (!expected) return "unknown";
