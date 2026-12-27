@@ -3,8 +3,7 @@
 PWAの手動・ブラウザー試験でSimulatorを使う場合の後処理用。Simulatorと以下の
 Mac用リソース管理ツールはいずれも追加の手動QAに限り、製品、公開版、GitHub Actions、
 通常の `npm test` の必須依存ではない。一般の開発・回帰確認はリポジトリルートの
-`npm ci` → `npm test` で行える。Pages確認、実iPhoneでのホーム画面追加・
-オフライン受入は従来どおり別に行う。
+`npm ci` → `npm test` で行える。Pages確認と端末受入は別に行う。現行公開PWA v94では、本人承認による同等iOS Simulator確認を [A/Cの受入手順](real-device-acceptance.md) に従い正式採用する。通常回帰やSimulatorの起動だけで受入としない。
 
 ## 手順
 
@@ -79,7 +78,7 @@ Simulatorとは別に、実Chromeの使い捨てプロファイルで、シェ�
 同一世代の自動復旧を試験する手順ではない。
 通常の `npm test` には含めず、依存も追加しない。書込み失敗は
 `Cache.prototype.put` への故障注入で、実容量不足そのものではない。
-実iPhone受入の代替にもしない。
+このChrome単独では端末受入の代替にもしない。
 
 ```bash
 node packages/pwa/scripts/build.mjs --shelters-only
@@ -112,8 +111,7 @@ Worker・シェル資産が一致することを確認する。旧版の自己�
 loopback外への通信0を確認する。地理院タイルへは接続しない。
 
 表示幅だけを確認する場合は同コマンドに `--layout-only` を指定する。公開版・開発版で実manifestの出典全文（URLを含む）が表示された後、幅320・375・402・1024 CSS pxでページと出典欄の横幅超過がないこと、タイル取得0を確認する。
-通常の `npm test` には含めず、依存も追加しない。iOS Simulator・iPhone実機・
-公開承認の代替にはしない。
+通常の `npm test` には含めず、依存も追加しない。このChrome単独はiOS Simulator・物理iPhoneの端末受入や公開承認の代替にはしない。
 
 ```bash
 node packages/pwa/scripts/build.mjs

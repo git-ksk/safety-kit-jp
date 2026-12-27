@@ -93,7 +93,7 @@ npm run build:pwa -- --shelters-only
 
 通常の `npm run build:pwa` は従来どおり全機能を含む開発用出力
 （`packages/pwa/dist/`）です。どちらのコマンドも公開しません。
-実機・週次更新の受入および公開の判断は別に行います。
+端末受入・週次更新の受入および公開の判断は別に行います。現行公開PWA v94の端末受入は本人承認により同等のiOS Simulator確認と既存回帰・公開資産照合を組み合わせて完了しています。
 
 ### GitHub Pages への配置手順（マージで自動公開）
 
@@ -129,10 +129,9 @@ https://git-ksk.github.io/safety-kit-jp/app/ です。
 
 切り戻しは、公開元を「Deploy from a branch」（main の `/docs`）へ
 戻すことです。ドキュメントサイトは従来どおり公開され、`/app/` は
-なくなります。実機でのオフライン検索・ホーム画面追加の確認は
-未実施です（HTTPでの公開URL確認まで完了）。
+なくなります。（2026-12-12時点の初回公開ではHTTPでの公開URL確認まで完了し、端末受入は未実施でした。）
 
-Macの開発用SimulatorでPWAを試験する場合は、[専用端末の運用・後処理](qa/README.md)を参照してください。実iPhoneの受入とは別です。
+現行v94の正式な端末受入は [A/Cの受入手順と記録](qa/real-device-acceptance.md) に従います。MacのSimulatorで試験する場合は [専用端末の運用・後処理](qa/README.md) を参照してください。物理iPhone固有の実測条件は区別して記録します。
 
 ## 使い方
 
