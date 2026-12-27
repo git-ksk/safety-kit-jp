@@ -752,10 +752,35 @@ try {
   assert.equal(await evaluate('document.getElementById("schematic-map").hidden'), false);
   console.log("16. OFF during delayed auto fetch cancels queue and prevents late display");
 
+  // GPS denial after a successful fix: old coordinates/results are
+  // cleared, guidance is shown, no tiles start, and the coordinate-free
+  // browse fallback still works (closure route for the map-first UI).
+  await freshSearchPage(false);
+  await evaluate(`(() => {
+    navigator.geolocation.getCurrentPosition = (success, error) => error({ code: 1 });
+    document.getElementById("geolocate").click();
+  })()`);
+  await waitFor("GPS denial guidance",
+    'document.getElementById("geo-status").textContent.includes("位置情報の許可がありません")');
+  const denied = await evaluate(`(() => ({
+    lat: document.getElementById("lat").value,
+    lon: document.getElementById("lon").value,
+    results: document.getElementById("results").childElementCount,
+    guide: document.getElementById("geo-status").textContent.includes("古い現在地には戻していません"),
+  }))()`);
+  assert.deepEqual(denied, { lat: "", lon: "", results: 0, guide: true },
+    "denial clears old coordinates and results instead of falling back");
+  assert.equal((await snapshot()).starts, 0, "GPS denial starts no tiles");
+  await evaluate(`(() => { document.getElementById("browse-query").value="千代田区"; document.getElementById("browse").click(); })()`);
+  await waitFor("browse after GPS denial",
+    'document.getElementById("results").childElementCount > 0 && document.getElementById("basemap-view").hidden');
+  assert.equal((await snapshot()).starts, 0, "browse after denial starts no tiles");
+  console.log("17. GPS denial clears old fix, shows guidance, browse fallback works, zero tiles");
+
   const external = networkUrls.filter((url) =>
     !url.startsWith(origin) && !url.startsWith("blob:") && !url.startsWith("data:"));
   assert.deepEqual(external, [], "no network request left loopback");
-  console.log("17. zero non-loopback network requests");
+  console.log("18. zero non-loopback network requests");
   console.log("Dev basemap isolated-browser representative path passed.");
 } finally {
   try { ws?.close(); } catch { /* already closed */ }
