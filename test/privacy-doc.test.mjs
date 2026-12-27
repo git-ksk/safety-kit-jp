@@ -32,6 +32,17 @@ test("PRIVACY.md names every outbound route", () => {
   }
 });
 
+test("release-smoke registry disclosure is scoped to the opt-in developer route", () => {
+  const disclosure = privacy.split("## 開発者が明示実行する配布前受入（本体の実行時通信とは別）")[1]?.split("## 端末内に保存されるもの")[0];
+  assert.ok(disclosure);
+  assert.match(disclosure, /node scripts\/release-smoke\.mjs/);
+  assert.match(disclosure, /registry\.npmjs\.org/);
+  assert.match(disclosure, /パッケージ名・版数/);
+  assert.match(disclosure, /User-Agent・通信元 IP アドレス/);
+  assert.match(disclosure, /CLI\/MCP\/PWA の通常利用にこの通信経路はありません/);
+  assert.match(disclosure, /OS レベルの通信隔離ではありません/);
+});
+
 test("PRIVACY.md states what is sent, not just that nothing is", () => {
   // Exact-coordinate and address-string sends must be disclosed, and
   // the doc must not make a blanket no-transmission claim.
