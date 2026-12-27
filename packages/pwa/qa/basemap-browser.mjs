@@ -5,7 +5,8 @@
  * Serves the full (development) PWA build on loopback, launches Chrome
  * with a throwaway profile, and replaces tile fetch in the page with a
  * local 256x256 PNG mock, so no request ever leaves the machine. It
- * checks that nothing is fetched before the explicit button, Leaflet
+ * checks that nothing is fetched before any search or button, that
+ * a finished search auto-displays the basemap, Leaflet
  * really renders the fetched tiles and on-device pins, a failed tile
  * stays an explicit hole, closing clears the map, the map can be
  * opened and closed by keyboard alone, and an all-tiles failure is
@@ -274,8 +275,8 @@ try {
   await waitFor("basemap module ready",
     `document.readyState === "complete" && !document.getElementById("basemap-show").disabled`);
   let state = await snapshot();
-  assert.equal(state.starts, 0, "no tile fetch before the explicit button");
-  console.log("1. no tile fetch before the explicit display button");
+  assert.equal(state.starts, 0, "no tile fetch before any search or button");
+  console.log("1. no tile fetch before any search or display button");
 
   // Public coordinates (Tokyo Station area) plus two on-device pins.
   await evaluate(`(() => {
@@ -285,7 +286,7 @@ try {
       { name: "QA施設A", members: [{ name: "QA施設A", lat: 35.6812, lon: 139.7671 }] },
       { name: "QA施設B", members: [{ name: "QA施設B", lat: 35.6822, lon: 139.7681 }] },
     ] } }));
-    document.getElementById("basemap-show").click();
+    // No button click: the finished search auto-displays the map.
   })()`);
   await waitFor("Leaflet tiles and pins rendered", `(() => {
     const view = document.getElementById("basemap-view");
@@ -430,6 +431,9 @@ try {
     await evaluate(`(() => {
       document.getElementById("lat").value = "35.6812";
       document.getElementById("lon").value = "139.7671";
+      // Opt out of auto display so the explicit-button flows below
+      // start from a closed map (auto display is covered in step 2).
+      document.getElementById("basemap-auto").checked = false;
       window.dispatchEvent(new CustomEvent("basemap-results-changed", { detail: { groups: [
         { name: "QA施設A", members: [{ name: "QA施設A", lat: 35.6812, lon: 139.7671 }] },
         { name: "QA施設B", members: [{ name: "QA施設B", lat: 35.6822, lon: 139.7681 }] },
@@ -655,10 +659,103 @@ try {
   assertCollapsed(await snapshot());
   console.log("13. real disaster change clears old pins during retry placement; only newest list is shown");
 
+  // Exercise the actual search/browse button wiring, not just the
+  // synthetic basemap event. Tokyo Station is a public test point;
+  // geolocation is simulated without querying the device.
+  const freshSearchPage = async (savedOff) => {
+    await evaluate(`localStorage.${savedOff ? 'setItem("safety-kit-jp:basemap-auto","off")' : 'removeItem("safety-kit-jp:basemap-auto")'}`);
+    await page("Page.navigate", { url: "about:blank" });
+    await page("Page.navigate", { url: origin + "/" });
+    await waitFor("real search ready", 'document.readyState === "complete" && !document.getElementById("basemap-show").disabled && document.getElementById("prefecture").options.length > 1');
+    const ready = await evaluate(`(() => {
+      const d = document.getElementById("basemap-disclosure"), t = document.getElementById("basemap-auto");
+      return { checked: t.checked, before: !!(d.compareDocumentPosition(document.getElementById("geolocate")) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+        !!(t.compareDocumentPosition(document.getElementById("search")) & Node.DOCUMENT_POSITION_FOLLOWING),
+        visible: !d.hidden && d.getClientRects().length > 0,
+        disclosed: d.textContent.includes("国土地理院") && d.textContent.includes("通信元IP") };
+    })()`);
+    assert.deepEqual(ready, { checked: !savedOff, before: true, visible: true, disclosed: true });
+    assert.equal((await snapshot()).starts, 0);
+    await evaluate(`(() => {
+      navigator.geolocation.getCurrentPosition = (success) => success({ coords: { latitude: 35.6812, longitude: 139.7671, accuracy: 25 } });
+      document.getElementById("geolocate").click();
+    })()`);
+    await waitFor("synthetic GPS entered", 'document.getElementById("geo-status").textContent.includes("現在地を入力しました")');
+    assert.equal((await snapshot()).starts, 0, "GPS alone starts no tiles");
+    await evaluate(`(() => {
+      const p = document.getElementById("prefecture");
+      p.value = Array.from(p.options).find(o => o.textContent.includes("東京都")).value;
+      p.dispatchEvent(new Event("change"));
+    })()`);
+    assert.equal((await snapshot()).starts, 0, "prefecture selection alone starts no tiles");
+  };
+  const realSearch = () => evaluate('document.getElementById("search").click()');
+  const mapShown = () => waitFor("real search map visible and fallback hidden",
+    'document.getElementById("results").childElementCount > 0 && document.getElementById("basemap-status").textContent.includes("表示しています") && document.getElementById("schematic-map").hidden');
+  await freshSearchPage(false);
+  await realSearch();
+  await mapShown();
+  await waitFor("synthetic GPS blue dot and accuracy circle",
+    'document.querySelectorAll(".basemap-location-leaflet").length === 1 && document.getElementById("basemap-pins-status").textContent.includes("青点と円は現在地と精度")');
+  const firstRealStarts = (await snapshot()).starts;
+  assert.ok(firstRealStarts > 0 && firstRealStarts <= 12);
+  // Wait for a second complete search, not the first result state.
+  await evaluate(`(() => {
+    const target=document.getElementById("results");
+    window.__qaRealSearchCompleted=false;
+    new MutationObserver((_, observer) => {
+      if (target.childElementCount) { window.__qaRealSearchCompleted=true; observer.disconnect(); }
+    }).observe(target,{childList:true});
+    document.getElementById("search").click();
+  })()`);
+  await waitFor("real same-coordinate search completed", "window.__qaRealSearchCompleted");
+  await mapShown();
+  assert.equal((await snapshot()).starts, firstRealStarts, "same-coordinate re-search does not start another view");
+  assert.equal(await evaluate('document.querySelectorAll(".basemap-location-leaflet").length'), 1);
+  await evaluate(`(() => {
+    const lat=document.getElementById("lat");
+    lat.value="35.6813";
+    lat.dispatchEvent(new Event("input"));
+  })()`);
+  assert.equal(await evaluate('document.querySelectorAll(".basemap-location-leaflet, .basemap-location").length'),0);
+  assert.equal((await snapshot()).starts, firstRealStarts);
+  // Coordinate-less browse must not fetch tiles.
+  await evaluate(`(() => { document.getElementById("browse-query").value="千代田区"; document.getElementById("browse").click(); })()`);
+  await waitFor("browse results", 'document.getElementById("results").childElementCount > 0 && document.getElementById("basemap-view").hidden');
+  assert.equal((await snapshot()).starts, firstRealStarts);
+  console.log("14. real search auto-display, GPS/initial/browse no tiles, same-coordinate schematic stays hidden; manual coordinate edit clears GPS marker");
+
+  await freshSearchPage(true);
+  await realSearch();
+  await waitFor("opt-out search complete", 'document.getElementById("results").childElementCount > 0 && !document.getElementById("schematic-map").hidden');
+  assert.equal((await snapshot()).starts, 0, "persisted old opt-out blocks auto display");
+  // Explicit display is still allowed under OFF.
+  await clickShow();
+  await mapShown();
+  assert.ok((await snapshot()).starts > 0);
+  await clickClose();
+  console.log("15. retained OFF avoids automatic transfer; explicit display still works");
+
+  await freshSearchPage(false);
+  await evaluate("window.__qaTiles.delayMs = 1000");
+  await realSearch();
+  await waitFor("first delayed automatic starts", "window.__qaTiles.starts > 0");
+  const cancelledAt = await evaluate(`(() => {
+    const t=document.getElementById("basemap-auto");
+    t.click();
+    return window.__qaTiles.starts;
+  })()`);
+  await new Promise(done=>setTimeout(done, 1500));
+  const cancelledView = await snapshot();
+  assert.equal(cancelledView.starts, cancelledAt, "OFF aborts active and blocks queued tile starts");
+  assert.equal(cancelledView.viewHidden, true, "late results cannot reopen cancelled map");
+  assert.equal(await evaluate('document.getElementById("schematic-map").hidden'), false);
+  console.log("16. OFF during delayed auto fetch cancels queue and prevents late display");
+
   const external = networkUrls.filter((url) =>
     !url.startsWith(origin) && !url.startsWith("blob:") && !url.startsWith("data:"));
   assert.deepEqual(external, [], "no network request left loopback");
-  console.log("14. zero non-loopback network requests");
+  console.log("17. zero non-loopback network requests");
   console.log("Dev basemap isolated-browser representative path passed.");
 } finally {
   try { ws?.close(); } catch { /* already closed */ }

@@ -1299,7 +1299,7 @@ export function searchRecords(records, options) {
  * this module); a test asserts the two stay in sync.
  */
 export const CACHE_PREFIX = "safety-kit-jp-";
-export const SHELL_CACHE = "safety-kit-jp-shell-v95";
+export const SHELL_CACHE = "safety-kit-jp-shell-v100";
 export const DATA_CACHE = "safety-kit-jp-data-v1";
 
 // Read from the active data cache only. CacheStorage.match does not create
@@ -1412,6 +1412,7 @@ export async function saveRefreshedPrefecture(cache, pref, result) {
 export const SHELL_FILES = [
   "./",
   "index.html",
+  "about.html",
   "app.js",
   "logic.js",
   "style.css",
@@ -1480,6 +1481,10 @@ function isValidSavedShellBody(file, bytes) {
   }
   if (file.endsWith(".svg") || file.endsWith(".png")) return true;
   const html = new TextDecoder().decode(bytes);
+  if (file === "about.html") {
+    return /<h1\s[^>]*\bid=["']about-heading["']/i.test(html) &&
+      /<a\s[^>]*\bhref=["'](?:\.\/)?index\.html["']/i.test(html);
+  }
   return /<button\s[^>]*\bid=["']search["']/i.test(html) &&
     /<script\s[^>]*\btype=["']module["'][^>]*\bsrc=["'](?:\.\/)?app\.js["']/i.test(html);
 }

@@ -616,11 +616,12 @@ test("service worker precaches only the shell, never prefecture data", () => {
   // script, no imports); they must agree exactly.
   assert.equal(sw.match(/CACHE_PREFIX = "([^"]+)"/)[1], CACHE_PREFIX);
   assert.equal(sw.match(/SHELL_CACHE = "([^"]+)"/)[1], SHELL_CACHE);
-  assert.equal(SHELL_CACHE, "safety-kit-jp-shell-v95");
+  assert.equal(SHELL_CACHE, "safety-kit-jp-shell-v100");
   assert.equal(sw.match(/DATA_CACHE = "([^"]+)"/)[1], DATA_CACHE);
   const swShellFiles = [...shellBlock.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(swShellFiles, SHELL_FILES);
-  assert.equal(swShellFiles.length, 14);
+  assert.equal(swShellFiles.length, 15);
+  assert.ok(swShellFiles.includes("about.html"), "details page is precached for offline use");
   assert.deepEqual(swShellFiles.filter((name) => name.startsWith("basemap")), [
     "basemap.js", "basemap-ui.js", "basemap.css",
   ]);
@@ -736,7 +737,7 @@ test("forced refresh bypasses caches, validates before replacing saved data", ()
   assert.ok(load.includes("selectSavedPrefecture(pref, (path) => cache.match(path))"));
 });
 
-test("UI shows attribution/disclaimer; external calls are explicit buttons only", () => {
+test("UI shows attribution/disclaimer; address/hazard use explicit buttons and basemap discloses before search", () => {
   const html = readPublic("index.html");
   assert.ok(html.includes("出典：国土地理院"));
   assert.ok(html.includes("公式の緊急速報"));
@@ -768,7 +769,7 @@ test("UI shows attribution/disclaimer; external calls are explicit buttons only"
   // the prefecture (the previous choice is never auto-applied), and
   // without coordinates the saved prefecture data stays browsable by
   // municipality / facility name as a distance-unknown list.
-  assert.ok(html.includes('id="geolocate" type="button">現在地を取得する</button>'));
+  assert.ok(html.includes('id="geolocate" type="button" aria-describedby="basemap-disclosure">現在地を取得する</button>'));
   assert.ok(!html.includes("現在地を取得して探す"));
   assert.ok(html.includes("都道府県を確認してから"));
   assert.ok(html.includes("前回選んだ都道府県は"));
@@ -903,10 +904,19 @@ test("shelters-only build includes only basemap and omits other excluded control
     assert.match(html, /id="refresh-data"/);
     // The coordinate-free browse fallback is part of shelter search,
     // so the shelters-only build keeps it (and the honest GPS label).
-    assert.match(html, /id="geolocate" type="button">現在地を取得する<\/button>/);
+    assert.match(html, /id="geolocate" type="button" aria-describedby="basemap-disclosure">現在地を取得する<\/button>/);
     assert.match(html, /id="browse-query"/);
     assert.match(html, /id="browse" type="button">市区町村・施設名で一覧を見る<\/button>/);
     assert.match(html, /最寄り検索ではなく/);
+    // Long explanations live on the precached details page; the link
+    // from the first screen must not be broken in the public build,
+    // and the details page ships no script or excluded feature.
+    assert.match(html, /<a href="about\.html">詳しく見る<\/a>/);
+    const about = readFileSync(join(out, "about.html"), "utf8");
+    assert.match(about, /<h1 id="about-heading">詳しい説明<\/h1>/);
+    assert.match(about, /<a href="index\.html">避難場所検索へ戻る<\/a>/);
+    assert.match(about, /機内モードで開き直して/);
+    assert.doesNotMatch(about, /<script|CSIS|ペット同行|geocode[.]csis|disaportaldata/);
     assert.match(html, /hinanmap[.]gsi[.]go[.]jp/);
     assert.match(html, /取得日|自治体/);
     assert.doesNotMatch(html, /id="(?:pet-only|geocode|hazard|address|include-landslide|include-inland-flood)"/);
@@ -922,7 +932,7 @@ test("shelters-only build includes only basemap and omits other excluded control
     ]) assert.ok(existsSync(join(out, file)), file);
     assert.match(html, /id="basemap-show"[^>]*>地図を表示<\/button>/);
     assert.match(html, /id="basemap-view"/);
-    assert.match(html, /外部送信は、明示ボタンで使う背景地図だけです/);
+    assert.match(html, /外部送信機能は、検索後の標準表示（設定で停止可）・明示操作の背景地図だけです/);
     assert.match(html, /出典：<a href="https:\/\/maps\.gsi\.go\.jp\/development\/ichiran\.html">国土地理院（地理院タイル）<\/a>/);
     assert.doesNotMatch(html, /地図を表示（開発版）|住所検索は入力した住所文字列|ハザード着色確認と背景地図/);
     const publicBasemapUi = readFileSync(join(out, "basemap-ui.js"), "utf8");
@@ -933,10 +943,10 @@ test("shelters-only build includes only basemap and omits other excluded control
       "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https://cyberjapandata.gsi.go.jp; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'none'");
     const limitedWorker = readFileSync(join(out, "service-worker.js"), "utf8");
     assert.equal(limitedWorker.match(/const SHELL_CACHE = "([^"]+)"/)?.[1],
-      "safety-kit-shelters-shell-v88");
+      "safety-kit-shelters-shell-v93");
     const limitedShellFiles = limitedWorker.match(/SHELL_FILES = \[([\s\S]*?)\]/)?.[1];
     assert.deepEqual([...limitedShellFiles.matchAll(/"([^"]+)"/g)].map((m) => m[1]), [
-      "./", "index.html", "app.js", "logic.js", "style.css",
+      "./", "index.html", "about.html", "app.js", "logic.js", "style.css",
       "basemap.js", "basemap-ui.js", "basemap.css",
       "vendor/leaflet-1.9.4/leaflet.js", "vendor/leaflet-1.9.4/leaflet.css",
       "manifest.webmanifest",
@@ -952,7 +962,7 @@ test("shelters-only build includes only basemap and omits other excluded control
     // Basemap notification hooks survive into the public build and
     // no full-build marker remains in the shipped shell.
     const publicApp = readFileSync(join(out, "app.js"), "utf8");
-    assert.equal((publicApp.match(/basemap-(?:coordinates-changed|browse-started|results-changed)/g) ?? []).length, 6);
+    assert.equal((publicApp.match(/basemap-(?:coordinates-changed|browse-started|results-changed)/g) ?? []).length, 7);
     const publicLogic = readFileSync(join(out, "logic.js"), "utf8");
     for (const asset of ["basemap.js", "basemap-ui.js", "basemap.css",
       "vendor/leaflet-1.9.4/leaflet.js", "vendor/leaflet-1.9.4/leaflet.css"]) {
@@ -964,7 +974,7 @@ test("shelters-only build includes only basemap and omits other excluded control
     assert.match(publicApp, /function setStatus\(el, text, isError = false\) \{[\s\S]*?if \(!el\) return;/);
     // No excluded-service endpoint ships in any text asset, even in
     // runtime-gated code paths copied from the full build.
-    for (const file of ["index.html", "app.js", "logic.js", "service-worker.js", "style.css", "manifest.webmanifest", "basemap.js", "basemap-ui.js", "basemap.css"]) {
+    for (const file of ["index.html", "about.html", "app.js", "logic.js", "service-worker.js", "style.css", "manifest.webmanifest", "basemap.js", "basemap-ui.js", "basemap.css"]) {
       const text = readFileSync(join(out, file), "utf8");
       assert.doesNotMatch(text, /geocode[.]csis|disaportaldata/, file);
     }

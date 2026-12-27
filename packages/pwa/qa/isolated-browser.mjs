@@ -26,9 +26,11 @@ const args = process.argv.slice(2);
 let chromePath = process.env.CHROME_BIN ||
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 let distDir = join(packageDir, "dist-shelters-only");
+let previousDist = null;
 for (let i = 0; i < args.length; i += 1) {
   if (args[i] === "--chrome" && args[i + 1]) chromePath = args[++i];
   else if (args[i] === "--dist" && args[i + 1]) distDir = resolve(args[++i]);
+  else if (args[i] === "--previous-dist" && args[i + 1]) previousDist = resolve(args[++i]);
   else throw new Error(`unknown or incomplete argument: ${args[i]}`);
 }
 assert.ok(existsSync(join(distDir, "index.html")),
@@ -81,6 +83,13 @@ const shellCompleteText = `保存を確認しました（${shellFileCount}/${she
 const shellEmptyText = `不完全です（0/${shellFileCount}ファイル）`;
 const nextShellName = sourceShellName + "-qa-update";
 let serveNextShell = false;
+let servePrevious = !!previousDist;
+const previousShellName = "safety-kit-shelters-shell-v88";
+if (previousDist) {
+  const previousWorker = readFileSync(join(previousDist, "service-worker.js"), "utf8");
+  assert.ok(previousWorker.includes('const SHELL_CACHE = "' + previousShellName + '"'));
+  assert.equal(existsSync(join(previousDist, "about.html")), false);
+}
 const server = createServer((req, res) => {
   if (!serverOnline) {
     req.socket.destroy(); // The origin must not be able to serve a fallback.
@@ -89,8 +98,9 @@ const server = createServer((req, res) => {
   try {
     const url = new URL(req.url, "http://127.0.0.1");
     const relative = decodeURIComponent(url.pathname).replace(/^\/+/, "") || "index.html";
-    const file = resolve(distDir, relative);
-    if (file !== distDir && !file.startsWith(distDir + sep)) throw new Error("outside dist");
+    const servingDir = servePrevious ? previousDist : distDir;
+    const file = resolve(servingDir, relative);
+    if (file !== servingDir && !file.startsWith(servingDir + sep)) throw new Error("outside dist");
     let body = readFileSync(file);
     if (serveNextShell && (relative === "service-worker.js" || relative === "logic.js")) {
       body = Buffer.from(body.toString("utf8").replaceAll(sourceShellName, nextShellName));
@@ -310,6 +320,51 @@ try {
     await waitFor("Kanagawa saved", `document.getElementById("offline-data-status")
       ?.textContent.includes("選択中の神奈川県は保存済み")`);
   };
+
+  // Optional migration uses the actual old distribution supplied by
+  // the runner, built from the pinned previously deployed commit.
+  if (previousDist) {
+    await navigate();
+    await waitFor("old shell ready", `(async () => navigator.serviceWorker.controller !== null &&
+      await caches.has(${JSON.stringify(previousShellName)}) &&
+      document.getElementById("offline-shell-status")?.textContent.includes("保存を確認しました（14/14ファイル）"))()`);
+    await selectKanagawaAndLoad();
+    const previousSnapshot = await cacheSnapshot();
+    assert.equal(previousSnapshot.shellCache, previousShellName);
+    assert.equal(previousSnapshot.entries[previousShellName].length, 14);
+    assertKanagawaKey(previousSnapshot);
+    // Simulate a persisted OFF preference from the optional auto-map
+    // builds, using the original key, without modifying stored data.
+    await evaluate('localStorage.setItem("safety-kit-jp:basemap-auto","off")');
+    servePrevious = false;
+    await evaluate(`(async () => {
+      window.__qaBeforeRealUpdate = navigator.serviceWorker.controller;
+      await (await navigator.serviceWorker.getRegistration()).update();
+    })()`);
+    await waitFor("actual old shell replaced", `(async () => {
+      return navigator.serviceWorker.controller !== window.__qaBeforeRealUpdate &&
+        await caches.has(${JSON.stringify(sourceShellName)}) &&
+        !await caches.has(${JSON.stringify(previousShellName)});
+    })()`);
+    await navigate();
+    await waitFor("replacement shell ready", `document.getElementById("offline-shell-status")?.textContent.includes(${JSON.stringify(shellCompleteText)}) && document.getElementById("basemap-show") && !document.getElementById("basemap-show").disabled`);
+    const afterMigration = await cacheSnapshot();
+    assert.equal(afterMigration.shellCache, sourceShellName);
+    assertExactShell(afterMigration);
+    assertKanagawaKey(afterMigration);
+    assert.equal(await evaluate('document.getElementById("prefecture").value'), "14");
+    assert.equal(await evaluate('document.getElementById("basemap-auto").checked'), false);
+    assert.match((await statusText()).data,/選択中の神奈川県は保存済み/);
+    serverOnline = false;
+    server.closeAllConnections?.();
+    await evaluate('document.querySelector("a[href=\'about.html\']").click()');
+    await waitFor("offline about link", 'location.pathname.endsWith("/about.html") && document.readyState === "complete" && document.getElementById("basemap-heading")');
+    await evaluate('document.querySelector("a[href=\'index.html\'], a[href=\'./\']").click()');
+    await waitFor("offline return from about", 'document.getElementById("offline-shell-status") && document.readyState === "complete"');
+    await waitFor("offline saved prefecture after return", 'document.getElementById("offline-data-status")?.textContent.includes("選択中の神奈川県は保存済み") && document.getElementById("basemap-auto").checked === false');
+    serverOnline = true;
+    console.log("migration: old v88 shell (14 files) → real replacement; exact new shell, saved prefecture, retained OFF, offline about/return");
+  }
 
   await navigate();
   await waitFor("service worker control", `navigator.serviceWorker.controller !== null`);

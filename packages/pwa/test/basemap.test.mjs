@@ -5,6 +5,10 @@ import { createHash } from "node:crypto";
 
 import {
   BASEMAP_LIMITS,
+  decideBasemapAutoShow,
+  decideSchematicVisible,
+  planBasemapLocation,
+  projectBasemapLocation,
   basemapTileBounds,
   basemapTileUrl,
   createBasemapSession,
@@ -149,8 +153,11 @@ test("basemap public profile: shelters-only build retains basemap and excludes o
   assert.equal(marked.length, 6);
   assert.ok(marked.some((s) => s.includes('id="basemap-show"')));
   assert.ok(marked.some((s) => s.includes('href="basemap.css"')));
-  assert.doesNotMatch(html.replace(/<!-- full-pwa:start -->[\s\S]*?<!-- full-pwa:end -->/g, "")
-    .replace(/https:\/\/cyberjapandata\.gsi\.go\.jp/, ""), /basemap/);
+  const common = html.replace(/<!-- full-pwa:start -->[\s\S]*?<!-- full-pwa:end -->/g, "");
+  assert.match(common, /id="basemap-disclosure"/);
+  assert.match(common, /id="basemap-auto"/);
+  assert.doesNotMatch(common, /id="basemap-(?:show|view|panel|controls|close)"/);
+  assert.ok(common.indexOf('id="basemap-disclosure"') < common.indexOf('id="geolocate"'));
   const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
   assert.doesNotMatch(app, /basemap\.js|cyberjapandata/);
 });
@@ -407,7 +414,99 @@ test("close between inner queue completion and public result discards view and r
   }
 });
 
-test("basemap slice 4: UI wiring is explicit-action only", () => {
+test("basemap auto display: decision is fail-closed per condition", () => {
+  const ok = {
+    autoEnabled: true, online: true, hasResults: true,
+    hasCoordinates: true, alreadyVisible: false, suppressedByClose: false,
+  };
+  assert.deepEqual(decideBasemapAutoShow(ok), { show: true, reason: "show" });
+  // Each single broken condition (the counterexample set) blocks the
+  // fetch, so auto display can never fire on page load, offline,
+  // after the user closed the map, or with the toggle off.
+  for (const [patch, reason] of [
+    [{ hasResults: false }, "no-results"],
+    [{ autoEnabled: false }, "disabled"],
+    [{ suppressedByClose: true }, "closed-by-user"],
+    [{ alreadyVisible: true }, "already-visible"],
+    [{ online: false }, "offline"],
+    [{ hasCoordinates: false }, "no-coordinates"],
+    [{ autoEnabled: "yes" }, "disabled"],
+    [{ online: undefined }, "offline"],
+  ]) {
+    assert.deepEqual(decideBasemapAutoShow({ ...ok, ...patch }),
+      { show: false, reason }, JSON.stringify(patch));
+  }
+  assert.deepEqual(decideBasemapAutoShow(), { show: false, reason: "no-results" });
+  assert.deepEqual(decideBasemapAutoShow(null), { show: false, reason: "no-results" });
+});
+
+test("basemap auto display: wiring keeps caps, toggle, notice, close suppression", () => {
+  const ui = readFileSync(new URL("../public/basemap-ui.js", import.meta.url), "utf8");
+  const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+  assert.match(ui, /decideBasemapAutoShow\(\{/);
+  assert.match(ui, /autoEnabled: autoToggle \? autoToggle\.checked : false/);
+  assert.match(ui, /suppressedByClose: autoSuppressed/);
+  assert.match(ui, /autoSuppressed = true;/);
+  assert.match(ui, /safety-kit-jp:basemap-auto/);
+  assert.match(html, /id="basemap-auto" type="checkbox" checked/);
+  assert.match(html, /検索後に背景地図を自動で表示する/);
+  assert.ok(html.indexOf('id="basemap-disclosure"') < html.indexOf('id="geolocate"'));
+  assert.ok(html.indexOf('id="basemap-auto"') < html.indexOf('id="geolocate"'));
+  assert.match(html, /検索後は標準でオンライン背景地図を表示/);
+  assert.match(ui, /!autoToggle.checked && activeView\?\.automatic/);
+});
+
+test("basemap current location: plan/project fail closed, never clamp", () => {
+  assert.deepEqual(
+    planBasemapLocation({ lat: 35.6812, lon: 139.7671, accuracyMeters: 25 }),
+    { lat: 35.6812, lon: 139.7671, accuracyMeters: 25 });
+  // Unknown accuracy keeps the dot, drops the circle.
+  assert.equal(planBasemapLocation(
+    { lat: 35.6812, lon: 139.7671, accuracyMeters: Number.NaN }).accuracyMeters, null);
+  assert.equal(planBasemapLocation({ lat: 91, lon: 139 }), null);
+  assert.equal(planBasemapLocation(null), null);
+  const tiles = planBasemapTiles(
+    { lat: 35.6812, lon: 139.7671, zoom: 15, widthPx: 512, heightPx: 384 });
+  const inside = projectBasemapLocation(
+    { lat: 35.6812, lon: 139.7671, accuracyMeters: 25 }, tiles);
+  assert.ok(inside.left > 0 && inside.left < 1 && inside.top > 0 && inside.top < 1);
+  assert.ok(inside.accuracyRadiusFraction > 0 && inside.accuracyRadiusFraction < 1);
+  assert.equal(projectBasemapLocation(
+    { lat: 35.6812, lon: 139.7671, accuracyMeters: null }, tiles)
+    .accuracyRadiusFraction, null);
+  // Outside the view: no dot, never clamped to an edge.
+  assert.equal(projectBasemapLocation(
+    { lat: 34.0, lon: 135.0, accuracyMeters: 25 }, tiles), null);
+  assert.throws(() => projectBasemapLocation({ lat: "x" }, tiles), TypeError);
+});
+
+test("basemap current location: wiring clears on edit, draws on-device only", () => {
+  const ui = readFileSync(new URL("../public/basemap-ui.js", import.meta.url), "utf8");
+  const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+  assert.equal((app.match(/basemap-location-changed/g) || []).length, 2);
+  assert.match(ui, /addEventListener\("basemap-location-changed"/);
+  assert.match(ui, /currentLocation = null;/);
+  assert.match(ui, /basemap-location-accuracy/);
+  assert.match(html, /青点と精度円も端末内だけで重ねて描きます/);
+});
+
+test("basemap schematic: fallback only while no usable map is shown", () => {
+  assert.equal(decideSchematicVisible(
+    { hasSchematic: true, mapUsable: false }), true);
+  assert.equal(decideSchematicVisible(
+    { hasSchematic: true, mapUsable: true }), false);
+  assert.equal(decideSchematicVisible(
+    { hasSchematic: false, mapUsable: false }), false);
+  // Unknown map state keeps the only position cue visible.
+  assert.equal(decideSchematicVisible({ hasSchematic: true }), true);
+  assert.equal(decideSchematicVisible(), false);
+  const ui = readFileSync(new URL("../public/basemap-ui.js", import.meta.url), "utf8");
+  assert.match(ui, /syncSchematic\(current\.request\.available\.size > 0\)/);
+  assert.match(ui, /syncSchematic\(false\)/);
+});
+
+test("basemap slice 4: UI wiring starts fetches only via button or auto decision", () => {
   const ui = readFileSync(new URL("../public/basemap-ui.js", import.meta.url), "utf8");
   const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
   // Fetching starts only from the show button through the bounded
@@ -430,7 +529,7 @@ test("basemap slice 4: UI wiring is explicit-action only", () => {
   assert.match(ui, /parseCoordinateInput\(request\.lat, request\.lon\)/);
   assert.match(ui, /readBoundedResponseBytes\(response, MAX_BASEMAP_TILE_BYTES\)/);
   // Pre-action explanation and attribution are in the marked UI.
-  assert.match(html, /位置が推定でき、送信先には通信元IPアドレス等も伝わります/);
+  assert.match(html, /タイル座標（ズーム12〜18）と通信元IP等が国土地理院へ伝わり、表示範囲付近の位置が推定できます/);
   assert.match(html, /国土地理院（地理院タイル）/);
   assert.match(html, /安全性を示さず/);
   // Dev CSP allows exactly the tile host plus blob: tile images.
@@ -589,8 +688,8 @@ test("basemap slice 7: pin overlay is on-device text only and follows displayed 
   assert.doesNotMatch(ui, /innerHTML|insertAdjacentHTML/);
   // Stale pins clear with results/coordinate/browse changes; the hooks
   // are full-pwa only so the shelters-only build strips them (build.mjs
-  // counts exactly six and fails on any leftover "basemap" text).
-  assert.equal((app.match(/basemap-results-changed/g) || []).length, 2);
+  // retains the expected hooks in the public build).
+  assert.equal((app.match(/basemap-results-changed/g) || []).length, 3);
   assert.match(html, /id="basemap-pins-status"/);
   assert.match(html, /ピンは端末内だけで重ねて描き、検索結果自体は送信しません/);
   assert.doesNotMatch(html, /避難場所のピンなし/);
@@ -776,7 +875,7 @@ test("basemap slice 12: isolated-browser QA mocks tiles locally", () => {
   assert.match(qa, /addScriptToEvaluateOnNewDocument/);
   assert.match(qa, /cyberjapandata\.gsi\.go\.jp/);
   assert.match(qa, /no network request left loopback/);
-  assert.match(qa, /no tile fetch before the explicit button/);
+  assert.match(qa, /no tile fetch before any search or button/);
   assert.match(qa, /leaflet-image-layer/);
   // Closing removes Leaflet's leftover container classes too.
   assert.match(ui, /name\.startsWith\("leaflet-"\)/);

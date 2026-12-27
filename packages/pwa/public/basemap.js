@@ -4,7 +4,10 @@
  *
  * It contains no DOM code and performs no fetch by
  * itself; the caller injects fetchTile(tile, signal) so tests use a
- * local mock and no tile is ever requested implicitly.
+ * local mock. A tile view starts only from the explicit display
+ * button or, under the 2026-12-27 map-first adoption, from the
+ * auto-show decision below after a search (opt-out setting, online
+ * only, same caps); never from page load or a timer.
  *
  * Bounds are the adopted design caps, not provider permissions:
  * zoom 12-18, at most 12 tiles per view, at most 2 concurrent
@@ -45,6 +48,29 @@ function checkTile(tile) {
   if (!Number.isInteger(x) || x < 0 || x >= max) throw new RangeError("tile x out of range");
   if (!Number.isInteger(y) || y < 0 || y >= max) throw new RangeError("tile y out of range");
   return Object.freeze({ z, x, y });
+}
+
+/**
+ * Whether a finished search may auto-show the basemap (2026-12-27
+ * map-first adoption). Fail-closed: every condition must be the
+ * boolean true, so a missing toggle, an unknown online state, or a
+ * results clear (groups null) can never start a tile fetch. The
+ * reason names the first blocker for status text and tests; it is
+ * not shown to users verbatim.
+ */
+export function decideBasemapAutoShow(input) {
+  const {
+    autoEnabled, online, hasResults, hasCoordinates, alreadyVisible,
+    suppressedByClose,
+  } = input ?? {};
+  const blocked = (reason) => Object.freeze({ show: false, reason });
+  if (hasResults !== true) return blocked("no-results");
+  if (autoEnabled !== true) return blocked("disabled");
+  if (suppressedByClose === true) return blocked("closed-by-user");
+  if (alreadyVisible === true) return blocked("already-visible");
+  if (online !== true) return blocked("offline");
+  if (hasCoordinates !== true) return blocked("no-coordinates");
+  return Object.freeze({ show: true, reason: "show" });
 }
 
 export function basemapTileUrl(tile) {
@@ -256,6 +282,64 @@ export function shiftBasemapCenter({ lat, lon, zoom, dxPx, dyPx } = {}) {
     throw new RangeError("pan would leave the Web Mercator world");
   }
   return Object.freeze({ lat: nextLat, lon: nextLon });
+}
+
+/**
+ * Validate a device GPS fix for the on-device blue dot (2026-12-27
+ * map-first adoption). Returns null for anything unusable instead of
+ * guessing; a missing/invalid accuracy keeps the dot but drops the
+ * accuracy circle (accuracyMeters null), never a fabricated radius.
+ * The coordinate itself is only ever drawn locally.
+ */
+export function planBasemapLocation(input) {
+  const { lat, lon, accuracyMeters } = input ?? {};
+  if (!Number.isFinite(lat) || lat < -85.05112878 || lat > 85.05112878 ||
+      !Number.isFinite(lon) || lon < -180 || lon > 180) return null;
+  return Object.freeze({
+    lat, lon,
+    accuracyMeters: Number.isFinite(accuracyMeters) && accuracyMeters >= 0
+      ? accuracyMeters : null,
+  });
+}
+
+/**
+ * Project the blue dot onto the fetched tile rectangle. Returns null
+ * when the fix is outside the rectangle (never clamped to an edge).
+ * accuracyRadiusFraction is the accuracy radius as a fraction of the
+ * view width, or null when accuracy is unknown; a value above 1
+ * means the circle is larger than the view and must not be drawn at
+ * a silently reduced size.
+ */
+export function projectBasemapLocation(location, tiles) {
+  const planned = planBasemapLocation(location);
+  if (!planned) throw new TypeError("location must carry a valid coordinate");
+  const { positioned } = projectBasemapPins(
+    [{ index: 0, name: "current-location", lat: planned.lat, lon: planned.lon }],
+    tiles);
+  if (positioned.length === 0) return null;
+  const zoom = tiles[0].z;
+  const widthPx = new Set(tiles.map((tile) => tile.x)).size *
+    BASEMAP_LIMITS.tileSizePx;
+  const metersPerPixel = 156543.03392 *
+    Math.cos((planned.lat * Math.PI) / 180) / 2 ** zoom;
+  return Object.freeze({
+    left: positioned[0].left,
+    top: positioned[0].top,
+    accuracyRadiusFraction: planned.accuracyMeters === null
+      ? null : planned.accuracyMeters / metersPerPixel / widthPx,
+  });
+}
+
+/**
+ * The schematic relative-position map is the fallback for when the
+ * basemap cannot be used (offline, fetch failure, closed, auto
+ * display off), not a second always-on map (2026-12-27 map-first
+ * adoption). It shows only when a schematic was actually drawn and
+ * no usable basemap view is on screen; anything unknown keeps the
+ * schematic visible rather than hiding the only position cue.
+ */
+export function decideSchematicVisible({ hasSchematic, mapUsable } = {}) {
+  return hasSchematic === true && mapUsable !== true;
 }
 
 const tileKey = ({ z, x, y }) => `${z}/${x}/${y}`;

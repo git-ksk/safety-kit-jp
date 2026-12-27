@@ -1,9 +1,14 @@
 /**
  * Basemap wiring, shared by the full build and the published
  * shelters-only build (address/hazard/pet UI stays excluded there).
- * Only the explicit display/retry/pan/zoom buttons can start a tile
- * request, always through the bounded session (per-view, concurrency,
- * session and view-interval caps). Leaflet only places tiles that
+ * A tile request starts only from the explicit display/retry/pan/
+ * zoom buttons or, under the 2026-12-27 map-first adoption, from
+ * decideBasemapAutoShow after a search when the auto-display toggle
+ * is on (default on, persisted on-device), the browser is online,
+ * and the user has not closed the map this page session. A permanent notice
+ * and opt-out precede the coordinate/search controls. Every start
+ * goes through the bounded session (per-view, concurrency, session
+ * and view-interval caps). Leaflet only places tiles that
  * were already fetched and PNG-validated, via imageOverlay on each
  * tile's geographic bounds; Leaflet's own tile layer is never used
  * (it would fetch outside those caps) and every Leaflet interaction
@@ -15,6 +20,10 @@
  */
 import {
   BASEMAP_LIMITS,
+  decideBasemapAutoShow,
+  decideSchematicVisible,
+  planBasemapLocation,
+  projectBasemapLocation,
   basemapTileBounds,
   basemapTileUrl,
   createBasemapSession,
@@ -106,6 +115,16 @@ const controlButtons = controls ? [...controls.querySelectorAll("button")] : [];
 const pinsStatus = document.getElementById("basemap-pins-status");
 const latInput = document.getElementById("lat");
 const lonInput = document.getElementById("lon");
+const autoToggle = document.getElementById("basemap-auto");
+const schematicMap = document.getElementById("schematic-map");
+const schematicSvg = document.getElementById("schematic-map-svg");
+const AUTO_KEY = "safety-kit-jp:basemap-auto";
+function storageGet(key) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+function storageSet(key, value) {
+  try { localStorage.setItem(key, value); } catch { /* setting stays session-only */ }
+}
 
 if (showButton && closeButton && status && view && retryBox && controls &&
     controlButtons.length === 7 && pinsStatus && latInput && lonInput) {
@@ -122,7 +141,29 @@ if (showButton && closeButton && status && view && retryBox && controls &&
   let map = null;
   let placement = null;
   let pinLayers = [];
-  const coordinateChangeMessage = "座標が変わったため背景地図を閉じました。表示するにはもう一度ボタンを押してください。";
+  let locationLayers = [];
+  // Latest device GPS fix for the blue dot, with the exact input
+  // text it produced; any coordinate edit clears it so a manual or
+  // address coordinate is never labelled as the current location.
+  let currentLocation = null;
+  const coordinateChangeMessage = "座標が変わったため背景地図を閉じました。検索し直すか「地図を表示」を押してください。";
+  // Closing the map suppresses auto display for this page session;
+  // the explicit button re-enables it. The persisted toggle is the
+  // durable opt-out across sessions.
+  let autoSuppressed = false;
+  if (autoToggle) {
+    autoToggle.checked = storageGet(AUTO_KEY) !== "off";
+    autoToggle.addEventListener("change", () => {
+      storageSet(AUTO_KEY, autoToggle.checked ? "on" : "off");
+      if (!autoToggle.checked && activeView?.automatic) {
+        stop("自動表示を止め、地図の取得を中止しました（送信済みは取り消せません）。「地図を表示」では表示できます。");
+      } else {
+        status.textContent = autoToggle.checked
+          ? "検索後に背景地図を自動で表示します（次回の検索から）。"
+          : "検索後の背景地図の自動表示を止めました。「地図を表示」では表示できます。";
+      }
+    });
+  }
   const offlineMessage = "オフラインのため背景地図を取得できません。一覧と模式図はそのまま使えます。";
 
   function teardownMap() {
@@ -162,6 +203,17 @@ if (showButton && closeButton && status && view && retryBox && controls &&
     for (const url of [...objectUrls]) revokeTileUrl(url);
   }
 
+  // Schematic is the fallback only: hide it while a usable basemap
+  // view (at least one fetched tile) is on screen, restore it when
+  // the map closes or cannot be fetched.
+  function syncSchematic(mapUsable) {
+    if (!schematicMap) return;
+    schematicMap.hidden = !decideSchematicVisible({
+      hasSchematic: (schematicSvg?.childElementCount ?? 0) > 0,
+      mapUsable,
+    });
+  }
+
   function stop(message = "") {
     activeView = null;
     session.close();
@@ -173,6 +225,7 @@ if (showButton && closeButton && status && view && retryBox && controls &&
     controls.hidden = true;
     pinsStatus.textContent = "";
     status.textContent = message;
+    syncSchematic(false);
   }
 
   function isCurrent(request) {
@@ -222,16 +275,88 @@ if (showButton && closeButton && status && view && retryBox && controls &&
       ? "前の地図には未取得の区画があります（安全を意味しません）。" : "";
     const limit = request.limitReached ? "このページでの取得上限に達しました。" : "";
     status.textContent = message + previous + missing + limit +
-      "地図の見え方は安全性を示しません。移動しても避難場所の一覧・模式図は再検索しません。";
+      "地図の見え方は安全性を示しません。移動しても避難場所の一覧は再検索しません。";
   }
 
   function clearRenderedPins() {
-    for (const layer of pinLayers) {
-      try { layer.remove(); } catch { /* DOM cleanup still clears the old number */ }
+    for (const layer of [...pinLayers, ...locationLayers]) {
+      try { layer.remove(); } catch { /* DOM cleanup still clears the old marker */ }
     }
     pinLayers = [];
-    for (const pin of view.querySelectorAll(".basemap-pin, .basemap-pin-leaflet")) pin.remove();
+    locationLayers = [];
+    for (const pin of view.querySelectorAll(
+      ".basemap-pin, .basemap-pin-leaflet, .basemap-location, .basemap-location-accuracy")) pin.remove();
     pinsStatus.textContent = "";
+  }
+
+  // Blue dot + accuracy circle for the device GPS fix, drawn only
+  // on-device and only over a fetched background tile. Returns the
+  // status note; an outside-view fix is reported, never clamped.
+  function renderLocation(request) {
+    if (!currentLocation || currentLocation.latText !== request.lat ||
+        currentLocation.lonText !== request.lon) return "";
+    let projected;
+    try {
+      projected = projectBasemapLocation(currentLocation, request.tiles);
+    } catch {
+      return "現在地の位置を確定できないため、青点は表示していません。";
+    }
+    if (!projected) {
+      return "現在地は表示範囲の外にあるため、青点は表示していません（端に寄せていません）。";
+    }
+    const col = Math.floor(projected.left * request.cols);
+    const row = Math.floor(projected.top * request.rows);
+    const tile = request.tiles[row * request.cols + col];
+    if (!tile || !request.available.has(tileKey(tile))) {
+      return "背景地図を取得できなかった区画のため、現在地の青点は表示していません。";
+    }
+    const accuracy = currentLocation.accuracyMeters;
+    const drawCircle = projected.accuracyRadiusFraction !== null &&
+      projected.accuracyRadiusFraction <= 1;
+    if (request.leaflet && map) {
+      if (drawCircle && globalThis.L.circle) {
+        locationLayers.push(globalThis.L.circle(
+          [currentLocation.lat, currentLocation.lon],
+          { radius: accuracy, color: "#1a73e8", weight: 1,
+            fillColor: "#1a73e8", fillOpacity: 0.15, interactive: false },
+        ).addTo(map));
+      }
+      locationLayers.push(globalThis.L.marker(
+        [currentLocation.lat, currentLocation.lon], {
+          icon: globalThis.L.divIcon({
+            className: "basemap-location-leaflet", html: "",
+            iconSize: [16, 16], iconAnchor: [8, 8],
+          }),
+          keyboard: false, interactive: false,
+          title: "現在地", alt: "現在地",
+        }).addTo(map));
+    } else {
+      if (drawCircle) {
+        const circle = document.createElement("span");
+        circle.className = "basemap-location-accuracy";
+        circle.style.left = (projected.left * 100) + "%";
+        circle.style.top = (projected.top * 100) + "%";
+        circle.style.width = (projected.accuracyRadiusFraction * 200) + "%";
+        view.append(circle);
+      }
+      const dot = document.createElement("span");
+      dot.className = "basemap-location";
+      dot.style.left = (projected.left * 100) + "%";
+      dot.style.top = (projected.top * 100) + "%";
+      dot.setAttribute("role", "img");
+      dot.setAttribute("aria-label", "現在地");
+      dot.title = "現在地";
+      view.append(dot);
+    }
+    if (accuracy === null) {
+      return "青点は現在地です（精度不明のため精度円は表示していません。座標は端末内だけで描いています）。";
+    }
+    if (!drawCircle) {
+      return "青点は現在地です（精度 約" + Math.round(accuracy) +
+        "m の円は表示範囲より大きいため描いていません。座標は端末内だけで描いています）。";
+    }
+    return "青点と円は現在地と精度（約" + Math.round(accuracy) +
+      "m）です。座標は端末内だけで描いています。";
   }
 
   function renderPins(request) {
@@ -251,7 +376,7 @@ if (showButton && closeButton && status && view && retryBox && controls &&
       projected = projectBasemapPins(pinPlan.pins, request.tiles);
     } catch {
       pinsStatus.textContent =
-        "ピンの位置を確定できないため、ピンは表示していません。一覧と模式図で確認してください。";
+        "ピンの位置を確定できないため、ピンは表示していません。一覧で確認してください。";
       return;
     }
     let missingBackground = 0;
@@ -303,7 +428,7 @@ if (showButton && closeButton && status && view && retryBox && controls &&
         "件表示しています（番号は一覧と同じ。ピンは端末内だけで描き、検索結果は送信しません）。"];
     if (missingBackground > 0) {
       notes.push("背景地図を取得できなかった区画の" + missingBackground +
-        "件はピンなしです。一覧と模式図で確認してください。");
+        "件はピンなしです。一覧で確認してください。");
     }
     if (projected.outside > 0) {
       notes.push("表示範囲の外にある" + projected.outside +
@@ -316,7 +441,7 @@ if (showButton && closeButton && status && view && retryBox && controls &&
     if (pinPlan.invalid > 0) {
       notes.push("名称・座標が使えない" + pinPlan.invalid + "件はピンなしです。");
     }
-    notes.push("端にあるピンは一部が隠れる場合があります。一覧と模式図でも確認してください。ピンの有無や位置は開設状況・安全性・避難経路を示しません。");
+    notes.push("端にあるピンは一部が隠れる場合があります。一覧でも確認してください。ピンの有無や位置は開設状況・安全性・避難経路を示しません。");
     pinsStatus.textContent = notes.join("");
   }
 
@@ -337,6 +462,9 @@ if (showButton && closeButton && status && view && retryBox && controls &&
     }
     try {
       renderPins(current.request);
+      const locationNote = renderLocation(current.request);
+      if (locationNote) pinsStatus.textContent += locationNote;
+      syncSchematic(current.request.available.size > 0);
       updateTileStatus(current.request);
     } catch {
       placementFailed(current);
@@ -684,7 +812,7 @@ if (showButton && closeButton && status && view && retryBox && controls &&
     button.addEventListener("click", () => moveView(button.dataset.basemapAction));
   }
 
-  showButton.addEventListener("click", async () => {
+  async function showBasemap(automatic = false) {
     // Stop the prior generation before parsing or checking the interval.
     stop();
     if (!navigator.onLine) {
@@ -694,7 +822,7 @@ if (showButton && closeButton && status && view && retryBox && controls &&
     const request = {
       lat: latInput.value, lon: lonInput.value,
       centerLat: null, centerLon: null, homeLat: null, homeLon: null,
-      zoom: BASEMAP_LIMITS.initialZoom, moving: false, renderEpoch: 0,
+      zoom: BASEMAP_LIMITS.initialZoom, moving: false, renderEpoch: 0, automatic,
     };
     const coords = parseCoordinateInput(request.lat, request.lon);
     let tiles;
@@ -723,15 +851,23 @@ if (showButton && closeButton && status && view && retryBox && controls &&
       return;
     }
     render(request, tiles, result);
+  }
+
+  showButton.addEventListener("click", () => {
+    autoSuppressed = false;
+    void showBasemap();
   });
 
   closeButton.addEventListener("click", () => {
-    stop("背景地図を閉じました。新たな取得は止めています（送信済みの通信は取り消せません）。");
+    autoSuppressed = true;
+    stop("背景地図を閉じました。新たな取得は止めています（送信済みの通信は取り消せません）。" +
+      "このページでは検索後の自動表示も止めています（「地図を表示」で再開できます）。");
     showButton.focus();
   });
   const coordinateChanged = () => {
     pinPlan = null;
     pinCoordinates = null;
+    currentLocation = null;
     if (activeView) stop(coordinateChangeMessage);
   };
   window.addEventListener("basemap-results-changed", (event) => {
@@ -742,15 +878,40 @@ if (showButton && closeButton && status && view && retryBox && controls &&
     const groups = event.detail?.groups;
     pinPlan = Array.isArray(groups) ? planBasemapPins(groups) : null;
     pinCoordinates = pinPlan ? { lat: latInput.value, lon: lonInput.value } : null;
-    // Re-draw pins only for the currently visible coordinate snapshot;
-    // a results change never starts a tile fetch.
+    // Re-draw pins for the currently visible coordinate snapshot.
     if (placement && !view.hidden) refreshPlacement(placement);
+    else syncSchematic(false);
+    // Map-first auto display (2026-12-27 adoption): a finished
+    // search shows the basemap without the button, under the same
+    // caps, unless the toggle is off, the user closed the map this
+    // session, it is already visible, or the browser is offline
+    // (then the list and schematic stay as the fallback).
+    const decision = decideBasemapAutoShow({
+      autoEnabled: autoToggle ? autoToggle.checked : false,
+      online: navigator.onLine,
+      hasResults: Array.isArray(groups),
+      hasCoordinates: parseCoordinateInput(latInput.value, lonInput.value) !== null,
+      alreadyVisible: activeView !== null,
+      suppressedByClose: autoSuppressed,
+    });
+    if (decision.show) {
+      void showBasemap(true);
+    } else if (decision.reason === "offline") {
+      status.textContent = offlineMessage;
+    }
   });
   for (const input of [latInput, lonInput]) {
     input.addEventListener("input", coordinateChanged);
     input.addEventListener("change", coordinateChanged);
   }
   window.addEventListener("basemap-coordinates-changed", coordinateChanged);
+  window.addEventListener("basemap-location-changed", (event) => {
+    const planned = planBasemapLocation(event.detail?.location);
+    currentLocation = planned
+      ? { ...planned, latText: latInput.value, lonText: lonInput.value }
+      : null;
+    if (placement && !view.hidden) refreshPlacement(placement);
+  });
   window.addEventListener("basemap-browse-started", () => {
     pinPlan = null;
     pinCoordinates = null;
