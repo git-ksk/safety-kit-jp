@@ -44,6 +44,12 @@ const vendorHttpsHosts = new Map([
   ["bugzilla.mozilla.org", join(leafletDir, "leaflet.css")],
 ]);
 
+// Release acceptance is an opt-in developer operation. This official npm
+// registry host may occur only in the release smoke script, not in any
+// user-facing runtime, build script or other route.
+const releaseSmokeRegistry = "registry.npmjs.org";
+const releaseSmokeScript = join(root, "scripts/release-smoke.mjs");
+
 // Plain http may appear only as XML namespace identifiers, which are
 // never fetched. Any other http:// literal is a downgrade risk.
 const allowedHttpHosts = new Map([
@@ -88,7 +94,8 @@ test("literal external hosts in shipped code match the allowlist", () => {
     for (const match of text.matchAll(/https:\/\/([A-Za-z0-9.-]+)/g)) {
       seenHttps.add(match[1]);
       assert.ok(
-        allowedHttpsHosts.has(match[1]) || vendorHttpsHosts.get(match[1]) === file,
+        allowedHttpsHosts.has(match[1]) || vendorHttpsHosts.get(match[1]) === file ||
+          (match[1] === releaseSmokeRegistry && file === releaseSmokeScript),
         `${file.slice(root.length + 1)}: unlisted https host ${match[1]} ` +
           "(add it here and to PRIVACY.md, or remove it)",
       );
@@ -108,6 +115,7 @@ test("literal external hosts in shipped code match the allowlist", () => {
   for (const host of vendorHttpsHosts.keys()) {
     assert.ok(seenHttps.has(host), `stale vendor allowlist entry: ${host}`);
   }
+  assert.ok(seenHttps.has(releaseSmokeRegistry), "stale release-smoke registry allowlist entry");
   for (const host of allowedHttpHosts.keys()) {
     assert.ok(seenHttp.has(host), `stale http allowlist entry: ${host}`);
   }
