@@ -4487,3 +4487,56 @@ test("shelters --geojson emits a FeatureCollection without pet/distance", () => 
     assert.equal(bad.status, 2, extra.join(" "));
   }
 });
+
+test("shelters --geojson keeps CSIS attribution without geocode details or raw error input", () => {
+  const args = ["shelters", "--geojson", "--address"];
+  const safeAddress = "合成照会専用テスト番地";
+  const okRun = run([...args, safeAddress, "--limit", "1"], { scenario: "ok" });
+  assert.equal(okRun.status, 0, okRun.stderr);
+  assert.equal(okRun.requests.length, 1);
+  const result = parseJsonRun(okRun);
+  assert.equal(result.type, "FeatureCollection");
+  assert.equal(result.safetyKitJp.geocodingSource.url, "https://geocode.csis.u-tokyo.ac.jp/");
+  assert.match(result.safetyKitJp.geocodingSource.name, /CSISシンプルジオコーディング実験を利用/);
+  assert.match(result.safetyKitJp.geocodingCaution, /入力地点とずれる/);
+  assert.deepEqual(result.features[0].properties.geocodingSource, result.safetyKitJp.geocodingSource);
+  assert.equal(result.features[0].properties.geocodingCaution, result.safetyKitJp.geocodingCaution);
+  assert.ok(!okRun.stdout.includes(safeAddress));
+  assert.doesNotMatch(okRun.stdout, /"geocode"|"query"|"candidates"|"selection"/);
+
+  for (const [address, scenario, status, kind, code] of [
+    ["曖昧な横浜・合成番地", "ok", 2, "invalid-input", "ambiguous-address"],
+    ["存在しない合成番地", "ok", 1, "not-found", undefined],
+    [safeAddress, "network-error", 1, "network", undefined],
+    [safeAddress, "http-error", 1, "http", undefined],
+  ]) {
+    const failure = run([...args, address], { scenario });
+    assert.equal(failure.status, status, failure.stderr);
+    assert.equal(failure.requests.length, 1);
+    const out = parseJsonRun(failure);
+    assert.equal(out.ok, false);
+    assert.equal(out.error.kind, kind);
+    assert.equal(out.error.code, code);
+    assert.equal(out.source.url, "https://geocode.csis.u-tokyo.ac.jp/");
+    assert.match(out.source.name, /CSISシンプルジオコーディング実験を利用/);
+    assert.match(out.disclaimer, /公式の緊急速報/);
+    assert.ok(!failure.stdout.includes(address));
+    assert.doesNotMatch(failure.stdout, /"geocode"|"query"|"candidates"|139\.623001|141\.247498|高島二丁目/);
+    assert.equal(failure.stderr, "");
+  }
+
+  const invalid = [
+    ["--lat", safeAddress, "--lon", "139"],
+    ["--lat", "35", "--lon", safeAddress],
+    ["--lat", "35", "--lon", "139", safeAddress],
+    ["--lat", "35", "--lon", "139", "--limit", safeAddress],
+  ];
+  for (const opts of invalid) {
+    const failure = run(["shelters", "--geojson", ...opts], { scenario: "ok" });
+    assert.equal(failure.status, 2);
+    assert.equal(parseJsonRun(failure).error.kind, "invalid-input");
+    assert.ok(!failure.stdout.includes(safeAddress));
+    assert.equal(failure.stderr, "");
+    assert.equal(failure.requests.length, 0);
+  }
+});

@@ -105,6 +105,8 @@ safety-kit-jp seismic --address 神奈川県横浜市西区高島2丁目
 safety-kit-jp shelters --lat 35.4657 --lon 139.6223 --limit 5 --json
 # GeoJSON（RFC 7946、[経度, 緯度]。ペット属性・距離・検索起点は含まない。--pet/--json/--quiet と併用不可）
 safety-kit-jp shelters --lat 35.4657 --lon 139.6223 --limit 5 --geojson
+# --address は入力をCSISに直接送ります。GeoJSONの成功／失敗出力には
+# 出典・精度の注意を残し、入力住所・候補・検索起点は出しません（通常の --json は従来どおり）。
 safety-kit-jp warnings --area 神奈川 --json
 
 # 免責文の短縮表示（照会系8サブコマンド共通。一般免責文だけを短縮し、

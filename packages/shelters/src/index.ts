@@ -96,8 +96,9 @@ export interface ShelterSearchData {
 /**
  * RFC 7946 GeoJSON projection of a bundled-data shelter search.
  * One Feature per designation (hits sharing a commonId stay separate).
- * Coordinates are [lon, lat]; the bundled GSI dataset is the same data
- * GSI itself distributes as GeoJSON tiles, i.e. WGS84-compatible.
+ * Coordinates are [lon, lat] using the unchanged ordinates of the
+ * reviewed GSI bundle, suitable for ordinary WGS84 map display, not
+ * survey-grade datum conversion. See the package README for the basis.
  * Pet-accompaniment attributes, distanceKm and any search origin are
  * deliberately omitted: pet reuse terms are not confirmed for most
  * records (absence must not read as unknown/not-allowed), and distance
@@ -136,6 +137,7 @@ export interface ShelterGeoJsonFeatureCollection {
   /** Foreign member (RFC 7946 §6.1); per-Feature properties repeat it. */
   safetyKitJp: {
     coordinateOrder: "[lon, lat] (WGS84, RFC 7946)";
+    coordinateBasis: string;
     source: ShelterGeoJsonFeature["properties"]["source"];
     dataFreshness: ShelterDataFreshness;
     dataUpdateCheck: ShelterDataUpdateCheck;
@@ -151,18 +153,70 @@ const GEOJSON_NOTES = [
   "ペット同行属性は出力対象外です。属性がないことは同行可否が不明・不可であることを意味しません。",
   "距離と検索起点（利用者座標・入力住所・geocode結果）は含みません。施設座標の並びから検索起点が推定される場合があるため、外部共有前にご確認ください。",
   "形式変換や外部共有で properties の出典・免責が失われる場合があります。出典（加工明記を含む）と取得日、免責を併せて保持してください。",
-  "指定・開設・受入を保証しません。最新の指定状況は各市町村にご確認ください。",
+  "国土地理院のデータを再共有するときは更新状況も確認してください。",
 ];
+const GEOJSON_USE_CAUTION =
+  "指定緊急避難場所と指定避難所は異なります。避難場所は対象の災害種別を確認してください。" +
+  "データは最新でない・未掲載の場合があり、安全・開設・受入を保証しません。" +
+  "最新の指定や受入条件は各市町村にご確認ください。";
+const GEOJSON_COORDINATE_BASIS =
+  "国土地理院の同梱データの経緯度を変更せず、一般のWGS84地図表示向けに経度・緯度順で出力しています。" +
+  "CSVには測地系の個別記載がなく、測量精度での座標変換や一致を保証しません。";
+const GEOJSON_GSI_ORIGIN = "https://hinanmap.gsi.go.jp/hinanjocp/";
+const GEOJSON_GSI_NAME = "国土地理院 指定緊急避難場所・指定避難所データ";
+const GEOJSON_SEARCH_KEYS = [
+  "lat", "lon", "disasterType", "limit", "radiusKm", "prefectures",
+] as const;
 
-export function shelterSearchResultToGeoJson(
-  result: Result<ShelterSearchData>,
+export type SearchSheltersGeoJsonOptions = Pick<
+  SearchSheltersOptions,
+  (typeof GEOJSON_SEARCH_KEYS)[number]
+>;
+
+/** Search only the package's reviewed GSI bundle and project the result.
+ * A caller can neither supply the source nor pass in a mutable search
+ * Result. In particular, no externally filtered pet selection can enter
+ * the projection, even if its pet properties have already been removed.
+ */
+export function searchSheltersGeoJson(
+  options: SearchSheltersGeoJsonOptions,
   now: Date = new Date(),
 ): Result<ShelterGeoJsonFeatureCollection> {
-  if (!result || typeof result !== "object") {
-    return err("invalid-input", "GeoJSON変換には検索Resultが必要です");
+  if (
+    !options || typeof options !== "object" ||
+    (Object.getPrototypeOf(options) !== Object.prototype && Object.getPrototypeOf(options) !== null) ||
+    Reflect.ownKeys(options).some(
+      (key) => !(GEOJSON_SEARCH_KEYS as readonly PropertyKey[]).includes(key),
+    )
+  ) {
+    return err("invalid-input", "GeoJSONは同梱データの検索条件のみ指定できます");
   }
-  if (!result.ok) return result;
-  const manifest = result.data?.manifest;
+  // Pass only the supported fields; do not spread caller options. This
+  // also excludes inherited or non-enumerable data/overlay overrides.
+  const result = searchShelters({
+    lat: options.lat,
+    lon: options.lon,
+    disasterType: options.disasterType,
+    limit: options.limit,
+    radiusKm: options.radiusKm,
+    prefectures: options.prefectures,
+  });
+  if (!result.ok) {
+    return err(
+      result.error.kind,
+      result.error.kind === "invalid-input"
+        ? "GeoJSONの避難場所検索条件が正しくありません"
+        : "GeoJSON出力に必要な同梱避難場所データを読み込めません",
+    );
+  }
+  return projectShelterGeoJson(result, now);
+}
+
+function projectShelterGeoJson(
+  result: Extract<Result<ShelterSearchData>, { ok: true }>,
+  now: Date,
+): Result<ShelterGeoJsonFeatureCollection> {
+  const manifest = result.data.manifest;
   if (!manifest) {
     return err(
       "invalid-input",
@@ -173,9 +227,11 @@ export function shelterSearchResultToGeoJson(
   const text = (v: unknown): v is string =>
     typeof v === "string" && v.trim().length > 0;
   if (
-    !src || !text(src.name) || !text(src.publicPageUrl) ||
-    !/^https?:\/\//.test(src.publicPageUrl) || !text(src.attribution) ||
-    !text(src.licenseNote) || !text(manifest.retrievedAt) ||
+    !src || src.name !== GEOJSON_GSI_NAME ||
+    src.publicPageUrl !== GEOJSON_GSI_ORIGIN + "hinanbasho/koukaidate.html" ||
+    src.emergencyCsvUrl !== GEOJSON_GSI_ORIGIN + "defaultFtpData/csv/mergeFromCity_2.csv" ||
+    src.shelterCsvUrl !== GEOJSON_GSI_ORIGIN + "defaultFtpData/csv/mergeFromCity_1.csv" ||
+    !text(src.attribution) || !text(src.licenseNote) || !text(manifest.retrievedAt) ||
     !text(result.disclaimer) || !Array.isArray(result.data.hits) ||
     result.source?.name !== src.name ||
     result.source?.url !== src.publicPageUrl ||
@@ -195,13 +251,15 @@ export function shelterSearchResultToGeoJson(
   };
   const freshness = shelterDataFreshness(manifest, now);
   const updateCheck = shelterDataUpdateCheck(manifest, now);
+  const disclaimer = result.disclaimer + " " + GEOJSON_USE_CAUTION;
   const features: ShelterGeoJsonFeature[] = [];
   for (const hit of result.data.hits) {
     if (
       !hit || (hit.kind !== "emergency" && hit.kind !== "shelter") ||
       !text(hit.name) || typeof hit.address !== "string" ||
       !text(hit.prefecture) || !text(hit.municipality) ||
-      !text(hit.commonId) || !Array.isArray(hit.disasterTypes) ||
+      !text(hit.commonId) || !isShelterConditions(hit.conditions, hit.kind) ||
+      !Array.isArray(hit.disasterTypes) ||
       hit.disasterTypes.some(
         (t) => !(DISASTER_TYPES as readonly string[]).includes(t),
       ) ||
@@ -230,7 +288,7 @@ export function shelterSearchResultToGeoJson(
         dataFreshness: freshness,
         dataUpdateCheck: updateCheck,
         processing: GEOJSON_PROCESSING,
-        disclaimer: result.disclaimer,
+        disclaimer,
       },
     });
   }
@@ -240,11 +298,12 @@ export function shelterSearchResultToGeoJson(
       features,
       safetyKitJp: {
         coordinateOrder: "[lon, lat] (WGS84, RFC 7946)",
+        coordinateBasis: GEOJSON_COORDINATE_BASIS,
         source,
         dataFreshness: freshness,
         dataUpdateCheck: updateCheck,
         processing: GEOJSON_PROCESSING,
-        disclaimer: result.disclaimer,
+        disclaimer,
         notes: [...GEOJSON_NOTES],
       },
     },

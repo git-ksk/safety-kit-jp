@@ -3,13 +3,13 @@ import assert from "node:assert/strict";
 import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PREFECTURES } from "@safety-kit-jp/data";
+import { getDataDir, loadPrefectureRows, PREFECTURES } from "@safety-kit-jp/data";
 import {
   haversineKm,
   searchShelters,
+  searchSheltersGeoJson,
   shelterDataFreshness,
   shelterDataUpdateCheck,
-  shelterSearchResultToGeoJson,
 } from "../dist/index.js";
 
 const records = [
@@ -671,68 +671,68 @@ test("shelterDataFreshness keeps stale explicit and unknown never fresh (Q-05 sl
 });
 
 
-test("GeoJSON: [lon,lat], per-designation features, no pet/distance/origin", () => {
-  const manifest = {
-    source: {
-      name: "国土地理院 指定緊急避難場所・指定避難所データ",
-      publicPageUrl: "https://hinanmap.gsi.go.jp/hinanjocp/hinanbasho/koukaidate.html",
-      emergencyCsvUrl: "https://example.invalid/e.csv",
-      shelterCsvUrl: "https://example.invalid/s.csv",
-      attribution: "出典：国土地理院データをもとに safety-kit-jp が加工して作成",
-      licenseNote: "出典と加工明記が必要",
-    },
-    retrievedAt: "2026-12-14T22:07:29.244Z",
-    counts: { emergency: 1, shelter: 1, skippedEmergency: 0, skippedShelter: 0 },
-    prefectureCounts: {},
+test("GeoJSON projects bundled designations with attribution, no pet/distance/origin", () => {
+  const bundle = loadPrefectureRows("14");
+  assert.equal(bundle.ok, true);
+  const byPoint = new Map();
+  for (const row of bundle.data.rows) {
+    const point = `${row[3]},${row[4]}`;
+    const prior = byPoint.get(point) ?? [];
+    prior.push(row);
+    byPoint.set(point, prior);
+  }
+  // Pick a genuinely co-located pair from the reviewed bundle, rather
+  // than accepting a forged manifest or pinning a mutable name/date.
+  const pair = [...byPoint.values()].find((rows) =>
+    rows.some((r) => r[0] === 0 && r[8]) && rows.some((r) => r[0] === 1));
+  assert.ok(pair, "bundled co-located designations with a condition");
+  const opts = {
+    lat: pair[0][3], lon: pair[0][4], radiusKm: 0.001, prefectures: ["14"],
   };
-  const hit = (kind, remarks) => ({
-    kind, name: "同施設", address: "横浜市西区1-1", lat: 35.466, lon: 139.623,
-    disasterTypes: kind === "emergency" ? ["tsunami"] : [],
-    prefecture: "神奈川県", municipality: "横浜市西区", commonId: "SAME",
-    distanceKm: 0.123,
-    conditions: {
-      remarks: { status: "stated", text: remarks },
-      acceptedPersons: kind === "shelter" ? { status: "not-stated" } : { status: "not-applicable" },
-      mayorNotes: kind === "shelter" ? { status: "not-collected" } : { status: "not-applicable" },
-    },
-    pet: { status: "allowed", note: "PET-SECRET" },
-  });
-  const result = {
-    ok: true,
-    data: {
-      hits: [hit("emergency", "2階以上"), hit("shelter", "別館")],
-      manifest, petCoverage: { records: 1, allowed: 1, notAllowed: 0 }, petSource: null,
-    },
-    source: { name: manifest.source.name, url: manifest.source.publicPageUrl, retrievedAt: manifest.retrievedAt },
-    disclaimer: "免責文",
-  };
-  const geo = shelterSearchResultToGeoJson(result, new Date("2026-12-28T00:00:00Z"));
+  const expected = searchShelters(opts);
+  const geo = searchSheltersGeoJson(opts);
+  assert.equal(expected.ok, true);
   assert.equal(geo.ok, true);
   assert.equal(geo.data.type, "FeatureCollection");
-  assert.equal(geo.data.features.length, 2);
-  assert.deepEqual(geo.data.features[0].geometry.coordinates, [139.623, 35.466]);
-  assert.equal(geo.data.features[0].properties.conditions.remarks.text, "2階以上");
-  assert.equal(geo.data.features[1].properties.conditions.remarks.text, "別館");
-  assert.equal(geo.data.features[1].properties.conditions.acceptedPersons.status, "not-stated");
-  assert.equal(geo.data.features[0].properties.source.attribution, manifest.source.attribution);
-  assert.equal(geo.data.features[0].properties.disclaimer, "免責文");
-  const json = JSON.stringify(geo.data);
-  assert.ok(!json.includes("PET-SECRET") && !json.includes("distanceKm") && !json.includes('"pet"'));
-  // Empty result keeps metadata; error Result passes through unchanged.
-  const empty = shelterSearchResultToGeoJson(
-    { ...result, data: { ...result.data, hits: [] } }, new Date("2026-12-28T00:00:00Z"));
+  assert.equal(geo.data.features.length, expected.data.hits.length);
+  assert.ok(geo.data.features.some((f) => f.properties.kind === "emergency"));
+  assert.ok(geo.data.features.some((f) => f.properties.kind === "shelter"));
+  for (const [i, feature] of geo.data.features.entries()) {
+    const hit = expected.data.hits[i];
+    assert.deepEqual(feature.geometry.coordinates, [hit.lon, hit.lat]);
+    assert.deepEqual(feature.properties.conditions, hit.conditions);
+    assert.equal(feature.properties.source.attribution, expected.data.manifest.source.attribution);
+    assert.match(feature.properties.disclaimer, /対象の災害種別.*未掲載.*各市町村/);
+    assert.equal("pet" in feature.properties, false);
+    assert.equal("distanceKm" in feature.properties, false);
+  }
+  assert.match(geo.data.safetyKitJp.coordinateBasis, /測量精度/);
+  const empty = searchSheltersGeoJson({ lat: 0, lon: 0, radiusKm: 0.001, prefectures: ["14"] });
   assert.equal(empty.ok, true);
   assert.deepEqual(empty.data.features, []);
   assert.ok(empty.data.safetyKitJp.notes.length > 0);
-  const failure = { ok: false, error: { kind: "io", message: "x" }, disclaimer: "免責文" };
-  assert.equal(shelterSearchResultToGeoJson(failure), failure);
-  // Injected (manifest-less), source-mismatched and bad-coordinate
-  // results fail closed instead of being guessed or repaired.
-  assert.equal(shelterSearchResultToGeoJson(
-    { ...result, data: { ...result.data, manifest: null } }).ok, false);
-  assert.equal(shelterSearchResultToGeoJson(
-    { ...result, source: { ...result.source, url: "https://example.invalid/" } }).ok, false);
-  const bad = structuredClone(result);
-  bad.data.hits[0].lat = 139.623; // swapped lat/lon must not be repaired
-  assert.equal(shelterSearchResultToGeoJson(bad).ok, false);
+});
+
+test("GeoJSON refuses alternate sources, pet selection and Result-shaped injection", () => {
+  const opts = { lat: 35.4657, lon: 139.6223, prefectures: ["14"], limit: 1 };
+  const normal = searchShelters(opts);
+  const petFiltered = searchShelters({ ...opts, petAccompanied: true });
+  assert.equal(normal.ok, true);
+  assert.equal(petFiltered.ok, true);
+  const altered = structuredClone(normal);
+  altered.data.hits[0].conditions.remarks = { status: "not-stated" };
+  altered.data.hits[0].lat = 31.001;
+  for (const candidate of [
+    normal, petFiltered, altered,
+    { ...opts, dataDir: getDataDir() },
+    { ...opts, records, recordsSource: normal.source },
+    { ...opts, petStatusRecords, petStatusSource: petSource },
+    { ...opts, petAccompanied: true },
+    Object.assign(Object.create({ dataDir: getDataDir() }), opts),
+    { ...opts, lat: 139.6223 },
+  ]) {
+    const rejected = searchSheltersGeoJson(candidate);
+    assert.equal(rejected.ok, false);
+    assert.equal(rejected.error.kind, "invalid-input");
+  }
 });

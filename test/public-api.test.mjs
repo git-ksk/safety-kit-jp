@@ -191,14 +191,15 @@ const SURFACE = {
     runtime: [
       "haversineKm",
       "searchShelters",
+      "searchSheltersGeoJson",
       "shelterDataFreshness",
       "shelterDataUpdateCheck",
-      "shelterSearchResultToGeoJson",
     ],
     types: [
       "PetAccompaniment",
       "PetAccompanimentStatus",
       "PetStatusRecord",
+      "SearchSheltersGeoJsonOptions",
       "SearchSheltersOptions",
       "ShelterConditionField",
       "ShelterConditions",
