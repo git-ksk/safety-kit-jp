@@ -51,6 +51,31 @@ const tsunami = searchShelters({
 返ります。指定避難所は災害種別ごとに指定されていないため除外されます
 （通常の避難所が津波等に対して安全とは限らないためです）。
 
+## GeoJSON出力（`searchSheltersGeoJson`）
+
+```ts
+import { searchSheltersGeoJson } from "@safety-kit-jp/shelters";
+
+const result = searchSheltersGeoJson({ lat: 35.4657, lon: 139.6223, limit: 5 });
+```
+
+出典を確認済みの同梱データだけを検索して、RFC 7946 GeoJSON FeatureCollection
+へ変換します（`[経度, 緯度]`、指定ごとに1 Feature）。変換済み・注入済みの
+検索Result、データディレクトリや出典の上書き、ペット同行での絞り込みは
+受け付けません。各Featureに施設名・住所・指定／災害種別・条件原文、
+出典と加工明記、取得日・鮮度・更新照合、自治体への確認案内を保持します。
+ペット同行属性・距離・検索起点は含みません。非対応の出典や不正座標・
+不正条件は推測せずエラーにします。
+
+国土地理院は[同じ避難場所等のデータをCSVとGeoJSONで公開](https://www.gsi.go.jp/bousaichiri/hinanbasho.html)
+しています。地理院地図は[世界測地系（JGD2011）](https://maps-cf.gsi.go.jp/help/howtouse.html)で、
+[国土地理院の技術説明](https://renkei2.gsi.go.jp/renkei/130326mapsh_gijutu/mapsheet_qa.html)を踏まえ、
+この同梱データの経緯度だけを変更せず一般のWGS84地図表示向けに出力します。
+CSVには測地系の個別記載がなく、測量精度の変換や一致は保証しません。利用・共有時は
+[地理院のデータ別の注意事項](https://cyberjapandata.gsi.go.jp/development/ichiran.html)
+と[利用規約](https://www.gsi.go.jp/kikakuchousei/kikakuchousei40182.html)に従い、
+指定緊急避難場所と指定避難所、対象災害を区別し、最新の指定等は各市町村へご確認ください。
+
 ## ペット同行可否（`petAccompanied`）
 
 各結果には `pet`（`status`: `allowed` / `not-allowed` / `unknown`、

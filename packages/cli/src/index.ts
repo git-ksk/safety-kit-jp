@@ -17,6 +17,7 @@ import {
   JSHIS_CASE_LABELS_JA,
   LOCALIZED_WARNINGS_DISCLAIMER,
   QUAKE_SCALES,
+  err,
   formatWarnings,
   geocodeAddress,
   getElevation,
@@ -53,6 +54,7 @@ import {
 } from "@safety-kit-jp/core";
 import {
   searchShelters,
+  searchSheltersGeoJson,
   shelterDataFreshness,
 } from "@safety-kit-jp/shelters";
 import {
@@ -217,12 +219,13 @@ const BOOLEAN_FLAGS = new Set([
   "stdout",
   "include-landslide",
   "json",
+  "geojson",
   "quiet",
 ]);
 
 /** Flags accepted by each subcommand; anything else is rejected. */
 const COMMAND_FLAGS: Record<string, readonly string[]> = {
-  shelters: ["lat", "lon", "address", "type", "pet", "limit", "radius", "json", "quiet"],
+  shelters: ["lat", "lon", "address", "type", "pet", "limit", "radius", "json", "geojson", "quiet"],
   warnings: ["area", "municipality", "limit", "lang", "json", "quiet"],
   quakes: ["min-scale", "limit", "json", "quiet"],
   tsunami: ["area", "limit", "json", "quiet"],
@@ -471,7 +474,7 @@ function usage(): void {
   console.log(`safety-kit-jp — 日本の防災データ基盤 (offline-first)
 
 使い方:
-  safety-kit-jp shelters (--lat <緯度> --lon <経度> | --address <住所>) [--type <災害種別>] [--pet] [--limit <件数>] [--radius <km>] [--json] [--quiet]
+  safety-kit-jp shelters (--lat <緯度> --lon <経度> | --address <住所>) [--type <災害種別>] [--pet] [--limit <件数>] [--radius <km>] [--json | --geojson] [--quiet]
   safety-kit-jp warnings [--area <地域名またはコード>] [--municipality <市町村名またはコード>] [--limit <件数>] [--lang ja|easy|en] [--json] [--quiet]
   safety-kit-jp quakes [--min-scale <震度>] [--limit <件数>] [--json] [--quiet]
   safety-kit-jp tsunami [--area <津波予報区名またはコード>] [--limit <件数>] [--json] [--quiet]
@@ -534,6 +537,19 @@ seismic は今後30年間に震度5弱/5強/6弱/6強以上となる確率（250
 （現在はごく一部）、表示されない避難所が同行不可とは限りません。
 各避難所の可否は不明なものが大半で、その場合は「不明」と表示します。
 最新の可否は各市町村にご確認ください。
+
+shelters の --geojson は検索結果（--limit / --radius で絞った分）を
+RFC 7946 GeoJSON FeatureCollection（座標は [経度, 緯度]）で標準出力へ
+出します。指定単位ごとに1 Featureで、各Featureに施設名・住所・指定種別・
+災害種別・条件原文・出典（加工明記を含む）・取得日・鮮度・免責を保持します。
+ペット同行属性・距離・検索起点（利用者座標・入力住所・geocode結果）は
+含みません（ペット属性がないことは不明・不可を意味しません）。
+--pet / --json / --quiet とは併用できません。--address は入力住所を
+CSISへ直接送信し、GeoJSONには出典と精度の注意を付けます（候補や座標は含めません）。
+エラー時は入力値を含まないエラーResultをJSONで出します。終了コードで
+成否を判定してください。
+外部共有前に、施設座標の並びから検索起点が推定され得ることと、
+形式変換で出典・免責が失われ得ることにご注意ください。
 
 warnings / watch の --area は、気象庁の集約通報に載っている予報区名
 （部分一致）または地域コード（前方一致）で指定してください。一致する
@@ -700,7 +716,7 @@ watch（継続的な通知中継）と update-data（データ更新の実行）
 }
 
 type ResolvedCoords =
-  | { lat: number; lon: number; geocode?: unknown }
+  | { lat: number; lon: number; geocode?: unknown; geocodingSource?: SourceInfo }
   | { error: string; code: number; jsonPayload?: unknown };
 
 /** Machine-readable usage error, same shape as an error Result. */
@@ -722,14 +738,15 @@ function printJson(value: unknown): void {
  * --address uses the CSIS Simple Geocoding experiment directly (see core
  * geocode.ts). A coordinate is used only when core's selection is
  * unambiguous (exact / normalized-match / single candidate) and the
- * matched title is always printed; ambiguous candidates are listed
- * and the command exits asking for a more specific address instead
- * of silently picking the first hit.
+ * matched title is printed in ordinary modes. Ambiguous candidates
+ * are never selected. Shareable GeoJSON mode never emits the query,
+ * candidate details or raw coordinate input, even on error.
  */
 async function resolveCoords(
   opts: Map<string, string>,
   json = false,
   quiet = false,
+  shareable = false,
 ): Promise<ResolvedCoords> {
   const address = opts.get("address");
   const hasLatLon = opts.has("lat") || opts.has("lon");
@@ -743,6 +760,27 @@ async function resolveCoords(
       return { error, code: 2, jsonPayload: jsonUsageError(error) };
     }
     const res = await geocodeAddress(address);
+    if (shareable) {
+      // Keep the required attribution without relaying candidate
+      // details, source URLs with queries, or upstream error text.
+      const source = res.source && {
+        name: "CSISシンプルジオコーディング実験を利用（東京大学空間情報科学研究センター）",
+        url: "https://geocode.csis.u-tokyo.ac.jp/",
+        retrievedAt: res.source.retrievedAt,
+      };
+      if (!res.ok) {
+        const error = res.error.kind === "not-found"
+          ? "住所の候補が見つかりません。住所を確認するか、緯度・経度を指定してください。"
+          : "住所を照会できません。時間を置くか、緯度・経度を指定してください。";
+        return { error, code: 1, jsonPayload: err(res.error.kind, error, source) };
+      }
+      if (res.data.selection.kind === "ambiguous") {
+        const error = "住所の候補を一意に決められません。都道府県から詳しく指定するか、緯度・経度を指定してください。";
+        return { error, code: 2, jsonPayload: err("invalid-input", error, source, "ambiguous-address") };
+      }
+      const { lat, lon } = res.data.selection.candidate;
+      return { lat, lon, geocodingSource: source };
+    }
     if (!res.ok) {
       return { error: formatResultError(res, quiet), code: 1, jsonPayload: res };
     }
@@ -793,11 +831,15 @@ async function resolveCoords(
     return { error, code: 2, jsonPayload: jsonUsageError(error) };
   }
   const lat = numOpt(opts, "lat", { min: -90, max: 90 });
-  if (!lat.ok)
-    return { error: lat.error, code: 2, jsonPayload: jsonUsageError(lat.error) };
+  if (!lat.ok) {
+    const error = shareable ? "--lat には -90〜90 の緯度を指定してください" : lat.error;
+    return { error, code: 2, jsonPayload: jsonUsageError(error) };
+  }
   const lon = numOpt(opts, "lon", { min: -180, max: 180 });
-  if (!lon.ok)
-    return { error: lon.error, code: 2, jsonPayload: jsonUsageError(lon.error) };
+  if (!lon.ok) {
+    const error = shareable ? "--lon には -180〜180 の経度を指定してください" : lon.error;
+    return { error, code: 2, jsonPayload: jsonUsageError(error) };
+  }
   return { lat: lat.value as number, lon: lon.value as number };
 }
 
@@ -1125,15 +1167,26 @@ export async function main(
   // rejects a following "--..." token as a missing value.
   const jsonRequested =
     json || argv.some((a) => a === "--json" || a.startsWith("--json="));
+  const geojsonRequested =
+    opts.has("geojson") ||
+    argv.some((a) => a === "--geojson" || a.startsWith("--geojson="));
   // Usage errors in --json mode are JSON on stdout too, so a script
   // never has to parse human text; the exit code still says 2.
-  const usageError = (message: string): number => {
-    if (jsonRequested) printJson(jsonUsageError(message));
+  const usageError = (message: string, shareableMessage?: string): number => {
+    if (geojsonRequested) {
+      printJson(jsonUsageError(
+        shareableMessage ?? "--geojson の指定が正しくありません。--help で使い方を確認してください",
+      ));
+    } else if (jsonRequested) printJson(jsonUsageError(message));
     else console.error(message);
     return 2;
   };
+  // Use only fixed strings with this helper.
+  const geojsonUsageError = (message: string): number => usageError(message, message);
   const coordsError = (coords: { error: string; code: number; jsonPayload?: unknown }): number => {
-    if (json && coords.jsonPayload !== undefined) printJson(coords.jsonPayload);
+    if ((json || opts.has("geojson")) && coords.jsonPayload !== undefined) {
+      printJson(coords.jsonPayload);
+    }
     else console.error(coords.error);
     return coords.code;
   };
@@ -1151,34 +1204,72 @@ export async function main(
   }
 
   if (cmd === "shelters") {
+    const geojson = opts.has("geojson");
+    if (geojson && json) {
+      return geojsonUsageError("--geojson と --json は併用できません");
+    }
+    if (geojson && quiet) {
+      return geojsonUsageError(
+        "--geojson では --quiet は使えません（GeoJSON内の免責は省略・短縮しません）",
+      );
+    }
+    if (geojson && opts.has("pet")) {
+      return geojsonUsageError(
+        "--geojson と --pet は併用できません（ペット同行属性の再共有条件が未確認のため出力・選別しません）",
+      );
+    }
     const rawType = opts.get("type");
     const type = rawType === undefined ? undefined : parseDisasterType(rawType);
     if (rawType !== undefined && type === undefined) {
       return usageError(
         `不明な災害種別: ${rawType} (${DISASTER_TYPES.join(" | ")} / ${DISASTER_TYPE_NAMES_JA})`,
+        "--type の災害種別が正しくありません",
       );
     }
     const limit = numOpt(opts, "limit", { integer: true, min: 1 });
     if (!limit.ok) {
-      return usageError(limit.error);
+      return usageError(limit.error, "--limit には正の整数を指定してください");
     }
     const radius = numOpt(opts, "radius", { min: 0, exclusiveMin: true });
     if (!radius.ok) {
-      return usageError(radius.error);
+      return usageError(radius.error, "--radius には正の数を指定してください");
     }
-    const coords = await resolveCoords(opts, json, quiet);
+    const coords = await resolveCoords(opts, json, quiet, geojson);
     if ("error" in coords) {
       return coordsError(coords);
     }
     const { lat, lon } = coords;
+    const search = { lat, lon, disasterType: type, limit: limit.value, radiusKm: radius.value };
+    if (geojson) {
+      const geo = searchSheltersGeoJson(search);
+      const geocodingSource = coords.geocodingSource;
+      if (!geo.ok) {
+        printJson({ ...geo, ...(geocodingSource ? { geocodingSource } : {}) });
+        return 1;
+      }
+      if (geocodingSource) {
+        const attribution = {
+          geocodingSource,
+          geocodingCaution:
+            "住所照会の座標は入力地点とずれる場合があります。起点を正確に指定するには緯度・経度を入力してください。",
+        };
+        printJson({
+          ...geo.data,
+          features: geo.data.features.map((feature) => ({
+            ...feature,
+            properties: { ...feature.properties, ...attribution },
+          })),
+          safetyKitJp: { ...geo.data.safetyKitJp, ...attribution },
+        });
+      } else {
+        printJson(geo.data);
+      }
+      return 0;
+    }
     const petOnly = opts.has("pet");
     const res = searchShelters({
-      lat,
-      lon,
-      disasterType: type,
+      ...search,
       petAccompanied: petOnly ? true : undefined,
-      limit: limit.value,
-      radiusKm: radius.value,
     });
     if (json) {
       if (!res.ok) return emitJsonResult(res, coords);
