@@ -51,6 +51,16 @@ const tsunami = searchShelters({
 返ります。指定避難所は災害種別ごとに指定されていないため除外されます
 （通常の避難所が津波等に対して安全とは限らないためです）。
 
+## GeoJSON出力（`shelterSearchResultToGeoJson`）
+
+同梱データの検索Resultを RFC 7946 GeoJSON FeatureCollection へ変換します
+（座標は `[経度, 緯度]`、指定単位ごとに1 Feature）。各Featureの
+`properties` に施設名・住所・指定種別・災害種別・条件原文・出典
+（加工明記を含む）・取得日・鮮度・免責を保持します。ペット同行属性・
+距離・検索起点は含みません（ペット属性がないことは不明・不可を
+意味しません）。manifestのない注入データのResultや不正座標は
+推測・補正せずエラーになります。エラーResultは変換せずそのまま返します。
+
 ## ペット同行可否（`petAccompanied`）
 
 各結果には `pet`（`status`: `allowed` / `not-allowed` / `unknown`、

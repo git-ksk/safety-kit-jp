@@ -4466,3 +4466,24 @@ test("final IDAT padding on every requested tile preserves CLI success (Q-05 sli
   assert.deepEqual(out, parseJsonRun(control));
   assertIdatTrailingControls(control.tileResponses, human.tileResponses, json.tileResponses);
 });
+
+
+test("shelters --geojson emits a FeatureCollection without pet/distance", () => {
+  const r = run(["shelters", ...YOKOHAMA, "--limit", "2", "--geojson"]);
+  assert.equal(r.status, 0, r.stderr);
+  const geo = JSON.parse(r.stdout);
+  assert.equal(geo.type, "FeatureCollection");
+  assert.equal(geo.features.length, 2);
+  const [lon, lat] = geo.features[0].geometry.coordinates;
+  assert.ok(lon > 139 && lon < 140 && lat > 35 && lat < 36, `${lon},${lat}`);
+  assert.match(geo.features[0].properties.source.attribution, /国土地理院/);
+  assert.match(geo.features[0].properties.disclaimer, /代替ではありません/);
+  assert.ok(!r.stdout.includes("distanceKm") && !r.stdout.includes('"pet"'));
+  const empty = run(["shelters", ...YOKOHAMA, "--radius", "0.001", "--geojson"]);
+  assert.equal(empty.status, 0, empty.stderr);
+  assert.deepEqual(JSON.parse(empty.stdout).features, []);
+  for (const extra of [["--pet"], ["--json"], ["--quiet"]]) {
+    const bad = run(["shelters", ...YOKOHAMA, "--geojson", ...extra]);
+    assert.equal(bad.status, 2, extra.join(" "));
+  }
+});

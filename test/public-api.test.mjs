@@ -193,6 +193,7 @@ const SURFACE = {
       "searchShelters",
       "shelterDataFreshness",
       "shelterDataUpdateCheck",
+      "shelterSearchResultToGeoJson",
     ],
     types: [
       "PetAccompaniment",
@@ -203,6 +204,8 @@ const SURFACE = {
       "ShelterConditions",
       "ShelterDataFreshness",
       "ShelterDataUpdateCheck",
+      "ShelterGeoJsonFeature",
+      "ShelterGeoJsonFeatureCollection",
       "ShelterHit",
       "ShelterSearchData",
       "SourceInfo",

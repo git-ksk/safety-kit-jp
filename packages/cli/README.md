@@ -103,6 +103,8 @@ safety-kit-jp seismic --address 神奈川県横浜市西区高島2丁目
 # ため --json と併用不可（黙って無視せずエラー）。watch / update-data
 # には --json なし）
 safety-kit-jp shelters --lat 35.4657 --lon 139.6223 --limit 5 --json
+# GeoJSON（RFC 7946、[経度, 緯度]。ペット属性・距離・検索起点は含まない。--pet/--json/--quiet と併用不可）
+safety-kit-jp shelters --lat 35.4657 --lon 139.6223 --limit 5 --geojson
 safety-kit-jp warnings --area 神奈川 --json
 
 # 免責文の短縮表示（照会系8サブコマンド共通。一般免責文だけを短縮し、

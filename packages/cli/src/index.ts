@@ -54,6 +54,7 @@ import {
 import {
   searchShelters,
   shelterDataFreshness,
+  shelterSearchResultToGeoJson,
 } from "@safety-kit-jp/shelters";
 import {
   dataUpdateCheck,
@@ -217,12 +218,13 @@ const BOOLEAN_FLAGS = new Set([
   "stdout",
   "include-landslide",
   "json",
+  "geojson",
   "quiet",
 ]);
 
 /** Flags accepted by each subcommand; anything else is rejected. */
 const COMMAND_FLAGS: Record<string, readonly string[]> = {
-  shelters: ["lat", "lon", "address", "type", "pet", "limit", "radius", "json", "quiet"],
+  shelters: ["lat", "lon", "address", "type", "pet", "limit", "radius", "json", "geojson", "quiet"],
   warnings: ["area", "municipality", "limit", "lang", "json", "quiet"],
   quakes: ["min-scale", "limit", "json", "quiet"],
   tsunami: ["area", "limit", "json", "quiet"],
@@ -471,7 +473,7 @@ function usage(): void {
   console.log(`safety-kit-jp — 日本の防災データ基盤 (offline-first)
 
 使い方:
-  safety-kit-jp shelters (--lat <緯度> --lon <経度> | --address <住所>) [--type <災害種別>] [--pet] [--limit <件数>] [--radius <km>] [--json] [--quiet]
+  safety-kit-jp shelters (--lat <緯度> --lon <経度> | --address <住所>) [--type <災害種別>] [--pet] [--limit <件数>] [--radius <km>] [--json | --geojson] [--quiet]
   safety-kit-jp warnings [--area <地域名またはコード>] [--municipality <市町村名またはコード>] [--limit <件数>] [--lang ja|easy|en] [--json] [--quiet]
   safety-kit-jp quakes [--min-scale <震度>] [--limit <件数>] [--json] [--quiet]
   safety-kit-jp tsunami [--area <津波予報区名またはコード>] [--limit <件数>] [--json] [--quiet]
@@ -534,6 +536,17 @@ seismic は今後30年間に震度5弱/5強/6弱/6強以上となる確率（250
 （現在はごく一部）、表示されない避難所が同行不可とは限りません。
 各避難所の可否は不明なものが大半で、その場合は「不明」と表示します。
 最新の可否は各市町村にご確認ください。
+
+shelters の --geojson は検索結果（--limit / --radius で絞った分）を
+RFC 7946 GeoJSON FeatureCollection（座標は [経度, 緯度]）で標準出力へ
+出します。指定単位ごとに1 Featureで、各Featureに施設名・住所・指定種別・
+災害種別・条件原文・出典（加工明記を含む）・取得日・鮮度・免責を保持します。
+ペット同行属性・距離・検索起点（利用者座標・入力住所・geocode結果）は
+含みません（ペット属性がないことは不明・不可を意味しません）。
+--pet / --json / --quiet とは併用できません。エラー時はGeoJSONではなく
+エラーResultをJSONで出し、終了コードで成否を判定してください。
+外部共有前に、施設座標の並びから検索起点が推定され得ることと、
+形式変換で出典・免責が失われ得ることにご注意ください。
 
 warnings / watch の --area は、気象庁の集約通報に載っている予報区名
 （部分一致）または地域コード（前方一致）で指定してください。一致する
@@ -1125,15 +1138,20 @@ export async function main(
   // rejects a following "--..." token as a missing value.
   const jsonRequested =
     json || argv.some((a) => a === "--json" || a.startsWith("--json="));
+  const geojsonRequested =
+    opts.has("geojson") ||
+    argv.some((a) => a === "--geojson" || a.startsWith("--geojson="));
   // Usage errors in --json mode are JSON on stdout too, so a script
   // never has to parse human text; the exit code still says 2.
   const usageError = (message: string): number => {
-    if (jsonRequested) printJson(jsonUsageError(message));
+    if (jsonRequested || geojsonRequested) printJson(jsonUsageError(message));
     else console.error(message);
     return 2;
   };
   const coordsError = (coords: { error: string; code: number; jsonPayload?: unknown }): number => {
-    if (json && coords.jsonPayload !== undefined) printJson(coords.jsonPayload);
+    if ((json || opts.has("geojson")) && coords.jsonPayload !== undefined) {
+      printJson(coords.jsonPayload);
+    }
     else console.error(coords.error);
     return coords.code;
   };
@@ -1151,6 +1169,20 @@ export async function main(
   }
 
   if (cmd === "shelters") {
+    const geojson = opts.has("geojson");
+    if (geojson && json) {
+      return usageError("--geojson と --json は併用できません");
+    }
+    if (geojson && quiet) {
+      return usageError(
+        "--geojson では --quiet は使えません（GeoJSON内の免責は省略・短縮しません）",
+      );
+    }
+    if (geojson && opts.has("pet")) {
+      return usageError(
+        "--geojson と --pet は併用できません（ペット同行属性の再共有条件が未確認のため出力・選別しません）",
+      );
+    }
     const rawType = opts.get("type");
     const type = rawType === undefined ? undefined : parseDisasterType(rawType);
     if (rawType !== undefined && type === undefined) {
@@ -1166,7 +1198,9 @@ export async function main(
     if (!radius.ok) {
       return usageError(radius.error);
     }
-    const coords = await resolveCoords(opts, json, quiet);
+    // GeoJSON mode suppresses the human geocode lines like --json;
+    // the geocode Result itself is never emitted (search origin).
+    const coords = await resolveCoords(opts, json || geojson, quiet);
     if ("error" in coords) {
       return coordsError(coords);
     }
@@ -1207,6 +1241,15 @@ export async function main(
         dataFreshness: shelterDataFreshness(res.data.manifest),
         dataUpdateCheck: updateCheck,
       });
+      return 0;
+    }
+    if (geojson) {
+      const geo = shelterSearchResultToGeoJson(res);
+      if (!geo.ok) {
+        printJson(geo);
+        return 1;
+      }
+      printJson(geo.data);
       return 0;
     }
     if (!res.ok) return failResult(res, false, quiet);

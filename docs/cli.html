@@ -17,7 +17,7 @@
 <pre><code>npm install &amp;&amp; npm run build
 node packages/cli/dist/cli.js --help</code></pre>
 <table><tr><th>サブコマンド</th><th>使い方</th><th>通信</th></tr>
-<tr><td><code>shelters</code></td><td><code>(--lat &lt;緯度&gt; --lon &lt;経度&gt; | --address &lt;住所&gt;) [--type &lt;災害種別&gt;] [--pet] [--limit &lt;件数&gt;] [--radius &lt;km&gt;] [--json] [--quiet]</code></td><td>座標指定時は不要</td></tr>
+<tr><td><code>shelters</code></td><td><code>(--lat &lt;緯度&gt; --lon &lt;経度&gt; | --address &lt;住所&gt;) [--type &lt;災害種別&gt;] [--pet] [--limit &lt;件数&gt;] [--radius &lt;km&gt;] [--json | --geojson] [--quiet]</code></td><td>座標指定時は不要</td></tr>
 <tr><td><code>warnings</code></td><td><code>[--area &lt;地域名またはコード&gt;] [--municipality &lt;市町村名またはコード&gt;] [--limit &lt;件数&gt;] [--lang ja|easy|en] [--json] [--quiet]</code></td><td>要</td></tr>
 <tr><td><code>quakes</code></td><td><code>[--min-scale &lt;震度&gt;] [--limit &lt;件数&gt;] [--json] [--quiet]</code></td><td>要</td></tr>
 <tr><td><code>tsunami</code></td><td><code>[--area &lt;津波予報区名またはコード&gt;] [--limit &lt;件数&gt;] [--json] [--quiet]</code> 津波警報・注意報・予報（VTSE41/VTSE42）。<code>--area</code> は予報区名の完全一致・前方一致／コード完全一致（複数一致はエラー）。全体の状態と絞り込み後の状態、フィード確認範囲を常時表示し、電文なし・取消・区分不明・期限切れ・鮮度注意を「警報なし」と表示しない</td><td>要</td></tr>
