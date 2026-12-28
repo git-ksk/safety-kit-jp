@@ -375,12 +375,19 @@ test("shelters qualifies a persisted check as belonging to the bundled version",
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(here, "../../data/data/manifest.json");
   const preload = join(dir, "manifest.mjs");
-  const updateCheck = {
-    status: "succeeded", attemptedAt: "2026-12-14T22:00:00.000Z",
-    checkedAt: "2026-12-15T01:00:02.000Z", changed: true,
-  };
   const fixture = join(dir, "manifest.json");
   const originalManifest = JSON.parse(readFileSync(path, "utf8"));
+  // Derive the check record from the bundled generation: the weekly
+  // data update moves retrievedAt, and a changed=true record only
+  // qualifies when attemptedAt <= retrievedAt <= checkedAt, so fixed
+  // calendar dates would turn unknown after the next data update.
+  const retrievedMs = Date.parse(originalManifest.retrievedAt);
+  assert.ok(Number.isFinite(retrievedMs));
+  const updateCheck = {
+    status: "succeeded",
+    attemptedAt: new Date(retrievedMs - 60_000).toISOString(),
+    checkedAt: new Date(retrievedMs).toISOString(), changed: true,
+  };
   writeFileSync(fixture, JSON.stringify({ ...originalManifest, updateCheck }));
   writeFileSync(preload, [
     'import fs from "node:fs";',
@@ -394,7 +401,7 @@ test("shelters qualifies a persisted check as belonging to the bundled version",
   const args = ["shelters", ...YOKOHAMA, "--limit", "1"];
   const text = run(args, opts);
   assert.equal(text.status, 0, text.stderr);
-  assert.match(text.stdout, /避難所データの更新照合: 同梱版の照合成功: 2026-12-15T01:00:02/);
+  assert.match(text.stdout, new RegExp(`避難所データの更新照合: 同梱版の照合成功: ${updateCheck.checkedAt.slice(0, 19)}`));
   assert.match(text.stdout, /以降の照合結果は同梱版からは不明/);
   assert.doesNotMatch(text.stdout, /最終照合成功|最終更新試行/);
   const json = run([...args, "--json"], opts);
