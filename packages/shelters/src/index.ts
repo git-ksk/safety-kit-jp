@@ -94,6 +94,165 @@ export interface ShelterSearchData {
 }
 
 /**
+ * RFC 7946 GeoJSON projection of a bundled-data shelter search.
+ * One Feature per designation (hits sharing a commonId stay separate).
+ * Coordinates are [lon, lat]; the bundled GSI dataset is the same data
+ * GSI itself distributes as GeoJSON tiles, i.e. WGS84-compatible.
+ * Pet-accompaniment attributes, distanceKm and any search origin are
+ * deliberately omitted: pet reuse terms are not confirmed for most
+ * records (absence must not read as unknown/not-allowed), and distance
+ * plus facility coordinates could reveal the search origin.
+ */
+export interface ShelterGeoJsonFeature {
+  type: "Feature";
+  geometry: { type: "Point"; coordinates: [number, number] };
+  properties: {
+    name: string;
+    address: string;
+    prefecture: string;
+    municipality: string;
+    commonId: string;
+    kind: ShelterRecord["kind"];
+    kindLabel: string;
+    disasterTypes: DisasterType[];
+    conditions: ShelterConditions;
+    source: {
+      name: string;
+      url: string;
+      retrievedAt: string;
+      attribution: string;
+      licenseNote: string;
+    };
+    dataFreshness: ShelterDataFreshness;
+    dataUpdateCheck: ShelterDataUpdateCheck;
+    processing: string;
+    disclaimer: string;
+  };
+}
+
+export interface ShelterGeoJsonFeatureCollection {
+  type: "FeatureCollection";
+  features: ShelterGeoJsonFeature[];
+  /** Foreign member (RFC 7946 §6.1); per-Feature properties repeat it. */
+  safetyKitJp: {
+    coordinateOrder: "[lon, lat] (WGS84, RFC 7946)";
+    source: ShelterGeoJsonFeature["properties"]["source"];
+    dataFreshness: ShelterDataFreshness;
+    dataUpdateCheck: ShelterDataUpdateCheck;
+    processing: string;
+    disclaimer: string;
+    notes: string[];
+  };
+}
+
+const GEOJSON_PROCESSING =
+  "safety-kit-jp が加工して作成（検索結果のGeoJSON変換。ペット同行属性・距離・検索起点は含みません）";
+const GEOJSON_NOTES = [
+  "ペット同行属性は出力対象外です。属性がないことは同行可否が不明・不可であることを意味しません。",
+  "距離と検索起点（利用者座標・入力住所・geocode結果）は含みません。施設座標の並びから検索起点が推定される場合があるため、外部共有前にご確認ください。",
+  "形式変換や外部共有で properties の出典・免責が失われる場合があります。出典（加工明記を含む）と取得日、免責を併せて保持してください。",
+  "指定・開設・受入を保証しません。最新の指定状況は各市町村にご確認ください。",
+];
+
+export function shelterSearchResultToGeoJson(
+  result: Result<ShelterSearchData>,
+  now: Date = new Date(),
+): Result<ShelterGeoJsonFeatureCollection> {
+  if (!result || typeof result !== "object") {
+    return err("invalid-input", "GeoJSON変換には検索Resultが必要です");
+  }
+  if (!result.ok) return result;
+  const manifest = result.data?.manifest;
+  if (!manifest) {
+    return err(
+      "invalid-input",
+      "GeoJSON出力は出典・座標基準を確認した同梱データの検索結果に限ります（manifestなし・注入データは対象外）",
+    );
+  }
+  const src = manifest.source;
+  const text = (v: unknown): v is string =>
+    typeof v === "string" && v.trim().length > 0;
+  if (
+    !src || !text(src.name) || !text(src.publicPageUrl) ||
+    !/^https?:\/\//.test(src.publicPageUrl) || !text(src.attribution) ||
+    !text(src.licenseNote) || !text(manifest.retrievedAt) ||
+    !text(result.disclaimer) || !Array.isArray(result.data.hits) ||
+    result.source?.name !== src.name ||
+    result.source?.url !== src.publicPageUrl ||
+    result.source?.retrievedAt !== manifest.retrievedAt
+  ) {
+    return err(
+      "invalid-input",
+      "GeoJSON出力に必要な出典・取得日・免責が同梱manifestと一致しません",
+    );
+  }
+  const source = {
+    name: src.name,
+    url: src.publicPageUrl,
+    retrievedAt: manifest.retrievedAt,
+    attribution: src.attribution,
+    licenseNote: src.licenseNote,
+  };
+  const freshness = shelterDataFreshness(manifest, now);
+  const updateCheck = shelterDataUpdateCheck(manifest, now);
+  const features: ShelterGeoJsonFeature[] = [];
+  for (const hit of result.data.hits) {
+    if (
+      !hit || (hit.kind !== "emergency" && hit.kind !== "shelter") ||
+      !text(hit.name) || typeof hit.address !== "string" ||
+      !text(hit.prefecture) || !text(hit.municipality) ||
+      !text(hit.commonId) || !Array.isArray(hit.disasterTypes) ||
+      hit.disasterTypes.some(
+        (t) => !(DISASTER_TYPES as readonly string[]).includes(t),
+      ) ||
+      !Number.isFinite(hit.lat) || hit.lat < -90 || hit.lat > 90 ||
+      !Number.isFinite(hit.lon) || hit.lon < -180 || hit.lon > 180
+    ) {
+      return err(
+        "invalid-input",
+        "GeoJSON出力できない避難場所レコード（座標・指定種別等が不正）を含みます。推測や補正は行いません",
+      );
+    }
+    features.push({
+      type: "Feature",
+      geometry: { type: "Point", coordinates: [hit.lon, hit.lat] },
+      properties: {
+        name: hit.name,
+        address: hit.address,
+        prefecture: hit.prefecture,
+        municipality: hit.municipality,
+        commonId: hit.commonId,
+        kind: hit.kind,
+        kindLabel: hit.kind === "emergency" ? "指定緊急避難場所" : "指定避難所",
+        disasterTypes: [...hit.disasterTypes],
+        conditions: resolveShelterConditions(hit),
+        source: { ...source },
+        dataFreshness: freshness,
+        dataUpdateCheck: updateCheck,
+        processing: GEOJSON_PROCESSING,
+        disclaimer: result.disclaimer,
+      },
+    });
+  }
+  return ok(
+    {
+      type: "FeatureCollection",
+      features,
+      safetyKitJp: {
+        coordinateOrder: "[lon, lat] (WGS84, RFC 7946)",
+        source,
+        dataFreshness: freshness,
+        dataUpdateCheck: updateCheck,
+        processing: GEOJSON_PROCESSING,
+        disclaimer: result.disclaimer,
+        notes: [...GEOJSON_NOTES],
+      },
+    },
+    result.source,
+  );
+}
+
+/**
  * Freshness projection of the bundled dataset for machine-readable
  * surfaces (CLI JSON / MCP), where the human stale warning does not
  * reach. Unknown is explicit (stale: null), never encoded as fresh:
