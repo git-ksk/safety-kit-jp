@@ -1261,3 +1261,45 @@ test("offline vector store: display parts fail independently, state stays", asyn
   assert.equal(stale.pinsReason, "stale");
   assert.equal(stale.renderPlanReason, "stale");
 });
+
+test("offline vector store: display verdict clears after delete read-back", async () => {
+  // Slice 25 (synthetic checklist item 1): after a successful
+  // delete, the read-back display verdict must lose the
+  // candidate state, pins, and render plan together and fall
+  // back to the schematic/list guidance. The delete
+  // acknowledgement alone is never the success signal: an
+  // adapter that resolves deleteSaved but keeps the bundle
+  // must still read back as a candidate, so callers judging
+  // by read-back cannot report a false "deleted".
+  const data = fixture(), store = fakeStore();
+  await save(store, data);
+  const before = await describeDisplay(store, data);
+  assert.equal(before.state, "candidate");
+  assert.deepEqual(before.pins.map(pin => pin.id), ["inside"]);
+  assert.notEqual(before.renderPlan, null);
+
+  assert.equal(await deleteOfflineVectorBundle(store), true);
+  const after = await describeDisplay(store, data);
+  assert.equal(after.state, "unavailable");
+  assert.equal(after.reason, "no-saved-bundle");
+  assert.equal(after.inventoryVerified, false);
+  assert.equal(after.renderingVerified, false);
+  assert.deepEqual(after.pins, []);
+  assert.equal(after.pinCount, 0);
+  assert.equal(after.outsideCount, 0);
+  assert.equal(after.pinsReason, "no-saved-bundle");
+  assert.equal(after.renderPlan, null);
+  assert.equal(after.renderPlanReason, "no-saved-bundle");
+  assert.match(after.label, /模式図・一覧も併用/);
+
+  // Counterexample: delete resolves but the bundle remains.
+  // Read-back must expose that instead of a cleared display.
+  const lying = fakeStore();
+  lying.deleteSaved = async () => {};
+  await save(lying, data);
+  assert.equal(await deleteOfflineVectorBundle(lying), true);
+  const stillThere = await describeDisplay(lying, data);
+  assert.equal(stillThere.state, "candidate");
+  assert.deepEqual(stillThere.pins.map(pin => pin.id), ["inside"]);
+  assert.notEqual(stillThere.renderPlan, null);
+});
