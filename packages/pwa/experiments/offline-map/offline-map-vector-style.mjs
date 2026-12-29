@@ -23,7 +23,9 @@
  * required. This checks text only, not attribution links,
  * actual display or license compliance. This does not prove
  * that tiles decode, that glyphs cover every
- * Japanese codepoint, that anything renders offline, or that
+ * Japanese codepoint, that icon names layers request exist in
+ * the sprite (slice 16 checks that against the index), that
+ * anything renders offline, or that
  * resources were fetched or stored; inventoryVerified and
  * renderingVerified therefore remain false. Real acquisition,
  * persistent-storage acceptance, and publication each need
@@ -69,6 +71,7 @@ function result(fields) {
     symbolLayerCount: null, japaneseLabelLayerCount: null,
     glyphPrefix: null, japaneseFontstacks: null, spriteId: null,
     unhandledJapaneseLabelLayerCount: null,
+    iconReferences: null, unhandledIconReferenceCount: null,
     totalBytes: null,
     ...fields,
   });
@@ -280,6 +283,8 @@ export async function verifyOfflineVectorStyle(plan, entries, session, blobs) {
     let japaneseLabelLayerCount = 0;
     let unhandledJapaneseLabelLayerCount = 0;
     const japaneseFontstacks = new Set();
+    const iconReferences = new Set();
+    let unhandledIconReferenceCount = 0;
     for (const layer of style.layers) {
       if (!isPlainObject(layer) || typeof layer.id !== "string" ||
           layer.id.length < 1 || layerIds.has(layer.id) ||
@@ -288,6 +293,23 @@ export async function verifyOfflineVectorStyle(plan, entries, session, blobs) {
           sourceCount: sourceNames.length, layerCount: style.layers.length });
       }
       layerIds.add(layer.id);
+      if (isPlainObject(layer.layout) &&
+          Object.hasOwn(layer.layout, "icon-image")) {
+        const icon = layer.layout["icon-image"];
+        // The empty string is the style-spec default meaning
+        // "no icon", so it is not a reference. Only a static
+        // literal name can be resolved against a sprite index
+        // here; templates and expressions stay unhandled so a
+        // later gate fails closed instead of guessing names.
+        if (icon === "") {
+          // no icon requested
+        } else if (typeof icon === "string" && icon.length <= 128 &&
+            !/[{}\u0000-\u001f\u007f-\u009f]/.test(icon)) {
+          iconReferences.add(icon);
+        } else {
+          unhandledIconReferenceCount += 1;
+        }
+      }
       if (layer.type !== "background" &&
           (typeof layer.source !== "string" ||
            !Object.hasOwn(style.sources, layer.source))) {
@@ -325,6 +347,8 @@ export async function verifyOfflineVectorStyle(plan, entries, session, blobs) {
       glyphPrefix,
       spriteId: style.sprite,
       japaneseFontstacks: Object.freeze([...japaneseFontstacks].sort()),
+      iconReferences: Object.freeze([...iconReferences].sort()),
+      unhandledIconReferenceCount,
     };
     if (japaneseLabelLayerCount < 1) {
       return result({ ...base, ...counts, reason: "missing-japanese-label" });
