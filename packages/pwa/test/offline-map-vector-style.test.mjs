@@ -33,7 +33,9 @@ const syntheticStyle = () => ({
 });
 
 // Deterministic synthetic resources; no real map resource is used.
-const fixture = (style = syntheticStyle()) => {
+const fixture = (style = syntheticStyle(), {
+  spriteId = "sprite:synthetic", glyphId = "glyph:synthetic/Noto Sans JP/0-255",
+} = {}) => {
   const blobs = [
     ...plan.tiles.map((tile, i) => ({
       kind: "tile", id: `${tile.z}/${tile.x}/${tile.y}`,
@@ -41,8 +43,8 @@ const fixture = (style = syntheticStyle()) => {
     })),
     { kind: "style", id: "style:synthetic",
       bytes: encoder.encode(JSON.stringify(style)) },
-    { kind: "sprite", id: "sprite:synthetic", bytes: payload(202, 128) },
-    { kind: "glyph", id: "glyph:synthetic/Noto Sans JP/0-255",
+    { kind: "sprite", id: spriteId, bytes: payload(202, 128) },
+    { kind: "glyph", id: glyphId,
       bytes: payload(203, 80) },
   ];
   const entries = blobs.map(blob => ({
@@ -171,4 +173,116 @@ test("offline vector style: byte tampering and malformed styles stay unverified"
     duplicateFixture.blobs);
   assert.equal(duplicateResult.styleVerified, false);
   assert.equal(duplicateResult.reason, "invalid-style-layer");
+});
+
+test("offline vector style: matching external ledger ids are not local references", async () => {
+  for (const spriteId of ["https://example.invalid/sprite", "/assets/sprite",
+    "//example.invalid/sprite", "assets/sprite", "sprite:../sprite"]) {
+    const style = syntheticStyle();
+    style.sprite = spriteId;
+    const { blobs, entries, session } = fixture(style, { spriteId });
+    const result = await verifyOfflineVectorStyle(plan, entries, session, blobs);
+    assert.equal(result.bytesVerified, true, spriteId);
+    assert.equal(result.styleVerified, false, spriteId);
+  }
+  for (const prefix of ["https://example.invalid/fonts/", "/fonts/",
+    "fonts/", "glyph:/", "glyph:../fonts/"]) {
+    const style = syntheticStyle();
+    style.glyphs = prefix + "{fontstack}/{range}";
+    const { blobs, entries, session } = fixture(style,
+      { glyphId: prefix + "Noto Sans JP/0-255" });
+    const result = await verifyOfflineVectorStyle(plan, entries, session, blobs);
+    assert.equal(result.bytesVerified, true, prefix);
+    assert.equal(result.styleVerified, false, prefix);
+  }
+});
+
+test("offline vector style: literal or substring Japanese names do not count", async () => {
+  for (const field of ["name:ja", "not-name:ja", "literal {name:ja}",
+    ["literal", "name:ja"], ["get", "other-name:ja"],
+    ["get", "name:ja", ["literal", {}]], ["coalesce", ["get", "name:ja"]]]) {
+    const style = syntheticStyle();
+    style.layers[2].layout["text-field"] = field;
+    const { blobs, entries, session } = fixture(style);
+    const result = await verifyOfflineVectorStyle(plan, entries, session, blobs);
+    assert.equal(result.bytesVerified, true);
+    assert.equal(result.styleVerified, false);
+    assert.equal(result.reason, "missing-japanese-label");
+  }
+});
+
+test("offline vector style: Japanese layer must have its own exact fontstack", async () => {
+  const style = syntheticStyle();
+  style.layers[2].layout["text-font"] = ["Other Font"];
+  style.layers.push({
+    id: "english-labels", type: "symbol", source: "synthetic",
+    layout: { "text-field": ["get", "name:en"], "text-font": ["Noto Sans JP"] },
+  });
+  const unrelated = fixture(style);
+  const result = await verifyOfflineVectorStyle(plan, unrelated.entries,
+    unrelated.session, unrelated.blobs);
+  assert.equal(result.bytesVerified, true);
+  assert.equal(result.styleVerified, false);
+  assert.equal(result.reason, "unresolved-reference");
+
+  // A renderer requests the complete comma-joined ordered fontstack.
+  style.layers[2].layout["text-font"] = ["Noto Sans JP", "Fallback"];
+  const incomplete = fixture(style);
+  const missing = await verifyOfflineVectorStyle(plan, incomplete.entries,
+    incomplete.session, incomplete.blobs);
+  assert.equal(missing.styleVerified, false);
+  const complete = fixture(style,
+    { glyphId: "glyph:synthetic/Noto Sans JP,Fallback/0-255" });
+  const verified = await verifyOfflineVectorStyle(plan, complete.entries,
+    complete.session, complete.blobs);
+  assert.equal(verified.styleVerified, true);
+  assert.equal(verified.inventoryVerified, false);
+  assert.equal(verified.renderingVerified, false);
+});
+
+test("offline vector style: parse and digest use the same descriptor snapshot", async () => {
+  const external = syntheticStyle();
+  external.sprite = "https://bad.test";
+  const actual = fixture(external);
+  const benign = fixture();
+  const index = actual.blobs.findIndex(blob => blob.kind === "style");
+  assert.equal(actual.blobs[index].bytes.length, benign.blobs[index].bytes.length);
+  let reads = 0;
+  const deceptive = new Proxy(actual.blobs, {
+    getOwnPropertyDescriptor(target, key) {
+      const d = Reflect.getOwnPropertyDescriptor(target, key);
+      if (key === String(index) && ++reads === 1) {
+        return { ...d, value: benign.blobs[index] };
+      }
+      return d;
+    },
+  });
+  const result = await verifyOfflineVectorStyle(plan, actual.entries,
+    actual.session, deceptive);
+  assert.equal(reads, 1);
+  assert.equal(result.bytesVerified, false);
+  assert.equal(result.styleVerified, false);
+  assert.equal(result.reason, "digest-mismatch");
+});
+
+test("offline vector style: duplicate, extra or mismatched style rejected before copy", async () => {
+  const { blobs, entries, session } = fixture();
+  const style = blobs.find(blob => blob.kind === "style");
+  // A duplicate style with an oversized view must not be copied.
+  const duplicate = [...blobs, { ...style, bytes: new Uint8Array(2_000_001) }];
+  const bad = await verifyOfflineVectorStyle(plan, entries, session, duplicate);
+  assert.equal(bad.styleVerified, false);
+  assert.equal(bad.reason, "invalid-style-count");
+  const wrongId = blobs.map(blob => blob.kind === "style"
+    ? { ...blob, id: "style:other" } : blob);
+  const mismatch = await verifyOfflineVectorStyle(plan, entries, session, wrongId);
+  assert.equal(mismatch.styleVerified, false);
+  assert.equal(mismatch.reason, "invalid-style-blob");
+  const oversized = blobs.map(blob => blob.kind === "style"
+    ? { ...blob, bytes: new Uint8Array(2_000_001) } : blob);
+  const oversizedEntries = oversized.map(blob => ({ kind: blob.kind, id: blob.id,
+    byteCount: blob.bytes.length, sha256: sha256(blob.bytes) }));
+  const cap = await verifyOfflineVectorStyle(plan, oversizedEntries, session, oversized);
+  assert.equal(cap.styleVerified, false);
+  assert.equal(cap.reason, "style-too-large");
 });

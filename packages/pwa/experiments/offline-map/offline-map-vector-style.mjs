@@ -9,11 +9,12 @@
  * reference a renderer would fetch resolves inside the ledger
  * instead of the network: each vector source names exactly the
  * planned tile template "{z}/{x}/{y}" (no TileJSON url), the
- * sprite value equals a sprite ledger id, and the glyphs
- * template "<prefix>{fontstack}/{range}" is backed by at least
- * one glyph ledger entry under that prefix whose fontstack is
- * declared by a symbol layer. At least one symbol layer must
- * label from "name:ja" with a declared text-font, so a style
+ * sprite value equals a local synthetic sprite ledger id, and
+ * the glyphs template "<prefix>{fontstack}/{range}" uses a local
+ * synthetic glyph prefix backed by at least one glyph ledger
+ * entry for the exact fontstack of a Japanese label layer.
+ * At least one symbol layer must label from exactly "{name:ja}"
+ * or ["get", "name:ja"] with a declared text-font, so a style
  * that silently drops Japanese labels does not verify. This
  * does not prove that tiles decode, that glyphs cover every
  * Japanese codepoint, that anything renders offline, or that
@@ -61,71 +62,87 @@ function isPlainObject(value) {
 }
 
 function isExternalReference(value) {
-  return typeof value === "string" &&
-    (/^[a-z][a-z0-9+.-]*:/i.test(value) && !/^(tile|style|sprite|glyph):/.test(value) ||
-     value.startsWith("//"));
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  return (/^[a-z][a-z0-9+.-]*:/i.test(trimmed) &&
+          !/^(tile|style|sprite|glyph):/.test(trimmed)) ||
+    /^[\/\\]/.test(trimmed);
 }
 
-// Bounded synchronous snapshot of ledger ids and the style bytes,
-// taken before the first await so later caller mutation cannot
-// change which references are checked. Malformed shapes snapshot
-// as null and are left for the byte gate to reject.
+// Only these finite synthetic namespaces are supported. A relative
+// or absolute web path is not a local ledger identifier.
+const localSpriteId = /^sprite:[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const localGlyphPrefix = /^glyph:[A-Za-z0-9][A-Za-z0-9._-]*\/$/;
+
+// Take one bounded plain metadata snapshot. Both the byte gate
+// and style interpretation consume these exact records, never
+// re-enumerating caller-owned objects (including descriptor traps).
+function snapshotList(value, keys) {
+  if (!Array.isArray(value)) return null;
+  const count = Object.getOwnPropertyDescriptor(value, "length")?.value;
+  if (!Number.isSafeInteger(count) || count < 0 ||
+      count > OFFLINE_VECTOR_LIMITS.maxEntries ||
+      Reflect.ownKeys(value).length !== count + 1) return null;
+  const snapshot = [];
+  for (let i = 0; i < count; i += 1) {
+    const d = Object.getOwnPropertyDescriptor(value, String(i));
+    snapshot.push(d && d.enumerable && Object.hasOwn(d, "value")
+      ? readPlainRecord(d.value, keys) : null);
+  }
+  return snapshot;
+}
+
 function snapshotInputs(entries, blobs) {
-  const ids = { style: [], sprite: [], glyph: [] };
-  if (Array.isArray(entries)) {
-    const count = Object.getOwnPropertyDescriptor(entries, "length")?.value;
-    if (Number.isSafeInteger(count) && count >= 0 &&
-        count <= OFFLINE_VECTOR_LIMITS.maxEntries &&
-        Reflect.ownKeys(entries).length === count + 1) {
-      for (let i = 0; i < count; i += 1) {
-        const d = Object.getOwnPropertyDescriptor(entries, String(i));
-        const entry = d && d.enumerable && Object.hasOwn(d, "value")
-          ? readPlainRecord(d.value, ENTRY_KEYS) : null;
-        if (entry && Object.hasOwn(ids, entry.kind) &&
-            typeof entry.id === "string") {
-          ids[entry.kind].push(entry.id);
-        }
-      }
-    }
+  const ledger = snapshotList(entries, ENTRY_KEYS);
+  const resources = snapshotList(blobs, BLOB_KEYS);
+  if (!ledger || ledger.some(entry => !entry)) {
+    return { reason: "invalid-entries" };
   }
-  let styleBytes = null;
-  if (Array.isArray(blobs)) {
-    const count = Object.getOwnPropertyDescriptor(blobs, "length")?.value;
-    if (Number.isSafeInteger(count) && count >= 0 &&
-        count <= OFFLINE_VECTOR_LIMITS.maxEntries &&
-        Reflect.ownKeys(blobs).length === count + 1) {
-      for (let i = 0; i < count; i += 1) {
-        const d = Object.getOwnPropertyDescriptor(blobs, String(i));
-        const blob = d && d.enumerable && Object.hasOwn(d, "value")
-          ? readPlainRecord(d.value, BLOB_KEYS) : null;
-        if (!blob || blob.kind !== "style") continue;
-        try {
-          if (typedArrayName.call(blob.bytes) !== "Uint8Array") continue;
-          arrayBufferLength.call(typedArrayBuffer.call(blob.bytes));
-          const byteLength = typedArrayLength.call(blob.bytes);
-          if (byteLength < 1 ||
-              byteLength > OFFLINE_VECTOR_STYLE_LIMITS.maxStyleBytes) {
-            return { ids, styleBytes: null, styleTooLarge: true };
-          }
-          const copy = new Uint8Array(byteLength);
-          typedArraySet.call(copy, blob.bytes);
-          styleBytes = copy;
-        } catch {
-          styleBytes = null;
-        }
-      }
-    }
+  if (!resources || resources.some(blob => !blob)) {
+    return { reason: "invalid-blobs" };
   }
-  return { ids, styleBytes, styleTooLarge: false };
+  const styleEntries = ledger.filter(entry => entry.kind === "style");
+  const styleBlobs = resources.filter(blob => blob.kind === "style");
+  // Reject extra/missing/mismatched styles before allocating a copy.
+  if (styleEntries.length !== 1 || styleBlobs.length !== 1) {
+    return { reason: "invalid-style-count" };
+  }
+  const entry = styleEntries[0];
+  const blob = styleBlobs[0];
+  if (typeof entry.id !== "string" || entry.id.length < 1 ||
+      entry.id.length > 128 || /[\u0000-\u001f\u007f]/.test(entry.id) ||
+      blob.id !== entry.id) {
+    return { reason: "invalid-style-blob" };
+  }
+  try {
+    if (typedArrayName.call(blob.bytes) !== "Uint8Array") {
+      return { reason: "invalid-style-blob" };
+    }
+    arrayBufferLength.call(typedArrayBuffer.call(blob.bytes));
+    const byteLength = typedArrayLength.call(blob.bytes);
+    if (byteLength < 1 || byteLength !== entry.byteCount) {
+      return { reason: "byte-mismatch" };
+    }
+    if (byteLength > OFFLINE_VECTOR_STYLE_LIMITS.maxStyleBytes) {
+      return { reason: "style-too-large" };
+    }
+    const styleBytes = new Uint8Array(byteLength);
+    typedArraySet.call(styleBytes, blob.bytes);
+    // The only style bytes reachable by the existing byte gate
+    // are this private copy; the parser reads that very copy.
+    // The byte gate itself synchronously copies other resources
+    // within the existing aggregate ledger byte cap.
+    blob.bytes = styleBytes;
+    return { ledger, resources, styleBytes };
+  } catch {
+    return { reason: "invalid-style-blob" };
+  }
 }
 
-function textFieldUsesJapaneseName(value, depth) {
-  if (depth > 8) return false;
-  if (typeof value === "string") return value.includes("name:ja");
-  if (Array.isArray(value)) {
-    return value.some(item => textFieldUsesJapaneseName(item, depth + 1));
-  }
-  return false;
+function textFieldUsesJapaneseName(value) {
+  return value === "{name:ja}" ||
+    (Array.isArray(value) && value.length === 2 &&
+      value[0] === "get" && value[1] === "name:ja");
 }
 
 /**
@@ -140,7 +157,9 @@ function textFieldUsesJapaneseName(value, depth) {
 export async function verifyOfflineVectorStyle(plan, entries, session, blobs) {
   try {
     const snapshot = snapshotInputs(entries, blobs);
-    const bytes = await verifyOfflineVectorBytes(plan, entries, session, blobs);
+    if (snapshot.reason) return result({ reason: snapshot.reason });
+    const bytes = await verifyOfflineVectorBytes(
+      plan, snapshot.ledger, session, snapshot.resources);
     const base = {
       ledgerVerified: bytes.ledgerVerified,
       bytesVerified: bytes.bytesVerified,
@@ -148,15 +167,6 @@ export async function verifyOfflineVectorStyle(plan, entries, session, blobs) {
     };
     if (!bytes.bytesVerified) {
       return result({ ...base, reason: bytes.reason ?? "bytes-not-verified" });
-    }
-    if (snapshot.ids.style.length !== 1) {
-      return result({ ...base, reason: "invalid-style-count" });
-    }
-    if (snapshot.styleTooLarge) {
-      return result({ ...base, reason: "style-too-large" });
-    }
-    if (!snapshot.styleBytes) {
-      return result({ ...base, reason: "invalid-style-blob" });
     }
     let style;
     try {
@@ -199,11 +209,15 @@ export async function verifyOfflineVectorStyle(plan, entries, session, blobs) {
           sourceCount: sourceNames.length });
       }
     }
-    if (typeof style.sprite !== "string" ||
-        !snapshot.ids.sprite.includes(style.sprite)) {
+    if (isExternalReference(style.sprite)) {
+      return result({ ...base, reason: "external-reference",
+        sourceCount: sourceNames.length });
+    }
+    if (typeof style.sprite !== "string" || !localSpriteId.test(style.sprite) ||
+        !snapshot.ledger.some(entry =>
+          entry.kind === "sprite" && entry.id === style.sprite)) {
       return result({ ...base,
-        reason: isExternalReference(style.sprite)
-          ? "external-reference" : "unresolved-reference",
+        reason: "unresolved-reference",
         sourceCount: sourceNames.length });
     }
     const glyphs = style.glyphs;
@@ -220,10 +234,14 @@ export async function verifyOfflineVectorStyle(plan, entries, session, blobs) {
       return result({ ...base, reason: "external-reference",
         sourceCount: sourceNames.length });
     }
+    if (!localGlyphPrefix.test(glyphPrefix)) {
+      return result({ ...base, reason: "unresolved-reference",
+        sourceCount: sourceNames.length });
+    }
     const layerIds = new Set();
     let symbolLayerCount = 0;
     let japaneseLabelLayerCount = 0;
-    const declaredFonts = new Set();
+    const japaneseFontstacks = new Set();
     for (const layer of style.layers) {
       if (!isPlainObject(layer) || typeof layer.id !== "string" ||
           layer.id.length < 1 || layerIds.has(layer.id) ||
@@ -244,12 +262,11 @@ export async function verifyOfflineVectorStyle(plan, entries, session, blobs) {
         const fonts = layout["text-font"];
         const fontsValid = Array.isArray(fonts) && fonts.length >= 1 &&
           fonts.length <= 4 &&
-          fonts.every(font => typeof font === "string" && font.length >= 1);
-        if (fontsValid) {
-          for (const font of fonts) declaredFonts.add(font);
-        }
-        if (fontsValid && textFieldUsesJapaneseName(layout["text-field"], 0)) {
+          fonts.every(font => typeof font === "string" && font.length >= 1 &&
+            !/[,/\u0000-\u001f\u007f]/.test(font));
+        if (fontsValid && textFieldUsesJapaneseName(layout["text-field"])) {
           japaneseLabelLayerCount += 1;
+          japaneseFontstacks.add(fonts.join(","));
         }
       }
     }
@@ -262,11 +279,12 @@ export async function verifyOfflineVectorStyle(plan, entries, session, blobs) {
     if (japaneseLabelLayerCount < 1) {
       return result({ ...base, ...counts, reason: "missing-japanese-label" });
     }
-    const glyphBacked = snapshot.ids.glyph.some(id => {
-      if (!id.startsWith(glyphPrefix)) return false;
+    const glyphBacked = snapshot.ledger.some(entry => {
+      const { kind, id } = entry;
+      if (kind !== "glyph" || !id.startsWith(glyphPrefix)) return false;
       const rest = id.slice(glyphPrefix.length);
       const match = /^([^/]+)\/(\d+)-(\d+)$/.exec(rest);
-      return match !== null && declaredFonts.has(match[1]) &&
+      return match !== null && japaneseFontstacks.has(match[1]) &&
         Number(match[2]) <= Number(match[3]);
     });
     if (!glyphBacked) {
