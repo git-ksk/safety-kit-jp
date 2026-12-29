@@ -574,14 +574,20 @@ export async function describeOfflineVectorStoredState(options) {
 // An empty list is the permitted exception and stays valid.
 function captureShelterPins(shelters) {
   try {
-    if (!Array.isArray(shelters) ||
-        shelters.length > OFFLINE_VECTOR_STORE_LIMITS.maxShelterPins) {
-      return null;
-    }
+    if (!Array.isArray(shelters)) return null;
+    const length = Object.getOwnPropertyDescriptor(shelters, "length");
+    const count = length?.value;
+    if (!length || !Object.hasOwn(length, "value") ||
+        !Number.isSafeInteger(count) || count < 0 ||
+        count > OFFLINE_VECTOR_STORE_LIMITS.maxShelterPins) return null;
+    const keys = new Set(Reflect.ownKeys(shelters));
+    if (keys.size !== count + 1 || !keys.has("length")) return null;
     const seen = new Set();
     const pins = [];
-    for (let i = 0; i < shelters.length; i++) {
-      const descriptor = Object.getOwnPropertyDescriptor(shelters, i);
+    for (let i = 0; i < count; i++) {
+      const key = String(i);
+      if (!keys.has(key)) return null;
+      const descriptor = Object.getOwnPropertyDescriptor(shelters, key);
       if (!descriptor || !descriptor.enumerable ||
           !Object.hasOwn(descriptor, "value")) return null;
       const record = readPlainRecord(descriptor.value,
@@ -632,9 +638,9 @@ export async function describeOfflineVectorStoredShelterPins(options) {
     const expectation = captureStoredExpectation(plan, entries, session);
     const capturedPoint = capturePoint(point);
     const capturedPins = captureShelterPins(shelters);
-    let bounds = null;
-    try { bounds = rederiveOfflineMapPlan(plan)?.bounds ?? null; }
-    catch { bounds = null; }
+    // Only the canonical plan already captured for inventory verification
+    // may authorize the pin bounds. Never revisit the caller's plan.
+    const bounds = expectation.plan?.bounds ?? null;
     const { outcome, state } = await readAndVerifyStored(
       { expectation, nowMs, store, operationTimeoutMs,
         describe: true, point: capturedPoint }, lease);

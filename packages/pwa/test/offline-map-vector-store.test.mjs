@@ -940,3 +940,168 @@ test("offline vector store: malformed shelter list yields no partial pins", asyn
     assert.equal(result.pinsReason, "invalid-shelter-pins");
   }
 });
+
+test("offline vector store: shelter pins use the same verified plan snapshot", async () => {
+  const data = fixture(), store = fakeStore();
+  await save(store, data);
+  const disjoint = planOfflineMapTiles({
+    lat: 36.5, lon: 140.5, radiusMeters: 1000, minZoom: 12, maxZoom: 13,
+  });
+  for (const later of [disjoint, { ...plan, tileCount: 0 }]) {
+    const changing = changingExpectation(plan, later);
+    const result = await describePins(store, data, {
+      plan: changing.proxy, point: { lat: 35.4437, lon: 139.638 },
+    });
+    assert.equal(result.state, "candidate");
+    assert.equal(result.inventoryVerified, true);
+    assert.deepEqual(result.pins.map(pin => pin.id), ["inside"]);
+    assert.equal(result.outsideCount, 1);
+    assert.equal(result.pinsReason, null);
+    assert.equal(changing.count(), 1);
+  }
+});
+
+const shelterAtCenter = i =>
+  ({ id: String(i), name: "避難場所", lat: 35.4437, lon: 139.638 });
+
+test("offline vector store: dynamic array length cannot bypass shelter pin cap", async () => {
+  const data = fixture(), store = fakeStore();
+  await save(store, data);
+  const pins = Array.from({ length: 501 }, (_, i) => shelterAtCenter(i));
+  let reads = 0;
+  const shelters = new Proxy(pins, {
+    get(target, key, receiver) {
+      if (key === "length" && reads++ === 0) return 0;
+      return Reflect.get(target, key, receiver);
+    },
+  });
+  const result = await describePins(store, data, { shelters });
+  assert.equal(result.state, "candidate");
+  assert.equal(result.pinCount, 0);
+  assert.equal(result.pinsReason, "invalid-shelter-pins");
+  assert.equal(reads, 0);
+  const exactlyCap = await describePins(store, data, { shelters: pins.slice(0, 500) });
+  assert.equal(exactlyCap.pinCount, 500);
+  assert.equal(exactlyCap.pinsReason, null);
+});
+
+test("offline vector store: shrinking length reads cannot yield partial shelter pins", async () => {
+  const data = fixture(), store = fakeStore();
+  await save(store, data);
+  let reads = 0, lengthSnapshots = 0;
+  const shelters = new Proxy([shelterAtCenter(1), shelterAtCenter(2)], {
+    get(target, key, receiver) {
+      if (key === "length") return Math.max(0, 3 - ++reads);
+      return Reflect.get(target, key, receiver);
+    },
+    getOwnPropertyDescriptor(target, key) {
+      if (key === "length") lengthSnapshots++;
+      return Reflect.getOwnPropertyDescriptor(target, key);
+    },
+  });
+  const result = await describePins(store, data, { shelters });
+  assert.deepEqual(result.pins.map(pin => pin.id), ["1", "2"]);
+  assert.equal(result.pinCount, 2);
+  assert.equal(result.pinsReason, null);
+  assert.equal(reads, 0);
+  assert.equal(lengthSnapshots, 1);
+
+  // If a descriptor trap shrinks the actual array after the
+  // length snapshot, the missing entry invalidates the full list.
+  const changing = new Proxy([shelterAtCenter(1), shelterAtCenter(2)], {
+    getOwnPropertyDescriptor(target, key) {
+      const descriptor = Reflect.getOwnPropertyDescriptor(target, key);
+      if (key === "0") target.length = 1;
+      return descriptor;
+    },
+  });
+  const rejected = await describePins(store, data, { shelters: changing });
+  assert.equal(rejected.pinCount, 0);
+  assert.equal(rejected.pinsReason, "invalid-shelter-pins");
+});
+
+test("offline vector store: shelter array has exactly the bounded own data entries", async () => {
+  const data = fixture(), store = fakeStore();
+  await save(store, data);
+  let getterCalls = 0;
+  const accessor = [shelterAtCenter(1)];
+  Object.defineProperty(accessor, "0", {
+    enumerable: true, get() { getterCalls++; return shelterAtCenter(1); },
+  });
+  const nonEnumerable = [shelterAtCenter(1)];
+  Object.defineProperty(nonEnumerable, "0", { enumerable: false });
+  const sparse = [shelterAtCenter(1), , shelterAtCenter(3)];
+  const extra = Object.assign([shelterAtCenter(1)], { extra: true });
+  const extraSymbol = Object.assign([shelterAtCenter(1)], { [Symbol("extra")]: true });
+  const wrongKeys = new Proxy([shelterAtCenter(1)], {
+    ownKeys() { return ["length", "unexpected"]; },
+  });
+  const infinite = new Proxy([shelterAtCenter(1)], {
+    getOwnPropertyDescriptor(target, key) {
+      const descriptor = Reflect.getOwnPropertyDescriptor(target, key);
+      return key === "length" ? { ...descriptor, value: Infinity } : descriptor;
+    },
+  });
+  const throws = new Proxy([shelterAtCenter(1)], {
+    ownKeys() { throw Error("unavailable own keys"); },
+  });
+  const revoked = Proxy.revocable([shelterAtCenter(1)], {});
+  revoked.revoke();
+  for (const shelters of [extra, extraSymbol, wrongKeys, accessor,
+    nonEnumerable, sparse, infinite, throws, revoked.proxy]) {
+    const result = await describePins(store, data, { shelters });
+    assert.equal(result.state, "candidate");
+    assert.equal(result.pinCount, 0);
+    assert.equal(result.outsideCount, 0);
+    assert.equal(result.pinsReason, "invalid-shelter-pins");
+  }
+  assert.equal(getterCalls, 0);
+});
+
+test("offline vector store: out-of-range and uncertain coverage keep verified inventory but no pins", async () => {
+  const data = fixture(), store = fakeStore();
+  await save(store, data);
+  for (const [point, expectedState] of [
+    [{ lat: 36.5, lon: 140.5 }, "out-of-range"],
+    [{ lat: 35.4437, lon: 139.638, accuracyMeters: 2000 }, "uncertain-coverage"],
+  ]) {
+    const result = await describePins(store, data, { point });
+    assert.equal(result.state, expectedState);
+    assert.equal(result.inventoryVerified, true);
+    assert.equal(result.renderingVerified, false);
+    assert.deepEqual(result.pins, []);
+    assert.equal(result.pinCount, 0);
+    assert.equal(result.outsideCount, 0);
+    assert.notEqual(result.pinsReason, null);
+  }
+});
+
+test("offline vector store: pin snapshot survives delayed read and includes exact bounds", async () => {
+  const data = fixture(), entered = deferred(), gate = deferred();
+  const store = fakeStore({ read: async () => { entered.resolve(); await gate.promise; } });
+  await save(store, data);
+  const shelters = [
+    { ...shelterAtCenter("sw"), lat: plan.bounds.south, lon: plan.bounds.west },
+    { ...shelterAtCenter("ne"), lat: plan.bounds.north, lon: plan.bounds.east },
+    { ...shelterAtCenter("outside"), lat: plan.bounds.north + 0.001 },
+  ];
+  const pending = describePins(store, data, { shelters });
+  await entered.promise;
+  shelters[0].lat = 0;
+  shelters[1].id = "changed";
+  shelters.length = 0;
+  gate.resolve();
+  const result = await pending;
+  assert.equal(result.state, "candidate");
+  assert.equal(result.inventoryVerified, true);
+  assert.deepEqual(result.pins.map(pin => pin.id), ["sw", "ne"]);
+  assert.equal(result.outsideCount, 1);
+  assert.equal(result.pinsReason, null);
+  assert.ok(result.pins.every(Object.isFrozen));
+
+  const absent = await describePins(fakeStore(), data);
+  assert.equal(absent.state, "unavailable");
+  assert.equal(absent.reason, "no-saved-bundle");
+  assert.equal(absent.inventoryVerified, false);
+  assert.deepEqual(absent.pins, []);
+});
