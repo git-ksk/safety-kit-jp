@@ -26,13 +26,15 @@
  * discard. This does not prove anything was stored
  * durably or that a map renders offline;
  * inventoryVerified and renderingVerified therefore
- * remain false. Real acquisition, persistent-storage
+ * remain false after save alone. Real acquisition, persistent-storage
  * acceptance, and publication each need their own
  * approval.
  */
 import { parseOfflineMapTimestamp } from "./offline-map-meta.mjs";
 import { verifyOfflineVectorBundle } from "./offline-map-vector-bundle.mjs";
-import { OFFLINE_VECTOR_LIMITS } from "./offline-map-vector-ledger.mjs";
+import { describeOfflineVectorBundleState } from "./offline-map-vector-state.mjs";
+import { OFFLINE_VECTOR_LIMITS, verifyOfflineVectorLedger } from "./offline-map-vector-ledger.mjs";
+import { readPlainRecord, rederiveOfflineMapPlan } from "./offline-map-plan.mjs";
 
 export const OFFLINE_VECTOR_STORE_LIMITS = Object.freeze({
   defaultOperationTimeoutMs: 5000,
@@ -282,6 +284,282 @@ export async function saveOfflineVectorBundle(options) {
       throw new OfflineVectorOutcomeUnknownError("commit", error);
     }
     return success;
+  } finally {
+    release(store, lease);
+  }
+}
+
+function snapshotStored(stored) {
+  try {
+    if (stored === null) return { empty: true };
+    if (!stored || typeof stored !== "object" || Array.isArray(stored)) {
+      return { reason: "invalid-stored-bundle" };
+    }
+    const proto = Object.getPrototypeOf(stored);
+    if (proto !== Object.prototype && proto !== null) {
+      return { reason: "invalid-stored-bundle" };
+    }
+    const descriptors = Object.getOwnPropertyDescriptors(stored);
+    if (Reflect.ownKeys(descriptors).length !== 2) {
+      return { reason: "invalid-stored-bundle" };
+    }
+    const record = Object.create(null);
+    for (const key of ["meta", "blobs"]) {
+      const descriptor = descriptors[key];
+      if (!descriptor || !descriptor.enumerable ||
+          !Object.hasOwn(descriptor, "value")) {
+        return { reason: "invalid-stored-bundle" };
+      }
+      record[key] = descriptor.value;
+    }
+    const meta = record.meta;
+    if (!meta || typeof meta !== "object" || Array.isArray(meta)) {
+      return { reason: "invalid-stored-bundle" };
+    }
+    const metaProto = Object.getPrototypeOf(meta);
+    if (metaProto !== Object.prototype && metaProto !== null) {
+      return { reason: "invalid-stored-bundle" };
+    }
+    const metaDescriptors = Object.getOwnPropertyDescriptors(meta);
+    if (Reflect.ownKeys(metaDescriptors).length !== 3) {
+      return { reason: "invalid-stored-bundle" };
+    }
+    const metaSnapshot = Object.create(null);
+    for (const key of ["savedAt", "resourceCount", "totalBytes"]) {
+      const descriptor = metaDescriptors[key];
+      if (!descriptor || !descriptor.enumerable ||
+          !Object.hasOwn(descriptor, "value")) {
+        return { reason: "invalid-stored-bundle" };
+      }
+      metaSnapshot[key] = descriptor.value;
+    }
+    const { snapshot, reason } = snapshotBlobs(record.blobs);
+    if (!snapshot) return { reason: reason ?? "invalid-stored-bundle" };
+    return { meta: metaSnapshot, snapshot };
+  } catch {
+    return { reason: "invalid-stored-bundle" };
+  }
+}
+
+// Capture the caller's expected canonical plan and bounded ledger
+// under the adapter lease, before readSaved can run. Only validated,
+// scalar records enter the private frozen context. Preserve an invalid
+// context as a finite sentinel rather than consulting caller refs again.
+function captureStoredExpectation(plan, entries, session) {
+  let savedPlan;
+  try {
+    savedPlan = rederiveOfflineMapPlan(plan);
+  } catch {
+    return { reason: "invalid-plan" };
+  }
+  let savedEntries;
+  try {
+    if (!Array.isArray(entries)) return { reason: "invalid-entries" };
+    const count = Object.getOwnPropertyDescriptor(entries, "length")?.value;
+    if (!Number.isSafeInteger(count) || count < 0 ||
+        count > OFFLINE_VECTOR_LIMITS.maxEntries ||
+        Reflect.ownKeys(entries).length !== count + 1) {
+      return { reason: "invalid-entries" };
+    }
+    savedEntries = [];
+    for (let i = 0; i < count; i += 1) {
+      const d = Object.getOwnPropertyDescriptor(entries, String(i));
+      const entry = d && d.enumerable && Object.hasOwn(d, "value")
+        ? readPlainRecord(d.value, ["kind", "id", "byteCount", "sha256"])
+        : null;
+      if (!entry) return { reason: "invalid-entries" };
+      savedEntries.push(Object.freeze(entry));
+    }
+    Object.freeze(savedEntries);
+  } catch {
+    return { reason: "invalid-entries" };
+  }
+  let savedSession;
+  try {
+    savedSession = readPlainRecord(session,
+      ["tileFetchStarts", "maxConcurrency", "receivedBytes"]);
+    if (!savedSession) return { reason: "invalid-session" };
+    Object.freeze(savedSession);
+  } catch {
+    return { reason: "invalid-session" };
+  }
+  const ledger = verifyOfflineVectorLedger(savedPlan, savedEntries, savedSession);
+  if (!ledger.ledgerVerified) {
+    return { reason: ledger.reason ?? "bundle-not-verified", totalBytes: ledger.totalBytes };
+  }
+  return Object.freeze({ plan: savedPlan, entries: savedEntries, session: savedSession });
+}
+
+/**
+ * Read back through the injected adapter and verify the
+ * stored inventory (slice 21). Success
+ * ("inventoryVerified": true) means only this: the
+ * adapter returned a meta record and resource bytes, the
+ * bytes pass the slice-17 bundle gate against the same
+ * plan/entries/session on one private snapshot, and the
+ * meta saved-at is canonical UTC, not in the future, and
+ * its resource count and total bytes match the verified
+ * read-back exactly. An absent bundle, a flipped byte, a
+ * missing resource, or a meta mismatch never reports
+ * verified inventory. A read failure propagates the
+ * original error (it is not an empty store); a read
+ * timeout fences the adapter. This proves nothing about
+ * durable real storage or offline rendering;
+ * renderingVerified remains false.
+ */
+export async function verifyOfflineVectorStoredBundle(options) {
+  const {
+    plan, entries, session, nowMs, store,
+    operationTimeoutMs =
+      OFFLINE_VECTOR_STORE_LIMITS.defaultOperationTimeoutMs,
+  } = options ?? {};
+  if (!store || typeof store !== "object") {
+    throw new TypeError("read adapter required");
+  }
+  checkTimeout(operationTimeoutMs);
+  const lease = acquire(store);
+  try {
+    const expectation = captureStoredExpectation(plan, entries, session);
+    const { outcome } = await readAndVerifyStored(
+      { expectation, nowMs, store, operationTimeoutMs }, lease);
+    return outcome;
+  } finally {
+    release(store, lease);
+  }
+}
+
+async function readAndVerifyStored(
+  { expectation, nowMs, store, operationTimeoutMs, describe = false, point = null }, lease,
+) {
+    const methods = adapterMethods(store, ["readSaved"]);
+    const stored = await bounded("read",
+      () => Reflect.apply(methods.readSaved, store, []),
+      operationTimeoutMs, lease);
+    // Snapshot meta and bytes synchronously before any
+    // further await, so later adapter-side mutation of the
+    // returned views cannot change what is verified.
+    const { empty, meta, snapshot, reason } = snapshotStored(stored);
+    if (empty) return { outcome: result({ reason: "no-saved-bundle" }) };
+    if (!snapshot) return { outcome: result({ reason }) };
+    if (expectation.reason) {
+      return { outcome: result({
+        reason: expectation.reason,
+        totalBytes: expectation.totalBytes ?? null,
+      }) };
+    }
+    const { plan, entries, session } = expectation;
+    // The display-state gate already verifies the complete bundle;
+    // reuse its verdict instead of repeating the SHA/glyph/sprite gate.
+    const state = describe ? await describeOfflineVectorBundleState(
+      plan, entries, session, snapshot, meta.savedAt, nowMs, point) : null;
+    const bundle = state ?? await verifyOfflineVectorBundle(
+      plan, entries, session, snapshot);
+    if (!bundle.bundleVerified) {
+      return { outcome: result({
+        reason: bundle.reason ?? "bundle-not-verified",
+        totalBytes: bundle.totalBytes,
+      }) };
+    }
+    const metaMatches =
+      parseOfflineMapTimestamp(meta.savedAt, nowMs) !== null &&
+      meta.resourceCount === snapshot.length &&
+      meta.totalBytes === bundle.totalBytes;
+    if (!metaMatches) {
+      return { outcome: result({
+        bundleVerified: true,
+        reason: "stored-meta-mismatch",
+        totalBytes: bundle.totalBytes,
+      }) };
+    }
+    return {
+      outcome: result({
+        bundleVerified: true,
+        inventoryVerified: true,
+        savedAt: meta.savedAt,
+        resourceCount: snapshot.length,
+        totalBytes: bundle.totalBytes,
+      }),
+      state,
+    };
+}
+
+// Capture the caller's point with the same strict shape the
+// state gate requires, synchronously before the read await.
+function capturePoint(point) {
+  if (point === null) return null;
+  const invalid = Object.freeze({ lat: Number.NaN, lon: Number.NaN });
+  try {
+    if (!point || typeof point !== "object") return invalid;
+    const proto = Object.getPrototypeOf(point);
+    if (proto !== Object.prototype && proto !== null) return invalid;
+    const descriptors = Object.getOwnPropertyDescriptors(point);
+    const withAccuracy = Object.hasOwn(descriptors, "accuracyMeters");
+    const keys = withAccuracy ? ["lat", "lon", "accuracyMeters"] : ["lat", "lon"];
+    if (Reflect.ownKeys(descriptors).length !== keys.length) return invalid;
+    const record = {};
+    for (const key of keys) {
+      const descriptor = descriptors[key];
+      if (!descriptor || !descriptor.enumerable ||
+          !Object.hasOwn(descriptor, "value")) return invalid;
+      record[key] = descriptor.value;
+    }
+    return Object.freeze(record);
+  } catch {
+    return invalid;
+  }
+}
+
+/**
+ * Display state of the stored bundle (slice 21). The
+ * slice-18/19 state verdict is computed only from the
+ * read-back snapshot under the same adapter
+ * lease, so a bundle that was never saved, or whose
+ * stored bytes no longer verify, can never become a
+ * display candidate. A stale or out-of-range stored
+ * bundle keeps inventoryVerified true (the inventory did
+ * verify) while its state stays stale/out-of-range, never
+ * current or safe. renderingVerified remains false; real
+ * storage and offline rendering are unproven.
+ */
+export async function describeOfflineVectorStoredState(options) {
+  const {
+    plan, entries, session, nowMs, point = null, store,
+    operationTimeoutMs =
+      OFFLINE_VECTOR_STORE_LIMITS.defaultOperationTimeoutMs,
+  } = options ?? {};
+  if (!store || typeof store !== "object") {
+    throw new TypeError("read adapter required");
+  }
+  checkTimeout(operationTimeoutMs);
+  const lease = acquire(store);
+  try {
+    const expectation = captureStoredExpectation(plan, entries, session);
+    const capturedPoint = capturePoint(point);
+    const { outcome, state } = await readAndVerifyStored(
+      { expectation, nowMs, store, operationTimeoutMs,
+        describe: true, point: capturedPoint }, lease);
+    if (!outcome.inventoryVerified) {
+      return Object.freeze({
+        state: "unavailable",
+        bundleVerified: outcome.bundleVerified,
+        inventoryVerified: false,
+        renderingVerified: false,
+        reason: outcome.reason,
+        savedDate: null,
+        ageDays: null,
+        stale: false,
+        insidePlannedBounds: null,
+        accuracyMeters: null,
+        totalBytes: outcome.totalBytes,
+        label: "オフライン地図は未確認です。模式図・一覧も併用してください",
+      });
+    }
+    return Object.freeze({
+      ...state,
+      inventoryVerified: state.bundleVerified,
+      label: state.label.replace("保存日時の候補（未検証）",
+        "保存日時（読み戻し照合済み・実表示未確認）"),
+    });
   } finally {
     release(store, lease);
   }
