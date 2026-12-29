@@ -33,7 +33,8 @@
 import { parseOfflineMapTimestamp } from "./offline-map-meta.mjs";
 import { verifyOfflineVectorBundle } from "./offline-map-vector-bundle.mjs";
 import { describeOfflineVectorBundleState } from "./offline-map-vector-state.mjs";
-import { OFFLINE_VECTOR_LIMITS } from "./offline-map-vector-ledger.mjs";
+import { OFFLINE_VECTOR_LIMITS, verifyOfflineVectorLedger } from "./offline-map-vector-ledger.mjs";
+import { readPlainRecord, rederiveOfflineMapPlan } from "./offline-map-plan.mjs";
 
 export const OFFLINE_VECTOR_STORE_LIMITS = Object.freeze({
   defaultOperationTimeoutMs: 5000,
@@ -340,6 +341,55 @@ function snapshotStored(stored) {
   }
 }
 
+// Capture the caller's expected canonical plan and bounded ledger
+// under the adapter lease, before readSaved can run. Only validated,
+// scalar records enter the private frozen context. Preserve an invalid
+// context as a finite sentinel rather than consulting caller refs again.
+function captureStoredExpectation(plan, entries, session) {
+  let savedPlan;
+  try {
+    savedPlan = rederiveOfflineMapPlan(plan);
+  } catch {
+    return { reason: "invalid-plan" };
+  }
+  let savedEntries;
+  try {
+    if (!Array.isArray(entries)) return { reason: "invalid-entries" };
+    const count = Object.getOwnPropertyDescriptor(entries, "length")?.value;
+    if (!Number.isSafeInteger(count) || count < 0 ||
+        count > OFFLINE_VECTOR_LIMITS.maxEntries ||
+        Reflect.ownKeys(entries).length !== count + 1) {
+      return { reason: "invalid-entries" };
+    }
+    savedEntries = [];
+    for (let i = 0; i < count; i += 1) {
+      const d = Object.getOwnPropertyDescriptor(entries, String(i));
+      const entry = d && d.enumerable && Object.hasOwn(d, "value")
+        ? readPlainRecord(d.value, ["kind", "id", "byteCount", "sha256"])
+        : null;
+      if (!entry) return { reason: "invalid-entries" };
+      savedEntries.push(Object.freeze(entry));
+    }
+    Object.freeze(savedEntries);
+  } catch {
+    return { reason: "invalid-entries" };
+  }
+  let savedSession;
+  try {
+    savedSession = readPlainRecord(session,
+      ["tileFetchStarts", "maxConcurrency", "receivedBytes"]);
+    if (!savedSession) return { reason: "invalid-session" };
+    Object.freeze(savedSession);
+  } catch {
+    return { reason: "invalid-session" };
+  }
+  const ledger = verifyOfflineVectorLedger(savedPlan, savedEntries, savedSession);
+  if (!ledger.ledgerVerified) {
+    return { reason: ledger.reason ?? "bundle-not-verified", totalBytes: ledger.totalBytes };
+  }
+  return Object.freeze({ plan: savedPlan, entries: savedEntries, session: savedSession });
+}
+
 /**
  * Read back through the injected adapter and verify the
  * stored inventory (slice 21). Success
@@ -369,8 +419,9 @@ export async function verifyOfflineVectorStoredBundle(options) {
   checkTimeout(operationTimeoutMs);
   const lease = acquire(store);
   try {
+    const expectation = captureStoredExpectation(plan, entries, session);
     const { outcome } = await readAndVerifyStored(
-      { plan, entries, session, nowMs, store, operationTimeoutMs }, lease);
+      { expectation, nowMs, store, operationTimeoutMs }, lease);
     return outcome;
   } finally {
     release(store, lease);
@@ -378,7 +429,7 @@ export async function verifyOfflineVectorStoredBundle(options) {
 }
 
 async function readAndVerifyStored(
-  { plan, entries, session, nowMs, store, operationTimeoutMs }, lease,
+  { expectation, nowMs, store, operationTimeoutMs, describe = false, point = null }, lease,
 ) {
     const methods = adapterMethods(store, ["readSaved"]);
     const stored = await bounded("read",
@@ -390,7 +441,18 @@ async function readAndVerifyStored(
     const { empty, meta, snapshot, reason } = snapshotStored(stored);
     if (empty) return { outcome: result({ reason: "no-saved-bundle" }) };
     if (!snapshot) return { outcome: result({ reason }) };
-    const bundle = await verifyOfflineVectorBundle(
+    if (expectation.reason) {
+      return { outcome: result({
+        reason: expectation.reason,
+        totalBytes: expectation.totalBytes ?? null,
+      }) };
+    }
+    const { plan, entries, session } = expectation;
+    // The display-state gate already verifies the complete bundle;
+    // reuse its verdict instead of repeating the SHA/glyph/sprite gate.
+    const state = describe ? await describeOfflineVectorBundleState(
+      plan, entries, session, snapshot, meta.savedAt, nowMs, point) : null;
+    const bundle = state ?? await verifyOfflineVectorBundle(
       plan, entries, session, snapshot);
     if (!bundle.bundleVerified) {
       return { outcome: result({
@@ -417,8 +479,7 @@ async function readAndVerifyStored(
         resourceCount: snapshot.length,
         totalBytes: bundle.totalBytes,
       }),
-      meta,
-      snapshot,
+      state,
     };
 }
 
@@ -470,11 +531,13 @@ export async function describeOfflineVectorStoredState(options) {
     throw new TypeError("read adapter required");
   }
   checkTimeout(operationTimeoutMs);
-  const capturedPoint = capturePoint(point);
   const lease = acquire(store);
   try {
-    const { outcome, meta, snapshot } = await readAndVerifyStored(
-      { plan, entries, session, nowMs, store, operationTimeoutMs }, lease);
+    const expectation = captureStoredExpectation(plan, entries, session);
+    const capturedPoint = capturePoint(point);
+    const { outcome, state } = await readAndVerifyStored(
+      { expectation, nowMs, store, operationTimeoutMs,
+        describe: true, point: capturedPoint }, lease);
     if (!outcome.inventoryVerified) {
       return Object.freeze({
         state: "unavailable",
@@ -491,11 +554,9 @@ export async function describeOfflineVectorStoredState(options) {
         label: "オフライン地図は未確認です。模式図・一覧も併用してください",
       });
     }
-    const state = await describeOfflineVectorBundleState(
-      plan, entries, session, snapshot, meta.savedAt, nowMs, capturedPoint);
     return Object.freeze({
       ...state,
-      inventoryVerified: true,
+      inventoryVerified: state.bundleVerified,
       label: state.label.replace("保存日時の候補（未検証）",
         "保存日時（読み戻し照合済み・実表示未確認）"),
     });

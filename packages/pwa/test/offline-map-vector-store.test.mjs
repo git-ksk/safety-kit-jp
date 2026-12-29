@@ -697,3 +697,174 @@ test("offline vector store: stale and out-of-range keep inventory proof", async 
   assert.equal(absent.inventoryVerified, false);
   assert.equal(absent.reason, "no-saved-bundle");
 });
+
+test("offline vector store: invalid expected plan/ledger/session cannot be repaired during read", async () => {
+  for (const read of [verifyStored, describeStored]) {
+    for (const part of ["plan", "entries", "session"]) {
+      const data = fixture(), gate = deferred(), entered = deferred();
+      const store = fakeStore({ read: async () => { entered.resolve(); await gate.promise; } });
+      await save(store, data);
+      const expectedPlan = structuredClone(plan);
+      const expectedEntries = structuredClone(data.entries);
+      const expectedSession = { ...data.session };
+      let repair;
+      if (part === "plan") {
+        expectedPlan.tileCount++;
+        repair = () => expectedPlan.tileCount--;
+      } else if (part === "entries") {
+        expectedEntries[0].sha256 = "not-a-digest";
+        repair = () => { expectedEntries[0].sha256 = data.entries[0].sha256; };
+      } else {
+        expectedSession.maxConcurrency = 5;
+        repair = () => { expectedSession.maxConcurrency = data.session.maxConcurrency; };
+      }
+      const pending = read(store, data, {
+        plan: expectedPlan, entries: expectedEntries, session: expectedSession,
+      });
+      await entered.promise;
+      repair();
+      gate.resolve();
+      const outcome = await pending;
+      assert.equal(outcome.inventoryVerified, false, part);
+      assert.equal(outcome.bundleVerified, false, part);
+      assert.equal(outcome.reason, {
+        plan: "invalid-plan", entries: "invalid-entry", session: "concurrency-cap-exceeded",
+      }[part]);
+    }
+  }
+});
+
+test("offline vector store: valid expectation and point are fixed before delayed read", async () => {
+  const data = fixture(), gate = deferred(), entered = deferred();
+  const store = fakeStore({ read: async () => { entered.resolve(); await gate.promise; } });
+  await save(store, data);
+  const expectedPlan = structuredClone(plan);
+  const expectedEntries = structuredClone(data.entries);
+  const expectedSession = { ...data.session };
+  const point = { lat: 35.4437, lon: 139.638, accuracyMeters: 0 };
+  const pending = describeStored(store, data, {
+    plan: expectedPlan, entries: expectedEntries, session: expectedSession, point,
+  });
+  await entered.promise;
+  expectedPlan.tileCount++;
+  expectedEntries[0].sha256 = "not-a-digest";
+  expectedEntries.length = 0;
+  expectedSession.maxConcurrency = 5;
+  point.lat = 0;
+  point.accuracyMeters = -1;
+  gate.resolve();
+  const state = await pending;
+  assert.equal(state.state, "candidate");
+  assert.equal(state.bundleVerified, true);
+  assert.equal(state.inventoryVerified, true);
+  assert.equal(state.insidePlannedBounds, true);
+  assert.equal(state.accuracyMeters, 0);
+});
+
+function changingExpectation(first, later) {
+  let count = 0, current;
+  const proxy = new Proxy({}, {
+    ownKeys() {
+      current = count++ === 0 ? first : later;
+      return Reflect.ownKeys(current);
+    },
+    getOwnPropertyDescriptor(_, key) {
+      const d = Object.getOwnPropertyDescriptor(current, key);
+      return d && { ...d, configurable: true };
+    },
+  });
+  return { proxy, count: () => count };
+}
+
+test("offline vector store: stored state uses only one snapshot of expected descriptors", async () => {
+  const data = fixture(), store = fakeStore();
+  await save(store, data);
+  const changingPlan = changingExpectation(plan, { ...plan, tileCount: plan.tileCount + 1 });
+  const changingEntry = changingExpectation(data.entries[0], { ...data.entries[0], sha256: "bad" });
+  const changingSession = changingExpectation(data.session, { ...data.session, maxConcurrency: 5 });
+  const expected = [changingEntry.proxy, ...data.entries.slice(1)];
+  const state = await describeStored(store, data, {
+    plan: changingPlan.proxy, entries: expected, session: changingSession.proxy,
+    point: { lat: 35.4437, lon: 139.638 },
+  });
+  assert.equal(state.state, "candidate");
+  assert.equal(state.bundleVerified, true);
+  assert.equal(state.inventoryVerified, true);
+  assert.deepEqual([changingPlan.count(), changingEntry.count(), changingSession.count()], [1, 1, 1]);
+});
+
+test("offline vector store: expectation or point descriptor reentry cannot bypass read lease", async () => {
+  const data = fixture(), store = fakeStore();
+  await save(store, data);
+  const pendingReentries = [];
+  const attemptReentry = () => {
+    pendingReentries.push(deleteOfflineVectorBundle(store).then(
+      () => false, error => /busy or fenced/.test(error.message)));
+  };
+  const expected = new Proxy({ ...plan }, {
+    ownKeys(target) { attemptReentry(); return Reflect.ownKeys(target); },
+  });
+  const point = new Proxy({ lat: 35.4437, lon: 139.638 }, {
+    ownKeys(target) { attemptReentry(); return Reflect.ownKeys(target); },
+  });
+  const state = await describeStored(store, data, { plan: expected, point });
+  assert.equal(state.state, "candidate");
+  assert.equal(state.inventoryVerified, true);
+  assert.deepEqual(await Promise.all(pendingReentries), [true, true]);
+  assert.equal(store.calls.includes("delete"), false);
+});
+
+test("offline vector store: invalid expected context preserves read outcome precedence", async () => {
+  const data = fixture(), invalidPlan = { ...plan, tileCount: 0 };
+  const empty = await verifyStored(fakeStore(), data, { plan: invalidPlan });
+  assert.equal(empty.reason, "no-saved-bundle");
+  const failure = Error("original read failure");
+  const failed = fakeStore({ read: () => { throw failure; } });
+  await assert.rejects(verifyStored(failed, data, { plan: invalidPlan }), error => error === failure);
+  assert.equal(await deleteOfflineVectorBundle(failed), true);
+  const malformed = fakeStore({ mutateRead: stored => { stored.extra = true; } });
+  await save(malformed, data);
+  assert.equal((await verifyStored(malformed, data, { plan: invalidPlan })).reason,
+    "invalid-stored-bundle");
+});
+
+test("offline vector store: late read timeout fences without save/delete/read reuse", async () => {
+  const data = fixture(), gate = deferred(), entered = deferred(), finished = deferred();
+  const store = fakeStore({ read: async () => { entered.resolve(); await gate.promise; } });
+  await save(store, data);
+  const firstCalls = store.calls.length;
+  const originalRead = store.readSaved;
+  store.readSaved = async () => {
+    const value = await originalRead();
+    finished.resolve();
+    return value;
+  };
+  const pending = verifyStored(store, data, { operationTimeoutMs: 20 });
+  const rejected = assert.rejects(pending, error => error.name === "OfflineVectorAdapterTimeout");
+  await entered.promise;
+  await rejected;
+  gate.resolve();
+  await finished.promise;
+  await assert.rejects(save(store, data), /busy or fenced/);
+  await assert.rejects(deleteOfflineVectorBundle(store), /busy or fenced/);
+  await assert.rejects(verifyStored(store, data), /busy or fenced/);
+  await assert.rejects(describeStored(store, data), /busy or fenced/);
+  assert.deepEqual(store.calls.slice(firstCalls), ["read"]);
+  assert.equal(store.committed.size, data.blobs.length);
+});
+
+test("offline vector store: malformed point fails state while verified inventory remains true", async () => {
+  const data = fixture(), store = fakeStore();
+  await save(store, data);
+  for (const [point, reason] of [
+    [{ lat: 91, lon: 139.638 }, "invalid-point"],
+    [{ lat: 35.4437, lon: 139.638, accuracyMeters: -1 }, "invalid-accuracy"],
+  ]) {
+    const state = await describeStored(store, data, { point });
+    assert.equal(state.state, "unavailable");
+    assert.equal(state.reason, reason);
+    assert.equal(state.bundleVerified, true);
+    assert.equal(state.inventoryVerified, true);
+    assert.equal(state.renderingVerified, false);
+  }
+});
