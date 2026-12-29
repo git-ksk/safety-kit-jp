@@ -15,8 +15,14 @@
  * entry for the exact fontstack of a Japanese label layer.
  * At least one symbol layer must label from exactly "{name:ja}"
  * or ["get", "name:ja"] with a declared text-font, so a style
- * that silently drops Japanese labels does not verify. This
- * does not prove that tiles decode, that glyphs cover every
+ * that silently drops Japanese labels does not verify. Every
+ * vector source must also carry the same exact canonical
+ * plain-text attribution. Including OpenFreeMap along with
+ * OpenMapTiles and OpenStreetMap is this synthetic pilot's
+ * stricter policy, not a claim that all three are legally
+ * required. This checks text only, not attribution links,
+ * actual display or license compliance. This does not prove
+ * that tiles decode, that glyphs cover every
  * Japanese codepoint, that anything renders offline, or that
  * resources were fetched or stored; inventoryVerified and
  * renderingVerified therefore remain false. Real acquisition,
@@ -31,7 +37,15 @@ export const OFFLINE_VECTOR_STYLE_LIMITS = Object.freeze({
   maxStyleBytes: 2_000_000,
   maxSources: 32,
   maxLayers: 512,
+  maxAttributionChars: 512,
 });
+
+// The synthetic pilot chooses one exact line; OpenFreeMap credit
+// is optional in the provider's official attribution guidance.
+// OpenMapTiles/OpenStreetMap attribution and links in the actual
+// display are separate acceptance gates.
+const CANONICAL_ATTRIBUTION =
+  "© OpenFreeMap © OpenMapTiles © OpenStreetMap contributors";
 
 const ENTRY_KEYS = ["kind", "id", "byteCount", "sha256"];
 const BLOB_KEYS = ["kind", "id", "bytes"];
@@ -49,6 +63,7 @@ const typedArraySet = typedArrayProto.set;
 function result(fields) {
   return Object.freeze({
     ledgerVerified: false, bytesVerified: false, styleVerified: false,
+    attributionVerified: false, attribution: null,
     inventoryVerified: false, renderingVerified: false,
     reason: null, sourceCount: null, layerCount: null,
     symbolLayerCount: null, japaneseLabelLayerCount: null,
@@ -141,6 +156,20 @@ function snapshotInputs(entries, blobs) {
   }
 }
 
+// Missing/non-text or ordinary ASCII-space-only credit is missing.
+// Every other present line must match exactly, without trimming,
+// normalization, markup parsing, or a list of forbidden characters.
+function attributionProblem(value) {
+  if (typeof value === "string" &&
+      value.length > OFFLINE_VECTOR_STYLE_LIMITS.maxAttributionChars) {
+    return "invalid-attribution";
+  }
+  if (typeof value !== "string" || !/[^ ]/.test(value)) {
+    return "missing-attribution";
+  }
+  return value === CANONICAL_ATTRIBUTION ? null : "invalid-attribution";
+}
+
 function textFieldUsesJapaneseName(value) {
   return value === "{name:ja}" ||
     (Array.isArray(value) && value.length === 2 &&
@@ -151,7 +180,8 @@ function textFieldUsesJapaneseName(value) {
  * Verify style references against a ledger whose bytes verify.
  * Fail-closed: an unverified ledger or byte set, an unparsable
  * or unbounded style, any fetch-bearing reference that is
- * external or unresolved inside the ledger, or the absence of a
+ * external or unresolved inside the ledger, missing or
+ * malformed provider attribution, or the absence of a
  * Japanese symbol label keeps styleVerified false with a finite
  * reason code. inventoryVerified and renderingVerified remain
  * false.
@@ -208,6 +238,11 @@ export async function verifyOfflineVectorStyle(plan, entries, session, blobs) {
         return result({ ...base,
           reason: tiles.some(isExternalReference)
             ? "external-reference" : "unresolved-reference",
+          sourceCount: sourceNames.length });
+      }
+      const problem = attributionProblem(source.attribution);
+      if (problem) {
+        return result({ ...base, reason: problem,
           sourceCount: sourceNames.length });
       }
     }
@@ -304,7 +339,8 @@ export async function verifyOfflineVectorStyle(plan, entries, session, blobs) {
     if (!glyphBacked) {
       return result({ ...base, ...counts, reason: "unresolved-reference" });
     }
-    return result({ ...base, ...counts, styleVerified: true });
+    return result({ ...base, ...counts, styleVerified: true,
+      attributionVerified: true, attribution: CANONICAL_ATTRIBUTION });
   } catch {
     return result({ reason: "invalid-style" });
   }
