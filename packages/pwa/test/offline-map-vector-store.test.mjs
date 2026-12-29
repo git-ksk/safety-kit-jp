@@ -7,6 +7,7 @@ import {
   saveOfflineVectorBundle,
   verifyOfflineVectorStoredBundle,
   describeOfflineVectorStoredState,
+  describeOfflineVectorStoredShelterPins,
   deleteOfflineVectorBundle,
   OfflineVectorOutcomeUnknownError,
 } from "../experiments/offline-map/offline-map-vector-store.mjs";
@@ -866,5 +867,76 @@ test("offline vector store: malformed point fails state while verified inventory
     assert.equal(state.bundleVerified, true);
     assert.equal(state.inventoryVerified, true);
     assert.equal(state.renderingVerified, false);
+  }
+});
+
+
+const describePins = (store, data, extra = {}) =>
+  describeOfflineVectorStoredShelterPins({
+    plan, entries: data.entries, session: data.session, nowMs, store,
+    shelters: [
+      { id: "inside", name: "範囲内の避難場所", lat: 35.4437, lon: 139.638 },
+      { id: "outside", name: "範囲外の避難場所", lat: 36.5, lon: 140.5 },
+    ],
+    ...extra,
+  });
+
+test("offline vector store: pins only inside bounds on candidate", async () => {
+  const data = fixture(), store = fakeStore();
+  await save(store, data);
+  const result = await describePins(store, data,
+    { point: { lat: 35.4437, lon: 139.638 } });
+  assert.equal(result.state, "candidate");
+  assert.equal(result.inventoryVerified, true);
+  assert.equal(result.renderingVerified, false);
+  assert.equal(result.pinsReason, null);
+  assert.deepEqual(result.pins.map(pin => pin.id), ["inside"]);
+  assert.equal(result.pinCount, 1);
+  assert.equal(result.outsideCount, 1);
+  assert.ok(Object.isFrozen(result.pins));
+  // Permitted exception: an empty shelter list stays valid.
+  const empty = await describePins(store, data, { shelters: [] });
+  assert.equal(empty.state, "candidate");
+  assert.equal(empty.pinCount, 0);
+  assert.equal(empty.pinsReason, null);
+});
+
+test("offline vector store: no pins when stored bytes unverified or stale", async () => {
+  // Counterexample: flipping one stored byte must remove all
+  // pins even though a shelter lies inside the bounds.
+  const data = fixture();
+  const tampered = fakeStore({
+    mutateRead: stored => { stored.blobs[0].bytes[0] ^= 0xff; },
+  });
+  await save(tampered, data);
+  const unverified = await describePins(tampered, data);
+  assert.equal(unverified.state, "unavailable");
+  assert.equal(unverified.pinCount, 0);
+  assert.deepEqual(unverified.pins, []);
+  const store = fakeStore();
+  await save(store, data);
+  const stale = await describePins(store, data,
+    { nowMs: nowMs + 31 * 86400000 });
+  assert.equal(stale.state, "stale");
+  assert.equal(stale.inventoryVerified, true);
+  assert.equal(stale.pinCount, 0);
+  assert.equal(stale.pinsReason, "stale");
+});
+
+test("offline vector store: malformed shelter list yields no partial pins", async () => {
+  const data = fixture(), store = fakeStore();
+  await save(store, data);
+  for (const shelters of [
+    [{ id: "a", name: "A", lat: 35.4437, lon: 139.638 },
+     { id: "a", name: "重複", lat: 35.4437, lon: 139.638 }],
+    [{ id: "a", name: "A", lat: 91, lon: 139.638 }],
+    [{ id: "a", name: "A", lat: 35.4437 }],
+    "not-an-array",
+  ]) {
+    const result = await describePins(store, data, { shelters });
+    assert.equal(result.state, "candidate");
+    assert.equal(result.pinCount, 0);
+    assert.deepEqual(result.pins, []);
+    assert.equal(result.pinsReason, "invalid-shelter-pins");
   }
 });
