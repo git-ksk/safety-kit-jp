@@ -286,3 +286,68 @@ test("offline vector state: malformed accuracy is unavailable", async () => {
     assert.equal(state.insidePlannedBounds, null);
   }
 });
+
+
+test("offline vector state: once-invalid point cannot hide accuracy on a second read", async () => {
+  const changing = changingPlan(
+    { ...CENTER, accuracyMeters: -1, extra: true }, CENTER);
+  const state = await describe({ point: changing.proxy });
+  assert.equal(state.state, "unavailable");
+  assert.equal(state.reason, "invalid-point");
+  assert.equal(state.insidePlannedBounds, null);
+  assert.equal(changing.count(), 1);
+});
+
+test("offline vector state: point snapshot rejects accessor or symbol fields", async () => {
+  let reads = 0;
+  const accessor = { ...CENTER, get accuracyMeters() { reads++; return 0; } };
+  for (const point of [accessor, { ...CENTER, [Symbol("extra")]: 1 }]) {
+    const state = await describe({ point });
+    assert.equal(state.state, "unavailable");
+    assert.equal(state.reason, "invalid-point");
+  }
+  assert.equal(reads, 0);
+});
+
+const describeAt = (bundlePlan, point) => {
+  const { blobs, entries, session } = fixture({ bundlePlan });
+  return describeOfflineVectorBundleState(
+    bundlePlan, entries, session, blobs, SAVED, NOW, point);
+};
+
+test("offline vector state: longitude wraps across the antimeridian", async () => {
+  const edge = planOfflineMapTiles({
+    lat: 0, lon: 179.99, radiusMeters: 1000, minZoom: 12, maxZoom: 13,
+  });
+  const near = { lat: 0, lon: -179.999 };
+  const touching = await describeAt(edge, { ...near, accuracyMeters: 500 });
+  assert.equal(touching.state, "uncertain-coverage");
+  assert.equal(touching.insidePlannedBounds, null);
+  const clear = await describeAt(edge, { ...near, accuracyMeters: 50 });
+  assert.equal(clear.state, "out-of-range");
+  assert.equal(clear.insidePlannedBounds, false);
+  const inside = await describeAt(edge, { ...edge.center, accuracyMeters: 100 });
+  assert.equal(inside.state, "candidate");
+  assert.equal(inside.insidePlannedBounds, true);
+});
+
+test("offline vector state: polar or global radius cannot overclaim disjointness", async () => {
+  const polar = planOfflineMapTiles({
+    lat: 84.9, lon: 0, radiusMeters: 1000, minZoom: 12, maxZoom: 13,
+  });
+  const acrossPole = await describeAt(polar, {
+    lat: 84.9, lon: 179, accuracyMeters: 1150000,
+  });
+  assert.equal(acrossPole.state, "uncertain-coverage");
+  assert.equal(acrossPole.insidePlannedBounds, null);
+  const far = await describeAt(polar, {
+    lat: -80, lon: 179, accuracyMeters: 2000000,
+  });
+  assert.equal(far.state, "out-of-range");
+  assert.equal(far.insidePlannedBounds, false);
+  const global = await describeAt(polar, {
+    lat: -90, lon: 179, accuracyMeters: Number.MAX_VALUE,
+  });
+  assert.equal(global.state, "uncertain-coverage");
+  assert.equal(global.insidePlannedBounds, null);
+});

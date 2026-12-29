@@ -12,12 +12,11 @@
  * 30 days, as in the slice-3 metadata candidate), and a
  * supplied point lies inside the recomputed planned
  * bounds. Slice 19: when the point carries a GPS accuracy
- * radius (accuracyMeters), the whole accuracy circle must
- * lie inside the bounds to claim coverage; a circle that
- * crosses an edge is "uncertain-coverage", never a
- * candidate, and a point outside whose circle still
- * reaches the bounds is uncertain rather than definitely
- * out of range. A point without accuracyMeters keeps the
+ * radius (accuracyMeters), a conservative geographic envelope of the
+ * accuracy circle must lie inside the bounds to claim
+ * coverage. Overlap without containment is
+ * "uncertain-coverage", never a candidate; out of range
+ * requires the entire envelope to be disjoint. A point without accuracyMeters keeps the
  * slice-18 point-only verdict, and a missing point
  * (location permission denied or
  * not yet obtained) is the permitted exception: it yields
@@ -32,7 +31,7 @@
  * acceptance, and publication each need their own
  * approval.
  */
-import { rederiveOfflineMapPlan, readPlainRecord } from "./offline-map-plan.mjs";
+import { rederiveOfflineMapPlan } from "./offline-map-plan.mjs";
 import {
   OFFLINE_MAP_STALE_AFTER_DAYS,
   parseOfflineMapTimestamp,
@@ -41,6 +40,61 @@ import { verifyOfflineVectorBundle } from "./offline-map-vector-bundle.mjs";
 
 const DAY_MS = 86400000;
 const FALLBACK = "模式図・一覧も併用してください";
+
+// Lower than the minimum WGS84 meridional curvature radius
+// (b²/a = 6335439.327... m); the prime-vertical radius is
+// also larger. Thus a spherical cap with angular radius
+// accuracyMeters / this radius conservatively contains the
+// corresponding ellipsoidal distance region.
+const MIN_CURVATURE_RADIUS_METERS = 6335439;
+const TO_DEGREES = 180 / Math.PI;
+
+function snapshotPoint(value) {
+  if (!value || typeof value !== "object") return null;
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return null;
+  const descriptors = Object.getOwnPropertyDescriptors(value);
+  const withAccuracy = Object.hasOwn(descriptors, "accuracyMeters");
+  const keys = withAccuracy ? ["lat", "lon", "accuracyMeters"] : ["lat", "lon"];
+  if (Reflect.ownKeys(descriptors).length !== keys.length) return null;
+  const record = Object.create(null);
+  for (const key of keys) {
+    if (!Object.hasOwn(descriptors, key)) return null;
+    const descriptor = descriptors[key];
+    if (!descriptor.enumerable || !Object.hasOwn(descriptor, "value")) return null;
+    record[key] = descriptor.value;
+  }
+  return { record, withAccuracy };
+}
+
+// Conservative bounding rectangle rather than exact circle/edge
+// intersection. Positive radii get a tiny outward roundoff margin;
+// touching or ambiguous overlap is never definitely outside.
+// Longitude is periodic: consider equivalent shifts of the cap
+// interval against the canonical nonwrapping plan bounds.
+function accuracyCoverage(point, bounds) {
+  const { lat, lon, accuracyMeters } = point;
+  const angle = accuracyMeters === 0 ? 0 :
+    Math.min(Math.PI, accuracyMeters / MIN_CURVATURE_RADIUS_METERS + 1e-12);
+  const degrees = angle * TO_DEGREES;
+  const south = Math.max(-90, lat - degrees);
+  const north = Math.min(90, lat + degrees);
+  if (north < bounds.south || south > bounds.north) return false;
+  const latitudeContained = south >= bounds.south && north <= bounds.north;
+  // A cap reaching either pole has unrestricted longitude.
+  if (south <= -90 || north >= 90) return null;
+  const longitudeDelta = angle === 0 ? 0 :
+    Math.asin(Math.min(1, Math.sin(angle) / Math.cos(lat / TO_DEGREES))) *
+      TO_DEGREES + 1e-10;
+  const west = lon - longitudeDelta;
+  const east = lon + longitudeDelta;
+  const shifts = [-360, 0, 360];
+  if (latitudeContained && shifts.some(shift =>
+    west + shift >= bounds.west && east + shift <= bounds.east)) return true;
+  if (shifts.every(shift =>
+    east + shift < bounds.west || west + shift > bounds.east)) return false;
+  return null;
+}
 
 function result(fields) {
   return Object.freeze({
@@ -80,8 +134,7 @@ export async function describeOfflineVectorBundleState(
   let accuracyValid = true;
   if (point !== null) {
     try {
-      const withAccuracy = readPlainRecord(point, ["lat", "lon", "accuracyMeters"]);
-      const record = withAccuracy ?? readPlainRecord(point, ["lat", "lon"]);
+      const { record, withAccuracy } = snapshotPoint(point) ?? {};
       if (record && Number.isFinite(record.lat) &&
           Number.isFinite(record.lon) &&
           record.lat >= -90 && record.lat <= 90 &&
@@ -130,43 +183,16 @@ export async function describeOfflineVectorBundleState(
   const ageDays = Math.floor(elapsed / DAY_MS);
   const stale = elapsed > OFFLINE_MAP_STALE_AFTER_DAYS * DAY_MS;
   const savedDate = savedAt.slice(0, 10);
-  // Coverage verdict. Without an accuracy radius this is the
-  // slice-18 point-only check. With one, the conservative
-  // metres-per-degree factor (the minimum meridian degree)
-  // underestimates edge distances, so neither "fully inside"
-  // nor "fully outside" is overclaimed near an edge; a circle
-  // crossing or merely touching an edge from outside leaves
-  // coverage uncertain (null), never a candidate.
+  // Without an accuracy radius retain the slice-18 point-only
+  // verdict. With one, require proof from a conservative envelope.
   let insidePlannedBounds = null;
   if (savedPoint !== null) {
     const pointInside = savedPoint.lat >= bounds.south &&
       savedPoint.lat <= bounds.north &&
-      savedPoint.lon >= bounds.west && savedPoint.lon <= bounds.east;
-    if (savedPoint.accuracyMeters === null) {
-      insidePlannedBounds = pointInside;
-    } else {
-      const metersPerDegree = 110574;
-      const metersPerDegreeLon = metersPerDegree *
-        Math.cos((savedPoint.lat * Math.PI) / 180);
-      const edgeMeters = [
-        (savedPoint.lat - bounds.south) * metersPerDegree,
-        (bounds.north - savedPoint.lat) * metersPerDegree,
-        (savedPoint.lon - bounds.west) * metersPerDegreeLon,
-        (bounds.east - savedPoint.lon) * metersPerDegreeLon,
-      ];
-      if (pointInside) {
-        insidePlannedBounds =
-          savedPoint.accuracyMeters <= Math.min(...edgeMeters)
-            ? true : null;
-      } else {
-        const outsideMeters = Math.hypot(
-          Math.max(0, -edgeMeters[0], -edgeMeters[1]),
-          Math.max(0, -edgeMeters[2], -edgeMeters[3]),
-        );
-        insidePlannedBounds =
-          savedPoint.accuracyMeters < outsideMeters ? false : null;
-      }
-    }
+      savedPoint.lon >= bounds.west &&
+      savedPoint.lon <= bounds.east;
+    insidePlannedBounds = savedPoint.accuracyMeters === null
+      ? pointInside : accuracyCoverage(savedPoint, bounds);
   }
   const dated = {
     ...base, savedDate, ageDays, stale, insidePlannedBounds,
@@ -187,8 +213,8 @@ export async function describeOfflineVectorBundleState(
       state: "uncertain-coverage",
       reason: "accuracy-crosses-bounds",
       label: `保存日時の候補（未検証）: ${savedDate}（${ageDays}日前）。` +
-        `現在地の精度円が保存範囲の候補の境界にかかるため、` +
-        `範囲内とは確認できません。${FALLBACK}`,
+        `現在地の精度円を考慮すると、保存範囲の候補` +
+        `内とは確認できません。${FALLBACK}`,
     });
   }
   if (insidePlannedBounds === false) {
