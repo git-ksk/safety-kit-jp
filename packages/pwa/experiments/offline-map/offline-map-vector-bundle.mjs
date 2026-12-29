@@ -5,7 +5,8 @@
  * here.
  *
  * Success means only this: one private snapshot of the
- * ledger entries and resource bytes, taken synchronously
+ * canonical plan, session counters, ledger entries and resource
+ * bytes, taken synchronously
  * before any await and bounded by the adopted 50,000,000
  * byte cap, passes BOTH the slice-13 Japanese glyph
  * coverage gate and the slice-15/16 sprite index/icon gate
@@ -21,13 +22,14 @@
  * false. Real acquisition, persistent-storage acceptance,
  * and publication each need their own approval.
  */
-import { readPlainRecord } from "./offline-map-plan.mjs";
+import { rederiveOfflineMapPlan, readPlainRecord } from "./offline-map-plan.mjs";
 import { OFFLINE_VECTOR_LIMITS } from "./offline-map-vector-ledger.mjs";
 import { verifyOfflineVectorGlyphs } from "./offline-map-vector-glyphs.mjs";
 import { verifyOfflineVectorSprite } from "./offline-map-vector-sprite.mjs";
 
 const ENTRY_KEYS = ["kind", "id", "byteCount", "sha256"];
 const BLOB_KEYS = ["kind", "id", "bytes"];
+const SESSION_KEYS = ["tileFetchStarts", "maxConcurrency", "receivedBytes"];
 const typedArrayProto = Object.getPrototypeOf(Uint8Array.prototype);
 const typedArrayName = Object.getOwnPropertyDescriptor(
   typedArrayProto, Symbol.toStringTag).get;
@@ -120,10 +122,28 @@ export async function verifyOfflineVectorBundle(plan, entries, session, blobs) {
   try {
     const snapshot = snapshotInputs(entries, blobs);
     if (snapshot.reason) return result({ reason: snapshot.reason });
+    // The canonical plan is already deeply frozen; retain its
+    // private copy rather than re-reading the caller after a gate.
+    // An invalid initial plan remains invalid for both gates.
+    let savedPlan = null;
+    try {
+      savedPlan = rederiveOfflineMapPlan(plan);
+    } catch {
+      // Let the existing gates report their finite failure reasons.
+    }
+    let savedSession = null;
+    if (savedPlan) {
+      try {
+        savedSession = readPlainRecord(session, SESSION_KEYS);
+      } catch {
+        return result({ reason: "invalid-entries" });
+      }
+      if (savedSession) Object.freeze(savedSession);
+    }
     const glyphs = await verifyOfflineVectorGlyphs(
-      plan, snapshot.ledger, session, snapshot.resources);
+      savedPlan, snapshot.ledger, savedSession, snapshot.resources);
     const sprite = await verifyOfflineVectorSprite(
-      plan, snapshot.ledger, session, snapshot.resources);
+      savedPlan, snapshot.ledger, savedSession, snapshot.resources);
     const base = {
       ledgerVerified: glyphs.ledgerVerified && sprite.ledgerVerified,
       bytesVerified: glyphs.bytesVerified && sprite.bytesVerified,

@@ -142,6 +142,57 @@ test("offline vector bundle: caller mutation after start cannot change verdict",
   assert.equal(verified.reason, null);
 });
 
+test("offline vector bundle: plan mutation after start cannot change either gate", async () => {
+  const { blobs, entries, session } = fixture();
+  const mutablePlan = JSON.parse(JSON.stringify(plan));
+  const pending = verifyOfflineVectorBundle(mutablePlan, entries, session, blobs);
+  mutablePlan.tiles[0].x += 1;
+  mutablePlan.center.lat += 1;
+  const verified = await pending;
+  assert.equal(verified.glyphsVerified, true);
+  assert.equal(verified.spriteVerified, true);
+  assert.equal(verified.bundleVerified, true);
+  assert.equal(verified.reason, null);
+});
+
+test("offline vector bundle: session mutation after start cannot change either gate", async () => {
+  const { blobs, entries, session } = fixture();
+  const pending = verifyOfflineVectorBundle(plan, entries, session, blobs);
+  session.tileFetchStarts = 0;
+  session.maxConcurrency = 5;
+  session.receivedBytes = 0;
+  const verified = await pending;
+  assert.equal(verified.glyphsVerified, true);
+  assert.equal(verified.spriteVerified, true);
+  assert.equal(verified.bundleVerified, true);
+  assert.equal(verified.reason, null);
+});
+
+test("offline vector bundle: correcting an initially invalid plan cannot rehabilitate either gate", async () => {
+  const { blobs, entries, session } = fixture();
+  const mutablePlan = JSON.parse(JSON.stringify(plan));
+  mutablePlan.tiles[0].x += 1;
+  const pending = verifyOfflineVectorBundle(mutablePlan, entries, session, blobs);
+  mutablePlan.tiles[0].x = plan.tiles[0].x;
+  const rejected = await pending;
+  assert.equal(rejected.glyphsVerified, false);
+  assert.equal(rejected.spriteVerified, false);
+  assert.equal(rejected.bundleVerified, false);
+  assert.equal(rejected.reason, "invalid-plan");
+});
+
+test("offline vector bundle: correcting an initially over-cap session cannot rehabilitate either gate", async () => {
+  const { blobs, entries, session } = fixture();
+  session.maxConcurrency = 5;
+  const pending = verifyOfflineVectorBundle(plan, entries, session, blobs);
+  session.maxConcurrency = 4;
+  const rejected = await pending;
+  assert.equal(rejected.glyphsVerified, false);
+  assert.equal(rejected.spriteVerified, false);
+  assert.equal(rejected.bundleVerified, false);
+  assert.equal(rejected.reason, "concurrency-cap-exceeded");
+});
+
 test("offline vector bundle: tampered bytes fail closed before either gate", async () => {
   const { blobs, entries, session } = fixture();
   const tampered = blobs.map(blob => blob.kind === "glyph"
