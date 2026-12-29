@@ -40,6 +40,7 @@ export const OFFLINE_VECTOR_STORE_LIMITS = Object.freeze({
   defaultOperationTimeoutMs: 5000,
   defaultCleanupTimeoutMs: 5000,
   maxTimeoutMs: 30000,
+  maxShelterPins: 500,
 });
 const owners = new WeakMap(); // same-process, exact adapter identity only
 const typedArrayProto = Object.getPrototypeOf(Uint8Array.prototype);
@@ -559,6 +560,130 @@ export async function describeOfflineVectorStoredState(options) {
       inventoryVerified: state.bundleVerified,
       label: state.label.replace("保存日時の候補（未検証）",
         "保存日時（読み戻し照合済み・実表示未確認）"),
+    });
+  } finally {
+    release(store, lease);
+  }
+}
+
+// Snapshot caller-owned shelter records synchronously, before
+// any await. Strict shape only: an accessor, duplicate id,
+// malformed coordinate, or over-cap list invalidates the whole
+// pin set (fail-closed) rather than silently dropping entries,
+// so a partial pin layer is never presented as complete.
+// An empty list is the permitted exception and stays valid.
+function captureShelterPins(shelters) {
+  try {
+    if (!Array.isArray(shelters)) return null;
+    const length = Object.getOwnPropertyDescriptor(shelters, "length");
+    const count = length?.value;
+    if (!length || !Object.hasOwn(length, "value") ||
+        !Number.isSafeInteger(count) || count < 0 ||
+        count > OFFLINE_VECTOR_STORE_LIMITS.maxShelterPins) return null;
+    const keys = new Set(Reflect.ownKeys(shelters));
+    if (keys.size !== count + 1 || !keys.has("length")) return null;
+    const seen = new Set();
+    const pins = [];
+    for (let i = 0; i < count; i++) {
+      const key = String(i);
+      if (!keys.has(key)) return null;
+      const descriptor = Object.getOwnPropertyDescriptor(shelters, key);
+      if (!descriptor || !descriptor.enumerable ||
+          !Object.hasOwn(descriptor, "value")) return null;
+      const record = readPlainRecord(descriptor.value,
+        ["id", "name", "lat", "lon"]);
+      if (!record || typeof record.id !== "string" ||
+          record.id.length === 0 || record.id.length > 128 ||
+          typeof record.name !== "string" ||
+          record.name.length === 0 || record.name.length > 256 ||
+          !Number.isFinite(record.lat) || record.lat < -90 ||
+          record.lat > 90 || !Number.isFinite(record.lon) ||
+          record.lon < -180 || record.lon > 180 ||
+          seen.has(record.id)) return null;
+      seen.add(record.id);
+      pins.push(Object.freeze({ id: record.id, name: record.name,
+        lat: record.lat, lon: record.lon }));
+    }
+    return Object.freeze(pins);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Shelter pins for the stored bundle (slice 22). Success
+ * means only this: the read-back inventory verified, the
+ * display state is "candidate", and every supplied shelter
+ * record was well-formed; then exactly the shelters inside
+ * the recomputed planned bounds are returned as pins and
+ * the rest are counted as outside, never pinned. A stale,
+ * out-of-range, uncertain, or unverified bundle yields no
+ * pins at all, and a malformed shelter list yields no pins
+ * rather than a partial layer; the schematic/list fallback
+ * remains. This proves nothing about real rendering;
+ * renderingVerified remains false.
+ */
+export async function describeOfflineVectorStoredShelterPins(options) {
+  const {
+    plan, entries, session, nowMs, point = null, shelters, store,
+    operationTimeoutMs =
+      OFFLINE_VECTOR_STORE_LIMITS.defaultOperationTimeoutMs,
+  } = options ?? {};
+  if (!store || typeof store !== "object") {
+    throw new TypeError("read adapter required");
+  }
+  checkTimeout(operationTimeoutMs);
+  const lease = acquire(store);
+  try {
+    const expectation = captureStoredExpectation(plan, entries, session);
+    const capturedPoint = capturePoint(point);
+    const capturedPins = captureShelterPins(shelters);
+    // Only the canonical plan already captured for inventory verification
+    // may authorize the pin bounds. Never revisit the caller's plan.
+    const bounds = expectation.plan?.bounds ?? null;
+    const { outcome, state } = await readAndVerifyStored(
+      { expectation, nowMs, store, operationTimeoutMs,
+        describe: true, point: capturedPoint }, lease);
+    const noPins = (base, pinsReason) => Object.freeze({
+      ...base, pins: Object.freeze([]), pinCount: 0,
+      outsideCount: 0, pinsReason,
+    });
+    if (!outcome.inventoryVerified || !state) {
+      return noPins({
+        state: "unavailable",
+        bundleVerified: outcome.bundleVerified,
+        inventoryVerified: false,
+        renderingVerified: false,
+        reason: outcome.reason,
+        totalBytes: outcome.totalBytes,
+        label: "オフライン地図は未確認です。模式図・一覧も併用してください",
+      }, outcome.reason ?? "unavailable");
+    }
+    const base = {
+      ...state,
+      inventoryVerified: state.bundleVerified,
+      label: state.label.replace("保存日時の候補（未検証）",
+        "保存日時（読み戻し照合済み・実表示未確認）"),
+    };
+    if (state.state !== "candidate" || bounds === null) {
+      return noPins(base, state.reason ?? state.state);
+    }
+    if (capturedPins === null) {
+      return noPins(base, "invalid-shelter-pins");
+    }
+    const pins = [];
+    let outsideCount = 0;
+    for (const pin of capturedPins) {
+      if (pin.lat >= bounds.south && pin.lat <= bounds.north &&
+          pin.lon >= bounds.west && pin.lon <= bounds.east) {
+        pins.push(pin);
+      } else {
+        outsideCount++;
+      }
+    }
+    return Object.freeze({
+      ...base, pins: Object.freeze(pins), pinCount: pins.length,
+      outsideCount, pinsReason: null,
     });
   } finally {
     release(store, lease);
