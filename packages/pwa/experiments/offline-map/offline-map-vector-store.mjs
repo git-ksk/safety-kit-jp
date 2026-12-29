@@ -690,6 +690,102 @@ export async function describeOfflineVectorStoredShelterPins(options) {
   }
 }
 
+
+const LOCAL_RESOURCE_ID = /^(?!\/)(?!.*:\/\/)(?!.*\\)[^\u0000-\u001f\u007f]+$/;
+
+/**
+ * Local-only render plan for the stored bundle (slice 23).
+ * Success means only this: the read-back inventory verified,
+ * the display state is "candidate" (a missing point, e.g.
+ * location permission denied, stays a candidate with
+ * insidePlannedBounds null and never claims current-position
+ * coverage), and every resource in the captured ledger is
+ * referenced by a local identifier only -- no URL, absolute
+ * path, or backslash reference -- with exactly one style and
+ * at least one sprite and glyph resource. The plan then
+ * names only those stored resources, the recomputed bounds,
+ * and the fixed attribution, with networkRequired false.
+ * A stale, out-of-range, uncertain, unverified, or
+ * non-locally-referenced bundle yields no plan at all; the
+ * schematic/list fallback remains. This is a plan over
+ * synthetic resources only: it does not prove a renderer
+ * decodes or draws anything offline, so renderingVerified
+ * remains false. Real rendering acceptance and publication
+ * each need their own approval.
+ */
+export async function describeOfflineVectorStoredRenderPlan(options) {
+  const {
+    plan, entries, session, nowMs, point = null, store,
+    operationTimeoutMs =
+      OFFLINE_VECTOR_STORE_LIMITS.defaultOperationTimeoutMs,
+  } = options ?? {};
+  if (!store || typeof store !== "object") {
+    throw new TypeError("read adapter required");
+  }
+  checkTimeout(operationTimeoutMs);
+  const lease = acquire(store);
+  try {
+    const expectation = captureStoredExpectation(plan, entries, session);
+    const capturedPoint = capturePoint(point);
+    const { outcome, state } = await readAndVerifyStored(
+      { expectation, nowMs, store, operationTimeoutMs,
+        describe: true, point: capturedPoint }, lease);
+    const noPlan = (base, renderPlanReason) => Object.freeze({
+      ...base, renderPlan: null, renderPlanReason,
+    });
+    if (!outcome.inventoryVerified || !state) {
+      return noPlan({
+        state: "unavailable",
+        bundleVerified: outcome.bundleVerified,
+        inventoryVerified: false,
+        renderingVerified: false,
+        reason: outcome.reason,
+        totalBytes: outcome.totalBytes,
+        label: "オフライン地図は未確認です。模式図・一覧も併用してください",
+      }, outcome.reason ?? "unavailable");
+    }
+    const base = {
+      ...state,
+      inventoryVerified: state.bundleVerified,
+      label: state.label.replace("保存日時の候補（未検証）",
+        "保存日時（読み戻し照合済み・実表示未確認）"),
+    };
+    if (state.state !== "candidate") {
+      return noPlan(base, state.reason ?? state.state);
+    }
+    const groups = { tile: [], style: [], sprite: [], glyph: [] };
+    for (const entry of expectation.entries) {
+      if (!Object.hasOwn(groups, entry.kind) ||
+          !LOCAL_RESOURCE_ID.test(entry.id)) {
+        return noPlan(base, "non-local-resource-reference");
+      }
+      groups[entry.kind].push(`${entry.kind}:${entry.id}`);
+    }
+    if (groups.style.length !== 1 || groups.sprite.length < 1 ||
+        groups.glyph.length < 1 ||
+        groups.tile.length !== expectation.plan.tileCount) {
+      return noPlan(base, "incomplete-render-resources");
+    }
+    const renderPlan = Object.freeze({
+      networkRequired: false,
+      attribution:
+        "© OpenFreeMap © OpenMapTiles © OpenStreetMap contributors",
+      bounds: Object.freeze({ ...expectation.plan.bounds }),
+      minZoom: expectation.plan.minZoom,
+      maxZoom: expectation.plan.maxZoom,
+      styleKey: groups.style[0],
+      spriteKeys: Object.freeze(groups.sprite),
+      glyphKeys: Object.freeze(groups.glyph),
+      tileKeys: Object.freeze(groups.tile),
+      resourceCount: expectation.entries.length,
+      totalBytes: outcome.totalBytes,
+    });
+    return Object.freeze({ ...base, renderPlan, renderPlanReason: null });
+  } finally {
+    release(store, lease);
+  }
+}
+
 /** Mock adapter acknowledgement only. On ambiguous failure fence it. */
 export async function deleteOfflineVectorBundle(
   store,

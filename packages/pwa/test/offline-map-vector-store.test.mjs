@@ -8,6 +8,7 @@ import {
   verifyOfflineVectorStoredBundle,
   describeOfflineVectorStoredState,
   describeOfflineVectorStoredShelterPins,
+  describeOfflineVectorStoredRenderPlan,
   deleteOfflineVectorBundle,
   OfflineVectorOutcomeUnknownError,
 } from "../experiments/offline-map/offline-map-vector-store.mjs";
@@ -1104,4 +1105,91 @@ test("offline vector store: pin snapshot survives delayed read and includes exac
   assert.equal(absent.reason, "no-saved-bundle");
   assert.equal(absent.inventoryVerified, false);
   assert.deepEqual(absent.pins, []);
+});
+
+const describeRenderPlan = (store, data, extra = {}) =>
+  describeOfflineVectorStoredRenderPlan({
+    plan, entries: data.entries, session: data.session, nowMs, store,
+    ...extra,
+  });
+
+test("offline vector store: render plan references only stored local resources", async () => {
+  const data = fixture(), store = fakeStore();
+  await save(store, data);
+  // No point (location permission denied) is the permitted
+  // exception: a plan may exist, but current-position
+  // coverage must stay unclaimed.
+  const result = await describeRenderPlan(store, data);
+  assert.equal(result.state, "candidate");
+  assert.equal(result.insidePlannedBounds, null);
+  assert.equal(result.inventoryVerified, true);
+  assert.equal(result.renderingVerified, false);
+  assert.equal(result.renderPlanReason, null);
+  const renderPlan = result.renderPlan;
+  assert.ok(Object.isFrozen(renderPlan));
+  assert.equal(renderPlan.networkRequired, false);
+  assert.match(renderPlan.attribution, /OpenFreeMap/);
+  assert.match(renderPlan.attribution, /OpenMapTiles/);
+  assert.match(renderPlan.attribution, /OpenStreetMap/);
+  assert.deepEqual(renderPlan.bounds, plan.bounds);
+  assert.equal(renderPlan.minZoom, plan.minZoom);
+  assert.equal(renderPlan.maxZoom, plan.maxZoom);
+  assert.equal(renderPlan.styleKey, "style:style:synthetic");
+  assert.deepEqual(renderPlan.spriteKeys, ["sprite:sprite:synthetic"]);
+  assert.equal(renderPlan.tileKeys.length, plan.tileCount);
+  assert.ok(renderPlan.glyphKeys.length > 0);
+  assert.equal(renderPlan.resourceCount, data.entries.length);
+  assert.equal(renderPlan.totalBytes, data.total);
+  const keys = [renderPlan.styleKey, ...renderPlan.spriteKeys,
+    ...renderPlan.glyphKeys, ...renderPlan.tileKeys];
+  assert.ok(keys.every(key => !key.includes("://") && !key.startsWith("/")));
+  assert.deepEqual(new Set(keys),
+    new Set(data.entries.map(e => `${e.kind}:${e.id}`)));
+});
+
+test("offline vector store: no render plan for tampered, stale, or absent bundle", async () => {
+  // Counterexample: one flipped stored byte, a stale bundle,
+  // and an absent bundle must each yield no plan, never a
+  // partial local map.
+  const data = fixture();
+  const tampered = fakeStore({
+    mutateRead: stored => { stored.blobs[0].bytes[0] ^= 0xff; },
+  });
+  await save(tampered, data);
+  const unverified = await describeRenderPlan(tampered, data);
+  assert.equal(unverified.state, "unavailable");
+  assert.equal(unverified.renderPlan, null);
+  assert.notEqual(unverified.renderPlanReason, null);
+
+  const store = fakeStore();
+  await save(store, data);
+  const stale = await describeRenderPlan(store, data,
+    { nowMs: nowMs + 31 * 86400000 });
+  assert.equal(stale.state, "stale");
+  assert.equal(stale.inventoryVerified, true);
+  assert.equal(stale.renderPlan, null);
+  assert.equal(stale.renderPlanReason, "stale");
+
+  const absent = await describeRenderPlan(fakeStore(), data);
+  assert.equal(absent.state, "unavailable");
+  assert.equal(absent.reason, "no-saved-bundle");
+  assert.equal(absent.renderPlan, null);
+});
+
+test("offline vector store: URL-like resource reference yields no render plan", async () => {
+  const data = fixture(), store = fakeStore();
+  const blobs = data.blobs.map(blob => blob.kind === "style"
+    ? { ...blob, id: "https://example.invalid/style" } : blob);
+  const entries = blobs.map(blob => ({
+    kind: blob.kind, id: blob.id,
+    byteCount: blob.bytes.byteLength, sha256: sha256(blob.bytes),
+  }));
+  const renamed = { ...data, blobs, entries };
+  const saved = await save(store, renamed);
+  assert.equal(saved.saved, true);
+  const result = await describeRenderPlan(store, renamed);
+  assert.equal(result.state, "candidate");
+  assert.equal(result.inventoryVerified, true);
+  assert.equal(result.renderPlan, null);
+  assert.equal(result.renderPlanReason, "non-local-resource-reference");
 });
