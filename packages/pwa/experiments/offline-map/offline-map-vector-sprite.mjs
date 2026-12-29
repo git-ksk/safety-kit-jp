@@ -1,6 +1,6 @@
 /**
  * Offline vector-map sprite index (ROADMAP 2026-12-28,
- * OpenFreeMap design, slice 15). Not shipped in the PWA
+ * OpenFreeMap design, slices 15-16). Not shipped in the PWA
  * build; no fetch, storage, URL generation, or rendering here.
  *
  * Success means only this: the slice-12 style verification
@@ -17,9 +17,12 @@
  * Only compact ECMAScript JSON.stringify output is accepted in this
  * finite synthetic subset, excluding duplicate names and alternative
  * encodings. This is not validation of general provider sprite JSON.
+ * Slice 16 adds: every static icon-image name a style layer
+ * requests must exist in that index, and a template or
+ * expression icon-image (whose names cannot be enumerated
+ * here) fails closed as unhandled rather than verifying.
  * This does not prove the sprite image itself exists or
- * decodes, that icon names a layer requests are present,
- * that tiles or glyphs decode, or that anything renders
+ * decodes, that tiles or glyphs decode, or that anything renders
  * offline; inventoryVerified and renderingVerified therefore
  * remain false. Real acquisition, persistent-storage
  * acceptance, and publication each need their own approval.
@@ -52,6 +55,8 @@ function result(fields) {
     styleVerified: false, spriteVerified: false,
     inventoryVerified: false, renderingVerified: false,
     reason: null, spriteId: null, iconCount: null,
+    iconReferenceCount: null, missingIconCount: null,
+    unhandledIconReferenceCount: null,
     sheetWidth: null, sheetHeight: null, totalBytes: null,
     ...fields,
   });
@@ -213,8 +218,25 @@ export async function verifyOfflineVectorSprite(plan, entries, session, blobs) {
         }
       }
     }
-    return result({ ...base, iconCount: names.length,
-      sheetWidth, sheetHeight, spriteVerified: true });
+    const references = style.iconReferences ?? [];
+    const unhandled = style.unhandledIconReferenceCount ?? 0;
+    const referenceFields = {
+      iconCount: names.length, sheetWidth, sheetHeight,
+      iconReferenceCount: references.length,
+      unhandledIconReferenceCount: unhandled,
+    };
+    if (unhandled > 0) {
+      return result({ ...base, ...referenceFields,
+        reason: "unhandled-icon-reference" });
+    }
+    const missing = references.filter(name => !Object.hasOwn(index, name));
+    if (missing.length > 0) {
+      return result({ ...base, ...referenceFields,
+        missingIconCount: missing.length,
+        reason: "missing-sprite-icon" });
+    }
+    return result({ ...base, ...referenceFields, missingIconCount: 0,
+      spriteVerified: true });
   } catch {
     return result({ reason: "invalid-sprite" });
   }

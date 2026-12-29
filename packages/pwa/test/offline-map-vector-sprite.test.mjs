@@ -191,3 +191,91 @@ test("offline vector sprite: caller mutation after the call cannot swap bytes", 
   assert.equal(result.spriteVerified, true);
   assert.equal(result.iconCount, 2);
 });
+
+test("offline vector sprite: style icon references must exist in the index", async () => {
+  const withIcon = iconImage => {
+    const style = syntheticStyle();
+    style.layers.push({
+      id: "poi-icons", type: "symbol", source: "synthetic",
+      layout: { "icon-image": iconImage },
+    });
+    return fixture({ style });
+  };
+
+  // A requested icon that the index contains still verifies,
+  // and duplicate references count once.
+  const presentStyle = syntheticStyle();
+  for (const id of ["poi-icons", "poi-icons-2"]) {
+    presentStyle.layers.push({
+      id, type: "symbol", source: "synthetic",
+      layout: { "icon-image": "shelter" },
+    });
+  }
+  const present = fixture({ style: presentStyle });
+  const presentResult = await verifyOfflineVectorSprite(
+    plan, present.entries, present.session, present.blobs);
+  assert.equal(presentResult.spriteVerified, true);
+  assert.equal(presentResult.iconReferenceCount, 1);
+  assert.equal(presentResult.missingIconCount, 0);
+  assert.equal(presentResult.unhandledIconReferenceCount, 0);
+
+  // Counterexample: break exactly the icon-coverage condition.
+  // Ledger, digests, style and index are all consistent, but
+  // the layer requests an icon the index does not contain, so
+  // it must not report success.
+  const missing = withIcon("school");
+  const missingResult = await verifyOfflineVectorSprite(
+    plan, missing.entries, missing.session, missing.blobs);
+  assert.equal(missingResult.styleVerified, true);
+  assert.equal(missingResult.spriteVerified, false);
+  assert.equal(missingResult.reason, "missing-sprite-icon");
+  assert.equal(missingResult.iconReferenceCount, 1);
+  assert.equal(missingResult.missingIconCount, 1);
+
+  // Template and expression icon names cannot be enumerated
+  // here, so they fail closed as unhandled.
+  for (const iconImage of ["{icon}", ["get", "icon"], 42]) {
+    const unhandled = withIcon(iconImage);
+    const unhandledResult = await verifyOfflineVectorSprite(
+      plan, unhandled.entries, unhandled.session, unhandled.blobs);
+    assert.equal(unhandledResult.spriteVerified, false);
+    assert.equal(unhandledResult.reason, "unhandled-icon-reference");
+    assert.equal(unhandledResult.unhandledIconReferenceCount, 1);
+  }
+
+  // The style-spec default "" means no icon and still verifies
+  // exactly as a style without icon-image did before.
+  const empty = withIcon("");
+  const emptyResult = await verifyOfflineVectorSprite(
+    plan, empty.entries, empty.session, empty.blobs);
+  assert.equal(emptyResult.spriteVerified, true);
+  assert.equal(emptyResult.iconReferenceCount, 0);
+  assert.equal(emptyResult.missingIconCount, 0);
+});
+
+
+test("offline vector sprite: present malformed layout is not no-icon evidence", async () => {
+  const withExtra = extra => {
+    const style = syntheticStyle();
+    style.layers.push({ id: "extra-symbol", type: "symbol", source: "synthetic", ...extra });
+    return fixture({ style });
+  };
+  for (const layout of [null, [], "malformed"]) {
+    const candidate = withExtra({ layout });
+    const checked = await verifyOfflineVectorSprite(
+      plan, candidate.entries, candidate.session, candidate.blobs);
+    assert.equal(checked.styleVerified, true);
+    assert.equal(checked.spriteVerified, false);
+    assert.equal(checked.reason, "unhandled-icon-reference");
+    assert.equal(checked.unhandledIconReferenceCount, 1);
+  }
+  for (const extra of [{}, { layout: {} }, { layout: { "icon-image": "" } }]) {
+    const candidate = withExtra(extra);
+    const checked = await verifyOfflineVectorSprite(
+      plan, candidate.entries, candidate.session, candidate.blobs);
+    assert.equal(checked.styleVerified, true);
+    assert.equal(checked.spriteVerified, true);
+    assert.equal(checked.iconReferenceCount, 0);
+    assert.equal(checked.unhandledIconReferenceCount, 0);
+  }
+});
