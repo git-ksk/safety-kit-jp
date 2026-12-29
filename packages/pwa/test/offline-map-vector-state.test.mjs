@@ -41,9 +41,9 @@ const syntheticStyle = () => ({
 });
 
 // Deterministic synthetic resources; no real map resource is used.
-const fixture = ({ glyphStarts = requiredStarts() } = {}) => {
+const fixture = ({ glyphStarts = requiredStarts(), bundlePlan = plan } = {}) => {
   const blobs = [
-    ...plan.tiles.map((tile, i) => ({
+    ...bundlePlan.tiles.map((tile, i) => ({
       kind: "tile", id: `${tile.z}/${tile.x}/${tile.y}`,
       bytes: payload(i + 1, 64 + i),
     })),
@@ -64,7 +64,7 @@ const fixture = ({ glyphStarts = requiredStarts() } = {}) => {
     byteCount: blob.bytes.byteLength, sha256: sha256(blob.bytes),
   }));
   const total = entries.reduce((sum, e) => sum + e.byteCount, 0);
-  const session = { tileFetchStarts: plan.tileCount, maxConcurrency: 4,
+  const session = { tileFetchStarts: bundlePlan.tileCount, maxConcurrency: 4,
     receivedBytes: total };
   return { blobs, entries, session, total };
 };
@@ -173,13 +173,62 @@ test("offline vector state: malformed point is unavailable", async () => {
 test("offline vector state: caller mutation after start cannot change verdict", async () => {
   const { blobs, entries, session } = fixture();
   const point = { ...CENTER };
+  const mutablePlan = structuredClone(plan);
   const pending = describeOfflineVectorBundleState(
-    plan, entries, session, blobs, SAVED, NOW, point);
+    mutablePlan, entries, session, blobs, SAVED, NOW, point);
   point.lat = 0;
+  mutablePlan.center.lat = 0;
+  mutablePlan.tiles.length = 0;
+  session.maxConcurrency = 5;
   for (const blob of blobs) blob.bytes.fill(0);
   blobs.length = 0;
   entries.length = 0;
   const state = await pending;
   assert.equal(state.state, "candidate");
   assert.equal(state.insidePlannedBounds, true);
+});
+
+// A descriptor proxy presents a complete first plan on the first
+// snapshot, then a different complete plan on every later snapshot.
+function changingPlan(first, later) {
+  let snapshots = 0;
+  let current = first;
+  const proxy = new Proxy({}, {
+    ownKeys() {
+      current = snapshots++ === 0 ? first : later;
+      return Reflect.ownKeys(current);
+    },
+    getOwnPropertyDescriptor(_, key) {
+      const descriptor = Object.getOwnPropertyDescriptor(current, key);
+      return descriptor && { ...descriptor, configurable: true };
+    },
+  });
+  return { proxy, count: () => snapshots };
+}
+
+test("offline vector state: one canonical plan binds both resources and coverage", async () => {
+  const otherPlan = planOfflineMapTiles({
+    lat: 34.0, lon: 135.0, radiusMeters: 1000, minZoom: 12, maxZoom: 13,
+  });
+  assert.ok(CENTER.lat > otherPlan.bounds.north);
+  const { blobs, entries, session } = fixture({ bundlePlan: otherPlan });
+  const changing = changingPlan(plan, otherPlan);
+  const state = await describeOfflineVectorBundleState(
+    changing.proxy, entries, session, blobs, SAVED, NOW, CENTER);
+  assert.equal(state.bundleVerified, false);
+  assert.equal(state.state, "unavailable");
+  assert.equal(state.insidePlannedBounds, null);
+  assert.equal(changing.count(), 1);
+});
+
+test("offline vector state: initially invalid plan cannot be rehabilitated", async () => {
+  const { blobs, entries, session } = fixture();
+  const changing = changingPlan({ ...plan, tileCount: plan.tileCount + 1 }, plan);
+  const state = await describeOfflineVectorBundleState(
+    changing.proxy, entries, session, blobs, SAVED, NOW, CENTER);
+  assert.equal(state.bundleVerified, false);
+  assert.equal(state.state, "unavailable");
+  assert.equal(state.reason, "invalid-plan");
+  assert.equal(state.insidePlannedBounds, null);
+  assert.equal(changing.count(), 1);
 });

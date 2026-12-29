@@ -82,20 +82,22 @@ export async function describeOfflineVectorBundleState(
       pointValid = false;
     }
   }
-  let bounds = null;
+  let savedPlan = null;
   try {
-    bounds = rederiveOfflineMapPlan(plan).bounds;
+    savedPlan = rederiveOfflineMapPlan(plan);
   } catch {
-    // Let the bundle gate report its finite failure reason.
+    // Keep an invalid initial plan invalid for the bundle gate.
   }
-  const bundle = await verifyOfflineVectorBundle(plan, entries, session, blobs);
+  const bundle = await verifyOfflineVectorBundle(savedPlan, entries, session, blobs);
   const base = {
     bundleVerified: bundle.bundleVerified,
     totalBytes: bundle.totalBytes,
   };
-  if (!bundle.bundleVerified) {
-    return result({ ...base, reason: bundle.reason ?? "bundle-not-verified" });
+  if (!bundle.bundleVerified || savedPlan === null) {
+    return result({ ...base, bundleVerified: false,
+      reason: bundle.reason ?? "bundle-not-verified" });
   }
+  const bounds = savedPlan.bounds;
   if (savedAtMs === null) {
     return result({ ...base, reason: "invalid-saved-at" });
   }
@@ -106,7 +108,7 @@ export async function describeOfflineVectorBundleState(
   const ageDays = Math.floor(elapsed / DAY_MS);
   const stale = elapsed > OFFLINE_MAP_STALE_AFTER_DAYS * DAY_MS;
   const savedDate = savedAt.slice(0, 10);
-  const insidePlannedBounds = savedPoint === null || bounds === null
+  const insidePlannedBounds = savedPoint === null
     ? null
     : savedPoint.lat >= bounds.south && savedPoint.lat <= bounds.north &&
       savedPoint.lon >= bounds.west && savedPoint.lon <= bounds.east;
