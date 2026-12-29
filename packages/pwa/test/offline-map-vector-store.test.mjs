@@ -9,6 +9,7 @@ import {
   describeOfflineVectorStoredState,
   describeOfflineVectorStoredShelterPins,
   describeOfflineVectorStoredRenderPlan,
+  describeOfflineVectorStoredDisplay,
   deleteOfflineVectorBundle,
   OfflineVectorOutcomeUnknownError,
 } from "../experiments/offline-map/offline-map-vector-store.mjs";
@@ -1192,4 +1193,71 @@ test("offline vector store: URL-like resource reference yields no render plan", 
   assert.equal(result.inventoryVerified, true);
   assert.equal(result.renderPlan, null);
   assert.equal(result.renderPlanReason, "non-local-resource-reference");
+});
+
+const describeDisplay = (store, data, extra = {}) =>
+  describeOfflineVectorStoredDisplay({
+    plan, entries: data.entries, session: data.session, nowMs, store,
+    shelters: [
+      { id: "inside", name: "範囲内の避難場所", lat: 35.4437, lon: 139.638 },
+      { id: "outside", name: "範囲外の避難場所", lat: 36.5, lon: 140.5 },
+    ],
+    ...extra,
+  });
+
+test("offline vector store: display verdict binds pins and plan to one read", async () => {
+  const data = fixture(), store = fakeStore();
+  await save(store, data);
+  store.calls.length = 0;
+  const result = await describeDisplay(store, data);
+  assert.equal(store.calls.filter(call => call === "read").length, 1);
+  assert.equal(result.state, "candidate");
+  assert.equal(result.inventoryVerified, true);
+  assert.equal(result.renderingVerified, false);
+  assert.deepEqual(result.pins.map(pin => pin.id), ["inside"]);
+  assert.equal(result.outsideCount, 1);
+  assert.equal(result.pinsReason, null);
+  assert.equal(result.renderPlan.networkRequired, false);
+  assert.equal(result.renderPlanReason, null);
+  assert.deepEqual(result.renderPlan.bounds, plan.bounds);
+});
+
+test("offline vector store: display parts fail independently, state stays", async () => {
+  // Counterexample: a malformed shelter list must not take
+  // the verified plan down with it, and a URL-like resource
+  // reference must not take the pins down; neither failure
+  // may present the other part as verified rendering.
+  const data = fixture(), store = fakeStore();
+  await save(store, data);
+  const badPins = await describeDisplay(store, data, {
+    shelters: [{ id: "a", name: "A", lat: 91, lon: 139.638 }],
+  });
+  assert.equal(badPins.state, "candidate");
+  assert.deepEqual(badPins.pins, []);
+  assert.equal(badPins.pinsReason, "invalid-shelter-pins");
+  assert.notEqual(badPins.renderPlan, null);
+  assert.equal(badPins.renderingVerified, false);
+
+  const blobs = data.blobs.map(blob => blob.kind === "style"
+    ? { ...blob, id: "https://example.invalid/style" } : blob);
+  const entries = blobs.map(blob => ({
+    kind: blob.kind, id: blob.id,
+    byteCount: blob.bytes.byteLength, sha256: sha256(blob.bytes),
+  }));
+  const renamed = { ...data, blobs, entries };
+  const urlStore = fakeStore();
+  await save(urlStore, renamed);
+  const badPlan = await describeDisplay(urlStore, renamed);
+  assert.equal(badPlan.state, "candidate");
+  assert.deepEqual(badPlan.pins.map(pin => pin.id), ["inside"]);
+  assert.equal(badPlan.renderPlan, null);
+  assert.equal(badPlan.renderPlanReason, "non-local-resource-reference");
+
+  const stale = await describeDisplay(store, data,
+    { nowMs: nowMs + 31 * 86400000 });
+  assert.equal(stale.state, "stale");
+  assert.deepEqual(stale.pins, []);
+  assert.equal(stale.renderPlan, null);
+  assert.equal(stale.pinsReason, "stale");
+  assert.equal(stale.renderPlanReason, "stale");
 });
