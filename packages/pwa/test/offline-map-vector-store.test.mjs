@@ -5,6 +5,8 @@ import { OFFLINE_VECTOR_LIMITS } from "../experiments/offline-map/offline-map-ve
 import { planOfflineMapTiles } from "../experiments/offline-map/offline-map-plan.mjs";
 import {
   saveOfflineVectorBundle,
+  verifyOfflineVectorStoredBundle,
+  describeOfflineVectorStoredState,
   deleteOfflineVectorBundle,
   OfflineVectorOutcomeUnknownError,
 } from "../experiments/offline-map/offline-map-vector-store.mjs";
@@ -97,6 +99,19 @@ const fakeStore = (hooks = {}) => {
       store.calls.push("delete");
       if (hooks.delete) await hooks.delete(store);
       store.committed = new Map();
+      store.meta = undefined;
+    },
+    async readSaved() {
+      store.calls.push("read");
+      if (hooks.read) await hooks.read(store);
+      if (!store.meta) return null;
+      const blobs = [...store.committed.entries()].map(([key, bytes]) => {
+        const split = key.indexOf(":");
+        return { kind: key.slice(0, split), id: key.slice(split + 1), bytes };
+      });
+      const stored = { meta: { ...store.meta }, blobs };
+      if (hooks.mutateRead) hooks.mutateRead(stored, store);
+      return stored;
     },
   };
   return store;
@@ -527,4 +542,158 @@ test("offline vector store: late commit/delete after timeout remain outcome-unkn
     await assert.rejects(save(store, data), /busy or fenced/);
     await assert.rejects(deleteOfflineVectorBundle(store), /busy or fenced/);
   }
+});
+
+const verifyStored = (store, data, extra = {}) =>
+  verifyOfflineVectorStoredBundle({
+    plan, entries: data.entries, session: data.session, nowMs, store,
+    ...extra,
+  });
+
+test("offline vector store: read-back verifies stored inventory", async () => {
+  const data = fixture();
+  const store = fakeStore();
+  await save(store, data);
+  const result = await verifyStored(store, data);
+  assert.equal(result.inventoryVerified, true);
+  assert.equal(result.bundleVerified, true);
+  assert.equal(result.renderingVerified, false);
+  assert.equal(result.saved, false);
+  assert.equal(result.reason, null);
+  assert.equal(result.savedAt, savedAt);
+  assert.equal(result.resourceCount, data.blobs.length);
+  assert.equal(result.totalBytes, data.total);
+  assert.ok(Object.isFrozen(result));
+  // Adapter stays reusable after a read-back.
+  assert.equal(await deleteOfflineVectorBundle(store), true);
+  const afterDelete = await verifyStored(store, data);
+  assert.equal(afterDelete.inventoryVerified, false);
+  assert.equal(afterDelete.reason, "no-saved-bundle");
+});
+
+test("offline vector store: flipped stored byte fails read-back", async () => {
+  // Counterexample: break only one stored byte. The
+  // read-back must not report verified inventory.
+  const data = fixture();
+  const store = fakeStore({
+    mutateRead: stored => { stored.blobs[0].bytes[0] ^= 0xff; },
+  });
+  await save(store, data);
+  const result = await verifyStored(store, data);
+  assert.equal(result.inventoryVerified, false);
+  assert.equal(result.bundleVerified, false);
+  assert.equal(result.reason, "digest-mismatch");
+});
+
+test("offline vector store: missing stored resource fails read-back", async () => {
+  const data = fixture();
+  const store = fakeStore({
+    mutateRead: stored => { stored.blobs.pop(); },
+  });
+  await save(store, data);
+  const result = await verifyStored(store, data);
+  assert.equal(result.inventoryVerified, false);
+  assert.equal(result.bundleVerified, false);
+});
+
+test("offline vector store: stored meta mismatch fails read-back", async () => {
+  const data = fixture();
+  for (const mutate of [
+    stored => { stored.meta.totalBytes += 1; },
+    stored => { stored.meta.resourceCount += 1; },
+    stored => { stored.meta.savedAt = "2026-12-30T00:00:00.000Z"; },
+    stored => { stored.meta.savedAt = "not-a-time"; },
+  ]) {
+    const store = fakeStore({ mutateRead: mutate });
+    await save(store, data);
+    const result = await verifyStored(store, data);
+    assert.equal(result.inventoryVerified, false);
+    assert.equal(result.bundleVerified, true);
+    assert.equal(result.reason, "stored-meta-mismatch");
+  }
+});
+
+test("offline vector store: absent bundle is not verified inventory", async () => {
+  const data = fixture();
+  const store = fakeStore();
+  const result = await verifyStored(store, data);
+  assert.equal(result.inventoryVerified, false);
+  assert.equal(result.reason, "no-saved-bundle");
+});
+
+test("offline vector store: read failure is not an empty store", async () => {
+  const data = fixture();
+  const failure = new Error("read failed");
+  const store = fakeStore({ read: () => { throw failure; } });
+  await save(store, data);
+  await assert.rejects(verifyStored(store, data),
+    error => error === failure);
+  // A settled read failure leaves the adapter reusable.
+  assert.equal(await deleteOfflineVectorBundle(store), true);
+});
+
+test("offline vector store: malformed stored record fails closed", async () => {
+  const data = fixture();
+  const store = fakeStore({
+    mutateRead: stored => { stored.extra = true; },
+  });
+  await save(store, data);
+  const result = await verifyStored(store, data);
+  assert.equal(result.inventoryVerified, false);
+  assert.equal(result.reason, "invalid-stored-bundle");
+});
+
+const describeStored = (store, data, extra = {}) =>
+  describeOfflineVectorStoredState({
+    plan, entries: data.entries, session: data.session, nowMs, store,
+    ...extra,
+  });
+
+test("offline vector store: stored state candidate needs read-back", async () => {
+  const data = fixture();
+  const store = fakeStore();
+  await save(store, data);
+  const inside = await describeStored(store, data,
+    { point: { lat: 35.4437, lon: 139.638 } });
+  assert.equal(inside.state, "candidate");
+  assert.equal(inside.inventoryVerified, true);
+  assert.equal(inside.renderingVerified, false);
+  assert.equal(inside.insidePlannedBounds, true);
+  assert.match(inside.label, /読み戻し照合済み/);
+  const noPoint = await describeStored(store, data);
+  assert.equal(noPoint.state, "candidate");
+  assert.equal(noPoint.insidePlannedBounds, null);
+});
+
+test("offline vector store: unverified stored bytes are never candidate", async () => {
+  // Counterexample: one flipped stored byte must keep the
+  // display state unavailable even inside the bounds.
+  const data = fixture();
+  const store = fakeStore({
+    mutateRead: stored => { stored.blobs[0].bytes[0] ^= 0xff; },
+  });
+  await save(store, data);
+  const state = await describeStored(store, data,
+    { point: { lat: 35.4437, lon: 139.638 } });
+  assert.equal(state.state, "unavailable");
+  assert.equal(state.inventoryVerified, false);
+  assert.equal(state.reason, "digest-mismatch");
+});
+
+test("offline vector store: stale and out-of-range keep inventory proof", async () => {
+  const data = fixture();
+  const store = fakeStore();
+  await save(store, data);
+  const stale = await describeStored(store, data,
+    { nowMs: nowMs + 31 * 86400000 });
+  assert.equal(stale.state, "stale");
+  assert.equal(stale.inventoryVerified, true);
+  const outside = await describeStored(store, data,
+    { point: { lat: 34.0, lon: 135.0 } });
+  assert.equal(outside.state, "out-of-range");
+  assert.equal(outside.inventoryVerified, true);
+  const absent = await describeStored(fakeStore(), data);
+  assert.equal(absent.state, "unavailable");
+  assert.equal(absent.inventoryVerified, false);
+  assert.equal(absent.reason, "no-saved-bundle");
 });
