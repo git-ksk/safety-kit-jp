@@ -252,3 +252,30 @@ test("offline vector sprite: style icon references must exist in the index", asy
   assert.equal(emptyResult.iconReferenceCount, 0);
   assert.equal(emptyResult.missingIconCount, 0);
 });
+
+
+test("offline vector sprite: present malformed layout is not no-icon evidence", async () => {
+  const withExtra = extra => {
+    const style = syntheticStyle();
+    style.layers.push({ id: "extra-symbol", type: "symbol", source: "synthetic", ...extra });
+    return fixture({ style });
+  };
+  for (const layout of [null, [], "malformed"]) {
+    const candidate = withExtra({ layout });
+    const checked = await verifyOfflineVectorSprite(
+      plan, candidate.entries, candidate.session, candidate.blobs);
+    assert.equal(checked.styleVerified, true);
+    assert.equal(checked.spriteVerified, false);
+    assert.equal(checked.reason, "unhandled-icon-reference");
+    assert.equal(checked.unhandledIconReferenceCount, 1);
+  }
+  for (const extra of [{}, { layout: {} }, { layout: { "icon-image": "" } }]) {
+    const candidate = withExtra(extra);
+    const checked = await verifyOfflineVectorSprite(
+      plan, candidate.entries, candidate.session, candidate.blobs);
+    assert.equal(checked.styleVerified, true);
+    assert.equal(checked.spriteVerified, true);
+    assert.equal(checked.iconReferenceCount, 0);
+    assert.equal(checked.unhandledIconReferenceCount, 0);
+  }
+});

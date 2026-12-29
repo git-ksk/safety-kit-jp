@@ -293,7 +293,10 @@ export async function verifyOfflineVectorStyle(plan, entries, session, blobs) {
           sourceCount: sourceNames.length, layerCount: style.layers.length });
       }
       layerIds.add(layer.id);
-      if (isPlainObject(layer.layout) &&
+      if (Object.hasOwn(layer, "layout") && !isPlainObject(layer.layout)) {
+        // A malformed present layout cannot establish that no icon was requested.
+        unhandledIconReferenceCount += 1;
+      } else if (isPlainObject(layer.layout) &&
           Object.hasOwn(layer.layout, "icon-image")) {
         const icon = layer.layout["icon-image"];
         // The empty string is the style-spec default meaning
