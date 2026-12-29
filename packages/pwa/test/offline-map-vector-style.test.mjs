@@ -290,59 +290,53 @@ test("offline vector style: duplicate, extra or mismatched style rejected before
   assert.equal(cap.reason, "style-too-large");
 });
 
-test("offline vector style: provider attribution must name all three credits as plain text", async () => {
-  // Counterexample for the success line: ledger and bytes stay
-  // consistent, only the OpenStreetMap credit is dropped.
-  const dropped = syntheticStyle();
-  dropped.sources.synthetic.attribution =
-    "© OpenFreeMap © OpenMapTiles";
-  const droppedFixture = fixture(dropped);
-  const droppedResult = await verifyOfflineVectorStyle(
-    plan, droppedFixture.entries, droppedFixture.session,
-    droppedFixture.blobs);
-  assert.equal(droppedResult.bytesVerified, true);
-  assert.equal(droppedResult.styleVerified, false);
-  assert.equal(droppedResult.attributionVerified, false);
-  assert.equal(droppedResult.attribution, null);
-  assert.equal(droppedResult.reason, "missing-attribution");
-
-  // No attribution at all is the same missing-credit failure,
-  // never a silent pass.
-  const absent = syntheticStyle();
-  delete absent.sources.synthetic.attribution;
-  const absentFixture = fixture(absent);
-  const absentResult = await verifyOfflineVectorStyle(
-    plan, absentFixture.entries, absentFixture.session,
-    absentFixture.blobs);
-  assert.equal(absentResult.styleVerified, false);
-  assert.equal(absentResult.reason, "missing-attribution");
-
-  // Markup naming all three credits is still rejected: the
-  // supported subset is plain text a display layer can show
-  // verbatim offline, not style-supplied HTML to interpret.
-  const markup = syntheticStyle();
-  markup.sources.synthetic.attribution =
-    '<a href="https://example.invalid">© OpenFreeMap</a> ' +
-    "© OpenMapTiles © OpenStreetMap contributors";
-  const markupFixture = fixture(markup);
-  const markupResult = await verifyOfflineVectorStyle(
-    plan, markupFixture.entries, markupFixture.session,
-    markupFixture.blobs);
-  assert.equal(markupResult.bytesVerified, true);
-  assert.equal(markupResult.styleVerified, false);
-  assert.equal(markupResult.reason, "invalid-attribution");
-
-  // A second source crediting a different line is outside the
-  // one-credit-line subset, even when both name all three.
-  const disagreeing = syntheticStyle();
-  disagreeing.sources.other = {
-    type: "vector", tiles: ["{z}/{x}/{y}"],
-    attribution: "OpenFreeMap / OpenMapTiles / OpenStreetMap",
+test("offline vector style: every source must carry the exact canonical attribution", async () => {
+  const canonical = "© OpenFreeMap © OpenMapTiles © OpenStreetMap contributors";
+  const consistent = syntheticStyle();
+  consistent.sources.other = {
+    type: "vector", tiles: ["{z}/{x}/{y}"], attribution: canonical,
   };
-  const disagreeingFixture = fixture(disagreeing);
-  const disagreeingResult = await verifyOfflineVectorStyle(
-    plan, disagreeingFixture.entries, disagreeingFixture.session,
-    disagreeingFixture.blobs);
-  assert.equal(disagreeingResult.styleVerified, false);
-  assert.equal(disagreeingResult.reason, "invalid-attribution");
+  const goodFixture = fixture(consistent);
+  const good = await verifyOfflineVectorStyle(
+    plan, goodFixture.entries, goodFixture.session, goodFixture.blobs);
+  assert.equal(good.styleVerified, true);
+  assert.equal(good.sourceCount, 2);
+  assert.equal(good.attributionVerified, true);
+  assert.equal(good.attribution, canonical);
+  assert.equal(good.inventoryVerified, false);
+  assert.equal(good.renderingVerified, false);
+
+  // Keep the original first source valid. Every other input is checked
+  // with matching ledger bytes and must not produce a credit string.
+  for (const [value, reason] of [
+    [undefined, "missing-attribution"],
+    [null, "missing-attribution"],
+    ["", "missing-attribution"],
+    [" ", "missing-attribution"],
+    ["© OpenFreeMap © OpenMapTiles", "invalid-attribution"],
+    ["OpenFreeMap / OpenMapTiles / OpenStreetMap", "invalid-attribution"],
+    ["Not " + canonical, "invalid-attribution"],
+    [canonical + " extra unrelated words", "invalid-attribution"],
+    ['<a href="https://example.invalid">' + canonical + "</a>", "invalid-attribution"],
+    ["\u0085", "invalid-attribution"],
+    ["\t", "invalid-attribution"],
+    ["\u202e" + canonical, "invalid-attribution"],
+    [canonical + "\n", "invalid-attribution"],
+    [" " + canonical, "invalid-attribution"],
+    [" ".repeat(513), "invalid-attribution"],
+  ]) {
+    const style = syntheticStyle();
+    style.sources.other = {
+      type: "vector", tiles: ["{z}/{x}/{y}"], attribution: value,
+    };
+    const f = fixture(style);
+    const bad = await verifyOfflineVectorStyle(plan, f.entries, f.session, f.blobs);
+    assert.equal(bad.bytesVerified, true);
+    assert.equal(bad.styleVerified, false, JSON.stringify(value));
+    assert.equal(bad.attributionVerified, false);
+    assert.equal(bad.attribution, null);
+    assert.equal(bad.reason, reason, JSON.stringify(value));
+    assert.equal(bad.inventoryVerified, false);
+    assert.equal(bad.renderingVerified, false);
+  }
 });

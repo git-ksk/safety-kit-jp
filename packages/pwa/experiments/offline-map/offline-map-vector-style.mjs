@@ -16,12 +16,13 @@
  * At least one symbol layer must label from exactly "{name:ja}"
  * or ["get", "name:ja"] with a declared text-font, so a style
  * that silently drops Japanese labels does not verify. Every
- * vector source must also carry the same bounded plain-text
- * attribution naming OpenFreeMap, OpenMapTiles, and
- * OpenStreetMap, so the credit the provider terms require can
- * be shown offline without interpreting style-supplied markup;
- * HTML attribution is outside this supported subset. This
- * does not prove that tiles decode, that glyphs cover every
+ * vector source must also carry the same exact canonical
+ * plain-text attribution. Including OpenFreeMap along with
+ * OpenMapTiles and OpenStreetMap is this synthetic pilot's
+ * stricter policy, not a claim that all three are legally
+ * required. This checks text only, not attribution links,
+ * actual display or license compliance. This does not prove
+ * that tiles decode, that glyphs cover every
  * Japanese codepoint, that anything renders offline, or that
  * resources were fetched or stored; inventoryVerified and
  * renderingVerified therefore remain false. Real acquisition,
@@ -39,12 +40,12 @@ export const OFFLINE_VECTOR_STYLE_LIMITS = Object.freeze({
   maxAttributionChars: 512,
 });
 
-// Provider credit that must survive into offline display
-// (ROADMAP provider conditions, 2026-12-28). Exact names, so a
-// lookalike or a dropped contributor does not verify.
-const REQUIRED_ATTRIBUTION_NAMES = Object.freeze([
-  "OpenFreeMap", "OpenMapTiles", "OpenStreetMap",
-]);
+// The synthetic pilot chooses one exact line; OpenFreeMap credit
+// is optional in the provider's official attribution guidance.
+// OpenMapTiles/OpenStreetMap attribution and links in the actual
+// display are separate acceptance gates.
+const CANONICAL_ATTRIBUTION =
+  "© OpenFreeMap © OpenMapTiles © OpenStreetMap contributors";
 
 const ENTRY_KEYS = ["kind", "id", "byteCount", "sha256"];
 const BLOB_KEYS = ["kind", "id", "bytes"];
@@ -155,24 +156,18 @@ function snapshotInputs(entries, blobs) {
   }
 }
 
-// Classify one source attribution. Missing credit and
-// malformed credit stay distinct finite reasons; markup is
-// rejected rather than sanitized, so a later display layer
-// never has to interpret style-supplied HTML.
+// Missing/non-text or ordinary ASCII-space-only credit is missing.
+// Every other present line must match exactly, without trimming,
+// normalization, markup parsing, or a list of forbidden characters.
 function attributionProblem(value) {
-  if (typeof value !== "string" || value.trim() === "") {
-    return "missing-attribution";
-  }
-  if (value.length > OFFLINE_VECTOR_STYLE_LIMITS.maxAttributionChars ||
-      /[<>\u0000-\u001f\u007f]/.test(value)) {
+  if (typeof value === "string" &&
+      value.length > OFFLINE_VECTOR_STYLE_LIMITS.maxAttributionChars) {
     return "invalid-attribution";
   }
-  for (const name of REQUIRED_ATTRIBUTION_NAMES) {
-    if (!new RegExp(`\\b${name}\\b`).test(value)) {
-      return "missing-attribution";
-    }
+  if (typeof value !== "string" || !/[^ ]/.test(value)) {
+    return "missing-attribution";
   }
-  return null;
+  return value === CANONICAL_ATTRIBUTION ? null : "invalid-attribution";
 }
 
 function textFieldUsesJapaneseName(value) {
@@ -225,7 +220,6 @@ export async function verifyOfflineVectorStyle(plan, entries, session, blobs) {
         style.layers.length > OFFLINE_VECTOR_STYLE_LIMITS.maxLayers) {
       return result({ ...base, reason: "invalid-style" });
     }
-    let attribution = null;
     for (const name of sourceNames) {
       const source = style.sources[name];
       if (!isPlainObject(source) || source.type !== "vector") {
@@ -249,14 +243,6 @@ export async function verifyOfflineVectorStyle(plan, entries, session, blobs) {
       const problem = attributionProblem(source.attribution);
       if (problem) {
         return result({ ...base, reason: problem,
-          sourceCount: sourceNames.length });
-      }
-      // One credit line for the whole saved map: sources that
-      // disagree about attribution are outside the subset.
-      if (attribution === null) {
-        attribution = source.attribution;
-      } else if (source.attribution !== attribution) {
-        return result({ ...base, reason: "invalid-attribution",
           sourceCount: sourceNames.length });
       }
     }
@@ -354,7 +340,7 @@ export async function verifyOfflineVectorStyle(plan, entries, session, blobs) {
       return result({ ...base, ...counts, reason: "unresolved-reference" });
     }
     return result({ ...base, ...counts, styleVerified: true,
-      attributionVerified: true, attribution });
+      attributionVerified: true, attribution: CANONICAL_ATTRIBUTION });
   } catch {
     return result({ reason: "invalid-style" });
   }
