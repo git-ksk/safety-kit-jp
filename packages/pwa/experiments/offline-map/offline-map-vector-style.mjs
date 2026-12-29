@@ -15,7 +15,12 @@
  * entry for the exact fontstack of a Japanese label layer.
  * At least one symbol layer must label from exactly "{name:ja}"
  * or ["get", "name:ja"] with a declared text-font, so a style
- * that silently drops Japanese labels does not verify. This
+ * that silently drops Japanese labels does not verify. Every
+ * vector source must also carry the same bounded plain-text
+ * attribution naming OpenFreeMap, OpenMapTiles, and
+ * OpenStreetMap, so the credit the provider terms require can
+ * be shown offline without interpreting style-supplied markup;
+ * HTML attribution is outside this supported subset. This
  * does not prove that tiles decode, that glyphs cover every
  * Japanese codepoint, that anything renders offline, or that
  * resources were fetched or stored; inventoryVerified and
@@ -31,7 +36,15 @@ export const OFFLINE_VECTOR_STYLE_LIMITS = Object.freeze({
   maxStyleBytes: 2_000_000,
   maxSources: 32,
   maxLayers: 512,
+  maxAttributionChars: 512,
 });
+
+// Provider credit that must survive into offline display
+// (ROADMAP provider conditions, 2026-12-28). Exact names, so a
+// lookalike or a dropped contributor does not verify.
+const REQUIRED_ATTRIBUTION_NAMES = Object.freeze([
+  "OpenFreeMap", "OpenMapTiles", "OpenStreetMap",
+]);
 
 const ENTRY_KEYS = ["kind", "id", "byteCount", "sha256"];
 const BLOB_KEYS = ["kind", "id", "bytes"];
@@ -49,6 +62,7 @@ const typedArraySet = typedArrayProto.set;
 function result(fields) {
   return Object.freeze({
     ledgerVerified: false, bytesVerified: false, styleVerified: false,
+    attributionVerified: false, attribution: null,
     inventoryVerified: false, renderingVerified: false,
     reason: null, sourceCount: null, layerCount: null,
     symbolLayerCount: null, japaneseLabelLayerCount: null,
@@ -141,6 +155,26 @@ function snapshotInputs(entries, blobs) {
   }
 }
 
+// Classify one source attribution. Missing credit and
+// malformed credit stay distinct finite reasons; markup is
+// rejected rather than sanitized, so a later display layer
+// never has to interpret style-supplied HTML.
+function attributionProblem(value) {
+  if (typeof value !== "string" || value.trim() === "") {
+    return "missing-attribution";
+  }
+  if (value.length > OFFLINE_VECTOR_STYLE_LIMITS.maxAttributionChars ||
+      /[<>\u0000-\u001f\u007f]/.test(value)) {
+    return "invalid-attribution";
+  }
+  for (const name of REQUIRED_ATTRIBUTION_NAMES) {
+    if (!new RegExp(`\\b${name}\\b`).test(value)) {
+      return "missing-attribution";
+    }
+  }
+  return null;
+}
+
 function textFieldUsesJapaneseName(value) {
   return value === "{name:ja}" ||
     (Array.isArray(value) && value.length === 2 &&
@@ -151,7 +185,8 @@ function textFieldUsesJapaneseName(value) {
  * Verify style references against a ledger whose bytes verify.
  * Fail-closed: an unverified ledger or byte set, an unparsable
  * or unbounded style, any fetch-bearing reference that is
- * external or unresolved inside the ledger, or the absence of a
+ * external or unresolved inside the ledger, missing or
+ * malformed provider attribution, or the absence of a
  * Japanese symbol label keeps styleVerified false with a finite
  * reason code. inventoryVerified and renderingVerified remain
  * false.
@@ -190,6 +225,7 @@ export async function verifyOfflineVectorStyle(plan, entries, session, blobs) {
         style.layers.length > OFFLINE_VECTOR_STYLE_LIMITS.maxLayers) {
       return result({ ...base, reason: "invalid-style" });
     }
+    let attribution = null;
     for (const name of sourceNames) {
       const source = style.sources[name];
       if (!isPlainObject(source) || source.type !== "vector") {
@@ -208,6 +244,19 @@ export async function verifyOfflineVectorStyle(plan, entries, session, blobs) {
         return result({ ...base,
           reason: tiles.some(isExternalReference)
             ? "external-reference" : "unresolved-reference",
+          sourceCount: sourceNames.length });
+      }
+      const problem = attributionProblem(source.attribution);
+      if (problem) {
+        return result({ ...base, reason: problem,
+          sourceCount: sourceNames.length });
+      }
+      // One credit line for the whole saved map: sources that
+      // disagree about attribution are outside the subset.
+      if (attribution === null) {
+        attribution = source.attribution;
+      } else if (source.attribution !== attribution) {
+        return result({ ...base, reason: "invalid-attribution",
           sourceCount: sourceNames.length });
       }
     }
@@ -304,7 +353,8 @@ export async function verifyOfflineVectorStyle(plan, entries, session, blobs) {
     if (!glyphBacked) {
       return result({ ...base, ...counts, reason: "unresolved-reference" });
     }
-    return result({ ...base, ...counts, styleVerified: true });
+    return result({ ...base, ...counts, styleVerified: true,
+      attributionVerified: true, attribution });
   } catch {
     return result({ reason: "invalid-style" });
   }

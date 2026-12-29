@@ -15,7 +15,8 @@ const encoder = new TextEncoder();
 const syntheticStyle = () => ({
   version: 8,
   sources: {
-    synthetic: { type: "vector", tiles: ["{z}/{x}/{y}"] },
+    synthetic: { type: "vector", tiles: ["{z}/{x}/{y}"],
+      attribution: "© OpenFreeMap © OpenMapTiles © OpenStreetMap contributors" },
   },
   sprite: "sprite:synthetic",
   glyphs: "glyph:synthetic/{fontstack}/{range}",
@@ -71,6 +72,8 @@ test("offline vector style: ledger-resolved references and a Japanese label veri
   assert.equal(verified.layerCount, 3);
   assert.equal(verified.symbolLayerCount, 1);
   assert.equal(verified.japaneseLabelLayerCount, 1);
+  assert.equal(verified.attributionVerified, true);
+  assert.equal(verified.attribution, "© OpenFreeMap © OpenMapTiles © OpenStreetMap contributors");
   assert.equal(verified.totalBytes, total);
   assert.ok(Object.isFrozen(verified));
 
@@ -285,4 +288,61 @@ test("offline vector style: duplicate, extra or mismatched style rejected before
   const cap = await verifyOfflineVectorStyle(plan, oversizedEntries, session, oversized);
   assert.equal(cap.styleVerified, false);
   assert.equal(cap.reason, "style-too-large");
+});
+
+test("offline vector style: provider attribution must name all three credits as plain text", async () => {
+  // Counterexample for the success line: ledger and bytes stay
+  // consistent, only the OpenStreetMap credit is dropped.
+  const dropped = syntheticStyle();
+  dropped.sources.synthetic.attribution =
+    "© OpenFreeMap © OpenMapTiles";
+  const droppedFixture = fixture(dropped);
+  const droppedResult = await verifyOfflineVectorStyle(
+    plan, droppedFixture.entries, droppedFixture.session,
+    droppedFixture.blobs);
+  assert.equal(droppedResult.bytesVerified, true);
+  assert.equal(droppedResult.styleVerified, false);
+  assert.equal(droppedResult.attributionVerified, false);
+  assert.equal(droppedResult.attribution, null);
+  assert.equal(droppedResult.reason, "missing-attribution");
+
+  // No attribution at all is the same missing-credit failure,
+  // never a silent pass.
+  const absent = syntheticStyle();
+  delete absent.sources.synthetic.attribution;
+  const absentFixture = fixture(absent);
+  const absentResult = await verifyOfflineVectorStyle(
+    plan, absentFixture.entries, absentFixture.session,
+    absentFixture.blobs);
+  assert.equal(absentResult.styleVerified, false);
+  assert.equal(absentResult.reason, "missing-attribution");
+
+  // Markup naming all three credits is still rejected: the
+  // supported subset is plain text a display layer can show
+  // verbatim offline, not style-supplied HTML to interpret.
+  const markup = syntheticStyle();
+  markup.sources.synthetic.attribution =
+    '<a href="https://example.invalid">© OpenFreeMap</a> ' +
+    "© OpenMapTiles © OpenStreetMap contributors";
+  const markupFixture = fixture(markup);
+  const markupResult = await verifyOfflineVectorStyle(
+    plan, markupFixture.entries, markupFixture.session,
+    markupFixture.blobs);
+  assert.equal(markupResult.bytesVerified, true);
+  assert.equal(markupResult.styleVerified, false);
+  assert.equal(markupResult.reason, "invalid-attribution");
+
+  // A second source crediting a different line is outside the
+  // one-credit-line subset, even when both name all three.
+  const disagreeing = syntheticStyle();
+  disagreeing.sources.other = {
+    type: "vector", tiles: ["{z}/{x}/{y}"],
+    attribution: "OpenFreeMap / OpenMapTiles / OpenStreetMap",
+  };
+  const disagreeingFixture = fixture(disagreeing);
+  const disagreeingResult = await verifyOfflineVectorStyle(
+    plan, disagreeingFixture.entries, disagreeingFixture.session,
+    disagreeingFixture.blobs);
+  assert.equal(disagreeingResult.styleVerified, false);
+  assert.equal(disagreeingResult.reason, "invalid-attribution");
 });

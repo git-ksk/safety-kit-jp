@@ -21,7 +21,8 @@ const requiredStarts = () => {
 
 const syntheticStyle = () => ({
   version: 8,
-  sources: { synthetic: { type: "vector", tiles: ["{z}/{x}/{y}"] } },
+  sources: { synthetic: { type: "vector", tiles: ["{z}/{x}/{y}"],
+    attribution: "© OpenFreeMap © OpenMapTiles © OpenStreetMap contributors" } },
   sprite: "sprite:synthetic",
   glyphs: "glyph:synthetic/{fontstack}/{range}",
   layers: [
