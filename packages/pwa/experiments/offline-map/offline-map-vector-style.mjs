@@ -67,7 +67,7 @@ function result(fields) {
     inventoryVerified: false, renderingVerified: false,
     reason: null, sourceCount: null, layerCount: null,
     symbolLayerCount: null, japaneseLabelLayerCount: null,
-    glyphPrefix: null, japaneseFontstacks: null,
+    glyphPrefix: null, japaneseFontstacks: null, spriteId: null,
     unhandledJapaneseLabelLayerCount: null,
     totalBytes: null,
     ...fields,
@@ -323,6 +323,7 @@ export async function verifyOfflineVectorStyle(plan, entries, session, blobs) {
       japaneseLabelLayerCount,
       unhandledJapaneseLabelLayerCount,
       glyphPrefix,
+      spriteId: style.sprite,
       japaneseFontstacks: Object.freeze([...japaneseFontstacks].sort()),
     };
     if (japaneseLabelLayerCount < 1) {
