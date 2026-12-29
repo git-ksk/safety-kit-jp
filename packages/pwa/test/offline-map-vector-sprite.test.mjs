@@ -36,7 +36,7 @@ const syntheticStyle = () => ({
 // Two icons sharing an edge; touching is not overlapping.
 const syntheticIndex = () => ({
   shelter: { width: 24, height: 24, x: 0, y: 0, pixelRatio: 2, sdf: true },
-  hospital: { width: 24, height: 24, x: 24, y: 0 },
+  hospital: { width: 24, height: 24, x: 24, y: 0, pixelRatio: 1 },
 });
 
 // Deterministic synthetic resources; no real map resource is used.
@@ -119,6 +119,7 @@ test("offline vector sprite: overlapping or malformed icons fail closed", async 
     index => { index.shelter.width = 0; },
     index => { index.shelter.x = -1; },
     index => { index.shelter.pixelRatio = 3; },
+    index => { delete index.shelter.pixelRatio; },
     index => { index.shelter.sdf = "yes"; },
     index => { index.shelter.url = "https://example.invalid/icon.png"; },
     index => { delete index.shelter.height; },
@@ -143,6 +144,40 @@ test("offline vector sprite: an unverified style never verifies the sprite", asy
   assert.equal(result.styleVerified, false);
   assert.equal(result.spriteVerified, false);
   assert.equal(result.reason, "external-reference");
+  assert.equal(result.spriteId, null);
+});
+
+test("offline vector sprite: duplicate names and noncanonical fixture JSON fail closed", async () => {
+  const icon = JSON.stringify(syntheticIndex().shelter);
+  const valid = JSON.stringify(syntheticIndex());
+  for (const text of [
+    `{"shelter":${icon},"shelter":${icon}}`,
+    `{"shelter":${icon},"shelte\\u0072":${icon}}`,
+    '{"shelter":{"width":0,"width":24,"height":24,"x":0,"y":0,"pixelRatio":2}}',
+    '{"shelter":{"width":0,"widt\\u0068":24,"height":24,"x":0,"y":0,"pixelRatio":2}}',
+    JSON.stringify(syntheticIndex(), null, 2),
+    "\ufeff" + valid,
+  ]) {
+    const { blobs, entries, session } = fixture({ spriteBytes: encoder.encode(text) });
+    const result = await verifyOfflineVectorSprite(plan, entries, session, blobs);
+    assert.equal(result.bytesVerified, true);
+    assert.equal(result.styleVerified, true);
+    assert.equal(result.spriteVerified, false);
+    assert.equal(result.reason, "invalid-sprite-json");
+    assert.equal(result.spriteId, "sprite:synthetic");
+  }
+});
+
+test("offline vector sprite: unverified input ids are never echoed", async () => {
+  const { blobs, entries, session } = fixture();
+  const callerId = "sprite:caller-private-value";
+  blobs.find(blob => blob.kind === "sprite").id = callerId;
+  entries.find(entry => entry.kind === "sprite").id = callerId;
+  const result = await verifyOfflineVectorSprite(plan, entries, session, blobs);
+  assert.equal(result.styleVerified, false);
+  assert.equal(result.spriteVerified, false);
+  assert.equal(result.spriteId, null);
+  assert.ok(!JSON.stringify(result).includes(callerId));
 });
 
 test("offline vector sprite: caller mutation after the call cannot swap bytes", async () => {

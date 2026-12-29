@@ -9,11 +9,14 @@
  * byte gate digest-verified parse as a bounded sprite index:
  * at least one named icon, every icon a plain record with
  * positive integer width/height and non-negative integer x/y
- * inside a bounded sheet, an optional pixelRatio of 1 or 2,
+ * inside bounded synthetic sheet extents, a required pixelRatio of 1 or 2,
  * an optional boolean sdf flag, no other keys, and no two
  * icon rectangles overlapping (touching edges are fine), so
  * an HTML error page or a corrupt index whose digest happens
  * to match the ledger cannot verify as a usable sprite.
+ * Only compact ECMAScript JSON.stringify output is accepted in this
+ * finite synthetic subset, excluding duplicate names and alternative
+ * encodings. This is not validation of general provider sprite JSON.
  * This does not prove the sprite image itself exists or
  * decodes, that icon names a layer requests are present,
  * that tiles or glyphs decode, or that anything renders
@@ -129,7 +132,7 @@ function validIcon(icon) {
     Number.isSafeInteger(height) && height >= 1 && height <= edge &&
     Number.isSafeInteger(x) && x >= 0 && x + width <= sheet &&
     Number.isSafeInteger(y) && y >= 0 && y + height <= sheet &&
-    (pixelRatio === undefined || pixelRatio === 1 || pixelRatio === 2) &&
+    (pixelRatio === 1 || pixelRatio === 2) &&
     (sdf === undefined || typeof sdf === "boolean");
 }
 
@@ -152,7 +155,6 @@ export async function verifyOfflineVectorSprite(plan, entries, session, blobs) {
       ledgerVerified: style.ledgerVerified,
       bytesVerified: style.bytesVerified,
       styleVerified: style.styleVerified,
-      spriteId: snapshot.spriteId,
       totalBytes: style.totalBytes,
     };
     if (!style.styleVerified) {
@@ -161,11 +163,19 @@ export async function verifyOfflineVectorSprite(plan, entries, session, blobs) {
     if (style.spriteId !== snapshot.spriteId) {
       return result({ ...base, reason: "unresolved-reference" });
     }
+    // Do not expose caller-provided ids until style binding is verified.
+    base.spriteId = style.spriteId;
     let index;
     try {
-      const text = new TextDecoder("utf-8", { fatal: true })
+      const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
         .decode(snapshot.spriteBytes);
       index = JSON.parse(text);
+      // JSON.parse alone silently collapses duplicate root/member names.
+      // Accept only our finite, compact JSON.stringify fixture subset;
+      // duplicate/escaped aliases and non-canonical encodings fail closed.
+      if (JSON.stringify(index) !== text) {
+        return result({ ...base, reason: "invalid-sprite-json" });
+      }
     } catch {
       return result({ ...base, reason: "invalid-sprite-json" });
     }
