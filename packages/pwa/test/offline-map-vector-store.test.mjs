@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { OFFLINE_VECTOR_LIMITS } from "../experiments/offline-map/offline-map-vector-ledger.mjs";
 import { planOfflineMapTiles } from "../experiments/offline-map/offline-map-plan.mjs";
+import { browseRecords, searchRecords } from "../public/logic.js";
 import {
   saveOfflineVectorBundle,
   verifyOfflineVectorStoredBundle,
@@ -1302,4 +1303,50 @@ test("offline vector store: display verdict clears after delete read-back", asyn
   assert.equal(stillThere.state, "candidate");
   assert.deepEqual(stillThere.pins.map(pin => pin.id), ["inside"]);
   assert.notEqual(stillThere.renderPlan, null);
+});
+
+test("offline vector store: list and offline search ignore map verdict", async () => {
+  // Slice 26 (synthetic checklist item 2): the existing
+  // shelter list (browseRecords) and nearest search
+  // (searchRecords) must return identical results whether
+  // no offline map is saved, a verified candidate exists,
+  // or the saved map was deleted. The map verdict is a
+  // display addition only; it must never filter, reorder,
+  // or mutate the underlying records. Counterexample: the
+  // outside-bounds shelter stays in list/search results in
+  // every state even though it is never a map pin.
+  const records = [
+    { kind: "emergency", name: "範囲内の避難場所",
+      address: "神奈川県横浜市西区1-1", prefecture: "神奈川県",
+      municipality: "横浜市西区", lat: 35.4437, lon: 139.638,
+      disasterMask: 8 },
+    { kind: "emergency", name: "範囲外の避難場所",
+      address: "神奈川県横浜市西区2-2", prefecture: "神奈川県",
+      municipality: "横浜市西区", lat: 36.5, lon: 140.5,
+      disasterMask: 8 },
+  ];
+  const snapshot = JSON.stringify(records);
+  const listAndSearch = () => ({
+    list: browseRecords(records, { query: "横浜市西区" })
+      .hits.map(r => r.name),
+    search: searchRecords(records, { lat: 35.4437, lon: 139.638 })
+      .map(r => r.name),
+  });
+  const data = fixture(), store = fakeStore();
+  const absent = listAndSearch();
+  assert.deepEqual(absent.search,
+    ["範囲内の避難場所", "範囲外の避難場所"]);
+  assert.ok(absent.list.includes("範囲外の避難場所"));
+
+  await save(store, data);
+  const verdict = await describeDisplay(store, data);
+  assert.equal(verdict.state, "candidate");
+  assert.deepEqual(verdict.pins.map(pin => pin.id), ["inside"]);
+  assert.deepEqual(listAndSearch(), absent);
+
+  assert.equal(await deleteOfflineVectorBundle(store), true);
+  const cleared = await describeDisplay(store, data);
+  assert.equal(cleared.state, "unavailable");
+  assert.deepEqual(listAndSearch(), absent);
+  assert.equal(JSON.stringify(records), snapshot);
 });
