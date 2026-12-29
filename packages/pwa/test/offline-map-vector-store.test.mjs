@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { OFFLINE_VECTOR_LIMITS } from "../experiments/offline-map/offline-map-vector-ledger.mjs";
 import { planOfflineMapTiles } from "../experiments/offline-map/offline-map-plan.mjs";
 import { browseRecords, searchRecords } from "../public/logic.js";
+import { consumeOfflineVectorRenderPlan } from "../experiments/offline-map/offline-map-vector-render.mjs";
 import {
   saveOfflineVectorBundle,
   verifyOfflineVectorStoredBundle,
@@ -1349,4 +1350,83 @@ test("offline vector store: list and offline search ignore map verdict", async (
   assert.equal(cleared.state, "unavailable");
   assert.deepEqual(listAndSearch(), absent);
   assert.equal(JSON.stringify(records), snapshot);
+});
+
+test("offline vector render: synthetic adapter consumes local plan only", async () => {
+  // Slice 27 (synthetic checklist item 3): a synthetic
+  // renderer adapter consumes the verified render plan
+  // resolving only local identifiers, with zero network
+  // requests. Counterexamples: a plan naming a URL never
+  // reaches the adapter, and an adapter reaching outside
+  // the plan fails consumption instead of fetching.
+  const data = fixture(), store = fakeStore();
+  await save(store, data);
+  const verdict = await describeDisplay(store, data);
+  assert.equal(verdict.state, "candidate");
+
+  let networkRequests = 0;
+  const seen = [];
+  const adapter = {
+    async renderLocal(plan, resolveLocal) {
+      assert.equal(plan.networkRequired, false);
+      assert.ok(Object.isFrozen(plan));
+      for (const key of [plan.styleKey, ...plan.spriteKeys,
+        ...plan.glyphKeys, ...plan.tileKeys]) {
+        seen.push(resolveLocal(key));
+      }
+      // A real renderer would fetch here; the synthetic one
+      // must have nothing to fetch.
+      if (seen.some(key => key.includes("://"))) networkRequests++;
+    },
+  };
+  const result = await consumeOfflineVectorRenderPlan({
+    renderPlan: verdict.renderPlan, adapter,
+  });
+  assert.equal(result.consumed, true);
+  assert.equal(result.renderingVerified, false);
+  assert.equal(result.networkRequests, 0);
+  assert.equal(networkRequests, 0);
+  assert.equal(result.referencedKeys.length,
+    verdict.renderPlan.resourceCount);
+  assert.ok(result.referencedKeys.every(key => !key.includes("://")));
+
+  let adapterTouched = false;
+  const urlPlan = {
+    ...verdict.renderPlan,
+    styleKey: "https://example.invalid/style",
+  };
+  const rejected = await consumeOfflineVectorRenderPlan({
+    renderPlan: urlPlan,
+    adapter: { async renderLocal() { adapterTouched = true; } },
+  });
+  assert.equal(rejected.consumed, false);
+  assert.equal(rejected.reason, "non-local-resource-reference");
+  assert.equal(adapterTouched, false);
+  assert.match(rejected.label, /模式図・一覧も併用/);
+
+  const absolute = await consumeOfflineVectorRenderPlan({
+    renderPlan: { ...verdict.renderPlan, styleKey: "/abs/style" },
+    adapter: { async renderLocal() { adapterTouched = true; } },
+  });
+  assert.equal(absolute.consumed, false);
+  assert.equal(adapterTouched, false);
+
+  const greedy = await consumeOfflineVectorRenderPlan({
+    renderPlan: verdict.renderPlan,
+    adapter: {
+      async renderLocal(plan, resolveLocal) {
+        resolveLocal("https://example.invalid/tiles");
+      },
+    },
+  });
+  assert.equal(greedy.consumed, false);
+  assert.equal(greedy.reason, "renderer-adapter-failed");
+  assert.equal(greedy.networkRequests, 0);
+
+  const networkPlan = await consumeOfflineVectorRenderPlan({
+    renderPlan: { ...verdict.renderPlan, networkRequired: true },
+    adapter,
+  });
+  assert.equal(networkPlan.consumed, false);
+  assert.equal(networkPlan.reason, "network-required-plan");
 });
