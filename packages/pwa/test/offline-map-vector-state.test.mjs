@@ -232,3 +232,57 @@ test("offline vector state: initially invalid plan cannot be rehabilitated", asy
   assert.equal(state.insidePlannedBounds, null);
   assert.equal(changing.count(), 1);
 });
+
+test("offline vector state: accuracy circle fully inside still candidates", async () => {
+  // Slice 19: a GPS accuracy radius that fits inside the
+  // planned bounds keeps the candidate verdict, as does the
+  // permitted no-accuracy point form above.
+  for (const accuracyMeters of [0, 100]) {
+    const state = await describe({
+      point: { ...CENTER, accuracyMeters },
+    });
+    assert.equal(state.state, "candidate");
+    assert.equal(state.insidePlannedBounds, true);
+    assert.equal(state.accuracyMeters, accuracyMeters);
+  }
+});
+
+test("offline vector state: accuracy circle crossing an edge is not a candidate", async () => {
+  // Counterexample: the centre point is inside, but breaking
+  // only the accuracy-circle condition must not report
+  // success; coverage is uncertain, never claimed.
+  const state = await describe({
+    point: { ...CENTER, accuracyMeters: 2000 },
+  });
+  assert.equal(state.state, "uncertain-coverage");
+  assert.equal(state.reason, "accuracy-crosses-bounds");
+  assert.equal(state.insidePlannedBounds, null);
+  assert.equal(state.accuracyMeters, 2000);
+  assert.match(state.label, /精度円/);
+  assert.match(state.label, /模式図・一覧も併用/);
+});
+
+test("offline vector state: outside point whose circle reaches bounds is uncertain", async () => {
+  const justSouth = { lat: plan.bounds.south - 0.001, lon: CENTER.lon };
+  const reaching = await describe({
+    point: { ...justSouth, accuracyMeters: 500 },
+  });
+  assert.equal(reaching.state, "uncertain-coverage");
+  assert.equal(reaching.insidePlannedBounds, null);
+  const clear = await describe({
+    point: { ...justSouth, accuracyMeters: 50 },
+  });
+  assert.equal(clear.state, "out-of-range");
+  assert.equal(clear.insidePlannedBounds, false);
+});
+
+test("offline vector state: malformed accuracy is unavailable", async () => {
+  for (const accuracyMeters of [-1, Number.NaN, Infinity, "100", null]) {
+    const state = await describe({
+      point: { ...CENTER, accuracyMeters },
+    });
+    assert.equal(state.state, "unavailable");
+    assert.equal(state.reason, "invalid-accuracy");
+    assert.equal(state.insidePlannedBounds, null);
+  }
+});
