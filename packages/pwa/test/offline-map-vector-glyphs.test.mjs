@@ -37,18 +37,21 @@ const syntheticStyle = () => ({
 });
 
 // Deterministic synthetic resources; no real map resource is used.
-const fixture = (glyphStarts = requiredStarts()) => {
+const fixture = (glyphStarts = requiredStarts(), {
+  style = syntheticStyle(),
+  glyphIds = glyphStarts.map(start => `glyph:synthetic/Noto Sans JP/${start}-${start + 255}`),
+} = {}) => {
   const blobs = [
     ...plan.tiles.map((tile, i) => ({
       kind: "tile", id: `${tile.z}/${tile.x}/${tile.y}`,
       bytes: payload(i + 1, 64 + i),
     })),
     { kind: "style", id: "style:synthetic",
-      bytes: encoder.encode(JSON.stringify(syntheticStyle())) },
+      bytes: encoder.encode(JSON.stringify(style)) },
     { kind: "sprite", id: "sprite:synthetic", bytes: payload(202, 128) },
-    ...glyphStarts.map((start, i) => ({
+    ...glyphIds.map((id, i) => ({
       kind: "glyph",
-      id: `glyph:synthetic/Noto Sans JP/${start}-${start + 255}`,
+      id,
       bytes: payload(203 + i, 80),
     })),
   ];
@@ -125,4 +128,105 @@ test("offline vector glyphs: extra non-required blocks still verify", async () =
   const result = await verifyOfflineVectorGlyphs(plan, entries, session, blobs);
   assert.equal(result.glyphsVerified, true);
   assert.equal(result.coveredBlockCount, 85);
+});
+
+const glyphIdsFor = (fontstack, starts = requiredStarts()) =>
+  starts.map(start => `glyph:synthetic/${fontstack}/${start}-${start + 255}`);
+
+test("offline vector glyphs: one ledger snapshot binds coverage to digested bytes", async () => {
+  const complete = fixture();
+  const missing = fixture(requiredStarts().map(start => start === 19968 ? 1024 : start));
+  const index = complete.entries.findIndex(entry =>
+    entry.id === "glyph:synthetic/Noto Sans JP/19968-20223");
+  let reads = 0;
+  const deceptive = new Proxy(missing.entries, {
+    getOwnPropertyDescriptor(target, key) {
+      const d = Reflect.getOwnPropertyDescriptor(target, key);
+      if (key === String(index) && ++reads === 1) {
+        return { ...d, value: complete.entries[index] };
+      }
+      return d;
+    },
+  });
+  const result = await verifyOfflineVectorGlyphs(plan, deceptive,
+    missing.session, missing.blobs);
+  assert.equal(reads, 1);
+  assert.equal(result.bytesVerified, false);
+  assert.equal(result.glyphsVerified, false);
+  assert.equal(result.reason, "bytes-incomplete");
+});
+
+test("offline vector glyphs: padded-only required key is invalid", async () => {
+  const glyphIds = glyphIdsFor("Noto Sans JP").map(id =>
+    id.endsWith("/0-255") ? "glyph:synthetic/Noto Sans JP/000-0255" : id);
+  const { blobs, entries, session } = fixture(undefined, { glyphIds });
+  const result = await verifyOfflineVectorGlyphs(plan, entries, session, blobs);
+  assert.equal(result.styleVerified, true);
+  assert.equal(result.glyphsVerified, false);
+  assert.equal(result.reason, "invalid-glyph-range");
+});
+
+test("offline vector glyphs: malformed in-scope extras invalidate full coverage", async () => {
+  for (const suffix of ["bad", "0-255.pbf", "0-255/extra", "", "0-0255",
+    "65536-65791", "0-511", "1-256"]) {
+    const glyphIds = [...glyphIdsFor("Noto Sans JP"),
+      "glyph:synthetic/Noto Sans JP/" + suffix];
+    const { blobs, entries, session } = fixture(undefined, { glyphIds });
+    const result = await verifyOfflineVectorGlyphs(plan, entries, session, blobs);
+    assert.equal(result.styleVerified, true, suffix);
+    assert.equal(result.glyphsVerified, false, suffix);
+    assert.equal(result.reason, "invalid-glyph-range", suffix);
+  }
+});
+
+test("offline vector glyphs: unrelated fontstack extras are not credited or rejected", async () => {
+  const glyphIds = [...glyphIdsFor("Noto Sans JP"),
+    "glyph:synthetic/Noto Sans JP Extra/not-a-range",
+    "glyph:other/Noto Sans JP/not-a-range"];
+  const { blobs, entries, session } = fixture(undefined, { glyphIds });
+  const result = await verifyOfflineVectorGlyphs(plan, entries, session, blobs);
+  assert.equal(result.glyphsVerified, true);
+  assert.equal(result.coveredBlockCount, 85);
+});
+
+test("offline vector glyphs: each distinct ordered stack needs independent coverage", async () => {
+  const style = syntheticStyle();
+  style.layers[1].layout["text-font"] = ["Noto Sans JP", "Fallback"];
+  style.layers.push({
+    id: "second-japanese-label", type: "symbol", source: "synthetic",
+    layout: { "text-field": "{name:ja}", "text-font": ["Fallback", "Noto Sans JP"] },
+  });
+  const stackA = "Noto Sans JP,Fallback";
+  const stackB = "Fallback,Noto Sans JP";
+  const a = glyphIdsFor(stackA);
+  const b = glyphIdsFor(stackB);
+  const split = fixture(undefined, { style, glyphIds: [...a.slice(0, 42), ...b.slice(42)] });
+  const incomplete = await verifyOfflineVectorGlyphs(plan, split.entries,
+    split.session, split.blobs);
+  assert.equal(incomplete.styleVerified, true);
+  assert.equal(incomplete.glyphsVerified, false);
+  assert.equal(incomplete.requiredBlockCount, 170);
+  assert.equal(incomplete.missingBlockCount, 85);
+  const full = fixture(undefined, { style, glyphIds: [...a, ...b] });
+  const verified = await verifyOfflineVectorGlyphs(plan, full.entries, full.session, full.blobs);
+  assert.equal(verified.glyphsVerified, true);
+  assert.equal(verified.fontstackCount, 2);
+  assert.equal(verified.coveredBlockCount, 170);
+  assert.equal(verified.inventoryVerified, false);
+  assert.equal(verified.renderingVerified, false);
+});
+
+test("offline vector glyphs: mixed unhandled Japanese label fontstack fails closed", async () => {
+  for (const fonts of [undefined, [], ["get", "font"], ["case", true, ["literal", ["Other Font"]]],
+    ["Noto Sans JP,Other Font"]]) {
+    const style = syntheticStyle();
+    const layout = { "text-field": "{name:ja}" };
+    if (fonts !== undefined) layout["text-font"] = fonts;
+    style.layers.push({ id: "unsupported", type: "symbol", source: "synthetic", layout });
+    const { blobs, entries, session } = fixture(undefined, { style });
+    const result = await verifyOfflineVectorGlyphs(plan, entries, session, blobs);
+    assert.equal(result.styleVerified, true);
+    assert.equal(result.glyphsVerified, false);
+    assert.equal(result.reason, "unsupported-japanese-fontstack");
+  }
 });

@@ -13,7 +13,9 @@
  * fullwidth forms (65280-65535). A glyph entry counts only
  * when its range is exactly one aligned block
  * (start % 256 === 0, end === start + 255, within the BMP);
- * anything else is rejected rather than partially credited,
+ * anything else under a required fontstack is rejected rather
+ * than partially credited; unsupported or implicit Japanese
+ * label fontstacks also keep glyphsVerified false,
  * so a ledger that names the right font but holds only, say,
  * the ASCII block cannot verify as Japanese-capable. This
  * does not prove the glyph bytes decode as valid SDF data,
@@ -97,7 +99,7 @@ export async function verifyOfflineVectorGlyphs(plan, entries, session, blobs) {
   try {
     const ledger = snapshotEntries(entries);
     if (!ledger) return result({ reason: "invalid-entries" });
-    const style = await verifyOfflineVectorStyle(plan, entries, session, blobs);
+    const style = await verifyOfflineVectorStyle(plan, ledger, session, blobs);
     const base = {
       ledgerVerified: style.ledgerVerified,
       bytesVerified: style.bytesVerified,
@@ -106,6 +108,9 @@ export async function verifyOfflineVectorGlyphs(plan, entries, session, blobs) {
     };
     if (!style.styleVerified) {
       return result({ ...base, reason: style.reason ?? "style-not-verified" });
+    }
+    if (style.unhandledJapaneseLabelLayerCount !== 0) {
+      return result({ ...base, reason: "unsupported-japanese-fontstack" });
     }
     const fontstacks = style.japaneseFontstacks;
     const glyphPrefix = style.glyphPrefix;
@@ -121,19 +126,22 @@ export async function verifyOfflineVectorGlyphs(plan, entries, session, blobs) {
     let coveredBlockCount = 0;
     for (const fontstack of fontstacks) {
       const covered = new Set();
+      const stackPrefix = glyphPrefix + fontstack + "/";
       for (const entry of ledger) {
         if (entry.kind !== "glyph" ||
             typeof entry.id !== "string" ||
-            !entry.id.startsWith(glyphPrefix)) continue;
-        const rest = entry.id.slice(glyphPrefix.length);
-        const match = /^([^/]+)\/(\d+)-(\d+)$/.exec(rest);
-        if (!match || match[1] !== fontstack) continue;
-        const start = Number(match[2]);
-        const end = Number(match[3]);
+            !entry.id.startsWith(stackPrefix)) continue;
+        // Once the required fontstack is identified, malformed
+        // suffixes are errors rather than unrelated entries.
+        const range = entry.id.slice(stackPrefix.length);
+        const match = /^(0|[1-9]\d*)-(0|[1-9]\d*)$/.exec(range);
+        const start = match ? Number(match[1]) : NaN;
+        const end = match ? Number(match[2]) : NaN;
         // Only an exact aligned BMP block is creditable; a
         // partial or shifted range for this fontstack is a
         // malformed glyph claim, not partial coverage.
         if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
+            range !== `${start}-${end}` || start < 0 ||
             start % 256 !== 0 || end !== start + 255 || end > 65535) {
           return result({ ...base, ...counts,
             coveredBlockCount, reason: "invalid-glyph-range" });

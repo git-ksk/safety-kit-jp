@@ -53,6 +53,7 @@ function result(fields) {
     reason: null, sourceCount: null, layerCount: null,
     symbolLayerCount: null, japaneseLabelLayerCount: null,
     glyphPrefix: null, japaneseFontstacks: null,
+    unhandledJapaneseLabelLayerCount: null,
     totalBytes: null,
     ...fields,
   });
@@ -242,6 +243,7 @@ export async function verifyOfflineVectorStyle(plan, entries, session, blobs) {
     const layerIds = new Set();
     let symbolLayerCount = 0;
     let japaneseLabelLayerCount = 0;
+    let unhandledJapaneseLabelLayerCount = 0;
     const japaneseFontstacks = new Set();
     for (const layer of style.layers) {
       if (!isPlainObject(layer) || typeof layer.id !== "string" ||
@@ -265,9 +267,17 @@ export async function verifyOfflineVectorStyle(plan, entries, session, blobs) {
           fonts.length <= 4 &&
           fonts.every(font => typeof font === "string" && font.length >= 1 &&
             !/[,/\u0000-\u001f\u007f]/.test(font));
-        if (fontsValid && textFieldUsesJapaneseName(layout["text-field"])) {
-          japaneseLabelLayerCount += 1;
-          japaneseFontstacks.add(fonts.join(","));
+        if (textFieldUsesJapaneseName(layout["text-field"])) {
+          // This experiment supports explicit static font names only.
+          // An expression-shaped initial atom (e.g. "get", "var",
+          // "concat") is ambiguous with a string-array expression;
+          // conservatively leave such a declaration unhandled.
+          if (!fontsValid || /^[a-z0-9_!<>=+*/%?-]+$/.test(fonts[0])) {
+            unhandledJapaneseLabelLayerCount += 1;
+          } else {
+            japaneseLabelLayerCount += 1;
+            japaneseFontstacks.add(fonts.join(","));
+          }
         }
       }
     }
@@ -276,6 +286,7 @@ export async function verifyOfflineVectorStyle(plan, entries, session, blobs) {
       layerCount: style.layers.length,
       symbolLayerCount,
       japaneseLabelLayerCount,
+      unhandledJapaneseLabelLayerCount,
       glyphPrefix,
       japaneseFontstacks: Object.freeze([...japaneseFontstacks].sort()),
     };
