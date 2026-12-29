@@ -3,7 +3,9 @@
  * 2026-12-28, OpenFreeMap design, slice 20). Not shipped in
  * the PWA build; no fetch, URL generation, rendering, or
  * real storage here. Orchestration runs over an INJECTED
- * fake/test adapter only.
+ * trusted fake/test adapter only. The caller exclusively owns one
+ * adapter identity; its methods are own callable data properties.
+ * The in-process lease is not durable or shared across wrappers.
  *
  * Success ("saved": true) means only this: the slice-17
  * bundle gate verified the synthetic resources on one
@@ -95,68 +97,96 @@ async function bounded(label, operation, ms, lease) {
     clearTimeout(timer);
   }
 }
-async function discardAfterSettled(store, timeout, lease) {
+async function discardAfterSettled(discard, timeout, lease) {
   // A timed-out in-flight write may still mutate staging:
   // never start discard or reuse its adapter as though
   // work had stopped. Discard failure fences the adapter
   // but must never mask the original write error.
   if (lease.fenced) return;
   try {
-    await bounded("discard", () => store.discard(), timeout, lease);
+    await bounded("discard", discard, timeout, lease);
   } catch {
     lease.fenced = true;
   }
 }
 
-// Private copies taken synchronously before any await, so
-// the bytes staged are exactly the bytes the bundle gate
-// verifies and later caller mutation cannot change them.
-// Returns null for anything the bundle gate would reject;
-// the gate itself then supplies the finite reason code.
+// Capture trusted injected adapter methods once, only while holding
+// its identity lease and after the input gate passes. Accessors are
+// not part of this fake-adapter contract.
+function adapterMethods(store, names) {
+  const methods = Object.create(null);
+  for (const name of names) {
+    const descriptor = Object.getOwnPropertyDescriptor(store, name);
+    if (!descriptor || !Object.hasOwn(descriptor, "value") ||
+        typeof descriptor.value !== "function") {
+      throw new TypeError("adapter must have callable data properties");
+    }
+    methods[name] = descriptor.value;
+  }
+  return methods;
+}
+
+// Take each private copy synchronously when its validated byte
+// length is charged; later descriptor traps cannot mutate an earlier
+// source view and bypass the aggregate cap. Never retry an invalid
+// caller-owned input in the bundle gate.
 function snapshotBlobs(blobs) {
-  if (!Array.isArray(blobs)) return null;
-  const count = Object.getOwnPropertyDescriptor(blobs, "length")?.value;
-  if (!Number.isSafeInteger(count) || count < 0 ||
-      count > OFFLINE_VECTOR_LIMITS.maxEntries ||
-      Reflect.ownKeys(blobs).length !== count + 1) return null;
-  const snapshot = [];
-  let total = 0;
   try {
+    if (!Array.isArray(blobs)) return { reason: "invalid-blobs" };
+    const count = Object.getOwnPropertyDescriptor(blobs, "length")?.value;
+    if (!Number.isSafeInteger(count) || count < 0 ||
+        count > OFFLINE_VECTOR_LIMITS.maxEntries ||
+        Reflect.ownKeys(blobs).length !== count + 1) {
+      return { reason: "invalid-blobs" };
+    }
+    const snapshot = [];
+    let total = 0;
     for (let i = 0; i < count; i += 1) {
       const d = Object.getOwnPropertyDescriptor(blobs, String(i));
-      if (!d || !d.enumerable || !Object.hasOwn(d, "value")) return null;
+      if (!d || !d.enumerable || !Object.hasOwn(d, "value")) {
+        return { reason: "invalid-blobs" };
+      }
       const blob = d.value;
-      if (!blob || typeof blob !== "object") return null;
+      if (!blob || typeof blob !== "object") return { reason: "invalid-blobs" };
       const proto = Object.getPrototypeOf(blob);
-      if (proto !== Object.prototype && proto !== null) return null;
+      if (proto !== Object.prototype && proto !== null) {
+        return { reason: "invalid-blobs" };
+      }
       const descriptors = Object.getOwnPropertyDescriptors(blob);
-      if (Reflect.ownKeys(descriptors).length !== 3) return null;
+      if (Reflect.ownKeys(descriptors).length !== 3) {
+        return { reason: "invalid-blobs" };
+      }
       const record = Object.create(null);
       for (const key of ["kind", "id", "bytes"]) {
         const descriptor = descriptors[key];
         if (!descriptor || !descriptor.enumerable ||
-            !Object.hasOwn(descriptor, "value")) return null;
+            !Object.hasOwn(descriptor, "value")) return { reason: "invalid-blobs" };
         record[key] = descriptor.value;
       }
-      if (typeof record.kind !== "string" ||
-          typeof record.id !== "string") return null;
-      if (typedArrayName.call(record.bytes) !== "Uint8Array") return null;
-      // SharedArrayBuffer-backed views fail here: their
-      // bytes could change after verification.
+      if (typeof record.kind !== "string" || typeof record.id !== "string" ||
+          typedArrayName.call(record.bytes) !== "Uint8Array") {
+        return { reason: "invalid-blob" };
+      }
+      // SharedArrayBuffer-backed views fail here.
       arrayBufferLength.call(typedArrayBuffer.call(record.bytes));
-      total += typedArrayLength.call(record.bytes);
-      if (total > OFFLINE_VECTOR_LIMITS.maxTotalBytes) return null;
+      const size = typedArrayLength.call(record.bytes);
+      if (size > OFFLINE_VECTOR_LIMITS.maxTotalBytes - total) {
+        return { reason: "bundle-too-large" };
+      }
+      const copy = new Uint8Array(size);
+      typedArraySet.call(copy, record.bytes);
+      if (typedArrayLength.call(copy) !== size ||
+          typedArrayLength.call(record.bytes) !== size) {
+        return { reason: "invalid-blob" };
+      }
+      total += size;
+      record.bytes = copy;
       snapshot.push(record);
     }
-    for (const record of snapshot) {
-      const copy = new Uint8Array(typedArrayLength.call(record.bytes));
-      typedArraySet.call(copy, record.bytes);
-      record.bytes = copy;
-    }
+    return { snapshot };
   } catch {
-    return null;
+    return { reason: "invalid-blob" };
   }
-  return snapshot;
 }
 
 function result(fields) {
@@ -190,67 +220,68 @@ export async function saveOfflineVectorBundle(options) {
     cleanupTimeoutMs =
       OFFLINE_VECTOR_STORE_LIMITS.defaultCleanupTimeoutMs,
   } = options ?? {};
-  if (!store || typeof store !== "object" ||
-      typeof store.writeResource !== "function" ||
-      typeof store.commit !== "function" ||
-      typeof store.discard !== "function") {
+  if (!store || typeof store !== "object") {
     throw new TypeError("staging adapter required");
   }
   checkTimeout(operationTimeoutMs);
   checkTimeout(cleanupTimeoutMs);
-  // Snapshot synchronously, before the first await.
-  const snapshot = snapshotBlobs(blobs);
-  const savedAtValid = parseOfflineMapTimestamp(savedAt, nowMs) !== null;
-  const bundle = await verifyOfflineVectorBundle(
-    plan, entries, session, snapshot ?? blobs);
-  if (!bundle.bundleVerified || snapshot === null) {
-    return result({
-      bundleVerified: false,
-      reason: bundle.reason ?? "bundle-not-verified",
-      totalBytes: bundle.totalBytes,
-    });
-  }
-  if (!savedAtValid) {
-    return result({
-      bundleVerified: true,
-      reason: "invalid-saved-at",
-      totalBytes: bundle.totalBytes,
-    });
-  }
+  // Reserve identity synchronously before verification can await or
+  // caller-owned descriptor traps can reenter. No method access yet.
   const lease = acquire(store);
   try {
-    for (const record of snapshot) {
-      // Stage a fresh copy so adapter-side mutation of a
-      // staged buffer cannot reach the verified snapshot.
-      const staged = new Uint8Array(record.bytes);
-      try {
-        await bounded("write",
-          () => store.writeResource(record.kind, record.id, staged),
-          operationTimeoutMs, lease);
-      } catch (error) {
-        await discardAfterSettled(store, cleanupTimeoutMs, lease);
-        throw error;
-      }
+    const { snapshot, reason } = snapshotBlobs(blobs);
+    if (!snapshot) return result({ reason });
+    const savedAtValid = parseOfflineMapTimestamp(savedAt, nowMs) !== null;
+    const bundle = await verifyOfflineVectorBundle(plan, entries, session, snapshot);
+    if (!bundle.bundleVerified) {
+      return result({
+        reason: bundle.reason ?? "bundle-not-verified",
+        totalBytes: bundle.totalBytes,
+      });
     }
-    const meta = Object.freeze({
-      savedAt,
-      resourceCount: snapshot.length,
-      totalBytes: bundle.totalBytes,
-    });
+    if (!savedAtValid) {
+      return result({
+        bundleVerified: true,
+        reason: "invalid-saved-at",
+        totalBytes: bundle.totalBytes,
+      });
+    }
+    const methods = adapterMethods(store, ["writeResource", "commit", "discard"]);
+    let meta, success;
     try {
-      await bounded("commit", () => store.commit(meta),
+      for (const record of snapshot) {
+        // Stage a fresh copy so adapter-side mutation of a staged
+        // buffer cannot reach the verified snapshot.
+        const staged = new Uint8Array(record.bytes);
+        await bounded("write",
+          () => Reflect.apply(methods.writeResource, store,
+            [record.kind, record.id, staged]), operationTimeoutMs, lease);
+      }
+      meta = Object.freeze({
+        savedAt,
+        resourceCount: snapshot.length,
+        totalBytes: bundle.totalBytes,
+      });
+      success = result({
+        saved: true,
+        bundleVerified: true,
+        savedAt,
+        resourceCount: snapshot.length,
+        totalBytes: bundle.totalBytes,
+      });
+    } catch (error) {
+      await discardAfterSettled(
+        () => Reflect.apply(methods.discard, store, []), cleanupTimeoutMs, lease);
+      throw error;
+    }
+    try {
+      await bounded("commit", () => Reflect.apply(methods.commit, store, [meta]),
         operationTimeoutMs, lease);
     } catch (error) {
       lease.fenced = true;
       throw new OfflineVectorOutcomeUnknownError("commit", error);
     }
-    return result({
-      saved: true,
-      bundleVerified: true,
-      savedAt,
-      resourceCount: snapshot.length,
-      totalBytes: bundle.totalBytes,
-    });
+    return success;
   } finally {
     release(store, lease);
   }
@@ -262,15 +293,15 @@ export async function deleteOfflineVectorBundle(
   operationTimeoutMs =
     OFFLINE_VECTOR_STORE_LIMITS.defaultOperationTimeoutMs,
 ) {
-  if (!store || typeof store !== "object" ||
-      typeof store.deleteSaved !== "function") {
+  if (!store || typeof store !== "object") {
     throw new TypeError("store adapter with deleteSaved required");
   }
   checkTimeout(operationTimeoutMs);
   const lease = acquire(store);
   try {
+    const methods = adapterMethods(store, ["deleteSaved"]);
     try {
-      await bounded("delete", () => store.deleteSaved(),
+      await bounded("delete", () => Reflect.apply(methods.deleteSaved, store, []),
         operationTimeoutMs, lease);
     } catch (error) {
       lease.fenced = true;
