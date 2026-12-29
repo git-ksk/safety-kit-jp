@@ -1,0 +1,530 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { OFFLINE_VECTOR_LIMITS } from "../experiments/offline-map/offline-map-vector-ledger.mjs";
+import { planOfflineMapTiles } from "../experiments/offline-map/offline-map-plan.mjs";
+import {
+  saveOfflineVectorBundle,
+  deleteOfflineVectorBundle,
+  OfflineVectorOutcomeUnknownError,
+} from "../experiments/offline-map/offline-map-vector-store.mjs";
+
+const plan = planOfflineMapTiles({
+  lat: 35.4437, lon: 139.638, radiusMeters: 1000, minZoom: 12, maxZoom: 13,
+});
+const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
+const payload = (seed, length) =>
+  Uint8Array.from({ length }, (_, i) => (seed + i * 31) % 256);
+const encoder = new TextEncoder();
+const savedAt = "2026-12-29T00:00:00.000Z";
+const nowMs = Date.parse("2026-12-29T12:00:00Z");
+
+const requiredStarts = () => {
+  const starts = [0, 12288, 65280];
+  for (let start = 19968; start <= 40704; start += 256) starts.push(start);
+  return starts.sort((a, b) => a - b);
+};
+
+const syntheticStyle = () => ({
+  version: 8,
+  sources: { synthetic: { type: "vector", tiles: ["{z}/{x}/{y}"],
+    attribution: "© OpenFreeMap © OpenMapTiles © OpenStreetMap contributors" } },
+  sprite: "sprite:synthetic",
+  glyphs: "glyph:synthetic/{fontstack}/{range}",
+  layers: [
+    { id: "background", type: "background" },
+    { id: "place-labels", type: "symbol", source: "synthetic",
+      layout: { "text-field": ["get", "name:ja"],
+        "text-font": ["Noto Sans JP"], "icon-image": "shelter" } },
+  ],
+});
+
+// Deterministic synthetic resources; no real map resource is used.
+const fixture = ({ glyphStarts = requiredStarts() } = {}) => {
+  const blobs = [
+    ...plan.tiles.map((tile, i) => ({
+      kind: "tile", id: `${tile.z}/${tile.x}/${tile.y}`,
+      bytes: payload(i + 1, 64 + i),
+    })),
+    { kind: "style", id: "style:synthetic",
+      bytes: encoder.encode(JSON.stringify(syntheticStyle())) },
+    { kind: "sprite", id: "sprite:synthetic",
+      bytes: encoder.encode(JSON.stringify({
+        shelter: { width: 24, height: 24, x: 0, y: 0, pixelRatio: 1 },
+      })) },
+    ...glyphStarts.map((start, i) => ({
+      kind: "glyph",
+      id: `glyph:synthetic/Noto Sans JP/${start}-${start + 255}`,
+      bytes: payload(203 + i, 80),
+    })),
+  ];
+  const entries = blobs.map(blob => ({
+    kind: blob.kind, id: blob.id,
+    byteCount: blob.bytes.byteLength, sha256: sha256(blob.bytes),
+  }));
+  const total = entries.reduce((sum, e) => sum + e.byteCount, 0);
+  const session = { tileFetchStarts: plan.tileCount, maxConcurrency: 4,
+    receivedBytes: total };
+  return { blobs, entries, session, total };
+};
+
+// Fake adapter: staging is isolated from the committed
+// state and only commit replaces it, mirroring the slice-5
+// contract. Hooks inject failures at each step.
+const fakeStore = (hooks = {}) => {
+  const store = {
+    committed: new Map([["previous", new Uint8Array([9])]]),
+    staging: new Map(),
+    calls: [],
+    async writeResource(kind, id, bytes) {
+      store.calls.push(`write:${kind}:${id}`);
+      if (hooks.write) await hooks.write(kind, id, bytes, store);
+      store.staging.set(`${kind}:${id}`, bytes);
+    },
+    async commit(meta) {
+      store.calls.push("commit");
+      if (hooks.commit) await hooks.commit(meta, store);
+      store.committed = store.staging;
+      store.staging = new Map();
+      store.meta = meta;
+    },
+    async discard() {
+      store.calls.push("discard");
+      if (hooks.discard) await hooks.discard(store);
+      store.staging = new Map();
+    },
+    async deleteSaved() {
+      store.calls.push("delete");
+      if (hooks.delete) await hooks.delete(store);
+      store.committed = new Map();
+    },
+  };
+  return store;
+};
+
+const save = (store, data, extra = {}) => saveOfflineVectorBundle({
+  plan, entries: data.entries, session: data.session, blobs: data.blobs,
+  savedAt, nowMs, store, ...extra,
+});
+
+test("offline vector store: verified bundle stages and commits", async () => {
+  const data = fixture();
+  const store = fakeStore();
+  const result = await save(store, data);
+  assert.equal(result.saved, true);
+  assert.equal(result.bundleVerified, true);
+  assert.equal(result.inventoryVerified, false);
+  assert.equal(result.renderingVerified, false);
+  assert.equal(result.reason, null);
+  assert.equal(result.savedAt, savedAt);
+  assert.equal(result.resourceCount, data.blobs.length);
+  assert.equal(result.totalBytes, data.total);
+  assert.ok(Object.isFrozen(result));
+  assert.equal(store.committed.size, data.blobs.length);
+  assert.equal(store.committed.has("previous"), false);
+  assert.deepEqual(store.meta, {
+    savedAt, resourceCount: data.blobs.length, totalBytes: data.total,
+  });
+  for (const blob of data.blobs) {
+    assert.deepEqual(store.committed.get(`${blob.kind}:${blob.id}`),
+      blob.bytes);
+  }
+  // Adapter stays reusable after a successful save.
+  assert.equal(await deleteOfflineVectorBundle(store), true);
+  assert.equal(store.committed.size, 0);
+});
+
+test("offline vector store: unverified bundle never touches adapter", async () => {
+  // Counterexample: break only glyph coverage. The bundle
+  // must not report success and the old state must remain.
+  const starts = requiredStarts().filter(start => start !== 19968);
+  const data = fixture({ glyphStarts: starts });
+  const store = fakeStore();
+  const result = await save(store, data);
+  assert.equal(result.saved, false);
+  assert.equal(result.bundleVerified, false);
+  assert.equal(result.reason, "missing-glyph-coverage");
+  assert.deepEqual(store.calls, []);
+  assert.deepEqual([...store.committed.keys()], ["previous"]);
+});
+
+test("offline vector store: invalid saved-at never touches adapter", async () => {
+  const data = fixture();
+  const store = fakeStore();
+  const result = await save(store, data, { savedAt: "2026-12-30T00:00:00.000Z" });
+  assert.equal(result.saved, false);
+  assert.equal(result.bundleVerified, true);
+  assert.equal(result.reason, "invalid-saved-at");
+  assert.deepEqual(store.calls, []);
+  assert.deepEqual([...store.committed.keys()], ["previous"]);
+});
+
+test("offline vector store: write failure discards and keeps old state", async () => {
+  const data = fixture();
+  const failure = new Error("disk full");
+  let writes = 0;
+  const store = fakeStore({
+    write: () => { writes += 1; if (writes === 3) throw failure; },
+  });
+  await assert.rejects(save(store, data), error => error === failure);
+  assert.equal(store.calls.at(-1), "discard");
+  assert.equal(store.calls.includes("commit"), false);
+  assert.equal(store.staging.size, 0);
+  assert.deepEqual([...store.committed.keys()], ["previous"]);
+  // A clean discard leaves the adapter reusable.
+  const retry = await save(store, data);
+  assert.equal(retry.saved, true);
+});
+
+test("offline vector store: original error survives discard failure", async () => {
+  // Failure-path cleanup that never finishes must not keep
+  // the original write error from reaching the caller.
+  const data = fixture();
+  const failure = new Error("write failed");
+  const store = fakeStore({
+    write: () => { throw failure; },
+    discard: () => new Promise(() => {}),
+  });
+  await assert.rejects(
+    save(store, data, { cleanupTimeoutMs: 20 }),
+    error => error === failure);
+  // The fenced adapter refuses further work.
+  await assert.rejects(deleteOfflineVectorBundle(store),
+    /busy or fenced/);
+  assert.deepEqual([...store.committed.keys()], ["previous"]);
+});
+
+test("offline vector store: commit failure is outcome-unknown", async () => {
+  const data = fixture();
+  const failure = new Error("commit crashed");
+  const store = fakeStore({ commit: () => { throw failure; } });
+  await assert.rejects(save(store, data), error => {
+    assert.ok(error instanceof OfflineVectorOutcomeUnknownError);
+    assert.equal(error.cause, failure);
+    return true;
+  });
+  // No rollback is claimed and the adapter is fenced.
+  assert.equal(store.calls.includes("discard"), false);
+  await assert.rejects(deleteOfflineVectorBundle(store),
+    /busy or fenced/);
+});
+
+test("offline vector store: write timeout fences without discard", async () => {
+  const data = fixture();
+  const store = fakeStore({ write: () => new Promise(() => {}) });
+  await assert.rejects(
+    save(store, data, { operationTimeoutMs: 20 }),
+    error => error.name === "OfflineVectorAdapterTimeout");
+  // The in-flight write may still mutate staging, so no
+  // discard was started and the adapter cannot be reused.
+  assert.equal(store.calls.includes("discard"), false);
+  await assert.rejects(save(store, data), /busy or fenced/);
+  assert.deepEqual([...store.committed.keys()], ["previous"]);
+});
+
+test("offline vector store: delete failure is outcome-unknown", async () => {
+  const failure = new Error("delete crashed");
+  const store = fakeStore({ delete: () => { throw failure; } });
+  await assert.rejects(deleteOfflineVectorBundle(store), error => {
+    assert.ok(error instanceof OfflineVectorOutcomeUnknownError);
+    assert.equal(error.cause, failure);
+    return true;
+  });
+  await assert.rejects(deleteOfflineVectorBundle(store),
+    /busy or fenced/);
+});
+
+test("offline vector store: concurrent save on one adapter is refused", async () => {
+  const data = fixture();
+  const gate = deferred();
+  const entered = deferred();
+  let first = true;
+  const store = fakeStore({
+    write: async () => { if (first) { first = false; entered.resolve(); await gate.promise; } },
+  });
+  const pending = save(store, data);
+  await entered.promise;
+  await assert.rejects(save(store, data), /busy or fenced/);
+  gate.resolve();
+  const result = await pending;
+  assert.equal(result.saved, true);
+});
+
+test("offline vector store: caller mutation after start cannot change staged bytes", async () => {
+  const data = fixture();
+  const expected = data.blobs.map(blob => new Uint8Array(blob.bytes));
+  const store = fakeStore();
+  const pending = save(store, data);
+  for (const blob of data.blobs) blob.bytes.fill(0);
+  data.blobs.length = 0;
+  const result = await pending;
+  assert.equal(result.saved, true);
+  const staged = [...store.committed.values()];
+  assert.equal(staged.length, expected.length);
+  for (let i = 0; i < expected.length; i += 1) {
+    assert.deepEqual(staged[i], expected[i]);
+  }
+});
+
+function deferred() {
+  let resolve;
+  const promise = new Promise(r => { resolve = r; });
+  return { promise, resolve };
+}
+
+test("offline vector store: immediate save owns adapter before verification", async () => {
+  const data = fixture();
+  const store = fakeStore();
+  const pending = save(store, data);
+  await assert.rejects(deleteOfflineVectorBundle(store), /busy or fenced/);
+  await assert.rejects(save(store, data), /busy or fenced/);
+  assert.equal((await pending).saved, true);
+  assert.equal(store.calls.filter(call => call === "commit").length, 1);
+  assert.equal(store.calls.includes("delete"), false);
+});
+
+test("offline vector store: immediate delete owns adapter before save", async () => {
+  const data = fixture(), gate = deferred(), entered = deferred();
+  const store = fakeStore({ delete: async () => { entered.resolve(); await gate.promise; } });
+  const deletion = deleteOfflineVectorBundle(store);
+  await assert.rejects(save(store, data), /busy or fenced/);
+  await entered.promise;
+  assert.deepEqual(store.calls, ["delete"]);
+  gate.resolve();
+  assert.equal(await deletion, true);
+});
+
+test("offline vector store: invalid input never reads adapter methods, releases lease", async () => {
+  const store = fakeStore();
+  const methods = ["writeResource", "commit", "discard"];
+  const prior = methods.map(key => Object.getOwnPropertyDescriptor(store, key));
+  let reads = 0;
+  for (const key of methods) {
+    Object.defineProperty(store, key, { configurable: true, get() { reads++; throw Error("getter"); } });
+  }
+  const invalid = await save(store, fixture({ glyphStarts: [] }));
+  assert.equal(invalid.saved, false);
+  const badDate = await save(store, fixture(), { savedAt: "2027-01-01T00:00:00.000Z" });
+  assert.equal(badDate.reason, "invalid-saved-at");
+  assert.equal(reads, 0);
+  assert.deepEqual(store.calls, []);
+  await assert.rejects(save(store, fixture()), /callable data properties/);
+  assert.equal(reads, 0);
+  methods.forEach((key, i) => Object.defineProperty(store, key, prior[i]));
+  assert.equal((await save(store, fixture())).saved, true);
+});
+
+test("offline vector store: busy and fenced paths do not read accessors or call changed methods", async () => {
+  const data = fixture(), gate = deferred(), entered = deferred();
+  const store = fakeStore({ write: async () => { entered.resolve(); await gate.promise; } });
+  const pending = save(store, data, { operationTimeoutMs: 30 });
+  const rejected = assert.rejects(pending, error => error.name === "OfflineVectorAdapterTimeout");
+  await entered.promise;
+  let reads = 0;
+  for (const name of ["writeResource", "commit", "discard", "deleteSaved"]) {
+    Object.defineProperty(store, name, { configurable: true, get() { reads++; throw Error("getter"); } });
+  }
+  await assert.rejects(save(store, data), /busy or fenced/);
+  await assert.rejects(deleteOfflineVectorBundle(store), /busy or fenced/);
+  await rejected;
+  gate.resolve();
+  await assert.rejects(save(store, data), /busy or fenced/);
+  await assert.rejects(deleteOfflineVectorBundle(store), /busy or fenced/);
+  assert.equal(reads, 0);
+  assert.equal(store.calls.includes("discard"), false);
+});
+
+test("offline vector store: descriptor reentry is fenced and captured methods remain stable", async () => {
+  const data = fixture();
+  const target = fakeStore();
+  let reentry, writes = 0;
+  const original = target.writeResource;
+  target.writeResource = async function (...args) {
+    assert.equal(this, proxy);
+    writes++;
+    if (writes === 1) target.writeResource = () => { throw new Error("changed method"); };
+    await Reflect.apply(original, target, args);
+  };
+  const proxy = new Proxy(target, {
+    getOwnPropertyDescriptor(object, key) {
+      if (key === "writeResource" && !reentry) {
+        reentry = assert.rejects(deleteOfflineVectorBundle(proxy), /busy or fenced/);
+      }
+      return Reflect.getOwnPropertyDescriptor(object, key);
+    },
+  });
+  assert.equal((await save(proxy, data)).saved, true);
+  await reentry;
+  assert.equal(writes, data.blobs.length);
+  assert.equal(target.calls.includes("delete"), false);
+});
+
+test("offline vector store: settled staging allocation or metadata failure discards, preserves original error", async () => {
+  const data = fixture();
+  for (const stage of ["copy", "meta"]) {
+    const failure = Error(stage);
+    const Original = globalThis.Uint8Array;
+    const freeze = Object.freeze;
+    let first = true;
+    const store = fakeStore({
+      write: () => {
+        if (!first) return;
+        first = false;
+        if (stage === "copy") {
+          globalThis.Uint8Array = new Proxy(Original, {
+            construct() { throw failure; },
+          });
+        } else {
+          Object.freeze = value => {
+            if (value?.savedAt === savedAt && value?.resourceCount === data.blobs.length) {
+              throw failure;
+            }
+            return freeze(value);
+          };
+        }
+      },
+    });
+    try {
+      await assert.rejects(save(store, data), error => error === failure);
+    } finally {
+      globalThis.Uint8Array = Original;
+      Object.freeze = freeze;
+    }
+    assert.equal(store.calls.at(-1), "discard");
+    assert.equal(store.calls.includes("commit"), false);
+    assert.equal(store.staging.size, 0);
+    assert.deepEqual([...store.committed.keys()], ["previous"]);
+    assert.equal(await deleteOfflineVectorBundle(store), true);
+  }
+});
+
+test("offline vector store: late write timeout cannot race discard or reuse", async () => {
+  const data = fixture(), gate = deferred(), entered = deferred(), finished = deferred();
+  const store = fakeStore({ write: async () => { entered.resolve(); await gate.promise; } });
+  const original = store.writeResource;
+  store.writeResource = async (...args) => { await original(...args); finished.resolve(); };
+  const pending = save(store, data, { operationTimeoutMs: 20 });
+  const rejected = assert.rejects(pending, error => error.name === "OfflineVectorAdapterTimeout");
+  await entered.promise;
+  await rejected;
+  assert.equal(store.staging.size, 0);
+  gate.resolve();
+  await finished.promise;
+  assert.equal(store.staging.size, 1);
+  assert.equal(store.calls.includes("discard"), false);
+  assert.deepEqual([...store.committed.keys()], ["previous"]);
+  await assert.rejects(deleteOfflineVectorBundle(store), /busy or fenced/);
+});
+
+test("offline vector store: effect before commit/delete rejection is unknown and fenced", async () => {
+  const data = fixture(), failure = Error("post-effect");
+  const commitStore = fakeStore({ commit: (_, store) => {
+    store.committed = store.staging;
+    store.staging = new Map();
+    throw failure;
+  } });
+  await assert.rejects(save(commitStore, data), error =>
+    error instanceof OfflineVectorOutcomeUnknownError && error.cause === failure);
+  assert.equal(commitStore.committed.size, data.blobs.length);
+  assert.equal(commitStore.calls.includes("discard"), false);
+  await assert.rejects(save(commitStore, data), /busy or fenced/);
+  const deleteStore = fakeStore({ delete: store => { store.committed.clear(); throw failure; } });
+  await assert.rejects(deleteOfflineVectorBundle(deleteStore), error =>
+    error instanceof OfflineVectorOutcomeUnknownError && error.cause === failure);
+  assert.equal(deleteStore.committed.size, 0);
+  await assert.rejects(deleteOfflineVectorBundle(deleteStore), /busy or fenced/);
+});
+
+test("offline vector store: blob descriptor trap cannot change an earlier byte copy", async () => {
+  const data = fixture();
+  const expected = new Uint8Array(data.blobs[0].bytes);
+  const first = data.blobs[0];
+  data.blobs[1] = new Proxy(data.blobs[1], {
+    ownKeys(target) { first.bytes.fill(0); return Reflect.ownKeys(target); },
+  });
+  const store = fakeStore();
+  assert.equal((await save(store, data)).saved, true);
+  assert.deepEqual(store.committed.get(`${first.kind}:${first.id}`), expected);
+});
+
+test("offline vector store: resizing a previously checked view cannot bypass byte cap", {
+  skip: typeof ArrayBuffer.prototype.resize !== "function",
+}, async () => {
+  const data = fixture();
+  const first = data.blobs[0];
+  const expected = new Uint8Array(first.bytes);
+  const rab = new ArrayBuffer(expected.length, { maxByteLength: OFFLINE_VECTOR_LIMITS.maxTotalBytes + 1 });
+  first.bytes = new Uint8Array(rab);
+  first.bytes.set(expected);
+  data.blobs[1] = new Proxy(data.blobs[1], {
+    ownKeys(target) { rab.resize(OFFLINE_VECTOR_LIMITS.maxTotalBytes + 1); return Reflect.ownKeys(target); },
+  });
+  const store = fakeStore();
+  assert.equal((await save(store, data)).saved, true);
+  assert.deepEqual(store.committed.get(`${first.kind}:${first.id}`), expected);
+  const overCap = fixture();
+  overCap.blobs[0].bytes = first.bytes;
+  const denied = fakeStore();
+  const result = await save(denied, overCap);
+  assert.equal(result.saved, false);
+  assert.equal(result.reason, "bundle-too-large");
+  assert.deepEqual(denied.calls, []);
+});
+
+test("offline vector store: throwing length/ownKeys and revoked arrays fail closed, no reread", async () => {
+  const data = fixture();
+  for (const trap of ["length", "keys", "revoked"]) {
+    let reads = 0;
+    let blobs;
+    if (trap === "revoked") {
+      const pair = Proxy.revocable(data.blobs, {});
+      blobs = pair.proxy; pair.revoke();
+    } else {
+      blobs = new Proxy(data.blobs, {
+        getOwnPropertyDescriptor(target, key) {
+          if (trap === "length" && key === "length") { reads++; throw Error("length"); }
+          return Reflect.getOwnPropertyDescriptor(target, key);
+        },
+        ownKeys(target) {
+          if (trap === "keys") { reads++; throw Error("keys"); }
+          return Reflect.ownKeys(target);
+        },
+      });
+    }
+    const store = fakeStore();
+    const result = await save(store, { ...data, blobs });
+    assert.equal(result.saved, false);
+    assert.equal(result.bundleVerified, false);
+    assert.deepEqual(store.calls, []);
+    if (trap !== "revoked") assert.equal(reads, 1);
+    assert.equal(await deleteOfflineVectorBundle(store), true);
+  }
+});
+
+test("offline vector store: late commit/delete after timeout remain outcome-unknown", async () => {
+  const data = fixture();
+  for (const operation of ["commit", "delete"]) {
+    const gate = deferred(), entered = deferred(), finished = deferred();
+    const store = fakeStore({
+      [operation]: async () => { entered.resolve(); await gate.promise; },
+    });
+    const method = operation === "commit" ? "commit" : "deleteSaved";
+    const original = store[method];
+    store[method] = async (...args) => { await original(...args); finished.resolve(); };
+    const pending = operation === "commit"
+      ? save(store, data, { operationTimeoutMs: 50 })
+      : deleteOfflineVectorBundle(store, 50);
+    const rejected = assert.rejects(pending, error =>
+      error instanceof OfflineVectorOutcomeUnknownError &&
+      error.cause?.name === "OfflineVectorAdapterTimeout");
+    await entered.promise;
+    await rejected;
+    assert.deepEqual([...store.committed.keys()], ["previous"]);
+    gate.resolve();
+    await finished.promise;
+    assert.equal(store.committed.size, operation === "commit" ? data.blobs.length : 0);
+    assert.equal(store.calls.includes("discard"), false);
+    await assert.rejects(save(store, data), /busy or fenced/);
+    await assert.rejects(deleteOfflineVectorBundle(store), /busy or fenced/);
+  }
+});
