@@ -23,6 +23,7 @@ import {
 
 const ENTRY_KEYS = ["kind", "id", "byteCount", "sha256"];
 const BLOB_KEYS = ["kind", "id", "bytes"];
+const KINDS = new Set(["tile", "style", "sprite", "glyph"]);
 const typedArrayProto = Object.getPrototypeOf(Uint8Array.prototype);
 const typedArrayName = Object.getOwnPropertyDescriptor(typedArrayProto, Symbol.toStringTag).get;
 const typedArrayLength = Object.getOwnPropertyDescriptor(typedArrayProto, "byteLength").get;
@@ -116,7 +117,7 @@ export async function verifyOfflineVectorBytes(plan, entries, session, blobs) {
       const blob = d && d.enumerable && Object.hasOwn(d, "value")
         ? readPlainRecord(d.value, BLOB_KEYS) : null;
       const byteLength = blob ? blobByteLength(blob.bytes) : null;
-      if (!blob || typeof blob.kind !== "string" ||
+      if (!blob || !KINDS.has(blob.kind) ||
           typeof blob.id !== "string" || blob.id.length < 1 ||
           blob.id.length > 128 || /[\u0000-\u001f\u007f]/.test(blob.id) ||
           byteLength === null) {

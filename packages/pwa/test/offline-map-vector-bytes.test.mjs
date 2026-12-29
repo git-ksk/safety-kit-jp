@@ -18,7 +18,7 @@ const fixture = () => {
       bytes: payload(i + 1, 64 + i),
     })),
     { kind: "style", id: "style:synthetic", bytes: payload(201, 128) },
-    { kind: "sprite", id: "sprite:synthetic", bytes: payload(202, 96) },
+    { kind: "sprite", id: "sprite:synthetic", bytes: payload(202, 128) },
     { kind: "glyph", id: "glyph:synthetic/0-255", bytes: payload(203, 80) },
   ];
   const entries = blobs.map(blob => ({
@@ -72,6 +72,21 @@ test("offline vector bytes: a same-length one-byte change never verifies", async
     blob === sprite ? { ...blob, bytes: style.bytes } : blob);
   const swappedResult = await verifyOfflineVectorBytes(plan, entries, session, swapped);
   assert.equal(swappedResult.bytesVerified, false);
+  assert.equal(swappedResult.reason, "digest-mismatch");
+  assert.equal(swappedResult.mismatchCount, 2);
+});
+
+test("offline vector bytes: canonical colon IDs pass but unknown-kind aliases do not", async () => {
+  const { blobs, entries, session } = fixture();
+  const canonical = await verifyOfflineVectorBytes(plan, entries, session, blobs);
+  assert.equal(canonical.bytesVerified, true);
+  const aliased = blobs.map(blob => blob.kind === "style"
+    ? { ...blob, kind: "style:style", id: "synthetic" }
+    : blob);
+  const result = await verifyOfflineVectorBytes(plan, entries, session, aliased);
+  assert.equal(result.ledgerVerified, true);
+  assert.equal(result.bytesVerified, false);
+  assert.equal(result.reason, "invalid-blob");
 });
 
 test("offline vector bytes: missing, duplicate, and extra blobs fail closed", async () => {
