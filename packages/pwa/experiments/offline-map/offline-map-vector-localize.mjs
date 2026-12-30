@@ -130,6 +130,25 @@ function hasExternalString(value, depth = 0) {
   return false;
 }
 
+// Only these whole expressions in symbol.layout["text-field"] may
+// contain the reviewed property keys and the literal line separator.
+// Liberty template: hyperknot/openfreemap-styles, blob ca0730f12f398e1a743ddfbbde7336659112e939.
+const bilingualLabel = separator =>
+  ["concat", ["get", "name:latin"], separator, ["get", "name:nonlatin"]];
+const libertyLabel = separator => ["case", ["has", "name:nonlatin"],
+  bilingualLabel(separator), ["coalesce", ["get", "name_en"], ["get", "name"]]];
+const REVIEWED_TEXT_FIELDS = new Set(
+  [bilingualLabel("\n"), libertyLabel("\n"), libertyLabel(" ")].map(value => JSON.stringify(value)));
+function layerHasExternalString(layer) {
+  if (layer.type !== "symbol" || !isPlainObject(layer.layout) ||
+      !Array.isArray(layer.layout["text-field"]) ||
+      !REVIEWED_TEXT_FIELDS.has(JSON.stringify(layer.layout["text-field"]))) {
+    return hasExternalString(layer, 2);
+  }
+  const { "text-field": reviewed, ...layout } = layer.layout;
+  return hasExternalString({ ...layer, layout }, 2);
+}
+
 async function sha256Hex(bytes) {
   const subtle = globalThis.crypto?.subtle;
   if (!subtle || typeof subtle.digest !== "function") return null;
@@ -212,14 +231,61 @@ export function parseOfflineVectorFixtureJson(bytes) {
   }
 }
 
-/** Decode only the finite reviewed synthetic provider-style subset. */
+// The provider style observed 2026-12-30 also carries a shaded-relief
+// raster source/layer (ne2_shaded, layer maxzoom 7). Saved plans are
+// zoom 12-16, where that layer never renders, and its tiles are not
+// fetched, so the reviewed raster pair is dropped before storage
+// rather than saved as a reference to unfetched resources. Any other
+// raster source, URL, or layer shape still fails closed.
+const RASTER_SOURCE = Object.freeze({
+  type: "raster", tileSize: 256, maxzoom: 6,
+  tiles: Object.freeze([
+    "https://" + OFM_FIXTURE.host + "/natural_earth/ne2sr/{z}/{x}/{y}.png"]),
+});
+function reviewedRasterSource(source) {
+  return isPlainObject(source) &&
+    Object.keys(source).length === 4 &&
+    source.type === RASTER_SOURCE.type &&
+    source.tileSize === RASTER_SOURCE.tileSize &&
+    source.maxzoom === RASTER_SOURCE.maxzoom &&
+    Array.isArray(source.tiles) && source.tiles.length === 1 &&
+    source.tiles[0] === RASTER_SOURCE.tiles[0];
+}
+const RASTER_PAINT_KEYS = new Set(["raster-opacity"]);
+const RASTER_LAYER_KEYS = new Set(["id", "type", "source", "maxzoom", "paint"]);
+const LIBERTY_RASTER_OPACITY = JSON.stringify(["interpolate",
+  ["exponential", 1.5], ["zoom"], 0, 0.6, 6, 0.1]);
+function stripReviewedRaster(style) {
+  const sourceKeys = Object.keys(style.sources);
+  const rasters = style.layers.filter(layer => layer.type === "raster");
+  if (sourceKeys.length === 1 && rasters.length === 0) return style;
+  const raster = rasters[0];
+  if (sourceKeys.length !== 2 || rasters.length !== 1 ||
+      !reviewedRasterSource(style.sources.ne2_shaded) ||
+      !knownFields(raster, RASTER_LAYER_KEYS) || raster.id !== "natural_earth" ||
+      raster.source !== "ne2_shaded" || raster.maxzoom !== 7 ||
+      !knownFields(raster.paint, RASTER_PAINT_KEYS) ||
+      (raster.paint["raster-opacity"] !== 0.5 &&
+        JSON.stringify(raster.paint["raster-opacity"]) !== LIBERTY_RASTER_OPACITY)) {
+    return null;
+  }
+  const { ne2_shaded, ...sources } = style.sources;
+  return { ...style, sources, layers: style.layers.filter(layer => layer !== raster) };
+}
+
+/** Decode only the finite reviewed provider-style subset. */
 export function parseOfflineVectorFixtureStyle(bytes) {
-  const style = parseOfflineVectorFixtureJson(bytes);
-  if (!isPlainObject(style) || style.version !== 8 ||
-      !isPlainObject(style.sources) ||
-      Object.keys(style.sources).length !== 1 ||
-      !Array.isArray(style.layers) ||
-      style.layers.length < 1 || style.layers.length > 512) {
+  const parsed = parseOfflineVectorFixtureJson(bytes);
+  if (!isPlainObject(parsed) || parsed.version !== 8 ||
+      !isPlainObject(parsed.sources) ||
+      !Array.isArray(parsed.layers) ||
+      parsed.layers.length < 1 || parsed.layers.length > 512 ||
+      !parsed.layers.every(isPlainObject) ||
+      new Set(parsed.layers.map(layer => layer.id)).size !== parsed.layers.length) {
+    return { style: null, reason: "invalid-style" };
+  }
+  const style = stripReviewedRaster(parsed);
+  if (!style || style.layers.length < 1) {
     return { style: null, reason: "invalid-style" };
   }
   const source = style.sources.openmaptiles;
@@ -229,8 +295,8 @@ export function parseOfflineVectorFixtureStyle(bytes) {
       style.glyphs !== OFM_FIXTURE.glyphBase + "/{fontstack}/{range}.pbf") {
     return { style: null, reason: "invalid-style" };
   }
-  const { sprite, glyphs, sources, ...rest } = style;
-  if (hasExternalString(rest) ||
+  const { sprite, glyphs, sources, layers, ...rest } = style;
+  if (hasExternalString(rest) || layers.some(layerHasExternalString) ||
       hasExternalString(Object.fromEntries(
         Object.entries(source).filter(([key]) => key !== "url")))) {
     return { style: null, reason: "external-reference" };

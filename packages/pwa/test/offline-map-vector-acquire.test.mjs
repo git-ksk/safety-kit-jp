@@ -347,3 +347,86 @@ test("synthetic acquire: early manifest failure reports actual invocations not p
   assert.equal(r.resourceRequests, calls.length - 2);
   assert.ok(r.resourceRequests >= 1 && r.resourceRequests <= 4);
 });
+
+// Synthetic sample of the expanded provider form reviewed in slice 36.
+const providerTileJson = {
+  ...tilejson,
+  attribution: '<a href="https://openfreemap.org" target="_blank">' +
+    'OpenFreeMap</a> <a href="https://www.openmaptiles.org/">' +
+    '&copy; OpenMapTiles</a> Data from ' +
+    '<a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+  bounds: [-180, -85.05113, 180, 85.05113],
+  center: [0, 0, 1],
+  name: "OpenFreeMap",
+  description: "https://openfreemap.org",
+  version: "3.16.0",
+  vector_layers: [
+    { id: "place", fields: { name: "String", "name:ja": "String" },
+      minzoom: 0, maxzoom: 14 },
+    { id: "water", fields: {}, minzoom: 0, maxzoom: 14 },
+  ],
+};
+
+test("offline vector acquire: reviewed provider TileJSON shape passes", async () => {
+  const calls = [];
+  const result = await acquireWith({
+    fetchImpl: providerFetch(calls, { tilejson: providerTileJson }) });
+  assert.equal(result.acquired, true, result.reason + " @ " + result.stage);
+  assert.equal(result.bundleVerified, true);
+  // The HTML attribution is never returned; the constant one is.
+  assert.equal(result.attribution,
+    "© OpenFreeMap © OpenMapTiles © OpenStreetMap contributors");
+});
+
+test("offline vector acquire: TileJSON deviations fail before resources", async () => {
+  const deviations = [
+    { ...tilejson, unexpected: true },
+    { ...tilejson, tiles: [`${host}/planet/other/{z}/{x}/{y}.pbf`] },
+    { ...tilejson, attribution: "© OpenMapTiles only" },
+    { ...tilejson, attribution: "notOpenMapTilesX notOpenStreetMapX" },
+    { ...providerTileJson, attribution: "<!-- OpenMapTiles OpenStreetMap -->" },
+    { ...providerTileJson, attribution: providerTileJson.attribution.replace("https://www.openstreetmap.org/copyright", "https://example.invalid/copyright") },
+    { ...providerTileJson, attribution: providerTileJson.attribution.replace(/^<a[^>]+>OpenFreeMap<\/a> /, "") },
+    { ...providerTileJson, attribution: providerTileJson.attribution + "\n" },
+    { ...providerTileJson, bounds: [0, 0, 1, 1] },
+    { ...providerTileJson, bounds: undefined },
+    { ...providerTileJson, center: [0, 89, 1] },
+    { ...providerTileJson, version: undefined },
+    { ...providerTileJson, vector_layers: [{ id: "place" }] },
+    { ...providerTileJson, vector_layers: [
+      { id: "place", fields: {} }, { id: "place", fields: { name: "String" } }] },
+    { ...tilejson, bounds: [180, -85, -180, 85] },
+    { ...tilejson, center: [0, 91, 1] },
+    { ...tilejson, vector_layers: [{ id: "a/b" }] },
+    { ...tilejson, vector_layers: [] },
+    { ...tilejson, maxzoom: 15 },
+  ];
+  for (const bad of deviations) {
+    const calls = [];
+    const result = await acquireWith({
+      fetchImpl: providerFetch(calls, { tilejson: bad }) });
+    assert.equal(result.acquired, false);
+    assert.equal(result.reason, "invalid-tilejson");
+    assert.equal(result.stage, "tilejson");
+    // Only the preliminary style and TileJSON were requested.
+    assert.equal(calls.length, 2);
+    assert.equal(result.resourceRequests, 0);
+  }
+});
+
+test("offline vector acquire: nil layer in reviewed raster style fails before other requests", async () => {
+  const style = providerStyle();
+  style.sources.ne2_shaded = { type: "raster", tileSize: 256, maxzoom: 6,
+    tiles: [host + "/natural_earth/ne2sr/{z}/{x}/{y}.png"] };
+  style.layers.push({ id: "natural_earth", type: "raster", source: "ne2_shaded",
+    maxzoom: 7, paint: { "raster-opacity": 0.5 } }, null);
+  const calls = [];
+  const result = await acquireWith({ fetchImpl: providerFetch(calls, { style }) });
+  assert.equal(result.acquired, false);
+  assert.equal(result.reason, "invalid-style");
+  assert.equal(result.stage, "style");
+  assert.equal(result.preliminaryRequests, 1);
+  assert.equal(result.resourceRequests, 0);
+  assert.deepEqual(calls.map(c => c.url), [host + "/styles/liberty"]);
+  assert.deepEqual(result.blobs, []);
+});

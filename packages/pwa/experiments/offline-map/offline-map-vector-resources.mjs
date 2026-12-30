@@ -21,7 +21,7 @@
  * any resource exists or decodes; inventoryVerified and
  * renderingVerified remain false.
  */
-import { rederiveOfflineMapPlan } from "./offline-map-plan.mjs";
+import { readPlainRecord, rederiveOfflineMapPlan } from "./offline-map-plan.mjs";
 import { OFFLINE_VECTOR_LIMITS } from "./offline-map-vector-ledger.mjs";
 import { OFM_FIXTURE, SPRITE_SUFFIXES, GLYPH_BLOCK_SPANS, validFontstack,
   providerResourceUrl } from "./offline-map-vector-provider.mjs";
@@ -67,6 +67,86 @@ function boundedArray(array, max) {
   }
   return values;
 }
+const SYNTHETIC_TILEJSON_KEYS = new Set(["tilejson", "tiles", "attribution", "minzoom", "maxzoom"]);
+const PROVIDER_TILEJSON_KEYS = new Set([...SYNTHETIC_TILEJSON_KEYS,
+  "bounds", "center", "name", "description", "version", "vector_layers"]);
+const VECTOR_LAYER_KEYS = new Set(["id", "fields", "minzoom", "maxzoom", "description"]);
+const SYNTHETIC_ATTRIBUTIONS = new Set([
+  "© OpenMapTiles Data from OpenStreetMap",
+  "OpenMapTiles OpenStreetMap", // Minimal fetch fixture, not provider metadata.
+  OFM_FIXTURE.attribution,
+]);
+const ATTRIBUTION_PREFIX = '<a href="https://openfreemap.org" target="_blank">OpenFreeMap</a> ';
+const PROVIDER_ATTRIBUTION = new Set([
+  ATTRIBUTION_PREFIX +
+    '<a href="https://www.openmaptiles.org/" target="_blank">&copy; OpenMapTiles</a> Data from ' +
+    '<a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a>',
+  ATTRIBUTION_PREFIX +
+    '<a href="https://www.openmaptiles.org/">&copy; OpenMapTiles</a> Data from ' +
+    '<a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+]);
+
+// Shared by the direct resource builder and acquire before any manifest
+// fetch. Only the fixed fixture and the bounded reviewed metadata form
+// are recognized. HTML is matched as inert text and never emitted.
+function knownRecord(value, allowed) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const keys = Reflect.ownKeys(value);
+  if (keys.length > allowed.size || !keys.every(key => allowed.has(key))) return null;
+  return readPlainRecord(value, keys);
+}
+function validTileJson(value, canonical) {
+  const doc = knownRecord(value, PROVIDER_TILEJSON_KEYS);
+  const maxZoom = OFM_FIXTURE.sourceMaxZoom;
+  if (!doc || boundedArray(doc.tiles, 1)?.[0] !== OFM_FIXTURE.tileBase + "/{z}/{x}/{y}.pbf" ||
+      doc.maxzoom !== maxZoom || (doc.minzoom !== undefined && doc.minzoom !== 0) ||
+      (doc.tilejson !== undefined && doc.tilejson !== "3.0.0")) return false;
+  if (Object.keys(doc).every(k => SYNTHETIC_TILEJSON_KEYS.has(k))) {
+    return SYNTHETIC_ATTRIBUTIONS.has(doc.attribution);
+  }
+
+  const text = (v, max) => typeof v === "string" && v.length >= 1 && v.length <= max &&
+    !/[\u0000-\u001f\u007f]/.test(v);
+  const zoom = v => Number.isInteger(v) && v >= 0 && v <= maxZoom;
+  const bounds = boundedArray(doc.bounds, 4);
+  if (doc.tilejson !== "3.0.0" || !PROVIDER_ATTRIBUTION.has(doc.attribution) ||
+      !text(doc.version, 32) || !/^\d+\.\d+\.\d+$/.test(doc.version) ||
+      (doc.name !== undefined && !text(doc.name, 128)) ||
+      (doc.description !== undefined && !text(doc.description, 1024)) ||
+      bounds?.length !== 4 || !bounds.every(Number.isFinite)) return false;
+
+  const [west, south, east, north] = bounds;
+  const planBounds = canonical.bounds;
+  if (west < -180 || east > 180 || south < -90 || north > 90 ||
+      west >= east || south >= north ||
+      west > planBounds.west || south > planBounds.south ||
+      east < planBounds.east || north < planBounds.north) return false;
+  if (doc.center !== undefined) {
+    const center = boundedArray(doc.center, 3);
+    if (center?.length !== 3 || !center.every(Number.isFinite) ||
+        center[0] < west || center[0] > east || center[1] < south || center[1] > north ||
+        !zoom(center[2])) return false;
+  }
+
+  const layers = boundedArray(doc.vector_layers, 64);
+  if (!layers) return false;
+  const ids = new Set();
+  return layers.every(value => {
+    const layer = knownRecord(value, VECTOR_LAYER_KEYS);
+    if (!layer || !text(layer.id, 64) || !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(layer.id) ||
+        ids.has(layer.id) || (layer.minzoom !== undefined && !zoom(layer.minzoom)) ||
+        (layer.maxzoom !== undefined && !zoom(layer.maxzoom)) ||
+        (layer.minzoom !== undefined && layer.maxzoom !== undefined && layer.minzoom > layer.maxzoom) ||
+        (layer.description !== undefined && !text(layer.description, 1024)) ||
+        !layer.fields || typeof layer.fields !== "object" || Array.isArray(layer.fields)) return false;
+    const keys = Reflect.ownKeys(layer.fields);
+    if (keys.length > 512 || !keys.every(k => text(k, 64))) return false;
+    const fields = readPlainRecord(layer.fields, keys);
+    if (!fields || !Object.values(fields).every(v => text(v, 64))) return false;
+    ids.add(layer.id);
+    return true;
+  });
+}
 function fontstacksOf(style) {
   const layers = boundedArray(field(style, "layers"), 512);
   if (!layers) return null;
@@ -96,8 +176,7 @@ export function buildOfflineVectorResourceList(options) {
     return result({ reason: "invalid-plan" });
   }
   try {
-    if (!style || typeof style !== "object" || field(style, "version") !== 8 ||
-        !tilejson || typeof tilejson !== "object") {
+    if (!style || typeof style !== "object" || field(style, "version") !== 8) {
       return result({ reason: "invalid-style" });
     }
     const sources = field(style, "sources");
@@ -112,17 +191,10 @@ export function buildOfflineVectorResourceList(options) {
     const fontstacks = fontstacksOf(style);
     if (!fontstacks) return result({ reason: "invalid-fontstacks" });
 
-    const tiles = boundedArray(field(tilejson, "tiles"), 1);
-    const template = tiles?.[0];
-    const attribution = field(tilejson, "attribution");
-    const maxzoom = field(tilejson, "maxzoom");
-    if (template !== OFM_FIXTURE.tileBase + "/{z}/{x}/{y}.pbf" ||
-        typeof attribution !== "string" || attribution.length > 4096 ||
-        !attribution.includes("OpenMapTiles") ||
-        !attribution.includes("OpenStreetMap") ||
-        maxzoom !== OFM_FIXTURE.sourceMaxZoom) {
+    if (!validTileJson(tilejson, canonical)) {
       return result({ reason: "invalid-tilejson", fontstacks });
     }
+    const maxzoom = OFM_FIXTURE.sourceMaxZoom;
     if (canonical.maxZoom > maxzoom) {
       return result({
         reason: "plan-zoom-exceeds-source",

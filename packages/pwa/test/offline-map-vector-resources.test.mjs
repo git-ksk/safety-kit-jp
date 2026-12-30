@@ -106,3 +106,30 @@ test("offline vector resources: same-host arbitrary paths and oversized localize
   Object.defineProperty(font, "0", { enumerable: true, get() { throw Error("getter"); } });
   assert.equal(build({ style: { ...style, layers: [{ layout: { "text-font": font } }] } }).built, false);
 });
+
+test("offline vector resources: direct builder enforces shared TileJSON contract", () => {
+  const expanded = {
+    ...tilejson,
+    attribution: '<a href="https://openfreemap.org" target="_blank">OpenFreeMap</a> ' +
+      '<a href="https://www.openmaptiles.org/" target="_blank">&copy; OpenMapTiles</a> Data from ' +
+      '<a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a>',
+    version: "3.16.0", bounds: [-180, -85.05113, 180, 85.05113], center: [0, 0, 1],
+    vector_layers: [{ id: "place", fields: { "name:ja": "String" } }],
+  };
+  assert.equal(build({ tilejson: expanded }).built, true);
+  let getterCalls = 0;
+  const getter = { ...expanded, vector_layers: [{ id: "place",
+    get fields() { getterCalls++; return {}; } }] };
+  for (const input of [
+    { ...tilejson, attribution: "notOpenMapTilesX notOpenStreetMapX" },
+    { ...expanded, bounds: [0, 0, 1, 1] },
+    { ...expanded, vector_layers: [{ id: "place", fields: {} }, { id: "place", fields: {} }] },
+    getter,
+  ]) {
+    const result = build({ tilejson: input });
+    assert.equal(result.built, false);
+    assert.equal(result.reason, "invalid-tilejson");
+    assert.deepEqual(result.resources, []);
+  }
+  assert.equal(getterCalls, 0);
+});

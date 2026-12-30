@@ -1,5 +1,6 @@
 /** Synthetic acquire flow, not shipped. Only an explicitly injected test
- * transport is accepted; real provider acquisition remains unapproved.
+ * transport is accepted. The separate test-only acquisition approval does
+ * not enable live requests, real storage, or publication in this experiment.
  * One canonical confirmation snapshot and fixed fixture URLs govern every
  * request. Preliminary style/TileJSON and manifest resources share one
  * body-byte/chunk/deadline budget. Received bytes are observed mock body
@@ -90,19 +91,6 @@ async function fetchDocument(fetchImpl, url, documentCap, counter, cap, deadline
   finally { clearTimeout(timer); }
 }
 
-function validTileJson(doc) {
-  const keys = new Set(["tilejson", "tiles", "attribution", "minzoom", "maxzoom"]);
-  return doc !== null && typeof doc === "object" && !Array.isArray(doc) &&
-    Object.keys(doc).every(k => keys.has(k)) &&
-    (doc.tilejson === undefined || doc.tilejson === "3.0.0") &&
-    (doc.minzoom === undefined || doc.minzoom === 0) &&
-    doc.maxzoom === OFM_FIXTURE.sourceMaxZoom &&
-    Array.isArray(doc.tiles) && doc.tiles.length === 1 &&
-    doc.tiles[0] === OFM_FIXTURE.tileBase + "/{z}/{x}/{y}.pbf" &&
-    typeof doc.attribution === "string" && doc.attribution.length <= 4096 &&
-    !/[\\/]|[\u0000-\u001f\u007f]/.test(doc.attribution);
-}
-
 // Local digest/verification is not a browser network operation. Stop
 // accepting its result at the same deadline; it may still settle privately.
 async function beforeDeadline(operation, deadline) {
@@ -151,9 +139,11 @@ export async function acquireOfflineVectorBundle(options) {
   const tileDoc = await fetchDocument(fetchImpl, OFM_FIXTURE.sourceUrl, MAX_TILEJSON_BYTES, counter, cap, deadline);
   if (!tileDoc.bytes) return fail(tileDoc.reason, "tilejson");
   const tilejson = parseOfflineVectorFixtureJson(tileDoc.bytes);
-  if (!validTileJson(tilejson)) return fail("invalid-tilejson", "tilejson");
   const list = buildOfflineVectorResourceList({ plan: canonical, style: parsed.style, tilejson });
-  if (!list.built) return fail(list.reason, "resources", { fontstacks: list.fontstacks, sourceMaxZoom: list.sourceMaxZoom });
+  if (!list.built) {
+    if (list.reason === "invalid-tilejson") return fail(list.reason, "tilejson");
+    return fail(list.reason, "resources", { fontstacks: list.fontstacks, sourceMaxZoom: list.sourceMaxZoom });
+  }
   const remaining = Math.floor(deadline - performance.now());
   if (remaining < 1) return fail("fetch-timeout", "fetch");
   if (counter.receivedBytes >= cap) return fail("byte-cap-exceeded", "fetch");
