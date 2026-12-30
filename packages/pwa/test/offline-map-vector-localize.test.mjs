@@ -1,0 +1,130 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { localizeOfflineVectorBundle } from
+  "../experiments/offline-map/offline-map-vector-localize.mjs";
+
+const host = "https://tiles.openfreemap.org";
+const encoder = new TextEncoder();
+const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+
+function bundle(styleExtra = {}) {
+  const style = {
+    version: 8,
+    name: "Liberty",
+    sources: {
+      openmaptiles: {
+        type: "vector", url: `${host}/planet`, maxzoom: 14,
+      },
+    },
+    sprite: `${host}/sprites/ofm_f384/ofm`,
+    glyphs: `${host}/fonts/{fontstack}/{range}.pbf`,
+    layers: [
+      { id: "background", type: "background" },
+      { id: "place", type: "symbol", source: "openmaptiles",
+        layout: { "text-field": "{name:ja}",
+          "text-font": ["Noto Sans Regular"] } },
+    ],
+    ...styleExtra,
+  };
+  const resources = [
+    ["style", "liberty", encoder.encode(JSON.stringify(style, null, 2))],
+    ["sprite", "ofm.json",
+      encoder.encode(JSON.stringify({ park: { width: 1 } }, null, 2))],
+    ["sprite", "ofm.png", new Uint8Array([137, 80, 78, 71])],
+    ["sprite", "ofm@2x.json",
+      encoder.encode(JSON.stringify({ park: { width: 2 } }, null, 2))],
+    ["sprite", "ofm@2x.png", new Uint8Array([137, 80, 78, 72])],
+    ["glyph", "Noto Sans Regular/0-255", new Uint8Array([1, 2, 3])],
+    ["tile", "14/14552/6451", new Uint8Array([4, 5, 6])],
+  ];
+  return {
+    entries: resources.map(([kind, id, bytes]) => ({
+      kind, id, byteCount: bytes.length, sha256: sha(bytes),
+    })),
+    blobs: resources.map(([kind, id, bytes]) => ({ kind, id, bytes })),
+  };
+}
+
+test("offline vector localize: fetched ids become local gate ids", async () => {
+  const input = bundle();
+  const before = JSON.stringify(input.entries);
+  const result = await localizeOfflineVectorBundle(input);
+  assert.equal(result.localized, true);
+  assert.equal(result.reason, null);
+  assert.equal(JSON.stringify(input.entries), before);
+  const ids = result.entries.map(e => `${e.kind}:${e.id}`);
+  assert.ok(ids.includes("sprite:sprite:ofm"));
+  assert.ok(ids.includes("sprite:sprite:ofm.png"));
+  assert.ok(ids.includes("sprite:sprite:ofm@2x.json"));
+  assert.ok(ids.includes("sprite:sprite:ofm@2x.png"));
+  assert.ok(ids.includes("glyph:glyph:ofm/Noto Sans Regular/0-255"));
+  assert.ok(ids.includes("tile:14/14552/6451"));
+  for (const entry of result.entries) {
+    const blob = result.blobs.find(
+      b => b.kind === entry.kind && b.id === entry.id);
+    assert.equal(entry.byteCount, blob.bytes.length);
+    assert.equal(entry.sha256, sha(blob.bytes));
+  }
+  const styleBlob = result.blobs.find(b => b.kind === "style");
+  const styleText = new TextDecoder().decode(styleBlob.bytes);
+  assert.ok(!styleText.includes("http"));
+  const style = JSON.parse(styleText);
+  assert.deepEqual(style.sources.openmaptiles.tiles, ["{z}/{x}/{y}"]);
+  assert.equal(style.sources.openmaptiles.url, undefined);
+  assert.equal(style.sources.openmaptiles.maxzoom, 14);
+  assert.ok(style.sources.openmaptiles.attribution
+    .includes("OpenFreeMap"));
+  assert.ok(style.sources.openmaptiles.attribution
+    .includes("OpenMapTiles"));
+  assert.ok(style.sources.openmaptiles.attribution
+    .includes("OpenStreetMap"));
+  assert.equal(style.sprite, "sprite:ofm");
+  assert.equal(style.glyphs, "glyph:ofm/{fontstack}/{range}");
+  // Sprite index is canonical compact JSON for the sprite gate.
+  const indexBlob = result.blobs.find(b => b.id === "sprite:ofm");
+  const indexText = new TextDecoder().decode(indexBlob.bytes);
+  assert.equal(JSON.stringify(JSON.parse(indexText)), indexText);
+});
+
+test("offline vector localize: external references build nothing", async () => {
+  const cases = [
+    // Counterexample: a second source would keep a network
+    // pointer the single-source rewrite does not cover.
+    [bundle({ sources: {
+      openmaptiles: { type: "vector", url: `${host}/planet` },
+      other: { type: "vector", url: "https://example.com/tiles" },
+    } }), "invalid-style"],
+    // A hidden external reference in layer metadata.
+    [bundle({ layers: [
+      { id: "background", type: "background",
+        metadata: { credit: "https://example.com/credit" } },
+    ] }), "external-reference"],
+    [bundle({ sprite: "https://example.com/sprite" }), "invalid-style"],
+  ];
+  for (const [input, reason] of cases) {
+    const result = await localizeOfflineVectorBundle(input);
+    assert.equal(result.localized, false);
+    assert.equal(result.reason, reason);
+    assert.equal(result.entries.length, 0);
+    assert.equal(result.blobs.length, 0);
+  }
+});
+
+test("offline vector localize: incomplete sets build nothing", async () => {
+  const missing = bundle();
+  missing.entries = missing.entries.filter(e => e.id !== "ofm@2x.png");
+  missing.blobs = missing.blobs.filter(b => b.id !== "ofm@2x.png");
+  const missingResult = await localizeOfflineVectorBundle(missing);
+  assert.equal(missingResult.localized, false);
+  assert.equal(missingResult.reason, "invalid-sprite-set");
+  assert.equal(missingResult.entries.length, 0);
+
+  const mismatched = bundle();
+  mismatched.blobs = mismatched.blobs.map(b =>
+    b.kind === "tile" ? { ...b, bytes: new Uint8Array([9]) } : b);
+  const mismatchResult = await localizeOfflineVectorBundle(mismatched);
+  assert.equal(mismatchResult.localized, false);
+  assert.equal(mismatchResult.reason, "invalid-bundle");
+  assert.equal(mismatchResult.blobs.length, 0);
+});
