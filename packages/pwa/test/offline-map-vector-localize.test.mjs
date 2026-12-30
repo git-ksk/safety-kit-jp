@@ -205,3 +205,63 @@ test("offline vector localize: raw JSON duplicate keys and excessive nesting can
   const valid = replaceRaw(bundle(), "ofm.json", ' \n { "park": { "width": 1 }, "other": { "width": 2 } } \t');
   assert.equal((await localizeOfflineVectorBundle(valid)).localized, true);
 });
+
+const rasterPair = {
+  sources: {
+    openmaptiles: { type: "vector", url: `${host}/planet`, maxzoom: 14 },
+    ne2_shaded: { type: "raster", tileSize: 256, maxzoom: 6,
+      tiles: [`${host}/natural_earth/ne2sr/{z}/{x}/{y}.png`] },
+  },
+  layers: [
+    { id: "background", type: "background" },
+    { id: "natural_earth", type: "raster", source: "ne2_shaded",
+      maxzoom: 7, paint: { "raster-opacity": 0.5 } },
+    { id: "place", type: "symbol", source: "openmaptiles",
+      layout: { "text-field": ["concat", ["get", "name:latin"], "\n",
+        ["get", "name:nonlatin"]],
+        "text-font": ["Noto Sans Regular"] } },
+  ],
+};
+
+test("offline vector localize: reviewed raster pair is dropped", async () => {
+  // Provider style shape observed 2026-12-30 (slice 37). The plain
+  // synthetic style without raster keeps localizing as before.
+  const result = await localizeOfflineVectorBundle(bundle(rasterPair));
+  assert.equal(result.localized, true, result.reason);
+  const styleBlob = result.blobs.find(b => b.kind === "style");
+  const stored = JSON.parse(new TextDecoder().decode(styleBlob.bytes));
+  assert.deepEqual(Object.keys(stored.sources), ["openmaptiles"]);
+  assert.ok(stored.layers.every(layer => layer.type !== "raster"));
+  assert.ok(!JSON.stringify(stored).includes("ne2_shaded"));
+  assert.ok(!JSON.stringify(stored).includes("natural_earth"));
+});
+
+test("offline vector localize: raster deviations fail closed", async () => {
+  const deviations = [
+    // Raster tiles from another path.
+    { ...rasterPair, sources: { ...rasterPair.sources,
+      ne2_shaded: { ...rasterPair.sources.ne2_shaded,
+        tiles: [`${host}/other/{z}/{x}/{y}.png`] } } },
+    // Raster layer pointing at the vector source.
+    { ...rasterPair, layers: rasterPair.layers.map(layer =>
+      layer.type === "raster" ? { ...layer, source: "openmaptiles" }
+        : layer) },
+    // Symbol layer referencing the raster source.
+    { ...rasterPair, layers: [...rasterPair.layers,
+      { id: "bad", type: "symbol", source: "ne2_shaded",
+        layout: { "text-font": ["Noto Sans Regular"] } }] },
+    // Raster source without its layer, and vice versa.
+    { sources: rasterPair.sources },
+    { layers: rasterPair.layers },
+    // Scheme-like strings are still external references.
+    { ...rasterPair, layers: rasterPair.layers.map(layer =>
+      layer.id === "place" ? { ...layer, layout: {
+        ...layer.layout, "text-field": "https:evil" } } : layer) },
+  ];
+  for (const extra of deviations) {
+    const result = await localizeOfflineVectorBundle(bundle(extra));
+    assert.equal(result.localized, false);
+    assert.equal(result.entries.length, 0);
+    assert.equal(result.blobs.length, 0);
+  }
+});

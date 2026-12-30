@@ -117,6 +117,10 @@ function supportedStyle(style, source) {
 function hasExternalString(value, depth = 0) {
   if (depth > 32) return true;
   if (typeof value === "string") {
+    // Reviewed OpenMapTiles property names in text-field expressions
+    // (observed 2026-12-30); they are data keys, not URIs.
+    if (value === "name:latin" || value === "name:nonlatin" ||
+        value === "\n") return false;
     return /[a-z][a-z0-9+.-]*:\/\//i.test(value) ||
       /^\s*[a-z][a-z0-9+.-]*:/i.test(value) ||
       /[/\\]/.test(value) ||
@@ -212,14 +216,63 @@ export function parseOfflineVectorFixtureJson(bytes) {
   }
 }
 
-/** Decode only the finite reviewed synthetic provider-style subset. */
+// The provider style observed 2026-12-30 also carries a shaded-relief
+// raster source/layer (ne2_shaded, layer maxzoom 7). Saved plans are
+// zoom 12-16, where that layer never renders, and its tiles are not
+// fetched, so the reviewed raster pair is dropped before storage
+// rather than saved as a reference to unfetched resources. Any other
+// raster source, URL, or layer shape still fails closed.
+const RASTER_SOURCE = Object.freeze({
+  type: "raster", tileSize: 256, maxzoom: 6,
+  tiles: Object.freeze([
+    "https://" + OFM_FIXTURE.host + "/natural_earth/ne2sr/{z}/{x}/{y}.png"]),
+});
+function reviewedRasterSource(source) {
+  return isPlainObject(source) &&
+    Object.keys(source).length === 4 &&
+    source.type === RASTER_SOURCE.type &&
+    source.tileSize === RASTER_SOURCE.tileSize &&
+    source.maxzoom === RASTER_SOURCE.maxzoom &&
+    Array.isArray(source.tiles) && source.tiles.length === 1 &&
+    source.tiles[0] === RASTER_SOURCE.tiles[0];
+}
+function stripReviewedRaster(style) {
+  const sourceKeys = Object.keys(style.sources);
+  const rasterLayers = style.layers.filter(
+    layer => isPlainObject(layer) && layer.type === "raster");
+  if (sourceKeys.length === 1 && rasterLayers.length === 0) return style;
+  if (sourceKeys.length !== 2 ||
+      !reviewedRasterSource(style.sources.ne2_shaded) ||
+      rasterLayers.length < 1 ||
+      !rasterLayers.every(layer => layer.source === "ne2_shaded" &&
+        Object.keys(layer).every(key =>
+          ["id", "type", "source", "minzoom", "maxzoom", "paint"]
+            .includes(key)) &&
+        typeof layer.id === "string" && layer.id.length >= 1 &&
+        layer.id.length <= 128 &&
+        (layer.minzoom === undefined ||
+          (typeof layer.minzoom === "number" &&
+            layer.minzoom >= 0 && layer.minzoom <= 24)) &&
+        typeof layer.maxzoom === "number" &&
+        layer.maxzoom > 0 && layer.maxzoom <= 12)) {
+    return null;
+  }
+  const { ne2_shaded, ...sources } = style.sources;
+  return { ...style, sources,
+    layers: style.layers.filter(layer => layer.type !== "raster") };
+}
+
+/** Decode only the finite reviewed provider-style subset. */
 export function parseOfflineVectorFixtureStyle(bytes) {
-  const style = parseOfflineVectorFixtureJson(bytes);
-  if (!isPlainObject(style) || style.version !== 8 ||
-      !isPlainObject(style.sources) ||
-      Object.keys(style.sources).length !== 1 ||
-      !Array.isArray(style.layers) ||
-      style.layers.length < 1 || style.layers.length > 512) {
+  const parsed = parseOfflineVectorFixtureJson(bytes);
+  if (!isPlainObject(parsed) || parsed.version !== 8 ||
+      !isPlainObject(parsed.sources) ||
+      !Array.isArray(parsed.layers) ||
+      parsed.layers.length < 1 || parsed.layers.length > 512) {
+    return { style: null, reason: "invalid-style" };
+  }
+  const style = stripReviewedRaster(parsed);
+  if (!style || style.layers.length < 1) {
     return { style: null, reason: "invalid-style" };
   }
   const source = style.sources.openmaptiles;
