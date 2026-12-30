@@ -261,3 +261,20 @@ test("offline vector fetch: timeout aborts stalled transport and ignores late re
   assert.equal(cancelled, 4);
   assert.equal(JSON.stringify(result), before);
 });
+
+test("offline vector fetch: digest rejection returns finite failure without partial ledger", async () => {
+  const subtle = globalThis.crypto.subtle;
+  const original = Object.getOwnPropertyDescriptor(subtle, "digest");
+  Object.defineProperty(subtle, "digest", {
+    configurable: true, value: async () => { throw Error("digest unavailable"); },
+  });
+  try {
+    const failed = await fetchWith();
+    assert.equal(failed.reason, "digest-unavailable");
+    assert.deepEqual(failed.entries, []);
+    assert.deepEqual(failed.blobs, []);
+  } finally {
+    if (original) Object.defineProperty(subtle, "digest", original);
+    else delete subtle.digest;
+  }
+});

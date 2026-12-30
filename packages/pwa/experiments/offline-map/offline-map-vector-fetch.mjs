@@ -260,7 +260,9 @@ export async function fetchOfflineVectorResources(options) {
   const entries = [];
   const blobs = [];
   for (let i = 0; i < snapshot.length; i += 1) {
-    const sha256 = await sha256Hex(fetchedBytes[i]);
+    let sha256;
+    try { sha256 = await sha256Hex(fetchedBytes[i]); }
+    catch { return result({ reason: "digest-unavailable", session: frozenSession }); }
     if (sha256 === null) {
       return result({ reason: "digest-unavailable", session: frozenSession });
     }

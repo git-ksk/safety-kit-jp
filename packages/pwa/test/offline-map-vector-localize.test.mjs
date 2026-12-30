@@ -156,3 +156,52 @@ test("offline vector localize: async digest never revisits caller ledger or byte
   malformed.blobs.extra = true;
   assert.equal((await localizeOfflineVectorBundle(malformed)).localized, false);
 });
+
+function replaceRaw(input, id, json) {
+  const bytes = encoder.encode(json);
+  const entry = input.entries.find(e => e.id === id);
+  const blob = input.blobs.find(b => b.id === id);
+  blob.bytes = bytes;
+  Object.assign(entry, { byteCount: bytes.length, sha256: sha(bytes) });
+  return input;
+}
+
+test("offline vector localize: reject unsupported style extensions and path references", async () => {
+  for (const styleExtra of [
+    { imports: [{ id: "x", url: "/outside" }] },
+    { imports: [{ id: "x", url: "https:outside" }] },
+    { imports: [{ id: "x", url: "unrecognized" }] },
+    { layers: [{ id: "background", type: "background", ref: "unknown" }] },
+    { layers: [{ id: "background", type: "background", metadata: { url: "relative" } }] },
+    { layers: [{ id: "place", type: "symbol", source: "openmaptiles",
+      layout: { "icon-image": "../outside" } }] },
+    { layers: [{ id: "place", type: "symbol", source: "openmaptiles",
+      layout: { "icon-image": "https:outside" } }] },
+    { layers: [{ id: "place", type: "symbol", source: "openmaptiles",
+      layout: { unknown: "not-a-reference" } }] },
+  ]) {
+    const rejected = await localizeOfflineVectorBundle(bundle(styleExtra));
+    assert.equal(rejected.localized, false, JSON.stringify(styleExtra));
+    assert.deepEqual(rejected.entries, []);
+  }
+});
+
+test("offline vector localize: raw JSON duplicate keys and excessive nesting cannot normalize into success", async () => {
+  const ordinary = bundle();
+  const styleText = new TextDecoder().decode(ordinary.blobs.find(b => b.id === "liberty").bytes);
+  for (const [id, raw] of [
+    ["liberty", styleText.replace('"version": 8', '"version": 8, "\\u0076ersion": 8')],
+    ["liberty", styleText.replace('"text-font": [', '"text-font": [], "text-font": [')],
+    ["liberty", styleText.replace('"version": 8', '"version": 8, "zoom": 1e999')],
+    ["liberty", styleText.replace('"version": 8', '"version": 8, "metadata": ' + "[".repeat(34) + "0" + "]".repeat(34))],
+    ["ofm.json", '{"park":{"width":1,"width":2}}'],
+    ["ofm@2x.json", '{"park":{"width":1,"\\u0077idth":2}}'],
+    ["ofm.json", '{"park":{"size":{"width":1,"width":2}}}'],
+  ]) {
+    const rejected = await localizeOfflineVectorBundle(replaceRaw(bundle(), id, raw));
+    assert.equal(rejected.localized, false, id);
+    assert.deepEqual(rejected.blobs, []);
+  }
+  const valid = replaceRaw(bundle(), "ofm.json", ' \n { "park": { "width": 1 }, "other": { "width": 2 } } \t');
+  assert.equal((await localizeOfflineVectorBundle(valid)).localized, true);
+});

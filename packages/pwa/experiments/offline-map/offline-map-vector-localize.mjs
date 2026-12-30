@@ -6,8 +6,9 @@
  * Success ("localized": true) means only this: the fetched
  * entries/blobs (slice-29/30 ids) matched each other
  * exactly, the provider style named only the adopted host
- * in its source/sprite/glyphs references and no other
- * external reference anywhere, and the returned bundle
+ * in its source/sprite/glyphs references, uses the finite
+ * supported style subset, rejects path/URI-like strings
+ * elsewhere and duplicate JSON keys before rewriting, and the returned bundle
  * uses the local identifiers the existing gates require:
  * the style source points at the planned "{z}/{x}/{y}"
  * template with the canonical three-party attribution,
@@ -48,21 +49,83 @@ function isPlainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-// Every string in the provider style except the three known
-// reference fields must be free of external references, so
-// localization cannot leave a hidden network pointer behind.
+// A finite synthetic style subset, not a MapLibre validator or renderer.
+// Unknown extension/reference fields (including imports/ref) are refused;
+// only the exact three provider references below may contain a URI.
+const STYLE_KEYS = new Set(["version", "name", "center", "zoom",
+  "bearing", "pitch", "sources", "sprite", "glyphs", "layers"]);
+const SOURCE_KEYS = new Set(["type", "url", "minzoom", "maxzoom", "attribution"]);
+const LAYER_KEYS = new Set(["id", "type", "source", "source-layer", "minzoom",
+  "maxzoom", "filter", "layout", "paint"]);
+const LAYER_TYPES = new Set(["background", "fill", "line", "symbol", "circle", "fill-extrusion"]);
+const LAYOUT_KEYS = new Set([
+  "visibility", "fill-sort-key", "line-cap", "line-join", "line-miter-limit",
+  "line-round-limit", "line-sort-key", "circle-sort-key",
+  "symbol-placement", "symbol-spacing", "symbol-avoid-edges", "symbol-sort-key",
+  "symbol-z-order", "icon-allow-overlap", "icon-ignore-placement", "icon-optional",
+  "icon-rotation-alignment", "icon-size", "icon-text-fit", "icon-text-fit-padding",
+  "icon-image", "icon-rotate", "icon-padding", "icon-keep-upright", "icon-offset",
+  "icon-anchor", "icon-pitch-alignment", "text-pitch-alignment",
+  "text-rotation-alignment", "text-field", "text-font", "text-size",
+  "text-max-width", "text-line-height", "text-letter-spacing", "text-justify",
+  "text-radial-offset", "text-variable-anchor", "text-anchor", "text-max-angle",
+  "text-writing-mode", "text-rotate", "text-padding", "text-keep-upright",
+  "text-transform", "text-offset", "text-allow-overlap", "text-ignore-placement",
+  "text-optional",
+]);
+const PAINT_KEYS = new Set([
+  "background-color", "background-pattern", "background-opacity",
+  "fill-antialias", "fill-opacity", "fill-color", "fill-outline-color",
+  "fill-translate", "fill-translate-anchor", "fill-pattern",
+  "line-opacity", "line-color", "line-translate", "line-translate-anchor",
+  "line-width", "line-gap-width", "line-offset", "line-blur", "line-dasharray",
+  "line-pattern", "line-gradient",
+  "icon-opacity", "icon-color", "icon-halo-color", "icon-halo-width",
+  "icon-halo-blur", "icon-translate", "icon-translate-anchor",
+  "text-opacity", "text-color", "text-halo-color", "text-halo-width",
+  "text-halo-blur", "text-translate", "text-translate-anchor",
+  "circle-radius", "circle-color", "circle-blur", "circle-opacity",
+  "circle-translate", "circle-translate-anchor", "circle-pitch-scale",
+  "circle-pitch-alignment", "circle-stroke-width", "circle-stroke-color",
+  "circle-stroke-opacity",
+  "fill-extrusion-opacity", "fill-extrusion-color", "fill-extrusion-translate",
+  "fill-extrusion-translate-anchor", "fill-extrusion-pattern",
+  "fill-extrusion-height", "fill-extrusion-base", "fill-extrusion-vertical-gradient",
+]);
+
+const knownFields = (value, allowed) => isPlainObject(value) &&
+  Object.keys(value).every(key => allowed.has(key));
+
+function supportedStyle(style, source) {
+  if (!knownFields(style, STYLE_KEYS) || !knownFields(source, SOURCE_KEYS)) return false;
+  const ids = new Set();
+  return style.layers.every(layer => {
+    if (!knownFields(layer, LAYER_KEYS) ||
+        typeof layer.id !== "string" || !layer.id.length || layer.id.length > 128 ||
+        ids.has(layer.id) || !LAYER_TYPES.has(layer.type) ||
+        (layer.type === "background" ? layer.source !== undefined : layer.source !== "openmaptiles") ||
+        (layer.layout !== undefined && !knownFields(layer.layout, LAYOUT_KEYS)) ||
+        (layer.paint !== undefined && !knownFields(layer.paint, PAINT_KEYS))) return false;
+    ids.add(layer.id);
+    return true;
+  });
+}
+
+// Conservative rejection of URL/path-like strings in the supported
+// subset. This does not evaluate arbitrary style expressions or establish
+// a real renderer's network behaviour.
 function hasExternalString(value, depth = 0) {
   if (depth > 32) return true;
   if (typeof value === "string") {
     return /[a-z][a-z0-9+.-]*:\/\//i.test(value) ||
-      value.startsWith("//");
+      /^\s*[a-z][a-z0-9+.-]*:/i.test(value) ||
+      /[/\\]/.test(value) ||
+      /[\u0000-\u001f\u007f]/.test(value);
   }
-  if (Array.isArray(value)) {
-    return value.some(item => hasExternalString(item, depth + 1));
-  }
+  if (Array.isArray(value)) return value.some(item => hasExternalString(item, depth + 1));
   if (isPlainObject(value)) {
-    return Object.values(value)
-      .some(item => hasExternalString(item, depth + 1));
+    return Object.entries(value).some(([key, item]) =>
+      hasExternalString(key, depth + 1) || hasExternalString(item, depth + 1));
   }
   return false;
 }
@@ -74,10 +137,67 @@ async function sha256Hex(bytes) {
   return [...digest].map(b => b.toString(16).padStart(2, "0")).join("");
 }
 
+// JSON.parse alone silently discards duplicate object keys (including
+// differently escaped spellings). Walk the complete JSON grammar with
+// bounded depth/value count before parsing; decode each string key using
+// the native JSON parser, not a regex approximation of escapes.
 function parseJsonBytes(bytes) {
   try {
-    return JSON.parse(new TextDecoder("utf-8", { fatal: true })
-      .decode(bytes));
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    let at = 0, nodes = 0;
+    const whitespace = () => {
+      while (at < text.length && " \t\r\n".includes(text[at])) at++;
+    };
+    const require = ch => { whitespace(); if (text[at++] !== ch) throw Error(); };
+    function string() {
+      whitespace();
+      const start = at;
+      if (text[at++] !== '"') throw Error();
+      while (at < text.length) {
+        const ch = text[at++];
+        if (ch === '"') return JSON.parse(text.slice(start, at));
+        if (ch === "\\") at++; // parser validates the escape itself
+      }
+      throw Error();
+    }
+    const number = /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/y;
+    function value(depth) {
+      if (depth > 32 || ++nodes > 150_000) throw Error();
+      whitespace();
+      if (text[at] === "{") {
+        at++; whitespace();
+        const keys = new Set();
+        if (text[at] === "}") { at++; return; }
+        while (true) {
+          const key = string();
+          if (keys.has(key)) throw Error();
+          keys.add(key);
+          require(":"); value(depth + 1); whitespace();
+          if (text[at] === "}") { at++; return; }
+          require(",");
+        }
+      }
+      if (text[at] === "[") {
+        at++; whitespace();
+        if (text[at] === "]") { at++; return; }
+        while (true) {
+          value(depth + 1); whitespace();
+          if (text[at] === "]") { at++; return; }
+          require(",");
+        }
+      }
+      if (text[at] === '"') { string(); return; }
+      for (const token of ["true", "false", "null"]) {
+        if (text.startsWith(token, at)) { at += token.length; return; }
+      }
+      number.lastIndex = at;
+      const match = number.exec(text);
+      if (!match || !Number.isFinite(Number(match[0]))) throw Error();
+      at = number.lastIndex;
+    }
+    value(0); whitespace();
+    if (at !== text.length) return null;
+    return JSON.parse(text);
   } catch {
     return null;
   }
@@ -211,6 +331,7 @@ export async function localizeOfflineVectorBundle(options) {
         Object.entries(source).filter(([key]) => key !== "url")))) {
     return result({ reason: "external-reference" });
   }
+  if (!supportedStyle(style, source)) return result({ reason: "invalid-style" });
 
   const localSource = {
     type: "vector",
