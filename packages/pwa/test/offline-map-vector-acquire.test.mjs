@@ -347,3 +347,59 @@ test("synthetic acquire: early manifest failure reports actual invocations not p
   assert.equal(r.resourceRequests, calls.length - 2);
   assert.ok(r.resourceRequests >= 1 && r.resourceRequests <= 4);
 });
+
+test("offline vector acquire: reviewed provider TileJSON shape passes", async () => {
+  // Shape observed from the provider on 2026-12-30 (slice 36): extra
+  // bounds/center/name/description/version/vector_layers keys and an
+  // HTML attribution naming all three parties. The plain synthetic
+  // document above keeps passing unchanged.
+  const realShaped = {
+    ...tilejson,
+    attribution: '<a href="https://openfreemap.org" target="_blank">' +
+      'OpenFreeMap</a> <a href="https://www.openmaptiles.org/">' +
+      '&copy; OpenMapTiles</a> Data from ' +
+      '<a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+    bounds: [-180, -85.05113, 180, 85.05113],
+    center: [0, 0, 1],
+    name: "OpenFreeMap",
+    description: "https://openfreemap.org",
+    version: "3.16.0",
+    vector_layers: [
+      { id: "place", fields: { name: "String", "name:ja": "String" },
+        minzoom: 0, maxzoom: 14 },
+      { id: "water", fields: {}, minzoom: 0, maxzoom: 14 },
+    ],
+  };
+  const calls = [];
+  const result = await acquireWith({
+    fetchImpl: providerFetch(calls, { tilejson: realShaped }) });
+  assert.equal(result.acquired, true, result.reason + " @ " + result.stage);
+  assert.equal(result.bundleVerified, true);
+  // The HTML attribution is never returned; the constant one is.
+  assert.equal(result.attribution,
+    "© OpenFreeMap © OpenMapTiles © OpenStreetMap contributors");
+});
+
+test("offline vector acquire: TileJSON deviations fail before resources", async () => {
+  const deviations = [
+    { ...tilejson, unexpected: true },
+    { ...tilejson, tiles: [`${host}/planet/other/{z}/{x}/{y}.pbf`] },
+    { ...tilejson, attribution: "© OpenMapTiles only" },
+    { ...tilejson, bounds: [180, -85, -180, 85] },
+    { ...tilejson, center: [0, 91, 1] },
+    { ...tilejson, vector_layers: [{ id: "a/b" }] },
+    { ...tilejson, vector_layers: [] },
+    { ...tilejson, maxzoom: 15 },
+  ];
+  for (const bad of deviations) {
+    const calls = [];
+    const result = await acquireWith({
+      fetchImpl: providerFetch(calls, { tilejson: bad }) });
+    assert.equal(result.acquired, false);
+    assert.equal(result.reason, "invalid-tilejson");
+    assert.equal(result.stage, "tilejson");
+    // Only the preliminary style and TileJSON were requested.
+    assert.equal(calls.length, 2);
+    assert.equal(result.resourceRequests, 0);
+  }
+});
