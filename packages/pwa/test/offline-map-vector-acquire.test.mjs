@@ -287,3 +287,63 @@ test("synthetic acquire: preliminary documents consume the aggregate body budget
   assert.equal(r.reason, "byte-cap-exceeded"); assert.equal(r.stage, "fetch");
   assert.equal(r.session.receivedBytes, cap); assert.equal(calls.length, 2);
 });
+
+test("synthetic acquire: monotonic deadline cannot starve behind immediately resolved mock requests", async t => {
+  let clock = 0;
+  t.mock.method(performance, "now", () => clock);
+  const calls = [], mock = providerFetch(calls);
+  const r = await acquireWith({ timeoutMs: 80, fetchImpl: async (url, init) => {
+    const response = await mock(url, init);
+    if (calls.length > 2) clock += 3;
+    return response;
+  } });
+  assert.equal(r.acquired, false); assert.equal(r.reason, "fetch-timeout");
+  assert.equal(r.entries.length, 0); assert.equal(r.blobs.length, 0);
+  assert.equal(r.preliminaryRequests, 2);
+  assert.equal(r.resourceRequests, calls.length - r.preliminaryRequests);
+  assert.ok(r.resourceRequests < 1 + 4 + 85 + plan.tileCount);
+  assert.ok(calls.slice(2).every(c => c.init.signal.aborted));
+});
+
+test("synthetic acquire: preliminary done observed after deadline does not authorize next request", async t => {
+  let clock = 0, calls = 0, reads = 0, canceled = 0;
+  t.mock.method(performance, "now", () => clock);
+  const bytes = encoder.encode(JSON.stringify(providerStyle()));
+  const r = await acquireWith({ timeoutMs: 80, fetchImpl: async url => {
+    calls++;
+    return { ok: true, status: 200, url, body: { getReader: () => ({
+      async read() {
+        if (++reads === 1) return { done: false, value: bytes };
+        clock = 80; return { done: true };
+      }, cancel() { canceled++; }, releaseLock() {},
+    }) } };
+  } });
+  assert.equal(r.reason, "fetch-timeout"); assert.equal(r.stage, "style");
+  assert.equal(calls, 1); assert.equal(r.preliminaryRequests, 1); assert.equal(canceled, 1);
+});
+
+test("synthetic acquire: stored resource hashing cannot return a successful late result", async t => {
+  let clock = 0, hashes = 0;
+  t.mock.method(performance, "now", () => clock);
+  t.mock.method(globalThis.crypto.subtle, "digest", async () => {
+    hashes++; clock = 80; return new ArrayBuffer(32);
+  });
+  const calls = [];
+  const r = await acquireWith({ timeoutMs: 80, fetchImpl: providerFetch(calls) });
+  assert.equal(r.reason, "fetch-timeout"); assert.equal(r.acquired, false);
+  assert.equal(hashes, 1); assert.equal(r.resourceRequests, calls.length - 2);
+  assert.equal(r.entries.length, 0); assert.equal(r.blobs.length, 0);
+});
+
+test("synthetic acquire: early manifest failure reports actual invocations not planned requests", async () => {
+  const calls = [], mock = providerFetch(calls);
+  const r = await acquireWith({ fetchImpl: async (url, init) => {
+    const pending = mock(url, init);
+    const firstResource = calls.length === 3;
+    const response = await pending;
+    return firstResource ? { ok: false, status: 404, url } : response;
+  } });
+  assert.equal(r.acquired, false); assert.equal(r.stage, "fetch");
+  assert.equal(r.resourceRequests, calls.length - 2);
+  assert.ok(r.resourceRequests >= 1 && r.resourceRequests <= 4);
+});

@@ -38,7 +38,7 @@ const KINDS = new Set(["tile", "style", "sprite", "glyph"]);
 
 function result(fields) {
   return Object.freeze({
-    fetched: false, reason: null, entries: Object.freeze([]),
+    fetched: false, reason: null, requestStarts: 0, entries: Object.freeze([]),
     blobs: Object.freeze([]),
     session: Object.freeze({
       tileFetchStarts: 0, maxConcurrency: 0, receivedBytes: 0,
@@ -105,11 +105,12 @@ async function sha256Hex(bytes) {
  * may only tighten the adopted cap, never raise it.
  */
 export async function fetchOfflineVectorResources(options) {
+  const started = performance.now();
   const {
     plan, estimatedBytes, destination, confirmation,
     resources, fetchImpl, maxTotalBytes, syntheticOnly = false,
     timeoutMs = OFFLINE_VECTOR_FETCH_LIMITS.maxTimeoutMs,
-    maxChunks = OFFLINE_VECTOR_FETCH_LIMITS.maxChunks,
+    maxChunks = OFFLINE_VECTOR_FETCH_LIMITS.maxChunks, deadlineMs,
   } = options ?? {};
   const gate = describeOfflineVectorSaveConfirmation({
     plan, estimatedBytes, destination, confirmation,
@@ -130,6 +131,9 @@ export async function fetchOfflineVectorResources(options) {
       timeoutMs > OFFLINE_VECTOR_FETCH_LIMITS.maxTimeoutMs) {
     return result({ reason: "invalid-timeout" });
   }
+  if (deadlineMs !== undefined && (typeof deadlineMs !== "number" || !Number.isFinite(deadlineMs)))
+    return result({ reason: "invalid-timeout" });
+  const deadline = Math.min(started + timeoutMs, deadlineMs ?? Infinity);
   if (typeof fetchImpl !== "function") {
     return result({ reason: "invalid-fetch" });
   }
@@ -148,7 +152,7 @@ export async function fetchOfflineVectorResources(options) {
 
   const session = { tileFetchStarts: 0, maxConcurrency: 0, receivedBytes: 0 };
   const fetchedBytes = new Array(snapshot.length).fill(null);
-  let next = 0;
+  let next = 0, requestStarts = 0;
   let inFlight = 0;
   let failure = null, chunkCount = 0;
   const typed = Object.getPrototypeOf(Uint8Array.prototype);
@@ -172,8 +176,14 @@ export async function fetchOfflineVectorResources(options) {
     stop();
   }
 
+  // Timers alone can starve behind immediate promise microtasks.
+  function expired() {
+    if (performance.now() < deadline) return false;
+    fail("fetch-timeout"); return true;
+  }
   async function worker() {
     while (!failure && next < snapshot.length) {
+      if (expired()) return;
       const index = next++;
       const resource = snapshot[index];
       if (resource.kind === "tile") {
@@ -187,11 +197,12 @@ export async function fetchOfflineVectorResources(options) {
       session.maxConcurrency = Math.max(session.maxConcurrency, inFlight);
       let reader;
       try {
+        requestStarts++;
         const response = await fetchImpl(resource.url, {
           method: "GET", credentials: "omit", referrerPolicy: "origin",
           redirect: "error", cache: "no-store", signal: controller.signal,
         });
-        if (failure) {
+        if (failure || expired()) {
           if (response?.body?.getReader) cancel(response.body.getReader());
           return;
         }
@@ -206,8 +217,9 @@ export async function fetchOfflineVectorResources(options) {
         const chunks = [];
         let size = 0;
         while (!failure) {
+          if (expired()) return;
           const { done, value } = await reader.read();
-          if (failure) return;
+          if (failure || expired()) return;
           if (done === true) break;
           if (done !== false || typeName.call(value) !== "Uint8Array") {
             fail("fetch-failed"); return;
@@ -230,11 +242,12 @@ export async function fetchOfflineVectorResources(options) {
           chunks.push(copy);
           size += bytes;
         }
-        if (failure) return;
+        if (failure || expired()) return;
         if (size === 0) { fail("empty-resource"); return; }
         const combined = new Uint8Array(size);
         let offset = 0;
         for (const chunk of chunks) { combined.set(chunk, offset); offset += chunk.length; }
+        if (expired()) return;
         fetchedBytes[index] = combined;
       } catch {
         fail("fetch-failed");
@@ -249,41 +262,29 @@ export async function fetchOfflineVectorResources(options) {
   }
 
   const workers = Math.min(OFFLINE_VECTOR_FETCH_LIMITS.maxConcurrency, snapshot.length);
-  const timer = setTimeout(() => fail("fetch-timeout"), timeoutMs);
+  const timer = setTimeout(() => fail("fetch-timeout"), Math.max(0, deadline - performance.now()));
   try {
-    await Promise.race([
-      Promise.all(Array.from({ length: workers }, () => worker())),
-      stopped,
+    if (!expired()) await Promise.race([
+      Promise.all(Array.from({ length: workers }, () => worker())), stopped,
     ]);
-  } finally { clearTimeout(timer); }
-  const frozenSession = Object.freeze({ ...session });
-  if (failure || fetchedBytes.some(bytes => bytes === null)) {
-    return result({
-      reason: failure ?? "fetch-failed", session: frozenSession,
-    });
-  }
-  const entries = [];
-  const blobs = [];
-  for (let i = 0; i < snapshot.length; i += 1) {
-    let sha256;
-    try { sha256 = await sha256Hex(fetchedBytes[i]); }
-    catch { return result({ reason: "digest-unavailable", session: frozenSession }); }
-    if (sha256 === null) {
-      return result({ reason: "digest-unavailable", session: frozenSession });
+    const frozenSession = Object.freeze({ ...session });
+    const report = { requestStarts, session: frozenSession };
+    if (failure || expired() || fetchedBytes.some(bytes => bytes === null)) {
+      return result({ reason: failure ?? "fetch-failed", ...report });
     }
-    entries.push(Object.freeze({
-      kind: snapshot[i].kind, id: snapshot[i].id,
-      byteCount: fetchedBytes[i].byteLength, sha256,
-    }));
-    blobs.push(Object.freeze({
-      kind: snapshot[i].kind, id: snapshot[i].id,
-      bytes: fetchedBytes[i],
-    }));
-  }
-  return result({
-    fetched: true,
-    entries: Object.freeze(entries),
-    blobs: Object.freeze(blobs),
-    session: frozenSession,
-  });
+    const entries = [], blobs = [];
+    for (let i = 0; i < snapshot.length; i += 1) {
+      if (expired()) return result({ reason: failure, ...report });
+      let sha256;
+      try { sha256 = await Promise.race([sha256Hex(fetchedBytes[i]), stopped]); }
+      catch { return result({ reason: "digest-unavailable", ...report }); }
+      if (failure || expired()) return result({ reason: failure, ...report });
+      if (sha256 === null) return result({ reason: "digest-unavailable", ...report });
+      entries.push(Object.freeze({ kind: snapshot[i].kind, id: snapshot[i].id,
+        byteCount: fetchedBytes[i].byteLength, sha256 }));
+      blobs.push(Object.freeze({ kind: snapshot[i].kind, id: snapshot[i].id, bytes: fetchedBytes[i] }));
+    }
+    if (expired()) return result({ reason: failure, ...report });
+    return result({ fetched: true, entries: Object.freeze(entries), blobs: Object.freeze(blobs), ...report });
+  } finally { clearTimeout(timer); }
 }

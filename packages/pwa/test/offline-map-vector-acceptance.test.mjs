@@ -41,14 +41,14 @@ const tilejson = {
   attribution: "© OpenMapTiles Data from OpenStreetMap",
   minzoom: 0, maxzoom: 14,
 };
-function providerFetch() {
+function providerFetch(styleDocument = style) {
   return async url => {
     const respond = bytes => ({
       ok: true, status: 200, url,
       body: new ReadableStream({ start(c) { c.enqueue(bytes); c.close(); } }),
     });
     if (url === `${host}/styles/liberty`) {
-      return respond(encoder.encode(JSON.stringify(style, null, 2)));
+      return respond(encoder.encode(JSON.stringify(styleDocument, null, 2)));
     }
     if (url === `${host}/planet`) {
       return respond(encoder.encode(JSON.stringify(tilejson)));
@@ -85,7 +85,8 @@ test("offline vector acceptance: acquire, store, read back, evidence", async () 
   assert.equal(e.resourceCount, 1 + 4 + 85 + plan.tileCount);
   assert.equal(e.tileFetchStarts, plan.tileCount);
   assert.ok(e.receivedBytes > e.storedBytes);
-  assert.deepEqual(e.fontstacks, ["Noto Sans Regular"]);
+  assert.equal(e.fontstackCount, 1);
+  assert.equal(Object.hasOwn(e, "fontstacks"), false);
   assert.equal(e.sourceMaxZoom, 14);
   assert.equal(e.savedAt, savedAt);
   assert.match(e.attribution, /OpenFreeMap/);
@@ -149,4 +150,16 @@ test("synthetic acceptance: fixed canonical plan and full-flow lease across hand
   const read = await b.readSaved();
   assert.deepEqual(read.blobs.filter(x => x.kind === "tile").map(x => x.id).sort(),
     plan.tiles.map(t => `${t.z}/${t.x}/${t.y}`).sort());
+});
+
+
+test("synthetic acceptance: provider-controlled fontstack text never reaches evidence", async () => {
+  const altered = structuredClone(style);
+  const raw = "Noto Sans 35.1000 139.2000";
+  altered.layers[1].layout["text-font"] = [raw];
+  const r = await runWith({ fetchImpl: providerFetch(altered) });
+  assert.equal(r.stored, true, r.reason);
+  assert.equal(r.evidence.fontstackCount, 1);
+  assert.equal(Object.hasOwn(r.evidence, "fontstacks"), false);
+  assert.equal(JSON.stringify(r.evidence).includes(raw), false);
 });

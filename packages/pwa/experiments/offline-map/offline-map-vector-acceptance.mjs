@@ -16,7 +16,7 @@ function evidenceOf(plan, acquired, savedAt) {
     preliminaryRequests: acquired.preliminaryRequests, resourceRequests: acquired.resourceRequests,
     tileFetchStarts: acquired.session.tileFetchStarts, maxConcurrency: acquired.session.maxConcurrency,
     receivedBytes: acquired.session.receivedBytes, storedBytes: acquired.totalBytes,
-    fontstacks: acquired.fontstacks, sourceMaxZoom: acquired.sourceMaxZoom, savedAt,
+    fontstackCount: acquired.fontstacks.length, sourceMaxZoom: acquired.sourceMaxZoom, savedAt,
     attribution: LIMITS.attribution });
 }
 function result(fields) {

@@ -44,12 +44,18 @@ async function fetchDocument(fetchImpl, url, documentCap, counter, cap, deadline
     if (reason) return;
     reason = why; ctl.abort(); if (reader) cancel(reader); finish({ reason });
   };
-  counter.requests += 1;
+  const expired = () => {
+    if (performance.now() < deadline) return false;
+    fail("fetch-timeout"); return true;
+  };
+  timer = setTimeout(() => fail("fetch-timeout"), remaining);
   const work = (async () => {
     try {
+      if (expired()) return { reason };
+      counter.requests += 1;
       const response = await fetchImpl(url, { method: "GET", credentials: "omit",
         referrerPolicy: "origin", redirect: "error", cache: "no-store", signal: ctl.signal });
-      if (reason) { if (response?.body?.getReader) cancel(response.body.getReader()); return { reason }; }
+      if (reason || expired()) { if (response?.body?.getReader) cancel(response.body.getReader()); return { reason }; }
       if (!response || response.ok !== true || response.status !== 200 ||
           response.redirected === true || response.url !== url || typeof response.body?.getReader !== "function") {
         fail("fetch-failed"); if (response?.body?.getReader) cancel(response.body.getReader()); return { reason };
@@ -57,8 +63,9 @@ async function fetchDocument(fetchImpl, url, documentCap, counter, cap, deadline
       reader = response.body.getReader();
       const chunks = []; let size = 0;
       while (!reason) {
+        if (expired()) return { reason };
         const { done, value } = await reader.read();
-        if (reason) return { reason };
+        if (reason || expired()) return { reason };
         if (done === true) break;
         if (done !== false || name.call(value) !== "Uint8Array") throw Error();
         abLength.call(buffer.call(value));
@@ -70,15 +77,15 @@ async function fetchDocument(fetchImpl, url, documentCap, counter, cap, deadline
         if (length.call(value) !== n) throw Error();
         chunks.push(copy); size += n;
       }
-      if (reason) return { reason };
+      if (reason || expired()) return { reason };
       if (!size) { fail("fetch-failed"); return { reason }; }
       const bytes = new Uint8Array(size); let at = 0;
       for (const chunk of chunks) { bytes.set(chunk, at); at += chunk.length; }
+      if (expired()) return { reason };
       return { bytes };
     } catch { fail("fetch-failed"); return { reason }; }
     finally { if (reader) { try { reader.releaseLock(); } catch {} } }
   })();
-  timer = setTimeout(() => fail("fetch-timeout"), remaining);
   try { return await Promise.race([work, stopped]); }
   finally { clearTimeout(timer); }
 }
@@ -96,7 +103,22 @@ function validTileJson(doc) {
     !/[\\/]|[\u0000-\u001f\u007f]/.test(doc.attribution);
 }
 
+// Local digest/verification is not a browser network operation. Stop
+// accepting its result at the same deadline; it may still settle privately.
+async function beforeDeadline(operation, deadline) {
+  const remaining = deadline - performance.now();
+  if (remaining <= 0) return null;
+  let timer;
+  try {
+    const value = await Promise.race([
+      new Promise(resolve => { timer = setTimeout(() => resolve(null), remaining); }), operation(),
+    ]);
+    return performance.now() < deadline ? value : null;
+  } finally { clearTimeout(timer); }
+}
+
 export async function acquireOfflineVectorBundle(options) {
+  const started = performance.now();
   const { plan, estimatedBytes, destination, confirmation, fetchImpl, maxTotalBytes,
     syntheticOnly = false, timeoutMs = LIMITS.maxTimeoutMs } = options ?? {};
   const gate = describeOfflineVectorSaveConfirmation({ plan, estimatedBytes, destination, confirmation });
@@ -115,7 +137,7 @@ export async function acquireOfflineVectorBundle(options) {
   if (syntheticOnly !== true || fetchImpl === globalThis.fetch)
     return result({ reason: "real-acquisition-unapproved", stage: "confirmation" });
   if (typeof fetchImpl !== "function") return result({ reason: "invalid-fetch", stage: "confirmation" });
-  const deadline = performance.now() + timeoutMs;
+  const deadline = started + timeoutMs;
   const counter = { requests: 0, receivedBytes: 0, chunks: 0 };
   const fail = (reason, stage, fields = {}) => result({ reason, stage,
     preliminaryRequests: counter.requests,
@@ -138,20 +160,22 @@ export async function acquireOfflineVectorBundle(options) {
   if (counter.chunks >= LIMITS.maxChunks) return fail("chunk-cap-exceeded", "fetch");
   const fetched = await fetchOfflineVectorResources({ plan: canonical, estimatedBytes: bound.estimatedBytes,
     destination: dest, confirmation: bound, resources: list.resources, fetchImpl, syntheticOnly: true,
-    maxTotalBytes: cap - counter.receivedBytes, maxChunks: LIMITS.maxChunks - counter.chunks, timeoutMs: remaining });
+    maxTotalBytes: cap - counter.receivedBytes, maxChunks: LIMITS.maxChunks - counter.chunks, timeoutMs: remaining, deadlineMs: deadline });
   const session = Object.freeze({ tileFetchStarts: fetched.session.tileFetchStarts,
     maxConcurrency: Math.max(1, fetched.session.maxConcurrency),
     receivedBytes: counter.receivedBytes + fetched.session.receivedBytes });
-  const evidence = { preliminaryRequests: counter.requests, resourceRequests: list.resources.length,
+  const evidence = { preliminaryRequests: counter.requests, resourceRequests: fetched.requestStarts,
     fontstacks: list.fontstacks, sourceMaxZoom: list.sourceMaxZoom, session };
   if (!fetched.fetched) return result({ reason: fetched.reason, stage: "fetch", ...evidence });
   const style = fetched.blobs.find(b => b.kind === "style");
   if (!style || style.bytes.length !== styleDoc.bytes.length ||
       !style.bytes.every((v, i) => v === styleDoc.bytes[i]))
     return result({ reason: "style-changed", stage: "fetch", ...evidence });
-  const localized = await localizeOfflineVectorBundle({ entries: fetched.entries, blobs: fetched.blobs });
+  const localized = await beforeDeadline(() => localizeOfflineVectorBundle({ entries: fetched.entries, blobs: fetched.blobs }), deadline);
+  if (!localized) return result({ reason: "fetch-timeout", stage: "localize", ...evidence });
   if (!localized.localized) return result({ reason: localized.reason, stage: "localize", ...evidence });
-  const bundle = await verifyOfflineVectorBundle(canonical, localized.entries, session, localized.blobs);
+  const bundle = await beforeDeadline(() => verifyOfflineVectorBundle(canonical, localized.entries, session, localized.blobs), deadline);
+  if (!bundle || performance.now() >= deadline) return result({ reason: "fetch-timeout", stage: "verify", ...evidence });
   if (!bundle.bundleVerified) return result({ reason: bundle.reason ?? "bundle-not-verified", stage: "verify",
     ...evidence, totalBytes: bundle.totalBytes });
   return result({ acquired: true, stage: "verify", ...evidence, entries: localized.entries,
