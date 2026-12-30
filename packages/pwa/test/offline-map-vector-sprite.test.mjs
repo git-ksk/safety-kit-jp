@@ -279,3 +279,41 @@ test("offline vector sprite: present malformed layout is not no-icon evidence", 
     assert.equal(checked.unhandledIconReferenceCount, 0);
   }
 });
+
+test("offline vector sprite: sheet companions verify, strangers do not", async () => {
+  const withCompanions = fixture();
+  for (const suffix of [".png", "@2x.json", "@2x.png"]) {
+    const bytes = payload(90 + suffix.length, 40);
+    withCompanions.blobs.push({
+      kind: "sprite", id: `sprite:synthetic${suffix}`, bytes,
+    });
+    withCompanions.entries.push({
+      kind: "sprite", id: `sprite:synthetic${suffix}`,
+      byteCount: bytes.byteLength, sha256: sha256(bytes),
+    });
+    withCompanions.session.receivedBytes += bytes.byteLength;
+  }
+  const verified = await verifyOfflineVectorSprite(
+    JSON.parse(JSON.stringify(plan)),
+    withCompanions.entries, withCompanions.session,
+    withCompanions.blobs);
+  assert.equal(verified.spriteVerified, true);
+  assert.equal(verified.spriteCompanionCount, 3);
+  assert.equal(verified.spriteId, "sprite:synthetic");
+
+  // Counterexample: an unrelated extra sprite entry is not a
+  // sheet companion and must not verify.
+  const stranger = fixture();
+  const bytes = payload(7, 40);
+  stranger.blobs.push({ kind: "sprite", id: "sprite:other", bytes });
+  stranger.entries.push({
+    kind: "sprite", id: "sprite:other",
+    byteCount: bytes.byteLength, sha256: sha256(bytes),
+  });
+  stranger.session.receivedBytes += bytes.byteLength;
+  const refused = await verifyOfflineVectorSprite(
+    JSON.parse(JSON.stringify(plan)),
+    stranger.entries, stranger.session, stranger.blobs);
+  assert.equal(refused.spriteVerified, false);
+  assert.equal(refused.reason, "invalid-sprite-count");
+});

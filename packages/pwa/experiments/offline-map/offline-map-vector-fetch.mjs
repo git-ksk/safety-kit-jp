@@ -1,0 +1,284 @@
+/**
+ * Synthetic stream acquisition gate for a bounded offline vector plan
+ * (ROADMAP 2026-12-30). Not shipped in the PWA build. Only an explicitly
+ * injected trusted test adapter is accepted; platform fetch is refused.
+ * The fixture pins one style, sprite, glyph and TileJSON generation.
+ * A complete, immutable manifest from its builder and local confirmation
+ * of the exact canonical plan are required before any mock request.
+ *
+ * Observe at most four concurrent mock requests, 800 tile starts, and
+ * 50,000,000 accepted body bytes, checking each stream chunk before copy.
+ * On breach, failure, or timeout, request abort/cancellation of all
+ * outstanding operations, never retry and return no partial bundle.
+ * A delivered oversized chunk may already be buffered by an adapter;
+ * the observed receivedBytes may exceed the cap on failure. This is
+ * NOT a bound on wire traffic or proof that cancellation stopped I/O.
+ * Real provider terms, CORS, licensing, actual acquisition/storage and
+ * rendering/publishing acceptance are separate outstanding gates.
+ */
+import { readPlainRecord } from "./offline-map-plan.mjs";
+import { describeOfflineVectorSaveConfirmation } from "./offline-map-vector-confirm.mjs";
+import { OFFLINE_VECTOR_LIMITS } from "./offline-map-vector-ledger.mjs";
+import { OFM_FIXTURE, providerResourceUrl } from "./offline-map-vector-provider.mjs";
+import { isBuiltOfflineVectorResourceList } from "./offline-map-vector-resources.mjs";
+
+export const OFFLINE_VECTOR_FETCH_LIMITS = Object.freeze({
+  maxTileFetchStarts: OFFLINE_VECTOR_LIMITS.maxTileFetchStarts,
+  maxTotalBytes: OFFLINE_VECTOR_LIMITS.maxTotalBytes,
+  maxConcurrency: OFFLINE_VECTOR_LIMITS.maxConcurrency,
+  host: OFM_FIXTURE.host,
+  styleUrl: OFM_FIXTURE.styleUrl,
+  maxTimeoutMs: 30_000,
+  maxChunks: 8192,
+  attribution:
+    "© OpenFreeMap © OpenMapTiles © OpenStreetMap contributors",
+});
+
+const KINDS = new Set(["tile", "style", "sprite", "glyph"]);
+
+function result(fields) {
+  return Object.freeze({
+    fetched: false, reason: null, entries: Object.freeze([]),
+    blobs: Object.freeze([]),
+    session: Object.freeze({
+      tileFetchStarts: 0, maxConcurrency: 0, receivedBytes: 0,
+    }),
+    attribution: OFFLINE_VECTOR_FETCH_LIMITS.attribution,
+    inventoryVerified: false, renderingVerified: false,
+    ...fields,
+  });
+}
+
+function validResourceUrl(resource) {
+  return providerResourceUrl(resource.kind, resource.id) === resource.url;
+}
+
+function snapshotResources(plan, resources) {
+  if (!Array.isArray(resources)) return null;
+  const count = Object.getOwnPropertyDescriptor(resources, "length")?.value;
+  if (!Number.isSafeInteger(count) || count < 1 ||
+      count > OFFLINE_VECTOR_LIMITS.maxEntries ||
+      Reflect.ownKeys(resources).length !== count + 1) return null;
+  const planned = new Set(plan.tiles.map(t => `${t.z}/${t.x}/${t.y}`));
+  const seen = new Set();
+  const urls = new Set();
+  const kinds = { style: 0, sprite: 0, glyph: 0 };
+  const snapshot = [];
+  for (let i = 0; i < count; i += 1) {
+    const d = Object.getOwnPropertyDescriptor(resources, String(i));
+    const resource = d && d.enumerable && Object.hasOwn(d, "value")
+      ? readPlainRecord(d.value, ["kind", "id", "url"]) : null;
+    if (!resource || !KINDS.has(resource.kind) ||
+        typeof resource.id !== "string" ||
+        resource.id.length < 1 || resource.id.length > 128 ||
+        typeof resource.url !== "string" ||
+        !validResourceUrl(resource)) return null;
+    const key = `${resource.kind}:${resource.id}`;
+    if (seen.has(key) || urls.has(resource.url)) return null;
+    seen.add(key); urls.add(resource.url);
+    if (resource.kind === "tile") {
+      if (!planned.has(resource.id)) return null;
+    } else {
+      kinds[resource.kind] += 1;
+    }
+    snapshot.push(Object.freeze({ ...resource }));
+  }
+  const tileCount = snapshot.filter(r => r.kind === "tile").length;
+  if (tileCount !== plan.tileCount ||
+      kinds.style !== 1 || kinds.sprite < 1 || kinds.glyph < 1) {
+    return null;
+  }
+  return snapshot;
+}
+
+async function sha256Hex(bytes) {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle || typeof subtle.digest !== "function") return null;
+  const digest = new Uint8Array(await subtle.digest("SHA-256", bytes));
+  return [...digest].map(b => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * Fetch the confirmed plan's resources exactly once each.
+ * `fetchImpl` is injected so tests never touch the network;
+ * live acquisition remains disabled. `maxTotalBytes`
+ * may only tighten the adopted cap, never raise it.
+ */
+export async function fetchOfflineVectorResources(options) {
+  const {
+    plan, estimatedBytes, destination, confirmation,
+    resources, fetchImpl, maxTotalBytes, syntheticOnly = false,
+    timeoutMs = OFFLINE_VECTOR_FETCH_LIMITS.maxTimeoutMs,
+  } = options ?? {};
+  const gate = describeOfflineVectorSaveConfirmation({
+    plan, estimatedBytes, destination, confirmation,
+  });
+  if (!gate.saveCandidate) return result({ reason: gate.reason });
+  const byteCap = maxTotalBytes === undefined
+    ? OFFLINE_VECTOR_FETCH_LIMITS.maxTotalBytes : maxTotalBytes;
+  if (!Number.isSafeInteger(byteCap) || byteCap < 1 ||
+      byteCap > OFFLINE_VECTOR_FETCH_LIMITS.maxTotalBytes) {
+    return result({ reason: "invalid-byte-cap" });
+  }
+  // Trusted injected, synthetic transport only. Real network acceptance
+  // and provider terms are a separate gate; a caller flag is not a sandbox.
+  if (syntheticOnly !== true || fetchImpl === globalThis.fetch) {
+    return result({ reason: "real-acquisition-unapproved" });
+  }
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 ||
+      timeoutMs > OFFLINE_VECTOR_FETCH_LIMITS.maxTimeoutMs) {
+    return result({ reason: "invalid-timeout" });
+  }
+  if (typeof fetchImpl !== "function") {
+    return result({ reason: "invalid-fetch" });
+  }
+  const canonical = gate.canonicalPlan;
+  if (!isBuiltOfflineVectorResourceList(canonical, resources)) {
+    return result({ reason: "invalid-resources" });
+  }
+  let snapshot;
+  try { snapshot = snapshotResources(canonical, resources); }
+  catch { return result({ reason: "invalid-resources" }); }
+  if (!snapshot) return result({ reason: "invalid-resources" });
+
+  const session = { tileFetchStarts: 0, maxConcurrency: 0, receivedBytes: 0 };
+  const fetchedBytes = new Array(snapshot.length).fill(null);
+  let next = 0;
+  let inFlight = 0;
+  let failure = null, chunkCount = 0;
+  const typed = Object.getPrototypeOf(Uint8Array.prototype);
+  const typeName = Object.getOwnPropertyDescriptor(typed, Symbol.toStringTag).get;
+  const byteLength = Object.getOwnPropertyDescriptor(typed, "byteLength").get;
+  const buffer = Object.getOwnPropertyDescriptor(typed, "buffer").get;
+  const abLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "byteLength").get;
+
+  const controller = new AbortController();
+  const readers = new Set();
+  let stop;
+  const stopped = new Promise(resolve => { stop = resolve; });
+  function cancel(reader) {
+    try { Promise.resolve(reader.cancel()).catch(() => {}); } catch {}
+  }
+  function fail(reason) {
+    if (failure) return;
+    failure = reason;
+    controller.abort();
+    for (const reader of readers) cancel(reader);
+    stop();
+  }
+
+  async function worker() {
+    while (!failure && next < snapshot.length) {
+      const index = next++;
+      const resource = snapshot[index];
+      if (resource.kind === "tile") {
+        if (session.tileFetchStarts >= OFFLINE_VECTOR_FETCH_LIMITS.maxTileFetchStarts) {
+          fail("fetch-start-cap-exceeded");
+          return;
+        }
+        session.tileFetchStarts++;
+      }
+      inFlight++;
+      session.maxConcurrency = Math.max(session.maxConcurrency, inFlight);
+      let reader;
+      try {
+        const response = await fetchImpl(resource.url, {
+          method: "GET", credentials: "omit", referrerPolicy: "origin",
+          redirect: "error", cache: "no-store", signal: controller.signal,
+        });
+        if (failure) {
+          if (response?.body?.getReader) cancel(response.body.getReader());
+          return;
+        }
+        if (!response || response.ok !== true || response.status !== 200 ||
+            response.url !== resource.url || typeof response.body?.getReader !== "function") {
+          fail("fetch-failed");
+          if (response?.body?.getReader) cancel(response.body.getReader());
+          return;
+        }
+        reader = response.body.getReader();
+        readers.add(reader);
+        const chunks = [];
+        let size = 0;
+        while (!failure) {
+          const { done, value } = await reader.read();
+          if (failure) return;
+          if (done === true) break;
+          if (done !== false || typeName.call(value) !== "Uint8Array") {
+            fail("fetch-failed"); return;
+          }
+          abLength.call(buffer.call(value)); // reject SharedArrayBuffer
+          const bytes = byteLength.call(value);
+          if (bytes === 0) { fail("fetch-failed"); return; }
+          // Charge each delivered chunk before any private copy. This is
+          // observed body data, not a guarantee about transport wire bytes.
+          session.receivedBytes += bytes;
+          if (session.receivedBytes > byteCap) {
+            fail("byte-cap-exceeded"); return;
+          }
+          if (++chunkCount > OFFLINE_VECTOR_FETCH_LIMITS.maxChunks) {
+            fail("chunk-cap-exceeded"); return;
+          }
+          const copy = new Uint8Array(bytes);
+          typed.set.call(copy, value);
+          if (byteLength.call(value) !== bytes) { fail("fetch-failed"); return; }
+          chunks.push(copy);
+          size += bytes;
+        }
+        if (failure) return;
+        if (size === 0) { fail("empty-resource"); return; }
+        const combined = new Uint8Array(size);
+        let offset = 0;
+        for (const chunk of chunks) { combined.set(chunk, offset); offset += chunk.length; }
+        fetchedBytes[index] = combined;
+      } catch {
+        fail("fetch-failed");
+      } finally {
+        if (reader) {
+          readers.delete(reader);
+          try { reader.releaseLock(); } catch {}
+        }
+        inFlight--;
+      }
+    }
+  }
+
+  const workers = Math.min(OFFLINE_VECTOR_FETCH_LIMITS.maxConcurrency, snapshot.length);
+  const timer = setTimeout(() => fail("fetch-timeout"), timeoutMs);
+  try {
+    await Promise.race([
+      Promise.all(Array.from({ length: workers }, () => worker())),
+      stopped,
+    ]);
+  } finally { clearTimeout(timer); }
+  const frozenSession = Object.freeze({ ...session });
+  if (failure || fetchedBytes.some(bytes => bytes === null)) {
+    return result({
+      reason: failure ?? "fetch-failed", session: frozenSession,
+    });
+  }
+  const entries = [];
+  const blobs = [];
+  for (let i = 0; i < snapshot.length; i += 1) {
+    let sha256;
+    try { sha256 = await sha256Hex(fetchedBytes[i]); }
+    catch { return result({ reason: "digest-unavailable", session: frozenSession }); }
+    if (sha256 === null) {
+      return result({ reason: "digest-unavailable", session: frozenSession });
+    }
+    entries.push(Object.freeze({
+      kind: snapshot[i].kind, id: snapshot[i].id,
+      byteCount: fetchedBytes[i].byteLength, sha256,
+    }));
+    blobs.push(Object.freeze({
+      kind: snapshot[i].kind, id: snapshot[i].id,
+      bytes: fetchedBytes[i],
+    }));
+  }
+  return result({
+    fetched: true,
+    entries: Object.freeze(entries),
+    blobs: Object.freeze(blobs),
+    session: frozenSession,
+  });
+}

@@ -35,6 +35,7 @@ import { verifyOfflineVectorBundle } from "./offline-map-vector-bundle.mjs";
 import { describeOfflineVectorBundleState } from "./offline-map-vector-state.mjs";
 import { OFFLINE_VECTOR_LIMITS, verifyOfflineVectorLedger } from "./offline-map-vector-ledger.mjs";
 import { readPlainRecord, rederiveOfflineMapPlan } from "./offline-map-plan.mjs";
+import { localResourceKey } from "./offline-map-vector-render-keys.mjs";
 
 export const OFFLINE_VECTOR_STORE_LIMITS = Object.freeze({
   defaultOperationTimeoutMs: 5000,
@@ -684,6 +685,197 @@ export async function describeOfflineVectorStoredShelterPins(options) {
     return Object.freeze({
       ...base, pins: Object.freeze(pins), pinCount: pins.length,
       outsideCount, pinsReason: null,
+    });
+  } finally {
+    release(store, lease);
+  }
+}
+
+
+// Only plans derived from the verified inventory may reach the synthetic
+// renderer. This receipt is in-process, not durable/storage authority.
+const renderPlans = new WeakSet();
+export function isVerifiedStoredRenderPlan(plan) { return renderPlans.has(plan); }
+
+function buildRenderPlan(expectation, totalBytes) {
+  const groups = { tile: [], style: [], sprite: [], glyph: [] };
+  for (const entry of expectation.entries) {
+    const key = localResourceKey(entry.kind, entry.id);
+    if (!Object.hasOwn(groups, entry.kind) || key === null) {
+      return { renderPlan: null, reason: "non-local-resource-reference" };
+    }
+    groups[entry.kind].push(key);
+  }
+  if (groups.style.length !== 1 || groups.sprite.length < 1 ||
+      groups.glyph.length < 1 ||
+      groups.tile.length !== expectation.plan.tileCount) {
+    return { renderPlan: null, reason: "incomplete-render-resources" };
+  }
+  const renderPlan = Object.freeze({
+      networkRequired: false,
+      attribution:
+        "© OpenFreeMap © OpenMapTiles © OpenStreetMap contributors",
+      bounds: Object.freeze({ ...expectation.plan.bounds }),
+      minZoom: expectation.plan.minZoom,
+      maxZoom: expectation.plan.maxZoom,
+      styleKey: groups.style[0],
+      spriteKeys: Object.freeze(groups.sprite),
+      glyphKeys: Object.freeze(groups.glyph),
+      tileKeys: Object.freeze(groups.tile),
+      resourceCount: expectation.entries.length,
+      totalBytes,
+  });
+  renderPlans.add(renderPlan);
+  return { reason: null, renderPlan };
+}
+
+/**
+ * Local-only render plan for the stored bundle (slice 23).
+ * Success means only this: the read-back inventory verified,
+ * the display state is "candidate" (a missing point, e.g.
+ * location permission denied, stays a candidate with
+ * insidePlannedBounds null and never claims current-position
+ * coverage), and every resource in the captured ledger is
+ * referenced by a local identifier only -- no URL, absolute
+ * path, or backslash reference -- with exactly one style and
+ * at least one sprite and glyph resource. The plan then
+ * names only those stored resources, the recomputed bounds,
+ * and the fixed attribution, with networkRequired false.
+ * A stale, out-of-range, uncertain, unverified, or
+ * non-locally-referenced bundle yields no plan at all; the
+ * schematic/list fallback remains. This is a plan over
+ * synthetic resources only: it does not prove a renderer
+ * decodes or draws anything offline, so renderingVerified
+ * remains false. Real rendering acceptance and publication
+ * each need their own approval.
+ */
+export async function describeOfflineVectorStoredRenderPlan(options) {
+  const {
+    plan, entries, session, nowMs, point = null, store,
+    operationTimeoutMs =
+      OFFLINE_VECTOR_STORE_LIMITS.defaultOperationTimeoutMs,
+  } = options ?? {};
+  if (!store || typeof store !== "object") {
+    throw new TypeError("read adapter required");
+  }
+  checkTimeout(operationTimeoutMs);
+  const lease = acquire(store);
+  try {
+    const expectation = captureStoredExpectation(plan, entries, session);
+    const capturedPoint = capturePoint(point);
+    const { outcome, state } = await readAndVerifyStored(
+      { expectation, nowMs, store, operationTimeoutMs,
+        describe: true, point: capturedPoint }, lease);
+    const noPlan = (base, renderPlanReason) => Object.freeze({
+      ...base, renderPlan: null, renderPlanReason,
+    });
+    if (!outcome.inventoryVerified || !state) {
+      return noPlan({
+        state: "unavailable",
+        bundleVerified: outcome.bundleVerified,
+        inventoryVerified: false,
+        renderingVerified: false,
+        reason: outcome.reason,
+        totalBytes: outcome.totalBytes,
+        label: "オフライン地図は未確認です。模式図・一覧も併用してください",
+      }, outcome.reason ?? "unavailable");
+    }
+    const base = {
+      ...state,
+      inventoryVerified: state.bundleVerified,
+      label: state.label.replace("保存日時の候補（未検証）",
+        "保存日時（読み戻し照合済み・実表示未確認）"),
+    };
+    if (state.state !== "candidate") {
+      return noPlan(base, state.reason ?? state.state);
+    }
+    const built = buildRenderPlan(expectation, outcome.totalBytes);
+    if (!built.renderPlan) return noPlan(base, built.reason);
+    return Object.freeze({
+      ...base, renderPlan: built.renderPlan, renderPlanReason: null,
+    });
+  } finally {
+    release(store, lease);
+  }
+}
+
+
+/**
+ * Combined offline display verdict (slice 24): display
+ * state, shelter pins, and the local-only render plan from
+ * ONE read-back snapshot under one adapter lease, so pins
+ * and plan can never come from different stored bundles
+ * (e.g. a delete or replacement between two reads). Pins
+ * follow slice 22 and the plan follows slice 23; either
+ * part failing yields that part empty/null with its own
+ * reason while the verified state stays visible, and a
+ * non-candidate state yields neither. Synthetic resources
+ * only; renderingVerified remains false and real rendering,
+ * storage acceptance, and publication stay separately gated.
+ */
+export async function describeOfflineVectorStoredDisplay(options) {
+  const {
+    plan, entries, session, nowMs, point = null, shelters, store,
+    operationTimeoutMs =
+      OFFLINE_VECTOR_STORE_LIMITS.defaultOperationTimeoutMs,
+  } = options ?? {};
+  if (!store || typeof store !== "object") {
+    throw new TypeError("read adapter required");
+  }
+  checkTimeout(operationTimeoutMs);
+  const lease = acquire(store);
+  try {
+    const expectation = captureStoredExpectation(plan, entries, session);
+    const capturedPoint = capturePoint(point);
+    const capturedPins = captureShelterPins(shelters);
+    const bounds = expectation.plan?.bounds ?? null;
+    const { outcome, state } = await readAndVerifyStored(
+      { expectation, nowMs, store, operationTimeoutMs,
+        describe: true, point: capturedPoint }, lease);
+    const empty = (base, reason) => Object.freeze({
+      ...base,
+      pins: Object.freeze([]), pinCount: 0, outsideCount: 0,
+      pinsReason: reason, renderPlan: null, renderPlanReason: reason,
+    });
+    if (!outcome.inventoryVerified || !state) {
+      return empty({
+        state: "unavailable",
+        bundleVerified: outcome.bundleVerified,
+        inventoryVerified: false,
+        renderingVerified: false,
+        reason: outcome.reason,
+        totalBytes: outcome.totalBytes,
+        label: "オフライン地図は未確認です。模式図・一覧も併用してください",
+      }, outcome.reason ?? "unavailable");
+    }
+    const base = {
+      ...state,
+      inventoryVerified: state.bundleVerified,
+      label: state.label.replace("保存日時の候補（未検証）",
+        "保存日時（読み戻し照合済み・実表示未確認）"),
+    };
+    if (state.state !== "candidate" || bounds === null) {
+      return empty(base, state.reason ?? state.state);
+    }
+    let pins = [], outsideCount = 0, pinsReason = null;
+    if (capturedPins === null) {
+      pinsReason = "invalid-shelter-pins";
+    } else {
+      for (const pin of capturedPins) {
+        if (pin.lat >= bounds.south && pin.lat <= bounds.north &&
+            pin.lon >= bounds.west && pin.lon <= bounds.east) {
+          pins.push(pin);
+        } else {
+          outsideCount++;
+        }
+      }
+    }
+    const built = buildRenderPlan(expectation, outcome.totalBytes);
+    return Object.freeze({
+      ...base,
+      pins: Object.freeze(pins), pinCount: pins.length, outsideCount,
+      pinsReason,
+      renderPlan: built.renderPlan, renderPlanReason: built.reason,
     });
   } finally {
     release(store, lease);

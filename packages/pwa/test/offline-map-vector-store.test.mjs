@@ -3,11 +3,15 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { OFFLINE_VECTOR_LIMITS } from "../experiments/offline-map/offline-map-vector-ledger.mjs";
 import { planOfflineMapTiles } from "../experiments/offline-map/offline-map-plan.mjs";
+import { browseRecords, searchRecords } from "../public/logic.js";
+import { consumeOfflineVectorRenderPlan } from "../experiments/offline-map/offline-map-vector-render.mjs";
 import {
   saveOfflineVectorBundle,
   verifyOfflineVectorStoredBundle,
   describeOfflineVectorStoredState,
   describeOfflineVectorStoredShelterPins,
+  describeOfflineVectorStoredRenderPlan,
+  describeOfflineVectorStoredDisplay,
   deleteOfflineVectorBundle,
   OfflineVectorOutcomeUnknownError,
 } from "../experiments/offline-map/offline-map-vector-store.mjs";
@@ -1104,4 +1108,364 @@ test("offline vector store: pin snapshot survives delayed read and includes exac
   assert.equal(absent.reason, "no-saved-bundle");
   assert.equal(absent.inventoryVerified, false);
   assert.deepEqual(absent.pins, []);
+});
+
+const describeRenderPlan = (store, data, extra = {}) =>
+  describeOfflineVectorStoredRenderPlan({
+    plan, entries: data.entries, session: data.session, nowMs, store,
+    ...extra,
+  });
+
+test("offline vector store: render plan references only stored local resources", async () => {
+  const data = fixture(), store = fakeStore();
+  await save(store, data);
+  // No point (location permission denied) is the permitted
+  // exception: a plan may exist, but current-position
+  // coverage must stay unclaimed.
+  const result = await describeRenderPlan(store, data);
+  assert.equal(result.state, "candidate");
+  assert.equal(result.insidePlannedBounds, null);
+  assert.equal(result.inventoryVerified, true);
+  assert.equal(result.renderingVerified, false);
+  assert.equal(result.renderPlanReason, null);
+  const renderPlan = result.renderPlan;
+  assert.ok(Object.isFrozen(renderPlan));
+  assert.equal(renderPlan.networkRequired, false);
+  assert.match(renderPlan.attribution, /OpenFreeMap/);
+  assert.match(renderPlan.attribution, /OpenMapTiles/);
+  assert.match(renderPlan.attribution, /OpenStreetMap/);
+  assert.deepEqual(renderPlan.bounds, plan.bounds);
+  assert.equal(renderPlan.minZoom, plan.minZoom);
+  assert.equal(renderPlan.maxZoom, plan.maxZoom);
+  assert.equal(renderPlan.styleKey, "style:style:synthetic");
+  assert.deepEqual(renderPlan.spriteKeys, ["sprite:sprite:synthetic"]);
+  assert.equal(renderPlan.tileKeys.length, plan.tileCount);
+  assert.ok(renderPlan.glyphKeys.length > 0);
+  assert.equal(renderPlan.resourceCount, data.entries.length);
+  assert.equal(renderPlan.totalBytes, data.total);
+  const keys = [renderPlan.styleKey, ...renderPlan.spriteKeys,
+    ...renderPlan.glyphKeys, ...renderPlan.tileKeys];
+  assert.ok(keys.every(key => !key.includes("://") && !key.startsWith("/")));
+  assert.deepEqual(new Set(keys),
+    new Set(data.entries.map(e => `${e.kind}:${e.id}`)));
+});
+
+test("offline vector store: no render plan for tampered, stale, or absent bundle", async () => {
+  // Counterexample: one flipped stored byte, a stale bundle,
+  // and an absent bundle must each yield no plan, never a
+  // partial local map.
+  const data = fixture();
+  const tampered = fakeStore({
+    mutateRead: stored => { stored.blobs[0].bytes[0] ^= 0xff; },
+  });
+  await save(tampered, data);
+  const unverified = await describeRenderPlan(tampered, data);
+  assert.equal(unverified.state, "unavailable");
+  assert.equal(unverified.renderPlan, null);
+  assert.notEqual(unverified.renderPlanReason, null);
+
+  const store = fakeStore();
+  await save(store, data);
+  const stale = await describeRenderPlan(store, data,
+    { nowMs: nowMs + 31 * 86400000 });
+  assert.equal(stale.state, "stale");
+  assert.equal(stale.inventoryVerified, true);
+  assert.equal(stale.renderPlan, null);
+  assert.equal(stale.renderPlanReason, "stale");
+
+  const absent = await describeRenderPlan(fakeStore(), data);
+  assert.equal(absent.state, "unavailable");
+  assert.equal(absent.reason, "no-saved-bundle");
+  assert.equal(absent.renderPlan, null);
+});
+
+test("offline vector store: URL-like resource reference yields no render plan", async () => {
+  const data = fixture(), store = fakeStore();
+  const blobs = data.blobs.map(blob => blob.kind === "style"
+    ? { ...blob, id: "https://example.invalid/style" } : blob);
+  const entries = blobs.map(blob => ({
+    kind: blob.kind, id: blob.id,
+    byteCount: blob.bytes.byteLength, sha256: sha256(blob.bytes),
+  }));
+  const renamed = { ...data, blobs, entries };
+  const saved = await save(store, renamed);
+  assert.equal(saved.saved, true);
+  const result = await describeRenderPlan(store, renamed);
+  assert.equal(result.state, "candidate");
+  assert.equal(result.inventoryVerified, true);
+  assert.equal(result.renderPlan, null);
+  assert.equal(result.renderPlanReason, "non-local-resource-reference");
+});
+
+const describeDisplay = (store, data, extra = {}) =>
+  describeOfflineVectorStoredDisplay({
+    plan, entries: data.entries, session: data.session, nowMs, store,
+    shelters: [
+      { id: "inside", name: "範囲内の避難場所", lat: 35.4437, lon: 139.638 },
+      { id: "outside", name: "範囲外の避難場所", lat: 36.5, lon: 140.5 },
+    ],
+    ...extra,
+  });
+
+test("offline vector store: display verdict binds pins and plan to one read", async () => {
+  const data = fixture(), store = fakeStore();
+  await save(store, data);
+  store.calls.length = 0;
+  const result = await describeDisplay(store, data);
+  assert.equal(store.calls.filter(call => call === "read").length, 1);
+  assert.equal(result.state, "candidate");
+  assert.equal(result.inventoryVerified, true);
+  assert.equal(result.renderingVerified, false);
+  assert.deepEqual(result.pins.map(pin => pin.id), ["inside"]);
+  assert.equal(result.outsideCount, 1);
+  assert.equal(result.pinsReason, null);
+  assert.equal(result.renderPlan.networkRequired, false);
+  assert.equal(result.renderPlanReason, null);
+  assert.deepEqual(result.renderPlan.bounds, plan.bounds);
+});
+
+test("offline vector store: display parts fail independently, state stays", async () => {
+  // Counterexample: a malformed shelter list must not take
+  // the verified plan down with it, and a URL-like resource
+  // reference must not take the pins down; neither failure
+  // may present the other part as verified rendering.
+  const data = fixture(), store = fakeStore();
+  await save(store, data);
+  const badPins = await describeDisplay(store, data, {
+    shelters: [{ id: "a", name: "A", lat: 91, lon: 139.638 }],
+  });
+  assert.equal(badPins.state, "candidate");
+  assert.deepEqual(badPins.pins, []);
+  assert.equal(badPins.pinsReason, "invalid-shelter-pins");
+  assert.notEqual(badPins.renderPlan, null);
+  assert.equal(badPins.renderingVerified, false);
+
+  const blobs = data.blobs.map(blob => blob.kind === "style"
+    ? { ...blob, id: "https://example.invalid/style" } : blob);
+  const entries = blobs.map(blob => ({
+    kind: blob.kind, id: blob.id,
+    byteCount: blob.bytes.byteLength, sha256: sha256(blob.bytes),
+  }));
+  const renamed = { ...data, blobs, entries };
+  const urlStore = fakeStore();
+  await save(urlStore, renamed);
+  const badPlan = await describeDisplay(urlStore, renamed);
+  assert.equal(badPlan.state, "candidate");
+  assert.deepEqual(badPlan.pins.map(pin => pin.id), ["inside"]);
+  assert.equal(badPlan.renderPlan, null);
+  assert.equal(badPlan.renderPlanReason, "non-local-resource-reference");
+
+  const stale = await describeDisplay(store, data,
+    { nowMs: nowMs + 31 * 86400000 });
+  assert.equal(stale.state, "stale");
+  assert.deepEqual(stale.pins, []);
+  assert.equal(stale.renderPlan, null);
+  assert.equal(stale.pinsReason, "stale");
+  assert.equal(stale.renderPlanReason, "stale");
+});
+
+test("offline vector store: display verdict clears after delete read-back", async () => {
+  // Slice 25 (synthetic checklist item 1): after a successful
+  // delete, the read-back display verdict must lose the
+  // candidate state, pins, and render plan together and fall
+  // back to the schematic/list guidance. The delete
+  // acknowledgement alone is never the success signal: an
+  // adapter that resolves deleteSaved but keeps the bundle
+  // must still read back as a candidate, so callers judging
+  // by read-back cannot report a false "deleted".
+  const data = fixture(), store = fakeStore();
+  await save(store, data);
+  const before = await describeDisplay(store, data);
+  assert.equal(before.state, "candidate");
+  assert.deepEqual(before.pins.map(pin => pin.id), ["inside"]);
+  assert.notEqual(before.renderPlan, null);
+
+  assert.equal(await deleteOfflineVectorBundle(store), true);
+  const after = await describeDisplay(store, data);
+  assert.equal(after.state, "unavailable");
+  assert.equal(after.reason, "no-saved-bundle");
+  assert.equal(after.inventoryVerified, false);
+  assert.equal(after.renderingVerified, false);
+  assert.deepEqual(after.pins, []);
+  assert.equal(after.pinCount, 0);
+  assert.equal(after.outsideCount, 0);
+  assert.equal(after.pinsReason, "no-saved-bundle");
+  assert.equal(after.renderPlan, null);
+  assert.equal(after.renderPlanReason, "no-saved-bundle");
+  assert.match(after.label, /模式図・一覧も併用/);
+
+  // Counterexample: delete resolves but the bundle remains.
+  // Read-back must expose that instead of a cleared display.
+  const lying = fakeStore();
+  lying.deleteSaved = async () => {};
+  await save(lying, data);
+  assert.equal(await deleteOfflineVectorBundle(lying), true);
+  const stillThere = await describeDisplay(lying, data);
+  assert.equal(stillThere.state, "candidate");
+  assert.deepEqual(stillThere.pins.map(pin => pin.id), ["inside"]);
+  assert.notEqual(stillThere.renderPlan, null);
+});
+
+test("offline vector store: list and offline search ignore map verdict", async () => {
+  // Slice 26 (synthetic checklist item 2): the existing
+  // shelter list (browseRecords) and nearest search
+  // (searchRecords) must return identical results whether
+  // no offline map is saved, a verified candidate exists,
+  // or the saved map was deleted. The map verdict is a
+  // display addition only; it must never filter, reorder,
+  // or mutate the underlying records. Counterexample: the
+  // outside-bounds shelter stays in list/search results in
+  // every state even though it is never a map pin.
+  const records = [
+    { kind: "emergency", name: "範囲内の避難場所",
+      address: "神奈川県横浜市西区1-1", prefecture: "神奈川県",
+      municipality: "横浜市西区", lat: 35.4437, lon: 139.638,
+      disasterMask: 8 },
+    { kind: "emergency", name: "範囲外の避難場所",
+      address: "神奈川県横浜市西区2-2", prefecture: "神奈川県",
+      municipality: "横浜市西区", lat: 36.5, lon: 140.5,
+      disasterMask: 8 },
+  ];
+  const snapshot = JSON.stringify(records);
+  const listAndSearch = () => ({
+    list: browseRecords(records, { query: "横浜市西区" })
+      .hits.map(r => r.name),
+    search: searchRecords(records, { lat: 35.4437, lon: 139.638 })
+      .map(r => r.name),
+  });
+  const data = fixture(), store = fakeStore();
+  const absent = listAndSearch();
+  assert.deepEqual(absent.search,
+    ["範囲内の避難場所", "範囲外の避難場所"]);
+  assert.ok(absent.list.includes("範囲外の避難場所"));
+
+  await save(store, data);
+  const verdict = await describeDisplay(store, data);
+  assert.equal(verdict.state, "candidate");
+  assert.deepEqual(verdict.pins.map(pin => pin.id), ["inside"]);
+  assert.deepEqual(listAndSearch(), absent);
+
+  assert.equal(await deleteOfflineVectorBundle(store), true);
+  const cleared = await describeDisplay(store, data);
+  assert.equal(cleared.state, "unavailable");
+  assert.deepEqual(listAndSearch(), absent);
+  assert.equal(JSON.stringify(records), snapshot);
+});
+
+test("offline vector render: synthetic adapter consumes local plan only", async () => {
+  // Slice 27 (synthetic checklist item 3): a synthetic
+  // renderer adapter consumes the verified render plan
+  // resolving only local identifiers, with zero network
+  // requests. Counterexamples: a plan naming a URL never
+  // reaches the adapter, and an adapter reaching outside
+  // the plan fails consumption instead of fetching.
+  const data = fixture(), store = fakeStore();
+  await save(store, data);
+  const verdict = await describeDisplay(store, data);
+  assert.equal(verdict.state, "candidate");
+
+  let networkRequests = 0;
+  const seen = [];
+  const adapter = {
+    async renderLocal(plan, resolveLocal) {
+      assert.equal(plan.networkRequired, false);
+      assert.ok(Object.isFrozen(plan));
+      for (const key of [plan.styleKey, ...plan.spriteKeys,
+        ...plan.glyphKeys, ...plan.tileKeys]) {
+        seen.push(resolveLocal(key));
+      }
+      // A real renderer would fetch here; the synthetic one
+      // must have nothing to fetch.
+      if (seen.some(key => key.includes("://"))) networkRequests++;
+    },
+  };
+  const result = await consumeOfflineVectorRenderPlan({
+    renderPlan: verdict.renderPlan, adapter,
+  });
+  assert.equal(result.consumed, true);
+  assert.equal(result.renderingVerified, false);
+  assert.equal(result.networkRequests, null);
+  assert.equal(networkRequests, 0);
+  assert.equal(result.referencedKeys.length,
+    verdict.renderPlan.resourceCount);
+  assert.ok(result.referencedKeys.every(key => !key.includes("://")));
+
+  let adapterTouched = false;
+  const urlPlan = {
+    ...verdict.renderPlan,
+    styleKey: "https://example.invalid/style",
+  };
+  const rejected = await consumeOfflineVectorRenderPlan({
+    renderPlan: urlPlan,
+    adapter: { async renderLocal() { adapterTouched = true; } },
+  });
+  assert.equal(rejected.consumed, false);
+  assert.equal(rejected.reason, "non-local-resource-reference");
+  assert.equal(adapterTouched, false);
+  assert.match(rejected.label, /模式図・一覧も併用/);
+
+  const absolute = await consumeOfflineVectorRenderPlan({
+    renderPlan: { ...verdict.renderPlan, styleKey: "/abs/style" },
+    adapter: { async renderLocal() { adapterTouched = true; } },
+  });
+  assert.equal(absolute.consumed, false);
+  assert.equal(adapterTouched, false);
+
+  const greedy = await consumeOfflineVectorRenderPlan({
+    renderPlan: verdict.renderPlan,
+    adapter: {
+      async renderLocal(plan, resolveLocal) {
+        resolveLocal("https://example.invalid/tiles");
+      },
+    },
+  });
+  assert.equal(greedy.consumed, false);
+  assert.equal(greedy.reason, "renderer-adapter-failed");
+  assert.equal(greedy.networkRequests, null);
+
+  const networkPlan = await consumeOfflineVectorRenderPlan({
+    renderPlan: { ...verdict.renderPlan, networkRequired: true },
+    adapter,
+  });
+  assert.equal(networkPlan.consumed, false);
+  assert.equal(networkPlan.reason, "network-required-plan");
+});
+
+test("offline vector render: no fabricated plan or caught forbidden resolver can pass", async () => {
+  const data = fixture(), store = fakeStore();
+  await save(store, data);
+  const { renderPlan } = await describeDisplay(store, data);
+  let touched = false;
+  const adapter = { renderLocal() { touched = true; } };
+  for (const candidate of [
+    { ...renderPlan },
+    { ...renderPlan, styleKey: "style:data:text/plain" },
+    { ...renderPlan, glyphKeys: ["glyph:/absolute/0-255"] },
+  ]) {
+    assert.equal((await consumeOfflineVectorRenderPlan({ renderPlan: candidate, adapter })).consumed, false);
+    assert.equal(touched, false);
+  }
+  const caught = await consumeOfflineVectorRenderPlan({ renderPlan, adapter: {
+    renderLocal(p, resolveLocal) {
+      try { resolveLocal("https://example.invalid/outside"); } catch {}
+      resolveLocal(p.styleKey);
+    },
+  } });
+  assert.equal(caught.consumed, false);
+  assert.equal(caught.networkRequests, null);
+  const excess = await consumeOfflineVectorRenderPlan({ renderPlan, adapter: {
+    renderLocal(p, resolveLocal) {
+      try { for (let i = 0; i < 8193; i++) resolveLocal(p.styleKey); } catch {}
+    },
+  } });
+  assert.equal(excess.consumed, false);
+  let late;
+  const timed = await consumeOfflineVectorRenderPlan({ renderPlan, operationTimeoutMs: 20, adapter: {
+    renderLocal(p, resolveLocal) {
+      late = () => resolveLocal(p.styleKey);
+      return new Promise(() => {});
+    },
+  } });
+  assert.equal(timed.consumed, false);
+  assert.throws(late, /refused/);
 });
