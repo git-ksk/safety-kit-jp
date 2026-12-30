@@ -4,8 +4,12 @@
  * build; no fetch, storage, URL generation, or rendering here.
  *
  * Success means only this: the slice-12 style verification
- * passes, the single sprite resource the style points at is
- * the one sprite entry in the ledger, and the very bytes the
+ * passes, the sprite resource the style points at is the
+ * index entry in the ledger (slice 32: up to three sheet
+ * companions "<index>.png" / "<index>@2x.json" /
+ * "<index>@2x.png" may accompany it, digest-verified by
+ * the byte gate but not decoded here; any other extra
+ * sprite entry fails closed), and the very bytes the
  * byte gate digest-verified parse as a bounded sprite index:
  * at least one named icon, every icon a plain record with
  * positive integer width/height and non-negative integer x/y
@@ -54,7 +58,8 @@ function result(fields) {
     ledgerVerified: false, bytesVerified: false,
     styleVerified: false, spriteVerified: false,
     inventoryVerified: false, renderingVerified: false,
-    reason: null, spriteId: null, iconCount: null,
+    reason: null, spriteId: null, spriteCompanionCount: null,
+    iconCount: null,
     iconReferenceCount: null, missingIconCount: null,
     unhandledIconReferenceCount: null,
     sheetWidth: null, sheetHeight: null, totalBytes: null,
@@ -93,11 +98,24 @@ function snapshotInputs(entries, blobs) {
   }
   const spriteEntries = ledger.filter(entry => entry.kind === "sprite");
   const spriteBlobs = resources.filter(blob => blob.kind === "sprite");
-  if (spriteEntries.length !== 1 || spriteBlobs.length !== 1) {
+  // One index entry, optionally with its sheet companions.
+  // The index is the entry every other sprite id extends by
+  // exactly one known suffix; ambiguity fails closed.
+  const suffixes = [".png", "@2x.json", "@2x.png"];
+  const indexCandidates = spriteEntries.filter(candidate =>
+    typeof candidate.id === "string" &&
+    spriteEntries.every(entry => entry === candidate ||
+      (typeof entry.id === "string" &&
+        suffixes.some(suffix =>
+          entry.id === `${candidate.id}${suffix}`))));
+  if (spriteEntries.length < 1 || spriteEntries.length > 4 ||
+      spriteEntries.length !== spriteBlobs.length ||
+      indexCandidates.length !== 1) {
     return { reason: "invalid-sprite-count" };
   }
-  const entry = spriteEntries[0];
-  const blob = spriteBlobs[0];
+  const entry = indexCandidates[0];
+  const blob = spriteBlobs.find(item => item.id === entry.id);
+  if (!blob) return { reason: "invalid-sprite-count" };
   if (typeof entry.id !== "string" || blob.id !== entry.id) {
     return { reason: "invalid-sprite-blob" };
   }
@@ -116,7 +134,8 @@ function snapshotInputs(entries, blobs) {
     const spriteBytes = new Uint8Array(byteLength);
     typedArraySet.call(spriteBytes, blob.bytes);
     blob.bytes = spriteBytes;
-    return { ledger, resources, spriteBytes, spriteId: entry.id };
+    return { ledger, resources, spriteBytes, spriteId: entry.id,
+      spriteCompanionCount: spriteEntries.length - 1 };
   } catch {
     return { reason: "invalid-sprite-blob" };
   }
@@ -170,6 +189,7 @@ export async function verifyOfflineVectorSprite(plan, entries, session, blobs) {
     }
     // Do not expose caller-provided ids until style binding is verified.
     base.spriteId = style.spriteId;
+    base.spriteCompanionCount = snapshot.spriteCompanionCount;
     let index;
     try {
       const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
