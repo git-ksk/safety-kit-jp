@@ -4,7 +4,8 @@
  * slice 27). Not shipped in the PWA build; no fetch, URL
  * generation, real rendering, or real storage here.
  *
- * Success ("consumed": true) means only this: the plan
+ * Success ("consumed": true) means only this: an exact in-process
+ * verified stored-inventory plan
  * declares networkRequired false, every resource key it
  * names is a local identifier (no URL, absolute path,
  * backslash, or control character), the key groups are
@@ -15,30 +16,21 @@
  * non-local reference never reaches the adapter, and an
  * adapter that reaches for an outside reference fails the
  * consumption instead of silently going to the network.
+ * The resolver refuses further calls on timeout/completion, and
+ * a caught forbidden call still fails the synthetic verdict.
+ * networkRequests is null: no network observation is performed.
+ * This is not a sandbox for arbitrary adapters.
  * This does not prove a real renderer decodes or draws
  * anything offline, so renderingVerified remains false.
  * Real rendering acceptance and publication each need
  * their own approval.
  */
 
-const LOCAL_KEY = /^(?!\/)(?!.*:\/\/)(?!.*\\)[^\u0000-\u001f\u007f]+$/;
-const MAX_KEYS = 10000;
-
-const isLocalKey = key =>
-  typeof key === "string" && key.length > 0 && key.length <= 512 &&
-  LOCAL_KEY.test(key);
-
-const keyGroup = value => {
-  if (!Array.isArray(value) || value.length === 0 ||
-      value.length > MAX_KEYS) return null;
-  const keys = [];
-  for (const key of value) {
-    if (!isLocalKey(key)) return null;
-    keys.push(key);
-  }
-  return keys;
-};
-
+import { validLocalResourceKey } from "./offline-map-vector-render-keys.mjs";
+import { isVerifiedStoredRenderPlan } from "./offline-map-vector-store.mjs";
+import { OFFLINE_VECTOR_LIMITS } from "./offline-map-vector-ledger.mjs";
+const MAX_KEYS = OFFLINE_VECTOR_LIMITS.maxEntries;
+const MAX_CALLBACKS = MAX_KEYS * 4;
 const validBounds = bounds => {
   if (!bounds || typeof bounds !== "object") return false;
   const { south, north, west, east } = bounds;
@@ -51,77 +43,78 @@ const validBounds = bounds => {
 const failure = reason => Object.freeze({
   consumed: false,
   renderingVerified: false,
-  networkRequests: 0,
+  networkRequests: null,
   referencedKeys: Object.freeze([]),
   reason,
   label: "オフライン地図は未確認です。模式図・一覧も併用してください",
 });
 
 export async function consumeOfflineVectorRenderPlan(options) {
-  const { renderPlan, adapter } = options ?? {};
-  if (!adapter || typeof adapter !== "object" ||
-      typeof adapter.renderLocal !== "function") {
+  const { renderPlan, adapter, operationTimeoutMs = 5000 } = options ?? {};
+  if (!adapter || typeof adapter !== "object") {
     throw new TypeError("renderer adapter with renderLocal required");
   }
-  if (!renderPlan || typeof renderPlan !== "object" ||
-      renderPlan.networkRequired !== false) {
+  if (!Number.isSafeInteger(operationTimeoutMs) || operationTimeoutMs < 1 ||
+      operationTimeoutMs > 30_000) return failure("invalid-render-timeout");
+  if (!renderPlan || typeof renderPlan !== "object")
     return failure("network-required-plan");
+  // Untrusted fabricated plans never reach the adapter. Only inspect
+  // own data to retain the existing explicit unsafe-reference reason.
+  if (!isVerifiedStoredRenderPlan(renderPlan)) {
+    const d = Object.getOwnPropertyDescriptor;
+    try {
+      if (d(renderPlan, "networkRequired")?.value !== false)
+        return failure("network-required-plan");
+      if (!validLocalResourceKey("style", d(renderPlan, "styleKey")?.value))
+        return failure("non-local-resource-reference");
+    } catch { return failure("unverified-render-plan"); }
+    return failure("unverified-render-plan");
   }
-  const styleKey = isLocalKey(renderPlan.styleKey)
-    ? renderPlan.styleKey : null;
-  const spriteKeys = keyGroup(renderPlan.spriteKeys);
-  const glyphKeys = keyGroup(renderPlan.glyphKeys);
-  const tileKeys = keyGroup(renderPlan.tileKeys);
-  if (styleKey === null || spriteKeys === null ||
-      glyphKeys === null || tileKeys === null) {
+  const planCopy = renderPlan; // exact frozen verified inventory plan
+  const { styleKey, spriteKeys, glyphKeys, tileKeys } = planCopy;
+  const allKeys = [styleKey, ...spriteKeys, ...glyphKeys, ...tileKeys];
+  if (!validLocalResourceKey("style", styleKey) ||
+      !spriteKeys.every(k => validLocalResourceKey("sprite", k)) ||
+      !glyphKeys.every(k => validLocalResourceKey("glyph", k)) ||
+      !tileKeys.every(k => validLocalResourceKey("tile", k))) {
     return failure("non-local-resource-reference");
   }
-  const allKeys = [styleKey, ...spriteKeys, ...glyphKeys, ...tileKeys];
-  if (new Set(allKeys).size !== allKeys.length ||
-      renderPlan.resourceCount !== allKeys.length ||
-      !Number.isSafeInteger(renderPlan.totalBytes) ||
-      renderPlan.totalBytes <= 0 ||
-      !validBounds(renderPlan.bounds) ||
-      !Number.isInteger(renderPlan.minZoom) ||
-      !Number.isInteger(renderPlan.maxZoom) ||
-      renderPlan.minZoom < 0 || renderPlan.maxZoom > 22 ||
-      renderPlan.minZoom > renderPlan.maxZoom ||
-      typeof renderPlan.attribution !== "string" ||
-      renderPlan.attribution.length === 0) {
-    return failure("incomplete-render-plan");
-  }
-  const planCopy = Object.freeze({
-    networkRequired: false,
-    attribution: renderPlan.attribution,
-    bounds: Object.freeze({ ...renderPlan.bounds }),
-    minZoom: renderPlan.minZoom,
-    maxZoom: renderPlan.maxZoom,
-    styleKey,
-    spriteKeys: Object.freeze(spriteKeys),
-    glyphKeys: Object.freeze(glyphKeys),
-    tileKeys: Object.freeze(tileKeys),
-    resourceCount: allKeys.length,
-    totalBytes: renderPlan.totalBytes,
-  });
+  if (allKeys.length > MAX_KEYS || new Set(allKeys).size !== allKeys.length ||
+      planCopy.resourceCount !== allKeys.length ||
+      !Number.isSafeInteger(planCopy.totalBytes) || planCopy.totalBytes <= 0 ||
+      planCopy.totalBytes > OFFLINE_VECTOR_LIMITS.maxTotalBytes ||
+      !validBounds(planCopy.bounds)) return failure("incomplete-render-plan");
+  const method = Object.getOwnPropertyDescriptor(adapter, "renderLocal");
+  if (!method || !Object.hasOwn(method, "value") || typeof method.value !== "function")
+    throw new TypeError("renderer adapter with renderLocal required");
   const allowed = new Set(allKeys);
-  const referenced = [];
+  const referenced = new Set();
+  let closed = false, refused = false, calls = 0, timer;
   const resolveLocal = key => {
-    if (!allowed.has(key)) {
-      throw new Error(`non-local reference refused: ${String(key)}`);
+    if (closed || ++calls > MAX_CALLBACKS || !allowed.has(key)) {
+      refused = true;
+      throw new Error("non-local or excess reference refused");
     }
-    referenced.push(key);
+    referenced.add(key);
     return key;
   };
   try {
-    await adapter.renderLocal(planCopy, resolveLocal);
+    await Promise.race([
+      Promise.resolve().then(() => Reflect.apply(method.value, adapter, [planCopy, resolveLocal])),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(Error()), operationTimeoutMs); }),
+    ]);
+    if (refused) return failure("renderer-adapter-failed");
   } catch {
     return failure("renderer-adapter-failed");
+  } finally {
+    closed = true;
+    clearTimeout(timer);
   }
   return Object.freeze({
     consumed: true,
     renderingVerified: false,
-    networkRequests: 0,
-    referencedKeys: Object.freeze([...new Set(referenced)]),
+    networkRequests: null,
+    referencedKeys: Object.freeze([...referenced]),
     reason: null,
     label: "保存資源だけを参照する描画計画（実表示未確認）。模式図・一覧も併用してください",
   });

@@ -91,3 +91,18 @@ test("offline vector resources: disagreement builds nothing", () => {
     assert.equal(result.resources.length, 0);
   }
 });
+
+test("offline vector resources: same-host arbitrary paths and oversized localized IDs are refused", () => {
+  const cases = [
+    { style: { ...style, sources: { openmaptiles: { type: "vector", url: host + "/other" } } } },
+    { style: { ...style, sprite: host + "/planet/12/0/0" } },
+    { style: { ...style, glyphs: host + "/planet/{fontstack}/{range}.pbf" } },
+    { tilejson: { ...tilejson, tiles: [host + "/other/{z}/{x}/{y}.pbf"] } },
+    { tilejson: { ...tilejson, maxzoom: 16 } },
+    { style: { ...style, layers: [{ layout: { "text-font": ["a".repeat(64), "b".repeat(64)] } }] } },
+  ];
+  for (const extra of cases) assert.equal(build(extra).built, false);
+  const font = ["Noto Sans Regular"];
+  Object.defineProperty(font, "0", { enumerable: true, get() { throw Error("getter"); } });
+  assert.equal(build({ style: { ...style, layers: [{ layout: { "text-font": font } }] } }).built, false);
+});

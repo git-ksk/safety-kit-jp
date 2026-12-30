@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { planOfflineMapTiles } from "../experiments/offline-map/offline-map-plan.mjs";
 import { fetchOfflineVectorResources } from "../experiments/offline-map/offline-map-vector-fetch.mjs";
+import { buildOfflineVectorResourceList } from "../experiments/offline-map/offline-map-vector-resources.mjs";
 import { verifyOfflineVectorLedger } from "../experiments/offline-map/offline-map-vector-ledger.mjs";
 
 const plan = planOfflineMapTiles({
@@ -12,29 +13,37 @@ const destination = { provider: "OpenFreeMap", sends: "tile-coordinates" };
 const confirmation = {
   radiusMeters: 1000, tileCount: plan.tileCount,
   estimatedBytes: 1_000_000, provider: "OpenFreeMap",
+  planKey: JSON.stringify(plan),
 };
 const host = "https://tiles.openfreemap.org";
-const resources = [
-  { kind: "style", id: "liberty", url: `${host}/styles/liberty` },
-  { kind: "sprite", id: "ofm.json", url: `${host}/sprites/ofm_f384/ofm.json` },
-  { kind: "glyph", id: "Noto Sans Regular/0-255",
-    url: `${host}/fonts/Noto%20Sans%20Regular/0-255.pbf` },
-  ...plan.tiles.map(t => ({
-    kind: "tile", id: `${t.z}/${t.x}/${t.y}`,
-    url: `${host}/planet/20261227_080001_pt/${t.z}/${t.x}/${t.y}.pbf`,
-  })),
-];
+const manifest = buildOfflineVectorResourceList({
+  plan,
+  style: {
+    version: 8, sources: { openmaptiles: { type: "vector", url: host + "/planet" } },
+    sprite: host + "/sprites/ofm_f384/ofm",
+    glyphs: host + "/fonts/{fontstack}/{range}.pbf",
+    layers: [{ layout: { "text-font": ["Noto Sans Regular"] } }],
+  },
+  tilejson: { tiles: [host + "/planet/20261227_080001_pt/{z}/{x}/{y}.pbf"],
+    attribution: "OpenMapTiles OpenStreetMap", maxzoom: 14 },
+});
+assert.equal(manifest.built, true);
+const resources = manifest.resources;
+const bodyOf = bytes => new ReadableStream({ start(controller) {
+  if (bytes.length) controller.enqueue(bytes);
+  controller.close();
+}});
 const okFetch = (calls) => async (url, init) => {
   calls.push({ url, init });
   const bytes = new TextEncoder().encode(`bytes:${url}`);
   return {
     ok: true, status: 200, url,
-    arrayBuffer: async () => bytes.buffer,
+    body: bodyOf(bytes),
   };
 };
 const fetchWith = (extra = {}) => fetchOfflineVectorResources({
   plan, estimatedBytes: 1_000_000, destination, confirmation,
-  resources, fetchImpl: okFetch([]), ...extra,
+  resources, fetchImpl: okFetch([]), syntheticOnly: true, ...extra,
 });
 
 test("offline vector fetch: confirmed plan fetches once within caps", async () => {
@@ -125,11 +134,11 @@ test("offline vector fetch: failure yields no partial bundle, no retry", async (
     calls.push(url);
     if (url.includes("/styles/")) {
       return { ok: false, status: 404, url,
-        arrayBuffer: async () => new ArrayBuffer(0) };
+        body: bodyOf(new Uint8Array(0)) };
     }
     const bytes = new TextEncoder().encode("x");
     return { ok: true, status: 200, url,
-      arrayBuffer: async () => bytes.buffer };
+      body: bodyOf(bytes) };
   };
   const result = await fetchWith({ fetchImpl });
   assert.equal(result.fetched, false);
@@ -161,10 +170,94 @@ test("offline vector fetch: byte cap and concurrency cap hold", async () => {
     active -= 1;
     const bytes = new TextEncoder().encode(`bytes:${url}`);
     return { ok: true, status: 200, url,
-      arrayBuffer: async () => bytes.buffer };
+      body: bodyOf(bytes) };
   };
   const result = await fetchWith({ fetchImpl: slowFetch });
   assert.equal(result.fetched, true);
   assert.ok(peak <= 4);
   assert.equal(result.session.maxConcurrency, peak);
+});
+
+test("offline vector fetch: exact manifest and confirmation share one canonical snapshot", async () => {
+  const other = planOfflineMapTiles({ lat: 35.44371, lon: 139.638,
+    radiusMeters: 1000, minZoom: 12, maxZoom: 13 });
+  assert.equal(other.tileCount, plan.tileCount);
+  let reads = 0, current;
+  const proxy = new Proxy({}, {
+    ownKeys() { current = reads++ === 0 ? plan : other; return Reflect.ownKeys(current); },
+    getOwnPropertyDescriptor(_, k) {
+      const d = Object.getOwnPropertyDescriptor(current, k);
+      return d && { ...d, configurable: true };
+    },
+  });
+  const calls = [];
+  assert.equal((await fetchWith({ plan: proxy, fetchImpl: okFetch(calls) })).fetched, true);
+  assert.equal(reads, 1);
+  assert.equal(calls.length, resources.length);
+  for (const list of [
+    [...resources],
+    resources.map(r => r.kind === "glyph" ? { ...r, url: resources.find(r => r.kind === "tile").url } : r),
+  ]) {
+    const rejectedCalls = [];
+    const result = await fetchWith({ resources: list, fetchImpl: okFetch(rejectedCalls) });
+    assert.equal(result.reason, "invalid-resources");
+    assert.equal(rejectedCalls.length, 0);
+  }
+  const notApproved = await fetchWith({ syntheticOnly: false, fetchImpl: okFetch([]) });
+  assert.equal(notApproved.reason, "real-acquisition-unapproved");
+});
+
+test("offline vector fetch: no buffered fallback, exact response URL, shared cap and abort", async () => {
+  let fallback = 0;
+  const noStream = await fetchWith({ fetchImpl: async url => ({
+    ok: true, status: 200, url, arrayBuffer() { fallback++; return new ArrayBuffer(1); },
+  }) });
+  assert.equal(noStream.fetched, false);
+  assert.equal(fallback, 0);
+  const wrong = await fetchWith({ fetchImpl: async url => ({
+    ok: true, status: 200, url: resources.find(r => r.kind === "tile").url,
+    body: bodyOf(new Uint8Array([1])),
+  }) });
+  assert.equal(wrong.reason, "fetch-failed");
+  const signals = [], cancelCalls = [];
+  let index = 0;
+  const capped = await fetchWith({ maxTotalBytes: 3, fetchImpl: async (url, init) => {
+    const i = index++;
+    signals.push(init.signal);
+    let reads = 0;
+    return { ok: true, status: 200, url, body: { getReader() {
+      return {
+        read: async () => ++reads === 1
+          ? { done: false, value: new Uint8Array([1, 2]) }
+          : new Promise(() => {}),
+        cancel: async () => { cancelCalls.push(i); },
+        releaseLock() {},
+      };
+    } } };
+  } });
+  assert.equal(capped.reason, "byte-cap-exceeded");
+  assert.equal(capped.blobs.length, 0);
+  assert.ok(signals.length <= 4 && signals.every(s => s.aborted));
+  assert.equal(new Set(cancelCalls).size, signals.length);
+});
+
+test("offline vector fetch: timeout aborts stalled transport and ignores late resolution", async () => {
+  const signals = [], pending = [];
+  let cancelled = 0;
+  const result = await fetchWith({ timeoutMs: 20, fetchImpl: (url, init) => {
+    signals.push(init.signal);
+    return new Promise(resolve => pending.push(() => resolve({ ok: true, status: 200, url,
+      body: { getReader: () => ({ cancel: async () => { cancelled++; } }) },
+    })));
+  } });
+  assert.equal(result.reason, "fetch-timeout");
+  assert.equal(result.blobs.length, 0);
+  assert.equal(signals.length, 4);
+  assert.ok(signals.every(s => s.aborted));
+  const before = JSON.stringify(result);
+  pending.forEach(resolve => resolve());
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(cancelled, 4);
+  assert.equal(JSON.stringify(result), before);
 });

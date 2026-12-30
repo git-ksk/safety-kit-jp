@@ -10,6 +10,7 @@ const destination = { provider: "OpenFreeMap", sends: "tile-coordinates" };
 const confirmation = {
   radiusMeters: 1000, tileCount: plan.tileCount,
   estimatedBytes: 1_000_000, provider: "OpenFreeMap",
+  planKey: JSON.stringify(plan),
 };
 const describe = (extra = {}) => describeOfflineVectorSaveConfirmation({
   plan, estimatedBytes: 1_000_000, destination, confirmation, ...extra,
@@ -66,4 +67,16 @@ test("offline vector confirm: missing pieces never become candidates", () => {
   assert.equal(broken.saveCandidate, false);
   assert.equal(broken.reason, "invalid-plan");
   assert.equal(broken.summary, null);
+});
+
+test("offline vector confirm: same radius and tile count cannot authorize another center", () => {
+  const shifted = planOfflineMapTiles({
+    lat: 35.44371, lon: 139.638, radiusMeters: 1000, minZoom: 12, maxZoom: 13,
+  });
+  assert.equal(shifted.tileCount, plan.tileCount);
+  assert.equal(describe({ plan: shifted }).reason, "confirmation-mismatch");
+  const absent = { ...confirmation }; delete absent.planKey;
+  assert.equal(describe({ confirmation: absent }).saveCandidate, false);
+  assert.equal(describe().canonicalPlan.center.lat, plan.center.lat);
+  assert.ok(Object.isFrozen(describe().canonicalPlan.tiles));
 });

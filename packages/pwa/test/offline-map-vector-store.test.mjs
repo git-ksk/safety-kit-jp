@@ -1384,7 +1384,7 @@ test("offline vector render: synthetic adapter consumes local plan only", async 
   });
   assert.equal(result.consumed, true);
   assert.equal(result.renderingVerified, false);
-  assert.equal(result.networkRequests, 0);
+  assert.equal(result.networkRequests, null);
   assert.equal(networkRequests, 0);
   assert.equal(result.referencedKeys.length,
     verdict.renderPlan.resourceCount);
@@ -1421,7 +1421,7 @@ test("offline vector render: synthetic adapter consumes local plan only", async 
   });
   assert.equal(greedy.consumed, false);
   assert.equal(greedy.reason, "renderer-adapter-failed");
-  assert.equal(greedy.networkRequests, 0);
+  assert.equal(greedy.networkRequests, null);
 
   const networkPlan = await consumeOfflineVectorRenderPlan({
     renderPlan: { ...verdict.renderPlan, networkRequired: true },
@@ -1429,4 +1429,43 @@ test("offline vector render: synthetic adapter consumes local plan only", async 
   });
   assert.equal(networkPlan.consumed, false);
   assert.equal(networkPlan.reason, "network-required-plan");
+});
+
+test("offline vector render: no fabricated plan or caught forbidden resolver can pass", async () => {
+  const data = fixture(), store = fakeStore();
+  await save(store, data);
+  const { renderPlan } = await describeDisplay(store, data);
+  let touched = false;
+  const adapter = { renderLocal() { touched = true; } };
+  for (const candidate of [
+    { ...renderPlan },
+    { ...renderPlan, styleKey: "style:data:text/plain" },
+    { ...renderPlan, glyphKeys: ["glyph:/absolute/0-255"] },
+  ]) {
+    assert.equal((await consumeOfflineVectorRenderPlan({ renderPlan: candidate, adapter })).consumed, false);
+    assert.equal(touched, false);
+  }
+  const caught = await consumeOfflineVectorRenderPlan({ renderPlan, adapter: {
+    renderLocal(p, resolveLocal) {
+      try { resolveLocal("https://example.invalid/outside"); } catch {}
+      resolveLocal(p.styleKey);
+    },
+  } });
+  assert.equal(caught.consumed, false);
+  assert.equal(caught.networkRequests, null);
+  const excess = await consumeOfflineVectorRenderPlan({ renderPlan, adapter: {
+    renderLocal(p, resolveLocal) {
+      try { for (let i = 0; i < 8193; i++) resolveLocal(p.styleKey); } catch {}
+    },
+  } });
+  assert.equal(excess.consumed, false);
+  let late;
+  const timed = await consumeOfflineVectorRenderPlan({ renderPlan, operationTimeoutMs: 20, adapter: {
+    renderLocal(p, resolveLocal) {
+      late = () => resolveLocal(p.styleKey);
+      return new Promise(() => {});
+    },
+  } });
+  assert.equal(timed.consumed, false);
+  assert.throws(late, /refused/);
 });

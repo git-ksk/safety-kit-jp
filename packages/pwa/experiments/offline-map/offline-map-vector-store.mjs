@@ -35,6 +35,7 @@ import { verifyOfflineVectorBundle } from "./offline-map-vector-bundle.mjs";
 import { describeOfflineVectorBundleState } from "./offline-map-vector-state.mjs";
 import { OFFLINE_VECTOR_LIMITS, verifyOfflineVectorLedger } from "./offline-map-vector-ledger.mjs";
 import { readPlainRecord, rederiveOfflineMapPlan } from "./offline-map-plan.mjs";
+import { localResourceKey } from "./offline-map-vector-render-keys.mjs";
 
 export const OFFLINE_VECTOR_STORE_LIMITS = Object.freeze({
   defaultOperationTimeoutMs: 5000,
@@ -691,26 +692,26 @@ export async function describeOfflineVectorStoredShelterPins(options) {
 }
 
 
-const LOCAL_RESOURCE_ID = /^(?!\/)(?!.*:\/\/)(?!.*\\)[^\u0000-\u001f\u007f]+$/;
-
+// Only plans derived from the verified inventory may reach the synthetic
+// renderer. This receipt is in-process, not durable/storage authority.
+const renderPlans = new WeakSet();
+export function isVerifiedStoredRenderPlan(plan) { return renderPlans.has(plan); }
 
 function buildRenderPlan(expectation, totalBytes) {
   const groups = { tile: [], style: [], sprite: [], glyph: [] };
   for (const entry of expectation.entries) {
-    if (!Object.hasOwn(groups, entry.kind) ||
-        !LOCAL_RESOURCE_ID.test(entry.id)) {
+    const key = localResourceKey(entry.kind, entry.id);
+    if (!Object.hasOwn(groups, entry.kind) || key === null) {
       return { renderPlan: null, reason: "non-local-resource-reference" };
     }
-    groups[entry.kind].push(`${entry.kind}:${entry.id}`);
+    groups[entry.kind].push(key);
   }
   if (groups.style.length !== 1 || groups.sprite.length < 1 ||
       groups.glyph.length < 1 ||
       groups.tile.length !== expectation.plan.tileCount) {
     return { renderPlan: null, reason: "incomplete-render-resources" };
   }
-  return {
-    reason: null,
-    renderPlan: Object.freeze({
+  const renderPlan = Object.freeze({
       networkRequired: false,
       attribution:
         "© OpenFreeMap © OpenMapTiles © OpenStreetMap contributors",
@@ -723,8 +724,9 @@ function buildRenderPlan(expectation, totalBytes) {
       tileKeys: Object.freeze(groups.tile),
       resourceCount: expectation.entries.length,
       totalBytes,
-    }),
-  };
+  });
+  renderPlans.add(renderPlan);
+  return { reason: null, renderPlan };
 }
 
 /**

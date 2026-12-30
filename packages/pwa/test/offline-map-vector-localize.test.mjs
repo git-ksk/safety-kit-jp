@@ -128,3 +128,31 @@ test("offline vector localize: incomplete sets build nothing", async () => {
   assert.equal(mismatchResult.reason, "invalid-bundle");
   assert.equal(mismatchResult.blobs.length, 0);
 });
+
+test("offline vector localize: every source digest must match before rewriting", async () => {
+  for (const kind of ["style", "sprite", "glyph", "tile"]) {
+    const input = bundle();
+    input.entries.find(e => e.kind === kind).sha256 = "0".repeat(64);
+    const result = await localizeOfflineVectorBundle(input);
+    assert.equal(result.reason, "digest-mismatch");
+    assert.deepEqual(result.blobs, []);
+  }
+  const wrong = bundle({ sprite: host + "/other/ofm" });
+  assert.equal((await localizeOfflineVectorBundle(wrong)).localized, false);
+});
+
+test("offline vector localize: async digest never revisits caller ledger or bytes", async () => {
+  const input = bundle();
+  const expected = await localizeOfflineVectorBundle(bundle());
+  const pending = localizeOfflineVectorBundle(input);
+  for (const entry of input.entries) entry.sha256 = "0".repeat(64);
+  for (const blob of input.blobs) blob.bytes.fill(0);
+  input.entries.length = input.blobs.length = 0;
+  const result = await pending;
+  assert.equal(result.localized, true);
+  assert.deepEqual(result.entries, expected.entries);
+  assert.deepEqual(result.blobs, expected.blobs);
+  const malformed = bundle();
+  malformed.blobs.extra = true;
+  assert.equal((await localizeOfflineVectorBundle(malformed)).localized, false);
+});

@@ -15,7 +15,7 @@
  * reason while still returning the display summary (area,
  * estimate, destination) a confirmation screen needs, so
  * the user is never asked to approve an undisclosed save.
- * A confirmation for a different radius, estimate, or
+ * A confirmation for a different center, ordered tiles, zoom, radius, estimate, or
  * destination does not carry over. The estimate is a
  * display figure only; actual bytes stay capped during
  * saving. Real acquisition, storage acceptance, and
@@ -37,6 +37,9 @@ const summaryOf = (plan, estimatedBytes) => Object.freeze({
   minZoom: plan.minZoom,
   maxZoom: plan.maxZoom,
   tileCount: plan.tileCount,
+  // Exact canonical identity for local confirmation only. Never sent to
+  // the provider; includes center, zooms, bounds and every ordered tile.
+  planKey: JSON.stringify(plan),
   bounds: Object.freeze({ ...plan.bounds }),
   estimatedBytes,
   destination: OFFLINE_VECTOR_CONFIRM_LIMITS.provider,
@@ -45,7 +48,8 @@ const summaryOf = (plan, estimatedBytes) => Object.freeze({
     "© OpenFreeMap © OpenMapTiles © OpenStreetMap contributors",
 });
 
-const verdict = (saveCandidate, reason, summary) => Object.freeze({
+const verdict = (saveCandidate, reason, summary, canonicalPlan = null) => Object.freeze({
+  canonicalPlan,
   saveCandidate,
   reason,
   summary,
@@ -72,7 +76,9 @@ export function describeOfflineVectorSaveConfirmation(options) {
       summaryOf(canonical, null));
   }
   const summary = summaryOf(canonical, estimatedBytes);
-  const dest = readPlainRecord(destination, ["provider", "sends"]);
+  let dest;
+  try { dest = readPlainRecord(destination, ["provider", "sends"]); }
+  catch { return verdict(false, "unknown-destination", summary); }
   if (!dest ||
       dest.provider !== OFFLINE_VECTOR_CONFIRM_LIMITS.provider ||
       dest.sends !== OFFLINE_VECTOR_CONFIRM_LIMITS.sends) {
@@ -81,14 +87,17 @@ export function describeOfflineVectorSaveConfirmation(options) {
   if (confirmation === undefined || confirmation === null) {
     return verdict(false, "not-confirmed", summary);
   }
-  const bound = readPlainRecord(confirmation,
-    ["radiusMeters", "tileCount", "estimatedBytes", "provider"]);
+  let bound;
+  try { bound = readPlainRecord(confirmation,
+    ["radiusMeters", "tileCount", "estimatedBytes", "provider", "planKey"]); }
+  catch { return verdict(false, "confirmation-mismatch", summary); }
   if (!bound ||
+      bound.planKey !== summary.planKey ||
       bound.radiusMeters !== canonical.radiusMeters ||
       bound.tileCount !== canonical.tileCount ||
       bound.estimatedBytes !== estimatedBytes ||
       bound.provider !== OFFLINE_VECTOR_CONFIRM_LIMITS.provider) {
     return verdict(false, "confirmation-mismatch", summary);
   }
-  return verdict(true, null, summary);
+  return verdict(true, null, summary, canonical);
 }
