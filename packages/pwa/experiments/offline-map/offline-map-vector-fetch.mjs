@@ -109,6 +109,7 @@ export async function fetchOfflineVectorResources(options) {
     plan, estimatedBytes, destination, confirmation,
     resources, fetchImpl, maxTotalBytes, syntheticOnly = false,
     timeoutMs = OFFLINE_VECTOR_FETCH_LIMITS.maxTimeoutMs,
+    maxChunks = OFFLINE_VECTOR_FETCH_LIMITS.maxChunks,
   } = options ?? {};
   const gate = describeOfflineVectorSaveConfirmation({
     plan, estimatedBytes, destination, confirmation,
@@ -131,6 +132,10 @@ export async function fetchOfflineVectorResources(options) {
   }
   if (typeof fetchImpl !== "function") {
     return result({ reason: "invalid-fetch" });
+  }
+  if (!Number.isSafeInteger(maxChunks) || maxChunks < 1 ||
+      maxChunks > OFFLINE_VECTOR_FETCH_LIMITS.maxChunks) {
+    return result({ reason: "invalid-chunk-cap" });
   }
   const canonical = gate.canonicalPlan;
   if (!isBuiltOfflineVectorResourceList(canonical, resources)) {
@@ -191,7 +196,7 @@ export async function fetchOfflineVectorResources(options) {
           return;
         }
         if (!response || response.ok !== true || response.status !== 200 ||
-            response.url !== resource.url || typeof response.body?.getReader !== "function") {
+            response.redirected === true || response.url !== resource.url || typeof response.body?.getReader !== "function") {
           fail("fetch-failed");
           if (response?.body?.getReader) cancel(response.body.getReader());
           return;
@@ -216,7 +221,7 @@ export async function fetchOfflineVectorResources(options) {
           if (session.receivedBytes > byteCap) {
             fail("byte-cap-exceeded"); return;
           }
-          if (++chunkCount > OFFLINE_VECTOR_FETCH_LIMITS.maxChunks) {
+          if (++chunkCount > maxChunks) {
             fail("chunk-cap-exceeded"); return;
           }
           const copy = new Uint8Array(bytes);

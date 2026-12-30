@@ -141,8 +141,17 @@ async function sha256Hex(bytes) {
 // differently escaped spellings). Walk the complete JSON grammar with
 // bounded depth/value count before parsing; decode each string key using
 // the native JSON parser, not a regex approximation of escapes.
-function parseJsonBytes(bytes) {
+export function parseOfflineVectorFixtureJson(bytes) {
   try {
+    const typed = Object.getPrototypeOf(Uint8Array.prototype);
+    const name = Object.getOwnPropertyDescriptor(typed, Symbol.toStringTag).get;
+    const length = Object.getOwnPropertyDescriptor(typed, "byteLength").get;
+    const buffer = Object.getOwnPropertyDescriptor(typed, "buffer").get;
+    const abLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "byteLength").get;
+    if (name.call(bytes) !== "Uint8Array") return null;
+    abLength.call(buffer.call(bytes));
+    const size = length.call(bytes);
+    if (size < 1 || size > MAX_STYLE_BYTES) return null;
     const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     let at = 0, nodes = 0;
     const whitespace = () => {
@@ -201,6 +210,34 @@ function parseJsonBytes(bytes) {
   } catch {
     return null;
   }
+}
+
+/** Decode only the finite reviewed synthetic provider-style subset. */
+export function parseOfflineVectorFixtureStyle(bytes) {
+  const style = parseOfflineVectorFixtureJson(bytes);
+  if (!isPlainObject(style) || style.version !== 8 ||
+      !isPlainObject(style.sources) ||
+      Object.keys(style.sources).length !== 1 ||
+      !Array.isArray(style.layers) ||
+      style.layers.length < 1 || style.layers.length > 512) {
+    return { style: null, reason: "invalid-style" };
+  }
+  const source = style.sources.openmaptiles;
+  if (!isPlainObject(source) || source.type !== "vector" ||
+      source.url !== OFM_FIXTURE.sourceUrl ||
+      style.sprite !== OFM_FIXTURE.spriteBase ||
+      style.glyphs !== OFM_FIXTURE.glyphBase + "/{fontstack}/{range}.pbf") {
+    return { style: null, reason: "invalid-style" };
+  }
+  const { sprite, glyphs, sources, ...rest } = style;
+  if (hasExternalString(rest) ||
+      hasExternalString(Object.fromEntries(
+        Object.entries(source).filter(([key]) => key !== "url")))) {
+    return { style: null, reason: "external-reference" };
+  }
+  if (!supportedStyle(style, source)) return { style: null, reason: "invalid-style" };
+
+  return { style, reason: null };
 }
 
 /**
@@ -310,28 +347,11 @@ export async function localizeOfflineVectorBundle(options) {
   if (styleBlob.bytes.length > MAX_STYLE_BYTES) {
     return result({ reason: "style-too-large" });
   }
-  const style = parseJsonBytes(styleBlob.bytes);
-  if (!isPlainObject(style) || style.version !== 8 ||
-      !isPlainObject(style.sources) ||
-      Object.keys(style.sources).length !== 1 ||
-      !Array.isArray(style.layers) ||
-      style.layers.length < 1 || style.layers.length > 512) {
-    return result({ reason: "invalid-style" });
-  }
+  const parsed = parseOfflineVectorFixtureStyle(styleBlob.bytes);
+  if (!parsed.style) return result({ reason: parsed.reason });
+  const style = parsed.style;
   const source = style.sources.openmaptiles;
-  if (!isPlainObject(source) || source.type !== "vector" ||
-      source.url !== OFM_FIXTURE.sourceUrl ||
-      style.sprite !== OFM_FIXTURE.spriteBase ||
-      style.glyphs !== OFM_FIXTURE.glyphBase + "/{fontstack}/{range}.pbf") {
-    return result({ reason: "invalid-style" });
-  }
   const { sprite, glyphs, sources, ...rest } = style;
-  if (hasExternalString(rest) ||
-      hasExternalString(Object.fromEntries(
-        Object.entries(source).filter(([key]) => key !== "url")))) {
-    return result({ reason: "external-reference" });
-  }
-  if (!supportedStyle(style, source)) return result({ reason: "invalid-style" });
 
   const localSource = {
     type: "vector",
@@ -359,7 +379,7 @@ export async function localizeOfflineVectorBundle(options) {
     const id = `${spriteBase}${suffix}`;
     const indexBytes = blobByKey.get(`sprite:${id}`).bytes;
     if (indexBytes.length > 1_000_000) return result({ reason: "invalid-sprite-index" });
-    const index = parseJsonBytes(indexBytes);
+    const index = parseOfflineVectorFixtureJson(indexBytes);
     if (!isPlainObject(index) || Object.keys(index).length < 1) {
       return result({ reason: "invalid-sprite-index" });
     }

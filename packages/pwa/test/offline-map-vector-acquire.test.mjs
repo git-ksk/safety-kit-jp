@@ -1,0 +1,289 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { planOfflineMapTiles } from
+  "../experiments/offline-map/offline-map-plan.mjs";
+import { acquireOfflineVectorBundle } from
+  "../experiments/offline-map/offline-map-vector-acquire.mjs";
+
+const host = "https://tiles.openfreemap.org";
+const encoder = new TextEncoder();
+const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+
+const plan = planOfflineMapTiles({
+  lat: 35.4437, lon: 139.638, radiusMeters: 1000,
+  minZoom: 12, maxZoom: 13,
+});
+const destination = { provider: "OpenFreeMap", sends: "tile-coordinates" };
+const confirmation = {
+  radiusMeters: 1000, tileCount: plan.tileCount,
+  estimatedBytes: 1_000_000, provider: "OpenFreeMap", planKey: JSON.stringify(plan),
+};
+
+const providerStyle = (extra = {}) => ({
+  version: 8,
+  name: "Liberty",
+  sources: {
+    openmaptiles: { type: "vector", url: `${host}/planet`, maxzoom: 14 },
+  },
+  sprite: `${host}/sprites/ofm_f384/ofm`,
+  glyphs: `${host}/fonts/{fontstack}/{range}.pbf`,
+  layers: [
+    { id: "background", type: "background" },
+    { id: "place", type: "symbol", source: "openmaptiles",
+      layout: { "text-field": "{name:ja}",
+        "text-font": ["Noto Sans Regular"], "icon-image": "park" } },
+  ],
+  ...extra,
+});
+const tilejson = {
+  tilejson: "3.0.0",
+  tiles: [`${host}/planet/20261227_080001_pt/{z}/{x}/{y}.pbf`],
+  attribution: "© OpenMapTiles Data from OpenStreetMap",
+  minzoom: 0, maxzoom: 14,
+};
+
+// Injected provider: serves style, TileJSON, sprite, glyph
+// and tile bytes by URL shape; never touches the network.
+function providerFetch(calls, overrides = {}) {
+  const styleBytes = encoder.encode(
+    JSON.stringify(overrides.style ?? providerStyle(), null, 2));
+  let styleRequests = 0;
+  return async (url, init) => {
+    calls.push({ url, init });
+    const respond = bytes => ({
+      ok: true, status: 200, url,
+      body: new ReadableStream({ start(c) { c.enqueue(bytes); c.close(); } }),
+    });
+    if (url === `${host}/styles/liberty`) {
+      styleRequests += 1;
+      if (overrides.changedStyle && styleRequests > 1) {
+        return respond(encoder.encode(JSON.stringify(
+          providerStyle({ name: "Changed" }), null, 2)));
+      }
+      return respond(styleBytes);
+    }
+    if (url === `${host}/planet`) {
+      return respond(encoder.encode(JSON.stringify(
+        overrides.tilejson ?? tilejson)));
+    }
+    if (url.endsWith("/ofm.json") || url.endsWith("/ofm@2x.json")) {
+      return respond(encoder.encode(
+        JSON.stringify({ park: { width: 24, height: 24, x: 0, y: 0,
+          pixelRatio: 1 } }, null, 2)));
+    }
+    if (overrides.failTile && /\/\d+\/\d+\/\d+\.pbf$/.test(url) &&
+        url.includes("/planet/")) {
+      return { ok: false, status: 404, url,
+        body: null };
+    }
+    return respond(encoder.encode(`bytes:${url}`));
+  };
+}
+const acquireWith = (extra = {}) => acquireOfflineVectorBundle({
+  plan, estimatedBytes: 1_000_000, destination, confirmation,
+  fetchImpl: providerFetch([]), syntheticOnly: true, ...extra,
+});
+
+test("offline vector acquire: confirmed plan acquires a verified bundle", async () => {
+  const calls = [];
+  const result = await acquireWith({ fetchImpl: providerFetch(calls) });
+  assert.equal(result.acquired, true, result.reason + " @ " + result.stage);
+  assert.equal(result.reason, null);
+  assert.equal(result.bundleVerified, true);
+  // Style + TileJSON first, then the enumerated resources
+  // (style again, 4 sprite files, 85 glyph blocks, tiles).
+  assert.equal(result.preliminaryRequests, 2);
+  assert.equal(result.resourceRequests, 1 + 4 + 85 + plan.tileCount);
+  assert.equal(calls.length, 2 + result.resourceRequests);
+  assert.equal(calls[0].url, `${host}/styles/liberty`);
+  assert.equal(calls[1].url, `${host}/planet`);
+  assert.ok(calls.every(c => c.url.startsWith(`${host}/`)));
+  assert.ok(calls.every(c => c.init.credentials === "omit" &&
+    c.init.referrerPolicy === "origin" &&
+    c.init.redirect === "error"));
+  assert.deepEqual(result.fontstacks, ["Noto Sans Regular"]);
+  assert.equal(result.sourceMaxZoom, 14);
+  assert.equal(result.session.tileFetchStarts, plan.tileCount);
+  assert.ok(result.session.maxConcurrency >= 1);
+  assert.ok(result.session.maxConcurrency <= 4);
+  // Received bytes count the preliminary documents too, so
+  // they exceed the stored (localized) total.
+  const stored = result.entries.reduce((sum, e) => sum + e.byteCount, 0);
+  assert.equal(result.totalBytes, stored);
+  assert.ok(result.session.receivedBytes > stored);
+  assert.equal(result.entries.length, result.resourceRequests);
+  for (const entry of result.entries) {
+    const blob = result.blobs.find(
+      b => b.kind === entry.kind && b.id === entry.id);
+    assert.equal(entry.byteCount, blob.bytes.length);
+    assert.equal(entry.sha256, sha(blob.bytes));
+  }
+  const ids = result.entries.map(e => `${e.kind}:${e.id}`);
+  assert.ok(ids.includes("sprite:sprite:ofm"));
+  assert.ok(ids.includes(
+    "glyph:glyph:ofm/Noto Sans Regular/12288-12543"));
+  assert.match(result.attribution, /OpenFreeMap/);
+  assert.match(result.attribution, /OpenMapTiles/);
+  assert.match(result.attribution, /OpenStreetMap/);
+  assert.equal(result.inventoryVerified, false);
+  assert.equal(result.renderingVerified, false);
+});
+
+test("offline vector acquire: unconfirmed plan starts no request", async () => {
+  // Counterexample: break only the confirmation; nothing
+  // may be fetched, not even the preliminary style.
+  const calls = [];
+  const result = await acquireWith({
+    confirmation: null, fetchImpl: providerFetch(calls),
+  });
+  assert.equal(result.acquired, false);
+  assert.equal(result.reason, "not-confirmed");
+  assert.equal(result.stage, "confirmation");
+  assert.equal(calls.length, 0);
+  assert.equal(result.entries.length, 0);
+  assert.equal(result.blobs.length, 0);
+});
+
+test("offline vector acquire: plan past source zoom fetches no tile", async () => {
+  const deepPlan = planOfflineMapTiles({
+    lat: 35.4437, lon: 139.638, radiusMeters: 1000,
+    minZoom: 12, maxZoom: 15,
+  });
+  const calls = [];
+  const result = await acquireWith({
+    plan: deepPlan,
+    confirmation: { ...confirmation, tileCount: deepPlan.tileCount, planKey: JSON.stringify(deepPlan) },
+    fetchImpl: providerFetch(calls),
+  });
+  assert.equal(result.acquired, false);
+  assert.equal(result.reason, "plan-zoom-exceeds-source");
+  assert.equal(result.stage, "resources");
+  assert.equal(calls.length, 2);
+  assert.equal(result.session.tileFetchStarts, 0);
+  assert.equal(result.entries.length, 0);
+});
+
+test("offline vector acquire: style changed mid-acquisition fails closed", async () => {
+  // Counterexample: the stored style differs from the style
+  // the resource list was enumerated from.
+  const result = await acquireWith({
+    fetchImpl: providerFetch([], { changedStyle: true }),
+  });
+  assert.equal(result.acquired, false);
+  assert.equal(result.reason, "style-changed");
+  assert.equal(result.stage, "fetch");
+  assert.equal(result.entries.length, 0);
+  assert.equal(result.blobs.length, 0);
+  assert.equal(result.session.tileFetchStarts, plan.tileCount);
+});
+
+test("offline vector acquire: one missing tile acquires nothing", async () => {
+  const result = await acquireWith({
+    fetchImpl: providerFetch([], { failTile: true }),
+  });
+  assert.equal(result.acquired, false);
+  assert.equal(result.reason, "fetch-failed");
+  assert.equal(result.stage, "fetch");
+  assert.equal(result.entries.length, 0);
+  assert.equal(result.blobs.length, 0);
+  assert.ok(result.session.receivedBytes > 0);
+});
+
+test("offline vector acquire: style without Japanese labels never acquires", async () => {
+  // Counterexample: fetching and localization succeed, but
+  // the bundle gate rejects a style with no name:ja layer,
+  // so the result must not report success.
+  const style = providerStyle({
+    layers: [
+      { id: "background", type: "background" },
+      { id: "place", type: "symbol", source: "openmaptiles",
+        layout: { "text-field": ["get", "name"],
+          "text-font": ["Noto Sans Regular"], "icon-image": "park" } },
+    ],
+  });
+  const result = await acquireWith({
+    fetchImpl: providerFetch([], { style }),
+  });
+  assert.equal(result.acquired, false);
+  assert.equal(result.stage, "verify");
+  assert.equal(result.bundleVerified, false);
+  assert.equal(result.entries.length, 0);
+  assert.equal(result.blobs.length, 0);
+});
+
+test("synthetic acquire: denied platform or unapproved fetch never invokes", async () => {
+  const calls = [];
+  assert.equal((await acquireWith({ syntheticOnly: false, fetchImpl: providerFetch(calls) })).reason,
+    "real-acquisition-unapproved");
+  assert.equal(calls.length, 0);
+  assert.equal((await acquireWith({ fetchImpl: globalThis.fetch })).reason, "real-acquisition-unapproved");
+});
+
+test("synthetic acquire: strict preliminary style/TileJSON path and JSON", async () => {
+  for (const style of [providerStyle({ imports: [{ id: "foreign", url: "/outside" }] }),
+    providerStyle({ sources: { openmaptiles: { type: "vector", url: `${host}/fonts/foreign` } } })]) {
+    const calls = [];
+    const r = await acquireWith({ fetchImpl: providerFetch(calls, { style }) });
+    assert.equal(r.acquired, false); assert.equal(r.stage, "style"); assert.equal(calls.length, 1);
+  }
+  let calls = [];
+  const original = providerFetch(calls);
+  const duplicate = await acquireWith({ fetchImpl: async (url, init) => {
+    const r = await original(url, init);
+    if (url.endsWith("/styles/liberty")) {
+      const bytes = encoder.encode('{"version":8,"ver\\u0073ion":8}');
+      return { ...r, body: new ReadableStream({ start(c) { c.enqueue(bytes); c.close(); } }) };
+    }
+    return r;
+  } });
+  assert.equal(duplicate.acquired, false); assert.equal(calls.length, 1);
+  calls = [];
+  const wrong = await acquireWith({ fetchImpl: providerFetch(calls, {
+    tilejson: { ...tilejson, tiles: [`${host}/fonts/{z}/{x}/{y}.pbf`] },
+  }) });
+  assert.equal(wrong.acquired, false); assert.equal(wrong.stage, "tilejson"); assert.equal(calls.length, 2);
+});
+
+test("synthetic acquire: preliminary stream cap and timeout abort without arrayBuffer", async () => {
+  let signal, canceled = 0, started = 0;
+  const r = await acquireWith({ maxTotalBytes: 4, fetchImpl: async (url, init) => {
+    signal = init.signal; started++;
+    return { ok: true, status: 200, url,
+      arrayBuffer() { assert.fail("unbounded arrayBuffer"); },
+      body: { getReader: () => ({ async read() { return { done: false, value: new Uint8Array(5) }; },
+        cancel() { canceled++; }, releaseLock() {} }) } };
+  } });
+  assert.equal(r.reason, "byte-cap-exceeded"); assert.equal(r.stage, "style");
+  assert.equal(r.session.receivedBytes, 5); assert.equal(started, 1); assert.equal(canceled, 1); assert.equal(signal.aborted, true);
+  // A deferred preliminary body must not start TileJSON or resource fetches.
+  started = 0; canceled = 0;
+  const timed = await acquireWith({ timeoutMs: 20, fetchImpl: async (url, init) => {
+    started++; signal = init.signal;
+    return { ok: true, status: 200, url, body: { getReader: () => ({
+      read() { return new Promise(() => {}); }, cancel() { canceled++; }, releaseLock() {},
+    }) } };
+  } });
+  assert.equal(timed.reason, "fetch-timeout"); assert.equal(started, 1); assert.equal(canceled, 1); assert.equal(signal.aborted, true);
+});
+
+test("synthetic acquire: caller plan/confirmation mutation cannot change approved tile enumeration", async () => {
+  const mutable = structuredClone(plan), approval = { ...confirmation };
+  const another = planOfflineMapTiles({ lat: 34, lon: 135, radiusMeters: 1000, minZoom: 12, maxZoom: 13 });
+  const calls = [], mock = providerFetch(calls);
+  const r = await acquireWith({ plan: mutable, confirmation: approval, fetchImpl: async (url, init) => {
+    Object.assign(mutable, structuredClone(another)); approval.planKey = JSON.stringify(another);
+    return mock(url, init);
+  } });
+  assert.equal(r.acquired, true, r.reason);
+  assert.deepEqual(r.entries.filter(e => e.kind === "tile").map(e => e.id).sort(),
+    plan.tiles.map(t => `${t.z}/${t.x}/${t.y}`).sort());
+});
+
+test("synthetic acquire: preliminary documents consume the aggregate body budget", async () => {
+  const calls = [], cap = encoder.encode(JSON.stringify(providerStyle(), null, 2)).length +
+    encoder.encode(JSON.stringify(tilejson)).length;
+  const r = await acquireWith({ maxTotalBytes: cap, fetchImpl: providerFetch(calls) });
+  assert.equal(r.reason, "byte-cap-exceeded"); assert.equal(r.stage, "fetch");
+  assert.equal(r.session.receivedBytes, cap); assert.equal(calls.length, 2);
+});
