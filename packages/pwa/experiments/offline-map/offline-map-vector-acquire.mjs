@@ -1,5 +1,6 @@
 /** Synthetic acquire flow, not shipped. Only an explicitly injected test
- * transport is accepted; real provider acquisition remains unapproved.
+ * transport is accepted. The separate test-only acquisition approval does
+ * not enable live requests, real storage, or publication in this experiment.
  * One canonical confirmation snapshot and fixed fixture URLs govern every
  * request. Preliminary style/TileJSON and manifest resources share one
  * body-byte/chunk/deadline budget. Received bytes are observed mock body
@@ -90,63 +91,6 @@ async function fetchDocument(fetchImpl, url, documentCap, counter, cap, deadline
   finally { clearTimeout(timer); }
 }
 
-// The provider document observed 2026-12-30 also carries bounds, center,
-// name, description, version and vector_layers, and its attribution is
-// HTML naming all three parties. Accept that reviewed shape with bounded
-// types; unknown keys still fail closed so a provider revision is
-// re-reviewed. Attribution HTML is only checked for the party names and
-// never rendered or returned; results carry the constant attribution.
-function validTileJson(doc) {
-  const keys = new Set(["tilejson", "tiles", "attribution", "minzoom",
-    "maxzoom", "bounds", "center", "name", "description", "version",
-    "vector_layers"]);
-  const text = (v, max) => typeof v === "string" && v.length >= 1 &&
-    v.length <= max && !/[\u0000-\u001f\u007f]/.test(v);
-  const zoom = v => Number.isInteger(v) && v >= 0 &&
-    v <= OFM_FIXTURE.sourceMaxZoom;
-  const bounds = doc?.bounds;
-  const center = doc?.center;
-  const layers = doc?.vector_layers;
-  return doc !== null && typeof doc === "object" && !Array.isArray(doc) &&
-    Object.keys(doc).every(k => keys.has(k)) &&
-    (doc.tilejson === undefined || doc.tilejson === "3.0.0") &&
-    (doc.minzoom === undefined || doc.minzoom === 0) &&
-    doc.maxzoom === OFM_FIXTURE.sourceMaxZoom &&
-    Array.isArray(doc.tiles) && doc.tiles.length === 1 &&
-    doc.tiles[0] === OFM_FIXTURE.tileBase + "/{z}/{x}/{y}.pbf" &&
-    text(doc.attribution, 4096) &&
-    doc.attribution.includes("OpenMapTiles") &&
-    doc.attribution.includes("OpenStreetMap") &&
-    (bounds === undefined || (Array.isArray(bounds) && bounds.length === 4 &&
-      bounds.every(v => typeof v === "number" && Number.isFinite(v)) &&
-      bounds[0] >= -180 && bounds[0] < bounds[2] && bounds[2] <= 180 &&
-      bounds[1] >= -90 && bounds[1] < bounds[3] && bounds[3] <= 90)) &&
-    (center === undefined || (Array.isArray(center) && center.length === 3 &&
-      center.every(v => typeof v === "number" && Number.isFinite(v)) &&
-      center[0] >= -180 && center[0] <= 180 &&
-      center[1] >= -90 && center[1] <= 90 && zoom(center[2]))) &&
-    (doc.name === undefined || text(doc.name, 128)) &&
-    (doc.description === undefined || text(doc.description, 1024)) &&
-    (doc.version === undefined || text(doc.version, 32)) &&
-    (layers === undefined || (Array.isArray(layers) &&
-      layers.length >= 1 && layers.length <= 64 &&
-      layers.every(layer => layer !== null && typeof layer === "object" &&
-        !Array.isArray(layer) &&
-        Object.keys(layer).every(k =>
-          ["id", "fields", "minzoom", "maxzoom", "description"].includes(k)) &&
-        text(layer.id, 64) && !/[\\/]/.test(layer.id) &&
-        (layer.minzoom === undefined || zoom(layer.minzoom)) &&
-        (layer.maxzoom === undefined || zoom(layer.maxzoom)) &&
-        (layer.minzoom === undefined || layer.maxzoom === undefined ||
-          layer.minzoom <= layer.maxzoom) &&
-        (layer.description === undefined || text(layer.description, 1024)) &&
-        (layer.fields === undefined || (layer.fields !== null &&
-          typeof layer.fields === "object" && !Array.isArray(layer.fields) &&
-          Object.keys(layer.fields).length <= 512 &&
-          Object.entries(layer.fields).every(([k, v]) =>
-            text(k, 64) && text(v, 64)))))));
-}
-
 // Local digest/verification is not a browser network operation. Stop
 // accepting its result at the same deadline; it may still settle privately.
 async function beforeDeadline(operation, deadline) {
@@ -195,9 +139,11 @@ export async function acquireOfflineVectorBundle(options) {
   const tileDoc = await fetchDocument(fetchImpl, OFM_FIXTURE.sourceUrl, MAX_TILEJSON_BYTES, counter, cap, deadline);
   if (!tileDoc.bytes) return fail(tileDoc.reason, "tilejson");
   const tilejson = parseOfflineVectorFixtureJson(tileDoc.bytes);
-  if (!validTileJson(tilejson)) return fail("invalid-tilejson", "tilejson");
   const list = buildOfflineVectorResourceList({ plan: canonical, style: parsed.style, tilejson });
-  if (!list.built) return fail(list.reason, "resources", { fontstacks: list.fontstacks, sourceMaxZoom: list.sourceMaxZoom });
+  if (!list.built) {
+    if (list.reason === "invalid-tilejson") return fail(list.reason, "tilejson");
+    return fail(list.reason, "resources", { fontstacks: list.fontstacks, sourceMaxZoom: list.sourceMaxZoom });
+  }
   const remaining = Math.floor(deadline - performance.now());
   if (remaining < 1) return fail("fetch-timeout", "fetch");
   if (counter.receivedBytes >= cap) return fail("byte-cap-exceeded", "fetch");

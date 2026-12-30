@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { localizeOfflineVectorBundle } from
+import { localizeOfflineVectorBundle, parseOfflineVectorFixtureStyle } from
   "../experiments/offline-map/offline-map-vector-localize.mjs";
 
 const host = "https://tiles.openfreemap.org";
@@ -234,6 +234,8 @@ test("offline vector localize: reviewed raster pair is dropped", async () => {
   assert.ok(stored.layers.every(layer => layer.type !== "raster"));
   assert.ok(!JSON.stringify(stored).includes("ne2_shaded"));
   assert.ok(!JSON.stringify(stored).includes("natural_earth"));
+  assert.deepEqual(stored.layers.find(layer => layer.id === "place").layout["text-field"],
+    rasterPair.layers[2].layout["text-field"]);
 });
 
 test("offline vector localize: raster deviations fail closed", async () => {
@@ -263,5 +265,61 @@ test("offline vector localize: raster deviations fail closed", async () => {
     assert.equal(result.localized, false);
     assert.equal(result.entries.length, 0);
     assert.equal(result.blobs.length, 0);
+  }
+});
+
+test("offline vector localize: Liberty fixture paint and exact text-field expressions", async () => {
+  const raster = { ...rasterPair.layers[1], paint: {
+    "raster-opacity": ["interpolate", ["exponential", 1.5], ["zoom"], 0, 0.6, 6, 0.1],
+  } };
+  for (const separator of [" ", "\n"]) {
+    const label = ["case", ["has", "name:nonlatin"],
+      ["concat", ["get", "name:latin"], separator, ["get", "name:nonlatin"]],
+      ["coalesce", ["get", "name_en"], ["get", "name"]]];
+    const place = { ...rasterPair.layers[2], layout: {
+      ...rasterPair.layers[2].layout, "text-field": label } };
+    const result = await localizeOfflineVectorBundle(bundle({
+      ...rasterPair, layers: [rasterPair.layers[0], raster, place],
+    }));
+    assert.equal(result.localized, true, result.reason);
+    const stored = JSON.parse(new TextDecoder().decode(result.blobs.find(b => b.kind === "style").bytes));
+    assert.deepEqual(stored.layers.map(layer => layer.id), ["background", "place"]);
+    assert.deepEqual(stored.layers[1].layout["text-field"], label);
+  }
+});
+
+test("offline vector localize: exceptions do not apply outside the reviewed layer and expressions", async () => {
+  const [background, raster, place] = rasterPair.layers;
+  const layers = (...rest) => ({ ...rasterPair, layers: [background, ...rest] });
+  const rasterChange = extra => layers({ ...raster, ...extra }, place);
+  const placeChange = extra => layers(raster, { ...place, ...extra });
+  const layoutChange = extra => placeChange({ layout: { ...place.layout, ...extra } });
+  const cases = [
+    [layers(raster, null, place), "invalid-style"],
+    [layers(raster, { ...raster, id: "another" }, place), "invalid-style"],
+    [rasterChange({ id: "place" }), "invalid-style"],
+    [rasterChange({ id: "another" }), "invalid-style"],
+    [rasterChange({ maxzoom: 8 }), "invalid-style"],
+    [rasterChange({ minzoom: 24 }), "invalid-style"],
+    [rasterChange({ paint: { ...raster.paint, "unknown-extension": "https://example.invalid/raster" } }), "invalid-style"],
+    [rasterChange({ paint: { "raster-opacity": ["get", "https://example.invalid/raster"] } }), "invalid-style"],
+    [{ ...rasterPair, name: "name:latin" }, "external-reference"],
+    [placeChange({ id: "\n" }), "external-reference"],
+    [placeChange({ filter: ["get", "name:latin"] }), "external-reference"],
+    [layoutChange({ "icon-image": "name:latin" }), "external-reference"],
+    [layoutChange({ "icon-image": rasterPair.layers[2].layout["text-field"] }), "external-reference"],
+    [layoutChange({ "text-field": "name:nonlatin" }), "external-reference"],
+    [layoutChange({ "text-field": "\n" }), "external-reference"],
+    [layoutChange({ "text-field": ["concat", ["get", "name:latin"],
+      "\n", ["get", "name:nonlatin"], "https://example.invalid/label"] }), "external-reference"],
+  ];
+  for (const [extra, reason] of cases) {
+    const input = bundle(extra);
+    assert.deepEqual(parseOfflineVectorFixtureStyle(input.blobs[0].bytes), { style: null, reason });
+    const result = await localizeOfflineVectorBundle(input);
+    assert.equal(result.localized, false);
+    assert.equal(result.reason, reason);
+    assert.deepEqual(result.entries, []);
+    assert.deepEqual(result.blobs, []);
   }
 });
