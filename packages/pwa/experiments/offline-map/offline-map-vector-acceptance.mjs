@@ -1,12 +1,15 @@
-/** Synthetic acquire/save/readback acceptance only; not shipped. The same
+/** Acquire/save/readback acceptance; not shipped. The synthetic
+ * route is the default. The real acceptance route (owner-approved
+ * 2026-12-30/31) additionally requires the device-font profile,
+ * the real IndexedDB route and the platform fetch (fixed
+ * User-Agent, CORS rechecked); it never enables publication. The same
  * canonical confirmation plan and an exclusive session are held through
  * all awaits. With an explicitly injected IndexedDB factory (device-font
  * profile only) the save goes through the real IndexedDB adapter and the
  * read-back / offline-render consumption use separate adapter instances
  * over the same factory, under one in-process factory lease; that lease
- * is not a cross-tab lock and proves no browser durability. No real
- * provider fetch, real rendering or publication is authorized here:
- * syntheticOnly and a non-global fetch are still required. Evidence
+ * is not a cross-tab lock and proves no browser durability. Real
+ * rendering or publication is not authorized here. Evidence
  * deliberately omits location/raw identifiers.
  */
 import { describeOfflineVectorSaveConfirmation } from "./offline-map-vector-confirm.mjs";
@@ -40,6 +43,7 @@ function evidenceOf(plan, acquired, confirmed = null, profileId = null) {
     candidateStoredBytes: acquired.totalBytes,
     fontstackCount: acquired.fontstacks.length, sourceMaxZoom: acquired.sourceMaxZoom,
     savedAt: confirmed ? confirmed.savedAt : null, profileId,
+    realAcceptance: acquired.realAcceptance === true,
     attribution: LIMITS.attribution });
 }
 function result(fields) {
@@ -74,11 +78,14 @@ function renderTimeoutValid(value) {
 export async function acquireAndStoreOfflineVectorBundle(options) {
   const { plan, estimatedBytes, destination, confirmation, fetchImpl,
     store, indexedDB, renderAdapter, savedAt, nowMs, maxTotalBytes,
-    syntheticOnly = false, timeoutMs, profileId,
+    syntheticOnly = false, timeoutMs, profileId, realAcceptance = false,
     operationTimeoutMs, renderTimeoutMs } = options ?? {};
   const gate = describeOfflineVectorSaveConfirmation({ plan, estimatedBytes, destination, confirmation });
   if (!gate.saveCandidate) return result({ reason: gate.reason, stage: "confirmation" });
-  if (syntheticOnly !== true || fetchImpl === globalThis.fetch)
+  const real = realAcceptance === true;
+  if (realAcceptance !== undefined && typeof realAcceptance !== "boolean")
+    return result({ reason: "real-acquisition-unapproved", stage: "confirmation" });
+  if (!real && (syntheticOnly !== true || fetchImpl === globalThis.fetch))
     return result({ reason: "real-acquisition-unapproved", stage: "confirmation" });
   const deviceFont = profileId === DEVICE_FONT_PROFILE_ID;
   if (profileId !== undefined && !deviceFont)
@@ -91,6 +98,14 @@ export async function acquireAndStoreOfflineVectorBundle(options) {
     return result({ reason: "invalid-storage-route", stage: "confirmation" });
   if (renderAdapter !== undefined && !deviceFont)
     return result({ reason: "invalid-render-route", stage: "confirmation" });
+  // Real acceptance must land in real persistent storage in the same
+  // flow: device-font profile, IndexedDB route, platform fetch only.
+  // Anything else is refused before any request or storage access.
+  if (real && (!deviceFont || indexedDB === undefined ||
+      store !== undefined || fetchImpl !== undefined ||
+      syntheticOnly === true))
+    return result({ reason: "real-acceptance-requires-device-font-idb",
+      stage: "confirmation" });
   // The caller plan/confirmation may change during any async operation.
   const canonical = gate.canonicalPlan;
   const bound = Object.freeze({ radiusMeters: canonical.radiusMeters, tileCount: canonical.tileCount,
@@ -128,7 +143,9 @@ export async function acquireAndStoreOfflineVectorBundle(options) {
     evidenceOf(canonical, acquired, null, profileTag);
   try {
     const acquired = await acquireOfflineVectorBundle({ plan: canonical, estimatedBytes: bound.estimatedBytes,
-      destination: dest, confirmation: bound, fetchImpl, maxTotalBytes, syntheticOnly: true, timeoutMs, profileId });
+      destination: dest, confirmation: bound, maxTotalBytes, timeoutMs, profileId,
+      ...(real ? { realAcceptance: true }
+        : { fetchImpl, syntheticOnly: true }) });
     if (!acquired.acquired) return result({ reason: acquired.reason, stage: acquired.stage });
     // Do not echo unvalidated caller-controlled timestamps or location in a
     // failed result. Existing save/readback validates the actual timestamp.

@@ -1,13 +1,17 @@
-/** Synthetic acquire flow, not shipped. Only an explicitly injected test
- * transport is accepted. The separate test-only acquisition approval does
- * not enable live requests, real storage, or publication in this experiment.
+/** Acquire flow, not shipped. The synthetic route accepts only an
+ * explicitly injected test transport. The real acceptance route
+ * (owner-approved 2026-12-30/31) is device-font profile only and
+ * uses the platform fetch with a fixed identifying User-Agent; it
+ * does not enable publication. Provider terms/CORS are rechecked
+ * per response; a changed provider generation fails closed.
  * One canonical confirmation snapshot and fixed fixture URLs govern every
  * request. Preliminary style/TileJSON and manifest resources share one
  * body-byte/chunk/deadline budget. Received bytes are observed mock body
  * data, not a wire-byte guarantee; abort is a cancellation request only.
  */
 import { describeOfflineVectorSaveConfirmation } from "./offline-map-vector-confirm.mjs";
-import { fetchOfflineVectorResources, OFFLINE_VECTOR_FETCH_LIMITS as LIMITS } from "./offline-map-vector-fetch.mjs";
+import { fetchOfflineVectorResources, OFFLINE_VECTOR_FETCH_LIMITS as LIMITS,
+  OFFLINE_VECTOR_REAL_ACCEPTANCE_USER_AGENT } from "./offline-map-vector-fetch.mjs";
 import { OFM_FIXTURE } from "./offline-map-vector-provider.mjs";
 import { buildOfflineVectorResourceList,
   buildOfflineVectorDeviceFontResourceList } from "./offline-map-vector-resources.mjs";
@@ -34,13 +38,14 @@ function result(fields) {
     preliminaryRequests: 0, resourceRequests: 0,
     fontstacks: Object.freeze([]), sourceMaxZoom: null,
     bundleVerified: false, totalBytes: null, attribution: LIMITS.attribution,
+    realAcceptance: false,
     profileId: null, spriteVerified: false, resources: Object.freeze([]),
     inventoryVerified: false, renderingVerified: false, ...fields });
 }
 
 // The only preliminary URLs are constants. Never follow a reference from
 // a mutable caller or response. Charge before any owned allocation/copy.
-async function fetchDocument(fetchImpl, url, documentCap, counter, cap, deadline) {
+async function fetchDocument(fetchImpl, url, documentCap, counter, cap, deadline, real = false) {
   const remaining = Math.floor(deadline - performance.now());
   if (remaining < 1) return { reason: "fetch-timeout" };
   const ctl = new AbortController();
@@ -61,9 +66,19 @@ async function fetchDocument(fetchImpl, url, documentCap, counter, cap, deadline
       if (expired()) return { reason };
       counter.requests += 1;
       const response = await fetchImpl(url, { method: "GET", credentials: "omit",
-        referrerPolicy: "origin", redirect: "error", cache: "no-store", signal: ctl.signal });
+        referrerPolicy: "origin", redirect: "error", cache: "no-store", signal: ctl.signal,
+        ...(real ? { headers: {
+          "user-agent": OFFLINE_VECTOR_REAL_ACCEPTANCE_USER_AGENT,
+        } } : {}) });
       if (reason || expired()) { if (response?.body?.getReader) cancel(response.body.getReader()); return { reason }; }
-      if (!response || response.ok !== true || response.status !== 200 ||
+      let corsOk = !real;
+      if (real) {
+        try {
+          corsOk = response?.headers?.get?.(
+            "access-control-allow-origin") === "*";
+        } catch { corsOk = false; }
+      }
+      if (!corsOk || !response || response.ok !== true || response.status !== 200 ||
           response.redirected === true || response.url !== url || typeof response.body?.getReader !== "function") {
         fail("fetch-failed"); if (response?.body?.getReader) cancel(response.body.getReader()); return { reason };
       }
@@ -114,7 +129,8 @@ async function beforeDeadline(operation, deadline) {
 export async function acquireOfflineVectorBundle(options) {
   const started = performance.now();
   const { plan, estimatedBytes, destination, confirmation, fetchImpl, maxTotalBytes,
-    syntheticOnly = false, timeoutMs = LIMITS.maxTimeoutMs, profileId } = options ?? {};
+    syntheticOnly = false, timeoutMs = LIMITS.maxTimeoutMs, profileId,
+    realAcceptance = false } = options ?? {};
   const deviceFont = profileId === DEVICE_FONT_PROFILE_ID;
   if (profileId !== undefined && !deviceFont)
     return result({ reason: "invalid-profile", stage: "confirmation" });
@@ -131,22 +147,36 @@ export async function acquireOfflineVectorBundle(options) {
     return result({ reason: "invalid-byte-cap", stage: "confirmation" });
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > LIMITS.maxTimeoutMs)
     return result({ reason: "invalid-timeout", stage: "confirmation" });
-  if (syntheticOnly !== true || fetchImpl === globalThis.fetch)
+  const real = realAcceptance === true;
+  if (realAcceptance !== undefined && typeof realAcceptance !== "boolean")
     return result({ reason: "real-acquisition-unapproved", stage: "confirmation" });
-  if (typeof fetchImpl !== "function") return result({ reason: "invalid-fetch", stage: "confirmation" });
+  if (real) {
+    // Real acceptance is device-font only and platform-fetch only;
+    // an injected transport could spoof identification or widen
+    // destinations, so it is refused before any request.
+    if (!deviceFont)
+      return result({ reason: "real-acceptance-requires-device-font", stage: "confirmation" });
+    if (syntheticOnly === true || fetchImpl !== undefined ||
+        typeof globalThis.fetch !== "function")
+      return result({ reason: "real-acquisition-unapproved", stage: "confirmation" });
+  } else if (syntheticOnly !== true || fetchImpl === globalThis.fetch) {
+    return result({ reason: "real-acquisition-unapproved", stage: "confirmation" });
+  }
+  const transport = real ? globalThis.fetch : fetchImpl;
+  if (typeof transport !== "function") return result({ reason: "invalid-fetch", stage: "confirmation" });
   const deadline = started + timeoutMs;
   const counter = { requests: 0, receivedBytes: 0, chunks: 0 };
-  const fail = (reason, stage, fields = {}) => result({ reason, stage,
+  const fail = (reason, stage, fields = {}) => result({ reason, stage, realAcceptance: real,
     profileId: deviceFont ? DEVICE_FONT_PROFILE_ID : null,
     preliminaryRequests: counter.requests,
     session: Object.freeze({ tileFetchStarts: 0, maxConcurrency: counter.requests ? 1 : 0,
       receivedBytes: counter.receivedBytes }), ...fields });
 
-  const styleDoc = await fetchDocument(fetchImpl, OFM_FIXTURE.styleUrl, MAX_STYLE_BYTES, counter, cap, deadline);
+  const styleDoc = await fetchDocument(transport, OFM_FIXTURE.styleUrl, MAX_STYLE_BYTES, counter, cap, deadline, real);
   if (!styleDoc.bytes) return fail(styleDoc.reason, "style");
   const parsed = parseOfflineVectorFixtureStyle(styleDoc.bytes);
   if (!parsed.style) return fail(parsed.reason, "style");
-  const tileDoc = await fetchDocument(fetchImpl, OFM_FIXTURE.sourceUrl, MAX_TILEJSON_BYTES, counter, cap, deadline);
+  const tileDoc = await fetchDocument(transport, OFM_FIXTURE.sourceUrl, MAX_TILEJSON_BYTES, counter, cap, deadline, real);
   if (!tileDoc.bytes) return fail(tileDoc.reason, "tilejson");
   const tilejson = parseOfflineVectorFixtureJson(tileDoc.bytes);
   const list = deviceFont
@@ -162,12 +192,14 @@ export async function acquireOfflineVectorBundle(options) {
   if (counter.receivedBytes >= cap) return fail("byte-cap-exceeded", "fetch");
   if (counter.chunks >= LIMITS.maxChunks) return fail("chunk-cap-exceeded", "fetch");
   const fetched = await fetchOfflineVectorResources({ plan: canonical, estimatedBytes: bound.estimatedBytes,
-    destination: dest, confirmation: bound, resources: list.resources, fetchImpl, syntheticOnly: true,
+    destination: dest, confirmation: bound, resources: list.resources,
+    ...(real ? { realAcceptance: true } : { fetchImpl, syntheticOnly: true }),
     maxTotalBytes: cap - counter.receivedBytes, maxChunks: LIMITS.maxChunks - counter.chunks, timeoutMs: remaining, deadlineMs: deadline });
   const session = Object.freeze({ tileFetchStarts: fetched.session.tileFetchStarts,
     maxConcurrency: Math.max(1, fetched.session.maxConcurrency),
     receivedBytes: counter.receivedBytes + fetched.session.receivedBytes });
   const evidence = { profileId: deviceFont ? DEVICE_FONT_PROFILE_ID : null,
+    realAcceptance: real,
     preliminaryRequests: counter.requests, resourceRequests: fetched.requestStarts,
     fontstacks: list.fontstacks, sourceMaxZoom: list.sourceMaxZoom, session };
   if (!fetched.fetched) return result({ reason: fetched.reason, stage: "fetch", ...evidence });

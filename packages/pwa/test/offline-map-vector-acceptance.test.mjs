@@ -795,3 +795,21 @@ test("offline vector acceptance: acknowledged abort proof is exact-adapter and s
   assert.equal(consumeOfflineVectorDeviceFontSaveAbort(genuine, actual), true);
   assert.equal(consumeOfflineVectorDeviceFontSaveAbort(genuine, actual), false);
 });
+
+test("offline vector acceptance: real route requires device-font IndexedDB", async () => {
+  // Counterexample: real acceptance without the IndexedDB route (or
+  // with an injected transport) is refused before acquisition, so a
+  // real fetch can never land only in a fixture store.
+  for (const extra of [
+    { realAcceptance: true, profileId: DEVICE_FONT_PROFILE_ID,
+      fetchImpl: undefined, syntheticOnly: false },
+    { realAcceptance: true, profileId: DEVICE_FONT_PROFILE_ID,
+      indexedDB: {}, store: undefined, syntheticOnly: false },
+  ]) {
+    const result = await runWith(extra);
+    assert.equal(result.stored, false);
+    assert.equal(result.reason, "real-acceptance-requires-device-font-idb");
+    assert.equal(result.stage, "confirmation");
+    assert.equal(result.evidence, null);
+  }
+});
