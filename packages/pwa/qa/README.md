@@ -120,19 +120,28 @@ node packages/pwa/qa/basemap-browser.mjs
 
 ## オフライン地図ブラウザ観測runner（#441、#440の前提）
 
-非配布の観測runner。ループバックHTTPSの合成fixtureを実Chromeの
-使い捨てプロファイルで開き、platform fetchとnative IndexedDBを、
-ページ外のCDP Network extra-info（実送信Referer、raw
-`Access-Control-Allow-Origin`）で観測し、1 run・計画・資源世代に
-束縛する台帳で検証する。提供元へは接続せず、公開PWA・配布物には
-含めない。通常の `npm test` には含めず、依存も追加しない。
-実提供元の取得・永続保存受入は #440 で別途行う。
+非配布の観測runner。ページと合成fixture資源を別々のループバック
+HTTPS originで提供し、実Chromeの使い捨てプロファイルで
+cross-originのplatform fetchを実際に発生させる。各応答は、後続
+fetch開始・保存の前に、ページ外のCDP Network extra-infoで観測した
+実送信Refererとraw `Access-Control-Allow-Origin` の検証を通過しな
+ければならない。取得・資源検証・native IndexedDB保存・別adapter
+独立readbackは既存のdevice-font非配布経路を通し、transportだけを
+provider URLからループバックfixture originへ書き換えるため、提供元
+へは接続しない。公開PWA・配布物には含めず、通常の `npm test` にも
+含めず、依存も追加しない。実提供元の取得・永続保存受入は #440 で
+別途行う。
 
 ```bash
 node packages/pwa/qa/offline-map-browser-runner.mjs
 ```
 
 Chromeの場所が異なる場合は `--chrome <path>` を明示する。
-openssl（使い捨てループバック証明書）とChromeが必要。
-rawヘッダ不可視・不一致、Referer不一致、欠測・重複は
+openssl（使い捨てループバック証明書）とChromeが必要。Chromeは
+証明書検証を無効化せず、fixture証明書のSPKIフィンガープリントだけ
+を信頼する。非loopback通信はhost解決規則とCDP Fetch遮断の両方で
+拒否する。正常系に加え、読めるがraw ACAOが `*` でない負例で
+後続fetch開始0・新規保存0・旧保存不変を確認し、非loopback IP／
+ホストへの要求が遮断されることも確認する。rawヘッダ不可視・
+不一致、Referer不一致、欠測・重複・未知request・redirectは
 失敗側に倒れ、後続観測で修復できない。
