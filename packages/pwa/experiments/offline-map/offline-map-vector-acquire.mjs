@@ -9,7 +9,12 @@
 import { describeOfflineVectorSaveConfirmation } from "./offline-map-vector-confirm.mjs";
 import { fetchOfflineVectorResources, OFFLINE_VECTOR_FETCH_LIMITS as LIMITS } from "./offline-map-vector-fetch.mjs";
 import { OFM_FIXTURE } from "./offline-map-vector-provider.mjs";
-import { buildOfflineVectorResourceList } from "./offline-map-vector-resources.mjs";
+import { buildOfflineVectorResourceList,
+  buildOfflineVectorDeviceFontResourceList } from "./offline-map-vector-resources.mjs";
+import { verifyOfflineVectorDeviceFontSprite }
+  from "./offline-map-vector-device-font-sprite.mjs";
+import { DEVICE_FONT_PROFILE_ID }
+  from "./offline-map-vector-device-font-profile.mjs";
 import { localizeOfflineVectorBundle, parseOfflineVectorFixtureJson,
   parseOfflineVectorFixtureStyle } from "./offline-map-vector-localize.mjs";
 import { verifyOfflineVectorBundle } from "./offline-map-vector-bundle.mjs";
@@ -29,6 +34,7 @@ function result(fields) {
     preliminaryRequests: 0, resourceRequests: 0,
     fontstacks: Object.freeze([]), sourceMaxZoom: null,
     bundleVerified: false, totalBytes: null, attribution: LIMITS.attribution,
+    profileId: null, spriteVerified: false,
     inventoryVerified: false, renderingVerified: false, ...fields });
 }
 
@@ -108,7 +114,10 @@ async function beforeDeadline(operation, deadline) {
 export async function acquireOfflineVectorBundle(options) {
   const started = performance.now();
   const { plan, estimatedBytes, destination, confirmation, fetchImpl, maxTotalBytes,
-    syntheticOnly = false, timeoutMs = LIMITS.maxTimeoutMs } = options ?? {};
+    syntheticOnly = false, timeoutMs = LIMITS.maxTimeoutMs, profileId } = options ?? {};
+  const deviceFont = profileId === DEVICE_FONT_PROFILE_ID;
+  if (profileId !== undefined && !deviceFont)
+    return result({ reason: "invalid-profile", stage: "confirmation" });
   const gate = describeOfflineVectorSaveConfirmation({ plan, estimatedBytes, destination, confirmation });
   if (!gate.saveCandidate) return result({ reason: gate.reason, stage: "confirmation" });
   const canonical = gate.canonicalPlan;
@@ -128,6 +137,7 @@ export async function acquireOfflineVectorBundle(options) {
   const deadline = started + timeoutMs;
   const counter = { requests: 0, receivedBytes: 0, chunks: 0 };
   const fail = (reason, stage, fields = {}) => result({ reason, stage,
+    profileId: deviceFont ? DEVICE_FONT_PROFILE_ID : null,
     preliminaryRequests: counter.requests,
     session: Object.freeze({ tileFetchStarts: 0, maxConcurrency: counter.requests ? 1 : 0,
       receivedBytes: counter.receivedBytes }), ...fields });
@@ -139,7 +149,10 @@ export async function acquireOfflineVectorBundle(options) {
   const tileDoc = await fetchDocument(fetchImpl, OFM_FIXTURE.sourceUrl, MAX_TILEJSON_BYTES, counter, cap, deadline);
   if (!tileDoc.bytes) return fail(tileDoc.reason, "tilejson");
   const tilejson = parseOfflineVectorFixtureJson(tileDoc.bytes);
-  const list = buildOfflineVectorResourceList({ plan: canonical, style: parsed.style, tilejson });
+  const list = deviceFont
+    ? buildOfflineVectorDeviceFontResourceList({ plan: canonical,
+        styleBytes: styleDoc.bytes, tilejsonBytes: tileDoc.bytes })
+    : buildOfflineVectorResourceList({ plan: canonical, style: parsed.style, tilejson });
   if (!list.built) {
     if (list.reason === "invalid-tilejson") return fail(list.reason, "tilejson");
     return fail(list.reason, "resources", { fontstacks: list.fontstacks, sourceMaxZoom: list.sourceMaxZoom });
@@ -154,13 +167,29 @@ export async function acquireOfflineVectorBundle(options) {
   const session = Object.freeze({ tileFetchStarts: fetched.session.tileFetchStarts,
     maxConcurrency: Math.max(1, fetched.session.maxConcurrency),
     receivedBytes: counter.receivedBytes + fetched.session.receivedBytes });
-  const evidence = { preliminaryRequests: counter.requests, resourceRequests: fetched.requestStarts,
+  const evidence = { profileId: deviceFont ? DEVICE_FONT_PROFILE_ID : null,
+    preliminaryRequests: counter.requests, resourceRequests: fetched.requestStarts,
     fontstacks: list.fontstacks, sourceMaxZoom: list.sourceMaxZoom, session };
   if (!fetched.fetched) return result({ reason: fetched.reason, stage: "fetch", ...evidence });
   const style = fetched.blobs.find(b => b.kind === "style");
   if (!style || style.bytes.length !== styleDoc.bytes.length ||
       !style.bytes.every((v, i) => v === styleDoc.bytes[i]))
     return result({ reason: "style-changed", stage: "fetch", ...evidence });
+  if (deviceFont) {
+    // Stored bytes stay in provider form; the readback gate derives
+    // the device-font style candidate from the stored style bytes.
+    const sprite = await beforeDeadline(() => verifyOfflineVectorDeviceFontSprite(
+      canonical, list.resources, fetched.entries, session, fetched.blobs,
+      styleDoc.bytes), deadline);
+    if (!sprite || performance.now() >= deadline)
+      return result({ reason: "fetch-timeout", stage: "verify", ...evidence });
+    if (!sprite.spriteVerified)
+      return result({ reason: sprite.reason ?? "sprite-not-verified",
+        stage: "verify", ...evidence, totalBytes: sprite.totalBytes });
+    return result({ acquired: true, stage: "verify", ...evidence,
+      entries: fetched.entries, blobs: fetched.blobs, spriteVerified: true,
+      totalBytes: sprite.totalBytes });
+  }
   const localized = await beforeDeadline(() => localizeOfflineVectorBundle({ entries: fetched.entries, blobs: fetched.blobs }), deadline);
   if (!localized) return result({ reason: "fetch-timeout", stage: "localize", ...evidence });
   if (!localized.localized) return result({ reason: localized.reason, stage: "localize", ...evidence });

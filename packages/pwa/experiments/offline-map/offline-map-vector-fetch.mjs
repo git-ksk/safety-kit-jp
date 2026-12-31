@@ -20,7 +20,9 @@ import { readPlainRecord } from "./offline-map-plan.mjs";
 import { describeOfflineVectorSaveConfirmation } from "./offline-map-vector-confirm.mjs";
 import { OFFLINE_VECTOR_LIMITS } from "./offline-map-vector-ledger.mjs";
 import { OFM_FIXTURE, providerResourceUrl } from "./offline-map-vector-provider.mjs";
-import { isBuiltOfflineVectorResourceList } from "./offline-map-vector-resources.mjs";
+import { isBuiltOfflineVectorResourceList,
+  isBuiltOfflineVectorDeviceFontResourceList } from "./offline-map-vector-resources.mjs";
+import { DEVICE_FONT_PROFILE_ID } from "./offline-map-vector-device-font-profile.mjs";
 
 export const OFFLINE_VECTOR_FETCH_LIMITS = Object.freeze({
   maxTileFetchStarts: OFFLINE_VECTOR_LIMITS.maxTileFetchStarts,
@@ -43,7 +45,7 @@ function result(fields) {
     session: Object.freeze({
       tileFetchStarts: 0, maxConcurrency: 0, receivedBytes: 0,
     }),
-    attribution: OFFLINE_VECTOR_FETCH_LIMITS.attribution,
+    attribution: OFFLINE_VECTOR_FETCH_LIMITS.attribution, profileId: null,
     inventoryVerified: false, renderingVerified: false,
     ...fields,
   });
@@ -53,7 +55,7 @@ function validResourceUrl(resource) {
   return providerResourceUrl(resource.kind, resource.id) === resource.url;
 }
 
-function snapshotResources(plan, resources) {
+function snapshotResources(plan, resources, deviceFont) {
   if (!Array.isArray(resources)) return null;
   const count = Object.getOwnPropertyDescriptor(resources, "length")?.value;
   if (!Number.isSafeInteger(count) || count < 1 ||
@@ -84,8 +86,9 @@ function snapshotResources(plan, resources) {
     snapshot.push(Object.freeze({ ...resource }));
   }
   const tileCount = snapshot.filter(r => r.kind === "tile").length;
-  if (tileCount !== plan.tileCount ||
-      kinds.style !== 1 || kinds.sprite < 1 || kinds.glyph < 1) {
+  if (tileCount !== plan.tileCount || kinds.style !== 1 ||
+      (deviceFont ? kinds.sprite !== 4 || kinds.glyph !== 0
+        : kinds.sprite < 1 || kinds.glyph < 1)) {
     return null;
   }
   return snapshot;
@@ -142,11 +145,13 @@ export async function fetchOfflineVectorResources(options) {
     return result({ reason: "invalid-chunk-cap" });
   }
   const canonical = gate.canonicalPlan;
-  if (!isBuiltOfflineVectorResourceList(canonical, resources)) {
+  const deviceFont =
+    isBuiltOfflineVectorDeviceFontResourceList(canonical, resources);
+  if (!deviceFont && !isBuiltOfflineVectorResourceList(canonical, resources)) {
     return result({ reason: "invalid-resources" });
   }
   let snapshot;
-  try { snapshot = snapshotResources(canonical, resources); }
+  try { snapshot = snapshotResources(canonical, resources, deviceFont); }
   catch { return result({ reason: "invalid-resources" }); }
   if (!snapshot) return result({ reason: "invalid-resources" });
 
@@ -268,7 +273,8 @@ export async function fetchOfflineVectorResources(options) {
       Promise.all(Array.from({ length: workers }, () => worker())), stopped,
     ]);
     const frozenSession = Object.freeze({ ...session });
-    const report = { requestStarts, session: frozenSession };
+    const report = { requestStarts, session: frozenSession,
+      profileId: deviceFont ? DEVICE_FONT_PROFILE_ID : null };
     if (failure || expired() || fetchedBytes.some(bytes => bytes === null)) {
       return result({ reason: failure ?? "fetch-failed", ...report });
     }

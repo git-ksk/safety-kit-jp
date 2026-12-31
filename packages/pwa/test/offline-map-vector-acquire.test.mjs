@@ -430,3 +430,39 @@ test("offline vector acquire: nil layer in reviewed raster style fails before ot
   assert.deepEqual(calls.map(c => c.url), [host + "/styles/liberty"]);
   assert.deepEqual(result.blobs, []);
 });
+
+test("offline vector acquire: device-font profile acquires with zero glyphs", async () => {
+  const calls = [];
+  const base = providerFetch(calls);
+  const fetchImpl = async (url, init) => {
+    if (url.endsWith("/ofm.json") || url.endsWith("/ofm@2x.json")) {
+      calls.push({ url, init });
+      const ratio = url.endsWith("@2x.json") ? 2 : 1;
+      const bytes = encoder.encode(JSON.stringify({
+        park: { width: 24 * ratio, height: 24 * ratio, x: 0, y: 0, pixelRatio: ratio },
+      }));
+      return { ok: true, status: 200, url,
+        body: new ReadableStream({ start(c) { c.enqueue(bytes); c.close(); } }) };
+    }
+    return base(url, init);
+  };
+  const result = await acquireWith({
+    profileId: "device-font-6.23.1-v1", fetchImpl,
+  });
+  assert.equal(result.acquired, true, result.reason + " @ " + result.stage);
+  assert.equal(result.profileId, "device-font-6.23.1-v1");
+  assert.equal(result.spriteVerified, true);
+  assert.equal(result.bundleVerified, false);
+  assert.equal(result.resourceRequests, 1 + 4 + plan.tileCount);
+  assert.equal(calls.some(c => c.url.includes("/fonts/")), false);
+  assert.equal(result.entries.some(e => e.kind === "glyph"), false);
+  assert.equal(result.entries.length, result.resourceRequests);
+  // Counterexample: an unknown profile starts no request at all.
+  const rejectedCalls = [];
+  const rejected = await acquireWith({
+    profileId: "device-font-unknown", fetchImpl: providerFetch(rejectedCalls),
+  });
+  assert.equal(rejected.acquired, false);
+  assert.equal(rejected.reason, "invalid-profile");
+  assert.equal(rejectedCalls.length, 0);
+});
