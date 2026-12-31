@@ -32,6 +32,8 @@ import { DEVICE_FONT_PROFILE_ID }
   from "./offline-map-vector-device-font-profile.mjs";
 import { OfflineVectorOutcomeUnknownError }
   from "./offline-map-vector-store.mjs";
+import { acknowledgeOfflineVectorDeviceFontCommitAbort }
+  from "./offline-map-vector-device-font-idb.mjs";
 import {
   acquireOfflineVectorAdapter as acquire,
   releaseOfflineVectorAdapter as release,
@@ -253,6 +255,11 @@ export async function saveOfflineVectorDeviceFontBundle(options) {
       await bounded("commit", () => Reflect.apply(methods.commit, store, [meta]),
         operationTimeoutMs, lease);
     } catch (error) {
+      // Only the adapter's genuine onabort typed outcome is an
+      // acknowledged rollback safe to retry; every other commit
+      // failure stays conservative and fences the adapter identity.
+      if (acknowledgeOfflineVectorDeviceFontCommitAbort(error, store))
+        throw error;
       lease.fenced = true;
       throw new OfflineVectorOutcomeUnknownError("commit", error);
     }

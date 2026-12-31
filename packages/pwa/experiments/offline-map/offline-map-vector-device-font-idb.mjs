@@ -30,6 +30,8 @@ import { DEVICE_FONT_PROFILE_ID }
   from "./offline-map-vector-device-font-profile.mjs";
 import { readPlainRecord } from "./offline-map-plan.mjs";
 import { parseOfflineMapTimestamp } from "./offline-map-meta.mjs";
+import { OfflineVectorOutcomeUnknownError }
+  from "./offline-map-vector-store.mjs";
 
 export const OFFLINE_VECTOR_DEVICE_FONT_IDB = Object.freeze({
   databaseName: "safety-kit-jp-offline-map-device-font",
@@ -38,6 +40,35 @@ export const OFFLINE_VECTOR_DEVICE_FONT_IDB = Object.freeze({
   resourceStore: "resources",
   metaKey: "current",
 });
+
+// Only a genuine transaction onabort produces this typed outcome. It
+// extends the outcome-unknown error so existing callers that conservatively
+// check instanceof keep their contract, while the save/acceptance gates can
+// distinguish an acknowledged rollback from an unconfirmed commit.
+class OfflineVectorDeviceFontIdbAbortError
+  extends OfflineVectorOutcomeUnknownError {
+  constructor(cause) {
+    super("commit", cause);
+    this.name = "OfflineVectorDeviceFontIdbAbortError";
+  }
+}
+
+// Issuance is private, only from the actual commit transaction's onabort
+// handler, and tied to the exact immutable adapter object. Save and the
+// acceptance gate consume separate one-use proofs; names/classes alone
+// and captured errors from other adapters never grant rollback authority.
+const commitAborts = new WeakMap(), acknowledgedSaveAborts = new WeakMap();
+export function acknowledgeOfflineVectorDeviceFontCommitAbort(error, store) {
+  if (!store || commitAborts.get(error) !== store) return false;
+  commitAborts.delete(error);
+  acknowledgedSaveAborts.set(error, store);
+  return true;
+}
+export function consumeOfflineVectorDeviceFontSaveAbort(error, store) {
+  if (!store || acknowledgedSaveAborts.get(error) !== store) return false;
+  acknowledgedSaveAborts.delete(error);
+  return true;
+}
 
 const kinds = new Set(["tile", "style", "sprite"]);
 const typed = Object.getPrototypeOf(Uint8Array.prototype);
@@ -89,7 +120,7 @@ function metaSnapshot(value) {
 // An error event can bubble from a request before the final abort. Treat
 // complete/abort as the only terminal events; one promise owns the outcome.
 // Keep follow-up requests inside the request callback's active transaction.
-function runTransaction(database, mode, start) {
+function runTransaction(database, mode, start, commitStore = null) {
   const transaction = database.transaction(
     [OFFLINE_VECTOR_DEVICE_FONT_IDB.metaStore,
       OFFLINE_VECTOR_DEVICE_FONT_IDB.resourceStore], mode);
@@ -118,8 +149,16 @@ function runTransaction(database, mode, start) {
       if (failure !== undefined) reject(failure);
       else resolve(result);
     };
-    transaction.onabort = () => reject(failure ??
-      transaction.error ?? new Error("IndexedDB transaction aborted"));
+    transaction.onabort = () => {
+      const cause = failure ??
+        transaction.error ?? new Error("IndexedDB transaction aborted");
+      if (commitStore === null) reject(cause);
+      else {
+        const acknowledged = new OfflineVectorDeviceFontIdbAbortError(cause);
+        commitAborts.set(acknowledged, commitStore);
+        reject(acknowledged);
+      }
+    };
     run(() => {
       const meta = transaction.objectStore(OFFLINE_VECTOR_DEVICE_FONT_IDB.metaStore);
       const resources = transaction.objectStore(OFFLINE_VECTOR_DEVICE_FONT_IDB.resourceStore);
@@ -203,7 +242,7 @@ export function createOfflineVectorDeviceFontIndexedDbStore(
     stagedBytes = 0;
   }
 
-  return Object.freeze({
+  const adapter = Object.freeze({
     async writeResource(kind, id, bytes) {
       if (busy) throw new Error("IndexedDB adapter busy");
       if (!validResource(kind, id)) {
@@ -225,16 +264,23 @@ export function createOfflineVectorDeviceFontIndexedDbStore(
         throw new Error("staged count or total mismatch");
       }
       const rows = [...staged.entries()];
-      await operation(database => runTransaction(database, "readwrite",
-        ({ meta, resources, request }) => {
-          request(() => resources.clear());
-          for (const [key, row] of rows) {
-            request(() => resources.put(
-              { kind: row.kind, id: row.id, bytes: row.bytes }, key));
-          }
-          request(() => meta.put({ ...snapshot },
-            OFFLINE_VECTOR_DEVICE_FONT_IDB.metaKey));
-        }));
+      try {
+        await operation(database => runTransaction(database, "readwrite",
+          ({ meta, resources, request }) => {
+            request(() => resources.clear());
+            for (const [key, row] of rows) {
+              request(() => resources.put(
+                { kind: row.kind, id: row.id, bytes: row.bytes }, key));
+            }
+            request(() => meta.put({ ...snapshot },
+              OFFLINE_VECTOR_DEVICE_FONT_IDB.metaKey));
+          }, adapter));
+      } catch (error) {
+        // A genuine onabort rollback is acknowledged, so the staging
+        // left in this adapter is safe to drop before rethrowing.
+        if (commitAborts.get(error) === adapter) clearStaged();
+        throw error;
+      }
       clearStaged();
     },
     async discard() {
@@ -307,4 +353,5 @@ export function createOfflineVectorDeviceFontIndexedDbStore(
       clearStaged();
     },
   });
+  return adapter;
 }

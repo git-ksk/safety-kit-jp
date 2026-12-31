@@ -21,20 +21,25 @@ import { verifyOfflineVectorDeviceFontStoredBundle }
 import { DEVICE_FONT_PROFILE_ID }
   from "./offline-map-vector-device-font-profile.mjs";
 import { OFFLINE_VECTOR_FETCH_LIMITS as LIMITS } from "./offline-map-vector-fetch.mjs";
-import { createOfflineVectorDeviceFontIndexedDbStore }
-  from "./offline-map-vector-device-font-idb.mjs";
+import {
+  createOfflineVectorDeviceFontIndexedDbStore,
+  consumeOfflineVectorDeviceFontSaveAbort,
+} from "./offline-map-vector-device-font-idb.mjs";
 import { consumeOfflineVectorDeviceFontStoredBundle }
   from "./offline-map-vector-device-font-render.mjs";
 import { acquireOfflineVectorAdapter, releaseOfflineVectorAdapter }
   from "./offline-map-vector-adapter-lease.mjs";
 
-function evidenceOf(plan, acquired, savedAt, profileId = null) {
+function evidenceOf(plan, acquired, confirmed = null, profileId = null) {
   return Object.freeze({ radiusMeters: plan.radiusMeters, minZoom: plan.minZoom,
     maxZoom: plan.maxZoom, tileCount: plan.tileCount, resourceCount: acquired.entries.length,
     preliminaryRequests: acquired.preliminaryRequests, resourceRequests: acquired.resourceRequests,
     tileFetchStarts: acquired.session.tileFetchStarts, maxConcurrency: acquired.session.maxConcurrency,
-    receivedBytes: acquired.session.receivedBytes, storedBytes: acquired.totalBytes,
-    fontstackCount: acquired.fontstacks.length, sourceMaxZoom: acquired.sourceMaxZoom, savedAt, profileId,
+    receivedBytes: acquired.session.receivedBytes,
+    storedBytes: confirmed ? confirmed.storedBytes : null,
+    candidateStoredBytes: acquired.totalBytes,
+    fontstackCount: acquired.fontstacks.length, sourceMaxZoom: acquired.sourceMaxZoom,
+    savedAt: confirmed ? confirmed.savedAt : null, profileId,
     attribution: LIMITS.attribution });
 }
 function result(fields) {
@@ -43,15 +48,34 @@ function result(fields) {
     offlineConsumed: false,
     attribution: LIMITS.attribution, ...fields });
 }
-function safeError(error) {
-  try { if (error instanceof OfflineVectorOutcomeUnknownError) return "OfflineVectorOutcomeUnknownError"; }
-  catch {}
-  return "Error"; // never copy an arbitrary thrown name/message
+function errorOutcome(error, store) {
+  try {
+    if (consumeOfflineVectorDeviceFontSaveAbort(error, store))
+      return { name: "OfflineVectorDeviceFontIdbAbortError", acknowledgedAbort: true };
+    if (error instanceof OfflineVectorOutcomeUnknownError)
+      return { name: "OfflineVectorOutcomeUnknownError", acknowledgedAbort: false };
+  } catch {}
+  return { name: "Error", acknowledgedAbort: false }; // never copy arbitrary name/message
+}
+function rendererShapeValid(adapter) {
+  try {
+    if (!adapter || typeof adapter !== "object") return false;
+    const method = Object.getOwnPropertyDescriptor(adapter, "renderLocal");
+    return Boolean(method && Object.hasOwn(method, "value") &&
+      typeof method.value === "function");
+  } catch {
+    return false;
+  }
+}
+function renderTimeoutValid(value) {
+  return value === undefined ||
+    (Number.isSafeInteger(value) && value >= 1 && value <= 30_000);
 }
 export async function acquireAndStoreOfflineVectorBundle(options) {
   const { plan, estimatedBytes, destination, confirmation, fetchImpl,
     store, indexedDB, renderAdapter, savedAt, nowMs, maxTotalBytes,
-    syntheticOnly = false, timeoutMs, profileId } = options ?? {};
+    syntheticOnly = false, timeoutMs, profileId,
+    operationTimeoutMs, renderTimeoutMs } = options ?? {};
   const gate = describeOfflineVectorSaveConfirmation({ plan, estimatedBytes, destination, confirmation });
   if (!gate.saveCandidate) return result({ reason: gate.reason, stage: "confirmation" });
   if (syntheticOnly !== true || fetchImpl === globalThis.fetch)
@@ -99,6 +123,9 @@ export async function acquireAndStoreOfflineVectorBundle(options) {
     catch { return result({ reason: "fixture-store-unavailable", stage: "confirmation" }); }
     lease = { ...lease, readStore: () => lease.store };
   }
+  const profileTag = deviceFont ? DEVICE_FONT_PROFILE_ID : null;
+  const unconfirmedEvidence = acquired =>
+    evidenceOf(canonical, acquired, null, profileTag);
   try {
     const acquired = await acquireOfflineVectorBundle({ plan: canonical, estimatedBytes: bound.estimatedBytes,
       destination: dest, confirmation: bound, fetchImpl, maxTotalBytes, syntheticOnly: true, timeoutMs, profileId });
@@ -109,53 +136,80 @@ export async function acquireAndStoreOfflineVectorBundle(options) {
     try { saved = deviceFont
       ? await saveOfflineVectorDeviceFontBundle({ plan: canonical, resources: acquired.resources,
           entries: acquired.entries, session: acquired.session, blobs: acquired.blobs,
-          savedAt, nowMs, store: lease.store })
+          savedAt, nowMs, store: lease.store, operationTimeoutMs })
       : await saveOfflineVectorBundle({ plan: canonical, entries: acquired.entries,
-          session: acquired.session, blobs: acquired.blobs, savedAt, nowMs, store: lease.store }); }
+          session: acquired.session, blobs: acquired.blobs, savedAt, nowMs, store: lease.store,
+          operationTimeoutMs }); }
     catch (error) {
-      if (safeError(error) === "OfflineVectorOutcomeUnknownError")
-        lease.ambiguous = true;
-      return result({ reason: "save-failed", stage: "save", errorName: safeError(error),
-      evidence: evidenceOf(canonical, acquired, null, deviceFont ? DEVICE_FONT_PROFILE_ID : null) }); }
+      const outcome = errorOutcome(error, lease.store);
+      if (!outcome.acknowledgedAbort) lease.ambiguous = true;
+      return result({ reason: "save-failed", stage: "save", errorName: outcome.name,
+        evidence: unconfirmedEvidence(acquired) }); }
     if (!saved.saved) return result({ reason: saved.reason ?? "save-rejected", stage: "save",
-      evidence: evidenceOf(canonical, acquired, null, deviceFont ? DEVICE_FONT_PROFILE_ID : null) });
-    const evidence = evidenceOf(canonical, acquired, saved.savedAt,
-      deviceFont ? DEVICE_FONT_PROFILE_ID : null);
+      evidence: unconfirmedEvidence(acquired) });
+    const confirmed = Object.freeze({
+      storedBytes: saved.totalBytes, savedAt: saved.savedAt,
+    });
+    const confirmedEvidence = acquired =>
+      evidenceOf(canonical, acquired, confirmed, profileTag);
     let verified;
     try { verified = deviceFont
       ? await verifyOfflineVectorDeviceFontStoredBundle({ plan: canonical,
           resources: acquired.resources, entries: acquired.entries,
-          session: acquired.session, nowMs, store: lease.store })
+          session: acquired.session, nowMs, operationTimeoutMs,
+          store: lease.readStore() })
       : await verifyOfflineVectorStoredBundle({ plan: canonical, entries: acquired.entries,
-          session: acquired.session, nowMs, store: lease.readStore() }); }
+          session: acquired.session, nowMs, operationTimeoutMs,
+          store: lease.readStore() }); }
     catch (error) {
-      if (safeError(error) === "OfflineVectorOutcomeUnknownError")
-        lease.ambiguous = true;
-      return result({ reason: "read-back-failed", stage: "read-back", errorName: safeError(error), evidence }); }
-    if (!verified.inventoryVerified || (deviceFont && !verified.readbackVerified) || verified.savedAt !== saved.savedAt)
-      return result({ reason: verified.reason ?? "read-back-mismatch", stage: "read-back", evidence });
+      lease.ambiguous = true;
+      return result({ reason: "read-back-failed", stage: "read-back",
+        errorName: errorOutcome(error).name, evidence: unconfirmedEvidence(acquired) }); }
+    if (!verified.inventoryVerified || (deviceFont && !verified.readbackVerified) ||
+        verified.savedAt !== saved.savedAt) {
+      lease.ambiguous = true;
+      return result({ reason: verified.reason ?? "read-back-mismatch", stage: "read-back",
+        evidence: unconfirmedEvidence(acquired) });
+    }
     if (renderAdapter === undefined)
-      return result({ stored: true, stage: "read-back", evidence, inventoryVerified: true });
+      return result({ stored: true, stage: "read-back",
+        evidence: confirmedEvidence(acquired), inventoryVerified: true });
+    // Invalid renderer setup is not storage uncertainty. Prevalidate it
+    // before consuming so it is distinguishable from a read-back error.
+    if (!rendererShapeValid(renderAdapter))
+      return result({ stored: true, reason: "invalid-renderer-adapter",
+        stage: "offline-render", evidence: confirmedEvidence(acquired),
+        inventoryVerified: true });
+    if (!renderTimeoutValid(renderTimeoutMs))
+      return result({ stored: true, reason: "invalid-render-timeout",
+        stage: "offline-render", evidence: confirmedEvidence(acquired),
+        inventoryVerified: true });
     // Offline connection: a fresh read-back inside the consumption
-    // gate, resolving only local keys. A failure here does not undo
-    // the verified save, so stored stays true while offlineConsumed
-    // stays false and the reason says why; renderingVerified is
-    // never claimed by this synthetic adapter step.
+    // gate, resolving only local keys through the same canonical plan,
+    // ledger and verified snapshot. A read-back failure there is also
+    // storage uncertainty and fails closed (fencing the factory); only a
+    // renderer rejection after matching verification preserves the save.
     let consumed;
     try { consumed = await consumeOfflineVectorDeviceFontStoredBundle({
-      plan: canonical, resources: acquired.resources, entries: acquired.entries,
+      plan: canonical, expectedPlan: canonical, expectedSavedAt: saved.savedAt,
+      resources: acquired.resources, entries: acquired.entries,
       session: acquired.session, nowMs, store: lease.readStore(),
-      adapter: renderAdapter }); }
+      adapter: renderAdapter, operationTimeoutMs, renderTimeoutMs }); }
     catch (error) {
-      if (safeError(error) === "OfflineVectorOutcomeUnknownError")
-        lease.ambiguous = true;
-      return result({ stored: true, reason: "offline-render-failed",
-        stage: "offline-render", errorName: safeError(error), evidence,
-        inventoryVerified: true }); }
+      lease.ambiguous = true;
+      return result({ reason: "read-back-failed", stage: "read-back",
+        errorName: errorOutcome(error).name, evidence: unconfirmedEvidence(acquired) }); }
+    if (!consumed.readbackVerified) {
+      lease.ambiguous = true;
+      return result({ reason: consumed.reason ?? "read-back-mismatch",
+        stage: "read-back", evidence: unconfirmedEvidence(acquired) });
+    }
     if (!consumed.consumed)
       return result({ stored: true, reason: consumed.reason ?? "offline-render-rejected",
-        stage: "offline-render", evidence, inventoryVerified: true });
-    return result({ stored: true, stage: "offline-render", evidence,
-      inventoryVerified: true, offlineConsumed: true });
+        stage: "offline-render", evidence: confirmedEvidence(acquired),
+        inventoryVerified: true });
+    return result({ stored: true, stage: "offline-render",
+      evidence: confirmedEvidence(acquired), inventoryVerified: true,
+      offlineConsumed: true });
   } finally { lease.release(); }
 }

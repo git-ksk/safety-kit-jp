@@ -31,6 +31,33 @@ import {
 import {
   DEVICE_FONT_PROFILE_ID, prepareOfflineVectorDeviceFontProfile,
 } from "./offline-map-vector-device-font-profile.mjs";
+import { rederiveOfflineMapPlan } from "./offline-map-plan.mjs";
+
+function samePlan(left, right) {
+  if (!left || !right ||
+      left.radiusMeters !== right.radiusMeters ||
+      left.minZoom !== right.minZoom ||
+      left.maxZoom !== right.maxZoom ||
+      left.tileCount !== right.tileCount ||
+      left.center?.lat !== right.center?.lat ||
+      left.center?.lon !== right.center?.lon) return false;
+  for (const key of ["north", "south", "east", "west"]) {
+    if (left.bounds?.[key] !== right.bounds?.[key]) return false;
+  }
+  const leftZooms = Object.keys(left.perZoom ?? {});
+  const rightZooms = Object.keys(right.perZoom ?? {});
+  if (leftZooms.length !== rightZooms.length) return false;
+  for (const key of leftZooms) {
+    if (left.perZoom[key] !== right.perZoom?.[key]) return false;
+  }
+  if (!Array.isArray(left.tiles) || !Array.isArray(right.tiles) ||
+      left.tiles.length !== right.tiles.length) return false;
+  for (let i = 0; i < left.tiles.length; i += 1) {
+    const a = left.tiles[i], b = right.tiles[i];
+    if (!a || !b || a.z !== b.z || a.x !== b.x || a.y !== b.y) return false;
+  }
+  return true;
+}
 
 const LABEL =
   "保存資源だけを参照する描画接続（実表示未確認）。模式図・一覧も併用してください";
@@ -54,6 +81,7 @@ export async function consumeOfflineVectorDeviceFontStoredBundle(options) {
   const {
     plan, resources, entries, session, nowMs, store, adapter,
     operationTimeoutMs, renderTimeoutMs = 5000,
+    expectedPlan: expectedPlanValue, expectedSavedAt,
   } = options ?? {};
   if (!adapter || typeof adapter !== "object") {
     throw new TypeError("renderer adapter with renderLocal required");
@@ -65,6 +93,13 @@ export async function consumeOfflineVectorDeviceFontStoredBundle(options) {
   }
   if (!Number.isSafeInteger(renderTimeoutMs) || renderTimeoutMs < 1 ||
       renderTimeoutMs > 30_000) return failure("invalid-render-timeout");
+  // Capture the expected canonical plan before the read await so
+  // caller mutation cannot move what the renderer would be allowed to use.
+  let expectedPlan = null;
+  if (expectedPlanValue !== undefined) {
+    try { expectedPlan = rederiveOfflineMapPlan(expectedPlanValue); }
+    catch { return failure("invalid-expected-plan"); }
+  }
 
   const readback = await verifyOfflineVectorDeviceFontStoredBundle({
     plan, resources, entries, session, nowMs, store, operationTimeoutMs,
@@ -73,7 +108,13 @@ export async function consumeOfflineVectorDeviceFontStoredBundle(options) {
     return failure(readback.reason ?? "readback-not-verified");
   }
   const verified = takeOfflineVectorDeviceFontVerifiedSnapshot(readback);
-  if (!verified) return failure("verified-snapshot-unavailable", true);
+  if (!verified) return failure("verified-snapshot-unavailable");
+  if (expectedSavedAt !== undefined && verified.savedAt !== expectedSavedAt) {
+    return failure("saved-at-mismatch");
+  }
+  if (expectedPlan !== null && !samePlan(verified.plan, expectedPlan)) {
+    return failure("plan-mismatch");
+  }
 
   const byKey = new Map();
   const groups = { style: [], sprite: [], tile: [] };
