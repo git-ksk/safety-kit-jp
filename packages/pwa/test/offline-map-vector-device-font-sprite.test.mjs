@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { OFFLINE_VECTOR_SPRITE_LIMITS }
+  from "../experiments/offline-map/offline-map-vector-sprite.mjs";
 import { planOfflineMapTiles } from "../experiments/offline-map/offline-map-plan.mjs";
 import { buildOfflineVectorDeviceFontResourceList }
   from "../experiments/offline-map/offline-map-vector-resources.mjs";
@@ -87,6 +89,9 @@ function assertUnverified(result, reason) {
 
 test("device-font sprite: both indexes cover the requested icon", async () => {
   const { resources, blobs, entries, session, style } = fixture();
+  const callerBytes = blobs.map(blob => blob.bytes);
+  const callerValues = callerBytes.map(bytes => bytes.slice());
+  blobs.forEach(Object.freeze);
   const result = await verifyOfflineVectorDeviceFontSprite(
     plan, resources, entries, session, blobs, style);
   assert.equal(result.ledgerVerified, true);
@@ -103,6 +108,30 @@ test("device-font sprite: both indexes cover the requested icon", async () => {
   assert.equal(result.bundleVerified, false);
   assert.equal(result.inventoryVerified, false);
   assert.equal(result.renderingVerified, false);
+  for (let i = 0; i < blobs.length; i += 1) {
+    assert.equal(blobs[i].bytes, callerBytes[i]);
+    assert.deepEqual(blobs[i].bytes, callerValues[i]);
+  }
+});
+
+test("device-font sprite: an oversized index is rejected before byte verification", async () => {
+  for (const id of ["ofm.json", "ofm@2x.json"]) {
+    const { resources, blobs, entries, session, style } = fixture();
+    const oversized = new Uint8Array(OFFLINE_VECTOR_SPRITE_LIMITS.maxSpriteIndexBytes + 1);
+    const matches = item => item.kind === "sprite" && item.id === id;
+    const blob = blobs.find(matches);
+    const entry = entries.find(matches);
+    session.receivedBytes += oversized.byteLength - blob.bytes.byteLength;
+    blob.bytes = oversized;
+    entry.byteCount = oversized.byteLength;
+    entry.sha256 = sha256(oversized);
+    const result = await verifyOfflineVectorDeviceFontSprite(
+      plan, resources, entries, session, blobs, style);
+    assertUnverified(result, "sprite-too-large");
+    assert.equal(result.ledgerVerified, false);
+    assert.equal(result.bytesVerified, false);
+    assert.equal(blob.bytes, oversized);
+  }
 });
 
 test("device-font sprite: a requested icon absent from the index is not success", async () => {

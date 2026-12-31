@@ -192,16 +192,24 @@ export async function verifyOfflineVectorDeviceFontSprite(
     if (!supplied || supplied.some(blob => !blob)) {
       return result({ reason: "invalid-blobs" });
     }
-    // Private copies first: the indexes parsed below and the
-    // style prepared below are these copies, never caller views.
-    const indexCopies = INDEXES.map(({ id }) => {
+    // Bind verification and parsing to the same two snapshots.
+    const indexCopies = [];
+    for (const { id } of INDEXES) {
       const matches = supplied.filter(
         blob => blob.kind === "sprite" && blob.id === id);
-      return matches.length === 1
-        ? copyBytes(matches[0].bytes,
-            OFFLINE_VECTOR_SPRITE_LIMITS.maxSpriteIndexBytes)
-        : null;
-    });
+      if (matches.length !== 1) {
+        // Keep the byte gate's existing missing/duplicate handling.
+        indexCopies.push(null);
+        continue;
+      }
+      const copy = copyBytes(matches[0].bytes,
+        OFFLINE_VECTOR_SPRITE_LIMITS.maxSpriteIndexBytes);
+      if (!copy) return result({ reason: "invalid-sprite-blob" });
+      if (copy.tooLarge) return result({ reason: "sprite-too-large" });
+      // The blob record is private; never replace the caller's view.
+      matches[0].bytes = copy.bytes;
+      indexCopies.push(copy.bytes);
+    }
     const styleCopy = copyBytes(styleBytes, 2_000_000);
     const prepared = styleCopy?.bytes
       ? prepareOfflineVectorDeviceFontProfile(styleCopy.bytes)
@@ -236,10 +244,9 @@ export async function verifyOfflineVectorDeviceFontSprite(
     }
     const parsed = [];
     for (let i = 0; i < INDEXES.length; i += 1) {
-      const copy = indexCopies[i];
-      if (!copy) return result({ ...base, reason: "invalid-sprite-blob" });
-      if (copy.tooLarge) return result({ ...base, reason: "sprite-too-large" });
-      const index = parseIndex(copy.bytes, INDEXES[i].pixelRatio);
+      const indexBytes = indexCopies[i];
+      if (!indexBytes) return result({ ...base, reason: "invalid-sprite-blob" });
+      const index = parseIndex(indexBytes, INDEXES[i].pixelRatio);
       if (index.reason) {
         return result({ ...base, reason: index.reason,
           iconCount: index.iconCount ?? null,
