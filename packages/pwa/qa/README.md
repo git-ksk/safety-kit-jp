@@ -117,3 +117,41 @@ loopback外への通信0を確認する。地理院タイルへは接続しな�
 node packages/pwa/scripts/build.mjs
 node packages/pwa/qa/basemap-browser.mjs
 ```
+
+## オフライン地図ブラウザ観測runner（#441、#440の前提）
+
+非配布の観測runner。ページと合成fixture資源を別々のループバック
+HTTPS originで提供し、実Chromeの使い捨てプロファイルで
+cross-originのplatform fetchを実際に発生させる。各応答は、後続
+fetch開始・保存の前に、ページ外のCDP Network extra-infoで観測した
+実送信Refererとraw `Access-Control-Allow-Origin` の検証を通過しな
+ければならない。取得・資源検証・native IndexedDB保存・別adapter
+独立readbackは既存のdevice-font非配布経路を通し、transportだけを
+provider URLからループバックfixture originへ書き換えるため、提供元
+へは接続しない。公開PWA・配布物には含めず、通常の `npm test` にも
+含めず、依存も追加しない。実提供元の取得・永続保存受入は #440 で
+別途行う。
+
+```bash
+node packages/pwa/qa/offline-map-browser-runner.mjs
+```
+
+Chromeの場所が異なる場合は `--chrome <path>` を明示する。
+openssl（使い捨てループバック証明書）とChromeが必要。Chromeは
+証明書検証を無効化せず、fixture証明書のSPKIフィンガープリントだけ
+を信頼する。非loopback通信はhost解決規則とCDP Fetch遮断の両方で
+拒否する。正常系に加え、読めるがraw ACAOが `*` でない負例、
+バイト上限超過、取得途中の中断、判定timeoutの各負例で
+後続fetch開始0・新規保存0・旧保存不変を確認し、中断・timeout後の
+同seq別runが旧timer・旧判定に汚染されず正常保存できること、
+非loopback IP／ホストへの要求が遮断されることも確認する。
+各fetch開始前にも外部観測の失敗有無を確認し、保存前には全期待
+資源・観測数・状態の完全性を確定して観測を終了する（時間待機を
+完全性の根拠にしない）。終了前の異常は保存前に拒否し、終了後は
+追加の資源通信自体を遮断して確定済み証跡だけを保存に束縛する
+ため、成功判定送信中の遅延イベントで証跡は変わらない。終了境界
+の前後に異常を注入するケースでもこれを確認する。判定待ちは
+runId+seq+種別に束縛し、成功・失敗・中断時に
+timer/listenerを解除する。rawヘッダ不可視・不一致、Referer不一致、
+欠測・重複・未知request・redirectは失敗側に倒れ、後続観測で
+修復できない。
