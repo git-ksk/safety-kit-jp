@@ -59,8 +59,14 @@ function validResource(kind, id) {
     !/[\u0000-\u001f\u007f]/.test(id);
 }
 function metaSnapshot(value) {
-  const m = readPlainRecord(value, ["savedAt", "resourceCount", "totalBytes"]);
-  if (!m || typeof m.savedAt !== "string" || m.savedAt.length > 40 || !Number.isFinite(Date.parse(m.savedAt)) ||
+  // Glyph profile meta has three keys; device-font meta adds
+  // its profile id. No other shape is staged.
+  const m = readPlainRecord(value, ["savedAt", "resourceCount", "totalBytes"]) ??
+    readPlainRecord(value, ["profileId", "savedAt", "resourceCount", "totalBytes"]);
+  if (!m || (Object.hasOwn(m, "profileId") &&
+      (typeof m.profileId !== "string" || m.profileId.length < 1 ||
+       m.profileId.length > 64 || /[\u0000-\u001f\u007f]/.test(m.profileId))) ||
+      typeof m.savedAt !== "string" || m.savedAt.length > 40 || !Number.isFinite(Date.parse(m.savedAt)) ||
       !Number.isSafeInteger(m.resourceCount) || m.resourceCount < 1 || m.resourceCount > LIMITS.maxEntries ||
       !Number.isSafeInteger(m.totalBytes) || m.totalBytes < 1 || m.totalBytes > LIMITS.maxTotalBytes)
     throw new TypeError("invalid fixture meta");

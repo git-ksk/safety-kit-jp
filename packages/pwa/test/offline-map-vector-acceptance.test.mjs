@@ -163,3 +163,62 @@ test("synthetic acceptance: provider-controlled fontstack text never reaches evi
   assert.equal(Object.hasOwn(r.evidence, "fontstacks"), false);
   assert.equal(JSON.stringify(r.evidence).includes(raw), false);
 });
+
+function deviceFontFetch(calls = []) {
+  const base = providerFetch();
+  return async (url, init) => {
+    calls.push(url);
+    if (url.endsWith("/ofm.json") || url.endsWith("/ofm@2x.json")) {
+      const ratio = url.endsWith("@2x.json") ? 2 : 1;
+      const bytes = encoder.encode(JSON.stringify({
+        park: { width: 24 * ratio, height: 24 * ratio, x: 0, y: 0, pixelRatio: ratio },
+      }));
+      return { ok: true, status: 200, url,
+        body: new ReadableStream({ start(c) { c.enqueue(bytes); c.close(); } }) };
+    }
+    return base(url, init);
+  };
+}
+const runDeviceFont = (extra = {}) => runWith({
+  profileId: "device-font-6.23.1-v1", fetchImpl: deviceFontFetch(), ...extra,
+});
+
+test("offline vector acceptance: device-font acquire, store, read back", async () => {
+  const calls = [];
+  const store = fixtureStore();
+  const result = await runDeviceFont({ store, fetchImpl: deviceFontFetch(calls) });
+  assert.equal(result.stored, true, result.reason + " @ " + result.stage);
+  assert.equal(result.inventoryVerified, true);
+  assert.equal(result.renderingVerified, false);
+  const e = result.evidence;
+  assert.equal(e.profileId, "device-font-6.23.1-v1");
+  assert.equal(e.resourceCount, 1 + 4 + plan.tileCount);
+  assert.equal(calls.some(url => url.includes("/fonts/")), false);
+  const read = await store.readSaved();
+  assert.equal(read.meta.profileId, "device-font-6.23.1-v1");
+  assert.equal(read.blobs.some(b => b.kind === "glyph"), false);
+  assert.equal(JSON.stringify(e).includes("139.638"), false);
+});
+
+test("offline vector acceptance: device-font failures never report stored", async () => {
+  // Counterexamples: commit throws, and committed bytes read
+  // back altered. Neither may report stored.
+  const commit = await runDeviceFont({ store: fixtureStore("commit") });
+  assert.equal(commit.stored, false);
+  assert.equal(commit.stage, "save");
+  assert.equal(commit.errorName, "OfflineVectorOutcomeUnknownError");
+  const corrupted = await runDeviceFont({ store: fixtureStore("read-bytes") });
+  assert.equal(corrupted.stored, false);
+  assert.equal(corrupted.stage, "read-back");
+  assert.equal(corrupted.inventoryVerified, false);
+  // Unknown profile starts no request and touches no store.
+  const calls = [];
+  const store = fixtureStore();
+  const rejected = await runWith({
+    profileId: "device-font-unknown", fetchImpl: deviceFontFetch(calls), store,
+  });
+  assert.equal(rejected.stored, false);
+  assert.equal(rejected.reason, "invalid-profile");
+  assert.equal(calls.length, 0);
+  assert.equal(await store.readSaved(), null);
+});

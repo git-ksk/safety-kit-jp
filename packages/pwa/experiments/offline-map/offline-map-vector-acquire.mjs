@@ -34,7 +34,7 @@ function result(fields) {
     preliminaryRequests: 0, resourceRequests: 0,
     fontstacks: Object.freeze([]), sourceMaxZoom: null,
     bundleVerified: false, totalBytes: null, attribution: LIMITS.attribution,
-    profileId: null, spriteVerified: false,
+    profileId: null, spriteVerified: false, resources: Object.freeze([]),
     inventoryVerified: false, renderingVerified: false, ...fields });
 }
 
@@ -188,7 +188,7 @@ export async function acquireOfflineVectorBundle(options) {
         stage: "verify", ...evidence, totalBytes: sprite.totalBytes });
     return result({ acquired: true, stage: "verify", ...evidence,
       entries: fetched.entries, blobs: fetched.blobs, spriteVerified: true,
-      totalBytes: sprite.totalBytes });
+      resources: list.resources, totalBytes: sprite.totalBytes });
   }
   const localized = await beforeDeadline(() => localizeOfflineVectorBundle({ entries: fetched.entries, blobs: fetched.blobs }), deadline);
   if (!localized) return result({ reason: "fetch-timeout", stage: "localize", ...evidence });
