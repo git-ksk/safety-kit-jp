@@ -146,22 +146,30 @@ await new Promise(done => pageServer.listen(0, "127.0.0.1", done));
 pageOrigin = `https://127.0.0.1:${pageServer.address().port}`;
 
 // --- Resource origin: synthetic fixture only ---
-let acaoMode = "wildcard"; // wildcard | exact-sprite-json
+let acaoMode = "wildcard"; // wildcard | exact-sprite-json | slow-sprite | oversize-style
 const hits = [];
 const resourceServer = createServer(tls, (req, res) => {
   const url = new URL(req.url, "https://127.0.0.1");
   hits.push(url.pathname);
-  const body = fixture.get(url.pathname);
+  let body = fixture.get(url.pathname);
   if (!body) { res.writeHead(404); res.end(); return; }
+  if (acaoMode === "oversize-style" && url.pathname === "/styles/liberty")
+    body = new Uint8Array(1_000_001); // exceeds the run byte cap
   const exact = acaoMode === "exact-sprite-json" &&
     url.pathname === "/sprites/ofm_f384/ofm.json";
-  res.writeHead(200, {
-    "Content-Type": "application/octet-stream",
-    "Content-Length": body.length,
-    "Cache-Control": "no-store",
-    "Access-Control-Allow-Origin": exact ? pageOrigin : "*",
-  });
-  res.end(body);
+  const send = () => { if (!res.destroyed) {
+    res.writeHead(200, {
+      "Content-Type": "application/octet-stream",
+      "Content-Length": body.length,
+      "Cache-Control": "no-store",
+      "Access-Control-Allow-Origin": exact ? pageOrigin : "*",
+    });
+    res.end(body);
+  } };
+  // Slow sprite JSON lets an abort land mid-fetch in the abort case.
+  if (acaoMode === "slow-sprite" && url.pathname === "/sprites/ofm_f384/ofm.json")
+    setTimeout(send, 2500);
+  else send();
 });
 await new Promise(done => resourceServer.listen(0, "127.0.0.1", done));
 const resourceOrigin = `https://127.0.0.1:${resourceServer.address().port}`;
@@ -257,23 +265,54 @@ try {
   // Load the existing non-distributed modules once, before any run,
   // so module GETs never mix into a run's observation ledger.
   await evaluate(`(async () => {
-    const [planMod, acceptance, profile, idb] = await Promise.all([
+    const [planMod, acceptance, profile, idb, runnerMod] = await Promise.all([
       import("/modules/offline-map-plan.mjs"),
       import("/modules/offline-map-vector-acceptance.mjs"),
       import("/modules/offline-map-vector-device-font-profile.mjs"),
       import("/modules/offline-map-vector-device-font-idb.mjs"),
+      import("/modules/offline-map-vector-browser-runner.mjs"),
     ]);
     window.__skj = { planMod, acceptance, profile, idb };
-    window.__skjVerdictWaiters = new Map();
-    window.__skjResolveVerdict = (seq, verdict) => {
-      const resolve = window.__skjVerdictWaiters.get(seq);
-      if (resolve) { window.__skjVerdictWaiters.delete(seq); resolve(verdict); }
-    };
-    window.__skjRun = async ({ runId, resourceOrigin, planInput, savedAt, nowMs }) => {
+    // Verdict waiters are bound by runId+seq+kind with full
+    // timer/listener cleanup; a previous run's delayed verdict,
+    // timer or abort cannot resolve a later run at the same seq.
+    window.__skjVerdictGate = runnerMod.createRunVerdictGate();
+    window.__skjResolveVerdict = (runId, seq, kind, verdict) =>
+      window.__skjVerdictGate.resolve(runId, seq, kind, verdict);
+    window.__skjRuns = new Map(); // runId -> { stop }
+    window.__skjStopRun = runId => window.__skjRuns.get(runId)?.stop();
+    window.__skjRun = async ({ runId, resourceOrigin, planInput, savedAt, nowMs, abortAfterMs = null, verdictTimeoutMs = 10000 }) => {
       const { planMod, acceptance, profile } = window.__skj;
       const plan = planMod.planOfflineMapTiles(planInput);
       let seq = 0;
       let stopped = false;
+      const runController = new AbortController();
+      const stop = () => {
+        if (stopped) return;
+        stopped = true;
+        window.__skjVerdictGate.rejectRun(runId);
+        runController.abort();
+      };
+      window.__skjRuns.set(runId, { stop });
+      const abortTimer = abortAfterMs === null ? null
+        : setTimeout(stop, abortAfterMs);
+      // Combine the acquisition signal with this run's stop signal;
+      // the listener is removed when the fetch task settles.
+      const combinedSignal = parent => {
+        if (!parent) return { signal: runController.signal, cleanup() {} };
+        if (parent.aborted || runController.signal.aborted) {
+          const c = new AbortController(); c.abort();
+          return { signal: c.signal, cleanup() {} };
+        }
+        const c = new AbortController();
+        const onAbort = () => c.abort();
+        parent.addEventListener("abort", onAbort, { once: true });
+        runController.signal.addEventListener("abort", onAbort, { once: true });
+        return { signal: c.signal, cleanup() {
+          parent.removeEventListener("abort", onAbort);
+          runController.signal.removeEventListener("abort", onAbort);
+        } };
+      };
       let receivedBytes = 0;
       const byteCap = 1_000_000; // matches estimatedBytes below
       const starts = [];
@@ -285,82 +324,106 @@ try {
       // accounting is unaffected; real network concurrency is 1.)
       const fetchImpl = (providerUrl, init) => {
         const task = queue.then(async () => {
-          if (stopped || init?.signal?.aborted) {
-            stopped = true;
-            throw new Error("observation-gate-stopped");
-          }
-          const url = resourceOrigin + new URL(providerUrl).pathname;
-          starts.push(url);
-          let platform = null;
-          let fetchError = null;
-          try {
-            const res = await fetch(url, { mode: "cors", credentials: "omit",
-              referrerPolicy: "origin", redirect: "error", cache: "no-store",
-              signal: init?.signal });
-            // Stream under the run byte cap and the parent signal;
-            // exceeding either stops the queue permanently.
-            const chunks = [];
-            let total = 0;
-            const reader = res.body.getReader();
-            for (;;) {
-              const { done, value } = await reader.read();
-              if (done) break;
-              total += value.length;
-              if (receivedBytes + total > byteCap) {
-                stopped = true;
-                await reader.cancel().catch(() => {});
-                throw new Error("observation-gate-byte-cap");
-              }
-              chunks.push(value);
-            }
-            receivedBytes += total;
-            const bytes = new Uint8Array(total);
-            let offset = 0;
-            for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
-            platform = { url, status: res.status, responseType: res.type,
-              readable: true, bytes };
-          } catch (error) { fetchError = String(error?.name ?? "fetch-error"); }
           const mySeq = ++seq;
-          const verdict = await new Promise(resolve => {
-            window.__skjVerdictWaiters.set(mySeq, resolve);
-            init?.signal?.addEventListener("abort", () => {
-              stopped = true;
-              window.__skjResolveVerdict(mySeq, { ok: false, reason: "aborted" });
-            }, { once: true });
-            window.__skjVerdict(JSON.stringify({ runId, seq: mySeq, url,
+          const url = resourceOrigin + new URL(providerUrl).pathname;
+          const combined = combinedSignal(init?.signal);
+          try {
+            if (stopped || combined.signal.aborted) {
+              stop();
+              throw new Error("observation-gate-stopped");
+            }
+            // Pre-start gate: the external observer must confirm no
+            // observation failure has been recorded before this real
+            // fetch starts, so an anomaly between the previous
+            // verdict and this start cannot slip a fetch through.
+            const startVerdictPromise = window.__skjVerdictGate.wait(
+              runId, mySeq, "start",
+              { signal: combined.signal, timeoutMs: verdictTimeoutMs });
+            window.__skjVerdict(JSON.stringify(
+              { kind: "start", runId, seq: mySeq, url }));
+            const startVerdict = await startVerdictPromise;
+            if (!startVerdict.ok || stopped) {
+              stop();
+              throw new Error("observation-gate-start-rejected:" +
+                (startVerdict.reason ?? "stopped"));
+            }
+            starts.push(url);
+            let platform = null;
+            let fetchError = null;
+            try {
+              const res = await fetch(url, { mode: "cors", credentials: "omit",
+                referrerPolicy: "origin", redirect: "error", cache: "no-store",
+                signal: combined.signal });
+              // Stream under the run byte cap and the combined signal;
+              // exceeding either stops the queue permanently.
+              const chunks = [];
+              let total = 0;
+              const reader = res.body.getReader();
+              for (;;) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                total += value.length;
+                if (receivedBytes + total > byteCap) {
+                  await reader.cancel().catch(() => {});
+                  throw new Error("observation-gate-byte-cap");
+                }
+                chunks.push(value);
+              }
+              receivedBytes += total;
+              const bytes = new Uint8Array(total);
+              let offset = 0;
+              for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
+              platform = { url, status: res.status, responseType: res.type,
+                readable: true, bytes };
+            } catch (error) {
+              fetchError = String(error?.message ?? error?.name ?? "fetch-error");
+              if (fetchError.startsWith("observation-gate-")) stop();
+            }
+            const verdictPromise = window.__skjVerdictGate.wait(
+              runId, mySeq, "response",
+              { signal: combined.signal, timeoutMs: verdictTimeoutMs });
+            window.__skjVerdict(JSON.stringify({ kind: "response", runId,
+              seq: mySeq, url,
               status: platform?.status ?? null,
               responseType: platform?.responseType ?? null,
               readable: platform !== null, fetchError }));
-            setTimeout(() => window.__skjResolveVerdict(mySeq,
-              { ok: false, reason: "verdict-timeout" }), 10000);
-          });
-          verdicts.push({ url, readable: platform !== null,
-            responseType: platform?.responseType ?? null,
-            status: platform?.status ?? null, ...verdict });
-          if (!verdict.ok || !platform) {
-            stopped = true;
-            throw new Error("observation-gate-rejected:" + verdict.reason);
-          }
-          return { ok: platform.status >= 200 && platform.status < 300,
-            status: platform.status, url: providerUrl, redirected: false,
-            body: new ReadableStream({ start(c) {
-              c.enqueue(platform.bytes); c.close(); } }) };
+            const verdict = await verdictPromise;
+            verdicts.push({ url, readable: platform !== null,
+              responseType: platform?.responseType ?? null,
+              status: platform?.status ?? null, fetchError, ...verdict });
+            if (!verdict.ok || !platform) {
+              stop();
+              throw new Error("observation-gate-rejected:" + verdict.reason);
+            }
+            return { ok: platform.status >= 200 && platform.status < 300,
+              status: platform.status, url: providerUrl, redirected: false,
+              body: new ReadableStream({ start(c) {
+                c.enqueue(platform.bytes); c.close(); } }) };
+          } finally { combined.cleanup(); }
         });
         queue = task.catch(() => {});
         return task;
       };
-      const result = await acceptance.acquireAndStoreOfflineVectorBundle({
-        plan, estimatedBytes: 1_000_000,
-        destination: { provider: "OpenFreeMap", sends: "tile-coordinates" },
-        confirmation: { radiusMeters: plan.radiusMeters,
-          tileCount: plan.tileCount, estimatedBytes: 1_000_000,
-          provider: "OpenFreeMap", planKey: JSON.stringify(plan) },
-        fetchImpl, syntheticOnly: true,
-        profileId: profile.DEVICE_FONT_PROFILE_ID,
-        indexedDB: globalThis.indexedDB,
-        savedAt, nowMs,
-      });
-      return { result: JSON.parse(JSON.stringify(result)), starts, verdicts };
+      let result;
+      try {
+        result = await acceptance.acquireAndStoreOfflineVectorBundle({
+          plan, estimatedBytes: 1_000_000,
+          destination: { provider: "OpenFreeMap", sends: "tile-coordinates" },
+          confirmation: { radiusMeters: plan.radiusMeters,
+            tileCount: plan.tileCount, estimatedBytes: 1_000_000,
+            provider: "OpenFreeMap", planKey: JSON.stringify(plan) },
+          fetchImpl, syntheticOnly: true,
+          profileId: profile.DEVICE_FONT_PROFILE_ID,
+          indexedDB: globalThis.indexedDB,
+          savedAt, nowMs,
+        });
+      } finally {
+        if (abortTimer !== null) clearTimeout(abortTimer);
+        window.__skjVerdictGate.rejectRun(runId);
+        window.__skjRuns.delete(runId);
+      }
+      return { result: JSON.parse(JSON.stringify(result)), starts, verdicts,
+        pendingVerdicts: window.__skjVerdictGate.pendingCount(runId) };
     };
     window.__skjSnapshot = async () => {
       const { OFFLINE_VECTOR_DEVICE_FONT_IDB: cfg } = window.__skj.idb;
@@ -398,16 +461,36 @@ try {
     return true;
   })()`);
 
-  async function runScenario(label, { mode, savedAt, nowMs }) {
+  async function runScenario(label, { mode, savedAt, nowMs,
+      abortAfterMs = null, verdictTimeoutMs = 10000,
+      withholdResponseSeq = null }) {
     acaoMode = mode;
+    const runId = `fixture-${label}`;
     const hitsBefore = hits.length;
     const ledger = createBrowserObservationLedger({
-      runId: `fixture-${label}`, planKey, generation,
+      runId, planKey, generation,
       origin: pageOrigin, expectedUrls, expectedCounts,
     });
     const correlator = createCdpObservationCorrelator({
       ledger, sessionId, frameId, pageOrigin, expectedUrls, expectedCounts,
     });
+    let nextStartSeq = 1;
+    let stopPushed = false;
+    const pendingResponses = new Set();
+    const pushStop = () => {
+      // An external observation failure stops the page run at once,
+      // without waiting for the next verdict round-trip. While a
+      // response verdict is being computed, that verdict carries
+      // the precise failure reason and stops the page itself, so
+      // the push must not race it with a generic stop.
+      if (stopPushed || !correlator.failure || pendingResponses.size > 0) return;
+      stopPushed = true;
+      evaluate(`window.__skjStopRun(${JSON.stringify(runId)})`).catch(() => {});
+    };
+    const resolveVerdict = (payload, verdict) => evaluate(
+      `window.__skjResolveVerdict(${JSON.stringify(payload.runId)}, ` +
+      `${payload.seq}, ${JSON.stringify(payload.kind)}, ` +
+      `${JSON.stringify(verdict)})`).catch(() => {});
     const onMessage = message => {
       if (message.sessionId !== sessionId) return;
       if (message.method?.startsWith("Network.")) {
@@ -418,18 +501,35 @@ try {
             url === pageOrigin + "/" || url === pageOrigin + "/favicon.ico" ||
             url === "about:blank" ||
             message.method.endsWith("ExtraInfo") ||
-            message.method === "Network.loadingFailed")
+            message.method === "Network.loadingFailed") {
           correlator.ingest(message);
+          pushStop();
+        }
       } else if (message.method === "Runtime.bindingCalled" &&
                  message.params.name === "__skjVerdict") {
         const payload = JSON.parse(message.params.payload);
-        if (payload.runId !== `fixture-${label}`) return;
+        if (payload.runId !== runId) return;
+        if (payload.kind === "start") {
+          // Pre-start gate: refuse the next real fetch if any
+          // observation failure is already recorded, or the seq is
+          // not the exact next expected start for this run.
+          const ok = correlator.mayStart() && payload.seq === nextStartSeq;
+          if (ok) nextStartSeq += 1;
+          resolveVerdict(payload, { ok,
+            reason: ok ? null : correlator.failure ?? "start-seq-mismatch" });
+          return;
+        }
+        if (payload.seq === withholdResponseSeq) return; // timeout case
+        pendingResponses.add(payload.seq);
         (async () => {
           const deadline = Date.now() + 5000;
-          while (!correlator.cdpComplete(payload.url) && Date.now() < deadline)
+          while (!correlator.cdpComplete(payload.url) && !correlator.failure &&
+                 Date.now() < deadline)
             await new Promise(done => setTimeout(done, 20));
           let verdict;
-          if (!correlator.cdpComplete(payload.url)) {
+          if (correlator.failure) {
+            verdict = { ok: false, reason: correlator.failure };
+          } else if (!correlator.cdpComplete(payload.url)) {
             verdict = { ok: false, reason: "cdp-observation-incomplete" };
           } else if (!payload.readable) {
             verdict = { ok: false,
@@ -439,29 +539,28 @@ try {
             let ok = correlator.observePlatform({ url: payload.url,
               status: payload.status, responseType: payload.responseType });
             if (ok && payload.seq === providerUrls.length) {
-              // Pre-save confirmation: settle, then require every
-              // observation complete with no irreversible failure
-              // before the acquisition gate may proceed to save.
-              await new Promise(done => setTimeout(done, 200));
-              ok = !correlator.failure &&
-                expectedUrls.every(u => !correlator.cdpComplete(u));
-              if (!ok) verdict = { ok: false,
-                reason: correlator.failure ?? "observation-incomplete-before-save" };
+              // Pre-save confirmation: finalize-equivalent full
+              // count/state verification of every expected resource
+              // before the acquisition may proceed to save. Elapsed
+              // time is never evidence of completeness.
+              const confirmed = correlator.confirmComplete();
+              ok = confirmed.ok;
+              if (!ok) verdict = { ok: false, reason: confirmed.reason };
             }
             verdict ??= { ok, reason: ok ? null
               : (correlator.rawAcao(payload.url) !== "*"
                   ? "raw-cors-unverified" : correlator.failure ?? "gate-rejected") };
           }
-          await evaluate(`window.__skjResolveVerdict(${payload.seq}, ${
-            JSON.stringify(verdict)})`).catch(() => {});
+          await resolveVerdict(payload, verdict);
+          pendingResponses.delete(payload.seq);
         })();
       }
     };
     listeners.push(onMessage);
     try {
       const out = await evaluate(`window.__skjRun(${JSON.stringify({
-        runId: `fixture-${label}`, resourceOrigin, planInput, savedAt, nowMs })})`);
-      await new Promise(done => setTimeout(done, 200)); // late events surface
+        runId, resourceOrigin, planInput, savedAt, nowMs,
+        abortAfterMs, verdictTimeoutMs })})`);
       return { ...out, evidence: correlator.finalize(),
         scenarioHits: hits.slice(hitsBefore) };
     } finally {
@@ -531,6 +630,67 @@ try {
   assert.deepEqual(snapshotAfter, snapshot, "old save changed by rejected run");
   console.log("negative control: readable exact-origin ACAO rejected as " +
     "raw-cors-unverified; subsequent fetches 0, new save 0, old save unchanged");
+
+  // Byte cap actually exceeded: the oversize first response stops
+  // the run; no subsequent fetch, no new save, old save unchanged.
+  const oversize = await runScenario("oversize", { mode: "oversize-style",
+    savedAt: "2026-12-30T02:30:00.000Z", nowMs: Date.parse("2026-12-30T03:00:00Z") });
+  assert.equal(oversize.result.stored, false);
+  assert.equal(oversize.starts.length, 1, "fetch started after byte-cap stop");
+  assert.equal(oversize.scenarioHits.length, 1);
+  assert.equal(oversize.verdicts[0].fetchError, "observation-gate-byte-cap");
+  assert.equal(oversize.pendingVerdicts, 0);
+  assert.deepEqual(await evaluate("window.__skjSnapshot()"), snapshot);
+  console.log("byte-cap control: oversize response stopped the run; " +
+    "subsequent fetches 0, new save 0, old save unchanged");
+
+  // Abort actually lands mid-fetch (slow sprite JSON): queued
+  // fetches never start, nothing is saved, old save unchanged.
+  const aborted = await runScenario("abort", { mode: "slow-sprite",
+    savedAt: "2026-12-30T02:30:00.000Z", nowMs: Date.parse("2026-12-30T03:00:00Z"),
+    abortAfterMs: 800 });
+  assert.equal(aborted.result.stored, false);
+  assert.equal(aborted.starts.length, 4, "fetch started after abort");
+  assert.equal(aborted.scenarioHits.length, 4);
+  assert.ok(!aborted.scenarioHits.some(p => p.includes(".pbf")));
+  assert.equal(aborted.pendingVerdicts, 0);
+  assert.deepEqual(await evaluate("window.__skjSnapshot()"), snapshot);
+  console.log("abort control: mid-fetch abort stopped the queue; " +
+    "subsequent fetches 0, new save 0, old save unchanged");
+
+  // Verdict timeout actually expires (response verdict withheld):
+  // the run stops with no subsequent fetch and no save. A stale
+  // verdict for that run/seq delivered afterwards must not leak
+  // into the next run at the same seq.
+  const timedOut = await runScenario("verdict-timeout", { mode: "wildcard",
+    savedAt: "2026-12-30T02:30:00.000Z", nowMs: Date.parse("2026-12-30T03:00:00Z"),
+    verdictTimeoutMs: 600, withholdResponseSeq: 1 });
+  assert.equal(timedOut.result.stored, false);
+  assert.equal(timedOut.starts.length, 1, "fetch started after verdict timeout");
+  assert.equal(timedOut.scenarioHits.length, 1);
+  assert.equal(timedOut.verdicts[0].reason, "verdict-timeout");
+  assert.equal(timedOut.pendingVerdicts, 0);
+  assert.deepEqual(await evaluate("window.__skjSnapshot()"), snapshot);
+  const staleApplied = await evaluate(
+    `window.__skjResolveVerdict("fixture-verdict-timeout", 1, "response", ` +
+    `{ ok: true, reason: null })`);
+  assert.equal(staleApplied, false, "stale verdict applied to a waiter");
+  console.log("verdict-timeout control: withheld verdict timed out; " +
+    "subsequent fetches 0, new save 0, old save unchanged, stale verdict refused");
+
+  // Recovery run at the same seqs after abort/timeout: the old
+  // timers/listeners/verdicts do not contaminate it, and re-saving
+  // the identical bundle leaves the snapshot identical.
+  const recovery = await runScenario("recovery", { mode: "wildcard",
+    savedAt: "2026-12-30T02:00:00.000Z", nowMs: Date.parse("2026-12-30T03:00:00Z") });
+  assert.equal(recovery.result.stored, true,
+    `recovery not stored: ${JSON.stringify(recovery.result)}`);
+  assert.equal(recovery.evidence.ok, true, JSON.stringify(recovery.evidence));
+  assert.equal(recovery.starts.length, 8);
+  assert.equal(recovery.pendingVerdicts, 0);
+  assert.deepEqual(await evaluate("window.__skjSnapshot()"), snapshot);
+  console.log("recovery control: same-seq run after abort/timeout stored " +
+    "cleanly with no cross-run verdict contamination");
 
   // Non-loopback refusal: direct IP and named host are both blocked
   // before any connection; fixture servers see nothing.

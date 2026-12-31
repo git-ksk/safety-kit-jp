@@ -6,6 +6,7 @@ import {
   cdpRequestObservation,
   createBrowserObservationLedger,
   createCdpObservationCorrelator,
+  createRunVerdictGate,
 } from "../experiments/offline-map/offline-map-vector-browser-runner.mjs";
 
 const origin = "https://runner.example";
@@ -255,4 +256,98 @@ test("correlator failure is irreversible and reverse events are rechecked", () =
     c.ingest(e);
   assert.equal(c.observePlatform(platform(urls[0])), false);
   assert.equal(c.failure, "platform-status-mismatch");
+});
+
+test("confirmComplete proves pre-save completeness without time waits", () => {
+  const feedAll = c => {
+    urls.forEach((url, i) => {
+      const id = "r" + i;
+      for (const e of [reqEv(id, url), reqX(id), resEv(id, url), resX(id)])
+        assert.equal(c.ingest(e), true);
+      assert.equal(c.observePlatform(platform(url)), true);
+    });
+  };
+  // Complete: confirmation binds exact counts and seals the run.
+  let c = correlator();
+  assert.equal(c.mayStart(), true);
+  feedAll(c);
+  const confirmed = c.confirmComplete();
+  assert.deepEqual({ ok: confirmed.ok, expected: confirmed.expectedCount,
+    observed: confirmed.observedResponses },
+    { ok: true, expected: 2, observed: 2 });
+  assert.equal(c.confirmComplete(), confirmed, "confirmation is stable");
+  assert.equal(c.mayStart(), false);
+  // A late resource event after confirmation poisons finalize.
+  assert.equal(c.ingest(reqEv("late", urls[0])), false);
+  assert.equal(c.finalize().ok, false);
+
+  // Missing platform observation: confirmation fails irreversibly,
+  // even if the missing piece arrives afterwards.
+  c = correlator();
+  for (const e of [reqEv("a", urls[0]), reqX("a"), resEv("a", urls[0]), resX("a")])
+    c.ingest(e);
+  c.observePlatform(platform(urls[0]));
+  for (const e of [reqEv("b", urls[1]), reqX("b"), resEv("b", urls[1]), resX("b")])
+    c.ingest(e);
+  assert.equal(c.confirmComplete().ok, false);
+  assert.equal(c.observePlatform(platform(urls[1])), false);
+  assert.equal(c.mayStart(), false);
+  assert.equal(c.finalize().ok, false);
+
+  // Anomaly recorded between verdicts blocks the next start.
+  c = correlator();
+  for (const e of [reqEv("a", urls[0]), reqX("a"), resEv("a", urls[0]), resX("a")])
+    c.ingest(e);
+  assert.equal(c.observePlatform(platform(urls[0])), true);
+  assert.equal(c.mayStart(), true);
+  assert.equal(c.ingest(reqEv("x", "https://evil.example/x")), false);
+  assert.equal(c.mayStart(), false);
+  assert.equal(c.confirmComplete().ok, false);
+});
+
+test("verdict gate binds runId+seq+kind and cleans up timers/listeners", async () => {
+  const gate = createRunVerdictGate();
+  // Same seq in two runs: resolving run A never settles run B.
+  const a = gate.wait("run-a", 1, "response", { timeoutMs: 1000 });
+  const b = gate.wait("run-b", 1, "response", { timeoutMs: 1000 });
+  assert.equal(gate.resolve("run-a", 1, "start", { ok: true }), false,
+    "kind must match");
+  assert.equal(gate.resolve("run-a", 1, "response", { ok: true }), true);
+  assert.deepEqual(await a, { ok: true });
+  assert.equal(gate.pendingCount("run-a"), 0);
+  assert.equal(gate.pendingCount("run-b"), 1);
+  // Duplicate wait fails closed without replacing the waiter.
+  assert.equal((await gate.wait("run-b", 1, "response")).reason,
+    "duplicate-verdict-wait");
+  assert.equal(gate.pendingCount("run-b"), 1);
+  // rejectRun settles only that run.
+  assert.equal(gate.rejectRun("run-b"), 1);
+  assert.equal((await b).reason, "run-stopped");
+  assert.equal(gate.pendingCount(), 0);
+
+  // Timeout removes the waiter; a late verdict is refused and the
+  // next run at the same seq starts clean.
+  const timed = gate.wait("run-a", 1, "response", { timeoutMs: 20 });
+  assert.equal((await timed).reason, "verdict-timeout");
+  assert.equal(gate.pendingCount(), 0);
+  assert.equal(gate.resolve("run-a", 1, "response", { ok: true }), false);
+  const next = gate.wait("run-b", 1, "response", { timeoutMs: 1000 });
+  assert.equal(gate.resolve("run-a", 1, "response", { ok: true }), false,
+    "stale run verdict must not settle the new run");
+  assert.equal(gate.pendingCount("run-b"), 1);
+  assert.equal(gate.resolve("run-b", 1, "response", { ok: true }), true);
+  assert.deepEqual(await next, { ok: true });
+
+  // Abort settles and cleans up; an already-aborted signal and an
+  // invalid wait fail closed immediately.
+  const controller = new AbortController();
+  const aborted = gate.wait("run-c", 2, "start",
+    { signal: controller.signal, timeoutMs: 1000 });
+  controller.abort();
+  assert.equal((await aborted).reason, "aborted");
+  assert.equal(gate.pendingCount(), 0);
+  assert.equal((await gate.wait("run-c", 3, "start",
+    { signal: controller.signal })).reason, "aborted");
+  assert.equal((await gate.wait("", 1, "start")).reason, "invalid-verdict-wait");
+  assert.equal(gate.pendingCount(), 0);
 });

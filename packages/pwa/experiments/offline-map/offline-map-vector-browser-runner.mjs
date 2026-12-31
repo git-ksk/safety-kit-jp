@@ -51,6 +51,10 @@ export function createBrowserObservationLedger(options) {
 
   return Object.freeze({
     get failure() { return failure; },
+    snapshot() {
+      return Object.freeze({ failure, expectedCount: expectedTotal,
+        observedRequests: requests.size, observedResponses: completedTotal() });
+    },
     observeRequest(input) {
       if (sealed) return false;
       const { requestId, url, referer } = input ?? {};
@@ -151,6 +155,7 @@ export function createCdpObservationCorrelator(options) {
   const ignored = new Set(); // requestIds of known non-resource traffic
   let failure = null;
   let closed = false;
+  let confirmed = null; // pre-save completeness confirmation snapshot
   let boundFrameId = frameId ?? null;
   const checkFrame = params => {
     if (!params.frameId) return true;
@@ -205,7 +210,7 @@ export function createCdpObservationCorrelator(options) {
           if (params.redirectResponse) return fail("redirect-not-allowed");
           ignored.add(requestId); return true;
         }
-        if (closed) return fail("late-event");
+        if (closed || confirmed) return fail("late-event");
         if (params.redirectResponse) return fail("redirect-not-allowed");
         if (!expected.has(url)) return fail("unknown-resource-request");
         const existing = byUrl.get(url) ?? [];
@@ -221,7 +226,13 @@ export function createCdpObservationCorrelator(options) {
         return advance(r);
       }
       if (ignored.has(requestId)) return true;
-      if (closed) return fail("late-event");
+      // Completion notifications carry no observation; they may
+      // legitimately arrive after the pre-save confirmation for an
+      // already-observed request and must not poison the run.
+      if (method === "Network.loadingFinished" ||
+          method === "Network.dataReceived")
+        return true;
+      if (closed || confirmed) return fail("late-event");
       const r = recordFor(requestId);
       if (method === "Network.requestWillBeSentExtraInfo") {
         if (r.requestExtra) return fail("duplicate-request-extra-info");
@@ -256,7 +267,7 @@ export function createCdpObservationCorrelator(options) {
      * accepted the fully correlated response. */
     observePlatform(platform) {
       if (failure) return false;
-      if (closed) return fail("late-event");
+      if (closed || confirmed) return fail("late-event");
       const records = byUrl.get(platform?.url) ?? [];
       const r = records.find(x => !x.platform);
       if (!r) return fail(records.length ? "duplicate-platform-observation" : "platform-unknown-url");
@@ -275,6 +286,51 @@ export function createCdpObservationCorrelator(options) {
         ? headerValue(r.responseExtra.params.headers, "access-control-allow-origin")
         : null;
     },
+    /** True only while no observation failure has been recorded and
+     * the run has not been confirmed/closed. The runner checks this
+     * before every subsequent real fetch starts, so an external
+     * observation failure between verdicts stops the next start. */
+    mayStart() { return !failure && !closed && !confirmed; },
+    /** Pre-save completeness confirmation: every expected resource
+     * (by exact count) must have a fully correlated request, raw
+     * response and platform observation accepted by the ledger, with
+     * no extra incomplete record and no failure. This is the
+     * finalize-equivalent check performed before anything is saved;
+     * elapsed time is never evidence of completeness. Confirming
+     * seals the run: any later resource event is a late-event
+     * failure, so the confirmed snapshot is what the save binds to.
+     * An incomplete confirmation fails the run irreversibly. */
+    confirmComplete() {
+      if (confirmed) return confirmed;
+      const expectedTotal = [...expected].reduce(
+        (a, u) => a + (expectedCounts?.[u] ?? 1), 0);
+      let observed = 0;
+      if (!failure) {
+        for (const url of expected) {
+          const records = byUrl.get(url) ?? [];
+          if (records.length !== (expectedCounts?.[url] ?? 1) ||
+              records.some(r => !r.requestObserved || !r.responseObserved ||
+                !r.platform)) { fail("missing-or-incomplete-observation"); break; }
+          observed += records.length;
+        }
+      }
+      if (!failure) {
+        for (const [requestId, r] of byId) {
+          if (ignored.has(requestId)) continue;
+          if (!r.requestObserved || !r.responseObserved || !r.platform) {
+            fail("missing-or-incomplete-observation"); break;
+          }
+        }
+      }
+      const snap = ledger.snapshot();
+      if (!failure && (snap.failure || snap.expectedCount !== expectedTotal ||
+          snap.observedRequests !== expectedTotal ||
+          snap.observedResponses !== expectedTotal))
+        fail(snap.failure ?? "missing-or-incomplete-observation");
+      confirmed = Object.freeze({ ok: !failure, reason: failure,
+        expectedCount: expectedTotal, observedResponses: observed });
+      return confirmed;
+    },
     close() { closed = true; },
     finalize() {
       closed = true;
@@ -291,6 +347,61 @@ export function createCdpObservationCorrelator(options) {
       return Object.freeze({ ...evidence,
         ok: evidence.ok && !failure,
         reason: failure ?? evidence.reason });
+    },
+  });
+}
+
+/** Page-side verdict waiters for the QA runner, bound strictly by
+ * runId + seq + kind ("start" | "response"). A delayed verdict,
+ * timer or abort from a previous run can never resolve a later
+ * run's waiter, even at the same seq: every waiter removes its
+ * timer and abort listener and deletes its entry on settle
+ * (success, failure, timeout or abort). Duplicate waits fail
+ * closed instead of replacing the pending waiter. */
+export function createRunVerdictGate() {
+  const waiters = new Map(); // key -> {runId, settle}
+  const keyOf = (runId, seq, kind) => `${runId}\u0000${seq}\u0000${kind}`;
+  return Object.freeze({
+    wait(runId, seq, kind, { signal = null, timeoutMs = 10000 } = {}) {
+      const key = keyOf(runId, seq, kind);
+      if (!isNonEmptyString(runId) || !Number.isInteger(seq) || seq < 1 ||
+          (kind !== "start" && kind !== "response"))
+        return Promise.resolve({ ok: false, reason: "invalid-verdict-wait" });
+      if (waiters.has(key))
+        return Promise.resolve({ ok: false, reason: "duplicate-verdict-wait" });
+      if (signal?.aborted)
+        return Promise.resolve({ ok: false, reason: "aborted" });
+      return new Promise(resolve => {
+        const settle = verdict => {
+          if (!waiters.delete(key)) return;
+          clearTimeout(timer);
+          signal?.removeEventListener?.("abort", onAbort);
+          resolve(verdict);
+        };
+        const onAbort = () => settle({ ok: false, reason: "aborted" });
+        const timer = setTimeout(
+          () => settle({ ok: false, reason: "verdict-timeout" }), timeoutMs);
+        waiters.set(key, { runId, settle });
+        signal?.addEventListener?.("abort", onAbort, { once: true });
+      });
+    },
+    resolve(runId, seq, kind, verdict) {
+      const entry = waiters.get(keyOf(runId, seq, kind));
+      if (!entry) return false; // stale/foreign verdict: never applied
+      entry.settle(verdict);
+      return true;
+    },
+    /** Settle every pending waiter of one run (stop/abort cleanup);
+     * other runs' waiters are untouched. */
+    rejectRun(runId, verdict = { ok: false, reason: "run-stopped" }) {
+      let settled = 0;
+      for (const entry of [...waiters.values()])
+        if (entry.runId === runId) { entry.settle(verdict); settled += 1; }
+      return settled;
+    },
+    pendingCount(runId = null) {
+      if (runId === null) return waiters.size;
+      return [...waiters.values()].filter(e => e.runId === runId).length;
     },
   });
 }
