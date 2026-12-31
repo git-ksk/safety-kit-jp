@@ -1,0 +1,437 @@
+/** Non-distributed browser observation ledger for offline-map acceptance.
+ *
+ * This module does not fetch, store, or publish anything. A trusted
+ * runner (see packages/pwa/qa/offline-map-browser-runner.mjs) feeds it
+ * observations captured outside the page realm (CDP Network extra-info
+ * events): the actually-sent Referer and the raw
+ * Access-Control-Allow-Origin response header. Browser Fetch alone
+ * cannot prove the raw header, and caller-supplied page values are not
+ * accepted here: every observation is bound to one run, plan, resource
+ * generation, origin, and the exact expected URL set. Any mismatch,
+ * duplicate, unknown request, or missing resource fails closed and
+ * seals the ledger so later observations cannot repair the run.
+ */
+import { classifyBrowserCors } from "./offline-map-vector-real-policy.mjs";
+
+function isNonEmptyString(v) { return typeof v === "string" && v.length > 0 && v.length <= 512; }
+
+export function createBrowserObservationLedger(options) {
+  const { runId, planKey, generation, origin, expectedUrls, expectedCounts } = options ?? {};
+  let valid = isNonEmptyString(runId) && isNonEmptyString(planKey) &&
+    isNonEmptyString(generation) && Array.isArray(expectedUrls) &&
+    expectedUrls.length > 0 && expectedUrls.length <= 5000 &&
+    expectedUrls.every(u => isNonEmptyString(u));
+  let originUrl = null;
+  try {
+    originUrl = new URL(origin);
+    if (originUrl.protocol !== "https:" || originUrl.origin !== origin) valid = false;
+  } catch { valid = false; }
+  const expected = new Set(expectedUrls ?? []);
+  if (expected.size !== (expectedUrls ?? []).length) valid = false;
+  for (const u of expected) {
+    try { if (new URL(u).protocol !== "https:") valid = false; }
+    catch { valid = false; }
+  }
+  const counts = new Map();
+  for (const u of expected) {
+    const n = expectedCounts?.[u] ?? 1;
+    if (!Number.isInteger(n) || n < 1 || n > 10) valid = false;
+    counts.set(u, n);
+  }
+  if (expectedCounts && Object.keys(expectedCounts).some(u => !expected.has(u))) valid = false;
+  const expectedTotal = [...counts.values()].reduce((a, b) => a + b, 0);
+  const requests = new Map(); // requestId -> url
+  const seenUrls = new Map(); // url -> request count
+  const completed = new Map(); // url -> completed count
+  const completedIds = new Set();
+  const completedTotal = () => [...completed.values()].reduce((a, b) => a + b, 0);
+  let sealed = !valid;
+  let failure = valid ? null : "invalid-ledger-options";
+  const fail = reason => { if (!failure) failure = reason; sealed = true; return false; };
+
+  return Object.freeze({
+    get failure() { return failure; },
+    snapshot() {
+      return Object.freeze({ failure, expectedCount: expectedTotal,
+        observedRequests: requests.size, observedResponses: completedTotal() });
+    },
+    observeRequest(input) {
+      if (sealed) return false;
+      const { requestId, url, referer } = input ?? {};
+      if (!isNonEmptyString(requestId) || requests.has(requestId))
+        return fail("duplicate-or-invalid-request");
+      if (!expected.has(url) || (seenUrls.get(url) ?? 0) >= counts.get(url))
+        return fail("unexpected-or-duplicate-url");
+      // Origin-only Referer: exactly "<origin>/" as sent by browsers
+      // for referrerPolicy "origin"; anything else leaks or mismatches.
+      if (referer !== origin + "/") return fail("referer-mismatch");
+      requests.set(requestId, url);
+      seenUrls.set(url, (seenUrls.get(url) ?? 0) + 1);
+      return true;
+    },
+    observeResponse(input) {
+      if (sealed) return false;
+      const { requestId, status, rawAcao, responseType } = input ?? {};
+      const url = requests.get(requestId);
+      if (!url || completedIds.has(requestId) ||
+          (completed.get(url) ?? 0) >= counts.get(url))
+        return fail("unknown-or-duplicate-response");
+      if (!Number.isInteger(status) || status < 200 || status > 299)
+        return fail("unexpected-status");
+      // Raw header must be observed as exactly "*"; null (filtered /
+      // invisible) is not proof and fails closed.
+      if (classifyBrowserCors(responseType, rawAcao ?? null) !== "wildcard-observed")
+        return fail("raw-cors-unverified");
+      completedIds.add(requestId);
+      completed.set(url, (completed.get(url) ?? 0) + 1);
+      return true;
+    },
+    finalize() {
+      sealed = true;
+      if (!failure && completedTotal() !== expectedTotal)
+        fail("missing-resources");
+      return Object.freeze({
+        ok: !failure,
+        reason: failure,
+        runId: isNonEmptyString(runId) ? runId : null,
+        planKey: isNonEmptyString(planKey) ? planKey : null,
+        generation: isNonEmptyString(generation) ? generation : null,
+        origin: originUrl?.origin ?? null,
+        expectedCount: expectedTotal,
+        observedRequests: requests.size,
+        observedResponses: completedTotal(),
+        rawCorsWildcardResponses: failure ? 0 : completedTotal(),
+        // Evidence deliberately omits raw URLs and location.
+      });
+    },
+  });
+}
+
+function headerValue(headers, name) {
+  if (!headers || typeof headers !== "object") return null;
+  for (const [k, v] of Object.entries(headers))
+    if (k.toLowerCase() === name) return typeof v === "string" ? v : null;
+  return null;
+}
+
+/** Feed one CDP Network response extra-info event into the ledger.
+ * The platform-fetch responseType must be supplied from the same
+ * response observation; it is never fabricated here. */
+export function applyCdpNetworkEvent(ledger, event, responseType) {
+  const params = event?.params ?? {};
+  if (event?.method !== "Network.responseReceivedExtraInfo") return false;
+  return ledger.observeResponse({
+    requestId: params.requestId,
+    status: params.statusCode,
+    rawAcao: headerValue(params.headers, "access-control-allow-origin"),
+    responseType,
+  });
+}
+
+export function cdpRequestObservation(requestEvent, extraInfoEvent) {
+  const url = requestEvent?.params?.request?.url;
+  const requestId = requestEvent?.params?.requestId;
+  if (!requestId || extraInfoEvent?.params?.requestId !== requestId) return null;
+  return {
+    requestId,
+    url,
+    referer: headerValue(extraInfoEvent.params.headers, "referer"),
+  };
+}
+
+/** Correlates CDP Network events for one session/run regardless of
+ * arrival order. Known non-resource traffic (the fixture document
+ * navigation and favicon) is classified explicitly; every other
+ * HTTP(S) request must be an expected resource. Redirects, unknown
+ * resources, duplicates, late events and mismatches fail closed.
+ * A response is only handed to the ledger once request, request
+ * extra-info, response, response extra-info and the platform-fetch
+ * observation of the same URL have all been bound together. */
+export function createCdpObservationCorrelator(options) {
+  const { ledger, sessionId, frameId, pageOrigin, expectedUrls, expectedCounts } = options ?? {};
+  const expected = new Set(expectedUrls ?? []);
+  const byId = new Map(); // requestId -> record
+  const byUrl = new Map(); // url -> record
+  const ignored = new Set(); // requestIds of known non-resource traffic
+  let failure = null;
+  let closed = false;
+  let confirmed = null; // pre-save completeness confirmation snapshot
+  let confirmedEvidence = null; // sealed ledger evidence at close
+  let boundFrameId = frameId ?? null;
+  const checkFrame = params => {
+    if (!params.frameId) return true;
+    if (boundFrameId && params.frameId !== boundFrameId) return fail("frame-mismatch");
+    boundFrameId = params.frameId;
+    return true;
+  };
+  const fail = reason => { if (!failure) failure = reason; return false; };
+  const recordFor = requestId => {
+    let r = byId.get(requestId);
+    if (!r) { r = { requestId }; byId.set(requestId, r); }
+    return r;
+  };
+  function maybeObserveRequest(r) {
+    if (r.requestObserved || !r.requestEvent || !r.requestExtra) return true;
+    const obs = cdpRequestObservation(r.requestEvent, r.requestExtra);
+    if (!obs) return fail("request-correlation-mismatch");
+    if (!ledger.observeRequest(obs)) return fail(ledger.failure ?? "ledger-request-rejected");
+    r.requestObserved = true;
+    return true;
+  }
+  function maybeObserveResponse(r) {
+    if (r.responseObserved || !r.requestObserved || !r.responseEvent ||
+        !r.responseExtra || !r.platform) return true;
+    if (r.platform.url !== r.url) return fail("platform-url-mismatch");
+    if (r.platform.status !== r.responseEvent.params.response.status ||
+        r.responseExtra.params.statusCode !== r.responseEvent.params.response.status)
+      return fail("platform-status-mismatch");
+    if (!applyCdpNetworkEvent(ledger, r.responseExtra, r.platform.responseType))
+      return fail(ledger.failure ?? "ledger-response-rejected");
+    r.responseObserved = true;
+    return true;
+  }
+  const advance = r => !failure && maybeObserveRequest(r) && maybeObserveResponse(r);
+  return Object.freeze({
+    get failure() { return failure; },
+    /** True once observation has ended (successful confirmation
+     * or finalize); no further resource traffic may start. */
+    get closed() { return closed; },
+    ingest(message) {
+      if (failure) return false; // failure is irreversible for this run
+      // Observation has ended and the confirmed snapshot is sealed:
+      // a delayed event arriving while the success verdict is being
+      // sent (or during the save) is not accepted and must not
+      // mutate the confirmed evidence or poison the closed run.
+      // Anomalies before this close still fail closed below, and
+      // the runner blocks any further real resource traffic, so a
+      // post-close event cannot correspond to a new acquisition.
+      if (confirmed?.ok) return false;
+      if (!message || message.sessionId !== sessionId) return false;
+      const { method, params } = message;
+      if (!method?.startsWith("Network.") || !params) return false;
+      const { requestId } = params;
+      if (!isNonEmptyString(requestId)) return fail("invalid-request-id");
+      if (method === "Network.requestWillBeSent") {
+        if (!checkFrame(params)) return false;
+        const url = params.request?.url;
+        const knownNonResource =
+          url === "about:blank" ||
+          (params.type === "Document" && url === pageOrigin + "/") ||
+          url === pageOrigin + "/favicon.ico";
+        if (knownNonResource) {
+          if (params.redirectResponse) return fail("redirect-not-allowed");
+          ignored.add(requestId); return true;
+        }
+        if (closed || confirmed) return fail("late-event");
+        if (params.redirectResponse) return fail("redirect-not-allowed");
+        if (!expected.has(url)) return fail("unknown-resource-request");
+        const existing = byUrl.get(url) ?? [];
+        if (existing.length >= (expectedCounts?.[url] ?? 1) &&
+            !existing.some(r => r.requestId === requestId))
+          return fail("duplicate-resource-request");
+        const r = recordFor(requestId);
+        if (r.requestEvent) return fail("duplicate-request-event");
+        if (r.url && r.url !== url) return fail("request-url-mismatch");
+        if (r.responseEvent && r.responseEvent.params.response.url !== url)
+          return fail("response-url-mismatch");
+        r.url = url; r.requestEvent = message; if (!byUrl.has(url)) byUrl.set(url, []); if (!byUrl.get(url).includes(r)) byUrl.get(url).push(r);
+        return advance(r);
+      }
+      if (ignored.has(requestId)) return true;
+      // Completion notifications carry no observation; they may
+      // legitimately arrive after the pre-save confirmation for an
+      // already-observed request and must not poison the run.
+      if (method === "Network.loadingFinished" ||
+          method === "Network.dataReceived")
+        return true;
+      if (closed || confirmed) return fail("late-event");
+      const r = recordFor(requestId);
+      if (method === "Network.requestWillBeSentExtraInfo") {
+        if (r.requestExtra) return fail("duplicate-request-extra-info");
+        r.requestExtra = message;
+      } else if (method === "Network.responseReceived") {
+        if (!checkFrame(params)) return false;
+        if (r.responseEvent) return fail("duplicate-response-event");
+        const resp = params.response ?? {};
+        if (r.url && resp.url !== r.url) return fail("response-url-mismatch");
+        if (Number.isInteger(resp.status) && resp.status >= 300 && resp.status < 400)
+          return fail("redirect-not-allowed");
+        if (!expected.has(resp.url)) return fail("unknown-resource-request");
+        r.responseEvent = message;
+        if (!r.url) { r.url = resp.url; if (!byUrl.has(resp.url)) byUrl.set(resp.url, []); if (!byUrl.get(resp.url).includes(r)) byUrl.get(resp.url).push(r); }
+      } else if (method === "Network.responseReceivedExtraInfo") {
+        if (r.responseExtra) return fail("duplicate-response-extra-info");
+        if (Number.isInteger(params.statusCode) && params.statusCode >= 300 && params.statusCode < 400)
+          return fail("redirect-not-allowed");
+        r.responseExtra = message;
+      } else if (method === "Network.loadingFailed") {
+        // A failed expected resource is recorded; the platform fetch
+        // outcome decides the scenario, raw headers may still arrive.
+        r.loadingFailed = params.errorText ?? "loading-failed";
+        return true;
+      } else {
+        return true; // loadingFinished etc. carry no observation
+      }
+      return advance(r);
+    },
+    /** Bind the platform-fetch observation ({url,status,responseType})
+     * for the same response. Returns true only when the ledger has
+     * accepted the fully correlated response. */
+    observePlatform(platform) {
+      if (failure) return false;
+      if (confirmed?.ok) return false; // sealed snapshot is immutable
+      if (closed || confirmed) return fail("late-event");
+      const records = byUrl.get(platform?.url) ?? [];
+      const r = records.find(x => !x.platform);
+      if (!r) return fail(records.length ? "duplicate-platform-observation" : "platform-unknown-url");
+      r.platform = platform;
+      return advance(r) && r.responseObserved === true;
+    },
+    /** True when every CDP piece for url has arrived (platform aside). */
+    cdpComplete(url) {
+      return (byUrl.get(url) ?? []).some(r => !r.platform &&
+        r.requestEvent && r.requestExtra && r.responseEvent && r.responseExtra);
+    },
+    rawAcao(url) {
+      const records = byUrl.get(url) ?? [];
+      const r = records[records.length - 1];
+      return r?.responseExtra
+        ? headerValue(r.responseExtra.params.headers, "access-control-allow-origin")
+        : null;
+    },
+    /** True only while no observation failure has been recorded and
+     * the run has not been confirmed/closed. The runner checks this
+     * before every subsequent real fetch starts, so an external
+     * observation failure between verdicts stops the next start. */
+    mayStart() { return !failure && !closed && !confirmed; },
+    /** Pre-save completeness confirmation and observation close:
+     * every expected resource (by exact count) must have a fully
+     * correlated request, raw response and platform observation
+     * accepted by the ledger, with no extra incomplete record and
+     * no failure. This is the finalize-equivalent check performed
+     * before anything is saved; elapsed time is never evidence of
+     * completeness. A successful confirmation ends observation:
+     * mayStart() turns false, the ledger is sealed into the
+     * confirmed evidence snapshot, and only that snapshot is what
+     * the save binds to. Events arriving after the close (e.g.
+     * while the success verdict is in flight) cannot change the
+     * snapshot; anomalies before the close fail the confirmation,
+     * so they are always detected before any save. An incomplete
+     * confirmation fails the run irreversibly. */
+    confirmComplete() {
+      if (confirmed) return confirmed;
+      const expectedTotal = [...expected].reduce(
+        (a, u) => a + (expectedCounts?.[u] ?? 1), 0);
+      let observed = 0;
+      if (!failure) {
+        for (const url of expected) {
+          const records = byUrl.get(url) ?? [];
+          if (records.length !== (expectedCounts?.[url] ?? 1) ||
+              records.some(r => !r.requestObserved || !r.responseObserved ||
+                !r.platform)) { fail("missing-or-incomplete-observation"); break; }
+          observed += records.length;
+        }
+      }
+      if (!failure) {
+        for (const [requestId, r] of byId) {
+          if (ignored.has(requestId)) continue;
+          if (!r.requestObserved || !r.responseObserved || !r.platform) {
+            fail("missing-or-incomplete-observation"); break;
+          }
+        }
+      }
+      const snap = ledger.snapshot();
+      if (!failure && (snap.failure || snap.expectedCount !== expectedTotal ||
+          snap.observedRequests !== expectedTotal ||
+          snap.observedResponses !== expectedTotal))
+        fail(snap.failure ?? "missing-or-incomplete-observation");
+      if (!failure) {
+        // Seal the ledger now, at observation close, so no later
+        // observation can alter the evidence the save binds to.
+        confirmedEvidence = ledger.finalize();
+        if (!confirmedEvidence.ok)
+          fail(confirmedEvidence.reason ?? "missing-or-incomplete-observation");
+        else closed = true;
+      }
+      confirmed = Object.freeze({ ok: !failure, reason: failure,
+        expectedCount: expectedTotal, observedResponses: observed });
+      return confirmed;
+    },
+    close() { closed = true; },
+    finalize() {
+      closed = true;
+      // A successfully confirmed run reports its sealed snapshot
+      // verbatim, whatever arrived after observation closed.
+      if (confirmed?.ok && confirmedEvidence)
+        return Object.freeze({ ...confirmedEvidence, ok: true, reason: null });
+      if (!failure) {
+        for (const url of expected) {
+          const records = byUrl.get(url) ?? [];
+          if (records.length !== (expectedCounts?.[url] ?? 1) ||
+              records.some(r => !r.responseObserved)) {
+            fail("missing-or-incomplete-observation"); break;
+          }
+        }
+      }
+      const evidence = ledger.finalize();
+      return Object.freeze({ ...evidence,
+        ok: evidence.ok && !failure,
+        reason: failure ?? evidence.reason });
+    },
+  });
+}
+
+/** Page-side verdict waiters for the QA runner, bound strictly by
+ * runId + seq + kind ("start" | "response"). A delayed verdict,
+ * timer or abort from a previous run can never resolve a later
+ * run's waiter, even at the same seq: every waiter removes its
+ * timer and abort listener and deletes its entry on settle
+ * (success, failure, timeout or abort). Duplicate waits fail
+ * closed instead of replacing the pending waiter. */
+export function createRunVerdictGate() {
+  const waiters = new Map(); // key -> {runId, settle}
+  const keyOf = (runId, seq, kind) => `${runId}\u0000${seq}\u0000${kind}`;
+  return Object.freeze({
+    wait(runId, seq, kind, { signal = null, timeoutMs = 10000 } = {}) {
+      const key = keyOf(runId, seq, kind);
+      if (!isNonEmptyString(runId) || !Number.isInteger(seq) || seq < 1 ||
+          (kind !== "start" && kind !== "response"))
+        return Promise.resolve({ ok: false, reason: "invalid-verdict-wait" });
+      if (waiters.has(key))
+        return Promise.resolve({ ok: false, reason: "duplicate-verdict-wait" });
+      if (signal?.aborted)
+        return Promise.resolve({ ok: false, reason: "aborted" });
+      return new Promise(resolve => {
+        const settle = verdict => {
+          if (!waiters.delete(key)) return;
+          clearTimeout(timer);
+          signal?.removeEventListener?.("abort", onAbort);
+          resolve(verdict);
+        };
+        const onAbort = () => settle({ ok: false, reason: "aborted" });
+        const timer = setTimeout(
+          () => settle({ ok: false, reason: "verdict-timeout" }), timeoutMs);
+        waiters.set(key, { runId, settle });
+        signal?.addEventListener?.("abort", onAbort, { once: true });
+      });
+    },
+    resolve(runId, seq, kind, verdict) {
+      const entry = waiters.get(keyOf(runId, seq, kind));
+      if (!entry) return false; // stale/foreign verdict: never applied
+      entry.settle(verdict);
+      return true;
+    },
+    /** Settle every pending waiter of one run (stop/abort cleanup);
+     * other runs' waiters are untouched. */
+    rejectRun(runId, verdict = { ok: false, reason: "run-stopped" }) {
+      let settled = 0;
+      for (const entry of [...waiters.values()])
+        if (entry.runId === runId) { entry.settle(verdict); settled += 1; }
+      return settled;
+    },
+    pendingCount(runId = null) {
+      if (runId === null) return waiters.size;
+      return [...waiters.values()].filter(e => e.runId === runId).length;
+    },
+  });
+}
