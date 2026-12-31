@@ -155,3 +155,14 @@ runId+seq+種別に束縛し、成功・失敗・中断時に
 timer/listenerを解除する。rawヘッダ不可視・不一致、Referer不一致、
 欠測・重複・未知request・redirectは失敗側に倒れ、後続観測で
 修復できない。
+
+このrunnerはCIにも常設する（#443）。`.github/workflows/ci.yml` の
+`offline-map-browser` ジョブが、PRとmainへのpushでLinux・Node 22・
+headless Chrome（runner同梱のGoogle Chromeを明示検出し、版数と対象
+コミットを記録）で上記全ケースを実行する。Chrome不在・runner失敗・
+300秒のstep timeoutはいずれもジョブ失敗とし、skipや
+continue-on-errorで成功扱いしない。Chrome不在で非ゼロ終了する負の
+対照ステップ、実行時間・結果・失敗理由のjob summary記録、終了後の
+一時profile・プロセス残存確認（残存があれば失敗）も含む。既存の
+Node 20/22 build+testジョブと読み取り専用権限は不変で、このジョブの
+必須check化は別途承認を要する。提供元への実通信はCIでも行わない。

@@ -41,3 +41,133 @@ jobs:
 
       - name: Test
         run: npm test
+
+  # Non-distributed offline-map browser QA (Issue #443). Runs the
+  # verified #441 runner in real headless Chrome on Linux: loopback
+  # fixture origins only, no provider contact, no dependency install
+  # (the runner imports only in-repo .mjs modules). A missing Chrome,
+  # a runner failure, or a timeout fails this job; nothing here is
+  # allowed to pass by skipping. This job is not a required check;
+  # making it one needs separate approval.
+  offline-map-browser:
+    name: offline-map browser QA (Linux, Node 22, headless Chrome)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Record Chrome version and target commit
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          chrome="$(command -v google-chrome || command -v google-chrome-stable || true)"
+          if [ -z "$chrome" ]; then
+            echo "::error::google-chrome not found on this runner; failing instead of skipping"
+            exit 1
+          fi
+          version="$("$chrome" --version)"
+          echo "CHROME_BIN=$chrome" >> "$GITHUB_ENV"
+          echo "CHROME_VERSION=$version" >> "$GITHUB_ENV"
+          echo "chrome: $chrome"
+          echo "chrome version: $version"
+          echo "node version: $(node --version)"
+          echo "target commit (GITHUB_SHA): $GITHUB_SHA"
+          echo "checked-out commit: $(git rev-parse HEAD)"
+          echo "pull request head commit: ${HEAD_SHA:-n/a (push event)}"
+
+      # Negative control: an intentional failure condition (missing
+      # Chrome executable) must make the runner exit non-zero, so a
+      # broken environment can never be reported as a pass.
+      - name: Negative control (missing Chrome must fail)
+        run: |
+          if node packages/pwa/qa/offline-map-browser-runner.mjs \
+              --chrome /nonexistent/google-chrome; then
+            echo "::error::runner succeeded with a missing Chrome; failure propagation is broken"
+            exit 1
+          fi
+          echo "negative control passed: missing Chrome exits non-zero"
+
+      - name: Run offline-map browser runner (loopback only)
+        run: |
+          start=$SECONDS
+          set +e
+          timeout --signal=TERM --kill-after=10s 300s \
+            node packages/pwa/qa/offline-map-browser-runner.mjs \
+              --chrome "$CHROME_BIN" 2>&1 | tee /tmp/skj-browser-runner.log
+          status=${PIPESTATUS[0]}
+          set -e
+          duration=$((SECONDS - start))
+          if [ "$status" -eq 0 ]; then
+            result="passed"
+            reason="runner exit 0 (normal, raw-CORS negative, byte-cap, abort, verdict-timeout, boundary and external-block controls)"
+          elif [ "$status" -eq 124 ]; then
+            result="failed (timeout)"
+            reason="runner exceeded the 300s step timeout and was terminated"
+          else
+            result="failed"
+            reason="runner exit $status; see the step log above"
+          fi
+          {
+            echo "## Offline-map browser QA (#443)"
+            echo ""
+            echo "| item | value |"
+            echo "| --- | --- |"
+            echo "| result | $result |"
+            echo "| reason | $reason |"
+            echo "| duration | ${duration}s (step timeout 300s, job timeout 10m) |"
+            echo "| chrome | $CHROME_VERSION |"
+            echo "| node | $(node --version) |"
+            echo "| target commit | $GITHUB_SHA |"
+            echo "| checked-out commit | $(git rev-parse HEAD) |"
+            echo "| provider contact | none (loopback fixture origins only, external requests blocked by the runner) |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "browser QA $result in ${duration}s (exit $status)"
+          exit "$status"
+
+      # The runner removes its throwaway profile/work directory and
+      # stops Chrome in its own finally block. Verify that here, and
+      # clean up (failing the job) if anything survived, including
+      # after a timeout kill.
+      - name: Verify browser QA cleanup
+        if: always()
+        run: |
+          leftover=0
+          # Exclude this step's own process group: its shells'
+          # command lines can contain the pattern text itself. The
+          # runner spawns Chrome detached, so a real leftover Chrome
+          # is in a different process group.
+          own_pgid="$(ps -o pgid= -p "$$" | tr -d ' ')"
+          pids=""
+          for pid in $(pgrep -f '[s]kj-offline-runner-' || true); do
+            pgid="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ' || true)"
+            if [ -n "$pgid" ] && [ "$pgid" != "$own_pgid" ]; then
+              pids="$pids $pid"
+            fi
+          done
+          if [ -n "$pids" ]; then
+            echo "::error::leftover Chrome/profile process after browser QA: $pids"
+            kill $pids || true
+            leftover=1
+          fi
+          shopt -s nullglob
+          dirs=(/tmp/skj-offline-runner-*)
+          if [ "${#dirs[@]}" -gt 0 ]; then
+            echo "::error::leftover browser QA temp dirs: ${dirs[*]}"
+            rm -rf "${dirs[@]}"
+            leftover=1
+          fi
+          if [ "$leftover" -eq 0 ]; then
+            echo "cleanup verified: no leftover Chrome process or temp profile"
+            echo "- cleanup: verified, no leftover process/temp profile" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- cleanup: LEFTOVER found and removed (job fails)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$leftover"

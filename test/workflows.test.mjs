@@ -52,6 +52,48 @@ test("CI stays read-only", () => {
   assert.match(ci, /persist-credentials: false/);
 });
 
+// Issue #443: the non-distributed offline-map browser runner runs in
+// real headless Chrome on Linux CI. Pin the fail-closed properties:
+// explicit Chrome/Node/commit recording, a missing-Chrome negative
+// control, finite timeouts, no skip/continue-on-error path, and
+// verified cleanup. The existing Node 20/22 build+test matrix and
+// read-only permissions above must stay as they are.
+test("CI runs offline-map browser QA fail-closed on Linux Chrome", () => {
+  assert.match(ci, /matrix:\s*\n\s+node: \[20, 22\]/);
+  const job = ci.split("\n  offline-map-browser:\n")[1];
+  assert.ok(job, "offline-map-browser job exists");
+  assert.match(job, /runs-on: ubuntu-latest/);
+  assert.match(job, /timeout-minutes: 10/);
+  assert.match(job, /node-version: 22/);
+  assert.doesNotMatch(job, /continue-on-error:/);
+  assert.doesNotMatch(job, /secrets\./);
+  // Chrome is discovered explicitly and its absence fails the job.
+  assert.match(job, /command -v google-chrome/);
+  assert.match(job, /failing instead of skipping/);
+  assert.match(job, /"\$chrome" --version/);
+  assert.match(job, /target commit \(GITHUB_SHA\): \$GITHUB_SHA/);
+  assert.match(job, /git rev-parse HEAD/);
+  // Negative control: a missing Chrome must exit non-zero.
+  assert.match(job, /Negative control \(missing Chrome must fail\)/);
+  assert.match(job, /--chrome \/nonexistent\/google-chrome/);
+  // The verified #441 runner itself, under a finite step timeout,
+  // with duration/result/reason recorded to the job summary and the
+  // runner's exit status propagated unchanged.
+  assert.match(job, /timeout --signal=TERM --kill-after=10s 300s/);
+  assert.match(
+    job,
+    /node packages\/pwa\/qa\/offline-map-browser-runner\.mjs/,
+  );
+  assert.match(job, /GITHUB_STEP_SUMMARY/);
+  assert.match(job, /exit "\$status"/);
+  // Cleanup is verified even after failure/timeout, and leftovers
+  // fail the job instead of passing silently.
+  assert.match(job, /Verify browser QA cleanup/);
+  assert.match(job, /if: always\(\)/);
+  assert.match(job, /skj-offline-runner-/);
+  assert.match(job, /exit "\$leftover"/);
+});
+
 function runDownloadStep(t, updaterStatus) {
   const step = dataUpdate.split("      - name: Download and convert latest GSI data\n")[1]
     ?.split("\n      - name: ")[0];
