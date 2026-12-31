@@ -277,8 +277,27 @@ test("confirmComplete proves pre-save completeness without time waits", () => {
     { ok: true, expected: 2, observed: 2 });
   assert.equal(c.confirmComplete(), confirmed, "confirmation is stable");
   assert.equal(c.mayStart(), false);
-  // A late resource event after confirmation poisons finalize.
+  assert.equal(c.closed, true, "confirmation ends observation");
+  // Delayed events after the close (e.g. arriving while the
+  // success verdict is being sent or during the save) are not
+  // accepted and cannot change the sealed snapshot or evidence.
   assert.equal(c.ingest(reqEv("late", urls[0])), false);
+  assert.equal(c.ingest(reqEv("late-unknown", "https://evil.example/x")), false);
+  assert.equal(c.observePlatform(platform(urls[0])), false);
+  assert.equal(c.failure, null);
+  const sealed = c.finalize();
+  assert.equal(sealed.ok, true);
+  assert.equal(sealed.observedRequests, 2);
+  assert.equal(sealed.observedResponses, 2);
+
+  // The same anomaly before the close fails confirmation, so it
+  // is detected before any save and no snapshot is sealed.
+  c = correlator();
+  feedAll(c);
+  assert.equal(c.ingest(reqEv("boundary", "https://evil.example/x")), false);
+  assert.equal(c.confirmComplete().ok, false);
+  assert.equal(c.confirmComplete().reason, "unknown-resource-request");
+  assert.equal(c.mayStart(), false);
   assert.equal(c.finalize().ok, false);
 
   // Missing platform observation: confirmation fails irreversibly,

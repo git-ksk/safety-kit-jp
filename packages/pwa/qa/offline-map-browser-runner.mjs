@@ -181,6 +181,12 @@ const expectedCounts = { [resourceOrigin + "/styles/liberty"]: 2 };
 const profileDir = mkdtempSync(join(work, "profile-"));
 let chrome, ws;
 const blockedExternal = [];
+// Set the moment observation closes (successful pre-save
+// confirmation, before the success verdict is sent): from then on
+// no further resource-origin traffic can start at all, so the
+// confirmed snapshot is the only thing the save can bind to.
+let resourceTrafficClosed = false;
+const blockedAfterClose = [];
 try {
   chrome = spawn(chromePath, [
     "--headless=new", "--disable-gpu", "--disable-background-networking",
@@ -239,12 +245,15 @@ try {
     if (message.sessionId !== sessionId ||
         message.method !== "Fetch.requestPaused") return;
     const { requestId, request } = message.params;
-    const allowed = request.url === "about:blank" ||
-      request.url.startsWith(pageOrigin + "/") ||
+    const afterClose = resourceTrafficClosed &&
       request.url.startsWith(resourceOrigin + "/");
+    const allowed = !afterClose && (request.url === "about:blank" ||
+      request.url.startsWith(pageOrigin + "/") ||
+      request.url.startsWith(resourceOrigin + "/"));
     if (allowed) page("Fetch.continueRequest", { requestId }).catch(() => {});
     else {
-      blockedExternal.push(request.url);
+      if (afterClose) blockedAfterClose.push(request.url);
+      else blockedExternal.push(request.url);
       page("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" })
         .catch(() => {});
     }
@@ -463,8 +472,11 @@ try {
 
   async function runScenario(label, { mode, savedAt, nowMs,
       abortAfterMs = null, verdictTimeoutMs = 10000,
-      withholdResponseSeq = null }) {
+      withholdResponseSeq = null, boundaryAnomaly = null }) {
     acaoMode = mode;
+    resourceTrafficClosed = false;
+    const boundary = { anomaly: boundaryAnomaly, extraFetch: null,
+      blockedAfterClose: 0 };
     const runId = `fixture-${label}`;
     const hitsBefore = hits.length;
     const ledger = createBrowserObservationLedger({
@@ -476,17 +488,26 @@ try {
     });
     let nextStartSeq = 1;
     let stopPushed = false;
-    const pendingResponses = new Set();
     const pushStop = () => {
-      // An external observation failure stops the page run at once,
-      // without waiting for the next verdict round-trip. While a
-      // response verdict is being computed, that verdict carries
-      // the precise failure reason and stops the page itself, so
-      // the push must not race it with a generic stop.
-      if (stopPushed || !correlator.failure || pendingResponses.size > 0) return;
+      // An external observation failure stops the page run at
+      // once, without waiting for a verdict round-trip and without
+      // suppression while a verdict is in flight: either the stop
+      // or the failure verdict lands first, and the pre-start gate
+      // refuses any next fetch in between, so no further real
+      // communication or save can slip through the async window.
+      // After observation closes no new failure can be recorded
+      // (the snapshot is sealed), so a success verdict is never
+      // raced by a post-close event.
+      if (stopPushed || !correlator.failure) return;
       stopPushed = true;
       evaluate(`window.__skjStopRun(${JSON.stringify(runId)})`).catch(() => {});
     };
+    // Simulate an unknown-resource CDP event arriving exactly at
+    // the observation-close/save boundary (before or after close).
+    const injectBoundaryAnomaly = () => correlator.ingest({
+      sessionId, method: "Network.requestWillBeSent",
+      params: { requestId: `boundary-${runId}`, frameId, type: "Fetch",
+        request: { url: resourceOrigin + "/boundary-unknown" } } });
     const resolveVerdict = (payload, verdict) => evaluate(
       `window.__skjResolveVerdict(${JSON.stringify(payload.runId)}, ` +
       `${payload.seq}, ${JSON.stringify(payload.kind)}, ` +
@@ -520,7 +541,6 @@ try {
           return;
         }
         if (payload.seq === withholdResponseSeq) return; // timeout case
-        pendingResponses.add(payload.seq);
         (async () => {
           const deadline = Date.now() + 5000;
           while (!correlator.cdpComplete(payload.url) && !correlator.failure &&
@@ -539,20 +559,41 @@ try {
             let ok = correlator.observePlatform({ url: payload.url,
               status: payload.status, responseType: payload.responseType });
             if (ok && payload.seq === providerUrls.length) {
-              // Pre-save confirmation: finalize-equivalent full
-              // count/state verification of every expected resource
-              // before the acquisition may proceed to save. Elapsed
-              // time is never evidence of completeness.
+              // Boundary case: an anomaly just before the close
+              // must fail confirmation and be detected pre-save.
+              if (boundaryAnomaly === "before-close") injectBoundaryAnomaly();
+              // Pre-save confirmation = observation close:
+              // finalize-equivalent full count/state verification
+              // of every expected resource, sealing the snapshot
+              // the save binds to. Elapsed time is never evidence
+              // of completeness. On success, further resource
+              // traffic is blocked at the Fetch layer before the
+              // success verdict is sent, so nothing can start
+              // during the verdict/save window.
               const confirmed = correlator.confirmComplete();
               ok = confirmed.ok;
-              if (!ok) verdict = { ok: false, reason: confirmed.reason };
+              if (ok) resourceTrafficClosed = true;
+              else verdict = { ok: false, reason: confirmed.reason };
+              if (ok && boundaryAnomaly === "after-close") {
+                // Delayed anomaly while the success verdict is in
+                // flight: the sealed snapshot must not change,
+                // and an extra real fetch must be impossible.
+                injectBoundaryAnomaly();
+                boundary.extraFetch = await evaluate(`(async () => {
+                  try {
+                    await fetch(${JSON.stringify(resourceOrigin + "/styles/liberty")},
+                      { mode: "cors", credentials: "omit", cache: "no-store" });
+                    return "readable";
+                  } catch { return "blocked"; }
+                })()`);
+                boundary.blockedAfterClose = blockedAfterClose.length;
+              }
             }
             verdict ??= { ok, reason: ok ? null
               : (correlator.rawAcao(payload.url) !== "*"
                   ? "raw-cors-unverified" : correlator.failure ?? "gate-rejected") };
           }
           await resolveVerdict(payload, verdict);
-          pendingResponses.delete(payload.seq);
         })();
       }
     };
@@ -561,7 +602,7 @@ try {
       const out = await evaluate(`window.__skjRun(${JSON.stringify({
         runId, resourceOrigin, planInput, savedAt, nowMs,
         abortAfterMs, verdictTimeoutMs })})`);
-      return { ...out, evidence: correlator.finalize(),
+      return { ...out, evidence: correlator.finalize(), boundary,
         scenarioHits: hits.slice(hitsBefore) };
     } finally {
       listeners.splice(listeners.indexOf(onMessage), 1);
@@ -691,6 +732,49 @@ try {
   assert.deepEqual(await evaluate("window.__skjSnapshot()"), snapshot);
   console.log("recovery control: same-seq run after abort/timeout stored " +
     "cleanly with no cross-run verdict contamination");
+
+  // Boundary, anomaly before observation close: injected after
+  // the final platform observation but before confirmation, it
+  // must fail the verdict pre-save; no new save, old save intact,
+  // and no traffic beyond the 8 expected fetches.
+  const boundaryBefore = await runScenario("boundary-before-close",
+    { mode: "wildcard", boundaryAnomaly: "before-close",
+      savedAt: "2026-12-30T02:30:00.000Z",
+      nowMs: Date.parse("2026-12-30T03:00:00Z") });
+  assert.equal(boundaryBefore.result.stored, false);
+  assert.equal(boundaryBefore.evidence.ok, false);
+  assert.equal(boundaryBefore.evidence.reason, "unknown-resource-request");
+  assert.equal(boundaryBefore.starts.length, 8);
+  assert.equal(boundaryBefore.scenarioHits.length, 8);
+  assert.equal(boundaryBefore.verdicts[boundaryBefore.verdicts.length - 1].ok, false);
+  assert.equal(boundaryBefore.pendingVerdicts, 0);
+  assert.deepEqual(await evaluate("window.__skjSnapshot()"), snapshot);
+  console.log("boundary-before-close control: anomaly before observation " +
+    "close rejected pre-save; new save 0, old save unchanged");
+
+  // Boundary, delayed anomaly after observation close: injected
+  // while the success verdict is in flight, it cannot change the
+  // sealed evidence, an extra real fetch is blocked at the Fetch
+  // layer (fixture server sees nothing), and the save binds only
+  // to the confirmed snapshot (identical bundle, snapshot intact).
+  const boundaryAfter = await runScenario("boundary-after-close",
+    { mode: "wildcard", boundaryAnomaly: "after-close",
+      savedAt: "2026-12-30T02:00:00.000Z",
+      nowMs: Date.parse("2026-12-30T03:00:00Z") });
+  assert.equal(boundaryAfter.result.stored, true,
+    `boundary-after-close not stored: ${JSON.stringify(boundaryAfter.result)}`);
+  assert.equal(boundaryAfter.evidence.ok, true,
+    JSON.stringify(boundaryAfter.evidence));
+  assert.equal(boundaryAfter.evidence.observedResponses, 8);
+  assert.equal(boundaryAfter.boundary.extraFetch, "blocked");
+  assert.ok(boundaryAfter.boundary.blockedAfterClose >= 1);
+  assert.equal(boundaryAfter.starts.length, 8);
+  assert.equal(boundaryAfter.scenarioHits.length, 8,
+    "extra fetch reached the fixture server after close");
+  assert.equal(boundaryAfter.pendingVerdicts, 0);
+  assert.deepEqual(await evaluate("window.__skjSnapshot()"), snapshot);
+  console.log("boundary-after-close control: delayed anomaly left sealed " +
+    "evidence unchanged, extra fetch blocked, confirmed snapshot saved");
 
   // Non-loopback refusal: direct IP and named host are both blocked
   // before any connection; fixture servers see nothing.

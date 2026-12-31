@@ -156,6 +156,7 @@ export function createCdpObservationCorrelator(options) {
   let failure = null;
   let closed = false;
   let confirmed = null; // pre-save completeness confirmation snapshot
+  let confirmedEvidence = null; // sealed ledger evidence at close
   let boundFrameId = frameId ?? null;
   const checkFrame = params => {
     if (!params.frameId) return true;
@@ -192,8 +193,19 @@ export function createCdpObservationCorrelator(options) {
   const advance = r => !failure && maybeObserveRequest(r) && maybeObserveResponse(r);
   return Object.freeze({
     get failure() { return failure; },
+    /** True once observation has ended (successful confirmation
+     * or finalize); no further resource traffic may start. */
+    get closed() { return closed; },
     ingest(message) {
       if (failure) return false; // failure is irreversible for this run
+      // Observation has ended and the confirmed snapshot is sealed:
+      // a delayed event arriving while the success verdict is being
+      // sent (or during the save) is not accepted and must not
+      // mutate the confirmed evidence or poison the closed run.
+      // Anomalies before this close still fail closed below, and
+      // the runner blocks any further real resource traffic, so a
+      // post-close event cannot correspond to a new acquisition.
+      if (confirmed?.ok) return false;
       if (!message || message.sessionId !== sessionId) return false;
       const { method, params } = message;
       if (!method?.startsWith("Network.") || !params) return false;
@@ -267,6 +279,7 @@ export function createCdpObservationCorrelator(options) {
      * accepted the fully correlated response. */
     observePlatform(platform) {
       if (failure) return false;
+      if (confirmed?.ok) return false; // sealed snapshot is immutable
       if (closed || confirmed) return fail("late-event");
       const records = byUrl.get(platform?.url) ?? [];
       const r = records.find(x => !x.platform);
@@ -291,15 +304,20 @@ export function createCdpObservationCorrelator(options) {
      * before every subsequent real fetch starts, so an external
      * observation failure between verdicts stops the next start. */
     mayStart() { return !failure && !closed && !confirmed; },
-    /** Pre-save completeness confirmation: every expected resource
-     * (by exact count) must have a fully correlated request, raw
-     * response and platform observation accepted by the ledger, with
-     * no extra incomplete record and no failure. This is the
-     * finalize-equivalent check performed before anything is saved;
-     * elapsed time is never evidence of completeness. Confirming
-     * seals the run: any later resource event is a late-event
-     * failure, so the confirmed snapshot is what the save binds to.
-     * An incomplete confirmation fails the run irreversibly. */
+    /** Pre-save completeness confirmation and observation close:
+     * every expected resource (by exact count) must have a fully
+     * correlated request, raw response and platform observation
+     * accepted by the ledger, with no extra incomplete record and
+     * no failure. This is the finalize-equivalent check performed
+     * before anything is saved; elapsed time is never evidence of
+     * completeness. A successful confirmation ends observation:
+     * mayStart() turns false, the ledger is sealed into the
+     * confirmed evidence snapshot, and only that snapshot is what
+     * the save binds to. Events arriving after the close (e.g.
+     * while the success verdict is in flight) cannot change the
+     * snapshot; anomalies before the close fail the confirmation,
+     * so they are always detected before any save. An incomplete
+     * confirmation fails the run irreversibly. */
     confirmComplete() {
       if (confirmed) return confirmed;
       const expectedTotal = [...expected].reduce(
@@ -327,6 +345,14 @@ export function createCdpObservationCorrelator(options) {
           snap.observedRequests !== expectedTotal ||
           snap.observedResponses !== expectedTotal))
         fail(snap.failure ?? "missing-or-incomplete-observation");
+      if (!failure) {
+        // Seal the ledger now, at observation close, so no later
+        // observation can alter the evidence the save binds to.
+        confirmedEvidence = ledger.finalize();
+        if (!confirmedEvidence.ok)
+          fail(confirmedEvidence.reason ?? "missing-or-incomplete-observation");
+        else closed = true;
+      }
       confirmed = Object.freeze({ ok: !failure, reason: failure,
         expectedCount: expectedTotal, observedResponses: observed });
       return confirmed;
@@ -334,6 +360,10 @@ export function createCdpObservationCorrelator(options) {
     close() { closed = true; },
     finalize() {
       closed = true;
+      // A successfully confirmed run reports its sealed snapshot
+      // verbatim, whatever arrived after observation closed.
+      if (confirmed?.ok && confirmedEvidence)
+        return Object.freeze({ ...confirmedEvidence, ok: true, reason: null });
       if (!failure) {
         for (const url of expected) {
           const records = byUrl.get(url) ?? [];
