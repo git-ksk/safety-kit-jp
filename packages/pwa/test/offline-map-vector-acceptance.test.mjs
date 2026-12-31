@@ -813,3 +813,25 @@ test("offline vector acceptance: real route requires device-font IndexedDB", asy
     assert.equal(result.evidence, null);
   }
 });
+
+test("offline vector acceptance: Node global-fetch spoof and fake IndexedDB never run real route", async () => {
+  const calls = [];
+  let opens = 0;
+  const original = globalThis.fetch;
+  globalThis.fetch = deviceFontFetch(calls);
+  const injected = fakeIndexedDb();
+  const factory = { open(...args) { opens++; return injected.open(...args); } };
+  try {
+    for (const extra of [{}, { renderAdapter: { renderLocal() {} } },
+      { renderTimeoutMs: 100 }, { syntheticOnly: 1 }]) {
+      const rejected = await runDeviceFont({ realAcceptance: true,
+        syntheticOnly: false, fetchImpl: undefined, store: undefined,
+        indexedDB: factory, ...extra });
+      assert.equal(rejected.stored, false);
+      assert.equal(rejected.evidence, null);
+      assert.equal(rejected.stage, "confirmation");
+      assert.equal(calls.length, 0);
+      assert.equal(opens, 0);
+    }
+  } finally { globalThis.fetch = original; }
+});

@@ -469,67 +469,23 @@ test("offline vector acquire: device-font profile acquires with zero glyphs", as
   assert.equal(rejectedCalls.length, 0);
 });
 
-test("offline vector acquire: real acceptance uses platform fetch only", async () => {
+test("offline vector acquire: direct real calls cannot obtain integrated authority", async () => {
   const calls = [];
-  const base = providerFetch(calls);
-  const platform = async (url, init) => {
-    if (url.endsWith("/ofm.json") || url.endsWith("/ofm@2x.json")) {
-      calls.push({ url, init });
-      const ratio = url.endsWith("@2x.json") ? 2 : 1;
-      const bytes = encoder.encode(JSON.stringify({
-        park: { width: 24 * ratio, height: 24 * ratio, x: 0, y: 0, pixelRatio: ratio },
-      }));
-      return { ok: true, status: 200, url,
-        headers: { get: () => "*" },
-        body: new ReadableStream({ start(c) { c.enqueue(bytes); c.close(); } }) };
-    }
-    return base(url, init);
-  };
   const original = globalThis.fetch;
-  globalThis.fetch = platform;
+  globalThis.fetch = providerFetch(calls);
   try {
-    const result = await acquireOfflineVectorBundle({
-      plan, estimatedBytes: 1_000_000, destination, confirmation,
-      profileId: "device-font-6.23.1-v1", realAcceptance: true,
-    });
-    assert.equal(result.acquired, true, result.reason + " @ " + result.stage);
-    assert.equal(result.realAcceptance, true);
-    assert.equal(result.entries.some(e => e.kind === "glyph"), false);
-    assert.ok(calls.length > 0);
-    assert.ok(calls.every(c => c.url.startsWith(`${host}/`)));
-    assert.ok(calls.every(c =>
-      /^safety-kit-jp\//.test(c.init.headers["user-agent"])));
-    // Counterexamples: each breaks one real-acceptance condition and
-    // must start no request at all.
-    for (const extra of [
-      { profileId: undefined },
-      { profileId: "device-font-6.23.1-v1", fetchImpl: providerFetch(calls) },
-      { profileId: "device-font-6.23.1-v1", syntheticOnly: true },
-    ]) {
-      const before = calls.length;
+    for (const extra of [{}, { realAuthority: {} }, { syntheticOnly: true },
+      { syntheticOnly: "yes" }, { fetchImpl: providerFetch(calls) },
+      { profileId: undefined }]) {
       const rejected = await acquireOfflineVectorBundle({
         plan, estimatedBytes: 1_000_000, destination, confirmation,
-        realAcceptance: true, ...extra,
+        profileId: "device-font-6.23.1-v1", realAcceptance: true, ...extra,
       });
       assert.equal(rejected.acquired, false);
-      assert.equal(calls.length, before);
+      assert.equal(rejected.realAcceptance, false);
+      assert.equal(rejected.stage, "confirmation");
+      assert.equal(rejected.entries.length, 0);
+      assert.equal(calls.length, 0);
     }
-  } finally { globalThis.fetch = original; }
-});
-
-test("offline vector acquire: real acceptance without CORS fails closed", async () => {
-  const calls = [];
-  const original = globalThis.fetch;
-  globalThis.fetch = providerFetch(calls, { acao: false });
-  try {
-    const result = await acquireOfflineVectorBundle({
-      plan, estimatedBytes: 1_000_000, destination, confirmation,
-      profileId: "device-font-6.23.1-v1", realAcceptance: true,
-    });
-    assert.equal(result.acquired, false);
-    assert.equal(result.reason, "fetch-failed");
-    assert.equal(result.stage, "style");
-    assert.equal(calls.length, 1);
-    assert.equal(result.entries.length, 0);
   } finally { globalThis.fetch = original; }
 });

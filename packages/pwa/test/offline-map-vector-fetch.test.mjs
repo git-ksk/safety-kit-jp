@@ -334,3 +334,19 @@ test("offline vector fetch: device-font manifest fetches with zero glyphs", asyn
     assert.equal(rejectedCalls.length, 0);
   }
 });
+
+test("offline vector fetch: direct real route and forged authority refuse all requests", async () => {
+  const calls = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = okFetch(calls);
+  try {
+    for (const extra of [{}, { realAuthority: {} }, { syntheticOnly: "yes" }]) {
+      const rejected = await fetchWith({ fetchImpl: undefined, syntheticOnly: false,
+        realAcceptance: true, ...extra });
+      assert.equal(rejected.fetched, false);
+      assert.equal(rejected.realAcceptance, false);
+      assert.equal(rejected.requestStarts, 0);
+      assert.equal(calls.length, 0);
+    }
+  } finally { globalThis.fetch = original; }
+});
