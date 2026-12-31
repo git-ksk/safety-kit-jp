@@ -5,7 +5,8 @@
  * real storage here. Orchestration runs over an INJECTED
  * trusted fake/test adapter only. The caller exclusively owns one
  * adapter identity; its methods are own callable data properties.
- * The in-process lease is not durable or shared across wrappers.
+ * Both vector profiles share this in-process identity lease. It is
+ * not durable or shared across wrappers.
  *
  * Success ("saved": true) means only this: the slice-17
  * bundle gate verified the synthetic resources on one
@@ -22,7 +23,7 @@
  * reported as outcome-unknown, never as rolled back.
  * Timeouts bound observation, never cancel an underlying
  * operation, so a timed-out adapter identity is fenced
- * permanently: no new save/delete and no conflicting
+ * permanently: no new save/delete/read and no conflicting
  * discard. This does not prove anything was stored
  * durably or that a map renders offline;
  * inventoryVerified and renderingVerified therefore
@@ -36,6 +37,10 @@ import { describeOfflineVectorBundleState } from "./offline-map-vector-state.mjs
 import { OFFLINE_VECTOR_LIMITS, verifyOfflineVectorLedger } from "./offline-map-vector-ledger.mjs";
 import { readPlainRecord, rederiveOfflineMapPlan } from "./offline-map-plan.mjs";
 import { localResourceKey } from "./offline-map-vector-render-keys.mjs";
+import {
+  acquireOfflineVectorAdapter as acquire,
+  releaseOfflineVectorAdapter as release,
+} from "./offline-map-vector-adapter-lease.mjs";
 
 export const OFFLINE_VECTOR_STORE_LIMITS = Object.freeze({
   defaultOperationTimeoutMs: 5000,
@@ -43,7 +48,6 @@ export const OFFLINE_VECTOR_STORE_LIMITS = Object.freeze({
   maxTimeoutMs: 30000,
   maxShelterPins: 500,
 });
-const owners = new WeakMap(); // same-process, exact adapter identity only
 const typedArrayProto = Object.getPrototypeOf(Uint8Array.prototype);
 const typedArrayName = Object.getOwnPropertyDescriptor(
   typedArrayProto, Symbol.toStringTag).get;
@@ -73,17 +77,6 @@ function checkTimeout(value) {
       value > OFFLINE_VECTOR_STORE_LIMITS.maxTimeoutMs) {
     throw new RangeError("timeout outside 1..maxTimeoutMs");
   }
-}
-function acquire(store) {
-  if (owners.has(store)) {
-    throw new Error("adapter is busy or fenced; do not reuse");
-  }
-  const lease = { fenced: false };
-  owners.set(store, lease);
-  return lease;
-}
-function release(store, lease) {
-  if (!lease.fenced && owners.get(store) === lease) owners.delete(store);
 }
 async function bounded(label, operation, ms, lease) {
   let timer;

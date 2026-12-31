@@ -20,7 +20,8 @@
  * missing or extra resource, or a meta mismatch never reports
  * verified readback. A read failure propagates the original
  * error (it is not an empty store); a read timeout fences the
- * adapter identity. This proves nothing about durable real
+ * adapter identity across both vector profiles. This proves
+ * nothing about durable real
  * storage, tile decoding, or offline rendering with device
  * fonts; glyphsVerified, bundleVerified, and
  * renderingVerified remain false. Real acquisition,
@@ -36,6 +37,10 @@ import { verifyOfflineVectorDeviceFontSprite }
   from "./offline-map-vector-device-font-sprite.mjs";
 import { DEVICE_FONT_PROFILE_ID }
   from "./offline-map-vector-device-font-profile.mjs";
+import {
+  acquireOfflineVectorAdapter as acquire,
+  releaseOfflineVectorAdapter as release,
+} from "./offline-map-vector-adapter-lease.mjs";
 
 export const OFFLINE_VECTOR_DEVICE_FONT_READBACK_LIMITS = Object.freeze({
   defaultOperationTimeoutMs: 5000,
@@ -44,7 +49,6 @@ export const OFFLINE_VECTOR_DEVICE_FONT_READBACK_LIMITS = Object.freeze({
 const ENTRY_KEYS = ["kind", "id", "byteCount", "sha256"];
 const SESSION_KEYS = ["tileFetchStarts", "maxConcurrency", "receivedBytes"];
 const META_KEYS = ["profileId", "savedAt", "resourceCount", "totalBytes"];
-const owners = new WeakMap(); // same-process, exact adapter identity only
 const typedArrayProto = Object.getPrototypeOf(Uint8Array.prototype);
 const typedArrayName = Object.getOwnPropertyDescriptor(
   typedArrayProto, Symbol.toStringTag).get;
@@ -74,19 +78,6 @@ function checkTimeout(value) {
       value > OFFLINE_VECTOR_DEVICE_FONT_READBACK_LIMITS.maxTimeoutMs) {
     throw new RangeError("timeout outside 1..maxTimeoutMs");
   }
-}
-
-function acquire(store) {
-  if (owners.has(store)) {
-    throw new Error("adapter is busy or fenced; do not reuse");
-  }
-  const lease = { fenced: false };
-  owners.set(store, lease);
-  return lease;
-}
-
-function release(store, lease) {
-  if (!lease.fenced && owners.get(store) === lease) owners.delete(store);
 }
 
 async function boundedRead(operation, ms, lease) {

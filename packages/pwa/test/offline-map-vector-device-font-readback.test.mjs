@@ -6,6 +6,10 @@ import { buildOfflineVectorDeviceFontResourceList }
   from "../experiments/offline-map/offline-map-vector-resources.mjs";
 import { verifyOfflineVectorDeviceFontStoredBundle }
   from "../experiments/offline-map/offline-map-vector-device-font-readback.mjs";
+import {
+  deleteOfflineVectorBundle, verifyOfflineVectorStoredBundle,
+  OfflineVectorOutcomeUnknownError,
+} from "../experiments/offline-map/offline-map-vector-store.mjs";
 
 const host = "https://tiles.openfreemap.org";
 const encoder = new TextEncoder();
@@ -130,10 +134,12 @@ test("device-font readback: one flipped stored byte is not success", async () =>
   // match; only one stored tile byte differs from the ledger,
   // so the outcome must not report verified readback.
   const fx = fixture();
-  const blobs = fx.blobs.map(blob => blob.kind === "tile"
-    ? { ...blob, bytes: Uint8Array.from(blob.bytes,
-        (value, i) => i === 0 ? value ^ 1 : value) }
-    : blob);
+  const blobs = fx.blobs.slice();
+  const lastTile = blobs.findLastIndex(blob => blob.kind === "tile");
+  assert.ok(lastTile >= 0);
+  const bytes = blobs[lastTile].bytes.slice();
+  bytes[0] ^= 1;
+  blobs[lastTile] = { ...blobs[lastTile], bytes };
   const result = await verify(fx, storeOf({ meta: fx.meta, blobs }));
   assertUnverified(result, "digest-mismatch");
   assert.equal(result.bytesVerified, false);
@@ -206,4 +212,110 @@ test("device-font readback: read failure propagates and timeout fences", async (
     /timed out; adapter fenced/);
   // The fenced identity is never reused for a second read.
   await assert.rejects(verify(fx, hanging), /busy or fenced/);
+});
+
+function deferred() {
+  let resolve;
+  const promise = new Promise(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+function gatedStore(fx, held) {
+  const entered = deferred(), gate = deferred(), settled = deferred();
+  const calls = [];
+  let enteredHold = false;
+  async function record(kind) {
+    calls.push(kind);
+    if (kind === held && !enteredHold) {
+      enteredHold = true;
+      entered.resolve();
+      await gate.promise;
+      settled.resolve();
+    }
+  }
+  return {
+    calls, entered, gate, settled,
+    store: {
+      async readSaved() {
+        await record("read");
+        return { meta: fx.meta, blobs: fx.blobs };
+      },
+      async deleteSaved() { await record("delete"); },
+    },
+  };
+}
+
+async function rejectLegacyReuse(fx, store) {
+  await assert.rejects(deleteOfflineVectorBundle(store), /busy or fenced/);
+  await assert.rejects(verifyOfflineVectorStoredBundle({
+    plan, entries: fx.entries, session: fx.session, nowMs, store,
+  }), /busy or fenced/);
+}
+
+test("vector adapter lease: a device-font read excludes legacy operations and releases", async () => {
+  const fx = fixture();
+  const { store, entered, gate, calls } = gatedStore(fx, "read");
+  const reading = verify(fx, store);
+  try {
+    await entered.promise;
+    await rejectLegacyReuse(fx, store);
+    assert.deepEqual(calls, ["read"]);
+  } finally {
+    gate.resolve();
+    assert.equal((await reading).readbackVerified, true);
+  }
+  assert.equal(await deleteOfflineVectorBundle(store), true);
+  assert.deepEqual(calls, ["read", "delete"]);
+});
+
+test("vector adapter lease: a legacy delete excludes device-font reads and releases", async () => {
+  const fx = fixture();
+  const { store, entered, gate, calls } = gatedStore(fx, "delete");
+  const deleting = deleteOfflineVectorBundle(store);
+  try {
+    await entered.promise;
+    await assert.rejects(verify(fx, store), /busy or fenced/);
+    assert.deepEqual(calls, ["delete"]);
+  } finally {
+    gate.resolve();
+    assert.equal(await deleting, true);
+  }
+  assert.equal((await verify(fx, store)).readbackVerified, true);
+  assert.deepEqual(calls, ["delete", "read"]);
+});
+
+test("vector adapter fence: a device-font read timeout blocks legacy operations after late settlement", async () => {
+  const fx = fixture();
+  const { store, entered, gate, settled, calls } = gatedStore(fx, "read");
+  const timedOut = assert.rejects(
+    verify(fx, store, { operationTimeoutMs: 5 }),
+    { name: "OfflineVectorAdapterTimeout" });
+  try {
+    await entered.promise;
+    await timedOut;
+    await rejectLegacyReuse(fx, store);
+  } finally {
+    gate.resolve();
+    await settled.promise;
+  }
+  await rejectLegacyReuse(fx, store);
+  assert.deepEqual(calls, ["read"]);
+});
+
+test("vector adapter fence: a legacy delete timeout blocks device-font reads after late settlement", async () => {
+  const fx = fixture();
+  const { store, entered, gate, settled, calls } = gatedStore(fx, "delete");
+  const timedOut = assert.rejects(deleteOfflineVectorBundle(store, 5),
+    error => error instanceof OfflineVectorOutcomeUnknownError &&
+      error.cause?.name === "OfflineVectorAdapterTimeout");
+  try {
+    await entered.promise;
+    await timedOut;
+    await assert.rejects(verify(fx, store), /busy or fenced/);
+  } finally {
+    gate.resolve();
+    await settled.promise;
+  }
+  await assert.rejects(verify(fx, store), /busy or fenced/);
+  assert.deepEqual(calls, ["delete"]);
 });
