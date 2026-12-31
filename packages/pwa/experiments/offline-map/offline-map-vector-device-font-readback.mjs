@@ -60,6 +60,20 @@ const arrayBufferLength = Object.getOwnPropertyDescriptor(
   ArrayBuffer.prototype, "byteLength").get;
 const typedArraySet = typedArrayProto.set;
 
+// Verified snapshots keyed by the exact result object that
+// proved them, so a downstream offline consumer uses the same
+// private copies that passed verification instead of re-reading
+// the store (where the bundle could have changed in between).
+// Taking is one-shot; an untaken snapshot is released with its
+// result. This is an in-process receipt, not storage authority.
+const verifiedSnapshots = new WeakMap();
+export function takeOfflineVectorDeviceFontVerifiedSnapshot(result) {
+  if (!result || typeof result !== "object") return null;
+  const snapshot = verifiedSnapshots.get(result) ?? null;
+  verifiedSnapshots.delete(result);
+  return snapshot;
+}
+
 function result(fields) {
   return Object.freeze({
     ledgerVerified: false, bytesVerified: false,
@@ -239,13 +253,18 @@ export async function verifyOfflineVectorDeviceFontStoredBundle(options) {
     if (!metaMatches) {
       return result({ ...base, reason: "stored-meta-mismatch" });
     }
-    return result({
+    const verified = result({
       ...base,
       readbackVerified: true,
       inventoryVerified: true,
       savedAt: meta.savedAt,
       resourceCount: snapshot.length,
     });
+    verifiedSnapshots.set(verified, Object.freeze({
+      plan, blobs: Object.freeze(snapshot),
+      savedAt: meta.savedAt, totalBytes: sprite.totalBytes,
+    }));
+    return verified;
   } finally {
     release(store, lease);
   }
