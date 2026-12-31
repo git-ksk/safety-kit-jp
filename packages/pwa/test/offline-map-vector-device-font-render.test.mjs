@@ -82,7 +82,9 @@ function consume(fx, blobs, adapter, extra = {}) {
 
 test("device-font render: verified snapshot resolves locally, glyph-free", async () => {
   const fx = fixture();
-  let seenPlan;
+  let seenPlan, reads = 0;
+  const sourceBytes = fx.blobs.find(blob => blob.kind === "style").bytes;
+  const rawDigest = sha256(sourceBytes);
   const result = await consume(fx, fx.blobs, {
     renderLocal(renderPlan, resolveLocal) {
       seenPlan = renderPlan;
@@ -91,13 +93,34 @@ test("device-font render: verified snapshot resolves locally, glyph-free", async
       assert.equal(renderPlan.spriteKeys.length, 4);
       assert.equal(renderPlan.tileKeys.length, plan.tileCount);
       const style = resolveLocal(renderPlan.styleKey);
+      const local = JSON.parse(new TextDecoder().decode(style));
+      assert.notEqual(sha256(style), rawDigest);
+      assert.equal(Object.hasOwn(local, "glyphs"), false);
+      assert.equal(Object.hasOwn(local, "font-faces"), false);
+      assert.equal(Object.hasOwn(local.sources.openmaptiles, "url"), false);
+      assert.deepEqual(local.sources.openmaptiles.tiles, ["{z}/{x}/{y}"]);
+      assert.equal(local.sources.openmaptiles.minzoom, 0);
+      assert.equal(local.sources.openmaptiles.maxzoom, 14);
+      assert.equal(local.sprite, "sprite:ofm");
+      assert.equal(local.layers[1].layout["text-field"], "{name:ja}");
+      assert.deepEqual(local.layers[1].layout["text-font"],
+        ["Noto Sans CJK JP", "Hiragino Sans", "sans-serif"]);
+      assert.equal(JSON.stringify(local).includes(host), false);
+      assert.deepEqual(renderPlan.renderOptions, { localIdeographFontFamily: false });
+      assert.equal(Object.isFrozen(renderPlan.renderOptions), true);
       style[0] ^= 0xff; // mutation must not reach the snapshot
       assert.notEqual(resolveLocal(renderPlan.styleKey)[0], style[0]);
       for (const key of [...renderPlan.spriteKeys, ...renderPlan.tileKeys]) {
         assert.ok(resolveLocal(key).byteLength > 0);
       }
     },
-  });
+  }, { store: { async readSaved() {
+    reads += 1;
+    return { meta: fx.meta, blobs: fx.blobs };
+  } } });
+  assert.equal(reads, 1);
+  assert.equal(sha256(sourceBytes), rawDigest);
+  assert.equal(result.totalBytes, fx.meta.totalBytes);
   assert.equal(result.consumed, true);
   assert.equal(result.readbackVerified, true);
   assert.equal(result.reason, null);
@@ -132,6 +155,7 @@ test("device-font render: glyph or URL reach fails even when caught", async () =
   for (const key of [
     "glyph:ofm/Noto Sans Regular/0-255",
     "https://tiles.openfreemap.org/fonts/Noto%20Sans%20Regular/0-255.pbf",
+    "tile:0/0/0", // valid grammar, but not in the verified plan
   ]) {
     const result = await consume(fx, fx.blobs, {
       renderLocal(renderPlan, resolveLocal) {
@@ -151,4 +175,63 @@ test("device-font render: resolving nothing is not an offline connection", async
   assert.equal(result.consumed, false);
   assert.equal(result.readbackVerified, true);
   assert.equal(result.reason, "renderer-did-not-resolve-style");
+});
+
+test("device-font render: invalid source with matching raw digest never reaches adapter", async () => {
+  const fx = fixture();
+  const index = fx.blobs.findIndex(blob => blob.kind === "style");
+  const source = JSON.parse(new TextDecoder().decode(fx.blobs[index].bytes));
+  source.sources.openmaptiles.url = "https://outside.invalid/tiles";
+  const bytes = encode(source);
+  const change = bytes.length - fx.entries[index].byteCount;
+  fx.blobs[index] = { ...fx.blobs[index], bytes };
+  fx.entries[index] = { ...fx.entries[index],
+    byteCount: bytes.length, sha256: sha256(bytes) };
+  fx.session.receivedBytes += change;
+  fx.meta.totalBytes += change;
+  let called = false;
+  const result = await consume(fx, fx.blobs, { renderLocal() { called = true; } });
+  assert.equal(result.consumed, false);
+  assert.equal(result.readbackVerified, false);
+  assert.equal(called, false);
+});
+
+test("device-font render: excess reads fail closed even if caught", async () => {
+  const fx = fixture();
+  const result = await consume(fx, fx.blobs, {
+    renderLocal(renderPlan, resolveLocal) {
+      const limit = fx.blobs.length * 4;
+      for (let i = 0; i < limit; ++i) resolveLocal(renderPlan.styleKey);
+      assert.throws(() => resolveLocal(renderPlan.styleKey));
+    },
+  });
+  assert.equal(result.consumed, false);
+  assert.equal(result.reason, "renderer-adapter-failed");
+});
+
+test("device-font render: resolver closes on completion and timeout", async () => {
+  const fx = fixture();
+  let after;
+  const result = await consume(fx, fx.blobs, {
+    renderLocal(renderPlan, resolveLocal) {
+      resolveLocal(renderPlan.styleKey);
+      after = () => resolveLocal(renderPlan.styleKey);
+    },
+  });
+  assert.equal(result.consumed, true);
+  assert.throws(after);
+
+  let late, settle;
+  const timed = await consume(fx, fx.blobs, {
+    renderLocal(renderPlan, resolveLocal) {
+      resolveLocal(renderPlan.styleKey);
+      late = () => resolveLocal(renderPlan.styleKey);
+      return new Promise(resolve => { settle = resolve; });
+    },
+  }, { renderTimeoutMs: 5 });
+  assert.equal(timed.consumed, false);
+  assert.equal(timed.reason, "renderer-adapter-failed");
+  assert.throws(late);
+  settle();
+  assert.throws(late);
 });

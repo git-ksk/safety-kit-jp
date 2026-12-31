@@ -10,7 +10,10 @@
  * the injected synthetic adapter then finished while resolving
  * resources only through resolveLocal, which serves private
  * copies of that same verified snapshot under local keys
- * (style:/sprite:/tile:) and refuses anything else — a glyph
+ * (style:/sprite:/tile:), except that the style is a freshly
+ * localized glyph-free candidate derived from those exact
+ * verified source bytes. Raw provider style stays digest
+ * evidence only. The resolver refuses anything else — a glyph
  * key, a URL, or any key outside the snapshot — even if the
  * adapter catches the refusal. The adapter must resolve the
  * style; resolving nothing is not an offline connection. A
@@ -25,8 +28,9 @@ import {
   verifyOfflineVectorDeviceFontStoredBundle,
   takeOfflineVectorDeviceFontVerifiedSnapshot,
 } from "./offline-map-vector-device-font-readback.mjs";
-import { DEVICE_FONT_PROFILE_ID }
-  from "./offline-map-vector-device-font-profile.mjs";
+import {
+  DEVICE_FONT_PROFILE_ID, prepareOfflineVectorDeviceFontProfile,
+} from "./offline-map-vector-device-font-profile.mjs";
 
 const LABEL =
   "保存資源だけを参照する描画接続（実表示未確認）。模式図・一覧も併用してください";
@@ -86,6 +90,26 @@ export async function consumeOfflineVectorDeviceFontStoredBundle(options) {
       groups.tile.length !== verified.plan.tileCount) {
     return failure("incomplete-render-resources", true);
   }
+  // Read-back has verified the digest of the exact private source
+  // bytes. Prepare from those bytes, not from an independent input,
+  // and expose only the derived renderer candidate under styleKey.
+  // Stored resourceCount/totalBytes remain raw-bundle evidence.
+  const styleKey = groups.style[0];
+  const prepared = prepareOfflineVectorDeviceFontProfile(byKey.get(styleKey));
+  const style = prepared.localizedStyle;
+  const source = style?.sources?.openmaptiles;
+  if (!prepared.prepared || prepared.profileId !== DEVICE_FONT_PROFILE_ID ||
+      !style || Object.hasOwn(style, "glyphs") ||
+      Object.hasOwn(style, "font-faces") ||
+      style.sprite !== "sprite:ofm" || !source ||
+      Object.hasOwn(source, "url") || source.type !== "vector" ||
+      source.minzoom !== 0 || source.maxzoom !== 14 ||
+      source.tiles?.length !== 1 || source.tiles[0] !== "{z}/{x}/{y}" ||
+      prepared.renderOptions?.localIdeographFontFamily !== false) {
+    return failure("invalid-localized-style", true);
+  }
+  byKey.set(styleKey, new TextEncoder().encode(JSON.stringify(style)));
+
   const renderPlan = Object.freeze({
     profileId: DEVICE_FONT_PROFILE_ID,
     networkRequired: false,
@@ -94,7 +118,8 @@ export async function consumeOfflineVectorDeviceFontStoredBundle(options) {
     bounds: verified.plan.bounds,
     minZoom: verified.plan.minZoom,
     maxZoom: verified.plan.maxZoom,
-    styleKey: groups.style[0],
+    styleKey,
+    renderOptions: prepared.renderOptions,
     spriteKeys: Object.freeze(groups.sprite),
     glyphKeys: Object.freeze([]),
     tileKeys: Object.freeze(groups.tile),
