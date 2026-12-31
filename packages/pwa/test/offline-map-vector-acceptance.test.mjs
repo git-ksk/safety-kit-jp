@@ -222,3 +222,192 @@ test("offline vector acceptance: device-font failures never report stored", asyn
   assert.equal(calls.length, 0);
   assert.equal(await store.readSaved(), null);
 });
+
+// Minimal IndexedDB-shaped factory: queued requests, rollback over a
+// working copy. It cannot establish browser durability or cross-tab
+// behaviour; it only exercises the real adapter's transaction shape.
+function fakeIndexedDb() {
+  const databases = new Map();
+  const factory = {
+    failNextReadwrite: null,
+    open(name) {
+      const request = {};
+      queueMicrotask(() => {
+        let database = databases.get(name);
+        const fresh = !database;
+        if (fresh) { database = {}; databases.set(name, database); }
+        const handle = {
+          objectStoreNames: { contains: store => store in database },
+          createObjectStore(store) { database[store] = new Map(); },
+          close() {},
+          transaction(stores, mode) {
+            const working = Object.fromEntries(
+              stores.map(store => [store, new Map(database[store])]));
+            const fail = mode === "readwrite" ? factory.failNextReadwrite : null;
+            if (mode === "readwrite") factory.failNextReadwrite = null;
+            const tasks = [];
+            let aborted = false, pending = true;
+            const transaction = {
+              error: null,
+              abort() {
+                if (!pending || aborted) throw new Error("inactive");
+                aborted = true;
+              },
+              objectStore(store) {
+                const map = working[store];
+                const respond = getter => {
+                  const req = {};
+                  tasks.push(() => {
+                    try { req.result = getter(); } catch (error) {
+                      req.error = transaction.error = error;
+                      req.onerror?.(); transaction.onerror?.();
+                      if (!aborted) transaction.abort();
+                      return;
+                    }
+                    req.onsuccess?.();
+                  });
+                  return req;
+                };
+                return {
+                  keyPath: null, autoIncrement: false,
+                  put: (value, key) => respond(() => map.set(key, structuredClone(value))),
+                  clear: () => respond(() => map.clear()),
+                  count: () => respond(() => map.size),
+                  get: key => respond(() => map.get(key)),
+                  openCursor() {
+                    const keys = [...map.keys()].sort();
+                    const req = {};
+                    let index = 0;
+                    const step = () => {
+                      if (index === keys.length) req.result = null;
+                      else {
+                        const key = keys[index++];
+                        req.result = { key, value: map.get(key),
+                          continue: () => tasks.push(step) };
+                      }
+                      req.onsuccess?.();
+                    };
+                    tasks.push(step);
+                    return req;
+                  },
+                };
+              },
+            };
+            const pump = () => {
+              if (aborted || (fail && tasks.length === 0)) {
+                pending = false;
+                transaction.error ??= fail;
+                transaction.onabort?.();
+                return;
+              }
+              if (tasks.length) { tasks.shift()(); queueMicrotask(pump); return; }
+              pending = false;
+              if (mode === "readwrite")
+                for (const store of stores) database[store] = working[store];
+              transaction.oncomplete?.();
+            };
+            queueMicrotask(pump);
+            return transaction;
+          },
+        };
+        request.result = handle;
+        if (fresh) {
+          request.transaction = { abort() {} };
+          request.onupgradeneeded?.();
+        }
+        request.onsuccess?.();
+      });
+      return request;
+    },
+  };
+  return factory;
+}
+
+test("offline vector acceptance: device-font IndexedDB route end to end", async () => {
+  const calls = [];
+  const indexedDB = fakeIndexedDb();
+  const seen = [];
+  const result = await runDeviceFont({
+    store: undefined, indexedDB, fetchImpl: deviceFontFetch(calls),
+    renderAdapter: { renderLocal(renderPlan, resolveLocal) {
+      seen.push(renderPlan);
+      assert.equal(renderPlan.networkRequired, false);
+      assert.deepEqual(renderPlan.glyphKeys, []);
+      assert.ok(resolveLocal(renderPlan.styleKey).length > 0);
+      for (const key of renderPlan.tileKeys) resolveLocal(key);
+    } },
+  });
+  assert.equal(result.stored, true, result.reason + " @ " + result.stage);
+  assert.equal(result.inventoryVerified, true);
+  assert.equal(result.offlineConsumed, true);
+  assert.equal(result.renderingVerified, false);
+  assert.equal(result.stage, "offline-render");
+  assert.equal(seen.length, 1);
+  assert.equal(calls.some(url => url.includes("/fonts/")), false);
+  assert.equal(result.evidence.profileId, "device-font-6.23.1-v1");
+});
+
+test("offline vector acceptance: IndexedDB failures never report success", async () => {
+  // Counterexample 1: the save transaction aborts (quota-shaped).
+  const quota = fakeIndexedDb();
+  quota.failNextReadwrite = new DOMException("quota", "QuotaExceededError");
+  const failed = await runDeviceFont({ store: undefined, indexedDB: quota });
+  assert.equal(failed.stored, false);
+  assert.equal(failed.stage, "save");
+  assert.equal(failed.offlineConsumed, false);
+  // Counterexample 2: the render adapter reaches for a glyph key.
+  // The verified save stands, but offline consumption must not.
+  const greedy = await runDeviceFont({
+    store: undefined, indexedDB: fakeIndexedDb(),
+    renderAdapter: { renderLocal(renderPlan, resolveLocal) {
+      resolveLocal(renderPlan.styleKey);
+      try { resolveLocal("glyph:Noto Sans Regular/0-255"); } catch {}
+    } },
+  });
+  assert.equal(greedy.stored, true);
+  assert.equal(greedy.offlineConsumed, false);
+  assert.equal(greedy.stage, "offline-render");
+  assert.equal(greedy.renderingVerified, false);
+  // Invalid routes start no request.
+  const calls = [];
+  const both = await runDeviceFont({
+    indexedDB: fakeIndexedDb(), fetchImpl: deviceFontFetch(calls),
+  });
+  assert.equal(both.reason, "invalid-storage-route");
+  const glyphProfile = await runWith({
+    store: undefined, indexedDB: fakeIndexedDb(),
+    fetchImpl: deviceFontFetch(calls),
+  });
+  assert.equal(glyphProfile.reason, "invalid-storage-route");
+  assert.equal(calls.length, 0);
+});
+
+test("offline vector acceptance: same IndexedDB factory cannot interpose", async () => {
+  const indexedDB = fakeIndexedDb();
+  let releaseFetch;
+  const gated = deviceFontFetch();
+  let first = true;
+  const slowFetch = async (url, init) => {
+    if (first) {
+      first = false;
+      await new Promise(resolve => { releaseFetch = resolve; });
+    }
+    return gated(url, init);
+  };
+  const running = runDeviceFont({
+    store: undefined, indexedDB, fetchImpl: slowFetch,
+  });
+  const calls = [];
+  const second = await runDeviceFont({
+    store: undefined, indexedDB, fetchImpl: deviceFontFetch(calls),
+  });
+  assert.equal(second.stored, false);
+  assert.equal(second.reason, "indexeddb-unavailable");
+  assert.equal(calls.length, 0);
+  releaseFetch();
+  const done = await running;
+  assert.equal(done.stored, true, done.reason + " @ " + done.stage);
+  // The factory lease is released after a determinate outcome.
+  const again = await runDeviceFont({ store: undefined, indexedDB });
+  assert.equal(again.stored, true, again.reason + " @ " + again.stage);
+});
