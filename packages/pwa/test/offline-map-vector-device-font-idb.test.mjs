@@ -13,20 +13,31 @@ import { createOfflineVectorDeviceFontIndexedDbStore }
 import { OfflineVectorOutcomeUnknownError }
   from "../experiments/offline-map/offline-map-vector-store.mjs";
 
-// Minimal IndexedDB-shaped fake: one database, out-of-line
-// keys, transactions over a working copy that is applied only
-// on complete and discarded on abort (quota injection). It
-// exercises the adapter's real transaction code; it does not
-// prove browser durability, eviction, or cross-tab behaviour.
+// IndexedDB-shaped fixture with queued requests, separately observable
+// transaction completion/abort, and rollback over a working copy. It
+// cannot establish browser durability, eviction, or cross-tab behavior.
 function fakeIndexedDb() {
   const databases = new Map();
   const factory = {
     transactions: 0,
+    resourceValueReads: 0,
+    aborts: 0,
+    closes: 0,
     failNextReadwrite: null,
+    throwMetaPut: false,
+    failResourceRead: false,
+    blockNextOpen: false,
+    delayNextOpen: false,
+    releaseOpen: null,
+    versionChange: null,
+    malformedStore: null,
     databases,
     open(name) {
       const request = {};
-      queueMicrotask(() => {
+      const blocked = factory.blockNextOpen;
+      const delayed = factory.delayNextOpen;
+      factory.blockNextOpen = factory.delayNextOpen = false;
+      const finish = () => {
         let database = databases.get(name);
         const fresh = !database;
         if (fresh) {
@@ -37,59 +48,116 @@ function fakeIndexedDb() {
           objectStoreNames: {
             contains: store => store in database,
           },
-          createObjectStore(store) {
-            database[store] ??= new Map();
-          },
+          close() { factory.closes += 1; },
           transaction(stores, mode) {
             factory.transactions += 1;
-            const working = {};
-            for (const store of stores) {
-              working[store] = new Map(
-                [...database[store]].map(([key, value]) => [key,
-                  value?.bytes
-                    ? { ...value, bytes: value.bytes.slice() }
-                    : { ...value }]));
-            }
+            const working = Object.fromEntries(
+              stores.map(store => [store, new Map(database[store])]));
             const fail = mode === "readwrite"
               ? factory.failNextReadwrite : null;
-            factory.failNextReadwrite = null;
+            if (mode === "readwrite") factory.failNextReadwrite = null;
+            const tasks = [];
+            let aborted = false;
+            let pending = true;
             const transaction = {
-              error: fail,
+              error: null,
+              abort() {
+                if (!pending || aborted) throw new Error("inactive");
+                aborted = true;
+                factory.aborts += 1;
+              },
               objectStore(store) {
                 const map = working[store];
-                const respond = result => {
+                const respond = getter => {
                   const req = {};
-                  queueMicrotask(() => {
-                    req.result = result;
+                  tasks.push(() => {
+                    try { req.result = getter(); } catch (error) {
+                      req.error = transaction.error = error;
+                      req.onerror?.();
+                      transaction.onerror?.();
+                      if (!aborted) transaction.abort();
+                      return;
+                    }
                     req.onsuccess?.();
                   });
                   return req;
                 };
                 return {
-                  put: (value, key) => { map.set(key, value); },
-                  clear: () => map.clear(),
-                  get: key => respond(map.get(key)),
-                  getAllKeys: () => respond([...map.keys()].sort()),
-                  getAll: () => respond(
-                    [...map.keys()].sort().map(key => map.get(key))),
+                  keyPath: factory.malformedStore === store ? "id" : null,
+                  autoIncrement: false,
+                  put(value, key) {
+                    if (store === "meta" && factory.throwMetaPut) {
+                      throw new DOMException("invalid inline key", "DataError");
+                    }
+                    return respond(() => map.set(key, structuredClone(value)));
+                  },
+                  clear: () => respond(() => map.clear()),
+                  count: () => respond(() => map.size),
+                  get: key => respond(() => map.get(key)),
+                  openCursor() {
+                    const keys = [...map.keys()].sort();
+                    const req = {};
+                    let index = 0;
+                    const step = () => {
+                      if (factory.failResourceRead) {
+                        req.error = transaction.error = new Error("resource read failed");
+                        req.onerror?.();
+                        transaction.onerror?.();
+                        if (!aborted) transaction.abort();
+                        return;
+                      }
+                      if (index === keys.length) req.result = null;
+                      else {
+                        const key = keys[index++];
+                        req.result = {
+                          key,
+                          get value() {
+                            factory.resourceValueReads += 1;
+                            return map.get(key);
+                          },
+                          continue: () => tasks.push(step),
+                        };
+                      }
+                      req.onsuccess?.();
+                    };
+                    tasks.push(step);
+                    return req;
+                  },
                 };
               },
             };
-            queueMicrotask(() => queueMicrotask(() => {
-              if (fail) {
+            const pump = () => {
+              if (aborted || (fail && tasks.length === 0)) {
+                pending = false;
+                transaction.error ??= fail;
                 transaction.onabort?.();
                 return;
               }
-              for (const store of stores) database[store] = working[store];
+              if (tasks.length) {
+                tasks.shift()();
+                queueMicrotask(pump);
+                return;
+              }
+              pending = false;
+              if (mode === "readwrite") {
+                for (const store of stores) database[store] = working[store];
+              }
               transaction.oncomplete?.();
-            }));
+            };
+            queueMicrotask(pump);
             return transaction;
           },
         };
         request.result = handle;
-        if (fresh) request.onupgradeneeded?.();
         request.onsuccess?.();
-      });
+        factory.versionChange = () => handle.onversionchange?.();
+      };
+      if (blocked || delayed) {
+        factory.releaseOpen = () => queueMicrotask(finish);
+        if (blocked) queueMicrotask(() => request.onblocked?.());
+      } else {
+        queueMicrotask(finish);
+      }
       return request;
     },
   };
@@ -107,7 +175,7 @@ const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 const savedAt = "2026-12-31T07:00:00.000Z";
 const nowMs = Date.parse("2026-12-31T08:00:00.000Z");
 
-function fixture() {
+function fixture(tileVariant = "A") {
   const style = encode({
     version: 8,
     sources: { openmaptiles: { type: "vector", url: `${host}/planet`, minzoom: 0, maxzoom: 14 } },
@@ -139,7 +207,8 @@ function fixture() {
       bytes = encode({ shield: { width: 20, height: 20, x: 0, y: 0, pixelRatio: 1 } });
     } else if (resource.id === "ofm@2x.json") {
       bytes = encode({ shield: { width: 40, height: 40, x: 0, y: 0, pixelRatio: 2 } });
-    } else bytes = encoder.encode(`synthetic-${resource.kind}-${resource.id}`);
+    } else bytes = encoder.encode(`synthetic-${resource.kind}-${resource.id}` +
+      (resource.kind === "tile" ? `-${tileVariant}` : ""));
     return { kind: resource.kind, id: resource.id, bytes };
   });
   const entries = blobs.map(blob => ({
@@ -153,10 +222,11 @@ function fixture() {
   };
   return { resources: built.resources, blobs, entries, session };
 }
-const save = (fx, store) => saveOfflineVectorDeviceFontBundle({
-  plan, resources: fx.resources, entries: fx.entries,
-  session: fx.session, blobs: fx.blobs, savedAt, nowMs, store,
-});
+const save = (fx, store, time = savedAt, options = {}) =>
+  saveOfflineVectorDeviceFontBundle({
+    plan, resources: fx.resources, entries: fx.entries,
+    session: fx.session, blobs: fx.blobs, savedAt: time, nowMs, store, ...options,
+  });
 const readback = (fx, store) =>
   verifyOfflineVectorDeviceFontStoredBundle({
     plan, resources: fx.resources, entries: fx.entries,
@@ -193,7 +263,7 @@ test("device-font IDB: quota abort keeps the previous save, never success", asyn
   const quota = new Error("quota exceeded");
   quota.name = "QuotaExceededError";
   factory.failNextReadwrite = quota;
-  await assert.rejects(save(fx, store),
+  await assert.rejects(save(fixture("B"), store, "2026-12-31T07:30:00.000Z"),
     error => error instanceof OfflineVectorOutcomeUnknownError);
   const reopened = createOfflineVectorDeviceFontIndexedDbStore(
     { indexedDB: factory });
@@ -239,4 +309,129 @@ test("device-font IDB: unknown state and delete fail closed", async () => {
   assert.throws(
     () => createOfflineVectorDeviceFontIndexedDbStore({}),
     /explicit IndexedDB factory required/);
+});
+
+test("device-font IDB: synchronous final put failure rolls back a distinct replacement", async () => {
+  const original = fixture();
+  const replacement = fixture("B");
+  const factory = fakeIndexedDb();
+  const store = createOfflineVectorDeviceFontIndexedDbStore({ indexedDB: factory });
+  assert.equal((await save(original, store)).saved, true);
+  factory.throwMetaPut = true;
+  await assert.rejects(save(replacement, store, "2026-12-31T07:30:00.000Z"),
+    error => error instanceof OfflineVectorOutcomeUnknownError);
+  assert.equal(factory.aborts, 1);
+  factory.throwMetaPut = false;
+  const reopened = createOfflineVectorDeviceFontIndexedDbStore({ indexedDB: factory });
+  const result = await readback(original, reopened);
+  assert.equal(result.readbackVerified, true);
+  assert.equal(result.savedAt, savedAt);
+  assert.equal((await readback(replacement, reopened)).readbackVerified, false);
+});
+
+test("device-font IDB: incompatible existing keyPath is rejected before writing", async () => {
+  const fx = fixture();
+  const factory = fakeIndexedDb();
+  const store = createOfflineVectorDeviceFontIndexedDbStore({ indexedDB: factory });
+  assert.equal((await save(fx, store)).saved, true);
+  factory.malformedStore = "meta";
+  await assert.rejects(save(fixture("B"), store), OfflineVectorOutcomeUnknownError);
+  factory.malformedStore = null;
+  assert.equal((await readback(fx,
+    createOfflineVectorDeviceFontIndexedDbStore({ indexedDB: factory })))
+    .readbackVerified, true);
+});
+
+test("device-font IDB: foreign metadata and count mismatch avoid reading any resource values", async () => {
+  const fx = fixture();
+  const factory = fakeIndexedDb();
+  const store = createOfflineVectorDeviceFontIndexedDbStore({ indexedDB: factory });
+  assert.equal((await save(fx, store)).saved, true);
+  const [database] = factory.databases.values();
+  const meta = database.meta.get("current");
+  const original = new Map(database.resources);
+  database.meta.set("current", { ...meta, profileId: "glyph-required" });
+  await assert.rejects(store.readSaved(), /invalid device-font meta/);
+  database.meta.set("current", meta);
+  database.resources.set("extra", { bytes: encoder.encode("extra") });
+  await assert.rejects(store.readSaved(), /saved inventory mismatch/);
+  database.resources.clear();
+  await assert.rejects(store.readSaved(), /state unknown/);
+  assert.equal(factory.resourceValueReads, 0);
+  database.resources = original;
+  assert.equal((await readback(fx, store)).readbackVerified, true);
+});
+
+test("device-font IDB: a malformed row stops the cursor before later values", async () => {
+  const fx = fixture();
+  const factory = fakeIndexedDb();
+  const store = createOfflineVectorDeviceFontIndexedDbStore({ indexedDB: factory });
+  assert.equal((await save(fx, store)).saved, true);
+  const [database] = factory.databases.values();
+  const key = [...database.resources.keys()].sort()[0];
+  const row = database.resources.get(key);
+  const totalBytes = database.meta.get("current").totalBytes;
+  database.resources.set(key, { ...row, bytes: new Uint8Array(totalBytes + 1) });
+  await assert.rejects(store.readSaved(), /resource byte cap exceeded/);
+  assert.equal(factory.resourceValueReads, 1);
+  database.resources.set(key, { ...row, id: "different" });
+  await assert.rejects(store.readSaved(), /saved identity mismatch/);
+  assert.equal(factory.resourceValueReads, 2);
+  database.resources.set(key, row);
+  assert.equal((await readback(fx, store)).readbackVerified, true);
+});
+
+test("device-font IDB: request error and abort reject one operation and permit a fresh read", async () => {
+  const fx = fixture();
+  const factory = fakeIndexedDb();
+  const store = createOfflineVectorDeviceFontIndexedDbStore({ indexedDB: factory });
+  assert.equal((await save(fx, store)).saved, true);
+  factory.failResourceRead = true;
+  await assert.rejects(store.readSaved(), /resource read failed/);
+  assert.equal(factory.aborts, 1);
+  factory.failResourceRead = false;
+  assert.equal((await readback(fx, store)).readbackVerified, true);
+});
+
+test("device-font IDB: blocked open rejects and closes a late success", async () => {
+  const factory = fakeIndexedDb();
+  const store = createOfflineVectorDeviceFontIndexedDbStore({ indexedDB: factory });
+  factory.blockNextOpen = true;
+  await assert.rejects(store.readSaved(), /open blocked/);
+  factory.releaseOpen();
+  await Promise.resolve();
+  assert.equal(factory.closes, 1);
+  assert.equal(factory.transactions, 0);
+  assert.equal(await store.readSaved(), null);
+});
+
+test("device-font IDB: composed read timeout fences the adapter even after a late open", async () => {
+  const fx = fixture();
+  const factory = fakeIndexedDb();
+  const store = createOfflineVectorDeviceFontIndexedDbStore({ indexedDB: factory });
+  assert.equal((await save(fx, store)).saved, true);
+  factory.delayNextOpen = true;
+  const inspect = () => verifyOfflineVectorDeviceFontStoredBundle({
+    plan, resources: fx.resources, entries: fx.entries,
+    session: fx.session, nowMs, store, operationTimeoutMs: 15,
+  });
+  await assert.rejects(inspect(), /read timed out/);
+  factory.releaseOpen();
+  await new Promise(resolve => setImmediate(resolve));
+  await assert.rejects(inspect(), /fenced/);
+  assert.equal(factory.closes, 2);
+});
+
+test("device-font IDB: closes a connection on versionchange while a read settles", async () => {
+  const factory = fakeIndexedDb();
+  const store = createOfflineVectorDeviceFontIndexedDbStore({ indexedDB: factory });
+  factory.delayNextOpen = true;
+  const pending = store.readSaved();
+  await assert.rejects(store.readSaved(), /adapter busy/);
+  factory.releaseOpen();
+  await Promise.resolve();
+  factory.versionChange();
+  assert.equal(factory.closes, 1);
+  assert.equal(await pending, null);
+  assert.equal(factory.closes, 2);
 });

@@ -29,6 +29,7 @@ import { OFFLINE_VECTOR_LIMITS as LIMITS }
 import { DEVICE_FONT_PROFILE_ID }
   from "./offline-map-vector-device-font-profile.mjs";
 import { readPlainRecord } from "./offline-map-plan.mjs";
+import { parseOfflineMapTimestamp } from "./offline-map-meta.mjs";
 
 export const OFFLINE_VECTOR_DEVICE_FONT_IDB = Object.freeze({
   databaseName: "safety-kit-jp-offline-map-device-font",
@@ -74,8 +75,7 @@ function metaSnapshot(value) {
   const meta = readPlainRecord(value,
     ["profileId", "savedAt", "resourceCount", "totalBytes"]);
   if (!meta || meta.profileId !== DEVICE_FONT_PROFILE_ID ||
-      typeof meta.savedAt !== "string" || meta.savedAt.length > 40 ||
-      !Number.isFinite(Date.parse(meta.savedAt)) ||
+      parseOfflineMapTimestamp(meta.savedAt, 8640000000000000) === null ||
       !Number.isSafeInteger(meta.resourceCount) ||
       meta.resourceCount < 1 ||
       meta.resourceCount > LIMITS.maxEntries ||
@@ -86,20 +86,50 @@ function metaSnapshot(value) {
   }
   return Object.freeze({ ...meta });
 }
-function requestResult(request) {
+// An error event can bubble from a request before the final abort. Treat
+// complete/abort as the only terminal events; one promise owns the outcome.
+// Keep follow-up requests inside the request callback's active transaction.
+function runTransaction(database, mode, start) {
+  const transaction = database.transaction(
+    [OFFLINE_VECTOR_DEVICE_FONT_IDB.metaStore,
+      OFFLINE_VECTOR_DEVICE_FONT_IDB.resourceStore], mode);
   return new Promise((resolve, reject) => {
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () =>
-      reject(request.error ?? new Error("IndexedDB request failed"));
-  });
-}
-function transactionDone(transaction) {
-  return new Promise((resolve, reject) => {
-    transaction.oncomplete = () => resolve();
-    transaction.onabort = () => reject(
+    let failure, result;
+    const fail = error => {
+      if (failure !== undefined) return;
+      failure = error ?? new Error("IndexedDB operation failed");
+      try {
+        transaction.abort();
+      } catch {
+        // If already finishing, wait for its terminal event; never report
+        // success after an enqueue, validation, or request failure.
+      }
+    };
+    const run = callback => {
+      if (failure !== undefined) return;
+      try { callback(); } catch (error) { fail(error); }
+    };
+    const request = (operation, callback) => {
+      const req = operation();
+      req.onerror = () => fail(req.error);
+      req.onsuccess = () => run(() => callback?.(req.result));
+    };
+    transaction.oncomplete = () => {
+      if (failure !== undefined) reject(failure);
+      else resolve(result);
+    };
+    transaction.onabort = () => reject(failure ??
       transaction.error ?? new Error("IndexedDB transaction aborted"));
-    transaction.onerror = () => reject(
-      transaction.error ?? new Error("IndexedDB transaction failed"));
+    run(() => {
+      const meta = transaction.objectStore(OFFLINE_VECTOR_DEVICE_FONT_IDB.metaStore);
+      const resources = transaction.objectStore(OFFLINE_VECTOR_DEVICE_FONT_IDB.resourceStore);
+      for (const store of [meta, resources]) {
+        if (store.keyPath !== null || store.autoIncrement !== false) {
+          throw new Error("unexpected IndexedDB store schema");
+        }
+      }
+      start({ meta, resources, request, finish: value => { result = value; } });
+    });
   });
 }
 
@@ -119,45 +149,53 @@ export function createOfflineVectorDeviceFontIndexedDbStore(
   const staged = new Map();
   let stagedBytes = 0;
   let busy = false;
-  let databasePromise = null;
-
   function openDatabase() {
-    if (!databasePromise) {
-      databasePromise = new Promise((resolve, reject) => {
-        const request = indexedDB.open(
-          databaseName, OFFLINE_VECTOR_DEVICE_FONT_IDB.version);
-        request.onupgradeneeded = () => {
+    return new Promise((resolve, reject) => {
+      const request = indexedDB.open(
+        databaseName, OFFLINE_VECTOR_DEVICE_FONT_IDB.version);
+      let blocked = false;
+      request.onupgradeneeded = () => {
+        if (blocked) {
+          request.transaction.abort();
+          return;
+        }
+        try {
           const database = request.result;
-          if (!database.objectStoreNames.contains(
-            OFFLINE_VECTOR_DEVICE_FONT_IDB.metaStore)) {
-            database.createObjectStore(
-              OFFLINE_VECTOR_DEVICE_FONT_IDB.metaStore);
+          for (const store of [OFFLINE_VECTOR_DEVICE_FONT_IDB.metaStore,
+            OFFLINE_VECTOR_DEVICE_FONT_IDB.resourceStore]) {
+            if (!database.objectStoreNames.contains(store)) {
+              database.createObjectStore(store);
+            }
           }
-          if (!database.objectStoreNames.contains(
-            OFFLINE_VECTOR_DEVICE_FONT_IDB.resourceStore)) {
-            database.createObjectStore(
-              OFFLINE_VECTOR_DEVICE_FONT_IDB.resourceStore);
-          }
-        };
-        request.onsuccess = () => resolve(request.result);
-        request.onerror = () => reject(
-          request.error ?? new Error("IndexedDB open failed"));
-        request.onblocked = () =>
-          reject(new Error("IndexedDB open blocked"));
-      }).catch(error => {
-        databasePromise = null;
-        throw error;
-      });
-    }
-    return databasePromise;
+        } catch {
+          request.transaction.abort();
+        }
+      };
+      request.onsuccess = () => {
+        const database = request.result;
+        if (blocked) database.close();
+        else {
+          database.onversionchange = () => database.close();
+          resolve(database);
+        }
+      };
+      request.onerror = () => reject(
+        request.error ?? new Error("IndexedDB open failed"));
+      request.onblocked = () => {
+        blocked = true;
+        reject(new Error("IndexedDB open blocked"));
+      };
+    });
   }
   async function operation(work) {
     if (busy) throw new Error("IndexedDB adapter busy");
     busy = true;
+    let database;
     try {
-      return await work(await openDatabase());
+      database = await openDatabase();
+      return await work(database);
     } finally {
-      busy = false;
+      try { database?.close(); } finally { busy = false; }
     }
   }
   function clearStaged() {
@@ -167,6 +205,7 @@ export function createOfflineVectorDeviceFontIndexedDbStore(
 
   return Object.freeze({
     async writeResource(kind, id, bytes) {
+      if (busy) throw new Error("IndexedDB adapter busy");
       if (!validResource(kind, id)) {
         throw new TypeError("invalid staged resource");
       }
@@ -186,90 +225,85 @@ export function createOfflineVectorDeviceFontIndexedDbStore(
         throw new Error("staged count or total mismatch");
       }
       const rows = [...staged.entries()];
-      await operation(async database => {
-        const transaction = database.transaction(
-          [OFFLINE_VECTOR_DEVICE_FONT_IDB.metaStore,
-            OFFLINE_VECTOR_DEVICE_FONT_IDB.resourceStore],
-          "readwrite");
-        const done = transactionDone(transaction);
-        const resources = transaction.objectStore(
-          OFFLINE_VECTOR_DEVICE_FONT_IDB.resourceStore);
-        resources.clear();
-        for (const [key, row] of rows) {
-          resources.put(
-            { kind: row.kind, id: row.id, bytes: row.bytes }, key);
-        }
-        transaction.objectStore(
-          OFFLINE_VECTOR_DEVICE_FONT_IDB.metaStore)
-          .put({ ...snapshot }, OFFLINE_VECTOR_DEVICE_FONT_IDB.metaKey);
-        await done;
-      });
+      await operation(database => runTransaction(database, "readwrite",
+        ({ meta, resources, request }) => {
+          request(() => resources.clear());
+          for (const [key, row] of rows) {
+            request(() => resources.put(
+              { kind: row.kind, id: row.id, bytes: row.bytes }, key));
+          }
+          request(() => meta.put({ ...snapshot },
+            OFFLINE_VECTOR_DEVICE_FONT_IDB.metaKey));
+        }));
       clearStaged();
     },
     async discard() {
+      if (busy) throw new Error("IndexedDB adapter busy");
       clearStaged();
     },
     async readSaved() {
-      return operation(async database => {
-        const transaction = database.transaction(
-          [OFFLINE_VECTOR_DEVICE_FONT_IDB.metaStore,
-            OFFLINE_VECTOR_DEVICE_FONT_IDB.resourceStore],
-          "readonly");
-        const done = transactionDone(transaction);
-        const metaRequest = transaction.objectStore(
-          OFFLINE_VECTOR_DEVICE_FONT_IDB.metaStore)
-          .get(OFFLINE_VECTOR_DEVICE_FONT_IDB.metaKey);
-        const keysRequest = transaction.objectStore(
-          OFFLINE_VECTOR_DEVICE_FONT_IDB.resourceStore).getAllKeys();
-        const rowsRequest = transaction.objectStore(
-          OFFLINE_VECTOR_DEVICE_FONT_IDB.resourceStore).getAll();
-        const [meta, keys, rows] = await Promise.all([
-          requestResult(metaRequest),
-          requestResult(keysRequest),
-          requestResult(rowsRequest),
-        ]);
-        await done;
-        if (meta === undefined && rows.length === 0) return null;
-        if (meta === undefined || rows.length === 0 ||
-            keys.length !== rows.length ||
-            rows.length > LIMITS.maxEntries) {
-          throw new Error("saved bundle state unknown");
-        }
-        const snapshot = metaSnapshot(meta);
-        const blobs = [];
-        let total = 0;
-        for (let i = 0; i < rows.length; i += 1) {
-          const row = rows[i];
-          if (!row || typeof row !== "object" ||
-              keys[i] !== `${row.kind}:${row.id}` ||
-              !validResource(row.kind, row.id)) {
-            throw new Error("saved identity mismatch");
-          }
-          const bytes = ownBytes(
-            row.bytes, LIMITS.maxTotalBytes - total);
-          total += bytes.length;
-          blobs.push({ kind: row.kind, id: row.id, bytes });
-        }
-        if (blobs.length !== snapshot.resourceCount ||
-            total !== snapshot.totalBytes) {
-          throw new Error("saved inventory mismatch");
-        }
-        return { meta: { ...snapshot }, blobs };
-      });
+      return operation(database => runTransaction(database, "readonly",
+        ({ meta, resources, request, finish }) => {
+          request(() => meta.count(), metaCount => {
+            if (metaCount !== 0 && metaCount !== 1) {
+              throw new Error("saved bundle state unknown");
+            }
+            request(() => meta.get(OFFLINE_VECTOR_DEVICE_FONT_IDB.metaKey),
+              storedMeta => {
+                if ((storedMeta === undefined) !== (metaCount === 0)) {
+                  throw new Error("saved bundle state unknown");
+                }
+                const snapshot = storedMeta === undefined
+                  ? null : metaSnapshot(storedMeta);
+                request(() => resources.count(), count => {
+                  if (!snapshot && count === 0) {
+                    finish(null);
+                    return;
+                  }
+                  if (!snapshot || count === 0) {
+                    throw new Error("saved bundle state unknown");
+                  }
+                  if (count !== snapshot.resourceCount) {
+                    throw new Error("saved inventory mismatch");
+                  }
+                  const blobs = [];
+                  const seen = new Set();
+                  let total = 0;
+                  // No getAll: only one row is inspected at a time, and copies
+                  // are charged against the already bounded declared total.
+                  request(() => resources.openCursor(), cursor => {
+                    if (cursor === null) {
+                      if (blobs.length !== count || total !== snapshot.totalBytes) {
+                        throw new Error("saved inventory mismatch");
+                      }
+                      finish({ meta: { ...snapshot }, blobs });
+                      return;
+                    }
+                    if (blobs.length >= count) {
+                      throw new Error("saved inventory mismatch");
+                    }
+                    const row = readPlainRecord(cursor.value, ["kind", "id", "bytes"]);
+                    if (!row || !validResource(row.kind, row.id) ||
+                        cursor.key !== row.kind + ":" + row.id || seen.has(cursor.key)) {
+                      throw new Error("saved identity mismatch");
+                    }
+                    const bytes = ownBytes(row.bytes, snapshot.totalBytes - total);
+                    seen.add(cursor.key);
+                    total += bytes.length;
+                    blobs.push({ kind: row.kind, id: row.id, bytes });
+                    cursor.continue();
+                  });
+                });
+              });
+          });
+        }));
     },
     async deleteSaved() {
-      await operation(async database => {
-        const transaction = database.transaction(
-          [OFFLINE_VECTOR_DEVICE_FONT_IDB.metaStore,
-            OFFLINE_VECTOR_DEVICE_FONT_IDB.resourceStore],
-          "readwrite");
-        const done = transactionDone(transaction);
-        transaction.objectStore(
-          OFFLINE_VECTOR_DEVICE_FONT_IDB.metaStore).clear();
-        transaction.objectStore(
-          OFFLINE_VECTOR_DEVICE_FONT_IDB.resourceStore).clear();
-        await done;
-      });
+      await operation(database => runTransaction(database, "readwrite",
+        ({ meta, resources, request }) => {
+          request(() => meta.clear());
+          request(() => resources.clear());
+        }));
       clearStaged();
     },
   });
