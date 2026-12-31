@@ -274,6 +274,8 @@ try {
       const plan = planMod.planOfflineMapTiles(planInput);
       let seq = 0;
       let stopped = false;
+      let receivedBytes = 0;
+      const byteCap = 1_000_000; // matches estimatedBytes below
       const starts = [];
       const verdicts = [];
       let queue = Promise.resolve();
@@ -283,21 +285,48 @@ try {
       // accounting is unaffected; real network concurrency is 1.)
       const fetchImpl = (providerUrl, init) => {
         const task = queue.then(async () => {
-          if (stopped) throw new Error("observation-gate-stopped");
+          if (stopped || init?.signal?.aborted) {
+            stopped = true;
+            throw new Error("observation-gate-stopped");
+          }
           const url = resourceOrigin + new URL(providerUrl).pathname;
           starts.push(url);
           let platform = null;
           let fetchError = null;
           try {
             const res = await fetch(url, { mode: "cors", credentials: "omit",
-              referrerPolicy: "origin", redirect: "error", cache: "no-store" });
-            const bytes = new Uint8Array(await res.arrayBuffer());
+              referrerPolicy: "origin", redirect: "error", cache: "no-store",
+              signal: init?.signal });
+            // Stream under the run byte cap and the parent signal;
+            // exceeding either stops the queue permanently.
+            const chunks = [];
+            let total = 0;
+            const reader = res.body.getReader();
+            for (;;) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              total += value.length;
+              if (receivedBytes + total > byteCap) {
+                stopped = true;
+                await reader.cancel().catch(() => {});
+                throw new Error("observation-gate-byte-cap");
+              }
+              chunks.push(value);
+            }
+            receivedBytes += total;
+            const bytes = new Uint8Array(total);
+            let offset = 0;
+            for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
             platform = { url, status: res.status, responseType: res.type,
               readable: true, bytes };
           } catch (error) { fetchError = String(error?.name ?? "fetch-error"); }
           const mySeq = ++seq;
           const verdict = await new Promise(resolve => {
             window.__skjVerdictWaiters.set(mySeq, resolve);
+            init?.signal?.addEventListener("abort", () => {
+              stopped = true;
+              window.__skjResolveVerdict(mySeq, { ok: false, reason: "aborted" });
+            }, { once: true });
             window.__skjVerdict(JSON.stringify({ runId, seq: mySeq, url,
               status: platform?.status ?? null,
               responseType: platform?.responseType ?? null,
@@ -407,9 +436,19 @@ try {
               reason: correlator.rawAcao(payload.url) !== "*"
                 ? "raw-cors-unverified" : "platform-fetch-failed" };
           } else {
-            const ok = correlator.observePlatform({ url: payload.url,
+            let ok = correlator.observePlatform({ url: payload.url,
               status: payload.status, responseType: payload.responseType });
-            verdict = { ok, reason: ok ? null
+            if (ok && payload.seq === providerUrls.length) {
+              // Pre-save confirmation: settle, then require every
+              // observation complete with no irreversible failure
+              // before the acquisition gate may proceed to save.
+              await new Promise(done => setTimeout(done, 200));
+              ok = !correlator.failure &&
+                expectedUrls.every(u => !correlator.cdpComplete(u));
+              if (!ok) verdict = { ok: false,
+                reason: correlator.failure ?? "observation-incomplete-before-save" };
+            }
+            verdict ??= { ok, reason: ok ? null
               : (correlator.rawAcao(payload.url) !== "*"
                   ? "raw-cors-unverified" : correlator.failure ?? "gate-rejected") };
           }

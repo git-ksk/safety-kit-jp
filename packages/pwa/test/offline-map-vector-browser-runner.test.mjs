@@ -211,3 +211,48 @@ test("ledger and correlator bind repeated expected URL by count", () => {
   assert.equal(e.expectedCount, 3);
   assert.equal(e.observedResponses, 3);
 });
+
+test("correlator failure is irreversible and reverse events are rechecked", () => {
+  // Unknown request first, then a fully normal resource: still rejected.
+  let c = correlator();
+  assert.equal(c.ingest(reqEv("x", "https://evil.example/x")), false);
+  for (const e of [reqEv("a", urls[0]), reqX("a"), resEv("a", urls[0]), resX("a")])
+    assert.equal(c.ingest(e), false);
+  assert.equal(c.observePlatform(platform(urls[0])), false);
+  assert.equal(c.finalize().reason, "unknown-resource-request");
+
+  // Redirect / frame mismatch also poison the run permanently.
+  for (const poison of [
+    c2 => c2.ingest(reqEv("a", urls[0], { redirectResponse: { status: 302 } })),
+    c2 => { c2.ingest(ev("Network.requestWillBeSent",
+      { requestId: "a", frameId: "f1", type: "Fetch", request: { url: urls[0] } }));
+      return c2.ingest(ev("Network.responseReceived",
+        { requestId: "a", frameId: "f2", type: "Fetch",
+          response: { url: urls[0], status: 200 } })); },
+  ]) {
+    c = correlator();
+    assert.equal(poison(c), false);
+    assert.equal(c.observePlatform(platform(urls[0])), false);
+    assert.equal(c.finalize().ok, false);
+  }
+
+  // Reverse-order responseReceived with an unexpected URL.
+  c = correlator();
+  assert.equal(c.ingest(resEv("a", "https://evil.example/x")), false);
+  assert.equal(c.failure, "unknown-resource-request");
+
+  // Reverse-order response, then request for a different expected URL.
+  c = correlator();
+  assert.equal(c.ingest(resEv("a", urls[1])), true);
+  assert.equal(c.ingest(reqEv("a", urls[0])), false);
+  assert.equal(c.failure, "request-url-mismatch");
+  assert.equal(c.ingest(reqX("a")), false);
+  assert.equal(c.finalize().ok, false);
+
+  // Raw extra-info status must match response/platform status.
+  c = correlator();
+  for (const e of [reqEv("a", urls[0]), reqX("a"), resEv("a", urls[0]), resX("a", "*", 201)])
+    c.ingest(e);
+  assert.equal(c.observePlatform(platform(urls[0])), false);
+  assert.equal(c.failure, "platform-status-mismatch");
+});

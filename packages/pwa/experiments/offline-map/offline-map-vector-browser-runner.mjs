@@ -176,17 +176,19 @@ export function createCdpObservationCorrelator(options) {
     if (r.responseObserved || !r.requestObserved || !r.responseEvent ||
         !r.responseExtra || !r.platform) return true;
     if (r.platform.url !== r.url) return fail("platform-url-mismatch");
-    if (r.platform.status !== r.responseEvent.params.response.status)
+    if (r.platform.status !== r.responseEvent.params.response.status ||
+        r.responseExtra.params.statusCode !== r.responseEvent.params.response.status)
       return fail("platform-status-mismatch");
     if (!applyCdpNetworkEvent(ledger, r.responseExtra, r.platform.responseType))
       return fail(ledger.failure ?? "ledger-response-rejected");
     r.responseObserved = true;
     return true;
   }
-  const advance = r => maybeObserveRequest(r) && maybeObserveResponse(r);
+  const advance = r => !failure && maybeObserveRequest(r) && maybeObserveResponse(r);
   return Object.freeze({
     get failure() { return failure; },
     ingest(message) {
+      if (failure) return false; // failure is irreversible for this run
       if (!message || message.sessionId !== sessionId) return false;
       const { method, params } = message;
       if (!method?.startsWith("Network.") || !params) return false;
@@ -213,6 +215,8 @@ export function createCdpObservationCorrelator(options) {
         const r = recordFor(requestId);
         if (r.requestEvent) return fail("duplicate-request-event");
         if (r.url && r.url !== url) return fail("request-url-mismatch");
+        if (r.responseEvent && r.responseEvent.params.response.url !== url)
+          return fail("response-url-mismatch");
         r.url = url; r.requestEvent = message; if (!byUrl.has(url)) byUrl.set(url, []); if (!byUrl.get(url).includes(r)) byUrl.get(url).push(r);
         return advance(r);
       }
@@ -229,8 +233,9 @@ export function createCdpObservationCorrelator(options) {
         if (r.url && resp.url !== r.url) return fail("response-url-mismatch");
         if (Number.isInteger(resp.status) && resp.status >= 300 && resp.status < 400)
           return fail("redirect-not-allowed");
+        if (!expected.has(resp.url)) return fail("unknown-resource-request");
         r.responseEvent = message;
-        if (!r.url && expected.has(resp.url)) { r.url = resp.url; if (!byUrl.has(resp.url)) byUrl.set(resp.url, []); if (!byUrl.get(resp.url).includes(r)) byUrl.get(resp.url).push(r); }
+        if (!r.url) { r.url = resp.url; if (!byUrl.has(resp.url)) byUrl.set(resp.url, []); if (!byUrl.get(resp.url).includes(r)) byUrl.get(resp.url).push(r); }
       } else if (method === "Network.responseReceivedExtraInfo") {
         if (r.responseExtra) return fail("duplicate-response-extra-info");
         if (Number.isInteger(params.statusCode) && params.statusCode >= 300 && params.statusCode < 400)
@@ -250,6 +255,7 @@ export function createCdpObservationCorrelator(options) {
      * for the same response. Returns true only when the ledger has
      * accepted the fully correlated response. */
     observePlatform(platform) {
+      if (failure) return false;
       if (closed) return fail("late-event");
       const records = byUrl.get(platform?.url) ?? [];
       const r = records.find(x => !x.platform);
