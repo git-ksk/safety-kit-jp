@@ -26,6 +26,9 @@ import { OFFLINE_VECTOR_LIMITS } from "./offline-map-vector-ledger.mjs";
 import { OFM_FIXTURE, SPRITE_SUFFIXES, GLYPH_BLOCK_SPANS, validFontstack,
   providerResourceUrl } from "./offline-map-vector-provider.mjs";
 import { OFFLINE_VECTOR_GLYPH_LIMITS } from "./offline-map-vector-glyphs.mjs";
+import { parseOfflineVectorFixtureJson } from "./offline-map-vector-localize.mjs";
+import { DEVICE_FONT_PROFILE_ID, prepareOfflineVectorDeviceFontProfile }
+  from "./offline-map-vector-device-font-profile.mjs";
 
 
 // An independently fabricated list is not the result of checking the
@@ -35,6 +38,17 @@ export function isBuiltOfflineVectorResourceList(plan, resources) {
   return manifests.get(resources) === JSON.stringify(plan);
 }
 
+const DEVICE_FONT_MAX_TILEJSON_BYTES = 1_000_000;
+const deviceManifests = new WeakMap();
+export function isBuiltOfflineVectorDeviceFontResourceList(plan, resources) {
+  try {
+    const canonical = rederiveOfflineMapPlan(plan);
+    return deviceManifests.get(resources) === JSON.stringify(canonical);
+  } catch {
+    return false;
+  }
+}
+
 function result(fields) {
   return Object.freeze({
     built: false, reason: null, resources: Object.freeze([]),
@@ -42,6 +56,40 @@ function result(fields) {
     inventoryVerified: false, renderingVerified: false,
     ...fields,
   });
+}
+
+function deviceResult(fields) {
+  return Object.freeze({
+    built: false, reason: null, resources: Object.freeze([]),
+    profileId: DEVICE_FONT_PROFILE_ID,
+    localizedStyle: null, renderOptions: null,
+    fontstacks: Object.freeze([]), sourceMaxZoom: null,
+    glyphsVerified: false, styleVerified: false,
+    bundleVerified: false, inventoryVerified: false, renderingVerified: false,
+    ...fields,
+  });
+}
+
+const typedArrayProto = Object.getPrototypeOf(Uint8Array.prototype);
+const typedArrayName = Object.getOwnPropertyDescriptor(typedArrayProto, Symbol.toStringTag).get;
+const typedArrayLength = Object.getOwnPropertyDescriptor(typedArrayProto, "byteLength").get;
+const typedArrayBuffer = Object.getOwnPropertyDescriptor(typedArrayProto, "buffer").get;
+const arrayBufferLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "byteLength").get;
+const typedArraySet = typedArrayProto.set;
+function copyBoundedBytes(value, max) {
+  try {
+    if (typedArrayName.call(value) !== "Uint8Array") return { reason: "invalid" };
+    arrayBufferLength.call(typedArrayBuffer.call(value));
+    const size = typedArrayLength.call(value);
+    if (size < 1) return { reason: "invalid" };
+    if (size > max) return { reason: "too-large" };
+    const copy = new Uint8Array(size);
+    typedArraySet.call(copy, value);
+    if (typedArrayLength.call(value) !== size) return { reason: "invalid" };
+    return { bytes: copy };
+  } catch {
+    return { reason: "invalid" };
+  }
 }
 
 function field(value, key) {
@@ -241,4 +289,86 @@ export function buildOfflineVectorResourceList(options) {
       fontstacks, sourceMaxZoom: OFM_FIXTURE.sourceMaxZoom,
     });
   } catch { return result({ reason: "invalid-style" }); }
+}
+
+export function buildOfflineVectorDeviceFontResourceList(options) {
+  let raw;
+  try {
+    raw = readPlainRecord(options, ["plan", "styleBytes", "tilejsonBytes"]);
+  } catch {
+    raw = null;
+  }
+  if (!raw) return deviceResult({ reason: "invalid-options" });
+
+  let canonical;
+  try {
+    canonical = rederiveOfflineMapPlan(raw.plan);
+  } catch {
+    return deviceResult({ reason: "invalid-plan" });
+  }
+
+  try {
+    const prepared = prepareOfflineVectorDeviceFontProfile(raw.styleBytes);
+    if (!prepared.prepared) {
+      return deviceResult({ reason: prepared.reason });
+    }
+
+    const tileCopy = copyBoundedBytes(raw.tilejsonBytes,
+      DEVICE_FONT_MAX_TILEJSON_BYTES);
+    if (!tileCopy.bytes) {
+      return deviceResult({
+        reason: tileCopy.reason === "too-large"
+          ? "tilejson-too-large" : "invalid-tilejson",
+        fontstacks: prepared.fontstacks,
+      });
+    }
+    const tilejson = parseOfflineVectorFixtureJson(tileCopy.bytes);
+    if (!tilejson || !validTileJson(tilejson, canonical)) {
+      return deviceResult({
+        reason: "invalid-tilejson", fontstacks: prepared.fontstacks,
+      });
+    }
+    const maxzoom = OFM_FIXTURE.sourceMaxZoom;
+    if (canonical.maxZoom > maxzoom) {
+      return deviceResult({
+        reason: "plan-zoom-exceeds-source",
+        fontstacks: prepared.fontstacks, sourceMaxZoom: maxzoom,
+      });
+    }
+
+    const resources = [{
+      kind: "style", id: "liberty",
+      url: OFM_FIXTURE.styleUrl,
+    }];
+    for (const suffix of SPRITE_SUFFIXES) {
+      const id = "ofm" + suffix;
+      resources.push({ kind: "sprite", id, url: providerResourceUrl("sprite", id) });
+    }
+    for (const tile of canonical.tiles) {
+      const id = `${tile.z}/${tile.x}/${tile.y}`;
+      resources.push({ kind: "tile", id, url: providerResourceUrl("tile", id) });
+    }
+    if (resources.length !== 5 + canonical.tiles.length ||
+        resources.length > OFFLINE_VECTOR_LIMITS.maxEntries ||
+        resources.some(r => r.url === null) ||
+        new Set(resources.map(r => r.url)).size !== resources.length ||
+        resources.some(r => r.kind === "glyph")) {
+      return deviceResult({
+        reason: "invalid-resources", fontstacks: prepared.fontstacks,
+      });
+    }
+    const manifest = Object.freeze(resources.map(r => Object.freeze(r)));
+    deviceManifests.set(manifest, JSON.stringify(canonical));
+    return deviceResult({
+      built: true,
+      resources: manifest,
+      profileId: prepared.profileId,
+      localizedStyle: prepared.localizedStyle,
+      renderOptions: prepared.renderOptions,
+      fontstacks: prepared.fontstacks,
+      sourceMaxZoom: maxzoom,
+    });
+  } catch {
+    return deviceResult({ reason: "invalid-resources" });
+  }
 }
