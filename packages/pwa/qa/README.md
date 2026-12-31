@@ -117,3 +117,22 @@ loopback外への通信0を確認する。地理院タイルへは接続しな�
 node packages/pwa/scripts/build.mjs
 node packages/pwa/qa/basemap-browser.mjs
 ```
+
+## オフライン地図ブラウザ観測runner（#441、#440の前提）
+
+非配布の観測runner。ループバックHTTPSの合成fixtureを実Chromeの
+使い捨てプロファイルで開き、platform fetchとnative IndexedDBを、
+ページ外のCDP Network extra-info（実送信Referer、raw
+`Access-Control-Allow-Origin`）で観測し、1 run・計画・資源世代に
+束縛する台帳で検証する。提供元へは接続せず、公開PWA・配布物には
+含めない。通常の `npm test` には含めず、依存も追加しない。
+実提供元の取得・永続保存受入は #440 で別途行う。
+
+```bash
+node packages/pwa/qa/offline-map-browser-runner.mjs
+```
+
+Chromeの場所が異なる場合は `--chrome <path>` を明示する。
+openssl（使い捨てループバック証明書）とChromeが必要。
+rawヘッダ不可視・不一致、Referer不一致、欠測・重複は
+失敗側に倒れ、後続観測で修復できない。
