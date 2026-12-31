@@ -2,7 +2,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { planOfflineMapTiles } from "../experiments/offline-map/offline-map-plan.mjs";
 import { fetchOfflineVectorResources } from "../experiments/offline-map/offline-map-vector-fetch.mjs";
-import { buildOfflineVectorResourceList } from "../experiments/offline-map/offline-map-vector-resources.mjs";
+import { buildOfflineVectorResourceList,
+  buildOfflineVectorDeviceFontResourceList }
+  from "../experiments/offline-map/offline-map-vector-resources.mjs";
+import { verifyOfflineVectorDeviceFontLedger }
+  from "../experiments/offline-map/offline-map-vector-device-font-ledger.mjs";
 import { verifyOfflineVectorLedger } from "../experiments/offline-map/offline-map-vector-ledger.mjs";
 
 const plan = planOfflineMapTiles({
@@ -276,5 +280,57 @@ test("offline vector fetch: digest rejection returns finite failure without part
   } finally {
     if (original) Object.defineProperty(subtle, "digest", original);
     else delete subtle.digest;
+  }
+});
+
+
+test("offline vector fetch: device-font manifest fetches with zero glyphs", async () => {
+  const encode = value => new TextEncoder().encode(JSON.stringify(value));
+  const built = buildOfflineVectorDeviceFontResourceList({
+    plan,
+    styleBytes: encode({
+      version: 8,
+      sources: { openmaptiles: { type: "vector", url: `${host}/planet`, minzoom: 0, maxzoom: 14 } },
+      sprite: `${host}/sprites/ofm_f384/ofm`,
+      glyphs: `${host}/fonts/{fontstack}/{range}.pbf`,
+      layers: [{ id: "label", type: "symbol", source: "openmaptiles",
+        "source-layer": "place",
+        layout: { "text-field": "{name:ja}", "text-font": ["Noto Sans Regular"] } }],
+    }),
+    tilejsonBytes: encode({
+      tilejson: "3.0.0",
+      tiles: [`${host}/planet/20261227_080001_pt/{z}/{x}/{y}.pbf`],
+      attribution: "© OpenMapTiles Data from OpenStreetMap",
+      minzoom: 0, maxzoom: 14,
+    }),
+  });
+  assert.equal(built.built, true);
+  const calls = [];
+  const result = await fetchWith({
+    resources: built.resources, fetchImpl: okFetch(calls),
+  });
+  assert.equal(result.fetched, true);
+  assert.equal(result.profileId, "device-font-6.23.1-v1");
+  assert.equal(calls.length, built.resources.length);
+  assert.equal(calls.some(c => c.url.includes("/fonts/")), false);
+  assert.equal(result.entries.some(e => e.kind === "glyph"), false);
+  assert.equal(result.session.tileFetchStarts, plan.tileCount);
+  const ledger = verifyOfflineVectorDeviceFontLedger(
+    plan, built.resources, result.entries, result.session);
+  assert.equal(ledger.ledgerVerified, true);
+  // Counterexamples: a glyph resource appended to, or a copied
+  // (unbuilt) version of, the device-font manifest fetches nothing.
+  for (const list of [
+    [...built.resources, resources.find(r => r.kind === "glyph")],
+    [...built.resources],
+    built.resources.slice(0, -1),
+  ]) {
+    const rejectedCalls = [];
+    const rejected = await fetchWith({
+      resources: list, fetchImpl: okFetch(rejectedCalls),
+    });
+    assert.equal(rejected.fetched, false);
+    assert.equal(rejected.reason, "invalid-resources");
+    assert.equal(rejectedCalls.length, 0);
   }
 });
