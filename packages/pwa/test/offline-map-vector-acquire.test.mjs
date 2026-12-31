@@ -53,6 +53,8 @@ function providerFetch(calls, overrides = {}) {
     calls.push({ url, init });
     const respond = bytes => ({
       ok: true, status: 200, url,
+      headers: { get: name => name === "access-control-allow-origin" &&
+        overrides.acao !== false ? "*" : null },
       body: new ReadableStream({ start(c) { c.enqueue(bytes); c.close(); } }),
     });
     if (url === `${host}/styles/liberty`) {
@@ -465,4 +467,25 @@ test("offline vector acquire: device-font profile acquires with zero glyphs", as
   assert.equal(rejected.acquired, false);
   assert.equal(rejected.reason, "invalid-profile");
   assert.equal(rejectedCalls.length, 0);
+});
+
+test("offline vector acquire: direct real calls cannot obtain integrated authority", async () => {
+  const calls = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = providerFetch(calls);
+  try {
+    for (const extra of [{}, { realAuthority: {} }, { syntheticOnly: true },
+      { syntheticOnly: "yes" }, { fetchImpl: providerFetch(calls) },
+      { profileId: undefined }]) {
+      const rejected = await acquireOfflineVectorBundle({
+        plan, estimatedBytes: 1_000_000, destination, confirmation,
+        profileId: "device-font-6.23.1-v1", realAcceptance: true, ...extra,
+      });
+      assert.equal(rejected.acquired, false);
+      assert.equal(rejected.realAcceptance, false);
+      assert.equal(rejected.stage, "confirmation");
+      assert.equal(rejected.entries.length, 0);
+      assert.equal(calls.length, 0);
+    }
+  } finally { globalThis.fetch = original; }
 });
