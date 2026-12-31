@@ -1,0 +1,149 @@
+/**
+ * Offline-connection gate for the device-font profile
+ * (ROADMAP 2026-12-31, device-font-6.23.1-v1). Not shipped in
+ * the PWA build; no fetch, URL generation, real rendering, or
+ * real storage here.
+ *
+ * Success ("consumed": true) means only this: one read-back of
+ * the injected store verified the stored device-font bundle
+ * (profile, ledger, every SHA-256, sprite, zero glyphs), and
+ * the injected synthetic adapter then finished while resolving
+ * resources only through resolveLocal, which serves private
+ * copies of that same verified snapshot under local keys
+ * (style:/sprite:/tile:) and refuses anything else — a glyph
+ * key, a URL, or any key outside the snapshot — even if the
+ * adapter catches the refusal. The adapter must resolve the
+ * style; resolving nothing is not an offline connection. A
+ * bundle that fails read-back never reaches the adapter.
+ * This is not a sandbox for arbitrary adapters and performs
+ * no network observation, so networkRequests is null and
+ * renderingVerified remains false: it does not prove a real
+ * renderer decodes or draws anything offline. Real rendering
+ * acceptance and publication each need their own approval.
+ */
+import {
+  verifyOfflineVectorDeviceFontStoredBundle,
+  takeOfflineVectorDeviceFontVerifiedSnapshot,
+} from "./offline-map-vector-device-font-readback.mjs";
+import { DEVICE_FONT_PROFILE_ID }
+  from "./offline-map-vector-device-font-profile.mjs";
+
+const LABEL =
+  "保存資源だけを参照する描画接続（実表示未確認）。模式図・一覧も併用してください";
+
+function failure(reason, readbackVerified = false) {
+  return Object.freeze({
+    consumed: false,
+    readbackVerified,
+    renderingVerified: false,
+    networkRequests: null,
+    profileId: DEVICE_FONT_PROFILE_ID,
+    referencedKeys: Object.freeze([]),
+    resourceCount: null,
+    totalBytes: null,
+    reason,
+    label: LABEL,
+  });
+}
+
+export async function consumeOfflineVectorDeviceFontStoredBundle(options) {
+  const {
+    plan, resources, entries, session, nowMs, store, adapter,
+    operationTimeoutMs, renderTimeoutMs = 5000,
+  } = options ?? {};
+  if (!adapter || typeof adapter !== "object") {
+    throw new TypeError("renderer adapter with renderLocal required");
+  }
+  const method = Object.getOwnPropertyDescriptor(adapter, "renderLocal");
+  if (!method || !Object.hasOwn(method, "value") ||
+      typeof method.value !== "function") {
+    throw new TypeError("renderer adapter with renderLocal required");
+  }
+  if (!Number.isSafeInteger(renderTimeoutMs) || renderTimeoutMs < 1 ||
+      renderTimeoutMs > 30_000) return failure("invalid-render-timeout");
+
+  const readback = await verifyOfflineVectorDeviceFontStoredBundle({
+    plan, resources, entries, session, nowMs, store, operationTimeoutMs,
+  });
+  if (!readback.readbackVerified) {
+    return failure(readback.reason ?? "readback-not-verified");
+  }
+  const verified = takeOfflineVectorDeviceFontVerifiedSnapshot(readback);
+  if (!verified) return failure("verified-snapshot-unavailable", true);
+
+  const byKey = new Map();
+  const groups = { style: [], sprite: [], tile: [] };
+  for (const blob of verified.blobs) {
+    if (!Object.hasOwn(groups, blob.kind)) {
+      return failure("unexpected-resource-kind", true);
+    }
+    const key = `${blob.kind}:${blob.id}`;
+    if (byKey.has(key)) return failure("duplicate-resource-key", true);
+    byKey.set(key, blob.bytes);
+    groups[blob.kind].push(key);
+  }
+  if (groups.style.length !== 1 || groups.sprite.length !== 4 ||
+      groups.tile.length !== verified.plan.tileCount) {
+    return failure("incomplete-render-resources", true);
+  }
+  const renderPlan = Object.freeze({
+    profileId: DEVICE_FONT_PROFILE_ID,
+    networkRequired: false,
+    attribution:
+      "© OpenFreeMap © OpenMapTiles © OpenStreetMap contributors",
+    bounds: verified.plan.bounds,
+    minZoom: verified.plan.minZoom,
+    maxZoom: verified.plan.maxZoom,
+    styleKey: groups.style[0],
+    spriteKeys: Object.freeze(groups.sprite),
+    glyphKeys: Object.freeze([]),
+    tileKeys: Object.freeze(groups.tile),
+    resourceCount: verified.blobs.length,
+    totalBytes: verified.totalBytes,
+    savedAt: verified.savedAt,
+  });
+
+  const referenced = new Set();
+  const maxCalls = verified.blobs.length * 4;
+  let closed = false, refused = false, calls = 0, timer;
+  const resolveLocal = key => {
+    if (closed || ++calls > maxCalls || !byKey.has(key)) {
+      refused = true;
+      throw new Error("non-local or excess reference refused");
+    }
+    referenced.add(key);
+    // A fresh copy per resolve: adapter-side mutation cannot
+    // alter the verified snapshot or a later resolve.
+    return byKey.get(key).slice();
+  };
+  try {
+    await Promise.race([
+      Promise.resolve().then(
+        () => Reflect.apply(method.value, adapter, [renderPlan, resolveLocal])),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error()), renderTimeoutMs);
+      }),
+    ]);
+  } catch {
+    return failure("renderer-adapter-failed", true);
+  } finally {
+    closed = true;
+    clearTimeout(timer);
+  }
+  if (refused) return failure("renderer-adapter-failed", true);
+  if (!referenced.has(renderPlan.styleKey)) {
+    return failure("renderer-did-not-resolve-style", true);
+  }
+  return Object.freeze({
+    consumed: true,
+    readbackVerified: true,
+    renderingVerified: false,
+    networkRequests: null,
+    profileId: DEVICE_FONT_PROFILE_ID,
+    referencedKeys: Object.freeze([...referenced]),
+    resourceCount: verified.blobs.length,
+    totalBytes: verified.totalBytes,
+    reason: null,
+    label: LABEL,
+  });
+}
