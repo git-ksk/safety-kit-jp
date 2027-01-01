@@ -83,37 +83,60 @@ jobs:
           echo "checked-out commit: $(git rev-parse HEAD)"
           echo "pull request head commit: ${HEAD_SHA:-n/a (push event)}"
 
-      # Negative control: an intentional failure condition (missing
-      # Chrome executable) must make the runner exit non-zero, so a
-      # broken environment can never be reported as a pass.
-      - name: Negative control (missing Chrome must fail)
+      # Negative controls (F1): normal runs and controls share the
+      # same thin gate entry point, which passes only on exit 0 plus
+      # the runner's final completion evidence (external hits 0).
+      # Each control below must make the gate exit non-zero; the
+      # expected failure is verified here so CI itself stays green
+      # only while failure propagation works.
+      - name: Negative controls (gate must reject failure modes)
         run: |
-          if node packages/pwa/qa/offline-map-browser-runner.mjs \
-              --chrome /nonexistent/google-chrome; then
-            echo "::error::runner succeeded with a missing Chrome; failure propagation is broken"
-            exit 1
-          fi
-          echo "negative control passed: missing Chrome exits non-zero"
+          gate="node packages/pwa/qa/browser-runner-gate.mjs"
+          expect_gate_failure() {
+            name="$1"; shift
+            if "$@"; then
+              echo "::error::gate passed control '$name'; failure propagation is broken"
+              exit 1
+            fi
+            echo "negative control passed: $name rejected by gate"
+          }
+          expect_gate_failure "missing Chrome" \
+            $gate -- node packages/pwa/qa/offline-map-browser-runner.mjs \
+              --chrome /nonexistent/google-chrome
+          expect_gate_failure "abnormal exit" \
+            $gate -- node -e "process.exit(3)"
+          expect_gate_failure "short timeout" \
+            $gate --timeout-ms 500 -- node -e "setTimeout(() => {}, 60000)"
+          expect_gate_failure "exit 0 without completion evidence" \
+            $gate -- node -e "console.log('done')"
 
+      # The gate captures child output in memory (no tee log file,
+      # F2) and passes only on exit 0 with the runner's completion
+      # evidence, including the external-block line (external
+      # hits 0). Provider contact is recorded as none only on that
+      # evidence; on failure/timeout it stays unconfirmed.
       - name: Run offline-map browser runner (loopback only)
         run: |
           start=$SECONDS
           set +e
-          timeout --signal=TERM --kill-after=10s 300s \
+          node packages/pwa/qa/browser-runner-gate.mjs --timeout-ms 300000 -- \
             node packages/pwa/qa/offline-map-browser-runner.mjs \
-              --chrome "$CHROME_BIN" 2>&1 | tee /tmp/skj-browser-runner.log
-          status=${PIPESTATUS[0]}
+              --chrome "$CHROME_BIN"
+          status=$?
           set -e
           duration=$((SECONDS - start))
           if [ "$status" -eq 0 ]; then
             result="passed"
-            reason="runner exit 0 (normal, raw-CORS negative, byte-cap, abort, verdict-timeout, boundary and external-block controls)"
+            reason="gate exit 0 with runner completion evidence (normal, raw-CORS negative, byte-cap, abort, verdict-timeout, boundary and external-block controls)"
+            provider_contact="none (loopback fixture origins only; external hits 0 confirmed by runner completion evidence)"
           elif [ "$status" -eq 124 ]; then
             result="failed (timeout)"
-            reason="runner exceeded the 300s step timeout and was terminated"
+            reason="runner exceeded the 300s gate timeout and was terminated"
+            provider_contact="unconfirmed (run did not complete; external-block evidence not observed)"
           else
             result="failed"
-            reason="runner exit $status; see the step log above"
+            reason="gate exit $status; see the step log above"
+            provider_contact="unconfirmed (run did not complete; external-block evidence not observed)"
           fi
           {
             echo "## Offline-map browser QA (#443)"
@@ -127,7 +150,7 @@ jobs:
             echo "| node | $(node --version) |"
             echo "| target commit | $GITHUB_SHA |"
             echo "| checked-out commit | $(git rev-parse HEAD) |"
-            echo "| provider contact | none (loopback fixture origins only, external requests blocked by the runner) |"
+            echo "| provider contact | $provider_contact |"
           } >> "$GITHUB_STEP_SUMMARY"
           echo "browser QA $result in ${duration}s (exit $status)"
           exit "$status"
@@ -155,6 +178,13 @@ jobs:
           if [ -n "$pids" ]; then
             echo "::error::leftover Chrome/profile process after browser QA: $pids"
             kill $pids || true
+            leftover=1
+          fi
+          # F2: the gate creates no tee log; verify no owned temp
+          # log survives on any exit path (success/failure/timeout).
+          if [ -e /tmp/skj-browser-runner.log ]; then
+            echo "::error::leftover browser QA temp log: /tmp/skj-browser-runner.log"
+            rm -f /tmp/skj-browser-runner.log
             leftover=1
           fi
           shopt -s nullglob

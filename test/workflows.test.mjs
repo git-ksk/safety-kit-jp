@@ -73,13 +73,21 @@ test("CI runs offline-map browser QA fail-closed on Linux Chrome", () => {
   assert.match(job, /"\$chrome" --version/);
   assert.match(job, /target commit \(GITHUB_SHA\): \$GITHUB_SHA/);
   assert.match(job, /git rev-parse HEAD/);
-  // Negative control: a missing Chrome must exit non-zero.
-  assert.match(job, /Negative control \(missing Chrome must fail\)/);
+  // F1 negative controls share the gate entry point with the normal
+  // run: missing Chrome, abnormal exit, short timeout, and exit 0
+  // without completion evidence must all be rejected by the gate.
+  assert.match(job, /Negative controls \(gate must reject failure modes\)/);
+  assert.match(job, /browser-runner-gate\.mjs/);
   assert.match(job, /--chrome \/nonexistent\/google-chrome/);
-  // The verified #441 runner itself, under a finite step timeout,
-  // with duration/result/reason recorded to the job summary and the
-  // runner's exit status propagated unchanged.
-  assert.match(job, /timeout --signal=TERM --kill-after=10s 300s/);
+  assert.match(job, /expect_gate_failure "abnormal exit"/);
+  assert.match(job, /expect_gate_failure "short timeout"/);
+  assert.match(job, /expect_gate_failure "exit 0 without completion evidence"/);
+  // The verified #441 runner itself runs through the gate under a
+  // finite timeout; provider contact is recorded as none only with
+  // completion evidence, otherwise unconfirmed. No tee log (F2).
+  assert.match(job, /browser-runner-gate\.mjs --timeout-ms 300000/);
+  assert.match(job, /provider_contact="unconfirmed/);
+  assert.doesNotMatch(job, /tee \/tmp\//);
   assert.match(
     job,
     /node packages\/pwa\/qa\/offline-map-browser-runner\.mjs/,
@@ -91,6 +99,7 @@ test("CI runs offline-map browser QA fail-closed on Linux Chrome", () => {
   assert.match(job, /Verify browser QA cleanup/);
   assert.match(job, /if: always\(\)/);
   assert.match(job, /skj-offline-runner-/);
+  assert.match(job, /leftover browser QA temp log/);
   assert.match(job, /exit "\$leftover"/);
 });
 
