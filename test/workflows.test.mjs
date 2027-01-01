@@ -52,6 +52,57 @@ test("CI stays read-only", () => {
   assert.match(ci, /persist-credentials: false/);
 });
 
+// Issue #443: the non-distributed offline-map browser runner runs in
+// real headless Chrome on Linux CI. Pin the fail-closed properties:
+// explicit Chrome/Node/commit recording, a missing-Chrome negative
+// control, finite timeouts, no skip/continue-on-error path, and
+// verified cleanup. The existing Node 20/22 build+test matrix and
+// read-only permissions above must stay as they are.
+test("CI runs offline-map browser QA fail-closed on Linux Chrome", () => {
+  assert.match(ci, /matrix:\s*\n\s+node: \[20, 22\]/);
+  const job = ci.split("\n  offline-map-browser:\n")[1];
+  assert.ok(job, "offline-map-browser job exists");
+  assert.match(job, /runs-on: ubuntu-latest/);
+  assert.match(job, /timeout-minutes: 10/);
+  assert.match(job, /node-version: 22/);
+  assert.doesNotMatch(job, /continue-on-error:/);
+  assert.doesNotMatch(job, /secrets\./);
+  // Chrome is discovered explicitly and its absence fails the job.
+  assert.match(job, /command -v google-chrome/);
+  assert.match(job, /failing instead of skipping/);
+  assert.match(job, /"\$chrome" --version/);
+  assert.match(job, /target commit \(GITHUB_SHA\): \$GITHUB_SHA/);
+  assert.match(job, /git rev-parse HEAD/);
+  // F1 negative controls share the gate entry point with the normal
+  // run: missing Chrome, abnormal exit, short timeout, and exit 0
+  // without completion evidence must all be rejected by the gate.
+  assert.match(job, /Negative controls \(gate must reject failure modes\)/);
+  assert.match(job, /browser-runner-gate\.mjs/);
+  assert.match(job, /--chrome \/nonexistent\/google-chrome/);
+  assert.match(job, /expect_gate_failure "abnormal exit"/);
+  assert.match(job, /expect_gate_failure "short timeout"/);
+  assert.match(job, /expect_gate_failure "exit 0 without completion evidence"/);
+  // The verified #441 runner itself runs through the gate under a
+  // finite timeout; provider contact is recorded as none only with
+  // completion evidence, otherwise unconfirmed. No tee log (F2).
+  assert.match(job, /browser-runner-gate\.mjs --timeout-ms 300000/);
+  assert.match(job, /provider_contact="unconfirmed/);
+  assert.doesNotMatch(job, /tee \/tmp\//);
+  assert.match(
+    job,
+    /node packages\/pwa\/qa\/offline-map-browser-runner\.mjs/,
+  );
+  assert.match(job, /GITHUB_STEP_SUMMARY/);
+  assert.match(job, /exit "\$status"/);
+  // Cleanup is verified even after failure/timeout, and leftovers
+  // fail the job instead of passing silently.
+  assert.match(job, /Verify browser QA cleanup/);
+  assert.match(job, /if: always\(\)/);
+  assert.match(job, /skj-offline-runner-/);
+  assert.match(job, /leftover browser QA temp log/);
+  assert.match(job, /exit "\$leftover"/);
+});
+
 function runDownloadStep(t, updaterStatus) {
   const step = dataUpdate.split("      - name: Download and convert latest GSI data\n")[1]
     ?.split("\n      - name: ")[0];

@@ -41,3 +41,163 @@ jobs:
 
       - name: Test
         run: npm test
+
+  # Non-distributed offline-map browser QA (Issue #443). Runs the
+  # verified #441 runner in real headless Chrome on Linux: loopback
+  # fixture origins only, no provider contact, no dependency install
+  # (the runner imports only in-repo .mjs modules). A missing Chrome,
+  # a runner failure, or a timeout fails this job; nothing here is
+  # allowed to pass by skipping. This job is not a required check;
+  # making it one needs separate approval.
+  offline-map-browser:
+    name: offline-map browser QA (Linux, Node 22, headless Chrome)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Record Chrome version and target commit
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          chrome="$(command -v google-chrome || command -v google-chrome-stable || true)"
+          if [ -z "$chrome" ]; then
+            echo "::error::google-chrome not found on this runner; failing instead of skipping"
+            exit 1
+          fi
+          version="$("$chrome" --version)"
+          echo "CHROME_BIN=$chrome" >> "$GITHUB_ENV"
+          echo "CHROME_VERSION=$version" >> "$GITHUB_ENV"
+          echo "chrome: $chrome"
+          echo "chrome version: $version"
+          echo "node version: $(node --version)"
+          echo "target commit (GITHUB_SHA): $GITHUB_SHA"
+          echo "checked-out commit: $(git rev-parse HEAD)"
+          echo "pull request head commit: ${HEAD_SHA:-n/a (push event)}"
+
+      # Negative controls (F1): normal runs and controls share the
+      # same thin gate entry point, which passes only on exit 0 plus
+      # the runner's final completion evidence (external hits 0).
+      # Each control below must make the gate exit non-zero; the
+      # expected failure is verified here so CI itself stays green
+      # only while failure propagation works.
+      - name: Negative controls (gate must reject failure modes)
+        run: |
+          gate="node packages/pwa/qa/browser-runner-gate.mjs"
+          expect_gate_failure() {
+            name="$1"; shift
+            if "$@"; then
+              echo "::error::gate passed control '$name'; failure propagation is broken"
+              exit 1
+            fi
+            echo "negative control passed: $name rejected by gate"
+          }
+          expect_gate_failure "missing Chrome" \
+            $gate -- node packages/pwa/qa/offline-map-browser-runner.mjs \
+              --chrome /nonexistent/google-chrome
+          expect_gate_failure "abnormal exit" \
+            $gate -- node -e "process.exit(3)"
+          expect_gate_failure "short timeout" \
+            $gate --timeout-ms 500 -- node -e "setTimeout(() => {}, 60000)"
+          expect_gate_failure "exit 0 without completion evidence" \
+            $gate -- node -e "console.log('done')"
+
+      # The gate captures child output in memory (no tee log file,
+      # F2) and passes only on exit 0 with the runner's completion
+      # evidence, including the external-block line (external
+      # hits 0). Provider contact is recorded as none only on that
+      # evidence; on failure/timeout it stays unconfirmed.
+      - name: Run offline-map browser runner (loopback only)
+        run: |
+          start=$SECONDS
+          set +e
+          node packages/pwa/qa/browser-runner-gate.mjs --timeout-ms 300000 -- \
+            node packages/pwa/qa/offline-map-browser-runner.mjs \
+              --chrome "$CHROME_BIN"
+          status=$?
+          set -e
+          duration=$((SECONDS - start))
+          if [ "$status" -eq 0 ]; then
+            result="passed"
+            reason="gate exit 0 with runner completion evidence (normal, raw-CORS negative, byte-cap, abort, verdict-timeout, boundary and external-block controls)"
+            provider_contact="none (loopback fixture origins only; external hits 0 confirmed by runner completion evidence)"
+          elif [ "$status" -eq 124 ]; then
+            result="failed (timeout)"
+            reason="runner exceeded the 300s gate timeout and was terminated"
+            provider_contact="unconfirmed (run did not complete; external-block evidence not observed)"
+          else
+            result="failed"
+            reason="gate exit $status; see the step log above"
+            provider_contact="unconfirmed (run did not complete; external-block evidence not observed)"
+          fi
+          {
+            echo "## Offline-map browser QA (#443)"
+            echo ""
+            echo "| item | value |"
+            echo "| --- | --- |"
+            echo "| result | $result |"
+            echo "| reason | $reason |"
+            echo "| duration | ${duration}s (step timeout 300s, job timeout 10m) |"
+            echo "| chrome | $CHROME_VERSION |"
+            echo "| node | $(node --version) |"
+            echo "| target commit | $GITHUB_SHA |"
+            echo "| checked-out commit | $(git rev-parse HEAD) |"
+            echo "| provider contact | $provider_contact |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "browser QA $result in ${duration}s (exit $status)"
+          exit "$status"
+
+      # The runner removes its throwaway profile/work directory and
+      # stops Chrome in its own finally block. Verify that here, and
+      # clean up (failing the job) if anything survived, including
+      # after a timeout kill.
+      - name: Verify browser QA cleanup
+        if: always()
+        run: |
+          leftover=0
+          # Exclude this step's own process group: its shells'
+          # command lines can contain the pattern text itself. The
+          # runner spawns Chrome detached, so a real leftover Chrome
+          # is in a different process group.
+          own_pgid="$(ps -o pgid= -p "$$" | tr -d ' ')"
+          pids=""
+          for pid in $(pgrep -f '[s]kj-offline-runner-' || true); do
+            pgid="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ' || true)"
+            if [ -n "$pgid" ] && [ "$pgid" != "$own_pgid" ]; then
+              pids="$pids $pid"
+            fi
+          done
+          if [ -n "$pids" ]; then
+            echo "::error::leftover Chrome/profile process after browser QA: $pids"
+            kill $pids || true
+            leftover=1
+          fi
+          # F2: the gate creates no tee log; verify no owned temp
+          # log survives on any exit path (success/failure/timeout).
+          if [ -e /tmp/skj-browser-runner.log ]; then
+            echo "::error::leftover browser QA temp log: /tmp/skj-browser-runner.log"
+            rm -f /tmp/skj-browser-runner.log
+            leftover=1
+          fi
+          shopt -s nullglob
+          dirs=(/tmp/skj-offline-runner-*)
+          if [ "${#dirs[@]}" -gt 0 ]; then
+            echo "::error::leftover browser QA temp dirs: ${dirs[*]}"
+            rm -rf "${dirs[@]}"
+            leftover=1
+          fi
+          if [ "$leftover" -eq 0 ]; then
+            echo "cleanup verified: no leftover Chrome process or temp profile"
+            echo "- cleanup: verified, no leftover process/temp profile" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- cleanup: LEFTOVER found and removed (job fails)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$leftover"
