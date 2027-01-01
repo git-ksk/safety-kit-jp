@@ -13,14 +13,18 @@
  * confirm verdict (observation close over the exact response count)
  * before anything is saved.
  *
- * Trust boundary: the verdict callback is operator-supplied input,
- * like the preflight review record; it is not authenticated evidence
- * and this module never asserts formal acceptance. A caller that
- * supplies a permissive callback can only save public provider
- * resources into its own browser storage; the formal acceptance
- * evidence is the runner's external observation ledger, not this
- * in-page result. Absent or failing verdicts fail closed: no
- * subsequent fetch starts and nothing is saved.
+ * Trust boundary (F2): a bare caller callback grants nothing. The
+ * runner first creates a branded witness session bound to one run,
+ * plan, generation, and exact expected response set (URL + count);
+ * only that session, bound once by the acceptance gate to the same
+ * plan/generation/response set, can gate fetches, upgrade a CORS
+ * classification, or confirm the completed observation that save
+ * authority binds to. The verdict channel inside the session is the
+ * runner's external observation (CDP binding), not a general API
+ * callback. This is an API-misuse boundary, not isolation against
+ * code controlling the browser realm, and it never asserts formal
+ * acceptance. Absent or failing verdicts fail closed: no subsequent
+ * fetch starts and nothing is saved.
  */
 import { OFM_FIXTURE } from "./offline-map-vector-provider.mjs";
 
@@ -42,14 +46,70 @@ function verdictReason(verdict, fallback) {
   } catch { return fallback; }
 }
 
-export function createRealWitnessTransport(options) {
-  const { transport, cors, witness, timeoutMs = 5000 } = options ?? {};
-  if (typeof transport !== "function" || typeof cors !== "function" ||
-      typeof witness !== "function" ||
+const sessions = new WeakMap(); // session -> bound state (single bind)
+
+function validBinding(value) {
+  return typeof value === "string" && value.length > 0 && value.length <= 512;
+}
+function normalizeExpected(expectedUrls, expectedCounts) {
+  if (!Array.isArray(expectedUrls) || expectedUrls.length === 0 ||
+      expectedUrls.length > 5000) return null;
+  const expected = new Set(expectedUrls);
+  if (expected.size !== expectedUrls.length ||
+      ![...expected].every(u => validBinding(u))) return null;
+  const counts = new Map();
+  for (const u of expected) {
+    const n = expectedCounts?.[u] ?? 1;
+    if (!Number.isInteger(n) || n < 1 || n > 10) return null;
+    counts.set(u, n);
+  }
+  if (expectedCounts &&
+      Object.keys(expectedCounts).some(u => !expected.has(u))) return null;
+  return { expected, counts,
+    total: [...counts.values()].reduce((a, b) => a + b, 0) };
+}
+
+/** Create the runner-owned witness session for one run/plan/
+ * generation/response set. The returned object is opaque and
+ * branded; a plain object or bare callback is never accepted. */
+export function createRealWitnessSession(options) {
+  const { runId, planKey, generation, expectedUrls, expectedCounts,
+    verdictChannel, timeoutMs = 5000 } = options ?? {};
+  const norm = normalizeExpected(expectedUrls, expectedCounts);
+  if (!validBinding(runId) || !validBinding(planKey) ||
+      !validBinding(generation) || !norm ||
+      typeof verdictChannel !== "function" ||
       !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30_000)
-    throw new TypeError("real witness transport requires transport/cors/witness");
+    throw new TypeError("real witness session requires run/plan/generation/response set");
+  const session = Object.freeze({ runId, planKey, generation,
+    expectedCount: norm.total });
+  sessions.set(session, { runId, planKey, generation, ...norm,
+    witness: verdictChannel, timeoutMs, bound: false });
+  return session;
+}
+
+/** Bind a session once to the acceptance gate's transport. Returns
+ * null (no authority) for a bare callback, a forged/plain object,
+ * a plan/generation/response-set mismatch, or a replayed session. */
+export function bindRealWitnessSession(session, options) {
+  const state = (session && typeof session === "object")
+    ? sessions.get(session) : null;
+  const { transport, cors, planKey, generation, expectedUrls,
+    expectedCounts } = options ?? {};
+  const norm = normalizeExpected(expectedUrls, expectedCounts);
+  if (!state || state.bound || typeof transport !== "function" ||
+      typeof cors !== "function" || !norm ||
+      state.planKey !== planKey || state.generation !== generation ||
+      norm.total !== state.total ||
+      [...norm.expected].some(u => !state.expected.has(u) ||
+        norm.counts.get(u) !== state.counts.get(u)))
+    return null;
+  state.bound = true;
+  const witness = state.witness;
+  const timeoutMs = state.timeoutMs;
   let seq = 0;
   let starts = 0;
+  const startedByUrl = new Map();
   let completed = 0;
   let failure = null;
   let closed = false;
@@ -87,8 +147,11 @@ export function createRealWitnessTransport(options) {
       if (failure) throw new Error(failure);
       let parsed;
       try { parsed = new URL(url); } catch { throw new Error(fail("witness-url-rejected")); }
-      if (parsed.origin !== PROVIDER_ORIGIN || parsed.protocol !== "https:")
+      if (parsed.origin !== PROVIDER_ORIGIN || parsed.protocol !== "https:" ||
+          !state.expected.has(url))
         throw new Error(fail("witness-url-rejected"));
+      if ((startedByUrl.get(url) ?? 0) >= state.counts.get(url))
+        throw new Error(fail("witness-duplicate-url"));
       const mySeq = ++seq;
       const signal = init?.signal ?? null;
       if (signal?.aborted) throw new Error(fail("witness-aborted"));
@@ -99,6 +162,7 @@ export function createRealWitnessTransport(options) {
         throw new Error(fail(verdictReason(startVerdict, "witness-start-rejected")));
       if (failure || closed) throw new Error(failure ?? fail("witness-closed"));
       starts += 1;
+      startedByUrl.set(url, (startedByUrl.get(url) ?? 0) + 1);
       let response;
       try {
         response = await transport(url, init);
@@ -164,7 +228,8 @@ export function createRealWitnessTransport(options) {
   const confirm = async expectedCount => {
     if (closed) return Object.freeze({ ok: false, reason: "witness-closed" });
     if (failure) return Object.freeze({ ok: false, reason: failure });
-    if (!Number.isSafeInteger(expectedCount) || expectedCount < 1 ||
+    if (!Number.isSafeInteger(expectedCount) ||
+        expectedCount !== state.total ||
         starts !== expectedCount || completed !== expectedCount)
       return Object.freeze({ ok: false, reason: "witness-count-mismatch" });
     let verdict;
@@ -179,7 +244,12 @@ export function createRealWitnessTransport(options) {
       return Object.freeze({ ok: false,
         reason: fail(verdictReason(verdict, "witness-confirm-rejected")) });
     closed = true;
-    return Object.freeze({ ok: true, reason: null });
+    // Save authority binds to this completed observation of the
+    // same run/plan/generation/response set, nothing else.
+    return Object.freeze({ ok: true, reason: null,
+      runId: state.runId, planKey: state.planKey,
+      generation: state.generation, expectedCount: state.total,
+      observedResponses: completed });
   };
 
   return Object.freeze({

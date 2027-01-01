@@ -36,7 +36,11 @@ import { fileURLToPath } from "node:url";
 import {
   createBrowserObservationLedger,
   createCdpObservationCorrelator,
+  createFetchStartGate,
+  reopenEvidenceMatches,
 } from "../experiments/offline-map/offline-map-vector-browser-runner.mjs";
+import { DEVICE_FONT_PROFILE_ID }
+  from "../experiments/offline-map/offline-map-vector-device-font-profile.mjs";
 import { planOfflineMapTiles } from "../experiments/offline-map/offline-map-plan.mjs";
 import { OFM_FIXTURE, SPRITE_SUFFIXES, providerResourceUrl }
   from "../experiments/offline-map/offline-map-vector-provider.mjs";
@@ -150,6 +154,12 @@ if (proxyServer) {
     "refusing: proxy URL must not contain credentials");
 }
 
+// F1: one-time exact-URL start permits, consumed at
+// Fetch.requestPaused before any provider request is sent.
+const fetchGate = createFetchStartGate({
+  expectedUrls, expectedCounts, providerOrigin, pageOrigin,
+  moduleNames: [...moduleNames],
+});
 const profileDir = mkdtempSync(join(work, "profile-"));
 let chrome, ws;
 const blockedExternal = [];
@@ -214,24 +224,11 @@ try {
     if (message.sessionId !== sessionId ||
         message.method !== "Fetch.requestPaused") return;
     const { requestId, request } = message.params;
-    const afterClose = providerTrafficClosed &&
-      request.url.startsWith(providerOrigin + "/");
-    const providerRequest = request.url.startsWith(providerOrigin + "/");
-    const headerNames = Object.keys(request.headers ?? {})
-      .map(name => name.toLowerCase());
-    const cleanProviderRequest = !providerRequest ||
-      (request.method === "GET" &&
-        !headerNames.includes("cookie") &&
-        !headerNames.includes("authorization"));
-    const allowed = cleanProviderRequest && !afterClose &&
-      (request.url === "about:blank" ||
-      request.url.startsWith(pageOrigin + "/") ||
-      request.url.startsWith(providerOrigin + "/"));
-    if (allowed) page("Fetch.continueRequest", { requestId }).catch(() => {});
+    const decision = fetchGate.decide(request);
+    if (decision.allow)
+      page("Fetch.continueRequest", { requestId }).catch(() => {});
     else {
-      blockedExternal.push(!cleanProviderRequest ? "provider-request-rejected"
-        : request.url.startsWith(providerOrigin)
-          ? "provider-after-close" : "external");
+      blockedExternal.push(decision.reason);
       page("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" })
         .catch(() => {});
     }
@@ -290,22 +287,36 @@ try {
       const payload = JSON.parse(message.params.payload);
       if (payload.phase === "start") {
         const count = (startCounts.get(payload.url) ?? 0) + 1;
-        const ok = correlator.mayStart() && payload.seq === nextStartSeq &&
+        let ok = correlator.mayStart() && !fetchGate.failure &&
+          payload.seq === nextStartSeq &&
           expectedUrls.includes(payload.url) &&
           count <= (expectedCounts[payload.url] ?? 1);
+        // Grant the one-time pre-send permit for this exact URL;
+        // Fetch.requestPaused must consume it before sending.
+        if (ok) ok = fetchGate.grant(payload.seq, payload.url);
         if (ok) {
           nextStartSeq += 1;
           seqUrls.set(payload.seq, payload.url);
           startCounts.set(payload.url, count);
         }
         resolveVerdict(payload.seq, "start",
-          { ok, reason: ok ? null : correlator.failure ?? "start-seq-mismatch" });
+          { ok, reason: ok ? null
+            : fetchGate.failure ?? correlator.failure ?? "start-seq-mismatch" });
         return;
       }
       (async () => {
         if (payload.phase === "confirm") {
-          const confirmed = correlator.confirmComplete();
-          if (confirmed.ok) providerTrafficClosed = true;
+          const gateSnap = fetchGate.snapshot();
+          const confirmed = (!fetchGate.failure &&
+              gateSnap.outstanding === 0 &&
+              gateSnap.consumed === gateSnap.granted)
+            ? correlator.confirmComplete()
+            : { ok: false, reason: fetchGate.failure ??
+                "fetch-permit-outstanding" };
+          if (confirmed.ok) {
+            providerTrafficClosed = true;
+            fetchGate.close();
+          }
           await resolveVerdict(0, "confirm",
             { ok: confirmed.ok, reason: confirmed.ok ? null : confirmed.reason });
           return;
@@ -347,13 +358,24 @@ try {
     const planInput = ${JSON.stringify(planInput)};
     const plan = planMod.planOfflineMapTiles(planInput);
     const estimatedBytes = ${estimatedBytes};
-    const realWitness = async event => {
-      const seq = event.phase === "confirm" ? 0 : event.seq;
-      const verdictPromise = gate.wait(${JSON.stringify(runId)}, seq, event.phase,
-        { timeoutMs: 10000 });
-      window.__skjWitness(JSON.stringify(event));
-      return verdictPromise;
-    };
+    // F2: runner-owned witness session bound to this run/plan/
+    // generation/response set; no bare callback reaches acceptance.
+    const witnessMod = await import(
+      "/modules/offline-map-vector-real-witness.mjs");
+    const realWitnessSession = witnessMod.createRealWitnessSession({
+      runId: ${JSON.stringify(runId)},
+      planKey: JSON.stringify(plan),
+      generation: ${JSON.stringify(generation)},
+      expectedUrls: ${JSON.stringify(expectedUrls)},
+      expectedCounts: ${JSON.stringify(expectedCounts)},
+      verdictChannel: async event => {
+        const seq = event.phase === "confirm" ? 0 : event.seq;
+        const verdictPromise = gate.wait(${JSON.stringify(runId)}, seq,
+          event.phase, { timeoutMs: 10000 });
+        window.__skjWitness(JSON.stringify(event));
+        return verdictPromise;
+      },
+    });
     const now = new Date();
     const result = await acceptance.acquireAndStoreOfflineVectorBundle({
       plan, estimatedBytes,
@@ -376,48 +398,107 @@ try {
         corsWildcardConfirmed: true, webRefererConfirmed: true,
         urls: [...policy.expectedRealUrls(plan)],
       },
-      realWitness,
+      realWitnessSession,
     });
     return JSON.parse(JSON.stringify(result));
   })()`, 90000);
   const evidence = correlator.finalize();
 
-  // Persistence across a document reopen in the same profile/origin:
-  // reload and read the stored inventory back from native IndexedDB.
-  let reopen = null;
-  if (out.stored) {
-    await page("Page.reload", { ignoreCache: true });
-    await new Promise(done => setTimeout(done, 500));
-    reopen = await evaluate(`(async () => {
-      const { OFFLINE_VECTOR_DEVICE_FONT_IDB: cfg } =
-        await import("/modules/offline-map-vector-device-font-idb.mjs");
-      const db = await new Promise((resolve, reject) => {
-        const open = indexedDB.open(cfg.databaseName, cfg.version);
-        open.onsuccess = () => resolve(open.result);
-        open.onerror = () => reject(open.error);
+  // Persistence across a document reopen in the same profile/origin
+  // (F3): capture the verified inventory (key set + every resource
+  // byte digest) before reload, wait for a genuinely new document /
+  // execution context (not a fixed sleep), then require the reopened
+  // inventory to match exactly. Only aggregate values are reported.
+  const inventoryExpression = `(async () => {
+    const { OFFLINE_VECTOR_DEVICE_FONT_IDB: cfg } =
+      await import("/modules/offline-map-vector-device-font-idb.mjs");
+    const db = await new Promise((resolve, reject) => {
+      const open = indexedDB.open(cfg.databaseName, cfg.version);
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    try {
+      const readAll = store => new Promise((resolve, reject) => {
+        const tx = db.transaction(store, "readonly").objectStore(store);
+        const get = tx.getAll(), keys = tx.getAllKeys();
+        let values, ks;
+        get.onsuccess = () => { values = get.result;
+          if (ks) resolve({ values, keys: ks }); };
+        keys.onsuccess = () => { ks = keys.result;
+          if (values) resolve({ values, keys: ks }); };
+        get.onerror = keys.onerror = () => reject(get.error ?? keys.error);
       });
+      const meta = await readAll(cfg.metaStore);
+      const resources = await readAll(cfg.resourceStore);
+      const rows = resources.values.map((row, i) => ({
+        key: String(resources.keys[i]), kind: row.kind, id: row.id,
+        bytes: row.bytes instanceof Uint8Array ? row.bytes
+          : new Uint8Array(row.bytes),
+      })).sort((a, b) => a.key.localeCompare(b.key));
+      const hex = buf => [...new Uint8Array(buf)]
+        .map(b => b.toString(16).padStart(2, "0")).join("");
+      const enc = new TextEncoder();
+      const keyDigest = hex(await crypto.subtle.digest("SHA-256",
+        enc.encode(JSON.stringify(rows.map(r => r.key)))));
+      const chunks = [];
+      let total = 0;
+      for (const row of rows) {
+        const head = enc.encode(row.key + "\0" + row.kind + "\0" +
+          row.id + "\0" + row.bytes.length + "\0");
+        chunks.push(head, row.bytes);
+        total += head.length + row.bytes.length;
+      }
+      const joined = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of chunks) { joined.set(chunk, offset);
+        offset += chunk.length; }
+      return {
+        metaCount: meta.values.length,
+        metaKeys: meta.keys.map(String),
+        savedAt: meta.values[0]?.savedAt ?? null,
+        profileId: meta.values[0]?.profileId ?? null,
+        resourceCount: rows.length,
+        storedBytes: rows.reduce((sum, r) => sum + r.bytes.length, 0),
+        kinds: rows.reduce((acc, r) => {
+          acc[r.kind] = (acc[r.kind] ?? 0) + 1; return acc; }, {}),
+        keyDigest,
+        contentDigest: hex(await crypto.subtle.digest("SHA-256", joined)),
+      };
+    } finally { db.close(); }
+  })()`;
+  let reopen = null;
+  let reopenVerified = false;
+  if (out.stored) {
+    const before = await evaluate(inventoryExpression);
+    const beforeOrigin = await evaluate(
+      "window.__skjBeforeReload = performance.timeOrigin; " +
+      "performance.timeOrigin");
+    await page("Page.reload", { ignoreCache: true });
+    // Wait for the new document: execution context replaced (the
+    // pre-reload marker is gone), timeOrigin advanced, load complete.
+    const deadline = Date.now() + 15000;
+    let newDocument = false;
+    while (Date.now() < deadline) {
       try {
-        const readAll = store => new Promise((resolve, reject) => {
-          const get = db.transaction(store, "readonly").objectStore(store).getAll();
-          get.onsuccess = () => resolve(get.result);
-          get.onerror = () => reject(get.error);
-        });
-        const meta = await readAll(cfg.metaStore);
-        const resources = await readAll(cfg.resourceStore);
-        return {
-          metaCount: meta.length,
-          savedAt: meta[0]?.savedAt ?? null,
-          profileId: meta[0]?.profileId ?? null,
-          resourceCount: resources.length,
-          storedBytes: resources.reduce((sum, row) =>
-            sum + (row.bytes instanceof Uint8Array ? row.bytes.length
-              : new Uint8Array(row.bytes).length), 0),
-          kinds: resources.reduce((acc, row) => {
-            acc[row.kind] = (acc[row.kind] ?? 0) + 1; return acc;
-          }, {}),
-        };
-      } finally { db.close(); }
-    })()`);
+        const state = await evaluate(
+          "({ ready: document.readyState, origin: performance.timeOrigin," +
+          " marker: window.__skjBeforeReload ?? null })");
+        if (state.ready === "complete" && state.marker === null &&
+            state.origin > beforeOrigin) { newDocument = true; break; }
+      } catch { /* context replaced mid-navigation; keep waiting */ }
+      await new Promise(done => setTimeout(done, 50));
+    }
+    assert.ok(newDocument, "reopen: new document/context not confirmed");
+    const after = await evaluate(inventoryExpression);
+    reopenVerified = reopenEvidenceMatches(before, after) &&
+      after.profileId === DEVICE_FONT_PROFILE_ID &&
+      JSON.stringify(after.metaKeys) === JSON.stringify(before.metaKeys);
+    reopen = {
+      metaCount: after.metaCount, savedAt: after.savedAt,
+      profileId: after.profileId, resourceCount: after.resourceCount,
+      storedBytes: after.storedBytes, kinds: after.kinds,
+      newDocument, reopenVerified,
+    };
   }
 
   const report = {
@@ -436,6 +517,7 @@ try {
     },
     reopen,
     blockedExternalCount: blockedExternal.length,
+    fetchGate: fetchGate.snapshot(),
     verdicts: verdictLog,
     correlatorFailure: correlator.failure,
   };
@@ -450,6 +532,13 @@ try {
   assert.equal(reopen.savedAt, out.evidence.savedAt,
     "reopen savedAt mismatch");
   assert.equal(reopen.kinds.glyph ?? 0, 0, "glyph resources stored");
+  assert.equal(reopen.profileId, DEVICE_FONT_PROFILE_ID,
+    "reopen profile mismatch");
+  assert.equal(reopenVerified, true,
+    "reopen key/content digest mismatch");
+  assert.equal(fetchGate.failure, null,
+    `fetch gate failure: ${fetchGate.failure}`);
+  assert.equal(blockedExternal.length, 0, "blocked request during run");
 } finally {
   try { ws?.close(); } catch { /* already closed */ }
   if (chrome?.pid && chrome.exitCode === null) {

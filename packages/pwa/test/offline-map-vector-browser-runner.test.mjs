@@ -6,7 +6,9 @@ import {
   cdpRequestObservation,
   createBrowserObservationLedger,
   createCdpObservationCorrelator,
+  createFetchStartGate,
   createRunVerdictGate,
+  reopenEvidenceMatches,
 } from "../experiments/offline-map/offline-map-vector-browser-runner.mjs";
 
 const origin = "https://runner.example";
@@ -369,4 +371,97 @@ test("verdict gate binds runId+seq+kind and cleans up timers/listeners", async (
     { signal: controller.signal })).reason, "aborted");
   assert.equal((await gate.wait("", 1, "start")).reason, "invalid-verdict-wait");
   assert.equal(gate.pendingCount(), 0);
+});
+
+test("fetch start gate: exact permit consumed pre-send, negatives never arrive", () => {
+  const providerOrigin = "https://tiles.example";
+  const style = providerOrigin + "/styles/liberty";
+  const tile = providerOrigin + "/12/1/2.pbf";
+  const mk = () => createFetchStartGate({
+    expectedUrls: [style, tile], expectedCounts: { [style]: 2 },
+    providerOrigin, pageOrigin: origin,
+    moduleNames: ["offline-map-plan.mjs"],
+  });
+  // Simulated server arrivals: only an allowed decision is sent.
+  const arrivals = [];
+  const send = (gate, request) => {
+    const d = gate.decide(request);
+    if (d.allow && request.url.startsWith(providerOrigin))
+      arrivals.push(request.url);
+    return d;
+  };
+  let g = mk();
+  assert.equal(send(g, { url: origin + "/", method: "GET" }).allow, true);
+  assert.equal(send(g, { url: origin + "/modules/offline-map-plan.mjs",
+    method: "GET" }).allow, true);
+  assert.equal(g.grant(1, style), true);
+  assert.equal(send(g, { url: style, method: "GET", headers: {} }).allow, true);
+  assert.equal(g.grant(2, style), true);
+  assert.equal(send(g, { url: style, method: "GET", headers: {} }).allow, true);
+  assert.equal(g.grant(3, tile), true);
+  assert.equal(send(g, { url: tile, method: "GET", headers: {} }).allow, true);
+  assert.deepEqual(arrivals, [style, style, tile]);
+  assert.deepEqual(g.snapshot(), { failure: null, closed: false,
+    blocked: 0, granted: 3, consumed: 3, outstanding: 0 });
+  // Excess duplicate permit is refused and poisons the run.
+  assert.equal(g.grant(4, style), false);
+  assert.equal(g.failure, "fetch-start-permit-rejected");
+
+  // No permit: blocked pre-send, zero arrivals, run poisoned.
+  g = mk(); arrivals.length = 0;
+  assert.equal(send(g, { url: style, method: "GET", headers: {} }).allow, false);
+  assert.deepEqual(arrivals, []);
+  assert.equal(g.failure, "provider-without-start-permit");
+  // A later grant cannot repair the poisoned run.
+  assert.equal(g.grant(1, style), false);
+
+  // Unknown provider URL, dirty request, external, excess duplicate
+  // send, and after-close each block pre-send with zero arrivals.
+  for (const [setup, request, reason] of [
+    [g2 => g2.grant(1, style),
+      { url: providerOrigin + "/unknown", method: "GET", headers: {} },
+      "provider-unknown-url"],
+    [g2 => g2.grant(1, style),
+      { url: style, method: "GET", headers: { Cookie: "x=1" } },
+      "provider-request-rejected"],
+    [g2 => g2.grant(1, style),
+      { url: "https://evil.example/x", method: "GET", headers: {} },
+      "external-request-rejected"],
+    [g2 => { g2.grant(1, tile); send(g2, { url: tile, method: "GET",
+        headers: {} }); arrivals.length = 0; },
+      { url: tile, method: "GET", headers: {} },
+      "provider-without-start-permit"],
+    [g2 => { g2.grant(1, style); g2.close(); },
+      { url: style, method: "GET", headers: {} },
+      "provider-after-close"],
+  ]) {
+    g = mk(); arrivals.length = 0; setup(g);
+    assert.equal(send(g, request).allow, false, reason);
+    assert.deepEqual(arrivals, [], reason);
+    assert.equal(g.failure, reason);
+  }
+});
+
+test("reopen evidence: key/content digest, profile, glyph mismatches rejected", () => {
+  const base = { profileId: "device-font-6.23.1-v1",
+    savedAt: "2027-01-01T00:00:00.000Z", metaCount: 1,
+    resourceCount: 6, storedBytes: 1234,
+    kinds: { style: 1, sprite: 4, tile: 1 },
+    keyDigest: "aa", contentDigest: "bb" };
+  assert.equal(reopenEvidenceMatches(base, { ...base }), true);
+  // Same size, one byte changed: content digest differs.
+  assert.equal(reopenEvidenceMatches(base,
+    { ...base, contentDigest: "bc" }), false);
+  // Key swapped at same count/size: key digest differs.
+  assert.equal(reopenEvidenceMatches(base,
+    { ...base, keyDigest: "ab" }), false);
+  assert.equal(reopenEvidenceMatches(base,
+    { ...base, profileId: "other" }), false);
+  assert.equal(reopenEvidenceMatches(base,
+    { ...base, savedAt: "2027-01-01T00:00:01.000Z" }), false);
+  assert.equal(reopenEvidenceMatches(base,
+    { ...base, kinds: { style: 1, sprite: 4, tile: 1, glyph: 0 } }), false);
+  const glyph = { ...base, kinds: { style: 1, sprite: 3, tile: 1, glyph: 1 } };
+  assert.equal(reopenEvidenceMatches(glyph, { ...glyph }), false);
+  assert.equal(reopenEvidenceMatches(base, null), false);
 });

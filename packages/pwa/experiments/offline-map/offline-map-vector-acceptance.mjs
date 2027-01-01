@@ -12,10 +12,11 @@
  * rendering or publication is not authorized here. Evidence
  * deliberately omits location/raw identifiers.
  */
-import { captureBrowserTransport, validateRealPreflight }
+import { captureBrowserTransport, expectedRealUrls, validateRealPreflight }
   from "./offline-map-vector-real-policy.mjs";
-import { createRealWitnessTransport }
+import { bindRealWitnessSession }
   from "./offline-map-vector-real-witness.mjs";
+import { OFM_FIXTURE } from "./offline-map-vector-provider.mjs";
 import { describeOfflineVectorSaveConfirmation } from "./offline-map-vector-confirm.mjs";
 import { acquireOfflineVectorBundle } from "./offline-map-vector-acquire.mjs";
 import { saveOfflineVectorBundle, verifyOfflineVectorStoredBundle,
@@ -100,7 +101,8 @@ export async function acquireAndStoreOfflineVectorBundle(options) {
   const { plan, estimatedBytes, destination, confirmation, fetchImpl,
     store, indexedDB, renderAdapter, savedAt, nowMs, maxTotalBytes,
     syntheticOnly = false, timeoutMs, profileId, realAcceptance = false,
-    operationTimeoutMs, renderTimeoutMs, realPreflight, realWitness } = options ?? {};
+    operationTimeoutMs, renderTimeoutMs, realPreflight, realWitness,
+    realWitnessSession } = options ?? {};
   const gate = describeOfflineVectorSaveConfirmation({ plan, estimatedBytes, destination, confirmation });
   if (!gate.saveCandidate) return result({ reason: gate.reason, stage: "confirmation" });
   const real = realAcceptance === true;
@@ -128,26 +130,32 @@ export async function acquireAndStoreOfflineVectorBundle(options) {
       renderTimeoutMs !== undefined))
     return result({ reason: "real-acceptance-requires-device-font-idb",
       stage: "confirmation" });
-  if (!real && realWitness !== undefined)
+  if (!real && (realWitness !== undefined || realWitnessSession !== undefined))
     return result({ reason: "real-witness-unapproved", stage: "confirmation" });
   const captured = real ? captureBrowserTransport(indexedDB) : null;
   if (real && (!captured || !validateRealPreflight(realPreflight,
       gate.canonicalPlan, gate.summary, captured.origin, Date.now())))
     return result({ reason: "real-browser-preflight-unverified", stage: "confirmation" });
   // Raw ACAO is not exposed to page JS, so the real route additionally
-  // requires the trusted runner's external witness verdict per fetch
-  // (Issue #440). Without it, refuse before any request starts.
+  // requires the trusted runner's external observation (Issue #440,
+  // F2). A bare caller callback (realWitness) grants nothing: only a
+  // branded runner witness session bound to this exact plan,
+  // generation, and expected response set is accepted, and it binds
+  // once. Without it, refuse before any request starts.
   let witnessGate = null;
   let browser = captured;
+  const generation = OFM_FIXTURE.tileBase.split("/").at(-1);
   if (real) {
-    if (typeof realWitness !== "function")
+    if (realWitness !== undefined)
       return result({ reason: "raw-cors-witness-unavailable", stage: "confirmation" });
-    try {
-      witnessGate = createRealWitnessTransport({
-        transport: captured.transport, cors: captured.cors, witness: realWitness });
-    } catch {
+    witnessGate = bindRealWitnessSession(realWitnessSession, {
+      transport: captured.transport, cors: captured.cors,
+      planKey: gate.summary.planKey, generation,
+      expectedUrls: expectedRealUrls(gate.canonicalPlan) ?? [],
+      expectedCounts: { [OFM_FIXTURE.styleUrl]: 2 },
+    });
+    if (!witnessGate)
       return result({ reason: "raw-cors-witness-unavailable", stage: "confirmation" });
-    }
     browser = Object.freeze({ ...captured,
       transport: witnessGate.transport, cors: witnessGate.cors });
   }
@@ -205,7 +213,11 @@ export async function acquireAndStoreOfflineVectorBundle(options) {
       // response count before the save binds to the observed snapshot.
       const confirmed = await witnessGate.confirm(
         acquired.preliminaryRequests + acquired.resourceRequests);
-      if (!confirmed.ok)
+      if (!confirmed.ok || confirmed.planKey !== bound.planKey ||
+          confirmed.generation !== generation ||
+          confirmed.observedResponses !==
+            acquired.preliminaryRequests + acquired.resourceRequests ||
+          confirmed.expectedCount !== confirmed.observedResponses)
         return result({ reason: "raw-cors-witness-unavailable", stage: "fetch",
           evidence: unconfirmedEvidence(acquired) });
     }
