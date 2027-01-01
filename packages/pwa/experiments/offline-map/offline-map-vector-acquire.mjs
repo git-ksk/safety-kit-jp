@@ -80,8 +80,10 @@ async function fetchDocument(fetchImpl, url, documentCap, counter, cap, deadline
         fail("fetch-failed"); if (response?.body?.getReader) cancel(response.body.getReader()); return { reason };
       }
       if (browser && cors === "cors-only") {
-        // Browser access is not raw wildcard evidence. There is no trusted
-        // witness runner wired yet; stop before accepting more resources.
+        // Browser access is not raw wildcard evidence. The acceptance
+        // route's external witness gate (Issue #440) reports
+        // wildcard-observed only after its verdict; anything else
+        // stops before accepting more resources.
         fail("raw-cors-witness-unavailable");
         if (response?.body?.getReader) cancel(response.body.getReader());
         return { reason };

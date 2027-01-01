@@ -14,6 +14,8 @@
  */
 import { captureBrowserTransport, validateRealPreflight }
   from "./offline-map-vector-real-policy.mjs";
+import { createRealWitnessTransport }
+  from "./offline-map-vector-real-witness.mjs";
 import { describeOfflineVectorSaveConfirmation } from "./offline-map-vector-confirm.mjs";
 import { acquireOfflineVectorBundle } from "./offline-map-vector-acquire.mjs";
 import { saveOfflineVectorBundle, verifyOfflineVectorStoredBundle,
@@ -98,7 +100,7 @@ export async function acquireAndStoreOfflineVectorBundle(options) {
   const { plan, estimatedBytes, destination, confirmation, fetchImpl,
     store, indexedDB, renderAdapter, savedAt, nowMs, maxTotalBytes,
     syntheticOnly = false, timeoutMs, profileId, realAcceptance = false,
-    operationTimeoutMs, renderTimeoutMs, realPreflight } = options ?? {};
+    operationTimeoutMs, renderTimeoutMs, realPreflight, realWitness } = options ?? {};
   const gate = describeOfflineVectorSaveConfirmation({ plan, estimatedBytes, destination, confirmation });
   if (!gate.saveCandidate) return result({ reason: gate.reason, stage: "confirmation" });
   const real = realAcceptance === true;
@@ -126,10 +128,29 @@ export async function acquireAndStoreOfflineVectorBundle(options) {
       renderTimeoutMs !== undefined))
     return result({ reason: "real-acceptance-requires-device-font-idb",
       stage: "confirmation" });
-  const browser = real ? captureBrowserTransport(indexedDB) : null;
-  if (real && (!browser || !validateRealPreflight(realPreflight,
-      gate.canonicalPlan, gate.summary, browser.origin, Date.now())))
+  if (!real && realWitness !== undefined)
+    return result({ reason: "real-witness-unapproved", stage: "confirmation" });
+  const captured = real ? captureBrowserTransport(indexedDB) : null;
+  if (real && (!captured || !validateRealPreflight(realPreflight,
+      gate.canonicalPlan, gate.summary, captured.origin, Date.now())))
     return result({ reason: "real-browser-preflight-unverified", stage: "confirmation" });
+  // Raw ACAO is not exposed to page JS, so the real route additionally
+  // requires the trusted runner's external witness verdict per fetch
+  // (Issue #440). Without it, refuse before any request starts.
+  let witnessGate = null;
+  let browser = captured;
+  if (real) {
+    if (typeof realWitness !== "function")
+      return result({ reason: "raw-cors-witness-unavailable", stage: "confirmation" });
+    try {
+      witnessGate = createRealWitnessTransport({
+        transport: captured.transport, cors: captured.cors, witness: realWitness });
+    } catch {
+      return result({ reason: "raw-cors-witness-unavailable", stage: "confirmation" });
+    }
+    browser = Object.freeze({ ...captured,
+      transport: witnessGate.transport, cors: witnessGate.cors });
+  }
   // The caller plan/confirmation may change during any async operation.
   const canonical = gate.canonicalPlan;
   const bound = Object.freeze({ radiusMeters: canonical.radiusMeters, tileCount: canonical.tileCount,
@@ -179,6 +200,15 @@ export async function acquireAndStoreOfflineVectorBundle(options) {
     if (real && !acquired.corsExactObserved)
       return result({ reason: "raw-cors-witness-unavailable", stage: "fetch",
         evidence: unconfirmedEvidence(acquired) });
+    if (real) {
+      // Observation close: the external witness must confirm the exact
+      // response count before the save binds to the observed snapshot.
+      const confirmed = await witnessGate.confirm(
+        acquired.preliminaryRequests + acquired.resourceRequests);
+      if (!confirmed.ok)
+        return result({ reason: "raw-cors-witness-unavailable", stage: "fetch",
+          evidence: unconfirmedEvidence(acquired) });
+    }
     // Do not echo unvalidated caller-controlled timestamps or location in a
     // failed result. Existing save/readback validates the actual timestamp.
     let saved;

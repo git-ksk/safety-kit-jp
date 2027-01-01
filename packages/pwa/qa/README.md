@@ -166,3 +166,22 @@ continue-on-errorで成功扱いしない。Chrome不在で非ゼロ終了する
 一時profile・プロセス残存確認（残存があれば失敗）も含む。既存の
 Node 20/22 build+testジョブと読み取り専用権限は不変で、このジョブの
 必須check化は別途承認を要する。提供元への実通信はCIでも行わない。
+
+## オフライン地図の実ブラウザ受入runner（#440）
+
+非配布の実受入runner。操作者が明示フラグで起動した1回だけ、ループバック
+HTTPS originのページから固定提供元 `tiles.openfreemap.org` へplatform
+fetchし、各fetchの開始・応答をページ外のCDP観測（実送信Referer originのみ、
+raw `Access-Control-Allow-Origin: *`）で判定してから次へ進む。判定失敗・
+欠測・不一致では後続fetchを開始せず、保存もしない。全応答の観測確定
+（confirm）後にだけ既存の端末フォント経路がnative IndexedDBへ保存し、
+別adapterの独立readbackと、文書再open後の読み戻しで照合する。自動再試行・
+分割・先読みはしない。証跡は集計値のみで、生URL・入力位置・生データは
+含めない。通常の `npm test`・CIには含めず、公開PWA・配布物にも含めない。
+実描画・物理iPhone受入・公開は別承認。
+
+起動には `--real-acceptance`、計画（緯度・経度・半径・ズーム・概算バイト）、
+24時間以内の `--reviewed-at`、利用規約・個別ライセンス・CORS・Web Referer
+の確認フラグ4件がすべて必須で、欠ければChrome起動・提供元通信の前に拒否
+する。実行前に提供元の現行利用規約・個別ライセンス・同一資源世代を確認し、
+条件が変わっていれば実行しない。

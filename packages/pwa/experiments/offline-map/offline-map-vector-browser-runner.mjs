@@ -109,9 +109,12 @@ export function createBrowserObservationLedger(options) {
 
 function headerValue(headers, name) {
   if (!headers || typeof headers !== "object") return null;
-  for (const [k, v] of Object.entries(headers))
-    if (k.toLowerCase() === name) return typeof v === "string" ? v : null;
-  return null;
+  const matches = Object.entries(headers)
+    .filter(([k]) => k.toLowerCase() === name);
+  // Duplicate spellings or combined values are ambiguous evidence.
+  if (matches.length !== 1) return null;
+  const value = matches[0][1];
+  return typeof value === "string" && !/[\r\n,]/.test(value) ? value : null;
 }
 
 /** Feed one CDP Network response extra-info event into the ledger.
@@ -394,8 +397,9 @@ export function createRunVerdictGate() {
   return Object.freeze({
     wait(runId, seq, kind, { signal = null, timeoutMs = 10000 } = {}) {
       const key = keyOf(runId, seq, kind);
-      if (!isNonEmptyString(runId) || !Number.isInteger(seq) || seq < 1 ||
-          (kind !== "start" && kind !== "response"))
+      if (!isNonEmptyString(runId) || !Number.isInteger(seq) ||
+          (kind === "confirm" ? seq !== 0
+            : seq < 1 || (kind !== "start" && kind !== "response")))
         return Promise.resolve({ ok: false, reason: "invalid-verdict-wait" });
       if (waiters.has(key))
         return Promise.resolve({ ok: false, reason: "duplicate-verdict-wait" });

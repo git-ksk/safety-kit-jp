@@ -253,7 +253,7 @@ export async function fetchOfflineVectorResources(options) {
           return;
         }
         if (browser && cors === "cors-only") {
-          // No raw witness path is available in this slice. Cancel all
+          // No external witness verdict for this response. Cancel all
           // outstanding work rather than collecting unusable resources.
           fail("raw-cors-witness-unavailable");
           if (response?.body?.getReader) cancel(response.body.getReader());
