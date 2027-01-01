@@ -1,11 +1,8 @@
 /**
  * Stream acquisition gate for a bounded offline vector plan
- * (ROADMAP 2026-12-30). Not shipped in the PWA build. The synthetic
- * route accepts only an explicitly injected test adapter. The real
- * acceptance route (owner-approved 2026-12-30/31, device-font profile
- * only, enforced by callers) uses the integrated browser fetch authority and CORS; raw wildcard
- * evidence is distinct from browser-readable CORS. An injected transport
- * is refused in that route.
+ * (ROADMAP 2026-12-30). Not shipped in the PWA build. Only an
+ * explicitly injected transport is accepted; no caller input can
+ * mint real authority here (Issue #440, F2).
  * The fixture pins one style, sprite, glyph and TileJSON generation.
  * A complete, immutable manifest from its builder and local confirmation
  * of the exact canonical plan are required before any mock request.
@@ -20,7 +17,6 @@
  * Real provider terms, CORS, licensing, actual acquisition/storage and
  * rendering/publishing acceptance are separate outstanding gates.
  */
-import { consumeOfflineVectorRealPhase } from "./offline-map-vector-acceptance.mjs";
 import { readPlainRecord } from "./offline-map-plan.mjs";
 import { describeOfflineVectorSaveConfirmation } from "./offline-map-vector-confirm.mjs";
 import { OFFLINE_VECTOR_LIMITS } from "./offline-map-vector-ledger.mjs";
@@ -109,12 +105,9 @@ async function sha256Hex(bytes) {
 }
 
 /**
- * Fetch the confirmed plan's resources exactly once each.
- * Synthetic route: `fetchImpl` is injected so tests never touch the
- * network. Real acceptance route: no `fetchImpl` may be supplied;
- * the private single-run authority supplies HTTPS browser fetch;
- * each response must be CORS-readable, with visible wildcard tracked separately.
- * `maxTotalBytes` may only tighten the adopted cap, never raise it.
+ * Fetch the confirmed plan's resources exactly once each through
+ * the injected `fetchImpl`. `maxTotalBytes` may only tighten the
+ * adopted cap, never raise it.
  */
 export async function fetchOfflineVectorResources(options) {
   const started = performance.now();
@@ -135,25 +128,18 @@ export async function fetchOfflineVectorResources(options) {
       byteCap > OFFLINE_VECTOR_FETCH_LIMITS.maxTotalBytes) {
     return result({ reason: "invalid-byte-cap" });
   }
-  // Exactly one route. Synthetic: trusted injected transport only.
-  // Real acceptance: platform fetch only, never an injected transport,
-  // so the destination set stays the fixed provider URLs below and
-  // identification headers cannot be spoofed by a caller adapter.
-  const real = realAcceptance === true;
+  // F2: no caller input mints real authority here; a real flag or
+  // authority object is refused before any request starts.
   if (realAcceptance !== undefined && typeof realAcceptance !== "boolean") {
     return result({ reason: "real-acquisition-unapproved" });
   }
-  let browser = null;
-  if (real) {
-    if (syntheticOnly !== false || fetchImpl !== undefined ||
-        !(browser = consumeOfflineVectorRealPhase(realAuthority, "fetch",
-          gate.summary.planKey, gate.summary.estimatedBytes))) {
-      return result({ reason: "real-acquisition-unapproved" });
-    }
-  } else if (syntheticOnly !== true || fetchImpl === globalThis.fetch) {
+  if (realAcceptance === true || realAuthority !== undefined) {
     return result({ reason: "real-acquisition-unapproved" });
   }
-  const transport = real ? browser.transport : fetchImpl;
+  if (syntheticOnly !== true || fetchImpl === globalThis.fetch) {
+    return result({ reason: "real-acquisition-unapproved" });
+  }
+  const transport = fetchImpl;
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 ||
       timeoutMs > OFFLINE_VECTOR_FETCH_LIMITS.maxTimeoutMs) {
     return result({ reason: "invalid-timeout" });
@@ -171,9 +157,6 @@ export async function fetchOfflineVectorResources(options) {
   const canonical = gate.canonicalPlan;
   const deviceFont =
     isBuiltOfflineVectorDeviceFontResourceList(canonical, resources);
-  if (real && !deviceFont) {
-    return result({ reason: "real-acceptance-requires-device-font" });
-  }
   if (!deviceFont && !isBuiltOfflineVectorResourceList(canonical, resources)) {
     return result({ reason: "invalid-resources" });
   }
@@ -185,7 +168,6 @@ export async function fetchOfflineVectorResources(options) {
   const session = { tileFetchStarts: 0, maxConcurrency: 0, receivedBytes: 0 };
   const fetchedBytes = new Array(snapshot.length).fill(null);
   let next = 0, requestStarts = 0;
-  let browserCorsAcceptedResponses = 0, corsWildcardObservedResponses = 0;
   let inFlight = 0;
   let failure = null, chunkCount = 0;
   const typed = Object.getPrototypeOf(Uint8Array.prototype);
@@ -234,28 +216,14 @@ export async function fetchOfflineVectorResources(options) {
         const response = await transport(resource.url, {
           method: "GET", credentials: "omit", referrerPolicy: "origin",
           redirect: "error", cache: "no-store", signal: controller.signal,
-          ...(browser ? { mode: "cors" } : {}),
         });
         if (failure || expired()) {
           if (response?.body?.getReader) cancel(response.body.getReader());
           return;
         }
-        const cors = browser ? browser.cors(response) : null;
-        const corsOk = !browser || cors !== "rejected";
-        if (browser && corsOk) {
-          browserCorsAcceptedResponses++;
-          if (cors === "wildcard-observed") corsWildcardObservedResponses++;
-        }
-        if (!corsOk || !response || response.ok !== true || response.status !== 200 ||
+        if (!response || response.ok !== true || response.status !== 200 ||
             response.redirected === true || response.url !== resource.url || typeof response.body?.getReader !== "function") {
           fail("fetch-failed");
-          if (response?.body?.getReader) cancel(response.body.getReader());
-          return;
-        }
-        if (browser && cors === "cors-only") {
-          // No external witness verdict for this response. Cancel all
-          // outstanding work rather than collecting unusable resources.
-          fail("raw-cors-witness-unavailable");
           if (response?.body?.getReader) cancel(response.body.getReader());
           return;
         }
@@ -317,7 +285,8 @@ export async function fetchOfflineVectorResources(options) {
     const frozenSession = Object.freeze({ ...session });
     const report = { requestStarts, session: frozenSession,
       profileId: deviceFont ? DEVICE_FONT_PROFILE_ID : null,
-      realRoute: real, browserCorsAcceptedResponses, corsWildcardObservedResponses };
+      realRoute: false, browserCorsAcceptedResponses: 0,
+      corsWildcardObservedResponses: 0 };
     if (failure || expired() || fetchedBytes.some(bytes => bytes === null)) {
       return result({ reason: failure ?? "fetch-failed", ...report });
     }
