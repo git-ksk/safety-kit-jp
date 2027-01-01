@@ -489,3 +489,62 @@ test("offline vector acquire: direct real calls cannot obtain integrated authori
     }
   } finally { globalThis.fetch = original; }
 });
+
+test("offline vector acquire: storage-only scope classifies dynamic icons", async () => {
+  const style = providerStyle();
+  style.layers.push(
+    { id: "poi", type: "symbol", source: "openmaptiles",
+      layout: { "icon-image": ["match", ["get", "subclass"],
+        ["florist", "furniture"], ["get", "subclass"], ["get", "class"]] } },
+    { id: "wetland", type: "fill", source: "openmaptiles",
+      paint: { "fill-pattern": "park" } });
+  const calls = [];
+  const base = providerFetch(calls, { style });
+  const fetchImpl = async (url, init) => {
+    if (url.endsWith("/ofm.json") || url.endsWith("/ofm@2x.json")) {
+      calls.push({ url, init });
+      const ratio = url.endsWith("@2x.json") ? 2 : 1;
+      const bytes = encoder.encode(JSON.stringify({
+        park: { width: 24 * ratio, height: 24 * ratio, x: 0, y: 0,
+          pixelRatio: ratio },
+      }));
+      return { ok: true, status: 200, url,
+        body: new ReadableStream({ start(c) { c.enqueue(bytes); c.close(); } }) };
+    }
+    return base(url, init);
+  };
+  const result = await acquireWith({
+    profileId: "device-font-6.23.1-v1", fetchImpl,
+    storageScope: "storage-only-v1",
+  });
+  assert.equal(result.acquired, true, result.reason + " @ " + result.stage);
+  assert.equal(result.storageOnlyAcquired, true);
+  assert.equal(result.storageOnlySpriteVerified, true);
+  assert.equal(result.scope, "storage-only-v1");
+  assert.equal(result.spriteVerified, false);
+  assert.equal(result.bundleVerified, false);
+  assert.equal(result.iconReferenceCoverageVerified, false);
+  assert.equal(result.renderingVerified, false);
+  assert.equal(result.entries.some(e => e.kind === "glyph"), false);
+
+  // Without the scope the same style fails the strict gate;
+  // an unknown scope or scope without the profile starts
+  // no request at all.
+  const strict = await acquireWith({
+    profileId: "device-font-6.23.1-v1", fetchImpl,
+  });
+  assert.equal(strict.acquired, false);
+  assert.equal(strict.reason, "unhandled-icon-reference");
+  for (const extra of [
+    { profileId: "device-font-6.23.1-v1", storageScope: "storage-only-v2" },
+    { storageScope: "storage-only-v1" },
+  ]) {
+    const rejectedCalls = [];
+    const rejected = await acquireWith({
+      fetchImpl: providerFetch(rejectedCalls), ...extra });
+    assert.equal(rejected.acquired, false);
+    assert.equal(rejected.reason, "invalid-storage-scope");
+    assert.equal(rejected.stage, "confirmation");
+    assert.equal(rejectedCalls.length, 0);
+  }
+});

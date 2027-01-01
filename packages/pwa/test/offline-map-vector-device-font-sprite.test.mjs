@@ -6,7 +6,9 @@ import { OFFLINE_VECTOR_SPRITE_LIMITS }
 import { planOfflineMapTiles } from "../experiments/offline-map/offline-map-plan.mjs";
 import { buildOfflineVectorDeviceFontResourceList }
   from "../experiments/offline-map/offline-map-vector-resources.mjs";
-import { verifyOfflineVectorDeviceFontSprite }
+import { verifyOfflineVectorDeviceFontSprite,
+  verifyOfflineVectorDeviceFontStorageOnlySprite,
+  classifyOfflineVectorStorageOnlyImageReferences }
   from "../experiments/offline-map/offline-map-vector-device-font-sprite.mjs";
 
 const host = "https://tiles.openfreemap.org";
@@ -18,13 +20,13 @@ const plan = planOfflineMapTiles({
 const encode = value => encoder.encode(JSON.stringify(value));
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 
-function styleBytes(iconImage = "shield") {
+function styleBytes(iconImage = "shield", layers = null) {
   return encode({
     version: 8,
     sources: { openmaptiles: { type: "vector", url: `${host}/planet`, minzoom: 0, maxzoom: 14 } },
     sprite: `${host}/sprites/ofm_f384/ofm`,
     glyphs: `${host}/fonts/{fontstack}/{range}.pbf`,
-    layers: [
+    layers: layers ?? [
       { id: "background", type: "background" },
       { id: "label", type: "symbol", source: "openmaptiles",
         "source-layer": "place",
@@ -46,8 +48,8 @@ const index2x = {
 const rawBytes = value => value instanceof Uint8Array ? value
   : typeof value === "string" ? encoder.encode(value) : encode(value);
 
-function fixture({ iconImage = "shield", one = index1x, two = index2x } = {}) {
-  const style = styleBytes(iconImage);
+function fixture({ iconImage = "shield", one = index1x, two = index2x, layers = null } = {}) {
+  const style = styleBytes(iconImage, layers);
   const built = buildOfflineVectorDeviceFontResourceList({
     plan,
     styleBytes: style,
@@ -201,6 +203,11 @@ test("device-font sprite: tampered bytes and a foreign style never reach success
   assertUnverified(await verifyOfflineVectorDeviceFontSprite(
     plan, resources, entries, session, withGlyph, style),
     "bytes-incomplete");
+  const glyphStorage =
+    await verifyOfflineVectorDeviceFontStorageOnlySprite(
+      plan, resources, entries, session, withGlyph, style);
+  assert.equal(glyphStorage.storageOnlySpriteVerified, false);
+  assert.equal(glyphStorage.reason, "bytes-incomplete");
 });
 
 test("device-font sprite: non-canonical provider JSON is accepted on both indexes", async () => {
@@ -275,4 +282,186 @@ test("device-font sprite: duplicate, syntax, and structure failures are classifi
     assert.equal(result.spriteFailureIndex, indexId);
     assert.equal(result.spriteFailureKind, kind);
   }
+});
+
+// F5: the fixed upstream Liberty style's image references
+// (14 icon-image: literal 3, match 3, to-string 1, concat 3,
+// step 4; plus 2 fill-pattern literals), mirrored as a local
+// fixture. No provider communication.
+const upstreamLayers = () => {
+  const symbol = (id, iconImage, extra = {}) => ({
+    id, type: "symbol", source: "openmaptiles", "source-layer": "poi",
+    layout: { "icon-image": iconImage, ...extra },
+  });
+  const matchIcon = ["match", ["get", "subclass"],
+    ["florist", "furniture"], ["get", "subclass"], ["get", "class"]];
+  return [
+    { id: "background", type: "background" },
+    { id: "landcover_wetland", type: "fill", source: "openmaptiles",
+      "source-layer": "landcover",
+      paint: { "fill-pattern": "wetland_bg_11" } },
+    { id: "road_area_pattern", type: "fill", source: "openmaptiles",
+      "source-layer": "transportation",
+      paint: { "fill-pattern": "pedestrian_polygon" } },
+    symbol("road_one_way_arrow", "arrow"),
+    symbol("road_one_way_arrow_opposite", "arrow"),
+    symbol("poi_r20", matchIcon),
+    symbol("poi_r7", matchIcon),
+    symbol("poi_r1", matchIcon),
+    symbol("poi_transit", ["to-string", ["get", "class"]]),
+    symbol("highway-shield-non-us", ["concat", "road_", ["get", "ref_length"]]),
+    symbol("highway-shield-us-interstate",
+      ["concat", ["get", "network"], "_", ["get", "ref_length"]]),
+    symbol("road_shield_us",
+      ["concat", ["get", "network"], "_", ["get", "ref_length"]]),
+    symbol("airport", "airport_11",
+      { "text-field": "{name:ja}", "text-font": ["Noto Sans Regular"] }),
+    symbol("label_village", ["step", ["zoom"], "circle_11_black", 10, ""]),
+    symbol("label_town", ["step", ["zoom"], "circle_11_black", 10, ""]),
+    symbol("label_city", ["step", ["zoom"], "circle_11_black", 9, ""]),
+    symbol("label_city_capital",
+      ["step", ["zoom"], "circle_11_black", 9, ""]),
+  ];
+};
+const upstreamNames = ["arrow", "airport_11", "circle_11_black",
+  "wetland_bg_11", "pedestrian_polygon"];
+const indexOf = (names, ratio) => Object.fromEntries(names.map(
+  (name, i) => [name, { width: 10 * ratio, height: 10 * ratio,
+    x: i * 10 * ratio, y: 0, pixelRatio: ratio }]));
+
+test("storage-only sprite: upstream shapes classify, strict still refuses", async () => {
+  const layers = upstreamLayers();
+  const classified = classifyOfflineVectorStorageOnlyImageReferences(
+    { layers });
+  assert.equal(classified.classified, true, classified.reason);
+  assert.equal(classified.iconReferenceCount, 14);
+  assert.equal(classified.staticIconReferenceCount, 7);
+  assert.equal(classified.dynamicIconReferenceCount, 7);
+  assert.equal(classified.patternReferenceCount, 2);
+  assert.deepEqual([...classified.staticNames].sort(),
+    [...upstreamNames].sort());
+
+  const fx = fixture({ layers, one: indexOf(upstreamNames, 1),
+    two: indexOf(upstreamNames, 2) });
+  const result = await verifyOfflineVectorDeviceFontStorageOnlySprite(
+    plan, fx.resources, fx.entries, fx.session, fx.blobs, fx.style);
+  assert.equal(result.storageOnlySpriteVerified, true, result.reason);
+  assert.equal(result.scope, "storage-only-v1");
+  assert.equal(result.ledgerVerified, true);
+  assert.equal(result.bytesVerified, true);
+  // Storage-only success never promotes strict/coverage/render flags.
+  assert.equal(result.spriteVerified, false);
+  assert.equal(result.bundleVerified, false);
+  assert.equal(result.inventoryVerified, false);
+  assert.equal(result.iconReferenceCoverageVerified, false);
+  assert.equal(result.renderingVerified, false);
+  assert.equal(result.missingIconCount, 0);
+  assert.equal(result.dynamicIconReferenceCount, 7);
+
+  // The same bundle under the strict gate still fails closed.
+  const strict = await verifyOfflineVectorDeviceFontSprite(
+    plan, fx.resources, fx.entries, fx.session, fx.blobs, fx.style);
+  assertUnverified(strict, "unhandled-icon-reference");
+  assert.equal(strict.unhandledIconReferenceCount, 11);
+});
+
+test("storage-only sprite: static candidates must exist in both indexes", async () => {
+  // Missing a pattern, a step output, a match literal branch,
+  // and a name present at 1x but absent at 2x all fail.
+  const cases = [
+    upstreamNames.filter(name => name !== "wetland_bg_11"),
+    upstreamNames.filter(name => name !== "circle_11_black"),
+    upstreamNames.filter(name => name !== "arrow"),
+  ];
+  for (const names of cases) {
+    const fx = fixture({ layers: upstreamLayers(),
+      one: indexOf(names, 1), two: indexOf(names, 2) });
+    const result = await verifyOfflineVectorDeviceFontStorageOnlySprite(
+      plan, fx.resources, fx.entries, fx.session, fx.blobs, fx.style);
+    assert.equal(result.storageOnlySpriteVerified, false);
+    assert.equal(result.spriteVerified, false);
+    assert.equal(result.reason, "missing-sprite-icon");
+    assert.equal(result.missingIconCount, 1);
+  }
+  const matchLayers = upstreamLayers();
+  matchLayers.push({ id: "finite", type: "symbol",
+    source: "openmaptiles", "source-layer": "poi",
+    layout: { "icon-image": ["match", ["get", "class"],
+      "a", "arrow", "b", "airport_11", "circle_11_black"] } });
+  const finite = fixture({ layers: matchLayers,
+    one: indexOf(upstreamNames, 1), two: indexOf(upstreamNames, 2) });
+  const finiteResult =
+    await verifyOfflineVectorDeviceFontStorageOnlySprite(
+      plan, finite.resources, finite.entries, finite.session,
+      finite.blobs, finite.style);
+  assert.equal(finiteResult.storageOnlySpriteVerified, true,
+    finiteResult.reason);
+  assert.equal(finiteResult.dynamicIconReferenceCount, 7);
+});
+
+test("storage-only sprite: unknown and malformed expressions fail closed", async () => {
+  const badValues = [
+    ["image", ["get", "class"]],               // unknown operator
+    ["case", ["has", "class"], "arrow", ""],    // not a known shape
+    ["coalesce", ["get", "class"], "arrow"],    // not a known shape
+    ["literal", "arrow"],                       // not a known shape
+    "{class}",                                  // template
+    "https://example.invalid/arrow",            // URL
+    "icons/arrow",                              // path
+    ["get"], ["get", "a/b"], ["get", "class", "extra"],
+    ["to-string", "arrow"], ["to-string", ["get", "class"], "x"],
+    ["concat"], ["concat", "road_", ["match", ["get", "c"], "a", "b", "c"]],
+    ["concat", "https://", ["get", "class"]],
+    ["match", ["get", "class"], "a", "arrow"],  // no fallback
+    ["match", "class", "a", "arrow", ""],       // input not get
+    ["match", ["get", "class"], "a", "arrow", "a", "arrow", ""],
+    ["step", ["get", "zoom"], "arrow", 10, ""], // input not zoom
+    ["step", ["zoom"], "arrow", 10, "", 9, "arrow"], // stops decrease
+    ["step", ["zoom"], "arrow", "10", ""],      // stop not numeric
+    42, true, null, {}, ["get", "x".repeat(65)],
+    "x".repeat(129),
+    ["match", ["get", "class"],
+      ...Array.from({ length: 40 }, (_, i) => [`l${i}`, "arrow"]), ""],
+    // Nesting past the depth bound, however well-formed.
+    ["step", ["zoom"],
+      ["step", ["zoom"],
+        ["step", ["zoom"],
+          ["step", ["zoom"],
+            ["step", ["zoom"],
+              ["step", ["zoom"], "arrow", 1, ""], 2, ""], 3, ""], 4, ""],
+          5, ""], 6, ""],
+  ];
+  for (const value of badValues) {
+    const classified = classifyOfflineVectorStorageOnlyImageReferences(
+      { layers: [{ id: "x", type: "symbol",
+        layout: { "icon-image": value } }] });
+    assert.equal(classified.classified, false, JSON.stringify(value));
+    assert.ok(["invalid-image-reference", "unknown-image-expression",
+      "image-reference-too-complex"].includes(classified.reason),
+      classified.reason);
+  }
+  // A dynamic pattern with an unknown shape is refused too;
+  // a known dynamic pattern classifies as pattern reference.
+  const badPattern = classifyOfflineVectorStorageOnlyImageReferences(
+    { layers: [{ id: "x", type: "fill",
+      paint: { "fill-pattern": ["image", ["get", "class"]] } }] });
+  assert.equal(badPattern.classified, false);
+  const dynamicPattern = classifyOfflineVectorStorageOnlyImageReferences(
+    { layers: [{ id: "x", type: "background",
+      paint: { "background-pattern": ["get", "class"] } }] });
+  assert.equal(dynamicPattern.classified, true);
+  assert.equal(dynamicPattern.patternReferenceCount, 1);
+
+  // End to end: one unknown expression refuses the whole bundle.
+  const layers = upstreamLayers();
+  layers.push({ id: "unknown", type: "symbol", source: "openmaptiles",
+    "source-layer": "poi",
+    layout: { "icon-image": ["image", ["get", "class"]] } });
+  const fx = fixture({ layers, one: indexOf(upstreamNames, 1),
+    two: indexOf(upstreamNames, 2) });
+  const result = await verifyOfflineVectorDeviceFontStorageOnlySprite(
+    plan, fx.resources, fx.entries, fx.session, fx.blobs, fx.style);
+  assert.equal(result.storageOnlySpriteVerified, false);
+  assert.equal(result.reason, "unknown-image-expression");
+  assert.equal(result.scope, "storage-only-v1");
 });

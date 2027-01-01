@@ -846,3 +846,15 @@ test("offline vector acceptance: Node global-fetch spoof and fake IndexedDB neve
     }
   } finally { globalThis.fetch = original; }
 });
+
+test("offline vector acceptance: storage-only scope cannot be selected", async () => {
+  const calls = [];
+  const result = await runDeviceFont({
+    storageScope: "storage-only-v1",
+    fetchImpl: deviceFontFetch(calls),
+  });
+  assert.equal(result.stored, false);
+  assert.equal(result.reason, "storage-scope-unapproved");
+  assert.equal(result.stage, "confirmation");
+  assert.equal(calls.length, 0);
+});

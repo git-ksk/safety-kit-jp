@@ -32,6 +32,21 @@
  * inventoryVerified, and renderingVerified remain false. Real
  * acquisition, persistent-storage acceptance, real rendering,
  * and publication each need their own approval.
+ *
+ * The separate storage-only verifier (scope "storage-only-v1",
+ * Issue #440 F5) shares the ledger/byte/index gates above but
+ * classifies every image reference (icon-image plus the four
+ * *-pattern paint properties) instead of requiring static
+ * icon names only: static names, finite match/step branches,
+ * and static patterns must exist in both indexes, while the
+ * known dynamic shapes of the fixed upstream Liberty style
+ * (match/get, to-string/get, concat with get, step over zoom)
+ * are recorded as coverage-unverified. Unknown operators,
+ * templates, URL/path-like names, and over-complex expressions
+ * fail closed with finite counts only. Storage-only success
+ * never sets spriteVerified, bundleVerified,
+ * inventoryVerified, iconReferenceCoverageVerified, or
+ * renderingVerified; it is not a rendering receipt.
  */
 import { readPlainRecord } from "./offline-map-plan.mjs";
 import { OFFLINE_VECTOR_LIMITS } from "./offline-map-vector-ledger.mjs";
@@ -65,7 +80,11 @@ function result(fields) {
     glyphsVerified: false, bundleVerified: false,
     inventoryVerified: false, renderingVerified: false,
     reason: null, spriteFailureIndex: null, spriteFailureKind: null,
+    scope: null, storageOnlySpriteVerified: false,
+    iconReferenceCoverageVerified: false,
     iconCount: null, iconReferenceCount: null,
+    staticIconReferenceCount: null, dynamicIconReferenceCount: null,
+    patternReferenceCount: null, staticImageNameCount: null,
     missingIconCount: null, unhandledIconReferenceCount: null,
     sheetWidth: null, sheetHeight: null, totalBytes: null,
     ...fields,
@@ -181,6 +200,262 @@ function parseIndex(bytes, pixelRatio) {
     sheetWidth, sheetHeight };
 }
 
+export const OFFLINE_VECTOR_STORAGE_ONLY_SCOPE = "storage-only-v1";
+
+// Finite image-reference grammar for the storage-only scope.
+// Only the shapes the fixed upstream Liberty style uses are
+// known: a static name, ["get", property], ["to-string",
+// ["get", property]], ["concat", literal-or-get, ...],
+// ["match", ["get", property], label, output, ..., fallback],
+// and ["step", ["zoom"], output, stop, output, ...]. Outputs
+// recurse through the same grammar, so a match/step whose
+// outputs are all static is a finite enumeration whose every
+// candidate must exist in both sprite indexes, while any
+// get-derived output makes the reference dynamic and its
+// coverage unverified. Everything else -- unknown operators,
+// templates, URL/path-like names, wrong arity or types, and
+// expressions past the depth/node/branch/name bounds -- is
+// refused. Property values are never evaluated or guessed.
+const IMAGE_LIMITS = Object.freeze({
+  maxDepth: 5, maxNodes: 64, maxBranches: 32,
+  maxConcatParts: 8, maxNameChars: 128, maxFragmentChars: 64,
+  maxPropertyChars: 64, maxReferences: 512, maxStaticNames: 1024,
+});
+const PATTERN_KEYS = ["background-pattern", "fill-pattern",
+  "line-pattern", "fill-extrusion-pattern"];
+
+function validImageName(name) {
+  return typeof name === "string" && name.length >= 1 &&
+    name.length <= IMAGE_LIMITS.maxNameChars &&
+    !/[{}/\\]/.test(name) &&
+    !/[\u0000-\u001f\u007f-\u009f]/.test(name) &&
+    !/^[a-z][a-z0-9+.-]*:/i.test(name);
+}
+function validFragment(value) {
+  return typeof value === "string" &&
+    value.length <= IMAGE_LIMITS.maxFragmentChars &&
+    !/[{}/\\]/.test(value) &&
+    !/[\u0000-\u001f\u007f-\u009f]/.test(value) &&
+    !/^[a-z][a-z0-9+.-]*:/i.test(value);
+}
+function validProperty(value) {
+  return typeof value === "string" && value.length >= 1 &&
+    value.length <= IMAGE_LIMITS.maxPropertyChars &&
+    /^[A-Za-z0-9][A-Za-z0-9_:\-.]*$/.test(value);
+}
+function isGet(value) {
+  return Array.isArray(value) && value.length === 2 &&
+    value[0] === "get" && validProperty(value[1]);
+}
+
+// Classify one image value. Returns { kind, names } with kind
+// "static" (every candidate enumerated in names), "dynamic"
+// (known shape, names holds the static candidates that must
+// still exist), or { error } with a finite reason code. The
+// shared budget bounds total work per reference.
+function classifyImageValue(value, depth, budget) {
+  if (depth > IMAGE_LIMITS.maxDepth) {
+    return { error: "image-reference-too-complex" };
+  }
+  if (++budget.nodes > IMAGE_LIMITS.maxNodes) {
+    return { error: "image-reference-too-complex" };
+  }
+  if (typeof value === "string") {
+    if (value === "") return { kind: "static", names: [] };
+    return validImageName(value)
+      ? { kind: "static", names: [value] }
+      : { error: "invalid-image-reference" };
+  }
+  if (!Array.isArray(value) || value.length < 1 ||
+      typeof value[0] !== "string") {
+    return { error: "invalid-image-reference" };
+  }
+  const [operator, ...args] = value;
+  if (operator === "get") {
+    return isGet(value)
+      ? { kind: "dynamic", names: [] }
+      : { error: "invalid-image-reference" };
+  }
+  if (operator === "to-string") {
+    return args.length === 1 && isGet(args[0])
+      ? { kind: "dynamic", names: [] }
+      : { error: "invalid-image-reference" };
+  }
+  if (operator === "concat") {
+    if (args.length < 1 || args.length > IMAGE_LIMITS.maxConcatParts) {
+      return { error: "invalid-image-reference" };
+    }
+    let dynamic = false;
+    let literal = "";
+    for (const part of args) {
+      if (typeof part === "string") {
+        if (!validFragment(part)) {
+          return { error: "invalid-image-reference" };
+        }
+        literal += part;
+      } else if (isGet(part) ||
+          (Array.isArray(part) && part.length === 2 &&
+            part[0] === "to-string" && isGet(part[1]))) {
+        dynamic = true;
+      } else {
+        return { error: "invalid-image-reference" };
+      }
+      if (++budget.nodes > IMAGE_LIMITS.maxNodes) {
+        return { error: "image-reference-too-complex" };
+      }
+    }
+    if (dynamic) return { kind: "dynamic", names: [] };
+    return validImageName(literal)
+      ? { kind: "static", names: [literal] }
+      : { error: "invalid-image-reference" };
+  }
+  if (operator === "match") {
+    // ["match", input, label, output, ..., fallback]
+    if (args.length < 4 || args.length % 2 !== 0 || !isGet(args[0])) {
+      return { error: "invalid-image-reference" };
+    }
+    const labels = new Set();
+    const outputs = [];
+    for (let i = 1; i < args.length - 1; i += 2) {
+      const label = args[i];
+      const values = Array.isArray(label) ? label : [label];
+      if (values.length < 1 || values.length > IMAGE_LIMITS.maxBranches) {
+        return { error: "invalid-image-reference" };
+      }
+      for (const item of values) {
+        if ((typeof item !== "string" && typeof item !== "number") ||
+            (typeof item === "string" && !validFragment(item)) ||
+            (typeof item === "number" && !Number.isFinite(item))) {
+          return { error: "invalid-image-reference" };
+        }
+        const key = typeof item + ":" + item;
+        if (labels.has(key)) return { error: "invalid-image-reference" };
+        labels.add(key);
+      }
+      outputs.push(args[i + 1]);
+    }
+    outputs.push(args[args.length - 1]);
+    return classifyOutputs(outputs, depth, budget);
+  }
+  if (operator === "step") {
+    // ["step", ["zoom"], output, stop, output, ...]
+    if (args.length < 2 || args.length % 2 !== 0 ||
+        !Array.isArray(args[0]) || args[0].length !== 1 ||
+        args[0][0] !== "zoom") {
+      return { error: "invalid-image-reference" };
+    }
+    const outputs = [args[1]];
+    let previous = -Infinity;
+    for (let i = 2; i < args.length; i += 2) {
+      const stop = args[i];
+      if (typeof stop !== "number" || !Number.isFinite(stop) ||
+          stop <= previous) {
+        return { error: "invalid-image-reference" };
+      }
+      previous = stop;
+      outputs.push(args[i + 1]);
+    }
+    return classifyOutputs(outputs, depth, budget);
+  }
+  return { error: "unknown-image-expression" };
+}
+
+function classifyOutputs(outputs, depth, budget) {
+  if (outputs.length > IMAGE_LIMITS.maxBranches) {
+    return { error: "image-reference-too-complex" };
+  }
+  budget.branches += outputs.length;
+  if (budget.branches > IMAGE_LIMITS.maxBranches) {
+    return { error: "image-reference-too-complex" };
+  }
+  let dynamic = false;
+  const names = [];
+  for (const output of outputs) {
+    const classified = classifyImageValue(output, depth + 1, budget);
+    if (classified.error) return classified;
+    if (classified.kind === "dynamic") dynamic = true;
+    names.push(...classified.names);
+  }
+  return { kind: dynamic ? "dynamic" : "static", names };
+}
+
+/**
+ * Classify every image reference in a prepared style for the
+ * storage-only scope: layout icon-image plus the four paint
+ * *-pattern properties. Returns finite counts and the static
+ * candidate names that must exist in both sprite indexes, or
+ * a finite reason code. Names are returned only to the
+ * caller verifying index coverage; diagnostics elsewhere are
+ * counts and reason codes, never style text.
+ */
+export function classifyOfflineVectorStorageOnlyImageReferences(style) {
+  const failure = reason => Object.freeze({
+    classified: false, reason, staticNames: Object.freeze([]),
+    iconReferenceCount: null, staticIconReferenceCount: null,
+    dynamicIconReferenceCount: null, patternReferenceCount: null,
+    staticImageNameCount: null, unhandledIconReferenceCount: null,
+  });
+  try {
+    if (!isPlainObject(style) || !Array.isArray(style.layers) ||
+        style.layers.length > 512) {
+      return failure("invalid-image-reference");
+    }
+    const staticNames = new Set();
+    let iconCount = 0, staticIcons = 0, dynamicIcons = 0;
+    let patternCount = 0, references = 0;
+    for (const layer of style.layers) {
+      if (!isPlainObject(layer)) return failure("invalid-image-reference");
+      const values = [];
+      const layout = isPlainObject(layer.layout) ? layer.layout : null;
+      if (layout && Object.hasOwn(layout, "icon-image")) {
+        values.push({ value: layout["icon-image"], pattern: false });
+      }
+      const paint = isPlainObject(layer.paint) ? layer.paint : null;
+      if (paint) {
+        for (const key of PATTERN_KEYS) {
+          if (Object.hasOwn(paint, key)) {
+            values.push({ value: paint[key], pattern: true });
+          }
+        }
+      }
+      for (const { value, pattern } of values) {
+        if (value === "") continue; // style-spec default: no image
+        if (++references > IMAGE_LIMITS.maxReferences) {
+          return failure("image-reference-too-complex");
+        }
+        const classified = classifyImageValue(
+          value, 0, { nodes: 0, branches: 0 });
+        if (classified.error) return failure(classified.error);
+        for (const name of classified.names) {
+          staticNames.add(name);
+          if (staticNames.size > IMAGE_LIMITS.maxStaticNames) {
+            return failure("image-reference-too-complex");
+          }
+        }
+        if (pattern) patternCount += 1;
+        else {
+          iconCount += 1;
+          if (classified.kind === "dynamic") dynamicIcons += 1;
+          else staticIcons += 1;
+        }
+      }
+    }
+    return Object.freeze({
+      classified: true, reason: null,
+      staticNames: Object.freeze([...staticNames]),
+      iconReferenceCount: iconCount,
+      staticIconReferenceCount: staticIcons,
+      dynamicIconReferenceCount: dynamicIcons,
+      patternReferenceCount: patternCount,
+      staticImageNameCount: staticNames.size,
+      unhandledIconReferenceCount: 0,
+    });
+  } catch {
+    return failure("invalid-image-reference");
+  }
+}
+
+
 function hex(buffer) {
   return [...new Uint8Array(buffer)]
     .map(byte => byte.toString(16).padStart(2, "0")).join("");
@@ -198,8 +473,8 @@ function hex(buffer) {
  * before the first await, so later caller mutation cannot swap
  * the parsed bytes for unverified ones.
  */
-export async function verifyOfflineVectorDeviceFontSprite(
-  plan, resources, entries, session, blobs, styleBytes) {
+async function verifyDeviceFontSprite(
+  plan, resources, entries, session, blobs, styleBytes, storageOnly) {
   try {
     const ledger = snapshotList(entries, ENTRY_KEYS);
     const supplied = snapshotList(blobs, BLOB_KEYS);
@@ -282,6 +557,35 @@ export async function verifyOfflineVectorDeviceFontSprite(
       return result({ ...base, ...fields, reason: "sprite-index-mismatch",
         spriteFailureKind: "structure" });
     }
+    if (storageOnly) {
+      const classified = classifyOfflineVectorStorageOnlyImageReferences(
+        prepared.localizedStyle);
+      const referenceFields = { ...fields,
+        scope: OFFLINE_VECTOR_STORAGE_ONLY_SCOPE,
+        iconReferenceCount: classified.iconReferenceCount,
+        staticIconReferenceCount: classified.staticIconReferenceCount,
+        dynamicIconReferenceCount: classified.dynamicIconReferenceCount,
+        patternReferenceCount: classified.patternReferenceCount,
+        staticImageNameCount: classified.staticImageNameCount,
+        unhandledIconReferenceCount:
+          classified.unhandledIconReferenceCount };
+      if (!classified.classified) {
+        return result({ ...base, ...referenceFields,
+          unhandledIconReferenceCount: 1, reason: classified.reason });
+      }
+      const missing = classified.staticNames.filter(
+        name => !one.names.has(name) || !two.names.has(name));
+      if (missing.length > 0) {
+        return result({ ...base, ...referenceFields,
+          missingIconCount: missing.length,
+          reason: "missing-sprite-icon" });
+      }
+      // Storage-only success is deliberately not spriteVerified:
+      // dynamic references are classified, not coverage-verified,
+      // and nothing here is a rendering receipt.
+      return result({ ...base, ...referenceFields, missingIconCount: 0,
+        storageOnlySpriteVerified: true });
+    }
     const references = new Set();
     let unhandled = 0;
     for (const layer of prepared.localizedStyle.layers) {
@@ -314,4 +618,28 @@ export async function verifyOfflineVectorDeviceFontSprite(
   } catch {
     return result({ reason: "invalid-sprite" });
   }
+}
+
+export function verifyOfflineVectorDeviceFontSprite(
+  plan, resources, entries, session, blobs, styleBytes) {
+  return verifyDeviceFontSprite(
+    plan, resources, entries, session, blobs, styleBytes, false);
+}
+
+/**
+ * Storage-only sprite gate (scope "storage-only-v1"): the same
+ * ledger/byte/index verification, with image references
+ * classified instead of required static. Success sets only
+ * storageOnlySpriteVerified; spriteVerified, bundleVerified,
+ * inventoryVerified, iconReferenceCoverageVerified, and
+ * renderingVerified stay false.
+ */
+export async function verifyOfflineVectorDeviceFontStorageOnlySprite(
+  plan, resources, entries, session, blobs, styleBytes) {
+  const verified = await verifyDeviceFontSprite(
+    plan, resources, entries, session, blobs, styleBytes, true);
+  return verified.scope === OFFLINE_VECTOR_STORAGE_ONLY_SCOPE
+    ? verified
+    : Object.freeze({ ...verified,
+        scope: OFFLINE_VECTOR_STORAGE_ONLY_SCOPE });
 }

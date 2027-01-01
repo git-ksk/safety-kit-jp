@@ -24,7 +24,15 @@
  * nothing about durable real
  * storage, tile decoding, or offline rendering with device
  * fonts; glyphsVerified, bundleVerified, and
- * renderingVerified remain false. Real acquisition,
+ * renderingVerified remain false. The storage-only read-back
+ * (scope "storage-only-v1", Issue #440 F5) is separate: it
+ * requires the explicit scope and a storage-only meta,
+ * re-verifies the stored bytes through the storage-only
+ * sprite gate, and recomputes the plan/ledger digests from
+ * the expected plan and ledger. It sets only
+ * storageOnlyReadbackVerified/storageOnlyInventoryVerified,
+ * never registers a verified snapshot for rendering, and a
+ * strict bundle fails it (and vice versa). Real acquisition,
  * persistent-storage acceptance, real rendering, and
  * publication each need their own approval.
  */
@@ -33,8 +41,12 @@ import { readPlainRecord, rederiveOfflineMapPlan }
   from "./offline-map-plan.mjs";
 import { OFFLINE_VECTOR_LIMITS }
   from "./offline-map-vector-ledger.mjs";
-import { verifyOfflineVectorDeviceFontSprite }
+import { verifyOfflineVectorDeviceFontSprite,
+  verifyOfflineVectorDeviceFontStorageOnlySprite,
+  OFFLINE_VECTOR_STORAGE_ONLY_SCOPE }
   from "./offline-map-vector-device-font-sprite.mjs";
+import { storageOnlyEntriesDigestText }
+  from "./offline-map-vector-device-font-save.mjs";
 import { DEVICE_FONT_PROFILE_ID }
   from "./offline-map-vector-device-font-profile.mjs";
 import {
@@ -49,6 +61,9 @@ export const OFFLINE_VECTOR_DEVICE_FONT_READBACK_LIMITS = Object.freeze({
 const ENTRY_KEYS = ["kind", "id", "byteCount", "sha256"];
 const SESSION_KEYS = ["tileFetchStarts", "maxConcurrency", "receivedBytes"];
 const META_KEYS = ["profileId", "savedAt", "resourceCount", "totalBytes"];
+const STORAGE_ONLY_META_KEYS = ["profileId", "scope", "savedAt",
+  "resourceCount", "totalBytes", "planDigest", "entriesDigest",
+  "iconReferenceCoverageVerified", "renderingVerified"];
 const typedArrayProto = Object.getPrototypeOf(Uint8Array.prototype);
 const typedArrayName = Object.getOwnPropertyDescriptor(
   typedArrayProto, Symbol.toStringTag).get;
@@ -81,6 +96,9 @@ function result(fields) {
     profileId: DEVICE_FONT_PROFILE_ID,
     glyphsVerified: false, bundleVerified: false,
     inventoryVerified: false, renderingVerified: false,
+    scope: null, storageOnlyReadbackVerified: false,
+    storageOnlyInventoryVerified: false,
+    iconReferenceCoverageVerified: false,
     reason: null, savedAt: null, resourceCount: null,
     totalBytes: null, iconCount: null,
     ...fields,
@@ -136,12 +154,13 @@ function snapshotRecords(value, keys) {
 // the read resolves: meta scalars plus one bounded copy of
 // every resource byte view, so later adapter-side mutation of
 // the returned views cannot change what is verified.
-function snapshotStored(stored) {
+function snapshotStored(stored, storageOnly = false) {
   try {
     if (stored === null) return { empty: true };
     const record = readPlainRecord(stored, ["meta", "blobs"]);
     if (!record) return { reason: "invalid-stored-bundle" };
-    const meta = readPlainRecord(record.meta, META_KEYS);
+    const meta = readPlainRecord(record.meta,
+      storageOnly ? STORAGE_ONLY_META_KEYS : META_KEYS);
     if (!meta) return { reason: "invalid-stored-bundle" };
     const blobs = record.blobs;
     if (!Array.isArray(blobs)) return { reason: "invalid-stored-bundle" };
@@ -192,7 +211,7 @@ function snapshotStored(stored) {
  * expected plan, ledger, and session are captured before the
  * read; the stored bytes are snapshotted before verification.
  */
-export async function verifyOfflineVectorDeviceFontStoredBundle(options) {
+async function verifyStoredBundle(options, storageOnly) {
   const {
     plan: planValue, resources, entries, session: sessionValue,
     nowMs, store,
@@ -225,33 +244,76 @@ export async function verifyOfflineVectorDeviceFontStoredBundle(options) {
     const stored = await boundedRead(
       () => Reflect.apply(descriptor.value, store, []),
       operationTimeoutMs, lease);
-    const { empty, meta, snapshot, reason } = snapshotStored(stored);
+    const { empty, meta, snapshot, reason } =
+      snapshotStored(stored, storageOnly);
     if (empty) return result({ reason: "no-saved-bundle" });
     if (!snapshot) return result({ reason });
     // The prepared style candidate must come from the stored
     // style bytes themselves, not from a caller-supplied style.
     const styleBlobs = snapshot.filter(
       blob => blob.kind === "style" && blob.id === "liberty");
-    const sprite = await verifyOfflineVectorDeviceFontSprite(
-      plan, resources, ledger, session, snapshot,
-      styleBlobs.length === 1 ? styleBlobs[0].bytes : null);
+    const sprite = storageOnly
+      ? await verifyOfflineVectorDeviceFontStorageOnlySprite(
+          plan, resources, ledger, session, snapshot,
+          styleBlobs.length === 1 ? styleBlobs[0].bytes : null)
+      : await verifyOfflineVectorDeviceFontSprite(
+          plan, resources, ledger, session, snapshot,
+          styleBlobs.length === 1 ? styleBlobs[0].bytes : null);
     const base = {
       ledgerVerified: sprite.ledgerVerified,
       bytesVerified: sprite.bytesVerified,
       spriteVerified: sprite.spriteVerified,
       totalBytes: sprite.totalBytes,
       iconCount: sprite.iconCount,
+      ...(storageOnly
+        ? { scope: OFFLINE_VECTOR_STORAGE_ONLY_SCOPE } : {}),
     };
-    if (!sprite.spriteVerified) {
+    const spriteOk = storageOnly
+      ? sprite.storageOnlySpriteVerified : sprite.spriteVerified;
+    if (!spriteOk) {
       return result({ ...base, reason: sprite.reason ?? "sprite-not-verified" });
     }
-    const metaMatches =
+    let metaMatches =
       meta.profileId === DEVICE_FONT_PROFILE_ID &&
       parseOfflineMapTimestamp(meta.savedAt, nowMs) !== null &&
       meta.resourceCount === snapshot.length &&
       meta.totalBytes === sprite.totalBytes;
+    if (storageOnly && metaMatches) {
+      // Recompute the plan/ledger digests from the expected
+      // plan and ledger snapshot; meta self-declaration alone
+      // never verifies. The stored bytes themselves were just
+      // re-hashed against that ledger by the sprite gate.
+      const subtle = globalThis.crypto?.subtle;
+      const digestOf = async text => {
+        if (!subtle || typeof subtle.digest !== "function") return null;
+        const digest = await subtle.digest(
+          "SHA-256", new TextEncoder().encode(text));
+        return [...new Uint8Array(digest)]
+          .map(byte => byte.toString(16).padStart(2, "0")).join("");
+      };
+      const planDigest = await digestOf(JSON.stringify(plan));
+      const entriesDigest = await digestOf(
+        storageOnlyEntriesDigestText(ledger));
+      metaMatches =
+        meta.scope === OFFLINE_VECTOR_STORAGE_ONLY_SCOPE &&
+        meta.iconReferenceCoverageVerified === false &&
+        meta.renderingVerified === false &&
+        planDigest !== null && meta.planDigest === planDigest &&
+        entriesDigest !== null && meta.entriesDigest === entriesDigest;
+    }
     if (!metaMatches) {
       return result({ ...base, reason: "stored-meta-mismatch" });
+    }
+    if (storageOnly) {
+      // No verified snapshot is registered: a storage-only
+      // bundle can never become a rendering receipt.
+      return result({
+        ...base,
+        storageOnlyReadbackVerified: true,
+        storageOnlyInventoryVerified: true,
+        savedAt: meta.savedAt,
+        resourceCount: snapshot.length,
+      });
     }
     const verified = result({
       ...base,
@@ -268,4 +330,21 @@ export async function verifyOfflineVectorDeviceFontStoredBundle(options) {
   } finally {
     release(store, lease);
   }
+}
+
+export function verifyOfflineVectorDeviceFontStoredBundle(options) {
+  return verifyStoredBundle(options, false);
+}
+
+/**
+ * Storage-only read-back (scope "storage-only-v1"). The
+ * explicit scope is required; without it the store is not
+ * read. Success sets only the storage-only flags.
+ */
+export async function verifyOfflineVectorDeviceFontStorageOnlyStoredBundle(
+  options) {
+  if (options?.scope !== OFFLINE_VECTOR_STORAGE_ONLY_SCOPE) {
+    return result({ reason: "invalid-storage-scope" });
+  }
+  return verifyStoredBundle(options, true);
 }

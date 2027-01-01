@@ -13,7 +13,9 @@ import { fetchOfflineVectorResources, OFFLINE_VECTOR_FETCH_LIMITS as LIMITS } fr
 import { OFM_FIXTURE } from "./offline-map-vector-provider.mjs";
 import { buildOfflineVectorResourceList,
   buildOfflineVectorDeviceFontResourceList } from "./offline-map-vector-resources.mjs";
-import { verifyOfflineVectorDeviceFontSprite }
+import { verifyOfflineVectorDeviceFontSprite,
+  verifyOfflineVectorDeviceFontStorageOnlySprite,
+  OFFLINE_VECTOR_STORAGE_ONLY_SCOPE }
   from "./offline-map-vector-device-font-sprite.mjs";
 import { DEVICE_FONT_PROFILE_ID }
   from "./offline-map-vector-device-font-profile.mjs";
@@ -39,7 +41,10 @@ function result(fields) {
     realAcceptance: false, realRoute: false, browserCorsAcceptedResponses: 0,
     corsWildcardObservedResponses: 0, corsExactObserved: false,
     profileId: null, spriteVerified: false, spriteFailureIndex: null,
-    spriteFailureKind: null, resources: Object.freeze([]),
+    spriteFailureKind: null, scope: null, storageOnlyAcquired: false,
+    storageOnlySpriteVerified: false,
+    iconReferenceCoverageVerified: false,
+    resources: Object.freeze([]),
     inventoryVerified: false, renderingVerified: false, ...fields });
 }
 
@@ -120,10 +125,20 @@ export async function acquireOfflineVectorBundle(options) {
   const started = performance.now();
   const { plan, estimatedBytes, destination, confirmation, fetchImpl, maxTotalBytes,
     syntheticOnly = false, timeoutMs = LIMITS.maxTimeoutMs, profileId,
+    storageScope,
     realAcceptance = false, realAuthority } = options ?? {};
   const deviceFont = profileId === DEVICE_FONT_PROFILE_ID;
   if (profileId !== undefined && !deviceFont)
     return result({ reason: "invalid-profile", stage: "confirmation" });
+  // Storage-only scope is device-font only and must be named
+  // exactly; selecting it here only classifies the candidate
+  // (no storage, no real authority -- the generic acceptance
+  // API refuses the scope, and only the trusted QA runner
+  // saves, after its external witness confirmation, into the
+  // dedicated storage-only database).
+  const storageOnly = storageScope === OFFLINE_VECTOR_STORAGE_ONLY_SCOPE;
+  if (storageScope !== undefined && (!storageOnly || !deviceFont))
+    return result({ reason: "invalid-storage-scope", stage: "confirmation" });
   const gate = describeOfflineVectorSaveConfirmation({ plan, estimatedBytes, destination, confirmation });
   if (!gate.saveCandidate) return result({ reason: gate.reason, stage: "confirmation" });
   const canonical = gate.canonicalPlan;
@@ -198,19 +213,33 @@ export async function acquireOfflineVectorBundle(options) {
   if (deviceFont) {
     // Stored bytes stay in provider form; the readback gate derives
     // the device-font style candidate from the stored style bytes.
-    const sprite = await beforeDeadline(() => verifyOfflineVectorDeviceFontSprite(
-      canonical, list.resources, fetched.entries, session, fetched.blobs,
-      styleDoc.bytes), deadline);
+    const sprite = await beforeDeadline(() => storageOnly
+      ? verifyOfflineVectorDeviceFontStorageOnlySprite(
+          canonical, list.resources, fetched.entries, session,
+          fetched.blobs, styleDoc.bytes)
+      : verifyOfflineVectorDeviceFontSprite(
+          canonical, list.resources, fetched.entries, session,
+          fetched.blobs, styleDoc.bytes), deadline);
     if (!sprite || performance.now() >= deadline)
       return result({ reason: "fetch-timeout", stage: "verify", ...evidence });
-    if (!sprite.spriteVerified)
+    const spriteOk = storageOnly
+      ? sprite.storageOnlySpriteVerified : sprite.spriteVerified;
+    if (!spriteOk)
       return result({ reason: sprite.reason ?? "sprite-not-verified",
         stage: "verify", ...evidence, totalBytes: sprite.totalBytes,
         // Finite classification only; never index text or URLs.
         spriteFailureIndex: sprite.spriteFailureIndex ?? null,
-        spriteFailureKind: sprite.spriteFailureKind ?? null });
+        spriteFailureKind: sprite.spriteFailureKind ?? null,
+        ...(storageOnly
+          ? { scope: OFFLINE_VECTOR_STORAGE_ONLY_SCOPE } : {}) });
     return result({ acquired: true, stage: "verify", ...evidence,
-      entries: fetched.entries, blobs: fetched.blobs, spriteVerified: true,
+      entries: fetched.entries, blobs: fetched.blobs,
+      spriteVerified: !storageOnly,
+      ...(storageOnly ? {
+        scope: OFFLINE_VECTOR_STORAGE_ONLY_SCOPE,
+        storageOnlyAcquired: true,
+        storageOnlySpriteVerified: true,
+      } : {}),
       resources: list.resources, totalBytes: sprite.totalBytes });
   }
   const localized = await beforeDeadline(() => localizeOfflineVectorBundle({ entries: fetched.entries, blobs: fetched.blobs }), deadline);

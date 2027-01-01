@@ -235,3 +235,38 @@ test("device-font render: resolver closes on completion and timeout", async () =
   settle();
   assert.throws(late);
 });
+
+test("device-font render: storage-only bundle is never consumed", async () => {
+  const fx = fixture();
+  const storageMeta = {
+    profileId: "device-font-6.23.1-v1", scope: "storage-only-v1",
+    savedAt, resourceCount: fx.blobs.length,
+    totalBytes: fx.meta.totalBytes,
+    planDigest: "0".repeat(64), entriesDigest: "0".repeat(64),
+    iconReferenceCoverageVerified: false, renderingVerified: false,
+  };
+  let calls = 0;
+  const adapter = { renderLocal() { calls += 1; } };
+  // Strict consumption over a storage-only record: the strict
+  // read-back rejects the meta shape, adapter never called.
+  const result = await consumeOfflineVectorDeviceFontStoredBundle({
+    plan, resources: fx.resources, entries: fx.entries,
+    session: fx.session, nowMs, adapter,
+    store: { async readSaved() {
+      return { meta: storageMeta, blobs: fx.blobs }; } },
+  });
+  assert.equal(result.consumed, false);
+  assert.equal(result.readbackVerified, false);
+  assert.equal(calls, 0);
+  // Naming the scope is refused before any read.
+  let reads = 0;
+  const scoped = await consumeOfflineVectorDeviceFontStoredBundle({
+    plan, resources: fx.resources, entries: fx.entries,
+    session: fx.session, nowMs, adapter, scope: "storage-only-v1",
+    store: { async readSaved() { reads += 1; return null; } },
+  });
+  assert.equal(scoped.consumed, false);
+  assert.equal(scoped.reason, "storage-only-not-renderable");
+  assert.equal(reads, 0);
+  assert.equal(calls, 0);
+});

@@ -15,7 +15,13 @@
  * bundle in ONE readwrite transaction (meta record plus every
  * resource), so a quota error or abort leaves the previous
  * saved bundle intact and is reported as a failure, never as
- * success. Only tile/style/sprite resources of this profile
+ * success. The storage-only scope ("storage-only-v1", Issue
+ * #440 F5) uses a dedicated database and a meta record that
+ * names the scope with icon-reference coverage and rendering
+ * explicitly unverified; a strict meta is refused by the
+ * storage-only adapter and a storage-only meta by the strict
+ * adapter, so neither save can be read as the other. Only
+ * tile/style/sprite resources of this profile
  * are staged: a glyph resource or a foreign-profile meta is
  * rejected before any transaction starts. readSaved is a
  * separate readonly transaction; a meta record without its
@@ -32,6 +38,8 @@ import { readPlainRecord } from "./offline-map-plan.mjs";
 import { parseOfflineMapTimestamp } from "./offline-map-meta.mjs";
 import { OfflineVectorOutcomeUnknownError }
   from "./offline-map-vector-store.mjs";
+import { OFFLINE_VECTOR_STORAGE_ONLY_SCOPE }
+  from "./offline-map-vector-device-font-sprite.mjs";
 
 export const OFFLINE_VECTOR_DEVICE_FONT_IDB = Object.freeze({
   databaseName: "safety-kit-jp-offline-map-device-font",
@@ -39,6 +47,18 @@ export const OFFLINE_VECTOR_DEVICE_FONT_IDB = Object.freeze({
   metaStore: "meta",
   resourceStore: "resources",
   metaKey: "current",
+});
+
+// Dedicated storage-only database: a storage-only bundle never
+// shares a database (or a meta shape) with the strict bundle,
+// so a strict read-back or renderer can never consume it.
+export const OFFLINE_VECTOR_DEVICE_FONT_STORAGE_ONLY_IDB = Object.freeze({
+  databaseName: "safety-kit-jp-offline-map-device-font-storage-only-v1",
+  version: 1,
+  metaStore: "meta",
+  resourceStore: "resources",
+  metaKey: "current",
+  scope: OFFLINE_VECTOR_STORAGE_ONLY_SCOPE,
 });
 
 // Only a genuine transaction onabort produces this typed outcome. It
@@ -102,9 +122,13 @@ function ownBytes(value, remaining) {
   }
   return copy;
 }
-function metaSnapshot(value) {
+const META_KEYS = ["profileId", "savedAt", "resourceCount", "totalBytes"];
+const STORAGE_ONLY_META_KEYS = ["profileId", "scope", "savedAt",
+  "resourceCount", "totalBytes", "planDigest", "entriesDigest",
+  "iconReferenceCoverageVerified", "renderingVerified"];
+function metaSnapshot(value, storageOnly = false) {
   const meta = readPlainRecord(value,
-    ["profileId", "savedAt", "resourceCount", "totalBytes"]);
+    storageOnly ? STORAGE_ONLY_META_KEYS : META_KEYS);
   if (!meta || meta.profileId !== DEVICE_FONT_PROFILE_ID ||
       parseOfflineMapTimestamp(meta.savedAt, 8640000000000000) === null ||
       !Number.isSafeInteger(meta.resourceCount) ||
@@ -112,7 +136,13 @@ function metaSnapshot(value) {
       meta.resourceCount > LIMITS.maxEntries ||
       !Number.isSafeInteger(meta.totalBytes) ||
       meta.totalBytes < 1 ||
-      meta.totalBytes > LIMITS.maxTotalBytes) {
+      meta.totalBytes > LIMITS.maxTotalBytes ||
+      (storageOnly &&
+        (meta.scope !== OFFLINE_VECTOR_STORAGE_ONLY_SCOPE ||
+          !/^[a-f0-9]{64}$/.test(meta.planDigest ?? "") ||
+          !/^[a-f0-9]{64}$/.test(meta.entriesDigest ?? "") ||
+          meta.iconReferenceCoverageVerified !== false ||
+          meta.renderingVerified !== false))) {
     throw new TypeError("invalid device-font meta");
   }
   return Object.freeze({ ...meta });
@@ -177,12 +207,25 @@ function runTransaction(database, mode, start, commitStore = null) {
  * factory. Nothing is opened until the first operation.
  */
 export function createOfflineVectorDeviceFontIndexedDbStore(
-  { indexedDB, databaseName = OFFLINE_VECTOR_DEVICE_FONT_IDB.databaseName } = {},
+  { indexedDB, databaseName, scope } = {},
 ) {
+  const storageOnly = scope === OFFLINE_VECTOR_STORAGE_ONLY_SCOPE;
+  if (scope !== undefined && !storageOnly) {
+    throw new TypeError("unknown storage scope");
+  }
+  const config = storageOnly
+    ? OFFLINE_VECTOR_DEVICE_FONT_STORAGE_ONLY_IDB
+    : OFFLINE_VECTOR_DEVICE_FONT_IDB;
+  const name = databaseName ?? config.databaseName;
+  // The two scopes never share a database: naming the other
+  // scope's database is refused before anything is opened.
+  const otherName = storageOnly
+    ? OFFLINE_VECTOR_DEVICE_FONT_IDB.databaseName
+    : OFFLINE_VECTOR_DEVICE_FONT_STORAGE_ONLY_IDB.databaseName;
   if (!indexedDB || typeof indexedDB !== "object" ||
       typeof indexedDB.open !== "function" ||
-      typeof databaseName !== "string" || databaseName.length < 1 ||
-      databaseName.length > 128) {
+      typeof name !== "string" || name.length < 1 ||
+      name.length > 128 || name === otherName) {
     throw new TypeError("explicit IndexedDB factory required");
   }
   const staged = new Map();
@@ -191,7 +234,7 @@ export function createOfflineVectorDeviceFontIndexedDbStore(
   function openDatabase() {
     return new Promise((resolve, reject) => {
       const request = indexedDB.open(
-        databaseName, OFFLINE_VECTOR_DEVICE_FONT_IDB.version);
+        name, config.version);
       let blocked = false;
       request.onupgradeneeded = () => {
         if (blocked) {
@@ -258,7 +301,7 @@ export function createOfflineVectorDeviceFontIndexedDbStore(
       stagedBytes += copy.length;
     },
     async commit(meta) {
-      const snapshot = metaSnapshot(meta);
+      const snapshot = metaSnapshot(meta, storageOnly);
       if (staged.size !== snapshot.resourceCount ||
           stagedBytes !== snapshot.totalBytes) {
         throw new Error("staged count or total mismatch");
@@ -300,7 +343,7 @@ export function createOfflineVectorDeviceFontIndexedDbStore(
                   throw new Error("saved bundle state unknown");
                 }
                 const snapshot = storedMeta === undefined
-                  ? null : metaSnapshot(storedMeta);
+                  ? null : metaSnapshot(storedMeta, storageOnly);
                 request(() => resources.count(), count => {
                   if (!snapshot && count === 0) {
                     finish(null);

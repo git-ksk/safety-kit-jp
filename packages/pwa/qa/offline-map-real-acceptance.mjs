@@ -35,6 +35,13 @@
  *     --confirm-terms --confirm-licenses \
  *     --confirm-cors-wildcard --confirm-web-referer
  *
+ * The save scope is storage-only-v1 (Issue #440 F5): dynamic
+ * icon references are classified, not coverage-verified, the
+ * bundle lands in the dedicated storage-only IndexedDB, and
+ * neither the strict read-back nor the renderer can consume
+ * it. Icon-reference coverage and rendering stay unverified
+ * (real rendering is Issue #452).
+ *
  * Local verification (no provider communication; synthetic fixture
  * on a second loopback HTTPS origin, non-loopback blocked):
  *
@@ -42,13 +49,18 @@
  *     --local-fixture --chrome <path>
  *
  * It proves on the same local HTTPS/CDP path: a general caller's
- * always-ok callback/session is refused with zero arrivals and the
- * old save unchanged; only the trusted runner's normal case saves
- * (with non-canonical sprite-index JSON on both indexes, F4);
- * raw ACAO missing/mismatch, Referer mismatch, an unconfirmed
- * (withheld confirm) run, a duplicate-key 2x sprite index, and a
- * structurally invalid 1x sprite index stop without saving; F1
- * start-permit arrival counts are exact; and the F3
+ * always-ok callback/session and storage-scope selection are
+ * refused with zero arrivals and the old save unchanged; only
+ * the trusted runner's normal case saves (upstream Liberty
+ * dynamic icon shapes + static patterns, non-canonical
+ * sprite-index JSON on both indexes, F4) into the dedicated
+ * storage-only database, with the strict database untouched
+ * and renderer/strict-read-back consumption refused; raw ACAO
+ * missing/mismatch, Referer mismatch, an unconfirmed
+ * (withheld confirm) run, a duplicate-key 2x sprite index, a
+ * structurally invalid 1x sprite index, an unknown icon
+ * expression, and a missing static icon stop without saving;
+ * F1 start-permit arrival counts are exact; and the F3
  * native-IndexedDB reopen inventory (key set + every byte digest)
  * matches after a new document loads.
  *
@@ -186,23 +198,65 @@ const pageOrigin = `https://127.0.0.1:${pageServer.address().port}`;
 let resourceOrigin = null;
 let acaoMode = "wildcard"; // wildcard | missing | exact
 let spriteMode = "normal"; // normal | duplicate-2x | invalid-1x
+let styleMode = "normal"; // normal | unknown-icon | missing-static
 const fixtureHits = [];
 let resourceServer = null;
 if (local) {
   const host = `https://${OFM_FIXTURE.host}`;
   const encoder = new TextEncoder();
-  const style = {
+  // Upstream Liberty image-reference shapes (F5): literal,
+  // match/get, to-string/get, concat/get, step/zoom icons and
+  // static fill patterns, plus the labelled place layer.
+  const symbol = (id, iconImage, extra = {}) => ({
+    id, type: "symbol", source: "openmaptiles", "source-layer": "poi",
+    layout: { "icon-image": iconImage, ...extra },
+  });
+  const matchIcon = ["match", ["get", "subclass"],
+    ["florist", "furniture"], ["get", "subclass"], ["get", "class"]];
+  const styleLayers = [
+    { id: "background", type: "background" },
+    { id: "landcover_wetland", type: "fill", source: "openmaptiles",
+      "source-layer": "landcover",
+      paint: { "fill-pattern": "wetland_bg_11" } },
+    { id: "road_area_pattern", type: "fill", source: "openmaptiles",
+      "source-layer": "transportation",
+      paint: { "fill-pattern": "pedestrian_polygon" } },
+    symbol("road_one_way_arrow", "arrow"),
+    symbol("road_one_way_arrow_opposite", "arrow"),
+    symbol("poi_r20", matchIcon),
+    symbol("poi_r7", matchIcon),
+    symbol("poi_r1", matchIcon),
+    symbol("poi_transit", ["to-string", ["get", "class"]]),
+    symbol("highway-shield-non-us",
+      ["concat", "road_", ["get", "ref_length"]]),
+    symbol("highway-shield-us-interstate",
+      ["concat", ["get", "network"], "_", ["get", "ref_length"]]),
+    symbol("road_shield_us",
+      ["concat", ["get", "network"], "_", ["get", "ref_length"]]),
+    symbol("airport", "airport_11"),
+    symbol("label_village", ["step", ["zoom"], "circle_11_black", 10, ""]),
+    symbol("label_town", ["step", ["zoom"], "circle_11_black", 10, ""]),
+    symbol("label_city", ["step", ["zoom"], "circle_11_black", 9, ""]),
+    symbol("label_city_capital",
+      ["step", ["zoom"], "circle_11_black", 9, ""]),
+    { id: "place", type: "symbol", source: "openmaptiles",
+      layout: { "text-field": "{name:ja}",
+        "text-font": ["Noto Sans Regular"], "icon-image": "park" } },
+  ];
+  const styleWith = extraLayers => ({
     version: 8,
     sources: { openmaptiles: { type: "vector", url: `${host}/planet`, maxzoom: 14 } },
     sprite: `${host}/sprites/ofm_f384/ofm`,
     glyphs: `${host}/fonts/{fontstack}/{range}.pbf`,
-    layers: [
-      { id: "background", type: "background" },
-      { id: "place", type: "symbol", source: "openmaptiles",
-        layout: { "text-field": "{name:ja}", "text-font": ["Noto Sans Regular"],
-          "icon-image": "park" } },
-    ],
-  };
+    layers: [...styleLayers, ...extraLayers],
+  });
+  const style = styleWith([]);
+  const styleVariant = () => encoder.encode(JSON.stringify(
+    styleMode === "unknown-icon"
+      ? styleWith([symbol("unknown", ["image", ["get", "class"]])])
+      : styleMode === "missing-static"
+        ? styleWith([symbol("missing", "missing_icon")])
+        : style, null, 2));
   const tilejson = {
     tiles: [`${host}/planet/${generation}/{z}/{x}/{y}.pbf`],
     attribution: "© OpenMapTiles Data from OpenStreetMap",
@@ -212,12 +266,17 @@ if (local) {
   // JSON.stringify output. The 1x index is pretty-printed with a
   // trailing newline; the 2x index reorders keys, escapes a member
   // name equivalently, and spells numbers non-canonically.
+  const spriteNames = ["park", "arrow", "airport_11",
+    "circle_11_black", "wetland_bg_11", "pedestrian_polygon"];
+  const spriteIndexObject = ratio => Object.fromEntries(
+    spriteNames.map((name, i) => [name, {
+      width: 24 * ratio, height: 24 * ratio,
+      x: i * 24 * ratio, y: 0, pixelRatio: ratio }]));
   const spriteIndex = ratio => ratio === 1
-    ? encoder.encode(JSON.stringify({
-        park: { width: 24, height: 24, x: 0, y: 0, pixelRatio: 1 },
-      }, null, 2) + "\n")
-    : encoder.encode('{ "par\\u006b" : { "pixelRatio" : 2.0, "y" : 0e0,'
-        + ' "x" : 0, "height" : 48.0, "widt\\u0068" : 48 } }\r\n');
+    ? encoder.encode(JSON.stringify(spriteIndexObject(1), null, 2) + "\n")
+    : encoder.encode(JSON.stringify(spriteIndexObject(2))
+        .replace('"park"', '"par\\u006b"')
+        .replace('"pixelRatio":2', '"pixelRatio":2.0') + "\r\n");
   const spriteIndexBad = pathname => {
     if (spriteMode === "duplicate-2x" &&
         pathname === "/sprites/ofm_f384/ofm@2x.json")
@@ -249,7 +308,9 @@ if (local) {
   resourceServer = createServer(tls, (req, res) => {
     const url = new URL(req.url, "https://127.0.0.1");
     fixtureHits.push(url.pathname);
-    const body = spriteIndexBad(url.pathname) ?? fixture.get(url.pathname);
+    const body = url.pathname === "/styles/liberty"
+      ? styleVariant()
+      : spriteIndexBad(url.pathname) ?? fixture.get(url.pathname);
     if (!body) { res.writeHead(404); res.end(); return; }
     const headers = {
       "Content-Type": "application/octet-stream",
@@ -296,7 +357,8 @@ async function pageSetup() {
   if (navigator.serviceWorker?.controller)
     throw new Error("service worker controls acceptance page");
   const [planMod, acceptance, profile, policy, runnerMod, confirmMod,
-    acquireMod, saveMod, readbackMod, idbMod, leaseMod, fetchMod] = await Promise.all([
+    acquireMod, saveMod, readbackMod, idbMod, leaseMod, fetchMod,
+    renderMod] = await Promise.all([
     import("/modules/offline-map-plan.mjs"),
     import("/modules/offline-map-vector-acceptance.mjs"),
     import("/modules/offline-map-vector-device-font-profile.mjs"),
@@ -309,6 +371,7 @@ async function pageSetup() {
     import("/modules/offline-map-vector-device-font-idb.mjs"),
     import("/modules/offline-map-vector-adapter-lease.mjs"),
     import("/modules/offline-map-vector-fetch.mjs"),
+    import("/modules/offline-map-vector-device-font-render.mjs"),
   ]);
   const gate = runnerMod.createRunVerdictGate();
   window.__skjResolveVerdict = (runId, seq, kind, verdict) =>
@@ -323,7 +386,8 @@ async function pageSetup() {
     const described = confirmMod.describeOfflineVectorSaveConfirmation(
       { plan, estimatedBytes: cfg.estimatedBytes, destination, confirmation });
     const fail = (reason, stage, evidence = null) => ({
-      stored: false, reason, stage, evidence, inventoryVerified: false });
+      stored: false, reason, stage, evidence, inventoryVerified: false,
+      storageOnlyInventoryVerified: false });
     if (!described.saveCandidate) return fail(described.reason, "confirmation");
     const canonical = described.canonicalPlan;
     const bound = Object.freeze({ radiusMeters: canonical.radiusMeters,
@@ -448,6 +512,7 @@ async function pageSetup() {
         plan: canonical, estimatedBytes: bound.estimatedBytes,
         destination: dest, confirmation: bound,
         fetchImpl: gatedTransport, syntheticOnly: true,
+        storageScope: "storage-only-v1",
         profileId: profile.DEVICE_FONT_PROFILE_ID });
       const evidenceOf = (confirmed = null) => ({
         radiusMeters: canonical.radiusMeters, minZoom: canonical.minZoom,
@@ -471,6 +536,12 @@ async function pageSetup() {
         corsWildcardObservedResponses: wildcard,
         spriteFailureIndex: acquired.spriteFailureIndex ?? null,
         spriteFailureKind: acquired.spriteFailureKind ?? null,
+        scope: acquired.scope ?? null,
+        storageOnlyAcquired: acquired.storageOnlyAcquired ?? false,
+        storageOnlySpriteVerified:
+          acquired.storageOnlySpriteVerified ?? false,
+        iconReferenceCoverageVerified: false,
+        renderingVerified: false,
         corsExactObserved: completed > 0 && wildcard === completed &&
           completed === acquired.preliminaryRequests + acquired.resourceRequests,
         attribution: fetchMod.OFFLINE_VECTOR_FETCH_LIMITS.attribution,
@@ -492,14 +563,15 @@ async function pageSetup() {
         return fail("raw-cors-witness-unavailable", "fetch", evidenceOf());
       const now = new Date();
       const saveStore = idbMod.createOfflineVectorDeviceFontIndexedDbStore(
-        { indexedDB: globalThis.indexedDB });
+        { indexedDB: globalThis.indexedDB, scope: "storage-only-v1" });
       let saved;
       try {
-        saved = await saveMod.saveOfflineVectorDeviceFontBundle({
+        saved = await saveMod.saveOfflineVectorDeviceFontStorageOnlyBundle({
           plan: canonical, resources: acquired.resources,
           entries: acquired.entries, session: acquired.session,
           blobs: acquired.blobs, savedAt: now.toISOString(),
-          nowMs: now.getTime(), store: saveStore });
+          nowMs: now.getTime(), store: saveStore,
+          scope: "storage-only-v1" });
       } catch (error) {
         const acknowledged = (() => { try {
           return idbMod.consumeOfflineVectorDeviceFontSaveAbort(error, saveStore);
@@ -512,24 +584,58 @@ async function pageSetup() {
       const confirmed = { storedBytes: saved.totalBytes, savedAt: saved.savedAt };
       let verified;
       try {
-        verified = await readbackMod.verifyOfflineVectorDeviceFontStoredBundle({
-          plan: canonical, resources: acquired.resources,
-          entries: acquired.entries, session: acquired.session,
-          nowMs: now.getTime(),
-          store: idbMod.createOfflineVectorDeviceFontIndexedDbStore(
-            { indexedDB: globalThis.indexedDB }) });
+        verified = await readbackMod
+          .verifyOfflineVectorDeviceFontStorageOnlyStoredBundle({
+            plan: canonical, resources: acquired.resources,
+            entries: acquired.entries, session: acquired.session,
+            nowMs: now.getTime(), scope: "storage-only-v1",
+            store: idbMod.createOfflineVectorDeviceFontIndexedDbStore(
+              { indexedDB: globalThis.indexedDB,
+                scope: "storage-only-v1" }) });
       } catch {
         ambiguous = true;
         return fail("read-back-failed", "read-back", evidenceOf());
       }
-      if (!verified.inventoryVerified || !verified.readbackVerified ||
+      if (!verified.storageOnlyInventoryVerified ||
+          !verified.storageOnlyReadbackVerified ||
+          verified.inventoryVerified || verified.readbackVerified ||
           verified.savedAt !== saved.savedAt) {
         ambiguous = true;
         return fail(verified.reason ?? "read-back-mismatch", "read-back",
           evidenceOf());
       }
+      // Local fixture only: prove the storage-only bundle
+      // cannot be consumed by the strict read-back or the
+      // renderer (adapter must stay uncalled).
+      let consumption = null;
+      if (cfg.resourceOrigin) {
+        let adapterCalls = 0;
+        const strict = await readbackMod
+          .verifyOfflineVectorDeviceFontStoredBundle({
+            plan: canonical, resources: acquired.resources,
+            entries: acquired.entries, session: acquired.session,
+            nowMs: now.getTime(),
+            store: idbMod.createOfflineVectorDeviceFontIndexedDbStore(
+              { indexedDB: globalThis.indexedDB,
+                scope: "storage-only-v1" }) });
+        const rendered = await renderMod
+          .consumeOfflineVectorDeviceFontStoredBundle({
+            plan: canonical, resources: acquired.resources,
+            entries: acquired.entries, session: acquired.session,
+            nowMs: now.getTime(),
+            adapter: { renderLocal() { adapterCalls += 1; } },
+            store: idbMod.createOfflineVectorDeviceFontIndexedDbStore(
+              { indexedDB: globalThis.indexedDB,
+                scope: "storage-only-v1" }) });
+        consumption = {
+          strictReadbackVerified: strict.readbackVerified,
+          rendererConsumed: rendered.consumed,
+          rendererAdapterCalls: adapterCalls,
+        };
+      }
       return { stored: true, reason: null, stage: "read-back",
-        evidence: evidenceOf(confirmed), inventoryVerified: true };
+        evidence: evidenceOf(confirmed), inventoryVerified: false,
+        storageOnlyInventoryVerified: true, consumption };
     } finally {
       if (ambiguous) factoryLease.fenced = true;
       leaseMod.releaseOfflineVectorAdapter(globalThis.indexedDB, factoryLease);
@@ -567,11 +673,19 @@ async function pageSetup() {
         { ...base, ...extra });
       attempts.push({ stored: r.stored, reason: r.reason, stage: r.stage });
     }
+    const storageAttempt = await acceptance
+      .acquireAndStoreOfflineVectorBundle({
+        ...base, syntheticOnly: true,
+        fetchImpl: async () => { throw new Error("x"); },
+        storageScope: "storage-only-v1",
+      });
     let witnessModuleAvailable = true;
     try {
       await import("/modules/offline-map-vector-real-witness.mjs");
     } catch { witnessModuleAvailable = false; }
-    return { attempts, witnessModuleAvailable };
+    return { attempts, witnessModuleAvailable,
+      storageAttempt: { stored: storageAttempt.stored,
+        reason: storageAttempt.reason, stage: storageAttempt.stage } };
   };
   return true;
 }
@@ -800,9 +914,12 @@ try {
   }
 
   // Native-IndexedDB inventory (aggregate + internal digests only).
-  const inventoryExpression = `(async () => {
-    const { OFFLINE_VECTOR_DEVICE_FONT_IDB: cfg } =
-      await import("/modules/offline-map-vector-device-font-idb.mjs");
+  const inventoryExpression = storageOnly => `(async () => {
+    const idb = await import(
+      "/modules/offline-map-vector-device-font-idb.mjs");
+    const cfg = ${storageOnly}
+      ? idb.OFFLINE_VECTOR_DEVICE_FONT_STORAGE_ONLY_IDB
+      : idb.OFFLINE_VECTOR_DEVICE_FONT_IDB;
     const db = await new Promise((resolve, reject) => {
       const open = indexedDB.open(cfg.databaseName, cfg.version);
       open.onsuccess = () => resolve(open.result);
@@ -810,6 +927,13 @@ try {
     });
     try {
       const readAll = store => new Promise((resolve, reject) => {
+        // A never-opened database (the strict one, in the
+        // storage-only flow) has no stores yet: that is the
+        // empty inventory, not an error.
+        if (!db.objectStoreNames.contains(store)) {
+          resolve({ values: [], keys: [] });
+          return;
+        }
         const tx = db.transaction(store, "readonly").objectStore(store);
         const get = tx.getAll(), keys = tx.getAllKeys();
         let values, ks;
@@ -848,6 +972,10 @@ try {
         metaKeys: meta.keys.map(String),
         savedAt: meta.values[0]?.savedAt ?? null,
         profileId: meta.values[0]?.profileId ?? null,
+        scope: meta.values[0]?.scope ?? null,
+        iconReferenceCoverageVerified:
+          meta.values[0]?.iconReferenceCoverageVerified ?? null,
+        renderingVerified: meta.values[0]?.renderingVerified ?? null,
         resourceCount: rows.length,
         storedBytes: rows.reduce((sum, r) => sum + r.bytes.length, 0),
         kinds: rows.reduce((acc, r) => {
@@ -857,7 +985,8 @@ try {
       };
     } finally { db.close(); }
   })()`;
-  const snapshot = () => evaluate(inventoryExpression);
+  const snapshot = () => evaluate(inventoryExpression(true));
+  const strictSnapshot = () => evaluate(inventoryExpression(false));
   const sameSnapshot = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
   const startedAt = new Date().toISOString();
@@ -869,6 +998,7 @@ try {
     normal = await runTrusted({ runId: "local-normal" });
     scenarios.push({ name: "trusted-normal", ...summarize(normal) });
     const saved = await snapshot();
+    const strictSaved = await strictSnapshot();
     // General caller: always-ok callback/session refused, zero
     // arrivals, old save unchanged.
     const hitsBeforeCaller = fixtureHits.length;
@@ -890,7 +1020,9 @@ try {
       try {
         const run = await runTrusted({ runId: `local-${name}`, ...extra });
         scenarios.push({ name, ...summarize(run),
-          snapshotUnchanged: sameSnapshot(saved, await snapshot()) });
+          snapshotUnchanged: sameSnapshot(saved, await snapshot()),
+          strictSnapshotUnchanged:
+            sameSnapshot(strictSaved, await strictSnapshot()) });
       } finally { acaoMode = "wildcard"; }
     }
     // F4 negatives: one bad sprite index (duplicate keys on 2x,
@@ -904,8 +1036,26 @@ try {
       try {
         const run = await runTrusted({ runId: `local-${name}` });
         scenarios.push({ name, ...summarize(run),
-          snapshotUnchanged: sameSnapshot(saved, await snapshot()) });
+          snapshotUnchanged: sameSnapshot(saved, await snapshot()),
+          strictSnapshotUnchanged:
+            sameSnapshot(strictSaved, await strictSnapshot()) });
       } finally { spriteMode = "normal"; }
+    }
+    // F5 negatives: an unknown icon expression and a missing
+    // static icon are refused after the full fetch, before
+    // any save, with both databases unchanged.
+    for (const [name, mode] of [
+      ["unknown-icon", "unknown-icon"],
+      ["missing-static", "missing-static"],
+    ]) {
+      styleMode = mode;
+      try {
+        const run = await runTrusted({ runId: `local-${name}` });
+        scenarios.push({ name, ...summarize(run),
+          snapshotUnchanged: sameSnapshot(saved, await snapshot()),
+          strictSnapshotUnchanged:
+            sameSnapshot(strictSaved, await strictSnapshot()) });
+      } finally { styleMode = "normal"; }
     }
   } else {
     normal = await runTrusted({ runId: "real-440" });
@@ -923,6 +1073,11 @@ try {
         run.out.evidence?.corsWildcardObservedResponses ?? null,
       spriteFailureIndex: run.out.evidence?.spriteFailureIndex ?? null,
       spriteFailureKind: run.out.evidence?.spriteFailureKind ?? null,
+      scope: run.out.evidence?.scope ?? null,
+      storageOnlyInventoryVerified:
+        run.out.storageOnlyInventoryVerified ?? false,
+      inventoryVerified: run.out.inventoryVerified ?? false,
+      consumption: run.out.consumption ?? null,
     };
   }
 
@@ -956,10 +1111,17 @@ try {
     const after = await snapshot();
     reopenVerified = reopenEvidenceMatches(before, after) &&
       after.profileId === DEVICE_FONT_PROFILE_ID &&
+      after.scope === "storage-only-v1" &&
+      after.iconReferenceCoverageVerified === false &&
+      after.renderingVerified === false &&
       JSON.stringify(after.metaKeys) === JSON.stringify(before.metaKeys);
     reopen = {
       metaCount: after.metaCount, savedAt: after.savedAt,
-      profileId: after.profileId, resourceCount: after.resourceCount,
+      profileId: after.profileId, scope: after.scope,
+      iconReferenceCoverageVerified:
+        after.iconReferenceCoverageVerified,
+      renderingVerified: after.renderingVerified,
+      resourceCount: after.resourceCount,
       storedBytes: after.storedBytes, kinds: after.kinds,
       newDocument, reopenVerified,
     };
@@ -975,6 +1137,14 @@ try {
     assert.equal(byName["trusted-normal"].fetchGate.consumed, total);
     assert.equal(byName["trusted-normal"].fetchGate.outstanding, 0);
     assert.equal(byName["trusted-normal"].witnessOk, true);
+    assert.equal(byName["trusted-normal"].scope, "storage-only-v1");
+    assert.equal(
+      byName["trusted-normal"].storageOnlyInventoryVerified, true);
+    assert.equal(byName["trusted-normal"].inventoryVerified, false);
+    assert.deepEqual(byName["trusted-normal"].consumption, {
+      strictReadbackVerified: false, rendererConsumed: false,
+      rendererAdapterCalls: 0,
+    });
     assert.equal(caller.arrivals, 0, "general caller reached the fixture");
     assert.equal(caller.witnessModuleAvailable, false);
     assert.equal(caller.snapshotUnchanged, true,
@@ -982,6 +1152,9 @@ try {
     assert.ok(caller.attempts.every(a => a.stored === false &&
       a.reason === "real-acquisition-unapproved"),
       "general caller attempt was not refused");
+    assert.equal(caller.storageAttempt.stored, false);
+    assert.equal(caller.storageAttempt.reason,
+      "storage-scope-unapproved");
     for (const name of ["raw-acao-missing", "raw-acao-mismatch",
       "referer-mismatch"]) {
       assert.equal(byName[name].stored, false, `${name} saved`);
@@ -1012,7 +1185,24 @@ try {
       assert.equal(byName[name].snapshotUnchanged, true,
         `${name} changed the old save`);
     }
+    for (const [name, reason] of [
+      ["unknown-icon", "unknown-image-expression"],
+      ["missing-static", "missing-sprite-icon"],
+    ]) {
+      assert.equal(byName[name].stored, false, `${name} saved`);
+      assert.equal(byName[name].stage, "verify", `${name} stage`);
+      assert.equal(byName[name].reason, reason, `${name} reason`);
+      assert.equal(byName[name].arrivals, total,
+        `${name} did not fetch the full set before refusing`);
+      assert.equal(byName[name].snapshotUnchanged, true,
+        `${name} changed the old save`);
+      assert.equal(byName[name].strictSnapshotUnchanged, true,
+        `${name} changed the strict database`);
+    }
     assert.equal(reopenVerified, true, "reopen inventory mismatch");
+    assert.equal(reopen.scope, "storage-only-v1");
+    assert.equal(reopen.iconReferenceCoverageVerified, false);
+    assert.equal(reopen.renderingVerified, false);
     console.log(JSON.stringify({
       localFixture: true, startedAt, finishedAt: new Date().toISOString(),
       providerCommunication: 0,
@@ -1028,6 +1218,8 @@ try {
       stage: out.stage,
       reason: out.reason,
       inventoryVerified: out.inventoryVerified,
+      storageOnlyInventoryVerified:
+        out.storageOnlyInventoryVerified ?? false,
       evidence: out.evidence,
       witness: {
         ok: evidence.ok, reason: evidence.reason ?? null,
@@ -1054,6 +1246,16 @@ try {
     assert.equal(reopen.kinds.glyph ?? 0, 0, "glyph resources stored");
     assert.equal(reopen.profileId, DEVICE_FONT_PROFILE_ID,
       "reopen profile mismatch");
+    assert.equal(reopen.scope, "storage-only-v1",
+      "reopen scope mismatch");
+    assert.equal(reopen.iconReferenceCoverageVerified, false,
+      "icon coverage must stay unverified");
+    assert.equal(reopen.renderingVerified, false,
+      "rendering must stay unverified");
+    assert.equal(out.storageOnlyInventoryVerified, true,
+      "storage-only inventory not verified");
+    assert.equal(out.inventoryVerified, false,
+      "strict inventory must stay unverified");
     assert.equal(reopenVerified, true,
       "reopen key/content digest mismatch");
     assert.equal(normal.fetchGate.failure, null,

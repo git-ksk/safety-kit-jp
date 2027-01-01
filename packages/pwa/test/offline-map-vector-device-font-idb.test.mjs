@@ -4,11 +4,15 @@ import { createHash } from "node:crypto";
 import { planOfflineMapTiles } from "../experiments/offline-map/offline-map-plan.mjs";
 import { buildOfflineVectorDeviceFontResourceList }
   from "../experiments/offline-map/offline-map-vector-resources.mjs";
-import { saveOfflineVectorDeviceFontBundle }
+import { saveOfflineVectorDeviceFontBundle,
+  saveOfflineVectorDeviceFontStorageOnlyBundle }
   from "../experiments/offline-map/offline-map-vector-device-font-save.mjs";
-import { verifyOfflineVectorDeviceFontStoredBundle }
+import { verifyOfflineVectorDeviceFontStoredBundle,
+  verifyOfflineVectorDeviceFontStorageOnlyStoredBundle }
   from "../experiments/offline-map/offline-map-vector-device-font-readback.mjs";
-import { createOfflineVectorDeviceFontIndexedDbStore }
+import { createOfflineVectorDeviceFontIndexedDbStore,
+  OFFLINE_VECTOR_DEVICE_FONT_IDB,
+  OFFLINE_VECTOR_DEVICE_FONT_STORAGE_ONLY_IDB }
   from "../experiments/offline-map/offline-map-vector-device-font-idb.mjs";
 import { OfflineVectorOutcomeUnknownError }
   from "../experiments/offline-map/offline-map-vector-store.mjs";
@@ -434,4 +438,144 @@ test("device-font IDB: closes a connection on versionchange while a read settles
   assert.equal(factory.closes, 1);
   assert.equal(await pending, null);
   assert.equal(factory.closes, 2);
+});
+
+const storageSave = (fx, store, time = savedAt, options = {}) =>
+  saveOfflineVectorDeviceFontStorageOnlyBundle({
+    plan, resources: fx.resources, entries: fx.entries,
+    session: fx.session, blobs: fx.blobs, savedAt: time, nowMs, store,
+    scope: "storage-only-v1", ...options,
+  });
+const storageReadback = (fx, store) =>
+  verifyOfflineVectorDeviceFontStorageOnlyStoredBundle({
+    plan, resources: fx.resources, entries: fx.entries,
+    session: fx.session, nowMs, store, scope: "storage-only-v1",
+  });
+
+test("storage-only IDB: dedicated database, meta, and read-back", async () => {
+  const fx = fixture();
+  const factory = fakeIndexedDb();
+  const store = createOfflineVectorDeviceFontIndexedDbStore(
+    { indexedDB: factory, scope: "storage-only-v1" });
+  const saved = await storageSave(fx, store);
+  assert.equal(saved.saved, true, saved.reason);
+  assert.equal(saved.storageOnlySaved, true);
+  assert.equal(saved.scope, "storage-only-v1");
+  assert.equal(saved.spriteVerified, false);
+  assert.equal(saved.inventoryVerified, false);
+  assert.equal(saved.iconReferenceCoverageVerified, false);
+  assert.equal(saved.renderingVerified, false);
+  assert.ok(factory.databases.has(
+    OFFLINE_VECTOR_DEVICE_FONT_STORAGE_ONLY_IDB.databaseName));
+  assert.equal(factory.databases.has(
+    OFFLINE_VECTOR_DEVICE_FONT_IDB.databaseName), false);
+  const [meta] = factory.databases.get(
+    OFFLINE_VECTOR_DEVICE_FONT_STORAGE_ONLY_IDB.databaseName)
+    .meta.values();
+  assert.equal(meta.scope, "storage-only-v1");
+  assert.equal(meta.iconReferenceCoverageVerified, false);
+  assert.equal(meta.renderingVerified, false);
+  assert.match(meta.planDigest, /^[a-f0-9]{64}$/);
+  assert.match(meta.entriesDigest, /^[a-f0-9]{64}$/);
+
+  const reopened = createOfflineVectorDeviceFontIndexedDbStore(
+    { indexedDB: factory, scope: "storage-only-v1" });
+  const result = await storageReadback(fx, reopened);
+  assert.equal(result.storageOnlyReadbackVerified, true, result.reason);
+  assert.equal(result.storageOnlyInventoryVerified, true);
+  assert.equal(result.readbackVerified, false);
+  assert.equal(result.inventoryVerified, false);
+  assert.equal(result.spriteVerified, false);
+  assert.equal(result.iconReferenceCoverageVerified, false);
+  assert.equal(result.renderingVerified, false);
+  assert.equal(result.savedAt, savedAt);
+
+  // The strict database stays empty and the strict read-back
+  // cannot consume the storage-only bundle.
+  const strictStore = createOfflineVectorDeviceFontIndexedDbStore(
+    { indexedDB: factory });
+  assert.equal(await strictStore.readSaved(), null);
+  const strictAttempt = await readback(fx,
+    createOfflineVectorDeviceFontIndexedDbStore(
+      { indexedDB: factory, scope: "storage-only-v1" }));
+  assert.equal(strictAttempt.readbackVerified, false);
+  // And the storage-only read-back refuses a strict bundle.
+  assert.equal((await save(fx, strictStore)).saved, true);
+  const storageAttempt = await storageReadback(fx,
+    createOfflineVectorDeviceFontIndexedDbStore({ indexedDB: factory }));
+  assert.equal(storageAttempt.storageOnlyReadbackVerified, false);
+});
+
+test("storage-only IDB: scope, cross-scope meta, and tamper fail closed", async () => {
+  const fx = fixture();
+  const factory = fakeIndexedDb();
+  const store = createOfflineVectorDeviceFontIndexedDbStore(
+    { indexedDB: factory, scope: "storage-only-v1" });
+  // No explicit scope: nothing staged or committed.
+  const noScope = await saveOfflineVectorDeviceFontStorageOnlyBundle({
+    plan, resources: fx.resources, entries: fx.entries,
+    session: fx.session, blobs: fx.blobs, savedAt, nowMs, store,
+  });
+  assert.equal(noScope.saved, false);
+  assert.equal(noScope.reason, "invalid-storage-scope");
+  assert.equal(await store.readSaved(), null);
+  const noScopeRead =
+    await verifyOfflineVectorDeviceFontStorageOnlyStoredBundle({
+      plan, resources: fx.resources, entries: fx.entries,
+      session: fx.session, nowMs, store,
+    });
+  assert.equal(noScopeRead.reason, "invalid-storage-scope");
+  // Cross-scope database naming is refused before opening.
+  assert.throws(() => createOfflineVectorDeviceFontIndexedDbStore({
+    indexedDB: factory, scope: "storage-only-v1",
+    databaseName: OFFLINE_VECTOR_DEVICE_FONT_IDB.databaseName,
+  }), /explicit IndexedDB factory required/);
+  assert.throws(() => createOfflineVectorDeviceFontIndexedDbStore({
+    indexedDB: factory, scope: "storage-only-v2",
+  }), /unknown storage scope/);
+
+  assert.equal((await storageSave(fx, store)).saved, true);
+  const database = factory.databases.get(
+    OFFLINE_VECTOR_DEVICE_FONT_STORAGE_ONLY_IDB.databaseName);
+  const [key] = database.meta.keys();
+  const originalMeta = database.meta.get(key);
+  // Tampered plan digest: meta self-declaration is not enough.
+  database.meta.set(key, { ...originalMeta,
+    planDigest: "0".repeat(64) });
+  const tampered = await storageReadback(fx,
+    createOfflineVectorDeviceFontIndexedDbStore(
+      { indexedDB: factory, scope: "storage-only-v1" }));
+  assert.equal(tampered.storageOnlyReadbackVerified, false);
+  assert.equal(tampered.reason, "stored-meta-mismatch");
+  // Coverage promoted in meta: the adapter refuses the record.
+  database.meta.set(key, { ...originalMeta,
+    iconReferenceCoverageVerified: true });
+  await assert.rejects(storageReadback(fx,
+    createOfflineVectorDeviceFontIndexedDbStore(
+      { indexedDB: factory, scope: "storage-only-v1" })),
+    /invalid device-font meta/);
+  database.meta.set(key, originalMeta);
+  const restored = await storageReadback(fx,
+    createOfflineVectorDeviceFontIndexedDbStore(
+      { indexedDB: factory, scope: "storage-only-v1" }));
+  assert.equal(restored.storageOnlyReadbackVerified, true);
+});
+
+test("storage-only IDB: abort keeps the previous storage-only save", async () => {
+  const fx = fixture();
+  const factory = fakeIndexedDb();
+  const store = createOfflineVectorDeviceFontIndexedDbStore(
+    { indexedDB: factory, scope: "storage-only-v1" });
+  assert.equal((await storageSave(fx, store)).saved, true);
+  const quota = new Error("quota exceeded");
+  quota.name = "QuotaExceededError";
+  factory.failNextReadwrite = quota;
+  await assert.rejects(
+    storageSave(fixture("B"), store, "2026-12-31T07:30:00.000Z"),
+    error => error instanceof OfflineVectorOutcomeUnknownError);
+  const result = await storageReadback(fx,
+    createOfflineVectorDeviceFontIndexedDbStore(
+      { indexedDB: factory, scope: "storage-only-v1" }));
+  assert.equal(result.storageOnlyReadbackVerified, true);
+  assert.equal(result.savedAt, savedAt);
 });

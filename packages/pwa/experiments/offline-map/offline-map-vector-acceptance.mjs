@@ -94,7 +94,7 @@ export async function acquireAndStoreOfflineVectorBundle(options) {
     store, indexedDB, renderAdapter, savedAt, nowMs, maxTotalBytes,
     syntheticOnly = false, timeoutMs, profileId, realAcceptance = false,
     operationTimeoutMs, renderTimeoutMs, realPreflight, realWitness,
-    realWitnessSession } = options ?? {};
+    realWitnessSession, storageScope } = options ?? {};
   const gate = describeOfflineVectorSaveConfirmation({ plan, estimatedBytes, destination, confirmation });
   if (!gate.saveCandidate) return result({ reason: gate.reason, stage: "confirmation" });
   // F2: this generic API cannot mint real authority from caller
@@ -110,6 +110,14 @@ export async function acquireAndStoreOfflineVectorBundle(options) {
     return result({ reason: "real-acquisition-unapproved", stage: "confirmation" });
   if (syntheticOnly !== true || fetchImpl === globalThis.fetch)
     return result({ reason: "real-acquisition-unapproved", stage: "confirmation" });
+  // The storage-only scope cannot be selected through this
+  // generic API at all (Issue #440 F5): only the trusted QA
+  // runner's internal code, after its external witness
+  // confirmation, connects acquire to the dedicated
+  // storage-only save/read-back. Refuse before any request
+  // starts or storage is touched.
+  if (storageScope !== undefined)
+    return result({ reason: "storage-scope-unapproved", stage: "confirmation" });
   const deviceFont = profileId === DEVICE_FONT_PROFILE_ID;
   if (profileId !== undefined && !deviceFont)
     return result({ reason: "invalid-profile", stage: "confirmation" });
