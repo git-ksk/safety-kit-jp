@@ -15,7 +15,28 @@
  * bundle in ONE readwrite transaction (meta record plus every
  * resource), so a quota error or abort leaves the previous
  * saved bundle intact and is reported as a failure, never as
- * success. Only tile/style/sprite resources of this profile
+ * success. The storage-only scope ("storage-only-v1", Issue
+ * #440 F5) uses a dedicated database and a meta record that
+ * names the scope with icon-reference coverage and rendering
+ * explicitly unverified; a strict meta is refused by the
+ * storage-only adapter and a storage-only meta by the strict
+ * adapter, so neither save can be read as the other. The
+ * storage-only database name is reserved: a storage-only
+ * adapter may open only that exact name (any custom name is
+ * refused before opening), and a strict adapter refuses the
+ * reserved name while keeping its default or a custom name.
+ * As a second line, commit and deleteSaved re-check the
+ * existing meta inside the same readwrite transaction,
+ * before clearing anything: an existing meta whose declared
+ * scope does not match the adapter's scope (for storage-only,
+ * an own data scope of exactly "storage-only-v1"; for strict,
+ * no own scope property at all), or an ambiguous meta state,
+ * rejects the operation with the stored bundle untouched.
+ * That guard trusts only the meta's own scope declaration --
+ * it prevents cross-scope destruction of a bundle saved
+ * through these adapters, and proves nothing about a meta
+ * forged to declare the matching scope. Only
+ * tile/style/sprite resources of this profile
  * are staged: a glyph resource or a foreign-profile meta is
  * rejected before any transaction starts. readSaved is a
  * separate readonly transaction; a meta record without its
@@ -32,6 +53,8 @@ import { readPlainRecord } from "./offline-map-plan.mjs";
 import { parseOfflineMapTimestamp } from "./offline-map-meta.mjs";
 import { OfflineVectorOutcomeUnknownError }
   from "./offline-map-vector-store.mjs";
+import { OFFLINE_VECTOR_STORAGE_ONLY_SCOPE }
+  from "./offline-map-vector-device-font-sprite.mjs";
 
 export const OFFLINE_VECTOR_DEVICE_FONT_IDB = Object.freeze({
   databaseName: "safety-kit-jp-offline-map-device-font",
@@ -41,6 +64,30 @@ export const OFFLINE_VECTOR_DEVICE_FONT_IDB = Object.freeze({
   metaKey: "current",
 });
 
+// Reserved storage-only database name: a storage-only adapter
+// opens only this name and a strict adapter refuses it, so a
+// storage-only bundle never shares a database (or a meta
+// shape) with the strict bundle through these adapters.
+export const OFFLINE_VECTOR_DEVICE_FONT_STORAGE_ONLY_IDB = Object.freeze({
+  databaseName: "safety-kit-jp-offline-map-device-font-storage-only-v1",
+  version: 1,
+  metaStore: "meta",
+  resourceStore: "resources",
+  metaKey: "current",
+  scope: OFFLINE_VECTOR_STORAGE_ONLY_SCOPE,
+});
+
+// A scope-guard rejection is raised inside the commit/delete
+// transaction before anything is cleared, so its abort is a
+// genuine no-effect rollback; marking the error privately lets
+// the abort outcome carry the guard's own message instead of
+// looking like an unexplained outcome-unknown failure.
+const scopeMismatchErrors = new WeakSet();
+function scopeMismatchError() {
+  const error = new Error("existing bundle scope mismatch");
+  scopeMismatchErrors.add(error);
+  return error;
+}
 // Only a genuine transaction onabort produces this typed outcome. It
 // extends the outcome-unknown error so existing callers that conservatively
 // check instanceof keep their contract, while the save/acceptance gates can
@@ -50,6 +97,7 @@ class OfflineVectorDeviceFontIdbAbortError
   constructor(cause) {
     super("commit", cause);
     this.name = "OfflineVectorDeviceFontIdbAbortError";
+    if (scopeMismatchErrors.has(cause)) this.message = cause.message;
   }
 }
 
@@ -102,9 +150,13 @@ function ownBytes(value, remaining) {
   }
   return copy;
 }
-function metaSnapshot(value) {
+const META_KEYS = ["profileId", "savedAt", "resourceCount", "totalBytes"];
+const STORAGE_ONLY_META_KEYS = ["profileId", "scope", "savedAt",
+  "resourceCount", "totalBytes", "planDigest", "entriesDigest",
+  "iconReferenceCoverageVerified", "renderingVerified"];
+function metaSnapshot(value, storageOnly = false) {
   const meta = readPlainRecord(value,
-    ["profileId", "savedAt", "resourceCount", "totalBytes"]);
+    storageOnly ? STORAGE_ONLY_META_KEYS : META_KEYS);
   if (!meta || meta.profileId !== DEVICE_FONT_PROFILE_ID ||
       parseOfflineMapTimestamp(meta.savedAt, 8640000000000000) === null ||
       !Number.isSafeInteger(meta.resourceCount) ||
@@ -112,10 +164,69 @@ function metaSnapshot(value) {
       meta.resourceCount > LIMITS.maxEntries ||
       !Number.isSafeInteger(meta.totalBytes) ||
       meta.totalBytes < 1 ||
-      meta.totalBytes > LIMITS.maxTotalBytes) {
+      meta.totalBytes > LIMITS.maxTotalBytes ||
+      (storageOnly &&
+        (meta.scope !== OFFLINE_VECTOR_STORAGE_ONLY_SCOPE ||
+          // Type first: a digest must be a string, never an
+          // array/object the regex would coerce into one.
+          typeof meta.planDigest !== "string" ||
+          !/^[a-f0-9]{64}$/.test(meta.planDigest) ||
+          typeof meta.entriesDigest !== "string" ||
+          !/^[a-f0-9]{64}$/.test(meta.entriesDigest) ||
+          meta.iconReferenceCoverageVerified !== false ||
+          meta.renderingVerified !== false))) {
     throw new TypeError("invalid device-font meta");
   }
   return Object.freeze({ ...meta });
+}
+// May this adapter replace/delete the existing meta? An empty
+// meta store is always fine (including orphan resources with
+// no meta). Otherwise the meta state must be unambiguous --
+// exactly one record, present under the current key -- and
+// its declared scope must match the adapter: storage-only
+// requires an own data scope of exactly "storage-only-v1"
+// (an accessor scope is never read and never matches), while
+// strict refuses any own scope property, accessor included.
+// A scope-matching but otherwise corrupted meta stays
+// replaceable/deletable, so same-scope recovery is preserved.
+function existingMetaScopeAllowed(storedMeta, metaCount, storageOnly) {
+  if (metaCount !== 0 && metaCount !== 1) return false;
+  if ((metaCount === 0) !== (storedMeta === undefined)) return false;
+  if (metaCount === 0) return true;
+  try {
+    if (!storedMeta ||
+        (typeof storedMeta !== "object" &&
+          typeof storedMeta !== "function")) {
+      // A primitive meta declares no scope: strict may
+      // overwrite it as corrupted, storage-only cannot prove
+      // it is its own and must refuse.
+      return !storageOnly;
+    }
+    const scope = Object.getOwnPropertyDescriptor(storedMeta, "scope");
+    if (storageOnly) {
+      return scope !== undefined && Object.hasOwn(scope, "value") &&
+        scope.value === OFFLINE_VECTOR_STORAGE_ONLY_SCOPE;
+    }
+    return scope === undefined;
+  } catch {
+    return false;
+  }
+}
+// Read the existing meta and run `proceed` only when the scope
+// guard allows replacing it. Chained through request callbacks
+// inside the caller's transaction (never an await, which would
+// let the transaction go inactive), and always before any
+// clear/put, so a mismatch aborts with the bundle untouched.
+function guardExistingMeta({ meta, request }, storageOnly, proceed) {
+  request(() => meta.count(), metaCount => {
+    request(() => meta.get(OFFLINE_VECTOR_DEVICE_FONT_IDB.metaKey),
+      storedMeta => {
+        if (!existingMetaScopeAllowed(storedMeta, metaCount, storageOnly)) {
+          throw scopeMismatchError();
+        }
+        proceed();
+      });
+  });
 }
 // An error event can bubble from a request before the final abort. Treat
 // complete/abort as the only terminal events; one promise owns the outcome.
@@ -177,12 +288,28 @@ function runTransaction(database, mode, start, commitStore = null) {
  * factory. Nothing is opened until the first operation.
  */
 export function createOfflineVectorDeviceFontIndexedDbStore(
-  { indexedDB, databaseName = OFFLINE_VECTOR_DEVICE_FONT_IDB.databaseName } = {},
+  { indexedDB, databaseName, scope } = {},
 ) {
+  const storageOnly = scope === OFFLINE_VECTOR_STORAGE_ONLY_SCOPE;
+  if (scope !== undefined && !storageOnly) {
+    throw new TypeError("unknown storage scope");
+  }
+  const config = storageOnly
+    ? OFFLINE_VECTOR_DEVICE_FONT_STORAGE_ONLY_IDB
+    : OFFLINE_VECTOR_DEVICE_FONT_IDB;
+  const name = databaseName ?? config.databaseName;
+  // The storage-only database name is reserved. A storage-only
+  // adapter may open only that exact name -- a custom name
+  // could point it at a strict bundle's database -- and a
+  // strict adapter refuses the reserved name while keeping
+  // its default or a custom name. Refused before opening.
+  const reservedName =
+    OFFLINE_VECTOR_DEVICE_FONT_STORAGE_ONLY_IDB.databaseName;
   if (!indexedDB || typeof indexedDB !== "object" ||
       typeof indexedDB.open !== "function" ||
-      typeof databaseName !== "string" || databaseName.length < 1 ||
-      databaseName.length > 128) {
+      typeof name !== "string" || name.length < 1 ||
+      name.length > 128 ||
+      (storageOnly ? name !== reservedName : name === reservedName)) {
     throw new TypeError("explicit IndexedDB factory required");
   }
   const staged = new Map();
@@ -191,7 +318,7 @@ export function createOfflineVectorDeviceFontIndexedDbStore(
   function openDatabase() {
     return new Promise((resolve, reject) => {
       const request = indexedDB.open(
-        databaseName, OFFLINE_VECTOR_DEVICE_FONT_IDB.version);
+        name, config.version);
       let blocked = false;
       request.onupgradeneeded = () => {
         if (blocked) {
@@ -258,7 +385,7 @@ export function createOfflineVectorDeviceFontIndexedDbStore(
       stagedBytes += copy.length;
     },
     async commit(meta) {
-      const snapshot = metaSnapshot(meta);
+      const snapshot = metaSnapshot(meta, storageOnly);
       if (staged.size !== snapshot.resourceCount ||
           stagedBytes !== snapshot.totalBytes) {
         throw new Error("staged count or total mismatch");
@@ -266,14 +393,21 @@ export function createOfflineVectorDeviceFontIndexedDbStore(
       const rows = [...staged.entries()];
       try {
         await operation(database => runTransaction(database, "readwrite",
-          ({ meta, resources, request }) => {
-            request(() => resources.clear());
-            for (const [key, row] of rows) {
-              request(() => resources.put(
-                { kind: row.kind, id: row.id, bytes: row.bytes }, key));
-            }
-            request(() => meta.put({ ...snapshot },
-              OFFLINE_VECTOR_DEVICE_FONT_IDB.metaKey));
+          context => {
+            const { meta, resources, request } = context;
+            // Scope guard first, in this same transaction:
+            // nothing is cleared until the existing meta is
+            // known to belong to this adapter's scope (or the
+            // meta store is empty).
+            guardExistingMeta(context, storageOnly, () => {
+              request(() => resources.clear());
+              for (const [key, row] of rows) {
+                request(() => resources.put(
+                  { kind: row.kind, id: row.id, bytes: row.bytes }, key));
+              }
+              request(() => meta.put({ ...snapshot },
+                OFFLINE_VECTOR_DEVICE_FONT_IDB.metaKey));
+            });
           }, adapter));
       } catch (error) {
         // A genuine onabort rollback is acknowledged, so the staging
@@ -300,7 +434,7 @@ export function createOfflineVectorDeviceFontIndexedDbStore(
                   throw new Error("saved bundle state unknown");
                 }
                 const snapshot = storedMeta === undefined
-                  ? null : metaSnapshot(storedMeta);
+                  ? null : metaSnapshot(storedMeta, storageOnly);
                 request(() => resources.count(), count => {
                   if (!snapshot && count === 0) {
                     finish(null);
@@ -346,9 +480,14 @@ export function createOfflineVectorDeviceFontIndexedDbStore(
     },
     async deleteSaved() {
       await operation(database => runTransaction(database, "readwrite",
-        ({ meta, resources, request }) => {
-          request(() => meta.clear());
-          request(() => resources.clear());
+        context => {
+          const { meta, resources, request } = context;
+          // Same scope guard as commit, before any clear: a
+          // cross-scope bundle is never deleted by this adapter.
+          guardExistingMeta(context, storageOnly, () => {
+            request(() => meta.clear());
+            request(() => resources.clear());
+          });
         }));
       clearStaged();
     },

@@ -160,17 +160,19 @@ async function sha256Hex(bytes) {
 // differently escaped spellings). Walk the complete JSON grammar with
 // bounded depth/value count before parsing; decode each string key using
 // the native JSON parser, not a regex approximation of escapes.
-export function parseOfflineVectorFixtureJson(bytes) {
+export function parseOfflineVectorFixtureJsonDetailed(bytes) {
   try {
     const typed = Object.getPrototypeOf(Uint8Array.prototype);
     const name = Object.getOwnPropertyDescriptor(typed, Symbol.toStringTag).get;
     const length = Object.getOwnPropertyDescriptor(typed, "byteLength").get;
     const buffer = Object.getOwnPropertyDescriptor(typed, "buffer").get;
     const abLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "byteLength").get;
-    if (name.call(bytes) !== "Uint8Array") return null;
+    if (name.call(bytes) !== "Uint8Array")
+      return { value: null, error: "syntax" };
     abLength.call(buffer.call(bytes));
     const size = length.call(bytes);
-    if (size < 1 || size > MAX_STYLE_BYTES) return null;
+    if (size < 1 || size > MAX_STYLE_BYTES)
+      return { value: null, error: "syntax" };
     const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     let at = 0, nodes = 0;
     const whitespace = () => {
@@ -198,7 +200,11 @@ export function parseOfflineVectorFixtureJson(bytes) {
         if (text[at] === "}") { at++; return; }
         while (true) {
           const key = string();
-          if (keys.has(key)) throw Error();
+          if (keys.has(key)) {
+            const duplicate = new Error("duplicate JSON object key");
+            duplicate.duplicateJsonKey = true;
+            throw duplicate;
+          }
           keys.add(key);
           require(":"); value(depth + 1); whitespace();
           if (text[at] === "}") { at++; return; }
@@ -224,11 +230,17 @@ export function parseOfflineVectorFixtureJson(bytes) {
       at = number.lastIndex;
     }
     value(0); whitespace();
-    if (at !== text.length) return null;
-    return JSON.parse(text);
-  } catch {
-    return null;
+    if (at !== text.length) return { value: null, error: "syntax" };
+    return { value: JSON.parse(text), error: null };
+  } catch (error) {
+    return { value: null,
+      error: error?.duplicateJsonKey ? "duplicate" : "syntax" };
   }
+}
+
+export function parseOfflineVectorFixtureJson(bytes) {
+  const parsed = parseOfflineVectorFixtureJsonDetailed(bytes);
+  return parsed.error ? null : parsed.value;
 }
 
 // The provider style observed 2026-12-30 also carries a shaded-relief

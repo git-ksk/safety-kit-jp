@@ -1,8 +1,5 @@
-/** Acquire/save/readback acceptance; not shipped. The synthetic
- * route is the default. The real acceptance route (owner-approved
- * 2026-12-30/31) additionally requires the device-font profile,
- * the trusted HTTPS browser IndexedDB route and platform fetch
- * (origin-only referrer and CORS, no custom User-Agent); it never enables publication. The same
+/** Acquire/save/readback acceptance; not shipped. Only the
+ * synthetic route exists here; it never enables publication. The same
  * canonical confirmation plan and an exclusive session are held through
  * all awaits. With an explicitly injected IndexedDB factory (device-font
  * profile only) the save goes through the real IndexedDB adapter and the
@@ -11,9 +8,19 @@
  * is not a cross-tab lock and proves no browser durability. Real
  * rendering or publication is not authorized here. Evidence
  * deliberately omits location/raw identifiers.
+ *
+ * Real-provider acceptance is NOT part of this generic API (Issue
+ * #440, F2): no caller-supplied callback, session object, or flag
+ * here can create real-communication or real-save authority, and
+ * `realAcceptance: true` is refused before any request or storage
+ * access. The non-distributed QA runner
+ * (packages/pwa/qa/offline-map-real-acceptance.mjs) owns the
+ * external CDP observation; it prepares an unconfirmed candidate
+ * through the acquire stage and only after its own ledger
+ * confirmComplete() succeeds for the same run/plan/generation/
+ * response set does runner-internal code invoke the existing
+ * device-font save and separate-adapter read-back.
  */
-import { captureBrowserTransport, validateRealPreflight }
-  from "./offline-map-vector-real-policy.mjs";
 import { describeOfflineVectorSaveConfirmation } from "./offline-map-vector-confirm.mjs";
 import { acquireOfflineVectorBundle } from "./offline-map-vector-acquire.mjs";
 import { saveOfflineVectorBundle, verifyOfflineVectorStoredBundle,
@@ -35,18 +42,6 @@ import { consumeOfflineVectorDeviceFontStoredBundle }
 import { acquireOfflineVectorAdapter, releaseOfflineVectorAdapter }
   from "./offline-map-vector-adapter-lease.mjs";
 
-// Only this module creates authority, after confirmation, preflight
-// and factory lease. The lower-level functions may consume once in order;
-// no public API can mint or replay this object. This is an API-misuse
-// boundary, not isolation against code controlling the browser realm.
-const realRuns = new WeakMap();
-export function consumeOfflineVectorRealPhase(token, phase, planKey, estimatedBytes) {
-  const run = realRuns.get(token);
-  if (!run || run.phase !== phase || run.planKey !== planKey ||
-      run.estimatedBytes !== estimatedBytes) return null;
-  run.phase = phase === "acquire" ? "fetch" : "consumed";
-  return run.browser;
-}
 function evidenceOf(plan, acquired, confirmed = null, profileId = null, acquisitionTimeoutMs = null) {
   return Object.freeze({ radiusMeters: plan.radiusMeters, minZoom: plan.minZoom,
     maxZoom: plan.maxZoom, tileCount: plan.tileCount, resourceCount: acquired.entries.length,
@@ -59,10 +54,10 @@ function evidenceOf(plan, acquired, confirmed = null, profileId = null, acquisit
     fontstackCount: acquired.fontstacks.length, sourceMaxZoom: acquired.sourceMaxZoom,
     savedAt: confirmed ? confirmed.savedAt : null, profileId,
     realAcceptance: false, // formal, externally witnessed acceptance not asserted
-    realRoute: acquired.realRoute === true,
-    browserCorsAcceptedResponses: acquired.browserCorsAcceptedResponses ?? 0,
-    corsWildcardObservedResponses: acquired.corsWildcardObservedResponses ?? 0,
-    corsExactObserved: acquired.corsExactObserved === true,
+    realRoute: false,
+    browserCorsAcceptedResponses: 0,
+    corsWildcardObservedResponses: 0,
+    corsExactObserved: false,
     attribution: LIMITS.attribution });
 }
 function result(fields) {
@@ -98,14 +93,31 @@ export async function acquireAndStoreOfflineVectorBundle(options) {
   const { plan, estimatedBytes, destination, confirmation, fetchImpl,
     store, indexedDB, renderAdapter, savedAt, nowMs, maxTotalBytes,
     syntheticOnly = false, timeoutMs, profileId, realAcceptance = false,
-    operationTimeoutMs, renderTimeoutMs, realPreflight } = options ?? {};
+    operationTimeoutMs, renderTimeoutMs, realPreflight, realWitness,
+    realWitnessSession, storageScope } = options ?? {};
   const gate = describeOfflineVectorSaveConfirmation({ plan, estimatedBytes, destination, confirmation });
   if (!gate.saveCandidate) return result({ reason: gate.reason, stage: "confirmation" });
-  const real = realAcceptance === true;
+  // F2: this generic API cannot mint real authority from caller
+  // input. A real-acceptance flag, a bare always-ok callback, a
+  // hand-made session object, or a preflight record are all refused
+  // here, before any request starts or storage is touched. Only
+  // the non-distributed QA runner's own external observation can
+  // confirm a real save, inside runner-internal code.
   if (realAcceptance !== undefined && typeof realAcceptance !== "boolean")
     return result({ reason: "real-acquisition-unapproved", stage: "confirmation" });
-  if (!real && (syntheticOnly !== true || fetchImpl === globalThis.fetch))
+  if (realAcceptance === true || realWitness !== undefined ||
+      realWitnessSession !== undefined || realPreflight !== undefined)
     return result({ reason: "real-acquisition-unapproved", stage: "confirmation" });
+  if (syntheticOnly !== true || fetchImpl === globalThis.fetch)
+    return result({ reason: "real-acquisition-unapproved", stage: "confirmation" });
+  // The storage-only scope cannot be selected through this
+  // generic API at all (Issue #440 F5): only the trusted QA
+  // runner's internal code, after its external witness
+  // confirmation, connects acquire to the dedicated
+  // storage-only save/read-back. Refuse before any request
+  // starts or storage is touched.
+  if (storageScope !== undefined)
+    return result({ reason: "storage-scope-unapproved", stage: "confirmation" });
   const deviceFont = profileId === DEVICE_FONT_PROFILE_ID;
   if (profileId !== undefined && !deviceFont)
     return result({ reason: "invalid-profile", stage: "confirmation" });
@@ -117,19 +129,6 @@ export async function acquireAndStoreOfflineVectorBundle(options) {
     return result({ reason: "invalid-storage-route", stage: "confirmation" });
   if (renderAdapter !== undefined && !deviceFont)
     return result({ reason: "invalid-render-route", stage: "confirmation" });
-  // Real acceptance must land in real persistent storage in the same
-  // flow: device-font profile, IndexedDB route, platform fetch only.
-  // Anything else is refused before any request or storage access.
-  if (real && (!deviceFont || indexedDB === undefined ||
-      store !== undefined || fetchImpl !== undefined ||
-      syntheticOnly !== false || renderAdapter !== undefined ||
-      renderTimeoutMs !== undefined))
-    return result({ reason: "real-acceptance-requires-device-font-idb",
-      stage: "confirmation" });
-  const browser = real ? captureBrowserTransport(indexedDB) : null;
-  if (real && (!browser || !validateRealPreflight(realPreflight,
-      gate.canonicalPlan, gate.summary, browser.origin, Date.now())))
-    return result({ reason: "real-browser-preflight-unverified", stage: "confirmation" });
   // The caller plan/confirmation may change during any async operation.
   const canonical = gate.canonicalPlan;
   const bound = Object.freeze({ radiusMeters: canonical.radiusMeters, tileCount: canonical.tileCount,
@@ -165,20 +164,11 @@ export async function acquireAndStoreOfflineVectorBundle(options) {
   const profileTag = deviceFont ? DEVICE_FONT_PROFILE_ID : null;
   const unconfirmedEvidence = acquired =>
     evidenceOf(canonical, acquired, null, profileTag, timeoutMs ?? LIMITS.maxTimeoutMs);
-  const token = real ? Object.freeze({}) : null;
-  if (real) realRuns.set(token, { phase: "acquire", browser,
-    planKey: bound.planKey, estimatedBytes: bound.estimatedBytes });
   try {
     const acquired = await acquireOfflineVectorBundle({ plan: canonical, estimatedBytes: bound.estimatedBytes,
       destination: dest, confirmation: bound, maxTotalBytes, timeoutMs, profileId,
-      ...(real ? { realAcceptance: true, realAuthority: token }
-        : { fetchImpl, syntheticOnly: true }) });
-    if (!acquired.acquired) return result({ reason: acquired.reason, stage: acquired.stage,
-      evidence: real && (acquired.preliminaryRequests || acquired.resourceRequests)
-        ? unconfirmedEvidence(acquired) : null });
-    if (real && !acquired.corsExactObserved)
-      return result({ reason: "raw-cors-witness-unavailable", stage: "fetch",
-        evidence: unconfirmedEvidence(acquired) });
+      fetchImpl, syntheticOnly: true });
+    if (!acquired.acquired) return result({ reason: acquired.reason, stage: acquired.stage });
     // Do not echo unvalidated caller-controlled timestamps or location in a
     // failed result. Existing save/readback validates the actual timestamp.
     let saved;
@@ -260,5 +250,5 @@ export async function acquireAndStoreOfflineVectorBundle(options) {
     return result({ stored: true, stage: "offline-render",
       evidence: confirmedEvidence(acquired), inventoryVerified: true,
       offlineConsumed: true });
-  } finally { if (real) realRuns.delete(token); lease.release(); }
+  } finally { lease.release(); }
 }

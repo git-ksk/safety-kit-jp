@@ -4,7 +4,8 @@ import { planOfflineMapTiles } from "../experiments/offline-map/offline-map-plan
 import { describeOfflineVectorSaveConfirmation } from "../experiments/offline-map/offline-map-vector-confirm.mjs";
 import { classifyBrowserCors, validateRealPreflight, expectedRealUrls, captureBrowserTransport }
   from "../experiments/offline-map/offline-map-vector-real-policy.mjs";
-import { consumeOfflineVectorRealPhase } from "../experiments/offline-map/offline-map-vector-acceptance.mjs";
+import * as acceptance from "../experiments/offline-map/offline-map-vector-acceptance.mjs";
+import { existsSync } from "node:fs";
 
 const plan = planOfflineMapTiles({lat: 35.4437, lon: 139.638, radiusMeters: 1000, minZoom: 12, maxZoom: 13});
 const origin = "https://example.invalid";
@@ -49,10 +50,16 @@ test("browser CORS success is not equivalent to visible raw wildcard", () => {
   for (const args of [["cors","https://other.invalid"],["opaque",null],["basic","*"],["cors",""]])
     assert.equal(classifyBrowserCors(...args), "rejected");
 });
-test("Node or fake globals cannot create an integrated run via public consume", () => {
+test("no public factory brands a caller verdict channel (F2)", () => {
   assert.equal(captureBrowserTransport({}), null);
-  for (const token of [undefined, null, {}, Object.freeze({})]) {
-    assert.equal(consumeOfflineVectorRealPhase(token, "acquire", proof.planKey, 1000000), null);
-    assert.equal(consumeOfflineVectorRealPhase(token, "fetch", proof.planKey, 1000000), null);
-  }
+  // The generic API exposes no session factory and no phase-token
+  // consume: caller input alone cannot mint real authority. The
+  // witness module that branded arbitrary verdictChannels is gone;
+  // real confirmation lives only in the non-distributed QA runner.
+  assert.equal("createRealWitnessSession" in acceptance, false);
+  assert.equal("bindRealWitnessSession" in acceptance, false);
+  assert.equal("consumeOfflineVectorRealPhase" in acceptance, false);
+  assert.equal(existsSync(new URL(
+    "../experiments/offline-map/offline-map-vector-real-witness.mjs",
+    import.meta.url)), false);
 });

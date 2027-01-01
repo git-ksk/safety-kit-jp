@@ -82,6 +82,7 @@ export async function consumeOfflineVectorDeviceFontStoredBundle(options) {
     plan, resources, entries, session, nowMs, store, adapter,
     operationTimeoutMs, renderTimeoutMs = 5000,
     expectedPlan: expectedPlanValue, expectedSavedAt,
+    scope, storageScope,
   } = options ?? {};
   if (!adapter || typeof adapter !== "object") {
     throw new TypeError("renderer adapter with renderLocal required");
@@ -93,6 +94,12 @@ export async function consumeOfflineVectorDeviceFontStoredBundle(options) {
   }
   if (!Number.isSafeInteger(renderTimeoutMs) || renderTimeoutMs < 1 ||
       renderTimeoutMs > 30_000) return failure("invalid-render-timeout");
+  // A storage-only bundle is never renderable (Issue #440
+  // F5): naming the scope here is refused before any read,
+  // and the strict read-back below also rejects the
+  // storage-only meta shape, so the adapter is never called.
+  if (scope !== undefined || storageScope !== undefined)
+    return failure("storage-only-not-renderable");
   // Capture the expected canonical plan before the read await so
   // caller mutation cannot move what the renderer would be allowed to use.
   let expectedPlan = null;

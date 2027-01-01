@@ -796,19 +796,30 @@ test("offline vector acceptance: acknowledged abort proof is exact-adapter and s
   assert.equal(consumeOfflineVectorDeviceFontSaveAbort(genuine, actual), false);
 });
 
-test("offline vector acceptance: real route requires device-font IndexedDB", async () => {
-  // Counterexample: real acceptance without the IndexedDB route (or
-  // with an injected transport) is refused before acquisition, so a
-  // real fetch can never land only in a fixture store.
+test("offline vector acceptance: caller input cannot mint real authority (F2)", async () => {
+  // Counterexample: a real-acceptance flag, a bare always-ok
+  // callback, a hand-made session object, or a preflight record
+  // must not create real-communication or real-save authority in
+  // this generic API. Every variant is refused before acquisition,
+  // so no request starts and nothing is saved; only the
+  // non-distributed QA runner confirms/saves after its own
+  // external CDP ledger confirmComplete().
+  const alwaysOk = async () => ({ ok: true, reason: null });
   for (const extra of [
     { realAcceptance: true, profileId: DEVICE_FONT_PROFILE_ID,
       fetchImpl: undefined, syntheticOnly: false },
     { realAcceptance: true, profileId: DEVICE_FONT_PROFILE_ID,
       indexedDB: {}, store: undefined, syntheticOnly: false },
+    { realAcceptance: true, realWitness: alwaysOk },
+    { realAcceptance: true,
+      realWitnessSession: Object.freeze({ verdictChannel: alwaysOk }) },
+    { realWitness: alwaysOk },
+    { realWitnessSession: { ok: true } },
+    { realPreflight: { termsConfirmed: true } },
   ]) {
     const result = await runWith(extra);
     assert.equal(result.stored, false);
-    assert.equal(result.reason, "real-acceptance-requires-device-font-idb");
+    assert.equal(result.reason, "real-acquisition-unapproved");
     assert.equal(result.stage, "confirmation");
     assert.equal(result.evidence, null);
   }
@@ -834,4 +845,16 @@ test("offline vector acceptance: Node global-fetch spoof and fake IndexedDB neve
       assert.equal(opens, 0);
     }
   } finally { globalThis.fetch = original; }
+});
+
+test("offline vector acceptance: storage-only scope cannot be selected", async () => {
+  const calls = [];
+  const result = await runDeviceFont({
+    storageScope: "storage-only-v1",
+    fetchImpl: deviceFontFetch(calls),
+  });
+  assert.equal(result.stored, false);
+  assert.equal(result.reason, "storage-scope-unapproved");
+  assert.equal(result.stage, "confirmation");
+  assert.equal(calls.length, 0);
 });

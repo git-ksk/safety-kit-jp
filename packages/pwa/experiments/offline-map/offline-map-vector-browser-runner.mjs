@@ -109,9 +109,12 @@ export function createBrowserObservationLedger(options) {
 
 function headerValue(headers, name) {
   if (!headers || typeof headers !== "object") return null;
-  for (const [k, v] of Object.entries(headers))
-    if (k.toLowerCase() === name) return typeof v === "string" ? v : null;
-  return null;
+  const matches = Object.entries(headers)
+    .filter(([k]) => k.toLowerCase() === name);
+  // Duplicate spellings or combined values are ambiguous evidence.
+  if (matches.length !== 1) return null;
+  const value = matches[0][1];
+  return typeof value === "string" && !/[\r\n,]/.test(value) ? value : null;
 }
 
 /** Feed one CDP Network response extra-info event into the ledger.
@@ -394,8 +397,9 @@ export function createRunVerdictGate() {
   return Object.freeze({
     wait(runId, seq, kind, { signal = null, timeoutMs = 10000 } = {}) {
       const key = keyOf(runId, seq, kind);
-      if (!isNonEmptyString(runId) || !Number.isInteger(seq) || seq < 1 ||
-          (kind !== "start" && kind !== "response"))
+      if (!isNonEmptyString(runId) || !Number.isInteger(seq) ||
+          (kind === "confirm" ? seq !== 0
+            : seq < 1 || (kind !== "start" && kind !== "response")))
         return Promise.resolve({ ok: false, reason: "invalid-verdict-wait" });
       if (waiters.has(key))
         return Promise.resolve({ ok: false, reason: "duplicate-verdict-wait" });
@@ -434,4 +438,181 @@ export function createRunVerdictGate() {
       return [...waiters.values()].filter(e => e.runId === runId).length;
     },
   });
+}
+
+/** Pre-send Fetch gate for the real acceptance runner (F1). The
+ * runner grants a one-time start permit for an exact expected URL
+ * only after the start verdict; Fetch.requestPaused must consume a
+ * matching permit before Fetch.continueRequest, so an unknown URL,
+ * an excess duplicate, a request without a permit, a dirty provider
+ * request, or any provider request after close is failed before it
+ * is sent and poisons the run. Page-origin traffic is limited to
+ * the document, favicon, and known module GETs. */
+export function createFetchStartGate(options) {
+  const { expectedUrls, expectedCounts, providerOrigin, pageOrigin,
+    moduleNames } = options ?? {};
+  const expected = new Set(expectedUrls ?? []);
+  const counts = new Map([...expected].map(u =>
+    [u, expectedCounts?.[u] ?? 1]));
+  const modules = new Set(moduleNames ?? []);
+  let valid = expected.size > 0 && expected.size === (expectedUrls ?? []).length &&
+    typeof providerOrigin === "string" && typeof pageOrigin === "string" &&
+    [...counts.values()].every(n => Number.isInteger(n) && n >= 1 && n <= 10);
+  let failure = valid ? null : "invalid-fetch-gate-options";
+  let closed = false;
+  const grantedSeqs = new Set();
+  const grantedCounts = new Map();
+  const permits = []; // {seq,url,consumed}
+  let blocked = 0;
+  const fail = reason => { if (!failure) failure = reason; return false; };
+  return Object.freeze({
+    get failure() { return failure; },
+    get closed() { return closed; },
+    grant(seq, url) {
+      if (failure || closed) return false;
+      if (!Number.isInteger(seq) || seq < 1 || grantedSeqs.has(seq) ||
+          !expected.has(url) ||
+          (grantedCounts.get(url) ?? 0) >= counts.get(url))
+        return fail("fetch-start-permit-rejected");
+      grantedSeqs.add(seq);
+      grantedCounts.set(url, (grantedCounts.get(url) ?? 0) + 1);
+      permits.push({ seq, url, consumed: false });
+      return true;
+    },
+    decide(request) {
+      const url = request?.url;
+      const method = request?.method ?? "GET";
+      const headerNames = Object.keys(request?.headers ?? {})
+        .map(name => name.toLowerCase());
+      const deny = reason => {
+        blocked += 1;
+        if (!failure) failure = reason;
+        return Object.freeze({ allow: false, reason: failure });
+      };
+      if (url === "about:blank")
+        return Object.freeze({ allow: true, reason: null });
+      if (typeof url === "string" && url.startsWith(pageOrigin + "/")) {
+        const path = url.slice(pageOrigin.length);
+        const moduleName = path.startsWith("/modules/")
+          ? path.slice("/modules/".length) : null;
+        if (method === "GET" && (path === "/" || path === "/favicon.ico" ||
+            (moduleName && modules.has(moduleName) &&
+              !moduleName.includes("/"))))
+          return Object.freeze({ allow: true, reason: null });
+        return deny("page-request-rejected");
+      }
+      if (typeof url === "string" && url.startsWith(providerOrigin + "/")) {
+        if (closed) return deny("provider-after-close");
+        if (failure) return deny(failure);
+        if (method !== "GET" || headerNames.includes("cookie") ||
+            headerNames.includes("authorization"))
+          return deny("provider-request-rejected");
+        if (!expected.has(url)) return deny("provider-unknown-url");
+        const permit = permits.find(p => !p.consumed && p.url === url);
+        if (!permit) return deny("provider-without-start-permit");
+        permit.consumed = true; // consumed before continueRequest
+        return Object.freeze({ allow: true, reason: null, seq: permit.seq });
+      }
+      return deny("external-request-rejected");
+    },
+    close() { closed = true; },
+    snapshot() {
+      return Object.freeze({ failure, closed, blocked,
+        granted: permits.length,
+        consumed: permits.filter(p => p.consumed).length,
+        outstanding: permits.filter(p => !p.consumed).length });
+    },
+  });
+}
+
+/** Reopen evidence comparison (F3, extended F8). Both sides are
+ * aggregate inventories of the same storage-only save, taken in
+ * different documents: the full meta record (profile, scope,
+ * savedAt, declared resourceCount/totalBytes, plan/entries
+ * digests, icon/rendering unverified), the meta key set, kind
+ * counts, a digest over the sorted row key set, a digest over
+ * every resource byte (key+kind+bytes), a digest over every meta
+ * row, and one key/content digest per resource row. The declared
+ * meta count/bytes are cross-checked against the actual rows on
+ * BOTH sides, so a meta that disagrees with its own rows never
+ * matches, and any missing field is a mismatch. Digests are
+ * compared internally only; callers publish counts/bytes/verdicts,
+ * never digest values. */
+export function reopenEvidenceMatches(expected, actual) {
+  const digest = value => typeof value === "string" &&
+    /^[a-f0-9]{64}$/.test(value);
+  const canonical = value => {
+    if (Array.isArray(value)) return value.map(canonical);
+    if (value && typeof value === "object")
+      return Object.fromEntries(Object.entries(value)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([k, v]) => [k, canonical(v)]));
+    return value;
+  };
+  const same = (a, b) =>
+    JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
+  const sideOk = side => {
+    if (!side || typeof side !== "object" || side.exists !== true)
+      return false;
+    if (side.metaCount !== 1 || !same(side.metaKeys, ["current"]))
+      return false;
+    const meta = side.meta;
+    if (!meta || typeof meta !== "object" || Array.isArray(meta))
+      return false;
+    if (typeof meta.profileId !== "string" || !meta.profileId ||
+        meta.scope !== "storage-only-v1" ||
+        typeof meta.savedAt !== "string" || !meta.savedAt ||
+        !Number.isSafeInteger(meta.resourceCount) ||
+        meta.resourceCount < 1 ||
+        !Number.isSafeInteger(meta.totalBytes) || meta.totalBytes < 1 ||
+        !digest(meta.planDigest) || !digest(meta.entriesDigest) ||
+        meta.iconReferenceCoverageVerified !== false ||
+        meta.renderingVerified !== false)
+      return false;
+    // Flattened inventory fields must be present and agree with
+    // the meta; the actual row count/bytes must agree with the
+    // declared meta count/bytes on this side.
+    if (side.profileId !== meta.profileId ||
+        side.savedAt !== meta.savedAt || side.scope !== meta.scope ||
+        side.iconReferenceCoverageVerified !== false ||
+        side.renderingVerified !== false ||
+        side.resourceCount !== meta.resourceCount ||
+        side.storedBytes !== meta.totalBytes)
+      return false;
+    if (!digest(side.keyDigest) || !digest(side.contentDigest) ||
+        !digest(side.metaDigest))
+      return false;
+    const kinds = side.kinds;
+    if (!kinds || typeof kinds !== "object" || Array.isArray(kinds) ||
+        !Object.values(kinds).every(n =>
+          Number.isSafeInteger(n) && n >= 0) ||
+        Object.values(kinds).reduce((a, n) => a + n, 0) !==
+          side.resourceCount ||
+        (kinds.glyph ?? 0) !== 0)
+      return false;
+    const rows = side.rowDigests;
+    if (!Array.isArray(rows) || rows.length !== side.resourceCount)
+      return false;
+    const keys = rows.map(row => row?.key);
+    if (keys.some(key => typeof key !== "string" || !key) ||
+        new Set(keys).size !== keys.length ||
+        rows.some(row => !digest(row?.digest)))
+      return false;
+    return true;
+  };
+  if (!sideOk(expected) || !sideOk(actual)) return false;
+  // Every meta field (including any field beyond the required
+  // set), every flattened field, kind counts, and every row
+  // key/content digest must be identical across documents.
+  if (!same(expected.meta, actual.meta)) return false;
+  for (const field of ["profileId", "savedAt", "scope", "metaCount",
+    "resourceCount", "storedBytes", "keyDigest", "contentDigest",
+    "metaDigest"])
+    if (expected[field] !== actual[field]) return false;
+  if (!same(expected.metaKeys, actual.metaKeys) ||
+      !same(expected.kinds, actual.kinds))
+    return false;
+  const rows = side => [...side.rowDigests]
+    .sort((a, b) => a.key.localeCompare(b.key));
+  return same(rows(expected), rows(actual));
 }
