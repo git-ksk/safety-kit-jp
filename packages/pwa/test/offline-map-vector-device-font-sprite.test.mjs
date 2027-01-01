@@ -635,6 +635,7 @@ test("storage-only classification: label homogeneity, duplicates, arity", () => 
     ["match", ["get", "c"]],
     ["match", ["get", "c"], [], "arrow", ""],
     ["step", ["zoom"]],
+    ["step", ["zoom"], "arrow"], // no stop/output pair
     ["step", ["zoom"], "arrow", 10],
     ["concat"],
     ["get", "c", "extra"],
@@ -668,6 +669,8 @@ test("storage-only classification: branch and label bounds at 32/33", () => {
   const stepOutputs = count => ["step", ["zoom"], "arrow",
     ...Array.from({ length: count - 1 }, (_, i) => [i + 1, "arrow"])
       .flat()];
+  assert.equal(classifyValue(
+    ["step", ["zoom"], "arrow", 10, "dot"]).classified, true);
   assert.equal(classifyValue(stepOutputs(32)).classified, true);
   rejected = classifyValue(stepOutputs(33));
   assert.equal(rejected.classified, false);

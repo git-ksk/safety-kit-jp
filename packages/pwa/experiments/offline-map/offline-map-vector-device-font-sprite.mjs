@@ -603,7 +603,9 @@ function classifyExpressionItems(items, depth, budget) {
   }
   if (operator === "step") {
     // ["step", ["zoom"], output, stop, output, ...]
-    const zoom = args.length >= 2 && args.length % 2 === 0
+    // At least one stop/output pair is required: the input
+    // and default output alone are not a valid step.
+    const zoom = args.length >= 4 && args.length % 2 === 0
       ? snapshotArray(args[0], 1) : null;
     if (!zoom || zoom.tooLong || zoom.items.length !== 1 ||
         zoom.items[0] !== "zoom") {
