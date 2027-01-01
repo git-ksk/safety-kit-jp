@@ -15,10 +15,16 @@
  * bytes supplied as bounded indexes naming the same icons,
  * with valid non-overlapping rectangles, covering every static
  * icon-image name the prepared style requests. A template or
- * expression icon-image fails closed as unhandled. Only compact
- * ECMAScript JSON.stringify output is accepted in this finite
- * synthetic subset, as in the glyph-profile sprite gate; this
- * is not validation of general provider sprite JSON. The PNG
+ * expression icon-image fails closed as unhandled. Indexes are
+ * parsed as ordinary JSON (whitespace, key order, and equivalent
+ * string escapes are accepted) with duplicate object keys --
+ * including escaped aliases, at the root and inside each icon --
+ * rejected by the shared duplicate-aware parser; the raw bytes
+ * stay the ledger-bound bytes and are never normalized for
+ * digest purposes. A parse/structure failure reports only the
+ * finite classification spriteFailureIndex ("ofm.json" or
+ * "ofm@2x.json") and spriteFailureKind ("syntax", "duplicate",
+ * or "structure"), never index text. The PNG
  * companions are digest-verified by the byte gate but not
  * decoded here. This does not prove any icon renders, that
  * tiles decode, or that Japanese labels render offline with
@@ -35,6 +41,8 @@ import { verifyOfflineVectorDeviceFontBytes }
   from "./offline-map-vector-device-font-bytes.mjs";
 import { DEVICE_FONT_PROFILE_ID, prepareOfflineVectorDeviceFontProfile }
   from "./offline-map-vector-device-font-profile.mjs";
+import { parseOfflineVectorFixtureJsonDetailed }
+  from "./offline-map-vector-localize.mjs";
 
 const ENTRY_KEYS = ["kind", "id", "byteCount", "sha256"];
 const BLOB_KEYS = ["kind", "id", "bytes"];
@@ -56,7 +64,8 @@ function result(fields) {
     profileId: DEVICE_FONT_PROFILE_ID,
     glyphsVerified: false, bundleVerified: false,
     inventoryVerified: false, renderingVerified: false,
-    reason: null, iconCount: null, iconReferenceCount: null,
+    reason: null, spriteFailureIndex: null, spriteFailureKind: null,
+    iconCount: null, iconReferenceCount: null,
     missingIconCount: null, unhandledIconReferenceCount: null,
     sheetWidth: null, sheetHeight: null, totalBytes: null,
     ...fields,
@@ -117,24 +126,31 @@ function validIcon(icon, pixelRatio) {
 // Parse one index copy. Returns { names, sheetWidth, sheetHeight }
 // or { reason } with a finite code.
 function parseIndex(bytes, pixelRatio) {
-  let index;
-  try {
-    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
-      .decode(bytes);
-    index = JSON.parse(text);
-    // JSON.parse alone silently collapses duplicate names; accept
-    // only the finite compact JSON.stringify subset.
-    if (JSON.stringify(index) !== text) {
-      return { reason: "invalid-sprite-json" };
-    }
-  } catch {
-    return { reason: "invalid-sprite-json" };
+  // A leading BOM is not JSON whitespace; the shared parser's
+  // decoder would strip it, so refuse it here as syntax, as the
+  // previous canonical gate did. Everything else is ordinary
+  // JSON grammar: pretty printing, trailing newline, key order,
+  // equivalent escapes, and non-canonical number spellings of
+  // the same values are accepted, while duplicate root/member
+  // keys (escaped aliases included) and malformed UTF-8/JSON
+  // fail closed with a finite syntax/duplicate classification.
+  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    return { reason: "invalid-sprite-json", spriteFailureKind: "syntax" };
   }
-  if (!isPlainObject(index)) return { reason: "invalid-sprite-index" };
+  const parsed = parseOfflineVectorFixtureJsonDetailed(bytes);
+  if (parsed.error) {
+    return { reason: "invalid-sprite-json",
+      spriteFailureKind: parsed.error };
+  }
+  const index = parsed.value;
+  if (!isPlainObject(index)) {
+    return { reason: "invalid-sprite-index", spriteFailureKind: "structure" };
+  }
   const names = Object.keys(index);
   if (names.length < 1 ||
       names.length > OFFLINE_VECTOR_SPRITE_LIMITS.maxIcons) {
-    return { reason: "invalid-sprite-index", iconCount: names.length };
+    return { reason: "invalid-sprite-index", spriteFailureKind: "structure",
+      iconCount: names.length };
   }
   const icons = [];
   let sheetWidth = 0, sheetHeight = 0;
@@ -143,7 +159,8 @@ function parseIndex(bytes, pixelRatio) {
         name.length > OFFLINE_VECTOR_SPRITE_LIMITS.maxIconNameChars ||
         /[\u0000-\u001f\u007f-\u009f]/.test(name) ||
         !validIcon(index[name], pixelRatio)) {
-      return { reason: "invalid-sprite-icon", iconCount: names.length };
+      return { reason: "invalid-sprite-icon", spriteFailureKind: "structure",
+        iconCount: names.length };
     }
     const icon = index[name];
     icons.push(icon);
@@ -155,8 +172,8 @@ function parseIndex(bytes, pixelRatio) {
       const a = icons[i], b = icons[j];
       if (a.x < b.x + b.width && b.x < a.x + a.width &&
           a.y < b.y + b.height && b.y < a.y + a.height) {
-        return { reason: "sprite-icon-overlap", iconCount: names.length,
-          sheetWidth, sheetHeight };
+        return { reason: "sprite-icon-overlap", spriteFailureKind: "structure",
+          iconCount: names.length, sheetWidth, sheetHeight };
       }
     }
   }
@@ -249,6 +266,8 @@ export async function verifyOfflineVectorDeviceFontSprite(
       const index = parseIndex(indexBytes, INDEXES[i].pixelRatio);
       if (index.reason) {
         return result({ ...base, reason: index.reason,
+          spriteFailureIndex: INDEXES[i].id,
+          spriteFailureKind: index.spriteFailureKind ?? "structure",
           iconCount: index.iconCount ?? null,
           sheetWidth: index.sheetWidth ?? null,
           sheetHeight: index.sheetHeight ?? null });
@@ -260,7 +279,8 @@ export async function verifyOfflineVectorDeviceFontSprite(
       sheetWidth: one.sheetWidth, sheetHeight: one.sheetHeight };
     if (one.names.size !== two.names.size ||
         [...one.names].some(name => !two.names.has(name))) {
-      return result({ ...base, ...fields, reason: "sprite-index-mismatch" });
+      return result({ ...base, ...fields, reason: "sprite-index-mismatch",
+        spriteFailureKind: "structure" });
     }
     const references = new Set();
     let unhandled = 0;

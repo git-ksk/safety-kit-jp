@@ -43,12 +43,14 @@
  *
  * It proves on the same local HTTPS/CDP path: a general caller's
  * always-ok callback/session is refused with zero arrivals and the
- * old save unchanged; only the trusted runner's normal case saves;
- * raw ACAO missing/mismatch, Referer mismatch, and an unconfirmed
- * (withheld confirm) run stop without saving; F1 start-permit
- * arrival counts are exact; and the F3 native-IndexedDB reopen
- * inventory (key set + every byte digest) matches after a new
- * document loads.
+ * old save unchanged; only the trusted runner's normal case saves
+ * (with non-canonical sprite-index JSON on both indexes, F4);
+ * raw ACAO missing/mismatch, Referer mismatch, an unconfirmed
+ * (withheld confirm) run, a duplicate-key 2x sprite index, and a
+ * structurally invalid 1x sprite index stop without saving; F1
+ * start-permit arrival counts are exact; and the F3
+ * native-IndexedDB reopen inventory (key set + every byte digest)
+ * matches after a new document loads.
  *
  * Printed evidence is aggregate only (counts, bytes, verdicts); it
  * contains no raw URLs, location input, or resource bodies.
@@ -183,6 +185,7 @@ const pageOrigin = `https://127.0.0.1:${pageServer.address().port}`;
 // --- Local fixture resource origin (synthetic, loopback only) ---
 let resourceOrigin = null;
 let acaoMode = "wildcard"; // wildcard | missing | exact
+let spriteMode = "normal"; // normal | duplicate-2x | invalid-1x
 const fixtureHits = [];
 let resourceServer = null;
 if (local) {
@@ -205,9 +208,30 @@ if (local) {
     attribution: "© OpenMapTiles Data from OpenStreetMap",
     minzoom: 0, maxzoom: 14,
   };
-  const spriteIndex = ratio => encoder.encode(JSON.stringify({
-    park: { width: 24 * ratio, height: 24 * ratio, x: 0, y: 0, pixelRatio: ratio },
-  }));
+  // F4: provider sprite indexes are ordinary JSON, not compact
+  // JSON.stringify output. The 1x index is pretty-printed with a
+  // trailing newline; the 2x index reorders keys, escapes a member
+  // name equivalently, and spells numbers non-canonically.
+  const spriteIndex = ratio => ratio === 1
+    ? encoder.encode(JSON.stringify({
+        park: { width: 24, height: 24, x: 0, y: 0, pixelRatio: 1 },
+      }, null, 2) + "\n")
+    : encoder.encode('{ "par\\u006b" : { "pixelRatio" : 2.0, "y" : 0e0,'
+        + ' "x" : 0, "height" : 48.0, "widt\\u0068" : 48 } }\r\n');
+  const spriteIndexBad = pathname => {
+    if (spriteMode === "duplicate-2x" &&
+        pathname === "/sprites/ofm_f384/ofm@2x.json")
+      return encoder.encode('{"park":{"width":48,"height":48,"x":0,'
+        + '"y":0,"pixelRatio":2},"par\\u006b":{"width":48,"height":48,'
+        + '"x":0,"y":0,"pixelRatio":2}}');
+    if (spriteMode === "invalid-1x" &&
+        pathname === "/sprites/ofm_f384/ofm.json")
+      return encoder.encode(JSON.stringify({
+        park: { width: 24, height: 24, x: 0, y: 0, pixelRatio: 1,
+          unexpected: true },
+      }, null, 2));
+    return null;
+  };
   const payload = (seed, length) =>
     Uint8Array.from({ length }, (_, i) => (seed + i * 31) % 256);
   const fixture = new Map([
@@ -225,7 +249,7 @@ if (local) {
   resourceServer = createServer(tls, (req, res) => {
     const url = new URL(req.url, "https://127.0.0.1");
     fixtureHits.push(url.pathname);
-    const body = fixture.get(url.pathname);
+    const body = spriteIndexBad(url.pathname) ?? fixture.get(url.pathname);
     if (!body) { res.writeHead(404); res.end(); return; }
     const headers = {
       "Content-Type": "application/octet-stream",
@@ -445,6 +469,8 @@ async function pageSetup() {
         localFixture: Boolean(cfg.resourceOrigin),
         browserCorsAcceptedResponses: completed,
         corsWildcardObservedResponses: wildcard,
+        spriteFailureIndex: acquired.spriteFailureIndex ?? null,
+        spriteFailureKind: acquired.spriteFailureKind ?? null,
         corsExactObserved: completed > 0 && wildcard === completed &&
           completed === acquired.preliminaryRequests + acquired.resourceRequests,
         attribution: fetchMod.OFFLINE_VECTOR_FETCH_LIMITS.attribution,
@@ -867,6 +893,20 @@ try {
           snapshotUnchanged: sameSnapshot(saved, await snapshot()) });
       } finally { acaoMode = "wildcard"; }
     }
+    // F4 negatives: one bad sprite index (duplicate keys on 2x,
+    // invalid structure on 1x) is refused after the full fetch,
+    // before any save, with the old save unchanged.
+    for (const [name, mode] of [
+      ["sprite-duplicate-2x", "duplicate-2x"],
+      ["sprite-invalid-1x", "invalid-1x"],
+    ]) {
+      spriteMode = mode;
+      try {
+        const run = await runTrusted({ runId: `local-${name}` });
+        scenarios.push({ name, ...summarize(run),
+          snapshotUnchanged: sameSnapshot(saved, await snapshot()) });
+      } finally { spriteMode = "normal"; }
+    }
   } else {
     normal = await runTrusted({ runId: "real-440" });
   }
@@ -881,6 +921,8 @@ try {
       expectedCount: run.evidence.expectedCount,
       corsWildcardObservedResponses:
         run.out.evidence?.corsWildcardObservedResponses ?? null,
+      spriteFailureIndex: run.out.evidence?.spriteFailureIndex ?? null,
+      spriteFailureKind: run.out.evidence?.spriteFailureKind ?? null,
     };
   }
 
@@ -952,6 +994,24 @@ try {
     assert.equal(byName.unconfirmed.arrivals, total);
     assert.equal(byName.unconfirmed.snapshotUnchanged, true,
       "unconfirmed changed the old save");
+    for (const [name, reason, indexId, kind] of [
+      ["sprite-duplicate-2x", "invalid-sprite-json", "ofm@2x.json",
+        "duplicate"],
+      ["sprite-invalid-1x", "invalid-sprite-icon", "ofm.json",
+        "structure"],
+    ]) {
+      assert.equal(byName[name].stored, false, `${name} saved`);
+      assert.equal(byName[name].stage, "verify", `${name} stage`);
+      assert.equal(byName[name].reason, reason, `${name} reason`);
+      assert.equal(byName[name].spriteFailureIndex, indexId,
+        `${name} failure index`);
+      assert.equal(byName[name].spriteFailureKind, kind,
+        `${name} failure kind`);
+      assert.equal(byName[name].arrivals, total,
+        `${name} did not fetch the full set before refusing`);
+      assert.equal(byName[name].snapshotUnchanged, true,
+        `${name} changed the old save`);
+    }
     assert.equal(reopenVerified, true, "reopen inventory mismatch");
     console.log(JSON.stringify({
       localFixture: true, startedAt, finishedAt: new Date().toISOString(),

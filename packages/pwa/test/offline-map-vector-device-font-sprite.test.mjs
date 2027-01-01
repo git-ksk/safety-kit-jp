@@ -43,6 +43,9 @@ const index2x = {
   dot: { width: 16, height: 16, x: 40, y: 0, pixelRatio: 2, sdf: true },
 };
 
+const rawBytes = value => value instanceof Uint8Array ? value
+  : typeof value === "string" ? encoder.encode(value) : encode(value);
+
 function fixture({ iconImage = "shield", one = index1x, two = index2x } = {}) {
   const style = styleBytes(iconImage);
   const built = buildOfflineVectorDeviceFontResourceList({
@@ -59,8 +62,8 @@ function fixture({ iconImage = "shield", one = index1x, two = index2x } = {}) {
   const blobs = built.resources.map(resource => {
     let bytes;
     if (resource.kind === "style") bytes = style;
-    else if (resource.id === "ofm.json") bytes = encode(one);
-    else if (resource.id === "ofm@2x.json") bytes = encode(two);
+    else if (resource.id === "ofm.json") bytes = rawBytes(one);
+    else if (resource.id === "ofm@2x.json") bytes = rawBytes(two);
     else bytes = encoder.encode(`synthetic-${resource.kind}-${resource.id}`);
     return { kind: resource.kind, id: resource.id, bytes };
   });
@@ -198,4 +201,78 @@ test("device-font sprite: tampered bytes and a foreign style never reach success
   assertUnverified(await verifyOfflineVectorDeviceFontSprite(
     plan, resources, entries, session, withGlyph, style),
     "bytes-incomplete");
+});
+
+test("device-font sprite: non-canonical provider JSON is accepted on both indexes", async () => {
+  // F4: real provider indexes need not be compact JSON.stringify
+  // output. Pretty printing, a trailing newline, key order,
+  // equivalent escapes, and non-canonical number spellings of the
+  // same values must verify on either index (the other stays
+  // compact), with the ledger bound to the raw supplied bytes.
+  const pretty1x = JSON.stringify(index1x, null, 2) + "\n";
+  const escaped2x = '{ "dot" : { "sdf" : true, "pixelRatio" : 2.0,'
+    + ' "y" : 0e0, "x" : 40, "height" : 16.0, "widt\\u0068" : 16 },'
+    + ' "shiel\\u0064" : { "pixelRatio" : 2, "y" : 0, "x" : 0,'
+    + ' "height" : 40, "width" : 40 } }\r\n';
+  const pretty2x = "\t" + JSON.stringify(index2x, null, 4) + "\n\n";
+  const escaped1x = '{"shiel\\u0064":{"width":20.0,"height":2e1,'
+    + '"x":0,"y":0,"pixelRatio":1},"dot":{"width":8,"height":8,'
+    + '"x":20,"y":0,"pixelRatio":1.0,"sdf":true}}';
+  for (const fixtureInput of [
+    { one: pretty1x, two: escaped2x },
+    { one: escaped1x, two: pretty2x },
+  ]) {
+    const { resources, blobs, entries, session, style } =
+      fixture(fixtureInput);
+    const result = await verifyOfflineVectorDeviceFontSprite(
+      plan, resources, entries, session, blobs, style);
+    assert.equal(result.spriteVerified, true, result.reason);
+    assert.equal(result.iconCount, 2);
+    assert.equal(result.spriteFailureIndex, null);
+    assert.equal(result.spriteFailureKind, null);
+  }
+});
+
+test("device-font sprite: duplicate, syntax, and structure failures are classified per index", async () => {
+  const icon1x = JSON.stringify(index1x.shield);
+  const icon2x = JSON.stringify(index2x.shield);
+  const cases = [
+    // Duplicate root/member keys, including escaped aliases.
+    ["ofm.json", { one: `{"shield":${icon1x},"shield":${icon1x}}` },
+      "invalid-sprite-json", "duplicate"],
+    ["ofm.json", { one: '{"shield":{"width":1,"width":20,"height":20,'
+      + '"x":0,"y":0,"pixelRatio":1}}' },
+      "invalid-sprite-json", "duplicate"],
+    ["ofm@2x.json", { two: `{"shield":${icon2x},"shiel\\u0064":${icon2x}}` },
+      "invalid-sprite-json", "duplicate"],
+    ["ofm@2x.json", { two: '{"shield":{"width":40,"widt\\u0068":40,'
+      + '"height":40,"x":0,"y":0,"pixelRatio":2}}' },
+      "invalid-sprite-json", "duplicate"],
+    // Malformed JSON, a BOM, and malformed UTF-8 are syntax.
+    ["ofm.json", { one: '{"shield":' },
+      "invalid-sprite-json", "syntax"],
+    ["ofm@2x.json", { two: "\ufeff" + JSON.stringify(index2x) },
+      "invalid-sprite-json", "syntax"],
+    ["ofm.json", { one: Uint8Array.from([0x7b, 0xff, 0x7d]) },
+      "invalid-sprite-json", "syntax"],
+    // Shape violations stay structure failures on that index.
+    ["ofm.json", { one: { shield: { ...index1x.shield, extra: 1 },
+        dot: index1x.dot } },
+      "invalid-sprite-icon", "structure"],
+    ["ofm@2x.json", { two: { shield: { ...index2x.shield, pixelRatio: 1 },
+        dot: index2x.dot } },
+      "invalid-sprite-icon", "structure"],
+    ["ofm@2x.json", { two: "[1,2]" },
+      "invalid-sprite-index", "structure"],
+  ];
+  for (const [indexId, fixtureInput, reason, kind] of cases) {
+    const { resources, blobs, entries, session, style } =
+      fixture(fixtureInput);
+    const result = await verifyOfflineVectorDeviceFontSprite(
+      plan, resources, entries, session, blobs, style);
+    assertUnverified(result, reason);
+    assert.equal(result.bytesVerified, true, indexId);
+    assert.equal(result.spriteFailureIndex, indexId);
+    assert.equal(result.spriteFailureKind, kind);
+  }
 });

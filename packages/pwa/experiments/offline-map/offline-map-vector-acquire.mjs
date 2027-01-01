@@ -38,7 +38,8 @@ function result(fields) {
     bundleVerified: false, totalBytes: null, attribution: LIMITS.attribution,
     realAcceptance: false, realRoute: false, browserCorsAcceptedResponses: 0,
     corsWildcardObservedResponses: 0, corsExactObserved: false,
-    profileId: null, spriteVerified: false, resources: Object.freeze([]),
+    profileId: null, spriteVerified: false, spriteFailureIndex: null,
+    spriteFailureKind: null, resources: Object.freeze([]),
     inventoryVerified: false, renderingVerified: false, ...fields });
 }
 
@@ -204,7 +205,10 @@ export async function acquireOfflineVectorBundle(options) {
       return result({ reason: "fetch-timeout", stage: "verify", ...evidence });
     if (!sprite.spriteVerified)
       return result({ reason: sprite.reason ?? "sprite-not-verified",
-        stage: "verify", ...evidence, totalBytes: sprite.totalBytes });
+        stage: "verify", ...evidence, totalBytes: sprite.totalBytes,
+        // Finite classification only; never index text or URLs.
+        spriteFailureIndex: sprite.spriteFailureIndex ?? null,
+        spriteFailureKind: sprite.spriteFailureKind ?? null });
     return result({ acquired: true, stage: "verify", ...evidence,
       entries: fetched.entries, blobs: fetched.blobs, spriteVerified: true,
       resources: list.resources, totalBytes: sprite.totalBytes });
