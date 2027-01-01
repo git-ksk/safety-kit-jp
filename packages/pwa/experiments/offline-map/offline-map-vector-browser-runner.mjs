@@ -525,24 +525,94 @@ export function createFetchStartGate(options) {
   });
 }
 
-/** Reopen evidence comparison (F3). Both sides are aggregate
- * inventories of the same plan/generation save: profile, savedAt,
- * counts, bytes, kind counts, and digests over the sorted key set
- * and over every resource byte (key+kind+bytes). A same-size byte
- * change or a key swap therefore mismatches. Digests are compared
- * internally; callers publish only counts/bytes/verdicts. */
+/** Reopen evidence comparison (F3, extended F8). Both sides are
+ * aggregate inventories of the same storage-only save, taken in
+ * different documents: the full meta record (profile, scope,
+ * savedAt, declared resourceCount/totalBytes, plan/entries
+ * digests, icon/rendering unverified), the meta key set, kind
+ * counts, a digest over the sorted row key set, a digest over
+ * every resource byte (key+kind+bytes), a digest over every meta
+ * row, and one key/content digest per resource row. The declared
+ * meta count/bytes are cross-checked against the actual rows on
+ * BOTH sides, so a meta that disagrees with its own rows never
+ * matches, and any missing field is a mismatch. Digests are
+ * compared internally only; callers publish counts/bytes/verdicts,
+ * never digest values. */
 export function reopenEvidenceMatches(expected, actual) {
-  const fields = ["profileId", "savedAt", "metaCount", "resourceCount",
-    "storedBytes", "keyDigest", "contentDigest"];
-  if (!expected || !actual ||
-      fields.some(f => expected[f] === undefined || expected[f] !== actual[f]))
+  const digest = value => typeof value === "string" &&
+    /^[a-f0-9]{64}$/.test(value);
+  const canonical = value => {
+    if (Array.isArray(value)) return value.map(canonical);
+    if (value && typeof value === "object")
+      return Object.fromEntries(Object.entries(value)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([k, v]) => [k, canonical(v)]));
+    return value;
+  };
+  const same = (a, b) =>
+    JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
+  const sideOk = side => {
+    if (!side || typeof side !== "object" || side.exists !== true)
+      return false;
+    if (side.metaCount !== 1 || !same(side.metaKeys, ["current"]))
+      return false;
+    const meta = side.meta;
+    if (!meta || typeof meta !== "object" || Array.isArray(meta))
+      return false;
+    if (typeof meta.profileId !== "string" || !meta.profileId ||
+        meta.scope !== "storage-only-v1" ||
+        typeof meta.savedAt !== "string" || !meta.savedAt ||
+        !Number.isSafeInteger(meta.resourceCount) ||
+        meta.resourceCount < 1 ||
+        !Number.isSafeInteger(meta.totalBytes) || meta.totalBytes < 1 ||
+        !digest(meta.planDigest) || !digest(meta.entriesDigest) ||
+        meta.iconReferenceCoverageVerified !== false ||
+        meta.renderingVerified !== false)
+      return false;
+    // Flattened inventory fields must be present and agree with
+    // the meta; the actual row count/bytes must agree with the
+    // declared meta count/bytes on this side.
+    if (side.profileId !== meta.profileId ||
+        side.savedAt !== meta.savedAt || side.scope !== meta.scope ||
+        side.iconReferenceCoverageVerified !== false ||
+        side.renderingVerified !== false ||
+        side.resourceCount !== meta.resourceCount ||
+        side.storedBytes !== meta.totalBytes)
+      return false;
+    if (!digest(side.keyDigest) || !digest(side.contentDigest) ||
+        !digest(side.metaDigest))
+      return false;
+    const kinds = side.kinds;
+    if (!kinds || typeof kinds !== "object" || Array.isArray(kinds) ||
+        !Object.values(kinds).every(n =>
+          Number.isSafeInteger(n) && n >= 0) ||
+        Object.values(kinds).reduce((a, n) => a + n, 0) !==
+          side.resourceCount ||
+        (kinds.glyph ?? 0) !== 0)
+      return false;
+    const rows = side.rowDigests;
+    if (!Array.isArray(rows) || rows.length !== side.resourceCount)
+      return false;
+    const keys = rows.map(row => row?.key);
+    if (keys.some(key => typeof key !== "string" || !key) ||
+        new Set(keys).size !== keys.length ||
+        rows.some(row => !digest(row?.digest)))
+      return false;
+    return true;
+  };
+  if (!sideOk(expected) || !sideOk(actual)) return false;
+  // Every meta field (including any field beyond the required
+  // set), every flattened field, kind counts, and every row
+  // key/content digest must be identical across documents.
+  if (!same(expected.meta, actual.meta)) return false;
+  for (const field of ["profileId", "savedAt", "scope", "metaCount",
+    "resourceCount", "storedBytes", "keyDigest", "contentDigest",
+    "metaDigest"])
+    if (expected[field] !== actual[field]) return false;
+  if (!same(expected.metaKeys, actual.metaKeys) ||
+      !same(expected.kinds, actual.kinds))
     return false;
-  if (expected.metaCount !== 1 || expected.resourceCount < 1)
-    return false;
-  const kinds = value => value && typeof value === "object"
-    ? Object.entries(value).sort(([a], [b]) => a.localeCompare(b)) : null;
-  const a = kinds(expected.kinds), b = kinds(actual.kinds);
-  if (!a || !b || JSON.stringify(a) !== JSON.stringify(b)) return false;
-  if ((expected.kinds.glyph ?? 0) !== 0) return false;
-  return true;
+  const rows = side => [...side.rowDigests]
+    .sort((a, b) => a.key.localeCompare(b.key));
+  return same(rows(expected), rows(actual));
 }

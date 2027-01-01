@@ -34,19 +34,27 @@
  * and publication each need their own approval.
  *
  * The separate storage-only verifier (scope "storage-only-v1",
- * Issue #440 F5) shares the ledger/byte/index gates above but
- * classifies every image reference (icon-image plus the four
- * *-pattern paint properties) instead of requiring static
- * icon names only: static names, finite match/step branches,
- * and static patterns must exist in both indexes, while the
- * known dynamic shapes of the fixed upstream Liberty style
- * (match/get, to-string/get, concat with get, step over zoom)
- * are recorded as coverage-unverified. Unknown operators,
- * templates, URL/path-like names, and over-complex expressions
- * fail closed with finite counts only. Storage-only success
- * never sets spriteVerified, bundleVerified,
- * inventoryVerified, iconReferenceCoverageVerified, or
- * renderingVerified; it is not a rendering receipt.
+ * Issue #440 F5/F7) shares the ledger/byte/index gates above
+ * but classifies every image reference (icon-image plus the
+ * four *-pattern paint properties) instead of requiring static
+ * icon names only: static names, finite match/step branch
+ * outputs, static patterns, and finitely determined match
+ * labels must exist in both indexes. A match label is
+ * determined only when a selected (non-fallback) branch output
+ * is the bare ["get", property] reading the same property as
+ * the match selector, so that branch can only produce one of
+ * its string labels. Every remaining known dynamic shape
+ * (other get/to-string/concat/step forms, including a
+ * same-getter fallback) stays coverage-unverified in this
+ * storage-only scope. The classifier reads expressions as
+ * written and never erases or rewrites them, and the known
+ * shapes are not claimed identical to any real provider
+ * style. Unknown operators, templates, URL/path-like names,
+ * and over-complex expressions fail closed with finite counts
+ * only. Storage-only success never sets spriteVerified,
+ * bundleVerified, inventoryVerified,
+ * iconReferenceCoverageVerified, or renderingVerified; it is
+ * not a rendering receipt.
  */
 import { readPlainRecord } from "./offline-map-plan.mjs";
 import { OFFLINE_VECTOR_LIMITS } from "./offline-map-vector-ledger.mjs";
@@ -203,21 +211,78 @@ function parseIndex(bytes, pixelRatio) {
 export const OFFLINE_VECTOR_STORAGE_ONLY_SCOPE = "storage-only-v1";
 
 // Finite image-reference grammar for the storage-only scope.
-// Only the shapes the fixed upstream Liberty style uses are
-// known: a static name, ["get", property], ["to-string",
-// ["get", property]], ["concat", literal-or-get, ...],
-// ["match", ["get", property], label, output, ..., fallback],
-// and ["step", ["zoom"], output, stop, output, ...]. Outputs
-// recurse through the same grammar, so a match/step whose
-// outputs are all static is a finite enumeration whose every
-// candidate must exist in both sprite indexes, while any
-// get-derived output makes the reference dynamic and its
-// coverage unverified. Everything else -- unknown operators,
-// templates, URL/path-like names, wrong arity or types, and
-// expressions past the depth/node/branch/name bounds -- is
-// refused. Property values are never evaluated or guessed.
+// Only these known shapes are accepted: a static name,
+// ["get", property], ["to-string", ["get", property]],
+// ["concat", ...] (below), ["match", ["get", property],
+// label, output, ..., fallback], and ["step", ["zoom"],
+// output, stop, output, ...]. Outputs recurse through the
+// same grammar. A match/step whose outputs are all static or
+// finitely determined (below) is a finite enumeration whose
+// every candidate must exist in both sprite indexes; any
+// remaining get-derived output makes the reference dynamic
+// and its coverage unverified, however many static candidates
+// it also carries. These shapes are a bounded local grammar,
+// not a claim of identity with any real provider style, and
+// classification never erases or rewrites an expression.
+//
+// Determined match labels (F7): when a selected branch output
+// is the bare ["get", property] for the very property the
+// match selector reads, selecting that branch means the
+// property equals one of the branch labels, so the string
+// labels ("" excluded, every other label a valid image name)
+// are required static names, separated from the fallback.
+// A numeric label on such a branch is invalid. A fallback
+// reading the same property is NOT determined (it is selected
+// precisely when no label matched), and neither is a
+// to-string wrapper or a different property. Match labels
+// must be type-homogeneous (all string or all number, across
+// scalar and array labels) and duplicate-free.
+//
+// Dynamic concat literal fragments are confined to the two
+// known forms ["concat", prefix, getLike] with prefix at
+// most maxFragmentChars long and matching
+// /^[A-Za-z][A-Za-z0-9-]*_$/, and ["concat",
+// getLike, "_", getLike], where getLike is a bare get or
+// to-string of a get. Any other dynamic fragment (scheme-,
+// path-, or control-constructible text, a bare word without
+// the trailing underscore, empty/multiple fragments, suffix
+// forms) is refused. An all-string concat is unchanged: its
+// concatenation must be a valid static image name.
+//
+// The exported classifier is a strict untrusted-input
+// boundary, consistent with the module's snapshot discipline
+// elsewhere: the style, each layer, and each layout/paint
+// record must be plain objects whose own properties are all
+// enumerable data descriptors, and the layers array, every
+// expression array, and every match label array must be a
+// dense ordinary array (Array.prototype, ownKeys exactly
+// length + 1, every element an enumerable data descriptor).
+// Accessor, sparse, extra-property, and custom-iterator
+// inputs are rejected from descriptors alone, without
+// invoking any getter or iterator, and each value is read
+// once into a private snapshot that classification then
+// uses, so a flipping accessor cannot make the selector and
+// a branch output disagree. The layers cap, expression
+// length cap, and label cap are enforced from the length
+// descriptor during snapshotting, before any element loop,
+// so no unbounded input is consumed.
+//
+// Bounds are checked before the loops they bound: an
+// expression array longer than 2*maxBranches+1 is refused
+// before it is destructured/copied, match/step output counts
+// and the match label-count upper bound (from label array
+// lengths, without iterating them) are checked against the
+// cumulative branch/label budgets before label, stop, or
+// output loops run. Labels (maxLabels, cumulative across
+// nesting) and branches (cumulative, determined branches
+// included) are each capped at 32 per reference. Everything
+// else -- unknown operators, templates, URL/path-like names,
+// wrong arity or types, and expressions past the
+// depth/node/name bounds -- is refused. Property values are
+// never evaluated or guessed beyond the determined-label
+// identity above.
 const IMAGE_LIMITS = Object.freeze({
-  maxDepth: 5, maxNodes: 64, maxBranches: 32,
+  maxDepth: 5, maxNodes: 64, maxBranches: 32, maxLabels: 32,
   maxConcatParts: 8, maxNameChars: 128, maxFragmentChars: 64,
   maxPropertyChars: 64, maxReferences: 512, maxStaticNames: 1024,
 });
@@ -243,16 +308,113 @@ function validProperty(value) {
     value.length <= IMAGE_LIMITS.maxPropertyChars &&
     /^[A-Za-z0-9][A-Za-z0-9_:\-.]*$/.test(value);
 }
-function isGet(value) {
-  return Array.isArray(value) && value.length === 2 &&
-    value[0] === "get" && validProperty(value[1]);
+// Snapshot a plain record's own properties from their
+// descriptors: every own key must be a string naming an
+// enumerable data property. Returns a null-prototype copy of
+// the values (read once, getters never invoked), or null.
+function snapshotPlainRecord(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return null;
+  const descriptors = Object.getOwnPropertyDescriptors(value);
+  const copy = Object.create(null);
+  for (const key of Reflect.ownKeys(descriptors)) {
+    if (typeof key !== "string") return null;
+    const descriptor = descriptors[key];
+    if (!descriptor.enumerable ||
+        !Object.hasOwn(descriptor, "value")) return null;
+    copy[key] = descriptor.value;
+  }
+  return copy;
+}
+
+// Snapshot a dense ordinary array's elements from their
+// descriptors, enforcing maxLength from the length
+// descriptor before any element is read. Returns { items }
+// (element values read once; nested values are not yet
+// snapshotted), { tooLong: true, length } when the length
+// alone exceeds the cap (elements never inspected), or null
+// for a non-array, a custom prototype (custom iterator
+// included), an accessor/sparse/non-enumerable element, or
+// any extra own property (a custom Symbol.iterator
+// included). No getter or iterator is ever invoked.
+function snapshotArray(value, maxLength) {
+  if (!Array.isArray(value) ||
+      Object.getPrototypeOf(value) !== Array.prototype) return null;
+  const lengthDescriptor =
+    Object.getOwnPropertyDescriptor(value, "length");
+  if (!lengthDescriptor || lengthDescriptor.enumerable ||
+      !Object.hasOwn(lengthDescriptor, "value")) return null;
+  const length = lengthDescriptor.value;
+  if (!Number.isSafeInteger(length) || length < 0) return null;
+  if (length > maxLength) return { tooLong: true, length };
+  if (Reflect.ownKeys(value).length !== length + 1) return null;
+  const items = new Array(length);
+  for (let i = 0; i < length; i += 1) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, String(i));
+    if (!descriptor || !descriptor.enumerable ||
+        !Object.hasOwn(descriptor, "value")) return null;
+    items[i] = descriptor.value;
+  }
+  return { items };
+}
+
+// Snapshot one expression array. An over-long expression is
+// refused from its length descriptor plus the operator
+// descriptor alone, preserving the existing precedence: a
+// non-string operator is invalid, a string operator past
+// the length cap is too complex.
+function snapshotExpressionArray(value) {
+  const snapshot = snapshotArray(value, 2 * IMAGE_LIMITS.maxBranches + 1);
+  if (!snapshot) return { error: "invalid-image-reference" };
+  if (snapshot.tooLong) {
+    const operator = Object.getOwnPropertyDescriptor(value, "0");
+    const name = operator && operator.enumerable &&
+      Object.hasOwn(operator, "value") ? operator.value : null;
+    return { error: typeof name === "string"
+      ? "image-reference-too-complex" : "invalid-image-reference" };
+  }
+  return snapshot;
+}
+
+function isGetItems(items) {
+  return items.length === 2 && items[0] === "get" &&
+    validProperty(items[1]);
+}
+// The property a bare ["get", property] reads, or null when
+// the value is not exactly that shape under snapshot rules.
+function snapshotGetProperty(value) {
+  const snapshot = snapshotArray(value, 2);
+  if (!snapshot || snapshot.tooLong || !isGetItems(snapshot.items)) {
+    return null;
+  }
+  return snapshot.items[1];
+}
+function isGetLike(value) {
+  const snapshot = snapshotArray(value, 2);
+  if (!snapshot || snapshot.tooLong) return false;
+  return isGetItems(snapshot.items) ||
+    (snapshot.items.length === 2 &&
+      snapshot.items[0] === "to-string" &&
+      snapshotGetProperty(snapshot.items[1]) !== null);
+}
+// Pre-loop cumulative branch bound: check only, never counts.
+// classifyOutputs performs the actual counting (once), so a
+// pre-checked match/step is not double-counted there.
+function branchBudgetExceeded(count, budget) {
+  return count > IMAGE_LIMITS.maxBranches ||
+    budget.branches + count > IMAGE_LIMITS.maxBranches;
 }
 
 // Classify one image value. Returns { kind, names } with kind
-// "static" (every candidate enumerated in names), "dynamic"
-// (known shape, names holds the static candidates that must
-// still exist), or { error } with a finite reason code. The
-// shared budget bounds total work per reference.
+// "static" (every candidate enumerated in names, determined
+// match labels included) or "dynamic" (known shape, names
+// holds the static/determined candidates that must still
+// exist while the remaining outputs stay unverified), or
+// { error } with a finite reason code. The shared budget
+// bounds total work per reference.
 function classifyImageValue(value, depth, budget) {
   if (depth > IMAGE_LIMITS.maxDepth) {
     return { error: "image-reference-too-complex" };
@@ -266,18 +428,36 @@ function classifyImageValue(value, depth, budget) {
       ? { kind: "static", names: [value] }
       : { error: "invalid-image-reference" };
   }
-  if (!Array.isArray(value) || value.length < 1 ||
-      typeof value[0] !== "string") {
+  if (!Array.isArray(value)) {
     return { error: "invalid-image-reference" };
   }
-  const [operator, ...args] = value;
+  // Snapshot before classifying: no known shape needs more
+  // than a match/step with maxBranches outputs
+  // (2*maxBranches+1 entries), and the snapshot refuses
+  // accessor/sparse/extra-property/custom-iterator arrays
+  // without invoking anything.
+  const snapshot = snapshotExpressionArray(value);
+  if (snapshot.error) return { error: snapshot.error };
+  return classifyExpressionItems(snapshot.items, depth, budget);
+}
+
+// Classify an already-snapshotted expression array (depth
+// and node budget already counted by the caller). Element
+// values are the single-read snapshot values; nested
+// expressions are snapshotted when reached, exactly once.
+function classifyExpressionItems(items, depth, budget) {
+  if (items.length < 1 || typeof items[0] !== "string") {
+    return { error: "invalid-image-reference" };
+  }
+  const [operator, ...args] = items;
   if (operator === "get") {
-    return isGet(value)
+    return isGetItems(items)
       ? { kind: "dynamic", names: [] }
       : { error: "invalid-image-reference" };
   }
   if (operator === "to-string") {
-    return args.length === 1 && isGet(args[0])
+    return args.length === 1 &&
+        snapshotGetProperty(args[0]) !== null
       ? { kind: "dynamic", names: [] }
       : { error: "invalid-image-reference" };
   }
@@ -285,66 +465,155 @@ function classifyImageValue(value, depth, budget) {
     if (args.length < 1 || args.length > IMAGE_LIMITS.maxConcatParts) {
       return { error: "invalid-image-reference" };
     }
-    let dynamic = false;
-    let literal = "";
-    for (const part of args) {
-      if (typeof part === "string") {
+    if (args.every(part => typeof part === "string")) {
+      // All-string concat is unchanged: a static name, checked
+      // as a whole, however it was fragmented.
+      let literal = "";
+      for (const part of args) {
         if (!validFragment(part)) {
           return { error: "invalid-image-reference" };
         }
         literal += part;
-      } else if (isGet(part) ||
-          (Array.isArray(part) && part.length === 2 &&
-            part[0] === "to-string" && isGet(part[1]))) {
-        dynamic = true;
-      } else {
-        return { error: "invalid-image-reference" };
+        if (++budget.nodes > IMAGE_LIMITS.maxNodes) {
+          return { error: "image-reference-too-complex" };
+        }
       }
-      if (++budget.nodes > IMAGE_LIMITS.maxNodes) {
-        return { error: "image-reference-too-complex" };
-      }
+      return validImageName(literal)
+        ? { kind: "static", names: [literal] }
+        : { error: "invalid-image-reference" };
     }
-    if (dynamic) return { kind: "dynamic", names: [] };
-    return validImageName(literal)
-      ? { kind: "static", names: [literal] }
-      : { error: "invalid-image-reference" };
+    // Dynamic concat: only the two known literal-fragment
+    // forms. Every other fragment that could construct a
+    // scheme, path, or control sequence -- or any empty,
+    // multiple, or suffix fragment -- is refused outright.
+    const knownForm =
+      (args.length === 2 && typeof args[0] === "string" &&
+        args[0].length <= IMAGE_LIMITS.maxFragmentChars &&
+        /^[A-Za-z][A-Za-z0-9-]*_$/.test(args[0]) &&
+        isGetLike(args[1])) ||
+      (args.length === 3 && isGetLike(args[0]) &&
+        args[1] === "_" && isGetLike(args[2]));
+    if (!knownForm) return { error: "invalid-image-reference" };
+    budget.nodes += args.length;
+    if (budget.nodes > IMAGE_LIMITS.maxNodes) {
+      return { error: "image-reference-too-complex" };
+    }
+    return { kind: "dynamic", names: [] };
   }
   if (operator === "match") {
     // ["match", input, label, output, ..., fallback]
-    if (args.length < 4 || args.length % 2 !== 0 || !isGet(args[0])) {
+    if (args.length < 4 || args.length % 2 !== 0) {
       return { error: "invalid-image-reference" };
     }
-    const labels = new Set();
-    const outputs = [];
+    const selectorProperty = snapshotGetProperty(args[0]);
+    if (selectorProperty === null) {
+      return { error: "invalid-image-reference" };
+    }
+    // Pre-loop bounds: the output count (selected branches
+    // plus fallback) against the cumulative branch budget,
+    // then each label array snapshotted under the label cap
+    // (length enforced before any element read) and the
+    // label total against the cumulative label budget,
+    // before any label value is validated.
+    if (branchBudgetExceeded(args.length / 2, budget)) {
+      return { error: "image-reference-too-complex" };
+    }
+    let labelCount = 0;
+    const labelValues = [];
     for (let i = 1; i < args.length - 1; i += 2) {
-      const label = args[i];
-      const values = Array.isArray(label) ? label : [label];
-      if (values.length < 1 || values.length > IMAGE_LIMITS.maxBranches) {
+      let values;
+      if (Array.isArray(args[i])) {
+        const snapshot = snapshotArray(args[i], IMAGE_LIMITS.maxLabels);
+        if (!snapshot) return { error: "invalid-image-reference" };
+        if (snapshot.tooLong) {
+          return { error: "image-reference-too-complex" };
+        }
+        values = snapshot.items;
+      } else {
+        values = [args[i]];
+      }
+      labelValues.push(values);
+      labelCount += values.length;
+      if (labelCount > IMAGE_LIMITS.maxLabels ||
+          budget.labels + labelCount > IMAGE_LIMITS.maxLabels) {
+        return { error: "image-reference-too-complex" };
+      }
+    }
+    budget.labels += labelCount;
+    // Label validation (bounded by the pre-check above):
+    // type homogeneity and duplicates across every branch,
+    // scalar and array labels alike.
+    const labels = new Set();
+    let labelType = null;
+    const entries = [];
+    for (let i = 1; i < args.length - 1; i += 2) {
+      const output = args[i + 1];
+      const values = labelValues[(i - 1) / 2];
+      if (values.length < 1) {
         return { error: "invalid-image-reference" };
       }
+      // Snapshot an array output once, here, so the
+      // determined check and the later classification read
+      // the same values; a snapshot failure is deferred to
+      // the output's turn in classifyOutputs, after label
+      // validation, as before.
+      const outputEntry = Array.isArray(output)
+        ? snapshotExpressionArray(output) : { value: output };
+      // Determined only for a selected branch whose output is
+      // the bare getter of the selector property itself.
+      const determined = Boolean(outputEntry.items) &&
+        isGetItems(outputEntry.items) &&
+        outputEntry.items[1] === selectorProperty;
+      const determinedNames = [];
       for (const item of values) {
         if ((typeof item !== "string" && typeof item !== "number") ||
             (typeof item === "string" && !validFragment(item)) ||
             (typeof item === "number" && !Number.isFinite(item))) {
           return { error: "invalid-image-reference" };
         }
+        if (labelType === null) labelType = typeof item;
+        else if (typeof item !== labelType) {
+          return { error: "invalid-image-reference" };
+        }
         const key = typeof item + ":" + item;
         if (labels.has(key)) return { error: "invalid-image-reference" };
         labels.add(key);
+        if (determined) {
+          // The branch can only produce one of its labels, so
+          // each must be a usable image name; "" names no
+          // image and is excluded, a numeric label can never
+          // be one and invalidates the reference.
+          if (typeof item !== "string") {
+            return { error: "invalid-image-reference" };
+          }
+          if (item === "") continue;
+          if (!validImageName(item)) {
+            return { error: "invalid-image-reference" };
+          }
+          determinedNames.push(item);
+        }
       }
-      outputs.push(args[i + 1]);
+      entries.push(determined
+        ? { names: determinedNames } : outputEntry);
     }
-    outputs.push(args[args.length - 1]);
-    return classifyOutputs(outputs, depth, budget);
+    // The fallback is never determined, even when it reads the
+    // selector property: it runs when no label matched.
+    entries.push({ value: args[args.length - 1] });
+    return classifyOutputs(entries, depth, budget);
   }
   if (operator === "step") {
     // ["step", ["zoom"], output, stop, output, ...]
-    if (args.length < 2 || args.length % 2 !== 0 ||
-        !Array.isArray(args[0]) || args[0].length !== 1 ||
-        args[0][0] !== "zoom") {
+    const zoom = args.length >= 2 && args.length % 2 === 0
+      ? snapshotArray(args[0], 1) : null;
+    if (!zoom || zoom.tooLong || zoom.items.length !== 1 ||
+        zoom.items[0] !== "zoom") {
       return { error: "invalid-image-reference" };
     }
-    const outputs = [args[1]];
+    // Pre-loop output-count bound, before the stop loop.
+    if (branchBudgetExceeded(args.length / 2, budget)) {
+      return { error: "image-reference-too-complex" };
+    }
+    const entries = [{ value: args[1] }];
     let previous = -Infinity;
     for (let i = 2; i < args.length; i += 2) {
       const stop = args[i];
@@ -353,25 +622,50 @@ function classifyImageValue(value, depth, budget) {
         return { error: "invalid-image-reference" };
       }
       previous = stop;
-      outputs.push(args[i + 1]);
+      entries.push({ value: args[i + 1] });
     }
-    return classifyOutputs(outputs, depth, budget);
+    return classifyOutputs(entries, depth, budget);
   }
   return { error: "unknown-image-expression" };
 }
 
-function classifyOutputs(outputs, depth, budget) {
-  if (outputs.length > IMAGE_LIMITS.maxBranches) {
+// Entries are { value } outputs to classify recursively,
+// { items } / { error } match branch outputs already
+// snapshotted for the determined check (classified from
+// that snapshot, never re-read), or { names } determined
+// match branches already enumerated.
+// Every entry counts once toward the cumulative branch
+// budget, determined branches included; this is the single
+// counting site the match/step pre-checks defer to, kept as
+// a defense if a caller ever skips its pre-check.
+function classifyOutputs(entries, depth, budget) {
+  if (entries.length > IMAGE_LIMITS.maxBranches) {
     return { error: "image-reference-too-complex" };
   }
-  budget.branches += outputs.length;
+  budget.branches += entries.length;
   if (budget.branches > IMAGE_LIMITS.maxBranches) {
     return { error: "image-reference-too-complex" };
   }
   let dynamic = false;
   const names = [];
-  for (const output of outputs) {
-    const classified = classifyImageValue(output, depth + 1, budget);
+  for (const entry of entries) {
+    if (entry.names) {
+      names.push(...entry.names);
+      continue;
+    }
+    let classified;
+    if (entry.items || entry.error) {
+      // Already snapshotted; count depth/nodes as a recursive
+      // classification would, then use the snapshot as-is.
+      if (depth + 1 > IMAGE_LIMITS.maxDepth ||
+          ++budget.nodes > IMAGE_LIMITS.maxNodes) {
+        return { error: "image-reference-too-complex" };
+      }
+      classified = entry.error ? { error: entry.error }
+        : classifyExpressionItems(entry.items, depth + 1, budget);
+    } else {
+      classified = classifyImageValue(entry.value, depth + 1, budget);
+    }
     if (classified.error) return classified;
     if (classified.kind === "dynamic") dynamic = true;
     names.push(...classified.names);
@@ -383,7 +677,9 @@ function classifyOutputs(outputs, depth, budget) {
  * Classify every image reference in a prepared style for the
  * storage-only scope: layout icon-image plus the four paint
  * *-pattern properties. Returns finite counts and the static
- * candidate names that must exist in both sprite indexes, or
+ * and determined candidate names that must exist in both
+ * sprite indexes (remaining dynamic outputs stay unverified),
+ * or
  * a finite reason code. Names are returned only to the
  * caller verifying index coverage; diagnostics elsewhere are
  * counts and reason codes, never style text.
@@ -396,25 +692,38 @@ export function classifyOfflineVectorStorageOnlyImageReferences(style) {
     staticImageNameCount: null, unhandledIconReferenceCount: null,
   });
   try {
-    if (!isPlainObject(style) || !Array.isArray(style.layers) ||
-        style.layers.length > 512) {
+    // Snapshot the style record, then the layers array under
+    // its cap, from descriptors alone: accessors, sparse or
+    // extra-property arrays, and custom iterators are
+    // rejected without invoking anything, and every value
+    // below is the single-read snapshot value.
+    const styleRecord = snapshotPlainRecord(style);
+    const layers = styleRecord
+      ? snapshotArray(styleRecord.layers, 512) : null;
+    if (!layers || layers.tooLong) {
       return failure("invalid-image-reference");
     }
     const staticNames = new Set();
     let iconCount = 0, staticIcons = 0, dynamicIcons = 0;
     let patternCount = 0, references = 0;
-    for (const layer of style.layers) {
-      if (!isPlainObject(layer)) return failure("invalid-image-reference");
+    for (const layerValue of layers.items) {
+      const layer = snapshotPlainRecord(layerValue);
+      if (!layer) return failure("invalid-image-reference");
       const values = [];
-      const layout = isPlainObject(layer.layout) ? layer.layout : null;
-      if (layout && Object.hasOwn(layout, "icon-image")) {
-        values.push({ value: layout["icon-image"], pattern: false });
-      }
-      const paint = isPlainObject(layer.paint) ? layer.paint : null;
-      if (paint) {
-        for (const key of PATTERN_KEYS) {
-          if (Object.hasOwn(paint, key)) {
-            values.push({ value: paint[key], pattern: true });
+      // A layout/paint that is not a record at all (absent,
+      // primitive, array) carries no image reference, as
+      // before; a record must snapshot cleanly.
+      for (const [recordValue, keys, pattern] of [
+        [layer.layout, ["icon-image"], false],
+        [layer.paint, PATTERN_KEYS, true],
+      ]) {
+        if (!recordValue || typeof recordValue !== "object" ||
+            Array.isArray(recordValue)) continue;
+        const record = snapshotPlainRecord(recordValue);
+        if (!record) return failure("invalid-image-reference");
+        for (const key of keys) {
+          if (Object.hasOwn(record, key)) {
+            values.push({ value: record[key], pattern });
           }
         }
       }
@@ -424,7 +733,7 @@ export function classifyOfflineVectorStorageOnlyImageReferences(style) {
           return failure("image-reference-too-complex");
         }
         const classified = classifyImageValue(
-          value, 0, { nodes: 0, branches: 0 });
+          value, 0, { nodes: 0, branches: 0, labels: 0 });
         if (classified.error) return failure(classified.error);
         for (const name of classified.names) {
           staticNames.add(name);

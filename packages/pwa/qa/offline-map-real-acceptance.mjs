@@ -48,21 +48,42 @@
  *   node packages/pwa/qa/offline-map-real-acceptance.mjs \
  *     --local-fixture --chrome <path>
  *
- * It proves on the same local HTTPS/CDP path: a general caller's
- * always-ok callback/session and storage-scope selection are
- * refused with zero arrivals and the old save unchanged; only
- * the trusted runner's normal case saves (upstream Liberty
- * dynamic icon shapes + static patterns, non-canonical
- * sprite-index JSON on both indexes, F4) into the dedicated
- * storage-only database, with the strict database untouched
- * and renderer/strict-read-back consumption refused; raw ACAO
- * missing/mismatch, Referer mismatch, an unconfirmed
- * (withheld confirm) run, a duplicate-key 2x sprite index, a
- * structurally invalid 1x sprite index, an unknown icon
- * expression, and a missing static icon stop without saving;
- * F1 start-permit arrival counts are exact; and the F3
- * native-IndexedDB reopen inventory (key set + every byte digest)
- * matches after a new document loads.
+ * It proves on the same local HTTPS/CDP path: a known strict
+ * bundle is seeded through the strict save before anything else
+ * (F8 baseline; the storage-only database is absent before the
+ * normal save) and stays byte-identical through every scenario;
+ * a general caller's always-ok callback/session and
+ * storage-scope selection are refused with zero arrivals and
+ * the old save unchanged; only the trusted runner's normal
+ * case saves (upstream Liberty dynamic icon shapes + static
+ * patterns, non-canonical sprite-index JSON on both indexes,
+ * F4) into the dedicated storage-only database, with explicit
+ * storage-only flag gates (acquired/saved/read-back/inventory/
+ * sprite) and every strict flag false, and renderer/strict-
+ * read-back consumption refused as invalid-stored-bundle
+ * (the strict meta-shape rejection of the storage-only meta,
+ * with no exception); raw ACAO missing/mismatch,
+ * Referer mismatch, an unconfirmed (withheld confirm) run, a
+ * duplicate-key 2x sprite index, a structurally invalid 1x
+ * sprite index, an unknown icon expression, and a missing
+ * static icon stop without saving; storage-only fault scenarios
+ * (quota abort with acknowledged rollback and retry, meta
+ * planDigest mutation, commit outcome-unknown, read-back
+ * outcome-unknown) prove any committed bundle is the
+ * candidate (row digests vs the pre-fault bundle, meta
+ * plan/entries digests vs the candidate), keep the strict
+ * baseline, fence the next
+ * run where the outcome is unknown or mismatched (zero
+ * arrivals), and reload/reinject between fence scenarios; F1
+ * start-permit arrival counts are exact; and the F3/F8
+ * native-IndexedDB reopen inventory (full meta, key set, every
+ * row key/content digest, meta count/bytes cross-checked
+ * against the actual rows) matches after a new document loads,
+ * while a reopen-only meta mutation is recorded as not
+ * accepted. Real mode seeds nothing: it checks the strict
+ * database with indexedDB.databases() before the run (never
+ * opening an absent database) and requires it absent or
+ * byte-identical at the end.
  *
  * Printed evidence is aggregate only (counts, bytes, verdicts); it
  * contains no raw URLs, location input, or resource bodies.
@@ -266,8 +287,11 @@ if (local) {
   // JSON.stringify output. The 1x index is pretty-printed with a
   // trailing newline; the 2x index reorders keys, escapes a member
   // name equivalently, and spells numbers non-canonically.
+  // F7: florist/furniture are required static names (the match
+  // expression's literal labels), so both indexes carry them.
   const spriteNames = ["park", "arrow", "airport_11",
-    "circle_11_black", "wetland_bg_11", "pedestrian_polygon"];
+    "circle_11_black", "wetland_bg_11", "pedestrian_polygon",
+    "florist", "furniture"];
   const spriteIndexObject = ratio => Object.fromEntries(
     spriteNames.map((name, i) => [name, {
       width: 24 * ratio, height: 24 * ratio,
@@ -358,7 +382,7 @@ async function pageSetup() {
     throw new Error("service worker controls acceptance page");
   const [planMod, acceptance, profile, policy, runnerMod, confirmMod,
     acquireMod, saveMod, readbackMod, idbMod, leaseMod, fetchMod,
-    renderMod] = await Promise.all([
+    renderMod, resourcesMod] = await Promise.all([
     import("/modules/offline-map-plan.mjs"),
     import("/modules/offline-map-vector-acceptance.mjs"),
     import("/modules/offline-map-vector-device-font-profile.mjs"),
@@ -372,10 +396,153 @@ async function pageSetup() {
     import("/modules/offline-map-vector-adapter-lease.mjs"),
     import("/modules/offline-map-vector-fetch.mjs"),
     import("/modules/offline-map-vector-device-font-render.mjs"),
+    import("/modules/offline-map-vector-resources.mjs"),
   ]);
   const gate = runnerMod.createRunVerdictGate();
   window.__skjResolveVerdict = (runId, seq, kind, verdict) =>
     gate.resolve(runId, seq, kind, verdict);
+
+  // F8 explicit flag gates: a storage-only stage result must
+  // carry its storage-only flag true, the exact scope, and
+  // every strict flag that stage defines explicitly false --
+  // a missing flag fails just like true/null does, and any
+  // other strict flag present must also be exactly false.
+  // Which flags a stage defines differs: acquire defines no
+  // readback/glyphs flag, save additionally defines no bundle
+  // flag, read-back defines all of them.
+  const STRICT_FLAGS = ["spriteVerified", "bundleVerified",
+    "inventoryVerified", "readbackVerified", "glyphsVerified",
+    "iconReferenceCoverageVerified", "renderingVerified"];
+  const ACQUIRE_STRICT_FLAGS = ["spriteVerified", "bundleVerified",
+    "inventoryVerified", "iconReferenceCoverageVerified",
+    "renderingVerified"];
+  const SAVE_STRICT_FLAGS = ["spriteVerified", "inventoryVerified",
+    "iconReferenceCoverageVerified", "renderingVerified"];
+  const READBACK_STRICT_FLAGS = STRICT_FLAGS;
+  const strictFlagsFalse = (result, required) => Boolean(result) &&
+    required.every(name => result[name] === false) &&
+    STRICT_FLAGS.every(name => !(name in result) ||
+      result[name] === false);
+  // Evidence flag merge: the latest stage that defines a flag
+  // wins; null means no stage reached defines it. A false is
+  // never synthesized for a stage that did not return one.
+  const flagValues = (...results) => Object.fromEntries(
+    STRICT_FLAGS.map(name => [name,
+      results.find(r => r && name in r)?.[name] ?? null]));
+
+  // F8 strict baseline seed (local fixture only, called by the
+  // runner before the normal save): a known static-icon bundle
+  // saved through the strict save into the strict database and
+  // verified through the strict read-back, so every later
+  // scenario can prove the strict database stayed identical.
+  // No fetch: the bundle is constructed in-page.
+  window.__skjSeedStrict = async cfg => {
+    const plan = planMod.planOfflineMapTiles(cfg.planInput);
+    const host = cfg.host;
+    const encoder = new TextEncoder();
+    const encode = value => encoder.encode(JSON.stringify(value));
+    const style = encode({
+      version: 8,
+      sources: { openmaptiles: { type: "vector",
+        url: `${host}/planet`, minzoom: 0, maxzoom: 14 } },
+      sprite: `${host}/sprites/ofm_f384/ofm`,
+      glyphs: `${host}/fonts/{fontstack}/{range}.pbf`,
+      layers: [
+        { id: "background", type: "background" },
+        { id: "label", type: "symbol", source: "openmaptiles",
+          "source-layer": "place",
+          layout: { "text-field": "{name:ja}",
+            "text-font": ["Noto Sans Regular"],
+            "icon-image": "shield" } },
+      ],
+    });
+    const built = resourcesMod.buildOfflineVectorDeviceFontResourceList({
+      plan, styleBytes: style,
+      tilejsonBytes: encode({
+        tilejson: "3.0.0",
+        tiles: [`${host}/planet/${cfg.generation}/{z}/{x}/{y}.pbf`],
+        attribution: "© OpenMapTiles Data from OpenStreetMap",
+        minzoom: 0, maxzoom: 14,
+      }),
+    });
+    if (!built.built)
+      return { seeded: false, reason: built.reason ?? "not-built" };
+    const blobs = built.resources.map(resource => {
+      let bytes;
+      if (resource.kind === "style") bytes = style;
+      else if (resource.id === "ofm.json")
+        bytes = encode(Object.fromEntries(
+          ["shield", "florist", "furniture"].map((name, i) =>
+            [name, { width: 20, height: 20, x: i * 20, y: 0,
+              pixelRatio: 1 }])));
+      else if (resource.id === "ofm@2x.json")
+        bytes = encode(Object.fromEntries(
+          ["shield", "florist", "furniture"].map((name, i) =>
+            [name, { width: 40, height: 40, x: i * 40, y: 0,
+              pixelRatio: 2 }])));
+      else bytes = encoder.encode(
+        `synthetic-${resource.kind}-${resource.id}`);
+      return { kind: resource.kind, id: resource.id, bytes };
+    });
+    const hex = buf => [...new Uint8Array(buf)]
+      .map(b => b.toString(16).padStart(2, "0")).join("");
+    const entries = [];
+    for (const blob of blobs)
+      entries.push({ kind: blob.kind, id: blob.id,
+        byteCount: blob.bytes.byteLength,
+        sha256: hex(await crypto.subtle.digest("SHA-256", blob.bytes)) });
+    const session = { tileFetchStarts: plan.tileCount, maxConcurrency: 1,
+      receivedBytes: entries.reduce((sum, e) => sum + e.byteCount, 0) };
+    const now = new Date();
+    const saved = await saveMod.saveOfflineVectorDeviceFontBundle({
+      plan, resources: built.resources, entries, session, blobs,
+      savedAt: now.toISOString(), nowMs: now.getTime(),
+      store: idbMod.createOfflineVectorDeviceFontIndexedDbStore(
+        { indexedDB: globalThis.indexedDB }) });
+    if (!saved.saved || saved.spriteVerified !== true ||
+        saved.storageOnlySaved !== false ||
+        saved.inventoryVerified !== false ||
+        saved.renderingVerified !== false ||
+        saved.iconReferenceCoverageVerified !== false ||
+        saved.resourceCount !== blobs.length ||
+        saved.totalBytes !== session.receivedBytes)
+      return { seeded: false, reason: saved.reason ?? "seed-save-gate",
+        spriteVerified: saved.spriteVerified ?? null };
+    const verified = await readbackMod
+      .verifyOfflineVectorDeviceFontStoredBundle({
+        plan, resources: built.resources, entries, session,
+        nowMs: now.getTime(),
+        store: idbMod.createOfflineVectorDeviceFontIndexedDbStore(
+          { indexedDB: globalThis.indexedDB }) });
+    if (!verified.readbackVerified || !verified.inventoryVerified ||
+        verified.spriteVerified !== true ||
+        verified.storageOnlyReadbackVerified !== false ||
+        verified.storageOnlyInventoryVerified !== false ||
+        verified.glyphsVerified !== false ||
+        verified.bundleVerified !== false ||
+        verified.iconReferenceCoverageVerified !== false ||
+        verified.renderingVerified !== false ||
+        verified.savedAt !== saved.savedAt ||
+        verified.resourceCount !== saved.resourceCount ||
+        verified.totalBytes !== saved.totalBytes)
+      return { seeded: false,
+        reason: verified.reason ?? "seed-readback-gate" };
+    return { seeded: true, reason: null, savedAt: saved.savedAt,
+      resourceCount: saved.resourceCount, totalBytes: saved.totalBytes,
+      profileId: saved.profileId, spriteVerified: saved.spriteVerified,
+      readbackVerified: verified.readbackVerified,
+      readbackSpriteVerified: verified.spriteVerified,
+      inventoryVerified: verified.inventoryVerified,
+      storageOnlySaved: saved.storageOnlySaved,
+      storageOnlyReadbackVerified: verified.storageOnlyReadbackVerified,
+      storageOnlyInventoryVerified:
+        verified.storageOnlyInventoryVerified,
+      glyphsVerified: verified.glyphsVerified,
+      bundleVerified: verified.bundleVerified,
+      iconReferenceCoverageVerified:
+        verified.iconReferenceCoverageVerified,
+      renderingVerified: verified.renderingVerified };
+  };
 
   window.__skjRealRun = async cfg => {
     const plan = planMod.planOfflineMapTiles(cfg.planInput);
@@ -385,9 +552,36 @@ async function pageSetup() {
       provider: "OpenFreeMap", planKey: JSON.stringify(plan) };
     const described = confirmMod.describeOfflineVectorSaveConfirmation(
       { plan, estimatedBytes: cfg.estimatedBytes, destination, confirmation });
-    const fail = (reason, stage, evidence = null) => ({
-      stored: false, reason, stage, evidence, inventoryVerified: false,
-      storageOnlyInventoryVerified: false });
+    // F8 fault injection is local-fixture only; a fault named
+    // on the real route refuses before any fetch or storage.
+    const fault = cfg.fault ?? null;
+    // Candidate plan/entries digests, computed in-page after
+    // the acquire gate so the runner can prove a committed
+    // bundle is this candidate. Internal only: summarize()
+    // never copies them into printed evidence.
+    let candidateDigests = null;
+    // inventoryVerified/storageOnlyInventoryVerified are
+    // read-back-stage claims: null (never a synthesized
+    // false) when the read-back stage did not return.
+    const fail = (reason, stage, evidence = null, extra = {}) => ({
+      stored: false, reason, stage, evidence, candidateDigests,
+      inventoryVerified: extra.inventoryVerified ?? null,
+      storageOnlyInventoryVerified:
+        extra.storageOnlyInventoryVerified ?? null,
+      consumption: extra.consumption ?? null,
+      outcomeClass: extra.outcomeClass ?? null,
+      fault, faultErrorName: extra.faultErrorName ?? null,
+      faultCauseName: extra.faultCauseName ?? null,
+      acknowledgedAbort: extra.acknowledgedAbort ?? false });
+    // Unknown fault names refuse before any fetch or storage;
+    // they must never fall through the fault branches into a
+    // silently normal save.
+    const KNOWN_FAULTS = ["quota-abort", "meta-mutation",
+      "commit-unknown", "readback-unknown"];
+    if (fault !== null && !KNOWN_FAULTS.includes(fault))
+      return fail("unknown-fault", "confirmation");
+    if (fault && !cfg.resourceOrigin)
+      return fail("fault-injection-unapproved", "confirmation");
     if (!described.saveCandidate) return fail(described.reason, "confirmation");
     const canonical = described.canonicalPlan;
     const bound = Object.freeze({ radiusMeters: canonical.radiusMeters,
@@ -514,7 +708,11 @@ async function pageSetup() {
         fetchImpl: gatedTransport, syntheticOnly: true,
         storageScope: "storage-only-v1",
         profileId: profile.DEVICE_FONT_PROFILE_ID });
-      const evidenceOf = (confirmed = null) => ({
+      // Stage results are kept so evidence and gates carry the
+      // real flag values each stage returned, never constants.
+      let saveResult = null, readbackResult = null;
+      let attemptedSavedAt = null;
+      const evidenceOf = () => ({
         radiusMeters: canonical.radiusMeters, minZoom: canonical.minZoom,
         maxZoom: canonical.maxZoom, tileCount: canonical.tileCount,
         resourceCount: acquired.entries.length,
@@ -523,12 +721,16 @@ async function pageSetup() {
         tileFetchStarts: acquired.session.tileFetchStarts,
         maxConcurrency: acquired.session.maxConcurrency,
         receivedBytes: acquired.session.receivedBytes,
-        storedBytes: confirmed ? confirmed.storedBytes : null,
+        storedBytes: saveResult?.saved ? saveResult.totalBytes : null,
         candidateStoredBytes: acquired.totalBytes,
+        totalBytes: readbackResult?.totalBytes ??
+          saveResult?.totalBytes ?? acquired.totalBytes ?? null,
         fontstackCount: acquired.fontstacks.length,
         sourceMaxZoom: acquired.sourceMaxZoom,
-        savedAt: confirmed ? confirmed.savedAt : null,
-        profileId: profile.DEVICE_FONT_PROFILE_ID,
+        savedAt: readbackResult?.savedAt ?? saveResult?.savedAt ?? null,
+        attemptedSavedAt,
+        profileId: readbackResult?.profileId ?? saveResult?.profileId ??
+          acquired.profileId ?? null,
         realAcceptance: false,
         realRoute: !cfg.resourceOrigin,
         localFixture: Boolean(cfg.resourceOrigin),
@@ -536,20 +738,112 @@ async function pageSetup() {
         corsWildcardObservedResponses: wildcard,
         spriteFailureIndex: acquired.spriteFailureIndex ?? null,
         spriteFailureKind: acquired.spriteFailureKind ?? null,
-        scope: acquired.scope ?? null,
-        storageOnlyAcquired: acquired.storageOnlyAcquired ?? false,
+        scope: readbackResult?.scope ?? saveResult?.scope ??
+          acquired.scope ?? null,
+        // Null = that stage never returned (or returned no
+        // such flag); explicit false only from a stage result.
+        storageOnlyAcquired: acquired.storageOnlyAcquired ?? null,
         storageOnlySpriteVerified:
-          acquired.storageOnlySpriteVerified ?? false,
-        iconReferenceCoverageVerified: false,
-        renderingVerified: false,
+          acquired.storageOnlySpriteVerified ?? null,
+        storageOnlySaved: saveResult?.storageOnlySaved ?? null,
+        storageOnlyReadbackVerified:
+          readbackResult?.storageOnlyReadbackVerified ?? null,
+        storageOnlyInventoryVerified:
+          readbackResult?.storageOnlyInventoryVerified ?? null,
+        ...flagValues(readbackResult, saveResult, acquired),
         corsExactObserved: completed > 0 && wildcard === completed &&
           completed === acquired.preliminaryRequests + acquired.resourceRequests,
         attribution: fetchMod.OFFLINE_VECTOR_FETCH_LIMITS.attribution,
       });
+      // Consumption probe (local fixture): the storage-only
+      // bundle must be refused by the strict read-back and by
+      // the renderer, with the renderer adapter never called.
+      // Run on the success path and on fault paths where a
+      // bundle (previous or newly committed) is in place.
+      const probeConsumption = async () => {
+        let adapterCalls = 0;
+        // A thrown exception is recorded in *Threw, never as
+        // the refusal reason: the runner asserts no throw and
+        // the exact refusal reason, so an exception cannot
+        // masquerade as a scope/meta-shape refusal.
+        const probe = { strictReadbackVerified: false,
+          strictReason: null, strictThrew: null,
+          rendererConsumed: false, rendererReason: null,
+          rendererThrew: null, rendererAdapterCalls: 0 };
+        try {
+          const strict = await readbackMod
+            .verifyOfflineVectorDeviceFontStoredBundle({
+              plan: canonical, resources: acquired.resources,
+              entries: acquired.entries, session: acquired.session,
+              nowMs: Date.now(),
+              store: idbMod.createOfflineVectorDeviceFontIndexedDbStore(
+                { indexedDB: globalThis.indexedDB,
+                  scope: "storage-only-v1" }) });
+          probe.strictReadbackVerified = strict.readbackVerified;
+          probe.strictReason = strict.reason ?? null;
+        } catch (error) {
+          probe.strictThrew = error?.name ?? "probe-threw";
+        }
+        try {
+          const rendered = await renderMod
+            .consumeOfflineVectorDeviceFontStoredBundle({
+              plan: canonical, resources: acquired.resources,
+              entries: acquired.entries, session: acquired.session,
+              nowMs: Date.now(),
+              adapter: { renderLocal() { adapterCalls += 1; } },
+              store: idbMod.createOfflineVectorDeviceFontIndexedDbStore(
+                { indexedDB: globalThis.indexedDB,
+                  scope: "storage-only-v1" }) });
+          probe.rendererConsumed = rendered.consumed;
+          probe.rendererReason = rendered.reason ?? null;
+        } catch (error) {
+          probe.rendererThrew = error?.name ?? "probe-threw";
+        }
+        probe.rendererAdapterCalls = adapterCalls;
+        return probe;
+      };
       if (!acquired.acquired)
         return fail(acquired.reason, acquired.stage,
           (acquired.preliminaryRequests || acquired.resourceRequests)
             ? evidenceOf() : null);
+      // F8 acquire gate: storage-only flags true, exact scope,
+      // every strict flag false, and count/bytes consistent
+      // across entries, blobs, and the declared total. A
+      // mismatch is ambiguous: fence, never save.
+      if (acquired.storageOnlyAcquired !== true ||
+          acquired.storageOnlySpriteVerified !== true ||
+          acquired.scope !== "storage-only-v1" ||
+          !strictFlagsFalse(acquired, ACQUIRE_STRICT_FLAGS) ||
+          acquired.entries.length < 1 ||
+          acquired.blobs.length !== acquired.entries.length ||
+          !Number.isSafeInteger(acquired.totalBytes) ||
+          acquired.totalBytes < 1 ||
+          acquired.blobs.reduce((sum, b) => sum + b.bytes.length, 0) !==
+            acquired.totalBytes ||
+          acquired.entries.reduce((sum, e) => sum + e.byteCount, 0) !==
+            acquired.totalBytes) {
+        ambiguous = true;
+        return fail("storage-only-flag-mismatch", "verify", evidenceOf(),
+          { outcomeClass: "flag-mismatch" });
+      }
+      // Expected digests of this exact candidate, derived the
+      // same way the save binds them into the meta (canonical
+      // plan JSON; canonical entries-ledger text). Compared
+      // Node-side against the stored meta after fault saves.
+      const sha256Hex = async text => {
+        const subtle = globalThis.crypto?.subtle;
+        if (!subtle || typeof subtle.digest !== "function")
+          return null;
+        const digest = await subtle.digest(
+          "SHA-256", new TextEncoder().encode(text));
+        return [...new Uint8Array(digest)]
+          .map(b => b.toString(16).padStart(2, "0")).join("");
+      };
+      candidateDigests = {
+        planDigest: await sha256Hex(JSON.stringify(canonical)),
+        entriesDigest: await sha256Hex(
+          saveMod.storageOnlyEntriesDigestText(acquired.entries)),
+      };
       const total = acquired.preliminaryRequests + acquired.resourceRequests;
       if (failure || starts !== total || completed !== total ||
           wildcard !== total)
@@ -562,14 +856,52 @@ async function pageSetup() {
       if (!confirmVerdict.ok)
         return fail("raw-cors-witness-unavailable", "fetch", evidenceOf());
       const now = new Date();
-      const saveStore = idbMod.createOfflineVectorDeviceFontIndexedDbStore(
-        { indexedDB: globalThis.indexedDB, scope: "storage-only-v1" });
+      attemptedSavedAt = now.toISOString();
+      const realSaveStore = idbMod
+        .createOfflineVectorDeviceFontIndexedDbStore(
+          { indexedDB: globalThis.indexedDB, scope: "storage-only-v1" });
+      // F8 fault wrappers (local fixture only; guarded above).
+      // commit-unknown: the real commit lands, then the wrapper
+      // throws, so the outcome is unknown and must fence.
+      const saveStore = fault === "commit-unknown" ? {
+        writeResource: (kind, id, bytes) =>
+          realSaveStore.writeResource(kind, id, bytes),
+        commit: async meta => {
+          await realSaveStore.commit(meta);
+          const error = new Error("commit outcome unknown (fault)");
+          error.name = "InjectedCommitUnknownError";
+          throw error;
+        },
+        discard: () => realSaveStore.discard(),
+      } : realSaveStore;
+      // quota-abort: patch IDBObjectStore.prototype.put for the
+      // storage-only meta store only, once, with a
+      // QuotaExceededError; restored in finally below. The
+      // transaction aborts, so the previous bundle is preserved
+      // and the abort is acknowledged (safe to retry).
+      let restorePut = null;
+      if (fault === "quota-abort") {
+        const proto = globalThis.IDBObjectStore.prototype;
+        const originalPut = proto.put;
+        const cfgDb = idbMod.OFFLINE_VECTOR_DEVICE_FONT_STORAGE_ONLY_IDB;
+        let armed = true;
+        proto.put = function (value, key) {
+          if (armed && this.name === cfgDb.metaStore &&
+              this.transaction?.db?.name === cfgDb.databaseName) {
+            armed = false;
+            throw new DOMException(
+              "quota exceeded (fault)", "QuotaExceededError");
+          }
+          return originalPut.call(this, value, key);
+        };
+        restorePut = () => { proto.put = originalPut; };
+      }
       let saved;
       try {
         saved = await saveMod.saveOfflineVectorDeviceFontStorageOnlyBundle({
           plan: canonical, resources: acquired.resources,
           entries: acquired.entries, session: acquired.session,
-          blobs: acquired.blobs, savedAt: now.toISOString(),
+          blobs: acquired.blobs, savedAt: attemptedSavedAt,
           nowMs: now.getTime(), store: saveStore,
           scope: "storage-only-v1" });
       } catch (error) {
@@ -577,11 +909,80 @@ async function pageSetup() {
           return idbMod.consumeOfflineVectorDeviceFontSaveAbort(error, saveStore);
         } catch { return false; } })();
         if (!acknowledged) ambiguous = true;
-        return fail("save-failed", "save", evidenceOf());
+        restorePut?.(); restorePut = null;
+        const consumption = cfg.resourceOrigin
+          ? await probeConsumption() : null;
+        return fail("save-failed", "save", evidenceOf(), {
+          consumption,
+          outcomeClass: acknowledged
+            ? "acknowledged-abort" : "commit-outcome-unknown",
+          faultErrorName: error?.name ?? null,
+          faultCauseName: error?.cause?.name ?? null,
+          acknowledgedAbort: acknowledged });
+      } finally {
+        restorePut?.();
       }
+      saveResult = saved;
       if (!saved.saved)
         return fail(saved.reason ?? "save-rejected", "save", evidenceOf());
-      const confirmed = { storedBytes: saved.totalBytes, savedAt: saved.savedAt };
+      // F8 save gate: storageOnlySaved true, exact scope, every
+      // strict flag false, count/bytes/savedAt/profile exactly
+      // the acquired candidate's. The bundle is committed, so a
+      // mismatch is ambiguous and fences.
+      if (saved.storageOnlySaved !== true ||
+          saved.scope !== "storage-only-v1" ||
+          !strictFlagsFalse(saved, SAVE_STRICT_FLAGS) ||
+          saved.resourceCount !== acquired.entries.length ||
+          saved.totalBytes !== acquired.totalBytes ||
+          saved.savedAt !== attemptedSavedAt ||
+          saved.profileId !== profile.DEVICE_FONT_PROFILE_ID) {
+        ambiguous = true;
+        return fail("storage-only-flag-mismatch", "save", evidenceOf(), {
+          consumption: cfg.resourceOrigin
+            ? await probeConsumption() : null,
+          outcomeClass: "flag-mismatch" });
+      }
+      // meta-mutation fault: corrupt the stored planDigest after
+      // the save commits and before read-back; read-back must
+      // refuse with stored-meta-mismatch and fence.
+      if (fault === "meta-mutation") {
+        const cfgDb = idbMod.OFFLINE_VECTOR_DEVICE_FONT_STORAGE_ONLY_IDB;
+        const db = await new Promise((resolve, reject) => {
+          const open = indexedDB.open(cfgDb.databaseName, cfgDb.version);
+          open.onsuccess = () => resolve(open.result);
+          open.onerror = () => reject(open.error);
+        });
+        try {
+          await new Promise((resolve, reject) => {
+            const tx = db.transaction(cfgDb.metaStore, "readwrite");
+            const store = tx.objectStore(cfgDb.metaStore);
+            const get = store.get(cfgDb.metaKey);
+            get.onsuccess = () => {
+              const meta = get.result;
+              const flipped = (meta.planDigest[0] === "0" ? "1" : "0") +
+                meta.planDigest.slice(1);
+              store.put({ ...meta, planDigest: flipped }, cfgDb.metaKey);
+            };
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+            tx.onabort = () => reject(tx.error);
+          });
+        } finally { db.close(); }
+      }
+      const realReadStore = idbMod
+        .createOfflineVectorDeviceFontIndexedDbStore(
+          { indexedDB: globalThis.indexedDB, scope: "storage-only-v1" });
+      // readback-unknown: the real read completes, then the
+      // wrapper throws; the committed bundle's verification
+      // outcome is unknown, so this fences at read-back.
+      const readStore = fault === "readback-unknown" ? {
+        readSaved: async () => {
+          await realReadStore.readSaved();
+          const error = new Error("read-back outcome unknown (fault)");
+          error.name = "InjectedReadbackUnknownError";
+          throw error;
+        },
+      } : realReadStore;
       let verified;
       try {
         verified = await readbackMod
@@ -589,53 +990,53 @@ async function pageSetup() {
             plan: canonical, resources: acquired.resources,
             entries: acquired.entries, session: acquired.session,
             nowMs: now.getTime(), scope: "storage-only-v1",
-            store: idbMod.createOfflineVectorDeviceFontIndexedDbStore(
-              { indexedDB: globalThis.indexedDB,
-                scope: "storage-only-v1" }) });
-      } catch {
+            store: readStore });
+      } catch (error) {
         ambiguous = true;
-        return fail("read-back-failed", "read-back", evidenceOf());
+        return fail("read-back-failed", "read-back", evidenceOf(), {
+          consumption: cfg.resourceOrigin
+            ? await probeConsumption() : null,
+          outcomeClass: "readback-outcome-unknown",
+          faultErrorName: error?.name ?? null,
+          faultCauseName: error?.cause?.name ?? null });
       }
-      if (!verified.storageOnlyInventoryVerified ||
-          !verified.storageOnlyReadbackVerified ||
-          verified.inventoryVerified || verified.readbackVerified ||
-          verified.savedAt !== saved.savedAt) {
+      readbackResult = verified;
+      // F8 read-back gate: storage-only read-back/inventory
+      // true, exact scope, every strict flag false (sprite,
+      // bundle, inventory, readback, glyphs, icon, rendering),
+      // count/bytes/savedAt/profile consistent with the save.
+      if (verified.storageOnlyReadbackVerified !== true ||
+          verified.storageOnlyInventoryVerified !== true ||
+          verified.scope !== "storage-only-v1" ||
+          !strictFlagsFalse(verified, READBACK_STRICT_FLAGS) ||
+          verified.resourceCount !== saved.resourceCount ||
+          verified.totalBytes !== saved.totalBytes ||
+          verified.savedAt !== saved.savedAt ||
+          verified.profileId !== profile.DEVICE_FONT_PROFILE_ID) {
         ambiguous = true;
         return fail(verified.reason ?? "read-back-mismatch", "read-back",
-          evidenceOf());
+          evidenceOf(), {
+            consumption: cfg.resourceOrigin
+              ? await probeConsumption() : null,
+            outcomeClass: fault === "meta-mutation"
+              ? "stored-meta-mismatch" : "readback-mismatch",
+            inventoryVerified: verified.inventoryVerified ?? null,
+            storageOnlyInventoryVerified:
+              verified.storageOnlyInventoryVerified ?? null });
       }
       // Local fixture only: prove the storage-only bundle
       // cannot be consumed by the strict read-back or the
       // renderer (adapter must stay uncalled).
-      let consumption = null;
-      if (cfg.resourceOrigin) {
-        let adapterCalls = 0;
-        const strict = await readbackMod
-          .verifyOfflineVectorDeviceFontStoredBundle({
-            plan: canonical, resources: acquired.resources,
-            entries: acquired.entries, session: acquired.session,
-            nowMs: now.getTime(),
-            store: idbMod.createOfflineVectorDeviceFontIndexedDbStore(
-              { indexedDB: globalThis.indexedDB,
-                scope: "storage-only-v1" }) });
-        const rendered = await renderMod
-          .consumeOfflineVectorDeviceFontStoredBundle({
-            plan: canonical, resources: acquired.resources,
-            entries: acquired.entries, session: acquired.session,
-            nowMs: now.getTime(),
-            adapter: { renderLocal() { adapterCalls += 1; } },
-            store: idbMod.createOfflineVectorDeviceFontIndexedDbStore(
-              { indexedDB: globalThis.indexedDB,
-                scope: "storage-only-v1" }) });
-        consumption = {
-          strictReadbackVerified: strict.readbackVerified,
-          rendererConsumed: rendered.consumed,
-          rendererAdapterCalls: adapterCalls,
-        };
-      }
+      const consumption = cfg.resourceOrigin
+        ? await probeConsumption() : null;
       return { stored: true, reason: null, stage: "read-back",
-        evidence: evidenceOf(confirmed), inventoryVerified: false,
-        storageOnlyInventoryVerified: true, consumption };
+        evidence: evidenceOf(),
+        inventoryVerified: verified.inventoryVerified,
+        storageOnlyInventoryVerified:
+          verified.storageOnlyInventoryVerified,
+        consumption, outcomeClass: "stored", fault, candidateDigests,
+        faultErrorName: null, faultCauseName: null,
+        acknowledgedAbort: false };
     } finally {
       if (ambiguous) factoryLease.fenced = true;
       leaseMod.releaseOfflineVectorAdapter(globalThis.indexedDB, factoryLease);
@@ -792,7 +1193,7 @@ try {
   await page("Page.navigate", { url: pageOrigin + "/" });
   await new Promise(done => setTimeout(done, 300));
   const { frameTree } = await page("Page.getFrameTree");
-  const frameId = frameTree.frame.id;
+  let frameId = frameTree.frame.id;
 
   const resolveVerdict = (run, seq, kind, verdict) => {
     run.verdictLog.push({ seq, kind, ok: verdict.ok,
@@ -884,7 +1285,7 @@ try {
 
   const providerExpectedCounts = { [OFM_FIXTURE.styleUrl]: 2 };
   async function runTrusted({ runId, referrerPolicy = "origin",
-      confirmMode = "confirm" }) {
+      confirmMode = "confirm", fault = null }) {
     const ledger = createBrowserObservationLedger({
       runId, planKey, generation, origin: pageOrigin,
       expectedUrls, expectedCounts,
@@ -905,6 +1306,7 @@ try {
       const out = await evaluate(`window.__skjRealRun(${JSON.stringify({
         runId, planInput, estimatedBytes, reviewedAt, resourceOrigin,
         providerExpectedUrls, providerExpectedCounts, referrerPolicy,
+        fault: local ? fault : null,
       })})`, 90000);
       return { out, evidence: correlator.finalize(),
         fetchGate: fetchGate.snapshot(), verdicts: run.verdictLog,
@@ -913,13 +1315,30 @@ try {
     } finally { current = null; }
   }
 
-  // Native-IndexedDB inventory (aggregate + internal digests only).
+  // Native-IndexedDB inventory (F8). Existence is checked
+  // with indexedDB.databases() first and an absent database
+  // is never opened (opening would create an empty database
+  // and pollute the baseline). A present database yields the
+  // full meta record, every meta row digest, and one
+  // key/content digest per resource row; digests stay
+  // internal and are never printed (aggregate only).
   const inventoryExpression = storageOnly => `(async () => {
     const idb = await import(
       "/modules/offline-map-vector-device-font-idb.mjs");
     const cfg = ${storageOnly}
       ? idb.OFFLINE_VECTOR_DEVICE_FONT_STORAGE_ONLY_IDB
       : idb.OFFLINE_VECTOR_DEVICE_FONT_IDB;
+    const empty = { exists: false, metaCount: 0, metaKeys: [],
+      meta: null, profileId: null, savedAt: null, scope: null,
+      iconReferenceCoverageVerified: null, renderingVerified: null,
+      resourceCount: 0, storedBytes: 0, kinds: {},
+      keyDigest: null, contentDigest: null, metaDigest: null,
+      rowDigests: [] };
+    if (typeof indexedDB.databases !== "function")
+      throw new Error("indexedDB.databases unavailable");
+    const databases = await indexedDB.databases();
+    if (!databases.some(d => d.name === cfg.databaseName))
+      return empty;
     const db = await new Promise((resolve, reject) => {
       const open = indexedDB.open(cfg.databaseName, cfg.version);
       open.onsuccess = () => resolve(open.result);
@@ -927,9 +1346,6 @@ try {
     });
     try {
       const readAll = store => new Promise((resolve, reject) => {
-        // A never-opened database (the strict one, in the
-        // storage-only flow) has no stores yet: that is the
-        // empty inventory, not an error.
         if (!db.objectStoreNames.contains(store)) {
           resolve({ values: [], keys: [] });
           return;
@@ -953,54 +1369,190 @@ try {
       const hex = buf => [...new Uint8Array(buf)]
         .map(b => b.toString(16).padStart(2, "0")).join("");
       const enc = new TextEncoder();
-      const keyDigest = hex(await crypto.subtle.digest("SHA-256",
-        enc.encode(JSON.stringify(rows.map(r => r.key)))));
-      const chunks = [];
-      let total = 0;
-      for (const row of rows) {
-        const head = enc.encode(row.key + "\\0" + row.kind + "\\0" +
-          row.id + "\\0" + row.bytes.length + "\\0");
-        chunks.push(head, row.bytes);
-        total += head.length + row.bytes.length;
-      }
-      const joined = new Uint8Array(total);
-      let offset = 0;
-      for (const chunk of chunks) { joined.set(chunk, offset);
-        offset += chunk.length; }
+      const digestOf = async chunks => {
+        let total = 0;
+        for (const chunk of chunks) total += chunk.length;
+        const joined = new Uint8Array(total);
+        let offset = 0;
+        for (const chunk of chunks) { joined.set(chunk, offset);
+          offset += chunk.length; }
+        return hex(await crypto.subtle.digest("SHA-256", joined));
+      };
+      const rowChunks = row => [enc.encode(row.key + "\0" + row.kind +
+        "\0" + row.id + "\0" + row.bytes.length + "\0"), row.bytes];
+      const rowDigests = [];
+      for (const row of rows)
+        rowDigests.push({ key: row.key,
+          digest: await digestOf(rowChunks(row)) });
+      const canonical = value => {
+        if (Array.isArray(value)) return value.map(canonical);
+        if (value && typeof value === "object")
+          return Object.fromEntries(Object.entries(value)
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([k, v]) => [k, canonical(v)]));
+        return value;
+      };
+      const metaRows = meta.values.map((value, i) =>
+        [String(meta.keys[i]), canonical(value)])
+        .sort(([a], [b]) => a.localeCompare(b));
+      const current = meta.values[meta.keys.map(String)
+        .indexOf(cfg.metaKey)] ?? null;
       return {
+        exists: true,
         metaCount: meta.values.length,
-        metaKeys: meta.keys.map(String),
-        savedAt: meta.values[0]?.savedAt ?? null,
-        profileId: meta.values[0]?.profileId ?? null,
-        scope: meta.values[0]?.scope ?? null,
+        metaKeys: meta.keys.map(String).sort(),
+        meta: current ? canonical(current) : null,
+        profileId: current?.profileId ?? null,
+        savedAt: current?.savedAt ?? null,
+        scope: current?.scope ?? null,
         iconReferenceCoverageVerified:
-          meta.values[0]?.iconReferenceCoverageVerified ?? null,
-        renderingVerified: meta.values[0]?.renderingVerified ?? null,
+          current?.iconReferenceCoverageVerified ?? null,
+        renderingVerified: current?.renderingVerified ?? null,
         resourceCount: rows.length,
         storedBytes: rows.reduce((sum, r) => sum + r.bytes.length, 0),
         kinds: rows.reduce((acc, r) => {
           acc[r.kind] = (acc[r.kind] ?? 0) + 1; return acc; }, {}),
-        keyDigest,
-        contentDigest: hex(await crypto.subtle.digest("SHA-256", joined)),
+        keyDigest: await digestOf([enc.encode(
+          JSON.stringify(rows.map(r => r.key)))]),
+        contentDigest: await digestOf(rows.flatMap(rowChunks)),
+        metaDigest: await digestOf([enc.encode(
+          JSON.stringify(metaRows))]),
+        rowDigests,
       };
     } finally { db.close(); }
   })()`;
   const snapshot = () => evaluate(inventoryExpression(true));
   const strictSnapshot = () => evaluate(inventoryExpression(false));
   const sameSnapshot = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  // Aggregate-only inventory view for evidence: counts, bytes,
+  // verdicts. Meta digests and row digests never leave the
+  // comparison helpers.
+  const inventorySummary = inv => inv ? {
+    exists: inv.exists, metaCount: inv.metaCount,
+    metaKeys: inv.metaKeys, profileId: inv.profileId,
+    savedAt: inv.savedAt, scope: inv.scope,
+    iconReferenceCoverageVerified: inv.iconReferenceCoverageVerified,
+    renderingVerified: inv.renderingVerified,
+    resourceCount: inv.resourceCount, storedBytes: inv.storedBytes,
+    metaResourceCount: inv.meta?.resourceCount ?? null,
+    metaTotalBytes: inv.meta?.totalBytes ?? null,
+    kinds: inv.kinds,
+  } : null;
+  // Internal consistency ONLY: comparing an inventory with
+  // itself exercises reopenEvidenceMatches' per-side checks
+  // (meta shape/scope/flags, declared count/bytes vs actual
+  // rows, well-formed digests). It does NOT prove the
+  // inventory is the candidate/expected bundle; that proof
+  // is candidateMatches below (row digests vs the pre-fault
+  // bundle, meta digests vs the candidate). Digest values
+  // are compared internally; only booleans are recorded.
+  const storageOnlyInternallyConsistent = inv =>
+    Boolean(inv) && reopenEvidenceMatches(inv, inv);
+  const expectedPlanDigest =
+    createHash("sha256").update(planKey).digest("hex");
+  const candidateMatches = (run, before, after) => ({
+    rowDigestsMatchBeforeFault: before
+      ? JSON.stringify(after.rowDigests) ===
+          JSON.stringify(before.rowDigests)
+      : null,
+    planDigestMatchesCandidate:
+      Boolean(run.out.candidateDigests?.planDigest) &&
+        after.meta?.planDigest ===
+          run.out.candidateDigests.planDigest,
+    entriesDigestMatchesCandidate:
+      Boolean(run.out.candidateDigests?.entriesDigest) &&
+        after.meta?.entriesDigest ===
+          run.out.candidateDigests.entriesDigest,
+    planDigestMatchesExpectedPlan:
+      after.meta?.planDigest === expectedPlanDigest,
+  });
+  const strictConsistent = inv => Boolean(inv?.exists) &&
+    inv.metaCount === 1 &&
+    JSON.stringify(inv.metaKeys) === JSON.stringify(["current"]) &&
+    inv.profileId === DEVICE_FONT_PROFILE_ID &&
+    inv.meta?.resourceCount === inv.resourceCount &&
+    inv.meta?.totalBytes === inv.storedBytes &&
+    inv.resourceCount >= 1 && (inv.kinds.glyph ?? 0) === 0 &&
+    inv.rowDigests.length === inv.resourceCount;
+  // Reload to a genuinely new document (timeOrigin marker,
+  // not a fixed sleep), refresh the frame id, and optionally
+  // reinject the runner-owned page code. Used between fence
+  // scenarios so an in-memory fence cannot leak into the next
+  // scenario, and for the reopen inventory.
+  async function reloadDocument({ reinject = false } = {}) {
+    const beforeOrigin = await evaluate(
+      "window.__skjBeforeReload = performance.timeOrigin; " +
+      "performance.timeOrigin");
+    await page("Page.reload", { ignoreCache: true });
+    const deadline = Date.now() + 15000;
+    let newDocument = false;
+    while (Date.now() < deadline) {
+      try {
+        const state = await evaluate(
+          "({ ready: document.readyState, origin: performance.timeOrigin," +
+          " marker: window.__skjBeforeReload ?? null })");
+        if (state.ready === "complete" && state.marker === null &&
+            state.origin > beforeOrigin) { newDocument = true; break; }
+      } catch { /* context replaced mid-navigation; keep waiting */ }
+      await new Promise(done => setTimeout(done, 50));
+    }
+    assert.ok(newDocument, "reload: new document/context not confirmed");
+    const { frameTree: tree } = await page("Page.getFrameTree");
+    frameId = tree.frame.id;
+    if (reinject) {
+      // The witness binding may not survive navigation in the
+      // new document; re-register it (a duplicate registration
+      // is harmless) before reinjecting the page code.
+      try {
+        await page("Runtime.addBinding", { name: "__skjWitness" });
+      } catch { /* binding already present */ }
+      await evaluate(`(${pageSetup.toString()})()`);
+    }
+    return { newDocument };
+  }
 
   const startedAt = new Date().toISOString();
   const scenarios = [];
   let caller = null;
   let normal;
+  let seed = null;
+  let strictBaseline = null;
+  let strictBefore = null;
+  let storageOnlyBefore = null;
+  let reopenMetaMutation = null;
   if (local) {
-    // Trusted normal case: the only scenario that may save.
+    // F8 strict baseline BEFORE the normal save: storage-only
+    // must be absent, then a known strict bundle is seeded
+    // through the strict save and snapshotted (full meta + row
+    // digests). Every later scenario must leave it identical.
+    storageOnlyBefore = await snapshot();
+    strictBefore = await strictSnapshot();
+    const seedOut = await evaluate(`window.__skjSeedStrict(${
+      JSON.stringify({ planInput,
+        host: `https://${OFM_FIXTURE.host}`, generation })})`);
+    strictBaseline = await strictSnapshot();
+    const storageOnlyAfterSeed = await snapshot();
+    seed = { ...seedOut,
+      storageOnlyExistsBefore: storageOnlyBefore.exists,
+      strictExistsBefore: strictBefore.exists,
+      storageOnlyExistsAfterSeed: storageOnlyAfterSeed.exists,
+      strictBaseline: inventorySummary(strictBaseline),
+      strictBaselineConsistent: strictConsistent(strictBaseline) };
+    assert.equal(seed.seeded, true,
+      `strict seed failed: ${seed.reason}`);
+    const strictSaved = strictBaseline;
+    // Trusted normal case: the only scenario that may save
+    // (fault/retry/restore runs below save the same fixture).
     normal = await runTrusted({ runId: "local-normal" });
-    scenarios.push({ name: "trusted-normal", ...summarize(normal) });
-    const saved = await snapshot();
-    const strictSaved = await strictSnapshot();
+    let saved = await snapshot();
+    scenarios.push({ name: "trusted-normal", ...summarize(normal),
+      ...candidateMatches(normal, null, saved),
+      inventory: inventorySummary(saved),
+      inventoryInternallyConsistent: storageOnlyInternallyConsistent(saved),
+      strictSnapshotUnchanged:
+        sameSnapshot(strictSaved, await strictSnapshot()) });
     // General caller: always-ok callback/session refused, zero
-    // arrivals, old save unchanged.
+    // arrivals, old save and strict baseline unchanged.
     const hitsBeforeCaller = fixtureHits.length;
     const blockedBeforeCaller = blockedExternal.length;
     const callerOut = await evaluate(`window.__skjCallerAttempt(${
@@ -1008,7 +1560,9 @@ try {
     caller = { ...callerOut,
       arrivals: fixtureHits.length - hitsBeforeCaller,
       blockedProbes: blockedExternal.length - blockedBeforeCaller,
-      snapshotUnchanged: sameSnapshot(saved, await snapshot()) };
+      snapshotUnchanged: sameSnapshot(saved, await snapshot()),
+      strictSnapshotUnchanged:
+        sameSnapshot(strictSaved, await strictSnapshot()) };
     // Negative trusted cases: each stops without saving.
     for (const [name, mode, extra] of [
       ["raw-acao-missing", "missing", {}],
@@ -1057,10 +1611,173 @@ try {
             sameSnapshot(strictSaved, await strictSnapshot()) });
       } finally { styleMode = "normal"; }
     }
+    // F8 storage-only fault scenarios, guarded and ordered.
+    // A fence check is a fresh trusted run in the same
+    // document: it must be refused before any fetch (zero
+    // arrivals) because the previous outcome was unknown or
+    // mismatched. Reload+reinject between fence scenarios
+    // clears the in-memory fence for the next scenario.
+    const fenceCheck = async (name, expected) => {
+      const run = await runTrusted({ runId: `local-${name}-fence` });
+      scenarios.push({ name: `${name}-fence`, ...summarize(run),
+        snapshotUnchanged: sameSnapshot(expected, await snapshot()),
+        strictSnapshotUnchanged:
+          sameSnapshot(strictSaved, await strictSnapshot()) });
+    };
+    const restoreRun = async name => {
+      const beforeRestore = saved;
+      const run = await runTrusted({ runId: `local-${name}` });
+      saved = await snapshot();
+      scenarios.push({ name, ...summarize(run),
+        ...candidateMatches(run, beforeRestore, saved),
+        inventoryInternallyConsistent: storageOnlyInternallyConsistent(saved),
+        strictSnapshotUnchanged:
+          sameSnapshot(strictSaved, await strictSnapshot()) });
+      return run;
+    };
+    // Quota abort: acknowledged rollback, previous bundle
+    // fully preserved, strict unchanged, retry succeeds in
+    // the same document (not fenced).
+    {
+      const beforeFault = saved;
+      const run = await runTrusted({ runId: "local-quota-abort",
+        fault: "quota-abort" });
+      const after = await snapshot();
+      const matches = candidateMatches(run, beforeFault, after);
+      scenarios.push({ name: "quota-abort", ...summarize(run),
+        ...matches,
+        previousPreserved: sameSnapshot(beforeFault, after),
+        committedNewBundle: after.savedAt ===
+            run.out.evidence?.attemptedSavedAt &&
+          !sameSnapshot(beforeFault, after),
+        inventoryInternallyConsistent: storageOnlyInternallyConsistent(after),
+        strictSnapshotUnchanged:
+          sameSnapshot(strictSaved, await strictSnapshot()) });
+      await restoreRun("quota-retry");
+    }
+    // Meta mutation: planDigest corrupted after save, before
+    // read-back. Not accepted, fenced, rows and strict
+    // unchanged; reload+reinject, then a restore save.
+    {
+      const beforeFault = saved;
+      const run = await runTrusted({ runId: "local-meta-mutation",
+        fault: "meta-mutation" });
+      const after = await snapshot();
+      const matches = candidateMatches(run, beforeFault, after);
+      scenarios.push({ name: "meta-mutation", ...summarize(run),
+        ...matches,
+        inventory: inventorySummary(after),
+        previousPreserved: sameSnapshot(beforeFault, after),
+        // The save committed the candidate (new savedAt, rows
+        // and entries digest exactly the candidate's) and
+        // only the planDigest was then corrupted away from
+        // the candidate/expected digest.
+        committedNewBundle: after.savedAt ===
+            run.out.evidence?.attemptedSavedAt &&
+          matches.rowDigestsMatchBeforeFault &&
+          matches.entriesDigestMatchesCandidate &&
+          !matches.planDigestMatchesCandidate &&
+          !matches.planDigestMatchesExpectedPlan &&
+          after.resourceCount ===
+            run.out.evidence?.resourceCount &&
+          after.storedBytes === run.out.evidence?.totalBytes,
+        rowsUnchanged: after.keyDigest === beforeFault.keyDigest &&
+          after.contentDigest === beforeFault.contentDigest &&
+          JSON.stringify(after.rowDigests) ===
+            JSON.stringify(beforeFault.rowDigests),
+        metaChanged: after.metaDigest !== beforeFault.metaDigest,
+        strictSnapshotUnchanged:
+          sameSnapshot(strictSaved, await strictSnapshot()) });
+      await fenceCheck("meta-mutation", after);
+      await reloadDocument({ reinject: true });
+      await restoreRun("meta-mutation-restore");
+    }
+    // Commit outcome-unknown: the new bundle did commit and
+    // is fully consistent, but the run must not claim the
+    // previous bundle was preserved; next run is fenced.
+    {
+      const beforeFault = saved;
+      const run = await runTrusted({ runId: "local-commit-unknown",
+        fault: "commit-unknown" });
+      const after = await snapshot();
+      const matches = candidateMatches(run, beforeFault, after);
+      scenarios.push({ name: "commit-unknown", ...summarize(run),
+        ...matches,
+        previousPreserved: sameSnapshot(beforeFault, after),
+        // Not just internally consistent: the committed rows
+        // and meta digests are exactly the candidate's (row
+        // digests vs the pre-fault bundle -- the fixture is
+        // deterministic, so candidate rows equal prior rows;
+        // the new savedAt distinguishes the new commit), and
+        // count/bytes match the candidate.
+        committedNewBundle: storageOnlyInternallyConsistent(after) &&
+          after.savedAt === run.out.evidence?.attemptedSavedAt &&
+          matches.rowDigestsMatchBeforeFault &&
+          matches.planDigestMatchesCandidate &&
+          matches.entriesDigestMatchesCandidate &&
+          matches.planDigestMatchesExpectedPlan &&
+          after.resourceCount ===
+            run.out.evidence?.resourceCount &&
+          after.storedBytes === run.out.evidence?.totalBytes &&
+          after.meta?.resourceCount ===
+            run.out.evidence?.resourceCount &&
+          after.meta?.totalBytes ===
+            run.out.evidence?.totalBytes,
+        inventory: inventorySummary(after),
+        inventoryInternallyConsistent: storageOnlyInternallyConsistent(after),
+        strictSnapshotUnchanged:
+          sameSnapshot(strictSaved, await strictSnapshot()) });
+      saved = after;
+      await fenceCheck("commit-unknown", after);
+      await reloadDocument({ reinject: true });
+    }
+    // Read-back outcome-unknown: save committed, verification
+    // outcome unknown at read-back stage; committed bundle
+    // consistent, next run fenced.
+    {
+      const beforeFault = saved;
+      const run = await runTrusted({ runId: "local-readback-unknown",
+        fault: "readback-unknown" });
+      const after = await snapshot();
+      const matches = candidateMatches(run, beforeFault, after);
+      scenarios.push({ name: "readback-unknown", ...summarize(run),
+        ...matches,
+        previousPreserved: sameSnapshot(beforeFault, after),
+        committedNewBundle: storageOnlyInternallyConsistent(after) &&
+          after.savedAt === run.out.evidence?.savedAt &&
+          matches.rowDigestsMatchBeforeFault &&
+          matches.planDigestMatchesCandidate &&
+          matches.entriesDigestMatchesCandidate &&
+          matches.planDigestMatchesExpectedPlan &&
+          after.resourceCount ===
+            run.out.evidence?.resourceCount &&
+          after.storedBytes === run.out.evidence?.totalBytes &&
+          after.meta?.resourceCount ===
+            run.out.evidence?.resourceCount &&
+          after.meta?.totalBytes ===
+            run.out.evidence?.totalBytes,
+        inventory: inventorySummary(after),
+        inventoryInternallyConsistent: storageOnlyInternallyConsistent(after),
+        strictSnapshotUnchanged:
+          sameSnapshot(strictSaved, await strictSnapshot()) });
+      saved = after;
+      await fenceCheck("readback-unknown", after);
+      await reloadDocument({ reinject: true });
+    }
+    // Final restore: a fully verified save is the reopen
+    // baseline.
+    normal = await restoreRun("final-restore");
   } else {
+    // Real mode seeds nothing. The strict database is checked
+    // with indexedDB.databases() before the run (an absent
+    // database is never opened); it must be absent or
+    // byte-identical at the end.
+    strictBefore = await strictSnapshot();
+    storageOnlyBefore = await snapshot();
     normal = await runTrusted({ runId: "real-440" });
   }
   function summarize(run) {
+    const ev = run.out.evidence ?? {};
     return {
       stored: run.out.stored, stage: run.out.stage, reason: run.out.reason,
       arrivals: run.arrivals,
@@ -1070,85 +1787,233 @@ try {
       observedResponses: run.evidence.observedResponses,
       expectedCount: run.evidence.expectedCount,
       corsWildcardObservedResponses:
-        run.out.evidence?.corsWildcardObservedResponses ?? null,
-      spriteFailureIndex: run.out.evidence?.spriteFailureIndex ?? null,
-      spriteFailureKind: run.out.evidence?.spriteFailureKind ?? null,
-      scope: run.out.evidence?.scope ?? null,
+        ev.corsWildcardObservedResponses ?? null,
+      spriteFailureIndex: ev.spriteFailureIndex ?? null,
+      spriteFailureKind: ev.spriteFailureKind ?? null,
+      scope: ev.scope ?? null,
+      resourceCount: ev.resourceCount ?? null,
+      totalBytes: ev.totalBytes ?? null,
+      storedBytes: ev.storedBytes ?? null,
+      savedAt: ev.savedAt ?? null,
+      attemptedSavedAt: ev.attemptedSavedAt ?? null,
+      profileId: ev.profileId ?? null,
+      storageOnlyAcquired: ev.storageOnlyAcquired ?? null,
+      storageOnlySpriteVerified: ev.storageOnlySpriteVerified ?? null,
+      storageOnlySaved: ev.storageOnlySaved ?? null,
+      storageOnlyReadbackVerified:
+        ev.storageOnlyReadbackVerified ?? null,
       storageOnlyInventoryVerified:
-        run.out.storageOnlyInventoryVerified ?? false,
-      inventoryVerified: run.out.inventoryVerified ?? false,
+        run.out.storageOnlyInventoryVerified ?? null,
+      spriteVerified: ev.spriteVerified ?? null,
+      bundleVerified: ev.bundleVerified ?? null,
+      inventoryVerified: run.out.inventoryVerified ?? null,
+      readbackVerified: ev.readbackVerified ?? null,
+      glyphsVerified: ev.glyphsVerified ?? null,
+      iconReferenceCoverageVerified:
+        ev.iconReferenceCoverageVerified ?? null,
+      renderingVerified: ev.renderingVerified ?? null,
+      outcomeClass: run.out.outcomeClass ?? null,
+      fault: run.out.fault ?? null,
+      faultErrorName: run.out.faultErrorName ?? null,
+      faultCauseName: run.out.faultCauseName ?? null,
+      acknowledgedAbort: run.out.acknowledgedAbort ?? null,
       consumption: run.out.consumption ?? null,
     };
   }
 
-  // Persistence across a document reopen in the same profile/origin
-  // (F3): capture the verified inventory before reload, wait for a
-  // genuinely new document / execution context (not a fixed sleep),
-  // then require the reopened inventory to match exactly. Only
-  // aggregate values are reported.
+
+  // Persistence across a document reopen in the same
+  // profile/origin (F3/F8): capture the verified inventory
+  // before reload, wait for a genuinely new document /
+  // execution context (not a fixed sleep), then require the
+  // reopened inventory to match exactly: full meta (scope,
+  // plan/entries digests, declared count/bytes cross-checked
+  // against the actual rows on both sides), meta keys, kind
+  // counts, and every row key/content digest. Only aggregate
+  // values are reported; digest values never print.
   const out = normal.out;
   let reopen = null;
   let reopenVerified = false;
   if (out.stored) {
     const before = await snapshot();
-    const beforeOrigin = await evaluate(
-      "window.__skjBeforeReload = performance.timeOrigin; " +
-      "performance.timeOrigin");
-    await page("Page.reload", { ignoreCache: true });
-    const deadline = Date.now() + 15000;
-    let newDocument = false;
-    while (Date.now() < deadline) {
-      try {
-        const state = await evaluate(
-          "({ ready: document.readyState, origin: performance.timeOrigin," +
-          " marker: window.__skjBeforeReload ?? null })");
-        if (state.ready === "complete" && state.marker === null &&
-            state.origin > beforeOrigin) { newDocument = true; break; }
-      } catch { /* context replaced mid-navigation; keep waiting */ }
-      await new Promise(done => setTimeout(done, 50));
-    }
-    assert.ok(newDocument, "reopen: new document/context not confirmed");
+    const { newDocument } = await reloadDocument();
     const after = await snapshot();
     reopenVerified = reopenEvidenceMatches(before, after) &&
-      after.profileId === DEVICE_FONT_PROFILE_ID &&
-      after.scope === "storage-only-v1" &&
-      after.iconReferenceCoverageVerified === false &&
-      after.renderingVerified === false &&
-      JSON.stringify(after.metaKeys) === JSON.stringify(before.metaKeys);
+      after.profileId === DEVICE_FONT_PROFILE_ID;
     reopen = {
-      metaCount: after.metaCount, savedAt: after.savedAt,
-      profileId: after.profileId, scope: after.scope,
-      iconReferenceCoverageVerified:
-        after.iconReferenceCoverageVerified,
-      renderingVerified: after.renderingVerified,
-      resourceCount: after.resourceCount,
-      storedBytes: after.storedBytes, kinds: after.kinds,
+      ...inventorySummary(after),
       newDocument, reopenVerified,
+      strictSnapshotUnchanged: local
+        ? sameSnapshot(strictBaseline, await strictSnapshot())
+        : null,
     };
+    if (local) {
+      // Reopen-only meta mutation: corrupt planDigest, reload
+      // to a new document, and record the inventory mismatch
+      // as not accepted (rows and strict baseline unchanged).
+      await evaluate(`(async () => {
+        const idb = await import(
+          "/modules/offline-map-vector-device-font-idb.mjs");
+        const cfg = idb.OFFLINE_VECTOR_DEVICE_FONT_STORAGE_ONLY_IDB;
+        const db = await new Promise((resolve, reject) => {
+          const open = indexedDB.open(cfg.databaseName, cfg.version);
+          open.onsuccess = () => resolve(open.result);
+          open.onerror = () => reject(open.error);
+        });
+        try {
+          await new Promise((resolve, reject) => {
+            const tx = db.transaction(cfg.metaStore, "readwrite");
+            const store = tx.objectStore(cfg.metaStore);
+            const get = store.get(cfg.metaKey);
+            get.onsuccess = () => {
+              const meta = get.result;
+              const flipped = (meta.planDigest[0] === "0" ? "1" : "0") +
+                meta.planDigest.slice(1);
+              store.put({ ...meta, planDigest: flipped }, cfg.metaKey);
+            };
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+            tx.onabort = () => reject(tx.error);
+          });
+        } finally { db.close(); }
+        return true;
+      })()`);
+      const { newDocument: mutationNewDocument } =
+        await reloadDocument();
+      const mutated = await snapshot();
+      const inventoryMatches = reopenEvidenceMatches(after, mutated);
+      reopenMetaMutation = {
+        newDocument: mutationNewDocument,
+        inventoryMatches,
+        accepted: inventoryMatches,
+        rowsUnchanged: mutated.keyDigest === after.keyDigest &&
+          mutated.contentDigest === after.contentDigest &&
+          JSON.stringify(mutated.rowDigests) ===
+            JSON.stringify(after.rowDigests),
+        metaChanged: mutated.metaDigest !== after.metaDigest,
+        inventory: inventorySummary(mutated),
+        strictSnapshotUnchanged:
+          sameSnapshot(strictBaseline, await strictSnapshot()),
+      };
+    }
   }
+  // Strict database end state: local compares against the
+  // seeded baseline; real requires absent-before to stay
+  // absent (never opened) or present-before to be identical.
+  const strictAfter = await strictSnapshot();
+  const strictEnd = {
+    before: inventorySummary(strictBefore),
+    after: inventorySummary(strictAfter),
+    unchanged: local
+      ? sameSnapshot(strictBaseline, strictAfter)
+      : strictBefore.exists
+        ? sameSnapshot(strictBefore, strictAfter)
+        : strictAfter.exists === false,
+  };
 
   if (local) {
     const byName = Object.fromEntries(scenarios.map(s => [s.name, s]));
     const total = providerUrls.length;
-    assert.equal(byName["trusted-normal"].stored, true,
-      `trusted normal not stored: ${byName["trusted-normal"].reason}`);
+    const STRICT_FLAG_NAMES = ["spriteVerified", "bundleVerified",
+      "inventoryVerified", "readbackVerified", "glyphsVerified",
+      "iconReferenceCoverageVerified", "renderingVerified"];
+    const assertConsumptionRefused = (sc, label) => {
+      // Consumption must have been probed, refused without
+      // throwing, and refused for the storage-only scope/meta
+      // shape specifically: invalid-stored-bundle is the
+      // strict meta-shape rejection (the storage-only meta
+      // carries scope/digest keys the strict shape forbids),
+      // not e.g. no-saved-bundle or an exception.
+      assert.ok(sc.consumption && typeof sc.consumption === "object",
+        `${label}: consumption was not probed`);
+      assert.equal(sc.consumption.strictThrew, null,
+        `${label}: strict read-back probe threw`);
+      assert.equal(sc.consumption.rendererThrew, null,
+        `${label}: renderer probe threw`);
+      assert.equal(sc.consumption.strictReadbackVerified, false,
+        `${label}: strict read-back consumed storage-only bundle`);
+      assert.equal(sc.consumption.strictReason,
+        "invalid-stored-bundle",
+        `${label}: strict refusal reason`);
+      assert.equal(sc.consumption.rendererConsumed, false,
+        `${label}: renderer consumed storage-only bundle`);
+      assert.equal(sc.consumption.rendererReason,
+        "invalid-stored-bundle",
+        `${label}: renderer refusal reason`);
+      assert.equal(sc.consumption.rendererAdapterCalls, 0,
+        `${label}: renderer adapter called`);
+    };
+    const assertStoredFlags = (sc, label) => {
+      assert.equal(sc.stored, true, `${label} not stored: ${sc.reason}`);
+      assert.equal(sc.scope, "storage-only-v1", `${label} scope`);
+      for (const flag of ["storageOnlyAcquired",
+        "storageOnlySpriteVerified", "storageOnlySaved",
+        "storageOnlyReadbackVerified", "storageOnlyInventoryVerified"])
+        assert.equal(sc[flag], true, `${label} ${flag}`);
+      for (const flag of STRICT_FLAG_NAMES)
+        assert.equal(sc[flag], false, `${label} strict flag ${flag}`);
+      assert.equal(sc.outcomeClass, "stored", `${label} outcomeClass`);
+      assert.equal(sc.planDigestMatchesCandidate, true,
+        `${label} stored planDigest is not the candidate's`);
+      assert.equal(sc.entriesDigestMatchesCandidate, true,
+        `${label} stored entriesDigest is not the candidate's`);
+      assert.equal(sc.planDigestMatchesExpectedPlan, true,
+        `${label} stored planDigest is not the expected plan's`);
+      assertConsumptionRefused(sc, label);
+    };
+    // F8 seed/baseline: storage-only absent before, strict
+    // seeded and consistent, storage-only still absent after.
+    assert.equal(seed.storageOnlyExistsBefore, false,
+      "storage-only database existed before the normal save");
+    assert.equal(seed.strictExistsBefore, false,
+      "strict database existed before seeding");
+    assert.equal(seed.storageOnlyExistsAfterSeed, false,
+      "strict seed created the storage-only database");
+    assert.equal(seed.strictBaselineConsistent, true,
+      "strict baseline inconsistent");
+    assert.equal(seed.spriteVerified, true, "seed spriteVerified");
+    assert.equal(seed.readbackVerified, true, "seed readbackVerified");
+    assert.equal(seed.inventoryVerified, true, "seed inventoryVerified");
+    assert.equal(seed.storageOnlySaved, false, "seed storageOnlySaved");
+    assert.equal(seed.glyphsVerified, false, "seed glyphsVerified");
+    assert.equal(seed.bundleVerified, false, "seed bundleVerified");
+    assert.equal(seed.renderingVerified, false, "seed renderingVerified");
+    assert.equal(seed.readbackSpriteVerified, true,
+      "seed readback spriteVerified");
+    assert.equal(seed.storageOnlyReadbackVerified, false,
+      "seed storageOnlyReadbackVerified");
+    assert.equal(seed.storageOnlyInventoryVerified, false,
+      "seed storageOnlyInventoryVerified");
+    assert.equal(seed.iconReferenceCoverageVerified, false,
+      "seed iconReferenceCoverageVerified");
+    assertStoredFlags(byName["trusted-normal"], "trusted-normal");
     assert.equal(byName["trusted-normal"].arrivals, total);
     assert.equal(byName["trusted-normal"].fetchGate.granted, total);
     assert.equal(byName["trusted-normal"].fetchGate.consumed, total);
     assert.equal(byName["trusted-normal"].fetchGate.outstanding, 0);
     assert.equal(byName["trusted-normal"].witnessOk, true);
-    assert.equal(byName["trusted-normal"].scope, "storage-only-v1");
-    assert.equal(
-      byName["trusted-normal"].storageOnlyInventoryVerified, true);
-    assert.equal(byName["trusted-normal"].inventoryVerified, false);
-    assert.deepEqual(byName["trusted-normal"].consumption, {
-      strictReadbackVerified: false, rendererConsumed: false,
-      rendererAdapterCalls: 0,
-    });
+    assert.equal(byName["trusted-normal"].inventoryInternallyConsistent, true,
+      "normal inventory inconsistent");
+    assert.equal(byName["trusted-normal"].inventory.resourceCount,
+      byName["trusted-normal"].resourceCount,
+      "normal meta/row resourceCount mismatch");
+    assert.equal(byName["trusted-normal"].inventory.metaResourceCount,
+      byName["trusted-normal"].resourceCount,
+      "normal declared resourceCount mismatch");
+    assert.equal(byName["trusted-normal"].inventory.storedBytes,
+      byName["trusted-normal"].storedBytes,
+      "normal row bytes mismatch");
+    assert.equal(byName["trusted-normal"].inventory.metaTotalBytes,
+      byName["trusted-normal"].totalBytes,
+      "normal declared totalBytes mismatch");
+    assert.equal(byName["trusted-normal"].inventory.savedAt,
+      byName["trusted-normal"].savedAt, "normal savedAt mismatch");
     assert.equal(caller.arrivals, 0, "general caller reached the fixture");
     assert.equal(caller.witnessModuleAvailable, false);
     assert.equal(caller.snapshotUnchanged, true,
       "general caller changed the old save");
+    assert.equal(caller.strictSnapshotUnchanged, true,
+      "general caller changed the strict baseline");
     assert.ok(caller.attempts.every(a => a.stored === false &&
       a.reason === "real-acquisition-unapproved"),
       "general caller attempt was not refused");
@@ -1162,11 +2027,21 @@ try {
         `${name} did not stop after the first response`);
       assert.equal(byName[name].snapshotUnchanged, true,
         `${name} changed the old save`);
+      assert.equal(byName[name].strictSnapshotUnchanged, true,
+        `${name} changed the strict baseline`);
+      assert.equal(byName[name].storageOnlySaved, null,
+        `${name} storageOnlySaved must be null (save not attempted)`);
     }
     assert.equal(byName.unconfirmed.stored, false, "unconfirmed saved");
     assert.equal(byName.unconfirmed.arrivals, total);
     assert.equal(byName.unconfirmed.snapshotUnchanged, true,
       "unconfirmed changed the old save");
+    assert.equal(byName.unconfirmed.strictSnapshotUnchanged, true,
+      "unconfirmed changed the strict baseline");
+    assert.equal(byName.unconfirmed.storageOnlyAcquired, true,
+      "unconfirmed storageOnlyAcquired");
+    assert.equal(byName.unconfirmed.storageOnlySaved, null,
+      "unconfirmed storageOnlySaved must be null (save not attempted)");
     for (const [name, reason, indexId, kind] of [
       ["sprite-duplicate-2x", "invalid-sprite-json", "ofm@2x.json",
         "duplicate"],
@@ -1184,6 +2059,10 @@ try {
         `${name} did not fetch the full set before refusing`);
       assert.equal(byName[name].snapshotUnchanged, true,
         `${name} changed the old save`);
+      assert.equal(byName[name].strictSnapshotUnchanged, true,
+        `${name} changed the strict baseline`);
+      assert.equal(byName[name].storageOnlySaved, null,
+        `${name} storageOnlySaved must be null (save not attempted)`);
     }
     for (const [name, reason] of [
       ["unknown-icon", "unknown-image-expression"],
@@ -1198,15 +2077,361 @@ try {
         `${name} changed the old save`);
       assert.equal(byName[name].strictSnapshotUnchanged, true,
         `${name} changed the strict database`);
+      assert.equal(byName[name].storageOnlySaved, null,
+        `${name} storageOnlySaved must be null (save not attempted)`);
+    }
+    // F8 faults: outcomeClass, previousPreserved vs
+    // committedNewBundle recorded distinctly, strict baseline
+    // unchanged, consumption refused, glyphs stay zero.
+    const quota = byName["quota-abort"];
+    assert.equal(quota.stored, false, "quota-abort saved");
+    assert.equal(quota.stage, "save", "quota-abort stage");
+    assert.equal(quota.reason, "save-failed", "quota-abort reason");
+    assert.equal(quota.arrivals, total, "quota-abort arrivals");
+    assert.equal(quota.outcomeClass, "acknowledged-abort",
+      "quota-abort outcomeClass");
+    assert.equal(quota.acknowledgedAbort, true,
+      "quota-abort not acknowledged");
+    assert.equal(quota.faultErrorName,
+      "OfflineVectorDeviceFontIdbAbortError", "quota-abort error name");
+    assert.equal(quota.faultCauseName, "QuotaExceededError",
+      "quota-abort cause name");
+    assert.equal(quota.previousPreserved, true,
+      "quota-abort previous bundle not preserved");
+    assert.equal(quota.committedNewBundle, false,
+      "quota-abort claimed a committed new bundle");
+    assert.equal(quota.storageOnlySaved, null,
+      "quota-abort storageOnlySaved must be null (save threw)");
+    assert.equal(quota.fault, "quota-abort", "quota-abort fault");
+    assert.equal(quota.rowDigestsMatchBeforeFault, true,
+      "quota-abort rows differ from pre-fault bundle");
+    assert.equal(quota.planDigestMatchesCandidate, true,
+      "quota-abort preserved planDigest is not the candidate's");
+    assert.equal(quota.entriesDigestMatchesCandidate, true,
+      "quota-abort preserved entriesDigest is not the candidate's");
+    assert.equal(quota.strictSnapshotUnchanged, true,
+      "quota-abort changed the strict baseline");
+    assertConsumptionRefused(quota, "quota-abort");
+    assertStoredFlags(byName["quota-retry"], "quota-retry");
+    assert.equal(byName["quota-retry"].arrivals, total,
+      "quota-retry arrivals");
+    const metaMutation = byName["meta-mutation"];
+    assert.equal(metaMutation.stored, false, "meta-mutation accepted");
+    assert.equal(metaMutation.stage, "read-back",
+      "meta-mutation stage");
+    assert.equal(metaMutation.reason, "stored-meta-mismatch",
+      "meta-mutation reason");
+    assert.equal(metaMutation.outcomeClass, "stored-meta-mismatch",
+      "meta-mutation outcomeClass");
+    assert.equal(metaMutation.arrivals, total, "meta-mutation arrivals");
+    assert.equal(metaMutation.storageOnlySaved, true,
+      "meta-mutation storageOnlySaved");
+    assert.equal(metaMutation.storageOnlyReadbackVerified, false,
+      "meta-mutation storageOnlyReadbackVerified");
+    assert.equal(metaMutation.storageOnlyInventoryVerified, false,
+      "meta-mutation storageOnlyInventoryVerified");
+    assert.equal(metaMutation.previousPreserved, false,
+      "meta-mutation previousPreserved");
+    assert.equal(metaMutation.rowsUnchanged, true,
+      "meta-mutation changed rows");
+    assert.equal(metaMutation.metaChanged, true,
+      "meta-mutation meta unchanged");
+    assert.equal(metaMutation.fault, "meta-mutation",
+      "meta-mutation fault");
+    assert.equal(metaMutation.faultErrorName, null,
+      "meta-mutation faultErrorName");
+    assert.equal(metaMutation.committedNewBundle, true,
+      "meta-mutation save did not commit the candidate " +
+      "before the planDigest corruption");
+    assert.equal(metaMutation.rowDigestsMatchBeforeFault, true,
+      "meta-mutation rows differ from pre-fault bundle");
+    assert.equal(metaMutation.entriesDigestMatchesCandidate, true,
+      "meta-mutation entriesDigest is not the candidate's");
+    assert.equal(metaMutation.planDigestMatchesCandidate, false,
+      "meta-mutation planDigest was not corrupted away " +
+      "from the candidate");
+    assert.equal(metaMutation.planDigestMatchesExpectedPlan, false,
+      "meta-mutation planDigest was not corrupted away " +
+      "from the expected plan");
+    assert.equal(metaMutation.inventory.resourceCount,
+      metaMutation.resourceCount, "meta-mutation inventory count");
+    assert.equal(metaMutation.inventory.storedBytes,
+      metaMutation.totalBytes, "meta-mutation inventory bytes");
+    assert.equal(metaMutation.inventory.metaResourceCount,
+      metaMutation.resourceCount, "meta-mutation meta count");
+    assert.equal(metaMutation.inventory.metaTotalBytes,
+      metaMutation.totalBytes, "meta-mutation meta bytes");
+    assert.equal(metaMutation.inventory.savedAt,
+      metaMutation.attemptedSavedAt, "meta-mutation savedAt");
+    assert.equal(metaMutation.strictSnapshotUnchanged, true,
+      "meta-mutation changed the strict baseline");
+    assertConsumptionRefused(metaMutation, "meta-mutation");
+    assertStoredFlags(byName["meta-mutation-restore"],
+      "meta-mutation-restore");
+    const commitUnknown = byName["commit-unknown"];
+    assert.equal(commitUnknown.stored, false, "commit-unknown stored");
+    assert.equal(commitUnknown.stage, "save", "commit-unknown stage");
+    assert.equal(commitUnknown.reason, "save-failed",
+      "commit-unknown reason");
+    assert.equal(commitUnknown.arrivals, total,
+      "commit-unknown arrivals");
+    assert.equal(commitUnknown.outcomeClass, "commit-outcome-unknown",
+      "commit-unknown outcomeClass");
+    assert.equal(commitUnknown.faultErrorName,
+      "OfflineVectorOutcomeUnknownError", "commit-unknown error name");
+    assert.equal(commitUnknown.acknowledgedAbort, false,
+      "commit-unknown acknowledgedAbort");
+    assert.equal(commitUnknown.previousPreserved, false,
+      "commit-unknown must not claim previous preserved");
+    assert.equal(commitUnknown.committedNewBundle, true,
+      "commit-unknown committed bundle not consistent");
+    assert.equal(commitUnknown.inventoryInternallyConsistent, true,
+      "commit-unknown inventory inconsistent");
+    assert.equal(commitUnknown.inventory.savedAt,
+      commitUnknown.attemptedSavedAt, "commit-unknown savedAt");
+    assert.equal(commitUnknown.inventory.metaResourceCount,
+      commitUnknown.resourceCount, "commit-unknown resourceCount");
+    assert.equal(commitUnknown.inventory.metaTotalBytes,
+      commitUnknown.totalBytes, "commit-unknown totalBytes");
+    assert.equal(commitUnknown.fault, "commit-unknown",
+      "commit-unknown fault");
+    assert.equal(commitUnknown.faultCauseName,
+      "InjectedCommitUnknownError", "commit-unknown cause name");
+    assert.equal(commitUnknown.rowDigestsMatchBeforeFault, true,
+      "commit-unknown rows differ from pre-fault bundle");
+    assert.equal(commitUnknown.planDigestMatchesCandidate, true,
+      "commit-unknown planDigest is not the candidate's");
+    assert.equal(commitUnknown.entriesDigestMatchesCandidate, true,
+      "commit-unknown entriesDigest is not the candidate's");
+    assert.equal(commitUnknown.planDigestMatchesExpectedPlan, true,
+      "commit-unknown planDigest is not the expected plan's");
+    assert.equal(commitUnknown.inventory.resourceCount,
+      commitUnknown.resourceCount, "commit-unknown row count");
+    assert.equal(commitUnknown.inventory.storedBytes,
+      commitUnknown.totalBytes, "commit-unknown row bytes");
+    assert.equal(commitUnknown.strictSnapshotUnchanged, true,
+      "commit-unknown changed the strict baseline");
+    assertConsumptionRefused(commitUnknown, "commit-unknown");
+    const readbackUnknown = byName["readback-unknown"];
+    assert.equal(readbackUnknown.stored, false,
+      "readback-unknown stored");
+    assert.equal(readbackUnknown.stage, "read-back",
+      "readback-unknown stage");
+    assert.equal(readbackUnknown.reason, "read-back-failed",
+      "readback-unknown reason");
+    assert.equal(readbackUnknown.arrivals, total,
+      "readback-unknown arrivals");
+    assert.equal(readbackUnknown.outcomeClass,
+      "readback-outcome-unknown", "readback-unknown outcomeClass");
+    assert.equal(readbackUnknown.storageOnlySaved, true,
+      "readback-unknown storageOnlySaved");
+    assert.equal(readbackUnknown.storageOnlyReadbackVerified, null,
+      "readback-unknown storageOnlyReadbackVerified must be " +
+      "null (read-back threw, outcome unknown)");
+    assert.equal(readbackUnknown.storageOnlyInventoryVerified, null,
+      "readback-unknown storageOnlyInventoryVerified must be null");
+    assert.equal(readbackUnknown.inventoryVerified, null,
+      "readback-unknown inventoryVerified must be null");
+    assert.equal(readbackUnknown.previousPreserved, false,
+      "readback-unknown must not claim previous preserved");
+    assert.equal(readbackUnknown.committedNewBundle, true,
+      "readback-unknown committed bundle not consistent");
+    assert.equal(readbackUnknown.inventoryInternallyConsistent, true,
+      "readback-unknown inventory inconsistent");
+    assert.equal(readbackUnknown.inventory.savedAt,
+      readbackUnknown.savedAt, "readback-unknown savedAt");
+    assert.equal(readbackUnknown.fault, "readback-unknown",
+      "readback-unknown fault");
+    assert.equal(readbackUnknown.faultErrorName,
+      "InjectedReadbackUnknownError",
+      "readback-unknown error name is not the injected fault");
+    assert.equal(readbackUnknown.faultCauseName, null,
+      "readback-unknown cause name");
+    assert.equal(readbackUnknown.rowDigestsMatchBeforeFault, true,
+      "readback-unknown rows differ from pre-fault bundle");
+    assert.equal(readbackUnknown.planDigestMatchesCandidate, true,
+      "readback-unknown planDigest is not the candidate's");
+    assert.equal(readbackUnknown.entriesDigestMatchesCandidate, true,
+      "readback-unknown entriesDigest is not the candidate's");
+    assert.equal(readbackUnknown.planDigestMatchesExpectedPlan, true,
+      "readback-unknown planDigest is not the expected plan's");
+    assert.equal(readbackUnknown.inventory.resourceCount,
+      readbackUnknown.resourceCount,
+      "readback-unknown inventory count vs candidate");
+    assert.equal(readbackUnknown.inventory.storedBytes,
+      readbackUnknown.totalBytes,
+      "readback-unknown inventory bytes vs candidate");
+    assert.equal(readbackUnknown.inventory.metaResourceCount,
+      readbackUnknown.resourceCount, "readback-unknown meta count");
+    assert.equal(readbackUnknown.inventory.metaTotalBytes,
+      readbackUnknown.totalBytes, "readback-unknown meta bytes");
+    assert.equal(readbackUnknown.strictSnapshotUnchanged, true,
+      "readback-unknown changed the strict baseline");
+    assertConsumptionRefused(readbackUnknown, "readback-unknown");
+    for (const name of ["meta-mutation-fence",
+      "commit-unknown-fence", "readback-unknown-fence"]) {
+      assert.equal(byName[name].stored, false, `${name} stored`);
+      assert.equal(byName[name].arrivals, 0,
+        `${name} reached the fixture (not fenced)`);
+      assert.equal(byName[name].reason, "indexeddb-unavailable",
+        `${name} reason`);
+      assert.equal(byName[name].snapshotUnchanged, true,
+        `${name} changed the storage-only database`);
+      assert.equal(byName[name].strictSnapshotUnchanged, true,
+        `${name} changed the strict baseline`);
+    }
+    assertStoredFlags(byName["final-restore"], "final-restore");
+    // Exact per-scenario expectations: strict/storage-only
+    // flags distinguish explicit false (stage returned it)
+    // from null (stage never returned / flag not defined by
+    // any stage reached); consumption is either probed and
+    // refused or explicitly null (not probed) -- an unprobed
+    // scenario never passes as zero adapter calls. The table
+    // must cover exactly the scenarios that ran.
+    const ACQUIRE_ONLY_STRICT = { spriteVerified: false,
+      bundleVerified: false, inventoryVerified: null,
+      readbackVerified: null, glyphsVerified: null,
+      iconReferenceCoverageVerified: false,
+      renderingVerified: false };
+    const ALL_STRICT_FALSE = Object.fromEntries(
+      STRICT_FLAG_NAMES.map(flag => [flag, false]));
+    const ALL_STRICT_NULL = Object.fromEntries(
+      STRICT_FLAG_NAMES.map(flag => [flag, null]));
+    const STORED_STORAGE_ONLY = { storageOnlyAcquired: true,
+      storageOnlySpriteVerified: true, storageOnlySaved: true,
+      storageOnlyReadbackVerified: true,
+      storageOnlyInventoryVerified: true };
+    const ACQUIRED_ONLY_STORAGE_ONLY = { storageOnlyAcquired: true,
+      storageOnlySpriteVerified: true, storageOnlySaved: null,
+      storageOnlyReadbackVerified: null,
+      storageOnlyInventoryVerified: null };
+    const NOT_ACQUIRED_STORAGE_ONLY = { storageOnlyAcquired: false,
+      storageOnlySpriteVerified: false, storageOnlySaved: null,
+      storageOnlyReadbackVerified: null,
+      storageOnlyInventoryVerified: null };
+    const NOT_REACHED_STORAGE_ONLY = { storageOnlyAcquired: null,
+      storageOnlySpriteVerified: null, storageOnlySaved: null,
+      storageOnlyReadbackVerified: null,
+      storageOnlyInventoryVerified: null };
+    const storedExpectation = rowDigestsMatchBeforeFault => ({
+      fault: null, consumption: "refused",
+      strict: ALL_STRICT_FALSE, storageOnly: STORED_STORAGE_ONLY,
+      rowDigestsMatchBeforeFault });
+    const negativeExpectation = { fault: null, consumption: null,
+      strict: ACQUIRE_ONLY_STRICT,
+      storageOnly: NOT_ACQUIRED_STORAGE_ONLY };
+    const fenceExpectation = { fault: null, consumption: null,
+      strict: ALL_STRICT_NULL, storageOnly: NOT_REACHED_STORAGE_ONLY };
+    const expectedScenarios = {
+      "trusted-normal": storedExpectation(null),
+      "raw-acao-missing": negativeExpectation,
+      "raw-acao-mismatch": negativeExpectation,
+      "referer-mismatch": negativeExpectation,
+      "unconfirmed": { fault: null, consumption: null,
+        strict: ACQUIRE_ONLY_STRICT,
+        storageOnly: ACQUIRED_ONLY_STORAGE_ONLY },
+      "sprite-duplicate-2x": negativeExpectation,
+      "sprite-invalid-1x": negativeExpectation,
+      "unknown-icon": negativeExpectation,
+      "missing-static": negativeExpectation,
+      "quota-abort": { fault: "quota-abort", consumption: "refused",
+        strict: ACQUIRE_ONLY_STRICT,
+        storageOnly: ACQUIRED_ONLY_STORAGE_ONLY,
+        rowDigestsMatchBeforeFault: true },
+      "quota-retry": storedExpectation(true),
+      "meta-mutation": { fault: "meta-mutation",
+        consumption: "refused", strict: ALL_STRICT_FALSE,
+        storageOnly: { storageOnlyAcquired: true,
+          storageOnlySpriteVerified: true, storageOnlySaved: true,
+          storageOnlyReadbackVerified: false,
+          storageOnlyInventoryVerified: false },
+        rowDigestsMatchBeforeFault: true },
+      "meta-mutation-fence": fenceExpectation,
+      "meta-mutation-restore": storedExpectation(true),
+      "commit-unknown": { fault: "commit-unknown",
+        consumption: "refused", strict: ACQUIRE_ONLY_STRICT,
+        storageOnly: ACQUIRED_ONLY_STORAGE_ONLY,
+        rowDigestsMatchBeforeFault: true },
+      "commit-unknown-fence": fenceExpectation,
+      "readback-unknown": { fault: "readback-unknown",
+        consumption: "refused", strict: ACQUIRE_ONLY_STRICT,
+        storageOnly: { storageOnlyAcquired: true,
+          storageOnlySpriteVerified: true, storageOnlySaved: true,
+          storageOnlyReadbackVerified: null,
+          storageOnlyInventoryVerified: null },
+        rowDigestsMatchBeforeFault: true },
+      "readback-unknown-fence": fenceExpectation,
+      "final-restore": storedExpectation(true),
+    };
+    assert.deepEqual(scenarios.map(sc => sc.name).sort(),
+      Object.keys(expectedScenarios).sort(),
+      "scenario expectation table does not cover exactly " +
+      "the scenarios that ran");
+    for (const sc of scenarios) {
+      const expected = expectedScenarios[sc.name];
+      assert.equal(sc.strictSnapshotUnchanged, true,
+        `${sc.name} changed the strict baseline`);
+      assert.equal(sc.fault, expected.fault, `${sc.name} fault`);
+      assert.equal(sc.acknowledgedAbort, sc.name === "quota-abort",
+        `${sc.name} acknowledgedAbort`);
+      for (const flag of STRICT_FLAG_NAMES)
+        assert.equal(sc[flag], expected.strict[flag],
+          `${sc.name} strict flag ${flag}`);
+      for (const flag of Object.keys(expected.storageOnly))
+        assert.equal(sc[flag], expected.storageOnly[flag],
+          `${sc.name} ${flag}`);
+      if (expected.consumption === "refused")
+        assertConsumptionRefused(sc, sc.name);
+      else
+        assert.equal(sc.consumption, null,
+          `${sc.name} consumption must be null (not probed)`);
+      assert.equal("planDigestMatchesCandidate" in sc,
+        expected.consumption === "refused",
+        `${sc.name} candidate-digest proof presence`);
+      assert.equal("rowDigestsMatchBeforeFault" in sc,
+        "rowDigestsMatchBeforeFault" in expected,
+        `${sc.name} row-digest proof presence`);
+      if ("rowDigestsMatchBeforeFault" in expected)
+        assert.equal(sc.rowDigestsMatchBeforeFault,
+          expected.rowDigestsMatchBeforeFault,
+          `${sc.name} rowDigestsMatchBeforeFault`);
     }
     assert.equal(reopenVerified, true, "reopen inventory mismatch");
     assert.equal(reopen.scope, "storage-only-v1");
     assert.equal(reopen.iconReferenceCoverageVerified, false);
     assert.equal(reopen.renderingVerified, false);
+    assert.equal(reopen.metaResourceCount, reopen.resourceCount,
+      "reopen meta/row resourceCount mismatch");
+    assert.equal(reopen.metaTotalBytes, reopen.storedBytes,
+      "reopen meta/row totalBytes mismatch");
+    assert.deepEqual(reopen.metaKeys, ["current"], "reopen metaKeys");
+    assert.equal(reopen.kinds.glyph ?? 0, 0, "glyph resources stored");
+    assert.equal(reopen.savedAt, out.evidence.savedAt,
+      "reopen savedAt vs final evidence");
+    assert.equal(reopen.resourceCount, out.evidence.resourceCount,
+      "reopen resourceCount vs final evidence");
+    assert.equal(reopen.storedBytes, out.evidence.storedBytes,
+      "reopen storedBytes vs final evidence");
+    assert.equal(reopen.strictSnapshotUnchanged, true,
+      "reopen changed the strict baseline");
+    assert.equal(reopenMetaMutation?.newDocument, true,
+      "reopen meta mutation new document not confirmed");
+    assert.equal(reopenMetaMutation?.inventoryMatches, false,
+      "reopen meta mutation inventory matched");
+    assert.equal(reopenMetaMutation?.accepted, false,
+      "reopen meta mutation accepted");
+    assert.equal(reopenMetaMutation?.rowsUnchanged, true,
+      "reopen meta mutation changed rows");
+    assert.equal(reopenMetaMutation?.metaChanged, true,
+      "reopen meta mutation meta unchanged");
+    assert.equal(reopenMetaMutation?.strictSnapshotUnchanged, true,
+      "reopen meta mutation changed the strict baseline");
+    assert.equal(strictEnd.unchanged, true,
+      "strict baseline changed by the end");
     console.log(JSON.stringify({
       localFixture: true, startedAt, finishedAt: new Date().toISOString(),
       providerCommunication: 0,
-      scenarios, caller, reopen,
+      seed, scenarios, caller, reopen, reopenMetaMutation, strictEnd,
       blockedExternalCount: blockedExternal.length,
     }, null, 2));
   } else {
@@ -1219,7 +2444,7 @@ try {
       reason: out.reason,
       inventoryVerified: out.inventoryVerified,
       storageOnlyInventoryVerified:
-        out.storageOnlyInventoryVerified ?? false,
+        out.storageOnlyInventoryVerified ?? null,
       evidence: out.evidence,
       witness: {
         ok: evidence.ok, reason: evidence.reason ?? null,
@@ -1228,6 +2453,9 @@ try {
         generation: evidence.generation,
       },
       reopen,
+      outcomeClass: out.outcomeClass ?? null,
+      storageOnlyBefore: inventorySummary(storageOnlyBefore),
+      strictDatabase: strictEnd,
       blockedExternalCount: blockedExternal.length,
       fetchGate: normal.fetchGate,
       verdicts: normal.verdicts,
@@ -1256,6 +2484,25 @@ try {
       "storage-only inventory not verified");
     assert.equal(out.inventoryVerified, false,
       "strict inventory must stay unverified");
+    for (const flag of ["storageOnlyAcquired",
+      "storageOnlySpriteVerified", "storageOnlySaved",
+      "storageOnlyReadbackVerified", "storageOnlyInventoryVerified"])
+      assert.equal(out.evidence[flag], true, `evidence ${flag}`);
+    for (const flag of ["spriteVerified", "bundleVerified",
+      "inventoryVerified", "readbackVerified", "glyphsVerified",
+      "iconReferenceCoverageVerified", "renderingVerified"])
+      assert.equal(out.evidence[flag], false, `evidence strict ${flag}`);
+    assert.equal(out.evidence.scope, "storage-only-v1",
+      "evidence scope mismatch");
+    assert.equal(reopen.metaResourceCount, reopen.resourceCount,
+      "reopen meta/row resourceCount mismatch");
+    assert.equal(reopen.metaTotalBytes, reopen.storedBytes,
+      "reopen meta/row totalBytes mismatch");
+    assert.deepEqual(reopen.metaKeys, ["current"], "reopen metaKeys");
+    assert.equal(strictEnd.unchanged, true,
+      strictBefore.exists
+        ? "strict database changed during real acceptance"
+        : "strict database was created during real acceptance");
     assert.equal(reopenVerified, true,
       "reopen key/content digest mismatch");
     assert.equal(normal.fetchGate.failure, null,

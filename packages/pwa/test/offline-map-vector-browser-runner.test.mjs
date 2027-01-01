@@ -442,26 +442,113 @@ test("fetch start gate: exact permit consumed pre-send, negatives never arrive",
   }
 });
 
-test("reopen evidence: key/content digest, profile, glyph mismatches rejected", () => {
-  const base = { profileId: "device-font-6.23.1-v1",
-    savedAt: "2027-01-01T00:00:00.000Z", metaCount: 1,
-    resourceCount: 6, storedBytes: 1234,
+test("reopen evidence: full meta, row digests, count/bytes cross-check", () => {
+  const hex = ch => ch.repeat(64);
+  const meta = { profileId: "device-font-6.23.1-v1",
+    scope: "storage-only-v1", savedAt: "2027-01-01T00:00:00.000Z",
+    resourceCount: 6, totalBytes: 1234, planDigest: hex("a"),
+    entriesDigest: hex("b"), iconReferenceCoverageVerified: false,
+    renderingVerified: false };
+  const base = { exists: true, metaCount: 1, metaKeys: ["current"],
+    meta, profileId: meta.profileId, savedAt: meta.savedAt,
+    scope: meta.scope, iconReferenceCoverageVerified: false,
+    renderingVerified: false, resourceCount: 6, storedBytes: 1234,
     kinds: { style: 1, sprite: 4, tile: 1 },
-    keyDigest: "aa", contentDigest: "bb" };
-  assert.equal(reopenEvidenceMatches(base, { ...base }), true);
-  // Same size, one byte changed: content digest differs.
-  assert.equal(reopenEvidenceMatches(base,
-    { ...base, contentDigest: "bc" }), false);
-  // Key swapped at same count/size: key digest differs.
-  assert.equal(reopenEvidenceMatches(base,
-    { ...base, keyDigest: "ab" }), false);
-  assert.equal(reopenEvidenceMatches(base,
-    { ...base, profileId: "other" }), false);
-  assert.equal(reopenEvidenceMatches(base,
-    { ...base, savedAt: "2027-01-01T00:00:01.000Z" }), false);
-  assert.equal(reopenEvidenceMatches(base,
-    { ...base, kinds: { style: 1, sprite: 4, tile: 1, glyph: 0 } }), false);
-  const glyph = { ...base, kinds: { style: 1, sprite: 3, tile: 1, glyph: 1 } };
-  assert.equal(reopenEvidenceMatches(glyph, { ...glyph }), false);
+    keyDigest: hex("c"), contentDigest: hex("d"), metaDigest: hex("e"),
+    rowDigests: ["style:liberty", "sprite:ofm.json", "sprite:ofm.png",
+      "sprite:ofm@2x.json", "sprite:ofm@2x.png", "tile:12/1/2"]
+      .map((key, i) => ({ key, digest: hex(String(i + 1)) })) };
+  const clone = () => structuredClone(base);
+  assert.equal(reopenEvidenceMatches(base, clone()), true);
+  // Row order is not evidence; the sorted key/digest set is.
+  const reordered = clone();
+  reordered.rowDigests.reverse();
+  assert.equal(reopenEvidenceMatches(base, reordered), true);
+
+  const mutations = [
+    // Every meta field mutated or missing on the actual side.
+    ...Object.keys(meta).flatMap(field => [
+      [`meta.${field} mutated`, side => {
+        side.meta[field] = typeof meta[field] === "number"
+          ? meta[field] + 1
+          : typeof meta[field] === "boolean" ? true : meta[field] + "x";
+      }],
+      [`meta.${field} missing`, side => { delete side.meta[field]; }],
+    ]),
+    ["meta extra field", side => { side.meta.extra = 1; }],
+    ["meta missing", side => { delete side.meta; }],
+    ["scope not storage-only", side => {
+      side.meta.scope = side.scope = "strict"; }],
+    ["icon coverage claimed", side => {
+      side.meta.iconReferenceCoverageVerified = true;
+      side.iconReferenceCoverageVerified = true; }],
+    ["rendering claimed", side => {
+      side.meta.renderingVerified = true;
+      side.renderingVerified = true; }],
+    ["planDigest not a digest", side => {
+      side.meta.planDigest = "not-a-digest"; }],
+    ["entriesDigest uppercase", side => {
+      side.meta.entriesDigest = hex("B"); }],
+    // Flattened fields mutated or missing.
+    ...["profileId", "savedAt", "scope", "resourceCount",
+      "storedBytes", "keyDigest", "contentDigest", "metaDigest",
+      "metaCount", "metaKeys", "kinds", "rowDigests", "exists"]
+      .flatMap(field => [
+        [`${field} mutated`, side => {
+          side[field] = Array.isArray(base[field]) ? []
+            : typeof base[field] === "number" ? base[field] + 1
+            : typeof base[field] === "boolean" ? false
+            : base[field] + "x";
+        }],
+        [`${field} missing`, side => { delete side[field]; }],
+      ]),
+    ["metaKeys wrong key", side => { side.metaKeys = ["other"]; }],
+    ["keyDigest not a digest", side => { side.keyDigest = "aa"; }],
+    ["contentDigest same-size byte change", side => {
+      side.contentDigest = hex("f"); }],
+    ["metaDigest changed", side => { side.metaDigest = hex("f"); }],
+    // Meta count/bytes inconsistent with the actual rows, even
+    // when both sides would carry the same inconsistency.
+    ["meta resourceCount vs rows", side => {
+      side.meta.resourceCount = 7; }],
+    ["meta totalBytes vs rows", side => { side.meta.totalBytes = 1235; }],
+    ["rows vs meta resourceCount", side => { side.resourceCount = 5; }],
+    ["rows vs meta totalBytes", side => { side.storedBytes = 1233; }],
+    ["kinds sum vs resourceCount", side => {
+      side.kinds = { style: 1, sprite: 4 }; }],
+    ["kinds glyph present", side => {
+      side.kinds = { style: 1, sprite: 3, tile: 1, glyph: 1 }; }],
+    ["kinds glyph zero added", side => {
+      side.kinds = { ...base.kinds, glyph: 0 }; }],
+    // Per-row key/content digests.
+    ["row digest changed", side => {
+      side.rowDigests[0].digest = hex("f"); }],
+    ["row key swapped", side => {
+      side.rowDigests[0].key = "style:other"; }],
+    ["row digest missing", side => {
+      delete side.rowDigests[0].digest; }],
+    ["row key missing", side => { delete side.rowDigests[0].key; }],
+    ["row digests short", side => { side.rowDigests.pop(); }],
+    ["row digests duplicated key", side => {
+      side.rowDigests[1].key = side.rowDigests[0].key; }],
+    ["row digest not a digest", side => {
+      side.rowDigests[0].digest = "zz"; }],
+  ];
+  for (const [name, mutate] of mutations) {
+    const actual = clone();
+    mutate(actual);
+    assert.equal(reopenEvidenceMatches(base, actual), false, name);
+    // The same defect on the expected side is also a mismatch:
+    // neither side is trusted as the reference.
+    const expected = clone();
+    mutate(expected);
+    assert.equal(reopenEvidenceMatches(expected, clone()), false,
+      `expected side: ${name}`);
+  }
+  // Internally consistent but different saves never match.
+  const other = clone();
+  other.meta.savedAt = other.savedAt = "2027-01-01T00:00:01.000Z";
+  assert.equal(reopenEvidenceMatches(base, other), false);
   assert.equal(reopenEvidenceMatches(base, null), false);
+  assert.equal(reopenEvidenceMatches(null, clone()), false);
 });

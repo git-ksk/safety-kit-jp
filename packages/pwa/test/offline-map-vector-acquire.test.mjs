@@ -507,6 +507,10 @@ test("offline vector acquire: storage-only scope classifies dynamic icons", asyn
       const bytes = encoder.encode(JSON.stringify({
         park: { width: 24 * ratio, height: 24 * ratio, x: 0, y: 0,
           pixelRatio: ratio },
+        florist: { width: 24 * ratio, height: 24 * ratio,
+          x: 24 * ratio, y: 0, pixelRatio: ratio },
+        furniture: { width: 24 * ratio, height: 24 * ratio,
+          x: 48 * ratio, y: 0, pixelRatio: ratio },
       }));
       return { ok: true, status: 200, url,
         body: new ReadableStream({ start(c) { c.enqueue(bytes); c.close(); } }) };

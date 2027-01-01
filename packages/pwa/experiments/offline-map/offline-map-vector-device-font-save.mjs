@@ -6,11 +6,20 @@
  * adapter only, sharing the adapter identity lease with both
  * vector profiles.
  *
- * Success ("saved": true) means only this: the device-font
- * sprite gate verified the supplied resources on one private
- * snapshot (built manifest, ledger, every SHA-256, sprite
- * indexes, style candidate derived from the stored style
- * bytes, zero glyph resources), the declared saved-at is
+ * Success ("saved": true) means only this: before the first
+ * await, this gate fixed a private snapshot of the bundle
+ * inputs -- the canonical plan rederived from the supplied
+ * plan, frozen copies of the ledger entries and session read
+ * through strict own-data descriptors (dense arrays, exact
+ * own-key counts, no accessor, sparse, or extra properties,
+ * and no getter ever called), the resources after the same
+ * strict descriptor validation (the built manifest itself is
+ * frozen and identity-bound, so its original reference is
+ * kept for the verifier), and copies of every blob -- and
+ * the device-font sprite gate verified that snapshot (built
+ * manifest, ledger, every SHA-256, sprite indexes, style
+ * candidate derived from the stored style bytes, zero glyph
+ * resources), the declared saved-at is
  * canonical UTC and not in the future, every verified copy
  * was staged, and the adapter acknowledged commit of a meta
  * record naming this exact profile. An unverified bundle or
@@ -25,8 +34,11 @@
  * is a separate entry point: it requires the explicit scope,
  * verifies through the storage-only sprite gate, and commits
  * a meta naming the scope, the plan/ledger digests, and
- * icon-reference coverage and rendering as unverified. It
- * never sets spriteVerified. Real
+ * icon-reference coverage and rendering as unverified. Those
+ * digests hash digest texts generated synchronously from the
+ * pre-await snapshot, so caller mutation during any later
+ * await cannot rebind the meta to a different plan or ledger
+ * than the one verified. It never sets spriteVerified. Real
  * acquisition, persistent-storage acceptance, real
  * rendering, and publication each need their own approval.
  */
@@ -175,6 +187,66 @@ function snapshotBlobs(blobs) {
     return { reason: "invalid-blob" };
   }
 }
+// Strict private snapshot of a record list (ledger entries or
+// the resource manifest): a dense array whose own keys are
+// exactly the indexes plus "length", every index an enumerable
+// own data descriptor, and every element an exact plain record
+// copied through readPlainRecord. Accessor, sparse, or
+// extra-property shapes return null without any getter being
+// called; the copies and the list are frozen.
+function snapshotRecordList(value, keys) {
+  try {
+    if (!Array.isArray(value)) return null;
+    const count = Object.getOwnPropertyDescriptor(value, "length")?.value;
+    if (!Number.isSafeInteger(count) || count < 0 ||
+        count > OFFLINE_VECTOR_LIMITS.maxEntries ||
+        Reflect.ownKeys(value).length !== count + 1) {
+      return null;
+    }
+    const snapshot = [];
+    for (let i = 0; i < count; i += 1) {
+      const d = Object.getOwnPropertyDescriptor(value, String(i));
+      if (!d || !d.enumerable || !Object.hasOwn(d, "value")) return null;
+      const record = readPlainRecord(d.value, keys);
+      if (!record) return null;
+      snapshot.push(Object.freeze(record));
+    }
+    return Object.freeze(snapshot);
+  } catch {
+    return null;
+  }
+}
+// Fix every verifier input before the first await. A component
+// that fails strict snapshot validation becomes a null sentinel
+// handed to the verifier, which reports its existing reason
+// code (invalid-plan / invalid-entries / invalid-resources /
+// invalid-session) in its existing priority order; blob
+// snapshot failure is reported before this runs, so
+// invalid-blobs keeps first priority. The built resource
+// manifest is frozen and bound by identity in a WeakMap, so
+// after strict validation its original reference -- never a
+// copy -- is what the verifier receives.
+function snapshotBundleInputs(plan, resources, entries, session) {
+  let canonicalPlan = null;
+  try {
+    canonicalPlan = rederiveOfflineMapPlan(plan);
+  } catch {
+    canonicalPlan = null;
+  }
+  const ledger = snapshotRecordList(
+    entries, ["kind", "id", "byteCount", "sha256"]);
+  const manifest = snapshotRecordList(resources, ["kind", "id", "url"])
+    ? resources : null;
+  let sessionSnapshot = null;
+  try {
+    const record = readPlainRecord(session,
+      ["tileFetchStarts", "maxConcurrency", "receivedBytes"]);
+    sessionSnapshot = record ? Object.freeze(record) : null;
+  } catch {
+    sessionSnapshot = null;
+  }
+  return { canonicalPlan, ledger, manifest, sessionSnapshot };
+}
 function result(fields) {
   return Object.freeze({
     saved: false,
@@ -238,30 +310,42 @@ async function saveDeviceFontBundle(options, storageOnly) {
       ...(storageOnly ? { scope: OFFLINE_VECTOR_STORAGE_ONLY_SCOPE } : {}),
       reason });
     const savedAtValid = parseOfflineMapTimestamp(savedAt, nowMs) !== null;
-    // Bind the storage-only meta digests to a private snapshot
-    // taken before any await, never to caller-mutable records.
-    let ledgerSnapshot = null;
+    // Fix the private snapshot of every verifier input, and
+    // the storage-only digest texts derived from it, before
+    // the first await: caller mutation while verification or
+    // hashing is in flight cannot swap the verified plan,
+    // ledger, resources, or session, nor rebind the meta
+    // digests to records other than the verified snapshot.
+    const { canonicalPlan, ledger, manifest, sessionSnapshot } =
+      snapshotBundleInputs(plan, resources, entries, session);
+    let planDigestText = null, entriesDigestText = null;
     if (storageOnly) {
-      if (!Array.isArray(entries) ||
-          entries.length > OFFLINE_VECTOR_LIMITS.maxEntries) {
-        return result({ scope: OFFLINE_VECTOR_STORAGE_ONLY_SCOPE,
-          reason: "invalid-entries" });
-      }
-      ledgerSnapshot = entries.map(entry => readPlainRecord(
-        entry, ["kind", "id", "byteCount", "sha256"]));
-      if (ledgerSnapshot.some(entry => !entry)) {
-        return result({ scope: OFFLINE_VECTOR_STORAGE_ONLY_SCOPE,
-          reason: "invalid-entries" });
+      try {
+        planDigestText = canonicalPlan
+          ? JSON.stringify(canonicalPlan) : null;
+        // Only primitive ledger fields are serialized, so no
+        // caller toJSON/toString runs here; non-primitive
+        // fields fail verification with their own reason code.
+        entriesDigestText = ledger && ledger.every(entry =>
+          typeof entry.kind === "string" &&
+          typeof entry.id === "string" &&
+          Number.isSafeInteger(entry.byteCount) &&
+          typeof entry.sha256 === "string")
+          ? storageOnlyEntriesDigestText(ledger) : null;
+      } catch {
+        // Non-JSON ledger field values fail verification with
+        // their own reason code; no digest text is kept.
+        planDigestText = entriesDigestText = null;
       }
     }
     const styleBlobs = snapshot.filter(
       blob => blob.kind === "style" && blob.id === "liberty");
     const sprite = storageOnly
       ? await verifyOfflineVectorDeviceFontStorageOnlySprite(
-          plan, resources, entries, session, snapshot,
+          canonicalPlan, manifest, ledger, sessionSnapshot, snapshot,
           styleBlobs.length === 1 ? styleBlobs[0].bytes : null)
       : await verifyOfflineVectorDeviceFontSprite(
-          plan, resources, entries, session, snapshot,
+          canonicalPlan, manifest, ledger, sessionSnapshot, snapshot,
           styleBlobs.length === 1 ? styleBlobs[0].bytes : null);
     const spriteOk = storageOnly
       ? sprite.storageOnlySpriteVerified : sprite.spriteVerified;
@@ -284,16 +368,11 @@ async function saveDeviceFontBundle(options, storageOnly) {
     }
     let planDigest = null, entriesDigest = null;
     if (storageOnly) {
-      let canonicalPlan;
-      try {
-        canonicalPlan = rederiveOfflineMapPlan(plan);
-      } catch {
-        return result({ ...scopeFields, reason: "invalid-plan",
-          totalBytes: sprite.totalBytes });
-      }
-      planDigest = await sha256Hex(JSON.stringify(canonicalPlan));
-      entriesDigest = await sha256Hex(
-        storageOnlyEntriesDigestText(ledgerSnapshot));
+      // Hash only the digest texts fixed from the pre-await
+      // snapshot; the caller's plan/entries are never re-read.
+      planDigest = planDigestText ? await sha256Hex(planDigestText) : null;
+      entriesDigest = entriesDigestText
+        ? await sha256Hex(entriesDigestText) : null;
       if (!planDigest || !entriesDigest) {
         return result({ ...scopeFields, reason: "digest-unavailable",
           totalBytes: sprite.totalBytes });
