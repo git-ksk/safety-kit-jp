@@ -85,6 +85,10 @@ node packages/pwa/scripts/build.mjs --shelters-only
 node packages/pwa/qa/isolated-browser.mjs
 ```
 
+非rootユーザーで実行する。root実行時にChromeのsandboxを自動解除しないため、
+root環境では起動に失敗する。`--no-sandbox` を手作業で足した結果は
+この受入の合格証跡にしない。
+
 Chromeの場所が異なる場合は `--chrome <path>`、同じチェックアウトの
 ビルド成果物が既定と異なる場所にある場合は `--dist <dir>` を明示する。
 QAは現行ソースから公開用シェルを独立に一時ビルドし、指定成果物の

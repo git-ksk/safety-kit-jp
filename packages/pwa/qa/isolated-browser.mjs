@@ -8,6 +8,9 @@
  * part of `npm test`, adds no dependency, and does not replace the
  * iPhone real-device acceptance.
  *
+ * Run as a non-root user: this runner never auto-disables the Chrome
+ * sandbox, so root execution fails to launch Chrome.
+ *
  * Usage:
  *   node packages/pwa/scripts/build.mjs --shelters-only
  *   node packages/pwa/qa/isolated-browser.mjs [--chrome <path>] [--dist <dir>]

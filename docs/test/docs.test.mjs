@@ -312,6 +312,60 @@ test("docs: quickstart is the shortest offline path in README and docs (Q-11 sli
   assert.ok(pre.includes("node --version"), "docs quickstart must check Node version");
 });
 
+test("docs: clean-environment onboarding fixes stay in place (Q-11 slice 2, #450)", () => {
+  const root = join(docsDir, "..");
+  const cliReadme = readFileSync(join(root, "packages", "cli", "README.md"), "utf8");
+  // The bare bin name is not on PATH in a plain clone; the README must say so
+  // instead of claiming the bin works right after build.
+  assert.ok(!cliReadme.includes("ビルド後は `safety-kit-jp` コマンド（bin）としても実行できます"));
+  assert.ok(cliReadme.includes("cloneしただけの環境ではPATHに入らない"));
+  assert.ok(cliReadme.includes("node packages/cli/dist/cli.js"));
+  assert.ok(!cliReadme.includes("照会系8サブコマンド"), "stale subcommand count");
+  assert.ok(cliReadme.includes("照会系14サブコマンド"));
+  // docs pages that start mid-procedure must state the prerequisites.
+  assert.ok(read("cli.html").includes("Node.js 20以上でリポジトリをクローンし、リポジトリのルートで"));
+  assert.ok(read("guides.html").includes("npm run build</code> を済ませてから実行します"));
+  // release-smoke keeps its isolated env: it must not inherit proxy/CA
+  // settings from the ambient environment. Proxy-required environments are
+  // documented as unmeasured in VERSIONING.md instead.
+  const smoke = readFileSync(join(root, "scripts", "release-smoke.mjs"), "utf8");
+  assert.ok(!smoke.includes("proxyEnv"), "release-smoke must not forward proxy settings");
+  assert.ok(!smoke.includes("NODE_EXTRA_CA_CERTS"));
+  assert.ok(smoke.includes('npm(["ci", "--ignore-scripts"]);'));
+  const versioning = readFileSync(join(root, "VERSIONING.md"), "utf8");
+  assert.ok(versioning.includes("proxy必須または追加CAが要る環境では実行できず"));
+  assert.ok(versioning.includes("未測として記録します"));
+  // The isolated-browser QA runner must not auto-disable the Chrome sandbox
+  // for root; non-root re-measurement is recorded as not yet done.
+  const isolated = readFileSync(join(root, "packages", "pwa", "qa", "isolated-browser.mjs"), "utf8");
+  assert.ok(!isolated.includes("--no-sandbox"), "isolated-browser must not disable the sandbox");
+  const qaReadme = readFileSync(join(root, "packages", "pwa", "qa", "README.md"), "utf8");
+  assert.ok(qaReadme.includes("非rootユーザーで実行する"));
+  // The watcher guide must show the dry-run example before the state-saving
+  // normal command, and distinguish normal fetching from the mock's zero
+  // external fetches.
+  const guides = read("guides.html");
+  const watcher = guides.slice(
+    guides.indexOf("<h2>プッシュ中継ウォッチャー</h2>"),
+    guides.indexOf("<h2>オフラインPWA</h2>"),
+  );
+  const firstWatch =
+    watcher.match(/^node packages\/cli\/dist\/cli\.js watch .*$/m)?.[0] ?? "";
+  assert.match(firstWatch, /--dry-run/, "first watch example must be dry-run");
+  const dryRunAt = watcher.indexOf("watch --once --dry-run");
+  const normalAt = watcher.indexOf("watch --once --area");
+  assert.ok(dryRunAt >= 0 && normalAt > dryRunAt, "dry-run example must come first");
+  for (const s of [
+    "止めるのは通知送信と状態ファイル更新だけ",
+    "通常どおり外部取得します",
+    "外部取得0は自動テストでfetchをmockに差し替えた場合だけ",
+    "CLIにmock／オフライン実行の指定はありません",
+  ]) {
+    assert.ok(watcher.includes(s), `guides.html: missing ${s}`);
+  }
+  assert.ok(!watcher.includes("--mock"), "guides.html: no --mock flag exists");
+});
+
 test("docs: basemap Leaflet description matches the dev renderer", () => {
   for (const rel of ["README.md", "packages/pwa/README.md"]) {
     const text = readFileSync(join(docsDir, "..", rel), "utf8");
