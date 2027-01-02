@@ -101,6 +101,20 @@ test("CI runs offline-map browser QA fail-closed on Linux Chrome", () => {
   assert.match(job, /skj-offline-runner-/);
   assert.match(job, /leftover browser QA temp log/);
   assert.match(job, /exit "\$leftover"/);
+  // F4: cleanup reclaims leftover owned groups (TERM, wait, KILL
+  // only if still present), reads back process/dir absence, only
+  // touches this user's processes and owned non-symlink temp dirs
+  // under TMPDIR, and treats a pgrep error as failure, not absence.
+  assert.match(job, /pgrep -u "\$\(id -u\)" -f/);
+  assert.match(job, /kill -TERM "-\$pgid"/);
+  assert.match(job, /kill -KILL "-\$pgid"/);
+  assert.match(job, /wait_groups_gone 10/);
+  assert.match(job, /final readback/);
+  assert.match(job, /\[ ! -L "\$dir" \] && \[ -O "\$dir" \]/);
+  assert.match(job, /TMPDIR:-\/tmp/);
+  assert.match(job, /pgrep failed with status/);
+  assert.match(job, /timeout with TERM-ignoring child/);
+  assert.match(job, /--term-grace-ms 1000/);
 });
 
 // Issue #455: the real-acceptance runner's --local-fixture storage
@@ -123,7 +137,7 @@ test("CI runs local-fixture regression fail-closed, never real acceptance", () =
   assert.match(job, /Offline-map local-fixture regression \(#455\)/);
   assert.match(job, /not a real acceptance/);
   assert.match(job, /\[s\]kj-offline-\(runner\|real\)-/);
-  assert.match(job, /\/tmp\/skj-offline-real-\*/);
+  assert.match(job, /skj-offline-real-\*/);
   const order = [
     "Record Chrome version and target commit",
     "Negative controls (gate must reject failure modes)",

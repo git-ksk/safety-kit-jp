@@ -111,6 +111,12 @@ jobs:
             $gate -- node -e "process.exit(3)"
           expect_gate_failure "short timeout" \
             $gate --timeout-ms 500 -- node -e "setTimeout(() => {}, 60000)"
+          # F4: a child that ignores SIGTERM must still be reclaimed
+          # as an owned process group (TERM grace, then KILL) and
+          # the gate must fail instead of leaking it.
+          expect_gate_failure "timeout with TERM-ignoring child" \
+            $gate --timeout-ms 500 --term-grace-ms 1000 -- \
+              node -e "process.on('SIGTERM', () => {}); setTimeout(() => {}, 60000)"
           expect_gate_failure "exit 0 without completion evidence" \
             $gate -- node -e "console.log('done')"
           # Local-fixture controls (#455): the same gate in
@@ -220,49 +226,151 @@ jobs:
           echo "local-fixture regression $result in ${duration}s (exit $status)"
           exit "$status"
 
-      # The runners remove their throwaway profile/work directories
-      # and stop Chrome in their own finally blocks. Verify that
-      # here, and clean up (failing the job) if anything survived,
-      # including after a timeout kill.
+      # The runners terminate their whole owned Chrome process
+      # group, confirm it is gone, and only then remove their
+      # throwaway profile/work directories (F4). Verify that here:
+      # any leftover process or temp dir is reclaimed by group
+      # (TERM, wait, KILL only if still present) and read back, and
+      # the job fails whether or not reclamation succeeded,
+      # including after a timeout kill. Only this user's processes
+      # matching the owned prefixes and owned, non-symlink temp
+      # dirs under TMPDIR are ever touched.
       - name: Verify browser QA cleanup
         if: always()
         run: |
           leftover=0
+          tmp_base="${TMPDIR:-/tmp}"
+          tmp_base="${tmp_base%/}"
           # Exclude this step's own process group: its shells'
           # command lines can contain the pattern text itself. The
-          # runner spawns Chrome detached, so a real leftover Chrome
+          # runners spawn Chrome detached, so a real leftover Chrome
           # is in a different process group.
           own_pgid="$(ps -o pgid= -p "$$" | tr -d ' ')"
-          pids=""
-          for pid in $(pgrep -f '[s]kj-offline-(runner|real)-' || true); do
-            pgid="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ' || true)"
-            if [ -n "$pgid" ] && [ "$pgid" != "$own_pgid" ]; then
-              pids="$pids $pid"
+          pattern='([s]kj-offline-(runner|real)-|[o]ffline-map-(browser-runner|real-acceptance))'
+          detect_pids() {
+            # Prints matching pids of this user outside our own
+            # group. pgrep exit >1 is an error, never "no leftover".
+            local raw status pid pgid
+            set +e
+            raw="$(pgrep -u "$(id -u)" -f "$pattern")"
+            status=$?
+            set -e
+            if [ "$status" -gt 1 ]; then
+              echo "::error::pgrep failed with status $status during cleanup check" >&2
+              return 2
             fi
-          done
+            for pid in $raw; do
+              pgid="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ' || true)"
+              if [ -n "$pgid" ] && [ "$pgid" != "$own_pgid" ]; then
+                echo "$pid"
+              fi
+            done
+          }
+          group_alive() { kill -0 "-$1" 2>/dev/null; }
+          wait_groups_gone() {
+            # $1 = seconds to wait for all given pgids to vanish.
+            local seconds="$1"; shift
+            local waited=0 pgid alive
+            while [ "$waited" -lt "$seconds" ]; do
+              alive=0
+              for pgid in "$@"; do
+                if group_alive "$pgid"; then alive=1; fi
+              done
+              if [ "$alive" -eq 0 ]; then return 0; fi
+              sleep 1
+              waited=$((waited + 1))
+            done
+            for pgid in "$@"; do
+              if group_alive "$pgid"; then return 1; fi
+            done
+            return 0
+          }
+          set +e
+          pids="$(detect_pids)"
+          detect_status=$?
+          set -e
+          if [ "$detect_status" -ne 0 ]; then leftover=1; pids=""; fi
           if [ -n "$pids" ]; then
-            echo "::error::leftover Chrome/profile process after browser QA: $pids"
-            kill $pids || true
+            echo "::error::leftover browser QA process(es): $pids"
             leftover=1
+            pgids=""
+            for pid in $pids; do
+              pgid="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ' || true)"
+              case " $pgids " in
+                *" $pgid "*) ;;
+                # Never signal pgid 0/1 (kill -TERM -1 would hit
+                # every process); owned groups always have pgid > 1.
+                *) if [ -n "$pgid" ] && [ "$pgid" -gt 1 ] 2>/dev/null; then
+                     pgids="$pgids $pgid"
+                   fi ;;
+              esac
+            done
+            for pgid in $pgids; do kill -TERM "-$pgid" 2>/dev/null || true; done
+            if ! wait_groups_gone 10 $pgids; then
+              for pgid in $pgids; do
+                if group_alive "$pgid"; then
+                  kill -KILL "-$pgid" 2>/dev/null || true
+                fi
+              done
+              wait_groups_gone 5 $pgids || true
+            fi
+            set +e
+            remaining="$(detect_pids)"
+            detect_status=$?
+            set -e
+            if [ "$detect_status" -ne 0 ] || [ -n "$remaining" ]; then
+              echo "::error::browser QA process(es) still present after TERM/KILL: $remaining"
+              leftover=1
+            else
+              echo "leftover browser QA process group(s) reclaimed and read back gone"
+            fi
           fi
           # F2: the gate creates no tee log; verify no owned temp
           # log survives on any exit path (success/failure/timeout).
-          if [ -e /tmp/skj-browser-runner.log ]; then
-            echo "::error::leftover browser QA temp log: /tmp/skj-browser-runner.log"
-            rm -f /tmp/skj-browser-runner.log
+          if [ -e "$tmp_base/skj-browser-runner.log" ] ||
+             [ -L "$tmp_base/skj-browser-runner.log" ]; then
+            echo "::error::leftover browser QA temp log: $tmp_base/skj-browser-runner.log"
             leftover=1
+            if [ -O "$tmp_base/skj-browser-runner.log" ] &&
+               [ ! -L "$tmp_base/skj-browser-runner.log" ]; then
+              rm -f "$tmp_base/skj-browser-runner.log"
+            fi
+            if [ -e "$tmp_base/skj-browser-runner.log" ]; then
+              echo "::error::temp log still present after removal attempt"
+            fi
           fi
           shopt -s nullglob
-          dirs=(/tmp/skj-offline-runner-* /tmp/skj-offline-real-*)
-          if [ "${#dirs[@]}" -gt 0 ]; then
-            echo "::error::leftover browser QA temp dirs: ${dirs[*]}"
-            rm -rf "${dirs[@]}"
+          dirs=("$tmp_base"/skj-offline-runner-* "$tmp_base"/skj-offline-real-*)
+          for dir in "${dirs[@]}"; do
+            echo "::error::leftover browser QA temp dir: $dir"
+            leftover=1
+            # Only owned, non-symlink directories are removed;
+            # anything else is reported, never deleted.
+            if [ -d "$dir" ] && [ ! -L "$dir" ] && [ -O "$dir" ]; then
+              rm -rf "$dir" || echo "::error::failed to remove temp dir: $dir"
+            else
+              echo "::error::refusing to remove non-owned or symlink temp path: $dir"
+            fi
+            if [ -e "$dir" ] || [ -L "$dir" ]; then
+              echo "::error::temp dir still present after removal attempt: $dir"
+            fi
+          done
+          # Final readback: no process or temp dir may have been
+          # regenerated by a writer that outlived the checks above.
+          set +e
+          final_pids="$(detect_pids)"
+          detect_status=$?
+          set -e
+          final_dirs=("$tmp_base"/skj-offline-runner-* "$tmp_base"/skj-offline-real-*)
+          if [ "$detect_status" -ne 0 ] || [ -n "$final_pids" ] ||
+             [ "${#final_dirs[@]}" -gt 0 ]; then
+            echo "::error::browser QA leftovers present at final readback: pids=$final_pids dirs=${final_dirs[*]}"
             leftover=1
           fi
           if [ "$leftover" -eq 0 ]; then
             echo "cleanup verified: no leftover Chrome process or temp profile"
             echo "- cleanup: verified, no leftover process/temp profile" >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "- cleanup: LEFTOVER found and removed (job fails)" >> "$GITHUB_STEP_SUMMARY"
+            echo "- cleanup: LEFTOVER found (job fails)" >> "$GITHUB_STEP_SUMMARY"
           fi
           exit "$leftover"
