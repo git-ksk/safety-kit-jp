@@ -42,13 +42,17 @@ jobs:
       - name: Test
         run: npm test
 
-  # Non-distributed offline-map browser QA (Issue #443). Runs the
-  # verified #441 runner in real headless Chrome on Linux: loopback
-  # fixture origins only, no provider contact, no dependency install
-  # (the runner imports only in-repo .mjs modules). A missing Chrome,
-  # a runner failure, or a timeout fails this job; nothing here is
-  # allowed to pass by skipping. This job is not a required check;
-  # making it one needs separate approval.
+  # Non-distributed offline-map browser QA (Issues #443, #455). Runs
+  # the verified #441 runner and the real-acceptance runner's
+  # --local-fixture mode (19 storage-path scenarios) in real headless
+  # Chrome on Linux: loopback fixture origins only, no provider
+  # contact, no dependency install (the runners import only in-repo
+  # .mjs modules). The local-fixture step is not a real acceptance
+  # and never starts one: the gate refuses any argv but the fixed
+  # local-fixture form before spawn. A missing Chrome, a runner
+  # failure, or a timeout fails this job; nothing here is allowed to
+  # pass by skipping. This job is not a required check; making it
+  # one needs separate approval.
   offline-map-browser:
     name: offline-map browser QA (Linux, Node 22, headless Chrome)
     runs-on: ubuntu-latest
@@ -109,6 +113,17 @@ jobs:
             $gate --timeout-ms 500 -- node -e "setTimeout(() => {}, 60000)"
           expect_gate_failure "exit 0 without completion evidence" \
             $gate -- node -e "console.log('done')"
+          # Local-fixture controls (#455): the same gate in
+          # local-fixture-evidence mode must refuse a non-fixture
+          # command before spawn, and a missing Chrome must fail
+          # instead of skipping. Real-acceptance argv is refused by
+          # the same validation (unit-tested; never written here).
+          expect_gate_failure "local-fixture non-fixture command" \
+            $gate --local-fixture-evidence -- node -e "console.log('done')"
+          expect_gate_failure "local-fixture missing Chrome" \
+            $gate --local-fixture-evidence -- \
+              node packages/pwa/qa/offline-map-real-acceptance.mjs \
+                --local-fixture --chrome /nonexistent/google-chrome
 
       # The gate captures child output in memory (no tee log file,
       # F2) and passes only on exit 0 with the runner's completion
@@ -155,10 +170,60 @@ jobs:
           echo "browser QA $result in ${duration}s (exit $status)"
           exit "$status"
 
-      # The runner removes its throwaway profile/work directory and
-      # stops Chrome in its own finally block. Verify that here, and
-      # clean up (failing the job) if anything survived, including
-      # after a timeout kill.
+      # Local-fixture storage-path regression (#455): the fixed
+      # local-fixture argv only, through the same gate. The gate
+      # passes only on exit 0 with the strict final JSON evidence
+      # (19 scenarios, reopen verified, strict baseline unchanged,
+      # external probes blocked). This is not a real acceptance and
+      # proves no rendering; provider contact is recorded as none
+      # only on that evidence, otherwise unconfirmed. The 180s gate
+      # timeout plus the 300s above stays inside the 10m job limit.
+      - name: Run offline-map local-fixture regression (loopback only)
+        run: |
+          start=$SECONDS
+          set +e
+          node packages/pwa/qa/browser-runner-gate.mjs \
+            --local-fixture-evidence --timeout-ms 180000 -- \
+            node packages/pwa/qa/offline-map-real-acceptance.mjs \
+              --local-fixture --chrome "$CHROME_BIN"
+          status=$?
+          set -e
+          duration=$((SECONDS - start))
+          if [ "$status" -eq 0 ]; then
+            result="passed"
+            reason="gate exit 0 with local-fixture JSON evidence (19 scenarios, reopen verified, strict baseline unchanged, external probes blocked)"
+            provider_contact="none (loopback fixture origins only; blocked-probe evidence confirmed by gate)"
+          elif [ "$status" -eq 124 ]; then
+            result="failed (timeout)"
+            reason="local-fixture runner exceeded the 180s gate timeout and was terminated"
+            provider_contact="unconfirmed (run did not complete; blocked-probe evidence not observed)"
+          else
+            result="failed"
+            reason="gate exit $status; see the step log above"
+            provider_contact="unconfirmed (run did not complete; blocked-probe evidence not observed)"
+          fi
+          {
+            echo "## Offline-map local-fixture regression (#455)"
+            echo ""
+            echo "| item | value |"
+            echo "| --- | --- |"
+            echo "| result | $result |"
+            echo "| reason | $reason |"
+            echo "| mode | local fixture only (not a real acceptance, no rendering proof) |"
+            echo "| duration | ${duration}s (step timeout 180s, job timeout 10m) |"
+            echo "| chrome | $CHROME_VERSION |"
+            echo "| node | $(node --version) |"
+            echo "| target commit | $GITHUB_SHA |"
+            echo "| checked-out commit | $(git rev-parse HEAD) |"
+            echo "| provider contact | $provider_contact |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "local-fixture regression $result in ${duration}s (exit $status)"
+          exit "$status"
+
+      # The runners remove their throwaway profile/work directories
+      # and stop Chrome in their own finally blocks. Verify that
+      # here, and clean up (failing the job) if anything survived,
+      # including after a timeout kill.
       - name: Verify browser QA cleanup
         if: always()
         run: |
@@ -169,7 +234,7 @@ jobs:
           # is in a different process group.
           own_pgid="$(ps -o pgid= -p "$$" | tr -d ' ')"
           pids=""
-          for pid in $(pgrep -f '[s]kj-offline-runner-' || true); do
+          for pid in $(pgrep -f '[s]kj-offline-(runner|real)-' || true); do
             pgid="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ' || true)"
             if [ -n "$pgid" ] && [ "$pgid" != "$own_pgid" ]; then
               pids="$pids $pid"
@@ -188,7 +253,7 @@ jobs:
             leftover=1
           fi
           shopt -s nullglob
-          dirs=(/tmp/skj-offline-runner-*)
+          dirs=(/tmp/skj-offline-runner-* /tmp/skj-offline-real-*)
           if [ "${#dirs[@]}" -gt 0 ]; then
             echo "::error::leftover browser QA temp dirs: ${dirs[*]}"
             rm -rf "${dirs[@]}"

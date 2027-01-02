@@ -103,6 +103,39 @@ test("CI runs offline-map browser QA fail-closed on Linux Chrome", () => {
   assert.match(job, /exit "\$leftover"/);
 });
 
+// Issue #455: the real-acceptance runner's --local-fixture storage
+// regression (19 scenarios) runs in the same job through the same
+// gate. Pin the fixed local-fixture argv, the absence of any
+// real-acceptance flag anywhere in CI, the negative controls, the
+// step order (cleanup last), and cleanup coverage of the
+// local-fixture work prefix.
+test("CI runs local-fixture regression fail-closed, never real acceptance", () => {
+  const job = ci.split("\n  offline-map-browser:\n")[1];
+  assert.ok(job, "offline-map-browser job exists");
+  assert.doesNotMatch(ci, /--real-acceptance/);
+  assert.doesNotMatch(ci, /--reviewed-at|--confirm-terms|--proxy-server/);
+  assert.match(
+    job,
+    /browser-runner-gate\.mjs \\\n\s+--local-fixture-evidence --timeout-ms 180000 -- \\\n\s+node packages\/pwa\/qa\/offline-map-real-acceptance\.mjs \\\n\s+--local-fixture --chrome "\$CHROME_BIN"/,
+  );
+  assert.match(job, /expect_gate_failure "local-fixture non-fixture command"/);
+  assert.match(job, /expect_gate_failure "local-fixture missing Chrome"/);
+  assert.match(job, /Offline-map local-fixture regression \(#455\)/);
+  assert.match(job, /not a real acceptance/);
+  assert.match(job, /\[s\]kj-offline-\(runner\|real\)-/);
+  assert.match(job, /\/tmp\/skj-offline-real-\*/);
+  const order = [
+    "Record Chrome version and target commit",
+    "Negative controls (gate must reject failure modes)",
+    "Run offline-map browser runner (loopback only)",
+    "Run offline-map local-fixture regression (loopback only)",
+    "Verify browser QA cleanup",
+  ].map((name) => job.indexOf(name));
+  assert.ok(order.every((index) => index >= 0), "all steps present");
+  assert.deepEqual(order, [...order].sort((a, b) => a - b),
+    "steps run in order with cleanup last");
+});
+
 function runDownloadStep(t, updaterStatus) {
   const step = dataUpdate.split("      - name: Download and convert latest GSI data\n")[1]
     ?.split("\n      - name: ")[0];
