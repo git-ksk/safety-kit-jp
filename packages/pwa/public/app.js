@@ -842,6 +842,10 @@ async function onForceRefresh() {
     );
   } finally {
     els.refreshData.disabled = false;
+    // Disabling the focused button drops focus to <body> (Q-07
+    // #447); restore it only when focus was lost that way,
+    // never steal it back from wherever the user moved.
+    if (document.activeElement === document.body) els.refreshData.focus();
     void updateOfflineReadiness();
   }
 }
@@ -1732,6 +1736,10 @@ async function onGeocode() {
     );
   } finally {
     els.geocode.disabled = false;
+    // Disabling the focused button drops focus to <body> (Q-07
+    // #447); restore it only when focus was lost that way,
+    // never steal it back from wherever the user moved.
+    if (document.activeElement === document.body) els.geocode.focus();
   }
 }
 
@@ -1876,6 +1884,10 @@ async function onHazard() {
     );
   } finally {
     els.hazard.disabled = false;
+    // Disabling the focused button drops focus to <body> (Q-07
+    // #447); restore it only when focus was lost that way,
+    // never steal it back from wherever the user moved.
+    if (document.activeElement === document.body) els.hazard.focus();
   }
 }
 

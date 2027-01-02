@@ -199,3 +199,26 @@ runner所有の外部CDP ledger `confirmComplete()` 成功後の既存保存・
 （到達0・新規保存0・旧保存不変）、信頼runner正常例のみ保存、raw ACAO
 欠測・不一致、Referer不一致、confirm保留（未確定）での停止、F1開始
 permitの到達数、F3のnative IndexedDB再open照合を同じ経路で確認する。
+
+## アクセシビリティ実ブラウザ代表経路（Q-07、#447）
+
+公開プロファイル（shelters-only）をloopbackで配信し、実Chromeの使い捨て
+プロファイルで、320 CSS pxの横溢れなし、スキップリンク、Tab順序と
+フォーカス輪郭、背景地図自動表示のキーボードOFF、現在地拒否・検索
+エラー・市区町村閲覧（続き表示のフォーカス移動含む）・座標手入力検索・
+保存済み都道府県確認・データ読み込み・強制更新後のフォーカス保持、
+ブラウザのアクセシビリティツリー（操作可能要素の名前・status領域）、
+文字200%拡大相当（ルートフォント倍化）での横溢れなし、loopback外通信0を
+確認する。非loopback要求はFetchで遮断し、遮断件数0もassertする。
+通常の `npm test` には含めず、依存も追加しない。
+
+```bash
+node packages/pwa/scripts/build.mjs --shelters-only
+node packages/pwa/qa/accessibility-browser.mjs
+```
+
+Chromeの場所が異なる場合は `--chrome <path>`（または `CHROME_BIN`）、
+成果物が既定と異なる場合は `--dist <dir>` を明示する。古い成果物は
+`#basemap-auto` のラベル形式で検出して失敗する。実スクリーンリーダー
+（VoiceOver等）の読み上げ、iOS Simulator・物理iPhoneの端末受入の
+代替にはしない。未確認項目はIssue #447の記録を参照。

@@ -165,3 +165,17 @@ test("manifest attribution wraps without hiding its original text", () => {
   assert.match(html, /<p id="attribution">/);
   assert.match(css, /#attribution\s*\{\s*overflow-wrap:\s*anywhere;\s*\}/);
 });
+
+test("Q-07 real-browser acceptance (#447): every checkbox uses checkbox label layout", () => {
+  // Without class="checkbox" the generic full-width input rule made
+  // #basemap-auto a full-width strip in a real browser, unlike every
+  // other checkbox. qa/accessibility-browser.mjs measures the
+  // rendered box; this guards the authored hook for all checkboxes.
+  assert.match(html, /<label class="checkbox" for="basemap-auto">/);
+  for (const match of html.matchAll(/<input[^>]*type="checkbox"[^>]*>/g)) {
+    const id = match[0].match(/\sid="([^"]+)"/)?.[1];
+    assert.ok(id, "checkbox without id");
+    assert.ok(html.includes(`<label class="checkbox" for="${id}">`),
+      "checkbox #" + id + " label lacks checkbox layout class");
+  }
+});
