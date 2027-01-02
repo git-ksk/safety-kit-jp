@@ -14,13 +14,13 @@
 
 <h1>ウォッチャー / PWA ガイド</h1>
 <h2>プッシュ中継ウォッチャー</h2>
-<p>前提: Node.js 20以上でリポジトリをクローンし、リポジトリのルートで <code>npm install</code> と <code>npm run build</code> を済ませてから実行します。まず送信も状態更新もしない <code>--dry-run</code> で内容を確認するのが安全です。</p>
+<p>前提: Node.js 20以上でリポジトリをクローンし、リポジトリのルートで <code>npm install</code> と <code>npm run build</code> を済ませてから実行します。まず送信も状態更新もしない <code>--dry-run</code> で内容を確認するのが安全です（下の最初の例）。ただし <code>--dry-run</code> が止めるのは通知送信と状態ファイル更新だけで、警報・地震・津波等の情報は通常どおり外部取得します。外部取得0は自動テストでfetchをmockに差し替えた場合だけであり、CLIにmock／オフライン実行の指定はありません。</p>
 <p>CLI / MCP のプル型では「気づかせる」ことができないため、警報・地震の新着（新規発表・解除・新しい地震）をポーリングで検出し、ntfy / Discord / Slack / macOS通知へ中継します（CLI の <code>watch</code> サブコマンド）。ポーリングの分だけ遅れるため、公式の緊急速報の代替ではありません。</p>
-<pre><code># 1回だけ確認（cron / launchd 向け）。初回はベースライン保存のみで通知しない
-node packages/cli/dist/cli.js watch --once --area 神奈川
+<pre><code># 1) まずdry-run: 送信せず内容だけ表示（状態も進めない。外部取得は通常どおり行う）
+node packages/cli/dist/cli.js watch --once --dry-run --notify-initial --area 神奈川
 
-# 送信せず内容だけ表示（状態も進めない）
-node packages/cli/dist/cli.js watch --once --dry-run --notify-initial
+# 2) 内容を確認できたら通常実行（cron / launchd 向け）。初回はベースラインを状態ファイルへ保存し、通知しない
+node packages/cli/dist/cli.js watch --once --area 神奈川
 
 # 常駐ポーリング（既定5分・最小60秒）+ ntfy
 SAFETY_KIT_JP_NTFY_URL=https://ntfy.sh/&lt;your-topic&gt; \

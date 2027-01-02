@@ -13,13 +13,18 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 - Q-11クリーン環境実測（#450）: 追跡ファイルだけのクリーン展開で
   README/docsの代表経路（npm install、build、CLI避難場所検索、
   ライブラリ `searchShelters`、MCP stdio代表照会、watcher dry-run
-  相当のmock、PWA shelters-onlyビルドと隔離ブラウザ受入）を通し、
-  所要時間と詰まりを記録した。詰まり3件を修正: release-smokeが
-  proxy環境変数を渡さずproxy必須環境で依存取得に失敗するもの
-  （取得時だけproxy設定を引き継ぎ、integrity照合は不変）、
-  隔離ブラウザQA runnerにroot時の `--no-sandbox` がなくChromeが
-  起動しないもの、CLI READMEのbin案内（cloneだけではPATHに入らない
-  旨を明記）と照会系サブコマンド数の古い記述、docsの前提不足。
+  相当のmock、PWA shelters-onlyビルドまで）を通し（隔離ブラウザ受入は
+  下記のとおり未測）、
+  所要時間と詰まりを記録した。案内の詰まりを修正: CLI READMEのbin案内
+  （cloneだけではPATHに入らない旨を明記）と照会系サブコマンド数の古い
+  記述、docsの前提不足、ウォッチャー案内のdry-run例の順序（通常取得と
+  mockの外部取得0の区別を含む）。次の2件は記録のみで、今回は変更しない:
+  release-smokeはproxy設定を引き継がないためproxy必須環境では依存取得に
+  失敗し、その環境では未測（proxy／CA継承は別途設計を要する変更として
+  切り分け、必要な環境条件をVERSIONINGに明記）。隔離ブラウザQA runnerは
+  root実行時にChrome sandboxを自動解除しないため、root環境では起動できず、
+  非root・sandbox有効での再測定も今回の実測環境ではできていないため、
+  隔離ブラウザ受入は未測とし合格とはみなさない。
   第三者による受入は未実施で、合格とはみなさない。公開PWAの
   変更はない。
 

@@ -108,10 +108,14 @@ npm 公開自体はまだ行っていません（org 作成と公開はリポジ
    クリーンな候補コミットで Node.js 20 / 22 それぞれ
    `node scripts/release-smoke.mjs` を実行します（macOS / Linux、Git・npm・tar が必要）。
    スクリプトは候補コミットの追跡ファイルを隔離し、専用キャッシュへ
-   lockfile 固定の依存 tarball を npm 公式レジストリから取得します
-   （proxy必須の環境向けに、この取得のときだけ環境変数のproxy設定と
-   追加CA証明書（NODE_EXTRA_CA_CERTS）を
-   引き継ぎます。取得物のintegrity照合は変わりません）。
+   lockfile 固定の依存 tarball を npm 公式レジストリから取得します。
+   この取得は隔離環境で行い、proxy環境変数・利用者の `.npmrc`・追加CA
+   証明書（NODE_EXTRA_CA_CERTS）は引き継ぎません。実行条件は、proxyなしで
+   `registry.npmjs.org` へ直接HTTPS接続でき、標準のCAで証明書検証が
+   通ることです。proxy必須または追加CAが要る環境では実行できず、その
+   環境でのrelease-smokeは未測として記録します（proxy／CA継承への対応は
+   別途設計を要する変更として切り分け、通常のNode 20/22 CIを
+   release-smoke実行の証明とはしません）。
    6個の実 tarball を順次作成し、収録内容と SHA-512 integrity を照合。
    ビルド元を取り除いたうえで空の利用者環境に一括オフライン導入し、
    インストール済み CLI と MCP の避難所検索・出典・鮮度・免責を検証します。

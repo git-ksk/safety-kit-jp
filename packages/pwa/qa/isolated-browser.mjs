@@ -8,6 +8,9 @@
  * part of `npm test`, adds no dependency, and does not replace the
  * iPhone real-device acceptance.
  *
+ * Run as a non-root user: this runner never auto-disables the Chrome
+ * sandbox, so root execution fails to launch Chrome.
+ *
  * Usage:
  *   node packages/pwa/scripts/build.mjs --shelters-only
  *   node packages/pwa/qa/isolated-browser.mjs [--chrome <path>] [--dist <dir>]
@@ -150,7 +153,6 @@ try {
     "--no-default-browser-check",
     "--remote-debugging-port=0",
     `--user-data-dir=${profileDir}`,
-    ...(process.getuid?.() === 0 ? ["--no-sandbox"] : []),
     "about:blank",
   ], { detached: true, stdio: ["ignore", "ignore", "pipe"] });
   const browserWsUrl = await new Promise((resolveUrl, reject) => {
