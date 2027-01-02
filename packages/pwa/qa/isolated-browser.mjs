@@ -150,6 +150,7 @@ try {
     "--no-default-browser-check",
     "--remote-debugging-port=0",
     `--user-data-dir=${profileDir}`,
+    ...(process.getuid?.() === 0 ? ["--no-sandbox"] : []),
     "about:blank",
   ], { detached: true, stdio: ["ignore", "ignore", "pipe"] });
   const browserWsUrl = await new Promise((resolveUrl, reject) => {

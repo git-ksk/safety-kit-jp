@@ -312,6 +312,32 @@ test("docs: quickstart is the shortest offline path in README and docs (Q-11 sli
   assert.ok(pre.includes("node --version"), "docs quickstart must check Node version");
 });
 
+test("docs: clean-environment onboarding fixes stay in place (Q-11 slice 2, #450)", () => {
+  const root = join(docsDir, "..");
+  const cliReadme = readFileSync(join(root, "packages", "cli", "README.md"), "utf8");
+  // The bare bin name is not on PATH in a plain clone; the README must say so
+  // instead of claiming the bin works right after build.
+  assert.ok(!cliReadme.includes("ビルド後は `safety-kit-jp` コマンド（bin）としても実行できます"));
+  assert.ok(cliReadme.includes("cloneしただけの環境ではPATHに入らない"));
+  assert.ok(cliReadme.includes("node packages/cli/dist/cli.js"));
+  assert.ok(!cliReadme.includes("照会系8サブコマンド"), "stale subcommand count");
+  assert.ok(cliReadme.includes("照会系14サブコマンド"));
+  // docs pages that start mid-procedure must state the prerequisites.
+  assert.ok(read("cli.html").includes("Node.js 20以上でリポジトリをクローンし、リポジトリのルートで"));
+  assert.ok(read("guides.html").includes("npm run build</code> を済ませてから実行します"));
+  // release-smoke must forward proxy settings to the registry fetch only, so
+  // proxy-required environments can run it without weakening isolation.
+  const smoke = readFileSync(join(root, "scripts", "release-smoke.mjs"), "utf8");
+  for (const name of ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "no_proxy", "NO_PROXY", "NODE_EXTRA_CA_CERTS"]) {
+    assert.ok(smoke.includes(`"${name}"`), `release-smoke must forward ${name}`);
+  }
+  assert.match(smoke, /npm\(\["ci", "--ignore-scripts"\], \{ env: \{ \.\.\.env, \.\.\.proxyEnv \} \}\)/);
+  // The isolated-browser QA runner must start Chrome as root like the other
+  // browser runners do.
+  const isolated = readFileSync(join(root, "packages", "pwa", "qa", "isolated-browser.mjs"), "utf8");
+  assert.ok(isolated.includes('...(process.getuid?.() === 0 ? ["--no-sandbox"] : [])'));
+});
+
 test("docs: basemap Leaflet description matches the dev renderer", () => {
   for (const rel of ["README.md", "packages/pwa/README.md"]) {
     const text = readFileSync(join(docsDir, "..", rel), "utf8");

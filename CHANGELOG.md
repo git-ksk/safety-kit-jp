@@ -10,6 +10,19 @@ npm 公開はまだ行っていません。現在の `0.1.0` は未公開の開�
 
 ### 追加
 
+- Q-11クリーン環境実測（#450）: 追跡ファイルだけのクリーン展開で
+  README/docsの代表経路（npm install、build、CLI避難場所検索、
+  ライブラリ `searchShelters`、MCP stdio代表照会、watcher dry-run
+  相当のmock、PWA shelters-onlyビルドと隔離ブラウザ受入）を通し、
+  所要時間と詰まりを記録した。詰まり3件を修正: release-smokeが
+  proxy環境変数を渡さずproxy必須環境で依存取得に失敗するもの
+  （取得時だけproxy設定を引き継ぎ、integrity照合は不変）、
+  隔離ブラウザQA runnerにroot時の `--no-sandbox` がなくChromeが
+  起動しないもの、CLI READMEのbin案内（cloneだけではPATHに入らない
+  旨を明記）と照会系サブコマンド数の古い記述、docsの前提不足。
+  第三者による受入は未実施で、合格とはみなさない。公開PWAの
+  変更はない。
+
 - Q-07実ブラウザ受入（#447）: 公開プロファイル（shelters-only）を実Chromeで
   キーボード操作し、320px・文字200%拡大相当の横溢れなし、Tab順序・
   フォーカス輪郭、現在地拒否／検索エラー／市区町村閲覧／座標手入力検索／

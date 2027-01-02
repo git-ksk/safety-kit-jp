@@ -80,7 +80,17 @@ try {
     if (!item.dev) consumerPackages[key] = item;
   }
   assert.equal(existsSync(join(source, ".npmrc")), false, "Unexpected project npm configuration");
-  npm(["ci", "--ignore-scripts"]);
+  // Forward only the proxy settings (and the extra CA bundle a TLS-inspecting
+  // proxy needs) to the registry fetch: environments that require a proxy
+  // cannot reach the registry without them, while the locked tarball
+  // integrity checks above still pin what is accepted. Every other step
+  // (pack, consumer install, CLI/MCP) keeps the isolated env.
+  const proxyEnv = Object.fromEntries(
+    ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "no_proxy", "NO_PROXY", "NODE_EXTRA_CA_CERTS"]
+      .filter((name) => process.env[name])
+      .map((name) => [name, process.env[name]]),
+  );
+  npm(["ci", "--ignore-scripts"], { env: { ...env, ...proxyEnv } });
 
   for (const suffix of packages) {
     const dir = join(source, "packages", suffix);

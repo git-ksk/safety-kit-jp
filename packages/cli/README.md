@@ -30,7 +30,10 @@ npm run build
 node packages/cli/dist/cli.js shelters --lat 35.4657 --lon 139.6223
 ```
 
-ビルド後は `safety-kit-jp` コマンド（bin）としても実行できます。
+以下の例の `safety-kit-jp` は、npm公開後にインストールした環境でのbin名です。
+cloneしただけの環境ではPATHに入らないため、`safety-kit-jp` を
+`node packages/cli/dist/cli.js` に読み替えて、リポジトリのルートで
+実行してください（Node.js 20以上が必要）。
 
 ## 使い方
 
@@ -96,7 +99,7 @@ safety-kit-jp hazard --address 神奈川県横浜市西区高島2丁目
 safety-kit-jp elevation --address 神奈川県横浜市西区高島2丁目
 safety-kit-jp seismic --address 神奈川県横浜市西区高島2丁目
 
-# JSON出力（照会系8サブコマンド共通。Result型 ok/data|error/source/
+# JSON出力（照会系14サブコマンド共通。Result型 ok/data|error/source/
 # disclaimer をそのまま標準出力へ。エラー時もJSONで、成否は終了コード
 # 1/2 で判定。--address 時は geocode フィールドに住所検索Resultを併記。
 # warnings/tsunami/typhoon の --limit と warnings の --lang easy|en は表示専用の
@@ -109,7 +112,7 @@ safety-kit-jp shelters --lat 35.4657 --lon 139.6223 --limit 5 --geojson
 # 出典・精度の注意を残し、入力住所・候補・検索起点は出しません（通常の --json は従来どおり）。
 safety-kit-jp warnings --area 神奈川 --json
 
-# 免責文の短縮表示（照会系8サブコマンド共通。一般免責文だけを短縮し、
+# 免責文の短縮表示（照会系14サブコマンド共通。一般免責文だけを短縮し、
 # 「公式の緊急速報の代替ではない」旨と出典・取得／発表時刻は残る。
 # ハザード・地震ハザード確率の分野別免責は全文のまま。--json とは
 # 併用不可、watch / update-data にはなし）
