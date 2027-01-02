@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -105,7 +106,8 @@ test("CI runs offline-map browser QA fail-closed on Linux Chrome", () => {
   // only if still present), reads back process/dir absence, only
   // touches this user's processes and owned non-symlink temp dirs
   // under TMPDIR, and treats a pgrep error as failure, not absence.
-  assert.match(job, /pgrep -u "\$\(id -u\)" -f/);
+  assert.match(job, /pgrep -u "\$uid" -f/);
+  assert.match(job, /pgrep -g "\$1"/);
   assert.match(job, /kill -TERM "-\$pgid"/);
   assert.match(job, /kill -KILL "-\$pgid"/);
   assert.match(job, /wait_groups_gone 10/);
@@ -148,6 +150,262 @@ test("CI runs local-fixture regression fail-closed, never real acceptance", () =
   assert.ok(order.every((index) => index >= 0), "all steps present");
   assert.deepEqual(order, [...order].sort((a, b) => a - b),
     "steps run in order with cleanup last");
+});
+
+
+// F4 residual (#458): the cleanup step may delete owned temp/log
+// only after every tracked PGID is confirmed gone and pid
+// detection itself succeeded. Run the real step body with mocked
+// pgrep/ps/kill/sleep (bash functions shadow the builtins) so
+// synthetic delayed, unrecovered, and unobservable groups can be
+// exercised without real Chrome processes.
+function runCleanupStep(t, mode, { withTemp = true } = {}) {
+  const step = ci.split("      - name: Verify browser QA cleanup\n")[1];
+  assert.ok(step, "cleanup step must exist");
+  const run = /^        run: \|\n((?: {10}.*\n?)+)/m.exec(step)?.[1];
+  assert.ok(run, "cleanup step must contain a shell script");
+  const script = run.replace(/^ {10}/gm, "");
+  const dir = mkdtempSync(join(tmpdir(), "safety-cleanup-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const tmp = join(dir, "tmp");
+  mkdirSync(tmp);
+  if (withTemp) {
+    mkdirSync(join(tmp, "skj-offline-runner-fixture"));
+    mkdirSync(join(tmp, "skj-offline-real-fixture"));
+    writeFileSync(join(tmp, "skj-browser-runner.log"), "log\n");
+  }
+  const summary = join(dir, "summary.md");
+  writeFileSync(summary, "");
+  // Mock state lives in files under MOCK_DIR because detect_pids
+  // runs in command-substitution subshells. Tracked pid/pgid is
+  // 4242; the step's own group is reported as 9999.
+  const prelude = [
+    "sleep() { :; }",
+    "pgrep() {",
+    '  if [ "$1" = "-g" ]; then',
+    '    if [ "$MOCK_MODE" = "unrecovered" ]; then return 0; fi',
+    '    if [ "$MOCK_MODE" = "group-observe-fail" ]; then return 2; fi',
+    '    if [ "$MOCK_MODE" = "multi-unrecovered" ] && [ "$2" = "5252" ]; then return 0; fi',
+    '    if [ "$MOCK_MODE" = "delayed-term" ]; then',
+    "      local g=0",
+    '      if [ -f "$MOCK_DIR/group-count" ]; then g="$(cat "$MOCK_DIR/group-count")"; fi',
+    "      g=$((g + 1))",
+    '      printf \'%s\' "$g" > "$MOCK_DIR/group-count"',
+    '      if [ "$g" -le 3 ]; then return 0; fi',
+    "      return 1",
+    "    fi",
+    '    if [ -f "$MOCK_DIR/gone-$2" ]; then return 1; fi',
+    "    return 0",
+    "  fi",
+    "  local n=0",
+    '  if [ -f "$MOCK_DIR/pgrep-count" ]; then n="$(cat "$MOCK_DIR/pgrep-count")"; fi',
+    "  n=$((n + 1))",
+    '  printf \'%s\' "$n" > "$MOCK_DIR/pgrep-count"',
+    '  case "$MOCK_MODE" in',
+    "    clean) return 1 ;;",
+    '    detect-fail) echo "pgrep boom" >&2; return 2 ;;',
+    "    remaining) echo 4242; return 0 ;;",
+    '    redetect-fail) if [ "$n" -eq 1 ]; then echo 4242; return 0; fi; return 2 ;;',
+    '    multi-unrecovered) if [ "$n" -eq 1 ]; then printf "4242\\n4243\\n5252\\n"; return 0; fi; return 1 ;;',
+    '    *) if [ "$n" -eq 1 ]; then echo 4242; return 0; fi; return 1 ;;',
+    "  esac",
+    "}",
+    "ps() {",
+    '  local pid="${@: -1}"',
+    '  if [ "$pid" = "4243" ]; then echo 4242; return 0; fi',
+    '  if [ "$pid" = "5252" ]; then echo 5252; return 0; fi',
+    '  if [ "$pid" != "4242" ]; then',
+    '    if [ "$MOCK_MODE" = "own-ps-fail" ]; then return 1; fi',
+    "    echo 9999; return 0",
+    "  fi",
+    '  if [ "$MOCK_MODE" = "ps-fail" ]; then return 1; fi',
+    '  if [ "$MOCK_MODE" = "bad-pgid" ]; then echo 1; return 0; fi',
+    '  if [ "$MOCK_MODE" = "own-group" ]; then echo 9999; return 0; fi',
+    "  echo 4242; return 0",
+    "}",
+    "kill() {",
+    '  printf \'%s\\n\' "$*" >> "$MOCK_DIR/kill.log"',
+    '  case "$1" in',
+    "    -TERM)",
+    '      case "$MOCK_MODE" in',
+    "        delayed-kill|delayed-term|unrecovered|group-observe-fail) ;;",
+    '        multi-unrecovered) if [ "$2" = "-4242" ]; then : > "$MOCK_DIR/gone-4242"; fi ;;',
+    '        *) : > "$MOCK_DIR/gone-${2#-}" ;;',
+    "      esac",
+    "      ;;",
+    "    -KILL)",
+    '      if [ "$MOCK_MODE" = "delayed-kill" ]; then : > "$MOCK_DIR/gone-4242"; fi',
+    "      ;;",
+    "  esac",
+    "  return 0",
+    "}",
+    "",
+  ].join("\n");
+  const result = spawnSync("bash", ["-e", "-o", "pipefail", "-c", prelude + script], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      TMPDIR: tmp,
+      GITHUB_STEP_SUMMARY: summary,
+      MOCK_DIR: dir,
+      MOCK_MODE: mode,
+    },
+  });
+  const killLog = existsSync(join(dir, "kill.log"))
+    ? readFileSync(join(dir, "kill.log"), "utf8")
+    : "";
+  return {
+    status: result.status,
+    output: `${result.stdout ?? ""}${result.stderr ?? ""}`,
+    tempDir: join(tmp, "skj-offline-runner-fixture"),
+    tempRealDir: join(tmp, "skj-offline-real-fixture"),
+    tempLog: join(tmp, "skj-browser-runner.log"),
+    killLog,
+  };
+}
+
+test("cleanup deletes owned temp only after tracked groups are confirmed gone", (t) => {
+  // No leftover at all: verified clean, exit 0.
+  const clean = runCleanupStep(t, "clean", { withTemp: false });
+  assert.equal(clean.status, 0, clean.output);
+  assert.match(clean.output, /cleanup verified/);
+
+  // Normal group termination on TERM: temp/log deleted, readback
+  // clean, but the job still fails because a leftover existed.
+  const normal = runCleanupStep(t, "normal");
+  assert.equal(normal.status, 1, normal.output);
+  assert.match(normal.output, /reclaimed and read back gone/);
+  assert.equal(existsSync(normal.tempDir), false);
+  assert.equal(existsSync(normal.tempRealDir), false);
+  assert.equal(existsSync(normal.tempLog), false);
+  assert.match(normal.killLog, /-TERM -4242/);
+  assert.doesNotMatch(normal.killLog, /-KILL/);
+
+  // Delayed termination: TERM is not enough, KILL ends the group,
+  // and only then is temp/log deleted.
+  const delayed = runCleanupStep(t, "delayed-kill");
+  assert.equal(delayed.status, 1, delayed.output);
+  assert.match(delayed.output, /reclaimed and read back gone/);
+  assert.equal(existsSync(delayed.tempDir), false);
+  assert.equal(existsSync(delayed.tempLog), false);
+  assert.match(delayed.killLog, /-TERM -4242/);
+  assert.match(delayed.killLog, /-KILL -4242/);
+
+  // Delayed termination inside the TERM grace: the group is
+  // observed alive a few times, then gone; no KILL is sent.
+  const delayedTerm = runCleanupStep(t, "delayed-term");
+  assert.equal(delayedTerm.status, 1, delayedTerm.output);
+  assert.match(delayedTerm.output, /reclaimed and read back gone/);
+  assert.equal(existsSync(delayedTerm.tempDir), false);
+  assert.match(delayedTerm.killLog, /-TERM -4242/);
+  assert.doesNotMatch(delayedTerm.killLog, /-KILL/);
+
+  // Temp-only leftover (no process): deleted, job still fails,
+  // nothing is signalled.
+  const tempOnly = runCleanupStep(t, "clean");
+  assert.equal(tempOnly.status, 1, tempOnly.output);
+  assert.equal(existsSync(tempOnly.tempDir), false);
+  assert.equal(existsSync(tempOnly.tempRealDir), false);
+  assert.equal(existsSync(tempOnly.tempLog), false);
+  assert.equal(tempOnly.killLog, "");
+
+  // A matched pid in our own group is excluded, never signalled.
+  const ownGroup = runCleanupStep(t, "own-group");
+  assert.equal(ownGroup.status, 1, ownGroup.output);
+  assert.equal(existsSync(ownGroup.tempDir), false);
+  assert.equal(ownGroup.killLog, "");
+});
+
+test("cleanup preserves owned temp and fails when groups are unconfirmed", (t) => {
+  // Unrecovered group: cmdline search finds nothing after TERM/KILL
+  // (mocked pgrep -f returns no pid), but the tracked PGID is
+  // still present, so temp/log stay and nothing is "reclaimed".
+  const unrecovered = runCleanupStep(t, "unrecovered");
+  assert.equal(unrecovered.status, 1, unrecovered.output);
+  assert.doesNotMatch(unrecovered.output, /reclaimed/);
+  assert.match(unrecovered.output, /preserving owned/);
+  assert.equal(existsSync(unrecovered.tempDir), true);
+  assert.equal(existsSync(unrecovered.tempRealDir), true);
+  assert.equal(existsSync(unrecovered.tempLog), true);
+  assert.match(unrecovered.killLog, /-TERM -4242/);
+  assert.match(unrecovered.killLog, /-KILL -4242/);
+
+  // Group observation itself fails: never treated as gone.
+  const groupObserveFail = runCleanupStep(t, "group-observe-fail");
+  assert.equal(groupObserveFail.status, 1, groupObserveFail.output);
+  assert.doesNotMatch(groupObserveFail.output, /reclaimed/);
+  assert.equal(existsSync(groupObserveFail.tempDir), true);
+  assert.equal(existsSync(groupObserveFail.tempLog), true);
+
+  // Pid detection failure: no signalling, temp/log preserved.
+  const detectFail = runCleanupStep(t, "detect-fail");
+  assert.equal(detectFail.status, 1, detectFail.output);
+  assert.doesNotMatch(detectFail.output, /reclaimed/);
+  assert.equal(existsSync(detectFail.tempDir), true);
+  assert.equal(existsSync(detectFail.tempLog), true);
+  assert.equal(detectFail.killLog, "");
+
+  // ps cannot observe the matched pid's group: preserved, no
+  // signalling of an untracked group.
+  const psFail = runCleanupStep(t, "ps-fail");
+  assert.equal(psFail.status, 1, psFail.output);
+  assert.doesNotMatch(psFail.output, /reclaimed/);
+  assert.equal(existsSync(psFail.tempDir), true);
+  assert.equal(existsSync(psFail.tempLog), true);
+  assert.equal(psFail.killLog, "");
+
+  // A matched pid in pgid 1 is never signalled and temp is kept.
+  const badPgid = runCleanupStep(t, "bad-pgid");
+  assert.equal(badPgid.status, 1, badPgid.output);
+  assert.doesNotMatch(badPgid.output, /reclaimed/);
+  assert.equal(existsSync(badPgid.tempDir), true);
+  assert.equal(existsSync(badPgid.tempLog), true);
+  assert.equal(badPgid.killLog, "");
+
+  // Tracked group gone but a matching process remains: temp/log
+  // are preserved instead of deleted under a possible writer.
+  const remaining = runCleanupStep(t, "remaining");
+  assert.equal(remaining.status, 1, remaining.output);
+  assert.doesNotMatch(remaining.output, /reclaimed/);
+  assert.equal(existsSync(remaining.tempDir), true);
+  assert.equal(existsSync(remaining.tempLog), true);
+
+  // Detection succeeds first, then fails on the post-TERM
+  // re-detection: temp/log preserved, never "reclaimed".
+  const redetectFail = runCleanupStep(t, "redetect-fail");
+  assert.equal(redetectFail.status, 1, redetectFail.output);
+  assert.doesNotMatch(redetectFail.output, /reclaimed/);
+  assert.equal(existsSync(redetectFail.tempDir), true);
+  assert.equal(existsSync(redetectFail.tempLog), true);
+  assert.match(redetectFail.killLog, /-TERM -4242/);
+  assert.doesNotMatch(redetectFail.killLog, /-KILL/);
+
+  // Multiple pids across two groups, one group unrecovered: the
+  // shared group is signalled once, the stuck group gets KILL,
+  // and all temp/log are preserved.
+  const multi = runCleanupStep(t, "multi-unrecovered");
+  assert.equal(multi.status, 1, multi.output);
+  assert.doesNotMatch(multi.output, /reclaimed/);
+  assert.equal(existsSync(multi.tempDir), true);
+  assert.equal(existsSync(multi.tempRealDir), true);
+  assert.equal(existsSync(multi.tempLog), true);
+  assert.equal(multi.killLog.match(/-TERM -4242/g).length, 1);
+  assert.match(multi.killLog, /-TERM -5252/);
+  assert.match(multi.killLog, /-KILL -5252/);
+  assert.doesNotMatch(multi.killLog, /-KILL -4242/);
+
+  // Own process group cannot be observed: nothing is signalled
+  // or deleted.
+  const ownPsFail = runCleanupStep(t, "own-ps-fail");
+  assert.equal(ownPsFail.status, 1, ownPsFail.output);
+  assert.doesNotMatch(ownPsFail.output, /reclaimed/);
+  assert.equal(existsSync(ownPsFail.tempDir), true);
+  assert.equal(existsSync(ownPsFail.tempLog), true);
+  assert.equal(ownPsFail.killLog, "");
+
+  // Static lock: the post-KILL wait result is never discarded.
+  assert.doesNotMatch(ci, /wait_groups_gone 5[^\n]*\|\| true/);
+  assert.match(ci, /processes_confirmed_gone/);
 });
 
 function runDownloadStep(t, updaterStatus) {

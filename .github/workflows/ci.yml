@@ -240,131 +240,282 @@ jobs:
         run: |
           leftover=0
           tmp_base="${TMPDIR:-/tmp}"
-          tmp_base="${tmp_base%/}"
+          if [ "$tmp_base" != "/" ]; then tmp_base="${tmp_base%/}"; fi
+          tmp_observable=1
+          if [ ! -d "$tmp_base" ] || [ ! -r "$tmp_base" ] ||
+             [ ! -x "$tmp_base" ]; then
+            echo "::error::cannot observe browser QA temp dir: $tmp_base"
+            tmp_observable=0
+            leftover=1
+          fi
+          # F4 residual: owned temp/log may be deleted only after
+          # every tracked process group is confirmed gone AND pid
+          # detection itself succeeded. Any observation failure
+          # (pgrep/ps error, inconsistent output, unmappable pid)
+          # keeps processes_confirmed_gone=0, so temp/log are
+          # preserved and the job fails; a cmdline search that
+          # finds nothing never substitutes for tracked-PGID
+          # disappearance, and reclamation is never reported
+          # without both confirmations.
+          processes_confirmed_gone=0
+          tracked_pgids=""
+          observe_ok=1
           # Exclude this step's own process group: its shells'
           # command lines can contain the pattern text itself. The
           # runners spawn Chrome detached, so a real leftover Chrome
-          # is in a different process group.
-          own_pgid="$(ps -o pgid= -p "$$" | tr -d ' ')"
+          # is in a different process group. If our own group or uid
+          # cannot be determined, detection cannot be trusted, so
+          # nothing is signalled or deleted.
+          own_pgid_status=0
+          own_pgid_raw="$(ps -o pgid= -p "$$" 2>/dev/null)" || own_pgid_status=$?
+          own_pgid="$(printf '%s' "$own_pgid_raw" | tr -d ' ')"
+          case "$own_pgid" in
+            ''|*[!0-9]*) own_pgid="" ;;
+          esac
+          if [ "$own_pgid_status" -ne 0 ] || [ -z "$own_pgid" ] ||
+             [ "$own_pgid" -le 1 ]; then
+            echo "::error::could not determine own process group; refusing cleanup signalling/deletion"
+            leftover=1
+            observe_ok=0
+            own_pgid=""
+          fi
+          uid_status=0
+          uid="$(id -u 2>/dev/null)" || uid_status=$?
+          case "$uid" in
+            ''|*[!0-9]*) uid="" ;;
+          esac
+          if [ "$uid_status" -ne 0 ] || [ -z "$uid" ]; then
+            echo "::error::could not determine own uid; refusing cleanup signalling/deletion"
+            leftover=1
+            observe_ok=0
+          fi
           pattern='([s]kj-offline-(runner|real)-|[o]ffline-map-(browser-runner|real-acceptance))'
           detect_pids() {
-            # Prints matching pids of this user outside our own
-            # group. pgrep exit >1 is an error, never "no leftover".
-            local raw status pid pgid
-            set +e
-            raw="$(pgrep -u "$(id -u)" -f "$pattern")"
-            status=$?
-            set -e
+            # Prints "pid pgid" pairs for matching processes of
+            # this user outside our own group, so callers never
+            # re-observe a pid to find its group. pgrep errors,
+            # status/output inconsistency, and any ps failure are
+            # observation failures (return 2), never absence: a
+            # pid whose group cannot be observed might still own
+            # temp files.
+            local raw status pid pgid_raw pgid
+            status=0
+            raw="$(pgrep -u "$uid" -f "$pattern")" || status=$?
             if [ "$status" -gt 1 ]; then
               echo "::error::pgrep failed with status $status during cleanup check" >&2
               return 2
             fi
+            if { [ "$status" -eq 0 ] && [ -z "$raw" ]; } ||
+               { [ "$status" -eq 1 ] && [ -n "$raw" ]; }; then
+              echo "::error::pgrep status/output inconsistent during cleanup check" >&2
+              return 2
+            fi
             for pid in $raw; do
-              pgid="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ' || true)"
-              if [ -n "$pgid" ] && [ "$pgid" != "$own_pgid" ]; then
-                echo "$pid"
+              case "$pid" in
+                ''|*[!0-9]*)
+                  echo "::error::pgrep returned a non-numeric pid during cleanup check" >&2
+                  return 2
+                  ;;
+              esac
+              status=0
+              pgid_raw="$(ps -o pgid= -p "$pid" 2>/dev/null)" || status=$?
+              pgid="$(printf '%s' "$pgid_raw" | tr -d ' ')"
+              case "$pgid" in
+                ''|*[!0-9]*) pgid="" ;;
+              esac
+              # Owned detached groups always have pgid > 1; pgid
+              # 0/1 must never be signalled (kill -TERM -1 would
+              # hit every process), so treat it as unobservable.
+              if [ "$status" -ne 0 ] || [ -z "$pgid" ] ||
+                 [ "$pgid" -le 1 ]; then
+                echo "::error::ps failed to observe a trackable process group for pid $pid during cleanup check" >&2
+                return 2
+              fi
+              if [ "$pgid" != "$own_pgid" ]; then
+                echo "$pid $pgid"
               fi
             done
           }
-          group_alive() { kill -0 "-$1" 2>/dev/null; }
+          group_state() {
+            # 0 = group has members, 1 = group gone, 2 =
+            # observation error. pgrep -g distinguishes gone from
+            # error, unlike kill -0 (ESRCH vs EPERM). Callers only
+            # pass validated pgids > 1 (pgrep -g 0 would mean our
+            # own group).
+            local status=0
+            pgrep -g "$1" >/dev/null 2>&1 || status=$?
+            case "$status" in
+              0) return 0 ;;
+              1) return 1 ;;
+              *) return 2 ;;
+            esac
+          }
           wait_groups_gone() {
             # $1 = seconds to wait for all given pgids to vanish.
+            # Succeeds only when every group is observed gone;
+            # alive or unobservable groups keep it failing, and
+            # an empty group list is never a vacuous success.
             local seconds="$1"; shift
-            local waited=0 pgid alive
-            while [ "$waited" -lt "$seconds" ]; do
-              alive=0
+            local waited=0 pgid state all_gone
+            if [ "$#" -eq 0 ]; then return 1; fi
+            while :; do
+              all_gone=1
               for pgid in "$@"; do
-                if group_alive "$pgid"; then alive=1; fi
+                state=0
+                group_state "$pgid" || state=$?
+                if [ "$state" -ne 1 ]; then all_gone=0; fi
               done
-              if [ "$alive" -eq 0 ]; then return 0; fi
+              if [ "$all_gone" -eq 1 ]; then return 0; fi
+              if [ "$waited" -ge "$seconds" ]; then return 1; fi
               sleep 1
               waited=$((waited + 1))
             done
-            for pgid in "$@"; do
-              if group_alive "$pgid"; then return 1; fi
-            done
-            return 0
           }
-          set +e
-          pids="$(detect_pids)"
-          detect_status=$?
-          set -e
-          if [ "$detect_status" -ne 0 ]; then leftover=1; pids=""; fi
-          if [ -n "$pids" ]; then
-            echo "::error::leftover browser QA process(es): $pids"
-            leftover=1
-            pgids=""
-            for pid in $pids; do
-              pgid="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ' || true)"
-              case " $pgids " in
-                *" $pgid "*) ;;
-                # Never signal pgid 0/1 (kill -TERM -1 would hit
-                # every process); owned groups always have pgid > 1.
-                *) if [ -n "$pgid" ] && [ "$pgid" -gt 1 ] 2>/dev/null; then
-                     pgids="$pgids $pgid"
-                   fi ;;
-              esac
-            done
-            for pgid in $pgids; do kill -TERM "-$pgid" 2>/dev/null || true; done
-            if ! wait_groups_gone 10 $pgids; then
-              for pgid in $pgids; do
-                if group_alive "$pgid"; then
-                  kill -KILL "-$pgid" 2>/dev/null || true
-                fi
-              done
-              wait_groups_gone 5 $pgids || true
-            fi
-            set +e
-            remaining="$(detect_pids)"
-            detect_status=$?
-            set -e
-            if [ "$detect_status" -ne 0 ] || [ -n "$remaining" ]; then
-              echo "::error::browser QA process(es) still present after TERM/KILL: $remaining"
+          if [ "$observe_ok" -eq 1 ]; then
+            detect_status=0
+            pairs="$(detect_pids)" || detect_status=$?
+            if [ "$detect_status" -ne 0 ]; then
+              echo "::error::pid detection failed; preserving owned temp/log"
               leftover=1
+            elif [ -z "$pairs" ]; then
+              # Detection succeeded and found nothing to track.
+              processes_confirmed_gone=1
             else
-              echo "leftover browser QA process group(s) reclaimed and read back gone"
-            fi
-          fi
-          # F2: the gate creates no tee log; verify no owned temp
-          # log survives on any exit path (success/failure/timeout).
-          if [ -e "$tmp_base/skj-browser-runner.log" ] ||
-             [ -L "$tmp_base/skj-browser-runner.log" ]; then
-            echo "::error::leftover browser QA temp log: $tmp_base/skj-browser-runner.log"
-            leftover=1
-            if [ -O "$tmp_base/skj-browser-runner.log" ] &&
-               [ ! -L "$tmp_base/skj-browser-runner.log" ]; then
-              rm -f "$tmp_base/skj-browser-runner.log"
-            fi
-            if [ -e "$tmp_base/skj-browser-runner.log" ]; then
-              echo "::error::temp log still present after removal attempt"
+              echo "::error::leftover browser QA process pid/pgid pair(s): $pairs"
+              leftover=1
+              pgids=""
+              # Pairs are "pid pgid" words; collect unique pgids
+              # from the same observation that found the pids.
+              set -- $pairs
+              while [ "$#" -ge 2 ]; do
+                pgid="$2"
+                shift 2
+                case " $pgids " in
+                  *" $pgid "*) ;;
+                  *) pgids="$pgids $pgid" ;;
+                esac
+              done
+              tracked_pgids="$pgids"
+              if [ -n "$pgids" ]; then
+                for pgid in $pgids; do kill -TERM "-$pgid" 2>/dev/null || true; done
+                groups_gone=0
+                if wait_groups_gone 10 $pgids; then
+                  groups_gone=1
+                else
+                  for pgid in $pgids; do
+                    state=0
+                    group_state "$pgid" || state=$?
+                    # KILL only a group confirmed present; an
+                    # unobservable group is kept and fails below
+                    # without signalling a possibly recycled pgid.
+                    if [ "$state" -eq 0 ]; then
+                      kill -KILL "-$pgid" 2>/dev/null || true
+                    fi
+                  done
+                  # The post-KILL wait result decides: if any
+                  # tracked group is still present or
+                  # unobservable, temp/log are preserved and
+                  # nothing is reported reclaimed.
+                  if wait_groups_gone 5 $pgids; then
+                    groups_gone=1
+                  fi
+                fi
+                if [ "$groups_gone" -eq 1 ]; then
+                  detect_status=0
+                  remaining="$(detect_pids)" || detect_status=$?
+                  if [ "$detect_status" -ne 0 ]; then
+                    echo "::error::pid detection failed after TERM/KILL; preserving owned temp/log"
+                  elif [ -n "$remaining" ]; then
+                    echo "::error::browser QA process(es) still present after TERM/KILL: $remaining"
+                  else
+                    processes_confirmed_gone=1
+                    echo "leftover browser QA process group(s) reclaimed and read back gone"
+                  fi
+                else
+                  echo "::error::tracked browser QA process group(s) not confirmed gone after TERM/KILL:$pgids; preserving owned temp/log"
+                fi
+              else
+                echo "::error::no trackable process group for leftover pid(s); preserving owned temp/log"
+              fi
             fi
           fi
           shopt -s nullglob
-          dirs=("$tmp_base"/skj-offline-runner-* "$tmp_base"/skj-offline-real-*)
-          for dir in "${dirs[@]}"; do
-            echo "::error::leftover browser QA temp dir: $dir"
+          if [ "$processes_confirmed_gone" -ne 1 ] ||
+             [ "$tmp_observable" -ne 1 ]; then
+            # Tracked groups are not confirmed gone, detection
+            # failed, or temp cannot be observed: keep owned
+            # temp/log for diagnosis, fail, and never report
+            # reclamation.
             leftover=1
-            # Only owned, non-symlink directories are removed;
-            # anything else is reported, never deleted.
-            if [ -d "$dir" ] && [ ! -L "$dir" ] && [ -O "$dir" ]; then
-              rm -rf "$dir" || echo "::error::failed to remove temp dir: $dir"
-            else
-              echo "::error::refusing to remove non-owned or symlink temp path: $dir"
+            preserved_dirs=("$tmp_base"/skj-offline-runner-* "$tmp_base"/skj-offline-real-*)
+            if [ -e "$tmp_base/skj-browser-runner.log" ] ||
+               [ -L "$tmp_base/skj-browser-runner.log" ] ||
+               [ "${#preserved_dirs[@]}" -gt 0 ]; then
+              echo "::error::preserving owned browser QA temp/log until process groups are confirmed gone: log=$tmp_base/skj-browser-runner.log dirs=${preserved_dirs[*]}"
             fi
-            if [ -e "$dir" ] || [ -L "$dir" ]; then
-              echo "::error::temp dir still present after removal attempt: $dir"
+          else
+            # F2: the gate creates no tee log; verify no owned temp
+            # log survives on any exit path (success/failure/timeout).
+            if [ -e "$tmp_base/skj-browser-runner.log" ] ||
+               [ -L "$tmp_base/skj-browser-runner.log" ]; then
+              echo "::error::leftover browser QA temp log: $tmp_base/skj-browser-runner.log"
+              leftover=1
+              if [ -O "$tmp_base/skj-browser-runner.log" ] &&
+                 [ ! -L "$tmp_base/skj-browser-runner.log" ]; then
+                rm -f "$tmp_base/skj-browser-runner.log" || echo "::error::failed to remove temp log: $tmp_base/skj-browser-runner.log"
+              fi
+              if [ -e "$tmp_base/skj-browser-runner.log" ]; then
+                echo "::error::temp log still present after removal attempt"
+              fi
+            fi
+            dirs=("$tmp_base"/skj-offline-runner-* "$tmp_base"/skj-offline-real-*)
+            for dir in "${dirs[@]}"; do
+              echo "::error::leftover browser QA temp dir: $dir"
+              leftover=1
+              # Only owned, non-symlink directories are removed;
+              # anything else is reported, never deleted.
+              if [ -d "$dir" ] && [ ! -L "$dir" ] && [ -O "$dir" ]; then
+                rm -rf "$dir" || echo "::error::failed to remove temp dir: $dir"
+              else
+                echo "::error::refusing to remove non-owned or symlink temp path: $dir"
+              fi
+              if [ -e "$dir" ] || [ -L "$dir" ]; then
+                echo "::error::temp dir still present after removal attempt: $dir"
+              fi
+            done
+          fi
+          # Final readback: no tracked group, matching process, temp
+          # log, or temp dir may have been regenerated by a writer
+          # that outlived the checks above. Detection failure here
+          # is also a failure, never absence, and a clean readback
+          # never reopens the deletion gate after an earlier
+          # observation failure.
+          final_groups_unconfirmed=""
+          for pgid in $tracked_pgids; do
+            state=0
+            group_state "$pgid" || state=$?
+            if [ "$state" -ne 1 ]; then
+              final_groups_unconfirmed="$final_groups_unconfirmed $pgid"
             fi
           done
-          # Final readback: no process or temp dir may have been
-          # regenerated by a writer that outlived the checks above.
-          set +e
-          final_pids="$(detect_pids)"
-          detect_status=$?
-          set -e
+          if [ "$observe_ok" -eq 1 ]; then
+            detect_status=0
+            final_pairs="$(detect_pids)" || detect_status=$?
+          else
+            final_pairs=""
+            detect_status=2
+          fi
           final_dirs=("$tmp_base"/skj-offline-runner-* "$tmp_base"/skj-offline-real-*)
-          if [ "$detect_status" -ne 0 ] || [ -n "$final_pids" ] ||
+          final_log=""
+          if [ -e "$tmp_base/skj-browser-runner.log" ] ||
+             [ -L "$tmp_base/skj-browser-runner.log" ]; then
+            final_log="$tmp_base/skj-browser-runner.log"
+          fi
+          if [ "$detect_status" -ne 0 ] || [ -n "$final_pairs" ] ||
+             [ -n "$final_groups_unconfirmed" ] ||
+             [ -n "$final_log" ] ||
              [ "${#final_dirs[@]}" -gt 0 ]; then
-            echo "::error::browser QA leftovers present at final readback: pids=$final_pids dirs=${final_dirs[*]}"
+            echo "::error::browser QA leftovers present at final readback: pairs=$final_pairs groups=$final_groups_unconfirmed log=$final_log dirs=${final_dirs[*]}"
             leftover=1
           fi
           if [ "$leftover" -eq 0 ]; then
