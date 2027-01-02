@@ -179,3 +179,35 @@ test("Q-07 real-browser acceptance (#447): every checkbox uses checkbox label la
       "checkbox #" + id + " label lacks checkbox layout class");
   }
 });
+
+test("Q-07 focus restore (#447): shared helper, started-focused only", () => {
+  // Static guard only; qa/accessibility-browser.mjs exercises the
+  // delayed-refresh scenarios in a real browser. All three async
+  // buttons must go through the helper, and the old unconditional
+  // body-focus restore must not return.
+  const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  assert.equal(
+    (app.match(/disableButtonWithFocusRestore\(els\./g) ?? []).length, 3);
+  assert.doesNotMatch(app, /activeElement === document\.body\) els\./);
+  assert.match(app, /const hadFocus = document\.activeElement === button;/);
+  assert.match(app, /hadFocus && !userMoved && document\.activeElement === document\.body/);
+});
+
+test("Q-07 runner (#447): isolation gate, explicit denial, real keys, HOLDs", () => {
+  // Static guard only; the runner itself is the real-browser check.
+  const runner = readFileSync(
+    new URL("../qa/accessibility-browser.mjs", import.meta.url), "utf8");
+  // Worker Fetch blocking is set up before resume, failure stops the
+  // run, and geolocation denial is explicit for the target origin.
+  assert.match(runner, /Browser\.setPermission/);
+  assert.match(runner, /isolation gate failed; test not started/);
+  assert.match(runner, /__qa_control_worker/);
+  assert.match(runner, /位置情報の許可がありません/);
+  // Main path uses real keyboard travel, not direct focus/value set.
+  assert.doesNotMatch(runner, /\.focus\(\)/);
+  assert.doesNotMatch(runner, /\.value\s*=\s*['"]/);
+  assert.match(runner, /shiftTab/);
+  // Unverified items are HOLDs, and contrast kinds are distinguished.
+  assert.match(runner, /HOLD \(not verified\)/);
+  assert.match(runner, /computed-style contrast/);
+});

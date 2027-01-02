@@ -129,6 +129,37 @@ const els = {
   offlineDataStatus: document.getElementById("offline-data-status"),
 };
 
+/**
+ * Disable an async action button and return its restore function
+ * (Q-07 #447). Disabling the focused button drops focus to <body>;
+ * restore focus to the button only when it actually held focus at
+ * the start, the user did not move focus or press elsewhere while
+ * it ran, and focus is still on <body> at completion. Never steal
+ * focus from wherever the user moved, and never focus a button the
+ * user had not focused (e.g. a tap that left focus on <body>).
+ */
+function disableButtonWithFocusRestore(button) {
+  const hadFocus = document.activeElement === button;
+  let userMoved = false;
+  const onFocusIn = (event) => { if (event.target !== button) userMoved = true; };
+  const onPointerDown = (event) => { if (event.target !== button) userMoved = true; };
+  if (hadFocus) {
+    document.addEventListener("focusin", onFocusIn, true);
+    document.addEventListener("pointerdown", onPointerDown, true);
+  }
+  button.disabled = true;
+  return () => {
+    if (hadFocus) {
+      document.removeEventListener("focusin", onFocusIn, true);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+    }
+    button.disabled = false;
+    if (hadFocus && !userMoved && document.activeElement === document.body) {
+      button.focus();
+    }
+  };
+}
+
 let savedPrefecturesGeneration = 0;
 const savedDateFormat = new Intl.DateTimeFormat("ja-JP", { timeZone: "Asia/Tokyo", dateStyle: "medium" });
 const storageLabels = { saved: "保存済み", missing: "未保存", unknown: "確認不能" };
@@ -677,7 +708,7 @@ async function onForceRefresh() {
     setStatus(els.refreshStatus, "更新する都道府県を選択してください。", true);
     return;
   }
-  els.refreshData.disabled = true;
+  const restoreRefreshFocus = disableButtonWithFocusRestore(els.refreshData);
   setStatus(els.refreshStatus, `${pref.name}のデータを更新しています…`);
   try {
     // Best-effort service-worker update check; a failure here does not
@@ -841,11 +872,7 @@ async function onForceRefresh() {
       true,
     );
   } finally {
-    els.refreshData.disabled = false;
-    // Disabling the focused button drops focus to <body> (Q-07
-    // #447); restore it only when focus was lost that way,
-    // never steal it back from wherever the user moved.
-    if (document.activeElement === document.body) els.refreshData.focus();
+    restoreRefreshFocus();
     void updateOfflineReadiness();
   }
 }
@@ -1676,7 +1703,7 @@ async function onGeocode() {
   }
   supersedeGeolocation();
   const generation = ++geocodeGeneration;
-  els.geocode.disabled = true;
+  const restoreGeocodeFocus = disableButtonWithFocusRestore(els.geocode);
   setStatus(els.geocodeStatus, "住所を検索しています…（入力した住所文字列を東京大学CSISへ送信します。CSISシンプルジオコーディング実験を利用）");
   try {
     const controller = new AbortController();
@@ -1735,11 +1762,7 @@ async function onGeocode() {
       true,
     );
   } finally {
-    els.geocode.disabled = false;
-    // Disabling the focused button drops focus to <body> (Q-07
-    // #447); restore it only when focus was lost that way,
-    // never steal it back from wherever the user moved.
-    if (document.activeElement === document.body) els.geocode.focus();
+    restoreGeocodeFocus();
   }
 }
 
@@ -1844,7 +1867,7 @@ async function onHazard() {
   const targetNote =
     `対象座標: ${coords.lat.toFixed(6)}, ${coords.lon.toFixed(6)}` +
     `（タイル z${tile.zoom}/${tile.tileX}/${tile.tileY}）`;
-  els.hazard.disabled = true;
+  const restoreHazardFocus = disableButtonWithFocusRestore(els.hazard);
   setStatus(
     els.hazardStatus,
     `ハザード着色を確認しています…（タイル座標をおおよその位置として国土地理院のハザードマップポータルへ送信します）${targetNote}`,
@@ -1883,11 +1906,7 @@ async function onHazard() {
       failed === results.length,
     );
   } finally {
-    els.hazard.disabled = false;
-    // Disabling the focused button drops focus to <body> (Q-07
-    // #447); restore it only when focus was lost that way,
-    // never steal it back from wherever the user moved.
-    if (document.activeElement === document.body) els.hazard.focus();
+    restoreHazardFocus();
   }
 }
 
