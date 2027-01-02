@@ -56,6 +56,17 @@ const FORBIDDEN = [
   /ときだけ\s*Issue\s*を使い/,
   // Old rule: fixed cap on ready Issues.
   /`agent:ready` は最大\s*\d+\s*件/,
+  // Old rule: implementation owner updates an existing PR.
+  /同じ変更のPRがすでに開いていれば更新する/,
+  // Old rule: skip an in-progress delivery whose PR is unmerged.
+  /(?:関連PRが未マージでも|進行中[^。]*外部待ち[^。]*)[^。]*次[^。]*(?:着手してよい|進んでよい|着手できる)/,
+];
+
+const ROADMAP_REQUIRED = [
+  /同じ ?Issue ?に対応する既存PRがある場合、実装担当は再着手・更新しない/,
+  /最新 ?head\/base ?に結び付いた未処理の修正要求には、PR修正担当のみが ?同一PR・同一ブランチで対応する/,
+  /未着手候補が外部待ちの場合は、未達・再開条件を残して次の未着手候補へ進んでよい/,
+  /進行中 ?Issue ?の関連PRが未マージの間は、外部待ちを理由に次 ?Issue ?へ着手しない/,
 ];
 
 function checkConvention(roadmap, contributing) {
@@ -72,6 +83,9 @@ function checkConvention(roadmap, contributing) {
     for (const pattern of FORBIDDEN) {
       assert.doesNotMatch(text, pattern, `document ${index} keeps old convention: ${pattern}`);
     }
+  }
+  for (const pattern of ROADMAP_REQUIRED) {
+    assert.match(current[0], pattern, `ROADMAP missing convention: ${pattern}`);
   }
 }
 
@@ -118,12 +132,38 @@ test("docs: historical records outside current sections are not flagged", () => 
       "",
       "- 進捗（2026-12-20）: 当時は未完了項目から優先度の高いものを",
       "  選んで着手し、引き継ぎが必要なときだけIssueを使っていた。",
+      "- 当時は同じ変更のPRがすでに開いていれば更新する運用だった。",
+      "- 当時は進行中 Issue の関連PRが未マージでも、外部待ちなら次 Issue へ着手してよい運用だった。",
       "",
       "## v0.1（完了）",
     ].join("\n"),
   );
   assert.notEqual(withHistory, roadmap);
   checkConvention(withHistory, contributing);
+});
+
+test("docs: convention check rejects old PR-update and unmerged-delivery skip in current sections", () => {
+  const oldUpdate = roadmap.replace(
+    "同じ Issue に対応する既存PRがある場合、実装担当は再着手・更新しない。",
+    "同じ Issue に対応する既存PRがある場合、実装担当は再着手・更新しない。同じ変更のPRがすでに開いていれば更新する。",
+  );
+  assert.notEqual(oldUpdate, roadmap);
+  assert.throws(() => checkConvention(oldUpdate, contributing), /old convention/);
+
+  const skipUnmerged = roadmap.replace(
+    "進行中 Issue の関連PRが未マージの間は、外部待ちを理由に次 Issue へ着手しない。",
+    "進行中 Issue の関連PRが未マージの間は、外部待ちを理由に次 Issue へ着手しない。進行中 Issue の関連PRが未マージでも、外部待ちなら次 Issue へ着手してよい。",
+  );
+  assert.notEqual(skipUnmerged, roadmap);
+  assert.throws(() => checkConvention(skipUnmerged, contributing), /old convention/);
+});
+
+test("docs: unstarted-candidate external-wait skip is allowed", () => {
+  assert.match(
+    roadmap,
+    /未着手候補が外部待ちの場合は、未達・再開条件を残して次の未着手候補へ進んでよい。/,
+  );
+  checkConvention(roadmap, contributing);
 });
 
 test("docs: ROADMAP records #440 storage-only acceptance without closing the map item", () => {
