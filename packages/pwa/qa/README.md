@@ -199,3 +199,42 @@ runner所有の外部CDP ledger `confirmComplete()` 成功後の既存保存・
 （到達0・新規保存0・旧保存不変）、信頼runner正常例のみ保存、raw ACAO
 欠測・不一致、Referer不一致、confirm保留（未確定）での停止、F1開始
 permitの到達数、F3のnative IndexedDB再open照合を同じ経路で確認する。
+
+## アクセシビリティ実ブラウザ代表経路（Q-07、#447）
+
+公開プロファイル（shelters-only）をloopbackで配信し、実Chromeの使い捨て
+プロファイルで確認する。試験開始前に隔離を確立する: ページは
+ナビゲーション前、各Service Workerは再開前にFetch遮断・観測の設定成功を
+確認し、無害な別loopback originへのページ／Worker経由の合成対照が
+開始前に拒否され到達0であることをassertする（設定失敗時は試験を開始
+しない。`SKJ_QA_FORCE_ISOLATION_FAIL=1` でその負対照を再現できる）。
+現在地は対象originの権限設定で明示的に拒否し、拒否時だけの文言・
+座標欄が空・代替導線を確認する（成功文言では合格しない）。強制更新は
+ローカル模擬の成功と明示失敗を分けて判定し、遅延させた更新で
+フォーカス復帰（開始時focus時のみ復帰、移動先・開始時非focusでは
+奪わない）の各対照を確認する。
+
+主要経路は直接focus／値設定で代替せず、実Tab／Shift+Tab／Enter／
+Space／矢印キーで往復・操作する（都道府県選択、保存済み都道府県、
+データ読み込み、市区町村閲覧と続き表示の正確なfocus、座標手入力
+検索を含む）。320 CSS pxと文字200%拡大相当（ルートフォント倍化）の
+両方で `scrollWidth <= clientWidth` と主要操作を確認し、はみ出し
+負対照も入れる。コントラストは実ブラウザのcomputed-style実測
+（light／dark模擬）であり、静的トークンテストや実表示測定とは区別する。
+ブラウザのアクセシビリティツリー（操作可能要素の名前・status領域）と
+loopback外通信0も確認する。通常の `npm test` には含めず、依存も
+追加しない。
+
+```bash
+node packages/pwa/scripts/build.mjs --shelters-only
+node packages/pwa/qa/accessibility-browser.mjs
+```
+
+Chromeの場所が異なる場合は `--chrome <path>`（または `CHROME_BIN`）、
+成果物が既定と異なる場合は `--dist <dir>` を明示する。古い成果物は
+`#basemap-auto` のラベル形式とapp.jsのフォーカス復帰ヘルパーで検出して
+失敗する。実スクリーンリーダー（VoiceOver等）の読み上げ順・live region
+通知、iOS Simulator・物理iPhone、forced-colors実描画、ブラウザ200%
+ズーム／OS文字拡大、実表示コントラスト、住所検索・ハザードの実ブラウザ
+経路、背景地図パネルのキーボード操作、IME合成入力は未実施であり、
+合格ではなくrunner出力の `HOLD (not verified)` として具体的に記録する。
