@@ -89,9 +89,9 @@
  * contains no raw URLs, location input, or resource bodies.
  */
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
 import { createServer } from "node:https";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -109,6 +109,8 @@ import { OFM_FIXTURE, SPRITE_SUFFIXES, providerResourceUrl }
   from "../experiments/offline-map/offline-map-vector-provider.mjs";
 import { expectedRealUrls }
   from "../experiments/offline-map/offline-map-vector-real-policy.mjs";
+import { removeOwnedDir, signalGroup, terminateGroup }
+  from "./process-cleanup.mjs";
 
 const args = process.argv.slice(2);
 const opts = { confirm: new Set() };
@@ -176,12 +178,75 @@ if (typeof WebSocket === "undefined" && !process.env.SKJ_RUNNER_WS_REEXEC) {
   const child = spawn(process.execPath,
     ["--experimental-websocket", fileURLToPath(import.meta.url), ...args],
     { stdio: "inherit", env: { ...process.env, SKJ_RUNNER_WS_REEXEC: "1" } });
-  process.exit(await new Promise(done => child.once("exit", code => done(code ?? 1))));
+  // Forward termination to the real runner so it can reclaim its
+  // Chrome group instead of being orphaned (F4).
+  let forwarded = null;
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+    process.on(signal, () => {
+      forwarded = signal;
+      try { child.kill(signal); } catch { /* already exited */ }
+    });
+  }
+  const childCode = await new Promise(done =>
+    child.once("exit", code => done(code ?? 1)));
+  const signo = { SIGHUP: 1, SIGINT: 2, SIGTERM: 15 }[forwarded];
+  process.exit(signo ? 128 + signo : childCode);
 }
 assert.equal(typeof WebSocket, "function", "WebSocket client unavailable");
 
 // --- Throwaway loopback certificate, pinned by SPKI fingerprint ---
 const work = mkdtempSync(join(tmpdir(), "skj-offline-real-"));
+// Owned-resource cleanup (F4): one idempotent promise shared by the
+// normal finally path and the signal handlers. The whole Chrome
+// process group is terminated and confirmed gone (SIGTERM, bounded
+// wait, SIGKILL only if still present) before the owned temp dir is
+// removed; if the group cannot be confirmed gone the dir is
+// preserved and cleanup fails instead of deleting under a live
+// writer. Cleanup logs go to stderr only, so the local-fixture
+// stdout single-JSON contract is never disturbed.
+let chrome, ws;
+const servers = [];
+let interrupted = null;
+let cleanupPromise = null;
+const cleanup = () => cleanupPromise ??= (async () => {
+  try { ws?.close(); } catch { /* already closed */ }
+  let failure = null;
+  if (chrome?.pid) {
+    const { gone } = await terminateGroup(chrome.pid,
+      { termGraceMs: 5000, killGraceMs: 5000 });
+    if (!gone) failure = new Error(
+      `Chrome process group ${chrome.pid} did not stop; ` +
+      `preserving owned temp dir ${work}`);
+  }
+  for (const server of servers) {
+    server.closeAllConnections?.();
+    await Promise.race([
+      new Promise(done => server.close(done)),
+      new Promise(done => setTimeout(done, 2000)),
+    ]);
+  }
+  if (!failure) removeOwnedDir(work);
+  if (failure) throw failure;
+})();
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+  process.on(signal, () => {
+    if (interrupted) {
+      // Second signal: stop waiting politely for the owned group.
+      if (chrome?.pid) {
+        try { signalGroup(chrome.pid, "SIGKILL"); } catch { /* gone */ }
+      }
+      return;
+    }
+    interrupted = signal;
+    const signo = { SIGHUP: 1, SIGINT: 2, SIGTERM: 15 }[signal];
+    cleanup().then(
+      () => process.exit(128 + signo),
+      (error) => {
+        console.error(`runner cleanup failed: ${error.message}`);
+        process.exit(128 + signo);
+      });
+  });
+}
 execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes",
   "-keyout", join(work, "key.pem"), "-out", join(work, "cert.pem"),
   "-days", "1", "-subj", "/CN=127.0.0.1",
@@ -213,10 +278,20 @@ const pageServer = createServer(tls, (req, res) => {
   res.writeHead(404); res.end();
 });
 await new Promise(done => pageServer.listen(0, "127.0.0.1", done));
+servers.push(pageServer);
 const pageOrigin = `https://127.0.0.1:${pageServer.address().port}`;
 
 // --- Local fixture resource origin (synthetic, loopback only) ---
 let resourceOrigin = null;
+// Distinct-origin isolation probe (F3, local fixture only): a third
+// loopback HTTPS origin that is never allowed. It shares the pinned
+// fixture certificate, so only the Fetch idle policy can block a
+// request to it; arrivals and raw connections are counted so that
+// "blocked before sending" is observed, not assumed. In real mode
+// these stay null/empty and nothing here runs.
+let probeOrigin = null;
+const probeHits = [];
+let probeConnections = 0;
 let acaoMode = "wildcard"; // wildcard | missing | exact
 let spriteMode = "normal"; // normal | duplicate-2x | invalid-1x
 let styleMode = "normal"; // normal | unknown-icon | missing-static
@@ -349,8 +424,27 @@ if (local) {
     res.end(body);
   });
   await new Promise(done => resourceServer.listen(0, "127.0.0.1", done));
+  servers.push(resourceServer);
   resourceOrigin = `https://127.0.0.1:${resourceServer.address().port}`;
   assert.notEqual(pageOrigin, resourceOrigin);
+  const probeServer = createServer(tls, (req, res) => {
+    probeHits.push(req.url);
+    // ACAO * on purpose: if blocking ever leaked, the page fetch
+    // would readable-succeed and the failure could not hide behind
+    // a CORS rejection.
+    res.writeHead(200, {
+      "Content-Type": "text/plain",
+      "Cache-Control": "no-store",
+      "Access-Control-Allow-Origin": "*",
+    });
+    res.end("isolation probe reached");
+  });
+  probeServer.on("connection", () => { probeConnections += 1; });
+  await new Promise(done => probeServer.listen(0, "127.0.0.1", done));
+  servers.push(probeServer);
+  probeOrigin = `https://127.0.0.1:${probeServer.address().port}`;
+  assert.notEqual(probeOrigin, pageOrigin);
+  assert.notEqual(probeOrigin, resourceOrigin);
 }
 const expectedUrls = local
   ? [...new Set(providerUrls.map(u => resourceOrigin + new URL(u).pathname))]
@@ -1092,8 +1186,14 @@ async function pageSetup() {
 }
 
 const profileDir = mkdtempSync(join(work, "profile-"));
-let chrome, ws;
 const blockedExternal = [];
+// Armed distinct-origin isolation probe (F3): while armed, the Fetch
+// listener records the exact probe URL's observation (method,
+// resource type, frame, blocked verdict, failRequest ack). It stays
+// armed until the final evidence is built so a late retry or late
+// arrival is still captured. Null in real mode.
+let armedProbe = null;
+let frameId = null;
 let current = null; // active trusted run state (Node side)
 try {
   chrome = spawn(chromePath, [
@@ -1157,6 +1257,13 @@ try {
     if (message.sessionId !== sessionId ||
         message.method !== "Fetch.requestPaused") return;
     const { requestId, request } = message.params;
+    const probeObservation = armedProbe && request.url === armedProbe.url
+      ? { method: request.method,
+          resourceType: message.params.resourceType ?? null,
+          frameMatches: message.params.frameId === frameId,
+          blocked: null, ack: null, ackPromise: null }
+      : null;
+    if (probeObservation) armedProbe.observations.push(probeObservation);
     let allow;
     if (current) {
       const decision = current.fetchGate.decide(request);
@@ -1176,11 +1283,22 @@ try {
               !moduleName.includes("/"))));
       if (!allow) blockedExternal.push("idle-request-blocked");
     }
-    if (allow)
+    if (probeObservation) probeObservation.blocked = !allow;
+    if (allow) {
       page("Fetch.continueRequest", { requestId }).catch(() => {});
-    else
-      page("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" })
-        .catch(() => {});
+    } else {
+      const failed = page("Fetch.failRequest",
+        { requestId, errorReason: "BlockedByClient" });
+      if (probeObservation) {
+        // The probe's ack is evidence, never swallowed: an
+        // unacknowledged block does not prove pre-send refusal.
+        probeObservation.ackPromise = failed.then(
+          () => { probeObservation.ack = true; },
+          () => { probeObservation.ack = false; });
+      } else {
+        failed.catch(() => {});
+      }
+    }
   });
   await page("Runtime.addBinding", { name: "__skjWitness" });
   const evaluate = async (expression, timeoutMs = 30000) => {
@@ -1193,7 +1311,7 @@ try {
   await page("Page.navigate", { url: pageOrigin + "/" });
   await new Promise(done => setTimeout(done, 300));
   const { frameTree } = await page("Page.getFrameTree");
-  let frameId = frameTree.frame.id;
+  frameId = frameTree.frame.id;
 
   const resolveVerdict = (run, seq, kind, verdict) => {
     run.verdictLog.push({ seq, kind, ok: verdict.ok,
@@ -1514,6 +1632,7 @@ try {
   const startedAt = new Date().toISOString();
   const scenarios = [];
   let caller = null;
+  let isolationProbePage = null;
   let normal;
   let seed = null;
   let strictBaseline = null;
@@ -1563,6 +1682,57 @@ try {
       snapshotUnchanged: sameSnapshot(saved, await snapshot()),
       strictSnapshotUnchanged:
         sameSnapshot(strictSaved, await strictSnapshot()) };
+    // Distinct-origin isolation negative control (F3): in idle state
+    // (no trusted run active), fetch a harmless unique URL on the
+    // non-allowed probe origin. The same-origin blocked counters
+    // above (a missing witness module raises them) are not evidence
+    // of cross-origin blocking; this probe is. It must be observed
+    // exactly once, blocked before sending with an acknowledged
+    // failRequest, and never reach its server. Observation failure
+    // or a resolved fetch fails the run here, and the gate requires
+    // the same evidence again from the final JSON.
+    assert.ok(probeOrigin, "isolation probe origin missing");
+    const probeUrl =
+      `${probeOrigin}/skj-isolation-probe-${randomUUID()}`;
+    armedProbe = { url: probeUrl, observations: [] };
+    isolationProbePage = await evaluate(`(async () => {
+      const serviceWorkerController =
+        navigator.serviceWorker?.controller != null;
+      let outcome;
+      try {
+        await fetch(${JSON.stringify(probeUrl)}, {
+          method: "GET", mode: "cors", credentials: "omit",
+          cache: "no-store", referrerPolicy: "no-referrer",
+          signal: AbortSignal.timeout(10000),
+        });
+        outcome = "resolved";
+      } catch { outcome = "rejected"; }
+      return { outcome, serviceWorkerController };
+    })()`, 15000);
+    {
+      const deadline = Date.now() + 10000;
+      while (Date.now() < deadline &&
+          (armedProbe.observations.length < 1 ||
+           armedProbe.observations[0].ack === null)) {
+        await new Promise(done => setTimeout(done, 20));
+      }
+      // Quiet period: a retry or second request must surface here.
+      await new Promise(done => setTimeout(done, 250));
+    }
+    assert.equal(isolationProbePage.outcome, "rejected",
+      "isolation probe fetch was not rejected");
+    assert.equal(isolationProbePage.serviceWorkerController, false,
+      "service worker controls the page during isolation probe");
+    assert.equal(armedProbe.observations.length, 1,
+      "isolation probe was not observed exactly once");
+    assert.equal(armedProbe.observations[0].blocked, true,
+      "isolation probe was not blocked");
+    assert.equal(armedProbe.observations[0].ack, true,
+      "isolation probe block was not acknowledged");
+    assert.equal(probeHits.length, 0,
+      "isolation probe reached its server");
+    assert.equal(probeConnections, 0,
+      "isolation probe opened a connection to its server");
     // Negative trusted cases: each stops without saving.
     for (const [name, mode, extra] of [
       ["raw-acao-missing", "missing", {}],
@@ -2428,10 +2598,45 @@ try {
       "reopen meta mutation changed the strict baseline");
     assert.equal(strictEnd.unchanged, true,
       "strict baseline changed by the end");
+    // Isolation probe evidence from the final counters (the probe
+    // stayed armed for the whole run, so a late retry/arrival would
+    // be visible here). Aggregate only: no URL, token, or port.
+    assert.equal(interrupted, null, `interrupted by ${interrupted}`);
+    const probeObservation = armedProbe?.observations[0] ?? null;
+    const isolationProbe = {
+      attempted: armedProbe !== null,
+      distinctOrigin: Boolean(probeOrigin) &&
+        probeOrigin !== pageOrigin && probeOrigin !== resourceOrigin,
+      method: probeObservation?.method ?? null,
+      resourceType: probeObservation?.resourceType ?? null,
+      frameMatches: probeObservation?.frameMatches ?? false,
+      pageOutcome: isolationProbePage?.outcome ?? null,
+      observedRequests: armedProbe?.observations.length ?? 0,
+      blockedRequests: armedProbe?.observations
+        .filter(o => o.blocked === true).length ?? 0,
+      failRequestAcknowledged: probeObservation?.ack === true,
+      serverArrivals: probeHits.length,
+      serverConnections: probeConnections,
+      serviceWorkerController:
+        isolationProbePage?.serviceWorkerController ?? true,
+      observationComplete: Boolean(probeObservation) &&
+        probeObservation.ack !== null,
+    };
+    assert.ok(["Fetch", "XHR"].includes(isolationProbe.resourceType),
+      `isolation probe resourceType: ${isolationProbe.resourceType}`);
+    assert.deepEqual(isolationProbe, {
+      attempted: true, distinctOrigin: true, method: "GET",
+      resourceType: isolationProbe.resourceType, frameMatches: true,
+      pageOutcome: "rejected", observedRequests: 1,
+      blockedRequests: 1, failRequestAcknowledged: true,
+      serverArrivals: 0, serverConnections: 0,
+      serviceWorkerController: false, observationComplete: true,
+    }, "isolation probe evidence incomplete at end of run");
     console.log(JSON.stringify({
       localFixture: true, startedAt, finishedAt: new Date().toISOString(),
       providerCommunication: 0,
-      seed, scenarios, caller, reopen, reopenMetaMutation, strictEnd,
+      seed, scenarios, caller, isolationProbe, reopen,
+      reopenMetaMutation, strictEnd,
       blockedExternalCount: blockedExternal.length,
     }, null, 2));
   } else {
@@ -2509,17 +2714,11 @@ try {
       `fetch gate failure: ${normal.fetchGate.failure}`);
     assert.equal(blockedExternal.length, 0, "blocked request during run");
   }
-} finally {
-  try { ws?.close(); } catch { /* already closed */ }
-  if (chrome?.pid && chrome.exitCode === null) {
-    try { process.kill(-chrome.pid, "SIGTERM"); } catch { chrome.kill("SIGTERM"); }
-    await new Promise(done => { chrome.once("exit", done); setTimeout(done, 5000); });
+} catch (error) {
+  try { await cleanup(); } catch (cleanupError) {
+    throw new AggregateError([error, cleanupError],
+      "runner failed and cleanup also failed");
   }
-  pageServer.closeAllConnections?.();
-  await new Promise(done => pageServer.close(done));
-  if (resourceServer) {
-    resourceServer.closeAllConnections?.();
-    await new Promise(done => resourceServer.close(done));
-  }
-  rmSync(work, { recursive: true, force: true });
+  throw error;
 }
+await cleanup();

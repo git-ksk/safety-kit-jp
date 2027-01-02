@@ -28,7 +28,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
 import { createServer } from "node:https";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -40,6 +40,8 @@ import {
 import { planOfflineMapTiles } from "../experiments/offline-map/offline-map-plan.mjs";
 import { OFM_FIXTURE, SPRITE_SUFFIXES, providerResourceUrl }
   from "../experiments/offline-map/offline-map-vector-provider.mjs";
+import { removeOwnedDir, signalGroup, terminateGroup }
+  from "./process-cleanup.mjs";
 
 const args = process.argv.slice(2);
 let chromePath = process.env.CHROME_BIN ||
@@ -54,7 +56,19 @@ if (typeof WebSocket === "undefined" && !process.env.SKJ_RUNNER_WS_REEXEC) {
   const child = spawn(process.execPath,
     ["--experimental-websocket", fileURLToPath(import.meta.url), ...args],
     { stdio: "inherit", env: { ...process.env, SKJ_RUNNER_WS_REEXEC: "1" } });
-  process.exit(await new Promise(done => child.once("exit", code => done(code ?? 1))));
+  // Forward termination to the real runner so it can reclaim its
+  // Chrome group instead of being orphaned (F4).
+  let forwarded = null;
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+    process.on(signal, () => {
+      forwarded = signal;
+      try { child.kill(signal); } catch { /* already exited */ }
+    });
+  }
+  const childCode = await new Promise(done =>
+    child.once("exit", code => done(code ?? 1)));
+  const signo = { SIGHUP: 1, SIGINT: 2, SIGTERM: 15 }[forwarded];
+  process.exit(signo ? 128 + signo : childCode);
 }
 assert.equal(typeof WebSocket, "function", "WebSocket client unavailable");
 
@@ -109,6 +123,56 @@ for (const u of providerUrls)
 
 // --- Throwaway loopback certificate, pinned by SPKI fingerprint ---
 const work = mkdtempSync(join(tmpdir(), "skj-offline-runner-"));
+// Owned-resource cleanup (F4): one idempotent promise shared by the
+// normal finally path and the signal handlers. The whole Chrome
+// process group is terminated and confirmed gone (SIGTERM, bounded
+// wait, SIGKILL only if still present) before the owned temp dir is
+// removed; if the group cannot be confirmed gone the dir is
+// preserved and cleanup fails instead of deleting under a live
+// writer (the CI ENOTEMPTY failure). Cleanup logs go to stderr only.
+let chrome, ws;
+const servers = [];
+let interrupted = null;
+let cleanupPromise = null;
+const cleanup = () => cleanupPromise ??= (async () => {
+  try { ws?.close(); } catch { /* already closed */ }
+  let failure = null;
+  if (chrome?.pid) {
+    const { gone } = await terminateGroup(chrome.pid,
+      { termGraceMs: 5000, killGraceMs: 5000 });
+    if (!gone) failure = new Error(
+      `Chrome process group ${chrome.pid} did not stop; ` +
+      `preserving owned temp dir ${work}`);
+  }
+  for (const server of servers) {
+    server.closeAllConnections?.();
+    await Promise.race([
+      new Promise(done => server.close(done)),
+      new Promise(done => setTimeout(done, 2000)),
+    ]);
+  }
+  if (!failure) removeOwnedDir(work);
+  if (failure) throw failure;
+})();
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+  process.on(signal, () => {
+    if (interrupted) {
+      // Second signal: stop waiting politely for the owned group.
+      if (chrome?.pid) {
+        try { signalGroup(chrome.pid, "SIGKILL"); } catch { /* gone */ }
+      }
+      return;
+    }
+    interrupted = signal;
+    const signo = { SIGHUP: 1, SIGINT: 2, SIGTERM: 15 }[signal];
+    cleanup().then(
+      () => process.exit(128 + signo),
+      (error) => {
+        console.error(`runner cleanup failed: ${error.message}`);
+        process.exit(128 + signo);
+      });
+  });
+}
 execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes",
   "-keyout", join(work, "key.pem"), "-out", join(work, "cert.pem"),
   "-days", "1", "-subj", "/CN=127.0.0.1",
@@ -143,6 +207,7 @@ const pageServer = createServer(tls, (req, res) => {
   res.writeHead(404); res.end();
 });
 await new Promise(done => pageServer.listen(0, "127.0.0.1", done));
+servers.push(pageServer);
 pageOrigin = `https://127.0.0.1:${pageServer.address().port}`;
 
 // --- Resource origin: synthetic fixture only ---
@@ -172,6 +237,7 @@ const resourceServer = createServer(tls, (req, res) => {
   else send();
 });
 await new Promise(done => resourceServer.listen(0, "127.0.0.1", done));
+servers.push(resourceServer);
 const resourceOrigin = `https://127.0.0.1:${resourceServer.address().port}`;
 assert.notEqual(pageOrigin, resourceOrigin);
 const expectedUrls = [...new Set(providerUrls.map(u => resourceOrigin + new URL(u).pathname))];
@@ -179,7 +245,6 @@ const expectedCounts = { [resourceOrigin + "/styles/liberty"]: 2 };
 
 // --- Chrome + CDP ---
 const profileDir = mkdtempSync(join(work, "profile-"));
-let chrome, ws;
 const blockedExternal = [];
 // Set the moment observation closes (successful pre-save
 // confirmation, before the success verdict is sent): from then on
@@ -790,17 +855,14 @@ try {
   assert.deepEqual(external, ["blocked", "blocked"]);
   assert.equal(hits.length, hitsBeforeExternal);
   assert.ok(blockedExternal.length >= 2, JSON.stringify(blockedExternal));
+  assert.equal(interrupted, null, `interrupted by ${interrupted}`);
   console.log("external control: non-loopback IP and host requests blocked, external hits 0");
   console.log("offline-map browser runner fixture passed (no provider contacted).");
-} finally {
-  try { ws?.close(); } catch { /* already closed */ }
-  if (chrome?.pid && chrome.exitCode === null) {
-    try { process.kill(-chrome.pid, "SIGTERM"); } catch { chrome.kill("SIGTERM"); }
-    await new Promise(done => { chrome.once("exit", done); setTimeout(done, 5000); });
+} catch (error) {
+  try { await cleanup(); } catch (cleanupError) {
+    throw new AggregateError([error, cleanupError],
+      "runner failed and cleanup also failed");
   }
-  for (const server of [pageServer, resourceServer]) {
-    server.closeAllConnections?.();
-    await new Promise(done => server.close(done));
-  }
-  rmSync(work, { recursive: true, force: true });
+  throw error;
 }
+await cleanup();

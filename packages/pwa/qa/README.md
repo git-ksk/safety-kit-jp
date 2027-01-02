@@ -177,8 +177,9 @@ raw `Access-Control-Allow-Origin: *`）で判定してから次へ進む。判�
 （confirm）後にだけ既存の端末フォント経路がnative IndexedDBへ保存し、
 別adapterの独立readbackと、文書再open後の読み戻しで照合する。自動再試行・
 分割・先読みはしない。証跡は集計値のみで、生URL・入力位置・生データは
-含めない。通常の `npm test`・CIには含めず、公開PWA・配布物にも含めない。
-実描画・物理iPhone受入・公開は別承認。
+含めない。実受入そのものは通常の `npm test`・CIには含めず、公開PWA・
+配布物にも含めない。CIに常設するのは下記の `--local-fixture` 局所検証
+だけである。実描画・物理iPhone受入・公開は別承認。
 
 起動には `--real-acceptance`、計画（緯度・経度・半径・ズーム・概算バイト）、
 24時間以内の `--reviewed-at`、利用規約・個別ライセンス・CORS・Web Referer
@@ -199,6 +200,23 @@ runner所有の外部CDP ledger `confirmComplete()` 成功後の既存保存・
 （到達0・新規保存0・旧保存不変）、信頼runner正常例のみ保存、raw ACAO
 欠測・不一致、Referer不一致、confirm保留（未確定）での停止、F1開始
 permitの到達数、F3のnative IndexedDB再open照合を同じ経路で確認する。
+
+この局所検証はCIにも常設する（#455）。上記 `offline-map-browser`
+ジョブが、従来runnerの後に固定argv
+`--local-fixture --chrome "$CHROME_BIN"` だけを同じゲート
+（`--local-fixture-evidence`）経由で実行し、終了コード0と最終JSON
+証跡（19シナリオの完全一致、再open照合、strict baseline不変、別
+loopback originへの隔離probeが送信前遮断され到達0であること）を
+確認する。ゲートは実行ファイルを自らと同じNode、runnerをゲートと
+同じ場所の正規runnerに実体（realpath/inode）で束縛し、同名の
+shim・別パス、実受入フラグ・両モード指定・不明引数・固定argv以外を
+起動前に拒否するため、CIから実取得は開始できない。最終JSONは
+重複キーのない厳格な形式で判定する。Chrome不在・失敗・180秒
+timeoutはいずれもジョブ失敗とし、実行時間・結果・local fixtureで
+ある旨（実受入・実描画の合格ではない）のjob summary記録も含む。
+終了時は所有Chromeプロセスグループ全体を期限付きで終了・確認して
+から一時作業領域を削除し、cleanup stepがプロセス・一時領域の
+残存0を読み戻す（残存があれば失敗）。必須check化は別途承認を要する。
 
 ## アクセシビリティ実ブラウザ代表経路（Q-07、#447）
 
